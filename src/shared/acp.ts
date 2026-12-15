@@ -1,4 +1,5 @@
 import type { ClassifiedFailure } from './failure/contract'
+import { isTeamUsageRecordRef } from './team'
 import type { WebInvocationMetadata } from './web-tools'
 import type { ToolCallContent, ToolCallLocation, ToolKind, Usage } from '@agentclientprotocol/sdk'
 import type { AcpMessageImage, AcpReplayMessageImage } from './acp-image-contract'
@@ -18,7 +19,7 @@ import type {
   AcpTurnTokenUsage
 } from './acp-usage-contract'
 import type { ArtifactFile, FileReference } from './artifacts'
-import type { DelegatedQuestionAnswer } from './delegated-work-contract'
+import type { DelegatedQuestionAnswer, DelegatedQuestionDraft } from './delegated-work-contract'
 import type {
   AgentTurnProvenanceContext,
   ElicitationResponse as BaseElicitationResponse,
@@ -86,6 +87,7 @@ export type ElicitationResponse = BaseElicitationResponse & {
     action: 'draft' | 'confirm'
     answers: readonly DelegatedQuestionAnswer[]
     questionIndex?: number
+    expectedDraft?: DelegatedQuestionDraft
   }>
   // Added only when a restored provider session had to adopt fresh context. The bounded transcript
   // and media use the same replay path as ordinary post-reset prompts.
@@ -327,6 +329,9 @@ export const sanitizeAcpModelCallUsage = (value: unknown): AcpModelCallUsage | u
     index,
     ...usage,
     ...(sourceInvocationId ? { sourceInvocationId } : {}),
+    ...(isTeamUsageRecordRef(call.teamUsageRecordRef)
+      ? { teamUsageRecordRef: call.teamUsageRecordRef }
+      : {}),
     ...(contextUsedTokens === undefined ? {} : { contextUsedTokens }),
     ...(contextWindowSize !== undefined && contextWindowSize > 0 ? { contextWindowSize } : {})
   }
@@ -405,6 +410,7 @@ type AcpRuntimeEventBase = {
   turnUsage?: AcpTurnTokenUsage
   // Exact per-inference usage for the completed visible turn. Absent means unavailable, never zero.
   modelCallUsage?: AcpModelCallUsage[]
+  teamTurnBilling?: import('./team').TeamTurnBilling
   // Frozen last-model-step context facts for a visible prompt stop/error. Renderer discards an
   // intermediate recoverable overflow when compaction takes ownership of retrying the same Run.
   terminalContextWindow?: AcpTerminalContextWindow
@@ -437,6 +443,7 @@ type AcpRuntimeEventBase = {
   failure?: ClassifiedFailure
   // A post-terminal Artifact failure still belongs to the original prompt.
   artifactFailure?: true
+  execution?: 'not-started'
   // Main has durably committed this event's Message/Artifact projection before publication.
   publicationOwner?: 'main'
   sessionId?: string
@@ -495,6 +502,8 @@ type AcpRuntimeEventPayloadMap = {
   message: AcpNonArtifactRuntimeFields & {
     role: 'assistant' | 'user'
     text: string
+    // Main has a receipt that this user message entered the original run's model input.
+    steering?: true
   }
   thought: AcpNonArtifactRuntimeFields & {
     text: string
@@ -670,6 +679,7 @@ export type AcpSessionAgentTarget = SessionAgentConfiguration & {
 }
 
 export type AcpCreateSessionRequest = {
+  sendAttempt?: import('./send-attempt-diagnostics').SendAttemptIdentity
   cwd?: string
   // Scopes generated artifacts / notebooks to a project's storage subtree. Defaults per runtime.
   projectId?: string
@@ -709,6 +719,7 @@ export type AcpCreateSessionResponse = {
 }
 
 export type AcpResumeSessionRequest = {
+  sendAttempt?: import('./send-attempt-diagnostics').SendAttemptIdentity
   sessionId: string
   providerSessionId?: string
   providerContinuityToken?: string
@@ -724,6 +735,11 @@ export type AcpResumeSessionRequest = {
   // resume must adopt fresh provider context with that target before Main clears the durable marker.
   specialistBindingPending?: true
   agentTarget?: AcpSessionAgentTarget
+}
+
+export type AcpResetSessionContextRequest = AcpResumeSessionRequest & {
+  // An explicit recovery must commit its replacement and replay intent before accepting a prompt.
+  persistAttachment?: true
 }
 
 export type AcpContinueInterruptedTurnRequest = {
@@ -768,6 +784,7 @@ export type AcpContinueNotebookExecutionRequest = AcpPromptRequest & {
 }
 
 export type AcpPromptRequest = {
+  sendAttempt?: import('./send-attempt-diagnostics').SendAttemptIdentity
   /** Application-owned execution policy; never grants additional authority. */
   permissionPrompts?: 'none'
   sessionId: string
@@ -808,6 +825,8 @@ export type AcpPromptRequest = {
   // message), so a freshly-adopted session after a framework switch keeps conversational continuity.
   historyPreamble?: string
   historyAttachments?: UploadedAttachment[]
+  // Historical versions registered for this turn without replaying them to the provider.
+  historyAttachmentBindings?: UploadedAttachment[]
   historyImages?: AcpReplayMessageImage[]
   // Current-turn visual Evidence. This is transient prompt input, never replay history or durable
   // Session state, so text-only compatibility must fail closed instead of silently omitting it.
@@ -857,6 +876,11 @@ export type AcpSteerFollowUpResult =
   | {
       injected: false
       reason: AcpSteerFollowUpRefuseReason
+    }
+  | {
+      injected: false
+      reason: 'delivery-unconfirmed'
+      source: 'model' | 'transport'
     }
 
 export type AcpCancelPromptRequest = {

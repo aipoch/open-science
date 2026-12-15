@@ -117,6 +117,7 @@
     "src/renderer/src/pages/literature/detail/LiteratureIdentifiers.tsx",
     "src/renderer/src/pages/literature/list/LiteratureCandidateDialog.tsx",
     "src/renderer/src/pages/literature/imports/useLiteratureImport.ts",
+    "src/renderer/src/pages/literature/imports/link-imported-project-items.ts",
     "src/renderer/src/pages/literature/list/LiteratureSelection.tsx",
     "src/renderer/src/pages/literature/list/literature-row-numbers.ts",
     "src/renderer/src/pages/literature/journals/JournalColumnEditor.tsx",
@@ -187,7 +188,11 @@
     "src/renderer/src/pages/literature/detail/CitationLookupLoading.tsx",
     "src/renderer/src/pages/literature/detail/LiteratureOverviewMindMap.tsx",
     "src/renderer/src/pages/literature/detail/literature-overview-mind-map.ts",
-    "src/renderer/src/pages/literature/detail/literature-overview-mind-map.test.ts"
+    "src/renderer/src/pages/literature/detail/literature-overview-mind-map.test.ts",
+    "src/renderer/src/pages/literature/imports/LiteratureSourceSearchDialog.tsx",
+    "src/renderer/src/pages/literature/imports/LiteratureSourceSearchDialog.test.tsx",
+    "src/renderer/src/pages/literature/imports/literature-source-selection.ts",
+    "src/renderer/src/pages/literature/imports/literature-source-selection.test.ts"
   ],
   "interfacePaths": [
     "src/renderer/src/pages/literature/workflows/LiteratureBatchLookupDialog.tsx",
@@ -251,7 +256,9 @@
       "src/renderer/src/pages/literature/detail/LiteratureOverviewBatch.test.tsx",
       "src/renderer/src/pages/literature/detail/citation-graph.test.ts",
       "src/renderer/src/pages/literature/detail/LiteratureCitationGraph.render.test.tsx",
-      "src/renderer/src/pages/literature/detail/literature-overview-mind-map.test.ts"
+      "src/renderer/src/pages/literature/detail/literature-overview-mind-map.test.ts",
+      "src/renderer/src/pages/literature/imports/LiteratureSourceSearchDialog.test.tsx",
+      "src/renderer/src/pages/literature/imports/literature-source-selection.test.ts"
     ],
     "contract": [
       "src/renderer/src/pages/literature/public-boundary.architecture.test.ts",

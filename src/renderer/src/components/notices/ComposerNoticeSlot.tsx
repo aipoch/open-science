@@ -1,3 +1,4 @@
+import { isRemoteWebSurface } from '@/lib/session-package-capabilities'
 import { providerErrorExcerpt } from '@aipoch/providers/errors'
 import { Fragment, useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
@@ -14,9 +15,11 @@ import { Notice, NoticeDiagnostics, type NoticeProps } from '@/components/notice
 import { Button } from '@/components/ui/button'
 import { Tooltip, TooltipContent, TooltipTrigger, TooltipProvider } from '@/components/ui/tooltip'
 import { cn } from '@/lib/utils'
+import { useSettingsStore } from '@/stores/settings-store'
 import {
   formatNoticeDiagnostics,
   noticePresentation,
+  noticeSummaryDiagnosticFields,
   type ComposerNotice,
   type NoticeActionHandlers,
   type NoticeActionId
@@ -72,14 +75,21 @@ const ComposerFailureNoticeSlot = ({
   notices,
   handlers,
   onDismiss,
-  primaryButton
+  primaryButton,
+  secondaryButton
 }: {
   notices: readonly ComposerNotice[]
   handlers: NoticeActionHandlers
   onDismiss?: (notice: ComposerNotice) => void
   primaryButton?: NoticeProps['primaryButton']
+  secondaryButton?: NoticeProps['secondaryButton']
 }): React.JSX.Element | null => {
   const { t } = useTranslation()
+  const agentFrameworkId = useSettingsStore((state) =>
+    state.isLoaded ? state.agentFrameworkId : undefined
+  )
+  const presentationFor = (notice: ComposerNotice): ReturnType<typeof noticePresentation> =>
+    noticePresentation(notice.failure, notice.operation, agentFrameworkId)
   const [expanded, setExpanded] = useState(false)
   const [selected, setSelected] = useState<{ id: string; leaderId: string }>()
   const [pending, setPending] = useState<ReadonlyMap<string, NoticeActionId>>(new Map())
@@ -96,37 +106,46 @@ const ComposerFailureNoticeSlot = ({
       ? notices.find(({ id }) => id === selected?.id)
       : undefined) ?? notices[0]
   if (!current) return null
-  const presentation = noticePresentation(current.failure, current.operation)
-  const providerMessage = current.failure.diagnostics.protocol
-    ? undefined
-    : current.failure.responseMessage
+  const presentation = presentationFor(current)
   const excerpt =
     current.failure.reason === 'input/context-overflow'
       ? providerErrorExcerpt(current.failure.diagnostics.raw)
       : undefined
-  const title = current.summary?.title ?? t(presentation.titleKey)
-  const description = current.summary
-    ? (current.summary.description ?? '')
+  const actionDisabled = (action: NoticeActionId, notice: ComposerNotice): boolean =>
+    pending.has(notice.id) ||
+    Boolean(handlers[action]?.busy || handlers[action]?.disabled?.(notice))
+  const summary =
+    current.failure.reason === 'session/send-storage-timeout'
+      ? {
+          title: t(presentation.titleKey),
+          description: actionDisabled('send-again', current)
+            ? t('Your draft is in the message box below. Wait until Send again is available.')
+            : t(presentation.descriptionKey)
+        }
+      : current.summary
+  const title = summary?.title ?? t(presentation.titleKey)
+  const description = summary
+    ? (summary.description ?? '')
     : excerpt
       ? `${t(presentation.descriptionKey)} ${excerpt}`
       : !presentation.informationalOnly &&
           current.source === 'session' &&
           current.failure.diagnostics.protocol
         ? t('This turn was interrupted. Resume to continue.')
-        : t(presentation.descriptionKey)
+        : presentation.primaryAction === 'restore-codex-transport' && isRemoteWebSurface()
+          ? t(
+              'Open this conversation on the computer running Open-Science to restore its original connection. Your chat history and draft will be kept.'
+            )
+          : t(presentation.descriptionKey)
   const diagnostics = formatNoticeDiagnostics(current, title, description)
-  const diagnosticFields = Object.entries(current.failure.diagnostics).filter(
-    ([key, value]) =>
-      value !== undefined &&
-      (providerMessage || current.failure.diagnostics.protocol
-        ? ['status', 'provider', 'model'].includes(key)
-        : key !== 'raw' && key !== 'adapterCode')
-  )
+  const deliveryNotice =
+    current.failure.reason === 'session/send-storage-timeout' ||
+    current.failure.reason === 'internal/payload-write-unconfirmed' ||
+    current.failure.reason === 'internal/payload-prompt-not-sent'
+  const diagnosticFields = deliveryNotice ? [] : noticeSummaryDiagnosticFields(current.failure)
   const showDiagnostics = current.failure.reason !== 'input/image-pixel-limit'
   const canCopyError =
-    showDiagnostics &&
-    !presentation.informationalOnly &&
-    (!current.summary || Boolean(diagnostics.details))
+    showDiagnostics && !presentation.informationalOnly && (!summary || Boolean(diagnostics.details))
   const details = [diagnostics.details, actionFailure?.id === current.id && actionFailure.message]
     .filter(Boolean)
     .join('\n')
@@ -137,7 +156,12 @@ const ComposerFailureNoticeSlot = ({
     'use-main-agent': t('Use None (Main Agent)'),
     retry: t('Retry'),
     refresh: t('Refresh'),
+    'review-storage': t('Review recovery options'),
+    'check-send': t('Check send status'),
+    'send-again': t('Send again'),
     resume: t('Resume'),
+    'restore-codex-transport': t('Restore and retry'),
+    'continue-with-current-setup': t('Continue with current setup'),
     'open-provider-settings': t('Model settings'),
     'open-environment': t('Open Settings'),
     compact: t('Compact context'),
@@ -171,7 +195,7 @@ const ComposerFailureNoticeSlot = ({
     (canCopyError && action === 'copy-error') ||
     Boolean(handlers[action] && (handlers[action]?.available?.(notice) ?? true))
   const primaryAction = (notice: ComposerNotice): NoticeActionId | undefined => {
-    const item = noticePresentation(notice.failure, notice.operation)
+    const item = presentationFor(notice)
     if (item.informationalOnly) return undefined
     const action = item.primaryAction
     return notice.source === 'session' && available('resume', notice)
@@ -208,9 +232,7 @@ const ComposerFailureNoticeSlot = ({
                 ? t('Retry Artifact publication')
                 : labels[action]
         }
-        disabled={
-          pending.has(notice.id) || handlers[action]?.busy || handlers[action]?.disabled?.(notice)
-        }
+        disabled={actionDisabled(action, notice)}
         aria-busy={pending.get(notice.id) === action || handlers[action]?.busy || undefined}
         onClick={() => void run(action, notice)}
       >
@@ -278,7 +300,7 @@ const ComposerFailureNoticeSlot = ({
             {notices
               .filter(({ id }) => id !== current.id)
               .map((notice) => {
-                const item = noticePresentation(notice.failure, notice.operation)
+                const item = presentationFor(notice)
                 const Icon =
                   notice.failure.category === 'session'
                     ? PauseCircle
@@ -322,7 +344,10 @@ const ComposerFailureNoticeSlot = ({
       </div>
     ) : null
 
-  if (current.failure.category === 'session') {
+  if (
+    current.failure.category === 'session' &&
+    current.failure.reason !== 'session/send-storage-timeout'
+  ) {
     return (
       <TooltipProvider delayDuration={800}>
         <div
@@ -356,7 +381,7 @@ const ComposerFailureNoticeSlot = ({
   }
 
   const showFooter =
-    canCopyError ||
+    (canCopyError && !deliveryNotice) ||
     primary ||
     presentation.secondaryActions.some((action) => available(action)) ||
     (presentation.feedback === 'link' && handlers.report)
@@ -373,7 +398,7 @@ const ComposerFailureNoticeSlot = ({
         </button>
       ) : null}
       <div className="ml-auto flex flex-wrap items-center justify-end gap-1">
-        {actionButton('copy-error', current)}
+        {!deliveryNotice && actionButton('copy-error', current)}
         {presentation.secondaryActions
           .filter((action) => action !== primary)
           .map((action) => actionButton(action, current))}
@@ -397,6 +422,7 @@ const ComposerFailureNoticeSlot = ({
         data-prompt-message-id={current.promptMessageId}
         data-notice-category={current.failure.category}
         level={presentation.level}
+        secondaryButton={secondaryButton}
         primaryButton={primaryButton ? { variant: 'default', ...primaryButton } : undefined}
         className="mb-2 min-w-0 gap-2 [&_pre]:max-h-40 [&_pre]:overflow-auto"
         content={
@@ -407,10 +433,10 @@ const ComposerFailureNoticeSlot = ({
               className="space-y-1"
             >
               <h2 className="min-w-0 text-sm font-semibold leading-5 text-foreground">
-                <TruncatedText text={title} lines={current.summary ? 2 : 1} />
+                <TruncatedText text={title} lines={summary ? 2 : 1} />
               </h2>
               {description ? (
-                current.summary ? (
+                summary ? (
                   <p className="break-words text-sm leading-5 text-muted-foreground">
                     {description}
                   </p>
@@ -429,7 +455,7 @@ const ComposerFailureNoticeSlot = ({
                 errorCode={details}
                 diagnosticsLabel={t('Details')}
                 summaryContent={
-                  diagnosticFields.length > 0 ? (
+                  !presentation.diagnosticsInDetailsOnly && diagnosticFields.length > 0 ? (
                     <span className="flex min-w-0 flex-1 flex-nowrap items-center gap-2 overflow-hidden tabular-nums border-r border-border pr-3">
                       {diagnosticFields.map(([key, value], index) => (
                         <Fragment key={key}>
@@ -445,7 +471,9 @@ const ComposerFailureNoticeSlot = ({
                     </span>
                   ) : undefined
                 }
-              />
+              >
+                {deliveryNotice && actionButton('copy-error', current)}
+              </NoticeDiagnostics>
             ) : null}
             {actionFailure?.id === current.id ? (
               <p role="alert" className="text-sm text-destructive">
@@ -483,7 +511,10 @@ export const ComposerNoticeSlot = ({
   ...props
 }: Parameters<typeof ComposerFailureNoticeSlot>[0] & {
   draftConflict?: Pick<NoticeProps, 'description' | 'dismissButton'>
-  persistence?: Pick<NoticeProps, 'role' | 'level' | 'title' | 'description' | 'primaryButton'>
+  persistence?: Pick<
+    NoticeProps,
+    'role' | 'level' | 'title' | 'description' | 'primaryButton' | 'secondaryButton'
+  >
 }): React.JSX.Element => (
   <>
     {draftConflict ? <Notice {...draftConflict} inline level="info" /> : null}
@@ -500,6 +531,7 @@ export const ComposerNoticeSlot = ({
         ]}
         handlers={{}}
         primaryButton={persistence.primaryButton}
+        secondaryButton={persistence.secondaryButton}
       />
     ) : persistence ? (
       <Notice {...persistence} inline className="mb-2" />

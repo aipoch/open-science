@@ -17,11 +17,9 @@ const FAILURE_PROMPT = 'Fail the turn outcome fixture.'
 const HOLD_PROMPT = 'Hold the turn outcome fixture.'
 const ARTIFACT_PROMPT = 'Create the turn outcome retry artifact.'
 const FAILURE = 'Synthetic turn outcome failure.'
-const SAVE_WARNING =
-  'Open-Science could not save the latest conversation changes. Retry before closing the app.'
 
 const selectNotice = async (page: Page, kind: 'action' | 'turn' | 'session'): Promise<Locator> => {
-  const slot = page.getByTestId('conversation-composer-dock').getByTestId('composer-notice-slot')
+  const dock = page.getByTestId('conversation-composer-dock')
   const attribute = kind === 'action' ? 'data-notice-operation' : 'data-slot'
   const value =
     kind === 'action'
@@ -29,12 +27,15 @@ const selectNotice = async (page: Page, kind: 'action' | 'turn' | 'session'): Pr
       : kind === 'turn'
         ? 'turn-outcome-notice'
         : 'session-recovery-notice'
-  await expect(slot).toBeVisible()
-  if ((await slot.getAttribute(attribute)) !== value) {
-    await slot.getByRole('button', { name: /^\d+ more notices?$/ }).click()
-    await slot.locator(`[data-select-notice*=":${kind}:"]`).click()
+  // The storage alert can coexist with the selectable operation and turn notices.
+  const slot = dock.locator(`[data-testid="composer-notice-slot"][${attribute}="${value}"]`)
+  const more = dock.getByRole('button', { name: /^\d+ more notices?$/ })
+  await expect(slot.or(more).first()).toBeVisible()
+  if (!(await slot.isVisible())) {
+    await more.click()
+    await dock.locator(`[data-select-notice*=":${kind}:"]`).click()
   }
-  await expect(slot).toHaveAttribute(attribute, value)
+  await expect(slot).toBeVisible()
   return slot
 }
 
@@ -90,6 +91,49 @@ const assertNoAttention = async (page: Page, sessionId: string): Promise<void> =
   await expect(row).toBeVisible()
   await expect(row.getByText('Session status: Error', { exact: true })).toHaveCount(0)
 }
+
+test('Retry continues a failed turn on its original branch after partial output', async ({
+  app
+}) => {
+  await app.completeOnboarding()
+  const page = await app.configureFakeAgent()
+  await page.evaluate(() =>
+    window.api.settings.setSessionDetailsModel({ configuration: { mode: 'disabled' } })
+  )
+  await createProject(page, 'Retry a partially completed turn')
+  await submit(page, FAILURE_PROMPT)
+  const notice = await selectNotice(page, 'turn')
+  await showDiagnostics(notice, FAILURE)
+  const before = await sessionForPrompt(page, FAILURE_PROMPT)
+  const prompt = before.messages.find(({ content }) => content === FAILURE_PROMPT)!
+  const partial = before.messages.find(({ content }) =>
+    content.includes('Turn outcome failure checkpoint.')
+  )!
+  expect(partial.role).toBe('agent')
+  const originalCalls = (await app.readFakeAgentPrompts()).filter(({ prompt }) =>
+    prompt.includes(FAILURE_PROMPT)
+  )
+  expect(originalCalls).toHaveLength(1)
+  await notice.getByRole('button', { name: 'Retry', exact: true }).click()
+  await expect
+    .poll(async () => outcomeFor(await sessionForPrompt(page, FAILURE_PROMPT), FAILURE_PROMPT))
+    .toMatchObject({ kind: 'completed' })
+  const after = await sessionForPrompt(page, FAILURE_PROMPT)
+  expect(after.id).toBe(before.id)
+  expect(after.conversationGraph!.branches.map(({ id }) => id)).toEqual(
+    before.conversationGraph!.branches.map(({ id }) => id)
+  )
+  expect(after.messages.filter(({ role }) => role === 'user')).toMatchObject([
+    { id: prompt.id, failureHistory: [expect.objectContaining({ kind: 'failed' })] }
+  ])
+  expect(after.messages.find(({ id }) => id === partial.id)?.content).toContain(partial.content)
+  const calls = (await app.readFakeAgentPrompts()).filter(({ prompt }) =>
+    prompt.includes(FAILURE_PROMPT)
+  )
+  expect(calls).toHaveLength(2)
+  expect(calls[1].sessionId).toBe(originalCalls[0].sessionId)
+  expect(calls[1].prompt).toContain('Continue the interrupted turn from where it stopped.')
+})
 
 test('keeps the failed turn and Operation Error while a later turn succeeds', async ({
   app
@@ -468,7 +512,6 @@ test('edited prompt save rejection restores the original Branch and permits fres
   try {
     await edit(rejected)
     await expect.poll(fault.hits).toBeGreaterThan(0)
-    await showDiagnostics(await selectNotice(page, 'action'), 'Synthetic submission write failure.')
     await expect
       .poll(async () => (await readRawOutcomeSession(app, identity)).promptPreparation)
       .toBeUndefined()
@@ -485,6 +528,11 @@ test('edited prompt save rejection restores the original Branch and permits fres
     await expect(conversation.getByText(rejected, { exact: true })).toHaveCount(0)
     await expect(page.getByRole('button', { name: 'Cancel run', exact: true })).toHaveCount(0)
     await expect(page.getByRole('textbox', { name: 'Ask anything' })).toHaveText(draft)
+    // The rollback clears its transient storage alert and remounts the notice selector.
+    await expect(
+      page.getByRole('heading', { name: 'Conversation storage needs attention' })
+    ).toHaveCount(0)
+    await showDiagnostics(await selectNotice(page, 'action'), 'Synthetic submission write failure.')
     expect(await app.readFakeAgentPrompts()).toEqual(providerBefore)
     await evidence(page, testInfo, 'edited-save-rejection-restored-original-branch', restored)
   } finally {
@@ -679,8 +727,8 @@ test('interrupted recovery keeps exact Resume during a new prompt preparation', 
   )
 })
 
-for (const recovery of ['global Retry', 'Fork'] as const)
-  test(`terminal write exhaustion shows only global storage attention and ${recovery} settles it`, async ({
+for (const recovery of ['Retry', 'Fork'] as const)
+  test(`terminal write exhaustion shows only session storage attention and ${recovery} settles it`, async ({
     app
   }, testInfo) => {
     test.setTimeout(180_000)
@@ -708,9 +756,20 @@ for (const recovery of ['global Retry', 'Fork'] as const)
       executionId: admission.executionId,
       startedAt: activeRun.startedAt
     })
+    const warning = page
+      .getByTestId('conversation-composer-dock')
+      .getByTestId('composer-notice-slot')
+      .filter({
+        has: page.getByRole('heading', {
+          name: 'Conversation storage needs attention',
+          exact: true
+        })
+      })
+    const retry = warning.getByRole('button', { name: 'Retry', exact: true })
     try {
       await page.getByRole('button', { name: 'Cancel run', exact: true }).click()
-      await expect(page.getByText(SAVE_WARNING, { exact: true })).toBeVisible()
+      await expect(warning).toBeVisible()
+      await expect(page.getByTestId('session-persistence-alert')).toHaveCount(0)
       // Terminal retries are bounded by both attempts and wall time. A slow physical
       // write can consume the retry budget before the third attempt; exhaustion is
       // established by the authoritative failure registry below.
@@ -740,7 +799,7 @@ for (const recovery of ['global Retry', 'Fork'] as const)
       await expect(page.getByRole('button', { name: 'Resume session', exact: true })).toHaveCount(0)
       await assertNoAttention(page, live.id)
       await expect(page.getByRole('button', { name: 'Cancel run', exact: true })).toHaveCount(0)
-      await expect(page.getByRole('button', { name: 'Retry', exact: true })).toBeEnabled()
+      await expect(retry).toBeEnabled()
       const exhaustedHits = await fault.hits()
       await page.getByRole('textbox', { name: 'Ask anything' }).fill('Draft after storage failure')
       await expect(page.getByRole('button', { name: 'Send message', exact: true })).toBeEnabled()
@@ -765,8 +824,8 @@ for (const recovery of ['global Retry', 'Fork'] as const)
     } finally {
       await fault.restore()
     }
-    if (recovery === 'global Retry') {
-      await page.getByRole('button', { name: 'Retry', exact: true }).click()
+    if (recovery === 'Retry') {
+      await retry.click()
     } else {
       await page
         .locator(`[data-session-id="${running.id}"]`)
@@ -783,7 +842,7 @@ for (const recovery of ['global Retry', 'Fork'] as const)
         .locator('[data-slot="session-open-button"]')
         .click()
     }
-    await expect(page.getByText(SAVE_WARNING, { exact: true })).toHaveCount(0)
+    await expect(warning).toHaveCount(0)
     await expect
       .poll(() => page.evaluate(() => window.api.sessions.listRuntimeTerminalFailures()))
       .toEqual([])
@@ -796,8 +855,8 @@ for (const recovery of ['global Retry', 'Fork'] as const)
     await evidence(
       page,
       testInfo,
-      recovery === 'global Retry'
-        ? 'terminal-commit-global-retry-settled'
+      recovery === 'Retry'
+        ? 'terminal-commit-session-retry-settled'
         : 'terminal-commit-fork-retry-settled',
       settled
     )

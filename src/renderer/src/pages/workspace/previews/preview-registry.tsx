@@ -4,12 +4,20 @@ import { CodePreviewRenderer } from './renderers/CodePreview'
 import { CsvPreviewRenderer } from './renderers/CsvPreview'
 import { FastaPreviewRenderer } from './renderers/FastaPreview'
 import { HtmlPreviewRenderer } from './renderers/HtmlPreview'
+import { isPackageIntroductionCandidate } from '@/lib/package-attachments/use-package-introduction'
 import { ImagePreviewRenderer } from './renderers/ImagePreview'
 import { MarkdownPreviewRenderer } from './renderers/MarkdownPreview'
 import { PlanJsonPreview } from './renderers/PlanJsonPreview'
 import { TextPreviewRenderer } from './renderers/TextPreview'
 import { getFileExtension } from '../preview-support'
 
+const PackageIntroductionHtmlPreview = lazy(() =>
+  import('./renderers/PackageIntroductionHtmlPreview').then(
+    ({ PackageIntroductionHtmlPreview }) => ({
+      default: PackageIntroductionHtmlPreview
+    })
+  )
+)
 const OfficePreviewRenderer = lazy(() =>
   import('./renderers/OfficePreview').then(({ OfficePreviewRenderer }) => ({
     default: OfficePreviewRenderer
@@ -40,6 +48,11 @@ const TiffPreviewRenderer = lazy(() =>
     default: TiffPreviewRenderer
   }))
 )
+const VideoPreviewRenderer = lazy(() =>
+  import('./renderers/VideoPreview').then(({ VideoPreviewRenderer }) => ({
+    default: VideoPreviewRenderer
+  }))
+)
 const NotebookFilePreview = lazy(() =>
   import('./renderers/NotebookFilePreview').then(({ NotebookFilePreview }) => ({
     default: NotebookFilePreview
@@ -55,6 +68,7 @@ export const renderPreviewFile = ({
   onImageEditActionChange,
   presentation,
   readOnly,
+  caseIntroduction,
   annotationVersionId,
   annotationBlockedByHistoricalVersion,
   annotationVersionPending,
@@ -82,9 +96,11 @@ export const renderPreviewFile = ({
     onRemoveAnnotation,
     onAnnotationError
   }
+  const introductionCandidate = isPackageIntroductionCandidate(item)
   if (
-    getFileExtension(item.name) === 'ipynb' ||
-    item.mimeType?.split(';')[0] === 'application/x-ipynb+json'
+    !introductionCandidate &&
+    (getFileExtension(item.name) === 'ipynb' ||
+      item.mimeType?.split(';')[0] === 'application/x-ipynb+json')
   )
     return <NotebookFilePreview {...props} />
   switch (item.format) {
@@ -95,7 +111,11 @@ export const renderPreviewFile = ({
     case 'fasta':
       return <FastaPreviewRenderer {...props} />
     case 'html':
-      return <HtmlPreviewRenderer {...props} />
+      return introductionCandidate ? (
+        <PackageIntroductionHtmlPreview {...props} caseIntroduction={caseIntroduction} />
+      ) : (
+        <HtmlPreviewRenderer {...props} />
+      )
     case 'image':
       return (
         <ImagePreviewRenderer
@@ -109,7 +129,7 @@ export const renderPreviewFile = ({
     case 'json':
       return <PlanJsonPreview item={item} readOnly={readOnly} />
     case 'markdown':
-      return <MarkdownPreviewRenderer {...props} />
+      return <MarkdownPreviewRenderer {...props} caseIntroduction={caseIntroduction} />
     case 'pdb':
       return <PdbPreviewRenderer item={item} />
     case 'molecule':
@@ -118,6 +138,8 @@ export const renderPreviewFile = ({
       return <TextPreviewRenderer {...props} />
     case 'tiff':
       return <TiffPreviewRenderer item={item} />
+    case 'video':
+      return <VideoPreviewRenderer item={item} />
     case 'pdf':
       return (
         <PdfPreviewRenderer

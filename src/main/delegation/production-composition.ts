@@ -4,16 +4,14 @@ import { DelegatedProcessOwnership } from './process-ownership'
 
 import type {
   AcpAgentRuntimeUpdate,
+  ElicitationResponse,
   AcpPermissionResponse,
   DelegatedWorkUnavailableReason
 } from '../../shared/acp'
 import type { AcpPermissionRequest } from '../../shared/acp-permission-contract'
 import { resolveActiveConversationMessages } from '../../shared/conversation-graph'
 import type { PermissionProfileId } from '../../shared/permission-profiles'
-import type {
-  DelegatedQuestionAnswer,
-  PersistedChatSession
-} from '../../shared/session-persistence'
+import type { PersistedChatSession } from '../../shared/session-persistence'
 import { materializeSessionConversationGraph } from '../../shared/session-persistence'
 import type { AgentFrameworkId } from '../../shared/settings'
 import type { SpecialistView } from '../../shared/specialist'
@@ -113,14 +111,7 @@ type RootDelegatedWorkControl = Readonly<{
   stopActiveBranch?(sessionId: string): Promise<void>
   stopSession(sessionId: string): Promise<void>
   respondQuestion?(
-    input: Readonly<{
-      projectId: string
-      sessionId: string
-      requestId: string
-      action: 'draft' | 'confirm'
-      answers: readonly DelegatedQuestionAnswer[]
-      questionIndex?: number
-    }>
+    input: NonNullable<ElicitationResponse['delegatedQuestion']> & Readonly<{ requestId: string }>
   ): Promise<void>
   wakeMessages?(sessionId: string): Promise<void>
   rootExecutionStarted?(sessionId: string, originatingPromptId: string, executionId: string): void
@@ -308,6 +299,8 @@ const createProductionDelegatedWorkComposition = (
     if (!session.agentFrameworkId) {
       throw new Error('Delegated Work requires a durable Session framework identity.')
     }
+    // Pooled framework processes have Session receipts independent of any child Attempt.
+    await ownership.recover(key)
     const framework = await options.frameworks.forSession(session, ownership)
     if (framework.frameworkId !== session.agentFrameworkId) {
       throw new Error('Delegated Work framework composition does not match the durable Session.')
@@ -749,7 +742,9 @@ const createProductionDelegatedWorkComposition = (
         if (input.questionIndex === undefined) {
           throw new Error('Delegated question draft requires a question index.')
         }
+        if (!input.expectedDraft) throw new Error('Missing delegated question draft baseline.')
         await work.updateQuestionDraft(key, {
+          expectedDraft: input.expectedDraft,
           requestId: input.requestId,
           draftAnswers: input.answers,
           questionIndex: input.questionIndex

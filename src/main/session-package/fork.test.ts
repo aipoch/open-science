@@ -15,6 +15,7 @@ import { UploadRepository } from '../uploads/repository'
 import { createSessionPackageDesktop } from './desktop-composition'
 import { englishNativeTranslator } from '../locale/main-process-messages'
 import { createAcpHandlerWorkflows } from '../acp/handler-workflows'
+import { freshSessionAttachment } from '../acp/session-agent-target'
 import {
   resolveActiveConversationMessages,
   synchronizeActiveConversationMessages
@@ -29,6 +30,7 @@ import {
   createArtifactVersionRequest
 } from '../artifacts/provenance-test-fixtures'
 import { SessionRepository } from '../session-persistence/repository'
+import { completeRuntimeAttachmentRecovery } from '../session-persistence/runtime-attachment-recovery'
 import { SessionPackageService } from './service'
 import {
   createLinearConversationGraph,
@@ -176,6 +178,37 @@ it.each(['local', 'imported'] as const)(
     )
   }
 )
+
+it('stages fork snapshots under the swept data temp root with the host PID', async () => {
+  const { fixture } = await setup()
+  const redirected = join(fixture.storageRoot, '..', `redirected-temp-${process.pid}`)
+  const service = new SessionPackageService({
+    storageRoot: fixture.storageRoot,
+    packageTemporaryRoot: redirected,
+    getClient: async () => fixture.client
+  })
+  const dataTemp = join(fixture.storageRoot, 'session-package-temp')
+  const originalRename = fileSystem.rename
+  const snapshots: string[] = []
+  vi.spyOn(fileSystem, 'rename').mockImplementation(async (from, to) => {
+    if (String(from).includes(`${sep}open-science-package-`)) snapshots.push(String(from))
+    return originalRename(from, to)
+  })
+  try {
+    await service.fork({ projectId: 'project-1', sessionId: 'session-1' })
+    expect(snapshots).toHaveLength(1)
+    expect(snapshots[0].startsWith(dataTemp + sep)).toBe(true)
+    expect(snapshots[0].slice(dataTemp.length + 1)).toMatch(
+      new RegExp(`^open-science-package-export-${process.pid}-[A-Za-z0-9]{6}$`)
+    )
+    expect(await fileSystem.readdir(dataTemp)).toEqual([])
+    expect(await fileSystem.readdir(fixture.storageRoot)).not.toEqual(
+      expect.arrayContaining([expect.stringMatching(/^open-science-package-(?:export|forward)-/)])
+    )
+  } finally {
+    await rm(redirected, { recursive: true, force: true })
+  }
+})
 
 it('forks all branches with fresh identities, independent files, replay and no Side Chat', async () => {
   const { fixture, repository, service } = await setup()
@@ -490,6 +523,7 @@ it.each(['local', 'imported'] as const)(
           hasLiveSession: () => false,
           captureSessionBackend: () => undefined,
           resumeSession: resume,
+          resetSessionContext: vi.fn(),
           startPrompt: vi.fn(),
           getLatestUserPrompt: () => undefined,
           startContinuation: vi.fn(),
@@ -497,10 +531,16 @@ it.each(['local', 'imported'] as const)(
         },
         { create: vi.fn() } as Parameters<typeof createAcpHandlerWorkflows>[1],
         undefined,
-        archive
+        archive,
+        {
+          loadSession: (projectId, sessionId) =>
+            persistence.loadSessionForContinuation(projectId, sessionId)
+        }
       )
       await workflows.resumeSession({ sessionId: child.sessionId, cwd: fork.cwd })
-      expect(resume).toHaveBeenCalledWith(expect.objectContaining({ projectId: child.projectId }))
+      expect(resume).toHaveBeenCalledWith(
+        expect.objectContaining({ projectId: child.projectId, [freshSessionAttachment]: true })
+      )
       const messages = [
         ...fork.messages,
         {
@@ -555,7 +595,25 @@ it.each(['local', 'imported'] as const)(
         archived: false,
         expectedRevision: archived.revision!
       })
+      await persistence.mutateRuntimeSession(child, (session) =>
+        completeRuntimeAttachmentRecovery(session, {
+          sessionId: child.sessionId,
+          frameworkId: 'opencode',
+          backendId: 'opencode:target',
+          providerSessionId: 'ses_fork',
+          providerContinuityToken: 'fork-continuity',
+          contextReset: true
+        })
+      )
       await workflows.resumeSession({ sessionId: child.sessionId, cwd: fork.cwd })
+      expect(resume).toHaveBeenLastCalledWith({
+        ...child,
+        cwd: fork.cwd,
+        previousFrameworkId: 'opencode',
+        previousBackendId: 'opencode:target',
+        providerSessionId: 'ses_fork',
+        providerContinuityToken: 'fork-continuity'
+      })
       const grandchild = (await desktop.fork(child))!
       expect(await persistence.sessionProjectId(grandchild.sessionId)).toBe(child.projectId)
       const reloaded = new SessionPersistenceCoordinator(repository, files)
@@ -614,7 +672,12 @@ it.each(['local', 'imported'] as const)(
     expect((await bookmarks.list(grandchildId)).items[0].target.source).toMatchObject({
       sessionId: grandchildId.sessionId
     })
-    await bookmarks.updateNote({ ...sourceId, id: 'private-bookmark', note: 'Changed source note' })
+    await bookmarks.updateNote({
+      ...sourceId,
+      id: 'private-bookmark',
+      expectedNote: 'Private research note',
+      note: 'Changed source note'
+    })
     expect((await bookmarks.list(childId)).items[0].note).toBe('Private research note')
     const path = join(fixture.storageRoot, 'private-export.science')
     await service.exportTo(childId, path)
@@ -1129,7 +1192,13 @@ const setupImportPublication = async (
     service,
     translate: englishNativeTranslator,
     withDataRootWrite: async (work) => work(),
-    afterImport
+    afterImport,
+    onOperationChanged: (snapshot) => {
+      if (snapshot.state === 'awaiting-selection' && snapshot.importPreview)
+        queueMicrotask(() =>
+          desktop.respond({ action: 'confirm-import', operationId: snapshot.id })
+        )
+    }
   })
   const archive = join(fixture.storageRoot, 'research.science')
   await service.exportTo({ projectId: 'source', sessionId: 'source-session' }, archive)

@@ -55,7 +55,10 @@ export const createOfficePreviewElectronSurfaces = ({
       )
     ]
   const officePreviewSupervisor = new OfficePreviewSupervisor({
-    inspectResource: (request) => previewResources.inspect(getOfficeManagedPreviewRequest(request)),
+    inspectResource: (request, ownerId) =>
+      ownerId === undefined
+        ? previewResources.inspect(getOfficeManagedPreviewRequest(request))
+        : previewResources.inspect(getOfficeManagedPreviewRequest(request), ownerId),
     acquireResource: (ownerId, request, snapshot, maxBytes) =>
       previewResources.acquire(ownerId, getOfficeManagedPreviewRequest(request), {
         snapshot,

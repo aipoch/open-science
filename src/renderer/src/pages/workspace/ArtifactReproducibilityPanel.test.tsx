@@ -553,8 +553,15 @@ describe('ArtifactReproducibilityPanel', () => {
         original: { kind: 'text', text: 'original' },
         reproduced: { kind: 'text', text: '<script>reproduced</script>' }
       }))
-      const exportReproducibilityReceipt = vi.fn(async () => ({ saved: true }))
+      const saveBlobFile = vi.fn()
+      const exportReproducibilityReceipt = vi.fn(async () => ({
+        saved: false,
+        dataBase64: '',
+        suggestedName: 'result.csv',
+        mimeType: 'text/csv'
+      }))
       ;(window as unknown as { api: unknown }).api = {
+        saveBlobFile,
         artifacts: { readReproducibilityOutput, exportReproducibilityReceipt }
       }
       await act(async () =>
@@ -585,6 +592,11 @@ describe('ArtifactReproducibilityPanel', () => {
       await click('View output')
       expect(readReproducibilityOutput).toHaveBeenCalledTimes(1)
       await click('Download output')
+      expect(saveBlobFile).toHaveBeenCalledWith({
+        suggestedName: 'result.csv',
+        mimeType: 'text/csv',
+        data: new ArrayBuffer(0)
+      })
       expect(exportReproducibilityReceipt).toHaveBeenCalledWith(
         expect.objectContaining({
           projectId: localScope?.projectId ?? value.artifactVersion.projectId,
@@ -1263,6 +1275,49 @@ describe('ArtifactReproducibilityPanel', () => {
       expect(cancel).not.toHaveBeenCalled()
     }
   )
+
+  it('refreshes an owned Web check and stops polling after its owner is released', async () => {
+    vi.useFakeTimers()
+    const scope = {
+      projectId: 'project-1',
+      appSessionId: 'session-1',
+      artifactId: 'artifact-1',
+      versionId: 'version-1'
+    }
+    const initial: ArtifactReproducibilityCheckState = {
+      attemptId: 'attempt-1',
+      startedAt: new Date().toISOString(),
+      request: { ...scope, frontierId: 'original-inputs' },
+      revision: 1,
+      status: 'running',
+      phase: 'loading-evidence',
+      completedSteps: 0,
+      totalSteps: 1,
+      completedEnvironments: 0,
+      totalEnvironments: 1,
+      totalComparisons: 1,
+      comparisons: []
+    }
+    const get = vi.fn().mockResolvedValueOnce(initial).mockResolvedValue(undefined)
+    Object.defineProperty(window, 'api', {
+      configurable: true,
+      value: { artifacts: { getReproducibilityCheck: get } }
+    })
+    await act(async () =>
+      root.render(
+        <ArtifactReproducibilityPanel
+          projection={projection()}
+          executionAvailable
+          artifactVersion={scope}
+        />
+      )
+    )
+    expect(container.querySelector('[data-reproducibility-check-state="running"]')).not.toBeNull()
+    await act(async () => vi.advanceTimersByTimeAsync(1000))
+    expect(container.querySelector('[data-reproducibility-check-state="running"]')).toBeNull()
+    await act(async () => vi.advanceTimersByTimeAsync(3000))
+    expect(get).toHaveBeenCalledTimes(2)
+  })
 
   it('does not replace newer live progress with a delayed snapshot or a previous file response', async () => {
     const scope = {

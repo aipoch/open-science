@@ -32,7 +32,7 @@ import {
   getCustomProviderBaseUrlError,
   kiloModelSupportsAnonymousAccess
 } from '../../shared/provider-url-policy'
-import { labModelWireId, readLabModelCapabilities } from '../../shared/lab'
+import { TEAM_PROVIDER_TYPE, teamModelWireId, readTeamModelCapabilities } from '../../shared/team'
 import { isModelBridgeSupported } from '../../shared/provider-bridge-policy'
 import {
   reasoningProfileFromCapability,
@@ -46,14 +46,14 @@ import {
 
 import {
   buildConfiguredModelUnavailableMessage,
-  LAB_NO_COMPATIBLE_MODEL_MESSAGE
+  TEAM_NO_COMPATIBLE_MODEL_MESSAGE
 } from '../../shared/failure/messages'
 import type { ProviderView } from '../../shared/settings'
 import {
   isClaudeSubscriptionProvider,
   isCodexSubscriptionProvider,
   isProviderUsableByFramework,
-  isLabProvider,
+  isTeamProvider,
   isXaiSubscriptionProvider,
   providerEndpoints,
   requiresChatCompletionsBridge
@@ -107,7 +107,7 @@ class ProviderRuntimeProjectionOwner {
     if (isCodexSubscriptionProvider(provider.type)) return ['responses']
     if (isXaiSubscriptionProvider(provider.type))
       return ['messages', 'chat-completions', 'responses']
-    if (isLabProvider(provider.type)) {
+    if (isTeamProvider(provider.type)) {
       return providerEndpoints(provider, activeModel ?? this.resolveActiveModel(provider))
     }
     if (provider.type === 'official' && provider.vendorId) {
@@ -165,7 +165,7 @@ class ProviderRuntimeProjectionOwner {
       modelCatalogStatus: bundled ? undefined : provider.modelCatalogStatus,
       catalogParameters: provider.catalogParameters,
       ...(provider.modelProtocols ? { modelProtocols: provider.modelProtocols } : {}),
-      ...(provider.labServerUrl ? { labServerUrl: provider.labServerUrl } : {}),
+      ...(provider.teamServerUrl ? { labServerUrl: provider.teamServerUrl } : {}),
       ...(provider.modelCapabilities ? { modelCapabilities: provider.modelCapabilities } : {}),
       ...(provider.modelReasoningEfforts
         ? { modelReasoningEfforts: provider.modelReasoningEfforts }
@@ -201,16 +201,19 @@ class ProviderRuntimeProjectionOwner {
     const implicitModel =
       selection.kind !== 'required' &&
       (selection.kind !== 'configured' || !selection.requestedModel)
-    if (isLabProvider(storedProvider.type) && implicitModel && !storedProvider.model) {
+    if (isTeamProvider(storedProvider.type) && implicitModel && !storedProvider.model) {
       const model = this.availableModels(storedProvider).find(
         (candidate) =>
           isModelStreamingCompatible(framework.id, storedProvider.modelStreaming?.[candidate]) &&
           isProviderUsableByFramework(
-            { type: 'lab', apiEndpoints: providerEndpoints(storedProvider, candidate) },
+            {
+              type: TEAM_PROVIDER_TYPE,
+              apiEndpoints: providerEndpoints(storedProvider, candidate)
+            },
             framework
           )
       )
-      if (!model) throw new Error(LAB_NO_COMPATIBLE_MODEL_MESSAGE)
+      if (!model) throw new Error(TEAM_NO_COMPATIBLE_MODEL_MESSAGE)
       return this.withFramework(
         this.resolveProviderTarget(storedProvider, { kind: 'required', model }),
         framework
@@ -274,7 +277,7 @@ class ProviderRuntimeProjectionOwner {
     if (
       (storedProvider.modelCatalog && pinned && !availableModels.includes(pinned)) ||
       (storedProvider.type === 'custom' && storedProvider.localModels?.length === 0) ||
-      (storedProvider.type === 'lab' && availableModels.length === 0)
+      (storedProvider.type === TEAM_PROVIDER_TYPE && availableModels.length === 0)
     ) {
       throw new Error(
         buildConfiguredModelUnavailableMessage(pinned ?? storedProvider.name, storedProvider.name)
@@ -441,15 +444,15 @@ class ProviderRuntimeProjectionOwner {
         supportsImageInput: isVendorModelMultimodal('xai', model)
       }
     }
-    if (isLabProvider(provider.type)) {
+    if (isTeamProvider(provider.type)) {
       const model = modelOverride ?? this.resolveActiveModel(provider)
-      if (!provider.baseUrl) throw new Error('The Lab provider has no server address.')
-      const capabilities = readLabModelCapabilities(provider.modelCapabilities?.[model ?? ''])
+      if (!provider.baseUrl) throw new Error('The team provider has no server address.')
+      const capabilities = readTeamModelCapabilities(provider.modelCapabilities?.[model ?? ''])
       return {
-        type: 'lab',
+        type: TEAM_PROVIDER_TYPE,
         baseUrl: provider.baseUrl,
-        ...(provider.labServerUrl ? { labServerUrl: provider.labServerUrl } : {}),
-        ...(model ? { model: labModelWireId(model) } : {}),
+        ...(provider.teamServerUrl ? { teamServerUrl: provider.teamServerUrl } : {}),
+        ...(model ? { model: teamModelWireId(model) } : {}),
         ...(capabilities?.contextWindow !== undefined
           ? { contextWindow: capabilities.contextWindow }
           : {}),
@@ -577,11 +580,11 @@ class ProviderRuntimeProjectionOwner {
   }
 
   private providerSupportsImageInput(provider: StoredProvider, activeModel?: string): boolean {
-    if (isLabProvider(provider.type)) {
-      // Lab has a heterogeneous catalog; without a selected model there is no single image
+    if (isTeamProvider(provider.type)) {
+      // Team has a heterogeneous catalog; without a selected model there is no single image
       // capability to advertise. Do not guess from the first catalog entry.
       return activeModel
-        ? (readLabModelCapabilities(
+        ? (readTeamModelCapabilities(
             provider.modelCapabilities?.[activeModel]
           )?.inputModalities.includes('image') ?? false)
         : false
@@ -629,7 +632,7 @@ class ProviderRuntimeProjectionOwner {
         ? provider.fetchedModels
         : getOfficialVendorModelIds('xai')
     }
-    if (isLabProvider(provider.type))
+    if (isTeamProvider(provider.type))
       return provider.fetchedModels ? [...provider.fetchedModels] : []
     if (provider.type === 'official' && provider.vendorId)
       return availableOfficialModelIds(provider)

@@ -42,6 +42,38 @@ const reloadTestScope = {
 }
 
 describe('AcpTurnSkillOwner', () => {
+  it.each(['opencode', 'open-science-agent'] as const)(
+    'does not invoke preflight Skill classification for %s',
+    async (frameworkId) => {
+      const candidate = { name: 'Research', description: 'Research', path: '/skills/SKILL.md' }
+      const catalogForCodexHome = vi.fn(async () => [candidate])
+      const catalogForCodeBuddyRoot = vi.fn(async () => [candidate])
+      const selectSkills = vi.fn(async () => [candidate])
+      const owner = new AcpTurnSkillOwner({
+        requestSkillsReload: vi.fn(),
+        skills: {
+          needForceLoad: async () => [],
+          namesForIds: async () => [],
+          catalogForCodexHome,
+          catalogForCodeBuddyRoot
+        }
+      })
+      const turn = await owner.authorize({ frameworkId })
+      const prepared = await turn.prepareProvider({
+        frameworkId,
+        selectionText: 'Name the two uploaded images.',
+        promptText: 'Name the two uploaded images.',
+        codex: { home: '/skills', bridgeSkillsAvailable: true, selectSkills },
+        codebuddy: { root: '/skills', selectorAvailable: true, selectSkills }
+      })
+
+      expect(prepared.text).toBe('Name the two uploaded images.')
+      expect(catalogForCodexHome).not.toHaveBeenCalled()
+      expect(catalogForCodeBuddyRoot).not.toHaveBeenCalled()
+      expect(selectSkills).not.toHaveBeenCalled()
+    }
+  )
+
   it('leaves a tool-less CodeBuddy prompt free of Skill routing instructions', async () => {
     const owner = new AcpTurnSkillOwner({ requestSkillsReload: vi.fn() })
     const turn = await owner.authorize({ role: 'restricted-inference' })
@@ -73,6 +105,8 @@ describe('AcpTurnSkillOwner', () => {
       const handle = await owner.authorize({ specialistId: 'specialist' })
       expect(needForceLoad).toHaveBeenCalledWith(['enabled', 'disabled'])
       expect(handle.reloadDecision).toEqual({ kind: 'reload' })
+      expect(owner.backendPreparation()).toEqual({ forcedSkillIds: [] })
+      handle.beginReload()
       expect(owner.backendPreparation()).toMatchObject({ forcedSkillIds: ['disabled'] })
       const prepared = await handle.prepareProvider({
         frameworkId: 'codex',
@@ -107,6 +141,7 @@ describe('AcpTurnSkillOwner', () => {
         frameworkId: 'opencode',
         nativeSkillScope: ['mcp-genes']
       })
+      handle.beginReload()
       expect(owner.backendPreparation()).toEqual({
         forcedSkillIds: [],
         skillWhitelist: ['mcp-orphadata']
@@ -169,6 +204,7 @@ describe('AcpTurnSkillOwner', () => {
       nativeSkillScope: ['mcp-genes']
     })
     expect(first.reloadDecision.kind).toBe('reload')
+    first.beginReload()
     expect(owner.backendPreparation().skillWhitelist).toEqual(['mcp-orphadata'])
     first.close('completed')
     const next = await owner.authorize({
@@ -180,6 +216,7 @@ describe('AcpTurnSkillOwner', () => {
     next.close('completed')
     const main = await owner.authorize({ ...context, nativeSkillScope: ['mcp-orphadata'] })
     expect(main.reloadDecision.kind).toBe('reload')
+    main.beginReload()
     expect(owner.backendPreparation()).toEqual({ forcedSkillIds: [] })
     main.close('completed')
     const mainAgain = await owner.authorize({ ...context, nativeSkillScope: ['mcp-genes'] })
@@ -196,7 +233,8 @@ describe('AcpTurnSkillOwner', () => {
       requestSkillsReload
     })
     const handle = await owner.authorize({ specialistId: 'specialist' })
-    expect(owner.backendPreparation().forcedSkillIds).toEqual(['disabled'])
+    expect(handle.reloadDecision.kind).toBe('reload')
+    expect(owner.backendPreparation().forcedSkillIds).toEqual([])
 
     handle.close('failed', { reload: false })
     handle.close('reload-restored')
@@ -328,6 +366,7 @@ describe('AcpTurnSkillOwner', () => {
       selectedSkillIds: ['first']
     })
     expect(first.reloadDecision).toEqual({ kind: 'reload' })
+    first.beginReload()
     expect(owner.backendPreparation()).toEqual({ forcedSkillIds: ['first'] })
 
     const successor = await owner.authorize({
@@ -335,6 +374,7 @@ describe('AcpTurnSkillOwner', () => {
       selectedSkillIds: ['successor']
     })
     expect(successor.reloadDecision).toEqual({ kind: 'reload' })
+    successor.beginReload()
     expect(owner.backendPreparation()).toEqual({ forcedSkillIds: ['successor'] })
 
     first.close('completed')
@@ -376,6 +416,7 @@ describe('AcpTurnSkillOwner', () => {
     await vi.waitFor(() => expect(completions.has('newer')).toBe(true))
     completions.get('newer')?.(['newer'])
     const newer = await newerAuthorization
+    newer.beginReload()
     expect(owner.backendPreparation()).toMatchObject({ forcedSkillIds: ['newer'] })
 
     completions.get('older')?.(['older'])
@@ -419,6 +460,7 @@ describe('AcpTurnSkillOwner', () => {
     completions.get('first-session')?.(['first-session'])
     const first = await firstSession
     expect(first.reloadDecision).toEqual({ kind: 'reload' })
+    first.beginReload()
     expect(owner.backendPreparation()).toMatchObject({ forcedSkillIds: ['first-session'] })
   })
 
@@ -443,6 +485,7 @@ describe('AcpTurnSkillOwner', () => {
         specialistId: 'specialist-1',
         selectedSkillIds: ['disabled']
       })
+      handle.beginReload()
       expect(owner.backendPreparation()).toMatchObject({ forcedSkillIds: ['disabled'] })
       expect(owner.backendPreparation()).toMatchObject({ forcedSkillIds: ['disabled'] })
 
@@ -465,6 +508,7 @@ describe('AcpTurnSkillOwner', () => {
       specialistId: 'specialist-1',
       selectedSkillIds: ['disabled']
     })
+    handle.beginReload()
 
     const firstConnect = owner.backendPreparation()
     const reconnect = owner.backendPreparation()

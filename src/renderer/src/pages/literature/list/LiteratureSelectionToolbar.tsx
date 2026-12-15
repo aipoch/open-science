@@ -10,7 +10,7 @@ import {
 } from '@/components/ui/select'
 import { Button } from '@/components/ui/button'
 import { DropdownMenuItem, DropdownMenuSeparator } from '@/components/ui/dropdown-menu'
-import { Popover, PopoverClose, PopoverContent, PopoverTrigger } from '@/components/ui/popover'
+import { Popover, PopoverClose, PopoverPanel, PopoverTrigger } from '@/components/ui/popover'
 import type {
   LiteratureCollectionView,
   LiteratureItemView
@@ -247,9 +247,11 @@ export function LiteratureSelectionToolbar({
               <ChevronDown className="size-3.5" aria-hidden="true" />
             </Button>
           </PopoverTrigger>
-          <PopoverContent
+          <PopoverPanel
+            layout="custom"
+            aria-label={t('More actions')}
             align="end"
-            className="w-56 max-w-[calc(100vw-2rem)] space-y-1 rounded-lg border border-border bg-bg-000 p-1 text-foreground shadow-menu [&_button]:h-7 [&_button]:w-full [&_button]:justify-start [&_button]:rounded-md [&_button]:border-transparent [&_button]:bg-transparent [&_button]:px-2 [&_button]:py-1 [&_button]:shadow-none [&_button:hover]:bg-bg-200"
+            className="w-56 max-w-[calc(100vw-2rem)] space-y-1 p-1 [&_button]:h-7 [&_button]:w-full [&_button]:justify-start [&_button]:rounded-md [&_button]:border-transparent [&_button]:bg-transparent [&_button]:px-2 [&_button]:py-1 [&_button]:shadow-none [&_button:hover]:bg-bg-200"
           >
             <LiteratureHoverMenuGroup>
               <div className="flex flex-col">
@@ -403,7 +405,7 @@ export function LiteratureSelectionToolbar({
                 </div>
               )}
             </LiteratureHoverMenuGroup>
-          </PopoverContent>
+          </PopoverPanel>
         </Popover>
       </div>
     </div>

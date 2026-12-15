@@ -1,11 +1,15 @@
 // @vitest-environment jsdom
 import { act } from 'react'
 import { fireEvent, screen } from '@testing-library/react'
-import { useNotebookMemoryNoticeStore } from '@/stores/notebook-memory-notice-store'
+import {
+  presentNotebookMemoryRejection,
+  useNotebookMemoryNoticeStore
+} from '@/stores/notebook-memory-notice-store'
 import type { NotebookMemoryRejectedEvent } from '../../../../shared/notebook-memory'
 import { getByRole } from '@testing-library/dom'
 import { installWebRendererContracts } from '../../../web/api-installer'
 import { WEB_INVOKE_CHANNELS } from '../../../../shared/web-api-map.generated'
+import { WEB_CALLER_LOCATION_ATTRIBUTE } from '../../../../shared/web-caller-location'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type * as React from 'react'
@@ -13,9 +17,11 @@ import type * as React from 'react'
 import { useNavigationStore } from '@/stores/navigation-store'
 import {
   createInitialPreviewWorkbenchState,
+  createProjectFilesPreviewItem,
   PROJECT_COMPUTE_PREVIEW_ID,
   usePreviewWorkbenchStore
 } from '@/stores/preview-workbench-store'
+import { previewLeaveGuards, workbenchPreviewGuardScope } from '@/stores/preview-leave-guard'
 import { createInitialProjectState, useProjectStore } from '@/stores/project-store'
 import { createInitialSessionState, useSessionStore } from '@/stores/session-store'
 
@@ -31,6 +37,7 @@ vi.mock('@/components/ui/resizable', () => ({
 }))
 
 const memoryRuntime = vi.hoisted(() => ({ sendMessage: vi.fn() }))
+const previewFixture = vi.hoisted(() => ({ renderCompute: false }))
 
 vi.mock('@/lib/acp/useWorkspaceAgentRuntime', () => ({
   useWorkspaceAgentRuntime: () => ({
@@ -48,9 +55,25 @@ vi.mock('./ConversationPanel', () => ({
   ConversationPanel: (): React.JSX.Element => <section data-testid="conversation" />
 }))
 
-vi.mock('./PreviewPanel', () => ({
-  PreviewPanel: (): React.JSX.Element => <div data-testid="preview-panel" />
-}))
+vi.mock('./PreviewPanel', async () => {
+  const { PreviewToolContent } = await import('./previews/PreviewToolContent')
+  const { usePreviewWorkbenchStore } = await import('@/stores/preview-workbench-store')
+  return {
+    PreviewPanel: (): React.JSX.Element => {
+      const activeItem = usePreviewWorkbenchStore((state) =>
+        state.items.find((item) => item.id === state.activeItemId)
+      )
+      if (
+        previewFixture.renderCompute &&
+        activeItem?.type === 'tool' &&
+        activeItem.toolKind === 'compute'
+      ) {
+        return <PreviewToolContent item={activeItem} />
+      }
+      return <div data-testid="preview-panel" />
+    }
+  }
+})
 
 vi.mock('./SessionReproducibilityDialog', () => ({
   SessionReproducibilityDialog: ({ session }: { session?: { id: string } }) =>
@@ -69,11 +92,26 @@ vi.mock('./DeleteSessionDialog', () => ({
 
 const { WorkspacePage } = await import('./WorkspacePage')
 
+const crossProjectRefusal: NotebookMemoryRejectedEvent = {
+  projectId: 'another-project',
+  sessionId: 'affected-session',
+  source: 'agent',
+  refusalId: 'cross-project-refusal',
+  memory: {
+    status: 'pressured',
+    reason: 'linux-memory-low',
+    source: 'linux-proc',
+    executionScope: 'linux:host',
+    checkedAt: 1
+  }
+}
+
 describe('WorkspacePage Compute entry with Web capabilities', () => {
   let container: HTMLDivElement
   let root: Root
 
   beforeEach(() => {
+    previewFixture.renderCompute = false
     usePreviewWorkbenchStore.setState(createInitialPreviewWorkbenchState())
     memoryRuntime.sendMessage
       .mockReset()
@@ -156,6 +194,8 @@ describe('WorkspacePage Compute entry with Web capabilities', () => {
 
   afterEach(async () => {
     await act(async () => root.unmount())
+    previewLeaveGuards.clear()
+    document.documentElement.removeAttribute(WEB_CALLER_LOCATION_ATTRIBUTE)
     vi.restoreAllMocks()
     container.remove()
   })
@@ -221,7 +261,10 @@ describe('WorkspacePage Compute entry with Web capabilities', () => {
     if (surface === 'Electron') {
       window.api.backgroundResultDelivery = { getProjectActivity: vi.fn() } as never
     }
-    if (surface === 'Web') expect(window.api.backgroundResultDelivery).toBeUndefined()
+    if (surface === 'Web') {
+      expect(window.api.backgroundResultDelivery?.getProjectActivity).toBeUndefined()
+      expect(typeof window.api.backgroundResultDelivery?.onChanged).toBe('function')
+    }
     expect(typeof window.api.notebook.getProjectActivity).toBe('function')
     expect(typeof window.api.notebook.onChanged).toBe('function')
     expect(typeof window.api.compute.jobsList).toBe('function')
@@ -236,6 +279,93 @@ describe('WorkspacePage Compute entry with Web capabilities', () => {
     expect(compute.disabled).toBe(false)
     await act(async () => compute.click())
     expect(usePreviewWorkbenchStore.getState().activeItemId).toBe(PROJECT_COMPUTE_PREVIEW_ID)
+  })
+
+  it('opens Compute for a cross-project refusal without leaving the current workspace', async () => {
+    await renderPage()
+    await act(async () => presentNotebookMemoryRejection(crossProjectRefusal))
+    await act(async () =>
+      fireEvent.click(screen.getByRole('button', { name: 'Manage Notebook resources' }))
+    )
+
+    const workbench = usePreviewWorkbenchStore.getState()
+    expect(workbench.activeItemId).toBe(PROJECT_COMPUTE_PREVIEW_ID)
+    expect(workbench.items.find((item) => item.id === workbench.activeItemId)).toMatchObject({
+      computeResourceRequest: { projectId: 'another-project', sessionId: 'affected-session' }
+    })
+    expect(useNavigationStore.getState().activeProjectId).toBe('proj-1')
+    expect(useSessionStore.getState().selectedSessionId).toBe('sess-1')
+    expect(screen.queryByTestId('notebook-memory-notice')).toBeNull()
+    expect(memoryRuntime.sendMessage).not.toHaveBeenCalled()
+  })
+
+  it('reveals all projects in an existing Compute tab when the affected project has no entry', async () => {
+    previewFixture.renderCompute = true
+    window.api.notebook.getProjectResources = vi.fn().mockResolvedValue({
+      groups: [],
+      pendingDecisions: [],
+      releases: []
+    })
+    window.api.notebook.getProcessMonitor = vi.fn().mockResolvedValue({
+      sampledAt: 1,
+      resourceProjectIds: [],
+      instances: [],
+      processMetricsAvailable: false
+    })
+    const compute = await renderPage()
+    await act(async () => compute.click())
+    await act(async () => fireEvent.click(screen.getByRole('button', { name: 'Current project' })))
+    expect(screen.getByRole('button', { name: 'All projects', pressed: false })).toBeTruthy()
+
+    await act(async () => presentNotebookMemoryRejection(crossProjectRefusal))
+    await act(async () =>
+      fireEvent.click(screen.getByRole('button', { name: 'Manage Notebook resources' }))
+    )
+
+    expect(screen.getByRole('heading', { name: 'Local computer' })).toBeTruthy()
+    expect(screen.getByRole('button', { name: 'All projects', pressed: true })).toBeTruthy()
+    expect(screen.queryByTestId('notebook-memory-notice')).toBeNull()
+    expect(
+      usePreviewWorkbenchStore
+        .getState()
+        .items.filter((item) => item.id === PROJECT_COMPUTE_PREVIEW_ID)
+    ).toEqual([expect.objectContaining({ computeResourceRequest: undefined })])
+    await act(async () => fireEvent.click(screen.getByRole('button', { name: 'Current project' })))
+    expect(screen.getByRole('button', { name: 'Current project', pressed: true })).toBeTruthy()
+  })
+
+  it('keeps the refusal available until the preview leave guard permits opening Compute', async () => {
+    await renderPage()
+    const files = createProjectFilesPreviewItem()
+    await act(async () => usePreviewWorkbenchStore.getState().upsertAndActivateItem(files))
+    const scope = workbenchPreviewGuardScope('proj-1', files.id)!
+    let approveLeave: (() => boolean | void) | undefined
+    previewLeaveGuards.register(scope, (action) => {
+      approveLeave = action
+      return false
+    })
+    await act(async () => presentNotebookMemoryRejection(crossProjectRefusal))
+    const manage = screen.getByRole('button', { name: 'Manage Notebook resources' })
+    await act(async () => fireEvent.click(manage))
+
+    expect(approveLeave).toBeDefined()
+    expect(usePreviewWorkbenchStore.getState().activeItemId).toBe(files.id)
+    expect(screen.getByTestId('notebook-memory-notice')).toBeTruthy()
+    await act(async () => {
+      approveLeave?.()
+    })
+    expect(usePreviewWorkbenchStore.getState().activeItemId).toBe(PROJECT_COMPUTE_PREVIEW_ID)
+    expect(screen.queryByTestId('notebook-memory-notice')).toBeNull()
+  })
+
+  it('keeps remote Web Notebook resource management scoped to its current project', async () => {
+    document.documentElement.setAttribute(WEB_CALLER_LOCATION_ATTRIBUTE, 'remote')
+    await renderPage()
+    await act(async () => presentNotebookMemoryRejection(crossProjectRefusal))
+    expect(screen.getByRole('button', { name: 'Manage Notebook resources' })).toHaveProperty(
+      'disabled',
+      true
+    )
   })
 
   it.each([

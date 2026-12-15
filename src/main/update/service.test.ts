@@ -1129,26 +1129,17 @@ describe('UpdateService.download', () => {
       createHash('sha256').update(body).digest('hex')
     )
     let installerFetches = 0
-    let onFirstFetch: (() => void) | undefined
-    let errorFirstStream: (() => void) | undefined
-    const firstFetched = new Promise<void>((resolve) => (onFirstFetch = resolve))
+    const firstFetched = Promise.withResolvers<void>()
+    const deferredResponse = Promise.withResolvers<Response>()
     const fetchImpl = ((input: unknown) => {
       if (String(input).endsWith('version.json')) {
         return Promise.resolve(jsonResponse(manifestForCheck))
       }
       installerFetches += 1
       if (installerFetches === 1) {
-        // Hangs after one chunk until we explicitly error it, so the first download (and its rm) only
-        // completes when the test decides — the drain point the retry must respect.
-        const hanging = new ReadableStream({
-          start(controller) {
-            controller.enqueue(new Uint8Array([1, 2, 3]))
-            errorFirstStream = () =>
-              controller.error(new DOMException('The user aborted a request.', 'AbortError'))
-          }
-        })
-        onFirstFetch?.()
-        return Promise.resolve(installerResponse(hanging))
+        // Hold the request before headers: an aborted response body now settles immediately.
+        firstFetched.resolve()
+        return deferredResponse.promise
       }
       return Promise.resolve(installerResponse(body))
     }) as unknown as typeof fetch
@@ -1164,7 +1155,7 @@ describe('UpdateService.download', () => {
 
     await service.check()
     const first = service.download()
-    await firstFetched
+    await firstFetched.promise
     const cancelled = await service.cancel()
     expect(cancelled.state).toBe('available')
 
@@ -1174,8 +1165,8 @@ describe('UpdateService.download', () => {
     // The retry must be draining the cancelled download, not racing it: no second fetch yet.
     expect(installerFetches).toBe(1)
 
-    // Release the first download so it errors and runs its rm cleanup; only now may the retry proceed.
-    errorFirstStream?.()
+    // Deliver the adapter's deferred cancellation; the retry may proceed only after cleanup.
+    deferredResponse.reject(new DOMException('The user aborted a request.', 'AbortError'))
     const status = await retry
     expect(status.state).toBe('ready')
     expect(installerFetches).toBe(2)
@@ -1195,23 +1186,15 @@ describe('UpdateService.download', () => {
     const target = join(dir, 'installer.dmg')
     const manifestForCheck = downloadManifest(100, VALID_SHA256)
     let installerFetches = 0
-    let onFirstFetch: (() => void) | undefined
-    let errorFirstStream: (() => void) | undefined
-    const firstFetched = new Promise<void>((resolve) => (onFirstFetch = resolve))
+    const firstFetched = Promise.withResolvers<void>()
+    const deferredResponse = Promise.withResolvers<Response>()
     const fetchImpl = ((input: unknown) => {
       if (String(input).endsWith('version.json')) {
         return Promise.resolve(jsonResponse(manifestForCheck))
       }
       installerFetches += 1
-      const hanging = new ReadableStream({
-        start(controller) {
-          controller.enqueue(new Uint8Array([1, 2, 3]))
-          errorFirstStream = () =>
-            controller.error(new DOMException('The user aborted a request.', 'AbortError'))
-        }
-      })
-      onFirstFetch?.()
-      return Promise.resolve(installerResponse(hanging))
+      firstFetched.resolve()
+      return deferredResponse.promise
     }) as unknown as typeof fetch
     const service = new UpdateService({
       fetchImpl,
@@ -1225,7 +1208,7 @@ describe('UpdateService.download', () => {
 
     await service.check()
     const first = service.download()
-    await firstFetched
+    await firstFetched.promise
     expect((await service.cancel()).state).toBe('available')
 
     // Retry drains the cancelled download; cancel it again while it is still draining.
@@ -1234,7 +1217,7 @@ describe('UpdateService.download', () => {
     expect((await service.cancel()).state).toBe('available')
 
     // Let the first download settle so the retry's drain unblocks.
-    errorFirstStream?.()
+    deferredResponse.reject(new DOMException('The user aborted a request.', 'AbortError'))
     const status = await retry
     expect(status.state).toBe('available')
     // The retry must NOT have started a second (hidden) download.
@@ -1384,6 +1367,56 @@ describe('UpdateService.download', () => {
     expect(status.state).toBe('error')
     expect(existsSync(target)).toBe(false)
     expect(existsSync(`${target}.part`)).toBe(false)
+  })
+
+  it('records a started target and reclaims superseded partials recorded by an earlier session', async () => {
+    dir = await mkdtemp(join(tmpdir(), 'svc-partial-ledger-'))
+    const target = join(dir, 'installer.dmg')
+    const superseded = join(dir, 'installer-0.2.5.dmg')
+    await writeFile(`${superseded}.part`, 'stale fragment')
+    await writeFile(`${superseded}.part.meta`, '{}')
+    await writeFile(join(dir, 'unrelated.part'), 'user file')
+    const body = Buffer.from('installer-bytes')
+    const manifestForCheck = downloadManifest(
+      body.byteLength,
+      createHash('sha256').update(body).digest('hex')
+    )
+    let records = [{ targetPath: superseded, version: '0.2.5' }]
+    const writes: (typeof records)[] = []
+    const partialDownloadLedger = {
+      read: async () => [...records],
+      write: async (next: typeof records) => {
+        records = [...next]
+        writes.push(records)
+      }
+    }
+    const fetchImpl = ((input: unknown) =>
+      String(input).endsWith('version.json')
+        ? Promise.resolve(jsonResponse(manifestForCheck))
+        : Promise.resolve(installerResponse(body))) as unknown as typeof fetch
+    const service = new UpdateService({
+      fetchImpl,
+      platform: 'darwin',
+      arch: 'arm64',
+      currentVersion: '0.2.0',
+      manifestUrl: 'https://statics.aipoch.com/version.json',
+      broadcast: vi.fn(),
+      promptSavePath: () => Promise.resolve(target),
+      partialDownloadLedger
+    })
+
+    await service.check()
+    // 0.2.5 is superseded by the offered 0.3.0; only its recorded names are removed.
+    expect(existsSync(`${superseded}.part`)).toBe(false)
+    expect(existsSync(`${superseded}.part.meta`)).toBe(false)
+    expect(existsSync(join(dir, 'unrelated.part'))).toBe(true)
+    expect(records).toEqual([])
+
+    const status = await service.download()
+    expect(status.state).toBe('ready')
+    expect(writes).toContainEqual([{ targetPath: target, version: '0.3.0' }])
+    // A completed transfer has no partial left to reclaim.
+    expect(records).toEqual([])
   })
 })
 

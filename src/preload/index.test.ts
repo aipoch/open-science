@@ -190,6 +190,10 @@ type PreloadApi = {
     }) => void
     announceWindowFindReady?: () => unknown
     announceWindowFindContentReady?: () => void
+    announceWindowFindQueryReady?: (ready: { queryId: number; reexpanded?: boolean }) => void
+    onWindowFindQuery?: (listener: (query: { queryId: number; text: string }) => void) => unknown
+    refreshWindowFind?: (phase: 'reset' | 'scan') => void
+    onWindowFindRefreshDone?: (listener: (phase: 'reset' | 'scan') => void) => unknown
     onCloseActivePane: (listener: () => void) => () => void
   }
 }
@@ -290,6 +294,7 @@ describe('preload bridge — public surface inventory', () => {
       'acp.revokePermissionGrant',
       'acp.saveAsSkill',
       'acp.sendPrompt',
+      'acp.setForegroundSessions',
       'acp.setPermissionProfile',
       'acp.steerFollowUp',
       'artifacts.cancelReproducibilityCheck',
@@ -330,6 +335,10 @@ describe('preload bridge — public surface inventory', () => {
       'bookmarks.resolvePdfSource',
       'bookmarks.updateNote',
       'cancelArtifactSave',
+      'caseAttachments.close',
+      'caseAttachments.open',
+      'caseAttachments.progress',
+      'caseAttachments.read',
       'cli.getStatus',
       'cli.install',
       'cli.uninstall',
@@ -400,6 +409,7 @@ describe('preload bridge — public surface inventory', () => {
       'desktopRuntime.getState',
       'desktopRuntime.onStateChanged',
       'desktopRuntime.quit',
+      'desktopRuntime.quitAndReopen',
       'desktopRuntime.reconciled',
       'desktopRuntime.reconnect',
       'diagnostics.reportRendererFailure',
@@ -437,6 +447,7 @@ describe('preload bridge — public surface inventory', () => {
       'literature.publicationCheck',
       'literature.related',
       'literature.search',
+      'literature.searchSource',
       'literature.sources',
       'literature.studySnapshot',
       'literature.supplementAttachment',
@@ -455,10 +466,13 @@ describe('preload bridge — public surface inventory', () => {
       'localFs.reveal',
       'localFs.setGrantedRootAccess',
       'localModels.cancel',
+      'localModels.cancelTranscription',
       'localModels.getSnapshot',
       'localModels.install',
+      'localModels.prepareTranscription',
       'localModels.remove',
       'localModels.setOcrLanguages',
+      'localModels.transcribe',
       'locale.initialize',
       'locale.onChanged',
       'locale.setPreference',
@@ -540,6 +554,14 @@ describe('preload bridge — public surface inventory', () => {
       'officePreview.onState',
       'officePreview.open',
       'officePreview.reportState',
+      'packageAttachments.cancelDroppedPaths',
+      'packageAttachments.delete',
+      'packageAttachments.expandDroppedPaths',
+      'packageAttachments.list',
+      'packageAttachments.preparePreview',
+      'packageAttachments.read',
+      'packageAttachments.resourceStatus',
+      'packageAttachments.stageForChat',
       'packagePresentation.cancelTransfer',
       'packagePresentation.getState',
       'packagePresentation.onStateChanged',
@@ -825,6 +847,7 @@ describe('preload bridge — public surface inventory', () => {
       'settings.onSkillImportApprovalSettled',
       'settings.onWslSetupChanged',
       'settings.openWslTerminal',
+      'settings.organizationSkill',
       'settings.previewAgentHomeSkill',
       'settings.previewCustomServerTemplateExport',
       'settings.previewGitHubSkill',
@@ -845,6 +868,7 @@ describe('preload bridge — public surface inventory', () => {
       'settings.respondConnectorApproval',
       'settings.respondConnectorCredentialRequest',
       'settings.respondSkillImportApproval',
+      'settings.restoreCodexSubscriptionTransport',
       'settings.retryConnectorProjection',
       'settings.retryCustomServer',
       'settings.reviewNotebookPrivateDestination',
@@ -883,6 +907,7 @@ describe('preload bridge — public surface inventory', () => {
       'settings.startSkillMarketplaceBatch',
       'settings.stopSkillMarketplaceBatch',
       'settings.switchLocalShellToPowerShell',
+      'settings.teamCallPoints',
       'settings.testClassification',
       'settings.testImageModel',
       'settings.uninstallClaude',
@@ -921,6 +946,7 @@ describe('preload bridge — public surface inventory', () => {
       'specialist.exportContributionTemplate',
       'specialist.exportSpecialist',
       'specialist.getHandoffEvents',
+      'specialist.getMarketplaceDownloadProgress',
       'specialist.getMarketplaceRelease',
       'specialist.inspectGitHubMarketplaceSource',
       'specialist.installMarketplace',
@@ -946,6 +972,7 @@ describe('preload bridge — public surface inventory', () => {
       'storage.acceptMissingDataRoot',
       'storage.ackDataRootHandoffFlush',
       'storage.cancelMigrate',
+      'storage.clearNotebookCache',
       'storage.commitAndRelaunch',
       'storage.detectActive',
       'storage.discardMigratedCopy',
@@ -995,12 +1022,14 @@ describe('preload bridge — public surface inventory', () => {
       'uploads.stageLocalPath',
       'window.announceWindowFindAppearance',
       'window.announceWindowFindContentReady',
+      'window.announceWindowFindQueryReady',
       'window.announceWindowFindReady',
       'window.clearFind',
       'window.close',
       'window.closeFind',
       'window.findInPage',
       'window.isFullScreen',
+      'window.microphoneAccess',
       'window.onCloseActivePane',
       'window.onCloseConfirmDismiss',
       'window.onCloseConfirmRequest',
@@ -1011,7 +1040,11 @@ describe('preload bridge — public surface inventory', () => {
       'window.onInterfaceScaleShortcut',
       'window.onShowWindowFind',
       'window.onWindowFindAppearance',
+      'window.onWindowFindQuery',
+      'window.onWindowFindRefreshDone',
       'window.openConnectMobile',
+      'window.openMicrophoneSettings',
+      'window.refreshWindowFind',
       'window.sendCloseConfirmResponse',
       'window.setZoomFactor',
       'window.showTitleBarMenu',
@@ -1156,7 +1189,12 @@ describe('preload bridge — core renderer contract catalog', () => {
     for (const contract of requestContracts) {
       invokeMock.mockClear()
       getPathForFileMock.mockReturnValue('/data/catalog.csv')
-      const args = contract.publicPath === 'uploads.stageLocalFile' ? [localFile, {}] : []
+      const args =
+        contract.publicPath === 'uploads.stageLocalFile'
+          ? [localFile, {}]
+          : contract.publicPath === 'packageAttachments.expandDroppedPaths'
+            ? [[localFile], 'd4f45196-6602-4358-ab3d-eb258ec85bcc']
+            : []
 
       await getApiCallable(contract.publicPath)(...args)
 
@@ -1484,6 +1522,42 @@ describe('preload bridge — window find IPC channels', () => {
     api.window.announceWindowFindContentReady?.()
 
     expect(sendMock).toHaveBeenCalledWith('shortcut:window-find-content-ready')
+  })
+
+  it('forwards window find query events and readiness acks', () => {
+    const queryListener = vi.fn()
+    api.window.onWindowFindQuery?.(queryListener)
+    api.window.announceWindowFindQueryReady?.({ queryId: 7, reexpanded: true })
+
+    expect(onMock).toHaveBeenCalledWith('window:find-query', expect.any(Function))
+    expect(sendMock).toHaveBeenCalledWith('shortcut:window-find-query-ready', {
+      queryId: 7,
+      reexpanded: true
+    })
+
+    const wrappedQueryListener = onMock.mock.calls.find(
+      ([channel]) => channel === 'window:find-query'
+    )?.[1] as ((event: unknown, query: unknown) => void) | undefined
+    const payload = { queryId: 7, text: 'needle' }
+    wrappedQueryListener?.({}, payload)
+
+    expect(queryListener).toHaveBeenCalledWith(payload)
+  })
+
+  it('forwards window find highlight refresh triggers and completion notifications', () => {
+    const doneListener = vi.fn()
+    api.window.onWindowFindRefreshDone?.(doneListener)
+    api.window.refreshWindowFind?.('reset')
+
+    expect(onMock).toHaveBeenCalledWith('window:find-refresh-done', expect.any(Function))
+    expect(sendMock).toHaveBeenCalledWith('shortcut:window-find-refresh', 'reset')
+
+    const wrappedDoneListener = onMock.mock.calls.find(
+      ([channel]) => channel === 'window:find-refresh-done'
+    )?.[1] as ((event: unknown, phase: unknown) => void) | undefined
+    wrappedDoneListener?.({}, 'scan')
+
+    expect(doneListener).toHaveBeenCalledWith('scan')
   })
 
   it('forwards renderer theme changes to main as a typed appearance payload', () => {

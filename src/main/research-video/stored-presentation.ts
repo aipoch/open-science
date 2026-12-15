@@ -31,6 +31,7 @@ export const researchFilmReceiptSchema = z
     title: z.string().min(1).max(160),
     duration: z.number().positive(),
     scriptScore: z.number().int().min(0).max(9).optional(),
+    visualIssueCount: z.number().int().positive().optional(),
     sessionAppMode: z.enum(['live', 'drawn']).optional()
   })
   .strict()
@@ -102,10 +103,41 @@ export async function readResearchFilmCard(
   }
 }
 
+const filmOwner = z.object({
+  provenance: z.object({
+    projectId: z.string(),
+    sessionId: z.string(),
+    branchId: z.string().optional(),
+    mode: researchFilmModeSchema.optional()
+  })
+})
+
+async function matchesFilmOwner(
+  directory: string,
+  request: ResearchVideoPresentationRequest
+): Promise<boolean> {
+  const path = join(directory, 'session.json')
+  const stat = await lstat(path).catch(missing)
+  if (!stat?.isFile()) return false
+  try {
+    const source = filmOwner.safeParse(
+      JSON.parse(await readFileWithinLimit(path, RESEARCH_VIDEO_SOURCE_FILE_LIMIT_BYTES))
+    )
+    return (
+      source.success &&
+      researchFilmScopeKey(source.data.provenance) === researchFilmScopeKey(request)
+    )
+  } catch (error) {
+    if (error instanceof SyntaxError || error instanceof DurableJsonReadLimitError) return false
+    throw error
+  }
+}
+
 export async function readStoredResearchFilm(
   root: string,
   request: ResearchVideoPresentationRequest,
-  known?: ResearchVideoPresentation
+  known?: ResearchVideoPresentation,
+  legacyBranchId?: string
 ): Promise<ResearchVideoPresentation | undefined> {
   const base = await researchFilmDirectory(root, request)
   if (!base) return undefined
@@ -117,12 +149,18 @@ export async function readStoredResearchFilm(
       !(await hasResearchFilmOutputs(directory))
     )
       throw error
-    const { id, title, duration, scriptScore, sessionAppMode } = known
-    return { id, title, duration, scriptScore, sessionAppMode }
+    const { id, title, duration, scriptScore, sessionAppMode, visualIssueCount } = known
+    return { id, title, duration, scriptScore, sessionAppMode, visualIssueCount }
   })
   if (!receipt) return undefined
   const directory = join(base, receipt.id)
   if (!(await hasResearchFilmOutputs(directory))) return undefined
+  // The legacy directory is shared by all branches. Only the frozen source proves ownership.
+  if (
+    legacyBranchId &&
+    !(await matchesFilmOwner(directory, { ...request, branchId: legacyBranchId }))
+  )
+    return undefined
   const playerPath = join(directory, 'output', 'player.html')
   return {
     ...receipt,
@@ -142,14 +180,6 @@ export async function pruneStoredResearchFilms(
 ): Promise<void> {
   const base = await researchFilmDirectory(root, request)
   if (!base || (await readResearchFilmReceipt(base))?.id !== currentId) return
-  const owner = z.object({
-    provenance: z.object({
-      projectId: z.string(),
-      sessionId: z.string(),
-      branchId: z.string().optional(),
-      mode: researchFilmModeSchema.optional()
-    })
-  })
   for (const entry of await readdir(base, { withFileTypes: true })) {
     if (
       !entry.isDirectory() ||
@@ -162,17 +192,7 @@ export async function pruneStoredResearchFilms(
     try {
       const directory = join(base, entry.name)
       if (!(await hasResearchFilmOutputs(directory))) continue
-      const sourcePath = join(directory, 'session.json')
-      const stat = await lstat(sourcePath).catch(missing)
-      if (!stat?.isFile() || stat.isSymbolicLink()) continue
-      const source = owner.safeParse(
-        JSON.parse(await readFileWithinLimit(sourcePath, RESEARCH_VIDEO_SOURCE_FILE_LIMIT_BYTES))
-      )
-      if (
-        !source.success ||
-        researchFilmScopeKey(source.data.provenance) !== researchFilmScopeKey(request)
-      )
-        continue
+      if (!(await matchesFilmOwner(directory, request))) continue
       await withUnusedFiles(
         ['player.html', 'sources.zip'].map((name) => join(directory, 'output', name)),
         () => rm(directory, { recursive: true, force: true })
@@ -303,5 +323,36 @@ export async function deleteStoredResearchFilms(
     await rmdir(base).catch((error: NodeJS.ErrnoException) => {
       if (error.code !== 'ENOTEMPTY' && error.code !== 'ENOENT') throw error
     })
+  }
+}
+
+export type FilmFileAccess = {
+  capture<T>(work: () => Promise<T>): Promise<T>
+  retire(work: () => Promise<boolean>): Promise<boolean>
+}
+
+/** A captured export keeps its source files until the export finishes. */
+export function createFilmFileAccess(): FilmFileAccess {
+  let readers = 0
+  let retirement: Promise<boolean> | undefined
+  return {
+    async capture<T>(work: () => Promise<T>): Promise<T> {
+      readers++
+      try {
+        await retirement?.catch(() => false)
+        return await work()
+      } finally {
+        readers--
+      }
+    },
+    async retire(work: () => Promise<boolean>): Promise<boolean> {
+      if (readers || retirement) return false
+      retirement = Promise.resolve().then(work)
+      try {
+        return await retirement
+      } finally {
+        retirement = undefined
+      }
+    }
   }
 }

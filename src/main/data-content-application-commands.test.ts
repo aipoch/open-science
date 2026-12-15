@@ -372,7 +372,7 @@ const createDependencies = () => {
     projectFiles,
     projects,
     sessions,
-    orgCases: {
+    teamCases: {
       listCases: vi.fn(async () => ({
         ok: true as const,
         page: { items: [], total: 0, page: 1, page_size: 20 }
@@ -402,7 +402,7 @@ const createDependencies = () => {
     projects,
     session,
     sessions,
-    orgCases: {
+    teamCases: {
       listCases: vi.fn(async () => ({
         ok: true as const,
         page: { items: [], total: 0, page: 1, page_size: 20 }
@@ -421,6 +421,15 @@ const createDependencies = () => {
 
 type DataContentCommandKey = keyof typeof dataContentApplicationCommands
 const WRAPPED_COMMAND_KEYS = [
+  'packageAttachmentExpand',
+  'packageAttachmentCancelDrop',
+  'packageAttachmentList',
+  'packageAttachmentPreparePreview',
+  'packageAttachmentRead',
+  'packageAttachmentResourceStatus',
+  'packageAttachmentDelete',
+  'packageAttachmentStageForChat',
+
   'imageTaskStart',
   'imageTaskGet',
   'imageTaskList',
@@ -451,12 +460,16 @@ const WRAPPED_COMMAND_KEYS = [
   'sessionExportPackage',
   'sessionImportPackage',
   'sessionPackageOperation',
+  'caseAttachmentOpen',
+  'caseAttachmentRead',
+  'caseAttachmentClose',
+  'caseAttachmentProgress',
   'useCaseCatalog',
   'useCaseIntroduction',
-  'orgCasesList',
-  'orgCaseDetail',
-  'orgCaseImport',
-  'orgCaseCancelImport',
+  'teamCasesList',
+  'teamCaseDetail',
+  'teamCaseImport',
+  'teamCaseCancelImport',
   'sessionInspectDiagnostics',
   'sessionExportDiagnostics',
   'sessionCancelDiagnostics',
@@ -506,6 +519,178 @@ const dispatchCommand = (
 }
 
 describe('Data and content application commands', () => {
+  it('scopes case preview commands to local renderer leases and rejects source injection', async () => {
+    const router = createApplicationCommandRouter()
+    const deps = createDependencies()
+    const caseAttachments = {
+      open: vi.fn(async () => ({ index: null })),
+      read: vi.fn(async () => ({
+        content: 'note',
+        encoding: 'utf8' as const,
+        size: 4,
+        truncated: false
+      })),
+      close: vi.fn(async () => {}),
+      progress: vi.fn(() => null)
+    }
+    const register = vi.fn(() => ({ ownerId: -1, ownershipKey: 'lease', generation: 7 }))
+    registerDataContentApplicationCommands(router.registrar, {
+      ...deps.dependencies,
+      caseAttachments,
+      managedPreview: { ...deps.dependencies.managedPreview, register }
+    })
+    const identity = { requestId: randomUUID() }
+    const request = { ...identity, source: { kind: 'official', slug: 'example' } }
+    const read = { ...identity, attachmentId: 'att_note', expectedSha256: 'a'.repeat(64) }
+    await expect(dispatchCommand(router, 'caseAttachmentOpen', [request]).result).resolves.toEqual({
+      index: null
+    })
+    expect(caseAttachments.open).toHaveBeenCalledWith(
+      -1,
+      expect.objectContaining({ signal: expect.any(AbortSignal) }),
+      request
+    )
+    await expect(
+      dispatchCommand(router, 'caseAttachmentProgress', [identity]).result
+    ).resolves.toBeNull()
+    expect(caseAttachments.progress).toHaveBeenCalledWith(-1, identity)
+    await expect(
+      dispatchCommand(router, 'caseAttachmentRead', [read], electronCaller).result
+    ).resolves.toMatchObject({ content: 'note' })
+    expect(caseAttachments.read).toHaveBeenCalledWith(-1, read)
+    await expect(
+      dispatchCommand(router, 'caseAttachmentClose', [identity]).result
+    ).resolves.toBeUndefined()
+    expect(caseAttachments.close).toHaveBeenCalledWith(-1, identity)
+    await expect(
+      dispatchCommand(router, 'caseAttachmentOpen', [
+        {
+          ...request,
+          source: { ...request.source, url: 'https://example.test/archive' }
+        }
+      ]).result
+    ).rejects.toMatchObject({ code: 'invalid-command-arguments' })
+    await expect(
+      dispatchCommand(router, 'caseAttachmentOpen', [request], remoteCaller).result
+    ).rejects.toThrow()
+    await expect(
+      dispatchCommand(router, 'caseAttachmentRead', [read], createTaskCallerContext()).result
+    ).rejects.toThrow()
+    await expect(
+      dispatchCommand(
+        router,
+        'previewResourceAcquire',
+        [
+          {
+            source: 'caseAttachment',
+            path: `${identity.requestId}/att_note:${read.expectedSha256}`
+          }
+        ],
+        remoteCaller
+      ).result
+    ).rejects.toThrow()
+    expect(caseAttachments.open).toHaveBeenCalledOnce()
+    expect(caseAttachments.read).toHaveBeenCalledOnce()
+    expect(deps.managedPreview.acquire).not.toHaveBeenCalled()
+    router.dispose()
+  })
+
+  it('gates each package attachment command on a current human caller and the storage write guard', async () => {
+    const router = createApplicationCommandRouter()
+    const deps = createDependencies()
+    const owner = {
+      resourceStatus: vi.fn().mockResolvedValue(null),
+      list: vi.fn().mockResolvedValue([]),
+      preparePreview: vi.fn().mockResolvedValue({ status: 'file' }),
+      read: vi
+        .fn()
+        .mockResolvedValue({ content: 'attachment', encoding: 'utf8', size: 10, truncated: false }),
+      delete: vi.fn().mockResolvedValue(undefined),
+      stageForChat: vi.fn().mockResolvedValue(deps.attachment)
+    }
+    registerDataContentApplicationCommands(router.registrar, {
+      ...deps.dependencies,
+      packageAttachments: owner
+    })
+    const project = { projectId: 'project-1' }
+    const file = { ...project, sessionId: 'session-1', attachmentId: 'att_1' }
+    const removal = { ...file, expectedSha256: 'a'.repeat(64) }
+    const stage = { ...file, targetSessionId: 'session-2' }
+    const invokeAll = (
+      caller: CallerContext,
+      isCurrent: () => boolean = () => true,
+      dispatcher = router.dispatcher
+    ): Promise<PromiseSettledResult<unknown>[]> => {
+      const input = <T>(request: T): ApplicationInvocation<readonly [T]> => {
+        const source = invocation([request] as const, caller)
+        return { ...source, callerLease: { ...source.callerLease, isCurrent } }
+      }
+      return Promise.allSettled([
+        dispatcher.invoke(dataContentApplicationCommands.packageAttachmentList, input(project)),
+        dispatcher.invoke(dataContentApplicationCommands.packageAttachmentRead, input(file)),
+        dispatcher.invoke(
+          dataContentApplicationCommands.packageAttachmentPreparePreview,
+          input(removal)
+        ),
+        dispatcher.invoke(dataContentApplicationCommands.packageAttachmentDelete, input(removal)),
+        dispatcher.invoke(
+          dataContentApplicationCommands.packageAttachmentStageForChat,
+          input(stage)
+        )
+      ])
+    }
+    for (const [caller, isCurrent] of [
+      [createTaskCallerContext(), () => true],
+      [createWebCallerContext('attachment-agent', { principalKind: 'agent-session' }), () => true],
+      [
+        createWebCallerContext('revoked-human', { isAuthorizationCurrent: () => false }),
+        () => true
+      ],
+      [callerContext, () => false]
+    ] as const) {
+      expect((await invokeAll(caller, isCurrent)).map((result) => result.status)).toEqual(
+        Array(5).fill('rejected')
+      )
+    }
+    expect(deps.withDataRootWrite).not.toHaveBeenCalled()
+    Object.values(owner).forEach((operation) => expect(operation).not.toHaveBeenCalled())
+    const unavailable = createApplicationCommandRouter()
+    registerDataContentApplicationCommands(unavailable.registrar, deps.dependencies)
+    expect(
+      (await invokeAll(callerContext, () => true, unavailable.dispatcher)).map(
+        ({ status }) => status
+      )
+    ).toEqual(Array(5).fill('rejected'))
+    expect(deps.withDataRootWrite).not.toHaveBeenCalled()
+    for (let index = 0; index < 5; index++) {
+      deps.withDataRootWrite.mockRejectedValueOnce(new Error('Storage migration in progress'))
+    }
+    const guarded = await invokeAll(remoteCaller)
+    expect(guarded.map((result) => result.status)).toEqual(Array(5).fill('rejected'))
+    Object.values(owner).forEach((operation) => expect(operation).not.toHaveBeenCalled())
+    expect((await invokeAll(electronCaller)).map((result) => result.status)).toEqual(
+      Array(5).fill('fulfilled')
+    )
+    expect(deps.withDataRootWrite).toHaveBeenCalledTimes(10)
+    expect(owner.list).toHaveBeenCalledWith(project)
+    expect(owner.read).toHaveBeenCalledWith(file)
+    expect(owner.preparePreview).toHaveBeenCalledWith(removal)
+    const query = dataContentApplicationCommands.packageAttachmentResourceStatus
+    await expect(
+      router.dispatcher.invoke(query, invocation([removal], remoteCaller))
+    ).rejects.toThrow()
+    await expect(
+      router.dispatcher.invoke(query, invocation([removal], electronCaller))
+    ).resolves.toBeNull()
+    expect(owner.resourceStatus).toHaveBeenCalledWith(removal)
+    expect(owner.delete).toHaveBeenCalledWith(removal)
+    expect(owner.stageForChat).toHaveBeenCalledWith(
+      expect.objectContaining({
+        args: [stage],
+        callerContext: expect.objectContaining({ surface: 'electron', principalKind: 'human' })
+      })
+    )
+  })
   it('publishes a path-free Film card and acquires only the matching scoped player for paired callers', async () => {
     const deps = createDependencies()
     const scope = { projectId: 'p', sessionId: 's', branchId: 'b', mode: 'scene-video' } as const
@@ -516,12 +701,23 @@ describe('Data and content application commands', () => {
       playerPath: '/host/player.html',
       sourcePath: '/host/source.zip'
     }
+    const animation = {
+      animationFile: 'anims/plot.js',
+      role: 'shared',
+      completed: 2,
+      total: 5,
+      category: 'syntax'
+    }
     const status = vi.fn(async () => ({
       result: film,
+      animationFailure: { ...animation, syntaxMessage: 'Unexpected token in /host/private.js' },
       error: '/host/model.log',
       blockingSession: { projectId: 'other', sessionId: 'private' }
     }))
-    const start = vi.fn(async () => ({}))
+    const start = vi.fn(async () => ({
+      error: 'Invalid script',
+      animationFailure: { ...animation, animationFile: '/host/private.js', syntaxMessage: '' }
+    }))
     const cancel = vi.fn()
     const router = createApplicationCommandRouter()
     registerDataContentApplicationCommands(router.registrar, {
@@ -538,9 +734,19 @@ describe('Data and content application commands', () => {
       [scope],
       remoteCaller
     ).result
-    expect(card).toMatchObject({ result: { id: film.id, duration: 46 } })
+    expect(card).toMatchObject({
+      result: { id: film.id, duration: 46 },
+      animationFailure: animation
+    })
     expect(JSON.stringify(card)).not.toMatch(/\/host|private|playerPath|sourcePath/)
-    await dispatchCommand(router, 'researchVideoPresentationStart', [scope], remoteCaller).result
+    const started = await dispatchCommand(
+      router,
+      'researchVideoPresentationStart',
+      [scope],
+      remoteCaller
+    ).result
+    expect(started).not.toHaveProperty('animationFailure')
+    expect(started).toMatchObject({ error: 'Research film generation failed.' })
     expect(start).toHaveBeenCalledExactlyOnceWith(scope, 'web')
     await expect(
       dispatchCommand(
@@ -571,18 +777,18 @@ describe('Data and content application commands', () => {
     )
   })
 
-  it('routes organization case commands to orgCases for local callers and rejects remote or malformed requests', async () => {
+  it('routes organization case commands to teamCases for local callers and rejects remote or malformed requests', async () => {
     const deps = createDependencies()
     const router = createApplicationCommandRouter()
     registerDataContentApplicationCommands(router.registrar, deps.dependencies)
 
     await expect(
       router.dispatcher.invoke(
-        dataContentApplicationCommands.orgCasesList,
+        dataContentApplicationCommands.teamCasesList,
         invocation([{ q: '7Q2M9X4B', page: 1, pageSize: 20 }], electronCaller)
       )
     ).resolves.toEqual({ ok: true, page: { items: [], total: 0, page: 1, page_size: 20 } })
-    expect(deps.dependencies.orgCases.listCases).toHaveBeenCalledWith({
+    expect(deps.dependencies.teamCases.listCases).toHaveBeenCalledWith({
       q: '7Q2M9X4B',
       page: 1,
       pageSize: 20
@@ -590,62 +796,62 @@ describe('Data and content application commands', () => {
 
     await expect(
       router.dispatcher.invoke(
-        dataContentApplicationCommands.orgCasesList,
+        dataContentApplicationCommands.teamCasesList,
         invocation([{ q: '7Q2M9X4B' }], remoteCaller)
       )
     ).rejects.toThrow()
 
     await expect(
       router.dispatcher.invoke(
-        dataContentApplicationCommands.orgCasesList,
+        dataContentApplicationCommands.teamCasesList,
         invocation([{ q: '7Q2M9X4B' }], createTaskCallerContext())
       )
     ).rejects.toThrow()
 
     await expect(
       router.dispatcher.invoke(
-        dataContentApplicationCommands.orgCaseImport,
+        dataContentApplicationCommands.teamCaseImport,
         invocation(['case_1'], createTaskCallerContext())
       )
     ).rejects.toThrow()
 
     await expect(
       router.dispatcher.invoke(
-        dataContentApplicationCommands.orgCasesList,
+        dataContentApplicationCommands.teamCasesList,
         invocation([{ q: '7Q2M9X4B' }], createWebCallerContext('local-web'))
       )
     ).resolves.toEqual({ ok: true, page: { items: [], total: 0, page: 1, page_size: 20 } })
 
     await expect(
       router.dispatcher.invoke(
-        dataContentApplicationCommands.orgCaseDetail,
+        dataContentApplicationCommands.teamCaseDetail,
         invocation(['../evil'], electronCaller)
       )
     ).rejects.toThrow()
 
     await expect(
       router.dispatcher.invoke(
-        dataContentApplicationCommands.orgCaseDetail,
+        dataContentApplicationCommands.teamCaseDetail,
         invocation(['case_1'], electronCaller)
       )
     ).resolves.toEqual({ ok: false, errorCode: 'not-found' })
-    expect(deps.dependencies.orgCases.getCase).toHaveBeenCalledWith('case_1')
+    expect(deps.dependencies.teamCases.getCase).toHaveBeenCalledWith('case_1')
 
     await expect(
       router.dispatcher.invoke(
-        dataContentApplicationCommands.orgCaseImport,
+        dataContentApplicationCommands.teamCaseImport,
         invocation(['case_1'], electronCaller)
       )
     ).resolves.toEqual({ status: 'handed-off', caseId: 'case_1' })
-    expect(deps.dependencies.orgCases.importCase).toHaveBeenCalledWith('case_1')
+    expect(deps.dependencies.teamCases.importCase).toHaveBeenCalledWith('case_1')
 
     await expect(
       router.dispatcher.invoke(
-        dataContentApplicationCommands.orgCaseCancelImport,
+        dataContentApplicationCommands.teamCaseCancelImport,
         invocation(['case_1'], electronCaller)
       )
     ).resolves.toEqual({ cancelled: false })
-    expect(deps.dependencies.orgCases.cancelImport).toHaveBeenCalledWith('case_1')
+    expect(deps.dependencies.teamCases.cancelImport).toHaveBeenCalledWith('case_1')
   })
 
   it('loads bounded history pages and transports stale cursors without falling back to full reads', async () => {
@@ -795,6 +1001,14 @@ describe('Data and content application commands', () => {
         'research-video:remove',
         'research-video:cancel',
         'preview-resources:research-video-progress',
+        'packageAttachments:expand-dropped-paths',
+        'packageAttachments:cancel-dropped-paths',
+        'packageAttachments:list',
+        'packageAttachments:prepare-preview',
+        'packageAttachments:read',
+        'packageAttachments:resource-status',
+        'packageAttachments:delete',
+        'packageAttachments:stage-for-chat',
         'project-files:get-overview',
         'project-files:list-artifact-groups',
         'project-files:list-files',
@@ -828,6 +1042,10 @@ describe('Data and content application commands', () => {
         'sessions:export-package',
         'sessions:import-package',
         'sessions:package-operation',
+        'caseAttachments:open',
+        'caseAttachments:read',
+        'caseAttachments:close',
+        'caseAttachments:progress',
         'sessions:org-cases-list',
         'sessions:org-case-detail',
         'sessions:org-case-import',
@@ -2453,7 +2671,8 @@ describe('Data and content application commands', () => {
       await router.dispatcher.invoke(dataContentApplicationCommands.sessionSave, request)
       expect(deps.sessions.saveSession).toHaveBeenCalledWith(expect.anything(), expect.anything(), {
         taskRunCommit: false,
-        callerSignal: request.callerLease.signal
+        callerSignal: request.callerLease.signal,
+        callerDocument: request.callerLease
       })
     }
   )
@@ -2931,11 +3150,12 @@ describe('Data and content application commands', () => {
     await expect(
       router.dispatcher.invoke(
         dataContentApplicationCommands.sessionExportConversation,
-        invocation([
-          { projectId: 'project-1', sessionId: 'session-1', format: 'markdown' }
-        ] as const)
+        invocation(
+          [{ projectId: 'project-1', sessionId: 'session-1', format: 'markdown' }] as const,
+          remoteCaller
+        )
       )
-    ).rejects.toThrow('Channel only available from the Electron app: sessions:export-conversation')
+    ).rejects.toThrow('Channel only available from the local app: sessions:export-conversation')
     await expect(
       router.dispatcher.invoke(
         dataContentApplicationCommands.uploadStageLocalPath,

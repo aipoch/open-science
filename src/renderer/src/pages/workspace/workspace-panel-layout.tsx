@@ -1,11 +1,33 @@
+import { PaneContentHost, WorkspacePaneEmpty } from './workspace-tab-layout'
+import {
+  hasWorkspaceStrip,
+  TabPresentationContext,
+  useTabPresentation,
+  type ResolvePreviewOwner
+} from './workspace-tab-presentation'
+import { previewLeaveGuards, workbenchPreviewGuardScope } from '@/stores/preview-leave-guard'
+import {
+  useWorkspaceTabs,
+  panePreviewId,
+  otherPane,
+  type WorkspaceTabs,
+  type WorkspacePane
+} from '@/stores/workspace-tabs-store'
 import { animate } from 'motion'
 import { PanelLeft, PanelRight } from 'lucide-react'
 import { FocusScope } from '@radix-ui/react-focus-scope'
 import { useCallback, useEffect, useEffectEvent, useLayoutEffect, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
-import type { PanelImperativeHandle, PanelSize } from 'react-resizable-panels'
+import type {
+  GroupImperativeHandle,
+  PanelImperativeHandle,
+  PanelSize
+} from 'react-resizable-panels'
 
-import { ResizableHandle, ResizablePanel, ResizablePanelGroup } from '@/components/ui/resizable'
+import { ResizablePanel, ResizablePanelGroup } from '@/components/ui/resizable'
+import { VerticalResizeHandle } from '@/components/ui/vertical-resize-handle'
+import { cn } from '@/lib/utils'
+import { useWorkspaceCloseHandler } from '@/hooks/useCloseActivePaneShortcut'
 import { useMediaQuery } from '@/hooks/useMediaQuery'
 
 import { MobilePreviewSheet } from './MobilePreviewSheet'
@@ -25,30 +47,6 @@ const SIDEBAR_TOGGLE_RIGHT_INSET = 38
 const PREVIEW_PANEL_DEFAULT_SIZE = 40
 const PREVIEW_PANEL_DEFAULT_SIZE_CSS = `${PREVIEW_PANEL_DEFAULT_SIZE}%`
 const PREVIEW_PANEL_MIN_OPEN_SIZE = 30
-// Match the visible divider and its hit area to the resize library's hover/drag region.
-const WORKSPACE_RESIZE_HANDLE_CLASS_NAME =
-  'group/workspace-resize z-20 cursor-grab! hover:cursor-grab! data-[separator=active]:cursor-grabbing! after:w-5 before:[transform:translateY(var(--resize-handle-offset,0px))] before:h-12 before:max-h-full before:w-1.5 before:bg-primary hover:before:opacity-100 focus-visible:before:opacity-100 data-[separator=active]:before:opacity-100 transition-opacity duration-200 ease-out'
-// Keep pointer movement out of React state so hovering does not re-render the workspace.
-const trackResizeHandle = (event: React.PointerEvent<HTMLDivElement>): void => {
-  const handle = event.currentTarget
-  const { top, height } = handle.getBoundingClientRect()
-  // Moving top forces layout before the resize library's document hit-test. Translate the
-  // centered 48px grip instead, keeping it inside the divider without changing its geometry.
-  const maxOffset = Math.max(0, height / 2 - 24)
-  const offset = Math.min(maxOffset, Math.max(-maxOffset, event.clientY - top - height / 2))
-  const value = `${offset}px`
-  if (handle.style.getPropertyValue('--resize-handle-offset') !== value) {
-    handle.style.setProperty('--resize-handle-offset', value)
-  }
-}
-
-const captureResizeHandle = (event: React.PointerEvent<HTMLDivElement>): void => {
-  if (event.button !== 0) return
-  trackResizeHandle(event)
-  // Capture before the first move can enter an embedded preview frame.
-  event.currentTarget.setPointerCapture(event.pointerId)
-}
-
 const useNotebookOutputDragWidth = (
   separatorRef: React.RefObject<HTMLDivElement | null>,
   enabled: boolean
@@ -111,10 +109,17 @@ type PanelAnimationDirection = 'opening' | 'closing'
 type AnimatedResizablePanelOptions = {
   enabled?: boolean
   panelState: ResizablePanelState
+  fillRemainingSpace?: boolean
+  isPreview?: boolean
   defaultOpenSize: number
   minOpenSize: number
   requestVersion?: number
   onPanelStateChange: (state: ResizablePanelState) => boolean | void
+  applySize?: (
+    panel: PanelImperativeHandle,
+    percentage: number,
+    direction: PanelAnimationDirection
+  ) => void
   onPixelWidthChange?: (width: number) => void
   collapseFocusTargetRef: React.RefObject<HTMLButtonElement | null>
 }
@@ -131,9 +136,12 @@ type AnimatedResizablePanel = {
 const useAnimatedResizablePanel = ({
   enabled = true,
   panelState,
+  fillRemainingSpace = false,
+  isPreview = false,
   defaultOpenSize,
   minOpenSize,
   requestVersion = 0,
+  applySize,
   onPanelStateChange,
   onPixelWidthChange,
   collapseFocusTargetRef
@@ -146,6 +154,7 @@ const useAnimatedResizablePanel = ({
   const animationRevisionRef = useRef(0)
   const lastOpenSizeRef = useRef(defaultOpenSize)
   const hasSyncedInitialSizeRef = useRef(false)
+  const lastRequest = useRef(requestVersion)
   const [animationTarget, setAnimationTarget] = useState<number | null>(null)
 
   const animatePanelSize = useCallback(
@@ -170,7 +179,9 @@ const useAnimatedResizablePanel = ({
         // Ignore motion callbacks that outlive the panel handle they were created for.
         if (currentPanel !== panel || animationRevisionRef.current !== revision) return false
 
-        currentPanel.resize(`${Number(size.toFixed(3))}%`)
+        const percentage = Number(size.toFixed(3))
+        if (applySize) applySize(currentPanel, percentage, direction)
+        else currentPanel.resize(`${percentage}%`)
         return true
       }
 
@@ -231,26 +242,33 @@ const useAnimatedResizablePanel = ({
         })
       }
     },
-    []
+    [applySize]
   )
 
   const onResize = useCallback(
     (panelSize: PanelSize, previousPanelSize: PanelSize | undefined): void => {
+      if (!enabled) return
       onPixelWidthChange?.(panelSize.inPixels)
 
       const isNearCollapsedSize = panelSize.asPercentage <= PANEL_COLLAPSED_THRESHOLD
+      const measuredState = isNearCollapsedSize ? 'collapsed' : 'open'
       const animationDirection = animationDirectionRef.current
-      const isOpeningAnimationResize =
-        animationDirection === 'opening' &&
-        (previousPanelSize === undefined ||
-          panelSize.asPercentage >= previousPanelSize.asPercentage)
-      const isClosingAnimationResize =
-        animationDirection === 'closing' &&
-        (previousPanelSize === undefined ||
-          panelSize.asPercentage <= previousPanelSize.asPercentage)
+      const animationState = animationDirection === 'opening' ? 'open' : 'collapsed'
+      if (animationDirection && measuredState !== animationState) {
+        // Layout measurements can fluctuate during motion without a user resizing the pane.
+        const pixelDelta = panelSize.inPixels - (previousPanelSize?.inPixels ?? panelSize.inPixels)
+        const isOppositeDrag =
+          separatorRef.current?.dataset.separator === 'active' &&
+          (animationDirection === 'opening' ? pixelDelta < 0 : pixelDelta > 0)
+        if (!isOppositeDrag) return
+      }
 
-      if (isNearCollapsedSize && isOpeningAnimationResize) return
-      if (!isNearCollapsedSize && isClosingAnimationResize) return
+      // The disabled divider cannot open a collapsed preview. A late layout
+      // measurement must not reserve space or persist a spurious open request.
+      if (isPreview && !animationDirection && panelState === 'collapsed' && !isNearCollapsedSize) {
+        animatePanelSize(0, 'closing', { animate: false })
+        return
+      }
 
       if (!isNearCollapsedSize && animationDirection === null) {
         lastOpenSizeRef.current = panelSize.asPercentage
@@ -260,12 +278,24 @@ const useAnimatedResizablePanel = ({
         collapseFocusTargetRef.current?.focus()
       }
 
-      const accepted = onPanelStateChange(isNearCollapsedSize ? 'collapsed' : 'open')
+      // Publishing the initial zero measurement would schedule an empty save
+      // while the incoming project's preview snapshot is still loading.
+      if (isPreview && measuredState === panelState) return
+      const accepted = onPanelStateChange(measuredState)
       if (isNearCollapsedSize && accepted === false) {
         animatePanelSize(Math.max(lastOpenSizeRef.current, minOpenSize), 'opening')
       }
     },
-    [animatePanelSize, collapseFocusTargetRef, minOpenSize, onPanelStateChange, onPixelWidthChange]
+    [
+      animatePanelSize,
+      collapseFocusTargetRef,
+      enabled,
+      isPreview,
+      panelState,
+      minOpenSize,
+      onPanelStateChange,
+      onPixelWidthChange
+    ]
   )
 
   // Synchronize restored state on first layout without introducing an entrance animation.
@@ -273,11 +303,20 @@ const useAnimatedResizablePanel = ({
     if (!enabled) {
       animationRevisionRef.current += 1
       animationRef.current?.stop()
-      if (animationFrameRef.current !== null) window.cancelAnimationFrame(animationFrameRef.current)
+      animationRef.current = null
+      if (animationFrameRef.current !== null) {
+        window.cancelAnimationFrame(animationFrameRef.current)
+        animationFrameRef.current = null
+      }
       animationDirectionRef.current = null
+      // A remounted panel may restore the layout from before the animation finished.
+      hasSyncedInitialSizeRef.current = false
       return
     }
-    const shouldAnimate = hasSyncedInitialSizeRef.current
+    const shouldAnimate =
+      hasSyncedInitialSizeRef.current &&
+      (!isPreview || panelState === 'collapsed' || requestVersion !== lastRequest.current)
+    lastRequest.current = requestVersion
     hasSyncedInitialSizeRef.current = true
 
     if (panelState === 'collapsed') {
@@ -285,10 +324,21 @@ const useAnimatedResizablePanel = ({
       return
     }
 
+    // The side panels own the initial split. Resizing the center here would reopen
+    // a collapsed preview or overwrite its restored size.
+    if (fillRemainingSpace && !shouldAnimate) return
     animatePanelSize(Math.max(lastOpenSizeRef.current, minOpenSize), 'opening', {
       animate: shouldAnimate
     })
-  }, [animatePanelSize, enabled, minOpenSize, panelState, requestVersion])
+  }, [
+    animatePanelSize,
+    enabled,
+    fillRemainingSpace,
+    isPreview,
+    minOpenSize,
+    panelState,
+    requestVersion
+  ])
 
   useEffect(
     () => () => {
@@ -311,6 +361,7 @@ const useAnimatedResizablePanel = ({
 }
 
 type WorkspacePanelLayout = {
+  groupRef: React.RefObject<GroupImperativeHandle | null>
   isMobile: boolean
   mobileSidebar: {
     isOpen: boolean
@@ -324,7 +375,7 @@ type WorkspacePanelLayout = {
     // Shared between the sidebar header toggle (expanded) and the floating fallback (collapsed);
     // exactly one of them is mounted at a time, so React hands the ref over automatically.
     toggleRef: React.RefObject<HTMLButtonElement | null>
-    toggleButton: React.ReactNode
+    renderToggle: (inStrip: boolean) => React.ReactNode
   }
   preview: AnimatedResizablePanel & {
     state: ResizablePanelState
@@ -403,7 +454,39 @@ const useWorkspacePanelLayout = (
     if (toggle) toggle.style.left = `${Math.max(0, panelWidth - SIDEBAR_TOGGLE_RIGHT_INSET)}px`
   }, [])
 
+  const groupRef = useRef<GroupImperativeHandle | null>(null)
+  const sidebarSpaceInPreview = useRef(false)
+  const resizeSidebar = useCallback(
+    (panel: PanelImperativeHandle, percentage: number, direction: PanelAnimationDirection) => {
+      const group = groupRef.current
+      const layout = group?.getLayout()
+      const conversationSize = layout?.['main-content']
+      if (group && layout && conversationSize !== undefined) {
+        const conversationClosed = conversationSize === 0
+        if (direction === 'closing') sidebarSpaceInPreview.current = conversationClosed
+        const nextPreviewSize = Number((100 - conversationSize - percentage).toFixed(3))
+        // Let the preview give back the sidebar's space even if the conversation has reopened.
+        if (
+          conversationClosed ||
+          (sidebarSpaceInPreview.current &&
+            layout['right-panel-resizable'] > 0 &&
+            nextPreviewSize >= PREVIEW_PANEL_MIN_OPEN_SIZE)
+        ) {
+          group.setLayout({
+            ...layout,
+            'left-panel': percentage,
+            'right-panel-resizable': nextPreviewSize
+          })
+          return
+        }
+      }
+      panel.resize(`${percentage}%`)
+    },
+    []
+  )
   const sidebar = useAnimatedResizablePanel({
+    enabled: !isMobile,
+    applySize: resizeSidebar,
     panelState: sidebarState,
     requestVersion: sidebarOpenRequest,
     defaultOpenSize: SIDEBAR_PANEL_DEFAULT_SIZE,
@@ -417,6 +500,7 @@ const useWorkspacePanelLayout = (
     previewPort.state === 'collapsed' ? PANEL_COLLAPSED_SIZE_CSS : PREVIEW_PANEL_DEFAULT_SIZE_CSS
   )
   const preview = useAnimatedResizablePanel({
+    isPreview: true,
     enabled: !isMobile,
     panelState: previewPort.state,
     defaultOpenSize: PREVIEW_PANEL_DEFAULT_SIZE,
@@ -478,15 +562,12 @@ const useWorkspacePanelLayout = (
     if (returnFocus?.isConnected && !returnFocus.closest('[inert]')) returnFocus.focus()
   }, [isMobile, isMobileSidebarOpen, mobileSidebarDialogRef])
 
-  // Drag-to-collapse emits its final zero-width resize while the header toggle still holds the
-  // ref, so the freshly mounted floating fallback reapplies the tracked width on collapse.
-  useLayoutEffect(() => {
-    if (sidebarState !== 'collapsed') return
-    const panelWidth = sidebarPixelWidthRef.current
-    if (panelWidth === null) return
-    const toggle = sidebarToggleRef.current
-    if (toggle) toggle.style.left = `${Math.max(0, panelWidth - SIDEBAR_TOGGLE_RIGHT_INSET)}px`
-  }, [sidebarState])
+  const attachFloatingToggle = useCallback((button: HTMLButtonElement | null): void => {
+    sidebarToggleRef.current = button
+    const width = sidebarPixelWidthRef.current
+    if (button && width !== null)
+      button.style.left = `${Math.max(0, width - SIDEBAR_TOGGLE_RIGHT_INSET)}px`
+  }, [])
 
   // Each toggle handoff (header instance ↔ floating fallback) unmounts the previously focused
   // button, dropping focus to <body>. Restore it on the surviving instance unless focus
@@ -548,6 +629,7 @@ const useWorkspacePanelLayout = (
   }, [isMobile, mobileSidebarDialogRef, toggleMobileSidebar, toggleSidebar])
 
   return {
+    groupRef,
     isMobile,
     mobileSidebar: {
       isOpen: isMobileSidebarOpen,
@@ -560,15 +642,19 @@ const useWorkspacePanelLayout = (
       defaultSize: SIDEBAR_PANEL_DEFAULT_SIZE_CSS,
       toggle: toggleSidebar,
       toggleRef: sidebarToggleRef,
-      toggleButton: (
+      renderToggle: (inStrip) => (
         <button
-          ref={sidebarToggleRef}
+          ref={inStrip ? sidebarToggleRef : attachFloatingToggle}
           type="button"
           data-testid="workspace-sidebar-toggle"
-          className="absolute top-0 z-40 flex size-7 shrink-0 cursor-pointer items-center justify-center rounded-lg bg-transparent text-action-panel-toggle shadow-none hover:bg-surface-control-hover"
-          style={{
-            left: `calc(${SIDEBAR_PANEL_DEFAULT_SIZE_CSS} - ${SIDEBAR_TOGGLE_RIGHT_INSET}px)`
-          }}
+          className={`flex size-7 shrink-0 cursor-pointer items-center justify-center rounded-lg bg-transparent text-action-panel-toggle shadow-none hover:bg-surface-control-hover ${inStrip ? 'mr-1' : 'absolute top-0 z-40'}`}
+          style={
+            inStrip
+              ? undefined
+              : {
+                  left: `calc(${SIDEBAR_PANEL_DEFAULT_SIZE_CSS} - ${SIDEBAR_TOGGLE_RIGHT_INSET}px)`
+                }
+          }
           aria-label={
             sidebarState === 'collapsed' ? t('Expand sidebar panel') : t('Collapse sidebar panel')
           }
@@ -622,12 +708,18 @@ const useWorkspacePanelLayout = (
 }
 
 type WorkspacePanelLayoutProps = {
+  projectId: string
+  tabs: WorkspaceTabs
+  primaryPane: WorkspacePane
+  secondaryConversation?: React.ReactNode
   sidebarOpenRequest?: number
   hasPreviewItems: boolean
+  hasDraftContent?: boolean
   isPreviewPresentationActive?: boolean
   restoredPlanResponder?: RestoredPlanResponder
   previewAnnotations?: PreviewInteractionPort
   onPdfContextError?: (message: string | null) => void
+  resolvePreviewOwner?: ResolvePreviewOwner
   preview: PreviewPanelLayoutPort
   renderDesktopSidebar: (options: {
     sidebarToggle: {
@@ -647,14 +739,27 @@ type WorkspacePanelLayoutProps = {
   }) => React.ReactNode
 }
 
+function paneForTarget(target: EventTarget | null): WorkspacePane | undefined {
+  if (!(target instanceof Element)) return undefined
+  const panel = target.closest('#main-content, #right-panel-resizable')
+  if (!panel) return undefined
+  return panel.id === 'main-content' ? 'conversation' : 'preview'
+}
+
 // Adapts the controller to the desktop split view and mobile drawer/sheet without owning page data.
 const WorkspacePanelLayout = ({
+  projectId,
+  tabs,
+  primaryPane,
+  secondaryConversation,
   sidebarOpenRequest,
   hasPreviewItems,
+  hasDraftContent = false,
   isPreviewPresentationActive = true,
   restoredPlanResponder,
   previewAnnotations,
   onPdfContextError,
+  resolvePreviewOwner,
   preview: previewPort,
   renderDesktopSidebar,
   renderMobileSidebar,
@@ -662,16 +767,174 @@ const WorkspacePanelLayout = ({
 }: WorkspacePanelLayoutProps): React.JSX.Element => {
   const { t } = useTranslation()
   const mobileSidebarDialogRef = useRef<HTMLDivElement | null>(null)
-  const { isMobile, mobileSidebar, sidebar, preview } = useWorkspacePanelLayout(
+  const { groupRef, isMobile, mobileSidebar, sidebar, preview } = useWorkspacePanelLayout(
     previewPort,
     mobileSidebarDialogRef,
     sidebarOpenRequest
   )
 
-  useNotebookOutputDragWidth(preview.separatorRef, !isMobile && preview.state === 'open')
+  const [leftStrip, setLeftStrip] = useState<HTMLDivElement | null>(null)
+  const [rightStrip, setRightStrip] = useState<HTMLDivElement | null>(null)
+  const [leftBody, setLeftBody] = useState<HTMLDivElement | null>(null)
+  const [rightBody, setRightBody] = useState<HTMLDivElement | null>(null)
+  const slots = {
+    conversation: { strip: leftStrip, body: leftBody },
+    preview: { strip: rightStrip, body: rightBody }
+  }
+  const presentation = useTabPresentation(projectId, tabs, slots, resolvePreviewOwner)
+  const collapsed = !isMobile && tabs.conversationCollapsed && preview.state === 'open'
+  const bothCollapsed = collapsed && sidebar.state === 'collapsed'
+  const previewDividerDisabled = collapsed || preview.state === 'collapsed'
+  const sidebarToggleInStrip =
+    !isMobile &&
+    !collapsed &&
+    sidebar.state === 'collapsed' &&
+    hasWorkspaceStrip(tabs, 'conversation', presentation.dragged)
+  const restoreRef = useRef<HTMLButtonElement | null>(null)
+  const setConversationState = useCallback(
+    (state: ResizablePanelState) => {
+      if (state === 'collapsed' && preview.state === 'collapsed') return false
+      const scope =
+        state === 'collapsed'
+          ? workbenchPreviewGuardScope(projectId, panePreviewId(projectId, 'conversation'))
+          : undefined
+      return previewLeaveGuards.request(scope, () => {
+        useWorkspaceTabs
+          .getState()
+          .update(projectId, (layout) =>
+            layout.conversationCollapsed === (state === 'collapsed')
+              ? layout
+              : { ...layout, conversationCollapsed: state === 'collapsed' }
+          )
+        return true
+      })
+    },
+    [projectId, preview.state]
+  )
+  // Portal events bubble through the React owner, which can be in the other
+  // pane. Track the actual DOM destination, including non-focusable message text.
+  const lastPane = useRef<WorkspacePane | undefined>(undefined)
+  useLayoutEffect(() => {
+    lastPane.current = undefined
+    if (isMobile) return
+    const rememberPane = (event: Event): void => {
+      const pane = paneForTarget(event.target)
+      if (pane) lastPane.current = pane
+    }
+    document.addEventListener('pointerdown', rememberPane, true)
+    document.addEventListener('focusin', rememberPane, true)
+    return () => {
+      document.removeEventListener('pointerdown', rememberPane, true)
+      document.removeEventListener('focusin', rememberPane, true)
+    }
+  }, [isMobile, projectId])
+
+  useWorkspaceCloseHandler(
+    isMobile
+      ? undefined
+      : () => {
+          const focusedFrame = document.activeElement?.matches('iframe, webview')
+            ? paneForTarget(document.activeElement)
+            : undefined
+          const pane = collapsed
+            ? 'preview'
+            : preview.state === 'collapsed'
+              ? 'conversation'
+              : (focusedFrame ?? lastPane.current ?? 'preview')
+          const key = tabs[pane].active
+          if (!key) {
+            if (pane === 'preview') preview.collapse()
+            else setConversationState('collapsed')
+            return true
+          }
+          if (
+            preview.state === 'collapsed' &&
+            key.startsWith('draft:') &&
+            tabs.conversation.tabs.length === 1
+          ) {
+            // Keep unsent content accessible. Only a blank start surface may close the window.
+            return hasDraftContent
+          }
+          presentation.close(key)
+          // A declined dirty-file guard must consume the shortcut too.
+          return true
+        }
+  )
+  const conversation = useAnimatedResizablePanel({
+    enabled: !isMobile,
+    panelState: collapsed ? 'collapsed' : 'open',
+    fillRemainingSpace: true,
+    defaultOpenSize: 44,
+    minOpenSize: 30,
+    onPanelStateChange: setConversationState,
+    collapseFocusTargetRef: restoreRef
+  })
+  const conversationNode = renderConversation({
+    isPreviewPanelCollapsed: preview.state === 'collapsed',
+    togglePreviewPanel: preview.toggle,
+    openMobileSidebar: mobileSidebar.open
+  })
+  const focusSidebarAfterRestore = useRef(false)
+  useLayoutEffect(() => {
+    if (collapsed || !focusSidebarAfterRestore.current) return
+    focusSidebarAfterRestore.current = false
+    sidebar.toggleRef.current?.focus({ preventScroll: true })
+  }, [collapsed, sidebar.toggleRef])
+  const restoreConversation = collapsed && (
+    <button
+      type="button"
+      ref={restoreRef}
+      className={cn(
+        'mr-1 grid size-7 shrink-0 place-items-center rounded-md text-text-300 hover:bg-bg-200',
+        bothCollapsed && 'ml-[10px]'
+      )}
+      aria-label={t('Expand conversation panel')}
+      aria-controls="main-content"
+      aria-expanded={false}
+      title={t('Expand conversation panel')}
+      onClick={() => {
+        focusSidebarAfterRestore.current = bothCollapsed
+        setConversationState('open')
+      }}
+    >
+      <PanelLeft className="size-4" />
+    </button>
+  )
+  const isEmptyPane = (pane: WorkspacePane): boolean =>
+    tabs[pane].tabs.length === 0 && tabs[otherPane(pane)].tabs.length > 0
+  const tabSlots = (pane: WorkspacePane): React.JSX.Element => {
+    const isPreview = pane === 'preview'
+    const empty = isEmptyPane(pane)
+    const leadingControl = isPreview
+      ? restoreConversation
+      : sidebarToggleInStrip && sidebar.renderToggle(true)
+    const overlay =
+      !(isPreview && collapsed) &&
+      (empty || (tabs[pane].tabs.length === 1 && !tabs[pane].active?.startsWith('preview:')))
+    return (
+      <div
+        id={isPreview ? 'right-panel' : undefined}
+        className="relative flex h-full min-h-0 flex-col"
+      >
+        <div
+          data-testid={isPreview ? 'preview-panel-top-bar' : undefined}
+          className={`flex min-w-0 shrink-0 items-start pr-12 ${leadingControl ? 'pl-1' : 'pl-2'} ${overlay ? 'absolute inset-x-0 top-0 z-10 bg-bg-10' : ''}`}
+        >
+          {leadingControl}
+          <div className="flex min-w-0 flex-1" ref={isPreview ? setRightStrip : setLeftStrip} />
+        </div>
+        <div className="min-h-0 flex-1" ref={isPreview ? setRightBody : setLeftBody}>
+          {empty && (isPreview ? preview.state === 'open' : !collapsed) && (
+            <WorkspacePaneEmpty pane={pane} />
+          )}
+        </div>
+      </div>
+    )
+  }
+  useNotebookOutputDragWidth(preview.separatorRef, !isMobile && !previewDividerDisabled)
 
   return (
-    <>
+    <TabPresentationContext.Provider value={isMobile ? null : presentation}>
       <div className="relative flex h-full min-w-0">
         {mobileSidebar.isOpen ? (
           <button
@@ -705,11 +968,19 @@ const WorkspacePanelLayout = ({
           </FocusScope>
         ) : null}
         <ResizablePanelGroup
+          groupRef={groupRef}
           orientation="horizontal"
           resizeTargetMinimumSize={{ coarse: 20, fine: 20 }}
           aria-hidden={isMobile && mobileSidebar.isOpen ? true : undefined}
           inert={isMobile && mobileSidebar.isOpen ? true : undefined}
-          className={`has-[>[data-separator=active]]:cursor-grabbing! [&:has(>[data-separator=active])_[data-resize-cursor]]:cursor-grabbing! ${isMobile ? 'min-w-0 flex-1' : '-mr-[10px] min-w-0 flex-1'}`}
+          disabled={bothCollapsed}
+          className={cn(
+            'min-w-0 flex-1 has-[>[data-separator=active]]:cursor-grabbing! [&:has(>[data-separator=active])_[data-resize-cursor]]:cursor-grabbing!',
+            !isMobile && '-mr-[10px]',
+            // The layout library sorts panels by offset on re-registration. Keep the two
+            // 1px separators in flow and offset them to preserve the full-width preview.
+            bothCollapsed && '-ml-[12px] [&>[data-separator]]:invisible'
+          )}
         >
           {!isMobile ? (
             <>
@@ -730,55 +1001,52 @@ const WorkspacePanelLayout = ({
                 })}
               </ResizablePanel>
 
-              <ResizableHandle
+              <VerticalResizeHandle
                 elementRef={sidebar.separatorRef}
-                onPointerMove={trackResizeHandle}
-                onPointerDown={captureResizeHandle}
-                onPointerLeave={(event) =>
-                  event.currentTarget.style.removeProperty('--resize-handle-offset')
-                }
                 aria-label={t('Resize left panel')}
                 disabled={sidebar.state === 'collapsed'}
-                aria-hidden={sidebar.state === 'collapsed'}
-                className={`${WORKSPACE_RESIZE_HANDLE_CLASS_NAME} ${
-                  sidebar.state === 'collapsed' ? 'pointer-events-none opacity-0' : 'opacity-100'
-                }`}
-              >
-                <span
-                  aria-hidden="true"
-                  className="pointer-events-none absolute inset-y-0 left-1/2 w-px -translate-x-1/2 bg-text-200 opacity-0 group-hover/workspace-resize:opacity-100 group-focus-visible/workspace-resize:opacity-100 group-data-[separator=active]/workspace-resize:opacity-100"
-                />
-              </ResizableHandle>
+                showDivider={false}
+              />
             </>
           ) : null}
 
-          {renderConversation({
-            isPreviewPanelCollapsed: preview.state === 'collapsed',
-            togglePreviewPanel: preview.toggle,
-            openMobileSidebar: mobileSidebar.open
-          })}
-
+          <ResizablePanel
+            id="main-content"
+            panelRef={conversation.panelRef}
+            defaultSize={isMobile ? '100%' : undefined}
+            minSize={isMobile ? '30%' : conversation.minSize}
+            collapsible={!isMobile && preview.state === 'open'}
+            collapsedSize="0%"
+            onResize={(size, _id, previous) => {
+              if (!isMobile) conversation.onResize(size, previous)
+            }}
+          >
+            {isMobile ? (
+              <div className="h-full" ref={setLeftBody} />
+            ) : (
+              <div className="relative h-full">
+                {tabSlots('conversation')}
+                {preview.state === 'open' && (
+                  <button
+                    type="button"
+                    className="absolute top-0 right-1 z-10 grid size-7 place-items-center rounded-md text-text-300 hover:bg-bg-200"
+                    onClick={() => setConversationState('collapsed')}
+                    aria-label={t('Collapse conversation panel')}
+                    title={t('Collapse conversation panel')}
+                  >
+                    <PanelLeft className="size-4" />
+                  </button>
+                )}
+              </div>
+            )}
+          </ResizablePanel>
           {!isMobile ? (
             <>
-              <ResizableHandle
+              <VerticalResizeHandle
                 elementRef={preview.separatorRef}
-                onPointerMove={trackResizeHandle}
-                onPointerDown={captureResizeHandle}
-                onPointerLeave={(event) =>
-                  event.currentTarget.style.removeProperty('--resize-handle-offset')
-                }
                 aria-label={t('Resize right panel')}
-                disabled={preview.state === 'collapsed'}
-                aria-hidden={preview.state === 'collapsed'}
-                className={`${WORKSPACE_RESIZE_HANDLE_CLASS_NAME} bg-border shadow-[1px_0_3px_rgba(30,28,24,0.08)] ${
-                  preview.state === 'collapsed' ? 'pointer-events-none opacity-0' : 'opacity-100'
-                }`}
-              >
-                <span
-                  aria-hidden="true"
-                  className="pointer-events-none absolute inset-y-0 left-1/2 w-px -translate-x-1/2 bg-text-200 opacity-0 group-hover/workspace-resize:opacity-100 group-focus-visible/workspace-resize:opacity-100 group-data-[separator=active]/workspace-resize:opacity-100"
-                />
-              </ResizableHandle>
+                disabled={previewDividerDisabled}
+              />
             </>
           ) : null}
           <PreviewPanel
@@ -791,20 +1059,42 @@ const WorkspacePanelLayout = ({
             {...previewAnnotations}
             onPdfContextError={onPdfContextError}
           >
-            <MobilePreviewSheet
-              isMobile={isMobile}
-              open={isPreviewPresentationActive && preview.state === 'open'}
-              onClose={preview.collapse}
-              restoredPlanResponder={restoredPlanResponder}
-              {...previewAnnotations}
-              onPdfContextError={onPdfContextError}
-            />
+            {!isMobile && tabSlots('preview')}
+            {/* Desktop tabs and bodies are portaled into the pane slots above. */}
+            <div className={isMobile ? 'h-full' : 'hidden'}>
+              <MobilePreviewSheet
+                isMobile={isMobile}
+                open={isPreviewPresentationActive && preview.state === 'open'}
+                onClose={preview.collapse}
+                restoredPlanResponder={restoredPlanResponder}
+                {...previewAnnotations}
+                onPdfContextError={onPdfContextError}
+              />
+            </div>
           </PreviewPanel>
         </ResizablePanelGroup>
-        {!isMobile && hasPreviewItems ? preview.toggleButton : null}
-        {!isMobile && sidebar.state === 'collapsed' ? sidebar.toggleButton : null}
+        <PaneContentHost
+          target={slots[primaryPane].body}
+          active={
+            isMobile ||
+            (!isEmptyPane(primaryPane) && !tabs[primaryPane].active?.startsWith('preview:'))
+          }
+        >
+          {conversationNode}
+        </PaneContentHost>
+        {!isMobile && secondaryConversation && (
+          <PaneContentHost target={rightBody} active={!tabs.preview.active?.startsWith('preview:')}>
+            {secondaryConversation}
+          </PaneContentHost>
+        )}
+        {!isMobile && !collapsed && (hasPreviewItems || tabs.previewEmptiedByMove)
+          ? preview.toggleButton
+          : null}
+        {!isMobile && !collapsed && sidebar.state === 'collapsed' && !sidebarToggleInStrip
+          ? sidebar.renderToggle(false)
+          : null}
       </div>
-    </>
+    </TabPresentationContext.Provider>
   )
 }
 

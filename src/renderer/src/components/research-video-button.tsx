@@ -11,6 +11,7 @@ import {
   RESEARCH_FILM_BUSY_MESSAGE,
   RESEARCH_FILM_SCENE_REQUIRED,
   RESEARCH_FILM_MODEL_TIMEOUT_MESSAGE,
+  RESEARCH_FILM_OUTPUT_LIMIT_MESSAGE,
   researchVideoFilename
 } from '../../../shared/research-video-presentation'
 import { dialogBodyClassName, dialogFooterClassName } from './ui/dialog-chrome'
@@ -30,7 +31,8 @@ import {
   MessageSquare,
   Terminal,
   FileCheck2,
-  Box
+  Box,
+  Copy
 } from 'lucide-react'
 import { Trans, useTranslation } from 'react-i18next'
 import { Button } from './ui/button'
@@ -38,6 +40,10 @@ import { ErrorNotice } from './error-notice'
 import { DownloadProgressLine } from './DownloadProgressLine'
 import { ResearchVideoProgressLine } from './research-video-progress'
 import { assertResearchVideoPlayerSize } from '@aipoch/research-film/contracts'
+import {
+  RESEARCH_FILM_CHINESE_CAPTION_REQUIRED,
+  RESEARCH_FILM_ENGLISH_NARRATION_REQUIRED
+} from '@aipoch/research-film/contracts'
 import { localModelDownloadProgress, type LocalModelSnapshot } from '../../../shared/local-models'
 import type {
   FilmClientResult as ResearchVideoPresentation,
@@ -53,6 +59,12 @@ import { usePreviewWorkbenchStore } from '@/stores/preview-workbench-store'
 import { researchFilmReadyNotificationId } from '../../../shared/notifications'
 import { useNotificationInboxStore } from '@/stores/notification-inbox-store'
 import { runNotificationTask } from './notification-safety'
+import {
+  copyMessageToClipboard,
+  messageClipboardHtml
+} from '@/pages/workspace/composer/message-clipboard'
+import { docToText } from '@/pages/workspace/composer/composer-doc'
+import type { MessagePart } from '../../../shared/session-persistence'
 
 export type ResearchVideoTriggerState = { label: string; disabledReason?: string }
 
@@ -110,12 +122,74 @@ function readFilmStatus(
   return bounded
 }
 
+function SceneSkillPrompt({ projectId }: { projectId: string }): React.JSX.Element {
+  const { t } = useTranslation()
+  const [status, setStatus] = useState<'idle' | 'copied' | 'failed'>('idle')
+  const parts: MessagePart[] = [
+    { type: 'skill', id: '3d-assets', name: '3D Assets' },
+    {
+      type: 'text',
+      text:
+        ' ' + t('Create a film-ready scene from this conversation and publish it as an artifact.')
+    }
+  ]
+  const text = docToText({ nodes: parts })
+  return (
+    <div className="space-y-2">
+      <p>{t('Send this in the conversation, then return once the scene is ready.')}</p>
+      <p
+        className="select-all rounded-md bg-muted px-3 py-2"
+        onCopy={(event) => {
+          const selection = event.currentTarget.ownerDocument.getSelection()
+          if (
+            !selection ||
+            selection.rangeCount !== 1 ||
+            selection.toString() !== text ||
+            !event.currentTarget.contains(selection.getRangeAt(0).commonAncestorContainer)
+          )
+            return
+          const html = messageClipboardHtml(text, parts, projectId)
+          if (!html) return
+          event.clipboardData.setData('text/plain', text)
+          event.clipboardData.setData('text/html', html)
+          event.preventDefault()
+        }}
+      >
+        {text}
+      </p>
+      <Button
+        type="button"
+        variant="ghost"
+        size="sm"
+        onClick={async () => {
+          try {
+            await copyMessageToClipboard(text, parts, projectId)
+            setStatus('copied')
+          } catch {
+            setStatus('failed')
+          }
+        }}
+      >
+        <Copy aria-hidden="true" />
+        <span className="button-feedback" key={status}>
+          {status === 'copied' ? t('Copied') : t('Copy prompt')}
+        </span>
+      </Button>
+      {status === 'failed' && (
+        <p role="status">{t('Could not copy the draft. Select the text and copy it manually.')}</p>
+      )}
+    </div>
+  )
+}
+
 function FilmErrorNotice({
   summary,
-  detail
+  detail,
+  hint
 }: {
   summary: string
   detail: string
+  hint?: string
 }): React.JSX.Element {
   const { t } = useTranslation()
   const [copyStatus, setCopyStatus] = useState<'idle' | 'copied' | 'failed'>('idle')
@@ -126,6 +200,7 @@ function FilmErrorNotice({
         tone="amber"
         role="alert"
         title={summary}
+        description={hint}
         diagnosticsLabel={t('Details')}
         errorCode={detail}
         className="[&_pre]:max-h-40 [&_pre]:overflow-auto [&_pre]:overscroll-contain [&_pre]:select-text"
@@ -327,6 +402,9 @@ function ResearchVideoModeButton({
 
   const [open, setOpen] = useState(Boolean(onDismiss))
   const request = filmRequest(projectId, sessionId, viewedBranchId, mode)
+  const readinessScope = JSON.stringify([viewedBranchId, mode])
+  const [checkedReadiness, setCheckedReadiness] = useState<string>()
+  const checkingReadiness = checkedReadiness !== readinessScope
   const deletionScope = mode
   const [deletionTarget, setDeletionTarget] = useState<string>()
   const confirmDeletion = deletionTarget === deletionScope
@@ -374,6 +452,7 @@ function ResearchVideoModeButton({
     setErrors({})
     setReadErrors({})
     setModel(undefined)
+    setCheckedReadiness(undefined)
   }
   const setStatus = (next: ResearchVideoPresentationStatus): void => {
     statusVersion.current[mode]++
@@ -417,13 +496,20 @@ function ResearchVideoModeButton({
     )
   }
   const filmErrors: Record<string, string> = {
+    [RESEARCH_FILM_CHINESE_CAPTION_REQUIRED]: t(
+      'The draft is missing Chinese subtitles. Try generating the film again.'
+    ),
+    [RESEARCH_FILM_ENGLISH_NARRATION_REQUIRED]: t(
+      'Research films require English captions and narration for the audio track. Add an English translation for the Chinese caption and try again.'
+    ),
     [RESEARCH_FILM_MODEL_TIMEOUT_MESSAGE]: t('Model request timed out. Try again.'),
     'Research film readiness check timed out. Try again.': t(
       'Generation preparation timed out. Try again.'
     ),
     'Research film model setup timed out. Try again.': t('Model setup timed out. Try again.'),
-    'Research film generation reached the model output token limit. Increase the model output limit or select another model and try again.':
-      t('The model reached its output limit. Increase the limit or select another model.'),
+    [RESEARCH_FILM_OUTPUT_LIMIT_MESSAGE]: t(
+      'The model reached its output limit. Increase the limit or select another model.'
+    ),
     'Research film generation stopped before completing (cancelled). Try again or select another model.':
       t('The model stopped before completing this step. Try again.'),
     'Restricted inference was cancelled.': t(
@@ -449,7 +535,7 @@ function ResearchVideoModeButton({
       'Narration installation did not finish. Retry to continue.'
     )
   }
-  const failure = errors[mode] || status.error
+  const failure = status.sourceChanged ? undefined : errors[mode] || status.error
   const statusReadFailure = !failure && readErrors[mode]
   const preflight = status.preflightError
   const knownPreflight = preflight && Object.hasOwn(preflightMessages, preflight)
@@ -464,6 +550,37 @@ function ResearchVideoModeButton({
   const diagnostic = blocked
     ? !busy && !status.generationBlock && !knownPreflight && preflight
     : failure || statusReadFailure
+  const providerFailure = failure && !blocked ? status.providerFailure : undefined
+  const modelFailureTitle =
+    providerFailure?.phase === 'screenplay'
+      ? providerFailure.purpose === 'visual-repair'
+        ? t('The model failed while revising the script after visual review.')
+        : t('The model failed while writing the film script.')
+      : undefined
+  const providerHint = providerFailure?.modelUnavailable
+    ? t('The selected model is unavailable. Select another model in Settings.')
+    : providerFailure?.category === 'auth'
+      ? t('Check the model provider API key or credentials, then retry.')
+      : providerFailure?.category === 'quota'
+        ? t('Check the model provider plan, quota or account balance, then retry.')
+        : undefined
+  const animationFailure = failure && !blocked ? status.animationFailure : undefined
+  const animationDetail = animationFailure
+    ? animationFailure.role === 'shared'
+      ? t('Shared animation {{file}} could not be compiled ({{completed}}/{{total}} complete).', {
+          file: animationFailure.animationFile,
+          completed: animationFailure.completed,
+          total: animationFailure.total
+        })
+      : t('Scene animation {{file}} could not be compiled ({{completed}}/{{total}} complete).', {
+          file: animationFailure.animationFile,
+          completed: animationFailure.completed,
+          total: animationFailure.total
+        })
+    : undefined
+  const diagnosticDetail = [modelFailureTitle, providerHint, animationDetail, diagnostic]
+    .filter(Boolean)
+    .join('\n')
   const needsScene = !status.generationBlock && preflight === RESEARCH_FILM_SCENE_REQUIRED
   const modelSettingsAvailable =
     !needsScene &&
@@ -591,6 +708,9 @@ function ResearchVideoModeButton({
             [mode]: error instanceof Error ? error.message : String(error)
           }))
       })
+      .finally(() => {
+        if (current) setCheckedReadiness(readinessScope)
+      })
     return () => {
       current = false
     }
@@ -598,7 +718,7 @@ function ResearchVideoModeButton({
   useEffect(() => {
     if (open && filmAvailable) return checkSelectedReadiness()
     return undefined
-  }, [open, filmAvailable, viewedBranchId])
+  }, [open, filmAvailable, viewedBranchId, mode])
   const selectMode = (next: ResearchFilmMode): void => {
     if (next === mode) return
     wasDeleting.current = false
@@ -606,6 +726,7 @@ function ResearchVideoModeButton({
     setConfirmDeletion(false)
     setConfirmRegeneration(false)
     setModel(undefined)
+    setCheckedReadiness(undefined)
     setMode(next)
   }
   const generate = async (regenerate = false, resume = false): Promise<void> => {
@@ -733,6 +854,7 @@ function ResearchVideoModeButton({
     setOpen(false)
   }
   const openDialog = (): void => {
+    setCheckedReadiness(undefined)
     setMode(mode)
     setOpen(true)
   }
@@ -874,7 +996,7 @@ function ResearchVideoModeButton({
                         {t('Cancel')}
                       </Button>
                       <Button
-                        disabled={pending || Boolean(blocked)}
+                        disabled={pending || checkingReadiness || Boolean(blocked)}
                         onClick={() => {
                           setConfirmRegeneration(false)
                           void generate(true)
@@ -907,7 +1029,7 @@ function ResearchVideoModeButton({
                           ref={regenerateRef}
                           variant={status.canResume || status.result ? 'ghost' : 'default'}
                           size="sm"
-                          disabled={pending || Boolean(blocked)}
+                          disabled={pending || checkingReadiness || Boolean(blocked)}
                           title={blocked}
                           className="ml-auto"
                           onClick={() =>
@@ -916,7 +1038,7 @@ function ResearchVideoModeButton({
                               : void generate()
                           }
                         >
-                          {pending ? (
+                          {pending || checkingReadiness ? (
                             <Loader2 className="animate-spin" aria-hidden="true" />
                           ) : (
                             <RotateCcw aria-hidden="true" />
@@ -936,7 +1058,7 @@ function ResearchVideoModeButton({
                         disabled={pending || Boolean(status.generationBlock)}
                         onClick={() => void generate(false, true)}
                       >
-                        {t('Retry', { context: 'step' })}
+                        {t('Resume generation')}
                       </Button>
                     )}
                     {status.result && !remote && (
@@ -1044,16 +1166,7 @@ function ResearchVideoModeButton({
                   title={needsScene ? blocked : undefined}
                   content={
                     needsScene ? (
-                      <div className="space-y-2">
-                        <p>
-                          {t('Send this in the conversation, then return once the scene is ready.')}
-                        </p>
-                        <p className="select-all rounded-md bg-muted px-3 py-2">
-                          {t(
-                            'Use the 3d-assets skill to create a film-ready scene from this conversation and publish it as an artifact.'
-                          )}
-                        </p>
-                      </div>
+                      <SceneSkillPrompt projectId={projectId} />
                     ) : modelSettingsAvailable && status.preflightError === missingModel ? (
                       <Trans
                         i18nKey="<chooseModel>Select a model</chooseModel> in Settings before generating a research film."
@@ -1069,16 +1182,26 @@ function ResearchVideoModeButton({
               )}
               {diagnostic && (
                 <FilmErrorNotice
-                  key={diagnostic}
-                  detail={diagnostic}
+                  key={diagnosticDetail}
+                  detail={diagnosticDetail}
+                  hint={providerHint}
                   summary={
                     statusReadFailure && diagnostic === statusReadFailure
                       ? t('Could not retrieve generation status.')
-                      : Object.hasOwn(filmErrors, diagnostic)
-                        ? filmErrors[diagnostic]
-                        : t('Research video failed')
+                      : (modelFailureTitle ??
+                        (Object.hasOwn(filmErrors, diagnostic)
+                          ? filmErrors[diagnostic]
+                          : t('Research video failed')))
                   }
                 />
+              )}
+              {(providerFailure?.modelUnavailable ||
+                diagnostic === RESEARCH_FILM_OUTPUT_LIMIT_MESSAGE) &&
+                renderSettingsButton(t('Open model settings'))}
+              {status.sourceChanged && (
+                <p role="status" className="text-sm text-muted-foreground">
+                  {t('The conversation has changed. Start generation to use the latest source.')}
+                </p>
               )}
               {playableResult && (
                 <section className="space-y-4" aria-label={t('Research film ready')}>
@@ -1101,6 +1224,13 @@ function ResearchVideoModeButton({
                         </span>
                       )}
                     </div>
+                    {playableResult.visualIssueCount !== undefined && (
+                      <ErrorNotice
+                        inline
+                        level="warning"
+                        description={t('Some labels or graphics may overlap or be cut off.')}
+                      />
+                    )}
                     {playableResult.sessionAppMode && (
                       <p className="text-xs text-muted-foreground">
                         {playableResult.sessionAppMode === 'live'

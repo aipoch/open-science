@@ -1,3 +1,4 @@
+import { PackageAttachmentList } from './PackageAttachmentList'
 import { FOCUS_COMPOSER_EVENT } from './composer-focus-events'
 import { ErrorNotice } from '@/components/error-notice'
 // Hallmark · pre-emit critique: P5 H5 E4 S5 R5 V4
@@ -705,12 +706,16 @@ const ProjectFilesViewContent = ({
           onEntryCountChange={setLocalEntryCount}
           requestedPath={localRequestedPath}
         />
+      ) : effectiveFilterId === 'package-attachments' ? (
+        <PackageAttachmentList {...queryModel.packageAttachments} />
       ) : (
         <div data-testid="project-files-scroll" className="min-h-0 flex-1 overflow-y-auto pb-4">
           {warning ? (
             <div className="mx-4 mb-2 flex items-center justify-between gap-3 border-l-2 border-status-warning-foreground/30 dark:border-status-warning-dark-foreground/30 px-3 py-2 text-[11px] text-text-200">
               <span className="min-w-0 flex-1">{warning.message}</span>
-              <Button type="button" variant="outline" size="xs" {...warning.button} />
+              {warning.button && (
+                <Button type="button" variant="outline" size="xs" {...warning.button} />
+              )}
             </div>
           ) : null}
           <PageLoadError

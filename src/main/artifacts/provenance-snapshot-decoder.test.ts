@@ -137,6 +137,31 @@ describe('Artifact persistence decoders', () => {
     })
   })
 
+  it.each([
+    ['failed', 'cancelled', 'valid'],
+    ['completed', 'cancelled', 'valid'],
+    ['failed', 'unknown', 'corrupt']
+  ])('decodes %s activity with disposition %s as %s', (status, toolDisposition, expected) => {
+    const activity = {
+      id: 'fetch-1',
+      kind: 'tool',
+      title: 'web_fetch',
+      status,
+      toolDisposition,
+      sortIndex: 0,
+      eventIds: [],
+      createdAt: 1,
+      updatedAt: 2
+    }
+    const result = decodeArtifactMessageSnapshot(
+      JSON.stringify({ ...messageSnapshot(3), activities: [activity] })
+    )
+    expect(result.status).toBe(expected)
+    if (result.status === 'valid') {
+      expect(result.value).toMatchObject({ activities: [{ status, toolDisposition }] })
+    }
+  })
+
   it('classifies Execution v2 as valid and future versions as unsupported', () => {
     expect(decodeArtifactExecutionSnapshot(JSON.stringify(executionSnapshot(2))).status).toBe(
       'valid'

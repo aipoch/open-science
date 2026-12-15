@@ -1,3 +1,4 @@
+/* global waitForFilmCanvas */
 // Inline this in the adapted scene, then call it after the scene's assets are ready.
 // All callbacks receive absolute film time. The parent sends one frame at a time.
 window.attachSceneTour = function attachSceneTour({
@@ -48,9 +49,10 @@ window.attachSceneTour = function attachSceneTour({
     const frame = event.data
     if (event.source !== parent || frame?.kind !== 'tour-frame') return
     try {
+      const sized = waitForFilmCanvas(canvas, frame.seq)
+      if (sized) await sized
       const width = canvas.clientWidth,
         height = canvas.clientHeight
-      if (!width || !height) throw Error('The 3D scene canvas has no visible area.')
       const ratio = Math.min(window.devicePixelRatio || 1, 2)
       if (renderer.getPixelRatio() !== ratio) renderer.setPixelRatio(ratio)
       if (

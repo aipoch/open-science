@@ -13,6 +13,7 @@ const npmCli = process.env.npm_execpath
 if (!npmCli) throw new Error('Run this check through npm run check:connector-packages.')
 const plan = familyVerificationPlan([
   'connector-core',
+  'research-sources',
   'connector-builtins',
   'connector-mcp-client'
 ])
@@ -50,7 +51,7 @@ try {
         '--no-audit',
         '--no-fund',
         ...offline,
-        ...(tarballs.length ? ['--no-save', tarballs[0]] : [])
+        ...(tarballs.length ? ['--no-save', ...tarballs] : [])
       ],
       directory
     )
@@ -85,6 +86,7 @@ import { realpathSync, readFileSync } from 'node:fs'
 import { link, rm } from 'node:fs/promises'
 import { ConnectorArgumentsError, ConnectorHttpError, ParserEngine, createConnectorRegistry } from '@aipoch/connector-core'
 import type { ConnectorCredentials, ToolDescriptor } from '@aipoch/connector-core'
+import { ResearchHttpClient, ResearchHttpError } from '@aipoch/research-sources/http'
 ${
   plan.builds.includes('connector-builtins')
     ? `import { PUBMED_TOOLS } from '@aipoch/connector-builtins/pubmed'
@@ -120,6 +122,8 @@ ${(plan.builds.includes('connector-builtins')
 
 const require = createRequire(import.meta.url)
 assert.equal(require('@aipoch/connector-core').ConnectorHttpError, ConnectorHttpError)
+assert.equal(ConnectorHttpError, ResearchHttpError)
+assert.equal(require('@aipoch/research-sources/http').ResearchHttpClient, ResearchHttpClient)
 assert.equal(require('@aipoch/connector-core').ConnectorArgumentsError, ConnectorArgumentsError)
 ${
   plan.builds.includes('connector-builtins')
@@ -132,7 +136,7 @@ assert.deepEqual(Object.keys(require('@aipoch/connector-core')).sort(), [
   'CONNECTOR_RETRYABLE_STATUS', 'ConnectorArgumentsError', 'ConnectorHttpError', 'ParserEngine',
   'abortableDelay', 'boundedExponentialBackoff', 'connectorRetryDelay', 'createConnectorRegistry', 'withTimeoutSignal'
 ].sort())
-for (const hidden of ['@aipoch/connector-core/diagnostics', '@aipoch/connector-core/src/engine', '@aipoch/connector-core/dist/engine.js', '@aipoch/connector-builtins', '@aipoch/connector-builtins/src/pubmed', '@aipoch/connector-mcp-client/src/client-manager', '@aipoch/connector-mcp-client/dist/client-manager.js'].filter(path => ${JSON.stringify(plan.builds)}.some(name => path.startsWith('@aipoch/' + name + '/') || path === '@aipoch/' + name))) {
+for (const hidden of ['@aipoch/research-sources', '@aipoch/research-sources/src/http', '@aipoch/research-sources/dist/http.js', '@aipoch/connector-core/diagnostics', '@aipoch/connector-core/src/engine', '@aipoch/connector-core/dist/engine.js', '@aipoch/connector-builtins', '@aipoch/connector-builtins/src/pubmed', '@aipoch/connector-mcp-client/src/client-manager', '@aipoch/connector-mcp-client/dist/client-manager.js'].filter(path => ${JSON.stringify(plan.builds)}.some(name => path.startsWith('@aipoch/' + name + '/') || path === '@aipoch/' + name))) {
   assert.throws(() => require(hidden), { code: 'ERR_PACKAGE_PATH_NOT_EXPORTED' })
 }
 // Public declaration consumption and a custom provider with caller-owned configuration.

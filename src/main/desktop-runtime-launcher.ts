@@ -1,3 +1,7 @@
+import {
+  serveWindowsRecoveryProof,
+  type WindowsRecoveryProof
+} from './credential-identity/recovery-inventory'
 import { CREDENTIAL_AUTHORIZATION_TIMEOUT_MS } from './credential-identity/identity-contract'
 import {
   readServiceLifetime,
@@ -8,7 +12,7 @@ import {
   type ServiceLifetimeRecord
 } from './local-service-lifetime'
 import { terminateVerifiedService } from './verified-service-stop'
-import { connectDesktopRuntime } from './desktop-runtime-client'
+import { connectDesktopRuntime, type DesktopRuntimeClient } from './desktop-runtime-client'
 import type { DesktopShutdownWork } from './desktop-runtime-lifecycle'
 import { runtimeStartupOptionsSchema, type RuntimeStartupOptions } from './desktop-runtime-info'
 import { DesktopRuntimeStartupError } from './desktop-startup-recovery'
@@ -73,6 +77,33 @@ export class DesktopRuntimeStoppingError extends Error {
 
 export type DesktopBackendLaunch = { endpoint: DesktopEndpoint; startedProcess?: ChildProcess }
 
+/** Rediscover a compatible backend without retiring any process or launching another one. */
+export async function attachDiscoveredDesktopBackend(
+  configRoot: string,
+  version: string,
+  signal: AbortSignal,
+  attach: (launch: DesktopBackendLaunch) => Promise<DesktopRuntimeClient>
+): Promise<{ endpoint: DesktopEndpoint; client: DesktopRuntimeClient } | undefined> {
+  // With no expected entry and no repair request, discovery only authenticates the owner.
+  const owner = await discoverDesktopBackendOwner(
+    configRoot,
+    version,
+    undefined,
+    undefined,
+    false,
+    signal
+  )
+  signal.throwIfAborted()
+  if (!owner) return undefined
+  const client = await attach({ endpoint: owner.endpoint })
+  if (signal.aborted || client.processId() !== owner.pid) {
+    client.close()
+    signal.throwIfAborted()
+    throw new Error('The desktop backend process changed during discovery.')
+  }
+  return { endpoint: owner.endpoint, client }
+}
+
 // State files are hints only. Verify the current authenticated generation before attaching; never
 // delete a lock, kill a recorded PID or restart a different generation on connection loss.
 export async function discoverDesktopBackend(
@@ -85,6 +116,29 @@ export async function discoverDesktopBackend(
   onRetired?: (intent: ServiceLifetimeRecord, startupOptions?: RuntimeStartupOptions) => void,
   verifyStartupOptions?: (startupOptions: RuntimeStartupOptions) => void
 ): Promise<DesktopEndpoint | undefined> {
+  const owner = await discoverDesktopBackendOwner(
+    configRoot,
+    version,
+    terminationDeps,
+    expectedEntry,
+    repair,
+    signal,
+    onRetired,
+    verifyStartupOptions
+  )
+  return owner?.endpoint
+}
+
+async function discoverDesktopBackendOwner(
+  configRoot: string,
+  version: string,
+  terminationDeps?: Partial<LegacyTerminationDeps>,
+  expectedEntry?: string,
+  repair = false,
+  signal?: AbortSignal,
+  onRetired?: (intent: ServiceLifetimeRecord, startupOptions?: RuntimeStartupOptions) => void,
+  verifyStartupOptions?: (startupOptions: RuntimeStartupOptions) => void
+): Promise<{ endpoint: DesktopEndpoint; pid: number } | undefined> {
   signal?.throwIfAborted()
   let owner: z.infer<typeof ownerSchema>
   let token: string
@@ -191,6 +245,7 @@ export async function discoverDesktopBackend(
     !lifetime.data.explicit &&
     lifetime.data.apps === 0
   const incompatible = owner.desktop.version !== version || !startupOptions
+  const discovered = { endpoint: owner.desktop, pid: owner.pid }
   if (incompatible || repair) {
     const legacy = !startupOptions || !('lifetime' in proof)
     // An authenticated desktop origin plus an exited parent is evidence of an abandoned App.
@@ -353,7 +408,7 @@ export async function discoverDesktopBackend(
         probe?.close()
       }
     }
-    if (!incompatible) return owner.desktop
+    if (!incompatible) return discovered
     const issue = {
       reason: !startupOptions ? ('legacy-service' as const) : ('version-mismatch' as const),
       desktopVersion: version,
@@ -484,7 +539,7 @@ export async function discoverDesktopBackend(
       startupOptions
     )
   }
-  return owner.desktop
+  return discovered
 }
 
 export function desktopBackendPaths(options: {
@@ -583,6 +638,7 @@ export async function startOrAttachDesktopBackend(options: {
   entry: string
   packaged: boolean
   args?: readonly string[]
+  windowsRecoveryProof?: WindowsRecoveryProof
   credentialInventory?: readonly Buffer[]
   credentialInventoryCapturedAt?: number
   timeoutMs?: number
@@ -592,6 +648,7 @@ export async function startOrAttachDesktopBackend(options: {
   respawnAttempt?: number
   onStatus?: (status: BackendStartupStatus & { elapsedMs: number }) => void
   signal?: AbortSignal
+  onSpawn?: (child: ChildProcess) => void
   /** Recheck stopping/update intent immediately before creating a new process. */
   beforeLaunch?: () => Promise<void>
 }): Promise<DesktopBackendLaunch> {
@@ -623,8 +680,16 @@ export async function startOrAttachDesktopBackend(options: {
   }
   // A direct backend/CLI process may inherit a stale handoff path from its parent. Never let a
   // launch without a fresh snapshot read or remove that unrelated file.
+  delete env.OPEN_SCIENCE_WINDOWS_RECOVERY
+  if (options.windowsRecoveryProof) env.OPEN_SCIENCE_WINDOWS_RECOVERY = attemptId
   delete env.OPEN_SCIENCE_CREDENTIAL_INVENTORY_PATH
   delete env.OPEN_SCIENCE_CREDENTIAL_INVENTORY_SHA256
+  if (options.packaged) {
+    // Keep host Node flags out of the bundled runtime, including differently cased Windows keys.
+    for (const name of Object.keys(env)) {
+      if (name.toUpperCase() === 'NODE_OPTIONS') delete env[name]
+    }
+  }
   if (options.credentialInventory) {
     credentialInventoryPath = join(options.configRoot, `.credential-inventory-${attemptId}.json`)
     try {
@@ -645,6 +710,7 @@ export async function startOrAttachDesktopBackend(options: {
   }
   delete env.ELECTRON_RUN_AS_NODE
   let child: ChildProcess
+  let stopProof: (() => void) | undefined
   let failure: Error | undefined
   let status: BackendStartupStatus | undefined
   const startedAt = Date.now()
@@ -701,6 +767,9 @@ export async function startOrAttachDesktopBackend(options: {
     // Spawn errors can fire before the asynchronous descriptor close settles.
     child.on('error', onError)
     child.on('message', onMessage)
+    options.onSpawn?.(child)
+    if (options.windowsRecoveryProof)
+      stopProof = serveWindowsRecoveryProof(child, attemptId, options.windowsRecoveryProof)
   } catch (error) {
     if (credentialInventoryPath) await removeCredentialInventory(credentialInventoryPath)
     throw error
@@ -785,6 +854,7 @@ export async function startOrAttachDesktopBackend(options: {
     }
     throw error
   } finally {
+    stopProof?.()
     child.off('message', onMessage)
     if (child.connected) child.disconnect()
     child.off('error', onError)

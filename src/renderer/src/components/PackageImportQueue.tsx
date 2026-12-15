@@ -2,7 +2,7 @@ import { useState } from 'react'
 import { ListOrdered } from 'lucide-react'
 import { useTranslation } from 'react-i18next'
 import { Button } from '@/components/ui/button'
-import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover'
+import { Popover, PopoverPanel, PopoverTrigger } from '@/components/ui/popover'
 import { packageOperationActive } from '@/stores/package-operation-store'
 import type {
   PackageOperationRequest,
@@ -38,12 +38,13 @@ export const PackageImportQueue = ({
           <span className="text-xs tabular-nums">{count}</span>
         </Button>
       </PopoverTrigger>
-      <PopoverContent
+      <PopoverPanel
+        layout="custom"
         aria-label={t('Waiting packages')}
         align="end"
         sideOffset={8}
         collisionPadding={12}
-        className="w-80 max-w-[calc(100vw-2rem)] rounded-xl border border-border bg-popover p-0 text-popover-foreground shadow-menu"
+        className="w-80 max-w-[calc(100vw-2rem)] p-0"
       >
         <h3 className="border-b border-border px-4 py-3 text-sm font-semibold">
           {t('Waiting packages')} ({count})
@@ -86,7 +87,7 @@ export const PackageImportQueue = ({
             </Button>
           </div>
         ) : null}
-      </PopoverContent>
+      </PopoverPanel>
     </Popover>
   )
 }

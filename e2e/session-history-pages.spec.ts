@@ -158,6 +158,7 @@ test('continues and cold opens legacy JSON alongside new JSONL without migrating
       ? legacyFile
       : {
           ...legacyFile,
+          codexReplayApprovalVersion: 1,
           session: { ...source, description: '', filesRevision: 0, revision: source.revision! + 1 }
         }
   )
@@ -457,14 +458,32 @@ for (const branched of [false, true]) {
         await page.reload({ waitUntil: 'domcontentloaded' })
       }
       await installReadProbe()
-      const readCalls = (): Promise<string[]> =>
+      const readSnapshot = (): Promise<string[]> =>
         application.evaluate(() => Reflect.get(globalThis, 'sessionHistoryReadProbe') as string[])
+      const readCalls = async (): Promise<string[]> => {
+        try {
+          return await readSnapshot()
+        } catch (error) {
+          // Only replay the read-only inspector request, never the IPC operation it observes.
+          if (!String(error).includes('Resulting promise was garbage collected')) throw error
+          return readSnapshot()
+        }
+      }
+      const waitForRead = async (channel: string): Promise<string[]> => {
+        let calls: string[] = []
+        await expect
+          .poll(async () => {
+            calls = await readCalls()
+            return calls
+          })
+          .toContain(channel)
+        return calls
+      }
 
       await openProjectSession(page, projectName, session.title)
       await expect(page.getByText('PAGED-REPLY-11', { exact: true })).toBeVisible()
-      await expect.poll(readCalls).toContain('sessions:load-history-page')
-      expect(await readCalls()).not.toContain('sessions:load-one')
-      const firstPageCalls = await readCalls()
+      const firstPageCalls = await waitForRead('sessions:load-history-page')
+      expect(firstPageCalls).not.toContain('sessions:load-one')
       let pagedCalls: string[] = []
       let completeCalls: string[] = []
       if (branched) {
@@ -512,11 +531,11 @@ for (const branched of [false, true]) {
         await expect(
           page.getByRole('button', { name: 'Load earlier messages', exact: true })
         ).toHaveCount(0)
-        expect(await readCalls()).not.toContain('sessions:load-one')
         await expect(
           page.getByRole('button', { name: 'Load full conversation', exact: true })
         ).toBeVisible()
         pagedCalls = await readCalls()
+        expect(pagedCalls).not.toContain('sessions:load-one')
 
         await page.getByRole('button', { name: 'Load full conversation', exact: true }).click()
         await expect(
@@ -525,8 +544,7 @@ for (const branched of [false, true]) {
         await expect(
           page.getByRole('button', { name: 'Next message revision', exact: true })
         ).toHaveCount(0)
-        await expect.poll(readCalls).toContain('sessions:load-one')
-        completeCalls = await readCalls()
+        completeCalls = await waitForRead('sessions:load-one')
 
         // Return to a cold, display-only page; sending itself must fetch full authority.
         page = await app.restart()
@@ -545,7 +563,7 @@ for (const branched of [false, true]) {
       await expect(
         page.getByText('Deterministic reply: Summarize the deterministic fixture.', { exact: true })
       ).toBeVisible()
-      if (!branched) await expect.poll(readCalls).toContain('sessions:load-one')
+      if (!branched) await waitForRead('sessions:load-one')
       await expect
         .poll(async () => {
           const saved = await page.evaluate(

@@ -256,7 +256,7 @@ const WorkspaceToolDetailsRow = ({
     if (section.kind === 'authorized-directories')
       return (
         <AuthorizedDirectoriesList
-          key={`${activity.id}:${section.snapshot.revision}`}
+          key={`${activity.id}:directories`}
           directories={section.snapshot.directories}
         />
       )

@@ -34,6 +34,13 @@ const input = (
 })
 
 describe('App Shell presentation owner', () => {
+  it('keeps event recovery behind onboarding while the first setup is active', () => {
+    expect(
+      resolveAppShellPresentation(input({ webEventRecovery: true }, { startupView: 'onboarding' }))
+        .active
+    ).toBe('startup')
+  })
+
   it('selects one presentation from the fixed semantic priority', () => {
     const priority: Array<keyof AppShellPresentationState> = [
       'closeConfirmation',

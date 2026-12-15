@@ -48,11 +48,11 @@ const sessionResponse = {
 
 const createDependencies = (): AcpApplicationCommandDependencies => ({
   runtime: {
+    setForegroundSessions: vi.fn(),
     getSnapshot: vi.fn(() => snapshot),
     getState: vi.fn(() => ({ ...commandResponse.result, revision: commandResponse.revision })),
     connect: vi.fn(async () => snapshot),
     disconnect: vi.fn(async () => snapshot),
-    resetSessionContext: vi.fn(async () => ({ ...sessionResponse, contextReset: true })),
     compactSession: vi.fn(async () => snapshot),
     cancelPrompt: vi.fn(async () => snapshot),
     steerFollowUp: vi.fn(async () => ({
@@ -71,6 +71,7 @@ const createDependencies = (): AcpApplicationCommandDependencies => ({
   workflows: {
     createSession: vi.fn(async () => sessionResponse),
     resumeSession: vi.fn(async () => sessionResponse),
+    resetSessionContext: vi.fn(async () => ({ ...sessionResponse, contextReset: true })),
     continueInterruptedTurn: vi.fn(async () => snapshot),
     saveAsSkill: vi.fn(async () => snapshot),
     sendPrompt: vi.fn(async () => snapshot)
@@ -105,6 +106,29 @@ const invocation = <Args extends readonly unknown[]>(
 }
 
 describe('ACP application commands', () => {
+  it('binds foreground selection to the desktop caller and rejects invalid or remote reports', async () => {
+    const dependencies = createDependencies()
+    const router = createApplicationCommandRouter()
+    registerAcpCommands(router.registrar, dependencies)
+    const command = acpCommands.setForegroundSessions
+    const request = invocation<readonly [string[]]>([['a', 'b']])
+    await router.dispatcher.invoke(command, request)
+    expect(dependencies.runtime.setForegroundSessions).toHaveBeenCalledWith(
+      request.callerLease.signal,
+      ['a', 'b']
+    )
+    await expect(router.dispatcher.invoke(command, invocation([['a', 'b', 'c']]))).rejects.toThrow(
+      'Invalid arguments'
+    )
+    await expect(
+      router.dispatcher.invoke(command, invocation([['']], createElectronCallerContext(7)))
+    ).rejects.toThrow('Invalid arguments')
+    await expect(
+      router.dispatcher.invoke(command, invocation([['a']], createWebCallerContext('web')))
+    ).rejects.toThrow('desktop')
+    expect(dependencies.runtime.setForegroundSessions).toHaveBeenCalledOnce()
+  })
+
   it('routes delegated question responses to the delegated owner without calling Main elicitation', async () => {
     const dependencies = createDependencies()
     const respondDelegatedQuestion = vi.fn(async () => undefined)
@@ -156,6 +180,7 @@ describe('ACP application commands', () => {
       'acp:revoke-permission-grant',
       'acp:save-as-skill',
       'acp:send-prompt',
+      'acp:set-foreground-sessions',
       'acp:set-permission-profile',
       'acp:steer-follow-up'
     ])
@@ -234,8 +259,10 @@ describe('ACP application commands', () => {
     expect(dependencies.runtime.disconnect).toHaveBeenCalledWith()
     expect(dependencies.workflows.createSession).toHaveBeenCalledWith(createSession)
     expect(dependencies.workflows.resumeSession).toHaveBeenCalledWith(resumeSession)
-    expect(dependencies.workflows.continueInterruptedTurn).toHaveBeenCalledWith(interruptedTurn)
-    expect(dependencies.runtime.resetSessionContext).toHaveBeenCalledWith(resumeSession)
+    expect(dependencies.workflows.continueInterruptedTurn).toHaveBeenCalledWith(
+      expect.objectContaining(interruptedTurn)
+    )
+    expect(dependencies.workflows.resetSessionContext).toHaveBeenCalledWith(resumeSession)
     expect(dependencies.runtime.compactSession).toHaveBeenCalledWith(compactSession)
     expect(dependencies.runtime.cancelPrompt).toHaveBeenCalledWith({
       ...cancel,
@@ -253,10 +280,7 @@ describe('ACP application commands', () => {
     (operation) => {
       it.each([401, 403, 429])('only normalizes authentication status %s', async (statusCode) => {
         const dependencies = createDependencies()
-        const method =
-          operation === 'resetSessionContext'
-            ? dependencies.runtime.resetSessionContext
-            : dependencies.workflows[operation]
+        const method = dependencies.workflows[operation]
         vi.mocked(method).mockRejectedValueOnce(
           Object.assign(new Error(`Provider status ${statusCode}`), {
             name: 'RequestError',
@@ -306,6 +330,8 @@ describe('ACP application commands', () => {
     ).rejects.toThrow('Only a current human caller can continue an interrupted turn.')
 
     expect(dependencies.workflows.continueInterruptedTurn).toHaveBeenCalledTimes(1)
+    const [continued] = vi.mocked(dependencies.workflows.continueInterruptedTurn).mock.calls[0]
+    expect(notebookUserOperation(continued)).toEqual({ assertCurrent: expect.any(Function) })
   })
 
   it('grants Notebook submission authority only to ordinary prompts from a human caller', async () => {
@@ -722,7 +748,7 @@ describe('ACP application commands', () => {
     ).rejects.toThrow('Restore this archived Session before continuing.')
     expect(admittedById).toHaveBeenCalledTimes(2)
     expect(admittedById).toHaveBeenCalledWith(request.sessionId)
-    expect(dependencies.runtime.resetSessionContext).not.toHaveBeenCalled()
+    expect(dependencies.workflows.resetSessionContext).not.toHaveBeenCalled()
     expect(dependencies.runtime.compactSession).not.toHaveBeenCalled()
   })
 
@@ -741,7 +767,7 @@ describe('ACP application commands', () => {
       invocation([request], createWebCallerContext('local-web'))
     )
 
-    expect(dependencies.runtime.resetSessionContext).toHaveBeenCalledWith({
+    expect(dependencies.workflows.resetSessionContext).toHaveBeenCalledWith({
       ...request,
       projectId: persistedProjectId
     })
@@ -772,7 +798,7 @@ describe('ACP application commands', () => {
       )
     ).rejects.toThrow('Session does not belong to the requested Project.')
 
-    expect(dependencies.runtime.resetSessionContext).not.toHaveBeenCalled()
+    expect(dependencies.workflows.resetSessionContext).not.toHaveBeenCalled()
   })
 
   it('does not nest Session admission around the coordinator follow-up guard', async () => {

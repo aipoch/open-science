@@ -1,9 +1,12 @@
+import { assertResearchVideoPlayerSize } from '@aipoch/research-film/contracts'
+import { compactResearchFilmHtml } from '../research-video/shareable-html'
 import { projectSessionEventPayload } from '../session-event-payload'
 import { RUNTIME_PAYLOAD_CAPABILITY } from '../../shared/runtime-payload-transfer'
 import { isProviderSetupAction } from '../../shared/bootstrap'
 import { runtimePayloadTransfers } from '../runtime-payload-transfers'
-import { createHash } from 'node:crypto'
-import { constants } from 'node:fs'
+import { execFile } from 'node:child_process'
+import { createHash, randomBytes } from 'node:crypto'
+import { constants, createReadStream } from 'node:fs'
 import { open, readFile, stat } from 'node:fs/promises'
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http'
 import { extname, isAbsolute, resolve, sep } from 'node:path'
@@ -86,8 +89,16 @@ import {
   projectPublicTaskProgressEvent,
   projectWebRendererEvent
 } from './application-event-projections'
-import { authenticateRequest, persistAuthCookie } from './auth'
-import { InternalWebEventStream } from './internal-web-event-stream'
+import {
+  authenticateRequest,
+  persistAuthCookie,
+  persistBrowserSession,
+  hasBrowserSession,
+  isLoopbackHost,
+  isAllowedOrigin
+} from './auth'
+import { InternalWebEventStream, serializeWebEventPayload } from './internal-web-event-stream'
+import { DICTATION_BUSY, DICTATION_TIMEOUT, isDictationChannel } from '../../shared/local-models'
 import { PublicTaskEventStream } from './public-task-event-stream'
 import { TaskApiError, type HeadlessTaskApi } from './task-api'
 
@@ -149,11 +160,16 @@ async function isReadableSessionPackage(path: string): Promise<boolean> {
 
 // Remote Browser access is an application session, not authority over native host lifecycle and
 // shell integration. The catalog keeps that authority decision aligned with renderer installation.
+const remoteEventChannels = new Set(
+  RENDERER_CONTRACT_CATALOG.flatMap(({ channel, surfaceInstallation }) =>
+    channel && surfaceInstallation.remoteWeb === 'web-event' ? [channel] : []
+  )
+)
 export const REMOTE_LOCAL_ONLY_RPC_CHANNELS = new Set(
   RENDERER_CONTRACT_CATALOG.flatMap(({ channel, surfaceInstallation }) =>
     channel !== null &&
     surfaceInstallation.localWeb === 'web-rpc' &&
-    surfaceInstallation.remoteWeb === 'rejecting-stub'
+    surfaceInstallation.remoteWeb !== 'web-rpc'
       ? [channel]
       : []
   )
@@ -175,11 +191,13 @@ const MIME_TYPES: Record<string, string> = {
 const COMPRESSIBLE_EXTENSIONS = new Set(['.css', '.html', '.js', '.mjs', '.json', '.svg'])
 
 type WebServerOptions = {
-  fetchPreview?: (request: Request) => Promise<Response>
+  fetchPreview?: (request: Request, remote?: boolean) => Promise<Response>
   host: string
   port: number
   token: string
+  openLoginBrowser?: (url: string) => Promise<void>
   staticRoot: string
+  dictationAvailable?: boolean
   applicationCommands: Pick<ApplicationCommandComposition, 'localWeb' | 'remoteWeb'>
   applicationEvents: ApplicationEventSource
   permissionApprovalPresence?: PermissionApprovalPresence
@@ -209,6 +227,8 @@ type WebServerOptions = {
     Partial<
       Pick<
         HeadlessTaskApi,
+        | 'sessionFilm'
+        | 'supportsSessionFilms'
         | 'releaseRemoteClient'
         | 'supportsSubmissions'
         | 'supportsRunUploadInputs'
@@ -264,6 +284,9 @@ type WebServerOptions = {
         | 'startNotebookEnvironmentOperation'
         | 'getNotebookEnvironmentOperation'
         | 'cancelNotebookEnvironmentOperation'
+        | 'supportsNotebookProtectionSetup'
+        | 'startNotebookProtectionOperation'
+        | 'getNotebookProtectionOperation'
         | 'executeNotebook'
         | 'getNotebookRun'
         | 'installCli'
@@ -545,8 +568,9 @@ const publicApplicationCommandError = (
 
 const applicationCommandErrorStatus = (error: ApplicationCommandError): number => {
   if (error.code === 'invalid-command-arguments' || error.code.startsWith('csl-')) return 400
-  if (error.code === 'command-unavailable') return 404
+  if (error.code === 'command-unavailable' || error.code === 'bookmark-not-found') return 404
   if (
+    error.code === 'edit-conflict' ||
     error.code === 'session-details-conflict' ||
     error.code === 'session-revision-conflict' ||
     error.code === 'session-package-busy' ||
@@ -662,11 +686,14 @@ const readJsonBody = async (
   request: IncomingMessage,
   response: ServerResponse,
   registry: RequestBodyBudgetRegistry,
-  clientId: string
+  clientId: string,
+  maxBytes = MAX_RPC_BODY_BYTES
 ): Promise<unknown> => {
   const declared = declaredContentLength(request)
   let lease: RequestBodyBudgetLease
   try {
+    if (declared !== undefined && declared > maxBytes)
+      throw new RequestBodyBudgetExceededError('request')
     lease = registry.reserve(request, clientId, declared ?? 0)
   } catch (error) {
     if (error instanceof RequestBodyBudgetExceededError) {
@@ -680,6 +707,7 @@ const readJsonBody = async (
     for await (const chunk of request) {
       const buffer = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk)
       size += buffer.length
+      if (size > maxBytes) throw new RequestBodyBudgetExceededError('request')
       if (declared === undefined) registry.increase(lease, buffer.length)
       chunks.push(buffer)
     }
@@ -695,7 +723,8 @@ const readJsonBody = async (
 
 const taskErrorStatus = (error: TaskApiError): number => {
   if (error.code === 'task_relay_required' || error.code === 'task_delegation_required') return 403
-  if (error.code === 'notebook_setup_failed') return 503
+  if (error.code === 'notebook_setup_failed' || error.code === 'film_export_setup_required')
+    return 503
   if (error.code === 'submission_unavailable') return 503
   if (error.code === 'project_file_upload_failed') return 422
   if (
@@ -705,8 +734,11 @@ const taskErrorStatus = (error: TaskApiError): number => {
     error.code === 'question_already_answered' ||
     error.code === 'notebook_environment_operation_conflict' ||
     error.code === 'notebook_runtime_unavailable' ||
+    error.code === 'notebook_runtime_selection_required' ||
     error.code === 'notebook_continuation_expired' ||
     error.code === 'session_read_only' ||
+    error.code === 'film_busy' ||
+    error.code === 'film_generation_changed' ||
     error.code === 'session_branch_conflict' ||
     error.code === 'session_history_cursor_stale' ||
     error.code === 'notebook_run_cursor_stale' ||
@@ -1110,7 +1142,9 @@ const streamPreview = async (
     response,
     fetchPreview,
     `open-science-preview://${encodeURIComponent(resourceId)}${suffix}`,
-    authorization
+    authorization,
+    {},
+    !authorization && request.headers['x-open-science-film-download'] === 'flac'
   )
 }
 
@@ -1120,7 +1154,8 @@ const streamPreviewResource = async (
   fetchPreview: WebServerOptions['fetchPreview'],
   resourceUrl: string,
   authorization?: ExternalWebAccessAuthorization,
-  responseOverrides: Record<string, string> = {}
+  responseOverrides: Record<string, string> = {},
+  compactFilm = false
 ): Promise<void> => {
   const abortController = new AbortController()
   const abortOnDisconnect = (): void => {
@@ -1139,7 +1174,8 @@ const streamPreviewResource = async (
         method: request.method,
         headers,
         signal: abortController.signal
-      })
+      }),
+      Boolean(authorization)
     )
     // Recheck before committing headers; an already committed read may drain.
     if (abortController.signal.aborted || (authorization && !authorization.isCurrent())) {
@@ -1154,6 +1190,33 @@ const streamPreviewResource = async (
         responseHeaders[key] = value
     })
     Object.assign(responseHeaders, responseOverrides)
+    if (
+      compactFilm &&
+      request.method === 'GET' &&
+      upstream.status === 200 &&
+      upstream.headers.get('content-type') === 'application/octet-stream'
+    ) {
+      try {
+        // The managed preview protocol pins its source and sets an exact Content-Length.
+        const length = upstream.headers.get('content-length')
+        if (!length || !/^\d+$/.test(length)) throw new Error('Missing film download size')
+        assertResearchVideoPlayerSize(Number(length))
+      } catch (error) {
+        await upstream.body?.cancel()
+        throw error
+      }
+      const html = Buffer.from(await upstream.arrayBuffer())
+      const compact = await compactResearchFilmHtml(html, abortController.signal)
+      abortController.signal.throwIfAborted()
+      response.writeHead(200, {
+        ...responseHeaders,
+        'content-length': compact.length,
+        'cache-control': 'no-store',
+        'accept-ranges': 'none'
+      })
+      response.end(compact)
+      return
+    }
     response.writeHead(upstream.status, responseHeaders)
     if (!upstream.body || request.method === 'HEAD') {
       response.end()
@@ -1231,6 +1294,67 @@ const handleTaskApiRequest = async (
     }
     try {
       await waitUntilTasksReady?.()
+      const filmMatch =
+        /^\/api\/v1\/sessions\/([^/]+)\/film\/(generate|status|cancel|export)$/.exec(url.pathname)
+      if (
+        filmMatch &&
+        request.method === 'POST' &&
+        tasks.sessionFilm &&
+        tasks.supportsSessionFilms?.()
+      ) {
+        if (!localBearer) {
+          reply(403, {
+            error: { code: 'forbidden', message: 'Film requires local authentication.' }
+          })
+          return true
+        }
+        const input = await readJsonBody(
+          request,
+          response,
+          requestBodyBudgetRegistry,
+          requestBodyClientId
+        )
+        const controller = new AbortController()
+        const abort = (): void => controller.abort()
+        response.once('close', abort)
+        if (response.destroyed) abort()
+        // The final headers include a digest of the finished MP4. Keep HTTP clients
+        // waiting for those headers alive during long renders.
+        const processing =
+          filmMatch[2] === 'export'
+            ? setInterval(() => {
+                if (!response.destroyed && !response.headersSent) response.writeProcessing()
+              }, 30_000).unref()
+            : undefined
+        try {
+          const result = await tasks.sessionFilm(
+            decodeURIComponent(filmMatch[1]),
+            filmMatch[2] as import('./session-film').FilmAction,
+            input,
+            controller.signal
+          )
+          if ('dispose' in result) {
+            try {
+              response.writeHead(200, {
+                'Content-Type': result.contentType,
+                'Content-Length': result.size,
+                'X-Open-Science-Sha256': result.sha256,
+                'Content-Disposition': 'attachment',
+                'Cache-Control': 'no-store',
+                'Content-Security-Policy': 'sandbox',
+                'X-Content-Type-Options': 'nosniff'
+              })
+              await pipeline(createReadStream(result.path), response, { signal: controller.signal })
+            } finally {
+              await result.dispose()
+            }
+          } else reply(200, { data: result })
+        } finally {
+          clearInterval(processing)
+          response.off('close', abort)
+        }
+        return true
+      }
       const computeHostMatch = url.pathname.match(
         /^\/api\/v1\/compute\/hosts(?:\/([^/]+)\/test|\/([^/]+))?$/
       )
@@ -1398,6 +1522,43 @@ const handleTaskApiRequest = async (
             requestBodyClientId
           )
           reply(200, { data: await tasks.configureNotebookRuntime(body) })
+          return true
+        }
+      }
+      const protectionOperation = url.pathname.match(
+        /^\/api\/v1\/notebook-network-protection\/operations\/([A-Za-z0-9_-]{1,128})$/
+      )
+      if (protectionOperation && tasks.supportsNotebookProtectionSetup?.()) {
+        if (!localBearer || externalAuthorization) {
+          reply(403, {
+            error: {
+              code: 'access_denied',
+              message: 'Notebook protection setup requires a local CLI or MCP connection.'
+            }
+          })
+          return true
+        }
+        const operationId = protectionOperation[1]
+        if (request.method === 'PUT' && tasks.startNotebookProtectionOperation) {
+          const body = await readJsonBody(
+            request,
+            response,
+            requestBodyBudgetRegistry,
+            requestBodyClientId
+          )
+          if (
+            (body as { confirm?: unknown } | null)?.confirm !== true ||
+            Object.keys(body as object).length !== 1
+          )
+            throw new TaskApiError(
+              'invalid_request',
+              'Confirm the requested Windows Notebook protection setup.'
+            )
+          reply(202, { data: await tasks.startNotebookProtectionOperation(operationId) })
+          return true
+        }
+        if (request.method === 'GET' && tasks.getNotebookProtectionOperation) {
+          reply(200, { data: tasks.getNotebookProtectionOperation(operationId) })
           return true
         }
       }
@@ -2448,6 +2609,20 @@ const serveStatic = async (
 }
 
 const startWebHttpServer = async (options: WebServerOptions): Promise<RunningWebServer> => {
+  const browserSession = randomBytes(32).toString('base64url')
+  let pendingLogin: { ticket: string; expires: number } | undefined
+  const openLoginBrowser =
+    options.openLoginBrowser ??
+    (async (url: string) => {
+      const [program, args]: [string, string[]] =
+        process.platform === 'darwin'
+          ? ['open', [url]]
+          : process.platform === 'win32'
+            ? ['rundll32.exe', ['url.dll,FileProtocolHandler', url]]
+            : ['xdg-open', [url]]
+      await promisify(execFile)(program, args, { timeout: 8000, windowsHide: true })
+    })
+
   const readPackedAsset = createPackedWebAssetReader(options.staticRoot)
   const sockets = new Set<WebSocket>()
   const outboundBudget = createWebSocketFrameBudget()
@@ -2458,6 +2633,7 @@ const startWebHttpServer = async (options: WebServerOptions): Promise<RunningWeb
   const livenessSockets = new Set<WebSocket>()
   const awaitingPong = new WeakSet<WebSocket>()
   const internalEventStream = new InternalWebEventStream()
+  const remoteEventStream = new InternalWebEventStream()
   const publicTaskEventStream = new PublicTaskEventStream()
   // A current remote authorization grants replay only from the first sequence that principal saw.
   // Local Web clients keep the process-wide cursor so remote lifecycle changes never reload them.
@@ -2477,7 +2653,7 @@ const startWebHttpServer = async (options: WebServerOptions): Promise<RunningWeb
     const existing = remoteReplayFloors.get(principalId)
     if (existing) return existing
     const created = {
-      internalAfter: internalEventStream.cursor().latestSequence,
+      internalAfter: remoteEventStream.cursor().latestSequence,
       publicTaskAfter: publicTaskEventStream.cursor().latestSequence
     }
     remoteReplayFloors.set(principalId, created)
@@ -2538,6 +2714,31 @@ const startWebHttpServer = async (options: WebServerOptions): Promise<RunningWeb
         }
       }
       const url = new URL(request.url ?? '/', `http://${request.headers.host ?? '127.0.0.1'}`)
+      if (
+        request.method === 'GET' &&
+        url.pathname === '/browser-login' &&
+        request.socket.localAddress === options.host &&
+        isLoopbackHost(request.headers.host) &&
+        isAllowedOrigin(request)
+      ) {
+        if (
+          !pendingLogin ||
+          pendingLogin.expires <= Date.now() ||
+          url.searchParams.get('ticket') !== pendingLogin.ticket
+        ) {
+          json(response, 403, { error: 'Browser login has expired.' })
+          return
+        }
+        pendingLogin = undefined
+        persistBrowserSession(response, options.token, browserSession)
+        response.writeHead(302, {
+          location: '/',
+          'cache-control': 'no-store',
+          'referrer-policy': 'no-referrer'
+        })
+        response.end()
+        return
+      }
       const auth =
         request.socket.localAddress === options.host
           ? authenticateRequest(request, url, options.token)
@@ -2555,6 +2756,24 @@ const startWebHttpServer = async (options: WebServerOptions): Promise<RunningWeb
       if (!authorized || (externalAuthorization && !externalAuthorization.isCurrent())) {
         response.writeHead(401, { 'content-type': 'text/plain; charset=utf-8' })
         response.end('Unauthorized')
+        return
+      }
+      if (url.pathname === '/api/open-local-browser' && request.method === 'POST') {
+        if (!auth.localBearer) {
+          json(response, 403, { error: 'Local launcher authorization required.' })
+          return
+        }
+        const ticket = randomBytes(32).toString('base64url')
+        pendingLogin = { ticket, expires: Date.now() + 60_000 }
+        try {
+          await openLoginBrowser(
+            `http://127.0.0.1:${request.socket.localPort}/browser-login?ticket=${ticket}`
+          )
+          json(response, 200, { opened: true })
+        } catch {
+          if (pendingLogin?.ticket === ticket) pendingLogin = undefined
+          json(response, 503, { error: 'Could not open the local browser.' })
+        }
         return
       }
       if (externalAuthorization) replayFloorFor(externalAuthorization.principalId)
@@ -2601,7 +2820,11 @@ const startWebHttpServer = async (options: WebServerOptions): Promise<RunningWeb
 
       if (url.pathname === '/api/bootstrap' && request.method === 'GET') {
         const rpcChannels = auth.ok
-          ? options.applicationCommands.localWeb.commandNames()
+          ? options.applicationCommands.localWeb
+              .commandNames()
+              .filter(
+                (channel) => options.dictationAvailable === true || !isDictationChannel(channel)
+              )
           : options.applicationCommands.remoteWeb.commandNames()
         const restrictedRpcChannels = auth.ok
           ? []
@@ -2619,6 +2842,9 @@ const startWebHttpServer = async (options: WebServerOptions): Promise<RunningWeb
               ? [
                   'permission-prompts-none',
                   'task-artifacts',
+                  ...(auth.localBearer && options.tasks.supportsSessionFilms?.()
+                    ? ['session-films']
+                    : []),
                   ...(auth.localBearer &&
                   options.tasks.listInteractions &&
                   options.tasks.getInteraction &&
@@ -2676,6 +2902,9 @@ const startWebHttpServer = async (options: WebServerOptions): Promise<RunningWeb
                   ...(auth.localBearer && options.tasks.supportsNotebookRuntimeSelection?.()
                     ? ['notebook-runtime-selection']
                     : []),
+                  ...(auth.localBearer && options.tasks.supportsNotebookProtectionSetup?.()
+                    ? ['notebook-network-protection-setup']
+                    : []),
                   ...(!externalAuthorization &&
                   options.tasks.supportsNotebookEnvironmentOperations?.()
                     ? ['notebook-setup-operations']
@@ -2707,7 +2936,7 @@ const startWebHttpServer = async (options: WebServerOptions): Promise<RunningWeb
           rpcProtocolVersion: WEB_RPC_PROTOCOL_VERSION,
           rpcCapabilities: auth.ok ? WEB_RPC_CAPABILITIES : [RUNTIME_PAYLOAD_CAPABILITY],
           rpcChannels,
-          eventStream: internalEventStream.cursor(),
+          eventStream: (auth.ok ? internalEventStream : remoteEventStream).cursor(),
           restrictedRpcChannels
         })
         return
@@ -2862,13 +3091,45 @@ const startWebHttpServer = async (options: WebServerOptions): Promise<RunningWeb
           webRpcError(response, 404, 'method_not_found', 'Web RPC method not found.')
           return
         }
+        const dictationPage = isDictationChannel(channel)
+          ? request.headers['x-open-science-dictation-page']
+          : undefined
+        if (
+          isDictationChannel(channel) &&
+          (options.dictationAvailable !== true ||
+            !auth.ok ||
+            auth.queryToken ||
+            request.headers.authorization ||
+            !request.headers.origin ||
+            !request.headers.cookie ||
+            request.headers.forwarded ||
+            request.headers['x-forwarded-for'] ||
+            !['127.0.0.1', '::1', '::ffff:127.0.0.1'].includes(
+              request.socket.remoteAddress ?? ''
+            ) ||
+            typeof dictationPage !== 'string' ||
+            !/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(dictationPage))
+        ) {
+          webRpcError(
+            response,
+            403,
+            'method_not_found',
+            `Channel only available from the local app: ${channel}`
+          )
+          return
+        }
         let body: unknown
         try {
           body = await readJsonBody(
             request,
             response,
             requestBodyBudgetRegistry,
-            requestBodyClientId
+            requestBodyClientId,
+            typeof dictationPage === 'string'
+              ? channel === 'local-models:transcribe'
+                ? 2_560_000 + 1024
+                : 1024
+              : undefined
           )
         } catch (error) {
           if (error instanceof RequestBodyBudgetExceededError) {
@@ -2914,12 +3175,41 @@ const startWebHttpServer = async (options: WebServerOptions): Promise<RunningWeb
           )
           return
         }
+        if (
+          typeof dictationPage === 'string' &&
+          (parsed.data.transfer || parsed.data.acceptPayload)
+        ) {
+          webRpcError(response, 400, 'invalid_request', 'Voice input requires an inline request.')
+          return
+        }
         if (!auth.ok && REMOTE_LOCAL_ONLY_RPC_CHANNELS.has(channel)) {
           webRpcError(
             response,
             403,
             'method_not_found',
             `Channel only available from the local app: ${channel}`
+          )
+          return
+        }
+        const operation = parsed.data.args[0] as
+          { action?: unknown; transferId?: unknown; source?: unknown } | null | undefined
+        if (
+          auth.localBearer &&
+          (/^(?:caseAttachments|packageAttachments):/.test(channel) ||
+            (channel === 'preview-resources:acquire' &&
+              operation?.source === 'packageAttachment') ||
+            (channel === 'sessions:package-operation' &&
+              typeof operation?.action === 'string' &&
+              /^(?:inspect|read|update|delete)-attachment/.test(operation.action)) ||
+            (channel.startsWith('uploads:') &&
+              typeof operation?.transferId === 'string' &&
+              operation.transferId.startsWith('pkg-')))
+        ) {
+          webRpcError(
+            response,
+            403,
+            'method_not_found',
+            'Attachment interactions are only available in the app.'
           )
           return
         }
@@ -2936,7 +3226,6 @@ const startWebHttpServer = async (options: WebServerOptions): Promise<RunningWeb
         const releaseDisconnectedClient = (): void => clientLease.release(true)
         request.once('aborted', releaseDisconnectedClient)
         response.once('close', releaseDisconnectedClient)
-        const operation = parsed.data.args[0] as { action?: unknown } | null | undefined
         const callerContext =
           channel === 'sessions:package-operation' &&
           (operation?.action === 'respond-export-review' ||
@@ -2949,19 +3238,32 @@ const startWebHttpServer = async (options: WebServerOptions): Promise<RunningWeb
                   clientLease.isCurrent() && (externalAuthorization?.isCurrent() ?? true)
               })
             : createWebCallerContext(clientId, {
+                ...(typeof dictationPage === 'string' && {
+                  dictationPage,
+                  isAuthorizationCurrent: clientLease.isCurrent
+                }),
                 authorities:
                   auth.localBearer &&
                   (channel === 'sessions:import-package' ||
                     channel === 'sessions:package-operation')
                     ? ['import-local-package-path']
-                    : [],
+                    : auth.ok &&
+                        channel === 'literature:search-source' &&
+                        hasBrowserSession(request, browserSession)
+                      ? ['manual-literature-search']
+                      : [],
                 ...(externalAuthorization
                   ? {
                       location: 'remote' as const,
-                      authorities:
-                        externalAuthorization.kind === 'authorized-pairing-manager'
+                      authorities: [
+                        ...(externalAuthorization.kind === 'authorized-pairing-manager'
                           ? (['manage-remote-pairing'] as const)
-                          : [],
+                          : []),
+                        ...(channel === 'literature:search-source' &&
+                        externalAuthorization.pairedBrowser
+                          ? (['manual-literature-search'] as const)
+                          : [])
+                      ],
                       isAuthorizationCurrent: externalAuthorization.isCurrent
                     }
                   : {})
@@ -3011,6 +3313,19 @@ const startWebHttpServer = async (options: WebServerOptions): Promise<RunningWeb
           }
           if (error instanceof WebRpcResponseBudgetExceededError) {
             webRpcError(response, 500, 'handler_error', error.message)
+            return
+          }
+          if (
+            typeof dictationPage === 'string' &&
+            error instanceof Error &&
+            (error.message === DICTATION_BUSY || error.message === DICTATION_TIMEOUT)
+          ) {
+            webRpcError(
+              response,
+              error.message === DICTATION_BUSY ? 409 : 504,
+              'handler_error',
+              error.message
+            )
             return
           }
           const publicError = publicApplicationCommandError(error)
@@ -3193,6 +3508,7 @@ const startWebHttpServer = async (options: WebServerOptions): Promise<RunningWeb
         }
       }
     } else {
+      const stream = externalAuthorization ? remoteEventStream : internalEventStream
       const requestedProtocol = url.searchParams.get('eventProtocol')
       // A page loaded before this server upgrade has no cursor query. Keep it live-only until its
       // next reload instead of breaking an already-open Web surface.
@@ -3204,7 +3520,7 @@ const startWebHttpServer = async (options: WebServerOptions): Promise<RunningWeb
           socket,
           JSON.stringify({
             kind: 'resync-required',
-            ...internalEventStream.cursor(),
+            ...stream.cursor(),
             reason: 'stream-changed'
           })
         )
@@ -3215,16 +3531,17 @@ const startWebHttpServer = async (options: WebServerOptions): Promise<RunningWeb
         const streamId = url.searchParams.get('stream') ?? ''
         const afterValue = url.searchParams.get('after')
         const after = afterValue === null ? Number.NaN : Number(afterValue)
-        for (const message of internalEventStream.resume(
-          { streamId, after },
-          replayFloor?.internalAfter
-        )) {
+        for (const message of stream.resume({ streamId, after }, replayFloor?.internalAfter)) {
           if (!sendCurrentWebSocketMessage(socket, message)) break
         }
       }
-      if (url.searchParams.get('liveness') !== '1') {
-        releaseApprovalPresence = options.permissionApprovalPresence?.acquire()
-      }
+      const permissions = !livenessSockets.has(socket)
+      const localCredentials = !externalAuthorization && url.searchParams.get('credentials') === '1'
+      if (permissions || localCredentials)
+        releaseApprovalPresence = options.permissionApprovalPresence?.acquire(
+          permissions,
+          localCredentials
+        )
     }
     if (socket.readyState === WebSocket.OPEN) sockets.add(socket)
   })
@@ -3234,28 +3551,60 @@ const startWebHttpServer = async (options: WebServerOptions): Promise<RunningWeb
     const publicMessages = projectPublicTaskEvents(event, (sessionId, promptMessageId) =>
       options.tasks?.resolveActiveRun?.(sessionId, promptMessageId)
     ).map((projection) => publicTaskEventStream.publish(projection))
-    const replayInternalMessage = projection ? internalEventStream.publish(projection) : undefined
+    const payloadJson = projection ? serializeWebEventPayload(projection) : undefined
+    const replayInternalMessage = projection
+      ? internalEventStream.publish(projection, payloadJson)
+      : undefined
+    let remoteProjection =
+      projection && remoteEventChannels.has(projection.channel) ? projection : undefined
+    if (
+      remoteProjection &&
+      event.channel === 'sessions:package-operation-changed' &&
+      (event.payload.packageAttachmentDraft || event.payload.summary?.packageAttachments)
+    ) {
+      remoteProjection = {
+        ...remoteProjection,
+        payload: {
+          ...event.payload,
+          packageAttachmentDraft: undefined,
+          summary: event.payload.summary
+            ? { ...event.payload.summary, packageAttachments: undefined }
+            : undefined
+        }
+      }
+    }
+    const remoteReplay = remoteProjection
+      ? remoteEventStream.publish(
+          remoteProjection,
+          remoteProjection === projection ? payloadJson : undefined
+        )
+      : undefined
     // Legacy sockets cannot hydrate invalidations. Encode their live-only message on demand.
-    let legacyInternalMessage: string | null | undefined
+    const legacyMessages = new Map<typeof projection, string | null>()
     for (const socket of sockets) {
       if (publicEventSockets.has(socket)) {
         for (const publicMessage of publicMessages) {
           if (!sendCurrentWebSocketMessage(socket, publicMessage)) break
         }
       } else if (internalEventSockets.get(socket) === 'replay') {
-        if (replayInternalMessage) sendCurrentWebSocketMessage(socket, replayInternalMessage)
-      } else if (projection) {
-        if (legacyInternalMessage === undefined) {
-          legacyInternalMessage =
-            projectSessionEventPayload(projection) === projection.payload
-              ? JSON.stringify(projection)
+        const message = externalSockets.has(socket) ? remoteReplay : replayInternalMessage
+        if (message) sendCurrentWebSocketMessage(socket, message)
+      } else {
+        const socketProjection = externalSockets.has(socket) ? remoteProjection : projection
+        if (!socketProjection) continue
+        let legacyMessage = legacyMessages.get(socketProjection)
+        if (legacyMessage === undefined) {
+          legacyMessage =
+            projectSessionEventPayload(socketProjection) === socketProjection.payload
+              ? JSON.stringify(socketProjection)
               : null
+          legacyMessages.set(socketProjection, legacyMessage)
         }
-        if (legacyInternalMessage === null) {
+        if (legacyMessage === null) {
           socket.close(1002, 'Reload to receive large Session updates')
           continue
         }
-        sendCurrentWebSocketMessage(socket, legacyInternalMessage)
+        sendCurrentWebSocketMessage(socket, legacyMessage)
       }
     }
   })
@@ -3295,6 +3644,7 @@ const startWebHttpServer = async (options: WebServerOptions): Promise<RunningWeb
       type: 'connection.heartbeat',
       data: { timestamp: Date.now() }
     })
+    const remoteHeartbeat = remoteEventStream.heartbeat()
     const internalHeartbeat = internalEventStream.heartbeat()
     for (const socket of livenessSockets) {
       if (socket.readyState !== WebSocket.OPEN) continue
@@ -3307,7 +3657,10 @@ const startWebHttpServer = async (options: WebServerOptions): Promise<RunningWeb
       socket.ping()
       if (publicEventSockets.has(socket)) sendCurrentWebSocketMessage(socket, publicHeartbeat)
       else if (internalEventSockets.has(socket)) {
-        sendCurrentWebSocketMessage(socket, internalHeartbeat)
+        sendCurrentWebSocketMessage(
+          socket,
+          externalSockets.has(socket) ? remoteHeartbeat : internalHeartbeat
+        )
       }
     }
   }, options.eventHeartbeatIntervalMs ?? DEFAULT_EVENT_HEARTBEAT_INTERVAL_MS)

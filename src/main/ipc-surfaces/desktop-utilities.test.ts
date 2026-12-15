@@ -50,6 +50,8 @@ import {
   WINDOW_CLOSE_CHANNEL,
   WINDOW_FIND_CLEAR_CHANNEL,
   WINDOW_FIND_CLOSE_CHANNEL,
+  WINDOW_FIND_QUERY_READY_CHANNEL,
+  WINDOW_FIND_REFRESH_CHANNEL,
   WINDOW_FIND_REQUEST_CHANNEL
 } from '../../shared/window-controls'
 import { createDesktopUtilitiesElectronSurface } from './desktop-utilities'
@@ -120,7 +122,9 @@ const install = async (owners: Owners): Promise<InstalledElectronSurfaceAdapter>
 const eventChannels = [
   WINDOW_FIND_REQUEST_CHANNEL,
   WINDOW_FIND_CLEAR_CHANNEL,
-  WINDOW_FIND_CLOSE_CHANNEL
+  WINDOW_FIND_CLOSE_CHANNEL,
+  WINDOW_FIND_QUERY_READY_CHANNEL,
+  WINDOW_FIND_REFRESH_CHANNEL
 ]
 
 beforeEach(async () => {
@@ -170,12 +174,14 @@ describe('desktop utilities Electron production surface', () => {
       'cli:uninstall',
       WINDOW_CLOSE_CHANNEL
     ])
-    expect(eventChannels.map((channel) => ipcMain.listenerCount(channel))).toEqual([2, 1, 1])
+    expect(eventChannels.map((channel) => ipcMain.listenerCount(channel))).toEqual([2, 1, 1, 1, 1])
     await installed.uninstall()
     await installed.uninstall()
     expect([...native.handlers.keys()]).toEqual(['test:external'])
     expect(ipcMain.listeners(WINDOW_FIND_REQUEST_CHANNEL)).toEqual([external])
-    expect(eventChannels.slice(1).map((channel) => ipcMain.listenerCount(channel))).toEqual([0, 0])
+    expect(eventChannels.slice(1).map((channel) => ipcMain.listenerCount(channel))).toEqual([
+      0, 0, 0, 0
+    ])
   })
 
   it('dispatches logs, GitHub, CLI and window close through the supplied owners', async () => {
@@ -312,7 +318,7 @@ describe('desktop utilities Electron production surface', () => {
     )
     expect([...native.handlers.keys()]).toEqual(['test:external'])
     expect(ipcMain.listeners(WINDOW_FIND_REQUEST_CHANNEL)).toEqual([external])
-    expect(eventChannels.slice(1).map((name) => ipcMain.listenerCount(name))).toEqual([0, 0])
+    expect(eventChannels.slice(1).map((name) => ipcMain.listenerCount(name))).toEqual([0, 0, 0, 0])
   })
 })
 

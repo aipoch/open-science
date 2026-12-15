@@ -41,6 +41,7 @@ import { parseOwnedExecutionFileEvidenceSummary } from '../../shared/execution-f
 import {
   createNotebookFrameRunFilter,
   summarizeNotebookHistory,
+  NOTEBOOK_RUN_CONNECTOR_ATTEMPT_LIMIT,
   NOTEBOOK_RUN_FILE,
   NOTEBOOKS_DIR
 } from '../../shared/notebook'
@@ -78,6 +79,10 @@ const MIN_BATCHED_MANIFEST_BYTES = 4 * PENDING_RUN_BYTES
 const ENVIRONMENT_MANIFEST_DIRECTORY = 'runtime/provenance/environment-manifests'
 const MAX_ENVIRONMENT_MANIFEST_BYTES = 32 * 1024 * 1024
 const digestPattern = /^[a-f0-9]{64}$/
+const environmentManifestStorageKeyPattern = new RegExp(
+  `^${ENVIRONMENT_MANIFEST_DIRECTORY}/[a-f0-9]{64}\\.json$`,
+  'u'
+)
 
 const digest = (contents: string): string => createHash('sha256').update(contents).digest('hex')
 
@@ -95,6 +100,9 @@ const environmentManifestChecksumForRun = (run: NotebookRunRecord): string | und
 
 const environmentManifestStorageKey = (checksum: string): string =>
   `${ENVIRONMENT_MANIFEST_DIRECTORY}/${checksum}.json`
+
+const isEnvironmentManifestStorageKey = (key: string): boolean =>
+  environmentManifestStorageKeyPattern.test(key)
 
 const withoutEnvironmentManifest = (run: NotebookRunRecord): NotebookRunRecord => {
   if (!run.environmentManifest) return run
@@ -592,6 +600,13 @@ const notebookRunCandidate = (value: unknown): boolean => {
       (typeof value.kernelEpochId !== 'string' || value.kernelEpochId.length === 0)) ||
     (value.executionStarted !== undefined && typeof value.executionStarted !== 'boolean') ||
     (value.kernelDispatched !== undefined && typeof value.kernelDispatched !== 'boolean') ||
+    (value.connectorAttempts !== undefined &&
+      (value.kernelKind !== 'repl' ||
+        !Array.isArray(value.connectorAttempts) ||
+        value.connectorAttempts.length > NOTEBOOK_RUN_CONNECTOR_ATTEMPT_LIMIT ||
+        !value.connectorAttempts.every(
+          (id) => typeof id === 'string' && id.length > 0 && id.length <= 512
+        ))) ||
     (value.replPersistentBindings !== undefined &&
       (value.replPersistentBindings !== true || value.kernelKind !== 'repl')) ||
     (value.runtimeId !== undefined && typeof value.runtimeId !== 'string') ||
@@ -3695,7 +3710,8 @@ export {
   getNotebookFileEvidenceLocation,
   getNotebookRunJsonPath,
   getNotebookSessionRoot,
-  getRuntimeRoot
+  getRuntimeRoot,
+  isEnvironmentManifestStorageKey
 }
 export type { RecoveredBackgroundRun }
 export type {

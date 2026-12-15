@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto'
+import type { PersistedChatSession } from '../../shared/session-persistence'
 import { resolveKubernetesJobTarget, type KubernetesJobTarget } from './kubernetes-kubeconfig'
 import {
   authorizedWorkspaceBinding,
@@ -58,6 +59,51 @@ import {
 // Only ComputeJob persistence and a transaction wrapper are needed.
 type ComputeJobClient = Pick<PrismaClient, '$transaction' | 'computeJob'>
 type ComputeJobClientProvider = () => Promise<ComputeJobClient>
+
+export type SessionJobHistoryEntry = {
+  id: string
+  status: string
+  command: string
+  stdout?: string
+  stderr?: string
+  exitCode?: number
+  error?: string
+  protectedContentUnavailable?: boolean
+  producerRunId?: string
+  createdAt: number
+}
+
+export type ReadSessionJobHistory = (
+  session: Pick<PersistedChatSession, 'projectId' | 'id' | 'packageOrigin' | 'forkOrigin'>
+) => Promise<SessionJobHistoryEntry[]>
+
+export function createSessionJobHistoryReader(
+  getClient: ComputeJobClientProvider,
+  readInherited: (owner: ComputeJobSessionOwner) => Promise<SessionJobHistoryEntry[]>
+): ReadSessionJobHistory {
+  const repository = new ComputeJobRepository(getClient)
+  return async (session) => {
+    const owner = { projectId: session.projectId, sessionId: session.id }
+    const [jobs, inherited] = await Promise.all([
+      repository.findByOwner(owner),
+      session.packageOrigin || session.forkOrigin ? readInherited(owner) : []
+    ])
+    return [
+      ...inherited,
+      ...jobs.map((job) => ({
+        id: job.job_id,
+        status: job.status,
+        command: job.command,
+        stdout: job.stdout_tail,
+        stderr: job.stderr_tail,
+        exitCode: job.exit_code,
+        error: job.error_code,
+        producerRunId: job.producer_run_id,
+        createdAt: job.created_at
+      }))
+    ]
+  }
+}
 type PrismaComputeJobWithOperation = PrismaComputeJob & {
   operations?: Array<{
     phase: string

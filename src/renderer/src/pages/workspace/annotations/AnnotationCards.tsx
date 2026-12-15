@@ -7,7 +7,7 @@ import { AnnotationMoveTarget } from './AnnotationTransferSource'
 import { useAnnotationDrag } from './use-annotation-drag'
 
 import { Button } from '@/components/ui/button'
-import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover'
+import { Popover, PopoverPanel, PopoverTrigger } from '@/components/ui/popover'
 import { Textarea } from '@/components/ui/textarea'
 import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from '@/components/ui/tooltip'
 import type {
@@ -387,16 +387,41 @@ const AnnotationDraftCards = ({
                       <span className="block max-w-full truncate">{hoverLabel}</span>
                     </TooltipContent>
                   </Tooltip>
-                  <PopoverContent
+                  <PopoverPanel
+                    aria-label={t('Edit annotation note')}
                     data-annotation-note-editor="true"
                     side="top"
                     align="end"
                     sideOffset={8}
                     collisionPadding={12}
-                    className="z-50 w-80 max-w-[calc(100vw-1.5rem)] space-y-2 border border-border bg-popover p-3 text-popover-foreground shadow-menu"
+                    className="z-50 w-80 max-w-[calc(100vw-1.5rem)]"
+                    bodyClassName="space-y-2 p-3"
                     onCloseAutoFocus={(event) => {
                       event.preventDefault()
                     }}
+                    footer={
+                      <>
+                        <Button
+                          type="button"
+                          variant="ghost"
+                          size="xs"
+                          onClick={() => closeEditor(annotation.id)}
+                        >
+                          {t('Cancel')}
+                        </Button>
+                        <Button
+                          type="button"
+                          size="xs"
+                          onClick={() => {
+                            const error = onUpdateNote(annotation.id, note)
+                            setValidationError(error)
+                            if (!error) closeEditor(annotation.id)
+                          }}
+                        >
+                          {t('Save')}
+                        </Button>
+                      </>
+                    }
                   >
                     <label className="sr-only" htmlFor={`edit-annotation-${annotation.id}`}>
                       {t('Annotation note')}
@@ -427,28 +452,7 @@ const AnnotationDraftCards = ({
                           : annotationValidationMessage(validationError, t)}
                       </p>
                     ) : null}
-                    <div className="flex justify-end gap-2">
-                      <Button
-                        type="button"
-                        variant="ghost"
-                        size="sm"
-                        onClick={() => closeEditor(annotation.id)}
-                      >
-                        {t('Cancel')}
-                      </Button>
-                      <Button
-                        type="button"
-                        size="sm"
-                        onClick={() => {
-                          const error = onUpdateNote(annotation.id, note)
-                          setValidationError(error)
-                          if (!error) closeEditor(annotation.id)
-                        }}
-                      >
-                        {t('Save')}
-                      </Button>
-                    </div>
-                  </PopoverContent>
+                  </PopoverPanel>
                 </Popover>
               )
             })}

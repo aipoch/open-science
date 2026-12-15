@@ -176,7 +176,8 @@ describe('Web session package import', () => {
     expect(uploads.appendTransfer).toHaveBeenCalledOnce()
     expect(importPackage).toHaveBeenCalledExactlyOnceWith(
       { projectId: 'existing-project' },
-      '/uploads/research.science'
+      '/uploads/research.science',
+      { stagedUpload: true }
     )
     // The main owner releases the staged source, including after retries.
     expect(uploads.deleteUpload).not.toHaveBeenCalled()
@@ -223,7 +224,8 @@ describe('Web session package import', () => {
     await pending
     expect(importPackage).toHaveBeenCalledExactlyOnceWith(
       { projectId: 'existing-project' },
-      '/uploads/picked.science'
+      '/uploads/picked.science',
+      { stagedUpload: true }
     )
     expect(document.querySelector('input[type="file"]')).toBeNull()
   })
@@ -251,6 +253,40 @@ describe('Web session package import', () => {
     await importSessionPackage('existing-project', new File(['fixture'], 'research.science'))
     expect(uploads.beginTransfer).not.toHaveBeenCalled()
     expect(importPackage).not.toHaveBeenCalled()
+  })
+})
+
+describe('pasted session package import', () => {
+  it('stages a clipboard File before importing because it may have no native path', async () => {
+    const importPackage = vi.fn(async () => null)
+    const uploads = stageableUploads('/uploads/pasted.science')
+    vi.stubGlobal('api', { sessions: { importPackage }, uploads })
+    const file = new File(['fixture'], 'pasted.science')
+
+    await importSessionPackage('existing-project', file, { stageFile: true })
+
+    expect(uploads.beginTransfer).toHaveBeenCalledOnce()
+    expect(uploads.finishTransfer).toHaveBeenCalledOnce()
+    expect(importPackage).toHaveBeenCalledExactlyOnceWith(
+      { projectId: 'existing-project' },
+      '/uploads/pasted.science',
+      { stagedUpload: true }
+    )
+    expect(usePackageOperationStore.getState().importError).toBeUndefined()
+  })
+
+  it('refuses a non-package clipboard File before staging anything', async () => {
+    const importPackage = vi.fn(async () => null)
+    const uploads = stageableUploads()
+    vi.stubGlobal('api', { sessions: { importPackage }, uploads })
+
+    await importSessionPackage('existing-project', new File(['fixture'], 'notes.txt'), {
+      stageFile: true
+    })
+
+    expect(uploads.beginTransfer).not.toHaveBeenCalled()
+    expect(importPackage).not.toHaveBeenCalled()
+    expect(usePackageOperationStore.getState().importError).toContain('.science')
   })
 })
 

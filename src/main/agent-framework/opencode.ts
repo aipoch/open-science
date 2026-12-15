@@ -1,4 +1,16 @@
 import {
+  desktopPluginFile,
+  desktopToolsPlugin,
+  desktopEndpointEnv,
+  desktopTokenEnv
+} from './opencode-desktop-plugin'
+import { pathToFileURL } from 'node:url'
+import {
+  buildOpenCodeNotebookPlugin,
+  notebookRouteEndpointEnv,
+  notebookRouteTokenEnv
+} from './opencode-notebook-plugin'
+import {
   spawn,
   type ChildProcessWithoutNullStreams,
   type SpawnOptionsWithoutStdio
@@ -12,7 +24,9 @@ import {
   type PermissionProfileApplication
 } from '../acp/permission-profile-controller'
 import type { PermissionProfileId } from '../../shared/permission-profiles'
-import { preferredEndpoint } from '../../shared/settings-runtime'
+import { REVIEWER_MCP_SERVER_NAME, REVIEWER_MCP_TOOLS } from '../../shared/reviewer'
+import { isTeamProvider, preferredEndpoint } from '../../shared/settings-runtime'
+import { TEAM_USAGE_SESSION_HEADER } from '../../shared/team'
 import type { ModelReasoningEffort } from '@aipoch/providers'
 import {
   resolveMessagesBaseUrl,
@@ -32,7 +46,12 @@ import type {
   SessionSetupContext
 } from './types'
 import { isProductionDelegatedWorkFramework } from '../delegation/production-readiness'
-import { appMcpServerNames, renderAppMcpToolReferences } from './app-mcp-names'
+import {
+  appMcpServerNames,
+  modelFacingAppMcpServerName,
+  modelFacingAppMcpToolName,
+  renderAppMcpToolReferences
+} from './app-mcp-names'
 
 type SpawnProcess = (
   command: string,
@@ -41,6 +60,7 @@ type SpawnProcess = (
 ) => ChildProcessWithoutNullStreams
 
 type OpencodeFrameworkDeps = {
+  notebookRoute?: { endpoint: string; token: string; description: string }
   platform?: NodeJS.Platform
   sourceEnv?: NodeJS.ProcessEnv
   spawnProcess?: SpawnProcess
@@ -278,24 +298,32 @@ const opencodeModelCatalog = (
   return [...models.values()]
 }
 
-const buildOpencodeGoSessionPlugin = (
+const buildOpencodeSessionPlugin = (
   provider: ResolvedProvider,
   reasoningEffort: ModelReasoningEffort | undefined,
   catalog: readonly AgentModelCatalogEntry[]
 ): string => {
+  const models = opencodeModelCatalog(provider, reasoningEffort, catalog)
   const providerIds = [
     ...new Set(
-      opencodeModelCatalog(provider, reasoningEffort, catalog)
+      models
         .filter((entry) => entry.provider.vendorId === 'opencode-go')
         .map((entry) => resolveOpencodeEndpoint(entry.provider).providerId)
     )
   ]
+  const teamProviderIds = models
+    .filter((entry) => isTeamProvider(entry.provider.type))
+    .map((entry) => resolveOpencodeEndpoint(entry.provider).providerId)
 
   return [
     `const providerIDs = new Set(${JSON.stringify(providerIds)})`,
+    `const teamProviderIDs = new Set(${JSON.stringify(teamProviderIds)})`,
     '',
     'export const OpenScienceOpencodeGoSession = async () => ({',
     '  "chat.headers": async (input, output) => {',
+    '    if (teamProviderIDs.has(input.model.providerID) && !["title", "summary", "compaction"].includes(input.agent)) {',
+    `      output.headers["${TEAM_USAGE_SESSION_HEADER}"] = input.sessionID`,
+    '    }',
     '    if (!providerIDs.has(input.model.providerID)) return',
     '    output.headers["x-opencode-session"] = input.sessionID',
     '  }',
@@ -304,21 +332,57 @@ const buildOpencodeGoSessionPlugin = (
   ].join('\n')
 }
 
+export const OPENCODE_NOTEBOOK_CHECK_COMMAND = 'open-science-notebook-check'
+export const OPENCODE_REVIEWER_MODE_ID = 'open-science-reviewer'
+export const OPENCODE_REVIEWER_TOOL_NAMES = Object.values(REVIEWER_MCP_TOOLS).map((tool) =>
+  modelFacingAppMcpToolName('opencode', REVIEWER_MCP_SERVER_NAME, tool)
+)
+
 const buildOpencodeV2Plugin = (provider: ResolvedProvider, ctx: ModelConfigContext): string => {
-  const providerIds = opencodeModelCatalog(provider, ctx.reasoningEffort, ctx.providerModelCatalog)
+  const models = opencodeModelCatalog(provider, ctx.reasoningEffort, ctx.providerModelCatalog)
+  const providerIds = models
     .filter((entry) => entry.provider.vendorId === 'opencode-go')
+    .map((entry) => resolveOpencodeEndpoint(entry.provider).providerId)
+  const teamProviderIds = models
+    .filter((entry) => isTeamProvider(entry.provider.type))
     .map((entry) => resolveOpencodeEndpoint(entry.provider).providerId)
   return [
     'import { Plugin } from "@opencode/plugin"',
-    `const servers = new Set(${JSON.stringify(appMcpServerNames('opencode'))})`,
+    `const servers = new Set(${JSON.stringify([...appMcpServerNames('opencode'), REVIEWER_MCP_SERVER_NAME])})`,
+    `const reviewerTools = new Set(${JSON.stringify(OPENCODE_REVIEWER_TOOL_NAMES)})`,
     `const providerIDs = new Set(${JSON.stringify(providerIds)})`,
+    `const teamProviderIDs = new Set(${JSON.stringify(teamProviderIds)})`,
     'export default Plugin.define({',
     '  id: "open-science-compatibility",',
     '  async setup(ctx) {',
+    `    const notebook = ${JSON.stringify(modelFacingAppMcpServerName('opencode', 'open-science-notebook'))}`,
+    '    let notebookDiscoveryRevision = 0',
     '    await ctx.mcp.transform(editor => {',
     '      for (const [name, server] of editor.list()) {',
     '        if (servers.has(name)) server.codemode = false',
+    '        if (name !== notebook || !notebookDiscoveryRevision) continue',
+    // Changing only Notebook's configuration makes reload reconnect the failed client.
+    '        const revision = String(notebookDiscoveryRevision)',
+    '        if (server.type === "local") server.environment = { ...server.environment, OPEN_SCIENCE_NOTEBOOK_DISCOVERY_REVISION: revision }',
+    '        else server.headers = { ...server.headers, "x-open-science-notebook-discovery-revision": revision }',
     '      }',
+    '    })',
+    '    await ctx.command.transform(editor => {',
+    `      editor.add({ name: ${JSON.stringify(OPENCODE_NOTEBOOK_CHECK_COMMAND)}, description: "Check Notebook tools", async execute() {`,
+    '        const deadline = Date.now() + 4000',
+    '        let reloaded = false',
+    '        do {',
+    '          const status = (await ctx.mcp.list()).data.find(server => server.name === notebook)?.status?.status',
+    '          if (status === "connected" && (await ctx.tool.list()).some(tool => tool.options?.namespace === notebook && tool.options?.codemode === false)) return',
+    '          if (status === "failed" && !reloaded) {',
+    '            reloaded = true',
+    '            notebookDiscoveryRevision++',
+    '            await ctx.mcp.reload()',
+    '          }',
+    '          await new Promise(resolve => setTimeout(resolve, 50))',
+    '        } while (Date.now() < deadline)',
+    '        throw new Error("Notebook discovery failed")',
+    '      }})',
     '    })',
     // 2.x returns session/new before async MCP discovery and its tool catalog debounce settle.
     '    await ctx.session.hook("prompt", async () => {',
@@ -332,13 +396,54 @@ const buildOpencodeV2Plugin = (provider: ResolvedProvider, ctx: ModelConfigConte
     '      } while (Date.now() < deadline)',
     '      throw new Error("OpenCode app tools did not become ready. Reconnect the session and try again.")',
     '    })',
+    // OpenCode 2.2.7 includes skill in the model tool catalog even when its permission is deny.
+    '    await ctx.session.hook("context", event => {',
+    `      if (event.agent !== ${JSON.stringify(OPENCODE_REVIEWER_MODE_ID)}) return`,
+    '      for (const name of Object.keys(event.tools)) {',
+    '        if (!reviewerTools.has(name)) delete event.tools[name]',
+    '      }',
+    '    })',
     '    await ctx.session.hook("model.request", event => {',
     '      if (providerIDs.has(event.model.providerID)) event.headers["x-opencode-session"] = event.sessionID',
+    `      if (event.kind === "primary" && teamProviderIDs.has(event.model.providerID)) event.headers["${TEAM_USAGE_SESSION_HEADER}"] = event.sessionID`,
     '    })',
     '  }',
     '})',
     ''
   ].join('\n')
+}
+
+const buildOpencodeReviewerConfig = (v2: boolean): Record<string, unknown> => {
+  const reviewer = { mode: 'primary', description: 'Review the audited turn.' }
+  if (v2) {
+    return {
+      agents: {
+        [OPENCODE_REVIEWER_MODE_ID]: {
+          ...reviewer,
+          permissions: [
+            { action: '*', resource: '*', effect: 'deny' },
+            ...OPENCODE_REVIEWER_TOOL_NAMES.map((action) => ({
+              action,
+              resource: '*',
+              effect: 'ask'
+            }))
+          ]
+        }
+      }
+    }
+  }
+  return {
+    agent: {
+      ...OPENCODE_DISABLED_NATIVE_AGENTS,
+      [OPENCODE_REVIEWER_MODE_ID]: {
+        ...reviewer,
+        permission: {
+          '*': 'deny',
+          ...Object.fromEntries(OPENCODE_REVIEWER_TOOL_NAMES.map((name) => [name, 'ask']))
+        }
+      }
+    }
+  }
 }
 
 const buildOpencodeModelConfig = (
@@ -524,6 +629,10 @@ export const spawnOpenCodeProcess = (
   for (const key of Object.keys(inheritedEnv)) {
     if (
       [
+        desktopEndpointEnv,
+        desktopTokenEnv,
+        notebookRouteEndpointEnv,
+        notebookRouteTokenEnv,
         'OPENCODE_CONFIG',
         'OPENCODE_CONFIG_DIR',
         'OPENCODE_CONFIG_CONTENT',
@@ -549,6 +658,7 @@ export const spawnOpenCodeProcess = (
 }
 
 export const createOpencodeFramework = ({
+  notebookRoute,
   platform = process.platform,
   sourceEnv = process.env,
   spawnProcess = spawn as SpawnProcess
@@ -585,6 +695,10 @@ export const createOpencodeFramework = ({
     const dataHome = opencodeDataHome(ctx.storageRoot)
     const opencodeDir = join(configHome, 'opencode')
     const configPath = join(opencodeDir, 'opencode.json')
+    if (notebookRoute && ctx.nativeVersion !== '1.19.5') {
+      throw new Error('Managed Notebook routing requires OpenCode 1.19.5.')
+    }
+    const notebookPlugin = join(opencodeDir, 'open-science-managed', 'notebook.mjs')
     const v2PluginDir = ctx.nativeVersion?.startsWith('2.')
       ? join(opencodeDir, 'open-science-v2')
       : undefined
@@ -607,13 +721,26 @@ export const createOpencodeFramework = ({
         // away from Go cannot leave a previously generated provider match active on disk.
         content: v2PluginDir
           ? buildOpencodeV2Plugin(provider, ctx)
-          : buildOpencodeGoSessionPlugin(
+          : buildOpencodeSessionPlugin(
               provider,
               ctx.reasoningEffort,
               ctx.providerModelCatalog ?? []
             )
       }
     ]
+
+    if (ctx.nativeVersion === '1.19.5')
+      configFiles.push({
+        path: join(opencodeDir, 'open-science-managed', desktopPluginFile),
+        content: desktopToolsPlugin(),
+        contentAddressed: true
+      })
+
+    if (notebookRoute)
+      configFiles.push({
+        path: notebookPlugin,
+        content: buildOpenCodeNotebookPlugin(notebookRoute.description)
+      })
 
     // Stable app guidance belongs in OpenCode's native instructions layer, never ordinary user prompt
     // history. Keep connector conventions separate so their independent lifecycle remains explicit;
@@ -661,6 +788,12 @@ export const createOpencodeFramework = ({
 
     return {
       env: {
+        ...(notebookRoute
+          ? {
+              [notebookRouteEndpointEnv]: notebookRoute.endpoint,
+              [notebookRouteTokenEnv]: notebookRoute.token
+            }
+          : {}),
         XDG_CONFIG_HOME: configHome,
         XDG_DATA_HOME: dataHome,
         ...(runtimeOutputLimit !== undefined && runtimeOutputLimit > OPENCODE_DEFAULT_OUTPUT_LIMIT
@@ -698,7 +831,9 @@ export const createOpencodeFramework = ({
             ctx.providerModelCatalog,
             ctx.storageRoot
           ),
+          ...buildOpencodeReviewerConfig(v2PluginDir !== undefined),
           instructions: instructionPaths,
+          ...(notebookRoute ? { plugin: [pathToFileURL(notebookPlugin).href] } : {}),
           ...(v2PluginDir ? { plugins: [v2PluginDir] } : {}),
           ...(ctx.skillDiscovery
             ? {

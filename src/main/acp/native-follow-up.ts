@@ -2,6 +2,7 @@ import type { ContentBlock } from '@agentclientprotocol/sdk'
 
 import type { AgentFrameworkId } from '../../shared/settings'
 import type { AcpConnectionCapabilities } from './connection-resource-owner'
+import { STEERING_IDLE_BEHAVIOR } from '../harness-acp/config'
 
 // Host compatibility layer for mid-turn Send now.
 //
@@ -21,9 +22,8 @@ import type { AcpConnectionCapabilities } from './connection-resource-owner'
 // without reconnecting. Idle `startedNewTurn` consumed the prompt, so the host treats
 // it as injected rather than resending.
 
-export const ACP_STEERING_METHOD = '_session/steering'
+export { ACP_STEERING_METHOD, STEERING_IDLE_BEHAVIOR } from '../harness-acp/config'
 export const CODEBUDDY_STEER_METHOD = 'session/steer'
-export const STEERING_IDLE_BEHAVIOR = 'promptRequired' as const
 export const OPENCODE_HTTP_FOLLOW_UP_NO_REPLY = true as const
 export const OPENCODE_HTTP_STEER_TIMEOUT_MS = 8_000
 export const ACP_STEERING_TIMEOUT_MS = 8_000

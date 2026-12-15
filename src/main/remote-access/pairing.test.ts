@@ -116,7 +116,10 @@ describe('RemoteSessionPairingManager', () => {
         response().response,
         new URL('http://192.168.91.94:43127/api/bootstrap')
       )
-      expect(authorization).toMatchObject({ principalId: manager.connectedViews()[0].id })
+      expect(authorization).toMatchObject({
+        pairedBrowser: true,
+        principalId: manager.connectedViews()[0].id
+      })
       expect(
         authorization !== 'denied' && authorization !== 'handled' && authorization.isCurrent()
       ).toBe(true)

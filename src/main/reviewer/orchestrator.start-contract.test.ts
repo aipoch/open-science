@@ -21,6 +21,7 @@ vi.mock('./host-sdk', () => ({
   ReviewerHostServer: class {
     start = vi.fn().mockResolvedValue({ endpoint: 'http://127.0.0.1:0', token: 'tok' })
     stop = vi.fn().mockResolvedValue(undefined)
+    closeSubmissions = vi.fn()
   },
   buildReviewerHostPythonBootstrap: (): string => ''
 }))
@@ -30,6 +31,7 @@ vi.mock('./mcp-server', () => ({
   ReviewerMcpServer: class {
     start = vi.fn().mockResolvedValue(undefined)
     stop = vi.fn().mockResolvedValue(undefined)
+    closeSubmissions = vi.fn()
     toAcpMcpServerConfig = (): Record<string, never> => ({})
     get evidenceCoverage(): object {
       return {

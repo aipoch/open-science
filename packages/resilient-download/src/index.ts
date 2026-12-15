@@ -1,4 +1,5 @@
 import { downloadWithDependencies } from './resilient-download'
+export { isResumeMetadataTempPath } from './resilient-download'
 import type { ResilientDownloadOpts } from './types'
 
 // The published signature exposes transport injection; filesystem fault seams stay package-private.

@@ -4,6 +4,7 @@ import type {
   DelegatedCallerSource,
   DelegatedQuestionAnswer,
   DelegatedQuestionTaskResponse,
+  DelegatedQuestionDraft,
   ResolvedSubagentModelSnapshot
 } from '../../shared/delegated-work-contract'
 import type { AgentUserChoicePrompt } from '../../shared/elicitation'
@@ -308,7 +309,8 @@ type DelegatedWorkDurableRecords = Readonly<{
   updateQuestionDraft(
     requestId: string,
     draftAnswers: readonly DelegatedQuestionAnswer[],
-    questionIndex: number
+    questionIndex: number,
+    expectedDraft: DelegatedQuestionDraft
   ): Promise<void>
   confirmQuestion(input: ConfirmQuestionInput): Promise<void>
   cancelQuestions(frameId: string, endedAt: number, reason: string): Promise<void>

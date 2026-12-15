@@ -222,10 +222,14 @@ describe('MarketplaceService', () => {
       }
     })
 
-    const inspected = await service.inspectGitHubSource({
-      repositoryUrl: 'https://github.com/example/marketplace/tree/main'
-    })
-    await service.addSource({ candidateToken: inspected.candidateToken })
+    const inspected = await service.inspectGitHubSource(
+      { repositoryUrl: 'https://github.com/example/marketplace/tree/main' },
+      17
+    )
+    expect((await repository.getAll()).sources).toHaveLength(0)
+    const confirmation = { candidateToken: inspected.candidateToken }
+    await expect(service.addSource(confirmation, 18)).rejects.toThrow('review expired')
+    await service.addSource(confirmation, 17)
     const listed = await service.list()
     expect(listed.specialists).toMatchObject([
       { id: 'example-specialist', author: 'Example Author' }
@@ -322,12 +326,18 @@ describe('MarketplaceService', () => {
     ).rejects.toThrow('did not retain every selected Marketplace capability')
     expect(packages.candidateNewSkillIds).not.toHaveBeenCalled()
 
-    const downloadProgress: Array<{ transferred: number; total: number; percent: number }> = []
+    const downloadProgress: Array<{
+      progressId?: string
+      transferred: number
+      total: number
+      percent: number
+    }> = []
     const preview = await service.prepareInstall(
       {
         sourceId: listed.sources[0].id,
         specialistId: 'example-specialist',
         version: '1.0.0',
+        progressId: 'retry-attempt',
         selectedSkillIds: ['example-skill'],
         selectedConnectorIds: ['example-connector']
       },
@@ -343,6 +353,7 @@ describe('MarketplaceService', () => {
       { activateAfterInstall: true, origin: 'marketplace' }
     )
     expect(downloadProgress[0]).toMatchObject({
+      progressId: 'retry-attempt',
       transferred: 0,
       total: archive.byteLength,
       percent: 0

@@ -48,6 +48,19 @@ describe('research video media clock', () => {
     expect(media.currentTime).toBe(0)
   })
 
+  const lastFrame = 10 - 1 / 30
+  it.each([lastFrame, Math.floor(lastFrame * 1e6) / 1e6])(
+    'restarts on the first click from the last 30 fps frame at %s',
+    async (position) => {
+      const { clock, media, draw } = setup()
+      clock.seek(position)
+      expect(media.ended).toBe(false)
+      await clock.play()
+      expect(media.currentTime).toBe(0)
+      expect(draw).toHaveBeenLastCalledWith(0)
+    }
+  )
+
   it('stops drawing and rejects commands after disposal', async () => {
     const { clock, draw } = setup()
     clock.dispose()

@@ -21,6 +21,7 @@ import type { ResolvedProvider } from '../settings/provider-env'
 import type {
   ResponsesConnection,
   ResponsesModelTarget,
+  ResponsesReplayOwner,
   ResponsesSkillCandidate,
   ResponsesSkillInput
 } from '../settings/responses-transport-contract'
@@ -36,8 +37,8 @@ export type AgentConfigFile = {
   path: string
   content: string
   mode?: number
-  // The path is derived from the content. Publish it atomically and reuse an existing byte-identical
-  // file so concurrent framework starts can safely share it.
+  // Concurrent writers must publish identical bytes (a content-derived path or
+  // fixed startup config). Publish atomically and reuse an identical file.
   contentAddressed?: boolean
 }
 
@@ -100,10 +101,13 @@ export type AgentModelCatalogEntry = Readonly<{
   reasoningEfforts?: readonly ModelReasoningEffort[]
 }>
 
-export type SkillSelectorUsageObservation = Readonly<{
-  usage: AcpModelStepTokenUsage
-  sourceInvocationId?: string
-}>
+export type SkillSelectorUsageObservation =
+  | Readonly<{
+      usage: AcpModelStepTokenUsage
+      sourceInvocationId?: string
+      teamBilling?: never
+    }>
+  | Readonly<{ teamBilling: import('../../shared/team').TeamTurnBilling }>
 
 // Secret-free, side-effect-free projection of one persisted model selection onto the live runtime.
 // Settings owns provider/vendor/route resolution; AcpRuntime only compares this identity with its
@@ -325,6 +329,15 @@ export interface AgentFramework<FrameworkId extends string = AgentFrameworkId> {
 // The resolved agent backend for one connect: which framework to drive plus its already-resolved spawn
 // inputs (executable + env + args). Produced by the settings layer at connect time so a framework or
 // provider switch takes effect on reconnect.
+export type CodexConnectionFacts = Readonly<{
+  configuredTransport?: CodexSubscriptionTransport
+  codexAutoUseHttps?: boolean
+  effectiveProviderId?: string
+  hasExternalRoute?: boolean
+  codexCliVersion?: string
+  codexAcpVersion?: string
+}>
+
 export type ResolvedAgentBackend = {
   codeBuddySharedSite?: CodeBuddySite
   framework: AgentFramework
@@ -336,6 +349,8 @@ export type ResolvedAgentBackend = {
   // its learned HTTPS fallback once; disposable child/restricted homes project this exact choice
   // instead of re-reading or guessing it from a sanitized config snapshot.
   codexSubscriptionTransport?: CodexSubscriptionTransport
+  codexConnection?: CodexConnectionFacts
+  codexHistoryReplayDestination?: string
   // Stable identity of the framework/provider storage boundary. Two providers can use the same
   // framework while keeping incompatible session stores (for example Codex shared vs isolated login).
   backendId?: string
@@ -349,6 +364,9 @@ export type ResolvedAgentBackend = {
   opencodeConfigFiles?: readonly Readonly<AgentConfigFile>[]
   // Probed from the executable for this generation, never persisted as session state.
   opencodeMajorVersion?: 1 | 2
+  opencodeDesktopPlugin?: string
+  // Hash of the restricted launch inputs before a local provider bridge substitutes its URL and token.
+  restrictedLaunchKey?: string
   proxyEnvironmentMode?: ProxyEnvironmentMode
   // Framework-native session options retained by the runtime and passed through buildSessionSetup.
   sessionOptions?: Record<string, unknown>
@@ -408,9 +426,11 @@ export type ResolvedAgentBackend = {
     registerMcpSession?: (
       promptCacheKey: string,
       namespacedTools: ResponsesNamespacedTool[],
-      namespaces?: readonly string[]
+      namespaces?: readonly string[],
+      owner?: ResponsesReplayOwner
     ) => void
     unregisterMcpSession?: (promptCacheKey: string) => boolean
+    canResumeReasoning?: (promptCacheKey: string, owner: ResponsesReplayOwner) => boolean
     // Updates the concrete effort on this runtime's own bridged provider/model. Keeping it on the
     // lease prevents an active-model value from leaking into bridges owned by retiring generations.
     setReasoningEffort?: (effort?: ModelReasoningEffort) => void
@@ -422,10 +442,16 @@ export type ResolvedAgentBackend = {
   // targets carry only an opaque id into this lease.
   messagesBridgeLease?: {
     setTarget: (targetId: string) => boolean
+    beginTeamTurn?: (
+      sessionId: string
+    ) => () => import('../../shared/team').TeamTurnBilling | undefined
     release: () => Promise<void>
   }
   providerTransportLease?: {
     setTarget: (targetId: string) => boolean
+    beginTeamTurn?: (
+      sessionId: string
+    ) => () => import('../../shared/team').TeamTurnBilling | undefined
     selectSkills?: (
       text: string,
       catalog: ResponsesSkillCandidate[],

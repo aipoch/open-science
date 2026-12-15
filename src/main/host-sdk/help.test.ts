@@ -166,6 +166,15 @@ describe('Host SDK help', () => {
     })
   })
 
+  it('reports PDF reading availability from the trusted control context', () => {
+    expect(hostSdkHelp.query('readPdfPage', mainContext)).toMatchObject({
+      availability: { status: 'unavailable' }
+    })
+    expect(
+      hostSdkHelp.query('readPdfPage', { ...mainContext, readPdfPageAvailable: true })
+    ).toMatchObject({ availability: { status: 'available' } })
+  })
+
   it('documents the transient visual-model-gated viewImage contract', () => {
     const help = hostSdkHelp.query('viewImage', {
       ...mainContext,

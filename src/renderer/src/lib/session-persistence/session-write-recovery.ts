@@ -1,4 +1,5 @@
 import type { AcpRuntimeEvent } from '../../../../shared/acp'
+import { parseApplicationCommandError } from '../../../../shared/application-command-contract'
 import { isDesktopRuntimeConnectionError } from '../../../../shared/desktop-runtime-recovery'
 import type { RendererSessionWriteRecoveryDiagnostics } from '../../../../shared/diagnostics'
 import {
@@ -33,6 +34,24 @@ export type SessionFieldWriteIntent = Readonly<{
 
 export type SessionWriteIntent = SessionSnapshotWriteIntent | SessionFieldWriteIntent
 
+export type SessionPromptPreparation = {
+  id: string
+  sessionId: string
+  promptMessageId: string
+  authority: PersistedChatSession
+  previousAdmissionIds: ReadonlySet<string>
+}
+
+export const hasNewPromptAdmission = (
+  authority: PersistedChatSession,
+  promptMessageId: string,
+  previousAdmissionIds: ReadonlySet<string>
+): boolean =>
+  authority.runtimeSessionAdmissions?.some(
+    (receipt) =>
+      receipt.promptMessageId === promptMessageId && !previousAdmissionIds.has(receipt.executionId)
+  ) === true
+
 type SessionWriteResult = PersistedChatSession | SessionMetadataReceipt
 
 type RetainedWrite = {
@@ -41,6 +60,7 @@ type RetainedWrite = {
   retainedAt: number
   state: 'checking' | 'failed'
   reviewRequired: boolean
+  commandsNotSubmitted: boolean
   error: unknown
   intent?: SessionWriteIntent
   manifest?: SaveSessionManifestRequest
@@ -55,6 +75,7 @@ export type SessionWriteIssue = Readonly<{
   title?: string
   state: 'checking' | 'failed'
   kind: 'connection' | 'size-limit' | 'conflict' | 'storage'
+  retrying?: boolean
   canDiscard?: boolean
   reviewRequired?: boolean
   terminalScopes?: readonly NonNullable<AcpRuntimeEvent['terminalScope']>[]
@@ -68,18 +89,25 @@ export class SessionWriteUnconfirmedError extends Error {
   }
 }
 
+const SEND_CONFIRMATION_TIMEOUT_MS = 30_000
+
 /** Retains failed user intent across hydration; no automatic write is performed by reconciliation. */
 export class SessionWriteRecovery {
   private readonly writes = new Map<string, RetainedWrite>()
   private readonly attempts = new Map<string, number>()
-  private readonly pending = new Set<Promise<unknown>>()
-  private readonly listeners = new Set<() => void>()
+  private readonly pending = new Map<Promise<unknown>, string>()
+  private readonly listeners = new Set<(confirmed?: RetainedSessionWrite) => void>()
   private version = 0
   private snapshot: readonly SessionWriteIssue[] = []
 
   constructor(
     private readonly policy: {
       satisfied: (intent: SessionWriteIntent, authority: SessionWriteResult) => boolean
+      acknowledge?: (write: RetainedSessionWrite, authority: PersistedChatSession) => void
+      reviewConfirmed?: (
+        intent: SessionWriteIntent,
+        authority: PersistedChatSession
+      ) => RendererSessionWriteRecoveryDiagnostics['reason']
       merge: (retained: SessionWriteIntent, next: SessionWriteIntent) => SessionWriteIntent
       ignoreError?: (error: unknown) => boolean
       report?: (
@@ -114,7 +142,7 @@ export class SessionWriteRecovery {
     }
   }
 
-  private publish(): void {
+  private publish(confirmed?: RetainedSessionWrite): void {
     this.snapshot = [...this.writes.values()].map((write) => ({
       target: write.target,
       ...(write.intent
@@ -135,7 +163,7 @@ export class SessionWriteRecovery {
             ? 'connection'
             : 'storage'
     }))
-    for (const listener of this.listeners) listener()
+    for (const listener of this.listeners) listener(confirmed)
   }
 
   has(target: string): boolean {
@@ -210,15 +238,15 @@ export class SessionWriteRecovery {
     run: () => Promise<Result>
   ): Promise<Result> {
     // Reading identity does not serialize a growing transcript on every streaming tick.
-    return this.observe(this.track(target, intent, undefined, run))
+    return this.observe(target, this.track(target, intent, undefined, run))
   }
 
   trackManifest(request: SaveSessionManifestRequest, run: () => Promise<void>): Promise<void> {
-    return this.observe(this.track('manifest', undefined, request, run))
+    return this.observe('manifest', this.track('manifest', undefined, request, run))
   }
 
-  private observe<Result>(operation: Promise<Result>): Promise<Result> {
-    this.pending.add(operation)
+  private observe<Result>(target: string, operation: Promise<Result>): Promise<Result> {
+    this.pending.set(operation, target)
     const settled = (): void => {
       this.pending.delete(operation)
     }
@@ -226,10 +254,16 @@ export class SessionWriteRecovery {
     return operation
   }
 
-  async whenIdle(): Promise<void> {
+  async whenIdle(target?: string): Promise<void> {
     // Queue completion precedes the outer rejection handler by a few microtasks. A quit/send
     // barrier must also wait until every admitted attempt has published its retained outcome.
-    while (this.pending.size > 0) await Promise.allSettled([...this.pending])
+    for (;;) {
+      const pending = [...this.pending].flatMap(([operation, owner]) =>
+        target === undefined || owner === target ? [operation] : []
+      )
+      if (!pending.length) return
+      await Promise.allSettled(pending)
+    }
   }
 
   private track<Result extends SessionWriteResult>(
@@ -256,9 +290,9 @@ export class SessionWriteRecovery {
       if (this.attempts.get(target) === version) {
         const retained = this.writes.get(target)
         if (
-          !retained ||
-          (retained.intent && result && this.policy.satisfied(retained.intent, result)) ||
-          (manifest && retained.manifest?.lastSessionId === manifest.lastSessionId)
+          retained?.version === version &&
+          ((retained.intent && result && this.policy.satisfied(retained.intent, result)) ||
+            (manifest && retained.manifest?.lastSessionId === manifest.lastSessionId))
         )
           this.clear(target, retained, {
             reason: 'save-acknowledged',
@@ -275,15 +309,25 @@ export class SessionWriteRecovery {
         } catch {
           // Serialization itself may be the failure. Preserve the original error and quit gate.
         }
+        const code = parseApplicationCommandError(error)?.code
+        const needsConfirmation =
+          isDesktopRuntimeConnectionError(error) || code === 'payload-write-unconfirmed'
+        // A later refusal cannot establish non-submission for older, merged commands.
+        const capacityRefusal = code === 'payload-capacity-busy'
         const retained: RetainedWrite = {
           target,
           version: Math.max(version, previous?.version ?? 0),
           retainedAt: previous?.retainedAt ?? performance.now(),
           error,
-          state: isDesktopRuntimeConnectionError(error) ? 'checking' : 'failed',
+          state: needsConfirmation ? 'checking' : 'failed',
+          commandsNotSubmitted:
+            capacityRefusal &&
+            (!previous?.intent?.options?.conversationCommands?.length ||
+              previous.commandsNotSubmitted),
           reviewRequired:
+            capacityRefusal ||
             previous?.reviewRequired === true ||
-            isDesktopRuntimeConnectionError(error) ||
+            needsConfirmation ||
             isSessionRevisionConflictError(error),
           intent:
             previous && previous.version > version
@@ -306,6 +350,45 @@ export class SessionWriteRecovery {
     } finally {
       if (this.attempts.get(target) === version) this.attempts.delete(target)
     }
+  }
+
+  confirmAuthority(write: RetainedSessionWrite, authority: PersistedChatSession): void {
+    if (this.writes.get(write.target) !== write) return
+    this.policy.acknowledge?.(write, authority)
+    this.clear(write.target, write, {
+      reason: 'authority-confirmed',
+      actualRevision: authority.revision
+    })
+  }
+
+  // A send waiting behind this write may continue only when this exact intent was confirmed.
+  // Discard, deletion and a later edit also change the snapshot, but do not authorize the send.
+  waitForConfirmation(write: RetainedSessionWrite, signal: AbortSignal): Promise<void> {
+    return new Promise((resolve, reject) => {
+      const abort = (): void => finish(false)
+      const changed = (confirmed?: RetainedSessionWrite): void => {
+        if (this.get(write.target) !== write || write.state !== 'checking')
+          finish(confirmed === write)
+      }
+      const finish = (confirmed: boolean): void => {
+        clearTimeout(timer)
+        this.listeners.delete(changed)
+        signal.removeEventListener('abort', abort)
+        if (confirmed) resolve()
+        else reject(signal.reason ?? new SessionWriteUnconfirmedError())
+      }
+      const timer = setTimeout(() => {
+        const current = this.writes.get(write.target)
+        if (current !== write || current.state !== 'checking') return finish(false)
+        current.state = 'failed'
+        current.reviewRequired = true
+        this.publish()
+      }, SEND_CONFIRMATION_TIMEOUT_MS)
+      this.listeners.add(changed)
+      signal.addEventListener('abort', abort, { once: true })
+      if (signal.aborted) abort()
+      else changed()
+    })
   }
 
   async reconcile(
@@ -333,21 +416,30 @@ export class SessionWriteRecovery {
           const authority = write.intent ? await load(write.intent) : undefined
           if (stale()) return
           actualRevision = authority?.revision
-          if (
-            (write.intent && authority && this.policy.satisfied(write.intent, authority)) ||
-            (write.manifest && write.manifest.lastSessionId === manifest.lastSessionId)
-          ) {
+          const sessionConfirmed =
+            write.intent && authority && this.policy.satisfied(write.intent, authority)
+          const reviewReason =
+            sessionConfirmed && write.intent && authority
+              ? this.policy.reviewConfirmed?.(write.intent, authority)
+              : undefined
+          if (sessionConfirmed && !reviewReason && authority) {
+            this.confirmAuthority(write, authority)
+            return
+          }
+          if (write.manifest && write.manifest.lastSessionId === manifest.lastSessionId) {
             this.clear(write.target, write, {
               reason: 'authority-confirmed',
               ...(actualRevision !== undefined ? { actualRevision } : {})
             })
             return
           }
-          reason = write.manifest
-            ? 'manifest-mismatch'
-            : !authority
-              ? 'session-missing'
-              : 'intent-mismatch'
+          reason =
+            reviewReason ??
+            (write.manifest
+              ? 'manifest-mismatch'
+              : authority
+                ? 'intent-mismatch'
+                : 'session-missing')
         } catch (error) {
           if (stale()) return
           readError = error
@@ -381,7 +473,7 @@ export class SessionWriteRecovery {
     const write = this.writes.get(target)
     if (write && this.writes.delete(target)) {
       this.report(write, 'resolved', details)
-      this.publish()
+      this.publish(write)
     }
   }
 

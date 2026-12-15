@@ -165,7 +165,8 @@ const createDurableDelegatedWork = (
     continuation = false,
     executionBackendClaim?: DelegateExecutionBackendClaim,
     permissionPrompts?: 'none',
-    executionIntent?: NotebookExecutionIntent
+    executionIntent?: NotebookExecutionIntent,
+    delegateBatchId?: string
   ): Readonly<{
     completion: Promise<void>
     established: Promise<void>
@@ -250,6 +251,7 @@ const createDurableDelegatedWork = (
           frameId: child.frameId,
           attemptId: attempt.id,
           runtimeSegmentId,
+          ...(delegateBatchId ? { delegateBatchId } : {}),
           executionModel: attempt.executionModel!,
           ...(executionBackendClaim ? { executionBackend: executionBackendClaim.backend } : {}),
           task,
@@ -915,7 +917,8 @@ const createDurableDelegatedWork = (
         false,
         claims[index],
         caller.permissionPrompts,
-        notebookExecutionIntent(caller)
+        notebookExecutionIntent(caller),
+        admissions.length > 1 ? admissions[0].attemptId : undefined
       )
     )
     const completions = launches.map(({ completion }) => completion)

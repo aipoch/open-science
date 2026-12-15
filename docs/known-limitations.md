@@ -8,17 +8,20 @@ for suspected vulnerabilities; do not add undisclosed exploit details here.
 
 ## Review baseline
 
-The entries below were reviewed against source and documentation at [`v1.4.0`](https://github.com/aipoch/open-science/tree/v1.4.0)
-(commit `3c7ac38a5`, application version **1.4.0**) on **2026-12-01**. Each entry's scope applies to that
-baseline; historical affected ranges and later fixes must be established separately. Independent
-packages retain their own versions. This review does not constitute new runtime testing, a security
-certification, or a claim that every release/platform combination has been exercised.
+The register below was reviewed against source and documentation at [`v1.4.3`](https://github.com/aipoch/open-science/tree/v1.4.3)
+(commit `4cd9bfa34`, application version **1.4.3**) on **2026-12-14**. Each entry's scope applies to that
+baseline unless it records its own; historical affected ranges and later fixes must be established
+separately. Independent packages retain their own versions. This review does not constitute new
+runtime testing, a security certification, or a claim that every release/platform combination has
+been exercised.
 
-All entries share that review date unless an entry records a newer one. An entry that covers a
-feature added after that baseline names the release it was reviewed against and links that
-release's notes. **Documented boundary** means the limitation remains relevant at this baseline, not
-that a fix is scheduled. **Verification gap** means the stated assurance has not been established by
-this review. Release-specific changes belong in the [release notes](../release-notes/1.4.0/en.md).
+All entries share that review date unless an entry records its own. An entry that has not been
+re-reviewed since then keeps its earlier release and earlier date, which states its own scope; an
+entry that covers a feature added after that baseline names the release it was reviewed against and
+links that release's notes. **Documented boundary** means the limitation remains relevant at this
+baseline, not that a fix is scheduled. **Verification gap** means the stated assurance has not been
+established by this review. Release-specific changes belong in the
+[release notes](../release-notes/1.4.3/en.md).
 
 ## Source risk detection is bounded
 
@@ -66,7 +69,7 @@ this review. Release-specific changes belong in the [release notes](../release-n
 
 - **Scope / status:** Model/scenario requests, image generation and editing, built-in web search and page fetch,
   Connectors, MCP servers, source-link previews, remote jobs, research-film narration resources,
-  organization case sharing, and exports;
+  team case sharing, and exports;
   documented boundary.
 - **Trigger and impact:** Requests disclose the content prepared for their recipients. Read-only
   calls still disclose arguments. Cancelling a request or deleting local content cannot retract
@@ -125,36 +128,59 @@ this review. Release-specific changes belong in the [release notes](../release-n
 
 ## Research films present a recorded session
 
-- **Scope / status:** Research film generation, 3D scene videos, web export, and paired-browser
-  playback, reviewed against the **v1.4.1** sources on **2026-12-02**; documented boundary.
+- **Scope / status:** Research film generation, 3D scene videos, web export, paired-browser
+  playback, and film generation started by a script or an external agent, reviewed against the
+  **v1.4.4** sources on **2026-12-14**; documented boundary.
 - **Trigger and impact:** A film is prepared from a recorded conversation branch; it does not
-  re-execute the work and it adds no new evidence. Producing one needs a scene that is ready to
-  render, a rendering component that the browser build downloads on first use, and the locally
-  configured narration model. Playback in a paired browser runs in a sandboxed document, so the film
-  cannot reach the network or navigate to another page, and cannot be enriched while it plays.
+  re-execute the work and it adds no new evidence. The scene is taken from the conversation that is
+  visible at that moment, so the branch that ends up in the film is the one you were looking at
+  rather than one you picked earlier. Producing one needs a scene that is ready to render, a
+  rendering component that the browser build downloads on first use, and the locally configured
+  narration model. A script or an external agent can start a film for a branch and export the
+  finished player or video, so the branch it names and the export it writes matter as much as they
+  do in the desktop app. Playback in a paired browser runs in a sandboxed document, so the film
+  cannot reach the network or navigate to another page, and cannot be enriched while it plays. The
+  desktop preview grants a fullscreen request only to a frame the trusted workspace document owns,
+  and the check is repeated on every request, so an embedded document cannot take over the screen.
 - **Precautions:** Present a film as a summary of the record and keep the session and its
-  verification records with it. Prepare the first export on a connected machine, and review the
-  exported player before sharing it.
+  verification records with it. Name the branch explicitly when a script or an agent starts a film,
+  and check the exported file before sharing it. Prepare the first export on a connected machine, and
+  review the exported player before sharing it.
 - **Details:** [Research use](usage-scope.md#research-judgment-and-high-consequence-uses),
   [data recipients](security.md#data-recipients), and the
-  [v1.4.1 release notes](../release-notes/1.4.1/en.md).
+  [v1.4.4 release notes](../release-notes/1.4.4/en.md).
 
 ## An imported session package is material, not authority
 
 - **Scope / status:** Agent-driven `.science` package import, fork and export through the command
-  line and MCP, reviewed against the **v1.4.1** sources on **2026-12-02**; documented boundary.
+  line and MCP, the supplemental attachments a package can carry, the resource folders a package can
+  carry, and a package pasted from the clipboard, reviewed against the **v1.4.4** sources on
+  **2026-12-14**; documented boundary.
 - **Trigger and impact:** An agent can now import a package into a profile on your request. The
   package text is research material: receiving it does not authorize installing software, signing
   in, forking, running code, exporting data, or uploading files. The imported session is read-only,
-  and continuing the work needs a fork you approve. The import copies no provider, model, API key,
-  or OAuth session into the receiving profile, and an installation that predates a package feature
-  may not read it.
+  and continuing the work needs a fork you approve. An import without a preset project now asks for
+  a destination project first, so the place a package lands is chosen before anything is written.
+  Treat supplemental files and the Markdown or HTML introduction as research material too.
+  Anyone who receives a re-export or fork also receives these files.
+  A package can also carry a resource folder — a Skill, a Connector or a Specialist —
+  and an attached resource can be installed straight from its preview. Installing a Connector
+  installs a server definition, so the import asks for an explicit trust gesture before it writes
+  anything; a resource that already exists on the machine is reported with its version before the
+  import overwrites it, and a local edit that the import would replace is refused. Literal
+  credential values in an exported Connector are replaced with placeholders and have to be
+  re-entered after the import. A package pasted from the clipboard is imported rather than
+  attached, so it arrives the same way a dropped package does. The import copies no provider,
+  model, API key, or OAuth session into the receiving profile, and an installation that predates a
+  package feature may not read it.
 - **Precautions:** Check a package's origin before handing it to an agent, keep the sending
   installation's provider and credentials out of the receiving profile, approve a fork before the
-  agent continues the work, and check the compatibility policy when a package is meant for an older
-  installation.
+  agent continues the work, check the destination project the import asks for, review the
+  attachments a package carries before passing it on, review a resource folder the way you review
+  any other extension you install, and check the compatibility policy when a package is meant for an
+  older installation.
 - **Details:** [Public interfaces](compatibility.md#public-interfaces) and the
-  [v1.4.1 release notes](../release-notes/1.4.1/en.md).
+  [v1.4.4 release notes](../release-notes/1.4.4/en.md).
 
 ## Extensions and remote work retain their granted authority
 
@@ -169,7 +195,9 @@ this review. Release-specific changes belong in the [release notes](../release-n
   budgets, and confirm remote termination and cleanup separately. For cloud jobs, check the
   target, command, resources, and outputs in the per-job approval.
 - **Details:** [Extension and automation precautions](usage-scope.md#extensions-remote-access-and-automation)
-  and [Compute safety](../packages/compute/README.md#safety-and-integration).
+  and [Compute safety](../packages/compute/README.md#safety-and-integration). Skills published by
+  your team are covered in
+  [Team skills are extensions from your team](#team-skills-are-extensions-from-your-team).
 
 ## Scheduled tasks run unattended with project-granted authority
 
@@ -182,7 +210,174 @@ this review. Release-specific changes belong in the [release notes](../release-n
   scoped to what the recurring run needs. Pause or delete schedules that are no longer wanted
   instead of relying on grants to expire.
 - **Details:** [Agent actions and permissions](security.md#agent-actions-and-permissions) and
-  [automation](usage-scope.md#extensions-remote-access-and-automation).
+  [automation](usage-scope.md#extensions-remote-access-and-automation). The permission a newly
+  created task starts with is covered in
+  [A new independent scheduled task starts with full access](#a-new-independent-scheduled-task-starts-with-full-access).
+
+## Team skills are extensions from your team
+
+- **Scope / status:** The team skill marketplace, installing and updating team skills, and sharing a
+  local skill with the team, reviewed against the **v1.4.2** sources on **2026-12-09**; documented
+  boundary.
+- **Trigger and impact:** A team skill is a package your team published, and it is downloaded from
+  that team's storage when you install it. Installing it places the files the publisher packaged
+  under the local skill catalog, and a skill that contains scripts is installed without running
+  them. The publisher is your own team, but the package still arrives over the network and is
+  still an extension; sharing a local skill uploads it, and every member of the team can then
+  install it.
+- **Precautions:** Preview a team skill before installing it, review it under the same rules as any
+  other downloaded extension, and check what a shared skill contains before you upload it.
+- **Details:** [Extension and automation precautions](usage-scope.md#extensions-remote-access-and-automation),
+  [data recipients](security.md#data-recipients), and the
+  [v1.4.2 release notes](../release-notes/1.4.2/en.md).
+
+## A new independent scheduled task starts with full access
+
+- **Scope / status:** The permission default for newly created independent scheduled tasks,
+  reviewed against the **v1.4.2** sources on **2026-12-09**; documented boundary.
+- **Trigger and impact:** An independent scheduled task runs without an interactive approval prompt,
+  so a task created now starts with **Full access** instead of **Existing permissions only** and can
+  complete an operation that would otherwise be declined. The run acts with the project's identity
+  and the folders, credentials, and network access already granted to that project. A saved
+  permission profile, and a task bound to a conversation, keep the permissions they were given.
+- **Precautions:** Create a new scheduled task with the narrowest permission profile that lets it
+  finish, and give the owning project only the grants that the recurring run needs. Check the
+  permission a task carries after it is created, and narrow it if the default is broader than the
+  task requires.
+- **Details:** [Agent actions and permissions](security.md#agent-actions-and-permissions),
+  [automation](usage-scope.md#extensions-remote-access-and-automation), and the
+  [v1.4.2 release notes](../release-notes/1.4.2/en.md).
+
+## A shared session can carry your web research
+
+- **Scope / status:** Local session exports, team case uploads, and the web research a session
+  collected, reviewed against the **v1.4.3** sources on **2026-12-09**; documented boundary.
+- **Trigger and impact:** An exported or uploaded session can now include the searches it ran, the
+  sources it linked, the excerpts its providers returned, and the text it fetched. That material
+  leaves your machine with the package, and the recipient can read it. A session without web
+  research gains nothing, and the export still excludes credentials, runtime cursors, and
+  presentation handles.
+- **Precautions:** Review what a shared session collected before you share it, and treat the fetched
+  text as material you are redistributing rather than as a citation.
+- **Details:** [Data recipients](security.md#data-recipients),
+  [sharing precautions](usage-scope.md#sharing-and-reporting), and the
+  [v1.4.3 release notes](../release-notes/1.4.3/en.md).
+
+## The local browser interface reaches local-only workflows
+
+- **Scope / status:** The localhost web interface, paired browsers, and the local-only research,
+  skill, connector, specialist, Team and dictation workflows it now offers, reviewed against the
+  **v1.4.4** sources on **2026-12-14**; documented boundary.
+- **Trigger and impact:** Starting Open-Science in a browser on the same machine now exposes
+  workflows that previously required the desktop app, including skill and specialist packages,
+  connector credentials, Team sign-in and offline dictation. Anything that can reach that local
+  service can attempt them, and a sign-in stays bound to the page that started it. The dictation
+  request is refused unless it arrives from the loopback interface with the authenticated local
+  session, so the recorded audio never reaches another machine. The existing authorization is
+  unchanged: a remote browser still cannot reach local-only workflows.
+- **Precautions:** Keep the local service on the loopback interface, and do not expose it to a
+  shared network. Review a page that asks for a connector credential or a Team sign-in before you
+  enter one, and sign out of Team when the machine is shared.
+- **Details:** [Desktop, previews, and browser access](security.md#desktop-previews-and-browser-access),
+  [data recipients](security.md#data-recipients), and the
+  [v1.4.4 release notes](../release-notes/1.4.4/en.md).
+
+## Dictation downloads a speech engine and a model
+
+- **Scope / status:** Offline dictation in the composer on macOS and Windows and in the local web
+  chat, the speech engine and language model it downloads on demand, and the recorded audio,
+  reviewed against the **v1.4.4** sources on **2026-12-14**; documented boundary.
+- **Trigger and impact:** The first dictation downloads a speech engine and a language model, and
+  both are checked against the same size and digest. The engine is downloaded from the project CDN;
+  the language model comes from the project CDN first and falls back to its upstream source. The
+  download carries no session content, and the recording is transcribed on the machine rather than
+  sent to a service. The downloaded engine and model are local files under the app's own storage, so
+  they remain after dictation has been used. A denied microphone or a disconnected device stops the
+  recording, and granting access afterwards does not resume it. A speech engine is published for
+  macOS and Windows only, so the Linux desktop build shows no microphone control. In the browser the
+  page captures the recording and sends it to the local service on the loopback interface for
+  on-device transcription; that request is refused unless it comes from the loopback interface with
+  the authenticated local session, and no audio leaves the machine. The browser cannot start the
+  download itself and offers **Open Settings** instead.
+- **Precautions:** Review the download sources before the first use, keep the microphone permission
+  for the app and for the browser page under your own control, and check that a dictation stays on
+  the machine before recording anything sensitive.
+- **Details:** [Local data and credentials](security.md#local-data-and-credentials),
+  [data recipients](security.md#data-recipients), and the
+  [v1.4.4 release notes](../release-notes/1.4.4/en.md).
+
+## A shared agent process serves one project
+
+- **Scope / status:** The agent process shared between two conversations of one project, the
+  reviewer workers that are shared, and the side chats that release their process while idle,
+  reviewed against the **v1.4.4** sources on **2026-12-14**; documented boundary.
+- **Trigger and impact:** Two conversations in the same project can now run on one agent process
+  when their project, permission profile, memory and specialist setup, literature context, setup
+  token, provider, model and reasoning configuration all match; otherwise each conversation keeps a
+  process of its own. Every desktop tool call from a shared process passes a local admission check
+  on the loopback interface: it needs a single-use ticket and has to match the arguments it was sent
+  with, and a ticket cannot be replayed. Credentials stay in the desktop app and are re-selected for
+  each turn, so one conversation does not receive another conversation's credentials. A side chat
+  that has been idle for ten minutes releases its process and comes back with its conversation
+  intact.
+- **Precautions:** Treat the conversations that share a process as one trust boundary: keep them
+  in the same project, review that project's permissions, and expect a conversation to report its
+  access differently once it moves to a project of its own.
+- **Details:** [Agent actions and permissions](security.md#agent-actions-and-permissions),
+  [local data and credentials](security.md#local-data-and-credentials), and the
+  [v1.4.4 release notes](../release-notes/1.4.4/en.md).
+
+## Your granted folders reach the model as context
+
+- **Scope / status:** The authorized folders and the session working directory delivered as part
+  of the session context, reviewed against the **v1.4.4** sources on **2026-12-14**; documented
+  boundary.
+- **Trigger and impact:** The folders you have authorized and the session working directory are
+  handed to the agent as part of the session, so their paths become part of what the selected
+  provider receives. A folder granted in one project is still visible in the other projects of the
+  same app. The app's own record identifier is withheld from the model's view. Provider-native
+  context compaction can still drop the block, after which the agent has to ask for the list again.
+- **Precautions:** Grant only the folders a session needs, and treat a granted path as part of the
+  context that the selected provider receives.
+- **Details:** [Agent actions and permissions](security.md#agent-actions-and-permissions),
+  [data recipients](security.md#data-recipients), and the
+  [v1.4.4 release notes](../release-notes/1.4.4/en.md).
+
+## A review session can only audit
+
+- **Scope / status:** The Reviewer running on OpenCode, the four audit tools it is confined to,
+  and the recovery of an incomplete submission, reviewed against the **v1.4.4** sources on
+  **2026-12-14**; documented boundary.
+- **Trigger and impact:** A review run on OpenCode is confined to four audit tools — reading the
+  turn, querying the execution log, reading an artifact, and submitting findings — and every other
+  tool is denied. On OpenCode 2.x the tool list is filtered before it reaches the model, so the
+  model does not see the rest of the catalog at all. The review session must confirm its mode and
+  the selected model before the first prompt, so a review fails when the selected model is not
+  available to the account. The reviewer reads the audited turn and its artifacts; it does not
+  change them.
+- **Precautions:** Run a review against a session you are willing to expose to the reviewing model
+  and its provider, and make changes in the conversation rather than through the Reviewer.
+- **Details:** [Agent actions and permissions](security.md#agent-actions-and-permissions),
+  [research judgment and high-consequence uses](usage-scope.md#research-judgment-and-high-consequence-uses),
+  and the [v1.4.4 release notes](../release-notes/1.4.4/en.md).
+
+## A CodeBuddy subscription is bound to the CodeBuddy agent
+
+- **Scope / status:** The CodeBuddy subscription sign-in, the managed CodeBuddy runtime it
+  installs, and the two site accounts, reviewed against the **v1.4.4** sources on **2026-12-14**;
+  documented boundary.
+- **Trigger and impact:** The first sign-in installs the managed CodeBuddy runtime from the
+  configured npm registry and verifies the download before use. The authorization is performed by
+  the CodeBuddy command line on your machine, not by a page in the app, and it applies to the
+  selected site — **CodeBuddy (China)** or **CodeBuddy (International)**. Only the CodeBuddy agent
+  can use that subscription; another agent cannot use the account. The two sites are stored as
+  separate subscription entries, and an account you added earlier keeps the profile mode it already
+  had.
+- **Precautions:** Review the runtime download the way you review any other extension you install,
+  and pair a CodeBuddy subscription with the CodeBuddy agent.
+- **Details:** [Extensions, remote access, and automation](usage-scope.md#extensions-remote-access-and-automation),
+  [data recipients](security.md#data-recipients), and the
+  [v1.4.4 release notes](../release-notes/1.4.4/en.md).
 
 ## The first update from 1.3.0 may need a manual installation
 

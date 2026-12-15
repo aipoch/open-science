@@ -1292,6 +1292,9 @@ test('reviews classified papers in the library table using a local fixture servi
       releaseClassification = resolve
     })
     holdAfter = classifiedInputs.length + 3
+    // Load the sidebar from the collections seeded directly through the API.
+    await page.reload()
+    await openAllReferences(page)
     await page.getByRole('button', { name: 'Recovery trials', exact: true }).click()
     await page.getByRole('tab', { name: /^Not evaluated/ }).click()
     await page.getByRole('button', { name: 'Update collection', exact: true }).click()

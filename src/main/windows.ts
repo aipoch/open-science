@@ -1,3 +1,4 @@
+import { registerDictationWindow, isDictationWindow } from './dictation/windows'
 import { installSourcePreviewWebviews } from './source-preview-webview'
 import {
   app,
@@ -147,8 +148,31 @@ const createAppWindow = (options: BrowserWindowConstructorOptions): BrowserWindo
   const isAllowedRendererPermission = (
     requestingWebContents: WebContents | null,
     permission: string,
-    details: { isMainFrame: boolean; requestingUrl?: string }
+    details: {
+      isMainFrame: boolean
+      requestingUrl?: string
+      mediaType?: string
+      mediaTypes?: string[]
+    }
   ): boolean => {
+    if (permission === 'media') {
+      const allowed = Boolean(
+        isDictationWindow(requestingWebContents) &&
+        details.isMainFrame &&
+        details.requestingUrl &&
+        details.requestingUrl === requestingWebContents.getURL() &&
+        (details.mediaTypes
+          ? details.mediaTypes.length === 1 && details.mediaTypes[0] === 'audio'
+          : details.mediaType === 'audio')
+      )
+      if (
+        !allowed &&
+        isDictationWindow(requestingWebContents) &&
+        details.mediaTypes?.includes('audio')
+      )
+        log.warn('dictation audio permission request rejected by window policy')
+      return allowed
+    }
     if (window.isDestroyed()) return false
     if (requestingWebContents !== window.webContents) return false
     const rendererUrl = window.webContents.getURL()
@@ -162,8 +186,29 @@ const createAppWindow = (options: BrowserWindowConstructorOptions): BrowserWindo
   }
   // Remote source guests use their own Session and permission handlers.
   window.webContents.session.setPermissionRequestHandler(
-    (webContents, permission, callback, details) =>
+    (webContents, permission, callback, details) => {
+      if (
+        permission === 'fullscreen' &&
+        !details.isMainFrame &&
+        details.requestingUrl.startsWith('open-science-preview://')
+      ) {
+        const owner = BrowserWindow.fromWebContents(webContents)
+        if (owner && isMainWindow(owner)) {
+          // Only the trusted workspace sets allowfullscreen on a published film iframe.
+          // Check its current URL again on every request, including for previously saved films.
+          void webContents.mainFrame
+            .executeJavaScript(
+              `Array.from(document.querySelectorAll('iframe[allowfullscreen]')).some(frame => frame.src === ${JSON.stringify(details.requestingUrl)})`
+            )
+            .then(
+              (allowed) => callback(allowed === true),
+              () => callback(false)
+            )
+          return
+        }
+      }
       callback(isAllowedRendererPermission(webContents, permission, details))
+    }
   )
   window.webContents.session.setPermissionCheckHandler(
     (webContents, permission, _requestingOrigin, details) =>
@@ -330,6 +375,7 @@ const createMainWindow = (
     )
   }
   mainWindows.add(window)
+  registerDictationWindow(window.webContents)
   installSourcePreviewWebviews(window)
   if (opts) configureMainWindow(window, opts)
 

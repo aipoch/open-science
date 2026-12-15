@@ -5,10 +5,12 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { randomUUID } from 'node:crypto'
 import {
+  attachDiscoveredDesktopBackend,
   discoverDesktopBackend,
   desktopBackendPaths,
   DesktopRuntimeStoppingError
 } from './desktop-runtime-launcher'
+import type { DesktopRuntimeClient } from './desktop-runtime-client'
 import { createDesktopPreviewProxy } from './desktop-preview-proxy'
 const recoveryMocks = vi.hoisted(() => ({ connect: vi.fn() }))
 vi.mock('./desktop-runtime-client', () => ({ connectDesktopRuntime: recoveryMocks.connect }))
@@ -67,6 +69,41 @@ async function fixture() {
   return { root, owner, fetcher }
 }
 describe('desktop backend discovery', () => {
+  it('leaves an incompatible idle desktop alone during recovery discovery', async () => {
+    const { root, owner, fetcher } = await fixture()
+    fetcher.mockImplementation(async () =>
+      Response.json({
+        ...proof(root, owner),
+        launch: 'desktop',
+        lifetime: { explicit: false, apps: 0 }
+      })
+    )
+    const attach = vi.fn()
+    await expect(
+      attachDiscoveredDesktopBackend(root, 'new', new AbortController().signal, attach)
+    ).rejects.toMatchObject({ issue: { reason: 'version-mismatch' } })
+    expect(fetcher).toHaveBeenCalledOnce()
+    expect(attach).not.toHaveBeenCalled()
+    expect(recoveryMocks.connect).not.toHaveBeenCalled()
+  })
+
+  it('closes a discovered socket if its authenticated PID differs from the owner proof', async () => {
+    const { root, owner } = await fixture()
+    const close = vi.fn()
+    const attach = vi.fn(
+      async () =>
+        ({
+          processId: () => owner.pid + 1,
+          close
+        }) as unknown as DesktopRuntimeClient
+    )
+    await expect(
+      attachDiscoveredDesktopBackend(root, 'test', new AbortController().signal, attach)
+    ).rejects.toThrow('process changed during discovery')
+    expect(attach).toHaveBeenCalledWith({ endpoint: owner.desktop })
+    expect(close).toHaveBeenCalledOnce()
+  })
+
   it.each([false, true])(
     'retires an old desktop service and preserves modern authentication grace: %s',
     async (modern) => {

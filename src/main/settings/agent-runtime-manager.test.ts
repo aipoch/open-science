@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto'
 import { execFileSync } from 'node:child_process'
-import { chmod, mkdir, mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises'
+import { chmod, mkdir, mkdtemp, readFile, readdir, rename, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { dirname, join, posix } from 'node:path'
 import { Readable } from 'node:stream'
@@ -59,6 +59,7 @@ vi.mock('./claude-install', async (importActual) => ({
 }))
 
 const { AgentRuntimeManager } = await import('./agent-runtime-manager')
+const piRuntime = await import('../agent-framework/pi-runtime')
 const { SettingsRepository } = await import('./repository')
 const { getAppClaudeConfigDir } = await import('./provider-env')
 const { connectorSkillSourceDir } = await import('../connectors/provision')
@@ -623,7 +624,98 @@ describe('AgentRuntimeManager', () => {
   afterEach(async () => {
     vi.restoreAllMocks()
     await makeTreeWritable(storageRoot)
-    await rm(storageRoot, { recursive: true, force: true })
+    await rm(storageRoot, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 })
+  })
+
+  describe('managed Pi initialization', () => {
+    beforeEach(async () => {
+      await mkdir(piRuntime.managedPiRoot(storageRoot))
+      vi.spyOn(piRuntime, 'resolvePiExecutable').mockResolvedValue(
+        piRuntime.piAdapterPath({ configRoot: storageRoot })
+      )
+      vi.spyOn(piRuntime, 'assertPiAdapter').mockImplementation(() => undefined)
+    })
+
+    it('shares a cold probe and rechecks integrity on each warm launch', async () => {
+      const path = piRuntime.piAdapterPath({ configRoot: storageRoot })
+      const requests = Array.from({ length: 6 }, () => manager.resolvePiExecutable())
+      expect(await Promise.all(requests)).toEqual(Array(6).fill(path))
+      await manager.resolvePiExecutable()
+      await manager.resolvePiExecutable()
+      expect(piRuntime.resolvePiExecutable).toHaveBeenCalledOnce()
+      expect(piRuntime.assertPiAdapter).toHaveBeenCalledTimes(2)
+      expect(piRuntime.assertPiAdapter).toHaveBeenCalledWith(path, { configRoot: storageRoot })
+
+      vi.mocked(piRuntime.assertPiAdapter).mockImplementationOnce(() => {
+        throw new Error('integrity check failed')
+      })
+      await expect(manager.resolvePiExecutable()).rejects.toThrow('integrity check failed')
+      await expect(manager.resolvePiExecutable()).resolves.toBe(path)
+      expect(piRuntime.resolvePiExecutable).toHaveBeenCalledTimes(2)
+    })
+
+    it('rejects all waiters on failure and retries on the next call', async () => {
+      vi.mocked(piRuntime.resolvePiExecutable).mockRejectedValueOnce(new Error('failed probe'))
+      const calls = [manager.resolvePiExecutable(), manager.resolvePiExecutable()]
+      await Promise.all(calls.map((call) => expect(call).rejects.toThrow('failed probe')))
+      await manager.resolvePiExecutable()
+      expect(piRuntime.resolvePiExecutable).toHaveBeenCalledTimes(2)
+    })
+
+    it('rejects stale results for every waiter without evicting a replacement installation', async () => {
+      const old = Promise.withResolvers<string>()
+      vi.mocked(piRuntime.resolvePiExecutable).mockReturnValueOnce(old.promise)
+      const calls = [manager.resolvePiExecutable(), manager.resolvePiExecutable()]
+      const root = piRuntime.managedPiRoot(storageRoot)
+      await rename(root, join(storageRoot, 'previous-pi'))
+      await mkdir(root)
+      const path = await manager.resolvePiExecutable()
+      old.resolve(path)
+      await Promise.all(calls.map((call) => expect(call).rejects.toThrow('installation changed')))
+      await expect(manager.resolvePiExecutable()).resolves.toBe(path)
+      expect(piRuntime.resolvePiExecutable).toHaveBeenCalledTimes(2)
+    })
+
+    it('invalidates a successful probe when reinstalling or uninstalling Pi', async () => {
+      manager = createManager({
+        installManagedPiImpl: async ({ installId }) => ({ installId, ok: true })
+      })
+      await manager.resolvePiExecutable()
+      await expect(manager.installPi({ source: 'managed' }, vi.fn())).resolves.toMatchObject({
+        ok: true
+      })
+      await manager.resolvePiExecutable()
+      expect(piRuntime.resolvePiExecutable).toHaveBeenCalledTimes(2)
+      await manager.uninstallPi()
+      await expect(manager.resolvePiExecutable()).rejects.toMatchObject({ code: 'ENOENT' })
+    })
+
+    it('refreshes Pi for explicit diagnostics and discards a failed readiness result', async () => {
+      await repository.setAgentFramework('pi')
+      await manager.resolvePiExecutable()
+      vi.mocked(piRuntime.resolvePiExecutable).mockRejectedValueOnce(new Error('broken SDK'))
+      await expect(manager.checkEnvironment()).resolves.toMatchObject({ runtime: { found: false } })
+      await manager.resolvePiExecutable()
+      expect(piRuntime.resolvePiExecutable).toHaveBeenCalledTimes(3)
+    })
+
+    it('drains even superseded probes on shutdown and stops accepting launches', async () => {
+      const pending = Promise.withResolvers<string>()
+      vi.mocked(piRuntime.resolvePiExecutable).mockReturnValueOnce(pending.promise)
+      const stale = expect(manager.resolvePiExecutable()).rejects.toThrow('installation changed')
+      const root = piRuntime.managedPiRoot(storageRoot)
+      await rename(root, join(storageRoot, 'previous-pi'))
+      await mkdir(root)
+      const path = await manager.resolvePiExecutable()
+      const stopped = vi.fn()
+      const shutdown = manager.dispose().then(stopped)
+      await expect(manager.resolvePiExecutable()).rejects.toMatchObject({ name: 'AbortError' })
+      await new Promise<void>((resolve) => setImmediate(resolve))
+      expect(stopped).not.toHaveBeenCalled()
+      pending.resolve(path)
+      await Promise.all([stale, shutdown])
+      expect(stopped).toHaveBeenCalledOnce()
+    })
   })
 
   it.each(['2.1.117', '2.1.0', undefined, 'unknown', '2.1.118-beta'])(
@@ -946,6 +1038,25 @@ describe('AgentRuntimeManager', () => {
     expect(updated.codebuddyVersion).toBeUndefined()
   })
 
+  it('keeps a supported CodeBuddy executable outside discovery paths', async () => {
+    const savedPath = join(storageRoot, 'saved-codebuddy')
+    await writeFile(savedPath, '', { mode: 0o755 })
+    await repository.setCodeBuddyInfo(savedPath, CODEBUDDY_VERSION)
+    manager = createManager({
+      codebuddyDetectDeps: {
+        env: {},
+        homePath: '/home',
+        platform: 'linux',
+        isExecutable: async () => false,
+        getVersion: async (candidate) => (candidate === savedPath ? CODEBUDDY_VERSION : undefined),
+        resolveNpmBinDirs: async () => []
+      }
+    })
+
+    await manager.detectCodeBuddy()
+    expect((await repository.getSettings()).codebuddyPath).toBe(savedPath)
+  })
+
   it('revalidates a saved CodeBuddy executable before launching it', async () => {
     const savedPath = join(storageRoot, 'saved', 'codebuddy')
     await mkdir(dirname(savedPath), { recursive: true })
@@ -968,7 +1079,7 @@ describe('AgentRuntimeManager', () => {
     await expect(manager.resolveCodeBuddyExecutable(savedPath)).rejects.toThrow(
       'CodeBuddy executable not found'
     )
-    expect(getVersion).toHaveBeenCalledWith(savedPath)
+    expect(getVersion).toHaveBeenCalledWith(savedPath, undefined)
   })
 
   it('preserves cached runtime records when live detection misses but their paths still exist', async () => {
@@ -2348,5 +2459,38 @@ console.log('ok');\n`
         signal: expect.any(AbortSignal)
       })
     )
+  })
+})
+
+describe('sweepAbandonedClaudeAcpInstalls', () => {
+  it('reaps quiet staging of exited hosts and keeps live, recent or unrelated staging', async () => {
+    const { sweepAbandonedClaudeAcpInstalls } = await import('./agent-runtime-manager')
+    const { spawnSync } = await import('node:child_process')
+    const { utimes } = await import('node:fs/promises')
+    const configRoot = await mkdtemp(join(tmpdir(), 'claude-acp-install-sweep-'))
+    try {
+      const exited = spawnSync(process.execPath, ['-e', ''])
+      const now = Date.now()
+      const twoHoursAgo = new Date(now - 2 * 60 * 60 * 1000)
+      const names = {
+        deadQuiet: `.claude-acp-install-${exited.pid}-abc123`,
+        // A detached npm tree of the crashed host may still be writing here.
+        deadRecent: `.claude-acp-install-${exited.pid}-def456`,
+        own: `.claude-acp-install-${process.pid}-abc123`,
+        legacyRecent: '.claude-acp-install-Leg001',
+        installed: 'claude-agent-acp'
+      }
+      for (const name of Object.values(names)) {
+        await mkdir(join(configRoot, name, 'node_modules'), { recursive: true })
+        await utimes(join(configRoot, name), twoHoursAgo, twoHoursAgo)
+      }
+      await utimes(join(configRoot, names.deadRecent), new Date(now), new Date(now))
+      await sweepAbandonedClaudeAcpInstalls(configRoot, now)
+      expect((await readdir(configRoot)).sort()).toEqual(
+        [names.deadRecent, names.own, names.legacyRecent, names.installed].sort()
+      )
+    } finally {
+      await rm(configRoot, { recursive: true, force: true })
+    }
   })
 })

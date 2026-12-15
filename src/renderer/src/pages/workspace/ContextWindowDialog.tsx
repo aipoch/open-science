@@ -1,3 +1,4 @@
+import { providerDisplayName } from '@/lib/provider-display-name'
 import { InlineNotice } from '@/components/ui/inline-notice'
 /* Hallmark · pre-emit critique: P5 H5 E5 S5 R5 V5 */
 /* Hallmark · component: context-window dialog · turns: composition (full-width ratio strip) + pinned run history; calls: 3-metric summary + stacked per-call chart with gray turn lanes and pinned call details · genre: modern-minimal · theme: product tokens (chart-1..5) · contrast: pass (40–41) · mobile: pass (34, 49, 50–57) · slop: pass (1–58) */
@@ -50,6 +51,7 @@ import {
   type ContextWindowTrendPoint
 } from './context-window-trend'
 import { resolveSessionProviderId } from './error-report'
+import { TeamPointsRow } from './TeamPointsRow'
 
 type ContextWindowDialogProps = {
   open: boolean
@@ -369,7 +371,7 @@ const PointDetails = ({
   const providerId = resolveSessionProviderId(point.runtime?.backendId)
   const provider = providers.find((candidate) => candidate.id === providerId)
   const frameworkLabel = framework?.displayName ?? point.runtime?.frameworkId
-  const providerLabel = provider?.name ?? point.runtime?.backendId
+  const providerLabel = provider ? providerDisplayName(provider, t) : point.runtime?.backendId
   const usage = point.sample.contextWindow
   const categories = visibleCategories(usage)
   const modelStepUsage = point.sample.modelStepUsage
@@ -915,7 +917,7 @@ const ContextCallDetails = ({ point }: { point: ContextWindowCallPoint }): React
   const providerId = resolveSessionProviderId(point.runtime?.backendId)
   const provider = providers.find((candidate) => candidate.id === providerId)
   const frameworkLabel = framework?.displayName ?? point.runtime?.frameworkId
-  const providerLabel = provider?.name ?? point.runtime?.backendId
+  const providerLabel = provider ? providerDisplayName(provider, t) : point.runtime?.backendId
   const used = point.call.contextUsedTokens
   const size = point.call.contextWindowSize
   const occupancy =
@@ -1024,6 +1026,16 @@ const ContextCallDetails = ({ point }: { point: ContextWindowCallPoint }): React
         </div>
 
         <div className="min-w-0 space-y-1 text-[11px] leading-4 text-muted-foreground">
+          {point.call.teamUsageRecordRef ? (
+            <TeamPointsRow reference={point.call.teamUsageRecordRef} />
+          ) : point.teamTurnBilling ? (
+            <TeamPointsRow
+              wholeTurn
+              reference={
+                point.teamTurnBilling.incomplete ? undefined : point.teamTurnBilling.recordRefs
+              }
+            />
+          ) : null}
           <div className="tabular-nums">
             {cacheReadPercent === undefined
               ? '—'

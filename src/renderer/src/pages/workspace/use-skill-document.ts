@@ -63,8 +63,7 @@ const useSkillDocument = (skillName: string | undefined): UseSkillDocumentResult
         () => settle(() => setFailedKey(key))
       )
     } else {
-      // Electron-only bridge: off-Electron hosts have no connector document sources. Deferred so
-      // the classification never sets state synchronously inside the effect body.
+      // Only local renderers can request documents outside the managed catalog.
       const resolveSkillDocument = window.api.settings.resolveSkillDocument
       if (typeof resolveSkillDocument !== 'function') {
         queueMicrotask(() => settle(() => setUnavailableKey(key)))

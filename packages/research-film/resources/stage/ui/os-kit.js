@@ -1665,18 +1665,31 @@
     }
   }
 
-  // wrap first occurrence of text inside node in <mark class="osk-hl">
+  // A citation can span inline Markdown nodes within the same paragraph.
   function mark(root, text) {
+    if (!text) return null
     const w = document.createTreeWalker(root, NodeFilter.SHOW_TEXT)
+    const nodes = []
+    let content = ''
     for (let n; (n = w.nextNode());) {
-      const k = n.data.indexOf(text)
-      if (k < 0) continue
-      const a = n.splitText(k)
-      a.splitText(text.length)
+      if (!n.length) continue
+      nodes.push({ node: n, offset: content.length })
+      content += n.data
+    }
+    const block = (node) => node.parentElement?.closest('p, li, pre, blockquote, td, th')
+    const quote = content.includes(text) ? text : text.replace(/(`+)([^`]+)\1/gu, '$2')
+    for (let at = content.indexOf(quote); at >= 0; at = content.indexOf(quote, at + 1)) {
+      const end = at + quote.length
+      const first = nodes.findLast((entry) => entry.offset <= at)
+      const last = nodes.findLast((entry) => entry.offset < end)
+      if (!first || !last || block(first.node) !== block(last.node)) continue
+      const range = document.createRange()
+      range.setStart(first.node, at - first.offset)
+      range.setEnd(last.node, end - last.offset)
       const m = document.createElement('mark')
       m.className = 'osk-hl'
-      a.replaceWith(m)
-      m.append(a)
+      m.append(range.extractContents())
+      range.insertNode(m)
       return m
     }
     console.warn('osk mark not found:', text)

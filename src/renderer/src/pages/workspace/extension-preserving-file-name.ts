@@ -12,7 +12,7 @@ const words = new Intl.Segmenter(undefined, { granularity: 'word' })
 // Measured surfaces prefer complete filename words around the omission marker.
 const getExtensionPreservingFileNameParts = (
   name: string,
-  layout?: { width: number; measure: (text: string) => number }
+  layout?: { width: number; measure: (text: string) => number; keepEnding?: boolean }
 ): ExtensionPreservingFileNameParts => {
   const extensionIndex = name.lastIndexOf('.')
   const hasExtension = extensionIndex > 0
@@ -54,13 +54,31 @@ const getExtensionPreservingFileNameParts = (
     const minimumTailWidth = measure(last)
     const keepTail =
       first.length + last.length < basename.length && minimumHeadWidth + minimumTailWidth <= budget
-    const tail = keepTail
+    let tail = keepTail
       ? fit(
           tails,
           Math.min(Math.max(budget / 2, minimumTailWidth), budget - minimumHeadWidth),
           basename.length - first.length - 1
         )
       : ''
+    if (!tail && layout.keepEnding) {
+      const characters = Array.from(graphemes.segment(basename), ({ segment }) => segment)
+      const firstCharacter = characters[0] ?? ''
+      const lastCharacter = characters.at(-1) ?? ''
+      const reservedHead =
+        minimumHeadWidth + measure(lastCharacter) <= budget
+          ? minimumHeadWidth
+          : measure(firstCharacter)
+      const endings = ['']
+      for (const character of characters.slice(1).slice(-DEFAULT_TAIL_LENGTH).reverse()) {
+        endings.push(character + endings.at(-1)!)
+      }
+      tail = fit(
+        endings,
+        Math.min(budget / 2, budget - reservedHead),
+        basename.length - firstCharacter.length - 1
+      )
+    }
     let head = fit(heads, budget - measure(tail), basename.length - tail.length)
     // A single token can exceed the entire label width. Only then fall back to complete
     // graphemes, retaining the beginning rather than an arbitrary slice of its ending.
@@ -68,7 +86,7 @@ const getExtensionPreservingFileNameParts = (
       const prefixes = ['']
       for (const { segment } of graphemes.segment(basename))
         prefixes.push(prefixes.at(-1)! + segment)
-      head = fit(prefixes, budget)
+      head = fit(prefixes, budget - measure(tail), basename.length - tail.length)
     }
     return { head, tail, extension, isAbbreviated: true }
   }

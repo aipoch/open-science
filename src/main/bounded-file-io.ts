@@ -1,11 +1,25 @@
 import { createHash } from 'node:crypto'
-import { createReadStream, createWriteStream, type BigIntStats } from 'node:fs'
-import { open, rm, type FileHandle } from 'node:fs/promises'
+import { constants, createReadStream, createWriteStream, type BigIntStats } from 'node:fs'
+import { chmod, copyFile, open, rm, stat, type FileHandle } from 'node:fs/promises'
 import { pipeline } from 'node:stream/promises'
 import { Readable, Transform } from 'node:stream'
 import { paceFileIo, pacedFileTransform } from './file-io-pacing'
 
 import { ResourceBudgetExceededError, assertWithinResourceBudget } from './resource-budget'
+
+// Node 24 does not implement FICLONE_FORCE on Darwin. The native operation has the same
+// exclusive-create contract; each caller already owns its fallback when cloning is unavailable.
+export async function cloneFileExclusive(
+  source: string,
+  destination: string,
+  flags: number
+): Promise<void> {
+  if (process.platform === 'darwin') {
+    const { default: native } = await import('@aipoch/safe-file-publisher-native')
+    return native.cloneRegularFile(source, destination)
+  }
+  return copyFile(source, destination, flags)
+}
 
 type FileDigest = {
   sizeBytes: number
@@ -84,7 +98,92 @@ const countingHashTransform = (
   })
 }
 
+// Mode a fresh `createWriteStream(path, { flags: 'wx' })` target receives. `copyFile` copies the
+// source mode instead (and on macOS `copyfile(COPYFILE_ALL)` its metadata), so normalize it back.
+// Read the umask once: a no-argument `process.umask()` briefly resets it, which races other threads.
+let cachedCreatedFileMode: number | undefined
+const createdFileMode = (): number => (cachedCreatedFileMode ??= 0o666 & ~process.umask())
+
+// libuv ignores COPYFILE_FICLONE on Windows and always performs a full CopyFileW copy, so the
+// clone path there would only add a second read pass for hashing. Keep the single-pass stream.
+const canCloneFiles = (): boolean => process.platform !== 'win32'
+
+/**
+ * Clone-first copy shares extents on APFS/btrfs/XFS where supported and
+ * falls back to an ordinary copy elsewhere. The digest is taken from the written target, so it
+ * describes exactly the bytes the caller will publish, and the budget applies to both the source
+ * observed before copying and the bytes actually written.
+ */
+const cloneFileWithinBudget = async (
+  sourcePath: string,
+  targetPath: string,
+  maxBytes: number,
+  sourceSizeBytes: number,
+  signal?: AbortSignal,
+  onProgress?: (sizeBytes: number) => void
+): Promise<FileDigest> => {
+  assertWithinResourceBudget('file', sourceSizeBytes, maxBytes)
+  signal?.throwIfAborted()
+  try {
+    await cloneFileExclusive(
+      sourcePath,
+      targetPath,
+      constants.COPYFILE_EXCL | constants.COPYFILE_FICLONE
+    )
+  } catch {
+    signal?.throwIfAborted()
+    // copyFile reports `path` = source for every failure, including target-side ones (EEXIST,
+    // ENOTDIR, EACCES), and callers attribute errors by `error.path`. Replay through the stream
+    // copy, which fails on the side that is actually broken (or succeeds where copyFile cannot).
+    return streamFileWithinBudget(sourcePath, targetPath, maxBytes, signal, onProgress)
+  }
+  try {
+    await chmod(targetPath, createdFileMode())
+    const hash = createHash('sha256')
+    let sizeBytes = 0
+    for await (const chunk of createReadStream(targetPath, { signal }) as AsyncIterable<Buffer>) {
+      // The stream path charges read + write bytes per chunk; keep the same long-run transfer rate.
+      await paceFileIo(chunk.byteLength * 2, signal)
+      sizeBytes += chunk.byteLength
+      assertWithinResourceBudget('file', sizeBytes, maxBytes)
+      hash.update(chunk)
+      onProgress?.(sizeBytes)
+    }
+    signal?.throwIfAborted()
+    return { sizeBytes, checksum: hash.digest('hex') }
+  } catch (error) {
+    await rm(targetPath, { force: true }).catch(() => undefined)
+    throw error
+  }
+}
+
 const copyFileWithinBudget = async (
+  sourcePath: string,
+  targetPath: string,
+  maxBytes: number,
+  signal?: AbortSignal,
+  onProgress?: (sizeBytes: number) => void,
+  onChunk?: (chunk: Buffer) => void
+): Promise<FileDigest> => {
+  // `onChunk` observes source bytes as they stream, which a clone cannot provide.
+  if (canCloneFiles() && !onChunk) {
+    signal?.throwIfAborted()
+    const source = await stat(sourcePath)
+    if (source.isFile()) {
+      return cloneFileWithinBudget(
+        sourcePath,
+        targetPath,
+        maxBytes,
+        source.size,
+        signal,
+        onProgress
+      )
+    }
+  }
+  return streamFileWithinBudget(sourcePath, targetPath, maxBytes, signal, onProgress, onChunk)
+}
+
+const streamFileWithinBudget = async (
   sourcePath: string,
   targetPath: string,
   maxBytes: number,

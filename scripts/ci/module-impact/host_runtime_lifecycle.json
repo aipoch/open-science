@@ -16,7 +16,9 @@
     "src/main/system-boot-identity.test.ts",
     "src/main/system-boot-identity.ts",
     "src/main/system-boot-identity.windows.test.ts",
-    "src/main/runtime-startup-options.ts"
+    "src/main/runtime-startup-options.ts",
+    "src/main/owned-temporary-directory.ts",
+    "src/main/owned-temporary-directory.test.ts"
   ],
   "interfacePaths": [
     "src/main/application-runtime.ts",
@@ -28,7 +30,8 @@
     "src/main/runtime-shutdown-lifetime.ts",
     "src/main/runtime-stop-confirmation.ts",
     "src/main/system-boot-identity.ts",
-    "src/main/runtime-startup-options.ts"
+    "src/main/runtime-startup-options.ts",
+    "src/main/owned-temporary-directory.ts"
   ],
   "consumerModules": [],
   "testFiles": {
@@ -39,7 +42,8 @@
       "src/main/runtime-shutdown-lifetime.test.ts",
       "src/main/runtime-stop-confirmation.integration.test.ts",
       "src/main/system-boot-identity.test.ts",
-      "src/main/system-boot-identity.windows.test.ts"
+      "src/main/system-boot-identity.windows.test.ts",
+      "src/main/owned-temporary-directory.test.ts"
     ],
     "contract": [
       "src/preload/index.test.ts",
@@ -924,5 +928,6 @@
     ]
   },
   "capabilityOverlays": ["e2e_regressions", "e2e_delegation", "windows_sensitive"],
-  "fallbackCapability": "main_runtime"
+  "fallbackCapability": "main_runtime",
+  "fullTestReason": "Owned temporary directory cleanup adds filesystem ownership and recovery behavior beyond the reviewed runtime lifecycle sources; retain full CI validation until the trusted lifecycle boundary is reclassified."
 }

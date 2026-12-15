@@ -21,7 +21,6 @@ import {
   DropdownMenuItem,
   DropdownMenuSeparator
 } from '@/components/ui/dropdown-menu'
-import { WEB_CALLER_LOCATION_ATTRIBUTE } from '../../../../../../shared/web-caller-location'
 import { isRemoteWebSurface } from '@/lib/session-package-capabilities'
 import { useEffect, useId, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
@@ -29,6 +28,7 @@ import { useTranslation } from 'react-i18next'
 import { cn } from '@/lib/utils'
 import { MANAGED_PREVIEW_LOAD_ERROR } from '../../../../../../shared/preview-resources'
 
+import { HtmlPreviewFrame } from '../HtmlPreviewFrame'
 import { PreviewErrorCard, PreviewLoadingContent } from '../PreviewFallback'
 import { usePreviewResourceKey } from '../usePreviewResourceGeneration'
 import type { PreviewFileRendererProps } from '../preview-types'
@@ -38,6 +38,7 @@ import { PreviewTextAnnotationSurface } from '../PreviewTextAnnotationSurface'
 import { SourcePreviewContent } from './SourcePreview'
 import { useRegisterPreviewContextMenuFrame } from '../../preview-actions/preview-action-hooks'
 import { useManagedFileDownload } from '../../use-managed-file-download'
+import { isLocalFilmPreview } from '../../preview-support'
 import { Check, ChevronDown, Download, Loader2, Video } from 'lucide-react'
 import { ResearchVideoExportComplete } from './ResearchVideoExportComplete'
 
@@ -95,6 +96,7 @@ const HtmlPreviewContent = (props: PreviewFileRendererProps): React.JSX.Element 
   const { t } = useTranslation()
   const sharingDescriptionId = useId()
   const htmlDownload = useManagedFileDownload({
+    compactResearchFilm: true,
     source: item.source ?? 'artifact',
     path: item.path,
     projectId: item.projectId,
@@ -126,6 +128,10 @@ const HtmlPreviewContent = (props: PreviewFileRendererProps): React.JSX.Element 
   )
   const renderedFrameUrl =
     mode === 'render' && resourceState.status === 'ready' ? resourceState.resource.url : ''
+  const sceneFilm =
+    resourceState.status === 'ready' && resourceState.resource.sceneFilmPlayer === true
+  const isolatedDesktopFilm =
+    sceneFilm && resourceState.resource.url.startsWith('open-science-preview://')
   useRegisterPreviewContextMenuFrame({
     id: `html-preview:${requestKey}`,
     frameUrl: renderedFrameUrl,
@@ -166,16 +172,9 @@ const HtmlPreviewContent = (props: PreviewFileRendererProps): React.JSX.Element 
     return () => window.removeEventListener('message', handleMessage)
   }, [requestKey, resourceState])
 
+  const restoredFilm = isLocalFilmPreview(item) && item.researchFilmDuration === undefined
   useEffect(() => {
-    if (
-      document.documentElement.getAttribute(WEB_CALLER_LOCATION_ATTRIBUTE) !== 'local' ||
-      item.source !== 'local' ||
-      !item.id.startsWith('research-video-') ||
-      !item.id.endsWith('-player') ||
-      item.researchFilmDuration !== undefined ||
-      resourceState.status !== 'ready'
-    )
-      return
+    if (isRemoteWebSurface() || !restoredFilm || resourceState.status !== 'ready') return
 
     // Restored Film tabs retain their identity. Check the same file header as the exporter.
     const { id, size } = resourceState.resource
@@ -197,7 +196,7 @@ const HtmlPreviewContent = (props: PreviewFileRendererProps): React.JSX.Element 
     return () => {
       current = false
     }
-  }, [item.id, item.source, item.researchFilmDuration, requestKey, resourceState])
+  }, [restoredFilm, requestKey, resourceState])
 
   useEffect(() => {
     return () => {
@@ -298,11 +297,8 @@ const HtmlPreviewContent = (props: PreviewFileRendererProps): React.JSX.Element 
   }
   // Historical scene players can be exported directly from their receipt. Playback in the
   // preview iframe is independent of the isolated renderer that produces the actual frames.
-  const savedFilmDuration =
-    document.documentElement.getAttribute(WEB_CALLER_LOCATION_ATTRIBUTE) === 'local'
-      ? item.researchFilmDuration
-      : undefined
-  const canExportFilm = video?.key === requestKey || savedFilmDuration !== undefined
+  const savedFilmDuration = isRemoteWebSurface() ? undefined : item.researchFilmDuration
+  const canExportFilm = sceneFilm || video?.key === requestKey || savedFilmDuration !== undefined
   const resolutionLabel = (resolution: ResearchVideoResolution): string => {
     const estimate = researchVideoExportEstimate(resolution, savedFilmDuration ?? video?.duration)
     const values = { ...estimate, resolution: RESEARCH_VIDEO_EXPORT_OPTIONS[resolution].label }
@@ -333,6 +329,7 @@ const HtmlPreviewContent = (props: PreviewFileRendererProps): React.JSX.Element 
         ))}
       </div>
       {!exporting &&
+        item.source !== 'caseAttachment' &&
         mode === 'render' &&
         canExportFilm &&
         !hasFailed &&
@@ -399,7 +396,7 @@ const HtmlPreviewContent = (props: PreviewFileRendererProps): React.JSX.Element 
               className="basis-full text-right text-xs text-muted-foreground"
             >
               {t(
-                'Shared HTML can include the conversation on this branch, embedded media, and runnable app code.'
+                'Shared HTML can include the conversation on this branch, entire CSV files, embedded media, and runnable app code.'
               )}
             </p>
           </div>
@@ -509,13 +506,12 @@ const HtmlPreviewContent = (props: PreviewFileRendererProps): React.JSX.Element 
   return (
     <div className="flex size-full flex-col overflow-hidden bg-bg-10">
       {topContent}
-      <iframe
+      <HtmlPreviewFrame
         ref={iframeRef}
         title={t('Preview of {{name}}', { name: item.name })}
-        sandbox="allow-scripts"
-        referrerPolicy="no-referrer"
+        isolatedFilm={isolatedDesktopFilm}
+        allowFullScreen={sceneFilm}
         src={resourceState.resource.url}
-        className="min-h-0 flex-1 border-0 bg-bg-000"
       />
     </div>
   )

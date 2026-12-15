@@ -4,15 +4,18 @@ import { createRoot, type Root } from 'react-dom/client'
 import { fireEvent, within } from '@testing-library/dom'
 import { beforeEach, afterEach, expect, it, vi } from 'vitest'
 import { parseUseCases } from '../../../../shared/use-cases'
+import type { PackageAttachmentIndex } from '../../../../shared/package-attachment'
+import type { CaseAttachmentApi } from '../../../../shared/case-attachments'
 import { UseCaseCarousel } from './UseCaseCarousel'
 import { useNavigationStore } from '@/stores/navigation-store'
 import { useUseCaseGalleryStore } from './use-case-gallery-store'
 import { usePackageOperationStore } from '@/stores/package-operation-store'
+import { usePreviewWorkbenchStore } from '@/stores/preview-workbench-store'
 
 let container: HTMLDivElement
 let root: Root
 let intersect: (isIntersecting: boolean) => void
-let resize: (width: number) => void
+let observerOptions: IntersectionObserverInit | undefined
 const items = Array.from({ length: 7 }, (_, index) => ({
   name: `case-${index + 1}`,
   title: `Case ${index + 1}`,
@@ -22,11 +25,13 @@ const items = Array.from({ length: 7 }, (_, index) => ({
 beforeEach(() => {
   useNavigationStore.setState({ view: 'home', activeProjectId: undefined })
   useUseCaseGalleryStore.setState(useUseCaseGalleryStore.getInitialState(), true)
+  observerOptions = undefined
   vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
   vi.stubGlobal(
     'IntersectionObserver',
     class {
-      constructor(callback: IntersectionObserverCallback) {
+      constructor(callback: IntersectionObserverCallback, options?: IntersectionObserverInit) {
+        observerOptions = options
         intersect = (isIntersecting) =>
           callback(
             [{ isIntersecting } as IntersectionObserverEntry],
@@ -40,13 +45,6 @@ beforeEach(() => {
   vi.stubGlobal(
     'ResizeObserver',
     class {
-      constructor(callback: ResizeObserverCallback) {
-        resize = (width) =>
-          callback(
-            [{ contentRect: { width } } as ResizeObserverEntry],
-            this as unknown as ResizeObserver
-          )
-      }
       observe = vi.fn()
       disconnect = vi.fn()
     }
@@ -111,8 +109,6 @@ it('renders the first six home cards immediately while keeping later rows in the
   await render()
   const ui = within(container)
   expect(ui.getAllByRole('article')).toHaveLength(6)
-  await act(async () => resize(900))
-  expect(ui.getAllByRole('article')).toHaveLength(6)
   await act(async () => intersect(true))
   expect(ui.getAllByRole('article')).toHaveLength(12)
 })
@@ -130,61 +126,217 @@ it('opens details inside the app and imports through the existing flow', async (
   expect(window.api.sessions.importPackage).toHaveBeenCalledWith({}, { useCase: 'case-1' })
 })
 
-it('pins the home gallery before paint and keeps the offset after scrolling away and back', async () => {
+const caseAttachmentFile = (
+  name: string,
+  mimeType: string
+): PackageAttachmentIndex['files'][number] => ({
+  id: `att_${name.split('.')[0]}`,
+  name,
+  originalName: name,
+  categoryId: null,
+  size: 100,
+  sha256: 'b'.repeat(64),
+  mimeType,
+  addedAt: '2026-12-04T00:00:00Z'
+})
+
+const caseAttachmentIndex = {
+  schemaVersion: 1,
+  projectId: 'archived-project',
+  sessionId: 'archived-session',
+  revision: 1,
+  categories: [],
+  files: [
+    caseAttachmentFile('data.txt', 'text/plain'),
+    caseAttachmentFile('introduction.md', 'text/markdown'),
+    caseAttachmentFile('archive.zip', 'application/zip')
+  ],
+  resourceReferences: [{ kind: 'skill', id: 'skill-1', name: 'Reference skill' }]
+} satisfies PackageAttachmentIndex
+
+const openCaseDetails = async (): Promise<ReturnType<typeof within>> => {
+  await render()
+  await act(async () => fireEvent.click(within(container).getByRole('button', { name: 'Case 1' })))
+  return within(within(document.body).getByRole('dialog', { name: 'Case details' }))
+}
+
+it('lazily opens official attachments, handles note links in the same dialog and resets on collapse', async () => {
+  const open = vi.fn<CaseAttachmentApi['open']>(async () => ({ index: caseAttachmentIndex }))
+  const close = vi.fn(async () => undefined)
+  const read = vi.fn(async ({ attachmentId }: { attachmentId: string }) => ({
+    content:
+      attachmentId === 'att_introduction'
+        ? 'Archive instructions. [Open data](./data.txt) [Open skill](./.resources/skill/skill-1)'
+        : 'Case dataset',
+    size: 100,
+    encoding: 'utf8',
+    truncated: false
+  }))
+  const progress = vi.fn(async () => null)
+  vi.stubGlobal('api', { ...window.api, caseAttachments: { open, close, read, progress } })
+
+  const dialog = await openCaseDetails()
+  const workspacePreview = usePreviewWorkbenchStore.getState()
+  const getBanner = (): HTMLElement =>
+    dialog.getByRole('button', { name: 'Science package attachments' })
+  expect(getBanner().getAttribute('aria-expanded')).toBe('false')
+  expect(open).not.toHaveBeenCalled()
+  await act(async () => fireEvent.click(getBanner()))
+  await act(async () => vi.dynamicImportSettled())
+  expect(document.activeElement).toBe(getBanner())
+  const requestId = open.mock.calls[0][0].requestId
+  expect(open).toHaveBeenCalledWith({ requestId, source: { kind: 'official', slug: 'case-1' } })
+  expect(read).toHaveBeenLastCalledWith(
+    expect.objectContaining({
+      requestId,
+      attachmentId: 'att_introduction',
+      expectedSha256: 'b'.repeat(64),
+      offset: 0
+    })
+  )
+
+  await act(async () => fireEvent.click(dialog.getByRole('link', { name: 'Open data' })))
+  expect(dialog.getByRole('tab', { name: 'data.txt', selected: true })).toBeTruthy()
+  expect(dialog.getByRole('tab', { name: 'introduction.md', selected: false })).toBeTruthy()
+  const dataPanel = within(dialog.getByRole('tabpanel', { name: 'data.txt' }))
+  expect(dataPanel.getByText('Case dataset')).toBeTruthy()
+  expect(dataPanel.queryByRole('link', { name: 'Open data' })).toBeNull()
+  await act(async () => fireEvent.click(dialog.getByRole('button', { name: 'archive.zip' })))
+  expect(dialog.getByText("This file type isn't supported for preview")).toBeTruthy()
+  expect(dialog.queryByRole('button', { name: 'Download archive.zip' })).toBeNull()
+  await act(async () => fireEvent.click(dialog.getByRole('button', { name: 'introduction.md' })))
+  await act(async () => fireEvent.click(dialog.getByRole('link', { name: 'Open skill' })))
+  expect(dialog.getByText('Reference skill', { selector: 'h3' })).toBeTruthy()
+  expect(within(document.body).getAllByRole('dialog')).toHaveLength(1)
+
+  await act(async () => fireEvent.click(getBanner()))
+  expect(close).toHaveBeenCalledWith({ requestId })
+  const collapsedBanner = getBanner()
+  expect(collapsedBanner.getAttribute('aria-expanded')).toBe('false')
+  expect(document.activeElement).toBe(collapsedBanner)
+  await act(async () => fireEvent.click(getBanner()))
+  expect(open).toHaveBeenCalledTimes(2)
+  expect(open.mock.lastCall).not.toEqual(open.mock.calls[0])
+  expect(dialog.getByRole('link', { name: 'Open data' })).toBeTruthy()
+  expect(usePreviewWorkbenchStore.getState()).toBe(workspacePreview)
+})
+
+it('keeps the home gallery directly below projects without viewport-bottom padding and fills tall viewports', async () => {
+  const catalog = Array.from({ length: 19 }, (_, index) => ({
+    ...items[0],
+    name: `case-${index + 1}`,
+    title: `Case ${index + 1}`
+  }))
+  vi.mocked(window.api.sessions.useCaseCatalog).mockResolvedValue(parseUseCases(catalog))
   const scroll = document.createElement('div')
   scroll.setAttribute('data-home-scroll', '')
   Object.defineProperty(scroll, 'scrollTop', { configurable: true, value: 0, writable: true })
-  Object.defineProperty(scroll, 'clientHeight', { configurable: true, value: 700 })
-  const viewport = {
-    top: 0,
-    bottom: 700,
-    left: 0,
-    right: 1000,
-    width: 1000,
-    height: 700
-  } as DOMRect
-  const originalRect = HTMLElement.prototype.getBoundingClientRect
-  HTMLElement.prototype.getBoundingClientRect = function getBoundingClientRect() {
-    if (this === scroll) return viewport
-    if (this instanceof HTMLElement && this.tagName === 'ARTICLE') {
-      const pin = Number.parseFloat(this.closest('section')?.style.paddingTop || '') || 0
-      const bottom = 500 + pin
-      return {
-        top: bottom - 180,
-        bottom,
-        left: 0,
-        right: 300,
-        width: 300,
-        height: 180
-      } as DOMRect
-    }
-    return { ...viewport, top: 0, bottom: 120, height: 120, width: 1000, right: 1000 } as DOMRect
-  }
+  Object.defineProperty(scroll, 'clientHeight', { configurable: true, value: 1400 })
+  Object.defineProperty(scroll, 'scrollHeight', { configurable: true, value: 1600 })
   document.body.append(scroll)
   scroll.append(container)
   try {
     await render()
+    const ui = within(container)
     const section = container.querySelector('section')
     expect(section).toBeTruthy()
-    // useLayoutEffect writes padding before the test observes the DOM, so there is no mid-page flash.
-    expect(section!.style.paddingTop).toBe('200px')
+    expect(section!.classList.contains('mt-auto')).toBe(false)
+    expect(section!.classList.contains('mt-7')).toBe(true)
+    expect(section!.classList.contains('sm:mt-8')).toBe(true)
+    expect(section!.style.paddingTop).toBe('')
+    expect(section!.getAttribute('data-home-gallery-has-more')).toBe('true')
+    expect(observerOptions).toEqual({ root: scroll, rootMargin: '0px 0px 80px 0px' })
+    expect(ui.getAllByRole('article')).toHaveLength(6)
+
+    // In a tall viewport at scrollTop = 0, sentinel intersection appends immediately without
+    // double-appending when a scroll event arrives before the next batch re-observes.
     await act(async () => {
-      resize(900)
-      await new Promise((resolve) => requestAnimationFrame(() => resolve(undefined)))
-    })
-    expect(section!.style.paddingTop).toBe('200px')
-    // Returning to the top remeasures after layout and keeps the same one-row pin.
-    Object.defineProperty(scroll, 'scrollHeight', { configurable: true, value: 2000 })
-    await act(async () => {
-      Object.defineProperty(scroll, 'scrollTop', { configurable: true, value: 240, writable: true })
+      intersect(true)
+      Object.defineProperty(scroll, 'scrollTop', { configurable: true, value: 200, writable: true })
       scroll.dispatchEvent(new Event('scroll'))
-      Object.defineProperty(scroll, 'scrollTop', { configurable: true, value: 0, writable: true })
-      scroll.dispatchEvent(new Event('scroll'))
-      await new Promise((resolve) => requestAnimationFrame(() => resolve(undefined)))
     })
-    expect(section!.style.paddingTop).toBe('200px')
+    expect(ui.getAllByRole('article')).toHaveLength(12)
+    expect(section!.getAttribute('data-home-gallery-has-more')).toBe('true')
+
+    await act(async () => intersect(true))
+    expect(ui.getAllByRole('article')).toHaveLength(18)
+    await act(async () => intersect(true))
+    expect(ui.getAllByRole('article')).toHaveLength(19)
+    expect(section!.getAttribute('data-home-gallery-has-more')).toBe('false')
   } finally {
-    HTMLElement.prototype.getBoundingClientRect = originalRect
+    scroll.remove()
+  }
+})
+
+it('applies the home scroll fallback boundary and guards unmeasured containers', async () => {
+  const catalog = Array.from({ length: 19 }, (_, index) => ({
+    ...items[0],
+    name: `case-${index + 1}`,
+    title: `Case ${index + 1}`
+  }))
+  vi.mocked(window.api.sessions.useCaseCatalog).mockResolvedValue(parseUseCases(catalog))
+  const scroll = document.createElement('div')
+  scroll.setAttribute('data-home-scroll', '')
+  let scrollTop = 100
+  let clientHeight = 500
+  let scrollHeight = 1600
+  Object.defineProperty(scroll, 'scrollTop', {
+    configurable: true,
+    get: () => scrollTop,
+    set: (value: number) => {
+      scrollTop = value
+    }
+  })
+  Object.defineProperty(scroll, 'clientHeight', {
+    configurable: true,
+    get: () => clientHeight
+  })
+  Object.defineProperty(scroll, 'scrollHeight', {
+    configurable: true,
+    get: () => scrollHeight
+  })
+  document.body.append(scroll)
+  scroll.append(container)
+  try {
+    await render()
+    const ui = within(container)
+    expect(ui.getAllByRole('article')).toHaveLength(6)
+
+    // Scroll far from the bottom does not append.
+    await act(async () => {
+      scroll.dispatchEvent(new Event('scroll'))
+    })
+    expect(ui.getAllByRole('article')).toHaveLength(6)
+
+    // Hidden or unmeasured scroll containers (0 height) do not append.
+    clientHeight = 0
+    scrollHeight = 0
+    await act(async () => {
+      scroll.dispatchEvent(new Event('scroll'))
+    })
+    expect(ui.getAllByRole('article')).toHaveLength(6)
+
+    // Scrolling within the 80px bottom margin appends one batch, and a concurrent intersection
+    // in the same tick does not double-append.
+    clientHeight = 500
+    scrollHeight = 1600
+    scrollTop = 1050
+    await act(async () => {
+      scroll.dispatchEvent(new Event('scroll'))
+      intersect(true)
+    })
+    expect(ui.getAllByRole('article')).toHaveLength(12)
+
+    // A scroll event dispatched at scrollTop = 0 on a tall container whose content fits within
+    // the 80px margin (such as navigation jump dispatch) also appends the next batch.
+    scrollTop = 0
+    clientHeight = 1400
+    scrollHeight = 1440
+    await act(async () => {
+      scroll.dispatchEvent(new Event('scroll'))
+    })
+    expect(ui.getAllByRole('article')).toHaveLength(18)
+  } finally {
     scroll.remove()
   }
 })
@@ -449,7 +601,6 @@ it('prefetches only a settled hover and shares that request with the opened deta
   )
   try {
     await render()
-    await act(async () => resize(900))
     const cards = within(container).getAllByRole('article')
     await act(async () => {
       fireEvent.mouseOver(cards[0])

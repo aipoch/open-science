@@ -1,3 +1,14 @@
+import { createPortal } from 'react-dom'
+import {
+  panes,
+  tabId,
+  tabPane,
+  previewTab,
+  useWorkspaceTabs,
+  type WorkspacePane
+} from '@/stores/workspace-tabs-store'
+import { PaneContentHost, WorkspaceStrip } from './workspace-tab-layout'
+import { TabPresentationContext, type PreviewOwnerPorts } from './workspace-tab-presentation'
 import { OverlayLayerProvider, useOverlayLayer } from '@/components/ui/overlay-layer'
 import { annotationTransfers, ANNOTATION_DRAG_TYPE } from './annotations/annotation-transfer'
 import { SideChatWorkbenchContent } from './SideChatWorkbench'
@@ -12,7 +23,7 @@ import {
   Store,
   X
 } from 'lucide-react'
-import { useCallback, useEffect, useRef, useState } from 'react'
+import { useCallback, useContext, useEffect, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import type { PanelImperativeHandle, PanelSize } from 'react-resizable-panels'
 
@@ -33,6 +44,7 @@ import type {
 import { usePreviewWorkbenchStore } from '@/stores/preview-workbench-store'
 import { workbenchPreviewGuardScope } from '@/stores/preview-leave-guard'
 
+import { PackageResourceImportStatus } from './PackageResourceImportStatus'
 import { ExtensionPreservingFileName } from './ExtensionPreservingFileName'
 import { FileTypeIcon } from './file-type-icon'
 import { PreviewFileSurface, type PreviewFileSurfaceHandle } from './PreviewFileSurface'
@@ -47,11 +59,20 @@ import {
 } from './preview-tab-actions'
 import { PreviewFileContent } from './previews/PreviewFileContent'
 import { SourceWebPreview } from './previews/SourceWebPreview'
+import { VideoPreviewPresentation } from './previews/video-preview-presentation'
 import type { PreviewAnnotationPort, PreviewInteractionPort } from './previews/preview-types'
 import { PreviewToolContent } from './previews/PreviewToolContent'
+import {
+  LibraryReferenceActionsContext,
+  useLibraryReferenceActions
+} from './previews/library-reference-actions'
 import type { RestoredPlanResponder } from './session-plan/SessionPlanSurfaces'
 import { useHorizontalScrollFade } from './use-horizontal-scroll-fade'
-import { usePdfContextAction } from './use-pdf-context-action'
+import {
+  PreviewPdfOwnerContext,
+  usePdfContextAction,
+  type PreviewPdfOwner
+} from './use-pdf-context-action'
 import { requestComposerFocus } from './composer-focus-events'
 
 type PreviewPanelProps = PreviewInteractionPort & {
@@ -105,9 +126,7 @@ const PreviewActiveContent = ({
     )
   }
 
-  if (item.type === 'source') return <SourceWebPreview item={item} />
-
-  return <PreviewFileContent item={item} {...annotationPort} />
+  return item.type === 'file' ? <PreviewFileContent item={item} {...annotationPort} /> : null
 }
 
 const previewTabClassName =
@@ -175,8 +194,7 @@ const PreviewTabActionTarget = ({
       pdfAction && !pdfAction.disabled && item.type === 'file'
         ? () => {
             // Linking also enters reading view; the focus override below preserves that handoff.
-            activateItem(item.id)
-            pdfAction.run()
+            activateItem(item.id, undefined, pdfAction.run)
           }
         : undefined,
     activeProjectId
@@ -613,64 +631,118 @@ const usePreviewModalSurface = ({
   onClose: () => void
   surfaceRef: React.RefObject<HTMLElement | null>
   itemId: string
-}): void => {
+}): React.KeyboardEventHandler<HTMLElement> | undefined => {
   useEffect(() => {
     if (!isOpen) return
-
-    const surface = surfaceRef.current
     const previousOverflow = document.body.style.overflow
     document.body.style.overflow = 'hidden'
-    surface?.focus()
-
-    const handleKeyDown = (event: KeyboardEvent): void => {
-      if (event.defaultPrevented || event.isComposing) return
-      // A portal may restore focus here while handling this same event. Its original target
-      // still belongs to the upper layer, so do not close or trap focus in the layer below.
-      if (
-        !surface ||
-        !(event.target instanceof Node) ||
-        !surface.contains(event.target) ||
-        !surface.contains(document.activeElement)
-      ) {
-        return
-      }
-      if (event.key === 'Escape') {
-        event.preventDefault()
-        onClose()
-        return
-      }
-      if (event.key !== 'Tab') return
-
-      const focusable = Array.from(
-        surface.querySelectorAll<HTMLElement>(PREVIEW_MODAL_FOCUSABLE_SELECTOR)
-      )
-      if (focusable.length === 0) {
-        event.preventDefault()
-        surface.focus()
-        return
-      }
-
-      const first = focusable[0]
-      const last = focusable.at(-1)
-      if (
-        event.shiftKey &&
-        (document.activeElement === surface || document.activeElement === first)
-      ) {
-        event.preventDefault()
-        last?.focus()
-      } else if (!event.shiftKey && document.activeElement === last) {
-        event.preventDefault()
-        first?.focus()
-      }
-    }
-
-    document.addEventListener('keydown', handleKeyDown)
+    surfaceRef.current?.focus()
     return () => {
-      document.removeEventListener('keydown', handleKeyDown)
       document.body.style.overflow = previousOverflow
       document.getElementById(getPreviewTabId(itemId))?.focus()
     }
-  }, [isOpen, onClose, surfaceRef, itemId])
+  }, [isOpen, surfaceRef, itemId])
+
+  if (!isOpen) return undefined
+
+  return (event): void => {
+    const surface = event.currentTarget
+    // Portaled menus handle their own keys before this surface or its mobile sheet.
+    if (event.defaultPrevented || event.nativeEvent.isComposing) return
+    if (!surface.contains(event.target as Node)) {
+      if (event.key === 'Escape') event.stopPropagation()
+      return
+    }
+    if (event.key === 'Escape') {
+      event.preventDefault()
+      event.stopPropagation()
+      onClose()
+      return
+    }
+    if (event.key !== 'Tab') return
+
+    const focusable = Array.from(
+      surface.querySelectorAll<HTMLElement>(PREVIEW_MODAL_FOCUSABLE_SELECTOR)
+    ).filter((element) => !element.closest('[inert], [hidden]'))
+    if (focusable.length === 0) {
+      event.preventDefault()
+      surface.focus()
+      return
+    }
+
+    const first = focusable[0]
+    const last = focusable.at(-1)
+    if (
+      event.shiftKey &&
+      (document.activeElement === surface || document.activeElement === first)
+    ) {
+      event.preventDefault()
+      last?.focus()
+    } else if (!event.shiftKey && document.activeElement === last) {
+      event.preventDefault()
+      first?.focus()
+    }
+  }
+}
+
+const ExpandablePreviewPanel = ({
+  item,
+  expanded,
+  onRestore,
+  children
+}: {
+  item: PreviewFileItem
+  expanded: boolean
+  onRestore: () => void
+  children: React.ReactNode
+}): React.JSX.Element => {
+  const { t } = useTranslation()
+  const surfaceRef = useRef<HTMLElement | null>(null)
+  // Stack above the host surface (e.g. the z-60 mobile preview sheet) instead of resetting to 40.
+  const parentLayer = useOverlayLayer()
+
+  const onKeyDown = usePreviewModalSurface({
+    isOpen: expanded,
+    onClose: onRestore,
+    surfaceRef,
+    itemId: item.id
+  })
+
+  return (
+    <OverlayLayerProvider value={expanded ? parentLayer + 20 : parentLayer}>
+      {expanded ? (
+        <div
+          aria-hidden="true"
+          data-state="open"
+          className={`${dialogOverlayClassName} z-[55] cursor-default`}
+          onClick={onRestore}
+        />
+      ) : null}
+      <section
+        ref={surfaceRef}
+        onKeyDown={onKeyDown}
+        data-testid="preview-card"
+        role={expanded ? 'dialog' : 'tabpanel'}
+        aria-modal={expanded || undefined}
+        aria-label={expanded ? t('Preview {{title}}', { title: item.title }) : undefined}
+        id={expanded ? undefined : getPreviewPanelId(item.id)}
+        aria-labelledby={expanded ? undefined : getPreviewTabId(item.id)}
+        tabIndex={-1}
+        data-state={expanded ? 'open' : undefined}
+        className={
+          expanded
+            ? dialogPanelClassName(
+                'z-[56] box-border flex h-[90vh] w-[90vw] max-h-[calc(100svh-2rem)] max-w-[calc(100vw-2rem)] min-h-0 min-w-0 flex-col overflow-hidden overscroll-contain p-0'
+              )
+            : cn(
+                'flex h-full min-h-0 w-full flex-col overflow-hidden rounded-md bg-bg-000 shadow-card'
+              )
+        }
+      >
+        {children}
+      </section>
+    </OverlayLayerProvider>
+  )
 }
 
 // The same surface switches between panel and modal layout so stateful renderers never remount.
@@ -688,9 +760,7 @@ const PreviewFilePanel = ({
   onClose: (id: string) => boolean
   onPdfContextError?: (message: string | null) => void
 } & PreviewInteractionPort): React.JSX.Element => {
-  const { t } = useTranslation()
   const [isFullScreenOpen, setIsFullScreenOpen] = useState(false)
-  const surfaceRef = useRef<HTMLElement | null>(null)
   const previewSurfaceRef = useRef<PreviewFileSurfaceHandle | null>(null)
   const reportPdfPageCount = useCallback(
     (pageCount: number | undefined): void => onPdfPageCountChange(item, pageCount),
@@ -709,69 +779,51 @@ const PreviewFilePanel = ({
     setIsFullScreenOpen(true)
   }
 
-  // Stack above the host surface (e.g. the z-60 mobile preview sheet) instead of resetting to 40.
-  const parentLayer = useOverlayLayer()
-
-  usePreviewModalSurface({
-    isOpen: isFullScreenOpen,
-    onClose: closeFullScreen,
-    surfaceRef,
-    itemId: item.id
-  })
-
+  const video = item.format === 'video'
   return (
-    <OverlayLayerProvider value={isFullScreenOpen ? parentLayer + 20 : parentLayer}>
-      {isFullScreenOpen ? (
-        <div
-          aria-hidden="true"
-          data-state="open"
-          className={`${dialogOverlayClassName} z-[55] cursor-default`}
-          onClick={() => closeFullScreen(true)}
-        />
-      ) : null}
-      <section
-        ref={surfaceRef}
-        data-testid="preview-card"
-        role={isFullScreenOpen ? 'dialog' : 'tabpanel'}
-        aria-modal={isFullScreenOpen || undefined}
-        aria-label={isFullScreenOpen ? t('Preview {{title}}', { title: item.title }) : undefined}
-        id={isFullScreenOpen ? undefined : getPreviewPanelId(item.id)}
-        aria-labelledby={isFullScreenOpen ? undefined : getPreviewTabId(item.id)}
-        tabIndex={-1}
-        data-state={isFullScreenOpen ? 'open' : undefined}
-        className={
-          isFullScreenOpen
-            ? dialogPanelClassName(
-                'z-[56] box-border flex h-[90vh] w-[90vw] max-h-[calc(100svh-2rem)] max-w-[calc(100vw-2rem)] min-h-0 min-w-0 flex-col overflow-hidden overscroll-contain p-0'
-              )
-            : cn(
-                'flex h-full min-h-0 w-full flex-col overflow-hidden rounded-md bg-bg-000 shadow-card'
-              )
-        }
-      >
-        <PreviewFileSurface
-          ref={previewSurfaceRef}
-          item={item}
-          contentKey={contentKey}
-          imageEditPresentation={isFullScreenOpen ? 'expanded-panel' : 'panel'}
-          onPdfPageCountChange={reportPdfPageCount}
-          // Floating controls inherit the expanded surface layer through portals.
-          tooltipClassName={isFullScreenOpen ? 'z-[70]' : undefined}
-          actionMenuContentClassName={isFullScreenOpen ? 'z-[70]' : undefined}
-          onClose={isFullScreenOpen ? () => closeFullScreen(true) : () => onClose(item.id)}
-          onOpenFullScreen={isFullScreenOpen ? undefined : openFullScreen}
-          // The floating surface covers the conversation panel, so a View in context navigation
-          // must collapse it for the switched session to become visible. The inline panel keeps
-          // its place in the workbench and needs no exit.
-          onViewInContextNavigate={isFullScreenOpen ? closeFullScreen : undefined}
-          onPdfContextError={onPdfContextError}
-          provenanceEntry={isFullScreenOpen ? 'trailing' : 'menu'}
-          leaveGuardScope={workbenchPreviewGuardScope(item.projectId, item.id)}
-          workbenchConnected
-          {...annotationPort}
-        />
-      </section>
-    </OverlayLayerProvider>
+    <>
+      {item.source === 'packageAttachment' &&
+        item.projectId &&
+        !item.isPackageNote &&
+        item.attachmentResource !== null &&
+        typeof window.api?.packageAttachments?.resourceStatus === 'function' && (
+          <PackageResourceImportStatus key={contentKey} item={item} projectId={item.projectId} />
+        )}
+      <ExpandablePreviewPanel item={item} expanded={isFullScreenOpen} onRestore={closeFullScreen}>
+        <VideoPreviewPresentation.Provider
+          value={
+            video
+              ? {
+                  expanded: isFullScreenOpen,
+                  toggle: isFullScreenOpen ? closeFullScreen : openFullScreen
+                }
+              : null
+          }
+        >
+          <PreviewFileSurface
+            ref={previewSurfaceRef}
+            item={item}
+            contentKey={contentKey}
+            imageEditPresentation={isFullScreenOpen ? 'expanded-panel' : 'panel'}
+            onPdfPageCountChange={reportPdfPageCount}
+            // Floating controls inherit the expanded surface layer through portals.
+            tooltipClassName={isFullScreenOpen ? 'z-[70]' : undefined}
+            actionMenuContentClassName={isFullScreenOpen ? 'z-[70]' : undefined}
+            onClose={isFullScreenOpen ? () => closeFullScreen(true) : () => onClose(item.id)}
+            onOpenFullScreen={isFullScreenOpen ? undefined : openFullScreen}
+            // The floating surface covers the conversation panel, so a View in context navigation
+            // must collapse it for the switched session to become visible. The inline panel keeps
+            // its place in the workbench and needs no exit.
+            onViewInContextNavigate={isFullScreenOpen ? closeFullScreen : undefined}
+            onPdfContextError={onPdfContextError}
+            provenanceEntry={isFullScreenOpen ? 'trailing' : 'menu'}
+            leaveGuardScope={workbenchPreviewGuardScope(item.projectId, item.id)}
+            workbenchConnected
+            {...annotationPort}
+          />
+        </VideoPreviewPresentation.Provider>
+      </ExpandablePreviewPanel>
+    </>
   )
 }
 
@@ -803,7 +855,7 @@ const PreviewToolPanel = ({
 
   const parentLayer = useOverlayLayer()
 
-  usePreviewModalSurface({
+  const onKeyDown = usePreviewModalSurface({
     isOpen: isExpanded,
     onClose: closeExpanded,
     surfaceRef,
@@ -822,6 +874,7 @@ const PreviewToolPanel = ({
       ) : null}
       <section
         ref={surfaceRef}
+        onKeyDown={onKeyDown}
         role={isExpanded ? 'dialog' : 'tabpanel'}
         aria-modal={isExpanded || undefined}
         aria-label={isExpanded ? item.title : undefined}
@@ -879,6 +932,10 @@ const PreviewPanelSurface = ({
   onUnlinkReadingContext,
   ...annotationPort
 }: PreviewPanelSurfaceProps): React.JSX.Element => {
+  const presentation = useContext(TabPresentationContext)
+  const resolveOwner = presentation?.resolvePreviewOwner
+  const libraryActions = useLibraryReferenceActions()
+  const [localBody, setLocalBody] = useState<HTMLDivElement | null>(null)
   const { t } = useTranslation()
   const activeProjectId = useNavigationStore((state) => state.activeProjectId)
   const [actionFailure, setActionFailure] = useState<PreviewTabActionError>()
@@ -963,6 +1020,53 @@ const PreviewPanelSurface = ({
   const activateItem = usePreviewWorkbenchStore((state) => state.activateItem)
   const removeItem = usePreviewWorkbenchStore((state) => state.removeItem)
   const activeItem = items.find((item) => item.id === activeItemId)
+  const portsFor = (
+    item: PreviewItem,
+    pane?: WorkspacePane,
+    activeOnly = false
+  ): {
+    interactions: PreviewOwnerPorts['interactions']
+    pdfOwner?: PreviewPdfOwner | null
+    restoredPlanResponder?: RestoredPlanResponder
+    libraryReferenceTarget?: PreviewOwnerPorts['libraryReferenceTarget']
+  } => {
+    if (!resolveOwner || !presentation)
+      return {
+        interactions: {
+          ...annotationPort,
+          onPdfContextError,
+          onLinkReadingContext,
+          onUnlinkReadingContext
+        },
+        pdfOwner: undefined,
+        restoredPlanResponder
+      }
+
+    const project = presentation.project
+    const key = previewTab(item.id)
+    const isCurrent = (): boolean => {
+      if (!pane || useNavigationStore.getState().activeProjectId !== project) return false
+      const layout = useWorkspaceTabs.getState().projects[project]
+      const preview = usePreviewWorkbenchStore.getState()
+      const open = preview.items.find(({ id }) => id === item.id)
+      return Boolean(
+        layout &&
+        tabPane(layout, key) === pane &&
+        (!activeOnly ||
+          (layout[pane].active === key &&
+            (pane === 'conversation'
+              ? !layout.conversationCollapsed
+              : preview.panelState === 'open'))) &&
+        open?.type === item.type &&
+        (item.type !== 'file' ||
+          (open.type === 'file' &&
+            open.path === item.path &&
+            open.selectedVersionId === item.selectedVersionId &&
+            open.mtimeMs === item.mtimeMs))
+      )
+    }
+    return (pane && resolveOwner(item, pane, isCurrent)) || { interactions: {}, pdfOwner: null }
+  }
   // Remount replaced file previews and release their renderer-owned resources while collapsed.
   const activeContentKey =
     activeItem?.type === 'file'
@@ -976,6 +1080,36 @@ const PreviewPanelSurface = ({
         ])
       : (activeItem?.id ?? 'empty')
 
+  const noticePane =
+    actionFailure && presentation && tabPane(presentation.layout, previewTab(actionFailure.itemId))
+  const noticeTarget = noticePane && presentation?.slots[noticePane].body
+  const notice =
+    actionFailure && actionFailure.projectId === activeProjectId ? (
+      <div
+        className="mx-2 my-2 max-h-[50%] shrink-0 overflow-y-auto"
+        data-testid="preview-tab-action-error"
+      >
+        <ErrorNotice
+          role="alert"
+          tone="amber"
+          title={
+            actionFailure.command === 'copy-path'
+              ? t('Could not copy the file path.')
+              : actionFailure.command === 'download'
+                ? t('Could not download this file.')
+                : t('Could not save this file as an artifact.')
+          }
+          description={actionFailure.fileName}
+          errorCode={errorDetail(actionFailure.cause)}
+          primaryButton={{
+            label: t('Retry'),
+            onClick: () => void retryAction(),
+            loading: retryPendingKeys.has(actionFailure.retryKey)
+          }}
+          secondaryButton={{ label: t('Close'), onClick: () => setActionFailure(undefined) }}
+        />
+      </div>
+    ) : null
   return (
     <ActionMenuProvider
       testId="preview-tab-context-menu"
@@ -988,13 +1122,45 @@ const PreviewPanelSurface = ({
       }}
     >
       <aside
-        id="right-panel"
+        id={presentation ? undefined : 'right-panel'}
         className={cn(
           'relative flex h-full min-w-0 w-full flex-col overflow-hidden bg-bg-10 py-[0.7px]',
           className
         )}
       >
-        {items.length > 0 ? (
+        {presentation ? (
+          panes.map((pane) => (
+            <WorkspaceStrip
+              key={pane}
+              pane={pane}
+              renderPreview={(key) => {
+                const item = items.find((item) => item.id === tabId(key))
+                if (!item) return null
+                const { interactions, pdfOwner } = portsFor(item, pane)
+                return (
+                  <PreviewPdfOwnerContext.Provider value={pdfOwner}>
+                    <PreviewTab
+                      tab={item}
+                      isActive={presentation.layout[pane].active === key}
+                      tabCount={items.length}
+                      containerRef={() => {}}
+                      tabRef={() => {}}
+                      pdfPageCount={item.type === 'file' ? pdfPageCounts.get(item) : undefined}
+                      retryPendingKeys={retryPendingKeys}
+                      onPdfContextError={interactions.onPdfContextError}
+                      onFileActionSuccess={clearActionFailure}
+                      onLinkReadingContext={interactions.onLinkReadingContext}
+                      onUnlinkReadingContext={interactions.onUnlinkReadingContext}
+                      onActivate={() => presentation.select(key)}
+                      onClose={() => presentation.close(key)}
+                      onKeyDown={() => {}}
+                    />
+                  </PreviewPdfOwnerContext.Provider>
+                )
+              }}
+            />
+          ))
+        ) : items.length > 0 ? (
           <div
             data-testid="preview-panel-top-bar"
             className="flex min-w-0 w-full shrink-0 items-start pl-2 pr-14"
@@ -1013,38 +1179,8 @@ const PreviewPanelSurface = ({
             />
           </div>
         ) : null}
-        {actionFailure && actionFailure.projectId === activeProjectId ? (
-          <div
-            className="mx-2 my-2 max-h-[50%] shrink-0 overflow-y-auto"
-            data-testid="preview-tab-action-error"
-          >
-            <ErrorNotice
-              role="alert"
-              tone="amber"
-              title={
-                actionFailure.command === 'copy-path'
-                  ? t('Could not copy the file path.')
-                  : actionFailure.command === 'download'
-                    ? t('Could not download this file.')
-                    : t('Could not save this file as an artifact.')
-              }
-              description={actionFailure.fileName}
-              errorCode={errorDetail(actionFailure.cause)}
-              primaryButton={{
-                label: t('Retry'),
-                onClick: () => void retryAction(),
-                loading: retryPendingKeys.has(actionFailure.retryKey)
-              }}
-              secondaryButton={{ label: t('Close'), onClick: () => setActionFailure(undefined) }}
-            />
-          </div>
-        ) : null}
-        <div
-          className={cn(
-            'min-h-0 min-w-0 flex-1',
-            (activeItem?.type === 'file' || activeItem?.type === 'source') && 'pl-2 pr-1'
-          )}
-        >
+        {notice && noticeTarget ? createPortal(notice, noticeTarget) : notice}
+        <div ref={setLocalBody} className="min-h-0 min-w-0 flex-1">
           {!activeItem ? (
             <PreviewActiveContent
               key={activeContentKey}
@@ -1053,58 +1189,99 @@ const PreviewPanelSurface = ({
             />
           ) : null}
           {items.map((item) => {
-            const isActivePanel = item.id === activeItemId && panelState === 'open'
-            // Tool panels render at this map position whether active or not, so React keeps the
-            // subtree mounted across tab switches. File panels re-create on activation anyway
-            // (contentKey encodes path+mtime), so an inactive one collapses to an empty region.
-            if (item.type === 'tool') {
-              return (
-                <PreviewToolPanel
+            const key = previewTab(item.id)
+            const pane = presentation && tabPane(presentation.layout, key)
+            const ports = portsFor(item, pane || undefined, true)
+            const isActivePanel =
+              presentation && pane
+                ? presentation.layout[pane].active === key &&
+                  (pane === 'conversation'
+                    ? !presentation.layout.conversationCollapsed
+                    : panelState === 'open')
+                : item.id === activeItemId && panelState === 'open'
+            const renderContent = (): React.JSX.Element => {
+              // Tool panels render at this map position whether active or not, so React keeps the
+              // subtree mounted across tab switches. File panels re-create on activation anyway
+              // (contentKey encodes path+mtime), so an inactive one collapses to an empty region.
+              if (item.type === 'tool') {
+                const panel = (
+                  <PreviewToolPanel
+                    key={item.id}
+                    item={item}
+                    isActive={isActivePanel}
+                    restoredPlanResponder={ports.restoredPlanResponder}
+                  />
+                )
+                if (item.toolKind !== 'library' || !resolveOwner) return panel
+                const target = ports.libraryReferenceTarget
+                return (
+                  <LibraryReferenceActionsContext.Provider
+                    value={libraryActions && target ? { ...libraryActions, ...target } : undefined}
+                  >
+                    {panel}
+                  </LibraryReferenceActionsContext.Provider>
+                )
+              }
+
+              if (item.type === 'source') {
+                // Source frames stay mounted while their tabs exist so browser and failure state survive
+                // tab switches. Removing the item still unmounts the whole subtree and releases the page.
+                return (
+                  <PreviewSourcePanel
+                    key={item.id}
+                    item={item}
+                    isActive={isActivePanel}
+                    onClose={removeItem}
+                  />
+                )
+              }
+
+              return isActivePanel && item.type === 'file' ? (
+                <PreviewFilePanel
                   key={item.id}
                   item={item}
-                  isActive={isActivePanel}
-                  restoredPlanResponder={restoredPlanResponder}
+                  contentKey={JSON.stringify([
+                    item.id,
+                    item.source,
+                    item.path,
+                    item.mimeType,
+                    item.size,
+                    item.mtimeMs
+                  ])}
+                  onPdfPageCountChange={reportPdfPageCount}
+                  onClose={(itemId) => {
+                    const before = usePreviewWorkbenchStore.getState().items.length
+                    removeItem(itemId)
+                    return usePreviewWorkbenchStore.getState().items.length < before
+                  }}
+                  {...ports.interactions}
+                />
+              ) : (
+                <section
+                  key={item.id}
+                  role="tabpanel"
+                  id={getPreviewPanelId(item.id)}
+                  aria-labelledby={getPreviewTabId(item.id)}
+                  hidden
                 />
               )
             }
-
-            if (item.type === 'source') {
-              // Source frames stay mounted while their tabs exist so browser and failure state survive
-              // tab switches. Removing the item still unmounts the whole subtree and releases the page.
-              return (
-                <PreviewSourcePanel
-                  key={item.id}
-                  item={item}
-                  isActive={isActivePanel}
-                  onClose={removeItem}
-                />
-              )
-            }
-
-            return isActivePanel ? (
-              <PreviewFilePanel
+            return (
+              <PaneContentHost
                 key={item.id}
-                item={item}
-                contentKey={activeContentKey}
-                onPdfPageCountChange={reportPdfPageCount}
-                onClose={(itemId) => {
-                  const before = usePreviewWorkbenchStore.getState().items.length
-                  removeItem(itemId)
-                  return usePreviewWorkbenchStore.getState().items.length < before
-                }}
-                {...annotationPort}
-                onLinkReadingContext={onLinkReadingContext}
-                onUnlinkReadingContext={onUnlinkReadingContext}
-                onPdfContextError={onPdfContextError}
-              />
-            ) : (
-              <section
-                key={item.id}
-                role="tabpanel"
-                id={getPreviewPanelId(item.id)}
-                aria-labelledby={getPreviewTabId(item.id)}
-                hidden
-              />
+                active={isActivePanel}
+                className={cn(
+                  (item.type === 'file' || item.type === 'source') && 'pl-2 pr-1',
+                  item.type === 'file' &&
+                    item.source === 'packageAttachment' &&
+                    'flex flex-col pr-2'
+                )}
+                target={presentation ? presentation.slots[pane || 'preview'].body : localBody}
+              >
+                <PreviewPdfOwnerContext.Provider value={ports.pdfOwner}>
+                  {renderContent()}
+                </PreviewPdfOwnerContext.Provider>
+              </PaneContentHost>
             )
           })}
         </div>

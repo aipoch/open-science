@@ -80,6 +80,8 @@ describe('single Node runtime production startup', () => {
     expect(mainSource).toContain("client.invokeHost('locale:snapshot')")
     expect(mainSource).not.toContain("invokeHost('locale:initialize'")
     before('await i18n.changeLanguage(locale.locale)', 'const lifecycle = installAppLifecycle(')
-    expect(mainSource).toContain("invokeHost('settings:set-close-preference', [preference])")
+    expect(mainSource).toMatch(
+      /invokeHost\('settings:set-close-preference',\s*\[\s*\{ preference \} satisfies SetClosePreferenceRequest\s*\]\)/
+    )
   })
 })

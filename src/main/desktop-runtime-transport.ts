@@ -11,10 +11,13 @@ import type { RuntimeStartupOptions } from './desktop-runtime-info'
 import { createLogger } from '@aipoch/diagnostics/node'
 import { RUNTIME_PAYLOAD_CAPABILITY } from '../shared/runtime-payload-transfer'
 import { runtimePayloadTransfers } from './runtime-payload-transfers'
+import { isUtf8 } from 'node:buffer'
+import { PACKAGE_INTRODUCTION_HTML_MAX_BYTES } from '../shared/package-attachment'
 import { randomUUID } from 'node:crypto'
 import { WebSocket } from 'ws'
 import { z } from 'zod'
 import {
+  ApplicationCommandError,
   isSessionReadChannel,
   toApplicationCommandErrorEnvelope
 } from '../shared/application-command-contract'
@@ -34,6 +37,8 @@ import { createCallerContext, type CallerContext } from './caller-context'
 import type { DatabaseStartupOwner } from './database/database-startup-owner'
 import { listenForDesktop } from './desktop-connection'
 import {
+  DESKTOP_HTML_DRAFT_UTF8_CAPABILITY,
+  desktopHtmlDraftArgs,
   desktopNativeResponseSchema,
   desktopNotificationActionSchema,
   desktopNotificationViewSchema,
@@ -51,6 +56,13 @@ import { InternalWebEventStream } from './web-service/internal-web-event-stream'
 import { createWebSocketFrameSender } from './websocket-frame-sender'
 
 const logger = createLogger('desktop-runtime-transport')
+
+function decodeHtmlDraft(value: unknown): unknown {
+  if (!(value instanceof Uint8Array)) return value
+  if (value.byteLength > PACKAGE_INTRODUCTION_HTML_MAX_BYTES || !isUtf8(value))
+    throw new ApplicationCommandError('invalid-command-arguments', 'Invalid HTML introduction.')
+  return new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(value)
+}
 
 const isLifecycleNative = (operation: string): boolean =>
   ['runtime-relaunch', 'renderer-flush', 'renderer-flush-aborted'].includes(operation)
@@ -480,6 +492,7 @@ export async function startDesktopRuntimeTransport(options: {
                 },
                 rpcCapabilities: [
                   RUNTIME_PAYLOAD_CAPABILITY,
+                  DESKTOP_HTML_DRAFT_UTF8_CAPABILITY,
                   'resource-activity-v1',
                   'host-cancel-v1'
                 ],
@@ -917,8 +930,15 @@ export async function startDesktopRuntimeTransport(options: {
             acquirePresence(request.clientId)
           }
           pending.add(request.id)
-          void client
-            .invoke(commands, request.channel, caller, request.args, request)
+          const invoke = async (): Promise<unknown> =>
+            client.invoke(
+              commands,
+              request.channel,
+              caller,
+              desktopHtmlDraftArgs(request.channel, request.args, decodeHtmlDraft),
+              request
+            )
+          void invoke()
             .then(
               (result) =>
                 respond({

@@ -1,3 +1,4 @@
+import { mixExplanationSound } from './explanation-sound.js'
 import type { ResearchVideoStep } from './progress.js'
 import { mkdir, readFile, writeFile, rm } from 'node:fs/promises'
 import { join } from 'node:path'
@@ -8,6 +9,7 @@ import {
   type VideoSpec,
   type VoiceTiming
 } from './timeline.js'
+import { assertEnglishVideoSpec } from './narration-language.js'
 
 export type SpeechSynthesizer = {
   identity: string
@@ -139,6 +141,7 @@ export async function prepareVideoNarration(options: {
 }): Promise<{ voices: Record<string, VoiceTiming>; mix: Buffer }> {
   // Validate all identities and lengths before constructing filenames or allocating long audio.
   buildVideoTimeline(options.spec, {}, true)
+  assertEnglishVideoSpec(options.spec)
   const voices: Record<string, VoiceTiming> = {}
   const says: Record<string, string> = {}
   const jobs = options.spec.scenes.flatMap((scene) =>
@@ -374,5 +377,6 @@ export async function mixFilmNarration(
         mix[(start + i) * 2 + 1] += value
       }
     }
+  if ('profile' in spec && spec.profile === 'marketing') mixExplanationSound(mix, timeline, 48000)
   return encodeVideoWav(mix, 48000, 2)
 }

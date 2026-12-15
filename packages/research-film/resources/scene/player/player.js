@@ -17,24 +17,166 @@ document.documentElement.classList.toggle('render', rendering)
 const initialized = Promise.withResolvers()
 let requestedFrame = null
 let renderTime = 0
+let announced = false
+let reviewedFraming = null
+let checkClosing = false
+let roomOverview = false
 if (rendering) {
   window.VIDEO_ASSETS = { 'mix.wav': assets.audio }
   window.__ready = initialized.promise
   window.__checkFilm = async () => {
     const frames = []
+    const checkCard = (shot) => {
+      if (reviewedFraming?.panelLayoutIssue)
+        throw Error('Source info card: ' + reviewedFraming.panelLayoutIssue + ' — ' + shot.title)
+    }
     for (const [index, shot] of tour.shots.entries()) {
       const end = tour.shots[index + 1]?.at ?? tour.duration
       const time = convertTime((shot.at + end) / 2, 0)
+      if (shot.treatment === 'open' && (tour.excerpt || assets.workspaceMessageIds)) {
+        await window.__seek(convertTime(shot.at, 0))
+        const start = await readSessionChat(openingWorkspace)
+        verifyWorkspaceMessages(start)
+        if (assets.workspaceMessageIds?.length && (start.top > 1 || !start.firstVisible))
+          throw Error('The opening chat must start at the first session message.')
+        if (!assets.workspaceMessageIds && !start.hasAnswer)
+          throw Error('The opening session chat is missing its selected answer.')
+        if (!start.fillsWindow) throw Error('The opening chat does not fill its workspace.')
+        await window.__seek(convertTime(shot.at + (end - shot.at) * 0.8, 0))
+        const after = await readSessionChat(openingWorkspace)
+        const travel = Math.min(45 * (end - shot.at), start.room)
+        if (travel >= 4 && after.top - start.top < travel * 0.5)
+          throw Error('The opening session chat did not scroll during playback.')
+      }
+      if (shot.treatment === 'close' && assets.workspaceMessageIds) {
+        await window.__seek(time)
+        const closing = await readSessionChat(workspace)
+        verifyWorkspaceMessages(closing)
+        if (
+          closing.ids.length &&
+          (!closing.lastStartVisible || (closing.ids.length > 1 && !closing.previousVisible))
+        )
+          throw Error(
+            'The closing chat must show the latest message with the preceding conversation.'
+          )
+        await window.__seek(convertTime(shot.at + (end - shot.at) * 0.8, 0))
+        if (Math.abs((await readSessionChat(workspace)).top - closing.top) > 1)
+          throw Error('The closing conversation moved during its static display.')
+      }
+      if (assets.native && !shot.cameraTrack && needsNativePanel(shot)) {
+        const middle = (shot.at + end) / 2
+        await checkPanelHandoff(index, shot.at, middle)
+        await checkPanelHandoff(index, middle, end - 0.001)
+      }
       if (shot.demonstrate) {
         const before = convertTime(shot.at + 0.85, 0)
         const after = convertTime(end - 0.85, 0)
         const first = await window.__seek(before)
+        checkCard(shot)
         const last = await window.__seek(after)
+        checkCard(shot)
         if (!first || !last || first === last || (await window.__seek(before)) !== first)
           throw Error('The exhibit did not reproduce its visible change: ' + shot.title)
       }
       await window.__seek(time)
-      if (frames.length < 12) frames.push({ scene: String(index + 1), time })
+      checkCard(shot)
+      if (shot.exhibit && typeof reviewedFraming?.panelVisible === 'boolean') {
+        const expected = needsNativePanel(shot)
+        if (reviewedFraming.panelVisible !== expected)
+          throw Error('The source panel visibility does not match the shot: ' + shot.title)
+      }
+      if (roomOverview && shot.treatment === 'open') {
+        const bounds = reviewedFraming?.roomOverview
+        if (
+          !bounds ||
+          bounds.width < 0.42 ||
+          bounds.x - bounds.width / 2 < 0.25 ||
+          bounds.x + bounds.width / 2 > 1.01 ||
+          bounds.y - bounds.height / 2 < -0.01 ||
+          bounds.y + bounds.height / 2 > 1.01
+        )
+          throw Error('The opening cutaway does not fit beside the title.')
+      }
+      if (
+        roomOverview &&
+        shot.exhibit &&
+        (reviewedFraming?.panelFraction > 0.48 ||
+          reviewedFraming?.subjectX < 0.12 ||
+          reviewedFraming?.subjectX > 0.87)
+      ) {
+        throw Error(
+          'The room exhibit or its evidence panel is outside the film composition: ' + shot.title
+        )
+      }
+      if (shot.exhibit && reviewedFraming?.panelEdge != null && reviewedFraming.subjectX != null) {
+        const { subjectX, panelEdge, rightSide } = reviewedFraming
+        if (rightSide ? subjectX >= panelEdge : subjectX <= panelEdge)
+          throw Error('The evidence panel covers the camera target: ' + shot.title)
+      }
+      if (shot.exhibit && tour.shots[index + 1]?.exhibit === shot.exhibit && reviewedFraming) {
+        const held = reviewedFraming
+        await window.__seek(convertTime(end, 0))
+        if (
+          !reviewedFraming ||
+          held.eye.some((v, i) => Math.abs(v - reviewedFraming.eye[i]) > 0.001) ||
+          Math.abs(held.fov - reviewedFraming.fov) > 0.01
+        )
+          throw Error('The camera left the exhibit between consecutive actions: ' + shot.title)
+      }
+      const sampleTime =
+        shot.treatment === 'close' && ending ? Math.max(time, ending.start - 0.35) : time
+      if (frames.length < 12) frames.push({ scene: String(index + 1), time: sampleTime })
+    }
+    if (ending) {
+      checkClosing = true
+      try {
+        await window.__seek(ending.start - 0.35)
+        const bounds = reviewedFraming?.closingBounds
+        if (reviewedFraming?.requiresMeasuredOverview && !bounds)
+          throw Error('The final workspace preview has no measurable scene overview.')
+        if (
+          roomOverview &&
+          (!bounds || bounds.width < 0.46 || bounds.width > 0.98 || bounds.height > 0.98)
+        )
+          throw Error('The closing cutaway does not fit the workspace preview.')
+        if (
+          bounds &&
+          (Math.abs(bounds.x - 0.5) > 0.1 ||
+            Math.abs(bounds.y - 0.5) > 0.1 ||
+            Math.max(bounds.width, bounds.height) < 0.28)
+        )
+          throw Error('The closing subject is too small or off-center in the workspace preview.')
+      } finally {
+        checkClosing = false
+      }
+      // The room overview precedes the end card. Inspect the last rendered frame as well.
+      await window.__seek(duration - 1 / 30)
+      const note = el('closingNote')
+      const bounds = note?.getBoundingClientRect()
+      const view = stage.getBoundingClientRect()
+      const lines = [
+        note?.querySelector('.note-heading'),
+        note?.querySelector('a'),
+        note?.lastElementChild
+      ]
+      if (
+        !bounds ||
+        note.closest('[inert]') ||
+        lines.some(
+          (line) =>
+            !line?.textContent.trim() ||
+            !line.checkVisibility({ opacityProperty: true, visibilityProperty: true })
+        ) ||
+        !bounds.width ||
+        !bounds.height ||
+        bounds.top < endAddress.getBoundingClientRect().bottom - 1 ||
+        bounds.bottom > view.bottom + 1 ||
+        bounds.left < view.left - 1 ||
+        bounds.right > view.right + 1
+      )
+        throw Error(
+          'The final frame must show the screenshot and installation prompt beneath the site address.'
+        )
     }
     await window.__seek(0)
     return { issues: [], frames }
@@ -57,9 +199,10 @@ const stage = el('stage'),
   voice = el('voice'),
   workspace = el('workspace')
 const openingWorkspace = el('openingWorkspace')
-let openingChat = null
-let frame = el('world'),
-  aperture = null
+const frame = workspace ?? el('world')
+let aperture = null
+let openingReady = !openingWorkspace
+let openingContentHeight = 0
 if (tour.title.length > 40 && tour.shots.some((shot) => shot.exhibit))
   stage.querySelector('h1').style.fontSize = '3.2cqw'
 const stageStyle = getComputedStyle(stage)
@@ -123,7 +266,8 @@ const actionItems = [
 ]
 if (addressCue)
   actionItems.push({ node: endAddress, from: addressCue.at, to: addressCue.at + 0.26 })
-if (ending?.note) actionItems.push({ node: el('closingNote'), ...ending.note })
+const closingNote = el('closingNote')
+if (ending?.note && closingNote) actionItems.push({ node: closingNote, ...ending.note })
 const closingLogo = el('closingLogo')
 const signatureDots = [...closingLogo.querySelectorAll('[data-phase]')].map((node) => ({
   node,
@@ -171,16 +315,70 @@ function setFraming(progress) {
     'translate(' + -x * zoom * offset + 'px,' + -y * zoom * offset + 'px) scale(' + z + ')'
 }
 
+function verifyWorkspaceMessages(state) {
+  const ids = assets.workspaceMessageIds
+  if (ids && (state.ids.length !== ids.length || ids.some((id, i) => state.ids[i] !== id)))
+    throw Error('The workspace does not show the session messages in order.')
+}
+
+// Query the actual workspace after its queued seek, including inside an opaque Web sandbox.
+function readSessionChat(frame) {
+  return new Promise((resolve, reject) => {
+    const { port1, port2 } = new MessageChannel()
+    const timeout = setTimeout(() => {
+      port1.close()
+      reject(Error('The session workspace did not report its scroll position.'))
+    }, 5000)
+    port1.onmessage = ({ data }) => {
+      clearTimeout(timeout)
+      port1.close()
+      resolve(data)
+    }
+    frame.contentWindow.postMessage({ kind: 'read-session-chat' }, '*', [port2])
+  })
+}
+
+function measureOpeningChat() {
+  if (!openingWorkspace) return
+  const panel = openingWorkspace.parentElement
+  const scale = panel.clientWidth / openingWorkspace.offsetWidth
+  if (!scale) return
+  if (openingContentHeight) panel.style.maxHeight = Math.ceil(openingContentHeight * scale) + 'px'
+  if (!panel.clientHeight) return
+  openingWorkspace.style.transform = 'scale(' + scale + ')'
+  const height = Math.ceil(panel.clientHeight / scale)
+  openingWorkspace.style.height = height + 'px'
+}
+
 function measureFraming() {
-  if (openingWorkspace) {
-    const scale =
-      openingWorkspace.parentElement.getBoundingClientRect().width / openingWorkspace.offsetWidth
-    openingWorkspace.style.transform = 'scale(' + scale + ')'
+  // A scene's own name may be longer than an editorial headline. Keep it complete
+  // and reserve room for the live chat above it at every preview size.
+  const heading = el('titleBlock').querySelector('h1')
+  heading.style.fontSize = ''
+  const maxHeight = stage.clientHeight * 0.34
+  if (maxHeight && heading.offsetHeight > maxHeight) {
+    let low = 1,
+      high = parseFloat(getComputedStyle(heading).fontSize)
+    for (let i = 0; i < 8; i++) {
+      const size = (low + high) / 2
+      heading.style.fontSize = size + 'px'
+      if (heading.offsetHeight > maxHeight) high = size
+      else low = size
+    }
+    heading.style.fontSize = low + 'px'
   }
+  measureOpeningChat()
   if (!workspace || !aperture) return
   const viewport = stage.getBoundingClientRect(),
-    native = aperture.getBoundingClientRect()
-  if (!native.width || !native.height || !viewport.width) return
+    native = aperture
+  if (
+    !native.width ||
+    !native.height ||
+    !viewport.width ||
+    !viewport.height ||
+    !workspace.offsetWidth
+  )
+    return
   const desktopScale = viewport.width / workspace.offsetWidth
   const fit = Math.min(native.width / viewport.width, native.height / viewport.height)
   const width = native.width / fit,
@@ -193,9 +391,7 @@ function measureFraming() {
     fy: height / viewport.height
   }
   workspace.style.transform = 'scale(' + desktopScale + ')'
-  frame.style.width = width + 'px'
-  frame.style.height = height + 'px'
-  frame.style.transform = 'scale(' + fit + ')'
+  workspace.contentWindow.postMessage({ kind: 'scene-size', width, height, fit }, '*')
   setFraming(reveal)
   desktop.style.visibility = 'visible'
 }
@@ -304,6 +500,80 @@ function sampleOpening(index, time) {
   }
 }
 
+function needsNativePanel(shot) {
+  return Boolean(shot.panelExcerpt || (shot.demonstrate && shot.actionSurface !== 'scene'))
+}
+
+// One move per boundary, shared by both adjacent shots. A second action on the same exhibit
+// holds the camera and panel in place. Computing from absolute time also makes scrubbing reversible.
+function nativeCameraMove(index, time) {
+  const shots = tour.shots
+  const station = (i) => ({
+    exhibit: shots[i].exhibit,
+    action: shots[i].action,
+    opening: shots[i].treatment === 'open'
+  })
+  const duration = (i) => (shots[i + 1]?.at ?? tour.duration) - shots[i].at
+  const to = station(index)
+  for (const next of [index, index + 1]) {
+    if (next < 1 || next >= shots.length) continue
+    const from = station(next - 1),
+      dest = station(next)
+    const sameCamera = from.exhibit === dest.exhibit && from.opening === dest.opening
+    if (sameCamera && needsNativePanel(shots[next - 1]) === needsNativePanel(shots[next])) continue
+    const boundary = shots[next].at
+    const lead = roomOverview ? (from.opening ? 2.3 : 1.3) : 0.8
+    const start = boundary - Math.min(lead, duration(next - 1) * (roomOverview ? 0.33 : 0.2))
+    const end = boundary + Math.min(dest.exhibit ? 1.0 : 1.6, duration(next) * 0.4)
+    if (time < start || time > end) continue
+    const phase = (time - start) / (end - start)
+    const progress = smootherstep(phase)
+    // Hand off an exhibit only while its panel is fully transparent. Sampling absolute
+    // film time keeps the same composition during playback, backwards seeks and export.
+    const release = 1 - smooth((time - start) / ((boundary - start) * 0.8))
+    const enter = smooth(1 - (end - time) / ((end - boundary) * 0.8))
+    return {
+      from,
+      to: dest,
+      progress: sameCamera ? 1 : progress,
+      panelOpacity: Math.max(release, enter),
+      exhibit: sameCamera || release > 0 ? from.exhibit : enter > 0 ? dest.exhibit : undefined
+    }
+  }
+  return { from: to, to, progress: 1, exhibit: to.exhibit }
+}
+
+function nativePanelOpacity(shot, move, time, end) {
+  if (!shot.exhibit || move.exhibit !== shot.exhibit || !needsNativePanel(shot)) return 0
+  const opacity = move.panelOpacity ?? 1
+  if (roomOverview && shot.panelExcerpt && !shot.demonstrate) {
+    const fraction = (time - shot.at) / (end - shot.at)
+    return opacity * Math.min(smooth((fraction - 0.31) / 0.14), smooth((0.84 - fraction) / 0.14))
+  }
+  return opacity
+}
+
+// Inspect the painted camera on either side of the actual panel handoff. Checking just
+// the middle of each shot misses a single-frame jump when the source panel mounts.
+async function checkPanelHandoff(index, left, right) {
+  const shot = tour.shots[index]
+  const end = tour.shots[index + 1]?.at ?? tour.duration
+  const showing = (time) =>
+    nativePanelOpacity(shot, nativeCameraMove(index, time), time, end) > 0.001
+  const initial = showing(left)
+  if (initial === showing(right)) return
+  while (right - left > 0.001) {
+    const middle = (left + right) / 2
+    if (showing(middle) === initial) left = middle
+    else right = middle
+  }
+  await window.__seek(convertTime(left, 0))
+  const before = reviewedFraming?.shift
+  await window.__seek(convertTime(right, 0))
+  if (Number.isFinite(before) && Math.abs(reviewedFraming?.shift - before) > 0.04)
+    throw Error('The camera framing jumped as the evidence panel changed: ' + shot.title)
+}
+
 function sample(time) {
   const index = tour.shots.findLastIndex((s) => s.at <= time)
   const shot = tour.shots[index],
@@ -333,15 +603,10 @@ function updateOpeningWorkspace({ age, scrollDuration }) {
   if (!openingWorkspace) return
   const panel = openingWorkspace.parentElement
   panel.style.setProperty('--source-in', lerp(0.64, 1, smooth(age / 0.78)))
-  if (openingChat) {
-    // Finish the last few pixels during the dolly while the panel slides out.
-    const travel = Math.min(
-      180,
-      45 * scrollDuration,
-      openingChat.scrollHeight - openingChat.clientHeight
-    )
-    openingChat.scrollTo({ top: travel * smooth(age / scrollDuration), behavior: 'instant' })
-  }
+  openingWorkspace.contentWindow.postMessage(
+    { kind: 'opening-scroll', progress: smooth(age / scrollDuration), travel: 45 * scrollDuration },
+    '*'
+  )
 }
 
 function typeClosingLine(track, node, text, keys, age) {
@@ -355,23 +620,39 @@ function typeClosingLine(track, node, text, keys, age) {
 }
 
 function updateCaptions(time) {
-  const phrase = assets.captions.find((line) => line[0][1] <= time && time < line.at(-1)[2]) ?? null
+  const phrase =
+    assets.captions.find((line) => {
+      const words = Array.isArray(line) ? line : line.words
+      return words[0]?.[1] <= time && time < words.at(-1)?.[2]
+    }) ?? null
   if (phrase !== captionPhrase) {
     captionPhrase = phrase
     activeWord = null
     captions.replaceChildren()
     captions.hidden = !phrase
-    if (phrase)
-      for (const [i, [text]] of phrase.entries()) {
+    if (phrase) {
+      const words = Array.isArray(phrase) ? phrase : phrase.words
+      if (!Array.isArray(phrase) && phrase.textZh) {
+        const chinese = document.createElement('div')
+        chinese.className = 'caption-zh'
+        chinese.textContent = phrase.textZh
+        captions.append(chinese)
+      }
+      const english = document.createElement('div')
+      english.className = 'caption-en'
+      captions.append(english)
+      for (const [i, [text]] of words.entries()) {
         const word = document.createElement('span')
         word.textContent = text
-        if (i) captions.append(' ')
-        captions.append(word)
+        if (i) english.append(' ')
+        english.append(word)
       }
+    }
   }
   if (!phrase) return
-  const index = phrase.findIndex(([, from, to]) => from <= time && time < to)
-  const word = captions.children[index] ?? null
+  const words = Array.isArray(phrase) ? phrase : phrase.words
+  const index = words.findIndex(([, from, to]) => from <= time && time < to)
+  const word = captions.querySelector('.caption-en')?.children[index] ?? null
   if (word !== activeWord) {
     activeWord?.classList.remove('spoken')
     word?.classList.add('spoken')
@@ -738,6 +1019,10 @@ function dispatch() {
       ? Math.min(smooth(state.local / 0.55), smooth((state.end - state.time) / 0.48))
       : 0)
   const pose = framedPose(state.pose)
+  const cameraMove = nativeCameraMove(state.index, state.time)
+  const shot = state.shot
+  const atExhibit = !!shot.exhibit && cameraMove.exhibit === shot.exhibit
+  const panelOpacity = nativePanelOpacity(shot, cameraMove, state.time, state.end)
   const locator = state.locator
     ? { anchor: state.locator.anchor, radius: state.locator.radius }
     : null
@@ -746,9 +1031,9 @@ function dispatch() {
     const { shot, start, cut } = state.opening
     locator.pose = framedPose(sampleCamera(shot, start, cut))
   }
-  ;(workspace ?? frame).contentWindow.postMessage(
+  frame.contentWindow.postMessage(
     {
-      kind: 'tour-frame',
+      kind: assets.native ? 'native-tour-frame' : 'tour-frame',
       seq,
       time: state.time,
       pose,
@@ -756,12 +1041,19 @@ function dispatch() {
       section: !!state.shot.section,
       opening: state.shot.treatment === 'open',
       focus,
-      exhibit:
-        state.shot.treatment === 'middle' || !state.shot.treatment ? state.shot.exhibit : undefined,
+      cameraMove,
+      panelOpacity,
+      exhibit: cameraMove.exhibit,
+      showPanel: panelOpacity > 0.001,
+      panelExcerpt: shot.panelExcerpt,
+      review: rendering,
+      checkClosing,
+      authoredCamera: Boolean(state.shot.cameraTrack),
       viewport: framing && { width: 1 / framing.fx, height: 1 / framing.fy },
-      demonstrate: state.shot.demonstrate,
+      demonstrate:
+        atExhibit && shot.demonstrate && (panelOpacity > 0.001 || shot.actionSurface === 'scene'),
+      action: atExhibit ? shot.action : undefined,
       actionProgress: smooth((state.local - 1) / Math.max(0.5, state.end - state.shot.at - 2)),
-      exhibitProgress: Math.min(smooth(state.local / 0.8), smooth((state.end - state.time) / 0.8)),
       values: state.values,
       locator,
       anchors: state.tags.map((tag) => tag.anchor)
@@ -795,21 +1087,67 @@ function fail(reason) {
   el('status').textContent = reason
 }
 function enable() {
-  if (ready && !failed && frame.style.opacity === '1' && voice.readyState >= 2) {
+  if (ready && openingReady && !failed && frame.style.opacity === '1' && voice.readyState >= 2) {
     clearTimeout(startupTimer)
     if (rendering) initialized.resolve({ W: 1920, H: 1080, duration })
+    else if (!announced && parent !== window) {
+      announced = true
+      parent.postMessage({ type: 'open-science-research-video-ready', duration }, '*')
+    }
     play.disabled = seek.disabled = jump.disabled = false
     el('status').textContent = ''
   }
 }
 window.addEventListener('message', (event) => {
-  if (failed || !frame || event.source !== (workspace ?? frame).contentWindow || !event.data) return
   const msg = event.data
+  if (failed || !msg) return
+  if (openingWorkspace && event.source === openingWorkspace.contentWindow) {
+    if (msg.kind === 'opening-layout' && Number.isFinite(msg.height) && msg.height > 0) {
+      openingContentHeight = msg.height
+      measureOpeningChat()
+    }
+    if (msg.kind === 'opening-ready') {
+      openingReady = true
+      update(true)
+      enable()
+    }
+    return
+  }
+  if (event.source !== frame.contentWindow) return
+  if (workspace && msg.kind === 'workspace-ready') {
+    workspace.contentWindow.postMessage({ kind: 'load-scene', html: assets.scene }, '*')
+    return
+  }
+  if (workspace && msg.kind === 'workspace-layout') {
+    if (
+      ![msg.left, msg.top, msg.width, msg.height].every(Number.isFinite) ||
+      msg.width <= 0 ||
+      msg.height <= 0
+    )
+      return
+    aperture = msg
+    measureFraming()
+    update(true)
+    return
+  }
+  if (assets.native && !msg.nativeTour) return
   if (msg.kind === 'tour-ready' && !ready) {
+    roomOverview = msg.roomOverview === true
     ready = true
     update(true)
   }
   if (msg.kind === 'tour-error') fail(msg.text)
+  if (!rendering && inFlight && msg.seq === inFlight.seq) {
+    if (msg.kind === 'tour-waiting-for-size') {
+      clearTimeout(startupTimer)
+      clearTimeout(responseTimer)
+      el('status').textContent = 'Waiting for the scene preview to become visible…'
+    }
+    if (msg.kind === 'tour-size-restored') {
+      if (play.disabled) awaitStartup()
+      awaitSceneResponse()
+    }
+  }
   if (msg.kind === 'tour-painted' && inFlight && msg.seq === inFlight.seq) {
     clearTimeout(responseTimer)
     const state = inFlight.state
@@ -831,6 +1169,7 @@ window.addEventListener('message', (event) => {
       drawLabels(state, msg.points, msg.locator)
       frame.style.opacity = '1'
       enable()
+      if (rendering) reviewedFraming = msg.framing ?? null
       requestedFrame?.resolve(msg.observation)
       requestedFrame = null
     }
@@ -852,7 +1191,7 @@ async function toggle() {
     voice.pause()
     return
   }
-  if (voice.ended) seekTo(0)
+  if (voice.ended || duration - voice.currentTime <= 1 / 30 + 1e-9) seekTo(0)
   try {
     await voice.play()
   } catch (error) {
@@ -893,9 +1232,15 @@ window.addEventListener('keydown', (e) => {
   }
 })
 el('full').addEventListener('click', async () => {
-  if (document.fullscreenElement) await document.exitFullscreen()
-  else if (document.documentElement.requestFullscreen)
-    await document.documentElement.requestFullscreen()
+  try {
+    if (document.fullscreenElement) await document.exitFullscreen()
+    else await document.documentElement.requestFullscreen()
+  } catch {
+    el('status').textContent = 'Fullscreen is unavailable in this preview.'
+  }
+})
+document.addEventListener('fullscreenchange', () => {
+  el('full').textContent = document.fullscreenElement ? 'Exit fullscreen' : 'Fullscreen'
 })
 const sizeObserver = new ResizeObserver(() => {
   measureFraming()
@@ -903,43 +1248,22 @@ const sizeObserver = new ResizeObserver(() => {
 })
 sizeObserver.observe(stage)
 if (workspace) {
-  openingWorkspace.addEventListener('load', () => {
-    openingChat = openingWorkspace.contentDocument?.querySelector(
-      '#main-content .scrollbar-message'
-    )
-    if (openingChat) update(true)
-  })
-  workspace.addEventListener('load', () => {
-    const doc = workspace.contentDocument
-    const source = doc?.getElementById('world')
-    if (!source || source === frame) return
-    frame = source
-    aperture = doc.getElementById('labAperture')
-    // Reuse the session's two native panels without loading a second 3D scene.
-    const navigation = doc.getElementById('left-panel').outerHTML
-    const conversation = doc.getElementById('main-content').outerHTML
-    const theme = stage.dataset.tone === 'dark' ? 'dark' : ''
-    openingWorkspace.srcdoc =
-      '<!doctype html><html lang="en" class="' +
-      theme +
-      '"><head>' +
-      doc.querySelector('style').outerHTML +
-      '<style>main{display:flex;height:100dvh;overflow:hidden}#left-panel{flex:0 0 25%!important}</style></head>' +
-      '<body inert><main class="bg-bg-10 text-[13px] leading-normal text-text-000">' +
-      navigation +
-      conversation +
-      '</main></body></html>'
-    measureFraming()
-    sizeObserver.observe(aperture)
-    frame.srcdoc = assets.scene
-  })
+  const theme = stage.dataset.tone === 'dark' ? 'dark' : ''
+  openingWorkspace.srcdoc = assets.workspace.replace(
+    '<html lang="en">',
+    '<html lang="en" data-opening class="' + theme + '">'
+  )
   workspace.srcdoc = assets.workspace
 } else frame.srcdoc = assets.scene
-startupTimer = setTimeout(
-  () =>
-    fail(
-      'The scene or its narration could not start. Check the source scene and generate the film again.'
-    ),
-  30000
-)
+function awaitStartup() {
+  clearTimeout(startupTimer)
+  startupTimer = setTimeout(
+    () =>
+      fail(
+        'The scene or its narration could not start. Check the source scene and generate the film again.'
+      ),
+    30000
+  )
+}
+awaitStartup()
 voice.src = assets.audio

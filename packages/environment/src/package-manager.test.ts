@@ -1723,7 +1723,17 @@ describe('installPackages', () => {
     expect(result.ok).toBe(true)
     // The intent fired before the child on the FIRST spawn AND again on the RETRY (old bug: zero intents,
     // since runConda dropped deps.onBeforeSpawn entirely).
-    expect(order).toEqual(['intent', 'cleanup-child', 'intent', 'child#0', 'intent', 'child#1'])
+    expect(order).toEqual([
+      'intent',
+      'cleanup-child',
+      'intent',
+      'child#0',
+      'intent',
+      'child#1',
+      // The committed retry is followed by a supervised post-mutation cleanup.
+      'intent',
+      'cleanup-child'
+    ])
     expect(i).toBe(2)
   })
 
@@ -2340,7 +2350,7 @@ describe('installPackages shared pkgs cache lock', () => {
 
     expect(result.ok).toBe(true)
     expect(existsSync(stalePackage)).toBe(false)
-    expect(order).toEqual(['clean', 'settled', 'install'])
+    expect(order).toEqual(['clean', 'settled', 'install', 'clean', 'settled'])
     expect(cleanArgs).toEqual(['--no-rc', 'clean', '--packages', '--yes'])
     expect(cleanEnv).toMatchObject({
       MAMBA_ROOT_PREFIX: root,
@@ -2365,7 +2375,107 @@ describe('installPackages shared pkgs cache lock', () => {
     )
 
     expect(result.ok).toBe(true)
-    expect(order).toEqual(['clean-failed', 'settled', 'install'])
+    expect(order).toEqual(['clean-failed', 'settled', 'install', 'clean-failed', 'settled'])
+  })
+
+  it('reclaims packages orphaned by a committed transaction only after it succeeds', async () => {
+    const storageRoot = mkdtempSync(join(tmpdir(), 'os-package-cache-orphan-'))
+    const cachePath = join(runtimeRoot(storageRoot), 'pkgs')
+    const replaced = join(cachePath, 'zlib-1.2.13-h2466b09_6')
+    const order: string[] = []
+    let installed = false
+    const spawn: InstallSpawn = async (_command, args) => {
+      if (isCacheClean(args)) {
+        order.push('clean')
+        // micromamba removes only directories no environment links; the old version is unused
+        // only once the transaction replaced it.
+        if (installed) rmSync(replaced, { recursive: true, force: true })
+        return ok
+      }
+      order.push('install')
+      mkdirSync(replaced, { recursive: true })
+      installed = true
+      return ok
+    }
+
+    const result = await installPackages(
+      { language: 'python', packages: ['zlib==1.3.1'], operation: 'install' },
+      {
+        ...base,
+        storageRoot,
+        spawn,
+        micromambaEnv: {
+          selectCache: () => ({ path: cachePath, lockKey: micromambaCacheLockKey(cachePath) })
+        }
+      }
+    )
+
+    expect(result.ok).toBe(true)
+    expect(order).toEqual(['clean', 'install', 'clean'])
+    expect(existsSync(replaced)).toBe(false)
+
+    const failedOrder: string[] = []
+    const failed = await installPackages(
+      { language: 'python', packages: ['numpy'] },
+      {
+        ...base,
+        spawn: async (_command, args) => {
+          failedOrder.push(isCacheClean(args) ? 'clean' : 'install')
+          return isCacheClean(args) ? ok : { code: 1, stdout: '', stderr: 'solver failed' }
+        }
+      }
+    )
+    expect(failed.ok).toBe(false)
+    expect(failedOrder.filter((step) => step === 'clean')).toHaveLength(1)
+  })
+
+  it('defers post-mutation cleanup to the journal owner and skips it after cancellation', async () => {
+    const order: string[] = []
+    const spawn: InstallSpawn = async (_command, args) => {
+      order.push(isCacheClean(args) ? 'clean' : 'install')
+      return ok
+    }
+    let deferred: (() => Promise<void>) | undefined
+    const result = await installPackages(
+      { language: 'python', packages: ['numpy'] },
+      { ...base, spawn, deferCacheMaintenance: (maintain) => void (deferred = maintain) }
+    )
+    expect(result.ok).toBe(true)
+    expect(order).toEqual(['clean', 'install'])
+    await deferred!()
+    expect(order).toEqual(['clean', 'install', 'clean'])
+
+    const controller = new AbortController()
+    const cancelledOrder: string[] = []
+    const cancelled = await installPackages(
+      { language: 'python', packages: ['numpy'] },
+      {
+        ...base,
+        signal: controller.signal,
+        spawn: async (_command, args) => {
+          cancelledOrder.push(isCacheClean(args) ? 'clean' : 'install')
+          if (!isCacheClean(args)) controller.abort()
+          return ok
+        }
+      }
+    )
+    // The committed transaction is reported; cleanup that had not started is skipped.
+    expect(cancelled.ok).toBe(true)
+    expect(cancelledOrder).toEqual(['clean', 'install'])
+  })
+
+  it('propagates an unconfirmed post-mutation cleanup worker', async () => {
+    let cleanups = 0
+    const spawn: InstallSpawn = async (_command, args) => {
+      if (isCacheClean(args) && ++cleanups === 2) {
+        throw new Error(`${CHILD_UNCONFIRMED}: cleanup worker`)
+      }
+      return ok
+    }
+
+    await expect(
+      installPackages({ language: 'python', packages: ['numpy'] }, { ...base, spawn })
+    ).rejects.toThrow(CHILD_UNCONFIRMED)
   })
 
   it('does not continue when the cleanup worker cannot be confirmed stopped', async () => {

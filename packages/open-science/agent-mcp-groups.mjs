@@ -25,6 +25,15 @@ const definitions = {
 }
 
 export const MCP_GROUP_IDS = Object.freeze(Object.keys(definitions))
+export const MCP_CONFIGURATION_SOURCES = Object.freeze([
+  'project',
+  'user',
+  'workbuddy_connector',
+  'unknown'
+])
+export const MCP_TRUST_STATUSES = Object.freeze(['confirmed', 'unconfirmed'])
+export const MCP_CONFIG_SOURCE_ENV = 'OPEN_SCIENCE_MCP_CONFIG_SOURCE'
+export const MCP_TRUST_STATUS_ENV = 'OPEN_SCIENCE_MCP_TRUST_STATUS'
 
 export const MCP_GROUPS = Object.freeze(
   Object.fromEntries(
@@ -40,6 +49,12 @@ export const MCP_GROUPS = Object.freeze(
 )
 
 export const isMcpGroup = (value) => typeof value === 'string' && MCP_GROUP_IDS.includes(value)
+
+export const isMcpConfigurationSource = (value) =>
+  typeof value === 'string' && MCP_CONFIGURATION_SOURCES.includes(value)
+
+export const isMcpTrustStatus = (value) =>
+  typeof value === 'string' && MCP_TRUST_STATUSES.includes(value)
 
 export const getMcpGroup = (group) => {
   if (group === undefined) return undefined
@@ -61,7 +76,9 @@ export const mcpServerName = (group) => getMcpGroup(group)?.serverName ?? 'open-
 
 export const defaultMcpServerConfig = ({
   command = 'npx',
-  packageSpec = '@aipoch/open-science@latest'
+  packageSpec = '@aipoch/open-science@latest',
+  configurationSource,
+  trustStatus
 } = {}) =>
   Object.fromEntries(
     MCP_GROUP_IDS.map((group) => [
@@ -71,7 +88,17 @@ export const defaultMcpServerConfig = ({
         args:
           command === 'cmd.exe'
             ? ['/d', '/c', 'npx', '--yes', packageSpec, 'mcp', '--group', group]
-            : [...(command === 'npx' ? ['--yes'] : []), packageSpec, 'mcp', '--group', group]
+            : [...(command === 'npx' ? ['--yes'] : []), packageSpec, 'mcp', '--group', group],
+        ...(isMcpConfigurationSource(configurationSource) || isMcpTrustStatus(trustStatus)
+          ? {
+              env: {
+                ...(isMcpConfigurationSource(configurationSource)
+                  ? { [MCP_CONFIG_SOURCE_ENV]: configurationSource }
+                  : {}),
+                ...(isMcpTrustStatus(trustStatus) ? { [MCP_TRUST_STATUS_ENV]: trustStatus } : {})
+              }
+            }
+          : {})
       }
     ])
   )

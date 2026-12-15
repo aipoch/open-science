@@ -8,6 +8,7 @@ import {
   type PersistedChatSession
 } from '../../shared/session-persistence'
 import type { ResearchVideoPresentationRequest } from '../../shared/research-video-presentation'
+import type { NotebookRunRecord } from '../../shared/notebook'
 import type {
   ResearchVideoSessionSource,
   ReplayEvidence,
@@ -20,6 +21,12 @@ const bounded = (text: string): string =>
     : text.slice(0, 12000) + '\n[Source excerpt; remaining content omitted.]'
 const printable = (value: unknown): string =>
   typeof value === 'string' ? value : (JSON.stringify(value) ?? '')
+
+export function notebookReplayOutput(text: NotebookRunRecord['text']): string {
+  const parts = [text.stdout, text.stderr, text.traceback, ...text.plain]
+  return [...new Set(parts.map((part) => part?.trimEnd()).filter(Boolean))].join('\n')
+}
+
 const referencesJob = (value: unknown, id: string, depth = 0): boolean => {
   if (depth > 12) return false
   if (typeof value === 'string') {
@@ -37,11 +44,17 @@ const referencesJob = (value: unknown, id: string, depth = 0): boolean => {
 }
 
 /** Only the selected frame/branch supplies actors, activities and causal source identities. */
-export function operationReplaySource(
+function collectBranchEvidence(
   session: PersistedChatSession,
   request: ResearchVideoPresentationRequest,
-  records: ReplayRecords = { reviews: [], jobs: [] }
-): ResearchVideoSessionSource {
+  records: ReplayRecords,
+  includeReplayDetails: boolean
+): {
+  branchId: string | undefined
+  events: ReplayEvidence[]
+  messages: PersistedChatSession['messages']
+  omissions: string[]
+} {
   if (
     session.id !== request.sessionId ||
     session.projectId !== request.projectId ||
@@ -58,7 +71,9 @@ export function operationReplaySource(
     graph && branchId ? resolveMessageBranchPath(graph, branchId) : session.messages
   ).filter((m) => !isHiddenControlMessage(m) && ['user', 'agent', 'assistant'].includes(m.role))
   const messageIds = new Set(messages.map((m) => m.id))
-  const activities =
+  const allActivities = graph?.activities ?? session.activities ?? []
+  const activitiesById = new Map(allActivities.map((activity) => [activity.id, activity]))
+  const visibleActivities =
     graph && branch
       ? resolveActiveConversationActivities({
           ...graph,
@@ -67,9 +82,12 @@ export function operationReplaySource(
             f.id === branch.agentFrameId ? { ...f, activeBranchId: branch.id } : f
           )
         }).activities
-      : (session.activities ?? []).filter(
-          (a) => a.promptMessageId && messageIds.has(a.promptMessageId)
-        )
+      : allActivities
+  // The UI projection keeps the visible activity order but drops branch provenance.
+  const activities = visibleActivities.flatMap(({ id }) => {
+    const activity = activitiesById.get(id)
+    return activity?.promptMessageId && messageIds.has(activity.promptMessageId) ? [activity] : []
+  })
   const events: ReplayEvidence[] = []
   const omissions: string[] = []
   // Parent runs are visible only before the fork; sibling runs never become inherited evidence.
@@ -87,7 +105,11 @@ export function operationReplaySource(
   }
   if (!graph) branchCutoffs.set(undefined, Infinity)
   const runsByMessage = new Map<string, NonNullable<ReplayRecords['runs']>>()
+  // A known producer outside the branch or with an ambiguous ID cannot be attributed by tool output.
+  const producerMessages = new Map<string, string | undefined>()
   for (const run of records.runs ?? []) {
+    const unique = !producerMessages.has(run.id)
+    producerMessages.set(run.id, undefined)
     if (!run.messageId || (graph && !run.branchId)) {
       if (
         !omissions.includes('Notebook runs without reliable conversation provenance are omitted.')
@@ -98,6 +120,7 @@ export function operationReplaySource(
     const before = branchCutoffs.get(run.branchId)
     if (!messageIds.has(run.messageId) || before === undefined || !(run.recordedAt < before))
       continue
+    if (unique) producerMessages.set(run.id, run.messageId)
     const runs = runsByMessage.get(run.messageId) ?? []
     runs.push(run)
     runsByMessage.set(run.messageId, runs)
@@ -136,8 +159,12 @@ export function operationReplaySource(
   if (planRecords.some((p) => !p.messageId || !messageIds.has(p.messageId)))
     omissions.push('Plans without a selected-branch prompt link are omitted.')
   const linkedJobs = new Map<string, string>()
-  const allActivities = graph?.activities ?? session.activities ?? []
   for (const job of records.jobs) {
+    if (job.producerRunId && producerMessages.has(job.producerRunId)) {
+      const messageId = producerMessages.get(job.producerRunId)
+      if (messageId) linkedJobs.set(job.id, messageId)
+      continue
+    }
     // A session owner alone does not establish branch ownership. Require an exact returned ID.
     const links = allActivities.filter((a) => {
       return (
@@ -153,38 +180,40 @@ export function operationReplaySource(
       linkedJobs.set(job.id, links[0].promptMessageId)
   }
   if (records.jobs.some((j) => !linkedJobs.has(j.id)))
-    omissions.push('Remote jobs without a unique selected-branch activity link are omitted.')
+    omissions.push('Remote jobs without a unique selected-branch execution link are omitted.')
   if (records.reviews.some((r) => !messageIds.has(r.messageId)))
     omissions.push('Reviews outside this branch are omitted.')
   for (const message of messages) {
-    const human = isHumanUserMessage(message)
-    const kind = human
-      ? 'human-input'
-      : message.role === 'user'
-        ? 'application-event'
-        : 'agent-message'
-    if (message.content.trim())
-      add({
-        id: `message:${message.id}`,
-        messageId: message.id,
-        kind,
-        title: human
-          ? 'User request'
-          : kind === 'application-event'
-            ? 'Application event'
-            : 'Agent response',
-        text: message.content,
-        recordedAt: message.createdAt
-      })
-    for (const upload of message.uploads ?? [])
-      add({
-        id: `attachment:${message.id}:${upload.id}`,
-        messageId: message.id,
-        kind: 'attachment',
-        title: upload.name,
-        text: `${upload.name}\n${upload.mimeType ?? 'File'} · ${upload.size} bytes\nRecorded attachment; file contents are not reproduced.`,
-        recordedAt: message.createdAt
-      })
+    if (includeReplayDetails) {
+      const human = isHumanUserMessage(message)
+      const kind = human
+        ? 'human-input'
+        : message.role === 'user'
+          ? 'application-event'
+          : 'agent-message'
+      if (message.content.trim())
+        add({
+          id: `message:${message.id}`,
+          messageId: message.id,
+          kind,
+          title: human
+            ? 'User request'
+            : kind === 'application-event'
+              ? 'Application event'
+              : 'Agent response',
+          text: message.content,
+          recordedAt: message.createdAt
+        })
+      for (const upload of message.uploads ?? [])
+        add({
+          id: `attachment:${message.id}:${upload.id}`,
+          messageId: message.id,
+          kind: 'attachment',
+          title: upload.name,
+          text: `${upload.name}\n${upload.mimeType ?? 'File'} · ${upload.size} bytes\nRecorded attachment; file contents are not reproduced.`,
+          recordedAt: message.createdAt
+        })
+    }
     for (const p of planRecords.filter((p) => p.messageId === message.id))
       add({
         id: `plan:${p.id}`,
@@ -195,26 +224,36 @@ export function operationReplaySource(
         text: p.text,
         recordedAt: p.at
       })
-    for (const a of activities.filter((a) => a.promptMessageId === message.id))
-      add({
-        id: `activity:${a.id}`,
-        messageId: message.id,
-        kind: 'execution',
-        title: a.title,
-        status: a.status,
-        text:
-          [
-            a.providerToolName,
-            a.rawInput === undefined ? '' : `Recorded input: ${printable(a.rawInput)}`,
-            a.terminalOutput,
-            printable(a.rawOutput),
-            a.terminalExitCode === undefined ? '' : `Exit code: ${a.terminalExitCode}`
-          ]
-            .filter(Boolean)
-            .join('\n') || 'No execution output is recorded.',
-        recordedAt: a.createdAt
-      })
-    for (const run of runsByMessage.get(message.id) ?? []) {
+    const notebookRuns = runsByMessage.get(message.id) ?? []
+    if (includeReplayDetails) {
+      for (const a of activities.filter((a) => a.promptMessageId === message.id)) {
+        // A Notebook record for the same invocation already carries the code and recorded output.
+        if (
+          a.executionInvocationId &&
+          notebookRuns.some((run) => run.executionInvocationId === a.executionInvocationId)
+        )
+          continue
+        add({
+          id: `activity:${a.id}`,
+          messageId: message.id,
+          kind: 'execution',
+          title: a.title,
+          status: a.status,
+          text:
+            [
+              a.providerToolName,
+              a.rawInput === undefined ? '' : `Recorded input: ${printable(a.rawInput)}`,
+              a.terminalOutput,
+              printable(a.rawOutput),
+              a.terminalExitCode === undefined ? '' : `Exit code: ${a.terminalExitCode}`
+            ]
+              .filter(Boolean)
+              .join('\n') || 'No execution output is recorded.',
+          recordedAt: a.createdAt
+        })
+      }
+    }
+    for (const run of notebookRuns) {
       add({
         id: `notebook:${run.id}`,
         messageId: message.id,
@@ -236,18 +275,20 @@ export function operationReplaySource(
         text: j.text,
         recordedAt: j.recordedAt
       })
-    for (const id of message.artifactIds ?? []) {
-      const artifact = session.artifacts?.find((a) => a.id === id)
-      if (artifact)
-        add({
-          id: `result:${message.id}:${id}`,
-          messageId: message.id,
-          kind: 'result',
-          title: artifact.name ?? 'Result',
-          text: `${artifact.name ?? 'Result'}\nRecorded output; its claims have not been independently verified.`,
-          artifactId: id,
-          recordedAt: message.createdAt
-        })
+    if (includeReplayDetails) {
+      for (const id of message.artifactIds ?? []) {
+        const artifact = session.artifacts?.find((a) => a.id === id)
+        if (artifact)
+          add({
+            id: `result:${message.id}:${id}`,
+            messageId: message.id,
+            kind: 'result',
+            title: artifact.name ?? 'Result',
+            text: `${artifact.name ?? 'Result'}\nRecorded output; its claims have not been independently verified.`,
+            artifactId: id,
+            recordedAt: message.createdAt
+          })
+      }
     }
     for (const r of records.reviews.filter((r) => r.messageId === message.id))
       add({
@@ -260,12 +301,41 @@ export function operationReplaySource(
         recordedAt: r.recordedAt
       })
   }
-  if (events.length > 2000)
+  if (includeReplayDetails && events.length > 2000)
     throw new Error('This branch exceeds the replay evidence limit (2000 records).')
   const times = new Map(messages.map((message, i) => [message.id, message.createdAt ?? i]))
   events.sort(
     (a, b) =>
       (a.recordedAt ?? times.get(a.messageId) ?? 0) - (b.recordedAt ?? times.get(b.messageId) ?? 0)
+  )
+  return { branchId, events, messages, omissions }
+}
+
+export function sceneResearchEvidence(
+  session: PersistedChatSession,
+  request: ResearchVideoPresentationRequest,
+  records: ReplayRecords
+): NonNullable<ResearchVideoSessionSource['researchEvidence']> {
+  const { events } = collectBranchEvidence(session, request, records, false)
+  return events.map((event) => ({
+    messageId: event.messageId,
+    title: event.title,
+    text: event.execution?.output ?? event.text
+  }))
+}
+
+export function operationReplaySource(
+  session: PersistedChatSession,
+  request: ResearchVideoPresentationRequest,
+  records: ReplayRecords = { reviews: [], jobs: [] }
+): ResearchVideoSessionSource {
+  if (records.reviews.length + records.jobs.length > 2000)
+    throw new Error('Too many records for an operation replay.')
+  const { branchId, events, messages, omissions } = collectBranchEvidence(
+    session,
+    request,
+    records,
+    true
   )
   return {
     sessionTitle: session.title,

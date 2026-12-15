@@ -1,3 +1,4 @@
+import { localSettingsCommandsAvailable } from '@/lib/session-package-capabilities'
 import { useEffect, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { SettingsLoadNotice } from './SettingsLayout'
@@ -122,6 +123,11 @@ export function ConnectorResourcePanel({
         />
       </div>
     )
+  if (
+    (view.kind === 'import' && !localSettingsCommandsAvailable('addCustomServer')) ||
+    (view.kind === 'export' && !localSettingsCommandsAvailable('previewCustomServerTemplateExport'))
+  )
+    return <p className="p-5 text-sm text-muted-foreground">{t('Desktop only')}</p>
   if (view.kind === 'import')
     return (
       <ConnectorImportView
@@ -135,7 +141,8 @@ export function ConnectorResourcePanel({
         onCancel={onCancel}
       />
     )
-  if (view.kind === 'export') return <ConnectorExportView id={view.id} onDone={done} />
+  if (view.kind === 'export')
+    return <ConnectorExportView key={view.id} id={view.id} onDone={done} />
   return (
     <ConnectorsPanel
       recoveryConnectorId={view.recoveryConnectorId}

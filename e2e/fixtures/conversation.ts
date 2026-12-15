@@ -1,10 +1,45 @@
 import { expect } from '@playwright/test'
-import type { Page } from 'playwright'
+import type { Locator, Page } from 'playwright'
 
 // Submission only; reply, streaming and failure expectations belong to the caller.
 export const submitPromptViaUi = async (page: Page, prompt: string): Promise<void> => {
   await page.getByRole('textbox', { name: 'Ask anything' }).fill(prompt)
   await page.getByRole('button', { name: 'Send message', exact: true }).click()
+}
+
+// Visible sessions stay warm. Leave the conversation before waiting for the idle timer.
+export const waitForBackgroundRelease = async (page: Page): Promise<Locator> => {
+  const sessionId = await page
+    .getByTestId('workspace-file-drop-zone')
+    .getAttribute('data-session-id')
+  expect(sessionId).toBeTruthy()
+  await page.getByRole('button', { name: 'New', exact: true }).click()
+  await expect(page.getByRole('heading', { name: 'New conversation' })).toBeVisible()
+  await expect
+    .poll(() => page.evaluate(async () => (await window.api.acp.getState()).sessionIds), {
+      timeout: 90_000
+    })
+    .toEqual([])
+  return page
+    .getByRole('navigation', { name: 'Sessions' })
+    .locator(`[data-session-id="${sessionId}"] [data-slot="session-open-button"]`)
+}
+
+// Start the native drag before locating a tab strip that only appears during a drag.
+export const dragIntoTemporaryTabStrip = async (
+  page: Page,
+  tab: Locator,
+  strip: Locator
+): Promise<void> => {
+  await tab.hover({ position: { x: 8, y: 8 } })
+  const source = await tab.boundingBox()
+  if (!source) throw new Error('Expected a visible source tab')
+  await page.mouse.down()
+  await page.mouse.move(source.x - 12, source.y + 8, { steps: 4 })
+  await page.mouse.move(source.x - 20, source.y + 8)
+  await strip.hover({ position: { x: 20, y: 12 } })
+  await strip.hover({ position: { x: 22, y: 12 } })
+  await page.mouse.up()
 }
 
 // These permission scenarios test state transitions. DOM activation preserves the existing Windows

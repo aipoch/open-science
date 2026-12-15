@@ -6,6 +6,7 @@
     "packages/open-science/README.md",
     "packages/open-science/agent-adapter.mjs",
     "packages/open-science/agent-artifacts.mjs",
+    "packages/open-science/agent-session-films.mjs",
     "packages/open-science/agent-capabilities.mjs",
     "packages/open-science/agent-delivery-directory.mjs",
     "packages/open-science/agent-model-handoff.mjs",
@@ -14,6 +15,7 @@
     "packages/open-science/agent-mcp-readiness.mjs",
     "packages/open-science/agent-mcp-readiness.test.ts",
     "packages/open-science/agent-notebook-readiness.mjs",
+    "packages/open-science/agent-notebook-readiness.test.mjs",
     "packages/open-science/agent-package-capabilities.mjs",
     "packages/open-science/agent-setup-action.mjs",
     "packages/open-science/agent-upgrade-plan.mjs",
@@ -38,6 +40,7 @@
     "packages/open-science/runtime-control.d.mts",
     "packages/open-science/service-control.mjs",
     "packages/open-science/upgrade-diagnostics.mjs",
+    "packages/open-science/upgrade-diagnostics.test.mjs",
     "packages/open-science/appimage-launcher.mjs",
     "packages/open-science/appimage-launcher.test.ts",
     "packages/open-science/runtime-package.mjs",
@@ -63,6 +66,7 @@
   "interfacePaths": [
     "packages/open-science/agent-adapter.mjs",
     "packages/open-science/agent-artifacts.mjs",
+    "packages/open-science/agent-session-films.mjs",
     "packages/open-science/agent-capabilities.mjs",
     "packages/open-science/agent-package-capabilities.mjs",
     "packages/open-science/cli.mjs",
@@ -99,9 +103,11 @@
       "packages/open-science/browser-import.test.ts",
       "packages/open-science/agent-mcp-readiness.test.ts",
       "packages/open-science/agent-model-handoff.test.ts",
+      "packages/open-science/agent-notebook-readiness.test.mjs",
       "packages/open-science/mcp-archive-repair.test.ts",
       "packages/open-science/mcp-repair.test.ts",
-      "packages/open-science/runtime-control.test.ts"
+      "packages/open-science/runtime-control.test.ts",
+      "packages/open-science/upgrade-diagnostics.test.mjs"
     ],
     "contract": [
       "packages/open-science/mcp.test.ts",

@@ -1,4 +1,5 @@
 // @vitest-environment jsdom
+import { fireEvent, within } from '@testing-library/dom'
 import { act } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
@@ -8,6 +9,8 @@ import type { NotebookNetworkStatus } from '../../../../shared/notebook-network'
 import type { DiscoveredInterpreter } from '@aipoch/environment/contracts'
 import type { EnvPackage } from '@aipoch/environment/contracts'
 import type { RuntimeEnablement } from '../../../../shared/notebook-runtime'
+import { WEB_CALLER_LOCATION_ATTRIBUTE } from '../../../../shared/web-caller-location'
+import { WEB_EVENT_SURFACE_ATTRIBUTE } from '../../../../shared/web-event-connection'
 import { createInitialNotebookEnvState, useNotebookEnvStore } from '../../stores/notebook-env-store'
 import { useRuntimeSettingsStore } from '../../stores/runtime-settings-store'
 import { RuntimesPanel } from './RuntimesPanel'
@@ -190,6 +193,8 @@ beforeEach(() => {
 })
 
 afterEach(() => {
+  document.documentElement.removeAttribute(WEB_EVENT_SURFACE_ATTRIBUTE)
+  document.documentElement.removeAttribute(WEB_CALLER_LOCATION_ATTRIBUTE)
   act(() => root.unmount())
   container.remove()
   document.body.innerHTML = ''
@@ -578,6 +583,22 @@ describe('RuntimesPanel', () => {
     expect(container.textContent).toContain('Environment imported as repro-eeeeeeeeeeee.')
   })
 
+  it('uses a browser file input and uploads its bytes for local Web import', async () => {
+    document.documentElement.setAttribute(WEB_EVENT_SURFACE_ATTRIBUTE, 'true')
+    document.documentElement.setAttribute(WEB_CALLER_LOCATION_ATTRIBUTE, 'local')
+    await render()
+    const input = container.querySelector<HTMLInputElement>('input[type="file"]')!
+    const inputClickSpy = vi.spyOn(input, 'click')
+    await click(container.querySelector('[data-testid="runtimes-import-environment"]'))
+    expect(inputClickSpy).toHaveBeenCalledOnce()
+    const file = new File([new Uint8Array([0, 1, 255])], 'bundle.zip')
+    Object.defineProperty(input, 'files', { configurable: true, value: [file] })
+    await act(async () => {
+      input.dispatchEvent(new Event('change', { bubbles: true }))
+    })
+    expect(importEnvironmentLock).toHaveBeenCalledWith({ archiveBase64: 'AAH/' })
+  })
+
   it('disables Recheck until the initial registry load settles', async () => {
     let resolveInitial:
       ((value: { python: DiscoveredInterpreter[]; r: DiscoveredInterpreter[] }) => void) | undefined
@@ -935,57 +956,77 @@ describe('RuntimesPanel', () => {
     expect(setInstallAuthorized).toHaveBeenCalledWith('python', '/usr/bin/python3', true)
   })
 
-  it('revokes historical R consent without a library and requires a library to authorize again', async () => {
-    getEnablement.mockImplementation(async (language: string) =>
-      language === 'r'
-        ? {
-            enabled: { '/opt/conda/envs/bio/bin/R': true },
-            installAuthorized: { '/opt/conda/envs/bio/bin/R': true }
-          }
-        : enablement
-    )
-    setInstallAuthorized.mockResolvedValue({
-      enabled: { '/opt/conda/envs/bio/bin/R': true },
-      installAuthorized: { '/opt/conda/envs/bio/bin/R': false }
-    })
+  it.each(['desktop', 'local web'])(
+    'revokes and renews R library consent on %s',
+    async (surface) => {
+      if (surface === 'local web') {
+        document.documentElement.setAttribute(WEB_EVENT_SURFACE_ATTRIBUTE, 'true')
+        document.documentElement.setAttribute(WEB_CALLER_LOCATION_ATTRIBUTE, 'local')
+      }
+      getEnablement.mockImplementation(async (language: string) =>
+        language === 'r'
+          ? {
+              enabled: { '/opt/conda/envs/bio/bin/R': true },
+              installAuthorized: { '/opt/conda/envs/bio/bin/R': true }
+            }
+          : enablement
+      )
+      setInstallAuthorized.mockResolvedValue({
+        enabled: { '/opt/conda/envs/bio/bin/R': true },
+        installAuthorized: { '/opt/conda/envs/bio/bin/R': false }
+      })
 
-    await render()
+      await render()
 
-    const installToggle = container.querySelector<HTMLButtonElement>(
-      'button[aria-label="Allow package install for R 4.4.1"]'
-    )
-    expect(installToggle?.disabled).toBe(false)
-    expect(installToggle?.getAttribute('data-state')).toBe('checked')
-    expect(container.textContent).toContain('Authorize an existing personal R library.')
-    const picker = Array.from(container.querySelectorAll('button')).find(
-      (button) => button.textContent === 'Choose library folder…'
-    )!
-    expect(picker.disabled).toBe(true)
-    await click(installToggle)
-    expect(setInstallAuthorized).toHaveBeenCalledWith(
-      'r',
-      '/opt/conda/envs/bio/bin/R',
-      false,
-      undefined
-    )
-    expect(installToggle?.disabled).toBe(true)
-    expect(installToggle?.getAttribute('data-state')).toBe('unchecked')
-    expect(picker.disabled).toBe(false)
-    expect(container.textContent).toContain('Use an app-managed R environment')
-    expect(container.textContent).not.toContain('Select an existing folder in advanced options.')
-    await click(picker)
-    expect(installToggle?.disabled).toBe(true)
-    vi.mocked(window.api.storage.pickDirectory).mockResolvedValue('/home/user/R/library')
-    await click(picker)
-    expect(installToggle?.disabled).toBe(false)
-    await click(installToggle)
-    expect(setInstallAuthorized).toHaveBeenCalledWith(
-      'r',
-      '/opt/conda/envs/bio/bin/R',
-      true,
-      '/home/user/R/library'
-    )
-  })
+      const installToggle = container.querySelector<HTMLButtonElement>(
+        'button[aria-label="Allow package install for R 4.4.1"]'
+      )
+      expect(installToggle?.disabled).toBe(false)
+      expect(installToggle?.getAttribute('data-state')).toBe('checked')
+      expect(container.textContent).toContain('Authorize an existing personal R library.')
+      const picker = Array.from(container.querySelectorAll('button')).find(
+        (button) => button.textContent === 'Choose library folder…'
+      )!
+      expect(picker.disabled).toBe(true)
+      await click(installToggle)
+      expect(setInstallAuthorized).toHaveBeenCalledWith(
+        'r',
+        '/opt/conda/envs/bio/bin/R',
+        false,
+        undefined
+      )
+      expect(installToggle?.disabled).toBe(true)
+      expect(installToggle?.getAttribute('data-state')).toBe('unchecked')
+      expect(picker.disabled).toBe(false)
+      expect(container.textContent).toContain('Use an app-managed R environment')
+      expect(container.textContent).not.toContain('Select an existing folder in advanced options.')
+      if (surface === 'local web') {
+        await click(picker)
+        const dialog = within(document.body).getByRole('dialog')
+        act(() =>
+          fireEvent.change(within(dialog).getByRole('textbox'), {
+            target: { value: '/home/user/R/library' }
+          })
+        )
+        await click(within(dialog).getByRole('button', { name: 'Select' }))
+        expect(window.api.storage.pickDirectory).not.toHaveBeenCalled()
+        expect(setInstallAuthorized).toHaveBeenCalledTimes(1)
+      } else {
+        await click(picker)
+        expect(installToggle?.disabled).toBe(true)
+        vi.mocked(window.api.storage.pickDirectory).mockResolvedValue('/home/user/R/library')
+        await click(picker)
+      }
+      expect(installToggle?.disabled).toBe(false)
+      await click(installToggle)
+      expect(setInstallAuthorized).toHaveBeenCalledWith(
+        'r',
+        '/opt/conda/envs/bio/bin/R',
+        true,
+        '/home/user/R/library'
+      )
+    }
+  )
 
   it.each([['/personal/R'], ['/personal/R', '/other/R']])(
     'uses detected personal libraries %j without requiring path entry',
@@ -1169,6 +1210,28 @@ describe('RuntimesPanel', () => {
     // The picked path is added to the discovery catalog (not the removed setSelection path).
     expect(registerInterpreter).toHaveBeenCalledWith('python', '/usr/bin/python3')
     // The picked path matches a detected env, so it is enabled (Add-interpreter's direct 3-arg call).
+    expect(setEnvironmentEnabled).toHaveBeenCalledWith('python', '/usr/bin/python3', true)
+  })
+
+  it('checks a typed local Web interpreter before registering and enabling it', async () => {
+    document.documentElement.setAttribute(WEB_EVENT_SURFACE_ATTRIBUTE, 'true')
+    document.documentElement.setAttribute(WEB_CALLER_LOCATION_ATTRIBUTE, 'local')
+    const readPreview = vi
+      .fn()
+      .mockRejectedValueOnce(new Error('File missing'))
+      .mockResolvedValue({})
+    Object.assign(window.api, { localFs: { readPreview } })
+    await render()
+    for (const path of ['/missing/python', '/usr/bin/python3']) {
+      await click(within(container).getAllByRole('button', { name: /add interpreter/i })[0])
+      const dialog = within(document.body).getByRole('dialog')
+      act(() => fireEvent.change(within(dialog).getByRole('textbox'), { target: { value: path } }))
+      await click(within(dialog).getByRole('button', { name: 'Select' }))
+      expect(readPreview).toHaveBeenCalledWith({ path, maxBytes: 1, encoding: 'base64' })
+      if (path === '/missing/python') expect(registerInterpreter).not.toHaveBeenCalled()
+    }
+    expect(pickInterpreter).not.toHaveBeenCalled()
+    expect(registerInterpreter).toHaveBeenCalledExactlyOnceWith('python', '/usr/bin/python3')
     expect(setEnvironmentEnabled).toHaveBeenCalledWith('python', '/usr/bin/python3', true)
   })
 

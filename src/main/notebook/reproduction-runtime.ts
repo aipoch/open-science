@@ -17,6 +17,7 @@ import type { NotebookOwnedResource } from './owned-resources'
 import {
   buildManagedRuntimeProcessEnvironment,
   createFromLockArgv,
+  isChildUnconfirmedError,
   micromambaCacheLockKey,
   micromambaSpawnEnv,
   nativeLockRestoreState,
@@ -26,11 +27,13 @@ import {
   prepareNotebookWorkloadCache,
   pythonBin,
   restoreNativeEnvironmentLock,
+  retainMicromambaWorkingCache,
   rScriptBin,
   runtimeRoot,
   selectMicromambaCache,
   verifyRestoredEnvironment,
-  withSharedCacheLocks
+  withSharedCacheLocks,
+  type MicromambaWorkingCacheRetainer
 } from '@aipoch/environment'
 import type { NotebookEnvironmentLock } from '@aipoch/environment/contracts'
 import type { NotebookHelperModuleEvidence } from '../../shared/notebook'
@@ -69,6 +72,9 @@ type CreateNotebookReproductionRuntimeDependencies = {
   verifyEnvironment?: typeof verifyRestoredEnvironment
   createExecutor?: (options: NotebookKernelExecutorOptions) => NotebookSessionExecutor
   restoreNativeLock?: typeof restoreNativeEnvironmentLock
+  // Leases the operation-scoped Windows package cache exactly like provisioner writes do, so a
+  // concurrent lease finalization cannot delete it while this restore extracts into it.
+  retainWorkingCache?: MicromambaWorkingCacheRetainer
   platform?: NodeJS.Platform
   architecture?: string
 }
@@ -235,11 +241,6 @@ const restoreEnvironment = async (
   await writeFile(lockPath, conda.explicitLock, { encoding: 'utf8', flag: 'wx', mode: 0o600 })
   const prefix = join(environmentsRoot, requirement.lockChecksum)
   const sharedRuntimeRoot = runtimeRoot(input.storageRoot)
-  const cache = selectMicromambaCache(sharedRuntimeRoot, undefined, { platform })
-  const cacheLockKeys = [
-    cache.lockKey,
-    micromambaCacheLockKey(pkgsCache(sharedRuntimeRoot), { platform })
-  ]
   progress('restoring-packages')
   const bufferedOutput: Array<Pick<NotebookReproductionEnvironmentOutput, 'stream' | 'text'>> = []
   let outputTimer: ReturnType<typeof setTimeout> | undefined
@@ -264,25 +265,48 @@ const restoreEnvironment = async (
     outputTimer ??= setTimeout(flushOutput, 100)
   }
   try {
-    await withSharedCacheLocks(cacheLockKeys, () => {
-      input.signal?.throwIfAborted()
-      return (dependencies.runMicromamba ?? runMicromamba)(
-        // Python attempts are short-lived: compile only modules actually imported during replay,
-        // instead of eagerly compiling every Python package in the restored inventory.
-        createFromLockArgv(mm, sharedRuntimeRoot, prefix, lockPath, {
-          compilePyc: requirement.kernelKind !== 'python'
-        }),
-        micromambaSpawnEnv(sharedRuntimeRoot, undefined, {
-          platform,
-          selectCache: () => cache
-        }),
-        input.signal,
-        undefined,
-        undefined,
-        undefined,
-        bufferOutput
+    // Select the Windows working cache only under a lease: lease finalization removes that cache once
+    // the last holder releases it, so an unleased extraction could lose its cache mid-restore.
+    const releaseWorkingCache = await (
+      dependencies.retainWorkingCache ??
+      ((root: string) => retainMicromambaWorkingCache(root, { platform }))
+    )(sharedRuntimeRoot)
+    let workingCacheChildUnconfirmed = false
+    try {
+      const cache = selectMicromambaCache(sharedRuntimeRoot, undefined, { platform })
+      const cacheLockKeys = [
+        cache.lockKey,
+        micromambaCacheLockKey(pkgsCache(sharedRuntimeRoot), { platform })
+      ]
+      await withSharedCacheLocks(cacheLockKeys, () => {
+        input.signal?.throwIfAborted()
+        return (dependencies.runMicromamba ?? runMicromamba)(
+          // Python attempts are short-lived: compile only modules actually imported during replay,
+          // instead of eagerly compiling every Python package in the restored inventory.
+          createFromLockArgv(mm, sharedRuntimeRoot, prefix, lockPath, {
+            compilePyc: requirement.kernelKind !== 'python'
+          }),
+          micromambaSpawnEnv(sharedRuntimeRoot, undefined, {
+            platform,
+            selectCache: () => cache
+          }),
+          input.signal,
+          undefined,
+          undefined,
+          undefined,
+          bufferOutput
+        )
+      })
+    } catch (error) {
+      // A micromamba tree whose stop was not confirmed may still be extracting into the cache.
+      workingCacheChildUnconfirmed = isChildUnconfirmedError(error)
+      throw error
+    } finally {
+      // Reproductions publish no archives; releasing only lets the last holder finalize the cache.
+      await releaseWorkingCache({ retainForRecovery: workingCacheChildUnconfirmed }).catch(
+        () => false
       )
-    })
+    }
     input.signal?.throwIfAborted()
     const nativeLocksRoot = join(locksRoot, requirement.lockChecksum)
     await (dependencies.restoreNativeLock ?? restoreNativeEnvironmentLock)({

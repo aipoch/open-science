@@ -472,6 +472,8 @@ type ElectronApp = {
   addCleanupAudit: (audit: () => Promise<void>) => void
   isolatedDataRoot: () => Promise<string>
   captureBrandState: () => Promise<BrandState>
+  captureProcessState: () => Promise<{ pid: number; executable: string; home: string }>
+  waitForProcessExit: () => Promise<{ code: number | null; signal: NodeJS.Signals | null }>
   restartWithBrandFixture: (
     mode: 'legacy' | 'legacy-config' | 'custom' | 'onboarding'
   ) => Promise<Page>
@@ -479,6 +481,7 @@ type ElectronApp = {
   readonly page: Page
   openAdditionalRenderer: (options?: { mouseAndTouch?: boolean }) => Promise<Page>
   readNotebookFixtureRuns: (projectId: string, sessionId: string) => Promise<NotebookRunRecord[]>
+  restoreTeamFixtureSession: (serverUrl: string) => Promise<Page>
   authenticatedWebUrl: () => Promise<string>
   allowRendererConsoleError: (text: string) => void
   captureMainLog: (name: string) => Promise<string>
@@ -487,7 +490,6 @@ type ElectronApp = {
     versions: Record<string, string | undefined>
     proxyDirectives: Record<string, string[]>
   }>
-  armDelegatedHandoffCleanupSabotage: (childName: string) => Promise<void>
   beginResourceProfile: (options?: RuntimeResourceProfilerOptions) => Promise<void>
   capturePersistedLocaleNativeQuitDialog: () => Promise<{
     buttons: string[]
@@ -514,7 +516,10 @@ type ElectronApp = {
   ) => Promise<Page>
   createTestDirectory: (name: string) => Promise<string>
   holdNextFakeSessionCreate: () => Promise<{ started: string; release: string; closed: string }>
-  configureSessionPackageDialogs: (options?: { availableBytes?: number }) => Promise<string>
+  configureSessionPackageDialogs: (options?: {
+    availableBytes?: number
+    cancelSave?: boolean
+  }) => Promise<string>
   observeSensitiveExportDialog: () => Promise<JSHandle<Electron.MessageBoxOptions[]>>
   restartWithPackage: (path: string) => Promise<Page>
   emitPackageFileOpen: (path: string) => Promise<void>
@@ -528,15 +533,17 @@ type ElectronApp = {
   launchSecondInstance: () => Promise<Page>
   mainWindowState: () => Promise<{ minimized: boolean; visible: boolean }>
   observeMainWindowMenuPopup: (offset: number) => Promise<JSHandle<NativeMenuProbe>>
-  trustSourcePreviewCertificate: (certificate: string) => Promise<void>
+  serveVideoPreviewsFrom: (origin: string) => Promise<void>
+  trustLoopbackCertificate: (
+    certificate: string,
+    target?: 'source-preview' | 'main'
+  ) => Promise<void>
   setDefaultSessionCookie: (url: string) => Promise<void>
   readClipboardText: () => Promise<string>
   observeNativeFileReveal: () => Promise<JSHandle<{ revealed: string[]; opened: string[] }>>
   markResourceProfilePhase: (phase: string) => Promise<void>
   pressMainWindowShortcut: (key: string, modifiers: ShortcutModifier[]) => Promise<void>
-  readFakeAgentPrompts: () => Promise<
-    readonly Readonly<{ sessionId: string; role: 'main' | 'delegate'; prompt: string }>[]
-  >
+  readFakeAgentPrompts: () => Promise<readonly Readonly<{ sessionId: string; prompt: string }>[]>
   close: (gracefulTimeoutMs?: number) => Promise<void>
   requestMainWindowClose: () => Promise<void>
   restoreDelegatedHandoffCleanup: (childName: string) => Promise<void>
@@ -546,6 +553,7 @@ type ElectronApp = {
   restart: (options?: {
     resourceProfilePhase?: string
     gracefulTimeoutMs?: number
+    retryPersistence?: boolean
   }) => Promise<Page>
   restartAfterCrash: (options?: { force?: boolean }) => Promise<Page>
   restartWithCorruptHistoricalSessionFile: (projectId: string) => Promise<Page>
@@ -688,6 +696,10 @@ const launchEnvironment = (
   // CONFIG_ROOT isolates the tool cache. Preserve LOCALAPPDATA: Windows derives the native
   // AppContainer Temp drive from it, independently of the TEMP/TMP environment variables.
   if (sessionPerformanceTrace) environment.OPEN_SCIENCE_PERF_SESSION_TRACE = '1'
+  if (process.platform === 'darwin' && inheritedEnvironment.OPEN_SCIENCE_SELF_UPDATE_ACCEPTANCE) {
+    // Foundation's native updater cache must follow the fixture home alongside Node and Electron.
+    environment.CFFIXED_USER_HOME = environment.HOME
+  }
   if (fakeRemoteItRoot) {
     environment.OPEN_SCIENCE_FAKE_REMOTEIT_STATE = join(
       dirname(storageRoot),
@@ -1382,6 +1394,29 @@ class ElectronAppHarness implements ElectronApp {
     return new NotebookRunRepository(dataRoot).readSessionRuns(projectId, sessionId)
   }
 
+  async restoreTeamFixtureSession(serverUrl: string): Promise<Page> {
+    if (new URL(serverUrl).hostname !== '127.0.0.1')
+      throw new Error('Expected loopback Team fixture')
+    const tokens = {
+      accessToken: 'fixture-access',
+      refreshToken: 'fixture-refresh',
+      tokenExpiresAt: Date.now() + 3600000
+    }
+    // Seed the supported legacy encoding in this disposable profile only. The real account owner
+    // restores the session by validating it against the test server before the Team tab is shown.
+    await writeFile(
+      join(this.roots.storageRoot, 'team-credentials.json'),
+      JSON.stringify({
+        version: 1,
+        serverUrl,
+        credentialRef: 'plain:' + Buffer.from(JSON.stringify(tokens)).toString('base64'),
+        updatedAt: Date.now()
+      }),
+      { mode: 0o600 }
+    )
+    return this.restart()
+  }
+
   async authenticatedWebUrl(): Promise<string> {
     let port: number | undefined
     await expect
@@ -1626,17 +1661,24 @@ class ElectronAppHarness implements ElectronApp {
     }, url)
   }
 
-  async configureSessionPackageDialogs(options?: { availableBytes?: number }): Promise<string> {
+  async configureSessionPackageDialogs(options?: {
+    availableBytes?: number
+    cancelSave?: boolean
+  }): Promise<string> {
     const archive = join(this.testRoot, 'research.science')
     if (options?.availableBytes !== undefined)
       await writeFile(
         join(this.roots.storageRoot, 'e2e-available-disk-bytes'),
         String(options.availableBytes)
       )
-    await this.runningApplication.evaluate(({ dialog }, archive) => {
-      dialog.showSaveDialog = async () => ({ canceled: false, filePath: archive })
-      dialog.showOpenDialog = async () => ({ canceled: false, filePaths: [archive] })
-    }, archive)
+    await this.runningApplication.evaluate(
+      ({ dialog }, { archive, cancelSave }) => {
+        dialog.showSaveDialog = async () =>
+          cancelSave ? { canceled: true, filePath: '' } : { canceled: false, filePath: archive }
+        dialog.showOpenDialog = async () => ({ canceled: false, filePaths: [archive] })
+      },
+      { archive, cancelSave: options?.cancelSave }
+    )
     return archive
   }
 
@@ -1727,12 +1769,35 @@ class ElectronAppHarness implements ElectronApp {
     })
   }
 
+  async serveVideoPreviewsFrom(origin: string): Promise<void> {
+    await this.runningApplication.evaluate(({ ipcMain }, url) => {
+      const channel = 'preview-resources:acquire'
+      ipcMain.removeHandler(channel)
+      ipcMain.handle(channel, (_event, request: { path: string; mimeType: string }) => {
+        const filename = request.path.split(/[\\/]/).at(-1)!
+        return {
+          id: `video-fixture-${filename}`,
+          url: new URL(encodeURIComponent(filename), url).href,
+          mimeType: request.mimeType,
+          size: 0,
+          version: 1
+        }
+      })
+    }, origin)
+  }
+
   // Trust only the current test's loopback certificate; retain normal verification elsewhere.
-  async trustSourcePreviewCertificate(certificate: string): Promise<void> {
-    await this.runningApplication.evaluate(({ session }, certificate) => {
-      session
-        .fromPartition('persist:open-science-source-preview-v1')
-        .setCertificateVerifyProc((request, callback) => {
+  async trustLoopbackCertificate(
+    certificate: string,
+    target: 'source-preview' | 'main' = 'source-preview'
+  ): Promise<void> {
+    await this.runningApplication.evaluate(
+      ({ session }, { certificate, target }) => {
+        const fixtureSession =
+          target === 'main'
+            ? session.defaultSession
+            : session.fromPartition('persist:open-science-source-preview-v1')
+        fixtureSession.setCertificateVerifyProc((request, callback) => {
           callback(
             request.hostname === '127.0.0.1' &&
               request.certificate.data.trim() === certificate.trim()
@@ -1740,7 +1805,9 @@ class ElectronAppHarness implements ElectronApp {
               : -3
           )
         })
-    }, certificate)
+      },
+      { certificate, target }
+    )
   }
 
   async setDefaultSessionCookie(url: string): Promise<void> {
@@ -1981,33 +2048,18 @@ class ElectronAppHarness implements ElectronApp {
   }
 
   async readFakeAgentPrompts(): Promise<
-    readonly Readonly<{ sessionId: string; role: 'main' | 'delegate'; prompt: string }>[]
+    readonly Readonly<{ sessionId: string; prompt: string }>[]
   > {
     const path = join(this.roots.storageRoot, 'e2e-handoff-captures', 'provider-prompts.jsonl')
     const content = await readFile(path, 'utf8').catch(() => '')
     return content
       .split('\n')
       .filter(Boolean)
-      .map(
-        (line) =>
-          JSON.parse(line) as { sessionId: string; role: 'main' | 'delegate'; prompt: string }
-      )
-  }
-
-  async armDelegatedHandoffCleanupSabotage(childName: string): Promise<void> {
-    const captureRoot = join(this.roots.storageRoot, 'e2e-handoff-captures')
-    await mkdir(captureRoot, { recursive: true })
-    await writeFile(
-      join(captureRoot, `${Buffer.from(childName).toString('base64url')}.sabotage`),
-      '',
-      'utf8'
-    )
+      .map((line) => JSON.parse(line) as { sessionId: string; prompt: string })
   }
 
   async sabotageDelegatedHandoffCleanup(childName: string): Promise<void> {
-    const dataRoot = await this.page.evaluate(
-      async () => (await window.api.storage.getInfo()).dataRoot
-    )
+    const dataRoot = await this.isolatedDataRoot()
     const deadline = Date.now() + 10_000
     while (Date.now() < deadline) {
       const target = await this.findDelegatedHandoff(dataRoot, childName)
@@ -2019,11 +2071,7 @@ class ElectronAppHarness implements ElectronApp {
       }
       await new Promise((resolveDelay) => setTimeout(resolveDelay, 50))
     }
-    const captureRoot = join(this.roots.storageRoot, 'e2e-handoff-captures')
-    const captures = await readdir(captureRoot).catch(() => [])
-    throw new Error(
-      `Timed out validating the sabotaged handoff for ${childName} under ${dataRoot}; captures: ${captures.join(', ') || 'none'}.`
-    )
+    throw new Error(`Timed out finding the active Artifact handoff for ${childName}.`)
   }
 
   async restoreDelegatedHandoffCleanup(childName: string): Promise<void> {
@@ -2055,6 +2103,22 @@ class ElectronAppHarness implements ElectronApp {
     }))
   }
 
+  async captureProcessState(): Promise<{ pid: number; executable: string; home: string }> {
+    return this.runningApplication.evaluate(({ app }) => ({
+      pid: process.pid,
+      executable: process.execPath,
+      home: app.getPath('home')
+    }))
+  }
+
+  async waitForProcessExit(): Promise<{ code: number | null; signal: NodeJS.Signals | null }> {
+    const child = this.applicationProcess
+    if (!child) throw new Error('Electron application was not launched.')
+    if (child.exitCode != null || child.signalCode != null)
+      return { code: child.exitCode, signal: child.signalCode }
+    return new Promise((resolve) => child.once('exit', (code, signal) => resolve({ code, signal })))
+  }
+
   async restartWithBrandFixture(
     mode: 'legacy' | 'legacy-config' | 'custom' | 'onboarding'
   ): Promise<Page> {
@@ -2070,9 +2134,13 @@ class ElectronAppHarness implements ElectronApp {
   }
 
   async restart(
-    options: { resourceProfilePhase?: string; gracefulTimeoutMs?: number } = {}
+    options: {
+      resourceProfilePhase?: string
+      gracefulTimeoutMs?: number
+      retryPersistence?: boolean
+    } = {}
   ): Promise<Page> {
-    await this.closeForCleanup(true, options.gracefulTimeoutMs)
+    await this.closeForCleanup(true, options.gracefulTimeoutMs, options.retryPersistence)
     if (options.resourceProfilePhase) {
       if (!this.resourceProfiler) throw new Error('Runtime resource profiling is not active.')
       this.resourceProfiler.markPhase(options.resourceProfilePhase)
@@ -2361,50 +2429,41 @@ class ElectronAppHarness implements ElectronApp {
     dataRoot: string,
     childName: string
   ): Promise<string | undefined> {
-    const attemptId = await this.page.evaluate(
-      async ({ expectedChildName }) => {
-        const loaded = await window.api.sessions.loadAll()
-        for (const session of loaded.sessions) {
-          const frame = session.conversationGraph?.frames.find(
-            (candidate) => candidate.delegateName === expectedChildName
-          )
-          const attempt = session.runtimeContext?.delegatedWork?.records
-            .find((record) => record.agentFrameId === frame?.id)
-            ?.attempts.at(-1)
-          if (attempt?.status === 'running') return attempt.id
-        }
-        return undefined
-      },
-      { expectedChildName: childName }
-    )
-    if (!attemptId) return undefined
+    const scope = await this.page.evaluate(async (name) => {
+      for (const session of (await window.api.sessions.loadAll()).sessions) {
+        const frame = session.conversationGraph?.frames.find((item) => item.delegateName === name)
+        const attempt = session.runtimeContext?.delegatedWork?.records
+          .find((record) => record.agentFrameId === frame?.id)
+          ?.attempts.at(-1)
+        if (attempt?.status === 'running')
+          return { projectId: session.projectId, sessionId: session.id, attemptId: attempt.id }
+      }
+      return undefined
+    }, childName)
+    if (!scope) return undefined
 
-    const capturePath = join(
-      this.roots.storageRoot,
-      'e2e-handoff-captures',
-      `${Buffer.from(childName).toString('base64url')}.json`
-    )
-    const captured = await readFile(capturePath, 'utf8')
-      .then((content) => JSON.parse(content) as { executionId?: string; handoffPath?: string })
-      .catch(() => undefined)
-    if (!captured?.handoffPath) return undefined
-    const handoffPath = resolve(captured.handoffPath)
-    const artifactRoot = resolve(dataRoot, 'artifacts')
-    const artifactRelative = relative(artifactRoot, handoffPath)
-    if (
-      !isAbsolute(handoffPath) ||
-      artifactRelative === '..' ||
-      artifactRelative.startsWith(`..${sep}`) ||
-      isAbsolute(artifactRelative)
-    ) {
-      throw new Error(`Captured delegated handoff escaped the E2E artifact root: ${handoffPath}`)
+    // HTTP routes keep the handoff on the host. Find the file owned by this durable Attempt.
+    const artifactRoot = join(dataRoot, 'artifacts')
+    const directory = join(artifactRoot, scope.projectId, scope.sessionId, '.execution-handoffs')
+    const directoryPath = await realpath(directory).catch((error: NodeJS.ErrnoException) => {
+      if (error.code === 'ENOENT') return undefined
+      throw error
+    })
+    if (!directoryPath) return undefined
+    const expected = join(scope.projectId, scope.sessionId, '.execution-handoffs')
+    const actual = relative(artifactRoot, directoryPath)
+    if (actual !== expected || actual.startsWith('..' + sep) || isAbsolute(actual))
+      throw new Error(`Unexpected delegated Artifact directory: ${directoryPath}`)
+    for (const file of await readdir(directoryPath, { withFileTypes: true })) {
+      if (!file.isFile() || !file.name.endsWith('.json')) continue
+      const path = join(directoryPath, file.name)
+      const content = await readFile(path, 'utf8').catch((error: NodeJS.ErrnoException) => {
+        if (error.code === 'ENOENT') return undefined
+        throw error
+      })
+      if (content && JSON.parse(content).executionId === scope.attemptId) return path
     }
-    if (captured.executionId !== attemptId) {
-      throw new Error(
-        `Captured delegated handoff execution ${captured.executionId ?? 'missing'} did not match durable Attempt ${attemptId}.`
-      )
-    }
-    return handoffPath
+    return undefined
   }
 
   async close(gracefulTimeoutMs?: number): Promise<void> {
@@ -2413,7 +2472,8 @@ class ElectronAppHarness implements ElectronApp {
 
   private async closeForCleanup(
     requireGraceful = false,
-    gracefulTimeoutMs = CLEANUP_GRACEFUL_TIMEOUT_MS
+    gracefulTimeoutMs = CLEANUP_GRACEFUL_TIMEOUT_MS,
+    retryPersistence = true
   ): Promise<void> {
     if (!this.application) return
 
@@ -2443,6 +2503,11 @@ class ElectronAppHarness implements ElectronApp {
           closeElectronApplicationForCleanup(
             {
               close: async () => {
+                if (
+                  process.platform === 'darwin' &&
+                  (child.exitCode != null || child.signalCode != null)
+                )
+                  return
                 if (process.platform === 'win32') {
                   windowsTree = await captureWindowsElectronTree(application, child).catch(
                     (error: unknown) => {
@@ -2451,7 +2516,7 @@ class ElectronAppHarness implements ElectronApp {
                     }
                   )
                 }
-                if (requireGraceful && page) {
+                if (requireGraceful && retryPersistence && page) {
                   const readWindowId = async (): Promise<number> =>
                     (await application.browserWindow(page)).evaluate((window) => window.id)
                   let windowId: number

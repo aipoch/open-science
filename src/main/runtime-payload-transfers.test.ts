@@ -9,6 +9,7 @@ import { createRuntimePayloadClient } from '../shared/runtime-payload-client'
 import { parseRpcJson, stringifyRpcJson } from './rpc-json'
 import {
   RUNTIME_PAYLOAD_PAGE_BYTES,
+  RUNTIME_PAYLOAD_CHANNEL_MAX_BYTES,
   runtimePayloadDescriptorSchema,
   type RuntimePayloadRequest
 } from '../shared/runtime-payload-transfer'
@@ -90,43 +91,46 @@ function caller(
   }
 }
 
-it('keeps one immutable snapshot and reconstructs all Unicode bytes in order', async () => {
-  const client = caller()
-  const result = { text: '科学\u0000😀'.repeat(600_000), revision: 12 }
-  client.dispatch.mockResolvedValue(result)
-  const descriptor = runtimePayloadDescriptorSchema.parse(await client.invoke('sessions:load-one'))
-  const expected = JSON.stringify(result)
-  result.text = 'new revision'
-  const parts: Buffer[] = []
-  let offset = 0
-  while (offset < descriptor.$payload.byteLength) {
-    const page = (await client.invoke('sessions:load-one', [], {
-      kind: 'read',
-      snapshotId: descriptor.$payload.snapshotId,
-      offset
-    })) as { data: string; nextOffset: number; offset: number }
-    const bytes = Buffer.from(page.data, 'base64')
-    expect(bytes.length).toBeLessThanOrEqual(1024 * 1024)
-    expect(page.offset).toBe(offset)
-    expect(page.nextOffset).toBe(offset + bytes.length)
-    offset = page.nextOffset
-    parts.push(bytes)
+it.each(['sessions:load-one', 'specialist:export-save'])(
+  'reconstructs an immutable %s result across page boundaries',
+  async (channel) => {
+    const client = caller()
+    const result = { text: '科学\u0000😀'.repeat(600_000), revision: 12 }
+    client.dispatch.mockResolvedValue(result)
+    const descriptor = runtimePayloadDescriptorSchema.parse(await client.invoke(channel))
+    const expected = JSON.stringify(result)
+    result.text = 'new revision'
+    const parts: Buffer[] = []
+    let offset = 0
+    while (offset < descriptor.$payload.byteLength) {
+      const page = (await client.invoke(channel, [], {
+        kind: 'read',
+        snapshotId: descriptor.$payload.snapshotId,
+        offset
+      })) as { data: string; nextOffset: number; offset: number }
+      const bytes = Buffer.from(page.data, 'base64')
+      expect(bytes.length).toBeLessThanOrEqual(1024 * 1024)
+      expect(page.offset).toBe(offset)
+      expect(page.nextOffset).toBe(offset + bytes.length)
+      offset = page.nextOffset
+      parts.push(bytes)
+    }
+    expect(Buffer.concat(parts).toString()).toBe(expected)
+    expect(client.dispatch).toHaveBeenCalledOnce()
+    const [directory] = await readdir(root)
+    if (process.platform !== 'win32') {
+      expect((await stat(join(root, directory))).mode & 0o777).toBe(0o700)
+      expect((await stat(join(root, directory, descriptor.$payload.snapshotId))).mode & 0o777).toBe(
+        0o600
+      )
+    }
+    await client.invoke(channel, [], {
+      kind: 'release',
+      snapshotId: descriptor.$payload.snapshotId
+    })
+    expect(await readdir(root)).toEqual([])
   }
-  expect(Buffer.concat(parts).toString()).toBe(expected)
-  expect(client.dispatch).toHaveBeenCalledOnce()
-  const [directory] = await readdir(root)
-  if (process.platform !== 'win32') {
-    expect((await stat(join(root, directory))).mode & 0o777).toBe(0o700)
-    expect((await stat(join(root, directory, descriptor.$payload.snapshotId))).mode & 0o777).toBe(
-      0o600
-    )
-  }
-  await client.invoke('sessions:load-one', [], {
-    kind: 'release',
-    snapshotId: descriptor.$payload.snapshotId
-  })
-  expect(await readdir(root)).toEqual([])
-})
+)
 
 it('does not invoke a mutation until an upload is complete and committed once', async () => {
   const client = caller()
@@ -161,6 +165,18 @@ it('rejects incomplete uploads and never invokes or leaves their temporary files
     client.invoke('sessions:save-session', [], { kind: 'commit', snapshotId: $payload.snapshotId })
   ).rejects.toThrow('incomplete')
   expect(client.dispatch).not.toHaveBeenCalled()
+  expect(await readdir(root)).toEqual([])
+})
+
+it('rejects Environment lock uploads above their channel budget before allocating temp files', async () => {
+  const client = caller()
+  const maximum = RUNTIME_PAYLOAD_CHANNEL_MAX_BYTES.get('artifacts:import-environment-lock')!
+  await expect(
+    client.invoke('artifacts:import-environment-lock', [], {
+      kind: 'upload',
+      byteLength: maximum + 1
+    })
+  ).rejects.toThrow('Payload upload exceeds the byte budget.')
   expect(await readdir(root)).toEqual([])
 })
 
@@ -226,6 +242,25 @@ it('pages a binary PDF request and result through the same authorized owner belo
   expect(await readdir(root)).toEqual([])
 }, 30_000)
 
+it('delivers descriptor-shaped business data once without enabling command uploads', async () => {
+  const document = caller()
+  const channel = 'projects:create'
+  const value = { $payload: { snapshotId: '38cbf4bf-879b-4295-af03-fb0ee7e00a30', byteLength: 1 } }
+  document.dispatch.mockResolvedValue(value)
+  const client = createRuntimePayloadClient({
+    encode: stringifyRpcJson,
+    decode: parseRpcJson,
+    signal: () => new AbortController().signal,
+    invoke: (name, args, options) => document.invoke(name, args, options?.transfer)
+  })
+  await expect(client.invoke(channel, [{ name: 'Example' }])).resolves.toEqual(value)
+  await expect(document.invoke(channel, [], { kind: 'upload', byteLength: 1 })).rejects.toThrow(
+    'Payload uploads are unavailable'
+  )
+  expect(document.dispatch).toHaveBeenCalledOnce()
+  expect(await readdir(root)).toEqual([])
+})
+
 it('rejects malformed base64 and invalid offsets without accepting partial saves', async () => {
   for (const request of [
     { offset: 1, data: 'eA==' },
@@ -247,6 +282,26 @@ it('rejects malformed base64 and invalid offsets without accepting partial saves
   }
 })
 
+it('saves ten sessions from one window in order while a second window can make progress', async () => {
+  const window = caller('busy-window')
+  const first = Promise.withResolvers<unknown>()
+  window.dispatch.mockImplementationOnce(() => first.promise)
+  const sessions = Array.from({ length: 10 }, (_, i) => [`session-${i}`])
+  const pending = Promise.allSettled(
+    sessions.map((args) => window.invoke('sessions:save-session', args))
+  )
+  try {
+    await expect(
+      caller('other-window').invoke('sessions:save-session', ['independent'])
+    ).resolves.toEqual(['independent'])
+    expect(window.dispatch).toHaveBeenCalledTimes(1)
+  } finally {
+    first.resolve(sessions[0])
+  }
+  expect(await pending).toEqual(sessions.map((value) => ({ status: 'fulfilled', value })))
+  expect(window.dispatch.mock.calls.map(([args]) => args)).toEqual(sessions)
+})
+
 it('reserves the global byte quota before creating an upload file and releases it on cancellation', async () => {
   const a = caller('a'),
     b = caller('b'),
@@ -255,31 +310,71 @@ it('reserves the global byte quota before creating an upload file and releases i
     await a.invoke('sessions:save-session', [], { kind: 'upload', byteLength: 512 * 1024 * 1024 })
   )
   await b.invoke('sessions:save-session', [], { kind: 'upload', byteLength: 512 * 1024 * 1024 })
-  await expect(
-    c.invoke('sessions:save-session', [], { kind: 'upload', byteLength: 1 })
-  ).rejects.toThrow('byte budget')
+  const waiting = c.invoke('sessions:save-session', [], { kind: 'upload', byteLength: 1 })
   const [directory] = await readdir(root)
   expect(await readdir(join(root, directory))).toHaveLength(2)
   await a.invoke('sessions:save-session', [], {
     kind: 'release',
     snapshotId: first.$payload.snapshotId
   })
-  await expect(
-    c.invoke('sessions:save-session', [], { kind: 'upload', byteLength: 512 * 1024 * 1024 })
-  ).resolves.toHaveProperty('$payload')
+  await expect(waiting).resolves.toHaveProperty('$payload')
 })
 
-it('bounds process-wide admissions including pending transfers for the same document', async () => {
-  const clients = Array.from({ length: 5 }, (_, index) => caller(String(index)))
-  for (const client of clients.slice(0, 4))
-    await client.invoke('sessions:save-session', [], { kind: 'upload', byteLength: 1 })
-  await expect(
-    clients[0].invoke('sessions:save-session', [], { kind: 'upload', byteLength: 1 })
-  ).rejects.toThrow('capacity')
-  await expect(
-    clients[4].invoke('sessions:save-session', [], { kind: 'upload', byteLength: 1 })
-  ).rejects.toThrow('capacity')
-  expect(clients[4].dispatch).not.toHaveBeenCalled()
+it('reserves available bytes for the oldest eligible waiter across windows', async () => {
+  const channel = 'sessions:save-session'
+  const readChannel = 'sessions:load-one'
+  const activeWriter = caller('active-writer')
+  const activeReader = caller('active-reader')
+  const first = caller('first')
+  const later = caller('later')
+  const pagedResult = 'x'.repeat(9 * 1024 * 1024)
+  await activeWriter.invoke(channel, [], { kind: 'upload', byteLength: 1 })
+  activeReader.dispatch.mockResolvedValue(pagedResult)
+  const { $payload } = runtimePayloadDescriptorSchema.parse(await activeReader.invoke(readChannel))
+  const held = Promise.withResolvers<unknown>()
+  first.dispatch.mockImplementationOnce(() => held.promise)
+  const firstSave = first.invoke(channel)
+  later.dispatch.mockResolvedValue(pagedResult)
+  const completed = vi.fn()
+  const laterRead = later.invoke(readChannel).then(completed)
+  const outcomes = Promise.allSettled([firstSave, laterRead])
+  try {
+    await vi.waitFor(() => expect(later.dispatch).toHaveBeenCalledOnce())
+    const [directory] = await readdir(root)
+    expect(await readdir(join(root, directory))).toHaveLength(2)
+    await activeReader.invoke(readChannel, [], { kind: 'release', snapshotId: $payload.snapshotId })
+    await vi.waitFor(() => expect(first.dispatch).toHaveBeenCalledOnce())
+    expect(completed).not.toHaveBeenCalled()
+    held.resolve('saved first')
+    await expect(firstSave).resolves.toBe('saved first')
+    await laterRead
+    expect(completed).toHaveBeenCalledOnce()
+  } finally {
+    held.resolve('saved first')
+    leases.dispose()
+    await outcomes
+  }
+})
+
+it('bounds queued writes without holding active resources and expires them before dispatch', async () => {
+  vi.useFakeTimers()
+  const window = caller('waiting')
+  const channel = 'sessions:save-session'
+  const { $payload } = runtimePayloadDescriptorSchema.parse(
+    await window.invoke(channel, [], { kind: 'upload', byteLength: 1 })
+  )
+  const attempts = Promise.allSettled(Array.from({ length: 32 }, () => window.invoke(channel)))
+  await expect(window.invoke(channel)).rejects.toMatchObject({ code: 'payload-capacity-busy' })
+  await vi.advanceTimersByTimeAsync(30_000)
+  expect(await attempts).toEqual(
+    Array(32).fill({
+      status: 'rejected',
+      reason: expect.objectContaining({ code: 'payload-capacity-busy' })
+    })
+  )
+  expect(window.dispatch).not.toHaveBeenCalled()
+  await window.invoke(channel, [], { kind: 'release', snapshotId: $payload.snapshotId })
+  await expect(window.invoke(channel)).resolves.toEqual([])
 })
 
 it('queues concurrent large reads for one document while retaining only one active file', async () => {
@@ -347,7 +442,7 @@ it('queues large reads behind retained snapshots in FIFO order without blocking 
 })
 
 it('cancels a large read waiting for snapshot capacity when its document disconnects', async () => {
-  const active = Array.from({ length: 4 }, (_, index) => caller(`upload-${index}`))
+  const active = Array.from({ length: 2 }, (_, index) => caller(`upload-${index}`))
   for (const client of active)
     await client.invoke('sessions:save-session', [], { kind: 'upload', byteLength: 1 })
   const waiting = caller('cancelled-read')
@@ -360,80 +455,18 @@ it('cancels a large read waiting for snapshot capacity when its document disconn
   await outcome
 })
 
-it('waits for enough byte capacity in FIFO order even when a snapshot slot is free', async () => {
-  const active = [caller('byte-budget-a'), caller('byte-budget-b'), caller('byte-budget-c')]
-  const snapshots = []
-  for (const [index, client] of active.entries())
-    snapshots.push(
-      runtimePayloadDescriptorSchema.parse(
-        await client.invoke('sessions:save-session', [], {
-          kind: 'upload',
-          byteLength: [512, 496, 16][index] * 1024 * 1024
-        })
-      )
-    )
-  const first = caller('large-byte-waiter')
-  const second = caller('smaller-byte-waiter')
-  first.dispatch.mockResolvedValue({ text: 'x'.repeat(20 * 1024 * 1024) })
-  second.dispatch.mockResolvedValue({ text: 'x'.repeat(9 * 1024 * 1024) })
-  const completed: string[] = []
-  const reads = [first, second].map((client, index) =>
-    client.invoke('sessions:load-one').then((value) => {
-      completed.push(index === 0 ? 'first' : 'second')
-      return value
-    })
-  )
-  const outcomes = Promise.allSettled(reads)
-  try {
-    await vi.waitFor(() => expect(second.dispatch).toHaveBeenCalledOnce())
-    await active[2].invoke('sessions:save-session', [], {
-      kind: 'release',
-      snapshotId: snapshots[2].$payload.snapshotId
-    })
-    // The second reader could fit, but must not overtake the queue head in the sixteen MiB freed.
-    expect(completed).toEqual([])
-    // Probe the reservation itself: a smaller waiter overtaking the head would consume nine
-    // MiB before its async snapshot publication completes, leaving too little for this upload.
-    const probe = caller('byte-budget-fifo-probe')
-    const probeSnapshot = runtimePayloadDescriptorSchema.parse(
-      await probe.invoke('sessions:save-session', [], {
-        kind: 'upload',
-        byteLength: 16 * 1024 * 1024
-      })
-    )
-    await probe.invoke('sessions:save-session', [], {
-      kind: 'release',
-      snapshotId: probeSnapshot.$payload.snapshotId
-    })
-    await active[1].invoke('sessions:save-session', [], {
-      kind: 'release',
-      snapshotId: snapshots[1].$payload.snapshotId
-    })
-    await Promise.all(reads)
-    expect(completed.sort()).toEqual(['first', 'second'])
-  } finally {
-    leases.dispose()
-    await outcomes
-  }
-})
-
-it('wakes a queued large read after the retained uploads expire', async () => {
+it('wakes a queued large read when retained uploads expire', async () => {
   vi.useFakeTimers()
-  const active = Array.from({ length: 4 }, (_, index) => caller(`expiring-upload-${index}`))
+  const active = [caller('expiring-upload-a'), caller('expiring-upload-b')]
   for (const client of active)
     await client.invoke('sessions:save-session', [], { kind: 'upload', byteLength: 1 })
+  await vi.advanceTimersByTimeAsync(59_000)
   const reader = caller('read-after-expiry')
   reader.dispatch.mockResolvedValue({ text: 'x'.repeat(9 * 1024 * 1024) })
   const pending = reader.invoke('sessions:load-one')
-  const outcome = Promise.allSettled([pending])
-  try {
-    await vi.advanceTimersByTimeAsync(60_000)
-    await expect(pending).resolves.toHaveProperty('$payload')
-    expect(reader.dispatch).toHaveBeenCalledOnce()
-  } finally {
-    leases.dispose()
-    await outcome
-  }
+  await vi.advanceTimersByTimeAsync(1_000)
+  await expect(pending).resolves.toHaveProperty('$payload')
+  expect(reader.dispatch).toHaveBeenCalledOnce()
 })
 
 it('wakes a queued read when a committed mutation shrinks its reservation before download release', async () => {
@@ -532,7 +565,7 @@ it('expires idle uploads without committing them', async () => {
 })
 
 it('keeps small read results available when the temporary transfer quota is full', async () => {
-  for (let index = 0; index < 4; index++)
+  for (let index = 0; index < 2; index++)
     await caller(String(index)).invoke('sessions:save-session', [], {
       kind: 'upload',
       byteLength: 1
@@ -586,6 +619,33 @@ it('releases pending read admission after a domain failure', async () => {
     await expect(reader.invoke('notebook:state')).rejects.toThrow('domain failed')
   reader.dispatch.mockResolvedValue({ id: 'available' })
   await expect(reader.invoke('notebook:state')).resolves.toEqual({ id: 'available' })
+})
+
+it('expires a queued read before dispatch and admits its successor when one slot opens', async () => {
+  vi.useFakeTimers()
+  const gates = Array.from({ length: 4 }, () => Promise.withResolvers<void>())
+  const running = gates.map((gate, index) => {
+    const reader = caller(`active-${index}`)
+    reader.dispatch.mockReturnValue(gate.promise)
+    return reader.invoke('sessions:load-one')
+  })
+  const waiting = caller('waiting')
+  const outcome = vi.fn()
+  const queued = waiting.invoke('notebook:state').then(outcome, outcome)
+  try {
+    await vi.advanceTimersByTimeAsync(9_999)
+    expect(outcome).not.toHaveBeenCalled()
+    await vi.advanceTimersByTimeAsync(1)
+    expect(outcome).toHaveBeenCalledWith(expect.objectContaining({ code: 'payload-capacity-busy' }))
+    const next = caller('next').invoke('sessions:load-one')
+    gates[0].resolve()
+    await expect(next).resolves.toEqual([])
+    expect(waiting.dispatch).not.toHaveBeenCalled()
+    expect(vi.getTimerCount()).toBe(0)
+  } finally {
+    for (const gate of gates) gate.resolve()
+    await Promise.all([...running, queued])
+  }
 })
 
 it('bounds waiting reads, removes cancelled callers and rechecks authority before FIFO dispatch', async () => {
@@ -643,103 +703,135 @@ it('bounds waiting reads, removes cancelled callers and rechecks authority befor
   await expect(extra.invoke('notebook:state')).resolves.toEqual([])
 })
 
-it.each(['inline', 'upload'])(
-  'does not expire a busy %s mutation as an idle transfer',
-  async (mode) => {
-    vi.useFakeTimers()
-    const client = caller()
-    let finish!: () => void
-    let entered!: () => void
-    const started = new Promise<void>((resolve) => {
-      entered = resolve
-    })
-    const ready = new Promise<void>((resolve) => {
-      finish = resolve
-    })
-    client.dispatch.mockImplementation(async () => {
-      entered()
-      await ready
-      return { text: 'x'.repeat(9 * 1024 * 1024) }
-    })
-    const channel = mode === 'inline' ? 'sessions:edit-details' : 'sessions:save-session'
-    let snapshotId: string | undefined
-    if (mode === 'upload') {
-      const descriptor = runtimePayloadDescriptorSchema.parse(
-        await client.invoke(channel, [], {
-          kind: 'upload',
-          byteLength: 2
-        })
-      )
-      snapshotId = descriptor.$payload.snapshotId
-      await client.invoke(channel, [], { kind: 'append', snapshotId, offset: 0, data: 'W10=' })
-    }
-    const pending = client.invoke(
-      channel,
-      [],
-      snapshotId ? { kind: 'commit', snapshotId } : undefined
-    )
-    const outcome = Promise.allSettled([pending])
-    await started
-    await vi.advanceTimersByTimeAsync(60_001)
-    finish()
-    const [settled] = await outcome
-    expect(settled.status).toBe('fulfilled')
-    if (settled.status !== 'fulfilled') throw settled.reason
-    const result = runtimePayloadDescriptorSchema.parse(settled.value)
-    expect(result.$payload.byteLength).toBeGreaterThan(9 * 1024 * 1024)
-    expect(client.dispatch).toHaveBeenCalledOnce()
-    // The idle clock resumes after work completes.
-    await vi.advanceTimersByTimeAsync(60_001)
-    await owner.settleReleased()
-    await expect(
-      client.invoke(channel, [], {
-        kind: 'read',
-        snapshotId: result.$payload.snapshotId,
-        offset: 0
-      })
-    ).rejects.toThrow('no longer available')
-  }
-)
-
-it.each(['inline', 'upload'])(
-  'reserves %s mutation result capacity before dispatching domain changes',
-  async (mode) => {
-    const client = caller('writer')
-    const channel = mode === 'inline' ? 'sessions:edit-details' : 'sessions:save-session'
-    let snapshotId: string | undefined
-    if (mode === 'upload') {
-      const descriptor = runtimePayloadDescriptorSchema.parse(
-        await client.invoke(channel, [], {
-          kind: 'upload',
-          byteLength: 2
-        })
-      )
-      snapshotId = descriptor.$payload.snapshotId
-      await client.invoke(channel, [], { kind: 'append', snapshotId, offset: 0, data: 'W10=' })
-    }
-    await caller('quota-a').invoke('sessions:save-session', [], {
-      kind: 'upload',
-      byteLength: 512 * 1024 * 1024
-    })
-    await caller('quota-b').invoke('sessions:save-session', [], {
-      kind: 'upload',
-      byteLength: 512 * 1024 * 1024 - (snapshotId ? 2 : 0)
-    })
-    let committed = false
-    client.dispatch.mockImplementation(async () => {
-      committed = true
-      return { text: 'x'.repeat(9 * 1024 * 1024) }
-    })
-    await expect(
-      client.invoke(channel, [], snapshotId ? { kind: 'commit', snapshotId } : undefined)
-    ).rejects.toThrow('byte budget')
-    expect(committed).toBe(false)
-    expect(client.dispatch).not.toHaveBeenCalled()
-  }
-)
-
-it('bounds shutdown cleanup when an uploaded command ignores cancellation', async () => {
+it('clears the upload lifetime and removes its file before executing and publishing', async () => {
   vi.useFakeTimers()
+  const client = caller()
+  const channel = 'sessions:save-session'
+  const args = ['abc']
+  const bytes = Buffer.from(JSON.stringify(args))
+  const { $payload } = runtimePayloadDescriptorSchema.parse(
+    await client.invoke(channel, [], { kind: 'upload', byteLength: bytes.byteLength })
+  )
+  const { snapshotId } = $payload
+  const [directory] = await readdir(root)
+  expect(await readdir(join(root, directory))).toEqual([snapshotId])
+  for (let offset = 0; offset < bytes.byteLength; offset++) {
+    if (offset > 0) await vi.advanceTimersByTimeAsync(45_000)
+    await client.invoke(channel, [], {
+      kind: 'append',
+      snapshotId,
+      offset,
+      data: bytes.subarray(offset, offset + 1).toString('base64')
+    })
+  }
+
+  const started = Promise.withResolvers<void>()
+  const result = Promise.withResolvers<unknown>()
+  client.dispatch.mockImplementationOnce(() => {
+    started.resolve()
+    return result.promise
+  })
+  const outcome = client.invoke(channel, [], { kind: 'commit', snapshotId })
+  const published = expect(outcome).resolves.toMatchObject({ $payload: { snapshotId } })
+  await started.promise
+  try {
+    expect(client.dispatch.mock.calls[0]?.[0]).toEqual(args)
+    expect(await readdir(join(root, directory))).toEqual([])
+    // Cross the original five-minute upload deadline within the new execution budget.
+    await vi.advanceTimersByTimeAsync(35_000)
+  } finally {
+    result.resolve({ text: 'x'.repeat(9 * 1024 * 1024) })
+    await published
+  }
+
+  expect(await readdir(join(root, directory))).toEqual([snapshotId])
+  expect(client.dispatch).toHaveBeenCalledOnce()
+  const read = { kind: 'read' as const, snapshotId, offset: 0 }
+  await expect(client.invoke(channel, [], read)).resolves.toMatchObject({
+    nextOffset: RUNTIME_PAYLOAD_PAGE_BYTES
+  })
+  await vi.advanceTimersByTimeAsync(60_001)
+  await owner.settleReleased()
+  await expect(client.invoke(channel, [], read)).rejects.toMatchObject({
+    code: 'payload-write-unconfirmed'
+  })
+})
+
+it('lets an admitted upload append and commit while another window waits for bytes', async () => {
+  const channel = 'sessions:save-session'
+  const client = caller('writer')
+  const {
+    $payload: { snapshotId }
+  } = runtimePayloadDescriptorSchema.parse(
+    await client.invoke(channel, [], { kind: 'upload', byteLength: 2 })
+  )
+  await caller('retained-upload').invoke(channel, [], { kind: 'upload', byteLength: 1 })
+  const waiting = caller('waiting-writer')
+  const pending = waiting.invoke(channel, ['next'])
+  await client.invoke(channel, [], { kind: 'append', snapshotId, offset: 0, data: 'W10=' })
+  expect(waiting.dispatch).not.toHaveBeenCalled()
+  await expect(client.invoke(channel, [], { kind: 'commit', snapshotId })).resolves.toEqual([])
+  await expect(pending).resolves.toEqual(['next'])
+  expect(client.dispatch).toHaveBeenCalledOnce()
+})
+
+it.each([
+  ['sessions:edit-details', 60_000],
+  ['pdf-translation:generate-pdf', 3 * 60_000]
+] as const)(
+  'reclaims document and global capacity at the %s execution deadline',
+  async (channel, deadline) => {
+    vi.useFakeTimers()
+    const client = caller('slow-writer')
+    const started = Promise.withResolvers<void>()
+    const dispatch = Promise.withResolvers<unknown>()
+    client.dispatch.mockImplementationOnce(() => {
+      started.resolve()
+      return dispatch.promise
+    })
+    const running = client.invoke(channel)
+    const rejected = expect(running).rejects.toMatchObject({ code: 'payload-write-unconfirmed' })
+    await started.promise
+    await vi.advanceTimersByTimeAsync(deadline - 1_000)
+    const queued = client.invoke('sessions:save-session', [], { kind: 'upload', byteLength: 2 })
+    const extra = caller('replacement')
+    await expect(extra.invoke('sessions:edit-details')).resolves.toEqual([])
+    try {
+      await vi.advanceTimersByTimeAsync(1_000)
+      await rejected
+      await expect(queued).resolves.toHaveProperty('$payload')
+      await expect(extra.invoke('sessions:edit-details')).resolves.toEqual([])
+      expect(client.dispatch).toHaveBeenCalledOnce()
+    } finally {
+      // A late result cannot restore the expired transfer or reclaim its admission slot.
+      dispatch.resolve('late result')
+      await Promise.allSettled([running, queued])
+    }
+  }
+)
+
+it('preserves a domain rejection alongside a simultaneous caller revocation', async () => {
+  const client = caller()
+  const started = Promise.withResolvers<void>()
+  const dispatch = Promise.withResolvers<unknown>()
+  client.dispatch.mockImplementationOnce(() => {
+    started.resolve()
+    return dispatch.promise
+  })
+  const running = client.invoke('sessions:edit-details')
+  const businessError = new Error('The session revision was changed by another writer.')
+  const rejected = expect(running).rejects.toMatchObject({
+    code: 'payload-write-unconfirmed',
+    cause: businessError
+  })
+  await started.promise
+  client.disconnect()
+  dispatch.reject(businessError)
+  await rejected
+  expect(client.dispatch).toHaveBeenCalledOnce()
+})
+
+it('releases uploaded transfer files on disconnect while the domain command remains pending', async () => {
   const client = caller()
   const { $payload } = runtimePayloadDescriptorSchema.parse(
     await client.invoke('sessions:save-session', [], {
@@ -773,20 +865,15 @@ it('bounds shutdown cleanup when an uploaded command ignores cancellation', asyn
     })
   ])
   await started
-  leases.dispose()
-  let settled = false
-  const shutdown = owner.settleReleased().then(() => {
-    settled = true
-  })
+  client.disconnect()
   try {
-    await vi.advanceTimersByTimeAsync(1_500)
-    expect(settled).toBe(true)
+    await expect(operation).resolves.toEqual([
+      { status: 'rejected', reason: expect.objectContaining({ code: 'payload-write-unconfirmed' }) }
+    ])
+    expect(await readdir(root)).toEqual([])
   } finally {
     finish()
-    await operation
-    await shutdown
   }
-  expect(await readdir(root)).toEqual([])
 })
 
 it('commits uploads when payload-sized buffer allocations are unavailable', async () => {
@@ -821,34 +908,7 @@ it('commits uploads when payload-sized buffer allocations are unavailable', asyn
   await expect(
     client.invoke('sessions:save-session', [], { kind: 'commit', snapshotId: $payload.snapshotId })
   ).resolves.toBeNull()
-  expect(client.dispatch).toHaveBeenCalledExactlyOnceWith(args)
-})
-
-it('rejects exhausted mutation capacity before reading uploaded arguments', async () => {
-  const client = caller('writer')
-  const { $payload } = runtimePayloadDescriptorSchema.parse(
-    await client.invoke('sessions:save-session', [], { kind: 'upload', byteLength: 2 })
-  )
-  await client.invoke('sessions:save-session', [], {
-    kind: 'append',
-    snapshotId: $payload.snapshotId,
-    offset: 0,
-    data: 'W10='
-  })
-  await caller('quota-a').invoke('sessions:save-session', [], {
-    kind: 'upload',
-    byteLength: 512 * 1024 * 1024
-  })
-  await caller('quota-b').invoke('sessions:save-session', [], {
-    kind: 'upload',
-    byteLength: 512 * 1024 * 1024 - 2
-  })
-  const allocate = vi.spyOn(Buffer, 'alloc')
-  await expect(
-    client.invoke('sessions:save-session', [], { kind: 'commit', snapshotId: $payload.snapshotId })
-  ).rejects.toThrow('byte budget')
-  expect(allocate).not.toHaveBeenCalled()
-  expect(client.dispatch).not.toHaveBeenCalled()
+  expect(client.dispatch).toHaveBeenCalledExactlyOnceWith(args, expect.any(AbortSignal))
 })
 
 it.each([

@@ -8,6 +8,62 @@ import {
   PackageTextScanner
 } from './sensitive-content'
 
+describe('CLI help in notebook output', () => {
+  const help =
+    'OPTIONS\n      --token=<value>    Token used for lookup; falls back to the stored token'
+  const execution = (text: string): string => JSON.stringify({ outputs: [{ text, type: 'text' }] })
+
+  it('keeps nested help and later assignments distinct beyond the stream overlap', () => {
+    const rows = 'Options:\n' + '    --token=<value>  Lookup token\n'.repeat(1000)
+    for (const suffix of ['', 'password=synthetic-private-value']) {
+      const text = JSON.stringify({ content: execution(rows + suffix) })
+      expect(Boolean(findSensitivePackageText(text))).toBe(Boolean(suffix))
+      for (const size of [4096, 65536]) {
+        const scanner = new PackageTextScanner()
+        for (let i = 0; i < text.length; i += size) scanner.write(text.slice(i, i + size))
+        expect(Boolean(scanner.finish()), 'chunk size ' + size).toBe(Boolean(suffix))
+      }
+    }
+  })
+
+  it.each([
+    [help, false],
+    [execution(help), false],
+    [execution(help.replace('OPTIONS', 'OPTIONS\\')), false],
+    [JSON.stringify({ content: execution(help + '\n' + help) }), false],
+    [execution('Options:\n  -p, --password <PASSWORD>\tSet the password'), false],
+    [
+      JSON.stringify({
+        content: execution('Options:\n  -p, --password <PASSWORD>\tSet the password')
+      }),
+      false
+    ],
+    [
+      JSON.stringify({
+        content: execution('Options:\n  -p, --password <PASSWORD>\\tSet the password')
+      }),
+      true
+    ],
+    ['Options:\n  --api-key=<api-key>  Use this key', false],
+    ['run --token=<value>  now', true],
+    ['run\\n  --token=<value>  now', true],
+    [execution('run\\n  --token=<value>  now'), true],
+    [JSON.stringify({ content: execution('run\\n  --token=<value>  now') }), true],
+    ['--token=<value>\\tsuffix', true],
+    [execution(help.replace('<value>', 'synthetic-private-value')), true],
+    [execution(help.replace('<value>', '<value>suffix')), true],
+    [execution(help + '\npassword=synthetic-private-value'), true]
+  ] as const)('checks the option value in plain and serialized help: %s', (text, blocked) => {
+    expect(Boolean(findSensitivePackageText(text))).toBe(blocked)
+    for (let split = 0; split <= text.length; split++) {
+      const scanner = new PackageTextScanner()
+      scanner.write(text.slice(0, split))
+      scanner.write(text.slice(split))
+      expect(Boolean(scanner.finish()), `split ${split}`).toBe(blocked)
+    }
+  })
+})
+
 describe('quoted punctuation in parser diagnostics', () => {
   const diagnostic = "SyntaxError: Unexpected token ':' while parsing 'LDHA'"
 

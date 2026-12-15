@@ -1,6 +1,7 @@
+import { cuePattern, cueWord, normalizeVideoCue } from './cues.js'
 import { videoIllustrationSchema } from './illustration.js'
 
-export type VideoLine = { caption: string; say?: string }
+export type VideoLine = { caption: string; captionZh?: string; say?: string }
 export type VideoPanel = {
   type: string
   at?: string
@@ -26,6 +27,7 @@ export type WordTime = [word: string, start: number, end: number]
 export type ResolvedLine = {
   key: string
   caption: string
+  captionZh?: string
   t0: number
   t1: number
   voiced: boolean
@@ -86,12 +88,48 @@ const itemKeys: Record<string, 'items' | 'rows' | 'marks'> = {
   report: 'rows',
   line_chart: 'marks'
 }
-const normal = (s: string): string => s.toLowerCase().replace(/[^\p{L}\p{N}_.%,]/gu, '')
+/** Normalize only presentation cues, before the schema and checkpoint see the draft. */
+export function normalizePanelWordCues(scene: unknown): void {
+  if (!isRecord(scene) || !Array.isArray(scene.lines) || !scene.lines.length) return
+  if (!scene.lines.every((line) => isRecord(line) && typeof line.caption === 'string')) return
+  if (!Array.isArray(scene.panels)) return
+  const captions = scene.lines.map((line) => line.caption as string)
+  const normalizeFields = (fields: unknown, panel = false, defaultInvalid = false): void => {
+    if (!isRecord(fields)) return
+    for (const key of ['at', 'until', 'note_at', 'badge_at', 'total_at', 'foot_at']) {
+      const cue = fields[key]
+      if (typeof cue !== 'string') {
+        if (defaultInvalid && key === 'at') delete fields[key]
+        continue
+      }
+      let value: string | undefined
+      try {
+        value = normalizeVideoCue(cue, captions)
+      } catch {
+        if (defaultInvalid && key === 'at') delete fields[key]
+        continue
+      }
+      if (value !== undefined) fields[key] = value
+      else if (panel && key === 'at') fields[key] = '0'
+      else delete fields[key]
+    }
+  }
+  for (const panel of scene.panels) {
+    if (!isRecord(panel)) continue
+    normalizeFields(panel, true)
+    for (const items of [panel.items, panel.rows, panel.marks, panel.elements])
+      if (Array.isArray(items)) items.forEach((item) => normalizeFields(item))
+    for (const part of [panel.left, panel.band]) normalizeFields(part)
+    normalizeFields(panel.right, false, panel.type === 'compare')
+  }
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return value !== null && typeof value === 'object' && !Array.isArray(value)
+}
 
 export function resolveVideoCue(cue: string, scene: Pick<ResolvedScene, 'dur' | 'lines'>): number {
-  const match = /^(end|\d+)(\.end|:([^\s+-]+(?:-[^\s+\d-][^\s+-]*)*))?([+-]\d+(?:\.\d+)?)?$/.exec(
-    cue
-  )
+  const match = cuePattern.exec(cue)
   if (!match) throw new Error(`Invalid cue: ${cue}`)
   const [, base, tail, word, offset] = match
   const delta = Number(offset ?? 0)
@@ -103,9 +141,9 @@ export function resolveVideoCue(cue: string, scene: Pick<ResolvedScene, 'dur' | 
   if (!line) throw new Error(`Cue references missing line: ${cue}`)
   if (!tail) return line.t0 + delta
   if (tail === '.end') return line.t1 + delta
-  const key = normal(word)
+  const key = cueWord(word)
   if (!key) throw new Error(`Empty cue word: ${cue}`)
-  const found = line.words.find(([text]) => normal(text).startsWith(key))
+  const found = line.words.find(([text]) => cueWord(text).startsWith(key))
   if (!found) throw new Error(`Cue word not found: ${cue}`)
   return found[1] + delta
 }
@@ -120,12 +158,20 @@ function alignWords(
   if (measured) {
     if (measured.words.length !== words.length)
       throw new Error('Caption alignment word count mismatch')
-    let previous = 0
+    let previousEnd = 0
     return measured.words.map(([a, b], index) => {
-      if (![a, b].every(Number.isFinite) || a < previous || b < a || b > duration + 0.001) {
+      // The skill may align two caption tokens to the same spoken number or phrase.
+      const shared = index > 0 && a === measured.words[index - 1][0] && b === previousEnd
+      if (
+        ![a, b].every(Number.isFinite) ||
+        a < 0 ||
+        (a < previousEnd && !shared) ||
+        b < a ||
+        b > duration + 0.001
+      ) {
         throw new Error('Caption alignment is non-monotonic or outside narration')
       }
-      previous = b
+      previousEnd = b
       return [words[index], start + a, start + b]
     })
   }
@@ -144,48 +190,52 @@ export function estimateWordTimings(words: string[], duration: number): VoiceTim
 }
 
 function panelTiming(panel: VideoPanel, scene: ResolvedScene, hook: boolean): ResolvedPanel {
-  const cue = (v: unknown, fallback: number): number => {
-    const value = v === undefined ? fallback : resolveVideoCue(String(v), scene)
-    if (!Number.isFinite(value) || value < 0 || value > scene.dur)
-      throw new Error(`Panel cue outside scene ${scene.id}`)
-    return round(value)
-  }
-  const t = hook ? cue(panel.at, 0) : Math.max(0.5, cue(panel.at, scene.lines[0].t0))
-  const out = panel.until === undefined ? null : cue(panel.until, scene.dur)
-  if (out !== null && out <= t + 0.5)
-    throw new Error('Panel exit must follow entrance by more than 0.5 seconds')
+  const cue = (value: unknown, fallback: number): number =>
+    value === undefined ? fallback : resolveVideoCue(String(value), scene)
+  const latestEntrance = Math.max(0, scene.dur - 0.6)
+  const earliestEntrance = hook ? 0 : Math.min(0.5, latestEntrance)
+  const t = round(
+    Math.max(
+      earliestEntrance,
+      Math.min(latestEntrance, cue(panel.at, hook ? 0 : scene.lines[0].t0))
+    )
+  )
+  const exit = Math.min(scene.dur, Math.max(cue(panel.until, scene.dur), t + 0.55))
+  const out = panel.until === undefined || exit <= t + 0.5 ? null : round(exit)
+  const reveal = (time: number, min = t): number =>
+    round(Math.min(Math.max(t, (out ?? scene.dur) - 0.2), Math.max(min, time)))
   const result: ResolvedPanel = { ...panel, t_in: t, t_out: out, occ_from: 0 }
-  if (panel.type === 'illustration')
-    result.elements = panel.elements!.map((element) => ({
-      ...element,
-      t_in: Math.max(t, cue(element.at, t))
-    }))
-  if (hook && panel.type === 'title') result.fast = true
-  const key = itemKeys[panel.type]
   let last = t
-  if (key && panel[key]) {
-    let next = t + 0.35
-    result[key] = panel[key].map((item) => {
-      const time = cue(item.at, next)
-      const at = item.at === undefined ? time : Math.max(t + 0.2, time)
-      if (at > scene.dur) throw new Error('Item reveal is outside scene')
-      next = Math.max(next, at) + 0.35
-      last = Math.max(last, at)
-      return { ...item, t_in: round(at) }
+  const revealItems = (
+    items: NonNullable<VideoPanel['items']>,
+    stagger: number
+  ): NonNullable<VideoPanel['items']> => {
+    let next = t + stagger
+    return items.map((item) => {
+      last = reveal(cue(item.at, next), last)
+      next = last + stagger
+      return { ...item, t_in: last }
     })
   }
+  if (panel.type === 'illustration') result.elements = revealItems(panel.elements!, 0)
+  if (hook && panel.type === 'title') result.fast = true
+  const key = itemKeys[panel.type]
+  if (key && panel[key]) result[key] = revealItems(panel[key], 0.35)
   if (panel.type === 'compare' && panel.left)
-    result.left = { ...panel.left, t_in: Math.max(t, cue(panel.left.at, t + 0.2)) }
+    result.left = { ...panel.left, t_in: reveal(cue(panel.left.at, t + 0.2)) }
   if (panel.type === 'compare' && panel.right)
-    result.right = { ...panel.right, t_in: Math.max(t + 0.3, cue(panel.right.at, t + 0.6)) }
+    result.right = {
+      ...panel.right,
+      t_in: reveal(cue(panel.right.at, t + 0.6), t + 0.3)
+    }
   if (panel.type === 'line_chart' && panel.band)
-    result.band = { ...panel.band, t_in: cue(panel.band.at, t + Number(panel.draw ?? 2.5)) }
+    result.band = { ...panel.band, t_in: reveal(cue(panel.band.at, t + Number(panel.draw ?? 2.5))) }
   for (const field of ['note', 'badge', 'total', 'foot']) {
     if (panel[field])
       result[`${field}_t`] =
         panel.type === 'title'
-          ? Math.max(t + 0.6, cue(panel[`${field}_at`], 0))
-          : cue(panel[`${field}_at`], last + 0.6)
+          ? reveal(cue(panel[`${field}_at`], 0), t + 0.6)
+          : reveal(cue(panel[`${field}_at`], last + 0.6))
   }
   return result
 }
@@ -241,7 +291,7 @@ export type VideoTimeline = {
   duration: number
   frames: number
   scenes: ResolvedScene[]
-  captions: Record<'16x9' | '9x16', Array<{ words: WordTime[]; end: number }>>
+  captions: Record<'16x9' | '9x16', Array<{ words: WordTime[]; end: number; captionZh?: string }>>
 }
 
 export function buildVideoTimeline(
@@ -312,6 +362,11 @@ export function buildVideoTimeline(
     const lines = scene.lines.map((line, n): ResolvedLine => {
       if (typeof line.caption !== 'string' || !line.caption.trim() || line.caption.length > 5000)
         throw new Error('Invalid caption')
+      if (
+        line.captionZh !== undefined &&
+        (typeof line.captionZh !== 'string' || !line.captionZh.trim() || line.captionZh.length > 64)
+      )
+        throw new Error('Keep each Chinese subtitle between 1 and 64 characters.')
       const key = `${scene.id}_${n}`
       const voice = voices[key]
       if (!voice && !preview) throw new Error(`Missing narration: ${key}`)
@@ -323,6 +378,7 @@ export function buildVideoTimeline(
       const result = {
         key,
         caption: line.caption,
+        ...(line.captionZh ? { captionZh: line.captionZh } : {}),
         t0: round(current),
         t1: round(current + duration),
         voiced: !!voice,
@@ -360,7 +416,7 @@ export function buildVideoTimeline(
     start += resolved.dur
   }
   if (start > 3600) throw new Error('Video exceeds one hour')
-  const chunks: Array<{ words: WordTime[]; end: number }> = []
+  const chunks: Array<{ words: WordTime[]; end: number; captionZh?: string }> = []
   for (const scene of scenes)
     for (const line of scene.lines) {
       const timed = line.words.map<WordTime>(([word, a, b]) => [
@@ -369,7 +425,11 @@ export function buildVideoTimeline(
         round(scene.start + b)
       ])
       for (const words of captionPhrases(timed, 7, 42, true))
-        chunks.push({ words, end: round(words.at(-1)![2] + 0.35) })
+        chunks.push({
+          words,
+          end: round(words.at(-1)![2] + 0.35),
+          ...(line.captionZh ? { captionZh: line.captionZh } : {})
+        })
     }
   chunks.forEach((chunk, i) => {
     const next = chunks[i + 1]?.words[0][1]
@@ -377,7 +437,11 @@ export function buildVideoTimeline(
   })
   const tall = chunks.flatMap((chunk) => {
     const parts = captionPhrases(chunk.words, 4, 22, false)
-    return parts.map((words, i) => ({ words, end: parts[i + 1]?.[0][1] ?? chunk.end }))
+    return parts.map((words, i) => ({
+      words,
+      end: parts[i + 1]?.[0][1] ?? chunk.end,
+      ...(chunk.captionZh ? { captionZh: chunk.captionZh } : {})
+    }))
   })
   return {
     fps: 30,

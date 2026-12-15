@@ -6,8 +6,17 @@ import {
   type RendererFailureContext,
   type RendererFailureReport,
   type RendererFailureSource,
-  type RendererFailureSurface
+  type RendererFailureSurface,
+  type RendererSessionRecoveryReport
 } from '../../shared/diagnostics'
+
+export const reportSessionRecovery = (report: RendererSessionRecoveryReport): void => {
+  try {
+    window.api?.diagnostics?.reportRendererFailure(report)
+  } catch {
+    // Diagnostics must not affect the outcome of the recovered operation.
+  }
+}
 
 const errorCategoryFor = (value: unknown): RendererErrorCategory => {
   try {

@@ -131,6 +131,20 @@ for (const [entry, esm] of Object.entries({ '': providers, '/protocol': protocol
   const cjs = require('@aipoch/providers' + entry)
   for (const key of Object.keys(cjs)) assert.equal(cjs[key], (esm as Record<string, unknown>)[key])
 }
+const expectedReason: errors.ProviderErrorReason = 'model_not_found'
+const summarize: errors.SummarizeProviderError = () => undefined
+const errorResponse = new Response('Model is unavailable', {
+  status: 400,
+  headers: { 'x-request-id': 'installed-error' }
+})
+const errorEvidence: errors.UpstreamErrorDiagnostics = await errors.normalizeUpstreamError(
+  errorResponse,
+  new AbortController().signal,
+  summarize
+)
+assert.ok(errors.PROVIDER_ERROR_CODES.includes(expectedReason))
+assert.deepEqual(errorEvidence, { reason: expectedReason, requestId: 'installed-error' })
+assert.deepEqual(errors.providerRequestIdHeaders(errorResponse.headers), { 'x-request-id': 'installed-error' })
 for (const entry of ['/local', '/classification', '/providers', '/catalog', '/package.json', '/dist/client.js', '/src/provider-registry', '/provider-text-generation']) {
   assert.throws(() => require('@aipoch/providers' + entry), { code: 'ERR_PACKAGE_PATH_NOT_EXPORTED' })
   await assert.rejects(import('@aipoch/providers' + entry), { code: 'ERR_PACKAGE_PATH_NOT_EXPORTED' })
@@ -237,7 +251,42 @@ void model; void input; void config; void usage
   )
   writeFileSync(
     join(consumer, 'browser.mjs'),
-    `import { getProviderDefinition, getProviderModels, getOfficialVendor, getVendorModelReasoningCapability } from '@aipoch/providers'; import { providerTextGenerationFailure } from '@aipoch/providers/errors'; import { isSecureProviderUrl } from '@aipoch/providers/transport'; globalThis.providerDefinitions = {getProviderDefinition,getProviderModels,getOfficialVendor,providerTextGenerationFailure,getVendorModelReasoningCapability}; if(!isSecureProviderUrl(new URL('https://example.test')))throw new Error('Browser transport URL helper failed');`
+    `
+import {
+  getProviderDefinition,
+  getProviderModels,
+  getOfficialVendor,
+  getVendorModelReasoningCapability
+} from '@aipoch/providers'
+import {
+  normalizeProviderError,
+  normalizeUpstreamError,
+  providerTextGenerationFailure
+} from '@aipoch/providers/errors'
+import { isSecureProviderUrl } from '@aipoch/providers/transport'
+
+globalThis.providerDefinitions = {
+  getProviderDefinition,
+  getProviderModels,
+  getOfficialVendor,
+  providerTextGenerationFailure,
+  getVendorModelReasoningCapability
+}
+if (!isSecureProviderUrl(new URL('https://example.test'))) {
+  throw new Error('Browser transport URL helper failed')
+}
+if (normalizeProviderError({ error: { code: 'request_timeout' } }).reason !== 'request_timeout') {
+  throw new Error('Browser provider error classification failed')
+}
+void normalizeUpstreamError(
+  new Response('Model is unavailable', { status: 400, headers: { 'request-id': 'browser-error' } }),
+  new AbortController().signal
+).then(({ reason, requestId }) => {
+  if (reason !== 'model_not_found' || requestId !== 'browser-error') {
+    throw new Error('Browser provider response diagnostics failed')
+  }
+})
+`
   )
   run(
     [

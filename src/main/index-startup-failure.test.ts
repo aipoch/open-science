@@ -13,10 +13,12 @@ const f = vi.hoisted(() => {
     fail: undefined as unknown,
     leaseRelease: vi.fn(),
     select: vi.fn(),
+    resolveDevelopmentIdentity: vi.fn((identity: unknown): unknown => identity),
     validate: vi.fn(),
     inventory: vi.fn(() => [Buffer.from('synthetic-profile-ciphertext')]),
     key: vi.fn(),
     launch: vi.fn(),
+    attachDiscovered: vi.fn(),
     connect: vi.fn(),
     lifecycle: vi.fn(),
     windowCreated: vi.fn(),
@@ -31,6 +33,7 @@ const f = vi.hoisted(() => {
       setPath: vi.fn(),
       setAppLogsPath: vi.fn(),
       quit: vi.fn(),
+      relaunch: vi.fn(),
       exit: vi.fn(),
       on: vi.fn(),
       once: vi.fn(),
@@ -83,7 +86,7 @@ vi.mock('electron', () => ({
   net: { fetch: vi.fn() },
   powerMonitor: {},
   session: {
-    defaultSession: { protocol: f.protocol },
+    defaultSession: { protocol: f.protocol, storagePath: '/test/profile' },
     fromPartition: () => ({ protocol: f.protocol })
   }
 }))
@@ -108,9 +111,17 @@ vi.mock('./settings/credential-store-mode', () => ({
 }))
 vi.mock('./credential-identity/bootstrap', () => ({
   selectStartupCredentialIdentity: f.select,
-  prepareCredentialValidation: f.validate
+  prepareCredentialValidation: f.validate,
+  resolveDevelopmentMacCredentialIdentity: f.resolveDevelopmentIdentity
 }))
-vi.mock('./credential-identity/node-cipher', () => ({ initializeNodeWindowsProfileKey: f.key }))
+vi.mock('./credential-identity/windows-recovery', () => ({
+  validateWindowsDesktopProfile: vi.fn(() => 'validated-profile'),
+  createWindowsRecoveryOwner: vi.fn()
+}))
+vi.mock('./credential-identity/node-cipher', () => ({
+  initializeNodeWindowsProfileKey: f.key,
+  createNodeSecureStorageCipher: () => ({ dispose: vi.fn() })
+}))
 vi.mock('./credential-identity/ciphertext-inventory', () => ({
   readCredentialCiphertexts: f.inventory
 }))
@@ -118,9 +129,12 @@ vi.mock('./storage/electron-profile', () => ({
   resolveBootstrapConfigRoot: () => '/test/config',
   resolveElectronProfile: () => '/test/profile'
 }))
-vi.mock('./desktop-runtime-launcher', () => ({
+vi.mock('./desktop-runtime-launcher', async (original) => ({
+  DesktopRuntimeStoppingError: (await original<typeof import('./desktop-runtime-launcher')>())
+    .DesktopRuntimeStoppingError,
   desktopBackendPaths: () => ({ command: '/test/node', entry: '/test/backend.cjs' }),
-  startOrAttachDesktopBackend: f.launch
+  startOrAttachDesktopBackend: f.launch,
+  attachDiscoveredDesktopBackend: f.attachDiscovered
 }))
 vi.mock('./desktop-runtime-client', () => ({ connectDesktopRuntime: f.connect }))
 vi.mock('./desktop-runtime-electron-adapter', () => ({
@@ -183,6 +197,7 @@ vi.mock('./window-shortcuts', () => ({
   installWindowShortcuts: vi.fn()
 }))
 vi.mock('./window-ipc', () => ({
+  registerMicrophoneIpcHandlers: vi.fn(),
   registerWindowCloseIpcHandler: vi.fn(),
   registerWindowZoomIpcHandler: vi.fn()
 }))
@@ -196,6 +211,7 @@ vi.mock('./tray', () => ({
   setTrayIconVariant: vi.fn()
 }))
 vi.mock('./notifications/electron-wiring', () => ({
+  canUseMacTaskNotifications: () => false,
   createDesktopNotificationHandler: () => ({ handle: vi.fn(), dispose: vi.fn() })
 }))
 vi.mock('./notifications/desktop-attention', () => ({
@@ -324,6 +340,38 @@ it.each(['mac-keychain', 'windows-dpapi'] as const)(
     )
   }
 )
+it.each([false, true])(
+  'rechecks DEV credential inventory after slow Keychain authorization (changed: %s)',
+  async (changed) => {
+    let now = Date.now()
+    vi.spyOn(Date, 'now').mockImplementation(() => now)
+    f.resolveDevelopmentIdentity.mockImplementationOnce((identity) => {
+      now += 61_000
+      return identity
+    })
+    if (changed) {
+      f.inventory
+        .mockReturnValueOnce([Buffer.from('synthetic-profile-ciphertext')])
+        .mockReturnValueOnce([Buffer.from('different-profile-ciphertext')])
+    }
+
+    await import('./index')
+    await vi.waitFor(() => expect(f.app.exit).toHaveBeenCalledWith(1))
+    expect(f.inventory).toHaveBeenCalledTimes(2)
+    if (changed) {
+      expect(f.launch).not.toHaveBeenCalled()
+      expect(f.dialog.showErrorBox).toHaveBeenCalledWith(
+        'Open-Science',
+        expect.stringContaining('ciphertext-inventory-unavailable')
+      )
+    } else {
+      expect(f.launch).toHaveBeenCalledWith(
+        expect.objectContaining({ credentialInventoryCapturedAt: now })
+      )
+    }
+  }
+)
+
 it('initializes the owned Windows profile before a packaged cold launch checks for an installer', async () => {
   const platform = Object.getOwnPropertyDescriptor(process, 'platform')!
   Object.defineProperty(process, 'platform', { value: 'win32' })
@@ -347,15 +395,19 @@ it('initializes the owned Windows profile before a packaged cold launch checks f
   }
 })
 
-it('displays inventory details without persisting them or initializing the profile', async () => {
+it('displays and records only inventory classifications without initializing the profile', async () => {
   const { CredentialIdentityError } = await import('./credential-identity/selection')
+  const diagnostic = {
+    code: 'inventory-failed',
+    source: 'application-database',
+    stage: 'check-journal',
+    reason: 'journal-incomplete'
+  } as const
   f.inventory.mockImplementationOnce(() => {
-    throw new CredentialIdentityError('ciphertext-inventory-unavailable', undefined, {
-      code: 'inventory-failed',
-      source: 'application-database',
-      stage: 'check-journal',
-      reason: 'journal-incomplete'
-    })
+    throw Object.assign(
+      new CredentialIdentityError('ciphertext-inventory-unavailable', undefined, diagnostic),
+      { cause: new Error('synthetic private path and Cookie value') }
+    )
   })
   await import('./index')
   expect(f.dialog.showErrorBox).toHaveBeenCalledWith(
@@ -363,9 +415,10 @@ it('displays inventory details without persisting them or initializing the profi
     expect.stringContaining('Affected data: Application database')
   )
   for (const sink of [f.log.error, f.fatalLog]) {
-    expect(sink).toHaveBeenCalled()
-    expect(JSON.stringify(sink.mock.calls)).not.toContain('inventory-failed')
-    expect(JSON.stringify(sink.mock.calls)).not.toContain('journal-incomplete')
+    expect(sink.mock.calls[0].at(-1)).toMatchObject({
+      startupFailure: { reason: 'ciphertext-inventory-unavailable', diagnostic }
+    })
+    expect(JSON.stringify(sink.mock.calls)).not.toContain('synthetic private path and Cookie value')
   }
   expect(f.app.exit).toHaveBeenCalledWith(1)
   expect(f.app.whenReady).not.toHaveBeenCalled()
@@ -391,7 +444,10 @@ it('releases credential preflight and exits without yielding or initializing the
   expect(f.log.error).toHaveBeenCalledWith(
     'desktop startup failed',
     expect.objectContaining({
-      validationDiagnostic: { code: 'profile-read-failed', systemCode: 'EBUSY' }
+      startupFailure: {
+        reason: 'windows-profile-key-unavailable',
+        diagnostic: { code: 'profile-read-failed', systemCode: 'EBUSY' }
+      }
     })
   )
   expect(f.initLogs).toHaveBeenCalledWith({
@@ -404,7 +460,10 @@ it('releases credential preflight and exits without yielding or initializing the
     'desktop-bootstrap',
     'desktop startup failed',
     expect.objectContaining({
-      validationDiagnostic: { code: 'profile-read-failed', systemCode: 'EBUSY' }
+      startupFailure: {
+        reason: 'windows-profile-key-unavailable',
+        diagnostic: { code: 'profile-read-failed', systemCode: 'EBUSY' }
+      }
     })
   )
   expect(f.fatalLog.mock.invocationCallOrder[0]).toBeLessThan(
@@ -503,6 +562,14 @@ it.each(['win32', 'linux', 'darwin'] as const)(
       expect(f.app.quit).toHaveBeenCalledOnce()
       expect(f.dialog.showMessageBox).not.toHaveBeenCalled()
       const lifecycleOptions = f.lifecycle.mock.calls[0][0]
+      expect(lifecycleOptions.isRuntimeDisconnected()).toBe(true)
+      const { notifyRendererSessionPersistenceFlushAborted } =
+        await import('./session-persistence/renderer-flush')
+      await lifecycleOptions.abortQuitPreparation('conflict')
+      expect(notifyRendererSessionPersistenceFlushAborted).toHaveBeenCalledWith(
+        expect.any(Function),
+        undefined
+      )
       expect(lifecycleOptions.flushSessionPersistence).toBeTypeOf('function')
       expect(lifecycleOptions.createConfirmClose).toBeTypeOf('function')
       expect(client.close).not.toHaveBeenCalled()
@@ -511,6 +578,66 @@ it.each(['win32', 'linux', 'darwin'] as const)(
       lifecycleOptions.holdSettingsInstallAdmission()
     } finally {
       Object.defineProperty(process, 'platform', originalPlatform)
+    }
+  }
+)
+
+it.each([
+  { outcome: 'clean exit', choice: undefined, reopens: true },
+  { outcome: 'successful save retry', choice: 'retry', reopens: true },
+  { outcome: 'forced exit', choice: 'force-quit', reopens: false },
+  { outcome: 'ordinary exit after cancellation', choice: 'cancel', reopens: false }
+] as const)(
+  'scopes recovery reopen to the requested attempt on $outcome',
+  async ({ choice, reopens }) => {
+    vi.doMock('./desktop-runtime-recovery', async (original) => ({
+      ...(await original<typeof import('./desktop-runtime-recovery')>()),
+      createDesktopRuntimeRecovery: () => ({
+        state: () => ({ phase: 'unavailable', reason: 'crash-limit', epoch: 1, closing: false }),
+        setClosing: vi.fn()
+      })
+    }))
+    try {
+      const { isMainWindow } = await import('./windows')
+      const { BrowserWindow } = await import('electron')
+      f.connect.mockResolvedValue({
+        ownsRuntime: () => false,
+        processId: () => 123,
+        runtimeInfo: () => ({ generation: 'recovery-reopen-test' }),
+        invokeHost: async () => ({ locale: 'en' }),
+        startupState: () => ({ phase: 'checking' }),
+        close: vi.fn()
+      })
+      f.launch.mockResolvedValue({})
+      f.lifecycle.mockReturnValue({
+        showMainWindow: vi.fn(),
+        getMainWindow: () => undefined,
+        isMainWindowHidden: () => false,
+        onSystemShutdown: vi.fn()
+      })
+      await import('./index')
+      await vi.waitFor(() => expect(f.lifecycle).toHaveBeenCalledOnce())
+      vi.spyOn(BrowserWindow, 'fromWebContents').mockReturnValue(
+        {} as InstanceType<typeof BrowserWindow>
+      )
+      vi.mocked(isMainWindow).mockReturnValue(true)
+      const frame = {}
+      const event = { sender: { mainFrame: frame }, senderFrame: frame }
+      f.handlers.get('desktop-runtime:quit-and-reopen')!(event)
+      expect(f.app.quit).toHaveBeenCalledOnce()
+      const lifecycle = f.lifecycle.mock.calls[0][0]
+      // Rollback precedes the save decision. Only cancellation ends this quit attempt.
+      if (choice) await lifecycle.abortQuitPreparation('conflict')
+      if (choice === 'cancel') {
+        lifecycle.resumePendingLaunchAfterCancelledQuit()
+        f.handlers.get('desktop-runtime:quit')!(event)
+        expect(f.app.quit).toHaveBeenCalledTimes(2)
+      }
+      expect(f.app.relaunch).not.toHaveBeenCalled()
+      lifecycle.forwardPendingLaunchOnExit(choice !== 'force-quit')
+      expect(f.app.relaunch).toHaveBeenCalledTimes(reopens ? 1 : 0)
+    } finally {
+      vi.doUnmock('./desktop-runtime-recovery')
     }
   }
 )
@@ -720,6 +847,120 @@ it('reports startup failure for the early import and exits when its reused recov
   }
 })
 
+it('uses the live Windows proof when a blocked startup outlasts the cold inventory', async () => {
+  const { DesktopRuntimeStartupError } = await import('./desktop-startup-recovery')
+  const { CREDENTIAL_INVENTORY_MAX_AGE_MS } =
+    await import('./credential-identity/inventory-handoff')
+  const { createWindowsRecoveryOwner } = await import('./credential-identity/windows-recovery')
+  const { createMainWindow, isMainWindow } = await import('./windows')
+  const { BrowserWindow } = await import('electron')
+  const prove = vi.fn()
+  const trackSession = vi.fn()
+  vi.mocked(createWindowsRecoveryOwner).mockReturnValueOnce({ prove, trackSession })
+  f.select.mockReturnValue({ backend: 'windows-dpapi', appName: 'Open-Science' })
+  const stop = vi.fn(async () => {})
+  f.launch
+    .mockRejectedValueOnce(
+      new DesktopRuntimeStartupError(
+        { reason: 'legacy-service', desktopVersion: 'test', canStop: true, canRecover: false },
+        'An older Runtime is running.',
+        stop
+      )
+    )
+    .mockResolvedValueOnce({})
+  f.connect.mockResolvedValue({
+    ownsRuntime: () => false,
+    processId: () => 123,
+    runtimeInfo: () => ({ generation: 'startup-retry' }),
+    invokeHost: async () => ({ locale: 'en' }),
+    startupState: () => ({ phase: 'checking' }),
+    close: vi.fn()
+  })
+  f.lifecycle.mockReturnValue({
+    showMainWindow: vi.fn(),
+    getMainWindow: () => undefined,
+    isMainWindowHidden: () => false,
+    onSystemShutdown: vi.fn()
+  })
+
+  await import('./index')
+  await vi.waitFor(() => expect(createMainWindow).toHaveBeenCalledOnce())
+  expect(f.launch.mock.calls[0][0]).toMatchObject({
+    credentialInventory: expect.any(Array),
+    credentialInventoryCapturedAt: expect.any(Number)
+  })
+  expect(f.launch.mock.calls[0][0]).not.toHaveProperty('windowsRecoveryProof')
+  expect(f.launch).toHaveBeenCalledBefore(vi.mocked(createWindowsRecoveryOwner))
+  expect(vi.mocked(createWindowsRecoveryOwner)).toHaveBeenCalledBefore(vi.mocked(createMainWindow))
+  const sessionCreated = f.app.on.mock.calls.find(([name]) => name === 'session-created')![1]
+  expect(trackSession).toHaveBeenCalledWith('/test/profile')
+  sessionCreated({ storagePath: '/test/partition' })
+  expect(trackSession).toHaveBeenCalledWith('/test/partition')
+
+  const realNow = Date.now
+  vi.spyOn(Date, 'now').mockImplementation(() => realNow() + CREDENTIAL_INVENTORY_MAX_AGE_MS + 1)
+  const window = vi.mocked(createMainWindow).mock.results[0].value
+  vi.spyOn(BrowserWindow, 'fromWebContents').mockReturnValue(window)
+  vi.mocked(isMainWindow).mockReturnValue(true)
+  const frame = {}
+  await f.handlers.get('runtime-startup:stop-and-continue')!({
+    sender: { mainFrame: frame },
+    senderFrame: frame
+  })
+  await vi.waitFor(() => expect(f.lifecycle).toHaveBeenCalledOnce())
+  expect(stop).toHaveBeenCalledOnce()
+  expect(f.launch).toHaveBeenCalledTimes(2)
+  expect(f.launch.mock.calls[1][0].windowsRecoveryProof).toBe(prove)
+  expect(f.launch.mock.calls[1][0]).not.toHaveProperty('credentialInventory')
+  expect(createWindowsRecoveryOwner).toHaveBeenCalledOnce()
+})
+
+it('uses the validated live Windows owner when a failed update restarts the backend', async () => {
+  const integration = await import('./desktop-update-integration')
+  const create = vi.spyOn(integration, 'createDesktopUpdateIntegration')
+  const { createWindowsRecoveryOwner } = await import('./credential-identity/windows-recovery')
+  const prove = vi.fn()
+  const trackSession = vi.fn()
+  vi.mocked(createWindowsRecoveryOwner).mockReturnValueOnce({ prove, trackSession })
+  f.select.mockReturnValue({ backend: 'windows-dpapi', appName: 'Open-Science' })
+  f.connect.mockResolvedValue({
+    ownsRuntime: () => false,
+    processId: () => 123,
+    runtimeInfo: () => ({ generation: 'update' }),
+    invokeHost: async () => ({ locale: 'en' }),
+    startupState: () => ({ phase: 'checking' }),
+    close: vi.fn()
+  })
+  f.lifecycle.mockReturnValue({
+    showMainWindow: vi.fn(),
+    getMainWindow: () => undefined,
+    isMainWindowHidden: () => false,
+    onSystemShutdown: vi.fn()
+  })
+  f.launch.mockResolvedValue({})
+  await import('./index')
+  await vi.waitFor(() => expect(create).toHaveBeenCalledOnce())
+  expect(f.launch.mock.calls[0][0]).toHaveProperty('credentialInventory')
+  expect(f.launch.mock.calls[0][0]).not.toHaveProperty('windowsRecoveryProof')
+  const options = create.mock.calls[0][0]
+  const config = {
+    configRoot: '/test/config',
+    dataRoot: '/test/data',
+    profilePath: '/test/profile',
+    host: '127.0.0.1',
+    credentialStore: 'os',
+    port: 1234
+  } as const
+  expect(() => options.validateConfiguration({ ...config, profilePath: '/other' })).toThrow()
+  options.validateConfiguration(config)
+  f.launch.mockRejectedValueOnce(new Error('stop at launch boundary'))
+  await expect(options.restart(config)).rejects.toThrow('stop at launch boundary')
+  const replacement = f.launch.mock.calls[1][0]
+  expect(replacement.windowsRecoveryProof).toBe(prove)
+  expect(replacement).not.toHaveProperty('credentialInventory')
+  expect(replacement.args).toContain('--serve=1234')
+})
+
 it.each(['ready', 'checking-to-ready', 'checking-abort'] as const)(
   'refreshes cached package progress with %s recovery activation',
   async (mode) => {
@@ -819,3 +1060,86 @@ it.each(['ready', 'checking-to-ready', 'checking-abort'] as const)(
     }
   }
 )
+
+it('checks stop intent around recovery discovery before retaining the new endpoint', async () => {
+  type RecoveryOptions = Parameters<
+    typeof import('./desktop-runtime-recovery').createDesktopRuntimeRecovery
+  >[0]
+  let discover!: NonNullable<RecoveryOptions['discover']>
+  let connect!: RecoveryOptions['connect']
+  const readIntent = vi.fn()
+  const originalEndpoint = { path: '/test/original' }
+  const replacementEndpoint = { path: '/test/replacement' }
+  vi.doMock('./desktop-runtime-recovery', async (original) => ({
+    ...(await original<typeof import('./desktop-runtime-recovery')>()),
+    createDesktopRuntimeRecovery: (options: RecoveryOptions) => {
+      discover = options.discover!
+      connect = options.connect
+      return { state: () => ({ phase: 'connected', epoch: 0 }), setClosing: vi.fn() }
+    }
+  }))
+  vi.doMock('./local-service-lifetime', async (original) => ({
+    ...(await original<typeof import('./local-service-lifetime')>()),
+    readServiceLifetime: readIntent
+  }))
+  vi.doMock('./desktop-preview-proxy', () => ({
+    createDesktopPreviewProxy: async () => ({ dispose: vi.fn(), port: 49151 })
+  }))
+  try {
+    const { DesktopRuntimeStoppingError } = await import('./desktop-runtime-launcher')
+    f.launch.mockResolvedValue({ endpoint: originalEndpoint })
+    f.connect.mockResolvedValue({
+      ownsRuntime: () => false,
+      processId: () => process.pid,
+      runtimeInfo: () => ({ generation: 'original' }),
+      startupState: () => ({ phase: 'ready' }),
+      invokeHost: vi.fn(async () => ({ locale: 'en' })),
+      close: vi.fn(),
+      notificationView: vi.fn()
+    })
+    f.lifecycle.mockReturnValue({
+      showMainWindow: vi.fn(),
+      getMainWindow: () => undefined,
+      isMainWindowHidden: () => false,
+      onSystemShutdown: vi.fn()
+    })
+    await import('./index')
+    await vi.waitFor(() => expect(f.completedStartup).toHaveBeenCalledOnce())
+    const signal = new AbortController().signal
+    const reviewed = {
+      version: 1,
+      generation: 'original',
+      explicit: false,
+      stopping: true
+    } as const
+    const laterStop = { ...reviewed, generation: 'replacement', reason: 'user-stop' } as const
+    readIntent.mockResolvedValue(laterStop)
+    await expect(discover(signal, reviewed)).rejects.toMatchObject({ reason: 'service-stopped' })
+    expect(f.attachDiscovered).not.toHaveBeenCalled()
+
+    readIntent.mockResolvedValue(reviewed)
+    f.attachDiscovered.mockRejectedValueOnce(new DesktopRuntimeStoppingError(7, 'original'))
+    await expect(discover(signal, reviewed)).resolves.toBeUndefined()
+    f.attachDiscovered.mockRejectedValueOnce(new DesktopRuntimeStoppingError(8, 'replacement'))
+    await expect(discover(signal, reviewed)).rejects.toMatchObject({ reason: 'service-stopped' })
+    const replacement = { close: vi.fn() }
+    f.attachDiscovered.mockResolvedValue({ endpoint: replacementEndpoint, client: replacement })
+    readIntent.mockResolvedValueOnce(reviewed).mockResolvedValueOnce(laterStop)
+    await expect(discover(signal, reviewed)).rejects.toMatchObject({ reason: 'service-stopped' })
+    expect(replacement.close).toHaveBeenCalledOnce()
+    await connect(signal)
+    expect(f.connect).toHaveBeenLastCalledWith(
+      expect.objectContaining({ endpoint: originalEndpoint })
+    )
+
+    await expect(discover(signal, reviewed)).resolves.toBe(replacement)
+    await connect(signal)
+    expect(f.connect).toHaveBeenLastCalledWith(
+      expect.objectContaining({ endpoint: replacementEndpoint })
+    )
+  } finally {
+    vi.doUnmock('./desktop-runtime-recovery')
+    vi.doUnmock('./desktop-preview-proxy')
+    vi.doUnmock('./local-service-lifetime')
+  }
+})

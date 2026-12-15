@@ -40,21 +40,10 @@ const useStorageInfoStore = create<StorageInfoState>((set, get) => {
       // Mixed-version Web sessions can briefly use a backend that predates getStatus.
       .catch((error: unknown) => {
         if (!isUnsupportedStatusCommand(error)) throw error
-        return requestInFlight ?? window.api.storage.getInfo()
+        return load()
       })
       .then((status) => {
-        if ('usage' in status) {
-          set({
-            status,
-            info: status,
-            scannedAt: Date.now(),
-            isLoading: false,
-            isRefreshing: false,
-            loadError: undefined
-          })
-        } else {
-          set({ status })
-        }
+        if (!('usage' in status) && !get().info) set({ status })
         return status
       })
     const trackedRequest = request.finally(() => {
@@ -75,7 +64,7 @@ const useStorageInfoStore = create<StorageInfoState>((set, get) => {
     ) {
       return Promise.resolve(state.info)
     }
-    if (requestInFlight) return requestInFlight
+    if (requestInFlight && !options.force) return requestInFlight
 
     const generation = ++requestGeneration
     set({

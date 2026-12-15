@@ -28,6 +28,7 @@ import {
 } from '../../shared/uploads'
 import { validateLocalPath } from '../../shared/local-fs'
 import type { UploadRepository } from './repository'
+import { forgetPackageAttachmentTransfer } from './package-attachment-pending'
 
 type UploadCaller = {
   transferIds: Set<string>
@@ -79,6 +80,10 @@ type UploadCommandOwner = Readonly<{
   stageLocalFile(
     invocation: ApplicationInvocation<readonly [StageLocalUploadRequest]>,
     progressTarget: UploadProgressTarget
+  ): Promise<UploadedAttachment>
+  stageVerifiedDraft(
+    invocation: ApplicationInvocation<readonly [StageLocalUploadRequest]>,
+    verify: (attachment: UploadedAttachment) => Promise<void>
   ): Promise<UploadedAttachment>
   claimLocalFile(invocation: ApplicationInvocation<readonly [UploadTransferRequest]>): void
   stageLocalPath(
@@ -182,6 +187,7 @@ const createUploadCommandOwner = (
         await repository.abortTransfer({ transferId }).catch(() => undefined)
         const attachment = writer.attachment ?? (await writer.ready?.catch(() => undefined))
         if (attachment) {
+          forgetPackageAttachmentTransfer(transferId, attachment.id)
           await repository.deleteUpload({ path: attachment.path }).catch(() => undefined)
         }
       } finally {
@@ -289,6 +295,28 @@ const createUploadCommandOwner = (
     releaseCaller: (lease) => callers.get(lease)?.release(),
     stageLocalFile: (invocation, progressTarget) =>
       runLocalStaging(invocation, progressTarget, false),
+    stageVerifiedDraft: async (invocation, verify) => {
+      const {
+        callerContext,
+        callerLease,
+        args: [request]
+      } = invocation
+      const attachment = await runLocalStaging(invocation, { report: () => undefined }, false)
+      const writer = getOwnedLocalWriter(callerLease, request.transferId)
+      try {
+        callerLease.signal.throwIfAborted()
+        await verify(attachment)
+        const draft = await certifyDraft(attachment, callerContext)
+        callerLease.signal.throwIfAborted()
+        if (!callerContext.isAuthorizationCurrent()) throw new Error('Upload authorization ended.')
+        if (writer) releaseLocalWriter(request.transferId, writer)
+        return draft
+      } catch (error) {
+        if (writer) await abortLocalWriter(request.transferId, writer).catch(() => undefined)
+        else await repository.deleteUpload({ path: attachment.path }).catch(() => undefined)
+        throw error
+      }
+    },
     claimLocalFile: ({ callerLease, args: [request] }) => {
       const writer = getOwnedLocalWriter(callerLease, request.transferId)
       if (!writer) return
@@ -306,6 +334,7 @@ const createUploadCommandOwner = (
         typeof request !== 'object' ||
         request === null ||
         typeof request.transferId !== 'string' ||
+        request.transferId.startsWith('pkg-') ||
         typeof request.name !== 'string' ||
         typeof request.sourcePath !== 'string' ||
         validateLocalPath(request.sourcePath, process.platform) !== undefined
@@ -342,7 +371,12 @@ const createUploadCommandOwner = (
         throw error
       }
     },
-    beginTransfer: async ({ callerLease, args: [request] }) => {
+    beginTransfer: async ({ callerLease, callerContext, args: [request] }) => {
+      if (
+        request.transferId.startsWith('pkg-') &&
+        (callerContext.location !== 'local' || callerContext.principalKind !== 'human')
+      )
+        throw new Error('Package attachment transfers require a local export.')
       const owner = registerCaller(callerLease)
       const localWriter = localWriters.get(request.transferId)
       if (localWriter) {
@@ -425,11 +459,21 @@ const createUploadCommandOwner = (
       }
       writer.settling = true
 
+      let attachment: UploadedAttachment | undefined
       try {
         await Promise.allSettled([...writer.inFlight])
-        return await certifyDraft(await repository.finishTransfer(request), callerContext)
+        callerLease.signal.throwIfAborted()
+        attachment = await repository.finishTransfer(request)
+        callerLease.signal.throwIfAborted()
+        return request.transferId.startsWith('pkg-')
+          ? attachment
+          : await certifyDraft(attachment, callerContext)
       } catch (error) {
         await repository.abortTransfer(request).catch(() => undefined)
+        if (attachment) {
+          forgetPackageAttachmentTransfer(request.transferId, attachment.id)
+          await repository.deleteUpload({ path: attachment.path }).catch(() => undefined)
+        }
         throw error
       } finally {
         releaseChunkWriter(request.transferId, writer)

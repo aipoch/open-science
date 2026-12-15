@@ -1,6 +1,10 @@
 import { resolveMessageBranchPath } from '../../shared/conversation-graph'
 import { operationReplaySource } from './replay-source'
-import { isHiddenControlMessage, type PersistedChatSession } from '../../shared/session-persistence'
+import {
+  isHumanUserMessage,
+  isHiddenControlMessage,
+  type PersistedChatSession
+} from '../../shared/session-persistence'
 import type {
   ResearchVideoPresentationRequest,
   ResearchVideoPresentationStatus
@@ -8,6 +12,19 @@ import type {
 
 import type { ResearchVideoSessionSource } from '@aipoch/research-film'
 export type { ResearchVideoSessionSource } from '@aipoch/research-film'
+
+function hasExplanationContent(
+  message: PersistedChatSession['messages'][number],
+  request: ResearchVideoPresentationRequest
+): boolean {
+  return Boolean(
+    message.content.trim() ||
+    ((request.mode ?? 'research-explanation') === 'research-explanation' &&
+      message.uploads?.some(
+        (upload) => upload.versionId && upload.size > 0 && /\.csv$/iu.test(upload.name)
+      ))
+  )
+}
 
 export function researchVideoGenerationBlock(
   session: PersistedChatSession | undefined | null,
@@ -38,7 +55,8 @@ export function researchVideoGenerationBlock(
     return 'busy'
   if (request.mode === 'operation-replay')
     return operationReplaySource(session, request).replay?.events.length ? undefined : 'empty'
-  if (!messages.some((message) => message.content.trim())) return 'empty'
+  if (!messages.some((message) => hasExplanationContent(message, request))) return 'empty'
+  // Staged CSVs support the visuals. Narration still needs a completed research reply.
   if (
     !messages.some(
       (message) =>
@@ -73,13 +91,23 @@ export function researchVideoSessionSource(
       (message) =>
         !isHiddenControlMessage(message) &&
         ['user', 'agent', 'assistant'].includes(message.role) &&
-        message.content.trim()
+        (hasExplanationContent(message, request) ||
+          (request.mode === 'scene-video' && message.uploads?.length))
     )
     .map((message, i) => ({
       i,
       id: message.id,
       role: message.role,
       md: message.content,
+      ...(request.mode === 'scene-video' &&
+        (message.role === 'user'
+          ? !isHumanUserMessage(message)
+          : message.status !== 'complete') && { workspaceVisible: false }),
+      ...(request.mode === 'scene-video' &&
+        isHumanUserMessage(message) &&
+        message.uploads?.length && {
+          workspaceAttachments: message.uploads.map((upload) => upload.originalName || upload.name)
+        }),
       artifactIds: message.artifactIds ?? []
     }))
   if (!messages.length) throw new Error('This session has no research content to explain.')

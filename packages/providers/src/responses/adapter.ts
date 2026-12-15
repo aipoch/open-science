@@ -1,7 +1,7 @@
 import { responsesToChatCompletionsRequest, type ResponsesRequestAdapterOptions } from './request'
 import { completionToResponse, parseUpstreamJson } from './response'
 import { convertChatStream, type ReplayReply } from './stream'
-import { ReasoningReplay } from './replay'
+import { ReasoningReplay, type ResponsesReasoningSnapshot } from './replay'
 import { DEFAULT_MAX_PROVIDER_RESPONSE_BYTES, readBoundedResponseText } from '../transport/body'
 import type { ResponsesNamespacedTool } from './types'
 // Extensible wire records are validated by the conversion boundary before execution.
@@ -19,6 +19,7 @@ export type ResponsesTurnInput = Readonly<{
   model?: string
   tools?: readonly ResponsesNamespacedTool[]
   reasoning?: ResponsesRequestAdapterOptions
+  onReasoningCheckpoint?: (snapshot: ResponsesReasoningSnapshot) => void
 }>
 export type ResponsesTurn = Readonly<{
   request: JsonObject
@@ -26,6 +27,7 @@ export type ResponsesTurn = Readonly<{
 }>
 export type ResponsesAdapter = Readonly<{
   prepare(input: ResponsesTurnInput): ResponsesTurn
+  restoreReasoning(scope: string, snapshot: ResponsesReasoningSnapshot): void
   clear(): void
   dispose(): void
 }>
@@ -51,6 +53,7 @@ export function createResponsesAdapter(options: ResponsesAdapterOptions = {}): R
   }
   return {
     clear,
+    restoreReasoning: (scope, snapshot) => replay.restore(scope, snapshot),
     dispose() {
       disposed = true
       clear()
@@ -73,12 +76,22 @@ export function createResponsesAdapter(options: ResponsesAdapterOptions = {}): R
       )
       // A rejected request must not prune valid replay history.
       replay.reconcile(scope, body.input)
+      const replayHistory = input.onReasoningCheckpoint ? replay.forRequest(scope) : undefined
+      const checkpointHistory = replayHistory && new WeakRef(replayHistory)
       const streaming = request.stream === true
       const model = String(request.model ?? '')
       let converted = false
-      const record = (reply: ReplayReply): void => {
-        if (!disposed && epoch === generation)
-          replay.record(scope, reply.reasoning, reply.callIds, reply.messageId)
+      const record = (reply: ReplayReply, completed: boolean): void => {
+        if (disposed || epoch !== generation || !scope) return
+        // Another session can evict this history while the upstream response is in flight.
+        const currentHistory = replay.forRequest(scope)
+        const historyIntact =
+          !checkpointHistory ||
+          (currentHistory !== undefined && currentHistory === checkpointHistory.deref())
+        const recorded = replay.record(scope, reply.reasoning, reply.callIds, reply.messageId)
+        if (recorded && completed && historyIntact) {
+          input.onReasoningCheckpoint?.(replay.snapshot(scope))
+        }
       }
       return {
         request,
@@ -113,13 +126,16 @@ export function createResponsesAdapter(options: ResponsesAdapterOptions = {}): R
               const result = completionToResponse(completion, tools)
               const items: JsonObject[] = result.output ?? []
               const reasoning = completion.choices?.[0]?.message?.reasoning_content
-              record({
-                reasoning: typeof reasoning === 'string' ? reasoning : '',
-                callIds: items
-                  .filter((item) => item.type === 'function_call')
-                  .map((item) => String(item.call_id)),
-                messageId: items.find((item) => item.type === 'message')?.id
-              })
+              record(
+                {
+                  reasoning: typeof reasoning === 'string' ? reasoning : '',
+                  callIds: items
+                    .filter((item) => item.type === 'function_call')
+                    .map((item) => String(item.call_id)),
+                  messageId: items.find((item) => item.type === 'message')?.id
+                },
+                result.status === 'completed'
+              )
               return Response.json(result)
             } finally {
               active.delete(controller)

@@ -327,6 +327,7 @@ export type NotebookReadinessCheck = {
 }
 export type NotebookReadiness = {
   platform: string
+  executionMode?: 'standard' | 'protected'
   environment: NotebookReadinessCheck & {
     pythonReady?: boolean
     rReady?: boolean
@@ -334,8 +335,12 @@ export type NotebookReadiness = {
     r?: NotebookReadinessCheck
   }
   dependencies: NotebookReadinessCheck
-  sandbox: NotebookReadinessCheck
+  sandbox: NotebookReadinessCheck & { diagnostics?: readonly string[] }
   memoryPolicy: NotebookReadinessCheck & { source?: string; executionScope?: string }
+}
+export type NotebookProtectionOperation = {
+  operationId: string
+  status: 'preparing' | 'completed' | 'cancelled' | 'failed' | 'unconfirmed'
 }
 export type NotebookEnvironmentOperationTarget = {
   language: 'python' | 'r'
@@ -392,6 +397,8 @@ export type DirectNotebookExecutionStatus = {
   status: 'starting' | 'waiting_for_user' | 'failed' | 'unconfirmed'
   interactionId?: string
   code?: 'notebook_review_declined' | 'notebook_execution_admission_failed'
+  reasonCode?: 'notebook_runtime_selection_required'
+  next?: { action: 'list_notebook_runtimes'; arguments: { language: 'python' | 'r' } }
 }
 
 export type DoctorReport = {
@@ -856,6 +863,14 @@ export type PackageOperation = {
   id: string
   kind: 'export' | 'import' | 'fork'
   state: 'running' | 'awaiting-selection' | 'cancelling' | 'succeeded' | 'cancelled' | 'failed'
+  diagnostic?: {
+    stage: string
+    code: string
+    causeSummary?: string
+    retryable: boolean
+    published: boolean
+  }
+  cleanupPending?: boolean
   session?: { projectId: string; sessionId: string }
   importTarget?: { projectId?: string; projectName?: string }
   sensitiveExportReview?: {
@@ -883,6 +898,8 @@ export type PackageOperation = {
       | 'content-changed'
       | 'export-review-expired'
       | 'invalid-archive'
+      | 'invalid-member-name'
+      | 'ro-crate-mismatch'
       | 'source-unavailable'
       | 'requires-update'
       | 'import-unconfirmed'
@@ -1118,6 +1135,26 @@ export type CitationLocale = 'en-US' | 'zh-CN'
 
 export type LiteratureDuplicatePolicy = 'reuse' | 'separate' | 'fill-missing'
 
+type LiteratureImportRequest = { selectedItemIndexes?: number[] } & (
+  { content: string; items?: never } | { items: Record<string, unknown>[]; content?: never }
+) &
+  (
+    | {
+        mode: 'preview'
+        duplicatePolicy?: never
+        onTrashedMatch?: never
+        collectionId?: never
+        projectId?: never
+      }
+    | {
+        mode: 'commit'
+        duplicatePolicy?: LiteratureDuplicatePolicy
+        onTrashedMatch?: 'reject'
+        collectionId?: string
+        projectId?: string
+      }
+  )
+
 export type LiteratureReadingStatus = 'unread' | 'reading' | 'read'
 
 export type LiteratureReceipt = { kind: 'item' | 'collection' | 'candidate'; id: string } & Record<
@@ -1127,7 +1164,15 @@ export type LiteratureReceipt = { kind: 'item' | 'collection' | 'candidate'; id:
 
 export type LiteratureImportResult = {
   format: 'bibtex' | 'ris' | 'nbib' | 'items'
-  entries: Array<{ index: number; title: string; status: string } & Record<string, unknown>>
+  entries: Array<
+    {
+      index: number
+      title: string
+      status: string
+      existingItemId?: string
+      existingItemInTrash?: true
+    } & Record<string, unknown>
+  >
   errors: Array<{ preview: string; error: string }>
   truncated: boolean
   imported?: { itemIds: string[]; createdCount: number; reusedCount: number }
@@ -1200,6 +1245,14 @@ export class OpenScienceClient {
     request: NotebookEnvironmentOperationRequest,
     options?: RequestOptions
   ): Promise<NotebookEnvironmentOperation>
+  startNotebookProtectionOperation(
+    operationId: string,
+    options?: RequestOptions
+  ): Promise<NotebookProtectionOperation>
+  getNotebookProtectionOperation(
+    operationId: string,
+    options?: RequestOptions
+  ): Promise<NotebookProtectionOperation>
   getNotebookEnvironmentOperation(
     target: NotebookEnvironmentOperationTarget,
     options?: RequestOptions
@@ -1339,6 +1392,21 @@ export class OpenScienceClient {
     request: { projectId: string; archived: boolean; expectedRevision: number },
     options?: RequestOptions
   ): Promise<Session>
+  generateSessionFilm(
+    request: SessionFilmScope,
+    options?: RequestOptions
+  ): Promise<SessionFilmStatus>
+  getSessionFilm(request: SessionFilmScope, options?: RequestOptions): Promise<SessionFilmStatus>
+  cancelSessionFilm(
+    request: SessionFilmScope & { expectedStartedAt: number },
+    options?: RequestOptions
+  ): Promise<SessionFilmStatus>
+  exportSessionFilm(
+    request: SessionFilmScope & { filmId: string } & (
+        { format: 'html' } | { format: 'mp4'; resolution?: '720p' | '1080p' | '4k' }
+      ),
+    options?: RequestOptions
+  ): Promise<Response>
   getSession(sessionId: string, options?: RequestOptions & { projectId?: string }): Promise<Session>
   getSessionUrl(
     request: { projectId: string; sessionId: string },
@@ -1657,6 +1725,10 @@ export class OpenScienceClient {
   getPackageOperation(
     options?: RequestOptions & { operationId?: string; correlationId?: string }
   ): Promise<PackageOperation | null>
+  retryPackageCleanup(
+    operationId: string,
+    options?: RequestOptions
+  ): Promise<PackageOperation | null>
   respondExportReview(
     request: ExportReviewDecisionRequest,
     options?: RequestOptions
@@ -1725,6 +1797,23 @@ export class OpenScienceClient {
     request: { itemIds: string[]; styleId: string; locale: CitationLocale },
     options?: RequestOptions
   ): Promise<FormattedReferences>
+  /** Searches PubMed's first 9,999 matches; offset is 0–9,998 and limit is 1–50. */
+  searchLiteratureSource(
+    request: { source: 'pubmed'; query: string; offset?: number; limit?: number },
+    options?: RequestOptions
+  ): Promise<{
+    source: 'pubmed'
+    query: string
+    total: number
+    searchableTotal: number
+    offset: number
+    nextOffset: number | null
+    items: Record<string, unknown>[]
+    omittedPmids: string[]
+    /** Subset of omittedPmids identified as unsupported PubMed book or chapter records. */
+    unsupportedBookPmids?: string[]
+    unmatchedTerms?: string[]
+  }>
   /** Resolves a DOI, pmid:, pmcid: or arxiv: identifier through the service without saving it. */
   getReferenceMetadata(
     identifier: string,
@@ -1732,13 +1821,7 @@ export class OpenScienceClient {
   ): Promise<Record<string, unknown>>
   /** Preview never saves. Commit links imported records to projectId after import when supplied. */
   importLiterature(
-    request: { mode: 'preview' | 'commit'; selectedItemIndexes?: number[] } & (
-      { content: string; items?: never } | { items: Record<string, unknown>[]; content?: never }
-    ) & {
-        duplicatePolicy?: LiteratureDuplicatePolicy
-        collectionId?: string
-        projectId?: string
-      },
+    request: LiteratureImportRequest,
     options?: RequestOptions
   ): Promise<LiteratureImportResult>
   /** Resolves metadata, then adds or reuses the matching library record. */
@@ -1785,3 +1868,44 @@ export function connectToOpenScience(options?: {
   requestTimeoutMs?: number
   signal?: AbortSignal
 }): Promise<OpenScienceClient>
+
+export interface SessionFilmScope {
+  sessionId: string
+  projectId?: string
+  branchId?: string
+  mode?: 'research-explanation' | 'operation-replay' | 'scene-video'
+}
+export interface SessionFilmStatus extends SessionFilmScope {
+  projectId: string
+  mode: NonNullable<SessionFilmScope['mode']>
+  progress?: {
+    phase:
+      | 'preparing'
+      | 'writing'
+      | 'loading'
+      | 'voice'
+      | 'alignment'
+      | 'mixing'
+      | 'build'
+      | 'publishing'
+      | 'rendering'
+      | 'encoding'
+      | 'verifying'
+      | 'repairing'
+      | 'completed'
+      | 'cancelled'
+      | 'failed'
+    startedAt: number
+    endedAt?: number
+    completed?: number
+    total?: number
+    completedLines?: number
+    totalLines?: number
+  }
+  filmStep?: number
+  generationBlock?: 'unavailable' | 'empty' | 'awaiting-reply' | 'busy'
+  canResume?: boolean
+  error?: string
+  preflightError?: string
+  result?: { filmId: string; title: string; duration: number }
+}

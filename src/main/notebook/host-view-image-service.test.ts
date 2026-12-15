@@ -1,4 +1,13 @@
-import { mkdtemp, mkdir, realpath, rm, symlink, writeFile } from 'node:fs/promises'
+import {
+  copyFile,
+  mkdtemp,
+  mkdir,
+  readFile,
+  realpath,
+  rm,
+  symlink,
+  writeFile
+} from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it, vi, type Mock } from 'vitest'
@@ -130,6 +139,66 @@ const context = (
 })
 
 describe('HostViewImageService', () => {
+  it('reads the selected input path and returns its pixels', async () => {
+    root = await mkdtemp(join(tmpdir(), 'view-input-'))
+    await mkdir(join(root, 'inputs'))
+    const { createCanvas, loadImage } = await import('@napi-rs/canvas')
+    for (const [name, color] of [
+      ['first', '#ff0000'],
+      ['second', '#0000ff']
+    ]) {
+      const canvas = createCanvas(8, 6)
+      const ctx = canvas.getContext('2d')
+      ctx.fillStyle = color
+      ctx.fillRect(0, 0, 8, 6)
+      await writeFile(join(root, 'inputs', `${name}.png`), await canvas.encode('png'))
+    }
+    const service = new HostViewImageService({
+      catalog: { readHostArtifactCatalog: async () => [] },
+      managedFileVersions: {
+        openVersion: async () => {
+          throw new Error('unexpected version')
+        }
+      },
+      captureBackend: () =>
+        visualBackend({ frameworkId: 'opencode', modelRoute: 'opencode-openai' })
+    })
+    const immutablePath = join(root, 'immutable.png')
+    await copyFile(join(root, 'inputs', 'second.png'), immutablePath)
+    await rm(join(root, 'inputs', 'second.png'))
+    await copyFile(join(root, 'inputs', 'first.png'), join(root, 'inputs', 'second.png'))
+    const bytes = await readFile(immutablePath)
+    const verify = vi.fn(async () => {})
+    const result = await service.stage(
+      { path: 'inputs/second.png' },
+      {},
+      context(root),
+      undefined,
+      async () => ({
+        path: immutablePath,
+        size: bytes.length,
+        readRange: async (start: number, end: number) => bytes.subarray(start, end),
+        close: async () => {},
+        verifyUnchanged: verify
+      })
+    )
+    expect(verify).toHaveBeenCalledOnce()
+    expect(result.originalSize).toEqual({ width: 8, height: 6 })
+    const images = await service.complete('run-1')
+    expect(images).toHaveLength(1)
+    const image = images[0]
+    if (typeof image?.data !== 'string') throw new Error('Expected native image')
+    const decoded = await loadImage(Buffer.from(image.data, 'base64'))
+    const canvas = createCanvas(8, 6)
+    const ctx = canvas.getContext('2d')
+    ctx.drawImage(decoded, 0, 0)
+    const [red, green, blue, alpha] = ctx.getImageData(0, 0, 1, 1).data
+    expect(red).toBeLessThan(5)
+    expect(green).toBeLessThan(5)
+    expect(blue).toBeGreaterThan(250)
+    expect(alpha).toBe(255)
+  })
+
   it('reads only the supplied producer scope and closes its lease when the turn expires', async () => {
     let active = true
     const close = vi.fn(async () => {})

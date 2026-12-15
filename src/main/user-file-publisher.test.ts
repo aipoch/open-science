@@ -1,7 +1,9 @@
+import { spawnSync } from 'node:child_process'
 import { constants } from 'node:fs'
 import {
   chmod,
   copyFile,
+  mkdir,
   mkdtemp,
   open,
   readFile,
@@ -292,3 +294,72 @@ it.each(['private-file', 'fallback-copy', 'fallback-file'] as const)(
     expect(await readFile(destination, 'utf8')).toBe('retry bytes')
   }
 )
+
+describe('abandoned save directories', () => {
+  // A process that has already exited yields a PID with no live owner.
+  const deadPid = (): number => spawnSync(process.execPath, ['-e', '']).pid!
+  const stage = async (name: string, files: string[] = ['report.txt']): Promise<string> => {
+    const path = join(root, name)
+    await mkdir(path, { mode: 0o700 })
+    for (const file of files) await writeFile(join(path, file), 'partial')
+    return path
+  }
+  const publish = (): Promise<void> =>
+    publishUserFile(join(root, 'report.txt'), (path) => writeFile(path, 'complete'))
+
+  it('names its private save directory after the owning host PID', async () => {
+    let temporaryPath = ''
+    await publishUserFile(join(root, 'report.txt'), async (path) => {
+      temporaryPath = path
+      await writeFile(path, 'complete')
+    })
+    const [directory, file] = temporaryPath.split(/[\\/]/).slice(-2)
+    expect(directory).toMatch(new RegExp(`^\\.open-science-save-${process.pid}-[A-Za-z0-9]{6}$`))
+    expect(file).toBe('report.txt')
+  })
+
+  it.runIf(process.platform !== 'win32')(
+    "removes only a dead host's private save directory beside the destination",
+    async () => {
+      const dead = deadPid()
+      await stage(`.open-science-save-${dead}-abc123`)
+      await stage(`.open-science-save-${dead}-empty1`, [])
+      const keep = [
+        await stage(`.open-science-save-${process.pid}-abc123`),
+        await stage(`.open-science-save-${process.ppid}-abc123`),
+        await stage('.open-science-save-Legacy'),
+        await stage(`.open-science-save-${dead}-many12`, ['a', 'b']),
+        await stage(`.open-science-save-${dead}-open12`)
+      ]
+      await chmod(keep[4], 0o755)
+      const nested = await stage(`.open-science-save-${dead}-dir123`, [])
+      await mkdir(join(nested, 'child'))
+      keep.push(nested)
+
+      await publish()
+
+      expect((await readdir(root)).sort()).toEqual(
+        ['report.txt', ...keep.map((path) => path.slice(root.length + 1))].sort()
+      )
+    }
+  )
+
+  it.runIf(process.platform !== 'win32')(
+    'leaves save directories alone in a destination other accounts can rename entries in',
+    async () => {
+      const abandoned = await stage(`.open-science-save-${deadPid()}-abc123`)
+      await chmod(root, 0o777)
+      await publish()
+      await expect(stat(abandoned)).resolves.toBeTruthy()
+    }
+  )
+
+  it.runIf(process.platform === 'win32')(
+    'leaves save directories alone where ownership cannot be verified',
+    async () => {
+      const abandoned = await stage(`.open-science-save-${deadPid()}-abc123`)
+      await publish()
+      await expect(stat(abandoned)).resolves.toBeTruthy()
+    }
+  )
+})

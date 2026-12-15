@@ -24,6 +24,7 @@ import { Button } from '@/components/ui/button'
 import { ScrollArea } from '@/components/ui/scroll-area'
 import { useRelativeTimeFormat } from '@/hooks/useDateTimeFormat'
 import { useNavigationStore } from '@/stores/navigation-store'
+import type { ComputeResourceTarget } from '@/stores/preview-workbench-contract'
 import { useSessionStore } from '@/stores/session-store'
 import { backgroundActivityStatusLabel } from './background-activity-presentation'
 import { NotebookResourcePanel } from './NotebookResourcePanel'
@@ -193,7 +194,15 @@ function jobTargetLabel(job: JobSummary, t: ReturnType<typeof useTranslation>['t
   return name === backend ? name : `${backend} · ${name}`
 }
 
-const ProjectComputeInbox = ({ isActive = true }: { isActive?: boolean }): React.JSX.Element => {
+const ProjectComputeInbox = ({
+  isActive = true,
+  resourceRequest,
+  onResourceRequestHandled
+}: {
+  isActive?: boolean
+  resourceRequest?: ComputeResourceTarget
+  onResourceRequestHandled?: (request: ComputeResourceTarget) => void
+}): React.JSX.Element => {
   const { t } = useTranslation()
   const formatRelativeTime = useRelativeTimeFormat()
   const isRemote = document.documentElement.getAttribute(WEB_CALLER_LOCATION_ATTRIBUTE) === 'remote'
@@ -562,6 +571,8 @@ const ProjectComputeInbox = ({ isActive = true }: { isActive?: boolean }): React
               isActive={isActive}
               projectId={projectId ?? undefined}
               sessionTitles={sessionTitles}
+              resourceRequest={resourceRequest}
+              onResourceRequestHandled={onResourceRequestHandled}
               openSession={(targetProjectId, sessionId) =>
                 openSession(targetProjectId, sessionId, 'user')
               }

@@ -5,6 +5,7 @@ import {
   type FilmAuthoringCheckpoint
 } from './authoring-correction.js'
 import type { VideoScene, VideoSpec } from './timeline.js'
+import type { ResearchVideoSessionSource } from './source.js'
 
 export const FILM_CLOSING_LINE = {
   caption: 'AIPOCH Open-Science — the AI research workbench for reproducible science.',
@@ -49,7 +50,7 @@ export function checkFilmScript(spec: VideoSpec): void {
   if (
     card.type !== 'end_card' ||
     card.at !== cue ||
-    outro.panels.slice(0, -1).some((p) => p.until !== cue)
+    outro.panels.slice(0, -1).some((p) => p.until !== cue && p.until !== cue + '-0.1')
   )
     throw new Error(
       `Use "${cue}" for the end_card at and for the preceding outro panels’ until, so the card starts with the closing voice line.`
@@ -82,7 +83,7 @@ function agentIntroductionIssue(narration: FilmNarration): string | undefined {
     for (const line of lines) {
       const first =
         /\b(?:an Open[- ]Science agent|(?:the )?Open[- ]Science agent|the agent)\b/i.exec(
-          line[track] ?? line.caption
+          line[track] || line.caption
         )
       if (first && /^an Open[- ]Science agent$/i.test(first[0])) break
       if (first || line === introduction)
@@ -121,11 +122,17 @@ export async function scoreFilmScript(
   spec: VideoSpec,
   write: (narration: FilmNarration, warnings: string[]) => Promise<string>,
   signal: AbortSignal,
-  checkpoint?: FilmAuthoringCheckpoint
+  checkpoint?: FilmAuthoringCheckpoint,
+  evidence?: { messages: ResearchVideoSessionSource['messages']; standard: string }
 ): Promise<{ score: number; findings: string[] } | undefined> {
   const narration = filmNarration(spec)
   const key =
-    'script-rubric-v1:' + createHash('sha256').update(JSON.stringify(narration)).digest('hex')
+    'script-rubric-v2:' +
+    createHash('sha256')
+      .update(JSON.stringify([FILM_SCRIPT_REVIEW_PROMPT, narration, evidence]))
+      .digest('hex')
+  // A completed advisory review may legitimately have no usable grade. Remember that outcome
+  // for this draft so continuing animation work cannot spend another model call on the same text.
   const parse = (raw: string): z.infer<typeof reviewSchema> | undefined => {
     try {
       return reviewSchema.safeParse(
@@ -137,6 +144,7 @@ export async function scoreFilmScript(
   }
   const saved = await checkpoint?.read(key)
   signal.throwIfAborted()
+  if (saved === 'unscored:incomplete' || saved === 'unscored:invalid-report') return undefined
   let report = saved === undefined ? undefined : parse(saved)
   if (!report) {
     let raw: string
@@ -144,13 +152,16 @@ export async function scoreFilmScript(
       raw = await write(narration, scriptWarnings(narration))
     } catch (error) {
       signal.throwIfAborted()
-      if (error instanceof ResearchFilmIncompleteError) return undefined
+      if (error instanceof ResearchFilmIncompleteError) {
+        await checkpoint?.save(key, 'unscored:incomplete')
+        return undefined
+      }
       throw error
     }
     signal.throwIfAborted()
     report = parse(raw)
+    await checkpoint?.save(key, report ? JSON.stringify(report) : 'unscored:invalid-report')
     if (!report) return undefined
-    await checkpoint?.save(key, raw)
   }
   const introduction = agentIntroductionIssue(narration)
   if (introduction) report.clean = [introduction, report.clean].filter(Boolean).join(' ')

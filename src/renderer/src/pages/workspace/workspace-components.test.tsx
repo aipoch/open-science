@@ -112,7 +112,9 @@ describe('workspace page component boundaries', () => {
 
     // Persistence is hoisted to the app-shell startup owner so sessions stay loaded across Home <-> Workspace navigation.
     expect(startupSource).toContain("from '@/lib/session-persistence/session-persistence'")
-    expect(startupSource).toContain('const sessions = useSessionPersistence()')
+    expect(startupSource).toContain(
+      'const sessions = useSessionPersistence(rollbackRecoveredWorkspacePrompt)'
+    )
     expect(hostSource).toContain('useApplicationStartup()')
     expect(hostSource).toContain('isSessionPersistenceReady={sessions.isReady}')
     expect(hostSource).toContain('<WorkspaceComputeRecoveryBridge enabled={sessions.isReady} />')
@@ -288,7 +290,6 @@ describe('workspace page component boundaries', () => {
 
     expect(workspacePanelLayoutSource).not.toContain('-my-[10px]')
     expect(workspacePanelLayoutSource).not.toContain('h-[calc(100%+20px)]')
-    expect(workspacePanelLayoutSource).toContain("'min-w-0 flex-1'")
     expect(sidebarSource).toContain('m-[0.7px]')
     expect(sidebarSource).not.toContain('m-px flex min-h-0')
     expect(sidebarSource).not.toContain('m-0.5 flex min-h-0')
@@ -459,7 +460,7 @@ describe('conversation message scroller integration', () => {
     expect(conversationPanelSource).toContain('composerContentClassName')
     expect(conversationPanelSource).toContain('mx-auto w-full max-w-4xl')
     expect(conversationPanelSource).toContain(
-      'px-2 pb-[max(env(safe-area-inset-bottom),0.5rem)] md:px-4 md:pb-[6px]'
+      'pb-[max(env(safe-area-inset-bottom),0.5rem)] md:pb-[6px]'
     )
     expect(conversationPanelSource).toContain('px-1 md:px-3')
     expect(workspaceMessageScrollerSource).toContain('bg-bg-10')

@@ -5,6 +5,7 @@ import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
 import { AcpNativeFollowUpWorkflow } from '../../../../main/acp/native-follow-up-workflow'
+import type { AcpSteerFollowUpResult } from '../../../../shared/acp'
 
 import type { ChatSession } from '@/stores/session-store'
 import {
@@ -134,7 +135,6 @@ const options = (
   promptInFlightSessionIds: activeSession.status === 'running' ? ['session-a'] : [],
   sendPreparationInFlightSessionIds: [],
   saveAsSkillInFlightSessionIds: [],
-  isSideChatOpen: vi.fn(() => false),
   composer: {
     setError: vi.fn(),
     restoreQueuedDraft: vi.fn(() => true),
@@ -2659,6 +2659,124 @@ describe('workspace message queue controller', () => {
 })
 
 describe('Send now with the native follow-up lifecycle', () => {
+  it.each([
+    ['open-science-agent', 'lost reply', true],
+    ['open-science-agent', 'explicit refusal', false],
+    ['claude-code', 'lost reply', false]
+  ] as const)(
+    'handles a %s renderer %s when the live run becomes idle',
+    async (agentFrameworkId, reply, holdsMessage) => {
+      let currentSession: ChatSession = { ...session('running'), agentFrameworkId }
+      const response = Promise.withResolvers<AcpSteerFollowUpResult>()
+      const steerFollowUp = vi.fn(() => response.promise)
+      const sendMessage = vi.fn(async () => ({ sessionId: 'session-a', messageId: 'sent' }))
+      const input = options(currentSession, {
+        getSession: () => currentSession,
+        runtime: { steerFollowUp, sendMessage, cancelRun: vi.fn() }
+      })
+      const hook = renderController(input)
+      mounted.push(hook)
+      const text = 'Use the corrected analysis.'
+      act(() =>
+        hook.result.current.lifecycle.enqueue({ ...admission(text), session: currentSession })
+      )
+      const id = hook.result.current.items[0].id
+      let sending!: Promise<void>
+      act(() => {
+        sending = hook.result.current.actions.sendNow(id)
+      })
+      expect(steerFollowUp).toHaveBeenCalledOnce()
+      currentSession = { ...currentSession, status: 'idle' }
+      hook.rerender({ ...input, activeSession: currentSession, promptInFlightSessionIds: [] })
+      await act(async () => {
+        if (reply === 'lost reply') response.reject(new Error('Web RPC response lost'))
+        else response.resolve({ injected: false, reason: 'prompt-required' })
+        await sending
+      })
+      if (holdsMessage) {
+        expect(hook.result.current.items).toMatchObject([
+          { id, text, phase: 'error', error: { kind: 'delivery-unconfirmed' } }
+        ])
+        await act(async () => hook.result.current.actions.sendNow(id))
+        expect(sendMessage).not.toHaveBeenCalled()
+      } else {
+        expect(sendMessage).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ text }))
+      }
+      expect(steerFollowUp).toHaveBeenCalledOnce()
+    }
+  )
+
+  it('keeps steering recoverable without retrying when the built-in agent consumed it and lost the reply', async () => {
+    let currentSession: ChatSession = {
+      ...session('running'),
+      agentFrameworkId: 'open-science-agent'
+    }
+    const consumed = Promise.withResolvers<unknown>()
+    const disconnected = Promise.withResolvers<void>()
+    const request = vi.fn(async (_method: string, params: unknown) => {
+      consumed.resolve(params)
+      await disconnected.promise
+      throw new Error('ACP connection closed before acknowledgement')
+    })
+    const publishUserMessage = vi.fn()
+    const workflow = new AcpNativeFollowUpWorkflow({
+      connection: () => ({ agent: { request } }) as never,
+      capabilities: () => ({ close: true, delete: true, resume: true, steering: true }),
+      frameworkId: () => 'open-science-agent',
+      openCodeUsageApi: () => undefined,
+      activeProviderSessionId: () => 'provider-1',
+      hasLivePrompt: () => currentSession.status === 'running',
+      hasPendingPermission: () => false,
+      livePrompt: () => ({ turnToken: 'turn-1', signal: new AbortController().signal }),
+      sessionCwd: () => '/workspace',
+      publishUserMessage
+    })
+    const sendMessage = vi.fn(async () => ({ sessionId: 'session-a', messageId: 'sent' }))
+    const input = options(currentSession, {
+      getSession: () => currentSession,
+      runtime: {
+        sendMessage,
+        cancelRun: vi.fn(),
+        steerFollowUp: (request) => workflow.steerFollowUp(request)
+      }
+    })
+    const hook = renderController(input)
+    mounted.push(hook)
+    const text = 'Exclude the calibration samples.'
+    act(() => hook.result.current.lifecycle.enqueue(admission(text)))
+    const id = hook.result.current.items[0].id
+    let sending!: Promise<void>
+    act(() => {
+      sending = hook.result.current.actions.sendNow(id)
+    })
+    expect(await consumed.promise).toMatchObject({ prompt: [{ type: 'text', text }] })
+    await act(async () => hook.result.current.actions.sendNow(id))
+    currentSession = { ...currentSession, status: 'idle' }
+    hook.rerender({ ...input, activeSession: currentSession, promptInFlightSessionIds: [] })
+    await act(async () => {
+      disconnected.resolve()
+      await sending
+    })
+    const unconfirmed = {
+      id,
+      text,
+      phase: 'error',
+      error: { kind: 'delivery-unconfirmed' }
+    }
+    expect(hook.result.current.items).toMatchObject([unconfirmed])
+    expect(hook.result.current.hasPendingWork).toBe(true)
+    act(() => hook.result.current.actions.edit(id))
+    await act(async () => hook.result.current.actions.sendNow(id))
+    expect(input.composer.restoreQueuedDraft).not.toHaveBeenCalled()
+    act(() => hook.result.current.actions.remove(id))
+    expect(hook.result.current.items).toEqual([])
+    act(() => hook.result.current.actions.undoRemove?.(id))
+    expect(hook.result.current.items).toMatchObject([unconfirmed])
+    expect(request).toHaveBeenCalledOnce()
+    expect(publishUserMessage).not.toHaveBeenCalled()
+    expect(sendMessage).not.toHaveBeenCalled()
+  })
+
   it('releases a stopped turn without waiting for preparation or sending the old payload twice', async () => {
     let currentSession = session('running')
     const turn = new AbortController()

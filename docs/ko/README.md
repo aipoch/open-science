@@ -53,23 +53,23 @@
 
 > 이 문서는 영어 `README.md`의 번역본입니다. 내용이 다르면 [영문 원본](../../README.md)을 기준으로 합니다.
 
-### 💡 AIPOCH Open-Science v1.4.1 업데이트
+### 💡 AIPOCH Open-Science v1.4.4 업데이트
 
-_2026년 12월 2일_
+_2026년 12월 14일_
 
-- **3D 연구 영상**: 완료된 대화 브랜치를 내레이션이 있는 3D 씬 영상으로 바꾸고, 전시 자산을 준비하는 새 작성 스킬이 추가되었습니다.
-- **브라우저에서 보는 연구 영상**: 로컬 웹 앱에서 세션 영상을 생성하고 내보내며, 페어링된 브라우저의 격리된 뷰어에서 재생할 수 있습니다.
-- **모든 세션의 워크벤치**: 새 아티팩트 탭이 세션이 만든 결과물을 턴별로 정리해 보여주고, 그리드 또는 목록 보기와 전체 다운로드를 제공합니다.
-- **미리 볼 수 있는 퀵 태스크**: 연구 퀵 태스크에 템플릿 프롬프트가 생겨, 마우스를 올려 미리 보고, 자리 표시자를 채우고, 보내기 전에 문구를 고칠 수 있습니다.
-- **Notebook을 확인하고 중지하기**: 로컬 Notebook 리소스가 프로젝트와 세션별로 묶이고 열기 및 중지 제어를 제공하며, 닫힌 세션은 한 번의 클릭으로 다시 열립니다.
+- **브라우저에서도 음성 입력**: 같은 컴퓨터의 브라우저에서 연 Open-Science에도 보내기 버튼 옆에 마이크가 생겼습니다. 녹음은 이 컴퓨터에서 인식되며 오디오는 이 컴퓨터 밖으로 나가지 않습니다.
+- **대화와 미리보기에 탭**: 대화나 미리보기를 한쪽 패널에서 다른 쪽 패널로 끌어올 수 있고, 여러 개를 동시에 열어 두며, 어느 쪽이든 접을 수 있습니다. 레이아웃은 프로젝트별로 기억됩니다.
+- **패키지에 폴더를 담기**: 대화를 패키지로 공유할 때 스킬, 커넥터, 스페셜리스트 폴더를 담을 수 있고, 가져온 첨부는 미리보기에서 바로 설치할 수 있습니다.
+- **CodeBuddy 로그인과 GPT-6.3 Astra**: 시작 화면에 **CodeBuddy** 카드가 추가되어 중국·국제 사이트 중에서 고를 수 있습니다. GPT-6.3 Astra가 OpenAI 모델 목록에 추가되었으며 컨텍스트는 1,050,000토큰입니다.
+- **대화 전체를 보여 주는 필름**: 연구 필름은 지금 보이는 대화에서 장면을 가져와 첫 메시지부터 재생하고, 근거 패널이 읽힐 공간을 남깁니다.
 
-[v1.4.1 전체 릴리스 노트 보기](https://github.com/aipoch/open-science/releases/tag/v1.4.1)
+[v1.4.4 전체 릴리스 노트 보기](https://github.com/aipoch/open-science/releases/tag/v1.4.4)
 
 <a id="share-your-research"></a>
 
 ## 함께 살펴볼 연구 기록과 영상으로 보는 연구 과정
 
-[`.science` 패키지](https://aipoch.com/docs/guides/research-packages/)에 공유할 대화 분기, 파일 버전, Notebook 기록과 검증 자료를 담습니다. 받는 사람은 자신의 프로젝트에 패키지를 가져와 읽기 전용 기록을 열고 그림이나 표에 사용된 입력 자료를 확인할 수 있습니다. 검증 기록은 보낸 쪽에서 수행한 확인을 보여 줍니다. 데스크톱 앱에서 포크하면 편집 가능한 사본이 만들어집니다.
+[`.science` 패키지](https://aipoch.com/docs/guides/research-packages/)에 공유할 대화 분기, 파일 버전, Notebook 기록과 검증 자료를 담습니다. 보충 파일도 추가할 수 있습니다. 받는 사람은 자신의 프로젝트에 패키지를 가져와 읽기 전용 기록을 열고 그림이나 표에 사용된 입력 자료를 확인할 수 있습니다. 검증 기록은 보낸 쪽에서 수행한 확인을 보여 줍니다. 데스크톱 앱에서 포크하면 편집 가능한 사본이 만들어집니다.
 
 같은 작업을 [연구 영상](https://aipoch.com/docs/guides/research-films/)으로 소개할 수 있습니다. 데스크톱 앱에서 완료된 대화 분기를 선택해 영상을 생성합니다. 설정한 모델이 세션 기록을 바탕으로 발표 내용을 구성하며, 영상에는 영어 내레이션이 포함됩니다. 영상을 검토한 뒤 HTML 플레이어를 내려받거나 MP4로 내보냅니다. 포함된 분기에 이미 생성된 영상이 있다면 그 플레이어를 `.science` 패키지에 담을 수도 있습니다.
 
@@ -147,7 +147,7 @@ Windows 재설치 시 연구 데이터는 유지됩니다. 완전히 초기화�
 
 | 작업        | 사용 방법                                                                                                                                           |
 | ----------- | --------------------------------------------------------------------------------------------------------------------------------------------------- |
-| 문헌 검토   | Zotero에서 참고문헌을 가져와 기준에 따라 논문을 선별하고 원문 PDF에서 결과를 확인합니다.                                                            |
+| 문헌 검토   | Zotero에서 참고문헌을 가져오거나 PubMed에서 직접 검색해 논문을 가져옵니다. 기준에 따라 논문을 선별하고 원문 PDF에서 결과를 확인합니다.              |
 | 데이터 분석 | Notebook에서 Python이나 R을 실행하고 출력된 그림과 표를 원본 파일과 함께 확인합니다.                                                                |
 | 결과 추적   | 출처 보기에서 파일 버전의 입력, 코드, 실행 이력을 확인합니다. 절차와 입력, 실행 환경이 갖춰지면 다시 실행할 수 있습니다.                            |
 | 결과 인계   | [`.science` 패키지](#share-your-research)를 공유해 다른 사람이 결과에 이른 단계와 파일 버전을 확인하도록 합니다.                                    |
@@ -167,6 +167,7 @@ AIPOCH는 논문 찾기부터 논문 내용에 대한 답변, 연구 계획 실�
 | 인용을 포함한 답변 종합하기 | ScholarQA-CS2                             | ScholarQA-CS2 검증 100문항에서 deepseek-v4-flash로 **종합 품질 점수 0.9289/1**을 기록했습니다. 공식 테스트 참고 결과는 다른 문항을 사용합니다.         |
 | 연구 워크플로 실행하기      | ASI-Bench                                 | 동일 모델을 사용한 로컬 ASI-Bench 평가에서 B4 점수는 Open-Science **59.46**, Codex **55.45**였습니다. B2 점수는 거의 같았습니다(**56.11**, **56.09**). |
 | ML·NLP 실험 재현하기        | AstaBench SUPER-Expert                    | DeepSeek Flash/Max로 45개 과제를 로컬 평가해 output_match/mean **46.30%**를 기록했습니다.                                                              |
+| 과학 소프트웨어 수정        | SWE-bench Science, 119개 과제             | GPT-6 Astra를 사용한 로컬 평가에서 **119개 중 62개** 통과(**52.10%**).                                                                                 |
 | 과학 연구 과제 수행         | TB-Science 0.1                            | 70개 과제에서 GPT-6 Astra/max: 로컬 실행 210회 중 **145회 통과**(**69.05%**). 공식 순위가 아니며 개별 실행 기록은 공개되지 않았습니다.                 |
 | 생의학 데이터 분석하기      | BiomniBench-DA                            | BiomniBench-DA Public 50에서 두 평가 모델의 점수는 **81.04**, **77.06**이었으며 동일 가중치 평균은 **79.05**였습니다.                                  |
 | 발표된 결과 재현            | CORE-Bench-Hard                           | CORE-Bench-Hard — 로컬 평가에서 테스트 과제 37개 중 36개 정답(97.30%). 최종 집계에는 재시험이 포함됩니다.                                              |
@@ -176,9 +177,9 @@ AIPOCH는 논문 찾기부터 논문 내용에 대한 답변, 연구 계획 실�
 <details>
 <summary>평가 범위 및 보고서</summary>
 
-**평가 범위:** 보고서는 명시된 모델과 데이터 분할을 사용한 2026년 8월부터 11월까지의 로컬·내부 실행을 다루며, 현재 릴리스를 위해 다시 실행한 결과가 아닙니다. 참고 점수는 과거 스냅샷으로 실시간 셜위가 아닙니다. 서로 다른 벤치마크 계열의 점수는 직접 비교할 수 없으며 수치 차이가 통계적 유의성을 입증하지 않습니다.
+**평가 범위:** 보고서는 명시된 모델과 데이터 분할을 사용한 2026년 8월부터 12월까지의 로컬·내부 실행을 다루며, 현재 릴리스를 위해 다시 실행한 결과가 아닙니다. 참고 점수는 과거 스냅샷으로 실시간 셜위가 아닙니다. 서로 다른 벤치마크 계열의 점수는 직접 비교할 수 없으며 수치 차이가 통계적 유의성을 입증하지 않습니다.
 
-자세한 평가 내용은 [AstaBench 및 ASI-Bench 보고서](https://aipoch.com/benchmark/open-science), [BiomniBench-DA 보고서](https://aipoch.com/blog/open-science-biomnibench-da), [TB-Science 0.1 로컬 결과](https://aipoch.com/blog/aipoch-open-science-terminal-bench-science-local-result)를 참고하세요. [SUPER-Expert 로컬 결과](https://aipoch.com/blog/aipoch-open-science-astabench-super-expert-local-result)도 참고하세요.
+자세한 평가 내용은 [AstaBench 및 ASI-Bench 보고서](https://aipoch.com/benchmark/open-science), [BiomniBench-DA 보고서](https://aipoch.com/blog/open-science-biomnibench-da), [TB-Science 0.1 로컬 결과](https://aipoch.com/blog/aipoch-open-science-terminal-bench-science-local-result)를 참고하세요. [SUPER-Expert 로컬 결과](https://aipoch.com/blog/aipoch-open-science-astabench-super-expert-local-result)도 참고하세요. [SWE-bench Science 로컬 결과](https://aipoch.com/blog/aipoch-open-science-swe-bench-science-local-result)도 참고하세요.
 
 [CORE-Bench-Hard · 재현성 평가 보고서](https://aipoch.com/blog/aipoch-open-science-core-bench-hard)
 

@@ -103,7 +103,7 @@ export async function runCodeBuddyAuth(
   executable: string,
   storageRoot: string,
   site: CodeBuddySite,
-  action: Exclude<CodeBuddyAccountRequest['action'], 'cancel'>,
+  action: Exclude<CodeBuddyAccountRequest['action'], 'cancel' | 'activate'>,
   cancel?: AbortSignal,
   mode: CodeBuddyAuthMode = 'isolated'
 ): Promise<AccountSnapshot> {

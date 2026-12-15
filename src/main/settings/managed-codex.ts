@@ -1,5 +1,10 @@
 import { patchCodexAcpAuthenticationStatusSource } from './codex-authentication-status'
 import { nodeRuntimeEnvironment } from '../node-process-host'
+import {
+  LEGACY_TEMPORARY_MAX_AGE_MS,
+  createOwnedTemporaryDirectory,
+  sweepOwnedTemporaryDirectories
+} from '../owned-temporary-directory'
 import { randomUUID } from 'node:crypto'
 import { spawn, type ChildProcess } from 'node:child_process'
 import { createReadStream, type Dirent } from 'node:fs'
@@ -7,7 +12,6 @@ import {
   chmod,
   cp,
   mkdir,
-  mkdtemp,
   open,
   readFile,
   readdir,
@@ -863,29 +867,29 @@ const patchCodexAcpReviewerMcpSource = (source: string): string => {
 
 const CODEX_ACP_PROMPT_FAILURE_SOURCE =
   '    return createAgentTextMessageChunk(`${params.error.message}\n\n`);'
-const CODEX_ACP_PROMPT_FAILURE_REPLACEMENT = [
+const CODEX_ACP_PROMPT_FAILURE_GUARD = [
   '    if (!this.failure) {',
   '      this.failure = RequestError.internalError(',
   '        this.createTurnErrorData(params.error), params.error.message',
   '      );',
-  '    }',
-  CODEX_ACP_PROMPT_FAILURE_SOURCE
+  '    }'
 ].join('\n')
 
-// 1.6.2 records only auth/quota failures for clients without the AIR extension. Other terminal
-// errors become assistant prose followed by end_turn. Preserve the existing RequestError boundary
-// after the upstream current-turn/retry guards, without interpreting assistant text in the app.
+// Keep the failure on the rejected prompt. Retry and unrelated-turn notifications
+// have already been routed before this point in the pinned 1.6.2 handler.
 export const patchCodexAcpPromptFailureSource = (source: string): string => {
-  if (source.includes(CODEX_ACP_PROMPT_FAILURE_REPLACEMENT)) return source
-  const matches = source.split(CODEX_ACP_PROMPT_FAILURE_SOURCE).length - 1
-  if (matches === 1) {
-    return source.replace(CODEX_ACP_PROMPT_FAILURE_SOURCE, CODEX_ACP_PROMPT_FAILURE_REPLACEMENT)
-  }
-  if (matches > 1 || source.includes('createErrorEvent(params)')) {
+  if (!source.includes('createErrorEvent(params)')) return source
+  const replacement = CODEX_ACP_PROMPT_FAILURE_GUARD + '\n    return null;'
+  const previous = CODEX_ACP_PROMPT_FAILURE_GUARD + '\n' + CODEX_ACP_PROMPT_FAILURE_SOURCE
+  try {
+    return replaceAdapterFragment(
+      source,
+      source.includes(previous) ? previous : CODEX_ACP_PROMPT_FAILURE_SOURCE,
+      replacement
+    )
+  } catch {
     throw new Error('Pinned Codex ACP prompt-failure patch no longer matches the adapter bundle')
   }
-  // Small installation fixtures omit the error handler, like the usage-patch fixtures above.
-  return source
 }
 
 // The pinned adapter waits only for a successful compaction item. Capture the native turn as
@@ -1015,7 +1019,60 @@ ${spawnEnd}`
       ? RequestError.authRequired(data, error.message)
       : RequestError.internalError(data, error.message);
   }`
+  // Codex may put the HTTP status in its message instead of codexErrorInfo.
+  // Normalize at the native boundary, before the adapter can emit that message as chat text.
+  const normalize401 = `  openScienceProvider401(error) {
+    if (!error) return error;
+    const status = this.getHttpStatusCode(error.codexErrorInfo);
+    let formatted401 = typeof error.message === "string" &&
+      error.message.startsWith("unexpected status 401 Unauthorized:") &&
+      error.message.endsWith("auth error code: invalid_api_key");
+    if (status == null && typeof error.message === "string" && error.message.startsWith("{")) {
+      try {
+        const body = JSON.parse(error.message);
+        formatted401 = body?.status === 401 && body.error?.code === "invalid_api_key";
+      } catch {
+        return error;
+      }
+    }
+    if (status !== 401 && !(status == null && formatted401)) return error;
+    return { ...error, message: "Authentication required", additionalDetails: null,
+      codexErrorInfo: { httpConnectionFailed: { httpStatusCode: 401 } } };
+  }`
+  // The active non-AIR error path used to echo its diagnostic, including in
+  // previously normalized installations. Match the complete pinned tail for each revision.
+  const quotaFailure = `    if (error62 === "usageLimitExceeded") {
+      this.failure = RequestError.internalError(
+        this.createTurnErrorData(params.error)
+      );
+    }`
+  const previous401 = `    if (this.getHttpStatusCode(error62) === 401) {
+      this.failure = this.openScienceTurnFailure(params.error);
+      return null;
+    }
+`
+  const recordFailure = '    this.failure ??= this.openScienceTurnFailure(params.error);'
+  const previousMark =
+    '    if (this.failure !== null) {\n      failuresShownAsMessages.add(this.failure);\n    }'
+  const previousEcho =
+    '    return createAgentTextMessageChunk(`${readableServiceErrorMessage(params.error.message)}\n\n`);'
+  const oldTail = [
+    (source.includes(previous401) ? previous401 : '') + quotaFailure,
+    ...(source.includes(recordFailure + '\n' + previousMark) ? [recordFailure] : []),
+    previousMark,
+    source.includes(previousMark + '\n    return null;') ? '    return null;' : previousEcho
+  ].join('\n')
   const fragments = [
+    [
+      '  async createErrorEvent(params) {',
+      `${normalize401}
+  async createErrorEvent(params) {
+    params = { ...params, error: this.openScienceProvider401(params.error) };`
+    ],
+    [
+      '  async handleFailedTurn(turn) {',
+      '  async handleFailedTurn(turn) {\n    if (turn.error) turn = { ...turn, error: this.openScienceProvider401(turn.error) };'
+    ],
     [
       startup,
       `${startup}
@@ -1118,9 +1175,12 @@ ${quota}`
       }
     }`
     ],
+    [oldTail, [quotaFailure, recordFailure, '    return null;'].join('\n')],
+    // All native turn failures leave this handler here, including completion-only
+    // and AIR authentication failures. v2 already reports them in its idle state.
     [
-      '    if (this.failure !== null) {\n      failuresShownAsMessages.add(this.failure);',
-      '    this.failure ??= this.openScienceTurnFailure(params.error);\n    if (this.failure !== null) {\n      failuresShownAsMessages.add(this.failure);'
+      '  getFailure() {\n    return this.failure;',
+      '  getFailure() {\n    if (this.failure) failuresShownAsMessages.add(this.failure);\n    return this.failure;'
     ],
     ['  createTurnErrorData(error62) {', `${errorFactory}\n  createTurnErrorData(error62) {`]
   ] as const
@@ -1821,7 +1881,7 @@ const installManagedCodexFiles = async (
   let lastError = 'no registries configured'
 
   for (const registry of registries) {
-    const scratch = await mkdtemp(join(dataRoot, '.codex-install-'))
+    const scratch = await createOwnedTemporaryDirectory(dataRoot, MANAGED_CODEX_INSTALL_PREFIX)
     const stagedRoot = join(scratch, 'runtime')
     const adapterTgz = join(scratch, 'adapter.tgz')
     const codexTgz = join(scratch, 'codex.tgz')
@@ -1979,6 +2039,18 @@ const installManagedCodexFiles = async (
 
   return { result: { installId, ok: false, error: lastError } }
 }
+
+const MANAGED_CODEX_INSTALL_PREFIX = '.codex-install-'
+
+// Install scratch is `<dataRoot>/.codex-install-<pid>-XXXXXX`; its runtime is renamed out before
+// use, so nothing outside the installing process ever reads it. Startup reaps scratch whose owner
+// is gone; the current process and any live owner keep theirs. `codex-managed.backup-*` is NOT
+// swept: a crash between the two renames in replaceDirectory leaves it as the only copy of the
+// previous install, and failed restores retain it for manual recovery (uninstall removes it).
+export const sweepAbandonedManagedCodexInstalls = (dataRoot: string): Promise<string[]> =>
+  sweepOwnedTemporaryDirectories(dataRoot, [MANAGED_CODEX_INSTALL_PREFIX], {
+    legacyMaxAgeMs: LEGACY_TEMPORARY_MAX_AGE_MS
+  })
 
 // Backups are always directories named `codex-managed.backup-<uuid>` (see replaceDirectory) —
 // match that exact shape so uninstall never deletes look-alike entries sharing the prefix.

@@ -19,6 +19,7 @@ import type { TFunction } from 'i18next'
 import { useTranslation } from 'react-i18next'
 
 import { cn } from '@/lib/utils'
+import { ErrorNotice } from '@/components/error-notice'
 import { InlineNotice } from '@/components/ui/inline-notice'
 import { Button } from '@/components/ui/button'
 
@@ -101,10 +102,42 @@ const queueAnnouncementText = (t: TFunction, announcement: string): string => {
   if (announcement === MESSAGE_QUEUE_ANNOUNCEMENTS.steering) {
     return t('Sending the queued message into the current run.')
   }
+  if (announcement === MESSAGE_QUEUE_ANNOUNCEMENTS.deliveryUnconfirmed) {
+    return t('Could not confirm delivery. Check the conversation before sending again.')
+  }
   if (announcement === MESSAGE_QUEUE_ANNOUNCEMENTS.deferredUntilIdle) {
     return t('Queued message will send after the current run finishes.')
   }
   return ''
+}
+
+const UnconfirmedDeliveryNotice = ({ text }: { text: string }): React.JSX.Element => {
+  const { t } = useTranslation()
+  const [copyStatus, setCopyStatus] = useState<'copied' | 'failed'>()
+  const copy = async (): Promise<void> => {
+    try {
+      await navigator.clipboard.writeText(text)
+      setCopyStatus('copied')
+    } catch {
+      setCopyStatus('failed')
+    }
+  }
+  return (
+    <ErrorNotice
+      inline
+      data-queue-error
+      description={t('Could not confirm delivery. Check the conversation before sending again.')}
+      primaryButton={{ label: t('Copy message'), onClick: () => void copy() }}
+    >
+      <p role="status">
+        {copyStatus === 'copied'
+          ? t('Copied')
+          : copyStatus === 'failed'
+            ? t('Could not copy details. Select the text and copy it manually.')
+            : null}
+      </p>
+    </ErrorNotice>
+  )
 }
 
 const ComposerMessageQueueTrigger = ({
@@ -261,7 +294,11 @@ const ComposerMessageQueueContent = ({
         <section className="border-b border-border-200" aria-label={t('Message queue')}>
           <ol ref={listRef} id="composer-message-queue-list" className="max-h-36 overflow-y-auto">
             {items.map((item, index) => {
-              const failure = item.error && describeQueueError(t, item.error, item.messageAppended)
+              const unconfirmed = item.error?.kind === 'delivery-unconfirmed'
+              const failure =
+                !unconfirmed &&
+                item.error &&
+                describeQueueError(t, item.error, item.messageAppended)
               const busy = item.phase === 'interrupting' || item.phase === 'sending'
               const preview = item.text.trim() || t('Attachment message')
               const draggedIndex = items.findIndex((candidate) => candidate.id === draggedId)
@@ -339,7 +376,15 @@ const ComposerMessageQueueContent = ({
                   ) : null}
 
                   <div className="min-w-0 overflow-hidden px-1">
-                    <p className="truncate text-[13px] leading-5 text-text-000" title={preview}>
+                    <p
+                      className={cn(
+                        'text-[13px] leading-5 text-text-000',
+                        unconfirmed
+                          ? 'select-text whitespace-pre-wrap [overflow-wrap:anywhere]'
+                          : 'truncate'
+                      )}
+                      title={preview}
+                    >
                       {preview}
                     </p>
                     {item.attachmentCount > 0 ? (
@@ -347,7 +392,9 @@ const ComposerMessageQueueContent = ({
                         {t('Attachments: {{count}}', { count: item.attachmentCount })}
                       </p>
                     ) : null}
-                    {failure ? (
+                    {unconfirmed ? (
+                      <UnconfirmedDeliveryNotice text={item.text} />
+                    ) : failure ? (
                       <div className="text-[11px] leading-4 text-status-warning-foreground dark:text-status-warning-dark-foreground">
                         {failure.detail ? (
                           <details>
@@ -377,7 +424,7 @@ const ComposerMessageQueueContent = ({
                     <button
                       type="button"
                       className={cn(queueActionClassName, 'gap-1 whitespace-nowrap')}
-                      disabled={busy}
+                      disabled={busy || unconfirmed}
                       aria-busy={busy || undefined}
                       aria-label={
                         item.phase === 'interrupting'
@@ -407,7 +454,7 @@ const ComposerMessageQueueContent = ({
                     <button
                       type="button"
                       className={cn(queueActionClassName, 'w-7 px-0')}
-                      disabled={busy}
+                      disabled={busy || unconfirmed}
                       aria-label={t('Edit queued message {{index}}', { index: index + 1 })}
                       title={t('Edit queued message')}
                       onClick={() => actions.edit(item.id)}

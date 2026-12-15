@@ -32,6 +32,8 @@ export type CompactionOutcome =
   | Readonly<{ status: 'within-budget' | 'uncompactable' | 'not-smaller' | 'stale' }>
   | Readonly<{ status: 'committed'; tokens: number; fitsBudget: boolean }>
 
+export type CompactionAssessment = Readonly<{ smaller: boolean; fitsBudget: boolean }>
+
 export type CompactionOptions = Readonly<{
   snapshot: ContextSnapshot
   summaryId: string
@@ -43,8 +45,17 @@ export type CompactionOptions = Readonly<{
   signal: AbortSignal
   /** Price the complete request, including trusted instructions, schemas and summary framing. */
   measure: (items: readonly ContextItem[]) => number
-  /** No business tools. Return untrusted summary text, never authority or permissions. */
-  summarize: (source: readonly ContextItem[], signal: AbortSignal) => Promise<string>
+  /** Optional model-facing price of the replacement. Boundaries and savings use the original items. */
+  measureProjected?: (
+    items: readonly ContextItem[],
+    signal: AbortSignal
+  ) => number | Promise<number>
+  /** No business tools. Assess replacing this exact prefix with a candidate before committing it. */
+  summarize: (
+    source: readonly ContextItem[],
+    signal: AbortSignal,
+    assess: (text: string) => Promise<CompactionAssessment>
+  ) => Promise<string>
   /** Atomic scope/revision/cancellation check + durable commit. False means no write. */
   commit: (proposal: CompactionProposal, signal: AbortSignal) => Promise<boolean>
 }>
@@ -141,14 +152,43 @@ export async function compactContext(options: CompactionOptions): Promise<Compac
       : expected.items.slice(userStart, Math.min(boundary, latestUser + 1))
   )
   const source = Object.freeze(expected.items.slice(0, boundary))
+  const recent = expected.items.slice(boundary)
+  const priceReplacement = (
+    text: string
+  ): Pick<CompactionProposal, 'replacement' | 'items' | 'afterTokens'> => {
+    const replacement: ContextItem = Object.freeze({ id: summaryId, kind: 'summary', text })
+    const items = Object.freeze([replacement, ...preserved, ...recent])
+    return { replacement, items, afterTokens: price(items) }
+  }
+  const projectedPrices = new Map<string, number>()
+  const priceProjected = async (
+    text: string,
+    candidate: ReturnType<typeof priceReplacement>
+  ): Promise<number> => {
+    if (!options.measureProjected) return candidate.afterTokens
+    const cached = projectedPrices.get(text)
+    if (cached !== undefined) return cached
+    signal.throwIfAborted()
+    const tokens = await options.measureProjected(candidate.items, signal)
+    integer(tokens, 0)
+    projectedPrices.set(text, tokens)
+    return tokens
+  }
   signal.throwIfAborted()
-  const text = await summarize(source, signal)
+  const text = await summarize(source, signal, async (text) => {
+    const candidate = priceReplacement(text)
+    const smaller = candidate.afterTokens < beforeTokens
+    return {
+      smaller,
+      fitsBudget: smaller && (await priceProjected(text, candidate)) <= inputBudget
+    }
+  })
   signal.throwIfAborted()
   if (typeof text !== 'string' || !text.trim()) throw new Error('Empty summary')
-  const replacement: ContextItem = Object.freeze({ id: summaryId, kind: 'summary', text })
-  const items = Object.freeze([replacement, ...preserved, ...expected.items.slice(boundary)])
-  const afterTokens = price(items)
+  const candidate = priceReplacement(text)
+  const { replacement, items, afterTokens } = candidate
   if (afterTokens >= beforeTokens) return { status: 'not-smaller' }
+  const tokens = await priceProjected(text, candidate)
   const proposal: CompactionProposal = Object.freeze({
     expected,
     sourceIds: Object.freeze(source.map((item) => item.id)),
@@ -161,5 +201,5 @@ export async function compactContext(options: CompactionOptions): Promise<Compac
   signal.throwIfAborted()
   // No post-commit abort check: an acknowledged durable write must never be reported as rolled back.
   if (!(await commit(proposal, signal))) return { status: 'stale' }
-  return { status: 'committed', tokens: afterTokens, fitsBudget: afterTokens <= inputBudget }
+  return { status: 'committed', tokens, fitsBudget: tokens <= inputBudget }
 }

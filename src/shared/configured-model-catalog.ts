@@ -13,7 +13,8 @@ import {
 } from '@aipoch/providers'
 import { isModelStreamingCompatible } from './agent-framework-id'
 import { isModelBridgeSupported } from './provider-bridge-policy'
-import { labModelLabel, readLabModelCapabilities } from './lab'
+import { TEAM_PROVIDER_TYPE, teamModelLabel, readTeamModelCapabilities } from './team'
+import { resolveProviderEffectiveModel } from './provider-reasoning-effort'
 import { resolveReasoningEffortProfile } from './reasoning-effort'
 
 import {
@@ -103,9 +104,9 @@ export const buildConfiguredModelInventory = (
       return true
     }
     if (isXaiSubscriptionProvider(provider.type)) return isVendorModelMultimodal('xai', model)
-    if (provider.type === 'lab') {
+    if (provider.type === TEAM_PROVIDER_TYPE) {
       return (
-        readLabModelCapabilities(provider.modelCapabilities?.[model])?.inputModalities.includes(
+        readTeamModelCapabilities(provider.modelCapabilities?.[model])?.inputModalities.includes(
           'image'
         ) ?? false
       )
@@ -172,8 +173,8 @@ export const buildConfiguredModelInventory = (
           ...(provider.localPresetId ? { localPresetId: provider.localPresetId } : {}),
           model,
           label:
-            provider.type === 'lab'
-              ? labModelLabel(model)
+            provider.type === TEAM_PROVIDER_TYPE
+              ? teamModelLabel(model)
               : (provider.manualModels?.find(({ id }) => id === model)?.displayName ??
                 provider.localModels?.find(({ id }) => id === model)?.displayName ??
                 (provider.localModels ? metadata?.name : undefined) ??
@@ -190,9 +191,11 @@ export const buildConfiguredModelInventory = (
           .filter(isCatalogModelAvailable)
           .map((metadata) => entry(metadata.id, metadata))
       }
-      // Lab providers and saved local model lists with zero entries expose no selectable models.
+      // Team providers and saved local model lists with zero entries expose no selectable models.
       const models =
-        provider.type === 'lab' || provider.localModels !== undefined || provider.models.length > 0
+        provider.type === TEAM_PROVIDER_TYPE ||
+        provider.localModels !== undefined ||
+        provider.models.length > 0
           ? provider.models
           : [provider.model ?? '']
       return models.map((model) => entry(model, localModelMetadata(provider, model)))
@@ -256,4 +259,38 @@ export const buildConfiguredModelCatalog = (
       })
     ]
   })
+}
+
+// Resolves the effective model for an active provider against the active framework's catalog.
+// Matches provider-runtime-projection: stale pinned models return undefined instead of silently
+// falling back, and Team providers without a saved or requested default pick the first model
+// compatible with the active framework rather than any non-empty-protocol model.
+export const resolveEffectiveCatalogModel = (
+  provider: ProviderView | undefined,
+  requestedModel: string | undefined,
+  catalog: readonly ConfiguredModelCatalogEntry[]
+): string | undefined => {
+  if (!provider) return undefined
+  const availableModels = provider.models ?? []
+  const pinned = requestedModel ?? provider.model
+  if (
+    (provider.modelCatalog && pinned && !availableModels.includes(pinned)) ||
+    (provider.type === 'custom' && provider.localModels?.length === 0) ||
+    (provider.type === TEAM_PROVIDER_TYPE && availableModels.length === 0)
+  ) {
+    return undefined
+  }
+  if (requestedModel && availableModels.length > 0 && !availableModels.includes(requestedModel)) {
+    return undefined
+  }
+  if (provider.type === TEAM_PROVIDER_TYPE) {
+    if (requestedModel) return requestedModel
+    if (provider.model) {
+      return availableModels.includes(provider.model) ? provider.model : undefined
+    }
+    return catalog.find(
+      (entry) => entry.providerId === provider.id && entry.selectable && entry.model
+    )?.model
+  }
+  return resolveProviderEffectiveModel(provider, requestedModel)
 }

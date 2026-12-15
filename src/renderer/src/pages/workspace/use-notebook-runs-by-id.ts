@@ -9,13 +9,27 @@ import { resolveProjectId } from '../../../../shared/project-scope'
 
 type NotebookRunSnapshot = {
   scopeKey?: string
+  recentRunIds: ReadonlySet<string>
   retries: ReadonlyMap<string, () => void>
   runsById: ReadonlyMap<string, NotebookRunRecord>
+  hydratingRunIds: ReadonlySet<string>
+  hydrationRequestKey?: string
 }
 
+type NotebookRunResult = Omit<
+  NotebookRunSnapshot,
+  'recentRunIds' | 'hydratingRunIds' | 'hydrationRequestKey'
+> & {
+  isHydratingRequestedRuns: boolean
+}
+
+const EMPTY_RUN_IDS: ReadonlySet<string> = new Set()
 const EMPTY_RUNS_BY_ID: ReadonlyMap<string, NotebookRunRecord> = new Map()
 const EMPTY_RETRIES: ReadonlyMap<string, () => void> = new Map()
 const MAX_HISTORICAL_RUN_CACHE = 20
+
+const isInFlightRunStatus = (status: NotebookRunRecord['status']): boolean =>
+  status === 'queued' || status === 'running'
 
 type NotebookRunCache = {
   scopeKey?: string
@@ -23,6 +37,14 @@ type NotebookRunCache = {
   historicalRunsById: Map<string, NotebookRunRecord>
   failedRunIds: Set<string>
   protectedRunIds: ReadonlySet<string>
+  hydratingRunIds: Set<string>
+  hydrationRequestKey?: string
+}
+
+const needsHistoricalHydration = (cache: NotebookRunCache, runId: string): boolean => {
+  if (cache.recentRunsById.has(runId)) return false
+  const historical = cache.historicalRunsById.get(runId)
+  return !historical || isInFlightRunStatus(historical.status)
 }
 
 const trimHistoricalRuns = (
@@ -41,10 +63,12 @@ const useNotebookRunsById = (
   reference: NotebookSessionReference | undefined,
   referencedRunIds: readonly string[] = [],
   loadRecentRuns = true
-): NotebookRunSnapshot => {
+): NotebookRunResult => {
   const [snapshot, setSnapshot] = useState<NotebookRunSnapshot>({
+    recentRunIds: EMPTY_RUN_IDS,
     retries: EMPTY_RETRIES,
-    runsById: EMPTY_RUNS_BY_ID
+    runsById: EMPTY_RUNS_BY_ID,
+    hydratingRunIds: EMPTY_RUN_IDS
   })
   const [historicalRevision, setHistoricalRevision] = useState(0)
   const sessionId = reference?.sessionId
@@ -55,11 +79,15 @@ const useNotebookRunsById = (
       ? JSON.stringify([projectId, sessionId, workspaceCwd])
       : undefined
   const referencedRunIdsKey = JSON.stringify([...new Set(referencedRunIds)].sort())
+  const hydrationRequestKey = scopeKey
+    ? `${scopeKey}|${historicalRevision}|${referencedRunIdsKey}`
+    : undefined
   const cacheRef = useRef<NotebookRunCache>({
     recentRunsById: new Map(),
     historicalRunsById: new Map(),
     failedRunIds: new Set(),
-    protectedRunIds: new Set()
+    protectedRunIds: new Set(),
+    hydratingRunIds: new Set()
   })
 
   const retry = useCallback(() => setHistoricalRevision((revision) => revision + 1), [])
@@ -68,8 +96,11 @@ const useNotebookRunsById = (
       if (cacheRef.current !== cache || !cache.scopeKey) return
       setSnapshot({
         scopeKey: cache.scopeKey,
+        recentRunIds: new Set(cache.recentRunsById.keys()),
         retries: new Map([...cache.failedRunIds].map((id) => [id, retry])),
-        runsById: new Map([...cache.historicalRunsById, ...cache.recentRunsById])
+        runsById: new Map([...cache.historicalRunsById, ...cache.recentRunsById]),
+        hydratingRunIds: new Set(cache.hydratingRunIds),
+        hydrationRequestKey: cache.hydrationRequestKey
       })
     },
     [retry]
@@ -81,7 +112,8 @@ const useNotebookRunsById = (
         recentRunsById: new Map(),
         historicalRunsById: new Map(),
         failedRunIds: new Set(),
-        protectedRunIds: new Set()
+        protectedRunIds: new Set(),
+        hydratingRunIds: new Set()
       }
       return undefined
     }
@@ -91,7 +123,8 @@ const useNotebookRunsById = (
       recentRunsById: new Map(),
       historicalRunsById: new Map(),
       failedRunIds: new Set(),
-      protectedRunIds: new Set()
+      protectedRunIds: new Set(),
+      hydratingRunIds: new Set()
     }
     cacheRef.current = cache
     let active = true
@@ -163,11 +196,10 @@ const useNotebookRunsById = (
     cache.protectedRunIds = protectedRunIds
     trimHistoricalRuns(cache, protectedRunIds)
     publish(cache)
-    const missingRunIds = requestedRunIds.filter((runId) => {
-      if (cache.recentRunsById.has(runId)) return false
-      const historical = cache.historicalRunsById.get(runId)
-      return !historical || historical.status === 'queued' || historical.status === 'running'
-    })
+    const missingRunIds = requestedRunIds.filter((runId) => needsHistoricalHydration(cache, runId))
+    cache.hydrationRequestKey = hydrationRequestKey
+    cache.hydratingRunIds = new Set(missingRunIds)
+    publish(cache)
     if (missingRunIds.length === 0) return undefined
 
     let active = true
@@ -189,7 +221,10 @@ const useNotebookRunsById = (
           if (!active || cacheRef.current !== cache) return
           const batchIds = new Set(batch)
           const found = new Set(targetedState.runs.map((run) => run.runId))
-          for (const id of batch) if (!found.has(id)) cache.failedRunIds.add(id)
+          for (const id of batch) {
+            cache.hydratingRunIds.delete(id)
+            if (!found.has(id)) cache.failedRunIds.add(id)
+          }
           for (const run of targetedState.runs) {
             if (!batchIds.has(run.runId)) continue
             cache.historicalRunsById.delete(run.runId)
@@ -198,8 +233,11 @@ const useNotebookRunsById = (
           trimHistoricalRuns(cache, cache.protectedRunIds)
           publish(cache)
         } catch (error) {
-          if (!active) return
-          for (const id of batch) cache.failedRunIds.add(id)
+          if (!active || cacheRef.current !== cache) return
+          for (const id of batch) {
+            cache.hydratingRunIds.delete(id)
+            cache.failedRunIds.add(id)
+          }
           publish(cache)
           console.warn('Notebook historical run hydration failed', error)
         }
@@ -212,6 +250,7 @@ const useNotebookRunsById = (
     }
   }, [
     historicalRevision,
+    hydrationRequestKey,
     loadRecentRuns,
     projectId,
     publish,
@@ -221,9 +260,33 @@ const useNotebookRunsById = (
     workspaceCwd
   ])
 
-  return snapshot.scopeKey === scopeKey
-    ? snapshot
-    : { runsById: EMPTY_RUNS_BY_ID, retries: EMPTY_RETRIES }
+  const activeSnapshot =
+    snapshot.scopeKey === scopeKey
+      ? snapshot
+      : {
+          recentRunIds: EMPTY_RUN_IDS,
+          retries: EMPTY_RETRIES,
+          runsById: EMPTY_RUNS_BY_ID,
+          hydratingRunIds: EMPTY_RUN_IDS,
+          hydrationRequestKey: undefined
+        }
+  const canHydrate = Boolean(scopeKey && typeof window.api?.notebook?.state === 'function')
+  const isHydratingRequestedRuns =
+    canHydrate &&
+    (activeSnapshot.hydrationRequestKey !== hydrationRequestKey
+      ? referencedRunIds.some((runId) => {
+          const run = activeSnapshot.runsById.get(runId)
+          if (!run) return !activeSnapshot.retries.has(runId)
+          return !activeSnapshot.recentRunIds.has(runId) && isInFlightRunStatus(run.status)
+        })
+      : referencedRunIds.some((runId) => activeSnapshot.hydratingRunIds.has(runId)))
+
+  return {
+    scopeKey: activeSnapshot.scopeKey,
+    retries: activeSnapshot.retries,
+    runsById: activeSnapshot.runsById,
+    isHydratingRequestedRuns
+  }
 }
 
 export { useNotebookRunsById }

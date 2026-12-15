@@ -53,23 +53,23 @@
 
 > Este documento es una traducción del `README.md` en inglés. En caso de discrepancia, prevalece la [versión en inglés](../../README.md).
 
-### 💡 AIPOCH Open-Science v1.4.1 — Novedades
+### 💡 AIPOCH Open-Science v1.4.4 — Novedades
 
-_2 de diciembre de 2026_
+_14 de diciembre de 2026_
 
-- **Vídeos de investigación en 3D**: Convierta una rama de conversación completada en un vídeo de escena 3D narrado, con una nueva habilidad de creación que prepara los recursos de la exposición.
-- **Vídeos de investigación en el navegador**: Genere y exporte vídeos de sesión desde la aplicación web local y reprodúzcalas en un navegador emparejado mediante un visor aislado.
-- **Un taller para cada sesión**: Una nueva pestaña de artefactos enumera lo que produjo una sesión, agrupado por turno, en vista de cuadrícula o de lista, con una descarga de todo.
-- **Tareas rápidas con vista previa**: Las tareas rápidas de investigación llevan ahora plantillas de prompt: apunte con el cursor para verlas, rellene los marcadores y ajuste el texto antes de enviarlo.
-- **Vea y detenga sus Notebooks**: Los recursos locales de Notebook se agrupan por proyecto y sesión, ofrecen controles de apertura y parada, y una sesión cerrada se reanuda con un clic.
+- **Dictado también en el navegador**: Open-Science abierto en un navegador del mismo equipo coloca ahora un micrófono junto a «Enviar ahora», y la grabación se reconoce en su propio equipo: el audio nunca sale de ese equipo.
+- **Pestañas para conversaciones y vistas previas**: arrastre una conversación o una vista previa de un panel al otro, mantenga varias abiertas a la vez y repliegue cualquiera de ellos. La disposición se recuerda por proyecto.
+- **Un paquete puede llevar una carpeta**: al compartir una conversación como paquete ahora se puede elegir una carpeta de habilidad, conector o especialista, y un adjunto importado se instala directamente desde su vista previa.
+- **Inicio de sesión de CodeBuddy y GPT-6.3 Astra**: la pantalla de bienvenida ofrece una tarjeta **CodeBuddy** para los sitios de China e internacional, y GPT-6.3 Astra se une a la lista de modelos de OpenAI con un contexto de 1.050.000 tokens.
+- **Una película que muestra toda la conversación**: una película de investigación toma ahora su escena de la conversación visible, empieza por el primer mensaje y deja espacio para leer el panel de evidencias.
 
-[Notas completas v1.4.1](https://github.com/aipoch/open-science/releases/tag/v1.4.1)
+[Notas completas v1.4.4](https://github.com/aipoch/open-science/releases/tag/v1.4.4)
 
 <a id="share-your-research"></a>
 
 ## Un registro de investigación para compartir, un vídeo para ver
 
-Entregue un [paquete `.science`](https://aipoch.com/docs/guides/research-packages/) con las ramas de conversación, versiones de archivos, registros del Notebook y comprobaciones que desee compartir. Quien lo reciba podrá importarlo en su proyecto y consultar el registro de solo lectura para rastrear una figura o tabla hasta sus datos de entrada. Las verificaciones corresponden a quien envía el paquete. En la aplicación de escritorio, una bifurcación crea una copia editable.
+Entregue un [paquete `.science`](https://aipoch.com/docs/guides/research-packages/) con las ramas de conversación, versiones de archivos, registros del Notebook y comprobaciones que desee compartir. También puede adjuntar archivos complementarios. Quien lo reciba podrá importarlo en su proyecto y consultar el registro de solo lectura para rastrear una figura o tabla hasta sus datos de entrada. Las verificaciones corresponden a quien envía el paquete. En la aplicación de escritorio, una bifurcación crea una copia editable.
 
 Presente el trabajo en un [vídeo de investigación](https://aipoch.com/docs/guides/research-films/). En la aplicación de escritorio, genere el vídeo a partir de una rama de conversación finalizada. El modelo configurado prepara la presentación a partir del registro y el vídeo incluye narración en inglés. Revise el vídeo y descargue el reproductor HTML o exporte un MP4. El paquete `.science` también puede incluir el reproductor de un vídeo ya generado en una de sus ramas.
 
@@ -145,14 +145,14 @@ La antigua pestaña Modelo ahora se llama **Capacidades locales** e incluye extr
 
 ## ¿Qué puede hacer con AIPOCH Open-Science?
 
-| Tarea                       | Cómo se realiza                                                                                                                                                    |
-| --------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| Revisar la bibliografía     | Importe referencias de Zotero, filtre artículos con sus criterios y consulte el PDF original para comprobar un hallazgo.                                           |
-| Analizar datos              | Ejecute Python o R en un Notebook y examine las tablas y figuras junto a sus archivos de origen.                                                                   |
-| Rastrear un resultado       | Consulte las entradas, el código y el historial de una versión en la vista de procedencia. Repita la ejecución si dispone de la receta, las entradas y el entorno. |
-| Entregar un resultado       | Comparta un [paquete `.science`](#share-your-research) para que otras personas examinen los pasos y las versiones de archivos usados.                              |
-| Ampliar un flujo de trabajo | Active conectores de datos científicos, elija habilidades integradas o instale más habilidades y especialistas desde sus catálogos.                                |
-| Elegir un modelo            | Conecte un proveedor compatible, una pasarela propia o una suscripción compatible de Claude o Codex. Los protocolos disponibles dependen del motor del agente.     |
+| Tarea                       | Cómo se realiza                                                                                                                                                        |
+| --------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Revisar la bibliografía     | Importe referencias de Zotero o busque e importe artículos desde PubMed. Filtre los artículos con sus criterios y consulte el PDF original para comprobar un hallazgo. |
+| Analizar datos              | Ejecute Python o R en un Notebook y examine las tablas y figuras junto a sus archivos de origen.                                                                       |
+| Rastrear un resultado       | Consulte las entradas, el código y el historial de una versión en la vista de procedencia. Repita la ejecución si dispone de la receta, las entradas y el entorno.     |
+| Entregar un resultado       | Comparta un [paquete `.science`](#share-your-research) para que otras personas examinen los pasos y las versiones de archivos usados.                                  |
+| Ampliar un flujo de trabajo | Active conectores de datos científicos, elija habilidades integradas o instale más habilidades y especialistas desde sus catálogos.                                    |
+| Elegir un modelo            | Conecte un proveedor compatible, una pasarela propia o una suscripción compatible de Claude o Codex. Los protocolos disponibles dependen del motor del agente.         |
 
 <a id="rendimiento-en-benchmarks"></a>
 
@@ -167,6 +167,7 @@ AIPOCH evaluó AIPOCH Open-Science en tareas que abarcan encontrar un artículo,
 | Elaborar una síntesis con citas      | ScholarQA-CS2                                | En 100 preguntas de validación de ScholarQA-CS2, Open-Science obtuvo una **puntuación compuesta de calidad de 0.9289/1** con deepseek-v4-flash. Las referencias de la prueba oficial usan otras preguntas. |
 | Ejecutar flujos de investigación     | ASI-Bench                                    | En ejecuciones locales de ASI-Bench con el mismo modelo, Open-Science obtuvo **59.46** en B4 y Codex **55.45**. En B2 las puntuaciones fueron casi idénticas (**56.11** y **56.09**).                      |
 | Reproducir experimentos de ML/PLN    | AstaBench SUPER-Expert                       | **46.30%** en output_match/mean en una prueba local de 45 tareas con DeepSeek Flash/Max.                                                                                                                   |
+| Corregir software científico         | SWE-bench Science, 119 tareas                | **62 de 119** tareas resueltas (**52.10%**) en una evaluación local con GPT-6 Astra.                                                                                                                       |
 | Ejecutar tareas científicas          | TB-Science 0.1                               | En 70 tareas, **145 de 210** ejecuciones locales superadas (**69.05%**) con GPT-6 Astra/max. No es una posición oficial; no hay registros individuales públicos.                                           |
 | Analizar datos biomédicos            | BiomniBench-DA                               | En BiomniBench-DA Public 50, dos modelos jueces puntuaron los resultados con **81.04** y **77.06**. Su media con igual ponderación fue **79.05**.                                                          |
 | Reproducir resultados publicados     | CORE-Bench-Hard                              | CORE-Bench-Hard — 36 de 37 tareas de prueba correctas (97,30 %) en la evaluación local. El recuento incluye repeticiones.                                                                                  |
@@ -176,9 +177,9 @@ AIPOCH evaluó AIPOCH Open-Science en tareas que abarcan encontrar un artículo,
 <details>
 <summary>Alcance de la evaluación e informes</summary>
 
-**Alcance de la evaluación:** estos informes cubren ejecuciones locales o internas de agosto a noviembre de 2026 con los modelos y particiones indicados; no se repitieron para la versión actual. Las referencias son instantáneas históricas, no clasificaciones en tiempo real. Las puntuaciones de distintas familias de benchmarks no son directamente comparables y las diferencias numéricas no establecen significación estadística.
+**Alcance de la evaluación:** estos informes cubren ejecuciones locales o internas de agosto a diciembre de 2026 con los modelos y particiones indicados; no se repitieron para la versión actual. Las referencias son instantáneas históricas, no clasificaciones en tiempo real. Las puntuaciones de distintas familias de benchmarks no son directamente comparables y las diferencias numéricas no establecen significación estadística.
 
-Consulte el [informe de AstaBench y ASI-Bench](https://aipoch.com/benchmark/open-science) y el [informe de BiomniBench-DA](https://aipoch.com/blog/open-science-biomnibench-da) para conocer los detalles. Véase también el [resultado local de TB-Science 0.1](https://aipoch.com/blog/aipoch-open-science-terminal-bench-science-local-result). Véase también el [resultado local de SUPER-Expert](https://aipoch.com/blog/aipoch-open-science-astabench-super-expert-local-result).
+Consulte el [informe de AstaBench y ASI-Bench](https://aipoch.com/benchmark/open-science) y el [informe de BiomniBench-DA](https://aipoch.com/blog/open-science-biomnibench-da) para conocer los detalles. Véase también el [resultado local de TB-Science 0.1](https://aipoch.com/blog/aipoch-open-science-terminal-bench-science-local-result). Véase también el [resultado local de SUPER-Expert](https://aipoch.com/blog/aipoch-open-science-astabench-super-expert-local-result). Véase también el [resultado local de SWE-bench Science](https://aipoch.com/blog/aipoch-open-science-swe-bench-science-local-result).
 
 [CORE-Bench-Hard · Informe de reproducibilidad](https://aipoch.com/blog/aipoch-open-science-core-bench-hard)
 
@@ -241,7 +242,7 @@ R: El paso actual no cumple la condición requerida. Corrija cualquier fila del 
 <details>
 <summary>¿Cómo ejecuto trabajos en un clúster HPC remoto?</summary>
 
-R: **Computación remota (SSH)** permanece siempre habilitada y no necesita activarse en Configuración. Registre un host de cálculo SSH en **Configuración → Conexiones → Cálculo**, hágalo disponible para la sesión actual y utilice lenguaje natural o `/remote-compute-ssh`. Se necesita un host SSH accesible, autenticación válida, permisos sobre los directorios necesarios y el software, las dependencias y los recursos de cálculo que requiera la tarea. Direct SSH no requiere planificador; el modo Slurm exige un entorno Slurm operativo y permiso para enviar trabajos. “Siempre habilitada” se refiere a la habilidad, no a la disponibilidad permanente de cada host registrado.
+R: **Computación remota (SSH)** permanece siempre habilitada y no necesita activarse en Configuración. Registre un host de cálculo SSH en **Configuración → Conexiones → Cálculo**, hágalo disponible para la sesión actual y utilice lenguaje natural o `/remote-compute-ssh`. Se necesita un host SSH accesible, autenticación válida, permisos sobre los directorios necesarios y el software, las dependencias y los recursos de cálculo que requiera la tarea. Direct SSH no requiere planificador; el modo Slurm exige un entorno Slurm operativo y permiso para enviar trabajos. “Siempre habilitado” se refiere a la habilidad, no a la disponibilidad permanente de cada host registrado.
 
 También puede usar Kubernetes, Hugging Face Jobs, Modal y Ray en destinos conectados por usted. Antes de cada envío externo, apruebe el destino, el comando, los recursos y las salidas. Los registros de recuperación permiten retomar la recogida de resultados tras un reinicio; los resultados publicados se abren en Compute Preview. Debe proporcionar las cuentas, el software, los recursos y los permisos; los trabajos en la nube pueden generar cargos.
 

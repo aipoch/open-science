@@ -1,3 +1,5 @@
+import { addPackageAttachmentToChat } from './project-file-mention-transfer'
+import { parsePackageAttachmentPreviewPath } from '../../../../shared/package-attachment'
 import { PdfExportProvider } from './pdf-annotations/PdfExportProvider'
 import { useVersionHistoryPages } from './use-version-history-pages'
 import { VersionHistoryLoadButton } from './VersionHistoryLoadButton'
@@ -30,6 +32,7 @@ import type { TFunction } from 'i18next'
 import {
   forwardRef,
   useCallback,
+  useContext,
   useEffect,
   useImperativeHandle,
   useLayoutEffect,
@@ -84,6 +87,7 @@ import {
 import {
   resolvePdfContextTarget,
   usePdfContextAction,
+  PreviewPdfOwnerContext,
   type PdfContextAction
 } from './use-pdf-context-action'
 import {
@@ -93,8 +97,15 @@ import {
   refreshPreviewFileItemFromProjectFile,
   resolveArtifactVersionDescriptor
 } from './preview-file-item'
+import {
+  PackageAttachmentArchivePreview,
+  PackageAttachmentPreviewStatus
+} from './previews/PackageAttachmentArchivePreview'
 import { PreviewFileContent } from './previews/PreviewFileContent'
-import { getFileExtension } from './preview-support'
+import { PreviewLoadingContent } from './previews/PreviewFallback'
+import { PreviewRuntimeBoundary } from './previews/preview-runtime'
+import { usePackageAttachmentPreview } from './previews/use-package-attachment-preview'
+import { getFileExtension, isLocalFilmPreview } from './preview-support'
 import type { PreviewDownloadVersionContext } from './previews/preview-runtime-context'
 import type {
   ActivePdfTranslation,
@@ -110,6 +121,7 @@ import { usePreviewActions } from './preview-actions/preview-action-hooks'
 import {
   LOCAL_PREVIEW_MENU_RECIPE,
   MANAGED_PDF_PREVIEW_MENU_RECIPE,
+  PACKAGE_ATTACHMENT_PREVIEW_MENU_RECIPE,
   MANAGED_PREVIEW_MENU_RECIPE,
   PREVIEW_CAPABILITY_CATALOG,
   shouldHandlePreviewContextMenu,
@@ -268,6 +280,7 @@ const PreviewFileHeader = ({
   provenanceEntry = 'menu',
   tooltipClassName,
   managedControls,
+  attachmentStatus,
   managedControlsOnly = false,
   checkingVersion,
   downloadVersionContext,
@@ -289,6 +302,7 @@ const PreviewFileHeader = ({
   onViewInContext?: () => void
   viewInContextDisabled?: boolean
   managedControls?: React.ReactNode
+  attachmentStatus?: React.ReactNode
   checkingVersion: boolean
   managedControlsOnly?: boolean
   downloadVersionContext?: PreviewDownloadVersionContext
@@ -351,7 +365,11 @@ const PreviewFileHeader = ({
       data-testid="preview-card-header"
       className={`flex shrink-0 items-center gap-1 border-b border-border-300/50 px-2 ${
         // The local header carries the file path on a second line, so it grows past one row.
-        item.source === 'local' ? 'min-h-8 py-0.5' : 'h-8'
+        attachmentStatus
+          ? 'flex-wrap pt-1 pb-2'
+          : item.source === 'local'
+            ? 'min-h-8 py-0.5'
+            : 'h-8'
       }`}
     >
       {!managedControlsOnly && onOpenProvenance && provenanceEntry === 'leading' ? (
@@ -538,24 +556,26 @@ const PreviewFileHeader = ({
                   </Tooltip>
                 </TooltipProvider>
               ) : null}
-              <ManagedFileDownloadButton
-                source={item.source ?? 'artifact'}
-                path={item.path}
-                versionId={item.selectedVersionId}
-                {...(item.projectId && item.managedFileId
-                  ? {
-                      projectId: item.projectId,
-                      fileId: item.managedFileId,
-                      ...(downloadVersionContext ??
-                        (item.selectedVersionId ? { versionId: item.selectedVersionId } : {}))
-                    }
-                  : {})}
-                suggestedName={item.name}
-                download={managedDownload}
-                downloadSelectedVersion={Boolean(imageEditorVersionId)}
-                tone="strong"
-                className="bg-transparent shadow-none"
-              />
+              {item.source !== 'packageAttachment' && (
+                <ManagedFileDownloadButton
+                  source={item.source ?? 'artifact'}
+                  path={item.path}
+                  versionId={item.selectedVersionId}
+                  {...(item.projectId && item.managedFileId
+                    ? {
+                        projectId: item.projectId,
+                        fileId: item.managedFileId,
+                        ...(downloadVersionContext ??
+                          (item.selectedVersionId ? { versionId: item.selectedVersionId } : {}))
+                      }
+                    : {})}
+                  suggestedName={item.name}
+                  download={managedDownload}
+                  downloadSelectedVersion={Boolean(imageEditorVersionId)}
+                  tone="strong"
+                  className="bg-transparent shadow-none"
+                />
+              )}
               {mentionTarget ? (
                 <ProjectFileMentionButton
                   target={mentionTarget}
@@ -644,6 +664,7 @@ const PreviewFileHeader = ({
           </Tooltip>
         </TooltipProvider>
       ) : null}
+      {attachmentStatus}
     </header>
   )
 }
@@ -830,6 +851,7 @@ const PreviewFileSurfaceContent = forwardRef<PreviewFileSurfaceHandle, PreviewFi
     const [copied, setCopied] = useState(false)
     const [saveAsArtifactState, setSaveAsArtifactState] = useState<SaveAsArtifactState>('idle')
     const [localActionFailure, setLocalActionFailure] = useState<LocalFileActionFailure>()
+    const [attachmentActionFailed, setAttachmentActionFailed] = useState(false)
     const copiedTimer = useRef<ReturnType<typeof setTimeout>>(undefined)
     const contextMenuComposerFocusRequestedRef = useRef(false)
     const [versionOverride, setVersionOverride] = useState<{
@@ -880,11 +902,13 @@ const PreviewFileSurfaceContent = forwardRef<PreviewFileSurfaceHandle, PreviewFi
     const itemIdentityKey = `${sourceItem.projectId ?? ''}:${sourceItem.source ?? 'artifact'}:${sourceItem.id}:${sourceItem.managedFileId ?? ''}:${sourceItem.artifactId ?? ''}:${sourceItem.selectedVersionId ?? ''}:${sourceItem.managedFileId ? '' : sourceItem.path}`
     const previewItem = versionOverride?.key === itemIdentityKey ? versionOverride.item : sourceItem
     const projectId = previewItem.projectId ?? activeProjectId
+    const pdfOwner = useContext(PreviewPdfOwnerContext)
     const previewIdentityKey = `${previewItem.projectId ?? ''}:${previewItem.source ?? 'artifact'}:${previewItem.id}:${previewItem.managedFileId ?? ''}:${previewItem.artifactId ?? ''}:${previewItem.selectedVersionId ?? ''}:${previewItem.path}`
     const managedWorkflow = useManagedVersionWorkflow({
       item: previewItem,
       sourceItem,
       projectId,
+      stagedUploadIds: pdfOwner === null ? [] : pdfOwner?.stagedUploadIds,
       mode,
       setMode,
       t
@@ -1083,15 +1107,19 @@ const PreviewFileSurfaceContent = forwardRef<PreviewFileSurfaceHandle, PreviewFi
           : resolvedPreviewItem,
       [managedNavigationInspect, contentVersion, previewItem.selectedVersionId, resolvedPreviewItem]
     )
+    const attachmentPreview = usePackageAttachmentPreview(contentItem, Boolean(workbenchConnected))
     // An editor owns a draft of its confirmed baseline, even when a newer head arrives.
     const actionItem = imageEditorItem ?? resolvedPreviewItem
     const provenanceItem =
       mode === 'edit' && editBaseline ? editBaseline.item : (imageEditorItem ?? contentItem)
-    const { action: linkedPdfContextAction, readingContextBindingId } = usePdfContextAction(
-      contentItem,
-      onPdfContextError,
-      { link: onLinkReadingContext, unlink: onUnlinkReadingContext }
-    )
+    const {
+      action: linkedPdfContextAction,
+      readingContextBindingId,
+      readingPositionKey
+    } = usePdfContextAction(contentItem, onPdfContextError, {
+      link: onLinkReadingContext,
+      unlink: onUnlinkReadingContext
+    })
     const pdfContextAction: PdfContextAction | undefined = onReadWithAgent
       ? {
           state: 'link',
@@ -1148,12 +1176,12 @@ const PreviewFileSurfaceContent = forwardRef<PreviewFileSurfaceHandle, PreviewFi
     ])
     const reportPdfProseRegions = useCallback(
       (regions: NonNullable<PreviewInteractionPort['pdfProseRegions']>): void => {
-        if (!readingContextBindingId) return
+        if (!readingContextBindingId || (pdfOwner && !pdfOwner.isCurrent())) return
         if (usePreviewWorkbenchStore.getState().pdfProseRegionsScope !== pdfProseRegionsScope)
           return
         usePreviewWorkbenchStore.getState().setPdfProseRegions(readingContextBindingId, regions)
       },
-      [readingContextBindingId, pdfProseRegionsScope]
+      [readingContextBindingId, pdfOwner, pdfProseRegionsScope]
     )
     const reportPdfReadingPosition = useCallback(
       (position: { pageNumber: number; pageCount: number }): void => {
@@ -1162,10 +1190,10 @@ const PreviewFileSurfaceContent = forwardRef<PreviewFileSurfaceHandle, PreviewFi
             ? current
             : { key: pdfPageCountKey, count: position.pageCount }
         )
-        if (!readingContextBindingId) return
-        usePreviewWorkbenchStore.getState().setPdfReadingPosition(readingContextBindingId, position)
+        if (!readingPositionKey || (pdfOwner && !pdfOwner.isCurrent())) return
+        usePreviewWorkbenchStore.getState().setPdfReadingPosition(readingPositionKey, position)
       },
-      [pdfPageCountKey, readingContextBindingId]
+      [pdfPageCountKey, readingPositionKey, pdfOwner]
     )
     const stageLocalPath = window.api.uploads?.stageLocalPath
     const normalizedMimeType = resolvedPreviewItem.mimeType?.split(';', 1)[0]?.trim().toLowerCase()
@@ -1210,7 +1238,8 @@ const PreviewFileSurfaceContent = forwardRef<PreviewFileSurfaceHandle, PreviewFi
         await window.api.saveManagedFile({
           source: 'local',
           path: resolvedPreviewItem.path,
-          suggestedName: resolvedPreviewItem.name
+          suggestedName: resolvedPreviewItem.name,
+          ...(isLocalFilmPreview(resolvedPreviewItem) && { compactResearchFilm: true })
         })
       } catch (error) {
         console.error(`Failed to download local file: ${resolvedPreviewItem.name}`, error)
@@ -1831,67 +1860,86 @@ const PreviewFileSurfaceContent = forwardRef<PreviewFileSurfaceHandle, PreviewFi
           }
         : {}
     const previewActionBindings: PreviewActionBindings =
-      resolvedPreviewItem.source === 'local'
+      resolvedPreviewItem.source === 'packageAttachment'
         ? {
-            'copy-path': {
-              execute: copyPath,
-              ...(copied ? { labelKey: 'Copied', icon: Check } : {})
+            'add-to-chat': {
+              execute: async () => {
+                setAttachmentActionFailed(false)
+                if (
+                  !(await addPackageAttachmentToChat({
+                    projectId: resolvedPreviewItem.projectId!,
+                    sessionId: resolvedPreviewItem.sessionId,
+                    attachmentId: parsePackageAttachmentPreviewPath(resolvedPreviewItem.path)
+                      .attachmentId
+                  }))
+                )
+                  throw new Error(t('Could not attach the file. Try again.'))
+                contextMenuComposerFocusRequestedRef.current = true
+              }
             },
-            ...(isLocalHtmlFile
-              ? {
-                  'open-in-browser': { execute: openHtmlInBrowser },
-                  'reveal-in-folder': { execute: revealLocalHtmlInFolder }
-                }
-              : {}),
-            download: { execute: downloadLocalFile },
-            'save-as-artifact': {
-              execute: saveLocalFileAsArtifact,
-              hidden: !stageLocalPath || saveAsArtifactState === 'saved',
-              disabled: saveAsArtifactState === 'saving',
-              ...(saveAsArtifactState === 'saving' ? { labelKey: 'Saving…' } : {})
-            },
-            ...(onOpenFullScreen ? { 'open-fullscreen': { execute: onOpenFullScreen } } : {}),
             close: { execute: closePreview }
           }
-        : {
-            ...addPdfBinding,
-            ...(canOpenManagedHtmlInBrowser
-              ? { 'open-in-browser': { execute: openHtmlInBrowser } }
-              : {}),
-            ...(visiblePdfContextAction
-              ? {
-                  'pdf-context': {
-                    execute: () => {
-                      // Linking intentionally moves focus to the composer after the menu closes.
-                      contextMenuComposerFocusRequestedRef.current =
-                        visiblePdfContextAction.state !== 'remove'
-                      return visiblePdfContextAction.run()
-                    },
-                    disabled: visiblePdfContextAction.disabled || visiblePdfContextAction.pending,
-                    labelKey:
-                      visiblePdfContextAction.state === 'remove'
-                        ? 'Remove PDF from context'
-                        : 'Read with agent',
-                    icon: visiblePdfContextAction.state === 'remove' ? Link2Off : BookOpen
+        : resolvedPreviewItem.source === 'local'
+          ? {
+              'copy-path': {
+                execute: copyPath,
+                ...(copied ? { labelKey: 'Copied', icon: Check } : {})
+              },
+              ...(isLocalHtmlFile
+                ? {
+                    'open-in-browser': { execute: openHtmlInBrowser },
+                    'reveal-in-folder': { execute: revealLocalHtmlInFolder }
                   }
-                }
-              : {}),
-            ...(openProvenance ? { provenance: { execute: openProvenance } } : {}),
-            ...(canViewInContext
-              ? {
-                  'view-in-context': {
-                    execute: viewInContext,
-                    disabled: originSessionArchived
+                : {}),
+              download: { execute: downloadLocalFile },
+              'save-as-artifact': {
+                execute: saveLocalFileAsArtifact,
+                hidden: !stageLocalPath || saveAsArtifactState === 'saved',
+                disabled: saveAsArtifactState === 'saving',
+                ...(saveAsArtifactState === 'saving' ? { labelKey: 'Saving…' } : {})
+              },
+              ...(onOpenFullScreen ? { 'open-fullscreen': { execute: onOpenFullScreen } } : {}),
+              close: { execute: closePreview }
+            }
+          : {
+              ...addPdfBinding,
+              ...(canOpenManagedHtmlInBrowser
+                ? { 'open-in-browser': { execute: openHtmlInBrowser } }
+                : {}),
+              ...(visiblePdfContextAction
+                ? {
+                    'pdf-context': {
+                      execute: () => {
+                        // Linking intentionally moves focus to the composer after the menu closes.
+                        contextMenuComposerFocusRequestedRef.current =
+                          visiblePdfContextAction.state !== 'remove'
+                        return visiblePdfContextAction.run()
+                      },
+                      disabled: visiblePdfContextAction.disabled || visiblePdfContextAction.pending,
+                      labelKey:
+                        visiblePdfContextAction.state === 'remove'
+                          ? 'Remove PDF from context'
+                          : 'Read with agent',
+                      icon: visiblePdfContextAction.state === 'remove' ? Link2Off : BookOpen
+                    }
                   }
-                }
-              : {}),
-            download: {
-              execute: managedDownload.execute,
-              disabled: managedDownload.status === 'saving' || managedDownloadUnavailable
-            },
-            ...(onOpenFullScreen ? { 'open-fullscreen': { execute: onOpenFullScreen } } : {}),
-            close: { execute: closePreview }
-          }
+                : {}),
+              ...(openProvenance ? { provenance: { execute: openProvenance } } : {}),
+              ...(canViewInContext
+                ? {
+                    'view-in-context': {
+                      execute: viewInContext,
+                      disabled: originSessionArchived
+                    }
+                  }
+                : {}),
+              download: {
+                execute: managedDownload.execute,
+                disabled: managedDownload.status === 'saving' || managedDownloadUnavailable
+              },
+              ...(onOpenFullScreen ? { 'open-fullscreen': { execute: onOpenFullScreen } } : {}),
+              close: { execute: closePreview }
+            }
     const previewActionIdentityKey = JSON.stringify([
       actionItem.id,
       actionItem.path,
@@ -1900,17 +1948,24 @@ const PreviewFileSurfaceContent = forwardRef<PreviewFileSurfaceHandle, PreviewFi
       actionItem.mtimeMs ?? null
     ])
     const previewActionRecipe =
-      resolvedPreviewItem.source === 'local'
-        ? LOCAL_PREVIEW_MENU_RECIPE
-        : resolvedPreviewItem.format === 'pdf'
-          ? MANAGED_PDF_PREVIEW_MENU_RECIPE
-          : MANAGED_PREVIEW_MENU_RECIPE
+      resolvedPreviewItem.source === 'packageAttachment'
+        ? PACKAGE_ATTACHMENT_PREVIEW_MENU_RECIPE
+        : resolvedPreviewItem.source === 'local'
+          ? LOCAL_PREVIEW_MENU_RECIPE
+          : resolvedPreviewItem.format === 'pdf'
+            ? MANAGED_PDF_PREVIEW_MENU_RECIPE
+            : MANAGED_PREVIEW_MENU_RECIPE
     const previewActionTargetId = 'preview-file-content'
 
     return (
       <ActionMenuProvider
         testId="preview-content-context-menu"
         contentClassName={actionMenuContentClassName}
+        onActionError={(error, { actionId }) => {
+          if (resolvedPreviewItem.source === 'packageAttachment' && actionId === 'add-to-chat')
+            setAttachmentActionFailed(true)
+          else console.error('Failed to execute preview content action', error)
+        }}
         onOpenChange={(_targetId, open) => {
           if (open) contextMenuComposerFocusRequestedRef.current = false
         }}
@@ -1945,8 +2000,17 @@ const PreviewFileSurfaceContent = forwardRef<PreviewFileSurfaceHandle, PreviewFi
             >
               <PreviewFileHeader
                 item={actionItem}
+                attachmentStatus={
+                  attachmentPreview.preview && (
+                    <PackageAttachmentPreviewStatus preview={attachmentPreview.preview} />
+                  )
+                }
                 onClose={closePreview}
-                onOpenFullScreen={onOpenFullScreen}
+                onOpenFullScreen={
+                  workbenchConnected && contentItem.format === 'video'
+                    ? undefined
+                    : onOpenFullScreen
+                }
                 onReload={() => setReloadToken((token) => token + 1)}
                 pdfContextAction={visiblePdfContextAction}
                 saveAsArtifactState={saveAsArtifactState}
@@ -2174,6 +2238,17 @@ const PreviewFileSurfaceContent = forwardRef<PreviewFileSurfaceHandle, PreviewFi
                   />
                 </div>
               ) : null}
+              {attachmentActionFailed && (
+                <ErrorNotice
+                  inline
+                  role="alert"
+                  description={t('Could not attach the file. Try again.')}
+                  dismissButton={{
+                    label: t('Dismiss error'),
+                    onClick: () => setAttachmentActionFailed(false)
+                  }}
+                />
+              )}
               <PreviewProvenanceSplit
                 mode={showProvenance ? (widePreview ? 'split' : 'provenance') : 'content'}
                 provenance={
@@ -2211,7 +2286,7 @@ const PreviewFileSurfaceContent = forwardRef<PreviewFileSurfaceHandle, PreviewFi
                 <div
                   data-testid="preview-file-content-surface"
                   data-preview-action-menu-content
-                  className={`${provenanceFocused ? 'hidden' : 'block'} h-full min-h-0 min-w-0 flex-1 overflow-y-auto bg-bg-000`}
+                  className={`${provenanceFocused ? 'hidden' : 'block'} h-full min-h-0 min-w-0 flex-1 bg-bg-000 ${contentItem.format === 'video' ? 'overflow-hidden' : 'overflow-y-auto'}`}
                 >
                   {mode === 'edit' ? (
                     <div className="flex size-full min-h-0 flex-col">
@@ -2365,6 +2440,24 @@ const PreviewFileSurfaceContent = forwardRef<PreviewFileSurfaceHandle, PreviewFi
                       base={pptxCompare.base}
                       target={pptxCompare.target}
                       onClose={() => setPptxCompare(undefined)}
+                    />
+                  ) : renderContent &&
+                    managedWorkflow.uploadPublicationPending &&
+                    !managedInspect ? (
+                    // The bytes exist only as a staged draft until send finalizes the managed
+                    // upload. Keep the normal loading treatment instead of a missing-file error.
+                    // A half-published upload already answered inspection, so its content wins.
+                    <PreviewRuntimeBoundary item={contentItem}>
+                      <PreviewLoadingContent />
+                    </PreviewRuntimeBoundary>
+                  ) : renderContent &&
+                    attachmentPreview.preview &&
+                    attachmentPreview.preview.status !== 'file' ? (
+                    <PackageAttachmentArchivePreview
+                      key={previewContentKey}
+                      item={contentItem}
+                      preview={attachmentPreview.preview}
+                      retry={attachmentPreview.retry}
                     />
                   ) : renderContent ? (
                     <PptxDraftFrame

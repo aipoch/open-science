@@ -2,7 +2,7 @@ import { renderToStaticMarkup } from 'react-dom/server'
 import type { JSX, PropsWithChildren } from 'react'
 import type { ChatMessage, ChatSession, ToolActivity } from '@/stores/session-store'
 import { hydrateToolActivity } from '@/stores/session-store-persistence-owner'
-import type { UploadedAttachment } from '../../../../shared/uploads'
+import type { PersistedUploadedAttachment } from '../../../../shared/uploads'
 import type { JobSummary } from '../../../../shared/compute'
 import type { ActivePlanProjection } from '../../../../shared/session-plan/contract'
 import {
@@ -221,7 +221,9 @@ const createActivity = (overrides: Partial<ToolActivity>): ToolActivity => ({
   ...overrides
 })
 
-const createUpload = (overrides: Partial<UploadedAttachment> = {}): UploadedAttachment => ({
+const createUpload = (
+  overrides: Partial<PersistedUploadedAttachment> = {}
+): PersistedUploadedAttachment => ({
   id: 'upload-1',
   sessionId: 'session-1',
   name: 'first.png',
@@ -2111,6 +2113,35 @@ describe('WorkspaceMessageScroller loading render', () => {
     expect(html).toContain('report.pdf')
     expect(html).not.toContain('@report.pdf')
     expect(html).toContain('aria-label="Preview uploaded attachment report.pdf"')
+  })
+
+  it('marks an unreadable image upload with a warning and an accessible explanation', async () => {
+    const html = await renderScroller(
+      createSession({
+        status: 'idle',
+        messages: [
+          createMessage({
+            id: 'prompt-1',
+            content: 'Look at p.png',
+            uploads: [
+              createUpload({
+                id: 'upload-1',
+                name: 'p.png',
+                originalName: 'p.png',
+                imageUnreadable: true
+              })
+            ]
+          })
+        ]
+      })
+    )
+
+    expect(html).toContain(
+      'aria-label="Preview uploaded attachment p.png. Image could not be read"'
+    )
+    expect(html).toContain('lucide-triangle-alert')
+    expect(html).toContain('text-status-warning-foreground')
+    expect(html).toContain('title="Image could not be read"')
   })
 
   it('renders search activities as compact chips with details collapsed by default', async () => {

@@ -7,6 +7,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { OFFICIAL_VENDORS, resolveVendorModelApiEndpoints } from '@aipoch/providers'
 import { fireEvent } from '@testing-library/react'
 import { getOfficialVendorModelIds } from '../../../../shared/provider-model-policy'
+import type { CodeBuddyAccountRequest } from '../../../../shared/codebuddy-subscription'
 import type {
   ProviderView,
   ValidateProviderResult,
@@ -174,6 +175,192 @@ describe('ProviderStep', () => {
     fireEvent.pointerLeave(card, { pointerType: 'mouse' })
     expect(card.querySelector('[data-testid="silk"]')).toBe(silk)
     expect(card.querySelector('.onboarding-provider-silk.is-active')).toBeNull()
+  })
+
+  it.each([
+    [/^CodeBuddy \(China\)$/, 'internal', 'builtin-codebuddy-china', false],
+    [/^CodeBuddy \(International\)$/, 'external', 'builtin-codebuddy-international', true]
+  ] as const)(
+    'connects site %s and activates CodeBuddy after sign-in',
+    async (button, site, providerId, installed) => {
+      const login = Promise.withResolvers<ValidateProviderResult>()
+      const detectCodeBuddy = vi.fn().mockImplementation(async () => {
+        useSettingsStore.setState({
+          codebuddy: installed ? { resolvedPath: '/bin/codebuddy' } : {}
+        })
+      })
+      const installCodeBuddy = vi.fn().mockResolvedValue({ installId: 'i', ok: true })
+      const codeBuddyAccount = vi.fn(
+        async (request: CodeBuddyAccountRequest): Promise<ValidateProviderResult> => {
+          if (request.action === 'login') return login.promise
+          expect(request).toEqual({ action: 'activate', site })
+          useSettingsStore.setState({ agentFrameworkId: 'codebuddy', activeProviderId: providerId })
+          return { ok: true, category: 'ok' }
+        }
+      )
+      const onAdvance = vi.fn()
+      useSettingsStore.setState({
+        agentFrameworkId: 'claude-code',
+        detectCodeBuddy,
+        installCodeBuddy,
+        codeBuddyAccount
+      })
+      await renderStep({ variant: 'quick', onAdvance })
+      await clickButton(button)
+      expect(detectCodeBuddy).toHaveBeenCalledOnce()
+      expect(installCodeBuddy).toHaveBeenCalledTimes(installed ? 0 : 1)
+      if (!installed) {
+        expect(installCodeBuddy.mock.invocationCallOrder[0]).toBeLessThan(
+          codeBuddyAccount.mock.invocationCallOrder[0]
+        )
+      }
+      expect(codeBuddyAccount).toHaveBeenCalledWith({ site, action: 'login', mode: 'isolated' })
+      expect(useSettingsStore.getState().agentFrameworkId).toBe('claude-code')
+      expect(codeBuddyAccount).toHaveBeenCalledTimes(1)
+
+      await act(async () => login.resolve({ ok: true, category: 'ok' }))
+
+      expect(useSettingsStore.getState().agentFrameworkId).toBe('codebuddy')
+      expect(useSettingsStore.getState().activeProviderId).toBe(providerId)
+      expect(onAdvance).toHaveBeenCalledOnce()
+    }
+  )
+
+  it('keeps the current agent when CodeBuddy installation fails and allows retrying the same site', async () => {
+    const installCodeBuddy = vi
+      .fn()
+      .mockResolvedValueOnce({ installId: 'i', ok: false, error: 'Download failed' })
+    const pendingInstall = Promise.withResolvers<{ installId: string; ok: boolean }>()
+    installCodeBuddy.mockReturnValueOnce(pendingInstall.promise)
+    const codeBuddyAccount = vi.fn().mockResolvedValue({ ok: false, category: 'auth' })
+    const onAdvance = vi.fn()
+    useSettingsStore.setState({
+      agentFrameworkId: 'claude-code',
+      installCodeBuddy,
+      codeBuddyAccount
+    })
+    await renderStep({ variant: 'quick', onAdvance })
+
+    await clickButton(/^CodeBuddy \(China\)$/)
+    expect(codeBuddyAccount).not.toHaveBeenCalled()
+    expect(useSettingsStore.getState().agentFrameworkId).toBe('claude-code')
+    expect(container.querySelector('.onboarding-quick-feedback details')?.textContent).toContain(
+      'Download failed'
+    )
+
+    const retry = [...container.querySelectorAll('button')].find(
+      (button) => button.textContent === 'Retry'
+    )!
+    retry.focus()
+    await act(async () => retry.click())
+    const cancel = container.querySelector<HTMLButtonElement>('[aria-label="Cancel sign-in"]')!
+    expect(document.activeElement).toBe(cancel)
+    expect(installCodeBuddy).toHaveBeenLastCalledWith('managed', expect.any(String))
+    await act(async () => pendingInstall.resolve({ installId: 'i', ok: true }))
+    expect(codeBuddyAccount).toHaveBeenCalledExactlyOnceWith({
+      site: 'internal',
+      action: 'login',
+      mode: 'isolated'
+    })
+    expect(useSettingsStore.getState().agentFrameworkId).toBe('claude-code')
+    expect(onAdvance).not.toHaveBeenCalled()
+  })
+
+  it('cancels a pending CodeBuddy install without starting sign-in', async () => {
+    const pendingInstall = Promise.withResolvers<{ installId: string; ok: boolean }>()
+    const installCodeBuddy = vi.fn().mockReturnValue(pendingInstall.promise)
+    const codeBuddyAccount = vi.fn(async () => {
+      pendingInstall.resolve({ installId: 'i', ok: false })
+      return { ok: true, category: 'ok' } as const
+    })
+    const onAdvance = vi.fn()
+    useSettingsStore.setState({ installCodeBuddy, codeBuddyAccount })
+    await renderStep({ variant: 'quick', onAdvance })
+
+    await clickButton(/^CodeBuddy \(China\)$/)
+    const attemptId = installCodeBuddy.mock.calls[0][1]
+    await clickButton(/^Cancel$/)
+
+    expect(codeBuddyAccount).toHaveBeenCalledExactlyOnceWith({
+      action: 'cancel',
+      site: 'internal',
+      signInAttemptId: attemptId
+    })
+    expect(
+      container.querySelector<HTMLButtonElement>('[data-codebuddy-site="internal"]')?.disabled
+    ).toBe(false)
+    expect(onAdvance).not.toHaveBeenCalled()
+  })
+
+  it('cancels CodeBuddy sign-in for its site and ignores a late success', async () => {
+    const login = Promise.withResolvers<ValidateProviderResult>()
+    const codeBuddyAccount = vi.fn(
+      ({ action }: CodeBuddyAccountRequest): Promise<ValidateProviderResult> =>
+        action === 'login' ? login.promise : Promise.resolve({ ok: true, category: 'ok' })
+    )
+    const onAdvance = vi.fn()
+    useSettingsStore.setState({
+      agentFrameworkId: 'claude-code',
+      codebuddy: { resolvedPath: '/bin/codebuddy' },
+      codeBuddyAccount
+    })
+    await renderStep({ variant: 'quick', onAdvance })
+    const siteButton = (): HTMLButtonElement =>
+      container.querySelector<HTMLButtonElement>('[data-codebuddy-site="external"]')!
+    siteButton().focus()
+    await act(async () => siteButton().click())
+    expect(document.activeElement).toBe(container.querySelector('[aria-label="Cancel sign-in"]'))
+    await clickButton(/^Cancel$/)
+    expect(codeBuddyAccount).toHaveBeenLastCalledWith({ site: 'external', action: 'cancel' })
+    expect(document.activeElement).toBe(siteButton())
+
+    await act(async () => login.resolve({ ok: true, category: 'ok' }))
+
+    expect(useSettingsStore.getState().agentFrameworkId).toBe('claude-code')
+    expect(codeBuddyAccount).toHaveBeenCalledTimes(2)
+    expect(onAdvance).not.toHaveBeenCalled()
+  })
+
+  it('uses a saved CodeBuddy profile and keeps the prior selection if activation fails', async () => {
+    const codeBuddyAccount = vi
+      .fn()
+      .mockResolvedValueOnce({ ok: true, category: 'ok' })
+      .mockRejectedValueOnce(new Error('The CodeBuddy account or runtime is no longer ready.'))
+    const onAdvance = vi.fn()
+    useSettingsStore.setState({
+      agentFrameworkId: 'claude-code',
+      activeProviderId: 'previous-provider',
+      codebuddy: { resolvedPath: '/bin/codebuddy' },
+      providers: [
+        {
+          id: 'builtin-codebuddy-international',
+          name: 'CodeBuddy (International)',
+          type: 'codebuddy-subscription',
+          codeBuddyAuthMode: 'shared',
+          models: ['default-model'],
+          supportsImageInput: false,
+          needsKey: false,
+          hasKey: false
+        }
+      ],
+      codeBuddyAccount
+    })
+    await renderStep({ variant: 'quick', onAdvance })
+    await clickButton(/^CodeBuddy \(International\)$/)
+    expect(codeBuddyAccount).toHaveBeenNthCalledWith(1, {
+      site: 'external',
+      action: 'login',
+      mode: 'shared'
+    })
+    expect(codeBuddyAccount).toHaveBeenLastCalledWith({ site: 'external', action: 'activate' })
+    expect(useSettingsStore.getState()).toMatchObject({
+      agentFrameworkId: 'claude-code',
+      activeProviderId: 'previous-provider'
+    })
+    expect(container.querySelector('.onboarding-quick-feedback [role="alert"]')?.textContent).toBe(
+      'Could not switch active provider or model. Try again.'
+    )
+    expect(onAdvance).not.toHaveBeenCalled()
   })
 
   it('keeps quick-connect API keys separate and submits the selected vendor', async () => {

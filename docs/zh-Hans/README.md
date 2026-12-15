@@ -53,25 +53,25 @@
 
 > 本文档是英文 `README.md` 的翻译。如内容存在差异，请以[英文原文](../../README.md)为准。
 
-### 💡 AIPOCH Open-Science v1.4.1 更新
+### 💡 AIPOCH Open-Science v1.4.4 更新
 
-_2026 年 12 月 2 日_
+_2026 年 12 月 14 日_
 
-- **3D 研究影片**：把完成的对话分支变成带旁白的 3D 场景视频，并新增一个用于准备展品素材的创作技能。
-- **浏览器中的研究影片**：在本地网页应用中生成并导出会话影片，并可在配对浏览器中通过隔离的播放器回放。
-- **每个会话都有工作台**：新的“产物”标签页按轮次列出会话产出的内容，支持网格或列表视图，并可一键下载全部。
-- **可预览的快捷任务**：研究快捷任务现在带有模板化提示——悬停即可预览，填写占位内容，并在发送前修改措辞。
-- **查看并停止你的 Notebook**：本地 Notebook 资源按项目和会话分组，提供打开与停止控制，已关闭的会话可一键恢复。
+- **浏览器里也能语音输入**：在同一台电脑上用浏览器打开 Open-Science，发送按钮旁现在也有麦克风，录音仍在本机转写，音频不会离开这台电脑。
+- **对话与预览都有标签页**：可以把对话或预览从一个分区拖到另一个分区，一个分区同时打开多个，任意一个分区都能折叠；布局按项目记住。
+- **一个包可以带上一整个文件夹**：把对话分享为包时，现在可以选择技能、连接器或专家文件夹，导入的附件也能直接从预览里安装。
+- **CodeBuddy 登录与 GPT-6.3 Astra**：欢迎页新增 **CodeBuddy** 卡片，可选择中国站与国际站；GPT-6.3 Astra 进入 OpenAI 模型列表，上下文达 1,050,000 词元。
+- **完整呈现对话的影片**：研究影片现在直接从当前可见的对话取景，从第一条消息开始播放，并给证据面板留出可读的空间。
 
-[查看 v1.4.1 完整版本说明](https://github.com/aipoch/open-science/releases/tag/v1.4.1)
+[查看 v1.4.4 完整版本说明](https://github.com/aipoch/open-science/releases/tag/v1.4.4)
 
 <a id="share-your-research"></a>
 
 ## 一份可分享的研究记录，一部可观看的研究影片
 
-用[`.science` 包](https://aipoch.com/docs/guides/research-packages/)交接研究结果。选择要分享的对话分支、文件版本、Notebook 记录和验证证据。接收者可将包导入自己的项目，打开只读记录，查看图表所用的输入。验证记录反映发送方做过的检查。在桌面端选择“创建分支以继续”可获得可编辑的副本。
+用[`.science` 包](https://aipoch.com/docs/guides/research-packages/)交接研究结果。选择要分享的对话分支、文件版本、Notebook 记录和验证证据，也可添加补充文件。接收者可将包导入自己的项目，打开只读记录，查看图表所用的输入。验证记录反映发送方做过的检查。在桌面端选择“创建副本以继续”可获得可编辑的副本。
 
-用[研究影片](https://aipoch.com/docs/guides/research-films/)展示同一项工作。在桌面端对已完成的对话分支选择“生成研究影片”。配置的模型根据会话记录编写演示内容，影片配有英文旁白。预览后可下载 HTML 播放器或导出 MP4。如果所选分支已生成影片，`.science` 包也可携带其播放器。
+用[研究影片](https://aipoch.com/docs/guides/research-films/)展示同一项工作。在桌面端对已完成的对话分支选择“生成研究短片”。配置的模型根据会话记录编写演示内容，影片配有英文旁白。预览后可下载 HTML 播放器或导出 MP4。如果所选分支已生成影片，`.science` 包也可携带其播放器。
 
 ## 🚀 快速开始
 
@@ -147,7 +147,7 @@ Windows 重装会保留研究数据；如需彻底清理，请参阅[数据重�
 
 | 任务         | 工作方式                                                                                    |
 | ------------ | ------------------------------------------------------------------------------------------- |
-| 审阅文献     | 从 Zotero 导入文献，按自己的标准筛选论文，打开原文 PDF 核对发现。                           |
+| 审阅文献     | 从 Zotero 导入文献，或直接检索 PubMed 并导入论文，按自己的标准筛选，打开原文 PDF 核对发现。 |
 | 分析数据     | 在 Notebook 中运行 Python 或 R，将输出的图表与源文件对照查看。                              |
 | 追溯结果     | 在溯源视图中查看某个文件版本的输入、代码及执行历史。配方、输入和运行环境齐备时可以重跑。    |
 | 交接结果     | 分享[`.science` 包](#share-your-research)，让他人检查结果背后的步骤和文件版本。             |
@@ -167,6 +167,7 @@ AIPOCH 对 AIPOCH Open-Science 进行了评测，任务涵盖查找论文、回�
 | 综合带引用的答案 | ScholarQA-CS2                          | 使用 deepseek-v4-flash，在 ScholarQA-CS2 的 100 道验证题上获得 **0.9289/1 的综合质量分数**。官方测试参考结果使用不同的题目。                |
 | 执行研究流程     | ASI-Bench                              | 在使用相同模型的本地 ASI-Bench 测试中，Open-Science 的 B4 得分为 **59.46**，Codex 为 **55.45**。B2 得分几乎相同（**56.11** 与 **56.09**）。 |
 | 复现 ML/NLP 实验 | AstaBench SUPER-Expert                 | 使用 DeepSeek Flash/Max 在 45 题本地测试中取得 **46.30%** output_match/mean。                                                               |
+| 修复科研软件     | SWE-bench Science，119 道任务          | 使用 GPT-6 Astra 的本地测试通过 **62/119** 道任务（**52.10%**）。                                                                           |
 | 执行科研工作流   | TB-Science 0.1                         | 70 道任务，GPT-6 Astra/max：210 次本地执行中 **145 次通过**（**69.05%**）；非官方榜单名次，逐次记录未公开。                                 |
 | 分析生物医学数据 | BiomniBench-DA                         | 在 BiomniBench-DA Public 50 上，两位评审模型的评分分别为 **81.04** 和 **77.06**，等权平均为 **79.05**。                                     |
 | 复现已发表的结果 | CORE-Bench-Hard                        | CORE-Bench-Hard — 本地评测答对 37 项测试任务中的 36 项（97.30%），最终统计包含复测。                                                        |
@@ -176,9 +177,9 @@ AIPOCH 对 AIPOCH Open-Science 进行了评测，任务涵盖查找论文、回�
 <details>
 <summary>评测范围与报告</summary>
 
-**评测范围：** 报告涵盖 2026 年 8 月至 11 月、使用所列模型与数据划分开展的本地或内部测试，并未针对当前版本重新运行。参考成绩是历史快照，并非实时排名。不同基准系列的分数不能直接比较，数值差距不代表统计显著性。
+**评测范围：** 报告涵盖 2026 年 8 月至 12 月、使用所列模型与数据划分开展的本地或内部测试，并未针对当前版本重新运行。参考成绩是历史快照，并非实时排名。不同基准系列的分数不能直接比较，数值差距不代表统计显著性。
 
-评测详情见 [AstaBench 与 ASI-Bench 报告](https://aipoch.com/benchmark/open-science)、[BiomniBench-DA 报告](https://aipoch.com/blog/open-science-biomnibench-da)和 [TB-Science 0.1 本地测试报告](https://aipoch.com/blog/aipoch-open-science-terminal-bench-science-local-result)。另见 [SUPER-Expert 本地测试报告](https://aipoch.com/blog/aipoch-open-science-astabench-super-expert-local-result)。
+评测详情见 [AstaBench 与 ASI-Bench 报告](https://aipoch.com/benchmark/open-science)、[BiomniBench-DA 报告](https://aipoch.com/blog/open-science-biomnibench-da)和 [TB-Science 0.1 本地测试报告](https://aipoch.com/blog/aipoch-open-science-terminal-bench-science-local-result)。另见 [SUPER-Expert 本地测试报告](https://aipoch.com/blog/aipoch-open-science-astabench-super-expert-local-result)。 另见 [SWE-bench Science 本地测试报告](https://aipoch.com/blog/aipoch-open-science-swe-bench-science-local-result)。
 
 [CORE-Bench-Hard · 复现评测报告](https://aipoch.com/blog/aipoch-open-science-core-bench-hard)
 

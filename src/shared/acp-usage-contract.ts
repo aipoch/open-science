@@ -60,6 +60,7 @@ export type AcpModelCallUsage = AcpModelStepTokenUsage & {
   id: string
   index: number
   sourceInvocationId?: string
+  teamUsageRecordRef?: string
   contextUsedTokens?: number
   contextWindowSize?: number
 }

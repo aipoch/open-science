@@ -135,7 +135,9 @@ export const createResearchVideoGenerator = (options: {
           signal: remoteAbort.signal
         })
       : undefined
-    const temporaryDirectory = await mkdtemp(join(temporaryRoot, 'research-video-'))
+    // The host PID in the name lets a later host reap scratch abandoned by a crash while never
+    // touching scratch whose owner is still running (`research-video-<pid>-XXXXXX`).
+    const temporaryDirectory = await mkdtemp(join(temporaryRoot, `research-video-${process.pid}-`))
     // Register cancellation only after setup can no longer throw: a failed synthesizer
     // validation or scratch allocation must never leave a listener (and the generation
     // state it captures) attached to the caller's reused signal.
@@ -453,7 +455,7 @@ export async function generateResearchVideoInWorker(
       SCENE_VIDEO_ALIGNMENT_ENGINE,
       input.provenance?.modelRevision,
       synthesizers[0].identity,
-      tour
+      { ...tour, narration: tour.narration.map((cue) => ({ ...cue, captionLinesZh: undefined })) }
     ])
     const cache = await narrationCheckpoint(speech, inputKey, !!input.retainNarration)
     const voice = join(speech, 'voice')
@@ -476,7 +478,11 @@ export async function generateResearchVideoInWorker(
         await writeFile(mixPath, narration.mix, { flag: 'wx' })
         await writeFile(
           timingPath,
-          JSON.stringify({ clock: narration.clock, captions: narration.captions }),
+          JSON.stringify({
+            clock: narration.clock,
+            captions: narration.captions,
+            captionCueIndices: narration.captionCueIndices
+          }),
           { flag: 'wx' }
         )
         await cache.save()
@@ -490,6 +496,7 @@ export async function generateResearchVideoInWorker(
       mix: narration.mix,
       clock: narration.clock,
       captions: narration.captions,
+      captionCueIndices: narration.captionCueIndices,
       outputDirectory: input.outputDirectory,
       signal: new AbortController().signal
     })

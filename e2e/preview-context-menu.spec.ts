@@ -185,6 +185,9 @@ test('opens positioned shared preview actions from DOM, HTML, PDF, and Office co
   await page.getByTestId('preview-content-context-menu').getByText('Close', { exact: true }).click()
   await expect(page.getByRole('tab', { name: PDF_FILE_NAME, exact: true })).toBeHidden()
 
+  // The 400px drag can collapse the conversation on smaller desktop windows.
+  const restore = page.getByRole('button', { name: 'Expand conversation panel' })
+  if (await restore.isVisible()) await restore.click()
   await submitPromptViaUi(page, 'Create preview context menu artifacts.')
   await expect(
     page.getByText('Preview context menu artifacts created.', { exact: true })

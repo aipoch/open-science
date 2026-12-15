@@ -22,11 +22,13 @@ const { execFileSync } = require('node:child_process')
 const fs = require('node:fs')
 const path = require('node:path')
 const verifyPackagedNativeComponents = require('./verify-native-components.cjs')
+const verifyDictationPayload = require('../scripts/verify-dictation-payload.cjs')
 
 /** @param {import('electron-builder').AfterPackContext} context */
 exports.default = async function adhocSign(context) {
   const arch = require('builder-util').Arch[context.arch]
   if (context.electronPlatformName !== 'darwin') {
+    await verifyDictationPayload(context.appOutDir, `${context.electronPlatformName}-${arch}`)
     await verifyPackagedNativeComponents(
       path.join(context.appOutDir, 'resources'),
       `${context.electronPlatformName}-${arch}`
@@ -79,6 +81,7 @@ exports.default = async function adhocSign(context) {
     fs.writeFileSync(path.join(contents, 'Resources/mac-sparkle.pub'), sparkleKey)
   }
 
+  await verifyDictationPayload(appPath, `darwin-${arch}`)
   const preserved = await verifyPackagedNativeComponents(
     path.join(appPath, 'Contents/Resources'),
     `darwin-${arch}`

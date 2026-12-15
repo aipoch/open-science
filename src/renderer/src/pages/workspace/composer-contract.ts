@@ -49,7 +49,12 @@ export type ComposerPdfProseReadingRestore = {
 
 export type ComposerDraft = {
   // Process-local retry owner for this restored snapshot; never a Main Session field.
-  retrySessionOwner?: { sessionId: string; projectId: string }
+  retrySessionOwner?: {
+    sessionId: string
+    projectId: string
+    messageId?: string
+    draftVersion?: number
+  }
   setupSessionToken?: string
   queuedEdit?: MessageQueueEditIntent
   restoredPdfProseReading?: ComposerPdfProseReadingRestore
@@ -86,7 +91,7 @@ export type ComposerSendSnapshot = {
 export type MessageQueuePhase = 'queued' | 'interrupting' | 'sending' | 'error'
 
 export type MessageQueueError = {
-  kind: 'branch' | 'send' | 'edit' | 'cancel'
+  kind: 'branch' | 'send' | 'edit' | 'cancel' | 'delivery-unconfirmed'
   detail?: string
 }
 

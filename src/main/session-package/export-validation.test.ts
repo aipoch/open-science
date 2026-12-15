@@ -626,6 +626,9 @@ it('preserves context and model-step token counts through native export and impo
 
 it.each([
   serializedRedaction,
+  JSON.stringify({
+    outputs: [{ type: 'text', text: 'Options:\n  --token=<value>  Lookup token' }]
+  }),
   JSON.stringify({ page_token: 'first', next_page_token: 'opaque-cursor-7M2Q', authMan: 'active' }),
   'password = os.environ["PASSWORD"]\nprint(password)',
   'password = process.env.PASSWORD\r\nconsole.log(password)',

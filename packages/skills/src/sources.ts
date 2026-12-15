@@ -20,6 +20,8 @@ export type {
 } from './github-import'
 export { SKILL_IMPORT_LIMITS, decodeBoundedBase64 } from './import-limits'
 export { isImportableSkillArchive, isImportableSkillArchivePath } from './skill-archive-sniffer'
+export { skillArchiveFingerprints } from './skill-bundle-content'
+export { InvalidSkillZipError } from './zip-extract'
 export type { ArchiveReader } from './skill-archive-sniffer'
 export {
   SkillPackagePolicyError,

@@ -1,3 +1,4 @@
+import { recoverableConversationPrompt } from '../../shared/conversation-recovery'
 import { classifyFailure } from '../../shared/failure/classify'
 import { hasPendingSandboxNetworkApproval } from '../../shared/sandbox-network-approval'
 import { createLogger, diagnosticErrorFields } from '@aipoch/diagnostics/node'
@@ -19,6 +20,7 @@ import {
 } from '../../shared/runtime-session-projection'
 import {
   INTERRUPTED_TURN_ERROR,
+  latestTurnAnchor,
   materializeSessionConversationGraph,
   setTurnOutcome,
   type MessageAttribution,
@@ -27,6 +29,7 @@ import {
 } from '../../shared/session-persistence'
 import type { AgentFrameworkId } from '../../shared/settings'
 import { DelegationSettlementAdmissionError } from '../../shared/task-continuation'
+import { uploadIdentityKey } from '../../shared/uploads'
 import { matchPlanDelivery } from '../session-plan/plan-delivery'
 import type { RuntimeSessionMutationOptions } from './runtime-session-mutation'
 
@@ -120,6 +123,9 @@ type RuntimeSessionOwnerDependencies = {
   ): Promise<PersistedChatSession>
   finalizeArtifacts(request: { claimId: string; messageId: string }): Promise<ArtifactFile[]>
   onCommitted?(session: PersistedChatSession): void
+  // Publishes a Main-owned Session snapshot that has no corresponding provider event, such as the
+  // durable unreadable-image marker, so the active renderer projects it immediately.
+  publishSessionUpdated?(session: PersistedChatSession): void
   onTerminalCommitExhausted?(
     scope: RuntimeSessionTurnScope,
     event: AcpRuntimeEvent,
@@ -349,9 +355,7 @@ const resolvePromptRuntimeSegmentId = (
     .filter(({ agentFrameId }) => agentFrameId === scope.agentFrameId)
     .at(-1)
   const originalSegment = graph?.runtimeSegments.find(({ id }) => id === prompt.runtimeSegmentId)
-  const hasRecovery =
-    session.resumeRecovery?.kind === 'resume-required' &&
-    session.resumeRecovery.promptMessageId === scope.promptMessageId
+  const hasRecovery = recoverableConversationPrompt(session, scope.promptMessageId) !== undefined
   const hasAdmission =
     graph &&
     hasDurableRuntimeSessionAdmission(
@@ -478,7 +482,7 @@ const delegationSettlementRunFor = (
     previous?.promptMessageId !== scope.promptMessageId
   )
     throw new DelegationSettlementAdmissionError()
-  const prompt = resolveActiveConversationMessages(graph).findLast(({ role }) => role === 'user')
+  const prompt = latestTurnAnchor(resolveActiveConversationMessages(graph))
   if (prompt?.id !== scope.promptMessageId) throw new DelegationSettlementAdmissionError()
   if (hasPendingSandboxNetworkApproval(session))
     throw new DelegationSettlementAdmissionError('network_approval_pending')
@@ -745,6 +749,57 @@ export class RuntimeSessionOwner {
     } finally {
       clearTimeout(timer)
     }
+  }
+
+  // Prompt preparation proves which uploaded images could not be decoded. Persist that fact on the
+  // containing Message so every renderer shows the same warning, including after a reload. A failed
+  // marker write is logged by the caller and never changes the prompt outcome.
+  async markPromptUploadsUnreadable(input: {
+    projectId: string
+    sessionId: string
+    promptMessageId: string
+    uploads: ReadonlyArray<Readonly<{ id: string; versionId?: string }>>
+  }): Promise<void> {
+    const identities = new Set(input.uploads.map(uploadIdentityKey))
+    if (identities.size === 0) return
+    const scope: RuntimeSessionTurnScope = {
+      projectId: input.projectId,
+      sessionId: input.sessionId,
+      promptMessageId: input.promptMessageId,
+      agentFrameId: '',
+      messageBranchId: '',
+      runtimeSegmentId: '',
+      executionId: `attachment-integrity:${input.promptMessageId}`
+    }
+    const markMessage = <
+      Message extends { id: string; uploads?: Array<{ id: string; versionId?: string }> }
+    >(
+      message: Message
+    ): Message => {
+      if (message.id !== input.promptMessageId) return message
+      const matches = (upload: { id: string; versionId?: string }): boolean =>
+        identities.has(uploadIdentityKey(upload))
+      if (!message.uploads?.some(matches)) return message
+      return {
+        ...message,
+        uploads: message.uploads.map((upload) =>
+          matches(upload) ? { ...upload, imageUnreadable: true as const } : upload
+        )
+      }
+    }
+    const committed = await this.dependencies.mutateSession(scope, (latest) => ({
+      ...latest,
+      messages: latest.messages.map(markMessage),
+      ...(latest.conversationGraph
+        ? {
+            conversationGraph: {
+              ...latest.conversationGraph,
+              messages: latest.conversationGraph.messages.map(markMessage)
+            }
+          }
+        : {})
+    }))
+    this.publishSessionUpdated(committed)
   }
 
   async begin(
@@ -1393,6 +1448,7 @@ export class RuntimeSessionOwner {
         changes = reduced.changes
         if (consumeReplay) {
           delete next.pendingHistoryReplay
+          delete next.codexHistoryReplayDestination
           delete next.branchContextResetRequired
           // Only decisions from before this Attempt were delivered by its prompt. A new question
           // answered during this Attempt belongs to a later continuation and keeps its receipt.
@@ -1596,6 +1652,14 @@ export class RuntimeSessionOwner {
         // Logging cannot change the rejection or discard the batch retained for retry.
       }
       throw error
+    }
+  }
+
+  private publishSessionUpdated(session: PersistedChatSession): void {
+    try {
+      this.dependencies.publishSessionUpdated?.(session)
+    } catch {
+      // Publication is observational and cannot erase a durable marker.
     }
   }
 

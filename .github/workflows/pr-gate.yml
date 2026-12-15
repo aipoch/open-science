@@ -1306,6 +1306,14 @@ jobs:
           src/main/acp/specialist-switch-recovery.integration.test.ts
           src/main/file-save.test.ts
           src/main/bounded-file-io.test.ts
+          src/main/storage/notebook-cache-maintenance.test.ts
+          src/main/notebook/notebook-workload-cache.test.ts
+          src/main/update/post-update-reclamation.test.ts
+          src/main/storage/usage.test.ts
+          src/main/artifacts/repository.rollback.test.ts
+          src/main/managed-file-versions/version-file-operator.test.ts
+          src/main/user-file-publisher.test.ts
+          src/main/database/storage-maintenance.test.ts
           src/main/managed-preview-resources.test.ts
           src/main/managed-preview-ipc.test.ts
           src/main/managed-preview-protocol.test.ts
@@ -1908,9 +1916,10 @@ jobs:
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
         with:
           pattern: e2e-reports-*
-          path: test-results/downloaded-e2e
+          path: test-results/e2e-report-archives
+          skip-decompress: true
       - name: Summarize timing and merge reports
-        run: node scripts/ci/merge-e2e-reports.mjs
+        run: node scripts/ci/merge-e2e-reports.mjs test-results/e2e-report-archives
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         if: ${{ always() }}
         with:

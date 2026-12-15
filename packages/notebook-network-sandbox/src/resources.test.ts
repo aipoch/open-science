@@ -10,7 +10,8 @@ const sha256 = (relativePath: string): string =>
   createHash('sha256')
     .update(
       execFileSync('git', ['show', `HEAD:packages/notebook-network-sandbox/${relativePath}`], {
-        cwd: packageRoot
+        cwd: packageRoot,
+        maxBuffer: 4 * 1024 * 1024
       })
     )
     .digest('hex')
@@ -19,7 +20,7 @@ describe('Notebook network sandbox resources', () => {
   it.each([
     [
       'vendor/windows/x64/notebook-appcontainer-host.exe',
-      'e6ba55079a95a5fc9cdfad7e36acb17cd0e14eb6c49806a2bc6e2435557aaed3'
+      'b835bf04539950b1ecae4f7fe4bb7a5a1e215778ee6cab3920a41c9e029fd958'
     ],
     [
       'vendor/windows/arm64/notebook-appcontainer-host.exe',

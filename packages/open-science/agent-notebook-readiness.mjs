@@ -62,6 +62,17 @@ const actions = {
     'review_notebook_protection',
     'Check Notebook protection in Open-Science Settings. Its compatibility probe is outside this read-only check.'
   ],
+  notebook_windows_protection_off: [
+    'user',
+    'enable_notebook_network_protection',
+    'Windows Notebook can use standard execution. If protection is wanted, ask before starting setup and have the user approve the Windows administrator prompt.',
+    { optional: true }
+  ],
+  notebook_windows_protection_repair_required: [
+    'user',
+    'enable_notebook_network_protection',
+    'Windows Notebook protection is configured and failed its probe. Ask before starting repair and have the user approve the Windows administrator prompt.'
+  ],
   notebook_platform_unconfirmed: [
     'deployment',
     'verify_notebook_isolation',
@@ -70,7 +81,25 @@ const actions = {
   notebook_sandbox_unavailable: [
     'deployment',
     'review_notebook_protection',
-    'Check the service log and repair the native Notebook protection dependencies on this host.'
+    'The native Windows Notebook protection runtime failed to prepare or start. Repair the deployment-owned runtime dependencies and inspect the local Open-Science service log.',
+    {
+      preconditions: [
+        'Windows Notebook protection profile is installed and passes its compatibility probe.',
+        'The Open-Science service can start the native Notebook protection dependencies.'
+      ],
+      readOnlyAlternative: {
+        capabilities: [
+          'list_sessions',
+          'get_session',
+          'list_session_branches',
+          'list_session_history',
+          'get_session_url',
+          'open_session'
+        ],
+        message:
+          'Notebook execution is unavailable. Existing Sessions can still be inspected and opened in read-only mode.'
+      }
+    }
   ],
   notebook_linux_procfs_unavailable: [
     'deployment',
@@ -142,7 +171,22 @@ const schemas = {
     rReady: z.boolean().optional()
   }),
   dependencies: check,
-  sandbox: check,
+  sandbox: check.extend({
+    diagnostics: z
+      .array(
+        z.enum([
+          'windowsHostMissing',
+          'windowsGatewayPortUnavailable',
+          'windowsLoopbackMissing',
+          'windowsNetworkFenceMissing',
+          'windowsOwnershipMissing',
+          'windowsProfileMissing',
+          'runtimeFailure'
+        ])
+      )
+      .optional()
+      .catch(undefined)
+  }),
   memoryPolicy: check.extend({
     source: sources.optional().catch(undefined),
     executionScope: scope.optional().catch(undefined)
@@ -151,6 +195,10 @@ const schemas = {
 
 export function projectAgentNotebookReadiness(evidence, profile, language) {
   const platform = z.enum(['darwin', 'linux', 'win32']).safeParse(evidence?.platform)
+  const mode =
+    platform.data === 'win32'
+      ? z.enum(['standard', 'protected']).safeParse(evidence?.executionMode).data
+      : undefined
   const checks = Object.fromEntries(
     Object.entries(schemas).map(([key, schema]) => [
       key,
@@ -186,7 +234,11 @@ export function projectAgentNotebookReadiness(evidence, profile, language) {
   ) {
     checks.memoryPolicy = { status: 'unconfirmed' }
   }
-  const statuses = Object.values(checks).map((value) => value.status)
+  const standard =
+    mode === 'standard' && checks.sandbox.reason === 'notebook_windows_protection_off'
+  const statuses = Object.entries(checks)
+    .filter(([name]) => name !== 'sandbox' || !standard)
+    .map(([, value]) => value.status)
   return {
     status: statuses.includes('blocked')
       ? 'blocked'
@@ -195,7 +247,11 @@ export function projectAgentNotebookReadiness(evidence, profile, language) {
         : platform.success && statuses.every((value) => value === 'ready')
           ? 'ready'
           : 'unconfirmed',
-    checks: { ...(platform.success ? { platform: platform.data } : {}), ...checks },
+    checks: {
+      ...(platform.success ? { platform: platform.data } : {}),
+      ...(mode ? { executionMode: mode } : {}),
+      ...checks
+    },
     next: readinessActions(Object.values(checks), profile, language)
   }
 }
@@ -204,12 +260,13 @@ export const readinessActions = (checks, profile, language) =>
   [...new Set(checks.filter(({ status }) => status !== 'ready').map(({ reason }) => reason))]
     .filter((code) => Object.hasOwn(actions, code))
     .map((code) => {
-      const [owner, action, message] = actions[code]
+      const [owner, action, message, extra] = actions[code]
       return {
         code,
         owner,
         action,
         message,
+        ...extra,
         ...(action === 'prepare_notebook_environment' && language
           ? { arguments: { language } }
           : {}),

@@ -1,4 +1,7 @@
-import type { SetSessionSpecialistResponse } from '../../shared/specialist'
+import type {
+  SessionSpecialistResolution,
+  SetSessionSpecialistResponse
+} from '../../shared/specialist'
 import { startDiagnosticOperation, type DiagnosticOperation } from '@aipoch/diagnostics/node'
 import { createLogger, diagnosticErrorFields } from '@aipoch/diagnostics/node'
 import type { SessionBindingService } from './session-binding'
@@ -38,6 +41,13 @@ export class SessionSpecialistReconfiguration {
   private readonly deletedSessions = new Set<string>()
 
   constructor(private readonly deps: SessionSpecialistReconfigurationDeps) {}
+
+  async resolveCurrent(sessionId: string): Promise<SessionSpecialistResolution> {
+    const saved = await this.deps.loadBinding(sessionId)
+    // An unsaved draft can have a live binding. A saved main-agent choice takes precedence over it.
+    if (saved && saved.specialistId === undefined) return { kind: 'main' }
+    return this.deps.sessionBinding.resolve(sessionId, saved?.specialistId)
+  }
 
   requestSwitch(
     sessionId: string,

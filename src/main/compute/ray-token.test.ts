@@ -1,7 +1,8 @@
-import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
+import { mkdtemp, readFile, rename, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { dirname, join } from 'node:path'
 import { afterEach, expect, it, vi } from 'vitest'
+import { readConfigurationCredentialCiphertexts } from '../credential-identity/ciphertext-inventory'
 import { createNodeSecureStorageCipher } from '../credential-identity/node-cipher'
 import { decodeRayTokenDocument, rayTokenFileName } from '../credential-identity/ray-token-document'
 import { OptionalSecureStorageStringProtection } from './credential-vault'
@@ -68,3 +69,53 @@ it('rejects insecure destinations, unavailable protection and a ciphertext copie
   await writeFile(file, JSON.stringify(edited))
   await expect(store.get(b)).rejects.toThrow('Unable to read the Ray Dashboard access token')
 })
+
+it.each([true, false])(
+  'recovers with a torn Ray credential write and a committed file present: %s',
+  async (hasPrimary) => {
+    const { open, file } = await fixture()
+    const endpoint = 'https://ray.test/one'
+    await open().set(endpoint, 'test-token')
+    const valid = await readFile(file, 'utf8')
+    const partial = valid.slice(0, -2)
+    if (!hasPrimary) await rename(file, `${file}.1700000000000-1.tmp`)
+    const torn = `${file}.1700000001000-2.tmp`
+    await writeFile(torn, partial)
+
+    expect(readConfigurationCredentialCiphertexts(dirname(file))).toHaveLength(1)
+    await expect(readFile(torn, 'utf8')).resolves.toBe(partial)
+    await expect(open().get(endpoint)).resolves.toBe('test-token')
+    await expect(readFile(file, 'utf8')).resolves.toBe(valid)
+    await expect(readFile(torn, 'utf8')).resolves.toBe(partial)
+  }
+)
+
+it.each(['newer version', 'insecure endpoint'] as const)(
+  'retains a complete Ray credential document with an unsupported %s and blocks recovery',
+  async (kind) => {
+    const { open, file } = await fixture()
+    const endpoint = 'https://ray.test/one'
+    await open().set(endpoint, 'test-token')
+    const primary = await readFile(file, 'utf8')
+    const temporary = `${file}.1700000000000-1.tmp`
+    const document = decodeRayTokenDocument(primary)
+    document.entries[0].endpoint = 'http://ray.test/one'
+    const unsupported =
+      kind === 'newer version' ? '{"version":2,"entries":[]}' : JSON.stringify(document)
+    await writeFile(temporary, unsupported)
+
+    if (kind === 'newer version') {
+      expect(() => readConfigurationCredentialCiphertexts(dirname(file))).toThrow(
+        expect.objectContaining({
+          diagnostic: expect.objectContaining({ reason: 'invalid-document' })
+        })
+      )
+    } else {
+      // Preflight verifies both ciphertexts. The backend validates the destination before promotion.
+      expect(readConfigurationCredentialCiphertexts(dirname(file))).toHaveLength(2)
+    }
+    await expect(open().get(endpoint)).rejects.toThrow('Invalid Ray Dashboard credential document.')
+    await expect(readFile(file, 'utf8')).resolves.toBe(primary)
+    await expect(readFile(temporary, 'utf8')).resolves.toBe(unsupported)
+  }
+)

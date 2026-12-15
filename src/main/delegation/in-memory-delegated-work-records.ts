@@ -1,3 +1,5 @@
+import { isDeepStrictEqual } from 'node:util'
+import { ApplicationCommandError } from '../../shared/application-command-contract'
 import { allocateDelegateNames } from './delegated-work-admission'
 import { currentAttempt, sameSession } from './delegated-work-record-invariants'
 import type {
@@ -214,7 +216,7 @@ const createInMemoryDelegatedWorkRecords = (input: {
       state.questionRequests.push(structuredClone({ ...request, sequence }))
       return 'admitted'
     },
-    async updateQuestionDraft(requestId, draftAnswers, questionIndex) {
+    async updateQuestionDraft(requestId, draftAnswers, questionIndex, expectedDraft) {
       const index = state.questionRequests.findIndex((request) => request.requestId === requestId)
       const request = state.questionRequests[index]
       if (!request || request.status !== 'pending') {
@@ -228,6 +230,12 @@ const createInMemoryDelegatedWorkRecords = (input: {
           'authorization',
           'delegated question branch is inactive'
         )
+      }
+      if (
+        request.draftQuestionIndex !== expectedDraft?.draftQuestionIndex ||
+        !isDeepStrictEqual(request.draftAnswers, expectedDraft.draftAnswers)
+      ) {
+        throw new ApplicationCommandError('edit-conflict', 'Delegated question draft changed.')
       }
       state.questionRequests[index] = {
         ...request,

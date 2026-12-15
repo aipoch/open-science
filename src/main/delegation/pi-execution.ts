@@ -8,7 +8,9 @@ import {
 } from './acp-execution'
 import type { NativeDelegationAudit } from './certification'
 
-type PreparedPiDelegateExecution = PreparedDelegateExecution & Readonly<{ spawn: AgentSpawnInput }>
+type PreparedPiDelegateExecution = PreparedDelegateExecution &
+  // A shared Attempt runs in a pool-owned process and has no launch of its own.
+  Readonly<{ spawn?: AgentSpawnInput }>
 
 type PiDelegateExecutionOptions = Omit<
   AcpDelegateExecutionOptions,
@@ -22,7 +24,7 @@ type PiDelegateExecutionOptions = Omit<
     createRuntime(
       scope: PreparedPiDelegateExecution,
       callbacks: Parameters<AcpDelegateExecutionOptions['createRuntime']>[1],
-      agentProcess: ChildProcessWithoutNullStreams
+      agentProcess?: ChildProcessWithoutNullStreams
     ): ReturnType<AcpDelegateExecutionOptions['createRuntime']>
   }>
 
@@ -51,10 +53,16 @@ const createPiDelegateExecution = (
       if (scope.frameworkId !== 'pi') {
         throw new Error('Pi delegated execution received a different framework scope.')
       }
-      assertPiNativeDelegationDisabled((scope as PreparedPiDelegateExecution).spawn)
+      if (scope.sharedRuntimeKey) return
+      const spawn = (scope as PreparedPiDelegateExecution).spawn
+      if (!spawn) throw new Error('Pi delegated launch is unavailable.')
+      assertPiNativeDelegationDisabled(spawn)
     },
     createRuntime(scope, callbacks) {
       const piScope = scope as PreparedPiDelegateExecution
+      // A pooled Pi runtime owns the process; the pool audited that launch before sharing it.
+      if (piScope.sharedRuntimeKey) return options.createRuntime(piScope, callbacks, undefined)
+      if (!piScope.spawn) throw new Error('Pi delegated launch is unavailable.')
       const agentProcess = options.framework.spawn(piScope.spawn)
       try {
         return options.createRuntime(piScope, callbacks, agentProcess)
@@ -65,5 +73,5 @@ const createPiDelegateExecution = (
     }
   })
 
-export { auditPiNativeDelegation, createPiDelegateExecution }
+export { assertPiNativeDelegationDisabled, auditPiNativeDelegation, createPiDelegateExecution }
 export type { PreparedPiDelegateExecution }

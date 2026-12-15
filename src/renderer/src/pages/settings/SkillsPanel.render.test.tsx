@@ -198,6 +198,8 @@ beforeEach(() => {
 })
 
 afterEach(() => {
+  document.documentElement.removeAttribute('data-open-science-web-events')
+  document.documentElement.removeAttribute('data-open-science-web-caller-location')
   act(() => root.unmount())
   container.remove()
   document.body.innerHTML = ''
@@ -714,44 +716,65 @@ describe('SkillsPanel (list view)', () => {
     )
   })
 
-  it('exports imported and personal Skills but never built-in Skills', async () => {
-    const exportSkill = vi.fn().mockResolvedValue({ saved: true })
-    ;(window as unknown as { api: unknown }).api = { settings: { exportSkill } }
-    useSettingsStore.setState({
-      skills: [
-        ...seedSkills,
-        {
-          id: 'imported-shared',
-          name: 'Shared',
-          displayName: 'Shared',
-          description: 'Imported',
-          source: 'imported',
-          updatedAt: '2026-07-08T00:00:00.000Z',
-          enabled: true
-        }
-      ]
-    })
-
-    await act(async () => {
-      root.render(<SkillsPanel view={{ kind: 'list' }} onNavigate={vi.fn()} />)
-    })
-
-    expect(document.body.querySelector('[aria-label="Actions for Alpha"]')).toBeNull()
-    expect(document.body.querySelector('[aria-label="Actions for Shared"]')).not.toBeNull()
-    openRadixMenu(document.body.querySelector<HTMLElement>('[aria-label="Actions for Mine"]'))
-    await act(async () => {
-      clickRadixMenuItem(
-        Array.from(document.body.querySelectorAll<HTMLElement>('[role="menuitem"]')).find(
-          (item) => item.textContent?.trim() === 'Export'
+  it.each(['desktop', 'local'])(
+    'exports personal and imported Skills on %s, excluding built-ins',
+    async (surface) => {
+      const browser = surface === 'local'
+      if (browser) {
+        document.documentElement.setAttribute('data-open-science-web-events', 'true')
+        document.documentElement.setAttribute('data-open-science-web-caller-location', 'local')
+      }
+      const saveBlobFile = vi.fn().mockResolvedValue({ saved: true })
+      const exportSkill = vi
+        .fn()
+        .mockResolvedValue(
+          browser
+            ? { suggestedName: 'mine.zip', mimeType: 'application/zip', dataBase64: 'AQI=' }
+            : { saved: true }
         )
-      )
-      await Promise.resolve()
-    })
-    expect(exportSkill).toHaveBeenCalledWith({ id: 'personal-mine' })
-    const status = document.body.querySelector('[role="status"]')
-    expect(status?.textContent).toContain('Exported Mine.')
-    expect(status?.closest('[data-slot="settings-list-row"]')?.textContent).toContain('Mine')
-  })
+      ;(window as unknown as { api: unknown }).api = { settings: { exportSkill }, saveBlobFile }
+      useSettingsStore.setState({
+        skills: [
+          ...seedSkills,
+          {
+            id: 'imported-shared',
+            name: 'Shared',
+            displayName: 'Shared',
+            description: 'Imported',
+            source: 'imported',
+            updatedAt: '2026-07-08T00:00:00.000Z',
+            enabled: true
+          }
+        ]
+      })
+
+      await act(async () => {
+        root.render(<SkillsPanel view={{ kind: 'list' }} onNavigate={vi.fn()} />)
+      })
+
+      expect(document.body.querySelector('[aria-label="Actions for Alpha"]')).toBeNull()
+      expect(document.body.querySelector('[aria-label="Actions for Shared"]')).not.toBeNull()
+      openRadixMenu(document.body.querySelector<HTMLElement>('[aria-label="Actions for Mine"]'))
+      await act(async () => {
+        clickRadixMenuItem(
+          Array.from(document.body.querySelectorAll<HTMLElement>('[role="menuitem"]')).find(
+            (item) => item.textContent?.trim() === 'Export'
+          )
+        )
+        await Promise.resolve()
+      })
+      expect(exportSkill).toHaveBeenCalledWith({ id: 'personal-mine' })
+      const status = document.body.querySelector('[role="status"]')
+      expect(status?.textContent).toContain(browser ? 'Download started' : 'Exported Mine.')
+      if (browser)
+        expect(saveBlobFile).toHaveBeenCalledExactlyOnceWith({
+          suggestedName: 'mine.zip',
+          mimeType: 'application/zip',
+          data: new Uint8Array([1, 2]).buffer
+        })
+      expect(status?.closest('[data-slot="settings-list-row"]')?.textContent).toContain('Mine')
+    }
+  )
 
   it('re-enables Skill export after the user cancels Save As', async () => {
     const exportSkill = vi.fn().mockResolvedValue({ saved: false })
@@ -832,7 +855,12 @@ describe('SkillsPanel (list view)', () => {
     ).toBe(false)
   })
 
-  it('hides Skill export when the desktop bridge is unavailable', () => {
+  it.each(['missing bridge', 'remote Web'])('hides Skill export for %s', (surface) => {
+    if (surface === 'remote Web') {
+      document.documentElement.setAttribute('data-open-science-web-events', 'true')
+      document.documentElement.setAttribute('data-open-science-web-caller-location', 'remote')
+      ;(window as unknown as { api: unknown }).api = { settings: { exportSkill: vi.fn() } }
+    }
     act(() => {
       root.render(<SkillsPanel view={{ kind: 'list' }} onNavigate={vi.fn()} />)
     })
@@ -991,14 +1019,10 @@ describe('SkillsPanel (list view)', () => {
   })
 
   it('hides installed-skill import when the desktop bridge is unavailable', () => {
+    document.documentElement.setAttribute('data-open-science-web-events', 'true')
+    document.documentElement.setAttribute('data-open-science-web-caller-location', 'local')
     act(() => {
-      root.render(
-        <SkillsPanel
-          view={{ kind: 'list' }}
-          onNavigate={vi.fn()}
-          canImportInstalledSkills={false}
-        />
-      )
+      root.render(<SkillsPanel view={{ kind: 'list' }} onNavigate={vi.fn()} />)
     })
     const addSkill = Array.from(document.body.querySelectorAll<HTMLButtonElement>('button')).find(
       (button) => button.textContent?.includes('Add skill')

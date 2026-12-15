@@ -66,6 +66,7 @@ import { Collapsible, Tabs } from 'radix-ui'
 import {
   memo,
   useCallback,
+  useContext,
   useEffect,
   useId,
   useLayoutEffect,
@@ -85,7 +86,7 @@ import {
   Popover,
   PopoverAnchor,
   PopoverClose,
-  PopoverContent,
+  PopoverPanel,
   PopoverTrigger
 } from '@/components/ui/popover'
 import { Textarea } from '@/components/ui/textarea'
@@ -139,7 +140,8 @@ import { PdfAnnotationMarker } from '../../pdf-annotations/PdfAnnotationMarker'
 import { handlePdfAnnotationHistoryKey } from '../../pdf-annotations/pdf-annotation-history-keyboard'
 import { usePdfAnnotations } from '../../pdf-annotations/pdf-annotations-context'
 import { subscribePdfReadingReveal } from '../../pdf-reading-reveal'
-import { resolvePdfContextTarget } from '../../use-pdf-context-action'
+import { PreviewPdfOwnerContext, resolvePdfContextTarget } from '../../use-pdf-context-action'
+import { pdfDraftScope } from '@/stores/workspace-tabs-store'
 import { PreviewErrorCard, PreviewLoadingContent } from '../PreviewFallback'
 import { PdfSelectionTranslation } from './PdfSelectionTranslation'
 import { PreviewTextAnnotationSurface } from '../PreviewTextAnnotationSurface'
@@ -930,7 +932,7 @@ const PdfInteractionControls = ({
               }}
               sideOffset={8}
               collisionPadding={8}
-              className="pdf-tool-options annotation-popover z-[110] w-fit max-w-[calc(100vw-1rem)] space-y-3 rounded-lg border border-border bg-popover p-2.5 text-popover-foreground shadow-menu"
+              className="pdf-tool-options annotation-popover z-[110] w-fit max-w-[calc(100vw-1rem)] space-y-3 p-2.5"
             >
               <PdfTextMarkControls
                 value={textMarkStyle}
@@ -1940,7 +1942,7 @@ const PdfEvidenceLayer = ({
                 }}
               />
             </PopoverAnchor>
-            <PopoverContent
+            <PopoverPanel
               data-pdf-region-bookmark-editor="true"
               aria-label={t('Area annotation')}
               align="end"
@@ -1952,7 +1954,32 @@ const PdfEvidenceLayer = ({
                   event.stopPropagation()
                 }
               }}
-              className="annotation-popover z-[110] w-80 max-w-[calc(100vw-1.5rem)] max-h-[var(--radix-popover-content-available-height)] space-y-2 overflow-y-auto border border-border bg-popover p-3 text-popover-foreground shadow-dialog"
+              className="annotation-popover z-[110] w-80 max-w-[calc(100vw-1.5rem)] max-h-[var(--radix-popover-content-available-height)]"
+              bodyClassName="space-y-2 p-3"
+              footer={
+                <>
+                  <Button
+                    type="button"
+                    variant="ghost"
+                    size="xs"
+                    disabled={regionDraft.saving}
+                    onClick={() => {
+                      setRegionDraft(undefined)
+                      onSelected()
+                    }}
+                  >
+                    {t('Cancel')}
+                  </Button>
+                  <Button
+                    type="button"
+                    size="xs"
+                    disabled={regionDraft.saving || !bookmarkSource || !pdfAnnotations.available}
+                    onClick={() => void saveRegionDraft()}
+                  >
+                    {t('Save annotation')}
+                  </Button>
+                </>
+              }
             >
               <div className="flex items-center gap-2 text-sm font-medium">
                 <SquareDashedMousePointer className="size-4" aria-hidden="true" />
@@ -2004,29 +2031,7 @@ const PdfEvidenceLayer = ({
                   {regionDraft.error}
                 </p>
               ) : null}
-              <div className="flex items-center justify-end gap-1">
-                <Button
-                  type="button"
-                  variant="ghost"
-                  size="sm"
-                  disabled={regionDraft.saving}
-                  onClick={() => {
-                    setRegionDraft(undefined)
-                    onSelected()
-                  }}
-                >
-                  {t('Cancel')}
-                </Button>
-                <Button
-                  type="button"
-                  size="sm"
-                  disabled={regionDraft.saving || !bookmarkSource || !pdfAnnotations.available}
-                  onClick={() => void saveRegionDraft()}
-                >
-                  {t('Save annotation')}
-                </Button>
-              </div>
-            </PopoverContent>
+            </PopoverPanel>
           </Popover>
         ) : null}
       </div>
@@ -4728,10 +4733,12 @@ const PdfReaderContent = ({
             </Tooltip>
           </TooltipProvider>
         </PdfTranslationActionHint>
-        <PopoverContent
+        <PopoverPanel
+          layout="custom"
+          aria-label={t('Reading view')}
           side="top"
           align="end"
-          className="z-[120] grid w-max min-w-44 max-w-[calc(100vw-1rem)] border border-border bg-popover p-2 text-popover-foreground shadow-menu"
+          className="z-[120] grid w-max min-w-44 max-w-[calc(100vw-1rem)] p-2"
           onEscapeKeyDown={(event) => event.stopPropagation()}
         >
           <p className="px-2 py-1.5 text-xs font-medium text-muted-foreground">
@@ -4797,7 +4804,7 @@ const PdfReaderContent = ({
               </Button>
             </div>
           ) : null}
-        </PopoverContent>
+        </PopoverPanel>
       </Popover>
     ) : null
 
@@ -6075,10 +6082,13 @@ const PdfPreviewRendererContent = (
   const libraryAnnotations = usePdfAnnotations()
   const isLibrary = target?.sourceKind === 'literature-attachment-version'
   const agentTranslationExecutor = usePdfTranslationAgent()
+  const owner = useContext(PreviewPdfOwnerContext)
+  const composerKey = usePreviewWorkbenchStore((state) => state.previewComposerKey)
   const ownerSession = useSessionStore((state) => {
     const session = state.sessions.find(
       (candidate) =>
-        candidate.id === state.selectedSessionId &&
+        candidate.id ===
+          (owner === undefined ? (composerKey ?? state.selectedSessionId) : owner?.sessionId) &&
         candidate.projectId === props.item.projectId &&
         candidate.archivedAt === undefined
     )
@@ -6092,7 +6102,13 @@ const PdfPreviewRendererContent = (
       props.item.projectId &&
       props.item.projectId === state.activeProjectId &&
       target &&
-      pendingPdfContextSelections(state.pendingPdfContextByProject[props.item.projectId]).some(
+      pendingPdfContextSelections(
+        state.pendingPdfContextByProject[
+          owner
+            ? pdfDraftScope(owner.projectId, owner.draftKey)
+            : (state.previewDraftScope ?? props.item.projectId)
+        ]
+      ).some(
         (selection) =>
           selection.kind === 'version' &&
           selection.sourceKind === target.sourceKind &&
@@ -6241,19 +6257,13 @@ const PdfPreviewRendererContent = (
       active = false
     }
   }, [managedSourceKey, draftSourceItem, sourceFileId, sourceVersionId, sourceKind])
-  const binding = useSessionStore((state) => {
-    const session = state.sessions.find(
-      (candidate) =>
-        candidate.id === state.selectedSessionId && candidate.projectId === props.item.projectId
-    )
-    return target
-      ? session?.runtimeContext?.pdfContext?.bindings.find(
-          (candidate) =>
-            candidate.sourceKind === target.sourceKind &&
-            candidate.sourceVersionId === target.sourceVersionId
-        )
-      : undefined
-  })
+  const binding = target
+    ? ownerSession?.runtimeContext?.pdfContext?.bindings.find(
+        (candidate) =>
+          candidate.sourceKind === target.sourceKind &&
+          candidate.sourceVersionId === target.sourceVersionId
+      )
+    : undefined
   const draftEvidenceSource =
     draftSourceKey &&
     isLibrary &&
@@ -6512,6 +6522,7 @@ const PdfPreviewRendererContent = (
 
 export const PdfPreviewRenderer = (props: PreviewFileRendererProps): React.JSX.Element => {
   const parentAnnotations = usePdfAnnotations()
+  const owner = useContext(PreviewPdfOwnerContext)
   const target = resolvePdfContextTarget(props.item)
   const { projectId } = props.item
   const packageSessionId = useSessionStore(
@@ -6555,10 +6566,20 @@ export const PdfPreviewRenderer = (props: PreviewFileRendererProps): React.JSX.E
     <PdfAnnotationsProvider
       literatureVersionId={library ? target.sourceVersionId : undefined}
       projectId={library ? undefined : props.item.projectId}
-      sessionId={library ? undefined : (packageSessionId ?? parentAnnotations.sessionId)}
+      sessionId={
+        library
+          ? undefined
+          : (packageSessionId ??
+            (owner === undefined ? parentAnnotations.sessionId : owner?.annotationsSessionId))
+      }
       sourceFileId={target.sourceFileId}
       versionId={target.sourceVersionId}
-      writable={!packageSessionId && (!parentAnnotations.scoped || parentAnnotations.available)}
+      writable={
+        !packageSessionId &&
+        (owner === undefined
+          ? !parentAnnotations.scoped || parentAnnotations.available
+          : owner?.annotationsWritable === true)
+      }
     >
       <PdfPreviewRendererContent
         {...props}

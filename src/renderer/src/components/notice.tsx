@@ -31,6 +31,7 @@ import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from '@/comp
 
 type NoticeButtonProps = {
   label: string
+  ariaLabel?: string
   variant?: 'default' | 'secondary' | 'outline' | 'ghost'
   testId?: string
   description?: string
@@ -79,6 +80,7 @@ const NoticeButton = ({
       <Button
         type="button"
         data-testid={button.testId}
+        aria-label={button.ariaLabel}
         className={cn(
           'focus-visible:transition-none',
           compact && 'h-auto min-h-8 max-w-full whitespace-normal text-left',
@@ -118,10 +120,12 @@ const NoticeDiagnostics = ({
   errorCode,
   diagnosticsLabel,
   summaryContent,
+  children,
   className
 }: {
   errorCode: string
   diagnosticsLabel: string
+  children?: ReactNode
   summaryContent?: ReactNode
   className?: string
 }): React.JSX.Element => (
@@ -136,6 +140,7 @@ const NoticeDiagnostics = ({
     <pre className="mt-2 w-full whitespace-pre-wrap rounded-lg bg-muted px-3 py-2.5 font-mono text-xs leading-5 text-muted-foreground [overflow-wrap:anywhere]">
       {errorCode}
     </pre>
+    {children}
   </details>
 )
 

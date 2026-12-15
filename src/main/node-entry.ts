@@ -46,9 +46,13 @@ import type { ApplicationEvent } from './application-events'
 import { requireDesktopCaller } from './caller-context'
 import {
   prepareCredentialValidation,
+  resolveDevelopmentMacCredentialIdentity,
   selectStartupCredentialIdentity
 } from './credential-identity/bootstrap'
 import { readCredentialCiphertexts } from './credential-identity/ciphertext-inventory'
+import { classifyCredentialFailure } from './credential-identity/diagnostic'
+import { requestWindowsRecoveryProof } from './credential-identity/recovery-inventory'
+import { readWindowsRecoveryInventory } from './credential-identity/windows-recovery'
 import { consumeCredentialInventoryFromEnv } from './credential-identity/inventory-handoff'
 import { selectDefaultCliCredentialProfile } from './credential-identity/legacy-cli-profile'
 import {
@@ -74,7 +78,6 @@ import { startDesktopRuntimeTransport } from './desktop-runtime-transport'
 import { initializeApplicationDiagnostics } from './diagnostics/startup'
 import { LocalePreferenceOwner } from './locale/owner'
 import { createNetworkCommandOwner } from './network-ipc'
-import { fillNetworkAuditNames } from './composition/notebook-network-audit-writer'
 import { createRemoteNotificationDelivery } from './notifications/desktop-delivery'
 import {
   configureOfficePreviewHost,
@@ -123,6 +126,8 @@ const captureOptions =
     : {}
 
 const startupReporter = createBackendStartupReporter()
+const windowsRecoveryAttempt = process.env.OPEN_SCIENCE_WINDOWS_RECOVERY
+delete process.env.OPEN_SCIENCE_WINDOWS_RECOVERY
 // Helpers retain their own protocol and exit contract. Install before asynchronous bootstrap so
 // early failures cannot escape the same diagnostic-and-exit path as runtime failures.
 if (!isRuntimeHelper(process.argv))
@@ -502,27 +507,58 @@ async function main(): Promise<void> {
       abortStartupIfStopping()
       // Candidate selection releases its temporary leases. Re-read under final ownership and
       // retain the verified configuration/profile inventory so changed ciphertexts cannot hide.
-      const validationCiphertexts = profileSelection.validationCiphertexts
+      let validationCiphertexts = profileSelection.validationCiphertexts
         ? [
             ...profileSelection.validationCiphertexts,
             ...(preloadedCiphertexts ?? []),
             ...readCredentialCiphertexts({ configRoot, profilePath })
           ]
         : preloadedCiphertexts
+      if (windowsRecoveryAttempt !== undefined) {
+        if (
+          identity.backend !== 'windows-dpapi' ||
+          !process.argv.includes('--desktop') ||
+          windowsRecoveryAttempt !== backendStartupAttemptId ||
+          validationCiphertexts !== undefined
+        )
+          throw new CredentialIdentityError('windows-profile-key-unavailable')
+        const response = await requestWindowsRecoveryProof(windowsRecoveryAttempt)
+        abortStartupIfStopping()
+        // Decrypt the challenge with the same cached key that will serve application requests.
+        cipher = createNodeSecureStorageCipher(identity, profilePath)
+        validationCiphertexts = readWindowsRecoveryInventory(
+          { configRoot, profilePath },
+          cipher,
+          response
+        )
+      }
+      if (!packaged && identity.backend === 'mac-keychain') {
+        validationCiphertexts ??= readCredentialCiphertexts({ configRoot, profilePath })
+        identity = resolveDevelopmentMacCredentialIdentity(
+          identity,
+          profilePath,
+          validationCiphertexts
+        )
+      }
       const validateCredentials = prepareCredentialValidation(
         identity,
         { configRoot, profilePath },
         validationCiphertexts
       )
-      if (identity.backend === 'windows-dpapi') {
+      if (windowsRecoveryAttempt !== undefined && !process.connected)
+        throw new CredentialIdentityError('windows-profile-key-unavailable')
+      if (identity.backend === 'windows-dpapi' && windowsRecoveryAttempt === undefined) {
         await initializeNodeWindowsProfileKey(profilePath)
         abortStartupIfStopping()
       }
-      cipher = createNodeSecureStorageCipher(identity, profilePath)
+      cipher ??= createNodeSecureStorageCipher(identity, profilePath)
       configureSecureStorageCipher(cipher)
       validateCredentials(cipher, (error) => {
         credentialFailure = error
-        createLogger('node-runtime').error('credential recovery required', { reason: error.reason })
+        createLogger('node-runtime').error(
+          'credential recovery required',
+          classifyCredentialFailure(error.reason, error.diagnostic)
+        )
         void stop()
       })
       if (identity.backend !== 'file') cipher.isEncryptionAvailable()
@@ -580,7 +616,7 @@ async function main(): Promise<void> {
     unsubscribeLocale = localeOwner.subscribe((snapshot) =>
       broadcastToRenderers('locale:changed', snapshot)
     )
-    const networkCommands = createNetworkCommandOwner(fillNetworkAuditNames)
+    const networkCommands = createNetworkCommandOwner()
     const { getProjectDbClient, disconnectProjectDbClient } =
       await import('./projects/prisma-client')
     disconnectDatabase = disconnectProjectDbClient
@@ -931,7 +967,11 @@ async function main(): Promise<void> {
               )
             )
       },
-      canRequestDesktopCredential: () => desktop?.hasActiveDocuments() ?? false,
+      canRequestCredential: () =>
+        Boolean(
+          desktop?.hasActiveDocuments() ||
+          runtime?.permissionApprovalPresence.hasLocalCredentialClient()
+        ),
       mainEntryPath,
       settingsStore,
       localeOwner,
@@ -1031,16 +1071,9 @@ const reportStartupError = (error: unknown): void => {
   startupErrorReported = true
   createLogger('node-runtime').error('startup failed', {
     ...diagnosticErrorFields(error),
-    ...errorLogFields(error),
     ...(error instanceof CredentialIdentityError
-      ? {
-          recoveryReason: error.reason,
-          identityProbe: error.probe,
-          // Inventory context is transient UI data, not an additional persisted diagnostic.
-          validationDiagnostic:
-            error.diagnostic?.code === 'inventory-failed' ? undefined : error.diagnostic
-        }
-      : {})
+      ? { startupFailure: classifyCredentialFailure(error.reason, error.diagnostic) }
+      : errorLogFields(error))
   })
 }
 

@@ -1,6 +1,12 @@
+import type { ProviderErrorReason } from '@aipoch/providers/errors'
+
 export const CALL_STACK_LIMIT_MESSAGE = 'Maximum call stack size exceeded'
 
 export const INTERRUPTED_TURN_ERROR = 'This turn was interrupted. Resume to continue.'
+
+export const NOTEBOOK_TOOLS_UNAVAILABLE_CODE = 'notebook-tools-unavailable'
+export const NOTEBOOK_TOOLS_UNAVAILABLE_MESSAGE =
+  'Notebook tools are temporarily unavailable. Retry to continue.'
 
 export { CLAUDE_CLI_INCOMPATIBLE_MESSAGE } from '../claude-runtime'
 export const RESUME_WORKSPACE_MISSING_MESSAGE =
@@ -54,8 +60,8 @@ export const CLAUDE_EXECUTABLE_MISSING_MESSAGE =
 export const CODEX_BRIDGE_UNSUPPORTED_MESSAGE =
   'The active model is not supported over the Codex Chat Completions bridge. Pick another model in Settings → Model.'
 
-export const LAB_NO_COMPATIBLE_MODEL_MESSAGE =
-  'Lab has no models compatible with the current agent.'
+export const TEAM_NO_COMPATIBLE_MODEL_MESSAGE =
+  'team has no models compatible with the current agent.'
 
 export const CONFIGURED_MODEL_UNAVAILABLE_PREFIX =
   'The configured model is no longer available from provider'
@@ -75,9 +81,27 @@ export const PROVIDER_RESOURCE_NOT_FOUND_PREFIX =
   'The model provider could not find the requested resource'
 
 export const PROVIDER_CONNECTION_FAILED_PREFIX = 'Could not connect to the model provider'
+export const PROVIDER_RESPONSE_INTERRUPTED_MESSAGE = 'API Error: Connection closed mid-response'
+export const PROVIDER_RESPONSE_TIMEOUT_MESSAGE = 'Model response timed out'
 
-// Codex retains only the message of a retried bridge 5xx. Tag completed upstream HTTP responses.
+// Some agents retain only the message of a completed upstream HTTP failure.
 export const upstreamHttpErrorPrefix = (status: number): string => `Upstream HTTP ${status}: `
+
+/** Preserve HTTP status and reason when an SDK flattens the envelope to its message. */
+export const upstreamHttpErrorBody = (
+  status: number,
+  code: ProviderErrorReason = 'provider_error',
+  excerpt?: string
+): {
+  error: { type: 'upstream_error'; status: number; code: ProviderErrorReason; message: string }
+} => ({
+  error: {
+    type: 'upstream_error',
+    status,
+    code,
+    message: upstreamHttpErrorPrefix(status) + code + (excerpt ? `: ${excerpt}` : '')
+  }
+})
 
 export const unwrapIpcErrorDetail = (message: string): string =>
   message

@@ -525,7 +525,7 @@ These are adapter contracts, not claims that every model behind the endpoint sup
 `inputCapabilities` to narrow image/file/audio support; video defaults to false and must be explicitly
 asserted by the host for a compatible model. Audio cannot be enabled on Messages or Responses.
 The built-in host disables files/audio for the documented MiniMax text endpoints and enables video
-only for its known M3 family. Existing text/image request projections remain stable.
+for MiniMax-M4 and its known M3 models. Existing text/image request projections remain stable.
 
 Media blocks have `{ type, mimeType, source, filename? }`. `source` is a data URL, an authorized HTTP(S)
 URL (or `{ url }`), or for uploaded files `{ fileId, adapterId }`. Uploaded IDs must match the exact

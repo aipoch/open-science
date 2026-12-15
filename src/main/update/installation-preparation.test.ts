@@ -249,6 +249,7 @@ it('binds a durable request before launch and waits for the executor acknowledge
       operationId: record.operationId,
       installationRoot: options.installationRoot,
       stagedBundle: prepared.stagedBundle,
+      stagingOwner: expect.stringMatching(/^[0-9a-f-]{36}$/),
       nodeSha256: createHash('sha256').update('isolated runtime fixture').digest('hex'),
       executorSha256: createHash('sha256').update(INSTALLATION_EXECUTOR_SOURCE).digest('hex'),
       desktopPid: process.pid,

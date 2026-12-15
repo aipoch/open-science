@@ -105,7 +105,8 @@ describe('upgradeIfNeeded', () => {
       })
     ).upgradeIfNeeded(() => undefined)
 
-    expect(order).toEqual(['fetch', 'clean', 'install'])
+    // Post-upgrade cleanup reclaims extracted directories of replaced package versions.
+    expect(order).toEqual(['fetch', 'clean', 'install', 'clean'])
   })
 
   it('is a no-op when already at the expected version', async () => {

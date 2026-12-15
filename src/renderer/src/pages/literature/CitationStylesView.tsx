@@ -12,7 +12,7 @@ import {
 } from '../../../../shared/application-command-contract'
 
 import { Button } from '@/components/ui/button'
-import { Popover, PopoverAnchor, PopoverContent } from '@/components/ui/popover'
+import { Popover, PopoverAnchor, PopoverPanel } from '@/components/ui/popover'
 import { ExternalTextLink } from '@/components/ExternalTextLink'
 import { cn } from '@/lib/utils'
 import {
@@ -254,7 +254,11 @@ const CitationStylesView = ({
       case 'csl-missing-sections':
         return t('Open-Science requires CSL styles with both citation and bibliography sections.')
       case 'csl-undefined-macro':
-        if (error instanceof ApplicationCommandError && error.parameters) {
+        if (
+          error instanceof ApplicationCommandError &&
+          error.parameters &&
+          'macro' in error.parameters
+        ) {
           return t('The CSL style references an undefined macro: {{macro}}', {
             macro: error.parameters.macro
           })
@@ -343,7 +347,8 @@ const CitationStylesView = ({
               </div>
             </button>
           </PopoverAnchor>
-          <PopoverContent
+          <PopoverPanel
+            layout="custom"
             ref={previewContentRef}
             data-skip-entry-animation={skipEntryAnimation}
             aria-label={`${t('Preview')}: ${style.title}`}
@@ -424,7 +429,7 @@ const CitationStylesView = ({
                 {t('Retry')}
               </Button>
             ) : null}
-          </PopoverContent>
+          </PopoverPanel>
         </Popover>
         <span className="flex shrink-0 items-center gap-1.5 text-xs text-muted-foreground">
           <Eye className="size-3.5" aria-hidden="true" />

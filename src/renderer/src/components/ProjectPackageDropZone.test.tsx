@@ -21,9 +21,11 @@ vi.mock('react-i18next', () => ({
   })
 }))
 const importPackage = vi.fn(async () => null)
+const stageLocalFile = vi.fn(async (file: File) => ({ path: `/uploads/${file.name}` }))
 beforeEach(() => {
   importPackage.mockClear()
-  vi.stubGlobal('api', { sessions: { importPackage } })
+  stageLocalFile.mockClear()
+  vi.stubGlobal('api', { sessions: { importPackage }, uploads: { stageLocalFile } })
   usePackageOperationStore.setState({ operation: null, open: false })
 })
 afterEach(() => {
@@ -40,6 +42,13 @@ const drop = (target: Element, names: string[]): void => {
     }
   })
 }
+const paste = (target: Element, names: string[]): boolean =>
+  fireEvent.paste(target, {
+    clipboardData: {
+      types: ['Files'],
+      files: names.map((name) => new File(['fixture'], name))
+    }
+  })
 const mount = (canImport = true, canAttach = true): ReturnType<typeof vi.fn> => {
   const attach = vi.fn()
   render(
@@ -232,6 +241,84 @@ it('rejects package drops into an unavailable Project', () => {
   expect(attach).not.toHaveBeenCalled()
   expect(importPackage).not.toHaveBeenCalled()
   expect(screen.getByRole('status').textContent).toContain('unavailable')
+})
+it('routes a package pasted in the composer to the current Project, without attaching it', async () => {
+  const attach = mount()
+  expect(paste(screen.getByTestId('composer'), ['research.SCIENCE'])).toBe(false)
+  await vi.waitFor(() =>
+    expect(importPackage).toHaveBeenCalledExactlyOnceWith(
+      { projectId: 'target' },
+      '/uploads/research.SCIENCE',
+      { stagedUpload: true }
+    )
+  )
+  expect(stageLocalFile).toHaveBeenCalledExactlyOnceWith(
+    expect.any(File),
+    expect.objectContaining({ name: 'research.SCIENCE' })
+  )
+  expect(attach).not.toHaveBeenCalled()
+})
+it.each([
+  ['first.science', 'second.science'],
+  ['first.science', 'data.csv']
+])('rejects the entire mixed or multiple package paste: %s, %s', (...names) => {
+  const attach = mount()
+  expect(paste(screen.getByTestId('composer'), names)).toBe(false)
+  expect(importPackage).not.toHaveBeenCalled()
+  expect(attach).not.toHaveBeenCalled()
+  expect(screen.getByRole('status').textContent).toContain('Paste one .science file')
+  fireEvent.click(screen.getByRole('button', { name: 'Dismiss' }))
+  expect(screen.queryByRole('status')).toBeNull()
+})
+it('rejects package pastes into an unavailable Project', () => {
+  const attach = mount(false)
+  expect(paste(screen.getByTestId('composer'), ['study.science'])).toBe(false)
+  expect(attach).not.toHaveBeenCalled()
+  expect(importPackage).not.toHaveBeenCalled()
+  expect(screen.getByRole('status').textContent).toContain('unavailable')
+})
+it('claims a package paste before the composer paste handler sees it', async () => {
+  const attach = vi.fn()
+  const composerPaste = vi.fn()
+  render(
+    <ProjectPackageDropZone
+      projectId="target"
+      projectName="Research"
+      canImport
+      canAttach
+      onFiles={attach}
+    >
+      <div data-testid="composer" onPaste={composerPaste} />
+    </ProjectPackageDropZone>
+  )
+  expect(paste(screen.getByTestId('composer'), ['study.science'])).toBe(false)
+  expect(composerPaste).not.toHaveBeenCalled()
+  await vi.waitFor(() => expect(importPackage).toHaveBeenCalledOnce())
+  expect(attach).not.toHaveBeenCalled()
+})
+it('leaves ordinary file pastes to the composer', () => {
+  const attach = mount()
+  expect(paste(screen.getByTestId('composer'), ['data.csv'])).toBe(true)
+  expect(importPackage).not.toHaveBeenCalled()
+  expect(attach).not.toHaveBeenCalled()
+  expect(screen.queryByRole('status')).toBeNull()
+})
+it('ignores package pastes outside the Project DOM', () => {
+  render(
+    <ProjectPackageDropZone projectId="target" projectName="Research" canImport>
+      {createPortal(<div data-testid="paste-modal" />, document.body)}
+    </ProjectPackageDropZone>
+  )
+  expect(paste(screen.getByTestId('paste-modal'), ['study.science'])).toBe(true)
+  expect(importPackage).not.toHaveBeenCalled()
+  expect(screen.queryByRole('status')).toBeNull()
+})
+it('does not claim package pastes on remote Web', () => {
+  document.documentElement.setAttribute(WEB_EVENT_SURFACE_ATTRIBUTE, 'true')
+  document.documentElement.setAttribute(WEB_CALLER_LOCATION_ATTRIBUTE, 'remote')
+  mount()
+  expect(paste(screen.getByTestId('composer'), ['study.science'])).toBe(true)
+  expect(importPackage).not.toHaveBeenCalled()
 })
 it('opens existing progress instead of starting another operation', () => {
   usePackageOperationStore.setState({
@@ -429,7 +516,8 @@ it('advertises and routes package import on local Web through chunk staging', as
   await vi.waitFor(() =>
     expect(webImportPackage).toHaveBeenCalledExactlyOnceWith(
       { projectId: 'target' },
-      '/uploads/study.science'
+      '/uploads/study.science',
+      { stagedUpload: true }
     )
   )
   expect(beginTransfer).toHaveBeenCalledOnce()

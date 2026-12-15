@@ -1,6 +1,7 @@
 import { Worker } from 'node:worker_threads'
 import { z } from 'zod'
 import {
+  sameTranslationCaller,
   silentDiagnostics,
   type TranslationDiagnostics,
   type TranslationCallerLease as ApplicationCallerLease
@@ -420,7 +421,7 @@ export class PdfTranslationWriter {
 
   cancel(id: string, caller: ApplicationCallerLease): void {
     const operation = this.active.get(id)
-    if (operation?.caller === caller) operation.cancel()
+    if (operation && sameTranslationCaller(operation.caller, caller)) operation.cancel()
   }
 
   valid(input: PdfTranslationPdfRequest): boolean {

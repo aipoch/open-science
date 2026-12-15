@@ -26,7 +26,7 @@ describe('SettingsPage loading boundaries', () => {
       'PermissionsPanel',
       'ArchivedPanel',
       'TokenUsagePanel',
-      'LabPanel'
+      'TeamPanel'
     ]) {
       expect(source).toContain(`const ${panel} = lazy(`)
       expect(source).not.toContain(`import { ${panel} } from`)

@@ -28,7 +28,11 @@ type MigrationQuitOperation = {
 let activeQuitOperation: MigrationQuitOperation | undefined
 let activeDataRootWriters = 0
 const writerDrainWaiters = new Set<() => void>()
-const dataRootWriteContext = new AsyncLocalStorage<boolean>()
+export type DataRootWriteScope = {
+  owner?: 'session-package-cleanup'
+  operationId?: string
+}
+const dataRootWriteContext = new AsyncLocalStorage<DataRootWriteScope>()
 
 type DataRootWriteAvailability = 'available' | 'missing' | 'recovering' | 'accepted-empty'
 type DataRootStartupRecovery = () => Promise<void>
@@ -97,7 +101,7 @@ const recoverReconnectedDataRoot = (): Promise<void> => {
         // The gate itself owns exclusive startup recovery while ordinary writers remain blocked.
         // Mark the chain as protected so recovery code that composes withDataRootWrite does not wait
         // on the same gate it is responsible for reopening.
-        await dataRootWriteContext.run(true, next)
+        await dataRootWriteContext.run({}, next)
       } catch (error) {
         deferredDataRootRecoveries.unshift(next)
         throw error
@@ -281,7 +285,10 @@ export const acquireDataRootWriter = (): (() => void) => {
   }
 }
 
-export const withDataRootWrite = async <Result>(write: () => Promise<Result>): Promise<Result> => {
+export const withDataRootWrite = async <Result>(
+  write: () => Promise<Result>,
+  scope: DataRootWriteScope = {}
+): Promise<Result> => {
   // Higher-level operations compose lower-level repositories that may independently protect their
   // own write boundary. Treat nested calls in the same async chain as one logical lease: migration
   // already waits for the outer lease, and rejecting the inner call after `pending` rises would abort
@@ -291,7 +298,7 @@ export const withDataRootWrite = async <Result>(write: () => Promise<Result>): P
   if (availability) await availability
   const release = acquireDataRootWriter()
   try {
-    return await dataRootWriteContext.run(true, write)
+    return await dataRootWriteContext.run(scope, write)
   } finally {
     release()
   }

@@ -3,6 +3,7 @@ import { act } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
+import type { ClassifiedFailure } from '../../../../shared/failure/contract'
 import type { TurnOutcome } from '../../../../shared/session-persistence'
 import { TurnOutcomeNotice, type TurnOutcomeActions } from './TurnOutcomeNotice'
 
@@ -121,13 +122,85 @@ describe('turn outcome notice action ownership', () => {
         'Example service is unavailable'
       )
       expect(container.querySelector('details pre')?.textContent).not.toContain('Internal error')
-      expect(container.textContent).toContain('status: 503')
-      expect(container.textContent).toContain('provider: Example Provider')
-      expect(container.textContent).toContain('model: example-model')
+      const summary = container.querySelector('details > summary')
+      expect(summary?.textContent).toContain('status: 503')
+      expect(summary?.textContent).toContain('provider: Example Provider')
+      expect(summary?.textContent).toContain('model: example-model')
       expect(container.querySelector('[data-notice-action="report"]')).toBeNull()
       expect(container.textContent).not.toContain('Report this error')
     }
   )
+
+  it('keeps the configured model context in expanded and copied local diagnostics', async () => {
+    const writeText = vi.fn().mockResolvedValue(undefined)
+    vi.stubGlobal('navigator', { ...navigator, clipboard: { writeText } })
+    try {
+      render({
+        kind: 'failed',
+        settledAt: 1,
+        failure: {
+          category: 'internal',
+          reason: 'internal/payload-expired',
+          diagnostics: {
+            code: 'payload-expired',
+            provider: 'Example Provider',
+            model: 'example-model',
+            raw: 'Transfer expired: Bearer private-credential'
+          }
+        }
+      })
+
+      const details = container.querySelector('details')!
+      const summary = details.querySelector('summary')!
+      expect(details.open).toBe(false)
+      expect(summary.textContent).toContain('code: payload-expired')
+      expect(summary.textContent).not.toMatch(/provider:|model:/)
+      act(() => summary.click())
+      expect(details.open).toBe(true)
+      const text = details.querySelector('pre')?.textContent
+      expect(text).toContain('provider: Example Provider')
+      expect(text).toContain('model: example-model')
+      expect(text).toContain('Bearer [redacted]')
+      expect(text).not.toContain('private-credential')
+
+      await act(async () =>
+        container.querySelector<HTMLButtonElement>('[data-notice-action="copy-error"]')!.click()
+      )
+      expect(writeText).toHaveBeenCalledExactlyOnceWith(expect.stringContaining(text!))
+    } finally {
+      vi.unstubAllGlobals()
+    }
+  })
+
+  it.each<ClassifiedFailure>([
+    {
+      category: 'configuration',
+      reason: 'configuration/billing',
+      diagnostics: { protocol: 'chat-completions', status: 402 }
+    },
+    {
+      category: 'input',
+      reason: 'input/context-overflow',
+      contextOverflowSource: 'provider',
+      diagnostics: { protocol: 'responses', code: 'context_length_exceeded', phase: 'response' }
+    }
+  ])('keeps the model and provider in the summary of $reason', (failure) => {
+    render({
+      kind: 'failed',
+      settledAt: 1,
+      failure: {
+        ...failure,
+        diagnostics: {
+          ...failure.diagnostics,
+          provider: 'Example Provider',
+          model: 'example-model'
+        }
+      }
+    })
+    const summary = container.querySelector('details > summary')
+    expect(summary?.textContent).toContain('provider: Example Provider')
+    expect(summary?.textContent).toContain('model: example-model')
+  })
 
   it('opens model settings for a provider configuration failure while showing its response', () => {
     const openSettings = vi.fn()

@@ -1,6 +1,10 @@
 import { SessionExportBlockedError, type SessionExportBlocker } from '../archive/availability-error'
 import { validateResearchFilms } from './research-films'
 import { validatePackageLiteratureSession } from './literature'
+import {
+  getPackageIntroduction,
+  getPackageIntroductionFormat
+} from '../../shared/package-attachment'
 import { join } from 'node:path'
 import { decodeSessionFile, type PersistedChatSession } from '../../shared/session-persistence'
 import { hasCurrentRunningDelegatedAttempt } from '../../shared/delegated-work-projection'
@@ -10,7 +14,12 @@ import type {
   SessionPackagePreview
 } from '../../shared/session-package'
 import type { PackageWebOmission } from '../../shared/session-package-web'
-import { readPackageArchive, readPackageJson, type VerifiedArchive } from './archive'
+import {
+  readArchivePackageAttachments,
+  readPackageArchive,
+  readPackageJson,
+  type VerifiedArchive
+} from './archive'
 import { immutableUploadKeys, parseNativeRecords } from './native-snapshot'
 import { validatePackageRecords } from './validation'
 
@@ -85,14 +94,18 @@ export const inspectSessionPackage = async (
   signal: AbortSignal,
   temporaryRoot?: string,
   onProgress?: (progress: PackageProgress) => void,
-  onVerified?: (result: VerifiedArchive) => void
+  onVerified?: (result: VerifiedArchive) => void,
+  requestPrismaAccess?: () => Promise<void>
 ): Promise<SessionPackagePreview> => {
   const manifest = await readPackageArchive(path, directory, signal, onProgress, onVerified)
+  signal.throwIfAborted()
   onProgress?.({ phase: 'validating', importStage: 'prepare-preview' })
   const session = await readSession(directory)
+  signal.throwIfAborted()
   if (manifest.source.projectId !== session.projectId || manifest.source.sessionId !== session.id)
     throw new Error('Session package source identity mismatch.')
   const records = parseNativeRecords(await readPackageJson(join(directory, 'records.json')))
+  signal.throwIfAborted()
   validateResearchFilms(records, manifest, session)
   validatePackageLiteratureSession(records, session)
   await validatePackageRecords(
@@ -104,8 +117,25 @@ export const inspectSessionPackage = async (
     temporaryRoot,
     onProgress,
     false,
-    immutableUploadKeys(records)
+    immutableUploadKeys(records),
+    requestPrismaAccess
   )
+  signal.throwIfAborted()
   onProgress?.({ phase: 'validating', importStage: 'validate-preview', stageProgress: 1 })
-  return preview(manifest, session, records.webEvidence?.omissions)
+  const result = preview(manifest, session, records.webEvidence?.omissions)
+  if (manifest.requiredFeatures?.includes('attachment')) {
+    const index = await readArchivePackageAttachments(directory)
+    signal.throwIfAborted()
+    const { files, resourceReferences } = index
+    const count = files.length + (resourceReferences?.length ?? 0)
+    if (!count) return result
+    const hasReadme = Boolean(getPackageIntroduction(index))
+    result.packageAttachments = {
+      count,
+      size: files.reduce((total, file) => total + file.size, 0),
+      hasReadme,
+      ...(hasReadme && { introductionFormat: getPackageIntroductionFormat(index) })
+    }
+  }
+  return result
 }

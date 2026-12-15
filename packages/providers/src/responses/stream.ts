@@ -1,15 +1,15 @@
 import { readSseRecords } from '../transport/sse'
 import { parseUpstreamJson } from './response'
-import { createResponseStreamState } from './stream-state'
+import { createResponseStreamState, type ReplayReply } from './stream-state'
 import type { ResponsesNamespacedTool } from './types'
-export type ReplayReply = { reasoning: string; callIds: string[]; messageId?: string }
+export type { ReplayReply } from './stream-state'
 
 export async function* convertChatStream(
   upstream: Response,
   model: string,
   tools: readonly ResponsesNamespacedTool[],
   maxBytes: number,
-  onCompleted: (reply: ReplayReply) => void,
+  onReply: (reply: ReplayReply, completed: boolean) => void,
   signal?: AbortSignal
 ): AsyncGenerator<string> {
   if (!upstream.body) throw new Error('Chat Completions upstream returned no body')
@@ -35,8 +35,8 @@ export async function* convertChatStream(
     failure = error
   }
   signal?.throwIfAborted()
-  const reply = state.finish(failure, sawDone)
+  const result = state.finish(failure, sawDone)
   // Commit before publishing the terminal frame: consumers commonly stop reading there.
-  if (reply) onCompleted(reply)
+  if (result) onReply(result.reply, result.completed)
   yield* drain()
 }

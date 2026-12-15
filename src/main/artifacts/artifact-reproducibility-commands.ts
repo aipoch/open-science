@@ -30,7 +30,7 @@ import type {
 import type { ArtifactReproducibilityAttemptOwner } from './artifact-reproducibility-lifecycle'
 
 import type { ApplicationCallerLease, ApplicationInvocation } from '../application-command-router'
-import { requireDesktopCaller, canSatisfyHumanApproval } from '../caller-context'
+import { canSatisfyHumanApproval, type CallerContext } from '../caller-context'
 export type ArtifactReproducibilityCommandOwner = Pick<
   ArtifactReproducibilityAttemptOwner,
   | 'start'
@@ -64,21 +64,29 @@ export type ArtifactReproducibilityCommandDependencies = {
   ) => Promise<CreateArtifactEnvironmentFromLockResult>
   exportEnvironmentLock: (
     clientId: string,
-    request: ExportArtifactEnvironmentLockRequest
+    request: ExportArtifactEnvironmentLockRequest,
+    options?: { browserDownload: boolean }
   ) => Promise<ExportArtifactEnvironmentLockResult>
   exportReceipt: (
     clientId: string,
-    request: ExportArtifactReproducibilityReceiptRequest
+    request: ExportArtifactReproducibilityReceiptRequest,
+    options?: { browserDownload: boolean }
   ) => Promise<ExportArtifactReproducibilityReceiptResult>
   importEnvironmentLock: (
     clientId: string,
-    request: ImportArtifactEnvironmentLockRequest
+    request: ImportArtifactEnvironmentLockRequest,
+    options?: { browserUpload: boolean }
   ) => Promise<ImportArtifactEnvironmentLockResult>
 }
 
 // A document lease owns running checks. The service retains its numeric process-local owner key;
 // Node documents use disjoint negative keys and never derive authority from renderer data.
 let nextOwnerId = -1
+const requireLocalHumanCaller = (context: CallerContext): void => {
+  if (context.location !== 'local' || !canSatisfyHumanApproval(context))
+    throw new Error('This action requires a current human caller on the local app.')
+}
+
 export function createArtifactReproducibilityCommands(
   getOwner: () => ArtifactReproducibilityCommandOwner,
   dependencies: ArtifactReproducibilityCommandDependencies,
@@ -86,13 +94,16 @@ export function createArtifactReproducibilityCommands(
 ) {
   const callers = new Map<ApplicationCallerLease, { id: number; release(): void }>()
   const callerFor = (invocation: ApplicationInvocation<readonly unknown[]>): number => {
-    requireDesktopCaller(invocation.callerContext)
+    requireLocalHumanCaller(invocation.callerContext)
     const lease = invocation.callerLease
     if (lease.signal.aborted || !lease.isCurrent())
       throw new Error('Reproducibility check owner is unavailable.')
     let caller = callers.get(lease)
     if (!caller) {
-      const legacyId = Number(invocation.callerContext.clientId)
+      const legacyId =
+        invocation.callerContext.surface === 'electron'
+          ? Number(invocation.callerContext.clientId)
+          : NaN
       const id = Number.isSafeInteger(legacyId) && legacyId > 0 ? legacyId : nextOwnerId--
       caller = {
         id,
@@ -110,7 +121,11 @@ export function createArtifactReproducibilityCommands(
   const publishFor =
     (invocation: ApplicationInvocation<readonly unknown[]>) =>
     (state: ArtifactReproducibilityCheckState): void => {
-      if (!invocation.callerLease.signal.aborted && invocation.callerLease.isCurrent())
+      if (
+        invocation.callerContext.surface === 'electron' &&
+        !invocation.callerLease.signal.aborted &&
+        invocation.callerLease.isCurrent()
+      )
         report(invocation.callerContext.clientId, state)
     }
   const assertScope = (value: ArtifactReproducibilityReceiptScope): void => {
@@ -145,6 +160,7 @@ export function createArtifactReproducibilityCommands(
     sessionCommand: (
       invocation: ApplicationInvocation<readonly [SessionReproducibilityCommand]>
     ): Promise<SessionReproducibilityBatch | undefined> => {
+      requireLocalHumanCaller(invocation.callerContext)
       let request = sessionReproducibilityCommandSchema.parse(invocation.args[0])
       callerFor(invocation)
       if (request.action === 'start') request = userOperation(request, invocation)
@@ -157,75 +173,83 @@ export function createArtifactReproducibilityCommands(
     outputStorage: (
       invocation: ApplicationInvocation<readonly [ArtifactReproducibilityReceiptScope]>
     ) => {
-      requireDesktopCaller(invocation.callerContext)
+      requireLocalHumanCaller(invocation.callerContext)
       assertScope(invocation.args[0])
       return dependencies.outputStorage(invocation.args[0])
     },
     clearOutputs: (
       invocation: ApplicationInvocation<readonly [ArtifactReproducibilityReceiptScope]>
     ) => {
-      requireDesktopCaller(invocation.callerContext)
+      requireLocalHumanCaller(invocation.callerContext)
       assertScope(invocation.args[0])
       return dependencies.clearOutputs(invocation.args[0])
     },
     previewOutput: (
       invocation: ApplicationInvocation<readonly [ReadArtifactReproducibilityOutputRequest]>
     ) => {
-      requireDesktopCaller(invocation.callerContext)
+      requireLocalHumanCaller(invocation.callerContext)
       return dependencies.previewOutput(invocation.args[0])
     },
     describeEnvironmentLock: (
       invocation: ApplicationInvocation<readonly [ExportArtifactEnvironmentLockRequest]>
     ) => {
-      requireDesktopCaller(invocation.callerContext)
+      requireLocalHumanCaller(invocation.callerContext)
       return dependencies.describeEnvironmentLock(invocation.args[0])
     },
     createEnvironmentFromLock: (
       invocation: ApplicationInvocation<readonly [CreateArtifactEnvironmentFromLockRequest]>
     ) => {
-      requireDesktopCaller(invocation.callerContext)
+      requireLocalHumanCaller(invocation.callerContext)
       return dependencies.createEnvironmentFromLock(invocation.args[0])
     },
     exportEnvironmentLock: (
       invocation: ApplicationInvocation<readonly [ExportArtifactEnvironmentLockRequest]>
     ) => {
-      requireDesktopCaller(invocation.callerContext)
+      requireLocalHumanCaller(invocation.callerContext)
       return dependencies.exportEnvironmentLock(
         invocation.callerContext.clientId,
-        invocation.args[0]
+        invocation.args[0],
+        { browserDownload: invocation.callerContext.surface === 'web' }
       )
     },
     exportReceipt: (
       invocation: ApplicationInvocation<readonly [ExportArtifactReproducibilityReceiptRequest]>
     ) => {
-      requireDesktopCaller(invocation.callerContext)
-      return dependencies.exportReceipt(invocation.callerContext.clientId, invocation.args[0])
+      requireLocalHumanCaller(invocation.callerContext)
+      return dependencies.exportReceipt(invocation.callerContext.clientId, invocation.args[0], {
+        browserDownload: invocation.callerContext.surface === 'web'
+      })
     },
     importEnvironmentLock: (
       invocation: ApplicationInvocation<readonly [ImportArtifactEnvironmentLockRequest]>
     ) => {
-      requireDesktopCaller(invocation.callerContext)
+      requireLocalHumanCaller(invocation.callerContext)
       return dependencies.importEnvironmentLock(
         invocation.callerContext.clientId,
-        invocation.args[0]
+        invocation.args[0],
+        { browserUpload: invocation.callerContext.surface === 'web' }
       )
     },
     getCheck: (
       invocation: ApplicationInvocation<readonly [GetArtifactReproducibilityCheckRequest]>
-    ) => getOwner().getCheck(invocation.args[0], callerFor(invocation)),
+    ) => {
+      requireLocalHumanCaller(invocation.callerContext)
+      return getOwner().getCheck(invocation.args[0], callerFor(invocation))
+    },
     getCheckLog: (
       invocation: ApplicationInvocation<readonly [GetArtifactReproducibilityCheckLogRequest]>
     ) => {
-      requireDesktopCaller(invocation.callerContext)
+      requireLocalHumanCaller(invocation.callerContext)
       return getOwner().getCheckLog(invocation.args[0])
     },
     listReceipts: (
       invocation: ApplicationInvocation<readonly [ListArtifactReproducibilityReceiptsRequest]>
     ) => {
-      requireDesktopCaller(invocation.callerContext)
+      requireLocalHumanCaller(invocation.callerContext)
       return getOwner().listReceipts(invocation.args[0])
     },
     start: (invocation: ApplicationInvocation<readonly [ArtifactReproducibilityCheckRequest]>) => {
+      requireLocalHumanCaller(invocation.callerContext)
       callerFor(invocation)
       return dependencies.withSessionAvailable(invocation.args[0], async () =>
         getOwner().start(
@@ -237,7 +261,10 @@ export function createArtifactReproducibilityCommands(
     },
     cancel: (
       invocation: ApplicationInvocation<readonly [CancelArtifactReproducibilityCheckRequest]>
-    ) => getOwner().cancel(invocation.args[0], callerFor(invocation)),
+    ) => {
+      requireLocalHumanCaller(invocation.callerContext)
+      return getOwner().cancel(invocation.args[0], callerFor(invocation))
+    },
     dispose: (): void => {
       for (const caller of callers.values()) caller.release()
     }

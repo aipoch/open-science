@@ -259,7 +259,7 @@ test('keeps the draft without appending an unsent prompt while a Session revisio
         body: JSON.stringify({
           protocolVersion: 1,
           ok: false,
-          error: { code: 'handler_error', message: conflict }
+          error: { code: 'session-revision-conflict', message: conflict }
         })
       })
     })
@@ -269,7 +269,10 @@ test('keeps the draft without appending an unsent prompt while a Session revisio
     const conversation = web.getByRole('region', { name: 'Conversation' })
     await composer.fill(draft)
     await send.click()
-    const error = web.getByTestId('composer-notice-slot')
+    const dock = web.getByTestId('conversation-composer-dock')
+    const error = dock.locator(
+      '[data-testid="composer-notice-slot"][data-notice-operation="action"]'
+    )
     await error.locator('summary').click()
     await expect(error.locator('pre')).toContainText(conflict)
     await expect(error.locator('pre')).toBeVisible()
@@ -277,9 +280,14 @@ test('keeps the draft without appending an unsent prompt while a Session revisio
     await expect(conversation.getByText(draft, { exact: true })).toHaveCount(0)
     await expect(composer).toHaveText(draft)
     await expect(send).toBeDisabled()
+    const storage = dock.getByTestId('composer-notice-slot').filter({
+      has: web.getByRole('heading', { name: 'Conversation storage needs attention', exact: true })
+    })
+    await expect(storage).toContainText('This conversation changed in another window.')
+    await expect(storage.getByRole('button', { name: 'Retry', exact: true })).toBeEnabled()
     await expect(
-      web.getByRole('button', { name: 'Review recovery options', exact: true })
-    ).toBeVisible()
+      storage.getByRole('button', { name: /^Discard retained changes for / })
+    ).toBeEnabled()
     expect((await app.readFakeAgentPrompts()).length).toBe(dispatchedBefore)
     await web.screenshot({ path: testInfo.outputPath('revision-conflict-retry.png') })
   } finally {

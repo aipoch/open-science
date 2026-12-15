@@ -1,4 +1,5 @@
 import type { ModelProtocol } from '@aipoch/providers'
+import { normalizeProviderError } from '@aipoch/providers/errors'
 
 export type ProviderFailureObservation = Readonly<{
   category: 'auth' | 'model-not-found'
@@ -20,16 +21,19 @@ export const observeProviderFailure = async (
 ): Promise<void> => {
   if (!observer) return
   let category: ProviderFailureObservation['category'] | undefined
-  // Match connection validation: both rejected credentials and forbidden access are unusable.
-  if (status === 401 || status === 403) category = 'auth'
-  else if ((status === 400 || status === 404) && errorBody) {
+  if (status === 401) category = 'auth'
+  else if ((status === 400 || status === 403 || status === 404) && errorBody) {
+    let error
     try {
-      const error = JSON.parse(errorBody)?.error
-      if (error?.code === 'model_not_found' || error?.type === 'model_not_found') {
-        category = 'model-not-found'
-      }
+      error = JSON.parse(errorBody)?.error
     } catch {
-      // Unstructured messages are not proof that a model is unavailable.
+      if (!errorBody.trimStart().startsWith('<')) error = { message: errorBody }
+    }
+    if (status === 403) {
+      // A model, region or prompt restriction does not invalidate other requests on this account.
+      if (normalizeProviderError(error).reason === 'authentication_error') category = 'auth'
+    } else if (error?.code === 'model_not_found' || error?.type === 'model_not_found') {
+      category = 'model-not-found'
     }
   }
   if (!category) return
@@ -58,6 +62,8 @@ const SAFE_NETWORK_ERROR_CODES = new Set([
   'ERR_PROXY_CONNECTION_FAILED',
   'ERR_TUNNEL_CONNECTION_FAILED',
   'UND_ERR_SOCKET',
+  'UND_ERR_HEADERS_TIMEOUT',
+  'UND_ERR_BODY_TIMEOUT',
   'UND_ERR_CONNECT_TIMEOUT',
   'ENETUNREACH',
   'ESOCKETTIMEDOUT',

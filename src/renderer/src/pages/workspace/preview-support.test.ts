@@ -16,6 +16,9 @@ describe('preview support format detection', () => {
     ['svg', undefined, 'image'],
     ['tif', undefined, 'tiff'],
     ['tiff', undefined, 'tiff'],
+    ['mp4', undefined, 'video'],
+    ['m4v', 'application/octet-stream', 'video'],
+    ['webm', undefined, 'video'],
     ['iqtree', undefined, 'text'],
     ['nwk', undefined, 'text'],
     ['state', undefined, 'text'],
@@ -66,6 +69,8 @@ describe('preview support format detection', () => {
     ['image/png', 'image'],
     ['image/tiff', 'tiff'],
     ['image/x-tiff', 'tiff'],
+    ['video/mp4', 'video'],
+    ['video/webm', 'video'],
     ['text/markdown', 'markdown'],
     ['chemical/x-pdb', 'pdb'],
     ['chemical/x-mdl-rxnfile', 'molecule'],
@@ -82,6 +87,7 @@ describe('preview support format detection', () => {
 
   it('falls back to unknown for unsupported extensions and legacy Word documents', () => {
     expect(getPreviewFormat('zip', 'application/zip')).toBe('unknown')
+    expect(getPreviewFormat('avi', 'video/x-msvideo')).toBe('unknown')
     expect(getPreviewFormat('doc')).toBe('unknown')
     expect(
       getPreviewFormat(

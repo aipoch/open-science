@@ -1873,6 +1873,17 @@ class ArtifactProvenanceRepository {
       force: true
     })
 
+    const attachmentKey = storageKey('uploads', 'attachment', projectId)
+    try {
+      await assertRegularStoragePath(this.options.storageRoot, attachmentKey)
+      await rm(resolveStorageKey(this.options.storageRoot, attachmentKey), {
+        recursive: true,
+        force: true
+      })
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error
+    }
+
     await client.$transaction(async (tx) => {
       await tx.artifactVersionInput.deleteMany({
         where: {

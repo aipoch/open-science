@@ -4,7 +4,17 @@ import { MacSparkleUpdate } from './mac-sparkle'
 import type { WindowsUpdateHandoff } from './windows-update-handoff'
 import { UPDATE_INSTALLATION_REQUIRED, UpdateLifecycleError } from '../../shared/update'
 import { EventEmitter } from 'node:events'
-import { chmod, mkdir, mkdtemp, readFile, rm, stat, writeFile } from 'node:fs/promises'
+import {
+  chmod,
+  mkdir,
+  mkdtemp,
+  readFile,
+  rename,
+  rm,
+  stat,
+  utimes,
+  writeFile
+} from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { windowsDownloadPreference } from './windows-background-download'
@@ -173,7 +183,14 @@ describe('ElectronUpdaterStrategy', () => {
     }
   )
 
-  it.each(['success', 'invalid-pair', 'handoff-failure'] as const)(
+  it.each([
+    'success',
+    'invalid-pair',
+    'handoff-failure',
+    'invalid-signature',
+    'target-changed',
+    'candidate-changed'
+  ] as const)(
     'uses an admitted signed macOS patch and preserves ZIP fallback (%s)',
     async (scenario) => {
       const updater = new FakeUpdater()
@@ -214,6 +231,8 @@ describe('ElectronUpdaterStrategy', () => {
       const request = vi.fn(async () => new Response(new Uint8Array(patch)))
       const source = join(directory, 'installed.app')
       await mkdir(source)
+      const currentVersion = join(source, 'version')
+      await writeFile(currentVersion, '0.2.0')
       const applyDelta = vi.fn(async (target: string, input: string) => {
         expect(await readFile(input)).toEqual(patch)
         await mkdir(target)
@@ -225,8 +244,11 @@ describe('ElectronUpdaterStrategy', () => {
         if (scenario === 'handoff-failure') throw new Error('Replacement failed')
       })
       const admission = vi
-        .spyOn(protection, 'inspectInstallationAvailability')
-        .mockImplementation(async ({ replaceIfIdle }) => replaceIfIdle?.())
+        .spyOn(protection, 'replaceInstallationIfIdle')
+        .mockImplementation(async (_options, { verify, commit }) => {
+          await verify?.()
+          commit()
+        })
       onTestFinished(() => admission.mockRestore())
       const sparkle = new MacSparkleUpdate(
         Buffer.from(publicKey.export({ format: 'jwk' }).x!, 'base64url').toString('base64'),
@@ -276,6 +298,30 @@ describe('ElectronUpdaterStrategy', () => {
       expect(verifyBundle).toHaveLastResolvedWith(undefined)
       expect(admission).not.toHaveBeenCalled()
       expect(await sparkle.prepare('0.3.0', new AbortController().signal)).toBe(ready.localPath)
+      if (
+        scenario === 'invalid-signature' ||
+        scenario === 'target-changed' ||
+        scenario === 'candidate-changed'
+      ) {
+        verifyBundle.mockImplementationOnce(async (path) => {
+          if (scenario === 'invalid-signature') throw new Error('Invalid prepared signature')
+          if (scenario === 'target-changed') {
+            const changed = new Date(0)
+            await utimes(source, changed, changed)
+          } else {
+            await rename(path, path + '.verified')
+            await mkdir(path)
+          }
+        })
+        await expect(sparkle.install('0.3.0')).rejects.toThrow(
+          scenario === 'invalid-signature'
+            ? 'Invalid prepared signature'
+            : 'Prepared installation changed before replacement'
+        )
+        expect(exchange).not.toHaveBeenCalled()
+        expect(await readFile(currentVersion, 'utf8')).toBe('0.2.0')
+        return
+      }
       // A metadata-only change on first macOS launch must not invalidate the installed directory.
       if (process.platform !== 'win32') await chmod(source, 0o700)
       await strategy.apply({ relaunch: false })
@@ -2134,6 +2180,71 @@ describe('read-only installation update admission', () => {
     expect(await cancelling).toMatchObject({ outcome: 'cancelled', reason: undefined })
     expect(strategy.getStatus().outcome).toBe('cancelled')
     expect(updater.quitAndInstall).not.toHaveBeenCalled()
+  })
+
+  it('keeps the same candidate while another profile or research delays restarting', async () => {
+    const updater = new FakeUpdater()
+    const prepareInstall = vi
+      .fn()
+      .mockResolvedValue(undefined)
+      .mockRejectedValueOnce(
+        new UpdateLifecycleError(
+          'installation-busy',
+          'Another service is using this installation.',
+          {
+            detail: 'other-runtime',
+            phase: 'preparing',
+            runtime: 'running',
+            installation: 'unchanged',
+            canCancel: true,
+            canRecover: false,
+            canRetryInstall: false
+          }
+        )
+      )
+    const installGate = vi
+      .fn()
+      .mockResolvedValue({ completed: true, reaped: true })
+      .mockResolvedValueOnce({
+        completed: false,
+        reaped: false,
+        blockedBy: ['agent'],
+        canForce: true
+      })
+    const strategy = createStrategy({ updater, platform: 'darwin', prepareInstall, installGate })
+    await strategy.check()
+    const candidate = { latest: '0.3.0', localPath: '/cached/update.zip', artifactSha512: 'digest' }
+    updater.runDownload = async () => {
+      updater.emit('update-downloaded', {
+        version: candidate.latest,
+        downloadedFile: candidate.localPath,
+        files: [{ url: 'https://cdn/update.zip', sha512: candidate.artifactSha512 }]
+      })
+    }
+    await markUpdateReady(strategy, updater)
+
+    expect(await strategy.apply()).toMatchObject({
+      ...candidate,
+      state: 'ready',
+      reason: 'installation-busy',
+      recovery: { detail: 'other-runtime' }
+    })
+    expect(installGate).not.toHaveBeenCalled()
+    expect(await strategy.apply()).toMatchObject({
+      ...candidate,
+      state: 'ready',
+      reason: 'active-work',
+      recovery: undefined
+    })
+    expect(updater.quitAndInstall).not.toHaveBeenCalled()
+
+    expect(await strategy.apply()).toMatchObject({
+      ...candidate,
+      reason: undefined,
+      canForce: undefined
+    })
+    expect(updater.downloadUpdate).toHaveBeenCalledOnce()
+    expect(updater.quitAndInstall).toHaveBeenCalledOnce()
   })
 })
 

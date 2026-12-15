@@ -289,7 +289,7 @@ describe('WorkspacePage send gate while compacting', () => {
   const renderPage = async (
     persistenceBlockedSessionIds: readonly string[] = [],
     persistenceWriteIssues: readonly SessionWriteIssue[] = [],
-    onReviewPersistence?: () => void
+    onRetryPersistence?: (target: string) => void
   ): Promise<void> => {
     root = createRoot(container)
     await act(async () => {
@@ -299,7 +299,7 @@ describe('WorkspacePage send gate while compacting', () => {
           isSessionPersistenceReady={true}
           persistenceBlockedSessionIds={persistenceBlockedSessionIds}
           persistenceWriteIssues={persistenceWriteIssues}
-          onReviewPersistence={onReviewPersistence}
+          onRetryPersistence={onRetryPersistence}
           canDeleteConversations={true}
         />
       )
@@ -762,7 +762,7 @@ describe('WorkspacePage send gate while compacting', () => {
     expect(conversationProps.view.persistenceBlocked).toBe(true)
     await act(async () => conversationProps.composer.actions.changeDoc(textDoc('Keep my draft')))
     expect(conversationProps.conversation.availability.submit).toBe(false)
-    conversationProps.sessionTools.reviewPersistence?.()
+    conversationProps.sessionTools.retryPersistence?.('session:sess-a')
     expect(review).toHaveBeenCalledOnce()
   })
 
@@ -1528,7 +1528,7 @@ describe('WorkspacePage send gate while compacting', () => {
         createSession({
           agentConfiguration: {
             providerId: 'builtin-lab',
-            model: 'lab:research-default',
+            model: 'team:research-default',
             reasoningEffort: 'default'
           }
         })
@@ -1537,19 +1537,19 @@ describe('WorkspacePage send gate while compacting', () => {
     })
     useSettingsStore.setState({
       activeProviderId: 'builtin-lab',
-      activeModel: 'lab:research-default',
+      activeModel: 'team:research-default',
       providers: [
         {
           id: 'builtin-lab',
           type: 'lab',
-          name: 'Lab',
-          models: ['lab:research-default'],
+          name: 'team',
+          models: ['team:research-default'],
           supportsImageInput: false,
           hasKey: false,
           needsKey: false
         }
       ],
-      lab: {
+      team: {
         state: 'expired',
         serverUrl: 'https://lab.example.com',
         error: { code: 'expired' }

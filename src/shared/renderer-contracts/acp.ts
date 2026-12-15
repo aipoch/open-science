@@ -10,6 +10,7 @@ import type {
   AcpDeleteSessionRequest,
   AcpPermissionResponse,
   AcpPromptRequest,
+  AcpResetSessionContextRequest,
   AcpResumeSessionRequest,
   AcpRevokePermissionGrantRequest,
   AcpRuntimeEvent,
@@ -86,7 +87,7 @@ export const contracts = {
     EVENT
   ]),
   'acp.resetSessionContext': callable<
-    (request: AcpResumeSessionRequest) => Promise<AcpCreateSessionResponse>
+    (request: AcpResetSessionContextRequest) => Promise<AcpCreateSessionResponse>
   >()('acp', ['acp:reset-session-context']),
   'acp.discardUnavailablePlan': callable<
     (request: PlanResponseIdentity) => Promise<{ revision: number }>
@@ -117,6 +118,13 @@ export const contracts = {
     'acp',
     ['acp:send-prompt']
   ),
+  'acp.setForegroundSessions': callable<(sessionIds: string[]) => Promise<void>>()('acp', [
+    'acp:set-foreground-sessions',
+    ELECTRON,
+    undefined,
+    undefined,
+    RUNTIME_VALIDATED
+  ]),
   'acp.setPermissionProfile': callable<
     (request: AcpSetPermissionProfileRequest) => Promise<AcpStateCommandResponse>
   >()('acp', ['acp:set-permission-profile']),

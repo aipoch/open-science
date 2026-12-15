@@ -1,3 +1,4 @@
+import { useProjectTabLayout } from './workspace-tab-presentation'
 // @vitest-environment jsdom
 import { act } from 'react'
 import { WebEventRecoveryDialog } from '@/components/WebEventRecoveryDialog'
@@ -78,9 +79,13 @@ const PersistentPreview = (): React.JSX.Element => {
 }
 
 const ResponsivePreview = (): React.JSX.Element => {
+  const { layout } = useProjectTabLayout(projectId, true)
   const store = usePreviewWorkbenchStore()
   return (
     <WorkspacePanelLayout
+      projectId={projectId}
+      tabs={layout}
+      primaryPane="conversation"
       hasPreviewItems={store.items.length > 0}
       preview={{
         state: store.panelState,

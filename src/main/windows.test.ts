@@ -41,6 +41,9 @@ const { windowLogSpies } = vi.hoisted(() => ({
   }
 }))
 
+vi.mock('./dictation/models', () => ({
+  selectDictationEngines: () => ({ recommended: { revision: 'test', assets: [] } })
+}))
 vi.mock('@aipoch/diagnostics/node', async (importOriginal) => ({
   ...(await importOriginal<typeof import('@aipoch/diagnostics/node')>()),
   createLogger: () => windowLogSpies,
@@ -74,13 +77,13 @@ type PermissionRequestHandler = (
   webContents: unknown,
   permission: string,
   callback: (granted: boolean) => void,
-  details: { isMainFrame: boolean; requestingUrl: string }
+  details: { isMainFrame: boolean; requestingUrl: string; mediaTypes?: string[] }
 ) => void
 type PermissionCheckHandler = (
   webContents: unknown,
   permission: string,
   requestingOrigin: string,
-  details: { isMainFrame: boolean; requestingUrl?: string }
+  details: { isMainFrame: boolean; requestingUrl?: string; mediaType?: string }
 ) => boolean
 let permissionRequestHandler: PermissionRequestHandler | undefined
 let permissionCheckHandler: PermissionCheckHandler | undefined
@@ -111,6 +114,7 @@ class FakeBrowserWindow {
   destroyed = false
   hideCalls = 0
   mainFrame = {
+    executeJavaScript: vi.fn<(code: string) => Promise<boolean>>().mockResolvedValue(false),
     frameTreeNodeId: 1,
     name: '',
     url: 'file:///app/index.html',
@@ -123,6 +127,7 @@ class FakeBrowserWindow {
     }>
   }
   webContents = {
+    isDestroyed: (): boolean => this.destroyed,
     id: 101,
     setWindowOpenHandler: (handler: (details: WindowOpenDetails) => unknown): void => {
       windowOpenHandler = handler
@@ -206,6 +211,9 @@ vi.mock('electron', () => ({
   // isPackaged=true skips the dev title-suffix branch, keeping the fake focused on the open + close handlers.
   app: { isPackaged: true, getAppPath: () => '/app' },
   BrowserWindow: class {
+    static fromWebContents(contents: unknown): FakeBrowserWindow | null {
+      return currentWindow && currentWindow.webContents === contents ? currentWindow : null
+    }
     constructor(options: BrowserWindowConstructorOptions) {
       lastWindowOptions = options
       currentWindow = new FakeBrowserWindow()
@@ -502,6 +510,62 @@ describe('window navigation policy', () => {
         requestingUrl: 'file:///app/index.html'
       })
     ).toBe(false)
+  })
+
+  it('grants only audio capture to the app window main frame', () => {
+    createMainWindow()
+    const sender = lastWindow!.webContents
+    const details = { isMainFrame: true, requestingUrl: sender.getURL() }
+    for (const [mediaTypes, expected] of [
+      [['audio'], true],
+      [['audio', 'video'], false],
+      [[], false]
+    ] as const) {
+      const decide = vi.fn()
+      permissionRequestHandler?.(sender, 'media', decide, {
+        ...details,
+        mediaTypes: [...mediaTypes]
+      })
+      expect(decide).toHaveBeenCalledWith(expected)
+    }
+    expect(
+      permissionCheckHandler?.(sender, 'media', 'file://', { ...details, mediaType: 'audio' })
+    ).toBe(true)
+    expect(
+      permissionCheckHandler?.(sender, 'media', 'file://', {
+        ...details,
+        isMainFrame: false,
+        mediaType: 'audio'
+      })
+    ).toBe(false)
+    expect(
+      permissionCheckHandler?.(sender, 'media', 'file://', { ...details, mediaType: 'video' })
+    ).toBe(false)
+  })
+
+  it('delegates user-initiated fullscreen only to a film iframe admitted by the workspace', async () => {
+    createMainWindow()
+    const sender = lastWindow!.webContents
+    const details = { isMainFrame: false, requestingUrl: 'open-science-preview://film/player.html' }
+    const request = (
+      contents: unknown,
+      permission: string,
+      input: typeof details
+    ): Promise<boolean> =>
+      new Promise((resolve) => permissionRequestHandler!(contents, permission, resolve, input))
+    await expect(request(sender, 'fullscreen', details)).resolves.toBe(false)
+    sender.mainFrame.executeJavaScript.mockResolvedValue(true)
+    await expect(request(sender, 'fullscreen', details)).resolves.toBe(true)
+    await expect(request(sender, 'automatic-fullscreen', details)).resolves.toBe(false)
+    await expect(request(sender, 'fullscreen', { ...details, isMainFrame: true })).resolves.toBe(
+      false
+    )
+    await expect(
+      request(sender, 'fullscreen', { ...details, requestingUrl: 'about:srcdoc' })
+    ).resolves.toBe(false)
+    await expect(request({}, 'fullscreen', details)).resolves.toBe(false)
+    sender.mainFrame.executeJavaScript.mockRejectedValue(new Error('Document closed'))
+    await expect(request(sender, 'fullscreen', details)).resolves.toBe(false)
   })
 
   it('allows sanitized clipboard writes only from the trusted main renderer document', () => {

@@ -7,6 +7,7 @@ import { constants } from 'node:fs'
 import {
   access,
   chmod,
+  copyFile,
   mkdir,
   mkdtemp,
   readFile,
@@ -14,6 +15,7 @@ import {
   rm,
   stat,
   symlink,
+  utimes,
   writeFile,
   type FileHandle
 } from 'node:fs/promises'
@@ -208,6 +210,7 @@ import {
   runManagedCodexVersion,
   sanitizeManagedCodexDiagnostic,
   verifyManagedCodexPair,
+  sweepAbandonedManagedCodexInstalls,
   uninstallManagedCodex
 } from './managed-codex'
 
@@ -265,6 +268,89 @@ it('normalizes the managed ACP 2.6 bundle idempotently and preserves usage and t
       { code: -32000, data: { codexErrorInfo: 'unauthorized' } },
       { code: -32000, data: { codexErrorInfo: 'unauthorized' } }
     ])
+  } finally {
+    await rm(root, { recursive: true, force: true })
+  }
+})
+
+it('reports a provider 401 through the prompt failure instead of sending its text to chat', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'codex-acp-401-'))
+  const adapter = join(root, 'adapter.js')
+  try {
+    await copyFile(new URL('../../../test/fixtures/codex-acp/2.6.0.txt', import.meta.url), adapter)
+    await ensureManagedCodexContextUsage(adapter)
+    const methods = (await readFile(adapter, 'utf8')).split(
+      '// Executable usage and failure methods\n'
+    )[1]
+    const raw =
+      'unexpected status 401 Unauthorized: Incorrect API key provided: test-secret, auth error code: invalid_api_key'
+    const result = await runInNewContext(
+      `${methods}
+      (async () => {
+        const adapter = new Adapter();
+        adapter.sessionState = { currentTurnId: "turn", authConfigured: true };
+        const error = { message: raw, codexErrorInfo: "other" };
+        const event = await adapter.createErrorEvent({ turnId: "turn", willRetry: false, error });
+        const eventFailure = adapter.failure;
+        adapter.failure = null;
+        const json = JSON.stringify({ status: 401, error: { code: "invalid_api_key", message: "test-secret" } });
+        await adapter.handleFailedTurn({ id: "turn", status: "failed", error: { ...error, message: json } });
+        const forbidden = { ...error, codexErrorInfo: { httpConnectionFailed: { httpStatusCode: 403 } } };
+        return [event, eventFailure, adapter.failure, adapter.openScienceProvider401(forbidden) === forbidden];
+      })()`,
+      { raw, RequestError: { internalError: (data: unknown) => data } }
+    )
+    const expected = {
+      message: 'Authentication required',
+      codexErrorInfo: { httpConnectionFailed: { httpStatusCode: 401 } }
+    }
+    expect(result).toEqual([null, expected, expected, true])
+  } finally {
+    await rm(root, { recursive: true, force: true })
+  }
+})
+
+it('keeps terminal provider diagnostics on the failed prompt for standard ACP clients', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'codex-acp-terminal-'))
+  const adapter = join(root, 'adapter.js')
+  try {
+    await copyFile(new URL('../../../test/fixtures/codex-acp/2.6.0.txt', import.meta.url), adapter)
+    await ensureManagedCodexContextUsage(adapter)
+    const methods = (await readFile(adapter, 'utf8')).split(
+      '// Executable usage and failure methods\n'
+    )[1]
+    const result = await runInNewContext(
+      `${methods}
+      (async () => {
+        const outcomes = [];
+        for (const source of ['event', 'completed']) {
+          for (const code of ['usageLimitExceeded', 'serverOverloaded', 'other', { httpConnectionFailed: { httpStatusCode: 401 } }]) {
+            const adapter = new Adapter();
+            adapter.sessionState = { currentTurnId: 'turn', authConfigured: true };
+            const error = { message: 'Provider failure', codexErrorInfo: code, additionalDetails: null };
+            const update = source === 'event'
+              ? await adapter.createErrorEvent({ turnId: 'turn', willRetry: false, error })
+              : await adapter.handleFailedTurn({ id: 'turn', status: 'failed', error });
+            const failure = adapter.getFailure();
+            outcomes.push({ update: update ?? null, code: failure.data.codexErrorInfo, marked: failuresShownAsMessages.has(failure) });
+          }
+        }
+        return outcomes;
+      })()`,
+      {
+        failuresShownAsMessages: new WeakSet(),
+        RequestError: { internalError: (data: unknown) => ({ data }) }
+      }
+    )
+    const codes = [
+      'usageLimitExceeded',
+      'serverOverloaded',
+      'other',
+      { httpConnectionFailed: { httpStatusCode: 401 } }
+    ]
+    expect(result).toEqual(
+      [...codes, ...codes].map((code) => ({ update: null, code, marked: true }))
+    )
   } finally {
     await rm(root, { recursive: true, force: true })
   }
@@ -1805,7 +1891,7 @@ describe('Codex terminal error normalization', () => {
       try {
         const handler = await loadManagedCodexErrorHandler(root)
         handler.sessionState.authConfigured = auth
-        await handler.createErrorEvent({
+        const update = await handler.createErrorEvent({
           turnId: 'turn-1',
           willRetry: false,
           error: {
@@ -1814,6 +1900,7 @@ describe('Codex terminal error normalization', () => {
             additionalDetails: null
           }
         })
+        expect(update).toBeNull()
         expect(handler.getFailure()).toMatchObject({
           code: rpcCode,
           data: { codexErrorInfo: code, message: 'Provider could not finish.' }
@@ -3152,3 +3239,32 @@ it.each(['pair', 'detection'] as const)(
     }
   }
 )
+
+describe('sweepAbandonedManagedCodexInstalls', () => {
+  it('reaps install scratch of exited hosts and never touches backups or live scratch', async () => {
+    const dataRoot = await mkdtemp(join(tmpdir(), 'codex-install-sweep-'))
+    try {
+      const exited = spawnSync(process.execPath, ['-e', ''])
+      const old = new Date(Date.now() - 25 * 60 * 60 * 1000)
+      const names = {
+        dead: `.codex-install-${exited.pid}-abc123`,
+        own: `.codex-install-${process.pid}-abc123`,
+        legacyOld: '.codex-install-Old001',
+        legacyFresh: '.codex-install-New001',
+        backup: 'codex-managed.backup-0b0e6a2c-1d1e-4f5a-9b8c-7d6e5f4a3b2c',
+        managed: 'codex-managed'
+      }
+      for (const name of Object.values(names)) {
+        await mkdir(join(dataRoot, name, 'runtime'), { recursive: true })
+        await utimes(join(dataRoot, name), old, old)
+      }
+      await utimes(join(dataRoot, names.legacyFresh), new Date(), new Date())
+      await sweepAbandonedManagedCodexInstalls(dataRoot)
+      expect((await readdir(dataRoot)).sort()).toEqual(
+        [names.own, names.legacyFresh, names.backup, names.managed].sort()
+      )
+    } finally {
+      await rm(dataRoot, { recursive: true, force: true })
+    }
+  })
+})

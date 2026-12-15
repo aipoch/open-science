@@ -1,12 +1,13 @@
 import { usesExtendedSearchProtocol } from '../../shared/web-tools'
 import { createHash, randomUUID } from 'node:crypto'
-import { redactSensitiveText } from '@aipoch/diagnostics'
+import { REDACTED_MARKER, redactSensitiveText } from '@aipoch/diagnostics'
 import type { PersistedChatSession } from '../../shared/session-persistence'
 import type { PersistedToolActivity } from '../../shared/session-message-contract'
 import {
   packageWebActivityEvidenceSchema,
   packageWebEvidenceSchema,
   packageWebSnapshotSchema,
+  webEvidenceComponentSchema,
   type PackageWebActivityEvidence,
   type PackageWebEvidence,
   type PackageWebSnapshot,
@@ -18,14 +19,15 @@ import {
   fetchInputSchema,
   searchInputSchema,
   parseWebResult,
-  type WebResult,
-  type WebSearchAttempt
+  type WebResult
 } from '../../shared/web-tools'
 
-const components = ['query_history', 'source_manifest', 'provider_excerpt', 'fetch_body'] as const
+const components = webEvidenceComponentSchema.options
 export type HostWebDataPolicy = {
   version: string
-  components: Record<Exclude<WebEvidenceComponent, 'model_synthesis'>, WebPolicyDecision>
+  components: Record<Exclude<WebEvidenceComponent, 'model_synthesis'>, WebPolicyDecision> & {
+    model_synthesis?: WebPolicyDecision
+  }
 }
 export type WebPolicyIdentity = {
   origin: 'provider-search' | 'independent-fetch'
@@ -34,7 +36,6 @@ export type WebPolicyIdentity = {
   recordedPolicyVersion?: string
 }
 export type WebPolicyResolver = (identity: WebPolicyIdentity) => HostWebDataPolicy
-// No provider or independently fetched public page has approved redistribution rights by default.
 export const UNKNOWN_WEB_SHARING_POLICY: HostWebDataPolicy = Object.freeze({
   version: 'web-sharing-unconfirmed-v1',
   components: Object.freeze({
@@ -44,29 +45,17 @@ export const UNKNOWN_WEB_SHARING_POLICY: HostWebDataPolicy = Object.freeze({
     fetch_body: 'unknown'
   })
 })
-export const resolveUnknownWebPolicy: WebPolicyResolver = () => UNKNOWN_WEB_SHARING_POLICY
-const EXA_POLICY_VERSION = 'exa-anonymous-reviewed-2026-11-17'
-
-const isReviewedAnonymousExa = (identity: WebPolicyIdentity): boolean =>
-  identity.origin === 'provider-search' &&
-  identity.providerId === 'exa' &&
-  identity.providerAuthMode === 'anonymous' &&
-  identity.recordedPolicyVersion === EXA_POLICY_VERSION
-
-/** Only the reviewed anonymous Exa operation and independent fetch grant portable attribution. */
-export const resolveReviewedWebPolicy: WebPolicyResolver = (identity) => {
-  const exa = isReviewedAnonymousExa(identity)
-  if (!exa && identity.origin !== 'independent-fetch') return UNKNOWN_WEB_SHARING_POLICY
-  return {
-    version: exa ? EXA_POLICY_VERSION : 'independent-fetch-attribution-2026-11-17',
-    components: {
-      query_history: 'allow',
-      source_manifest: 'allow',
-      provider_excerpt: 'unknown',
-      fetch_body: 'unknown'
-    }
+// The local package and team-case export flow explicitly selects this policy.
+export const resolveSessionPackageWebPolicy: WebPolicyResolver = () => ({
+  version: 'session-web-content-v2',
+  components: {
+    query_history: 'allow',
+    source_manifest: 'allow',
+    provider_excerpt: 'allow',
+    model_synthesis: 'allow',
+    fetch_body: 'allow'
   }
-}
+})
 
 export type WebSnapshotInput = {
   snapshotId: string
@@ -84,6 +73,8 @@ export type WebSnapshotInput = {
 }
 export type WebPackageActivity = PersistedToolActivity & { messageBranchId?: string }
 export type PrepareWebEvidenceOptions = {
+  /** The package service scans the complete candidate and reports findings for review. */
+  packageReview?: boolean
   resolvePolicy?: WebPolicyResolver
   existingEvidence?: PackageWebEvidence
   loadSnapshot?: (
@@ -99,10 +90,11 @@ export type WebEvidenceProjection = {
   plan: WebEvidenceProjectionPlan
 }
 export type WebEvidenceProjectionPlan = {
+  packageReview: boolean
   packets: ReadonlyMap<string, PackageWebActivityEvidence>
   restrictedText: ReadonlyMap<string, readonly string[]>
   shortContentCopies: ReadonlyMap<string, readonly RegExp[]>
-  unidentifiedActivityIds: ReadonlySet<string>
+  unlinkedRequests: ReadonlyMap<string, { query?: string; url?: string }>
 }
 export class WebEvidencePolicyError extends Error {
   constructor() {
@@ -114,7 +106,6 @@ const hash = (value: string): string => createHash('sha256').update(value).diges
 const record = (value: unknown): value is Record<string, unknown> =>
   !!value && typeof value === 'object' && !Array.isArray(value)
 const clone = <T>(value: T): T => structuredClone(value)
-const text = (value: string, limit: number): string => redactSensitiveText(value).slice(0, limit)
 const safeUrl = (value: string | undefined): string | undefined => {
   if (!value || redactSensitiveText(value) !== value) return undefined
   const schema = packageWebActivityEvidenceSchema.shape.requestUrl
@@ -134,11 +125,11 @@ const summarize = (omissions: readonly PackageWebOmission[]): PackageWebOmission
 }
 const knownActivity = (activity: PersistedToolActivity): boolean =>
   activity.appOwned === true &&
-  /^mcp__(?:open_science_web|open-science-web)__web_(?:search|fetch)$/.test(
+  /^(?:mcp__(?:open_science_web|open-science-web)__|open-science-web\/)web_(?:search|fetch)$/.test(
     activity.providerToolName ?? ''
   )
-// Failed requests still contain private copy that may also occur in derived attachments.
-const privateRequest = (value: unknown): { query?: string; url?: string } => {
+// Failed requests can still supply a search term, a URL or a sender-only cursor.
+const readWebRequest = (value: unknown): { query?: string; url?: string; cursor?: string } => {
   let input = value
   if (typeof input === 'string' && input.length <= 16000) {
     try {
@@ -151,22 +142,27 @@ const privateRequest = (value: unknown): { query?: string; url?: string } => {
   const query = searchInputSchema.safeParse({ query: input.query })
   const url = fetchInputSchema.safeParse({ url: input.url })
   return {
+    ...(typeof input.cursor === 'string' && input.cursor ? { cursor: input.cursor } : {}),
     ...(query.success ? { query: query.data.query } : {}),
     ...(url.success && url.data.url ? { url: url.data.url } : {})
   }
 }
 const projectWebDetails = <T extends PersistedToolActivity>(
   activity: T,
-  packet?: PackageWebActivityEvidence
+  packet?: PackageWebActivityEvidence,
+  unlinkedRequest?: { query?: string; url?: string }
 ): T => {
   const next = clone(activity)
-  delete next.rawInput
+  if (unlinkedRequest?.query || unlinkedRequest?.url) next.rawInput = { ...unlinkedRequest }
+  else delete next.rawInput
   delete next.rawOutput
   delete next.toolContent
   delete next.terminalOutput
   delete next.toolLocations
+  // The session reader restores evidence before frame bindings. Append it in the same
+  // position on initial export and re-export so unchanged sessions keep their checksum.
+  delete next.packageWebEvidence
   if (packet) next.packageWebEvidence = clone(packet)
-  else delete next.packageWebEvidence
   if (next.webInvocation) {
     delete next.webInvocation.retryEligible
     delete next.webInvocation.searchDispatches
@@ -174,20 +170,63 @@ const projectWebDetails = <T extends PersistedToolActivity>(
   }
   return next
 }
-const findResult = (value: unknown, depth = 0): WebResult | undefined => {
+const findResult = (
+  value: unknown,
+  attempts?: WebResult['attempts'],
+  depth = 0
+): WebResult | undefined => {
   if (depth > 20) return undefined
   const parsed = parseWebResult(value)
   if (parsed) return parsed
+  // Raw tool outputs can mask auth_mode and numeric token counts. Only recover
+  // metadata from the same dispatch and validate the full result again.
+  if (
+    record(value) &&
+    value.schema === 'open-science.web.v1' &&
+    record(value.provider) &&
+    value.provider.auth_mode === REDACTED_MARKER
+  ) {
+    // v1 has no attempt history. Its optional provider cannot be reconstructed.
+    return parseWebResult({ ...value, provider: undefined })
+  }
+  if (
+    record(value) &&
+    (value.schema === 'open-science.web.v2' || value.schema === 'open-science.web.v3') &&
+    record(value.provider) &&
+    value.provider.auth_mode === REDACTED_MARKER &&
+    attempts?.length &&
+    Array.isArray(value.attempts) &&
+    attempts.length === value.attempts.length &&
+    value.attempts.every((attempt, index) => {
+      const saved = attempts[index]
+      return (
+        record(attempt) &&
+        attempt.index === saved.index &&
+        attempt.started_at === saved.started_at &&
+        attempt.execution === saved.execution &&
+        attempt.status === saved.status &&
+        record(attempt.provider) &&
+        attempt.provider.id === saved.provider.id &&
+        attempt.provider.data_policy_version === saved.provider.data_policy_version
+      )
+    })
+  ) {
+    return parseWebResult({
+      ...value,
+      provider: { ...value.provider, auth_mode: attempts.at(-1)!.provider.auth_mode },
+      attempts
+    })
+  }
   if (typeof value === 'string' && value.length <= 128 * 1024 && /^[\s]*[[{]/.test(value)) {
     try {
-      return findResult(JSON.parse(value), depth + 1)
+      return findResult(JSON.parse(value), attempts, depth + 1)
     } catch {
       return undefined
     }
   }
   const children = Array.isArray(value) ? value : record(value) ? Object.values(value) : []
   for (const item of children) {
-    const found = findResult(item, depth + 1)
+    const found = findResult(item, attempts, depth + 1)
     if (found) return found
   }
   return undefined
@@ -202,34 +241,6 @@ const policyIdentity = (value: WebResult | PackageWebActivityEvidence): WebPolic
         providerAuthMode: (value as WebResult).provider?.auth_mode,
         recordedPolicyVersion: (value as WebResult).provider?.data_policy_version
       }
-// Previous packages describe their own provenance. Check the recorded execution before
-// carrying Exa's attribution policy forward to their query and source manifest.
-const corroboratesExaAttribution = (packet: PackageWebActivityEvidence): boolean => {
-  const isExaDispatch = ({
-    provider,
-    execution
-  }: Pick<WebSearchAttempt, 'provider' | 'execution'>): boolean =>
-    execution === 'direct_search' &&
-    provider.id === 'exa' &&
-    provider.auth_mode === 'anonymous' &&
-    provider.data_policy_version === EXA_POLICY_VERSION
-  const lastDispatch = packet.dispatches?.at(-1)
-  const latest = packet.attempts?.at(-1) ?? lastDispatch
-  if (!latest || !isExaDispatch(latest)) return false
-  if (lastDispatch && (lastDispatch.index !== latest.index || !isExaDispatch(lastDispatch)))
-    return false
-  return packet.sources.every(({ attemptIndex }) => {
-    const attempt = packet.attempts?.find(({ index }) => index === attemptIndex)
-    const dispatch = packet.dispatches?.find(({ index }) => index === attemptIndex)
-    return (
-      !!attempt &&
-      attempt.status === 'ok' &&
-      attempt.search_executed === true &&
-      isExaDispatch(attempt) &&
-      (!lastDispatch || (!!dispatch && isExaDispatch(dispatch)))
-    )
-  })
-}
 const projectSessionActivities = (
   session: PersistedChatSession,
   project: <T extends PersistedToolActivity>(activity: T) => T
@@ -264,7 +275,11 @@ const sessionProjection = (
       return { ...activity, ...projectWebDerivedValue(output, plan, true) }
     }
     const packet = packets.get(activity.executionInvocationId ?? '')
-    return projectWebDetails(activity, packet && { ...packet, activityId: activity.id })
+    return projectWebDetails(
+      activity,
+      packet && { ...packet, activityId: activity.id },
+      plan.unlinkedRequests.get(activity.id)
+    )
   })
 }
 
@@ -273,8 +288,12 @@ export async function prepareWebEvidence(
   session: PersistedChatSession,
   options: PrepareWebEvidenceOptions = {}
 ): Promise<WebEvidenceProjection> {
-  const resolver = options.resolvePolicy ?? resolveUnknownWebPolicy
   const packets = new Map<string, PackageWebActivityEvidence>()
+  // Do not apply the log redactor before the package scanner sees the original text.
+  // Callers without the package review flow retain the conservative projection.
+  const packageReview = options.packageReview === true
+  const researchText = (value: string): string =>
+    packageReview ? value : redactSensitiveText(value)
   const restrictedText = new Map<string, string[]>()
   const shortContentCopies = new Map<string, RegExp[]>()
   const words = new Intl.Segmenter(undefined, { granularity: 'word' })
@@ -302,7 +321,7 @@ export async function prepareWebEvidence(
     shortContentCopies.set(id, patterns)
   }
   const snapshots = new Map<string, PackageWebSnapshot>()
-  const unidentified = new Set<string>()
+  const unlinkedRequests = new Map<string, { query?: string; url?: string }>()
   const unavailableOmissions: PackageWebOmission[] = []
   let snapshotBytes = 0
   let packetBytes = 0
@@ -316,22 +335,59 @@ export async function prepareWebEvidence(
   for (const activity of sourceActivities) {
     if (!knownActivity(activity)) continue
     const invocationId = activity.executionInvocationId
-    const request = privateRequest(activity.rawInput)
+    const savedAttempts = activity.webInvocation?.searchAttempts
+    const result =
+      findResult(activity.toolContent, savedAttempts) ??
+      findResult(activity.rawOutput, savedAttempts)
+    const request = readWebRequest(activity.rawInput)
+    const runtimeValues = [
+      request.cursor,
+      ...(result ? resultRuntimeValues(result) : []),
+      ...[
+        ...(activity.webInvocation?.searchDispatches ?? []),
+        ...(activity.webInvocation?.searchAttempts ?? [])
+      ].map((attempt) => attempt.model_service_id)
+    ].filter((value): value is string => !!value)
     if (!invocationId) {
-      if (!unidentified.has(activity.id)) {
-        unidentified.add(activity.id)
-        restrictedText.set(activity.id, Object.values(request))
-        if (request.query)
+      if (!unlinkedRequests.has(activity.id)) {
+        // A missing invocation prevents linking an evidence packet. It does not make
+        // a research URL or query in a finalized Artifact snapshot private.
+        const decision =
+          options.resolvePolicy?.({
+            origin: activity.providerToolName?.endsWith('web_search')
+              ? 'provider-search'
+              : 'independent-fetch'
+          }) ?? UNKNOWN_WEB_SHARING_POLICY
+        const query =
+          decision.components.query_history === 'allow' && request.query
+            ? researchText(request.query)
+            : undefined
+        const manifestAllowed = decision.components.source_manifest === 'allow'
+        const url = manifestAllowed ? safeUrl(request.url) : undefined
+        // A URL unsuitable for a link may still occur as plain text in research notes.
+        const restrictUrl = !manifestAllowed || (!packageReview && !url)
+        unlinkedRequests.set(activity.id, { ...(query ? { query } : {}), ...(url ? { url } : {}) })
+        restrictedText.set(activity.id, [
+          ...runtimeValues,
+          ...(request.query && request.query !== query ? [request.query] : []),
+          ...(request.url && restrictUrl ? [request.url] : [])
+        ])
+        if (request.query && !query)
           unavailableOmissions.push({ component: 'query_history', reason: 'invalid', count: 1 })
-        if (request.url)
+        if (request.url && !url)
           unavailableOmissions.push({ component: 'source_manifest', reason: 'invalid', count: 1 })
-        unavailableOmissions.push({
-          component: activity.providerToolName?.endsWith('web_search')
-            ? 'provider_excerpt'
-            : 'fetch_body',
-          reason: 'invalid',
-          count: 1
-        })
+        if (
+          activity.toolDisposition !== 'cancelled' ||
+          activity.toolContent?.length ||
+          activity.rawOutput != null
+        )
+          unavailableOmissions.push({
+            component: activity.providerToolName?.endsWith('web_search')
+              ? 'provider_excerpt'
+              : 'fetch_body',
+            reason: 'invalid',
+            count: 1
+          })
       }
       continue
     }
@@ -342,7 +398,6 @@ export async function prepareWebEvidence(
     const prior = imported.success
       ? imported.data
       : existing?.activities.find((item) => item.invocationId === invocationId)
-    const result = findResult(activity.toolContent) ?? findResult(activity.rawOutput)
     const matching = result?.invocation_id === invocationId ? result : undefined
     const source = prior ?? matching
     const operation =
@@ -361,12 +416,7 @@ export async function prepareWebEvidence(
         providerAuthMode: lastDispatch.provider.auth_mode,
         recordedPolicyVersion: lastDispatch.provider.data_policy_version
       }
-    const policy =
-      prior?.sourceSchema === 'open-science.web.v2' &&
-      isReviewedAnonymousExa(identity) &&
-      !corroboratesExaAttribution(prior)
-        ? UNKNOWN_WEB_SHARING_POLICY
-        : resolver(identity)
+    const policy = options.resolvePolicy?.(identity) ?? UNKNOWN_WEB_SHARING_POLICY
     if (
       !policy.version ||
       policy.version.length > 128 ||
@@ -382,7 +432,7 @@ export async function prepareWebEvidence(
       limit: number,
       component: WebEvidenceComponent
     ): string => {
-      const projected = text(value, limit)
+      const projected = researchText(value).slice(0, limit)
       if (projected !== value) omissions.push({ component, reason: 'redacted', count: 1 })
       return projected
     }
@@ -435,6 +485,7 @@ export async function prepareWebEvidence(
     const attempts =
       prior?.attempts ?? matching?.attempts ?? activity.webInvocation?.searchAttempts ?? []
     const dispatches = prior?.dispatches ?? activity.webInvocation?.searchDispatches
+    blocked.push(...runtimeValues)
     const restricted =
       prior?.sourceSchema === 'open-science.web.v3' || matching?.schema === 'open-science.web.v3'
     const packet: PackageWebActivityEvidence = {
@@ -490,9 +541,15 @@ export async function prepareWebEvidence(
     }
     const synthesis = prior?.synthesis ?? matching?.synthesis
     if (synthesis) {
-      blocked.push(synthesis.text)
-      rememberShortContent(invocationId, synthesis.text)
-      omissions.push({ component: 'model_synthesis', reason: 'policy-unknown', count: 1 })
+      if (allow('model_synthesis')) {
+        const safe = researchText(synthesis.text)
+        if (safe !== synthesis.text)
+          omissions.push({ component: 'model_synthesis', reason: 'redacted', count: 1 })
+        packet.synthesis = { ...synthesis, text: [...safe].slice(0, 2000).join('') }
+      } else {
+        blocked.push(synthesis.text)
+        rememberShortContent(invocationId, synthesis.text)
+      }
     }
     const requestUrl =
       prior?.requestUrl ??
@@ -500,7 +557,7 @@ export async function prepareWebEvidence(
       request.url
     if (manifestAllowed && safeUrl(requestUrl)) packet.requestUrl = requestUrl
     else if (requestUrl) {
-      blocked.push(requestUrl)
+      if (!manifestAllowed || !packageReview) blocked.push(requestUrl)
       if (manifestAllowed)
         omissions.push({ component: 'source_manifest', reason: 'redacted', count: 1 })
     }
@@ -607,7 +664,9 @@ export async function prepareWebEvidence(
                 ? { originalUrl: loaded.originalUrl }
                 : {}),
               ...(manifestAllowed && safeUrl(loaded.finalUrl) ? { finalUrl: loaded.finalUrl } : {}),
-              ...(manifestAllowed && loaded.title ? { title: text(loaded.title, 512) } : {}),
+              ...(manifestAllowed && loaded.title
+                ? { title: researchText(loaded.title).slice(0, 512) }
+                : {}),
               fetchedAt: loaded.fetchedAt,
               contentType: loaded.contentType,
               extractorVersion: loaded.extractorVersion,
@@ -762,10 +821,11 @@ export async function prepareWebEvidence(
       ]
     })
   const plan = {
+    packageReview,
     packets: derivedPackets,
     restrictedText,
     shortContentCopies,
-    unidentifiedActivityIds: unidentified
+    unlinkedRequests
   }
   return {
     session: sessionProjection(session, packets, plan),
@@ -807,7 +867,7 @@ export function projectWebDerivedValue<T>(
         }
       }
       if (!displayText && !externalOutput) return item
-      let safe = externalOutput ? item : redactSensitiveText(item)
+      let safe = externalOutput || plan.packageReview ? item : redactSensitiveText(item)
       for (const restricted of plan.restrictedText.values())
         for (const fragment of restricted)
           if (fragment.length >= 32 || (displayText && safe.trim() === fragment.trim()))
@@ -822,9 +882,13 @@ export function projectWebDerivedValue<T>(
       item.kind === 'tool' &&
       knownActivity(item as unknown as PersistedToolActivity) &&
       typeof item.id === 'string' &&
-      plan.unidentifiedActivityIds.has(item.id)
+      plan.unlinkedRequests.has(item.id)
     )
-      return projectWebDetails(item as unknown as PersistedToolActivity)
+      return projectWebDetails(
+        item as unknown as PersistedToolActivity,
+        undefined,
+        plan.unlinkedRequests.get(item.id)
+      )
     // Preserve the journal's function-call shape while removing private request arguments.
     if (item.type === 'function' && typeof item.id === 'string' && record(item.function)) {
       const packet = plan.packets.get(item.id)
@@ -832,7 +896,8 @@ export function projectWebDerivedValue<T>(
         packet &&
         [
           `mcp__open_science_web__web_${packet.operation}`,
-          `mcp__open-science-web__web_${packet.operation}`
+          `mcp__open-science-web__web_${packet.operation}`,
+          `open-science-web/web_${packet.operation}`
         ].includes(String(item.function.name))
       )
         return {
@@ -882,9 +947,95 @@ export function containsShortWebContent(
   return plan.shortContentCopies.get(id)?.some((pattern) => value.search(pattern) !== -1) ?? false
 }
 
+// Attribute runtime fields to their owning activity or result. A sibling
+// Notebook activity may legitimately have a cursor or handle of its own.
+function resultRuntimeValues(result: WebResult): (string | undefined)[] {
+  return [
+    'cursor' in result.request ? result.request.cursor : undefined,
+    result.document?.next_cursor,
+    result.presentation?.handle,
+    ...(result.attempts ?? []).map((attempt) => attempt.model_service_id)
+  ]
+}
+
+// Return the original reference when no runtime field was found. Only package-owned
+// snapshot copies may use the transformed value. Other sealed files remain read-only.
+export function withoutWebRuntimeData(
+  value: unknown,
+  web = false,
+  depth = 0,
+  parentKey?: string
+): unknown {
+  if (depth > 80) throw new WebEvidencePolicyError()
+  if (typeof value === 'string') {
+    if (!/^\s*[[{]/.test(value)) return value
+    try {
+      const parsed: unknown = JSON.parse(value)
+      const projected = withoutWebRuntimeData(parsed, web, depth + 1, parentKey)
+      return projected === parsed ? value : JSON.stringify(projected)
+    } catch (error) {
+      if (!(error instanceof SyntaxError)) throw error
+      if (web && /"(?:cursor|next_cursor|handle|model_service_id)"\s*:/.test(value))
+        throw new WebEvidencePolicyError()
+      return value
+    }
+  }
+  if (Array.isArray(value)) {
+    let copy: unknown[] | undefined
+    value.forEach((entry, index) => {
+      const projected = withoutWebRuntimeData(entry, web, depth + 1, parentKey)
+      if (projected !== entry) {
+        copy ??= value.slice()
+        copy[index] = projected
+      }
+    })
+    return copy ?? value
+  }
+  if (!record(value)) return value
+  const webResult =
+    typeof value.schema === 'string' && /^open-science\.web\.v[123]$/.test(value.schema)
+  const webRecord = web || webResult || knownActivity(value as unknown as PersistedToolActivity)
+  let copy: Record<string, unknown> | undefined
+  for (const [key, entry] of Object.entries(value)) {
+    if (webRecord && typeof entry === 'string') {
+      // Research text may itself be JSON. Only the Web envelope owns runtime fields.
+      if (
+        key === 'query' ||
+        key === 'snippet' ||
+        key === 'title' ||
+        (key === 'text' && (parentKey === 'document' || parentKey === 'synthesis'))
+      )
+        continue
+      if (['cursor', 'next_cursor', 'handle', 'model_service_id'].includes(key)) {
+        copy ??= { ...value }
+        delete copy[key]
+        continue
+      }
+    }
+    const projected = withoutWebRuntimeData(entry, webRecord, depth + 1, key)
+    if (projected !== entry) {
+      copy ??= { ...value }
+      copy[key] = projected
+    }
+  }
+  return copy ?? value
+}
+
+export function containsWebRuntimeData(value: unknown): boolean {
+  return withoutWebRuntimeData(value) !== value
+}
+
 export function assertWebDerivedTextSafe(value: string, plan: WebEvidenceProjectionPlan): void {
-  const projected = projectWebDerivedValue(value, plan)
-  if (projected !== value) throw new WebEvidencePolicyError()
+  // Web policy still protects runtime fields and denied material during package review.
+  if (!plan.packageReview) {
+    // The diagnostic redactor treats auth fields as secrets. Mask only the public authentication
+    // modes in the scan copy and keep the original text for the sharing policy and checksums.
+    const scan = value.replace(
+      /("(?:auth_mode|providerAuthMode)"\s*:\s*)"(?:anonymous|api_key|platform|managed)"/g,
+      `$1"${REDACTED_MARKER}"`
+    )
+    if (redactSensitiveText(scan) !== scan) throw new WebEvidencePolicyError()
+  }
   for (const id of plan.shortContentCopies.keys())
     if (containsShortWebContent(value, plan, id)) throw new WebEvidencePolicyError()
   for (const [id, restricted] of plan.restrictedText)
@@ -1089,6 +1240,12 @@ export function allocateWebEvidenceIdentities(
     identities[snapshot.invocationId] ??= createId()
   }
 }
+export class WebEvidenceIdentityError extends Error {
+  constructor(readonly identityKind: 'activity' | 'invocation' | 'source' | 'snapshot') {
+    super('Missing Web package identity mapping')
+  }
+}
+
 export function remapWebEvidence(
   sourceSession: PersistedChatSession,
   mappedSession: PersistedChatSession,
@@ -1099,24 +1256,28 @@ export function remapWebEvidence(
     activity.packageWebEvidence ? projectWebDetails(activity) : activity
   if (!evidence) return { session: projectSessionActivities(mappedSession, stripInline) }
   const verified = validatePackageWebEvidence(evidence)
-  const mapped = (id: string): string => {
-    if (!identities[id]) throw new Error('Missing Web package identity mapping')
+  const mapped = (id: string, kind: WebEvidenceIdentityError['identityKind']): string => {
+    if (!identities[id]) throw new WebEvidenceIdentityError(kind)
     return identities[id]
   }
   const packets = new Map<string, PackageWebActivityEvidence>()
   const activities = verified.activities.map((activity) => {
     const next = clone(activity)
-    next.activityId = mapped(activity.activityId)
-    next.invocationId = mapped(activity.invocationId)
-    next.sources = next.sources.map((source) => ({ ...source, sourceId: mapped(source.sourceId) }))
-    if (next.document?.snapshotId) next.document.snapshotId = mapped(next.document.snapshotId)
+    next.activityId = mapped(activity.activityId, 'activity')
+    next.invocationId = mapped(activity.invocationId, 'invocation')
+    next.sources = next.sources.map((source) => ({
+      ...source,
+      sourceId: mapped(source.sourceId, 'source')
+    }))
+    if (next.document?.snapshotId)
+      next.document.snapshotId = mapped(next.document.snapshotId, 'snapshot')
     packets.set(activity.invocationId, next)
     return next
   })
   const snapshots = verified.snapshots.map((snapshot) => ({
     ...clone(snapshot),
-    snapshotId: mapped(snapshot.snapshotId),
-    invocationId: mapped(snapshot.invocationId)
+    snapshotId: mapped(snapshot.snapshotId, 'snapshot'),
+    invocationId: mapped(snapshot.invocationId, 'invocation')
   }))
   const sourceActivities = [
     ...(sourceSession.conversationGraph?.activities ?? []),
@@ -1135,7 +1296,7 @@ export function remapWebEvidence(
       !original ||
       !knownActivity(original) ||
       packet.activityId !== activity.id ||
-      !original.providerToolName?.endsWith(`__web_${packet.operation}`)
+      !original.providerToolName?.endsWith(`web_${packet.operation}`)
     )
       return stripInline(activity)
     return {

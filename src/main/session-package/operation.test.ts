@@ -1,6 +1,10 @@
 import { sessionPackageCommandContracts } from '../../shared/session-package'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { SessionPackageOperation } from './operation'
+import {
+  PACKAGE_NOTE_INLINE_BYTES,
+  type PackageAttachmentIndex
+} from '../../shared/package-attachment'
 
 afterEach(() => vi.useRealTimers())
 
@@ -63,6 +67,98 @@ const deferred = (): { promise: Promise<void>; resolve: () => void } => {
 }
 
 describe('SessionPackageOperation', () => {
+  it('waits for saved attachment deletion before accepting an export selection', async () => {
+    const owner = new SessionPackageOperation()
+    const resource = { kind: 'skill' as const, id: 'analysis', name: 'Analysis' }
+    const index: PackageAttachmentIndex = {
+      ...session,
+      schemaVersion: 1,
+      revision: 1,
+      categories: [],
+      files: [
+        {
+          id: 'saved',
+          name: 'analysis.zip',
+          originalName: 'analysis.zip',
+          resource,
+          categoryId: null,
+          size: 1,
+          mimeType: 'application/zip',
+          sha256: 'a'.repeat(64),
+          addedAt: '2026-01-01T00:00:00Z'
+        }
+      ]
+    }
+    const run = owner.run('export', session, () =>
+      owner.selectFiles([], undefined, {
+        metadataBytes: 0,
+        retainedFiles: [],
+        packageAttachments: { index, readOnly: false, resources: [resource] }
+      })
+    )
+    const operationId = owner.snapshot!.id
+    const select = { action: 'select' as const, operationId, excludedStorageKeys: [] }
+    const committed = Promise.withResolvers<PackageAttachmentIndex>()
+    try {
+      const removal = owner.deleteAttachment(
+        {
+          action: 'delete-attachment',
+          operationId,
+          baseRevision: 1,
+          attachmentId: 'saved'
+        },
+        () => committed.promise
+      )
+      expect(() => owner.respond(select)).toThrow(/Wait for the attachment/)
+      const nextIndex = { ...index, revision: 2, files: [] }
+      committed.resolve(nextIndex)
+      await removal
+      owner.respond(select)
+      await expect(run).resolves.toMatchObject({
+        packageAttachments: { index: nextIndex, resources: [] }
+      })
+    } finally {
+      committed.resolve(index)
+      owner.cancel()
+      await run.catch(() => undefined)
+    }
+  })
+
+  it('persists the agent import identity before import work begins', async () => {
+    const persisted: unknown[] = []
+    const completion = deferred()
+    const owner = new SessionPackageOperation(undefined, async (snapshot) => {
+      persisted.push(snapshot)
+    })
+    const agent = {
+      correlationId: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa',
+      sourcePath: '/research/input.science'
+    }
+    const run = owner.run(
+      'import',
+      undefined,
+      () => completion.promise,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      agent
+    )
+    await vi.waitFor(() => expect(persisted).toHaveLength(1))
+    expect(persisted).toEqual([
+      expect.objectContaining({
+        id: owner.snapshot!.id,
+        kind: 'import',
+        state: 'running',
+        agent
+      })
+    ])
+    completion.resolve()
+    await run
+    expect(persisted).toHaveLength(2)
+    expect(persisted[1]).toMatchObject({ state: 'succeeded', agent })
+  })
+
   it('delivers reproduced output selection through the application command contract', async () => {
     const owner = new SessionPackageOperation()
     const output = { ...file, source: 'reproducibility' as const, requiredForEvidence: true }
@@ -437,6 +533,72 @@ it('captures sessionTitle for export selection and tracks org-case upload destin
       description: 'Uploaded from desktop'
     })
     await expect(run).resolves.toEqual({ excludedStorageKeys: [], includePdfNotes: false })
+  } finally {
+    owner.cancel()
+    await run.catch(() => undefined)
+  }
+})
+
+it('refuses a stale folder confirmation and preserves the draft on a failed batch', async () => {
+  const owner = new SessionPackageOperation()
+  const run = owner.run('export', session, () =>
+    owner.selectFiles([], undefined, {
+      metadataBytes: 0,
+      retainedFiles: [],
+      packageAttachments: { index: null, readOnly: false }
+    })
+  )
+  const operationId = owner.snapshot!.id
+  const categoryId = 'cat_data'
+  const expected = {
+    baseRevision: 0,
+    categories: [{ id: categoryId, name: 'Data' }],
+    files: [{ categoryId, pendingId: crypto.randomUUID(), originalName: 'a.csv', size: 1 }]
+  }
+  const draft = {
+    ...expected,
+    files: [{ ...expected.files[0], pendingId: crypto.randomUUID() }],
+    introductionFormat: 'html' as const,
+    introduction: '<p>Keep this</p>'.padEnd(PACKAGE_NOTE_INLINE_BYTES + 1)
+  }
+  const request = { action: 'delete-attachment-folder' as const, operationId, categoryId, expected }
+  try {
+    const update = { action: 'update-attachment-draft' as const, operationId, draft }
+    const reuseHtmlDraftId = owner.respond(update)?.htmlDraftId
+    expect(reuseHtmlDraftId).toBeTruthy()
+    const reuse = { ...update, reuseHtmlDraftId, draft: { ...draft, introduction: undefined } }
+    const read = (): Buffer =>
+      Buffer.from(
+        owner.respond({
+          action: 'read-attachment-html-draft',
+          operationId,
+          htmlDraftId: reuseHtmlDraftId!
+        })!.htmlDraftBody!.content,
+        'base64'
+      )
+    owner.respond({ ...update, draft: reuse.draft })
+    expect(read().toString()).toBe(draft.introduction)
+    owner.respond(reuse)
+    await expect(owner.deleteAttachment(request, async () => null)).rejects.toThrow(/changed/)
+    expect(owner.attachmentDraft).toEqual(draft)
+    const reviewed = { ...request, expected: { ...expected, files: draft.files } }
+    await expect(
+      owner.deleteAttachment(reviewed, async () => {
+        throw new Error('write failed')
+      })
+    ).rejects.toThrow('write failed')
+    expect(owner.attachmentDraft).toEqual(draft)
+    await owner.deleteAttachment(reviewed, async () => null)
+    expect(owner.attachmentDraft).toEqual({ ...draft, categories: [], files: [] })
+    expect(owner.snapshot?.packageAttachmentDraft?.introduction).toBeUndefined()
+    const replace = (introduction: string): void => {
+      owner.respond({ ...update, draft: { ...reuse.draft, introduction } })
+      expect(() => owner.respond(reuse)).toThrow(/introduction changed/)
+      expect(read).toThrow(/unavailable/)
+      expect(owner.attachmentDraft?.introduction).toBe(introduction)
+    }
+    replace('new')
+    replace('')
   } finally {
     owner.cancel()
     await run.catch(() => undefined)

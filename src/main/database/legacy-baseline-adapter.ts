@@ -93,6 +93,7 @@ type TargetTable = {
   unsupportedDefinitions: readonly string[]
 }
 type TargetIndex = {
+  definition: string | null
   name: string
   tableName: string
   columns: readonly string[]
@@ -327,6 +328,11 @@ const createTargetTables = (statements: readonly string[]): ReadonlyMap<string, 
     })
   )
 
+// The catalog may omit IF NOT EXISTS or quote the owner differently after a table rename.
+// The column clauses (including ordering and collation) and partial-index predicate follow it.
+const indexDefinition = (sql: string): string | null =>
+  normalizeSqlFragment(sql.slice(sql.indexOf('(')).replace(/;\s*$/, ''))
+
 const createTargetIndexes = (statements: readonly string[]): ReadonlyMap<string, TargetIndex> =>
   new Map(
     statements.flatMap((statement) => {
@@ -335,6 +341,7 @@ const createTargetIndexes = (statements: readonly string[]): ReadonlyMap<string,
       )
       if (!match) return []
       const index: TargetIndex = {
+        definition: indexDefinition(statement),
         name: match[2]!,
         tableName: match[3]!,
         columns: readQuotedIdentifiers(match[4]!),
@@ -387,6 +394,9 @@ type RuntimeSchemaExtensions = Readonly<{
   tableNames?: readonly string[]
   indexNames?: readonly string[]
   triggerNames?: readonly string[]
+}>
+type RuntimeSchemaVerificationOptions = Readonly<{
+  verifyIntegrity?: boolean
 }>
 
 const BASELINE_SCHEMA_TARGET: RuntimeSchemaTarget = {
@@ -696,18 +706,38 @@ const verifyRuntimeSchemaTarget = async (
   target: RuntimeSchemaTarget,
   exact: boolean = false,
   allowedSuffixChecks: AllowedSuffixCheckConstraints = {},
-  extensions: RuntimeSchemaExtensions = {}
+  extensions: RuntimeSchemaExtensions = {},
+  options: RuntimeSchemaVerificationOptions = {}
 ): Promise<void> => {
-  const tables = await migrationSqlExecutor.query<SqliteSchemaName[]>(
+  type SqliteSchemaCatalogRow = {
+    type: string
+    name: string
+    sql: string | null
+  }
+  const schemaObjects = await migrationSqlExecutor.query<SqliteSchemaCatalogRow[]>(
     client,
-    `SELECT "name" FROM "sqlite_schema"
-     WHERE "type" = 'table' AND "name" NOT LIKE 'sqlite_%'
-       AND "name" <> '_open_science_migrations'
-     ORDER BY "name"`
+    `SELECT "type", "name", "sql"
+     FROM "sqlite_schema"
+     ORDER BY "type", "name"`
   )
-  const actualTables = new Set(tables.map((table) => table.name))
+  const actualTableSql = new Map<string, string | null>()
+  const actualTriggerNames: string[] = []
+  const actualIndexSql = new Map<string, string | null>()
+  for (const row of schemaObjects) {
+    if (
+      row.type === 'table' &&
+      !row.name.startsWith('sqlite_') &&
+      row.name !== '_open_science_migrations'
+    ) {
+      actualTableSql.set(row.name, row.sql)
+    } else if (row.type === 'trigger') {
+      actualTriggerNames.push(row.name)
+    } else if (row.type === 'index' && !row.name.startsWith('sqlite_autoindex_')) {
+      actualIndexSql.set(row.name, row.sql)
+    }
+  }
   const expectedTables = new Set([...target.tableNames, ...(extensions.tableNames ?? [])])
-  const missingTables = target.tableNames.filter((tableName) => !actualTables.has(tableName))
+  const missingTables = target.tableNames.filter((tableName) => !actualTableSql.has(tableName))
   if (missingTables.length > 0) {
     throw new DatabaseValidationError(`Database baseline verification found missing tables.`, {
       kind: 'missing-tables',
@@ -715,7 +745,7 @@ const verifyRuntimeSchemaTarget = async (
     })
   }
   const unexpectedTables = exact
-    ? [...actualTables].filter((tableName) => !expectedTables.has(tableName))
+    ? [...actualTableSql.keys()].filter((tableName) => !expectedTables.has(tableName))
     : []
   if (unexpectedTables.length > 0) {
     throw new DatabaseValidationError(`Database baseline verification found unexpected tables.`, {
@@ -725,14 +755,8 @@ const verifyRuntimeSchemaTarget = async (
   }
 
   if (exact) {
-    const triggers = await migrationSqlExecutor.query<SqliteSchemaName[]>(
-      client,
-      `SELECT "name" FROM "sqlite_schema" WHERE "type" = 'trigger' ORDER BY "name"`
-    )
     const expectedTriggers = new Set(extensions.triggerNames ?? [])
-    const unexpectedTriggers = triggers
-      .map(({ name }) => name)
-      .filter((name) => !expectedTriggers.has(name))
+    const unexpectedTriggers = actualTriggerNames.filter((name) => !expectedTriggers.has(name))
     if (unexpectedTriggers.length > 0) {
       throw new DatabaseValidationError(
         'Database baseline verification found unexpected triggers.',
@@ -765,11 +789,50 @@ const verifyRuntimeSchemaTarget = async (
     })
   }
 
-  for (const [tableName, expectedTable] of target.tables) {
-    const columns = await migrationSqlExecutor.query<SqliteTableColumn[]>(
+  const targetTableNames = [...target.tables.keys()]
+  const columnsByTable = new Map<string, SqliteTableColumn[]>()
+  const foreignKeysByTable = new Map<string, SqliteForeignKeyRow[]>()
+  if (targetTableNames.length > 0) {
+    const tablePlaceholders = targetTableNames.map(() => '?').join(', ')
+    const columnRows = await migrationSqlExecutor.query<
+      Array<SqliteTableColumn & { tableName: string }>
+    >(
       client,
-      `PRAGMA table_info(${quoteSqliteIdentifier(tableName)})`
+      `SELECT "s"."name" AS "tableName", "c"."name" AS "name", "c"."type" AS "type",
+              "c"."notnull" AS "notnull", "c"."dflt_value" AS "dflt_value", "c"."pk" AS "pk"
+       FROM "sqlite_schema" AS "s"
+       JOIN pragma_table_info("s"."name") AS "c"
+       WHERE "s"."type" = 'table' AND "s"."name" IN (${tablePlaceholders})
+       ORDER BY "s"."name", "c"."cid"`,
+      ...targetTableNames
     )
+    for (const row of columnRows) {
+      const list = columnsByTable.get(row.tableName)
+      if (list) list.push(row)
+      else columnsByTable.set(row.tableName, [row])
+    }
+
+    const foreignKeyRows = await migrationSqlExecutor.query<
+      Array<SqliteForeignKeyRow & { tableName: string }>
+    >(
+      client,
+      `SELECT "s"."name" AS "tableName", "fk"."from" AS "from", "fk"."table" AS "table",
+              "fk"."to" AS "to", "fk"."on_delete" AS "on_delete", "fk"."on_update" AS "on_update"
+       FROM "sqlite_schema" AS "s"
+       JOIN pragma_foreign_key_list("s"."name") AS "fk"
+       WHERE "s"."type" = 'table' AND "s"."name" IN (${tablePlaceholders})
+       ORDER BY "s"."name", "fk"."id", "fk"."seq"`,
+      ...targetTableNames
+    )
+    for (const row of foreignKeyRows) {
+      const list = foreignKeysByTable.get(row.tableName)
+      if (list) list.push(row)
+      else foreignKeysByTable.set(row.tableName, [row])
+    }
+  }
+
+  for (const [tableName, expectedTable] of target.tables) {
+    const columns = columnsByTable.get(tableName) ?? []
     const actualColumns = new Map(columns.map((column) => [column.name, column]))
     const missingColumns = [...expectedTable.columns.keys()].filter(
       (columnName) => !actualColumns.has(columnName)
@@ -815,12 +878,8 @@ const verifyRuntimeSchemaTarget = async (
       }
     }
 
-    const rows = await migrationSqlExecutor.query<Array<{ sql: string | null }>>(
-      client,
-      `SELECT "sql" FROM "sqlite_schema" WHERE "type" = 'table' AND "name" = ?`,
-      tableName
-    )
-    const actualTable = rows[0]?.sql ? parseTargetTable(rows[0].sql)?.[1] : undefined
+    const tableSql = actualTableSql.get(tableName) ?? null
+    const actualTable = tableSql ? parseTargetTable(tableSql)?.[1] : undefined
     if (!actualTable) {
       throw new DatabaseValidationError(
         `Database baseline verification could not inspect constraints for ${tableName}.`,
@@ -917,10 +976,7 @@ const verifyRuntimeSchemaTarget = async (
       )
     }
 
-    const actualForeignKeyRows = await migrationSqlExecutor.query<SqliteForeignKeyRow[]>(
-      client,
-      `PRAGMA foreign_key_list(${quoteSqliteIdentifier(tableName)})`
-    )
+    const actualForeignKeyRows = foreignKeysByTable.get(tableName) ?? []
     const pragmaForeignKeys = actualForeignKeyRows
       .map(
         (row) =>
@@ -965,55 +1021,108 @@ const verifyRuntimeSchemaTarget = async (
     }
   }
 
-  for (const expected of target.indexes.values()) {
-    const indexes = await migrationSqlExecutor.query<SqliteIndexListRow[]>(
+  if (target.indexes.size > 0) {
+    const indexTableNames = [
+      ...new Set([...target.indexes.values()].map((index) => index.tableName))
+    ]
+    const indexTablePlaceholders = indexTableNames.map(() => '?').join(', ')
+    const indexListRows = await migrationSqlExecutor.query<
+      Array<SqliteIndexListRow & { tableName: string }>
+    >(
       client,
-      `PRAGMA index_list(${quoteSqliteIdentifier(expected.tableName)})`
+      `SELECT "s"."name" AS "tableName", "il"."name" AS "name", "il"."unique" AS "unique"
+       FROM "sqlite_schema" AS "s"
+       JOIN pragma_index_list("s"."name") AS "il"
+       WHERE "s"."type" = 'table' AND "s"."name" IN (${indexTablePlaceholders})`,
+      ...indexTableNames
     )
-    const actualIndex = indexes.find((index) => index.name === expected.name)
-    if (!actualIndex || Number(actualIndex.unique) !== Number(expected.unique)) {
-      throw new DatabaseValidationError(
-        `Database baseline verification found an incompatible index definition for ${expected.name}.`,
-        {
-          kind: 'index-definition-mismatch',
-          table: expected.tableName,
-          constraint: expected.name,
-          expected: { unique: expected.unique, columns: expected.columns },
-          actual: actualIndex ? { unique: Boolean(Number(actualIndex.unique)) } : null
-        }
-      )
+    const indexesByTable = new Map<string, SqliteIndexListRow[]>()
+    for (const row of indexListRows) {
+      const list = indexesByTable.get(row.tableName)
+      if (list) list.push(row)
+      else indexesByTable.set(row.tableName, [row])
     }
-    const indexColumns = await migrationSqlExecutor.query<SqliteIndexColumnRow[]>(
-      client,
-      `PRAGMA index_info(${quoteSqliteIdentifier(expected.name)})`
-    )
-    const actualColumnNames = indexColumns
-      .sort((left, right) => Number(left.seqno) - Number(right.seqno))
-      .map((column) => column.name)
-    if (actualColumnNames.join('\n') !== expected.columns.join('\n')) {
-      throw new DatabaseValidationError(
-        `Database baseline verification found incompatible index columns for ${expected.name}.`,
-        {
-          kind: 'index-column-mismatch',
-          table: expected.tableName,
-          constraint: expected.name,
-          expected: expected.columns,
-          actual: actualColumnNames
-        }
+
+    const presentTargetIndexNames = [...target.indexes.values()]
+      .filter((expected) => {
+        const indexes = indexesByTable.get(expected.tableName) ?? []
+        const actualIndex = indexes.find((index) => index.name === expected.name)
+        return Boolean(actualIndex) && Number(actualIndex!.unique) === Number(expected.unique)
+      })
+      .map((expected) => expected.name)
+
+    const indexColumnsByIndex = new Map<string, SqliteIndexColumnRow[]>()
+    if (presentTargetIndexNames.length > 0) {
+      const indexPlaceholders = presentTargetIndexNames.map(() => '?').join(', ')
+      const indexColumnRows = await migrationSqlExecutor.query<
+        Array<SqliteIndexColumnRow & { indexName: string }>
+      >(
+        client,
+        `SELECT "s"."name" AS "indexName", "ii"."seqno" AS "seqno", "ii"."name" AS "name"
+         FROM "sqlite_schema" AS "s"
+         JOIN pragma_index_info("s"."name") AS "ii"
+         WHERE "s"."type" = 'index' AND "s"."name" IN (${indexPlaceholders})
+         ORDER BY "s"."name", "ii"."seqno"`,
+        ...presentTargetIndexNames
       )
+      for (const row of indexColumnRows) {
+        const list = indexColumnsByIndex.get(row.indexName)
+        if (list) list.push(row)
+        else indexColumnsByIndex.set(row.indexName, [row])
+      }
+    }
+
+    for (const expected of target.indexes.values()) {
+      const indexes = indexesByTable.get(expected.tableName) ?? []
+      const actualIndex = indexes.find((index) => index.name === expected.name)
+      if (!actualIndex || Number(actualIndex.unique) !== Number(expected.unique)) {
+        throw new DatabaseValidationError(
+          `Database baseline verification found an incompatible index definition for ${expected.name}.`,
+          {
+            kind: 'index-definition-mismatch',
+            table: expected.tableName,
+            constraint: expected.name,
+            expected: { unique: expected.unique, columns: expected.columns },
+            actual: actualIndex ? { unique: Boolean(Number(actualIndex.unique)) } : null
+          }
+        )
+      }
+      const indexColumns = indexColumnsByIndex.get(expected.name) ?? []
+      const actualColumnNames = indexColumns
+        .sort((left, right) => Number(left.seqno) - Number(right.seqno))
+        .map((column) => column.name)
+      if (actualColumnNames.join('\n') !== expected.columns.join('\n')) {
+        throw new DatabaseValidationError(
+          `Database baseline verification found incompatible index columns for ${expected.name}.`,
+          {
+            kind: 'index-column-mismatch',
+            table: expected.tableName,
+            constraint: expected.name,
+            expected: expected.columns,
+            actual: actualColumnNames
+          }
+        )
+      }
+      if (
+        exact &&
+        indexDefinition(actualIndexSql.get(expected.name) ?? '') !== expected.definition
+      ) {
+        throw new DatabaseValidationError(
+          `Database verification found an incompatible index definition for ${expected.name}.`,
+          {
+            kind: 'index-definition-mismatch',
+            table: expected.tableName,
+            constraint: expected.name
+          }
+        )
+      }
     }
   }
   if (exact) {
-    const indexes = await migrationSqlExecutor.query<SqliteSchemaName[]>(
-      client,
-      `SELECT "name" FROM "sqlite_schema"
-       WHERE "type" = 'index' AND "name" NOT LIKE 'sqlite_autoindex_%'
-       ORDER BY "name"`
-    )
     const expectedIndexes = new Set([...target.indexes.keys(), ...(extensions.indexNames ?? [])])
-    const unexpectedIndexes = indexes
-      .map((index) => index.name)
-      .filter((indexName) => !expectedIndexes.has(indexName))
+    const unexpectedIndexes = [...actualIndexSql.keys()].filter(
+      (indexName) => !expectedIndexes.has(indexName)
+    )
     if (unexpectedIndexes.length > 0) {
       throw new DatabaseValidationError(
         `Database baseline verification found unexpected indexes.`,
@@ -1025,15 +1134,17 @@ const verifyRuntimeSchemaTarget = async (
     }
   }
 
-  const integrityRows = await migrationSqlExecutor.query<Array<{ integrity_check: string }>>(
-    client,
-    'PRAGMA integrity_check'
-  )
-  if (integrityRows.length !== 1 || integrityRows[0]?.integrity_check !== 'ok') {
-    throw new DatabaseValidationError(
-      'Database baseline verification failed SQLite integrity_check.',
-      { kind: 'integrity-check-failed', actual: integrityRows }
+  if (options.verifyIntegrity !== false) {
+    const integrityRows = await migrationSqlExecutor.query<Array<{ integrity_check: string }>>(
+      client,
+      'PRAGMA integrity_check'
     )
+    if (integrityRows.length !== 1 || integrityRows[0]?.integrity_check !== 'ok') {
+      throw new DatabaseValidationError(
+        'Database baseline verification failed SQLite integrity_check.',
+        { kind: 'integrity-check-failed', actual: integrityRows }
+      )
+    }
   }
 }
 
@@ -1050,8 +1161,10 @@ const normalizeSchemaObjectSql = (value: string | null): string | null =>
 
 const verifyCurrentRuntimeSchema = (
   client: PrismaClient,
-  extensions: RuntimeSchemaExtensions = {}
-): Promise<void> => verifyRuntimeSchemaTarget(client, CURRENT_SCHEMA_TARGET, true, {}, extensions)
+  extensions: RuntimeSchemaExtensions = {},
+  options: RuntimeSchemaVerificationOptions = {}
+): Promise<void> =>
+  verifyRuntimeSchemaTarget(client, CURRENT_SCHEMA_TARGET, true, {}, extensions, options)
 
 const verifyCurrentRuntimeSchemaTables = (
   client: PrismaClient,
@@ -1150,6 +1263,7 @@ const applyRuntimeSchemaBaseline = async (
 }
 
 export {
+  CURRENT_RUNTIME_SCHEMA_TABLES,
   RUNTIME_SCHEMA_BASELINE_CONTRACT,
   RUNTIME_SCHEMA_BASELINE_TARGET_SQL,
   applyRuntimeSchemaBaseline,
@@ -1164,5 +1278,6 @@ export {
 export type {
   AdaptedMigrationOperations,
   AllowedSuffixCheckConstraints,
-  PreparedRuntimeSchemaBaseline
+  PreparedRuntimeSchemaBaseline,
+  RuntimeSchemaVerificationOptions
 }

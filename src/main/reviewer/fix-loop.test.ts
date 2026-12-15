@@ -467,49 +467,65 @@ describe('fix loop: all-pass on re-review ends the loop (resolved)', () => {
     await client.$disconnect()
   })
 
-  it('publishes the terminal review when the Fix Loop exits exceptionally', async () => {
-    const process = new FakeAgentProcess()
-    const shared = makeSharedSession(makeSession())
+  it.each([
+    { failure: 'tracked setup', trigger: 'correction_failed', durable: 'complete' },
+    { failure: 'transient disposition', trigger: 'loop_terminated', durable: 'complete' },
+    { failure: 'terminal update', trigger: 'loop_terminated', durable: 'running' },
+    { failure: 'persistent disposition', trigger: 'loop_terminated', durable: 'running' }
+  ] as const)(
+    'keeps saved findings after a Fix Loop $failure failure',
+    async ({ failure, trigger, durable }) => {
+      const process = new FakeAgentProcess()
+      const shared = makeSharedSession(makeSession())
 
-    startFixLoopFakeAgent(
-      process,
-      {
-        mainSessionId: 'main-session-1',
-        initialChecks: [
-          {
-            status: 'fail',
-            claim: 'Agent claimed 42 results',
-            evidence: 'Tool output shows 0 results',
-            locator: { blockRef: { blockIndex: 1 }, contentHash: 'abc123' }
-          }
-        ],
-        reReviewChecksByRound: [
-          [
+      startFixLoopFakeAgent(
+        process,
+        {
+          mainSessionId: 'main-session-1',
+          initialChecks: [
             {
-              status: 'pass',
+              status: 'fail',
               claim: 'Agent claimed 42 results',
-              evidence: 'Correction confirmed: results now correct'
+              evidence: 'Tool output shows 0 results',
+              locator: { blockRef: { blockIndex: 1 }, contentHash: 'abc123' }
             }
+          ],
+          reReviewChecksByRound: [
+            [
+              {
+                status: 'pass',
+                claim: 'Agent claimed 42 results',
+                evidence: 'Correction confirmed: results now correct'
+              }
+            ]
           ]
-        ]
-      },
-      shared
-    )
-
-    const runtime = createFixLoopRuntime(process, shared)
-    await runtime.createSession({ cwd: '/workspace' })
-    const client = createProjectDbClient(temporaryRoot!)
-    await migrateApplicationDatabase(client)
-    const repository = new ReviewRepository(() => Promise.resolve(client))
-    const onReviewUpdate = vi.fn()
-    const onFixLoopStart = vi.fn(() => {
-      vi.spyOn(repository, 'commitFindingDispositions').mockRejectedValueOnce(
-        new Error('disposition write failed')
+        },
+        shared
       )
-    })
 
-    await expect(
-      runReview({
+      const runtime = createFixLoopRuntime(process, shared)
+      await runtime.createSession({ cwd: '/workspace' })
+      const client = createProjectDbClient(temporaryRoot!)
+      await migrateApplicationDatabase(client)
+      const repository = new ReviewRepository(() => Promise.resolve(client))
+      const onReviewUpdate = vi.fn()
+      const disposition = vi.spyOn(repository, 'commitFindingDispositions')
+      const update = vi.spyOn(repository, 'updateReview')
+      const onFixLoopStart = vi.fn(() => {
+        if (failure === 'tracked setup') {
+          vi.spyOn(repository, 'createReview').mockRejectedValueOnce(
+            new Error('tracked assessment insert failed')
+          )
+        } else if (failure === 'persistent disposition') {
+          disposition.mockRejectedValue(new Error('disposition write failed'))
+        } else if (failure === 'transient disposition') {
+          disposition.mockRejectedValueOnce(new Error('disposition write failed'))
+        } else if (failure === 'terminal update') {
+          update.mockRejectedValueOnce(new Error('terminal write failed'))
+        }
+      })
+
+      const result = await runReview({
         sessionId: 'session-1',
         turnMessageId: 'msg-2',
         projectId: 'project-1',
@@ -520,7 +536,7 @@ describe('fix loop: all-pass on re-review ends the loop (resolved)', () => {
         mainSessionId: 'main-session-1',
         onReviewUpdate,
         onFixLoopStart,
-        fixLoopMaxRounds: 0,
+        fixLoopMaxRounds: failure === 'tracked setup' ? 1 : 0,
         agentTarget: {
           frameworkId: 'codex',
           providerId: 'provider-1',
@@ -528,13 +544,37 @@ describe('fix loop: all-pass on re-review ends the loop (resolved)', () => {
           reasoningEffort: 'high'
         }
       })
-    ).rejects.toThrow('disposition write failed')
 
-    expect(onReviewUpdate).toHaveBeenLastCalledWith(
-      expect.objectContaining({ lifecycle: 'complete', outcome: 'flagged' })
-    )
-    await client.$disconnect()
-  })
+      expect(result).toMatchObject({ lifecycle: 'complete', outcome: 'flagged' })
+      expect(result.checks).toEqual([
+        expect.objectContaining({
+          claim: 'Agent claimed 42 results',
+          resolution: 'unaddressed',
+          unaddressedTrigger: trigger
+        })
+      ])
+      expect(onReviewUpdate).toHaveBeenLastCalledWith(result)
+      const [stored] = await repository.getReviewsForProjectSession('project-1', 'session-1')
+      expect(stored?.lifecycle).toBe(durable)
+      expect(stored?.checks[0]?.resolution).toBe(
+        failure === 'persistent disposition' ? 'open' : 'unaddressed'
+      )
+      if (failure === 'persistent disposition') {
+        expect(update).not.toHaveBeenCalled()
+        disposition.mockRestore()
+        expect(await repository.recoverInterruptedReviews()).toBe(1)
+        const [recovered] = await repository.getReviewsForProjectSession('project-1', 'session-1')
+        expect(recovered).toMatchObject({
+          lifecycle: 'complete',
+          outcome: 'flagged',
+          checks: [
+            expect.objectContaining({ resolution: 'unaddressed', unaddressedTrigger: 'aborted' })
+          ]
+        })
+      }
+      await client.$disconnect()
+    }
+  )
 
   it.each([false, true])(
     'resolves checks through ACP and durable re-review; Plan feedback=%s',

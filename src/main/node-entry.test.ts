@@ -21,6 +21,10 @@ const f = vi.hoisted(() => ({
   readCredentialCiphertexts: vi.fn((): Buffer[] => []),
   consumeCredentialInventory: vi.fn<() => Promise<Buffer[] | undefined>>(async () => undefined),
   prepareValidation: vi.fn(),
+  windowsRecovery: false,
+  requestProof: vi.fn(),
+  recoveryInventory: vi.fn(),
+  initializeKey: vi.fn(),
   stopIntent: vi.fn(),
   createLifetime: vi.fn(),
   startFirstConnectionTimeout: vi.fn(),
@@ -224,7 +228,7 @@ vi.mock('./settings/credential-store-mode', () => ({
   getCredentialStore: () => 'os'
 }))
 vi.mock('./credential-identity/node-cipher', () => ({
-  initializeNodeWindowsProfileKey: vi.fn(),
+  initializeNodeWindowsProfileKey: f.initializeKey,
   createNodeSecureStorageCipher: () => ({
     dispose: f.disposeCipher,
     isEncryptionAvailable: () => true,
@@ -233,10 +237,17 @@ vi.mock('./credential-identity/node-cipher', () => ({
     }
   })
 }))
+vi.mock('./credential-identity/recovery-inventory', () => ({
+  requestWindowsRecoveryProof: f.requestProof
+}))
+vi.mock('./credential-identity/windows-recovery', () => ({
+  readWindowsRecoveryInventory: f.recoveryInventory
+}))
 vi.mock('./credential-identity/bootstrap', () => {
   const identity = { backend: 'mac-keychain', appName: 'Open Science', exists: true } as const
   return {
-    selectStartupCredentialIdentity: () => identity,
+    selectStartupCredentialIdentity: () =>
+      f.windowsRecovery ? { backend: 'windows-dpapi', appName: 'Open-Science' } : identity,
     prepareCredentialValidation: (...args: unknown[]) => {
       f.prepareValidation(...args)
       return (
@@ -505,7 +516,7 @@ it('preserves the startup credential failure even if diagnostic cleanup fails', 
   })
   expect(f.log.error).toHaveBeenCalledWith(
     'startup failed',
-    expect.objectContaining({ recoveryReason: 'decryption-failed' })
+    expect.objectContaining({ startupFailure: { reason: 'decryption-failed' } })
   )
   expect(f.closeNetwork).toHaveBeenCalledOnce()
   expect(f.closeOwnership).toHaveBeenCalledOnce()
@@ -529,13 +540,18 @@ it('preserves the startup credential failure even if diagnostic cleanup fails', 
   expect(JSON.stringify(messages)).not.toContain('fixture key')
 })
 
-it('sends transient inventory details to the desktop without persisting them', async () => {
+it('sends and logs only allowlisted inventory details', async () => {
   const { CredentialIdentityError } = await import('./credential-identity/selection')
-  f.inventoryFailure = new CredentialIdentityError('ciphertext-inventory-unavailable', undefined, {
+  const reason = 'ciphertext-inventory-unavailable'
+  const diagnostic = {
     code: 'inventory-failed',
     source: 'cookies',
     stage: 'check-journal',
     reason: 'journal-invalid'
+  } as const
+  const privateCause = 'synthetic private profile path and Cookie value'
+  f.inventoryFailure = Object.assign(new CredentialIdentityError(reason, undefined, diagnostic), {
+    cause: new Error(privateCause)
   })
   vi.stubEnv('OPEN_SCIENCE_STARTUP_ATTEMPT', 'a64f6d2b-5bc3-41fb-b63b-55ffb43af30b')
   const send = vi.spyOn(process, 'send').mockImplementation(() => true)
@@ -545,15 +561,13 @@ it('sends transient inventory details to the desktop without persisting them', a
   const failed = send.mock.calls
     .map(([message]) => backendStartupStatusSchema.parse(message))
     .find((status) => status.kind === 'failed')
-  expect(failed?.diagnostic).toEqual({
-    code: 'inventory-failed',
-    source: 'cookies',
-    stage: 'check-journal',
-    reason: 'journal-invalid'
-  })
-  expect(f.log.error).toHaveBeenCalled()
-  expect(JSON.stringify(f.log.error.mock.calls)).not.toContain('inventory-failed')
-  expect(JSON.stringify(f.log.error.mock.calls)).not.toContain('journal-invalid')
+  expect(failed).toMatchObject({ reason, diagnostic })
+  expect(f.log.error).toHaveBeenCalledWith(
+    'startup failed',
+    expect.objectContaining({ startupFailure: { reason, diagnostic } })
+  )
+  expect(JSON.stringify(send.mock.calls)).not.toContain(privateCause)
+  expect(JSON.stringify(f.log.error.mock.calls)).not.toContain(privateCause)
 })
 
 it.each(['directory', 'installation'] as const)(
@@ -649,6 +663,37 @@ it.each([false, true])(
     await vi.waitFor(() => expect(process.exitCode).toBe(0))
   }
 )
+
+it('uses the verified live inventory without creating a Windows key during Desktop recovery', async () => {
+  const attempt = 'a64f6d2b-5bc3-41fb-b63b-55ffb43af30b'
+  const current = [Buffer.from('updated-app-credential')]
+  const proof = { challenge: 'unique', encrypted: Buffer.from('response') }
+  f.windowsRecovery = true
+  f.requestProof.mockResolvedValueOnce(proof)
+  f.recoveryInventory.mockReturnValueOnce(current)
+  vi.stubEnv('OPEN_SCIENCE_WINDOWS_RECOVERY', attempt)
+  const argv = process.argv
+  process.argv = [...argv, '--desktop']
+  try {
+    const send = await startHealthyRuntime()
+    await waitForReady(send)
+    expect(f.requestProof).toHaveBeenCalledWith(attempt)
+    expect(f.recoveryInventory).toHaveBeenCalledWith(
+      { configRoot: '/isolated-fixture/config', profilePath: '/isolated-fixture/profile' },
+      expect.anything(),
+      proof
+    )
+    expect(f.prepareValidation).toHaveBeenCalledWith(expect.anything(), expect.anything(), current)
+    expect(f.initializeKey).not.toHaveBeenCalled()
+    expect(f.readCredentialCiphertexts).not.toHaveBeenCalled()
+    expect(process.env.OPEN_SCIENCE_WINDOWS_RECOVERY).toBeUndefined()
+    f.lifecycle.mock.calls[0][0].quit()
+    await vi.waitFor(() => expect(process.exitCode).toBe(0))
+  } finally {
+    f.windowsRecovery = false
+    process.argv = argv
+  }
+})
 
 it('keeps the captured desktop credential inventory bound to its selected profile', async () => {
   const captured = Buffer.from('captured-desktop-inventory')
@@ -891,7 +936,7 @@ it.each([true, false])(
     const send = await startHealthyRuntime()
     await waitForReady(send)
     const options = f.createRuntime.mock.calls[0][0]
-    expect(options.canRequestDesktopCredential?.()).toBe(true)
+    expect(options.canRequestCredential?.()).toBe(true)
     f.desktop.requestNative.mockResolvedValueOnce(false)
     expect(await options.confirmRendererDurability?.('data-root-handoff')).toBe(false)
     expect(f.desktop.requestNative).toHaveBeenLastCalledWith({

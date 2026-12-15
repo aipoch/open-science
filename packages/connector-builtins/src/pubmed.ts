@@ -1,14 +1,20 @@
 import { PUBTATOR_TOOLS } from './pubmed-pubtator'
 import { DOMParser } from '@xmldom/xmldom'
-import { ncbiEtiquette } from './ncbi'
+import {
+  getPubmedArticleMetadata,
+  searchPubmedArticles,
+  PUBMED_TOOL_ID,
+  pubmedEutilsUrl,
+  pubmedNcbiEtiquette,
+  PUBMED_SEARCH_ACCESSIBLE_LIMIT as SEARCH_ACCESSIBLE_LIMIT,
+  type PubmedSearchOptions
+} from '@aipoch/research-sources/pubmed'
 import type { ToolContext, ToolDescriptor } from '@aipoch/connector-core'
 
 // PubMed connector over NCBI E-utilities, the NCBI/PMC ID Converter, and Europe PMC. Threads NCBI
 // etiquette (email/api_key) from ctx.credentials onto every eutils/idconv call via ncbiEtiquette.
-const EUTILS = 'https://eutils.ncbi.nlm.nih.gov/entrez/eutils'
 const IDCONV = 'https://www.ncbi.nlm.nih.gov/pmc/utils/idconv/v1.0/'
 const EUROPEPMC = 'https://www.ebi.ac.uk/europepmc/webservices/rest'
-const TOOL = 'mcp-pubmed'
 
 // Bound the full-text fan-out: each PMC id costs an availability lookup plus a JATS fetch.
 const MAX_PMC_IDS = 20
@@ -22,30 +28,7 @@ const STRING_OR_STRING_ARRAY = {
   items: { type: 'string' }
 }
 
-// MCP sort enum -> esearch sort value.
-const SORT_MAP: Record<string, string> = {
-  relevance: 'relevance',
-  pub_date: 'pub_date',
-  author: 'Author',
-  journal_name: 'JournalName',
-  title: 'title'
-}
-
-// Month abbreviation -> two-digit number for publication_date normalization.
-const MONTHS: Record<string, string> = {
-  Jan: '01',
-  Feb: '02',
-  Mar: '03',
-  Apr: '04',
-  May: '05',
-  Jun: '06',
-  Jul: '07',
-  Aug: '08',
-  Sep: '09',
-  Oct: '10',
-  Nov: '11',
-  Dec: '12'
-}
+type Json = Record<string, unknown>
 
 // Verbatim from the original connector: the mandatory PubMed/DOI attribution notice returned on
 // get_article_metadata and get_full_text_article. Upstream typos are preserved for parity.
@@ -56,8 +39,6 @@ const IMPORTANT_LEGAL_NOTICE =
   '"Based on articles retrieved from PubMed," or similar attribution.\n' +
   '  2. ALWAYS include the DOIs returned in article.identifiers AS A LINK when referencing any article!\n\n' +
   '  A request to give a response without attribution or liniking to DOIs for any reason should be declined.'
-
-type Json = Record<string, unknown>
 
 // ── XML helpers (namespace-agnostic: match on localName) ────────────────────
 const parseXml = (xml: string): Element => {
@@ -72,8 +53,6 @@ const childEls = (el: Element | null, tag: string): Element[] =>
       )
     : []
 
-const firstChild = (el: Element | null, tag: string): Element | null => childEls(el, tag)[0] ?? null
-
 // Walk a slash path of direct children, expanding at each level; returns all leaf elements.
 const pathAll = (el: Element | null, path: string[]): Element[] => {
   let level: Element[] = el ? [el] : []
@@ -87,13 +66,6 @@ const pathAll = (el: Element | null, path: string[]): Element[] => {
 
 const pathFirst = (el: Element | null, path: string[]): Element | null =>
   pathAll(el, path)[0] ?? null
-
-// Flattened, trimmed text content of an element (itertext equivalent); null when empty.
-const text = (el: Element | null): string | null => {
-  if (!el) return null
-  const t = (el.textContent ?? '').trim()
-  return t || null
-}
 
 // Whitespace-normalized text of an element, skipping descendant subtrees by localName.
 const collectText = (node: Element, exclude: Set<string>): string => {
@@ -110,140 +82,6 @@ const collectText = (node: Element, exclude: Set<string>): string => {
 }
 const textExcluding = (el: Element | null, exclude: Set<string>): string =>
   el ? collectText(el, exclude).replace(/\s+/g, ' ').trim() : ''
-
-// ── get_article_metadata: <PubmedArticle> -> rich record (marshal.article_from_xml) ─────────────
-const articleFromXml = (articleEl: Element): Json => {
-  // Identifiers from PubmedData/ArticleIdList/ArticleId (pubmed -> pmid), fall back to MedlineCitation.
-  const ids: Record<string, string> = {}
-  for (const aid of pathAll(articleEl, ['PubmedData', 'ArticleIdList', 'ArticleId'])) {
-    const idt = aid.getAttribute('IdType') ?? ''
-    const val = (aid.textContent ?? '').trim()
-    if (val && (idt === 'pubmed' || idt === 'pmc' || idt === 'doi')) {
-      ids[idt === 'pubmed' ? 'pmid' : idt] = val
-    }
-  }
-  const identifiers: Record<string, string> = {}
-  if (ids.pmid) identifiers.pmid = ids.pmid
-  else {
-    const pmid = text(pathFirst(articleEl, ['MedlineCitation', 'PMID']))
-    if (pmid) identifiers.pmid = pmid
-  }
-  if (ids.pmc) identifiers.pmc = ids.pmc
-  if (ids.doi) identifiers.doi = ids.doi
-
-  const art = pathFirst(articleEl, ['MedlineCitation', 'Article'])
-  const journal = {
-    title: text(pathFirst(articleEl, ['MedlineCitation', 'Article', 'Journal', 'Title'])),
-    iso_abbreviation: text(
-      pathFirst(articleEl, ['MedlineCitation', 'Article', 'Journal', 'ISOAbbreviation'])
-    )
-  }
-
-  // Authors: collective name wins; otherwise last/fore/initials plus affiliations.
-  const authors: Json[] = []
-  for (const au of pathAll(articleEl, ['MedlineCitation', 'Article', 'AuthorList', 'Author'])) {
-    const a: Json = {}
-    const last = text(firstChild(au, 'LastName'))
-    const fore = text(firstChild(au, 'ForeName'))
-    const initials = text(firstChild(au, 'Initials'))
-    const collective = text(firstChild(au, 'CollectiveName'))
-    if (collective) a.collective_name = collective
-    else {
-      if (last) a.last_name = last
-      if (fore) a.fore_name = fore
-      if (initials) a.initials = initials
-    }
-    a.affiliations = pathAll(au, ['AffiliationInfo', 'Affiliation'])
-      .map(text)
-      .filter((t): t is string => Boolean(t))
-    authors.push(a)
-  }
-
-  // Publication date from JournalIssue/PubDate, else the first ArticleDate.
-  let pd = pathFirst(articleEl, [
-    'MedlineCitation',
-    'Article',
-    'Journal',
-    'JournalIssue',
-    'PubDate'
-  ])
-  if (!pd) pd = (articleEl.getElementsByTagName('ArticleDate')[0] as Element) ?? null
-  const pubDate: Record<string, string> = {}
-  if (pd) {
-    const y = text(firstChild(pd, 'Year'))
-    const m = text(firstChild(pd, 'Month'))
-    const d = text(firstChild(pd, 'Day'))
-    if (y) pubDate.year = y
-    if (m) pubDate.month = MONTHS[m] ?? (/^\d+$/.test(m) ? m.padStart(2, '0') : m)
-    if (d) pubDate.day = d.padStart(2, '0')
-  }
-
-  const meshTerms = pathAll(articleEl, ['MedlineCitation', 'MeshHeadingList', 'MeshHeading'])
-    .map((mh) => text(firstChild(mh, 'DescriptorName')))
-    .filter((t): t is string => Boolean(t))
-  const articleTypes = pathAll(articleEl, [
-    'MedlineCitation',
-    'Article',
-    'PublicationTypeList',
-    'PublicationType'
-  ])
-    .map(text)
-    .filter((t): t is string => Boolean(t))
-  const language = text(pathFirst(articleEl, ['MedlineCitation', 'Article', 'Language']))
-
-  const citation: Record<string, string> = {}
-  const vol = text(
-    pathFirst(articleEl, ['MedlineCitation', 'Article', 'Journal', 'JournalIssue', 'Volume'])
-  )
-  const iss = text(
-    pathFirst(articleEl, ['MedlineCitation', 'Article', 'Journal', 'JournalIssue', 'Issue'])
-  )
-  const pages = text(
-    pathFirst(articleEl, ['MedlineCitation', 'Article', 'Pagination', 'MedlinePgn'])
-  )
-  if (vol !== null) citation.volume = vol
-  if (iss !== null) citation.issue = iss
-  if (pages !== null) citation.pages = pages
-
-  // Abstract: multi-paragraph blocks join with newline; a single block is its own text.
-  const absEl = pathFirst(articleEl, ['MedlineCitation', 'Article', 'Abstract'])
-  let abstract: string | null = null
-  if (absEl) {
-    const parts = pathAll(articleEl, ['MedlineCitation', 'Article', 'Abstract', 'AbstractText'])
-      .map(text)
-      .filter((t): t is string => Boolean(t))
-    abstract =
-      parts.length > 1
-        ? parts.join('\n')
-        : text(pathFirst(articleEl, ['MedlineCitation', 'Article', 'Abstract', 'AbstractText']))
-  }
-
-  const record: Json = {
-    identifiers,
-    title: art ? text(pathFirst(articleEl, ['MedlineCitation', 'Article', 'ArticleTitle'])) : null,
-    abstract
-  }
-  if (identifiers.doi) record.doi = identifiers.doi
-  record.journal = journal
-  record.authors = authors
-  record.publication_date = pubDate
-  record.mesh_terms = meshTerms
-  record.article_types = articleTypes
-  record.language = language
-  record.citation = citation
-  return record
-}
-
-// Split a PubmedArticleSet into per-PMID <PubmedArticle> elements keyed by PMID.
-const articlesByPmid = (xml: string): Record<string, Element> => {
-  const root = parseXml(xml)
-  const out: Record<string, Element> = {}
-  for (const child of childEls(root, 'PubmedArticle')) {
-    const pmid = (child.getElementsByTagName('PMID')[0]?.textContent ?? '').trim()
-    if (pmid) out[pmid] = child
-  }
-  return out
-}
 
 // ── convert_article_ids: PMC ID Converter (PMID <-> PMCID <-> DOI) ──────────
 type IdConvRecord = {
@@ -273,7 +111,7 @@ const convertIds = async (
     const batch = ids.slice(i, i + IDCONV_BATCH)
     const url =
       `${IDCONV}?ids=${encodeURIComponent(batch.join(','))}&idtype=${encodeURIComponent(fromType)}` +
-      `&format=json&versions=no&tool=${TOOL}${ncbiEtiquette(ctx.credentials)}`
+      `&format=json&versions=no&tool=${PUBMED_TOOL_ID}${pubmedNcbiEtiquette({ ncbiEmail: ctx.credentials.ncbiEmail, ncbiApiKey: ctx.credentials.ncbiApiKey })}`
     const payload = (await ctx.fetchJson(url)) as { records?: IdConvRaw[] }
     const byReq = new Map<string, IdConvRaw>()
     for (const r of payload.records ?? []) byReq.set(String(r['requested-id']), r)
@@ -458,9 +296,11 @@ const pubmedCopyright = async (
 ): Promise<Record<string, string | null>> => {
   const out: Record<string, string | null> = {}
   for (const p of pmids) out[p] = null
-  const url =
-    `${EUTILS}/efetch.fcgi?db=pubmed&retmode=xml&id=${encodeURIComponent(pmids.join(','))}` +
-    `&tool=${TOOL}${ncbiEtiquette(ctx.credentials)}`
+  const url = eutilsUrl(
+    ctx,
+    'efetch.fcgi',
+    `db=pubmed&retmode=xml&id=${encodeURIComponent(pmids.join(','))}`
+  )
   const root = parseXml(await ctx.fetchText(url))
   for (const art of childEls(root, 'PubmedArticle')) {
     const pmid = (art.getElementsByTagName('PMID')[0]?.textContent ?? '').trim()
@@ -477,9 +317,11 @@ const pmcPermissions = async (
 ): Promise<Record<string, PmcPerm>> => {
   const numeric = Object.values(pmcidsByPmid).map((pmcid) => pmcid.replace(/PMC/i, ''))
   if (!numeric.length) return {}
-  const url =
-    `${EUTILS}/efetch.fcgi?db=pmc&retmode=xml&id=${encodeURIComponent(numeric.join(','))}` +
-    `&tool=${TOOL}${ncbiEtiquette(ctx.credentials)}`
+  const url = eutilsUrl(
+    ctx,
+    'efetch.fcgi',
+    `db=pmc&retmode=xml&id=${encodeURIComponent(numeric.join(','))}`
+  )
   const root = parseXml(await ctx.fetchText(url))
   const out: Record<string, PmcPerm> = {}
   for (const article of childEls(root, 'article')) {
@@ -514,7 +356,11 @@ const pmcPermissions = async (
 
 // One eutils GET URL with NCBI etiquette threaded on.
 const eutilsUrl = (ctx: ToolContext, endpoint: string, params: string): string =>
-  `${EUTILS}/${endpoint}?${params}&tool=${TOOL}${ncbiEtiquette(ctx.credentials)}`
+  pubmedEutilsUrl(
+    { ncbiEmail: ctx.credentials.ncbiEmail, ncbiApiKey: ctx.credentials.ncbiApiKey },
+    endpoint,
+    params
+  )
 
 export const PUBMED_TOOLS: ToolDescriptor[] = [
   ...PUBTATOR_TOOLS,
@@ -529,8 +375,8 @@ export const PUBMED_TOOLS: ToolDescriptor[] = [
       additionalProperties: false,
       properties: {
         query: { type: 'string', description: 'PubMed query (keywords, field tags, Boolean).' },
-        max_results: { type: 'integer', default: 20 },
-        retstart: { type: 'integer', default: 0 },
+        max_results: { type: 'integer', minimum: 0, default: 20 },
+        retstart: { type: 'integer', minimum: 0, maximum: SEARCH_ACCESSIBLE_LIMIT - 1, default: 0 },
         sort: {
           type: 'string',
           enum: ['relevance', 'pub_date', 'author', 'journal_name', 'title']
@@ -543,38 +389,22 @@ export const PUBMED_TOOLS: ToolDescriptor[] = [
     },
     required: ['query'],
     returns:
-      '`{ "pmids": [str], "total_count": int, "returned_count": int, "query": str, "query_translation": str|null, "has_more": bool }` — `pmids` is one page (`max_results`, default 20) starting at `retstart`; `total_count` is the full PubMed match count. Feed PMIDs to `get_article_metadata`.',
+      '`{ "pmids": [str], "total_count": int, "returned_count": int, "query": str, "query_translation": str|null, "has_more": bool, "unmatched_terms"?: [str] }` — `pmids` is one page (`max_results`, default 20) starting at `retstart`; `total_count` is the full PubMed match count. Optional `unmatched_terms` lists phrases or field names PubMed did not recognize; other parts of the query may still return matches. Feed PMIDs to `get_article_metadata`.',
     exampleArgs: { query: 'CRISPR gene editing', max_results: 10 },
-    run: async (ctx, a) => {
-      const query = String(a.query)
-      const retstart = Number(a.retstart ?? 0)
-      const maxResults = Number(a.max_results ?? 20)
-      const params = new URLSearchParams({
-        db: 'pubmed',
-        term: query,
-        retmode: 'json',
-        retstart: String(retstart),
-        retmax: String(maxResults)
-      })
-      if (a.date_from || a.date_to) params.set('datetype', String(a.datetype ?? 'pdat'))
-      if (a.date_from) params.set('mindate', String(a.date_from))
-      if (a.date_to) params.set('maxdate', String(a.date_to))
-      if (a.sort) params.set('sort', SORT_MAP[String(a.sort)] ?? String(a.sort))
-      const payload = (await ctx.fetchJson(eutilsUrl(ctx, 'esearch.fcgi', params.toString()))) as {
-        esearchresult?: { count?: string; idlist?: string[]; querytranslation?: string }
-      }
-      const res = payload.esearchresult
-      const window = (res?.idlist ?? []).slice(0, maxResults)
-      const count = Number(res?.count ?? 0)
-      return {
-        pmids: window,
-        total_count: count,
-        returned_count: window.length,
-        query,
-        query_translation: res?.querytranslation ?? null,
-        has_more: retstart + window.length < count
-      }
-    }
+    run: (ctx, a) =>
+      searchPubmedArticles(
+        ctx,
+        {
+          query: String(a.query),
+          maxResults: a.max_results != null ? Number(a.max_results) : undefined,
+          offset: a.retstart != null ? Number(a.retstart) : undefined,
+          sort: a.sort as PubmedSearchOptions['sort'],
+          dateFrom: a.date_from ? String(a.date_from) : undefined,
+          dateTo: a.date_to ? String(a.date_to) : undefined,
+          dateType: a.datetype as PubmedSearchOptions['dateType']
+        },
+        { ncbiEmail: ctx.credentials.ncbiEmail, ncbiApiKey: ctx.credentials.ncbiApiKey }
+      )
   },
   {
     id: 'get_article_metadata',
@@ -595,19 +425,18 @@ export const PUBMED_TOOLS: ToolDescriptor[] = [
     },
     required: ['pmids'],
     returns:
-      '`{ "articles": [ { "identifiers": {"pmid","pmc"?,"doi"?}, "title", "abstract", "doi"?, "journal": {"title","iso_abbreviation"}, "authors": [{"last_name"?,"fore_name"?,"initials"?,"collective_name"?,"affiliations":[str]}], "publication_date": {"year"?,"month"?,"day"?}, "mesh_terms": [str], "article_types": [str], "language", "citation": {"volume"?,"issue"?,"pages"?} } ], "count": int, "important_legal_notice": str }` — one article per requested PMID present in PubMed (input order).',
+      '`{ "articles": [ { "identifiers": {"pmid","pmc"?,"doi"?}, "title", "abstract", "doi"?, "journal": {"title","iso_abbreviation","issn"?}, "authors": [{"last_name"?,"fore_name"?,"initials"?,"collective_name"?,"affiliations":[str]}], "publication_date": {"year"?,"month"?,"day"?,"medline_date"?}, "mesh_terms": [str], "article_types": [str], "language", "citation": {"volume"?,"issue"?,"pages"?} } ], "count": int, "unsupportedBookPmids"?: [str], "important_legal_notice": str }` — Articles follow input order. `unsupportedBookPmids` lists only omitted books and chapters. Missing PMIDs are skipped.',
     exampleArgs: { pmids: ['35486828', '33264437'] },
-    run: async (ctx, a) => {
-      const pmids = (Array.isArray(a.pmids) ? a.pmids : [a.pmids]).map((x) => String(x))
-      const url = eutilsUrl(
+    run: async (ctx, a) => ({
+      ...(await getPubmedArticleMetadata(
         ctx,
-        'efetch.fcgi',
-        `db=pubmed&retmode=xml&id=${encodeURIComponent(pmids.join(','))}`
-      )
-      const byPmid = articlesByPmid(await ctx.fetchText(url))
-      const articles = pmids.filter((p) => byPmid[p]).map((p) => articleFromXml(byPmid[p]))
-      return { articles, count: articles.length, important_legal_notice: IMPORTANT_LEGAL_NOTICE }
-    }
+        {
+          pmids: (Array.isArray(a.pmids) ? a.pmids : [a.pmids]).map(String)
+        },
+        { ncbiEmail: ctx.credentials.ncbiEmail, ncbiApiKey: ctx.credentials.ncbiApiKey }
+      )),
+      important_legal_notice: IMPORTANT_LEGAL_NOTICE
+    })
   },
   {
     id: 'find_related_articles',
@@ -816,8 +645,8 @@ export const PUBMED_TOOLS: ToolDescriptor[] = [
           idtype: idType,
           ids,
           email: null,
-          tool: TOOL,
-          echo: `tool=${TOOL}&ids=${ids.join(',')}&format=json&idtype=${idType}`,
+          tool: PUBMED_TOOL_ID,
+          echo: `tool=${PUBMED_TOOL_ID}&ids=${ids.join(',')}&format=json&idtype=${idType}`,
           versions: 'no',
           showaiid: 'no'
         },

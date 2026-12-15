@@ -5,7 +5,10 @@ import {
   type PersistedChatSession,
   type PersistedToolActivity
 } from '../../shared/session-persistence'
-import type { PersistedSessionFile } from '../../shared/session-persistence-envelope'
+import {
+  SESSION_FILE_HEADER,
+  type PersistedSessionFile
+} from '../../shared/session-persistence-envelope'
 import { encodeDataPath } from '../storage/data-path'
 import type { SessionJournalRead } from './journal'
 import type { MainSessionSaveOptions } from './save-session'
@@ -61,7 +64,7 @@ export const createRuntimeSessionFile = (
   const stored = authority.document as unknown as PersistedSessionFile
   const storedGraph = stored.session?.conversationGraph
   if (
-    stored.version !== 2 ||
+    stored.version !== SESSION_FILE_HEADER.version ||
     !graph ||
     !previousGraph ||
     !storedGraph ||
@@ -123,7 +126,7 @@ export const createRuntimeSessionFile = (
   const { recordProblems: ignored, ...durable } = session
   void ignored
   return {
-    version: 2,
+    ...SESSION_FILE_HEADER,
     session: {
       ...durable,
       cwd: encodeDataPath(session.cwd) as string,

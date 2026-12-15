@@ -10,7 +10,8 @@ import type {
   desktopOpenOptionsSchema,
   desktopSaveOptionsSchema,
   desktopMessageOptionsSchema,
-  DesktopNativeOperation
+  DesktopNativeOperation,
+  FilmHtmlCheckRequest
 } from './desktop-native-contract'
 import { readFile, rm } from 'node:fs/promises'
 import { ApplicationCommandError } from '../shared/application-command-contract'
@@ -21,11 +22,11 @@ import type { dialog, shell, WebContents, BrowserWindow, Notification } from 'el
 export type DesktopInteraction = Readonly<{
   cliLauncherEnvironment: () => CliLauncherEnv
   installPackageQuitGuard: (active: () => boolean, blocked: () => void) => () => void
-  notificationCtor: typeof Notification
+  notificationCtor?: typeof Notification
   hasFocusedWindow: () => boolean
   hasWindow: () => boolean
   checkResearchVideoHtml?: (
-    request: { htmlPath: string; includeFrames: boolean; sceneVideo?: true },
+    request: FilmHtmlCheckRequest,
     signal: AbortSignal
   ) => Promise<FilmVisualResult>
   renderResearchVideo?: (

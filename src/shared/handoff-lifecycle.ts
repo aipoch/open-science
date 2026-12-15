@@ -68,12 +68,26 @@ export type HandoffLifecycleEvent = {
   // Monotonic only within the coordinator's handoff for this originating turn. Renderers may miss a
   // broadcast, but must never regress their read-only projection when a delayed event arrives.
   sequence: number
+  commitOrder?: number
   observedAt: number
   phase: HandoffLifecyclePhase
   target: HandoffTarget
   provenance: HandoffTurnProvenance
   continuation?: HandoffContinuationSummary
+  cancelled?: true
   failure?: HandoffLifecycleFailure
+}
+
+type HandoffOrder = Pick<HandoffLifecycleEvent, 'commitOrder' | 'observedAt' | 'sequence' | 'id'>
+
+// Current records have a repository-wide commit order. Pre-existing records precede them.
+export const compareHandoffEventOrder = (left: HandoffOrder, right: HandoffOrder): number => {
+  if (left.commitOrder !== undefined || right.commitOrder !== undefined) {
+    if (left.commitOrder === undefined) return -1
+    if (right.commitOrder === undefined) return 1
+    if (left.commitOrder !== right.commitOrder) return left.commitOrder - right.commitOrder
+  } else if (left.observedAt !== right.observedAt) return left.observedAt - right.observedAt
+  return left.sequence - right.sequence || left.id.localeCompare(right.id)
 }
 
 export type HandoffLifecycleChange =

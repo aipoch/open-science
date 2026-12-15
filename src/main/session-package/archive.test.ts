@@ -1,4 +1,6 @@
 import {
+  packageAttachmentFeatures,
+  readArchivePackageAttachments,
   readPackageArchive,
   validatePackageDirectory,
   writePackageArchive,
@@ -307,7 +309,7 @@ it('deduplicates identical content objects in a self-contained package', async (
   const archiveBytes = await readFile(archive)
   expect(archiveBytes[3]! & 0x10).toBe(0x10)
   expect(archiveBytes.subarray(10, archiveBytes.indexOf(0, 10)).toString('latin1')).toBe(
-    'AIPOCH Open-Science session package.'
+    'AIPOCH Open-Science session package. Guide: https://github.com/aipoch/open-science/blob/main/README.md#open-a-science-package-with-an-agent'
   )
   expect(digest).toHaveBeenCalledExactlyOnceWith({
     sizeBytes: archiveBytes.length,
@@ -484,6 +486,7 @@ afterEach(async () => {
 })
 
 it.each([
+  { path: './manifest.json', type: 'File', size: 0 },
   { path: '../escaped', type: 'File', size: 0 },
   { path: '/absolute', type: 'File', size: 0 },
   { path: `objects/${'a'.repeat(64)}`, type: 'SymbolicLink', linkpath: '../../escaped', size: 0 },
@@ -506,9 +509,45 @@ it.each([
         throw new Error('Application database must not be reached')
       }
     })
-    await expect(service.inspect(archive)).rejects.toThrow('unsafe, duplicate or oversized entry')
+    await expect(service.inspect(archive)).rejects.toThrow(
+      entry.path.startsWith('./')
+        ? 'Session package archive members must not start with "./". Member: ./manifest.json'
+        : 'unsafe, duplicate or oversized entry'
+    )
   }
 )
+
+it('does not leave earlier extracted entries after a later unsafe ./ member', async () => {
+  const directory = await mkdtemp(join(tmpdir(), 'science-package-unsafe-order-'))
+  directories.push(directory)
+  const safe = Buffer.alloc(512)
+  const unsafe = Buffer.alloc(512)
+  new Header({ path: 'session.json', type: 'File', size: 0 }).encode(safe)
+  new Header({ path: './manifest.json', type: 'File', size: 0 }).encode(unsafe)
+  const archive = join(directory, 'unsafe-order.science')
+  await writeFile(archive, Buffer.concat([safe, unsafe, Buffer.alloc(1024)]))
+
+  const extracted = join(directory, 'extracted')
+  await expect(readPackageArchive(archive, extracted)).rejects.toThrow(
+    'Session package archive members must not start with "./". Member: ./manifest.json'
+  )
+  await expect(stat(join(extracted, 'session.json'))).rejects.toMatchObject({ code: 'ENOENT' })
+})
+
+it('reports a dot-slash member without echoing an unsafe member name', async () => {
+  const directory = await mkdtemp(join(tmpdir(), 'science-package-member-diagnostic-'))
+  directories.push(directory)
+  const buffer = Buffer.alloc(512)
+  new Header({ path: './private key=not-a-real-secret', type: 'File', size: 0 }).encode(buffer)
+  const archive = join(directory, 'unsafe-member.science')
+  await writeFile(archive, Buffer.concat([buffer, Buffer.alloc(1024)]))
+  const extracted = join(directory, 'extracted')
+  const result = expect(readPackageArchive(archive, extracted)).rejects
+  await result.toThrow(
+    'Session package archive members must not start with "./". Member: <unsafe archive member name; re-export the package>'
+  )
+  await result.not.toThrow('not-a-real-secret')
+})
 
 it('rejects duplicate archive entries', async () => {
   const directory = await mkdtemp(join(tmpdir(), 'science-package-duplicate-'))
@@ -603,3 +642,193 @@ it.each([
     })
   }
 )
+
+async function attachmentArchiveFixture(requiredFeatures = ['attachment']): Promise<{
+  directory: string
+  manifest: { source: { projectId: string; sessionId: string }; inventory: { path: string }[] }
+}> {
+  const directory = await mkdtemp(join(tmpdir(), 'package-attachments-'))
+  directories.push(directory)
+  const inventory = []
+  for (const [path, kind] of [
+    ['README.md', 'readme'],
+    ['session.json', 'session'],
+    ['records.json', 'records']
+  ]) {
+    await writeFile(join(directory, path), '{}')
+    inventory.push({ path, kind, sizeBytes: 2, checksum: sha256('{}') })
+  }
+  const source = {
+    projectId: 'project',
+    sessionId: 'session',
+    projectName: 'Research',
+    title: 'Attachments'
+  }
+  const manifest = {
+    format: 'open-science-session',
+    schemaVersion: 1,
+    requiredFeatures,
+    createdAt: 1,
+    source,
+    inventory,
+    excludedFiles: [],
+    omissions: []
+  }
+  await writeFile(join(directory, 'manifest.json'), JSON.stringify(manifest))
+  await mkdir(join(directory, 'attachment'))
+  return { directory, manifest }
+}
+
+it('round trips flat Unicode package attachments outside the inventory and verifies their bytes', async () => {
+  const { directory, manifest } = await attachmentArchiveFixture()
+  const { source } = manifest
+  const contents = Buffer.from([0xff, 0x71])
+  const name = '测量.json'
+  await writeFile(join(directory, 'attachment', name), contents)
+  await writeFile(
+    join(directory, 'attachment', 'attachment.json'),
+    JSON.stringify({
+      schemaVersion: 1,
+      projectId: source.projectId,
+      sessionId: source.sessionId,
+      revision: 1,
+      categories: [],
+      files: [
+        {
+          id: 'att_1',
+          name,
+          originalName: name,
+          categoryId: null,
+          size: contents.length,
+          sha256: sha256(contents),
+          mimeType: 'application/octet-stream',
+          addedAt: new Date().toISOString()
+        }
+      ]
+    })
+  )
+  const archive = join(directory, 'export.science')
+  await writePackageArchive(directory, archive)
+  const extracted = join(directory, 'extracted')
+  expect(await readPackageArchive(archive, extracted)).toEqual(manifest)
+  expect(await readFile(join(extracted, 'attachment', name))).toEqual(contents)
+  await writeFile(join(extracted, 'attachment', name), 'xx')
+  await expect(validatePackageDirectory(extracted)).rejects.toThrow(/checksum/)
+  await writeFile(
+    join(extracted, 'manifest.json'),
+    JSON.stringify({ ...manifest, requiredFeatures: [] })
+  )
+  await expect(validatePackageDirectory(extracted)).rejects.toThrow(/declaration/)
+})
+
+it('checks both legacy introduction files before projecting the selected one and rejects dual-file writes', async () => {
+  const { directory: root, manifest } = await attachmentArchiveFixture()
+  const attachment = join(root, 'attachment')
+  const files = await Promise.all(
+    ['md', 'html'].map(async (extension) => {
+      const name = `introduction.${extension}`
+      const bytes = Buffer.from(`content ${extension}`)
+      await writeFile(join(attachment, name), bytes)
+      return {
+        id: `att_${extension}`,
+        name,
+        originalName: name,
+        categoryId: null,
+        size: bytes.length,
+        sha256: sha256(bytes),
+        mimeType: 'text/plain',
+        addedAt: new Date(0).toISOString()
+      }
+    })
+  )
+  const { projectId, sessionId } = manifest.source
+  const index = { schemaVersion: 1 as const, projectId, sessionId, revision: 1, categories: [] }
+  const indexPath = join(attachment, 'attachment.json')
+  const selected = { ...index, files, introductionFormat: 'html' as const }
+  expect(packageAttachmentFeatures(selected)).toEqual([
+    'attachment',
+    'attachment-introduction-html-v1'
+  ])
+  for (const candidate of [
+    { ...index, files },
+    { ...selected, introductionFormat: 'md' as const },
+    { ...selected, files: [{ ...files[1], name: 'report.html' }] }
+  ])
+    expect(packageAttachmentFeatures(candidate)).toEqual(['attachment'])
+  const writeIndex = (filesToWrite: typeof files, introductionFormat?: 'html'): Promise<void> =>
+    writeFile(indexPath, JSON.stringify({ ...index, files: filesToWrite, introductionFormat }))
+  await writeIndex(files)
+  const archive = join(root, 'legacy.science')
+  await expect(writePackageArchive(root, archive)).rejects.toThrow(/introduction/i)
+  await c({ file: archive, gzip: true, cwd: root }, [
+    'manifest.json',
+    ...manifest.inventory.map(({ path }) => path),
+    'attachment/attachment.json',
+    ...files.map(({ name }) => 'attachment/' + name)
+  ])
+  const extracted = join(root, 'extracted')
+  await readPackageArchive(archive, extracted)
+  await expect(readArchivePackageAttachments(extracted)).resolves.toMatchObject({
+    files: [files[0]]
+  })
+  const declareHtml = (enabled: boolean): Promise<void> =>
+    writeFile(
+      join(root, 'manifest.json'),
+      JSON.stringify({
+        ...manifest,
+        requiredFeatures: enabled
+          ? ['attachment', 'attachment-introduction-html-v1']
+          : ['attachment']
+      })
+    )
+  await declareHtml(true)
+  await expect(validatePackageDirectory(root)).rejects.toThrow(/HTML introduction declaration/)
+  await declareHtml(false)
+  await writeIndex(files, 'html')
+  await expect(validatePackageDirectory(root)).rejects.toThrow(/HTML introduction declaration/)
+  await expect(writePackageArchive(root, archive)).rejects.toThrow(/HTML introduction declaration/)
+  await declareHtml(true)
+  await expect(validatePackageDirectory(root)).resolves.toBeDefined()
+  await expect(readArchivePackageAttachments(root)).resolves.toMatchObject({
+    introductionFormat: 'html',
+    files: [files[1]]
+  })
+  await writeFile(join(attachment, files[0].name), 'content XX')
+  await expect(validatePackageDirectory(root)).rejects.toThrow(/checksum or size mismatch/)
+  await rm(join(attachment, files[1].name))
+  await writeFile(join(attachment, files[0].name), 'content md')
+  await writeIndex([files[0]], 'html')
+  await expect(validatePackageDirectory(root)).rejects.toThrow(/HTML introduction declaration/)
+  await declareHtml(false)
+  await expect(validatePackageDirectory(root)).resolves.toBeDefined()
+  await expect(readArchivePackageAttachments(root)).resolves.toMatchObject({
+    introductionFormat: 'html',
+    files: []
+  })
+  await writeIndex(files, 'html')
+  await expect(validatePackageDirectory(root)).rejects.toThrow(/incomplete/)
+})
+
+it('round trips an attachment index containing only resource references', async () => {
+  const { directory, manifest } = await attachmentArchiveFixture([
+    'attachment',
+    'attachment-resources-v1'
+  ])
+  const { source } = manifest
+  const index = JSON.stringify({
+    schemaVersion: 1,
+    projectId: source.projectId,
+    sessionId: source.sessionId,
+    revision: 1,
+    categories: [],
+    files: [],
+    resourceReferences: [{ kind: 'connector', id: 'pubmed', name: 'PubMed' }]
+  })
+  await writeFile(join(directory, 'attachment', 'attachment.json'), index)
+  const archive = join(directory, 'export.science')
+  await writePackageArchive(directory, archive)
+  const extracted = join(directory, 'extracted')
+  expect(await readPackageArchive(archive, extracted)).toEqual(manifest)
+  expect(await readdir(join(extracted, 'attachment'))).toEqual(['attachment.json'])
+  expect(await readFile(join(extracted, 'attachment', 'attachment.json'), 'utf8')).toEqual(index)
+})

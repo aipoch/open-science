@@ -1,4 +1,6 @@
 import { join } from 'node:path'
+import { existsSync } from 'node:fs'
+import { dictationWorkerPath } from '../dictation/decoder'
 
 import { APP } from '../../shared/app-config'
 import { runtimeMetadata } from '../runtime-metadata'
@@ -82,10 +84,12 @@ const createWebServiceController = (
     requestQuit,
     externalAccess,
     applicationEvents,
+    dictationAvailable,
     permissionApprovalPresence,
     taskAgent,
     computeHosts,
     taskNotebook,
+    sessionFilms,
     taskNotebookEnvironment,
     taskNotebookRuntimes,
     taskControls,
@@ -97,10 +101,12 @@ const createWebServiceController = (
     requestQuit: () => void
     externalAccess?: ExternalWebAccess
     applicationEvents: ApplicationEventSource
+    dictationAvailable: boolean
     permissionApprovalPresence?: PermissionApprovalPresence
     taskAgent: TaskAgentPort
     computeHosts?: TaskApiPorts['compute']
     taskNotebook?: TaskApiPorts['notebook']
+    sessionFilms?: TaskApiPorts['sessionFilms']
     taskNotebookEnvironment?: ManagedNotebookSetup
     taskNotebookRuntimes?: import('./task-api').TaskNotebookRuntimes
     taskControls?: TaskControlPorts
@@ -134,6 +140,7 @@ const createWebServiceController = (
       agent: taskAgent,
       compute: computeHosts,
       notebook: taskNotebook,
+      sessionFilms,
       notebookEnvironment: taskNotebookEnvironment,
       notebookRuntimes: taskNotebookRuntimes,
       controls: taskControls,
@@ -215,6 +222,9 @@ const createWebServiceController = (
       port,
       token,
       staticRoot: join(info.appPath, 'out', 'web'),
+      // Only advertise the local browser controls when an engine and its worker are both usable.
+      dictationAvailable:
+        dictationAvailable === true && existsSync(dictationWorkerPath(info.appPath)),
       applicationCommands: {
         localWeb: applicationCommands.localWeb,
         remoteWeb: applicationCommands.remoteWeb

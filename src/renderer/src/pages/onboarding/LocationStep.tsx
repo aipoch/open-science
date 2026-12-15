@@ -1,3 +1,5 @@
+import { HostPathButton } from '@/components/HostPathButton'
+import { isLocalWebSurface, isRemoteWebSurface } from '@/lib/session-package-capabilities'
 import { storageErrorMessage } from '@/lib/storage-error'
 import { X } from 'lucide-react'
 import * as AlertDialog from '@/components/ui/alert-dialog'
@@ -86,12 +88,12 @@ const LocationStep = ({
     }
   }
 
-  const handleBrowseLocation = async (): Promise<void> => {
+  const handleBrowseLocation = async (enteredPath?: string): Promise<void> => {
     onInteractionStart()
     await runExclusive(async () => {
       setLocationError(undefined)
       try {
-        const picked = await window.api.storage.pickDirectory()
+        const picked = enteredPath ?? (await window.api.storage.pickDirectory())
         if (!picked) return
 
         const result = await window.api.storage.inspectDataRoot(picked)
@@ -226,14 +228,23 @@ const LocationStep = ({
               >
                 {chosenDataRoot || dataRootInfo?.dataRoot || ''}
               </p>
-              <button
-                type="button"
-                onClick={() => void handleBrowseLocation()}
-                disabled={requestInFlight}
-                className="inline-flex shrink-0 items-center justify-center rounded-lg border border-border-200 px-3 py-1.5 text-sm font-medium text-text-000 transition-colors hover:bg-bg-10"
-              >
-                {t('Browse…')}
-              </button>
+              {isLocalWebSurface() ? (
+                <HostPathButton
+                  label={t('Change')}
+                  title={t('Data location path')}
+                  disabled={requestInFlight}
+                  onSelect={(path) => void handleBrowseLocation(path)}
+                />
+              ) : (
+                <button
+                  type="button"
+                  onClick={() => void handleBrowseLocation()}
+                  disabled={isRemoteWebSurface() || requestInFlight}
+                  className="inline-flex shrink-0 items-center justify-center rounded-lg border border-border-200 px-3 py-1.5 text-sm font-medium text-text-000 transition-colors hover:bg-bg-10"
+                >
+                  {t('Browse…')}
+                </button>
+              )}
             </div>
 
             {chosenDataRoot ? (

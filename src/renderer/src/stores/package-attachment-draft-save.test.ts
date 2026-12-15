@@ -1,0 +1,76 @@
+import { expect, it, vi } from 'vitest'
+import { createPackageAttachmentDraftSave } from './package-operation-store'
+
+it('debounces separate keystrokes and flushes the last draft without waiting for the timer', async () => {
+  vi.useFakeTimers()
+  try {
+    const save = vi.fn<(draft: string) => Promise<void>>().mockResolvedValue(undefined)
+    const queue = createPackageAttachmentDraftSave(save, vi.fn())
+    queue.enqueue('a', 300)
+    await vi.advanceTimersByTimeAsync(200)
+    queue.enqueue('ab', 300)
+    await vi.advanceTimersByTimeAsync(200)
+    expect(save).not.toHaveBeenCalled()
+    expect(queue.isSaving()).toBe(false)
+    expect(queue.hasUnsavedChanges()).toBe(true)
+    await vi.advanceTimersByTimeAsync(100)
+    expect(save.mock.calls).toEqual([['ab']])
+    queue.enqueue('abc', 300)
+    await expect(queue.flush()).resolves.toBe(true)
+    expect(save.mock.calls).toEqual([['ab'], ['abc']])
+    expect(queue.hasUnsavedChanges()).toBe(false)
+    queue.enqueue('discarded', 300)
+    queue.discardPending()
+    await vi.advanceTimersByTimeAsync(300)
+    expect(save).toHaveBeenCalledTimes(2)
+    expect(queue.hasUnsavedChanges()).toBe(false)
+  } finally {
+    vi.useRealTimers()
+  }
+})
+
+it('coalesces queued edits and keeps the final text busy until it is saved', async () => {
+  const first = Promise.withResolvers<void>()
+  const last = Promise.withResolvers<void>()
+  const save = vi
+    .fn<(draft: string) => Promise<void>>()
+    .mockReturnValueOnce(first.promise)
+    .mockReturnValueOnce(last.promise)
+  const state = vi.fn()
+  const queue = createPackageAttachmentDraftSave(save, state)
+  queue.enqueue('first')
+  await Promise.resolve()
+  queue.enqueue('intermediate')
+  queue.enqueue('final')
+  const afterSave = vi.fn()
+  const flush = queue.flush().then(afterSave)
+  expect(save.mock.calls).toEqual([['first']])
+  first.resolve()
+  await Promise.resolve()
+  expect(save.mock.calls).toEqual([['first'], ['final']])
+  expect(queue.hasUnsavedChanges()).toBe(true)
+  expect(afterSave).not.toHaveBeenCalled()
+  last.resolve()
+  await flush
+  expect(afterSave).toHaveBeenCalledWith(true)
+  expect(queue.hasUnsavedChanges()).toBe(false)
+  expect(state).toHaveBeenCalledTimes(2)
+})
+
+it('blocks operations after a failed final write and allows retrying the same draft', async () => {
+  const error = new Error('Could not save')
+  const save = vi
+    .fn<(draft: string) => Promise<void>>()
+    .mockRejectedValueOnce(error)
+    .mockResolvedValueOnce(undefined)
+  const state = vi.fn()
+  const queue = createPackageAttachmentDraftSave(save, state)
+  queue.enqueue('unsaved text')
+  await expect(queue.flush()).resolves.toBe(false)
+  expect(queue.hasUnsavedChanges()).toBe(true)
+  expect(state).toHaveBeenLastCalledWith({ cause: error })
+  queue.enqueue('unsaved text')
+  await expect(queue.flush()).resolves.toBe(true)
+  expect(queue.hasUnsavedChanges()).toBe(false)
+  expect(save.mock.calls).toEqual([['unsaved text'], ['unsaved text']])
+})

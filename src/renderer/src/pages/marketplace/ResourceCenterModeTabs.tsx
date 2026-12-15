@@ -10,7 +10,7 @@ import {
 } from 'react'
 import { Tabs } from 'radix-ui'
 import { ChevronDown, Ellipsis, LoaderCircle, RefreshCw, SlidersHorizontal } from 'lucide-react'
-import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover'
+import { Popover, PopoverPanel, PopoverTrigger } from '@/components/ui/popover'
 import { Button } from '@/components/ui/button'
 import {
   DropdownMenu,
@@ -300,17 +300,18 @@ export const ResourceCatalogToolbar = ({
                 ) : null}
               </Button>
             </PopoverTrigger>
-            <PopoverContent
+            <PopoverPanel
               align="end"
               aria-label={t('Filters')}
-              className="w-96 max-w-[calc(100vw-2rem)] space-y-3 p-3"
+              className="w-96 max-w-[calc(100vw-2rem)]"
+              bodyClassName="space-y-3 p-3"
             >
               <div className="flex items-center justify-between gap-3">
                 <h3 className="text-base font-semibold text-foreground">{t('Filters')}</h3>
                 {resetFilters}
               </div>
               {filters}
-            </PopoverContent>
+            </PopoverPanel>
           </Popover>
         ) : (
           <>

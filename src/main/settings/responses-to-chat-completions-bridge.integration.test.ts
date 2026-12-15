@@ -13,13 +13,19 @@ import {
   ACP_MODEL_TURN_COUNT_META_KEY,
   ACP_TURN_TOKEN_USAGE_META_KEY
 } from '../../shared/acp'
+import type { PersistedChatSession } from '../../shared/session-persistence'
 
 import { CODEX_BRIDGE_MODEL, createCodexFramework } from '../agent-framework/codex'
 import { CODEX_VERSION } from './managed-codex'
+import { AcpRuntime, type AcpRuntimeOptions } from '../acp/runtime'
+import { composeAcpRuntimeBaseOwners } from '../acp/runtime-base-composition'
+import { composeAcpRuntimeSessionOwners } from '../acp/runtime-session-composition'
 import { toAcpRuntimeEvent } from '../acp/runtime-events'
 import { terminateProcessTree } from '../process-tree'
+import { createProjectDbClient, migrateApplicationDatabase } from '../projects/prisma-client'
 import { REVIEWER_BRIDGE_NAMESPACED_TOOLS } from '../reviewer/bridge-tools'
-import { ReviewerMcpServer, type SubmitFindingsHandler } from '../reviewer/mcp-server'
+import { runReview } from '../reviewer/orchestrator'
+import { ReviewRepository } from '../reviewer/repository'
 import { ResponsesToChatCompletionsBridge } from './responses-to-chat-completions-bridge'
 import { NativeResponsesCompatibilityProxy } from './native-responses-compatibility'
 
@@ -629,140 +635,50 @@ it.runIf(runLiveContract)(
 )
 
 it.runIf(runLiveContract)(
-  'routes a reviewer read and submission through real Codex ACP without advertising built-ins',
+  'routes Reviewer evidence, validation, and recovery through real Codex ACP without advertising built-ins',
   async () => {
     const tempRoot = await mkdtemp(join(tmpdir(), 'open-science-codex-reviewer-bridge-'))
     const codexHome = join(tempRoot, 'codex-home')
     const workspace = join(tempRoot, 'workspace')
     await Promise.all([mkdir(codexHome), mkdir(workspace)])
-
-    const scope = { turnMessageId: 'turn-1', blocks: [], artifactVersionIds: [] }
-    const evidence = {
-      fileRole: vi.fn(() => 'work_product' as const),
-      readTurn: vi.fn(() => [
-        {
-          id: 'block-1',
-          kind: 'message' as const,
-          sourceId: 'message-1',
-          blockIndex: 0,
-          contentHash: 'hash-1',
-          role: 'agent',
-          content: 'audited evidence'
-        }
-      ]),
-      queryExecutionLog: vi.fn(() => []),
-      readArtifact: vi.fn(async () => ({
-        id: 'artifact-1',
-        role: 'work_product' as const,
-        kind: 'raw' as const,
-        content: 'artifact evidence',
-        encoding: 'utf8' as const
-      }))
-    }
-    let submittedChecks: unknown
-    const submitFindings = vi.fn(async (checks: unknown) => {
-      submittedChecks = checks
-    })
-    const reviewerMcp = new ReviewerMcpServer(
-      scope,
-      submitFindings as SubmitFindingsHandler,
-      evidence,
-      'initial'
-    )
-    await reviewerMcp.start()
+    const db = createProjectDbClient(tempRoot)
 
     const chatRequests: Record<string, unknown>[] = []
+    const expectedReviewerTools = REVIEWER_BRIDGE_NAMESPACED_TOOLS.map(
+      (tool) => `${tool.namespace}__${tool.name}`
+    )
     const upstreamFetch = async (
       _url: Parameters<typeof fetch>[0],
       init?: Parameters<typeof fetch>[1]
     ): Promise<Response> => {
-      const request = JSON.parse(String(init?.body)) as Record<string, unknown>
-      chatRequests.push(request)
-
-      if (chatRequests.length === 1) {
-        return chatSse([
-          {
-            id: 'chat-reviewer-read',
-            model: 'probe-model',
-            choices: [
+      chatRequests.push(JSON.parse(String(init?.body)) as Record<string, unknown>)
+      const step = chatRequests.length
+      const id = `chat-reviewer-${step}`
+      const tool =
+        step === 1 || step === 4
+          ? expectedReviewerTools.find((name) => name.endsWith('__submit_findings'))
+          : step === 3
+            ? expectedReviewerTools.find((name) => name.endsWith('__read_turn'))
+            : undefined
+      const delta = tool
+        ? {
+            role: 'assistant',
+            tool_calls: [
               {
                 index: 0,
-                delta: {
-                  role: 'assistant',
-                  tool_calls: [
-                    {
-                      index: 0,
-                      id: 'call-reviewer-read',
-                      type: 'function',
-                      function: {
-                        name: 'mcp__open_science_reviewer__read_turn',
-                        arguments: '{}'
-                      }
-                    }
-                  ]
-                },
-                finish_reason: null
+                id: `call-reviewer-${step}`,
+                type: 'function',
+                function: { name: tool, arguments: step === 3 ? '{}' : '{"checks":[]}' }
               }
             ]
-          },
-          {
-            id: 'chat-reviewer-read',
-            model: 'probe-model',
-            choices: [{ index: 0, delta: {}, finish_reason: 'tool_calls' }]
           }
-        ])
-      }
-
-      if (chatRequests.length === 2) {
-        return chatSse([
-          {
-            id: 'chat-reviewer-submit',
-            model: 'probe-model',
-            choices: [
-              {
-                index: 0,
-                delta: {
-                  role: 'assistant',
-                  tool_calls: [
-                    {
-                      index: 0,
-                      id: 'call-reviewer-submit',
-                      type: 'function',
-                      function: {
-                        name: 'mcp__open_science_reviewer__submit_findings',
-                        arguments: '{"checks":[]}'
-                      }
-                    }
-                  ]
-                },
-                finish_reason: null
-              }
-            ]
-          },
-          {
-            id: 'chat-reviewer-submit',
-            model: 'probe-model',
-            choices: [{ index: 0, delta: {}, finish_reason: 'tool_calls' }]
-          }
-        ])
-      }
-
+        : { role: 'assistant', content: step === 2 ? 'Pending checks' : 'REVIEWER_BRIDGE_OK' }
       return chatSse([
+        { id, model: 'probe-model', choices: [{ index: 0, delta, finish_reason: null }] },
         {
-          id: 'chat-reviewer-complete',
+          id,
           model: 'probe-model',
-          choices: [
-            {
-              index: 0,
-              delta: { role: 'assistant', content: 'REVIEWER_BRIDGE_OK' },
-              finish_reason: null
-            }
-          ]
-        },
-        {
-          id: 'chat-reviewer-complete',
-          model: 'probe-model',
-          choices: [{ index: 0, delta: {}, finish_reason: 'stop' }]
+          choices: [{ index: 0, delta: {}, finish_reason: tool ? 'tool_calls' : 'stop' }]
         }
       ])
     }
@@ -778,123 +694,145 @@ it.runIf(runLiveContract)(
             parameters: { type: 'object' }
           }
         ],
-        reviewerScope: {
-          namespacedTools: REVIEWER_BRIDGE_NAMESPACED_TOOLS
-        }
+        reviewerScope: { namespacedTools: REVIEWER_BRIDGE_NAMESPACED_TOOLS }
       },
       upstreamFetch
     )
     const connection = await bridge.start()
-    const child = spawnAdapter(workspace, {
-      ...process.env,
-      CODEX_HOME: codexHome,
-      CODEX_PATH: nativeCodexPath!,
-      MODEL_PROVIDER: 'probe',
-      NO_BROWSER: '1',
-      CODEX_CONFIG: JSON.stringify({
-        model: CODEX_BRIDGE_MODEL,
-        model_context_window: 1_000_000,
-        model_auto_compact_token_limit: 950_000,
-        model_provider: 'probe',
-        model_providers: {
-          probe: {
-            name: 'Bridge reviewer contract',
-            base_url: connection.baseUrl,
-            env_key: 'CODEX_API_KEY',
-            wire_api: 'responses'
-          }
+    const stderr: string[] = []
+    const options: AcpRuntimeOptions = {
+      appVersion: '0.0.0-fixture',
+      defaultCwd: workspace,
+      spawnProcess: (_command, _args, spawnOptions) => {
+        const child = spawnAdapter(workspace, spawnOptions.env ?? {})
+        child.stderr.on('data', (chunk) => stderr.push(chunk.toString('utf8')))
+        return child
+      },
+      resolveBackend: () => ({
+        framework: createCodexFramework(),
+        executablePath: adapterPath!,
+        modelRoute: 'codex-bridge',
+        contextUsageModel: 'probe-model',
+        sessionModel: CODEX_BRIDGE_MODEL,
+        env: {
+          CODEX_HOME: codexHome,
+          CODEX_PATH: nativeCodexPath!,
+          MODEL_PROVIDER: 'probe',
+          NO_BROWSER: '1',
+          CODEX_CONFIG: JSON.stringify({
+            model: CODEX_BRIDGE_MODEL,
+            model_context_window: 1_000_000,
+            model_auto_compact_token_limit: 950_000,
+            model_provider: 'probe',
+            model_providers: {
+              probe: {
+                name: 'Bridge reviewer contract',
+                base_url: connection.baseUrl,
+                env_key: 'CODEX_API_KEY',
+                wire_api: 'responses'
+              }
+            }
+          })
+        },
+        providerConfiguration: {
+          providerId: 'openai',
+          apiType: 'openai',
+          baseUrl: connection.baseUrl,
+          headers: { authorization: `Bearer ${connection.token}` }
+        },
+        responsesTransportLease: {
+          selectSkills: async () => [],
+          registerReviewerSession: (id) => bridge.registerReviewerSession(id),
+          unregisterReviewerSession: (id) => bridge.unregisterReviewerSession(id),
+          release: async () => {}
         }
       })
-    })
-    const stderr: string[] = []
-    child.stderr.on('data', (chunk) => stderr.push(chunk.toString('utf8')))
+    }
+    const baseOwners = composeAcpRuntimeBaseOwners(options)
+    const runtime = new AcpRuntime(
+      options,
+      baseOwners,
+      composeAcpRuntimeSessionOwners(options, baseOwners)
+    )
 
     try {
-      const stream = acp.ndJsonStream(
-        Writable.toWeb(child.stdin) as WritableStream<Uint8Array>,
-        Readable.toWeb(child.stdout) as ReadableStream<Uint8Array>
-      )
-      const permissionTools: string[] = []
-      const result = await acp
-        .client({ name: 'open-science-reviewer-bridge-contract' })
-        .onRequest(acp.methods.client.session.requestPermission, (ctx) => {
-          permissionTools.push(String(ctx.params.toolCall.title ?? ctx.params.toolCall.kind ?? ''))
-          return {
-            outcome: {
-              outcome: 'selected',
-              optionId:
-                ctx.params.options.find((option) => option.kind === 'allow_once')?.optionId ??
-                ctx.params.options[0].optionId
-            }
+      await migrateApplicationDatabase(db)
+      const snapshot: PersistedChatSession = {
+        id: 'bridge-ordinary-session',
+        projectId: 'bridge-review-project',
+        cwd: workspace,
+        title: 'Review a greeting',
+        status: 'idle',
+        createdAt: 1,
+        updatedAt: 2,
+        messages: [
+          {
+            id: 'request',
+            role: 'user',
+            content: 'Hello, bridge fixture.',
+            status: 'complete',
+            createdAt: 1,
+            updatedAt: 1,
+            eventIds: []
+          },
+          {
+            id: 'reply',
+            role: 'agent',
+            content: 'Hello back, bridge fixture.',
+            status: 'complete',
+            createdAt: 2,
+            updatedAt: 2,
+            eventIds: []
           }
-        })
-        .onRequest(acp.methods.client.fs.readTextFile, () => ({ content: '' }))
-        .onRequest(acp.methods.client.fs.writeTextFile, () => ({}))
-        .connectWith(stream, async (ctx) => {
-          await ctx.request(acp.methods.agent.initialize, {
-            protocolVersion: acp.PROTOCOL_VERSION,
-            clientInfo: { name: 'open-science-reviewer-bridge-contract', version: '1.0.0' },
-            clientCapabilities: {
-              fs: { readTextFile: true, writeTextFile: true },
-              _meta: { jetbrains: { air: { version: 1, capabilities: ['sessionFailure'] } } }
-            }
-          })
-          await ctx.request(acp.methods.agent.providers.set, {
-            providerId: 'openai',
-            apiType: 'openai',
-            baseUrl: connection.baseUrl,
-            headers: { authorization: `Bearer ${connection.token}` }
-          })
+        ]
+      }
+      const review = await runReview({
+        sessionId: snapshot.id,
+        projectId: snapshot.projectId,
+        turnMessageId: 'reply',
+        getSession: () => snapshot,
+        reviewRepository: new ReviewRepository(async () => db),
+        acpRuntime: runtime,
+        artifactStorageRoot: tempRoot,
+        reviewerTimeoutMs: 15_000
+      })
 
-          return ctx
-            .buildSession({
-              cwd: workspace,
-              mcpServers: [reviewerMcp.toAcpMcpServerConfig()],
-              _meta: { disableBuiltInTools: true }
-            })
-            .withSession(async (session) => {
-              bridge.registerReviewerSession(session.sessionId)
-              session.prompt('Use read_turn, then call submit_findings.')
-              const updates: acp.SessionNotification[] = []
-              for (;;) {
-                const update = await session.nextUpdate()
-                if (update.kind === 'stop') {
-                  return { updates, stopReason: update.response.stopReason }
-                }
-                updates.push(update.notification)
-              }
-            })
-        })
-
-      const expectedReviewerTools = REVIEWER_BRIDGE_NAMESPACED_TOOLS.map(
-        (tool) => `${tool.namespace}__${tool.name}`
+      expect(review, review.errorMessage).toMatchObject({
+        lifecycle: 'complete',
+        outcome: 'pass',
+        checks: []
+      })
+      expect(chatRequests).toHaveLength(5)
+      for (const request of chatRequests) {
+        const tools = request.tools as Array<{ function: { name: string } }>
+        expect(tools.map(({ function: tool }) => tool.name)).toEqual(expectedReviewerTools)
+      }
+      const [first, rejected, recovery, evidence, accepted] = chatRequests
+      expect(JSON.stringify(first.messages)).toContain('<reviewer_instructions>')
+      expect(JSON.stringify(first.messages)).toContain('No work products in this turn.')
+      expect(JSON.stringify(first.messages)).toContain(
+        'Read the audited turn, apply the review rubric, and submit your checks through submit_findings.'
       )
-      const upstreamToolNames = chatRequests.map((request) =>
-        ((request.tools ?? []) as Array<{ function?: { name?: string } }>).map(
-          (tool) => tool.function?.name
-        )
+      expect(JSON.stringify(first.tools)).toContain('Copy blockIndex and contentHash')
+      expect(JSON.stringify(first.tools)).toContain('Cite source documents in evidence.')
+      expect(JSON.stringify(first.tools)).toContain(
+        'copy its sourceFindingId from the review request'
       )
-      expect(chatRequests).toHaveLength(3)
-      expect(upstreamToolNames).toEqual([
-        expectedReviewerTools,
-        expectedReviewerTools,
-        expectedReviewerTools
-      ])
-      expect(JSON.stringify(chatRequests[1]?.messages)).toContain('audited evidence')
-      expect(evidence.readTurn).toHaveBeenCalledOnce()
-      expect(submitFindings).toHaveBeenCalledOnce()
-      expect(submittedChecks).toEqual([])
-      expect(permissionTools).toHaveLength(2)
-      expect(JSON.stringify(permissionTools)).not.toMatch(/exec_command|local_shell|shell_command/)
-      expect(JSON.stringify(result.updates)).not.toMatch(/exec_command|local_shell|shell_command/)
-      expect(JSON.stringify(result.updates)).toContain('REVIEWER_BRIDGE_OK')
-      expect(result.stopReason).toBe('end_turn')
+      const feedback = 'You must read the frozen turn with read_turn before submitting checks.'
+      expect(JSON.stringify(rejected.messages)).toContain(feedback)
+      expect(JSON.stringify(recovery.messages)).toContain(
+        'The previous turn ended without an accepted review submission.'
+      )
+      expect(JSON.stringify(recovery.messages)).toContain(feedback)
+      expect(JSON.stringify(evidence.messages)).toContain('Hello back, bridge fixture.')
+      expect(JSON.stringify(accepted.messages)).toContain('Review checks accepted.')
+      expect(JSON.stringify(review)).toContain('REVIEWER_BRIDGE_OK')
     } catch (error) {
       throw new Error(`${String(error)}\n${stderr.join('')}`)
     } finally {
-      await terminate(child)
+      await runtime.shutdownForQuit()
       await bridge.close()
-      await reviewerMcp.stop()
+      await db.$disconnect()
       await rm(tempRoot, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 })
     }
   },

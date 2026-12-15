@@ -117,7 +117,7 @@ export const ScopeDropdown = ({
       // from the primary action or a subsequently opened broad-scope confirmation.
       onCloseAutoFocus={(event) => event.preventDefault()}
       onEscapeKeyDown={() => onClose(true)}
-      className={cn('min-w-44 p-1.5', className)}
+      className={cn('w-(--radix-popover-trigger-width) min-w-44 p-1.5', className)}
     >
       {items}
     </SplitButtonContent>

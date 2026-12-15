@@ -16,6 +16,7 @@
     "src/main/acp/attachment-content.ts",
     "src/main/acp/backend-generation-owner.test.ts",
     "src/main/acp/backend-generation-owner.ts",
+    "src/main/acp/checkpoint-lock-diagnostics.ts",
     "src/main/acp/classification-image-loader.ts",
     "src/main/acp/claude-agent-acp-patch.test.ts",
     "src/main/acp/claude-transcript-reader.test.ts",
@@ -79,6 +80,10 @@
     "src/main/acp/managed-session-workspace.test.ts",
     "src/main/acp/managed-session-workspace.ts",
     "src/main/acp/mcp-http-host.test.ts",
+    "src/main/acp/opencode-desktop-tools.test.ts",
+    "src/main/acp/opencode-desktop-tools.ts",
+    "src/main/acp/opencode-notebook-route.test.ts",
+    "src/main/acp/opencode-notebook-route.ts",
     "src/main/acp/mcp-http-host.ts",
     "src/main/acp/model-change-workflow.test.ts",
     "src/main/acp/model-change-workflow.ts",
@@ -89,6 +94,7 @@
     "src/main/acp/opencode-immediate-handoff.integration.test.ts",
     "src/main/acp/opencode-immediate-handoff.test.ts",
     "src/main/acp/opencode-immediate-handoff.ts",
+    "src/main/acp/opencode-session-tools.ts",
     "src/main/acp/opencode-turn-adapter.test.ts",
     "src/main/acp/opencode-turn-adapter.ts",
     "src/main/acp/opencode-turn-usage.test.ts",
@@ -140,6 +146,8 @@
     "src/main/acp/replay-reference-prompt.test.ts",
     "src/main/acp/replay-reference-prompt.ts",
     "src/main/acp/response-session-admission.ts",
+    "src/main/acp/restricted-inference-pool.test.ts",
+    "src/main/acp/restricted-inference-pool.ts",
     "src/main/acp/restricted-inference-runner.test.ts",
     "src/main/acp/restricted-inference-contract.ts",
     "src/main/acp/restricted-inference-runner.ts",
@@ -248,6 +256,7 @@
     "src/main/acp/opencode-compaction-stream.integration.test.ts",
     "src/main/acp/opencode-compaction-stream.test.ts",
     "src/main/acp/opencode-compaction-stream.ts",
+    "src/main/acp/opencode-reviewer.integration.test.ts",
     "src/main/acp/opencode-service.test.ts",
     "src/main/acp/opencode-store.ts",
     "src/main/acp/opencode-store.test.ts",
@@ -257,7 +266,9 @@
     "src/main/acp/permission-continuation-workflow.ts",
     "src/main/acp/question-continuation-workflow.ts",
     "src/main/acp/plan-continuation-workflow.ts",
-    "src/main/acp/runtime-continuation-composition.ts"
+    "src/main/acp/runtime-continuation-composition.ts",
+    "src/shared/provider-prompt-failure.ts",
+    "src/main/acp/turn-resource-snapshot-store.test.ts"
   ],
   "interfacePaths": [
     "src/main/acp/agent-process.ts",
@@ -283,6 +294,7 @@
     "src/main/acp/provider-turn-adapter.ts",
     "src/main/acp/replay-reference-prompt.ts",
     "src/main/acp/restricted-inference-contract.ts",
+    "src/main/acp/restricted-inference-pool.ts",
     "src/main/acp/restricted-inference-runner.ts",
     "src/main/acp/restricted-runtime-profile.ts",
     "src/main/acp/runtime-activity.ts",
@@ -301,13 +313,16 @@
     "src/main/acp/side-chat-relay-owner.ts",
     "src/main/acp/task-agent-port.ts",
     "src/main/acp/workspace-path.ts",
-    "src/main/acp/approved-handoff-outcome.ts"
+    "src/main/acp/approved-handoff-outcome.ts",
+    "src/shared/provider-prompt-failure.ts"
   ],
   "consumerModules": [
     "reviewer_orchestrator",
     "workspace_runtime",
     "artifact_provenance",
-    "project_lifecycle"
+    "project_lifecycle",
+    "research_video",
+    "session_diagnostics"
   ],
   "testFiles": {
     "owner": [
@@ -352,6 +367,8 @@
       "src/main/acp/literature-reference-prompt.test.ts",
       "src/main/acp/managed-session-workspace.test.ts",
       "src/main/acp/mcp-http-host.test.ts",
+      "src/main/acp/opencode-desktop-tools.test.ts",
+      "src/main/acp/opencode-notebook-route.test.ts",
       "src/main/acp/model-change-workflow.test.ts",
       "src/main/acp/native-follow-up-workflow.test.ts",
       "src/main/acp/native-follow-up.test.ts",
@@ -382,6 +399,7 @@
       "src/main/acp/provider-turn-adapter.test.ts",
       "src/main/acp/repeated-tool-failure-guard.test.ts",
       "src/main/acp/replay-reference-prompt.test.ts",
+      "src/main/acp/restricted-inference-pool.test.ts",
       "src/main/acp/restricted-inference-runner.test.ts",
       "src/main/acp/runtime-activity.test.ts",
       "src/main/acp/runtime-base-composition.test.ts",
@@ -441,10 +459,12 @@
       "src/main/acp/opencode-compaction-cancellation.test.ts",
       "src/main/acp/opencode-compaction-stream.integration.test.ts",
       "src/main/acp/opencode-compaction-stream.test.ts",
+      "src/main/acp/opencode-reviewer.integration.test.ts",
       "src/main/acp/opencode-service.test.ts",
       "src/main/acp/opencode-store.test.ts",
       "src/main/acp/opencode-v2.integration.test.ts",
-      "src/main/acp/harness-turn-adapter.test.ts"
+      "src/main/acp/harness-turn-adapter.test.ts",
+      "src/main/acp/turn-resource-snapshot-store.test.ts"
     ],
     "contract": [
       "src/main/agent-framework/app-mcp-names.test.ts",
@@ -880,7 +900,9 @@
       "src/main/desktop-runtime-session-size.integration.test.ts",
       "src/main/notebook-payload.integration.test.ts",
       "src/main/web-service/session-payload.integration.test.ts",
-      "src/main/composition/session-packages.test.ts"
+      "src/main/composition/session-packages.test.ts",
+      "src/main/research-video/presentation.test.ts",
+      "src/main/session-diagnostics/projection.test.ts"
     ]
   },
   "capabilityOverlays": ["windows_sensitive", "e2e_regressions", "e2e_delegation"],

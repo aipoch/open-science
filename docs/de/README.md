@@ -53,23 +53,23 @@
 
 > Dieses Dokument ist eine Übersetzung der englischen `README.md`. Bei Abweichungen ist die [englische Version](../../README.md) maßgeblich.
 
-### 💡 AIPOCH Open-Science v1.4.1 — Neuerungen
+### 💡 AIPOCH Open-Science v1.4.4 — Neuerungen
 
-_2. Dezember 2026_
+_14. Dezember 2026_
 
-- **Forschungsfilme in 3D**: Aus einem abgeschlossenen Konversationszweig wird ein vertontes 3D-Szenenvideo, und eine neue Fähigkeit zum Erstellen bereitet die Ausstellungsinhalte auf.
-- **Forschungsfilme im Browser**: Sitzungsfilme lassen sich aus der lokalen Web-App erzeugen und exportieren und in einem gekoppelten Browser in einem isolierten Player abspielen.
-- **Eine Werkbank für jede Sitzung**: Ein neuer Artefakt-Tab listet, was eine Sitzung erzeugt hat, gruppiert nach Interaktion, als Raster oder Liste, mit einem Download aller Ergebnisse.
-- **Schnellaufgaben mit Vorschau**: Forschungs-Schnellaufgaben bringen jetzt Prompt-Vorlagen mit — Zeigen Sie sie per Hover an, füllen Sie die Platzhalter aus und passen Sie den Wortlaut vor dem Senden an.
-- **Notebooks überwachen und stoppen**: Lokale Notebook-Ressourcen sind nach Projekt und Sitzung gruppiert, lassen sich öffnen und stoppen, und eine geschlossene Sitzung wird mit einem Klick fortgesetzt.
+- **Auch im Browser diktieren**: Open-Science im Browser auf demselben Rechner setzt jetzt ebenfalls ein Mikrofon neben „Jetzt senden", und die Aufnahme wird auf Ihrem eigenen Rechner erkannt — der Ton verlässt Ihren Rechner nicht.
+- **Tabs für Unterhaltungen und Vorschauen**: Ziehen Sie eine Unterhaltung oder eine Vorschau von einem Bereich in den anderen, halten Sie mehrere gleichzeitig offen und klappen Sie einen Bereich um. Das Layout wird je Projekt gespeichert.
+- **Ein Paket kann einen Ordner mitführen**: Beim Teilen einer Unterhaltung als Paket lässt sich jetzt ein Ordner für Fähigkeiten, Konnektoren oder Spezialisten wählen, und ein importierter Anhang lässt sich direkt aus seiner Vorschau installieren.
+- **CodeBuddy-Anmeldung und GPT-6.3 Astra**: Der Startbildschirm bietet eine **CodeBuddy**-Karte für den chinesischen und den internationalen Standort, und GPT-6.3 Astra ist in der OpenAI-Modellliste mit einem Kontext von 1.050.000 Token aufgenommen.
+- **Ein Film, der das ganze Gespräch zeigt**: Ein Forschungsfilm nimmt seine Szene jetzt aus der sichtbaren Unterhaltung, beginnt mit der ersten Nachricht und lässt der Beweistafel Platz zum Lesen.
 
-[Vollständige Versionshinweise v1.4.1](https://github.com/aipoch/open-science/releases/tag/v1.4.1)
+[Vollständige Versionshinweise v1.4.4](https://github.com/aipoch/open-science/releases/tag/v1.4.4)
 
 <a id="share-your-research"></a>
 
 ## Ein Forschungsprotokoll zum Teilen, ein Film zum Anschauen
 
-Geben Sie mit einem [`.science`-Paket](https://aipoch.com/docs/guides/research-packages/) ausgewählte Gesprächszweige, Dateiversionen, Notebook-Protokolle und Prüfnachweise weiter. Andere können das Paket in ihr Projekt importieren und im schreibgeschützten Protokoll eine Abbildung oder Tabelle bis zu den Eingabedaten zurückverfolgen. Die Nachweise dokumentieren die Prüfungen des Absenders. Ein Fork in der Desktop-App erstellt eine bearbeitbare Kopie.
+Geben Sie mit einem [`.science`-Paket](https://aipoch.com/docs/guides/research-packages/) ausgewählte Gesprächszweige, Dateiversionen, Notebook-Protokolle und Prüfnachweise weiter. Sie können auch ergänzende Dateien beifügen. Andere können das Paket in ihr Projekt importieren und im schreibgeschützten Protokoll eine Abbildung oder Tabelle bis zu den Eingabedaten zurückverfolgen. Die Nachweise dokumentieren die Prüfungen des Absenders. Ein Fork in der Desktop-App erstellt eine bearbeitbare Kopie.
 
 Erstellen Sie aus einem abgeschlossenen Gesprächszweig in der Desktop-App einen [Forschungsfilm](https://aipoch.com/docs/guides/research-films/). Das konfigurierte Modell erstellt die Präsentation anhand des Sitzungsprotokolls. Der Film enthält einen englischen Kommentar. Prüfen Sie den Film und laden Sie den HTML-Player herunter oder exportieren Sie eine MP4-Datei. Ein `.science`-Paket kann auch den Player eines bereits erstellten Films aus einem enthaltenen Zweig mitführen.
 
@@ -147,7 +147,7 @@ Der bisherige Einstellungsreiter „Modell“ heißt jetzt **Lokale Funktionen**
 
 | Aufgabe                   | Vorgehen                                                                                                                                                                    |
 | ------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Literatur prüfen          | Quellen aus Zotero importieren, Arbeiten nach eigenen Kriterien auswählen und Aussagen im Original-PDF prüfen.                                                              |
+| Literatur prüfen          | Quellen aus Zotero importieren oder in PubMed suchen und importieren. Arbeiten nach eigenen Kriterien auswählen und Aussagen im Original-PDF prüfen.                        |
 | Daten analysieren         | Python oder R im Notebook ausführen und Tabellen und Abbildungen neben den Ausgangsdateien prüfen.                                                                          |
 | Ergebnisse nachvollziehen | In der Provenienzansicht Eingaben, Code und Verlauf einer Dateiversion prüfen. Sind Rezept, Eingaben und Laufzeitumgebung vorhanden, lässt sich die Berechnung wiederholen. |
 | Ergebnisse weitergeben    | Mit einem [`.science`-Paket](#share-your-research) die Schritte und Dateiversionen hinter einem Ergebnis zugänglich machen.                                                 |
@@ -165,6 +165,7 @@ AIPOCH hat AIPOCH Open-Science bei Aufgaben vom Auffinden einer Publikation übe
 | Eine Antwort mit Quellen zusammenführen  | ScholarQA-CS2                            | Auf 100 Validierungsfragen von ScholarQA-CS2 erreichte Open-Science mit deepseek-v4-flash einen **zusammengesetzten Qualitätswert von 0.9289/1**. Die offiziellen Testreferenzen verwenden andere Fragen. |
 | Forschungsabläufe ausführen              | ASI-Bench                                | In lokalen ASI-Bench-Läufen mit demselben Modell erzielte Open-Science auf B4 **59.46**, Codex **55.45**. Auf B2 waren die Werte nahezu gleich (**56.11** und **56.09**).                                 |
 | ML-/NLP-Experimente reproduzieren        | AstaBench SUPER-Expert                   | **46.30%** bei output_match/mean in einem lokalen Lauf mit 45 Aufgaben und DeepSeek Flash/Max.                                                                                                            |
+| Wissenschaftliche Software korrigieren   | SWE-bench Science, 119 Aufgaben          | **62 von 119** Aufgaben gelöst (**52.10%**) in einem lokalen Lauf mit GPT-6 Astra.                                                                                                                        |
 | Wissenschaftliche Aufgaben ausführen     | TB-Science 0.1                           | Bei 70 Aufgaben: **145/210** lokale Versuche bestanden (**69.05%**) mit GPT-6 Astra/max. Kein offizieller Ranglistenplatz; Einzelprotokolle sind nicht veröffentlicht.                                    |
 | Biomedizinische Daten analysieren        | BiomniBench-DA                           | Auf BiomniBench-DA Public 50 bewerteten zwei Bewertungsmodelle die Ergebnisse mit **81.04** und **77.06**. Ihr gleich gewichteter Mittelwert betrug **79.05**.                                            |
 | Veröffentlichte Ergebnisse reproduzieren | CORE-Bench-Hard                          | CORE-Bench-Hard — Im lokalen Test waren 36 von 37 Aufgaben korrekt (97,30 %). Die Auswertung enthält Wiederholungen.                                                                                      |
@@ -174,9 +175,9 @@ AIPOCH hat AIPOCH Open-Science bei Aufgaben vom Auffinden einer Publikation übe
 <details>
 <summary>Evaluationsumfang und Berichte</summary>
 
-**Bewertungsumfang:** Die Berichte umfassen lokale oder interne Läufe von August bis November 2026 mit den angegebenen Modellen und Datensplits; für die aktuelle Version wurden sie nicht wiederholt. Referenzwerte sind historische Momentaufnahmen, keine Live-Ranglisten. Werte verschiedener Benchmark-Familien sind nicht direkt vergleichbar, und numerische Unterschiede belegen keine statistische Signifikanz.
+**Bewertungsumfang:** Die Berichte umfassen lokale oder interne Läufe von August bis Dezember 2026 mit den angegebenen Modellen und Datensplits; für die aktuelle Version wurden sie nicht wiederholt. Referenzwerte sind historische Momentaufnahmen, keine Live-Ranglisten. Werte verschiedener Benchmark-Familien sind nicht direkt vergleichbar, und numerische Unterschiede belegen keine statistische Signifikanz.
 
-Details stehen im [AstaBench- und ASI-Bench-Bericht](https://aipoch.com/benchmark/open-science) sowie im [BiomniBench-DA-Bericht](https://aipoch.com/blog/open-science-biomnibench-da). Siehe auch das [lokale Ergebnis zu TB-Science 0.1](https://aipoch.com/blog/aipoch-open-science-terminal-bench-science-local-result). Siehe auch das [lokale SUPER-Expert-Ergebnis](https://aipoch.com/blog/aipoch-open-science-astabench-super-expert-local-result).
+Details stehen im [AstaBench- und ASI-Bench-Bericht](https://aipoch.com/benchmark/open-science) sowie im [BiomniBench-DA-Bericht](https://aipoch.com/blog/open-science-biomnibench-da). Siehe auch das [lokale Ergebnis zu TB-Science 0.1](https://aipoch.com/blog/aipoch-open-science-terminal-bench-science-local-result). Siehe auch das [lokale SUPER-Expert-Ergebnis](https://aipoch.com/blog/aipoch-open-science-astabench-super-expert-local-result). Siehe auch das [lokale SWE-bench Science-Ergebnis](https://aipoch.com/blog/aipoch-open-science-swe-bench-science-local-result).
 
 [CORE-Bench-Hard · Bericht zur Reproduzierbarkeit](https://aipoch.com/blog/aipoch-open-science-core-bench-hard)
 

@@ -1,3 +1,4 @@
+import { recoverAnchoredRemoval, removeAnchoredFile } from '../uploads/atomic-no-replace-publisher'
 import { basename, dirname } from 'node:path'
 import { createWindowsExecutableVerifier } from '../windows-executable-trust'
 
@@ -123,6 +124,7 @@ export const createProductionProvisioner = (
       createFetchBundleAdapter(opts.root, cdnBase)
     ])
   return new DefaultRuntimeProvisioner<EnvironmentRequestContext>({
+    packArchiveRemoval: { remove: removeAnchoredFile, recover: recoverAnchoredRemoval },
     root: opts.root,
     mm: runner.initialPath,
     channel: opts.channel,

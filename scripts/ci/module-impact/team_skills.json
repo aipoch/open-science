@@ -1,0 +1,21 @@
+{
+  "ownerPaths": [
+    "src/main/team-skills/team-skills.test.ts",
+    "src/main/team-skills/package.ts",
+    "src/main/team-skills/service.ts"
+  ],
+  "interfacePaths": ["src/main/team-skills/service.ts"],
+  "consumerModules": ["settings_service_facade"],
+  "testFiles": {
+    "owner": ["src/main/team-skills/team-skills.test.ts"],
+    "contract": [
+      "src/main/settings/team-api.test.ts",
+      "src/shared/renderer-contract-catalog.test.ts",
+      "src/shared/renderer-surface-inventory.test.ts",
+      "src/preload/index.test.ts"
+    ],
+    "consumer": ["src/renderer/src/pages/settings/team-skills/TeamSkillMarket.render.test.tsx"]
+  },
+  "capabilityOverlays": [],
+  "fallbackCapability": "main_runtime"
+}

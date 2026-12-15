@@ -39,6 +39,7 @@ import {
   type MicromambaCache
 } from './micromamba-cache'
 import {
+  maintainPackageCacheAfterMutation,
   maintainPackageCacheBestEffort,
   packageCacheCleanArgv
 } from './micromamba-cache-maintenance'
@@ -226,6 +227,10 @@ export type InstallDeps = {
   // Invoked after cache maintenance has either completed or failed with its child confirmed stopped.
   // The journal owner uses it to clear the maintenance child's evidence before any solver/install spawn.
   onCacheMaintenanceSettled?: () => Promise<void> | void
+  // Receives the post-transaction cache cleanup when a real micromamba install/remove succeeded, so the
+  // journal owner can run it after persisting that transaction's publication state (still under its
+  // recovery hooks). Without this hook, installPackages runs the cleanup itself before returning.
+  deferCacheMaintenance?: (maintain: () => Promise<void>) => void
   // Receives digest-bearing archive identities directly from a successful micromamba transaction.
   // The caller may use these in-memory authorizations to publish notebook-writable cache bytes.
   onCondaArchiveAuthorizations?: (
@@ -1369,6 +1374,22 @@ export async function installPackages(
   req: InstallRequest,
   deps: Partial<InstallDeps> = {}
 ): Promise<InstallResult> {
+  let maintainAfterMutation: (() => Promise<void>) | undefined
+  const result = await installPackagesOnce(req, deps, (maintain) => {
+    maintainAfterMutation = maintain
+  })
+  if (maintainAfterMutation) {
+    if (deps.deferCacheMaintenance) deps.deferCacheMaintenance(maintainAfterMutation)
+    else await maintainAfterMutation()
+  }
+  return result
+}
+
+async function installPackagesOnce(
+  req: InstallRequest,
+  deps: Partial<InstallDeps>,
+  onCondaTransactionCommitted: (maintain: () => Promise<void>) => void
+): Promise<InstallResult> {
   // Start from the parent env plus the CA-bundle vars; managed runtimes sanitize host Python/R/user
   // state below while external runtimes keep the caller environment. Wrapping here keeps every run()
   // call site 2-arg.
@@ -1524,37 +1545,49 @@ export async function installPackages(
   // prefix, but a crash may leave its cache-deleting child alive; recording that child lets the existing
   // recovery barrier prevent a later cache mutation from racing it without another journal kind.
   let condaCacheMaintenance: Promise<void> | undefined
-  const maintainCondaCache = (command: string): Promise<void> => {
-    if (condaCacheMaintenance) return condaCacheMaintenance
+  const runCondaCacheClean = async (command: string): Promise<void> => {
     const context = resolveCondaContext()
     const argv = packageCacheCleanArgv(command)
-    condaCacheMaintenance = maintainPackageCacheBestEffort(
-      condaCacheKeys(context.cache),
-      async () => {
-        const result = await baseSpawn(
-          argv[0],
-          argv.slice(1),
-          {
-            ...context.env,
-            MAMBA_ROOT_PREFIX: root,
-            CONDA_PKGS_DIRS: context.cache.path
-          },
-          deps.onChild,
-          deps.onBeforeSpawn,
-          undefined,
-          undefined,
-          spawnOptions
-        )
-        if (result.code !== 0) {
-          throw Object.assign(new Error('micromamba package cache maintenance failed'), {
-            code: 'MICROMAMBA_CACHE_CLEAN_EXIT'
-          })
-        }
+    const result = await baseSpawn(
+      argv[0],
+      argv.slice(1),
+      {
+        ...context.env,
+        MAMBA_ROOT_PREFIX: root,
+        CONDA_PKGS_DIRS: context.cache.path
       },
+      deps.onChild,
+      deps.onBeforeSpawn,
+      undefined,
+      undefined,
+      spawnOptions
+    )
+    if (result.code !== 0) {
+      throw Object.assign(new Error('micromamba package cache maintenance failed'), {
+        code: 'MICROMAMBA_CACHE_CLEAN_EXIT'
+      })
+    }
+  }
+  const maintainCondaCache = (command: string): Promise<void> => {
+    if (condaCacheMaintenance) return condaCacheMaintenance
+    condaCacheMaintenance = maintainPackageCacheBestEffort(
+      condaCacheKeys(resolveCondaContext().cache),
+      () => runCondaCacheClean(command),
       deps.onCacheMaintenanceSettled
     )
     return condaCacheMaintenance
   }
+  // A committed install/remove can orphan extracted directories of replaced or removed packages.
+  // Reclaim them after the transaction instead of leaving them until the next mutation.
+  const registerCommittedCondaTransaction = (command: string): void =>
+    onCondaTransactionCommitted(() =>
+      maintainPackageCacheAfterMutation(
+        condaCacheKeys(resolveCondaContext().cache),
+        () => runCondaCacheClean(command),
+        deps.onCacheMaintenanceSettled,
+        deps.signal
+      )
+    )
   // A dry-run may refresh repodata in the shared package cache, so it takes the same in-process cache
   // locks as a real transaction. The solver itself deliberately does NOT reuse the install journal hooks:
   // it cannot write the target prefix. Cache maintenance above does reuse them because its deleting child
@@ -1613,6 +1646,7 @@ export async function installPackages(
     if (await stopAfterSpawn?.(result)) return result
     if (result.code === 0) {
       reportCondaArchives(result, context.cache.path)
+      registerCommittedCondaTransaction(command)
       return result
     }
     const evidence = [result.maxPathRecoveryEvidence, result.stdout, result.stderr]
@@ -1670,6 +1704,7 @@ export async function installPackages(
     }
     if (retry.code === 0) {
       reportCondaArchives(retry, context.cache.path)
+      registerCommittedCondaTransaction(command)
       return retry
     }
     return {

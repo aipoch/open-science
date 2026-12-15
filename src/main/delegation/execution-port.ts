@@ -94,6 +94,8 @@ type DelegateExecutionInput = Readonly<{
   // Admission-only capability. It is never persisted; the durable owner releases it after this
   // Attempt settles, while the production runtime consumes only the lease-free backend view.
   executionBackend?: ResolvedAgentBackend
+  /** First Attempt ID of this multi-child admission. Process-local sharing scope only. */
+  delegateBatchId?: string
   task: string
   inputs: readonly string[]
   workspaceCwd?: string

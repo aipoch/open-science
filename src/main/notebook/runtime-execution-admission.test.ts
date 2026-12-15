@@ -34,6 +34,23 @@ it('requires the current grant in the same branch ancestry before inheriting a m
   expect(intent.refusalId).toBeUndefined()
 })
 
+it('keeps feedback bound to its branch across later registrations', () => {
+  const owner = new NotebookExecutionIntentOwner()
+  const session = { projectId: 'p', sessionId: 's' }
+  const branch = { ...session, messageBranchId: 'review' }
+  const sibling = { ...session, messageBranchId: 'other' }
+  const original = owner.create({ ...branch, promptMessageId: 'A' })
+  owner.remember(session, 'A', original)
+  owner.remember({ ...branch, restrictToMessageBranch: true }, 'B', original)
+  const next = owner.create(sibling)
+  owner.remember(session, 'B', next)
+  owner.remember(sibling, 'B', next)
+  expect(owner.resolve(branch, 'B')).toBe(original)
+  expect(owner.resolve(session, 'B')).toBeUndefined()
+  expect(owner.resolve(sibling, 'B')).toBeUndefined()
+  expect(owner.resolve(sibling, 'A')).toBe(original)
+})
+
 it('retains the ordering marker after an explicit branchless reproduction recovery', () => {
   const onRefused = vi.fn()
   const owner = new NotebookExecutionIntentOwner(onRefused)

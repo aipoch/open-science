@@ -62,6 +62,7 @@ export async function composeNotebookBridge({
   wslSetupSessions,
   wslSetup,
   settingsService,
+  restrictedInferencePool,
   managedFileVersionService,
   runtimeRef,
   requestSkillCatalogRefresh,
@@ -95,6 +96,7 @@ export async function composeNotebookBridge({
   wslSetupSessions: WslSetupSessionOwner
   wslSetup: WslSetupOwner
   settingsService: SettingsService
+  restrictedInferencePool?: import('../acp/restricted-inference-pool').RestrictedInferencePool
   managedFileVersionService: ManagedFileVersionService
   runtimeRef: { current: ReturnType<typeof createAcpRuntime> | undefined }
   requestSkillCatalogRefresh: () => void
@@ -170,6 +172,7 @@ export async function composeNotebookBridge({
     appVersion: runtimeMetadata().version,
     configRoot,
     profileNamespace: 'vision-evidence',
+    restrictedInferencePool,
     resolveTarget: (target, context) =>
       settingsService.resolveExplicitAgentBackend(target, context),
     allowNativeCodexSubscription: true
@@ -194,6 +197,7 @@ export async function composeNotebookBridge({
       appVersion: runtimeMetadata().version,
       configRoot,
       profileNamespace: 'host-llm',
+      restrictedInferencePool,
       resolveTarget: (target, context) =>
         settingsService.resolveExplicitAgentBackend(target, context)
     }),

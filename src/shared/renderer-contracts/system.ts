@@ -6,7 +6,7 @@ import {
   type DesktopRuntimeRecoveryState
 } from '../desktop-runtime-recovery'
 // Ordered fragments keep the public registration order when capabilities interleave.
-import type { RendererFailureReport } from '../diagnostics'
+import type { RendererDiagnosticsReport } from '../diagnostics'
 
 import type { LogFileStatus, OpenLogFileResult, RevealLogFileResult } from '../logs'
 
@@ -101,6 +101,11 @@ export const databaseStartupGetStateContracts = {
     [DESKTOP_RUNTIME_RECOVERY_CHANNELS.quit, ELECTRON],
     { optionalRoot: true }
   ),
+  'desktopRuntime.quitAndReopen': callable<() => Promise<void>>()(
+    'desktop-runtime',
+    [DESKTOP_RUNTIME_RECOVERY_CHANNELS.quitAndReopen, ELECTRON],
+    { optionalRoot: true }
+  ),
   'desktopRuntime.onStateChanged': callable<
     (listener: AcpListener<DesktopRuntimeRecoveryState>) => RemoveListener
   >()('desktop-runtime', [DESKTOP_RUNTIME_RECOVERY_CHANNELS.stateChanged, ELECTRON_EVENT], {
@@ -121,7 +126,7 @@ export const databaseStartupGetStateContracts = {
     DATABASE_STARTUP_CHANNELS.retry,
     ELECTRON
   ]),
-  'diagnostics.reportRendererFailure': callable<(report: RendererFailureReport) => void>()(
+  'diagnostics.reportRendererFailure': callable<(report: RendererDiagnosticsReport) => void>()(
     'diagnostics',
     ['diagnostics:renderer-failure', SEND],
     { optionalRoot: true }

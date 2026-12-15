@@ -2,9 +2,12 @@ import { createServer } from 'node:http'
 import { readFile } from 'node:fs/promises'
 import type { AddressInfo } from 'node:net'
 import { expect } from '@playwright/test'
+import type { PersistedChatSession } from '../src/shared/session-persistence'
 import { test } from './fixtures/electron-app'
 import { createProject, openProjectSession } from './certification/helpers'
 import { submitPromptViaUi } from './fixtures/conversation'
+import { capabilityHost, lastUser, type HarnessRequest } from './fixtures/capability-host'
+import { readUploadManifest } from './fixtures/upload-manifest.mjs'
 
 for (const protocol of ['chat-completions', 'responses', 'messages'] as const) {
   test(`built-in harness shows actionable ${protocol} provider errors across restart @default-agent-release`, async ({
@@ -180,3 +183,117 @@ for (const protocol of ['chat-completions', 'responses', 'messages'] as const) {
     }
   })
 }
+
+test('recovers from a provider context limit and still reads the original attachment', async ({
+  app
+}) => {
+  const initial = 'Read the original measurements.'
+  const followup = 'Check the same measurements again.'
+  const filename = 'measurements.txt'
+  const originalValue = 'baseline,123.45'
+  const editedValue = 'baseline,678.90'
+  let rejected: HarnessRequest | undefined
+  let replay: HarnessRequest | undefined
+  let recoveredRead: unknown
+  const host = await capabilityHost(app, (body) => {
+    const latest = body.messages.at(-1)!
+    if (latest.role === 'tool') {
+      if (rejected) {
+        recoveredRead = latest.content
+        return 'Original measurements rechecked.'
+      }
+      return 'Measurements recorded.'
+    }
+    if (lastUser(body).includes(followup)) {
+      if (!rejected) {
+        rejected = body
+        return {
+          status: 400,
+          error: { type: 'BadRequest', message: 'Input exceeds the context limit (1048568 tokens)' }
+        }
+      }
+      replay = body
+    }
+    const input = readUploadManifest(latest.content).find(({ name }) => name === filename)
+    if (!input?.notebookPath) return 'Missing measurements input.'
+    return {
+      tool: 'repl_execute',
+      args: {
+        code: `console.log(await require('node:fs/promises').readFile(${JSON.stringify(input.notebookPath)}, 'utf8'))`
+      }
+    }
+  })
+  try {
+    const { page } = host
+    const projectId = await createProject(page, 'Recover analysis from context limit')
+    await page.locator('input[type="file"][multiple]').setInputFiles({
+      name: filename,
+      mimeType: 'text/plain',
+      buffer: Buffer.from(`sample,value\n${originalValue}\n`)
+    })
+    await submitPromptViaUi(page, initial)
+    await expect(page.getByText('Measurements recorded.', { exact: true })).toBeVisible()
+    await expect(page.getByRole('button', { name: 'Cancel run', exact: true })).toBeHidden()
+    const loadSession = (): Promise<PersistedChatSession | undefined> =>
+      page.evaluate(
+        async (id) =>
+          (await window.api.sessions.loadAll()).sessions.find((s) => s.projectId === id),
+        projectId
+      )
+    const before = (await loadSession())!
+    const upload = before.messages.find(
+      ({ role, content }) => role === 'user' && content === initial
+    )!.uploads![0]
+    expect(upload.versionId).toBeTruthy()
+    const edited = await page.evaluate(
+      async ({ projectId, upload, editedValue }) =>
+        window.api.managedFileVersions.saveTextEdit({
+          source: 'upload',
+          projectId,
+          fileId: upload.id,
+          basedOnVersionId: upload.versionId!,
+          expectedHeadVersionId: upload.versionId!,
+          content: `sample,value\n${editedValue}\n`,
+          restore: false,
+          operationId: crypto.randomUUID()
+        }),
+      { projectId, upload, editedValue }
+    )
+    expect(edited).toMatchObject({ ok: true, value: { kind: 'created' } })
+    if (!edited.ok || edited.value.kind !== 'created')
+      throw new Error('Expected the editor to create a newer attachment version.')
+    expect(edited.value.headVersionId).not.toBe(upload.versionId)
+
+    await submitPromptViaUi(page, followup)
+    await expect(page.getByText('Original measurements rechecked.', { exact: true })).toBeVisible({
+      timeout: 60000
+    })
+    await expect(page.getByRole('button', { name: 'Cancel run', exact: true })).toBeHidden()
+    expect(rejected).toBeDefined()
+    expect(replay).toBeDefined()
+    expect(JSON.stringify(rejected!.messages)).toContain(originalValue)
+    const cleanRequest = JSON.stringify(replay!.messages)
+    expect(cleanRequest).not.toContain(originalValue)
+    expect(cleanRequest).not.toContain(editedValue)
+    expect(JSON.stringify(recoveredRead)).toContain(originalValue)
+    expect(JSON.stringify(recoveredRead)).not.toContain(editedValue)
+
+    const after = (await loadSession())!
+    expect(after.id).toBe(before.id)
+    expect(after.providerSessionId).toBeTruthy()
+    expect(after.providerSessionId).not.toBe(before.providerSessionId ?? before.id)
+    const branch = before.conversationGraph!.messages.find(
+      ({ content }) => content === initial
+    )!.introducedOnBranchId
+    const followups = after.conversationGraph!.messages.filter(
+      ({ content }) => content === followup
+    )
+    expect(followups).toHaveLength(1)
+    expect(followups[0].introducedOnBranchId).toBe(branch)
+    expect(after.messages.find(({ content }) => content === initial)?.uploads?.[0]?.versionId).toBe(
+      upload.versionId
+    )
+  } finally {
+    await host.close()
+  }
+})

@@ -73,7 +73,7 @@ export const providerErrorCases: readonly ProviderErrorCase[] = [
     status: 403,
     code: 'permission_denied',
     message: 'Access denied',
-    reason: 'configuration/auth-failed'
+    reason: 'configuration/access-denied'
   },
   {
     id: 'E07',
@@ -253,6 +253,30 @@ export const providerErrorCases: readonly ProviderErrorCase[] = [
     code: 'model_unavailable',
     requestId: 'r'.repeat(129),
     reason: 'configuration/model-unavailable'
+  },
+  {
+    id: 'E31',
+    name: 'Timeout waiting for the provider',
+    status: 504,
+    wire: 'html',
+    reason: 'service/timeout'
+  },
+  {
+    id: 'E32',
+    name: 'Content policy rejection',
+    status: 400,
+    code: 'content_policy_violation',
+    message: 'private account and token must not escape',
+    reason: 'input/content-filtered'
+  },
+  {
+    id: 'E33',
+    name: 'Provider stream reports a request timeout',
+    status: 200,
+    wire: 'sse-error',
+    code: 'request_timeout',
+    message: 'private account and token must not escape',
+    reason: 'service/timeout'
   }
 ]
 

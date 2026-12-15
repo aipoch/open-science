@@ -116,6 +116,7 @@ export function prepareResearchFilmPrompt(
   const envelope = payload as {
     source?: ResearchVideoSessionSource
     correction?: { draft: string; error: string }
+    stagedFiles?: readonly string[]
   }
   const source = envelope.source ?? (payload as ResearchVideoSessionSource)
   if (source.replay) {
@@ -194,11 +195,19 @@ export function prepareResearchFilmPrompt(
           : {})
       }
     : undefined
-  const format = (messages: typeof source.messages): string => {
+  const stagedFiles = envelope.source ? envelope.stagedFiles : undefined
+  let fileCount = stagedFiles?.length ?? 0
+  const format = (messages: typeof source.messages, included = fileCount): string => {
     const projected = { ...source, messages, contextNote }
-    return JSON.stringify(wrapper ? { ...wrapper, source: projected } : projected)
+    const files =
+      stagedFiles && included < stagedFiles.length
+        ? {
+            stagedFiles: stagedFiles.slice(0, included),
+            stagedFilesOmitted: stagedFiles.length - included
+          }
+        : undefined
+    return JSON.stringify(wrapper ? { ...wrapper, source: projected, ...files } : projected)
   }
-  let remaining = budget - count(format([]))
   const firstQuestion = source.messages.find((message) => message.role === 'user')
   const latestQuestion = source.messages.findLast((message) => message.role === 'user')
   const latestAnswer = source.messages.findLast((message) => message.role !== 'user')
@@ -213,6 +222,24 @@ export function prepareResearchFilmPrompt(
       ].filter((message) => message !== undefined)
     )
   ]
+  if (fileCount && priority.length) {
+    const evidence = priority.slice(0, 3).map((message) => ({
+      ...message,
+      md: excerpt(message.md, 256, count, true)
+    }))
+    // Reserve space for the question and answer before filling the manifest. Never cut a path.
+    if (count(format(evidence)) + evidence.length * 2 > budget) {
+      let low = 0
+      let high = fileCount - 1
+      while (low < high) {
+        const mid = Math.ceil((low + high) / 2)
+        if (count(format(evidence, mid)) + evidence.length * 2 <= budget) low = mid
+        else high = mid - 1
+      }
+      fileCount = low
+    }
+  }
+  let remaining = budget - count(format([]))
   const selected = new Map<number, (typeof source.messages)[number]>()
   // Give priority evidence a readable excerpt before spending the remainder on full messages.
   for (const message of priority) {

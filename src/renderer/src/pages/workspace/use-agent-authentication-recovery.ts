@@ -1,3 +1,4 @@
+import { TEAM_PROVIDER_TYPE } from '../../../../shared/team'
 import type { ProviderValidationSnapshot } from '@/lib/provider-validation-snapshot'
 import { useState } from 'react'
 import { useSettingsStore } from '@/stores/settings-store'
@@ -148,7 +149,8 @@ export const useAgentAuthenticationRecovery = (
     ),
     provider,
     openSettings: () => {
-      if (provider?.type === 'lab') useSettingsStore.getState().openSettingsToPanel('lab')
+      if (provider?.type === TEAM_PROVIDER_TYPE)
+        useSettingsStore.getState().openSettingsToPanel('team')
       else if (provider)
         useSettingsStore.getState().openSettingsToProvider(provider.id, recoveryTarget?.model)
       else useSettingsStore.getState().openSettingsToPanel('model')

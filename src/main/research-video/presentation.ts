@@ -7,6 +7,7 @@ import {
   RESEARCH_VIDEO_STATUS_TIMEOUT_MS,
   RESEARCH_VIDEO_STATUS_TIMEOUT_MESSAGE,
   RESEARCH_FILM_BUSY_MESSAGE,
+  RESEARCH_FILM_OUTPUT_LIMIT_MESSAGE,
   RESEARCH_FILM_SCENE_REQUIRED,
   researchVideoPresentationRequestSchema,
   researchVideoStatusRequestSchema,
@@ -25,33 +26,47 @@ import type { LocalModelOwner, createLocalModelOwner } from '../local-models/own
 import { researchVideoSessionSource, researchVideoGenerationBlock } from './session-source'
 import {
   generateResearchFilm,
+  ResearchFilmAnimationSyntaxError,
+  ResearchFilmOutputLimitError,
+  ResearchFilmScreenplayAssetError,
+  needsChineseFilmCaptions,
   REPLAY_RUNTIME_VERSION,
   ResearchVideoWorkerError,
   ResearchVideoSpeechCleanupError,
   ResearchVideoBuildCleanupError,
   type ResearchFilmAuthor,
+  type ResearchVideoSessionSource,
   type ResearchVideoGenerate
 } from '@aipoch/research-film'
 import { SCENE_VIDEO_ALIGNMENT_ENGINE } from '@aipoch/research-film'
-import { createLogger, diagnosticErrorFields } from '@aipoch/diagnostics/node'
-const log = createLogger('research-video')
+import {
+  filmLog as log,
+  filmFailureFields,
+  FilmDiagnosticError,
+  type FilmFailureCode
+} from './diagnostics'
 import {
   filmConversationDigest,
   filmOutputFingerprint,
+  FILM_OUTPUT_VERSION,
   readPendingFilm,
   savePendingFilm,
   savePendingFilmOwner,
   PENDING_FILM_OWNER,
   digestFilmInput,
   filmAuthoringCheckpoint,
+  REPAIR_CANDIDATE_DIRECTORY,
+  saveFilmRepairCandidate,
+  readFilmRepairCandidate,
   removePendingPointer,
   type PendingFilm
 } from './checkpoint'
 import { stageResearchVideoSessionImages } from './session-images'
 import { stageFilmSessionApp } from './session-app'
 import { stageSceneVideoSource } from './scene-source'
-import { operationReplaySource } from './replay-source'
+import { operationReplaySource, sceneResearchEvidence } from './replay-source'
 import { waitForFilmStep } from './wait'
+import { ResearchFilmProviderError } from './provider-failure'
 import type { ResearchFilmLifecycle } from './lifecycle'
 
 import {
@@ -63,14 +78,28 @@ import {
   hasResearchFilmOutputs,
   deleteStoredResearchFilms
 } from './stored-presentation'
+import type { ManagedFileVersionReadPort } from '../managed-file-versions/read-port'
 
 const filmAttempt = new AsyncLocalStorage<{
   operationId: string
   attempt: number
   invocationId: string
+  onModelWait: (requestId: string, wait: ResearchVideoStep['modelWait']) => void
 }>()
-export const currentFilmAttempt = (): ReturnType<typeof filmAttempt.getStore> =>
-  filmAttempt.getStore()
+export const currentFilmAttempt = ():
+  | Pick<
+      NonNullable<ReturnType<typeof filmAttempt.getStore>>,
+      'operationId' | 'attempt' | 'invocationId'
+    >
+  | undefined => {
+  const context = filmAttempt.getStore()
+  if (!context) return undefined
+  const { operationId, attempt, invocationId } = context
+  return { operationId, attempt, invocationId }
+}
+export function reportFilmModelWait(requestId: string, wait: ResearchVideoStep['modelWait']): void {
+  filmAttempt.getStore()?.onModelWait(requestId, wait)
+}
 
 const filmPathInfo = (path: string): Promise<Awaited<ReturnType<typeof lstat>> | undefined> =>
   lstat(path).catch((error: NodeJS.ErrnoException) => {
@@ -80,10 +109,34 @@ const filmPathInfo = (path: string): Promise<Awaited<ReturnType<typeof lstat>> |
 const FILM_READINESS_TIMEOUT_MS = 30_000
 const FILM_DISK_TIMEOUT_MS = 2 * 60_000
 const FILM_DISK_CANCEL_GRACE_MS = 5_000
-class FilmReadinessTimeoutError extends Error {
+class FilmReadinessTimeoutError extends FilmDiagnosticError {
   constructor() {
-    super('Research film readiness check timed out. Try again.')
+    super('readiness-timeout', 'Research film readiness check timed out. Try again.')
   }
+}
+
+type FilmPreflightTrace = {
+  requestId: string
+  started: number
+  phase: 'session' | 'scene-source' | 'images' | 'readiness' | 'narration-acquire' | 'saved-film'
+  activeBranchId?: string
+}
+
+function logPreflightFailure(
+  request: ResearchVideoPresentationRequest,
+  trace: FilmPreflightTrace,
+  error: unknown
+): void {
+  log.warn('film preflight failed', {
+    requestId: trace.requestId,
+    sessionId: request.sessionId,
+    activeBranchId: trace.activeBranchId,
+    mode: request.mode ?? 'research-explanation',
+    phase: trace.phase,
+    outcome: 'failed',
+    durationMs: Math.round(performance.now() - trace.started),
+    ...filmFailureFields(error)
+  })
 }
 
 async function checkFilmReadiness<T>(
@@ -109,6 +162,7 @@ export type ResearchVideoPresentationOwner = {
     surface?: 'electron' | 'web'
   ): Promise<ResearchVideoPresentationStatus>
   remove(request: ResearchVideoPresentationRequest): Promise<ResearchVideoPresentationStatus>
+  cancelObserved(request: ResearchVideoPresentationRequest, expectedStartedAt: number): boolean
   cancel(request: ResearchVideoPresentationRequest): void
   close(): Promise<void>
 }
@@ -131,6 +185,7 @@ export function createResearchVideoPresentationOwner(options: {
     'acquireUse' | 'getSnapshot' | 'installForUse'
   >
   loadSession(projectId: string, sessionId: string): Promise<PersistedChatSession | undefined>
+  loadSceneFiles?: Parameters<typeof stageSceneVideoSource>[5]
   writeScreenplay: ResearchFilmAuthor['writeScreenplay']
   reviewScript?: ResearchFilmAuthor['reviewScript']
   confirmSessionApp?: Parameters<typeof stageFilmSessionApp>[6]
@@ -141,7 +196,19 @@ export function createResearchVideoPresentationOwner(options: {
   loadReplayRecords?: (
     session: PersistedChatSession
   ) => Promise<import('@aipoch/research-film').ReplayRecords>
+  uploadVersions?: Pick<ManagedFileVersionReadPort, 'openVersion'>
   generate: ResearchVideoGenerate
+  inspectScene?: (
+    directory: string,
+    scene: NonNullable<ResearchVideoSessionSource['scene']>,
+    signal: AbortSignal,
+    surface: 'electron' | 'web'
+  ) => Promise<
+    Pick<
+      NonNullable<ResearchVideoSessionSource['scene']>,
+      'study' | 'sceneColor' | 'title' | 'exhibits' | 'interaction'
+    >
+  >
   verifyScenePlayer?: (htmlPath: string, signal: AbortSignal) => Promise<void>
   reviewPlayer?: Parameters<typeof generateResearchFilm>[0]['reviewPlayer']
   webPlayer?: {
@@ -173,6 +240,7 @@ export function createResearchVideoPresentationOwner(options: {
   let active:
     | {
         key: string
+        inputKey: string
         request: ResearchVideoPresentationRequest
         controller: AbortController
         prepared: Promise<void>
@@ -200,11 +268,17 @@ export function createResearchVideoPresentationOwner(options: {
   const knownFilms = new Map<string, ResearchVideoPresentation>()
   const readLocalFilm = async (
     request: ResearchVideoPresentationRequest,
-    signal: AbortSignal
+    signal: AbortSignal,
+    legacyBranchId?: string
   ): Promise<ResearchVideoPresentation | undefined> => {
     signal.throwIfAborted()
     const key = scopeKey(request)
-    const result = await readStoredResearchFilm(options.dataRoot(), request, knownFilms.get(key))
+    const result = await readStoredResearchFilm(
+      options.dataRoot(),
+      request,
+      knownFilms.get(key),
+      legacyBranchId
+    )
     signal.throwIfAborted()
     knownFilms.delete(key)
     if (result) {
@@ -234,23 +308,35 @@ export function createResearchVideoPresentationOwner(options: {
   const readStatus = async (
     request: ResearchVideoPresentationRequest,
     signal: AbortSignal,
-    checkReadiness = false
+    preflight?: FilmPreflightTrace
   ): Promise<ResearchVideoPresentationStatus> => {
-    const key = scopeKey(request)
     const revision = operationRevision
-    const state = structuredClone(states.get(key) ?? {})
     const session = await options.loadSession(request.projectId, request.sessionId)
     signal.throwIfAborted()
     const block = researchVideoGenerationBlock(session, request)
     if (block === 'unavailable') return { generationBlock: block }
-    if (active && active.key !== key) {
+    const graph = session?.conversationGraph
+    const selectedBranch = graph?.frames.find(
+      (frame) => frame.id === graph.rootFrameId
+    )?.activeBranchId
+    const scope = { ...request, branchId: request.branchId ?? selectedBranch }
+    const key = scopeKey(scope)
+    if (preflight) preflight.activeBranchId = scope.branchId
+    const activeMatches =
+      active?.key === key ||
+      (scope.branchId === selectedBranch &&
+        active?.key === scopeKey({ ...scope, branchId: undefined }))
+    if (activeMatches && active?.blockedStatus) return active.blockedStatus
+    const state = structuredClone(states.get(activeMatches ? active!.key : key) ?? {})
+    if (active && !activeMatches) {
       state.preflightError = RESEARCH_FILM_BUSY_MESSAGE
       if (!active.blockedStatus) state.blockingSession = { ...active.request }
     }
-    if (installingKey === key) state.narrationDownload = await options.models.getSnapshot()
+    if (activeMatches && installingKey === active?.key)
+      state.narrationDownload = await options.models.getSnapshot()
     signal.throwIfAborted()
     if (block) state.generationBlock = block
-    if (checkReadiness && !block && !active && !closed && !removing) {
+    if (preflight && !block && !active && !closed && !removing) {
       signal.throwIfAborted()
       const onTimeout = (): void => {
         if (revision === operationRevision) {
@@ -264,16 +350,34 @@ export function createResearchVideoPresentationOwner(options: {
       delete state.preflightError
       try {
         const source = researchVideoSessionSource(session!, request)
+        if (request.mode === 'scene-video') {
+          preflight.phase = 'scene-source'
+          const staged = await stageSceneVideoSource(
+            source,
+            session!,
+            options.dataRoot(),
+            undefined,
+            signal,
+            options.loadSceneFiles
+          )
+          if (!staged.scene)
+            throw new FilmDiagnosticError('scene-required', RESEARCH_FILM_SCENE_REQUIRED)
+        }
+        preflight.phase = 'images'
         await stageResearchVideoSessionImages(
           source,
           session!,
           options.dataRoot(),
           undefined,
-          signal
+          signal,
+          undefined,
+          options.uploadVersions
         )
         signal.throwIfAborted()
+        preflight.phase = 'readiness'
         await options.checkReadiness?.(signal)
         signal.throwIfAborted()
+        preflight.phase = 'narration-acquire'
         const snapshot = await options.models.getSnapshot()
         signal.throwIfAborted()
         if (snapshot.availability === 'ready' && !snapshot.updateAvailable) {
@@ -284,10 +388,7 @@ export function createResearchVideoPresentationOwner(options: {
         signal.throwIfAborted()
         state.preflightError = error instanceof Error ? error.message : String(error)
         if (state.preflightError !== states.get(key)?.preflightError)
-          log.info('film preflight failed', {
-            sessionId: request.sessionId,
-            ...diagnosticErrorFields(error)
-          })
+          logPreflightFailure(request, preflight, error)
       } finally {
         signal.removeEventListener('abort', onTimeout)
       }
@@ -296,24 +397,21 @@ export function createResearchVideoPresentationOwner(options: {
       if (revision !== operationRevision) return readStatus(request, signal)
       states.set(key, { ...states.get(key), preflightError: state.preflightError })
     }
-    const branchId =
-      request.branchId ??
-      session?.conversationGraph?.frames.find(
-        (frame) => frame.id === session?.conversationGraph?.rootFrameId
-      )?.activeBranchId
-    const scope = { ...request, branchId }
+    if (preflight) preflight.phase = 'saved-film'
     const local = (
       target: ResearchVideoPresentationRequest
     ): Promise<ResearchVideoPresentation | undefined> =>
-      readLocalFilm(target, signal).catch((error: unknown) => {
-        if (!(error instanceof CorruptResearchFilmReceiptError)) throw error
-        state.error ??= error.message
-        return undefined
-      })
+      readLocalFilm(target, signal, target.branchId ? undefined : selectedBranch).catch(
+        (error: unknown) => {
+          if (!(error instanceof CorruptResearchFilmReceiptError)) throw error
+          state.error ??= error.message
+          return undefined
+        }
+      )
     const result =
       (await local(scope)) ??
-      (request.mode !== 'operation-replay' && branchId !== request.branchId
-        ? await local(request)
+      (request.mode !== 'operation-replay' && selectedBranch && scope.branchId === selectedBranch
+        ? await local({ ...scope, branchId: undefined })
         : undefined) ??
       (session?.packageOrigin || session?.forkOrigin
         ? await options.loadImportedFilm?.(request)
@@ -326,17 +424,37 @@ export function createResearchVideoPresentationOwner(options: {
       if (
         saved &&
         (saved.mode ?? 'research-explanation') === (request.mode ?? 'research-explanation') &&
-        saved.id !== result?.id &&
-        saved.conversation ===
-          filmConversationDigest(
-            request.mode === 'operation-replay'
-              ? operationReplaySource(session, request, await options.loadReplayRecords?.(session))
-              : researchVideoSessionSource(session, request)
-          )
+        saved.id !== result?.id
       ) {
+        const currentConversation = filmConversationDigest(
+          request.mode === 'operation-replay'
+            ? operationReplaySource(session, scope, await options.loadReplayRecords?.(session))
+            : researchVideoSessionSource(session, scope)
+        )
+        if (saved.conversation !== currentConversation)
+          return {
+            sourceChanged: true,
+            result,
+            ...(state.preflightError && { preflightError: state.preflightError })
+          }
         state.canResume = true
         state.filmStep = saved.step
-        state.progress ??= { phase: 'failed', startedAt: saved.startedAt, endedAt: saved.updatedAt }
+        state.progress ??= {
+          phase: saved.version === 2 ? (saved.terminalPhase ?? 'failed') : 'failed',
+          startedAt: saved.startedAt,
+          endedAt: saved.updatedAt
+        }
+        if (saved.version === 2 && !state.error) {
+          if (saved.providerFailure) {
+            state.providerFailure = saved.providerFailure
+            state.error = 'The provider reported a failed inference.'
+          } else if (saved.animationFailure) {
+            state.animationFailure = saved.animationFailure
+            state.error = saved.animationFailure.syntaxMessage
+          } else if (saved.outputLimit) {
+            state.error = RESEARCH_FILM_OUTPUT_LIMIT_MESSAGE
+          }
+        }
         if (saved.step === 3 && saved.total)
           Object.assign(state.progress, { completed: saved.completed, total: saved.total })
       }
@@ -379,11 +497,18 @@ export function createResearchVideoPresentationOwner(options: {
       return status(rawRequest)
     }
     let started = false
+    const preflight: FilmPreflightTrace = {
+      requestId: randomUUID(),
+      started: performance.now(),
+      phase: 'session',
+      activeBranchId: request.branchId
+    }
     const bounded = checkFilmReadiness((signal) => {
       started = true
-      return readStatus(request, signal, true).finally(() => readinessReads.delete(key))
+      return readStatus(request, signal, preflight).finally(() => readinessReads.delete(key))
     }).catch((error: unknown) => {
       if (!started) readinessReads.delete(key)
+      logPreflightFailure(request, preflight, error)
       if (!(error instanceof FilmReadinessTimeoutError)) throw error
       return { preflightError: error.message }
     })
@@ -425,10 +550,12 @@ export function createResearchVideoPresentationOwner(options: {
     let activeBranchId = request.branchId
     const context = (): Record<string, string | number | undefined> => ({
       invocationId,
-      operationId: saved?.id ?? invocationId,
+      operationId: saved?.id,
       attempt: saved?.attempt,
       sessionId: request.sessionId,
-      activeBranchId
+      activeBranchId,
+      surface,
+      mode: request.mode ?? 'research-explanation'
     })
     let base: string | undefined
     let writes = Promise.resolve()
@@ -437,7 +564,8 @@ export function createResearchVideoPresentationOwner(options: {
     let diskFailure: Error | undefined
     const markDiskStalled = (): void => {
       if (diskFailure) return
-      diskFailure = new Error(
+      diskFailure = new FilmDiagnosticError(
+        'disk-timeout',
         'Film is still waiting for the disk. Try again after the disk responds.'
       )
       const status: ResearchVideoPresentationStatus = completedResult
@@ -448,7 +576,12 @@ export function createResearchVideoPresentationOwner(options: {
             error: diskFailure.message
           }
       park(diskFailure, status, 'disk')
-      log.info('film disk operation stalled', { ...context(), phase: stage })
+      log.warn('film disk operation stalled', {
+        ...context(),
+        phase: stage,
+        filmStep,
+        ...filmFailureFields(diskFailure)
+      })
       diskController.abort(diskFailure)
     }
     const diskStep = async <T>(work: () => Promise<T>, finishing = false): Promise<T> => {
@@ -473,7 +606,7 @@ export function createResearchVideoPresentationOwner(options: {
     }
     const record = (step: number, completed?: number, total?: number): void => {
       if (signal.aborted) return
-      filmStep = Math.max(step, replayStep)
+      filmStep = step
       if (
         step < replayStep ||
         (step === 3 && replayStep === 3 && (completed ?? 0) < (saved?.completed ?? 0))
@@ -497,18 +630,38 @@ export function createResearchVideoPresentationOwner(options: {
       if (next === stage) return
       const now = performance.now()
       stageMs[stage] = (stageMs[stage] ?? 0) + now - stageStarted
-      log.info('film stage finished', {
-        ...context(),
-        phase: stage,
-        durationMs: Math.round(now - stageStarted)
-      })
       stage = next
       stageStarted = now
-      if (next !== 'finished') log.info('film stage started', { ...context(), phase: next })
+      if (
+        [
+          'narration-install',
+          'writing',
+          'animations',
+          'voice',
+          'verifying',
+          'repairing',
+          'publishing'
+        ].includes(next)
+      )
+        log.info('film stage started', { ...context(), phase: next })
     }
+    let repairRound: number | undefined
     const report = (step: ResearchVideoStep): void => {
       if (signal.aborted) return
       measure(step.phase)
+      if (
+        step.phase === 'repairing' &&
+        step.repairRound !== undefined &&
+        step.repairRound !== repairRound
+      ) {
+        repairRound = step.repairRound
+        log.info('film visual repair round', {
+          ...context(),
+          phase: step.phase,
+          repairRound,
+          maxRepairRounds: step.maxRepairRounds
+        })
+      }
       record(
         step.phase === 'preparing'
           ? 1
@@ -518,7 +671,10 @@ export function createResearchVideoPresentationOwner(options: {
               ? 5
               : 4
       )
-      states.set(key, { filmStep, progress: { ...step, startedAt } })
+      states.set(key, {
+        filmStep,
+        progress: { ...step, startedAt, modelWait: states.get(key)?.progress?.modelWait }
+      })
     }
     let admitted = false
     let lease: Awaited<ReturnType<LocalModelOwner['acquireUse']>> | undefined
@@ -526,14 +682,21 @@ export function createResearchVideoPresentationOwner(options: {
     let checkpointStarted = false
     let completedResult: ResearchVideoPresentation | undefined
     let cancelled = false
-    log.info('film invocation started', { ...context(), phase: stage })
+    let terminalFailure: Record<string, unknown> | undefined
+    log.info('film invocation started', {
+      ...context(),
+      phase: stage,
+      resumeRequested: resume,
+      installNarration
+    })
     try {
       const session = await checkFilmReadiness(
         () => options.loadSession(request.projectId, request.sessionId),
         signal
       )
       signal.throwIfAborted()
-      if (!session) throw new Error('Research session is unavailable.')
+      if (!session)
+        throw new FilmDiagnosticError('session-unavailable', 'Research session is unavailable.')
       const block = researchVideoGenerationBlock(session, request)
       if (block)
         throw new Error(
@@ -559,7 +722,22 @@ export function createResearchVideoPresentationOwner(options: {
             )
           : researchVideoSessionSource(session, request)
       activeBranchId = source.provenance.branchId
+      const scope = { ...request, branchId: activeBranchId }
+      const resolvedKey = scopeKey(scope)
+      if (active?.key === key && resolvedKey !== key) {
+        const initial = states.get(key)
+        states.delete(key)
+        if (initial) states.set(resolvedKey, initial)
+        active.key = resolvedKey
+        active.request = scope
+        key = resolvedKey
+      }
       const conversation = filmConversationDigest(source)
+      if (request.mode === 'scene-video' && options.loadReplayRecords) {
+        const records = await checkFilmReadiness(() => options.loadReplayRecords!(session), signal)
+        source.researchEvidence = sceneResearchEvidence(session, request, records)
+      }
+      activeBranchId = source.provenance.branchId
       const checksums: string[] = []
       measure('images')
       await checkFilmReadiness(async (preparation) => {
@@ -569,7 +747,8 @@ export function createResearchVideoPresentationOwner(options: {
           options.dataRoot(),
           undefined,
           preparation,
-          checksums
+          checksums,
+          options.uploadVersions
         )
         preparation.throwIfAborted()
         if (request.mode === 'scene-video') {
@@ -578,9 +757,11 @@ export function createResearchVideoPresentationOwner(options: {
             session,
             options.dataRoot(),
             undefined,
-            preparation
+            preparation,
+            options.loadSceneFiles
           )
-          if (!source.scene) throw new Error(RESEARCH_FILM_SCENE_REQUIRED)
+          if (!source.scene)
+            throw new FilmDiagnosticError('scene-required', RESEARCH_FILM_SCENE_REQUIRED)
         }
         measure('readiness')
         if (!resume || installNarration) await options.checkReadiness?.(preparation)
@@ -603,12 +784,7 @@ export function createResearchVideoPresentationOwner(options: {
         })
         signal.throwIfAborted()
         if (snapshot.availability !== 'ready' || snapshot.updateAvailable) {
-          log.info('film attempt stopped', {
-            ...context(),
-            phase: stage,
-            outcome: 'failed',
-            errorCategory: 'installation-incomplete'
-          })
+          terminalFailure = { failureCode: 'narration-install-incomplete' }
           states.set(key, { error: 'Narration installation did not finish. Retry to continue.' })
           reportOutcome('failed', invocationId)
           return
@@ -618,19 +794,27 @@ export function createResearchVideoPresentationOwner(options: {
           const latest = await options.loadSession(scope.projectId, scope.sessionId)
           preparation.throwIfAborted()
           if (researchVideoGenerationBlock(latest, scope))
-            throw new Error('Research session is unavailable.')
+            throw new FilmDiagnosticError('session-unavailable', 'Research session is unavailable.')
           await options.checkReadiness?.(preparation)
         }, signal)
         signal.throwIfAborted()
       }
-      const scope = { ...request, branchId: source.provenance.branchId }
       const fingerprint = digestFilmInput(
         JSON.stringify([
           conversation,
           checksums,
+          ...(needsChineseFilmCaptions(source) ? ['required-chinese-captions-v1'] : []),
           ...(request.mode === 'operation-replay' ? [REPLAY_RUNTIME_VERSION] : []),
           ...(request.mode === 'scene-video'
-            ? ['session-scene-v1', SCENE_VIDEO_ALIGNMENT_ENGINE, source.scene]
+            ? [
+                'session-scene-v1',
+                SCENE_VIDEO_ALIGNMENT_ENGINE,
+                source.scene,
+                ...(source.materials?.length ? [{ materials: source.materials }] : []),
+                ...(source.researchEvidence?.length
+                  ? [{ researchEvidence: source.researchEvidence }]
+                  : [])
+              ]
             : [])
         ])
       )
@@ -692,7 +876,10 @@ export function createResearchVideoPresentationOwner(options: {
       }
       const model = lease?.assets.find((asset) => asset.file === 'model_quantized.onnx')
       if (!hasBuiltOutput && !model)
-        throw new Error('Install the research narration model before generating.')
+        throw new FilmDiagnosticError(
+          'narration-model-missing',
+          'Install the research narration model before generating.'
+        )
       installingKey = undefined
       admitted = true
       report({ phase: 'preparing' })
@@ -700,13 +887,23 @@ export function createResearchVideoPresentationOwner(options: {
       prepared()
       base = existingBase ?? (await diskStep(() => directory(scopeKey(scope), true)))!
       if (surface === 'web' && !hasBuiltOutput) {
-        if (!options.webPlayer) throw new Error('The Web Film renderer is unavailable.')
+        if (!options.webPlayer)
+          throw new FilmDiagnosticError(
+            'renderer-unavailable',
+            'The Web Film renderer is unavailable.'
+          )
         await waitForFilmStep(signal, options.webPlayer.prepare)
       }
       const publishBase = base
       job = join(base, 'pending')
       if (resumable) {
         saved = { ...resumable, attempt: resumable.attempt + 1 }
+        if (saved.version === 2) {
+          delete saved.terminalPhase
+          delete saved.outputLimit
+          delete saved.providerFailure
+          delete saved.animationFailure
+        }
         replayStep = resumable.step
       } else {
         await diskStep(() => removePendingPointer(publishBase))
@@ -795,26 +992,76 @@ export function createResearchVideoPresentationOwner(options: {
             options.dataRoot(),
             join(job!, 'files'),
             signal,
-            stagedChecksums
+            stagedChecksums,
+            options.uploadVersions
           )
         )
         if (JSON.stringify(checksums) !== JSON.stringify(stagedChecksums))
-          throw new Error('Research images changed during preparation.')
-        const attemptContext = { operationId: id, attempt: saved.attempt, invocationId }
-        const checkpoint = filmAuthoringCheckpoint(job, (outcome) =>
-          log.info('film authoring unit', { ...context(), phase: stage, outcome })
+          throw new FilmDiagnosticError(
+            'asset-changed',
+            'Research files changed during preparation.'
+          )
+        const modelWaits = new Map<string, NonNullable<ResearchVideoStep['modelWait']>>()
+        const attemptContext = {
+          operationId: id,
+          attempt: saved.attempt,
+          invocationId,
+          onModelWait(requestId: string, wait: ResearchVideoStep['modelWait']): void {
+            if (signal.aborted) return
+            if (wait) modelWaits.set(requestId, wait)
+            else if (!modelWaits.delete(requestId)) return
+            const status = states.get(key)
+            if (!status?.progress) return
+            const reasons = [...modelWaits.values()]
+            states.set(key, {
+              ...status,
+              progress: {
+                ...status.progress,
+                modelWait: reasons.includes('retry') ? 'retry' : reasons[0]
+              }
+            })
+          }
+        }
+        const checkpoint = filmAuthoringCheckpoint(job, (outcome, unit, reviewStatus) =>
+          log.info('film authoring unit', {
+            ...context(),
+            phase: stage,
+            outcome,
+            unit,
+            reviewStatus
+          })
         )
         if (request.mode === 'scene-video' && source.scene) {
           const selected = source.scene
+          const materials = source.materials
           source = await diskStep(() =>
-            stageSceneVideoSource(source, session, options.dataRoot(), job!, signal)
+            stageSceneVideoSource(
+              source,
+              session,
+              options.dataRoot(),
+              job!,
+              signal,
+              options.loadSceneFiles
+            )
           )
           if (
             !source.scene ||
             source.scene.sha256 !== selected.sha256 ||
             source.scene.artifactId !== selected.artifactId
           )
-            throw new Error('Research scene changed during preparation.')
+            throw new FilmDiagnosticError(
+              'asset-changed',
+              'Research scene changed during preparation.'
+            )
+          if (JSON.stringify(materials) !== JSON.stringify(source.materials))
+            throw new Error('Research evidence changed during preparation.')
+          if (options.inspectScene)
+            Object.assign(
+              source.scene,
+              await waitForFilmStep(signal, () =>
+                options.inspectScene!(job!, source.scene!, signal, surface)
+              )
+            )
         }
         let sessionAppMode: 'drawn' | 'live' | undefined
         if (
@@ -834,6 +1081,32 @@ export function createResearchVideoPresentationOwner(options: {
         await diskStep(() =>
           writeDurableJsonFile(join(job!, 'session.json'), JSON.stringify(source))
         )
+        const repairIdentity = {
+          operationId: id,
+          source: digestFilmInput(
+            JSON.stringify([
+              FILM_OUTPUT_VERSION,
+              saved.source,
+              filmConversationDigest(source),
+              lease!.revision,
+              sessionAppMode
+            ])
+          )
+        }
+        const repairCandidate =
+          resumable &&
+          reviewPlayer &&
+          (request.mode === undefined || request.mode === 'research-explanation')
+            ? await diskStep(() =>
+                readFilmRepairCandidate(job!, repairIdentity, source!.messages.length, signal)
+              )
+            : undefined
+        if (!repairCandidate)
+          await diskStep(() =>
+            rm(join(job!, REPAIR_CANDIDATE_DIRECTORY), { recursive: true, force: true })
+          )
+        if (repairCandidate)
+          log.info('film repair candidate reused', { ...context(), phase: 'repairing' })
         const generated = await filmAttempt.run(attemptContext, () =>
           generateResearchFilm({
             source,
@@ -845,6 +1118,56 @@ export function createResearchVideoPresentationOwner(options: {
               read: (key) => diskStep(() => checkpoint.read(key)),
               save: (key, value) => diskStep(() => checkpoint.save(key, value))
             },
+            repairCheckpoint: reviewPlayer && {
+              resume: repairCandidate,
+              save: async (directory, draft) => {
+                await diskStep(() =>
+                  saveFilmRepairCandidate(job!, repairIdentity, directory, draft, signal)
+                )
+                log.info('film repair candidate saved', { ...context(), phase: 'repairing' })
+              }
+            },
+            onVoiceNormalized: () =>
+              log.info('film narration defaults restored', { ...context(), phase: stage }),
+            onPreviewOmitted: (field) =>
+              log.info('film optional preview omitted', {
+                ...context(),
+                phase: stage,
+                field: field === 'start_file' ? 'start_file' : 'scene.file'
+              }),
+            onScreenplayAssetError: (category, validationAttempt) =>
+              log.warn('film screenplay asset rejected', {
+                ...context(),
+                phase: stage,
+                failureCode:
+                  category === 'invalid-path'
+                    ? 'asset-reference-invalid'
+                    : 'asset-reference-unstaged',
+                validationAttempt
+              }),
+            onAnimationSyntaxError: (
+              { animationFile, role, completed, total, category },
+              attempt,
+              syntaxContext
+            ) =>
+              log.info('film animation syntax rejected', {
+                syntaxContext,
+                ...context(),
+                phase: stage,
+                animationFile,
+                animationRole: role,
+                validationAttempt: attempt,
+                index: completed,
+                totalUnits: total,
+                errorCategory: category
+              }),
+            onAnimationRepairFallback: (animationFile, errorCategory) =>
+              log.warn('film animation repair retained previous script', {
+                ...context(),
+                phase: 'repairing',
+                animationFile,
+                errorCategory
+              }),
             onAnimations(completed, total) {
               if (signal.aborted) return
               log.info('film animation progress', {
@@ -862,7 +1185,8 @@ export function createResearchVideoPresentationOwner(options: {
                 progress: {
                   phase: 'writing',
                   startedAt,
-                  completed: Math.max(completed, saved?.completed ?? 0),
+                  modelWait: states.get(key)?.progress?.modelWait,
+                  completed,
                   total
                 }
               })
@@ -885,12 +1209,16 @@ export function createResearchVideoPresentationOwner(options: {
           await diskStep(() => rm(join(job!, 'libs'), { recursive: true, force: true }))
         saved.outputFingerprint = await diskStep(() => filmOutputFingerprint(job!, signal))
         if (!saved.outputFingerprint)
-          throw new Error('Missing or empty research presentation output.')
+          throw new FilmDiagnosticError(
+            'output-missing',
+            'Missing or empty research presentation output.'
+          )
         saved.built = {
           id,
           title: generated.title,
           duration: generated.duration,
           scriptScore: generated.scriptScore,
+          visualIssueCount: generated.visualIssueCount,
           sessionAppMode
         }
         if (reviewPlayer && (request.mode === undefined || request.mode === 'research-explanation'))
@@ -906,15 +1234,27 @@ export function createResearchVideoPresentationOwner(options: {
         signal
       )
       signal.throwIfAborted()
-      if (!currentSession) throw new Error('Research session was removed during generation.')
+      if (!currentSession)
+        throw new FilmDiagnosticError(
+          'session-unavailable',
+          'Research session was removed during generation.'
+        )
       report({ phase: 'publishing' })
       await writes
       const pendingDirectory = await diskStep(() => filmPathInfo(job!))
       if (!(await diskStep(() => hasResearchFilmOutputs(pendingDirectory ? job! : outputJob))))
-        throw new Error('Missing or empty research presentation output.')
+        throw new FilmDiagnosticError(
+          'output-missing',
+          'Missing or empty research presentation output.'
+        )
+      await diskStep(() =>
+        rm(join(pendingDirectory ? job! : outputJob, REPAIR_CANDIDATE_DIRECTORY), {
+          recursive: true,
+          force: true
+        })
+      )
       if (pendingDirectory) await diskStep(() => rename(job!, outputJob))
-      const { id: filmId, title, duration } = saved.built!
-      const receipt = JSON.stringify({ id: filmId, title, duration })
+      const receipt = JSON.stringify(saved.built!)
       signal.throwIfAborted()
       await diskStep(() => writeDurableJsonFile(join(publishBase, 'latest.json'), receipt), true)
       completedResult = {
@@ -922,7 +1262,7 @@ export function createResearchVideoPresentationOwner(options: {
         playerPath: join(outputJob, 'output', 'player.html'),
         sourcePath: join(outputJob, 'output', 'sources.zip')
       }
-      reportOutcome('completed', filmId)
+      reportOutcome('completed', completedResult.id)
       // Publication already committed. Do not start more I/O after a timeout.
       if (diskFailure) {
         states.delete(key)
@@ -960,11 +1300,27 @@ export function createResearchVideoPresentationOwner(options: {
         buildUnconfirmed || (saved && error instanceof ResearchVideoSpeechCleanupError)
       cancelled = callerSignal.aborted && !cleanupUnconfirmed && !diskFailure
       const reported = diskFailure ?? error
+      const providerFailure =
+        reported instanceof ResearchFilmProviderError ? reported.failure : undefined
+      const animationFailure =
+        reported instanceof ResearchFilmAnimationSyntaxError ? reported.failure : undefined
+      if (saved?.version === 2) {
+        saved.terminalPhase = cancelled && !closed ? 'cancelled' : undefined
+        saved.outputLimit =
+          !cancelled && reported instanceof ResearchFilmOutputLimitError ? true : undefined
+        saved.providerFailure = cancelled ? undefined : providerFailure
+        if (animationFailure)
+          saved.animationFailure = {
+            ...animationFailure,
+            syntaxMessage: animationFailure.syntaxMessage.slice(0, 400)
+          }
+      }
       if (cleanupUnconfirmed && lease) {
         const held = lease
         lease = undefined
         void error.exited.then(() => held.release())
       }
+      const interruptedProgress = states.get(key)?.progress
       const failureStatus: ResearchVideoPresentationStatus =
         !admitted && !cancelled
           ? {
@@ -975,10 +1331,20 @@ export function createResearchVideoPresentationOwner(options: {
               progress: {
                 phase: cancelled ? 'cancelled' : 'failed',
                 startedAt,
-                endedAt: Date.now()
+                endedAt: Date.now(),
+                ...(filmStep === 3 && {
+                  completed: interruptedProgress?.completed,
+                  total: interruptedProgress?.total
+                })
               },
               ...(!cancelled
-                ? { error: reported instanceof Error ? reported.message : String(reported) }
+                ? {
+                    error:
+                      animationFailure?.syntaxMessage ??
+                      (reported instanceof Error ? reported.message : String(reported)),
+                    ...(providerFailure && { providerFailure }),
+                    ...(animationFailure && { animationFailure })
+                  }
                 : {})
             }
       if (!diskFailure) states.set(key, failureStatus)
@@ -992,51 +1358,70 @@ export function createResearchVideoPresentationOwner(options: {
         await error.exited
       }
       await writes.catch(() => {})
-      if (base && saved && !diskFailure && (!cancelled || closed)) {
+      if (base && saved && !diskFailure && (checkpointStarted || !cancelled || closed)) {
+        if (!saved.built && checkpointStarted) {
+          saved.step = filmStep
+          saved.completed = filmStep === 3 ? interruptedProgress?.completed : undefined
+          saved.total = filmStep === 3 ? interruptedProgress?.total : undefined
+        }
         saved.updatedAt = Date.now()
         await diskStep(() => savePendingFilm(base!, saved!), true).catch(() =>
           log.info('film checkpoint write failed', { ...context(), phase: stage })
         )
       }
       const failure = reported instanceof ResearchVideoWorkerError ? reported.cause : reported
-      let code: string | undefined
-      try {
-        code = (failure as NodeJS.ErrnoException | null)?.code
-      } catch {
-        // Diagnostics must tolerate errors with throwing accessors.
-      }
-      log.info('film attempt stopped', {
-        ...context(),
-        phase: stage,
-        outcome: cancelled ? 'cancelled' : 'failed',
-        ...diagnosticErrorFields(failure),
-        ...([
-          'ENOENT',
-          'ENOTDIR',
-          'EACCES',
-          'EPERM',
-          'ENOSPC',
-          'ENOMEM',
-          'ETIMEDOUT',
-          'ERR_WORKER_OUT_OF_MEMORY'
-        ].includes(code ?? '')
-          ? { code }
-          : {}),
-        ...(error instanceof ResearchVideoWorkerError
-          ? { workerRole: error.workerRole, lane: error.lane, exitCode: error.exitCode }
-          : cleanupUnconfirmed
-            ? {
-                workerRole: buildUnconfirmed ? 'generation' : 'speech',
-                errorCategory: 'exit-unconfirmed'
-              }
-            : {})
-      })
+      const failureCode: FilmFailureCode | undefined =
+        reported instanceof ResearchFilmOutputLimitError
+          ? 'output-limit'
+          : animationFailure
+            ? 'animation-syntax'
+            : providerFailure
+              ? 'provider-inference'
+              : reported instanceof ResearchFilmScreenplayAssetError
+                ? reported.category === 'invalid-path'
+                  ? 'asset-reference-invalid'
+                  : 'asset-reference-unstaged'
+                : undefined
+      terminalFailure = cancelled
+        ? { reason: closed ? 'application-closing' : 'cancelled' }
+        : {
+            ...filmFailureFields(failure),
+            ...(failureCode && { failureCode }),
+            ...(animationFailure && {
+              animationFile: animationFailure.animationFile,
+              animationRole: animationFailure.role
+            }),
+            ...(providerFailure && {
+              modelPhase: providerFailure.phase,
+              purpose: providerFailure.purpose,
+              providerFailureCategory: providerFailure.category,
+              providerHttpStatus: providerFailure.httpStatus,
+              modelUnavailable: providerFailure.modelUnavailable
+            }),
+            ...(error instanceof ResearchVideoWorkerError
+              ? { workerRole: error.workerRole, lane: error.lane, exitCode: error.exitCode }
+              : cleanupUnconfirmed
+                ? {
+                    workerRole: buildUnconfirmed ? 'generation' : 'speech',
+                    errorCategory: 'exit-unconfirmed'
+                  }
+                : {})
+          }
     } finally {
       if (installingKey === key) installingKey = undefined
       prepared()
+      const finalPhase = stage
       measure('finished')
       log.info('generation timing', {
         ...context(),
+        phase: finalPhase,
+        filmStep,
+        ...(completedResult
+          ? {
+              filmDurationSeconds: completedResult.duration,
+              visualIssueCount: completedResult.visualIssueCount
+            }
+          : terminalFailure),
         outcome: completedResult ? 'completed' : cancelled ? 'cancelled' : 'failed',
         totalMs: Math.round(performance.now() - started),
         stagesMs: Object.fromEntries(
@@ -1056,14 +1441,14 @@ export function createResearchVideoPresentationOwner(options: {
           log.info('film cleanup deferred', {
             ...context(),
             phase: 'cleanup',
-            ...diagnosticErrorFields(error)
+            ...filmFailureFields(error)
           })
         )
         await diskStep(() => removePendingPointer(base!), true).catch((error) =>
           log.info('film cleanup deferred', {
             ...context(),
             phase: 'cleanup',
-            ...diagnosticErrorFields(error)
+            ...filmFailureFields(error)
           })
         )
       }
@@ -1126,7 +1511,7 @@ export function createResearchVideoPresentationOwner(options: {
         const previousFailure = states.get(active.key)
         if (previousFailure?.progress?.phase === 'failed' && previousFailure.error)
           throw new Error(previousFailure.error)
-        if (active.key === key) {
+        if (active.key === key || active.inputKey === key) {
           await active.prepared
           return status(request)
         }
@@ -1151,7 +1536,7 @@ export function createResearchVideoPresentationOwner(options: {
       ): void => {
         if (active?.controller !== controller) return
         active.blockedStatus = status
-        states.set(key, status)
+        states.set(active.key, status)
         // A parked attempt is no longer generating, even when it retains the admission slot.
         reportActivity(false)
         // At most one stalled disk attempt can release its slot. Further stalls still throttle
@@ -1190,7 +1575,7 @@ export function createResearchVideoPresentationOwner(options: {
         .catch((error) => {
           log.info('film lifecycle failed', {
             sessionId: request.sessionId,
-            ...diagnosticErrorFields(error)
+            ...filmFailureFields(error)
           })
           states.set(key, { error: error instanceof Error ? error.message : String(error) })
         })
@@ -1202,7 +1587,7 @@ export function createResearchVideoPresentationOwner(options: {
           attempts.delete(done)
         })
       attempts.add(done)
-      active = { key, request, controller, prepared }
+      active = { key, inputKey: key, request, controller, prepared }
       await prepared
       return status(request)
     },
@@ -1217,13 +1602,16 @@ export function createResearchVideoPresentationOwner(options: {
       const work = async (): Promise<ResearchVideoPresentationStatus> => {
         const session = await options.loadSession(request.projectId, request.sessionId)
         if (!session || researchVideoGenerationBlock(session, request) === 'unavailable')
-          throw new Error('Research session is unavailable.')
+          throw new FilmDiagnosticError('session-unavailable', 'Research session is unavailable.')
         const graph = session.conversationGraph
         const branchId =
           request.branchId ??
           graph?.frames.find((frame) => frame.id === graph.rootFrameId)?.activeBranchId
         const scope = { ...request, branchId }
-        const imported = await options.loadImportedFilm?.(scope, { includeUnavailable: true })
+        const imported =
+          session.packageOrigin || session.forkOrigin
+            ? await options.loadImportedFilm?.(scope, { includeUnavailable: true })
+            : undefined
         const base = await directory(scopeKey(scope))
         if (base) {
           await rm(join(base, 'pending'), { recursive: true, force: true })
@@ -1242,9 +1630,22 @@ export function createResearchVideoPresentationOwner(options: {
         removing = false
       }
     },
+    cancelObserved(request, expectedStartedAt) {
+      const key = scopeKey(request)
+      if (
+        !active ||
+        active.key !== key ||
+        !active.activity ||
+        states.get(key)?.progress?.startedAt !== expectedStartedAt
+      )
+        return false
+      active.controller.abort(new Error('Research explanation cancelled.'))
+      setActivity(active.controller)
+      return true
+    },
     cancel(rawRequest: ResearchVideoPresentationRequest): void {
       const key = scopeKey(researchVideoPresentationRequestSchema.parse(rawRequest))
-      if (active?.key === key) {
+      if (active && (active.key === key || active.inputKey === key)) {
         const { controller } = active
         controller.abort(new Error('Research explanation cancelled.'))
         setActivity(controller)

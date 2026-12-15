@@ -2,6 +2,7 @@ import { Tabs } from 'radix-ui'
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, type RefObject } from 'react'
 import { useTranslation } from 'react-i18next'
 import { Download, LoaderCircle, X } from 'lucide-react'
+import { strToU8, zipSync } from 'fflate'
 import * as Dialog from '@/components/ui/dialog'
 
 import { dialogOverlayClassName, dialogPanelClassName } from '@/components/ui/dialog-chrome'
@@ -747,13 +748,21 @@ const SessionNotebookDialog = ({
               error={error}
               onClose={onClose}
               onExport={async (kernel, agentFrameFilter) => {
-                await window.api.notebook.exportIpynb({
+                const result = await window.api.notebook.exportIpynb({
                   sessionId: dialogSession.id,
                   projectId: dialogSession.projectId,
                   workspaceCwd: dialogSession.cwd ?? '',
                   kernel,
                   ...(agentFrameFilter !== undefined ? { agentFrameFilter } : {})
                 })
+                if (result.saved && result.download) {
+                  const data = new TextEncoder().encode(result.file.data)
+                  await window.api.saveBlobFile({
+                    suggestedName: result.file.name,
+                    mimeType: 'application/x-ipynb+json',
+                    data: data.buffer
+                  })
+                }
               }}
               onExportAll={async (agentFrameFilter) => {
                 const result = await window.api.notebook.exportIpynbAll({
@@ -763,6 +772,19 @@ const SessionNotebookDialog = ({
                   ...(agentFrameFilter !== undefined ? { agentFrameFilter } : {})
                 })
                 if (result.saved) {
+                  if (result.download) {
+                    const archive = zipSync(
+                      Object.fromEntries(
+                        result.files.map((file) => [file.name, strToU8(file.data)])
+                      )
+                    )
+                    await window.api.saveBlobFile({
+                      suggestedName: 'notebooks.zip',
+                      mimeType: 'application/zip',
+                      data: archive.slice().buffer
+                    })
+                    return undefined
+                  }
                   return t('Saved {{count}} notebooks to {{directory}}', {
                     count: result.files.length,
                     directory: result.directory

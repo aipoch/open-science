@@ -1,4 +1,9 @@
-import { randomUUID } from 'node:crypto'
+import {
+  createReproductionAttemptMarker,
+  REPRODUCTION_ATTEMPT_MARKER,
+  reproductionAttemptPrefix,
+  sweepAbandonedReproductionAttempts
+} from './attempt-ownership'
 import { validateReproductionContext, validateReproductionDiskSpace } from './preflight'
 import type { OutputComparisonPolicy, OutputComparisonReport } from './comparison-contracts'
 import { compareReproducedContent } from './output-comparison'
@@ -127,6 +132,8 @@ export const createReproductionExecutor = (options: {
     prepareArtifactReproducibilityExecutionPlan
   } = options.recipes
   const { copyFile: copyFileWithinBudget, digestFile: digestFileWithinBudget } = options.fileIO
+  // Once per owner: reclaim default attempts left by crashed owners before the disk-space preflight.
+  let abandonedAttemptSweep: Promise<void> | undefined
   const REPRODUCIBILITY_LOG_ENTRY_LIMIT_BYTES = 16 * 1024
 
   const reproductionLogs = (
@@ -385,6 +392,13 @@ export const createReproductionExecutor = (options: {
       throw new Error('Artifact reproduction recipe does not match its Execution snapshot.')
     }
     validateReproductionContext(input.execution, input.frontierId)
+    if (!dependencies.createAttemptRoot) {
+      abandonedAttemptSweep ??= sweepAbandonedReproductionAttempts(tmpdir()).then(
+        () => undefined,
+        () => undefined
+      )
+      await abandonedAttemptSweep
+    }
     await validateReproductionDiskSpace(recipe, input.frontierId)
     const plan = await prepareArtifactReproducibilityExecutionPlan(
       recipe,
@@ -393,11 +407,11 @@ export const createReproductionExecutor = (options: {
       input.signal
     )
     const createAttemptRoot =
-      dependencies.createAttemptRoot ??
-      (() => mkdtemp(join(tmpdir(), 'open-science-reproduction-')))
+      dependencies.createAttemptRoot ?? (() => mkdtemp(join(tmpdir(), reproductionAttemptPrefix())))
     const attemptRoot = await createAttemptRoot()
-    const markerPath = join(attemptRoot, '.open-science-reproduction-attempt')
-    const marker = randomUUID()
+    const markerPath = join(attemptRoot, REPRODUCTION_ATTEMPT_MARKER)
+    // Records this owner's pid and instance so a later owner can reclaim the attempt after a crash.
+    const marker = createReproductionAttemptMarker()
     try {
       await mkdir(attemptRoot, { recursive: true, mode: 0o700 })
       if ((await readdir(attemptRoot)).length > 0) {

@@ -1,6 +1,7 @@
 import { RENDERER_CONTRACT_CATALOG } from '../shared/renderer-contract-catalog'
 import {
   ApplicationCommandError,
+  isLiteratureMetadataLookupErrorCode,
   isSessionReadChannel,
   isAcpSessionAdmissionChannel,
   toApplicationCommandErrorEnvelope,
@@ -117,12 +118,19 @@ const encodeRequestArguments = (
       ]
     case 'session-package-import-file': {
       if (args[1] === undefined) return args
+      // A staged upload is a managed path resolved by main; it never crosses the File boundary.
+      if (typeof args[1] === 'string') {
+        if ((args[2] as { stagedUpload?: boolean } | undefined)?.stagedUpload === true) return args
+        throw new Error('The dropped file has no native path.')
+      }
       // Main validates catalog requests; sandboxed preload only distinguishes them from Files.
       if (args[1] !== null && typeof args[1] === 'object' && 'useCase' in args[1]) return args
       const sourcePath = getPathForFile(args[1])
       if (!sourcePath) throw new Error('The dropped file has no native path.')
-      return [args[0], sourcePath]
+      return [args[0], sourcePath, ...args.slice(2)]
     }
+    case 'package-attachment-drop-files':
+      return [(args[0] as unknown[]).map((file) => getPathForFile(file)), args[1]]
     case 'native-file-upload-request': {
       const sourcePath = getPathForFile(args[0])
       return sourcePath ? [{ ...(args[1] as object), sourcePath }] : null
@@ -180,11 +188,15 @@ export const createElectronRendererContractAdapter = (
         error instanceof ApplicationCommandError &&
         (sessionRead ||
           acpAdmission ||
+          error.code === 'edit-conflict' ||
+          error.code === 'bookmark-not-found' ||
           publicPath === 'settings.getSettings' ||
           publicPath === 'sessions.rename' ||
           publicPath === 'sessions.setPinned' ||
           (publicPath === 'sessions.importPackage' && error.code === 'session-package-busy') ||
           (publicPath.startsWith('schedules.') && error.code.startsWith('schedule-')) ||
+          (publicPath === 'literature.lookupMetadata' &&
+            isLiteratureMetadataLookupErrorCode(error.code)) ||
           (publicPath === 'literature.citationStyles' && error.code.startsWith('csl-')))
       ) {
         // contextBridge strips custom Error properties; plain rejections retain reviewed domain diagnostics.

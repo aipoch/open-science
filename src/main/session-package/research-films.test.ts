@@ -1,3 +1,4 @@
+import { readImportedFilm } from './stored-origin'
 import { SessionProjectionRepository } from '../session-persistence/projection'
 import { SessionPersistenceCoordinator } from '../session-persistence/coordinator'
 import { ManagedFileIndexRepository } from '../project-files/repository'
@@ -19,6 +20,8 @@ import type { PersistedChatSession } from '../../shared/session-persistence'
 import { SessionRepository } from '../session-persistence/repository'
 import { initDataRoot } from '../storage-root'
 import {
+  createFilmFileAccess,
+  type FilmFileAccess,
   researchFilmScopeKey,
   deleteStoredResearchFilms
 } from '../research-video/stored-presentation'
@@ -43,6 +46,7 @@ afterEach(async () => {
 })
 async function setup(): Promise<{
   root: string
+  filmFileAccess: FilmFileAccess
   service: SessionPackageService
   repository: SessionRepository
 }> {
@@ -91,12 +95,14 @@ async function setup(): Promise<{
       3
     )
   })
+  const filmFileAccess = createFilmFileAccess()
   const service = new SessionPackageService({
+    filmFileAccess,
     storageRoot: fixture.storageRoot,
     getClient: async () => fixture.client
   })
   services.push(service)
-  return { root: fixture.storageRoot, service, repository }
+  return { root: fixture.storageRoot, service, repository, filmFileAccess }
 }
 async function saveFilm(
   root: string,
@@ -195,7 +201,7 @@ it('round-trips all branches, plays without generation, forwards opt-in films an
   const owner = createResearchVideoPresentationOwner({
     dataRoot: () => f.root,
     loadSession: (p, s) => f.repository.loadSession(p, s),
-    loadImportedFilm: (r, options) => f.service.readResearchFilm(r, options),
+    loadImportedFilm: (r, options) => readImportedFilm(f.root, f.root, r, options),
     models: { acquireUse } as never,
     generate,
     writeScreenplay,
@@ -229,7 +235,7 @@ it('round-trips all branches, plays without generation, forwards opt-in films an
     omitted.manifest.inventory.some((file) => file.storageKey?.includes('.research-films'))
   ).toBe(false)
   const fork = await f.service.fork(imported)
-  expect((await f.service.readResearchFilm(fork))?.title).toBeDefined()
+  expect((await readImportedFilm(f.root, f.root, fork))?.title).toBeDefined()
   const importedSession = (await f.repository.loadSession(imported.projectId, imported.sessionId))!
   const branchId = origin.identities[branches[0].id]
   const local = await saveFilm(f.root, importedSession, branchId, 'Updated film')
@@ -339,7 +345,7 @@ it('skips damaged imported film copies and retained film objects when exporting 
   const imported = await f.service.importFrom(archive)
   const origin = await f.service.readOrigin(imported)
   const damaged = origin.researchFilms![0]
-  const player = await f.service.readResearchFilm({
+  const player = await readImportedFilm(f.root, f.root, {
     ...imported,
     branchId: origin.identities[damaged.branchId!]
   })
@@ -464,7 +470,7 @@ it('rolls back imported film files on cancellation and collects them through exi
   ).rejects.toThrow('cancelled import')
   expect(await readdir(join(f.root, 'artifacts')).catch(() => [])).toEqual(before)
   const imported = await f.service.importFrom(archive)
-  const player = await f.service.readResearchFilm({
+  const player = await readImportedFilm(f.root, f.root, {
     ...imported,
     branchId: (await f.service.readOrigin(imported)).identities[
       session.conversationGraph!.branches[0].id
@@ -514,7 +520,7 @@ it('deletes all local versions of one branch, suppresses imported fallback acros
   const origin = await f.service.readOrigin(imported)
   const branchId = origin.identities[branches[0].id]
   const request = { ...imported, branchId }
-  const saved = (await f.service.readResearchFilm(request))!
+  const saved = (await readImportedFilm(f.root, f.root, request))!
   const first = await saveFilm(f.root, session, branchId, 'Old')
   const latest = await saveFilm(f.root, session, branchId, 'Latest')
   const before = JSON.stringify(session)
@@ -528,7 +534,7 @@ it('deletes all local versions of one branch, suppresses imported fallback acros
     join(latest, 'session.json')
   ])
     await expect(readFile(path)).rejects.toMatchObject({ code: 'ENOENT' })
-  expect(await f.service.readResearchFilm(request)).toBeUndefined()
+  expect(await readImportedFilm(f.root, f.root, request)).toBeUndefined()
   expect(
     JSON.stringify(await f.repository.loadSession(imported.projectId, imported.sessionId))
   ).toBe(before)
@@ -558,13 +564,13 @@ it('deletes the remaining imported files even when the player is already missing
   const imported = await f.service.importFrom(archive)
   const origin = await f.service.readOrigin(imported)
   const request = { ...imported, branchId: origin.identities[branchId] }
-  const film = (await f.service.readResearchFilm(request))!
+  const film = (await readImportedFilm(f.root, f.root, request))!
   await rm(film.playerPath)
-  expect(await f.service.readResearchFilm(request)).toBeUndefined()
+  expect(await readImportedFilm(f.root, f.root, request)).toBeUndefined()
   const owner = createResearchVideoPresentationOwner({
     dataRoot: () => f.root,
     loadSession: (projectId, sessionId) => f.repository.loadSession(projectId, sessionId),
-    loadImportedFilm: (request, options) => f.service.readResearchFilm(request, options),
+    loadImportedFilm: (request, options) => readImportedFilm(f.root, f.root, request, options),
     models: {} as never,
     generate: vi.fn(),
     writeScreenplay: vi.fn(),
@@ -645,17 +651,23 @@ it('keeps three modes on one branch through import, re-export, fork and mode-iso
   const imported = await f.service.importFrom(path)
   const origin = await f.service.readOrigin(imported)
   const scope = { ...imported, branchId: origin.identities[branchId] }
-  expect((await f.service.readResearchFilm(scope))?.title).toBe('Explanation')
-  expect((await f.service.readResearchFilm({ ...scope, mode: 'operation-replay' }))?.title).toBe(
-    'Replay'
-  )
-  const scene = await f.service.readResearchFilm({ ...scope, mode: 'scene-video' })
+  expect((await readImportedFilm(f.root, f.root, scope))?.title).toBe('Explanation')
+  expect(
+    (await readImportedFilm(f.root, f.root, { ...scope, mode: 'operation-replay' }))?.title
+  ).toBe('Replay')
+  const scene = await readImportedFilm(f.root, f.root, { ...scope, mode: 'scene-video' })
   expect(scene?.title).toBe('Scene')
   expect(
-    (await f.service.readResearchFilm({ ...imported, mode: 'scene-video' }, { filmId: scene!.id }))
-      ?.playerPath
+    (
+      await readImportedFilm(
+        f.root,
+        f.root,
+        { ...imported, mode: 'scene-video' },
+        { filmId: scene!.id }
+      )
+    )?.playerPath
   ).toBe(scene!.playerPath)
-  expect(await f.service.readResearchFilm(imported, { filmId: scene!.id })).toBeUndefined()
+  expect(await readImportedFilm(f.root, f.root, imported, { filmId: scene!.id })).toBeUndefined()
   const forwarded = join(f.root, 'three-modes-forwarded.science')
   await f.service.exportTo(imported, forwarded, { selectFiles: include })
   const again = await unpack(forwarded, join(f.root, 'forwarded-three'))
@@ -664,9 +676,9 @@ it('keeps three modes on one branch through import, re-export, fork and mode-iso
   expect(again.records.sceneVideoFilms?.films[0]?.title).toBe('Scene')
   expect(again.manifest.requiredFeatures).toContain('scene-video-film')
   const fork = await f.service.fork(imported)
-  expect((await f.service.readResearchFilm({ ...fork, mode: 'operation-replay' }))?.title).toBe(
-    'Replay'
-  )
+  expect(
+    (await readImportedFilm(f.root, f.root, { ...fork, mode: 'operation-replay' }))?.title
+  ).toBe('Replay')
   const excluded = join(f.root, 'neither-mode.science')
   await f.service.exportTo(imported, excluded, {
     selectFiles: async () => ({
@@ -685,10 +697,12 @@ it('keeps three modes on one branch through import, re-export, fork and mode-iso
       /\.(research|operation-replay|scene-video)-films/.test(entry.storageKey ?? '')
     )
   ).toBe(false)
-  const replay = await f.service.readResearchFilm({ ...scope, mode: 'operation-replay' })
+  const replay = await readImportedFilm(f.root, f.root, { ...scope, mode: 'operation-replay' })
   await deleteStoredResearchFilms(f.root, { ...scope, mode: 'operation-replay' }, replay!.id)
-  expect(await f.service.readResearchFilm({ ...scope, mode: 'operation-replay' })).toBeUndefined()
-  expect((await f.service.readResearchFilm(scope))?.title).toBe('Explanation')
+  expect(
+    await readImportedFilm(f.root, f.root, { ...scope, mode: 'operation-replay' })
+  ).toBeUndefined()
+  expect((await readImportedFilm(f.root, f.root, scope))?.title).toBe('Explanation')
 })
 
 it('defers film retention during a captured .science export and permits a later retry', async () => {
@@ -710,7 +724,7 @@ it('defers film retention during a captured .science export and permits a later 
     await rm(directory, { recursive: true })
     return true
   })
-  const retiring = f.service.withFilmRetention(remove)
+  const retiring = f.filmFileAccess.retire(remove)
   try {
     expect(await retiring).toBe(false)
     expect(remove).not.toHaveBeenCalled()
@@ -718,7 +732,7 @@ it('defers film retention during a captured .science export and permits a later 
     allow.resolve()
   }
   await exporting
-  expect(await f.service.withFilmRetention(remove)).toBe(true)
+  expect(await f.filmFileAccess.retire(remove)).toBe(true)
   const exported = await unpack(archive, join(f.root, 'retention-export'))
   expect(exported.records.researchFilms).toHaveLength(1)
 })

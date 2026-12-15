@@ -1,7 +1,8 @@
 import { z } from 'zod'
-import { RequestError } from '@agentclientprotocol/sdk'
+import { isTeamUsageRecordRef } from '../../shared/team'
 import { createLogger } from '@aipoch/diagnostics/node'
 import { HARNESS_CONTEXT_BUDGET } from '../harness-acp/config'
+import { LocalContextBudgetError } from './prompt-error'
 import type { AcpProviderModelCallUsage, AcpProviderTurnAdapter } from './provider-turn-adapter'
 
 const log = createLogger('acp:harness')
@@ -11,6 +12,8 @@ const receipt = z
     z.object({
       id: z.string().min(1),
       status: z.enum(['started', 'completed', 'failed', 'interrupted']),
+      purpose: z.literal('compaction').optional(),
+      teamUsageRecordRef: z.unknown().optional(),
       usage: z
         .object({
           inputTokens: count,
@@ -38,16 +41,7 @@ export const harnessTurnAdapter: AcpProviderTurnAdapter = {
       providerSessionId,
       ...budget.data
     })
-    // Surface the host-side budget stop through the existing context-overflow notice.
-    return new RequestError(
-      -32603,
-      'The selected model context window is too small for this request.',
-      {
-        errorKind: 'provider-error',
-        protocol: budget.data.protocol,
-        code: 'context_length_exceeded'
-      }
-    )
+    return new LocalContextBudgetError(budget.data.protocol)
   },
   begin: () => ({
     finalize: ({ response }) => {
@@ -55,14 +49,24 @@ export const harnessTurnAdapter: AcpProviderTurnAdapter = {
       if (!parsed.success || new Set(parsed.data.map((r) => r.id)).size !== parsed.data.length)
         return {}
       const modelTurnCount = parsed.data.length
-      if (parsed.data.some((r) => r.status !== 'completed' || !r.usage)) return { modelTurnCount }
       const calls: AcpProviderModelCallUsage[] = []
+      let completeUsage = true
       for (const request of parsed.data) {
-        const usage = request.usage!
+        const failedSummary = request.purpose === 'compaction' && request.status === 'failed'
+        const usage = request.usage
+        if (failedSummary && !usage) {
+          // An interrupted summary can leave usable receipts for the other model calls.
+          completeUsage = false
+          continue
+        }
+        if (!usage || (request.status !== 'completed' && !failedSummary)) return { modelTurnCount }
         const cache = (usage.cacheReadTokens ?? 0) + (usage.cacheWriteTokens ?? 0)
         if (!Number.isSafeInteger(cache) || cache > usage.inputTokens) return { modelTurnCount }
         calls.push({
           sourceInvocationId: request.id,
+          ...(isTeamUsageRecordRef(request.teamUsageRecordRef)
+            ? { teamUsageRecordRef: request.teamUsageRecordRef }
+            : {}),
           inputTokens: usage.inputTokens - cache,
           outputTokens: usage.outputTokens,
           cacheTokens: cache,
@@ -84,11 +88,12 @@ export const harnessTurnAdapter: AcpProviderTurnAdapter = {
         { inputTokens: 0, outputTokens: 0, cacheTokens: 0 }
       )
       if (!Object.values(total).every(Number.isSafeInteger)) return { modelTurnCount }
-      const last = calls.at(-1)!
+      const last = calls.at(-1)
+      if (!last) return { modelTurnCount }
       return {
         modelTurnCount,
         modelCalls: calls,
-        turnUsage: total,
+        ...(completeUsage && { turnUsage: total }),
         contextUsedTokens: last.contextUsedTokens,
         lastModelStepUsage: last
       }

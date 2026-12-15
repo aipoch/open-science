@@ -4,7 +4,8 @@ import { join } from 'node:path'
 
 import { describe, expect, it, vi } from 'vitest'
 
-import type { ManagedPreviewResources } from './managed-preview-resources'
+import { scenePlayerPolicy, scenePreviewHeader } from './managed-preview-policy'
+import type { LocalPreviewFile, ManagedPreviewResources } from './managed-preview-resources'
 import {
   createManagedPreviewProtocolBridge,
   createManagedPreviewProtocolHandler,
@@ -12,6 +13,135 @@ import {
 } from './managed-preview-protocol'
 
 describe('managed preview protocol', () => {
+  it('serves the editor bootstrap in the ordinary HTML sandbox until its owner releases it', async () => {
+    const resolvePath = vi.fn()
+    const resources = new (await import('./managed-preview-resources')).ManagedPreviewResources({
+      resolvePath
+    })
+    const handle = createManagedPreviewProtocolHandler(resources, undefined, {
+      isolatedDesktopOrigin: true
+    })
+    const frame = await resources.acquire(3, { source: 'html-draft-frame', path: 'draft.html' })
+    const response = await handle(new Request(frame.url))
+    expect(response.status).toBe(200)
+    expect(response.headers.get('content-security-policy')).toContain("connect-src 'none'")
+    expect(response.headers.get('content-security-policy')).toContain("frame-src 'none'")
+    expect(response.headers.get('content-security-policy')).toContain('sandbox allow-scripts')
+    expect(response.headers.get('content-security-policy')).not.toContain('allow-same-origin')
+    expect(await response.text()).toContain('MessageChannel')
+    expect(resolvePath).not.toHaveBeenCalled()
+    expect((await handle(new Request(frame.url), true)).status).toBe(404)
+    resources.releaseOwner(3)
+    expect((await handle(new Request(frame.url))).status).toBe(404)
+  })
+
+  it('only serves a remote introduction frame for a verified session attachment', async () => {
+    const close = vi.fn(async () => {})
+    const verified = {
+      path: '/managed/introduction.html',
+      size: 120,
+      close,
+      checksum: 'a'.repeat(64)
+    }
+    const openPackageAttachment = vi
+      .fn()
+      .mockRejectedValueOnce(new Error('Session unavailable.'))
+      .mockResolvedValueOnce({ ...verified, path: '/managed/report.html' })
+      .mockResolvedValue(verified)
+    const resources = new (await import('./managed-preview-resources')).ManagedPreviewResources({
+      resolvePath: vi.fn(),
+      openPackageAttachment
+    })
+    const request = {
+      source: 'packageAttachment',
+      projectId: 'p',
+      sessionId: 's',
+      path: `att_html:${verified.checksum}`,
+      introductionFrame: true
+    } as const
+    await expect(resources.acquire(3, request)).rejects.toThrow('Session unavailable.')
+    await expect(resources.acquire(3, request)).rejects.toThrow()
+    const frame = await resources.acquire(3, request)
+    expect(openPackageAttachment).toHaveBeenLastCalledWith(request)
+    expect(close).toHaveBeenCalledTimes(2)
+    const handle = createManagedPreviewProtocolHandler(resources)
+    const response = await handle(new Request(frame.url), true)
+    expect(response.headers.get('content-security-policy')).toContain("frame-src 'none'")
+    expect(response.headers.get('content-security-policy')).toContain('sandbox allow-scripts')
+    expect(await response.text()).toContain('MessageChannel')
+    resources.releaseOwner(3)
+    expect((await handle(new Request(frame.url), true)).status).toBe(404)
+  })
+
+  it('streams oversized introductions as downloads without granting remote case access', async () => {
+    const size = 8 * 1024 * 1024 + 1
+    const close = vi.fn(async () => {})
+    const verified = {
+      path: '/managed/introduction.html',
+      size,
+      versionToken: 1,
+      snapshot: { dev: 1n, ino: 2n, size: BigInt(size), mtimeNs: 3n },
+      read: async (buffer: Uint8Array) => {
+        buffer.set(Buffer.from('end'))
+        return { bytesRead: 3 }
+      },
+      verifyUnchanged: async () => {},
+      close
+    }
+    const resources = new (await import('./managed-preview-resources')).ManagedPreviewResources({
+      resolvePath: vi.fn(),
+      openPackageAttachment: vi
+        .fn()
+        .mockResolvedValueOnce({ ...verified, path: '/managed/private.txt' })
+        .mockResolvedValue(verified),
+      openCaseAttachment: vi.fn().mockResolvedValue(verified)
+    })
+    const request = {
+      source: 'packageAttachment',
+      projectId: 'p',
+      sessionId: 's',
+      path: 'att_note',
+      purpose: 'download'
+    } as const
+    await expect(resources.acquire(3, request)).rejects.toThrow()
+    const handle = createManagedPreviewProtocolHandler(resources)
+    for (const source of [
+      request,
+      { source: 'caseAttachment', path: 'case', purpose: 'download' } as const
+    ]) {
+      const file = await resources.acquire(3, source)
+      const remote = source.source === 'packageAttachment'
+      if (!remote) expect((await handle(new Request(file.url), true)).status).toBe(404)
+      const response = await handle(
+        new Request(file.url, { headers: { Range: 'bytes=-3' } }),
+        remote
+      )
+      expect(response.status).toBe(206)
+      expect(response.headers.get('content-type')).toBe('application/octet-stream')
+      expect(response.headers.get('content-disposition')).toBe(
+        'attachment; filename="introduction.html"'
+      )
+      expect(await response.text()).toBe('end')
+    }
+    resources.releaseOwner(3)
+    expect(close).toHaveBeenCalledTimes(3)
+  })
+
+  it.each([
+    ['text/html; charset=utf-8', 'sandbox allow-scripts'],
+    ['image/svg+xml', "default-src 'none'; sandbox"]
+  ])('isolates direct HTTP previews served as %s', async (mimeType, policy) => {
+    const resources = {
+      resolveProtocolResource: vi.fn().mockResolvedValue({ filePath: '/preview', mimeType })
+    } as unknown as ManagedPreviewResources
+    const handle = createManagedPreviewProtocolHandler(
+      resources,
+      async () => new Response('preview')
+    )
+    const response = await handle(new Request('open-science-preview://resource/file'))
+    expect(response.headers.get('content-security-policy')).toContain(policy)
+    expect(response.headers.get('content-security-policy')).not.toContain('allow-same-origin')
+  })
   it.each([
     ['bytes=-4', 'GHIJ', 'bytes 6-9/10'],
     ['bytes=-99', 'ABCDEFGHIJ', 'bytes 0-9/10']
@@ -171,6 +301,53 @@ describe('managed preview protocol', () => {
 
     expect(response.status).toBe(404)
     expect(resources.resolveProtocolResource).not.toHaveBeenCalled()
+  })
+
+  it('grants offline scene frames only to the verified film on its desktop origin', async () => {
+    const directory = await mkdtemp(join(tmpdir(), 'scene-preview-'))
+    const path = join(directory, 'player.html')
+    const { ManagedPreviewResources } = await import('./managed-preview-resources')
+    const verify = vi.fn(
+      async (file: LocalPreviewFile) => file.sessionId === 'published-session' && file.path === path
+    )
+    const resources = new ManagedPreviewResources({
+      resolvePath: async () => path,
+      isSceneVideoFile: verify
+    })
+    try {
+      await writeFile(path, '<title>Scene film</title>')
+      for (const sessionId of ['published-session', 'ordinary-session']) {
+        const resource = await resources.acquire(1, {
+          source: 'local',
+          projectId: 'project',
+          sessionId,
+          path
+        })
+        const published = sessionId === 'published-session'
+        expect(!!resource.sceneFilmPlayer).toBe(published)
+        for (const isolatedDesktopOrigin of [true, false]) {
+          const handle = createManagedPreviewProtocolHandler(resources, undefined, {
+            isolatedDesktopOrigin
+          })
+          const response = await handle(new Request(resource.url))
+          expect(await response.text()).toBe('<title>Scene film</title>')
+          expect(response.headers.get(scenePreviewHeader)).toBe(
+            published && !isolatedDesktopOrigin ? '1' : null
+          )
+          const policy = response.headers.get('content-security-policy')
+          if (published)
+            expect(policy).toBe(
+              isolatedDesktopOrigin
+                ? scenePlayerPolicy
+                : scenePlayerPolicy + '; sandbox allow-scripts'
+            )
+          else expect(policy).toContain("connect-src 'none'")
+        }
+      }
+    } finally {
+      resources.releaseOwner(1)
+      await rm(directory, { recursive: true, force: true })
+    }
   })
 
   it('streams the capability URL with constrained HTML response headers', async () => {

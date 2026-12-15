@@ -2,7 +2,7 @@ import { createHash, randomUUID } from 'node:crypto'
 import { mkdtemp, mkdir, readFile, writeFile, rename, rm, symlink, lstat } from 'node:fs/promises'
 import { basename, join } from 'node:path'
 import { tmpdir } from 'node:os'
-import { afterEach, expect, it } from 'vitest'
+import { afterEach, expect, it, vi } from 'vitest'
 import { pruneStoredResearchFilms } from './stored-presentation'
 import { ManagedPreviewResources } from '../managed-preview-resources'
 import { createResearchFilmLifecycle, type ResearchFilmLifecycle } from './lifecycle'
@@ -15,6 +15,15 @@ const fixture = async (): Promise<{ root: string; owner: ResearchFilmLifecycle }
   const root = await mkdtemp(join(tmpdir(), 'film-lifecycle-'))
   roots.push(root)
   return { root, owner: createResearchFilmLifecycle({ dataRoot: () => root }) }
+}
+// Startup reconciliation only considers receipts written before this process started.
+const restartAfterFixtureWrites = (root: string): ResearchFilmLifecycle => {
+  vi.spyOn(Date, 'now').mockReturnValueOnce(Date.now() + 60_000)
+  try {
+    return createResearchFilmLifecycle({ dataRoot: () => root })
+  } finally {
+    vi.mocked(Date.now).mockRestore()
+  }
 }
 const presentation = async (
   root: string,
@@ -98,8 +107,7 @@ it('reclaims only marked orphan pending jobs during startup reconciliation', asy
   // Keep an older receipt distinct from the pending attempt.
   const oldFilm = JSON.stringify({ id: randomUUID(), title: 'Private', duration: 1 })
   await writeFile(orphan.latest, oldFilm)
-  await new Promise((resolve) => setTimeout(resolve, 2))
-  const owner = createResearchFilmLifecycle({ dataRoot: () => root })
+  const owner = restartAfterFixtureWrites(root)
   const plans = await owner.planSessionReconciliation(['archived'])
   expect(plans.map(({ sessionId }) => sessionId)).toEqual(['gone'])
   await plans[0].apply()
@@ -118,8 +126,7 @@ it('reconciles replay checkpoints only when the pointer and owner agree on the m
   const mismatch = await pending(root, 'mismatch', true, 'operation-replay')
   const pointer = JSON.parse(await readFile(mismatch.pointer, 'utf8'))
   await writeFile(mismatch.pointer, JSON.stringify({ ...pointer, mode: 'research-explanation' }))
-  await new Promise((resolve) => setTimeout(resolve, 2))
-  const owner = createResearchFilmLifecycle({ dataRoot: () => root })
+  const owner = restartAfterFixtureWrites(root)
   const plans = await owner.planSessionReconciliation([])
   expect(plans.map(({ sessionId }) => sessionId)).toEqual(['gone'])
   await plans[0].apply()
@@ -136,8 +143,7 @@ it('continues orphan cleanup when a published index is oversized', async () => {
   const latest = join(orphan.base, 'latest.json')
   const oversized = 'x'.repeat(4097)
   await writeFile(latest, oversized)
-  await new Promise((resolve) => setTimeout(resolve, 2))
-  const owner = createResearchFilmLifecycle({ dataRoot: () => root })
+  const owner = restartAfterFixtureWrites(root)
   const plans = await owner.planSessionReconciliation(['live'])
   expect(plans.map(({ sessionId }) => sessionId)).toEqual(['gone'])
   await plans[0].apply()
@@ -358,8 +364,7 @@ it.each(['published', 'pending'] as const)(
     const { root } = await fixture()
     const saved =
       kind === 'pending' ? await pending(root, 'gone') : await presentation(root, 'gone')
-    await new Promise((resolve) => setTimeout(resolve, 2))
-    const owner = createResearchFilmLifecycle({ dataRoot: () => root })
+    const owner = restartAfterFixtureWrites(root)
     const plans = await owner.planSessionReconciliation([])
     expect(plans).toHaveLength(1)
     let release!: () => void

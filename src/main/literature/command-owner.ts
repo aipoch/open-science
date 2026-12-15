@@ -1,6 +1,8 @@
-import { literatureFailure } from '@aipoch/literature-discovery'
+import { isResearchSourceError } from '@aipoch/research-sources/errors'
+import { literatureLookupFailure, isTemporaryLookupFailure } from '@aipoch/literature-discovery'
 import type { LiteratureOverviewBatch } from './overview-batch'
 import type { LiteratureOverviewService } from './overview'
+import type { LiteratureSourceSearch } from './source-search'
 import type { LiteratureCitationFormatter } from '@aipoch/literature-citations'
 import type {
   LiteratureBatchJobs,
@@ -12,6 +14,7 @@ import type {
   LiteratureReferenceResolver
 } from '@aipoch/literature-discovery'
 import {
+  LITERATURE_IMPORT_TRASHED_MATCH,
   literatureItemInputSchema,
   type LiteratureItemView
 } from '@aipoch/literature-library/contracts'
@@ -30,7 +33,10 @@ import { withCitationStyleErrors } from './citation-errors'
 import type { JournalAttributes } from './journal-attributes'
 import type { LiteraturePdfImporter } from './pdf-importer'
 import { transactLiterature } from './transact'
-import { ApplicationCommandError } from '../../shared/application-command-contract'
+import {
+  ApplicationCommandError,
+  type LiteratureMetadataLookupFailure
+} from '../../shared/application-command-contract'
 import {
   ZOTERO_BATCH_POLICY_CONFLICT,
   ZOTERO_FILL_TYPE_CONFLICT,
@@ -42,6 +48,8 @@ import {
 } from '../../shared/literature-collector'
 
 type LiteratureCommandServices = Readonly<{
+  literatureSourceSearch: Pick<LiteratureSourceSearch, 'run'>
+  manualLiteratureSourceSearch: Pick<LiteratureSourceSearch, 'run'>
   literatureOverviewBatch: Pick<LiteratureOverviewBatch, 'run'>
   literatureOverview: Pick<LiteratureOverviewService, 'run'>
   journalAttributes: Pick<JournalAttributes, 'run'>
@@ -85,7 +93,21 @@ type LiteratureCommandServices = Readonly<{
   contentRepository: Pick<ContentRepository, 'sweep'>
 }>
 
+const metadataLookupError = (
+  failures: LiteratureMetadataLookupFailure[],
+  message: string
+): ApplicationCommandError =>
+  new ApplicationCommandError(
+    failures.some(isTemporaryLookupFailure)
+      ? 'literature-metadata-temporarily-unavailable'
+      : 'literature-metadata-lookup-failed',
+    message,
+    { failures }
+  )
+
 export const createLiteratureCommandOwner = ({
+  literatureSourceSearch,
+  manualLiteratureSourceSearch,
   literatureOverview,
   literatureOverviewBatch,
   journalAttributes,
@@ -106,6 +128,33 @@ export const createLiteratureCommandOwner = ({
   literatureCollector,
   contentRepository
 }: LiteratureCommandServices): LiteratureCommandOwner => ({
+  searchSource: async (request, signal, access) => {
+    try {
+      const search = access === 'manual' ? manualLiteratureSourceSearch : literatureSourceSearch
+      return await search.run(request, signal)
+    } catch (error) {
+      signal?.throwIfAborted()
+      if (error instanceof Error && 'category' in error) {
+        switch (error.category) {
+          case 'connector_disabled':
+            throw new ApplicationCommandError(
+              'command-failed',
+              '[literature-source-search:disabled]'
+            )
+          case 'connector_policy_blocked':
+          case 'approval_unavailable':
+          case 'user_denied':
+            throw new ApplicationCommandError('command-failed', '[literature-source-search:denied]')
+        }
+      }
+      if (isResearchSourceError(error) && error.code === 'rate_limited')
+        throw new ApplicationCommandError(
+          'command-failed',
+          '[literature-source-search:rate-limited]'
+        )
+      throw error
+    }
+  },
   collect: async (request, signal) => {
     try {
       return await literatureCollector.run(request, signal)
@@ -142,17 +191,33 @@ export const createLiteratureCommandOwner = ({
       : input.startsWith('10.')
         ? `doi:${input}`
         : input
+    const failures: LiteratureMetadataLookupFailure[] = []
     try {
-      return (await literatureReferenceResolver.lookup(reference, signal)).item
-    } catch (error) {
+      const result = await literatureReferenceResolver.lookup(reference, signal, (failure) => {
+        failures.push(failure)
+      })
       signal?.throwIfAborted()
-      if (['network', 'timeout', 'rate-limit'].includes(literatureFailure(error, 'search').code)) {
-        throw new ApplicationCommandError(
-          'literature-metadata-temporarily-unavailable',
-          'The metadata provider is temporarily unavailable.'
+      if (!result.item.title.trim()) {
+        const sources = result.sources?.length ? result.sources : [result.source]
+        const missingTitles = sources.map((source): LiteratureMetadataLookupFailure => ({
+          source:
+            source &&
+            ['crossref', 'datacite', 'pubmed', 'europe-pmc', 'arxiv'].includes(source.provider)
+              ? (source.provider as LiteratureMetadataLookupFailure['source'])
+              : 'provider',
+          reason: 'no-title'
+        }))
+        throw metadataLookupError(
+          failures.length ? failures : missingTitles,
+          'The returned metadata has no title.'
         )
       }
-      throw error
+      return result.item
+    } catch (error) {
+      signal?.throwIfAborted()
+      if (error instanceof ApplicationCommandError) throw error
+      const diagnostics = failures.length ? failures : [literatureLookupFailure(error, 'provider')]
+      throw metadataLookupError(diagnostics, 'Reference metadata lookup failed.')
     }
   },
   completeMetadata: (request) => literatureMetadataEnricher.complete(request),
@@ -316,11 +381,13 @@ export const createLiteratureCommandOwner = ({
     return {
       ...parsed,
       entries,
-      imported: await literatureCatalog.importItems(
-        items,
-        request.collectionId,
-        request.duplicatePolicy
-      )
+      imported: await literatureCatalog
+        .importItems(items, request.collectionId, request.duplicatePolicy, request.onTrashedMatch)
+        .catch((error: unknown) => {
+          if (error instanceof Error && error.message === LITERATURE_IMPORT_TRASHED_MATCH)
+            throw new ApplicationCommandError('command-failed', LITERATURE_IMPORT_TRASHED_MATCH)
+          throw error
+        })
     }
   },
   search: (request) => literatureCatalog.search(request),

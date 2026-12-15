@@ -6,7 +6,7 @@ import { ChevronDown, GitBranch, Pencil, Pin } from 'lucide-react'
 import { useTranslation } from 'react-i18next'
 
 import { Button } from '@/components/ui/button'
-import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover'
+import { Popover, PopoverPanel, PopoverTrigger } from '@/components/ui/popover'
 import type { ChatSession } from '@/stores/session-store-contract'
 import { isHiddenControlMessage } from '../../../../shared/session-persistence'
 
@@ -61,12 +61,13 @@ const SessionInfoPopover = ({
           <ChevronDown className="size-3.5 text-muted-foreground" aria-hidden="true" />
         </Button>
       </PopoverTrigger>
-      <PopoverContent
+      <PopoverPanel
+        layout="custom"
         align="start"
         sideOffset={8}
         collisionPadding={12}
         aria-labelledby={headingId}
-        className="w-[min(360px,calc(100vw-1.5rem))] max-h-[var(--radix-popover-content-available-height)] overflow-y-auto rounded-xl border border-border bg-popover p-0 text-sm text-popover-foreground shadow-menu"
+        className="w-[min(360px,calc(100vw-1.5rem))] max-h-[var(--radix-popover-content-available-height)] overflow-y-auto p-0 text-sm"
         onCloseAutoFocus={(event) => {
           if (handingOffFocus.current) {
             event.preventDefault()
@@ -211,7 +212,7 @@ const SessionInfoPopover = ({
             {t('Edit session')}
           </Button>
         </div>
-      </PopoverContent>
+      </PopoverPanel>
     </Popover>
   )
 }

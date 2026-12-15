@@ -25,7 +25,11 @@ import type { NotebookNetworkMode } from './notebook-network-settings'
 import type { OptionalProjectIdScope, ProjectIdScope } from './project-scope'
 
 export const NOTEBOOKS_DIR = 'notebooks'
+export const NOTEBOOK_INPUTS_DIR = 'inputs'
+export const MAX_NOTEBOOK_INPUT_FILENAME_BYTES = 255
+export const NOTEBOOK_INPUT_DIGEST_LENGTH = 64
 export const NOTEBOOK_RUN_FILE = 'run.json'
+export const NOTEBOOK_RUN_CONNECTOR_ATTEMPT_LIMIT = 256
 // Execution authorization canonicalizes omitted control/shell deadlines to the same defaults used
 // by the MCP schema and process owner. These are runtime constants, not persisted schema fields.
 export const NOTEBOOK_REPL_DEFAULT_TIMEOUT_MS = 30 * 60 * 1_000 + 15_000
@@ -115,6 +119,11 @@ export type DirectNotebookExecutionStatus = Readonly<{
   status: 'starting' | 'waiting_for_user' | 'failed' | 'unconfirmed'
   interactionId?: string
   code?: 'notebook_review_declined' | 'notebook_execution_admission_failed'
+  reasonCode?: 'notebook_runtime_selection_required'
+  next?: {
+    action: 'list_notebook_runtimes'
+    arguments: { language: NotebookLanguage }
+  }
 }>
 
 export type NotebookBackgroundRunErrorDetail = Readonly<{
@@ -451,6 +460,9 @@ export type NotebookRunRecord = {
   kernelDispatched?: boolean
   // False proves no user source began execution; absent evidence remains conservative.
   executionStarted?: boolean
+  // Distinct connector catalog IDs resolved by the host during this REPL Run, including failures.
+  // Keep arguments, tool results and errors out of this resource evidence.
+  connectorAttempts?: readonly string[]
   // Sticky for the kernel epoch: every later Python run retains the complete loaded-helper set,
   // even when that cell omitted helperModules.
   helperModules?: NotebookHelperModuleEvidence[]
@@ -842,6 +854,8 @@ export type NotebookSessionRequest = OptionalProjectIdScope & {
   // Injected only by the authenticated local RPC bridge after resolving the active turn registry.
   // Renderer IPC strips this field before calling the runtime service.
   registeredInputFiles?: NotebookRunInputFile[]
+  // Trusted prior uploads for file observation; recorded only if a read is confirmed.
+  historicalInputCandidates?: NotebookRunInputFile[]
   // Injected only by the authenticated local RPC bridge for a Specialist-bound session. Renderer
   // IPC strips this field together with executionInvocationId; it is never caller authority.
   registeredHelperSkillIds?: string[]
@@ -954,10 +968,8 @@ export const resolveDataKernelForTab = (
 
 export type ExportNotebookResult =
   | { saved: false }
-  | {
-      saved: true
-      filePath: string
-    }
+  | { saved: true; download?: false; filePath: string }
+  | { saved: true; download: true; file: { name: string; data: string } }
 
 // Targets the data kernel for an export. The renderer passes the active tab's kernel so the
 // resulting .ipynb uses the matching kernelspec and never falls back to "dominant" — that earlier
@@ -966,6 +978,7 @@ export type ExportNotebookResult =
 // most recent data run, or rejects the call when no data run has ever occurred.
 export type ExportNotebookKernelRequest = NotebookSessionRequest & {
   kernel: NotebookKernelKind
+  browserDownload?: boolean
   // Undefined exports the All projection; null selects legacy Runs without Frame attribution.
   agentFrameFilter?: string | null
 }
@@ -974,16 +987,21 @@ export type ExportNotebookKernelRequest = NotebookSessionRequest & {
 // the user picks, with control-plane runs grouped under the data kernel that was active at the time.
 export type ExportNotebookAllRequest = NotebookSessionRequest & {
   agentFrameFilter?: string | null
+  browserDownload?: boolean
 }
 
 export type ExportNotebookAllResult =
   | { saved: false }
   | {
       saved: true
-      // The directory the user picked plus the kernel → file basename map. The renderer uses this to
-      // confirm "saved <count> notebooks to <dir>" in the footer banner.
+      download?: false
       directory: string
       files: Array<{ kernel: 'python' | 'r'; filePath: string }>
+    }
+  | {
+      saved: true
+      download: true
+      files: Array<{ kernel: 'python' | 'r'; name: string; data: string }>
     }
 
 // Starts a streamed code write into a notebook cell.

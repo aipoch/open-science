@@ -1,4 +1,5 @@
 import { classifyFailure } from '../../../../shared/failure/classify'
+import type { TeamTurnBilling } from '../../../../shared/team'
 import {
   ACP_APP_CONTINUATION_FAILED_EVENT_TITLE,
   ACP_ARTIFACT_CLEANUP_FAILED_EVENT_TITLE,
@@ -25,6 +26,7 @@ import {
   type ReconcilePendingArtifactsRequest,
   type ReconcilePendingArtifactsResult
 } from '../../../../shared/artifacts'
+import type { RendererFailureContext } from '../../../../shared/diagnostics'
 import type { ReviewRunNotStartedReason, ReviewRunRequest } from '../../../../shared/reviewer'
 import {
   INTERRUPTED_TURN_ERROR,
@@ -41,6 +43,7 @@ import { useNavigationStore } from '../../stores/navigation-store'
 import { usePreviewWorkbenchStore } from '../../stores/preview-workbench-store'
 import { toPersistedSession, useSessionStore } from '../../stores/session-store'
 import type { ChatSession, ToolActivity } from '../../stores/session-store-contract'
+import { reportHandledRendererFailure } from '../handled-failure-diagnostics'
 import {
   hydratePersistedSessionIfPresent,
   loadPersistedSession,
@@ -94,6 +97,7 @@ type PendingArtifactTurnUsage = {
   turnUsage?: AcpTurnTokenUsage
   turnUsageUnavailable?: true
   modelCallUsage?: readonly AcpModelCallUsage[]
+  teamTurnBilling?: TeamTurnBilling
 }
 
 // The runtime deliberately publishes generated files immediately before its stop event. Providers may
@@ -287,7 +291,8 @@ const attachArtifactEvent = (
     artifacts: event.artifacts,
     turnUsage: turnUsage?.turnUsage,
     turnUsageUnavailable: turnUsage?.turnUsageUnavailable,
-    modelCallUsage: turnUsage?.modelCallUsage
+    modelCallUsage: turnUsage?.modelCallUsage,
+    ...(turnUsage?.teamTurnBilling ? { teamTurnBilling: turnUsage.teamTurnBilling } : {})
   })
 
 const finalizeArtifactEvent = async (
@@ -547,13 +552,14 @@ const delay = (ms: number): Promise<void> => new Promise((resolve) => setTimeout
 // default is off, so a session is auto-reviewed only when the switch was explicitly turned on. Uses
 // the shared assembleReviewRunRequest helper so the auto and manual paths pick the same turn and
 // assemble the same request fields.
-// Fire-and-forget: errors are caught and silently dropped so the main session is never blocked.
+// The main conversation can continue while this task starts or records a failed start.
 const triggerAutoReview = async (
   sessionId: string,
   saveSession: NonNullable<WorkspaceRuntimeEventDependencies['saveSession']>,
   canProject?: () => boolean,
   committedTurnMessageId?: string
 ): Promise<void> => {
+  let failureContext: RendererFailureContext = 'reviewer-auto-start'
   try {
     if (autoReviewsSuppressedForQuit || canProject?.() === false) return
 
@@ -595,7 +601,9 @@ const triggerAutoReview = async (
     // intentionally cadence-limited, so a fixed debounce can still expose the previous message graph.
     // This runs inside the fire-and-forget auto-review task: the main turn remains settled while only
     // Reviewer waits for this Session's terminal Message and stop metadata to become readable.
+    failureContext = 'reviewer-auto-save'
     await saveSession(toPersistedSession(session, useSessionStore.getState().streamingMessages))
+    failureContext = 'reviewer-auto-start'
 
     // Retry a started:false a bounded number of times, but ONLY for reasons a persistence race can
     // produce (the session may not be flushed to disk yet). Every other reason is terminal for the auto
@@ -610,12 +618,29 @@ const triggerAutoReview = async (
     for (let attempt = 0; attempt < AUTO_REVIEW_START_ATTEMPTS; attempt++) {
       if (autoReviewsSuppressedForQuit || canProject?.() === false) return
       const result = await window.api.reviewer.run({ ...request, origin: 'auto' })
-      if (result?.started !== false) return
-      if (!result.reason || !RETRYABLE_START_FAILURE_REASONS.has(result.reason)) return
-      if (attempt < AUTO_REVIEW_START_ATTEMPTS - 1) await delay(AUTO_REVIEW_RETRY_DELAY_MS)
+      const reason = result?.reason
+      if (
+        result?.started !== false ||
+        reason === 'already-in-flight' ||
+        reason === 'already-reviewed'
+      )
+        return
+      if (
+        !reason ||
+        !RETRYABLE_START_FAILURE_REASONS.has(reason) ||
+        attempt === AUTO_REVIEW_START_ATTEMPTS - 1
+      ) {
+        reportHandledRendererFailure(
+          'Automatic review did not start',
+          new Error(reason ?? 'No start reason was reported.'),
+          failureContext
+        )
+        return
+      }
+      await delay(AUTO_REVIEW_RETRY_DELAY_MS)
     }
-  } catch {
-    // Reviewer errors must never surface to the main session.
+  } catch (error) {
+    reportHandledRendererFailure('Automatic review could not start', error, failureContext)
   }
 }
 
@@ -903,7 +928,8 @@ const applyWorkspaceRuntimeEvent = async (
         terminalPromptMessageId,
         contextWindowSample,
         event.turnUsage,
-        event.modelCallUsage
+        event.modelCallUsage,
+        ...(event.teamTurnBilling ? ([event.teamTurnBilling] as const) : [])
       )
       return true
     }
@@ -931,7 +957,8 @@ const applyWorkspaceRuntimeEvent = async (
       event.turnUsage,
       terminalPromptMessageId,
       contextWindowSample,
-      event.modelCallUsage
+      event.modelCallUsage,
+      ...(event.teamTurnBilling ? ([event.teamTurnBilling] as const) : [])
     )
 
     const terminalSession = useSessionStore
@@ -975,7 +1002,8 @@ const applyWorkspaceRuntimeEvent = async (
         ...(event.turnUsage
           ? { turnUsage: event.turnUsage }
           : { turnUsageUnavailable: true as const }),
-        modelCallUsage: event.modelCallUsage
+        modelCallUsage: event.modelCallUsage,
+        ...(event.teamTurnBilling ? { teamTurnBilling: event.teamTurnBilling } : {})
       })
       if (pendingByPrompt.size > MAX_PENDING_ARTIFACT_TURNS_PER_SESSION) {
         const oldestPromptMessageId = pendingByPrompt.keys().next().value
@@ -1196,14 +1224,16 @@ const applyWorkspaceRuntimeEvent = async (
         event.promptMessageId ?? activeSession?.activeRun?.promptMessageId,
         getTerminalContextWindowSample(event),
         event.turnUsage,
-        event.modelCallUsage
+        event.modelCallUsage,
+        ...(event.teamTurnBilling ? ([event.teamTurnBilling] as const) : [])
       )
     } else {
       // Preserve the runtime's classification, including overflow failures that could not recover.
       store.failRun(event.sessionId, errorText, {
         failure: event.failure,
         promptMessageId: event.promptMessageId ?? activeSession?.activeRun?.promptMessageId,
-        contextWindowSample: getTerminalContextWindowSample(event)
+        contextWindowSample: getTerminalContextWindowSample(event),
+        ...(event.teamTurnBilling ? { teamTurnBilling: event.teamTurnBilling } : {})
       })
     }
     const failedSession = useSessionStore
@@ -1221,7 +1251,9 @@ const applyWorkspaceRuntimeEvent = async (
     event.title === ACP_ARTIFACT_CLEANUP_FAILED_EVENT_TITLE &&
     event.sessionId
   ) {
-    reportWorkspaceOperationError(event.sessionId, getEventErrorText(event))
+    reportWorkspaceOperationError(event.sessionId, getEventErrorText(event), {
+      failure: event.failure?.reason === 'environment/notebook-stop' ? event.failure : undefined
+    })
     return true
   }
 

@@ -5,7 +5,9 @@ import {
 } from './desktop-runtime-recovery'
 
 import {
+  acpSessionAdmissionIpcResult,
   ApplicationCommandError,
+  CODEX_SESSION_PROVIDER_MISMATCH,
   toApplicationCommandErrorEnvelope,
   unwrapApplicationCommandOutcome
 } from './application-command-contract'
@@ -132,4 +134,69 @@ it.each([
   )
   expect(wire.error).toEqual({ code, message: 'Settings could not be loaded.' })
   expect(() => unwrapApplicationCommandOutcome(wire)).toThrow(expect.objectContaining({ code }))
+})
+
+it('carries a bounded Codex mismatch through the ACP admission envelope', async () => {
+  const parameters = {
+    savedProvider: 'openai',
+    currentProvider: 'open-science-chatgpt-https',
+    recoverableTransport: 'auto' as const
+  }
+  const result = await acpSessionAdmissionIpcResult(async () => {
+    throw new ApplicationCommandError(CODEX_SESSION_PROVIDER_MISMATCH, 'Codex mismatch', parameters)
+  })
+
+  expect(() => unwrapApplicationCommandOutcome(JSON.parse(JSON.stringify(result)))).toThrow(
+    expect.objectContaining({ code: CODEX_SESSION_PROVIDER_MISMATCH, parameters })
+  )
+})
+
+it.each([
+  undefined,
+  { savedProvider: 'openai', currentProvider: 'openai' },
+  { savedProvider: 'openai', currentProvider: 'https://private.invalid' },
+  { savedProvider: 'openai', currentProvider: 'other', recoverableTransport: 'tcp' },
+  { savedProvider: 'openai', currentProvider: 'other', privatePath: '/tmp/private' }
+])('rejects a malformed Codex mismatch envelope: %j', (parameters) => {
+  expect(() =>
+    unwrapApplicationCommandOutcome({
+      ok: false,
+      error: { code: CODEX_SESSION_PROVIDER_MISMATCH, message: 'Codex mismatch', parameters }
+    })
+  ).toThrow(expect.objectContaining({ code: 'invalid-command-result' }))
+})
+
+it.each([
+  'literature-metadata-temporarily-unavailable',
+  'literature-metadata-lookup-failed'
+] as const)('round-trips controlled lookup failures for %s without diagnostic payloads', (code) => {
+  const parameters = {
+    failures: [{ source: 'europe-pmc', reason: 'service-unavailable' }]
+  } as const
+  const error = new ApplicationCommandError(code, 'Reference metadata lookup failed.', parameters)
+  const envelope = toApplicationCommandErrorEnvelope(error)
+  expect(envelope).toEqual({ code, message: error.message, parameters })
+  expect(() =>
+    unwrapApplicationCommandOutcome(JSON.parse(JSON.stringify({ ok: false, error: envelope })))
+  ).toThrow(expect.objectContaining({ code, parameters }))
+})
+
+it.each([
+  { failures: [] },
+  { failures: [{ source: 'crossref', reason: 'network', privateUrl: 'secret' }] },
+  { failures: [{ source: 'unknown-provider', reason: 'network' }] },
+  { failures: [{ source: 'pubmed', reason: 'private stack trace' }] },
+  { failures: Array.from({ length: 4 }, () => ({ source: 'crossref', reason: 'not-found' })) },
+  { failures: [{ source: 'arxiv', reason: 'unknown' }], privatePath: '/private' }
+])('rejects uncontrolled lookup error parameters: %j', (parameters) => {
+  expect(() =>
+    unwrapApplicationCommandOutcome({
+      ok: false,
+      error: {
+        code: 'literature-metadata-lookup-failed',
+        message: 'Lookup failed.',
+        parameters
+      }
+    })
+  ).toThrow(expect.objectContaining({ code: 'invalid-command-result' }))
 })

@@ -10,6 +10,7 @@ import type {
   AcpPermissionResponse,
   ElicitationResponse,
   AcpPromptRequest,
+  AcpResetSessionContextRequest,
   AcpSteerFollowUpRequest,
   AcpSteerFollowUpResult,
   AcpResumeSessionRequest,
@@ -34,7 +35,8 @@ import {
 import {
   canAccessSessionPlan,
   canRelayTaskInteraction,
-  canSatisfyHumanApproval
+  canSatisfyHumanApproval,
+  requireDesktopCaller
 } from '../caller-context'
 import { withNotebookUserOperation } from '../notebook/execution-intent'
 import { z } from 'zod'
@@ -176,6 +178,17 @@ const acpResponseCommandContracts = Object.freeze({
 })
 
 const acpCommands = Object.freeze({
+  setForegroundSessions: defineApplicationCommand<
+    'acp:set-foreground-sessions',
+    readonly [sessionIds: string[]],
+    void
+  >(
+    'acp:set-foreground-sessions',
+    defineApplicationCommandContract(
+      validationCodec(z.tuple([z.array(z.string().min(1).max(512)).max(2)])),
+      validationCodec(z.void())
+    )
+  ),
   getState: defineApplicationCommand<'acp:get-state', readonly [], AcpStateSnapshot>(
     'acp:get-state'
   ),
@@ -204,7 +217,7 @@ const acpCommands = Object.freeze({
   >('acp:continue-interrupted-turn'),
   resetSessionContext: defineApplicationCommand<
     'acp:reset-session-context',
-    readonly [request: AcpResumeSessionRequest],
+    readonly [request: AcpResetSessionContextRequest],
     AcpCreateSessionResponse
   >('acp:reset-session-context'),
   compactSession: defineApplicationCommand<
@@ -281,6 +294,7 @@ const acpCommands = Object.freeze({
 
 const acpApplicationCommands = defineApplicationCommandGroup('acp', [
   acpCommands.getState,
+  acpCommands.setForegroundSessions,
   acpCommands.connect,
   acpCommands.disconnect,
   acpCommands.createSession,
@@ -305,11 +319,11 @@ const acpApplicationCommands = defineApplicationCommandGroup('acp', [
 
 type AcpApplicationCommandRuntime = Pick<
   AcpRuntimeCoordinator,
+  | 'setForegroundSessions'
   | 'getSnapshot'
   | 'getState'
   | 'connect'
   | 'disconnect'
-  | 'resetSessionContext'
   | 'compactSession'
   | 'cancelPrompt'
   | 'steerFollowUp'
@@ -361,6 +375,10 @@ const registerAcpCommands = (
   const scope = registrar.createScope()
   try {
     scope.registerGroup(acpApplicationCommands, {
+      'acp:set-foreground-sessions': ({ callerContext, callerLease, args }) => {
+        requireDesktopCaller(callerContext)
+        dependencies.runtime.setForegroundSessions(callerLease.signal, args[0])
+      },
       'acp:get-state': () => dependencies.runtime.getSnapshot(),
       'acp:connect': (invocation) => stateCommand(dependencies.runtime.connect(invocation.args[0])),
       'acp:disconnect': () => stateCommand(dependencies.runtime.disconnect()),
@@ -380,7 +398,20 @@ const registerAcpCommands = (
         if (!canSatisfyHumanApproval(invocation.callerContext)) {
           throw new Error('Only a current human caller can continue an interrupted turn.')
         }
-        return stateCommand(dependencies.workflows.continueInterruptedTurn(invocation.args[0]))
+        return stateCommand(
+          dependencies.workflows.continueInterruptedTurn(
+            withNotebookUserOperation(invocation.args[0], {
+              assertCurrent: () => {
+                if (
+                  !canSatisfyHumanApproval(invocation.callerContext) ||
+                  invocation.callerLease.signal.aborted ||
+                  !invocation.callerLease.isCurrent()
+                )
+                  throw new Error('Notebook user operation expired.')
+              }
+            })
+          )
+        )
       },
       'acp:reset-session-context': (invocation) =>
         preserveSessionSizeLimitCode(() =>
@@ -389,11 +420,11 @@ const registerAcpCommands = (
               ? dependencies.archiveAvailability.withSessionAvailableById(
                   invocation.args[0].sessionId,
                   (projectId) =>
-                    dependencies.runtime.resetSessionContext(
+                    dependencies.workflows.resetSessionContext(
                       bindResumeRequestToProject(invocation.args[0], projectId)
                     )
                 )
-              : dependencies.runtime.resetSessionContext(invocation.args[0])
+              : dependencies.workflows.resetSessionContext(invocation.args[0])
           )
         ),
       'acp:compact-session': (invocation) =>

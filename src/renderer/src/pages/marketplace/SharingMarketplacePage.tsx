@@ -1,3 +1,8 @@
+import {
+  TeamSkillProvider,
+  TeamSkillShareButton,
+  TeamSkillUpdateBadge
+} from '../settings/team-skills/TeamSkillProvider'
 import { ConnectorsNavIcon } from '../settings/connector-icons'
 import { ResourceDetailActions, ResourceDetailActionsProvider } from './ResourceDetailLayout'
 import { SkillUsageAgents } from '../settings/SkillUsageAgents'
@@ -42,7 +47,11 @@ import { TooltipProvider } from '@/components/ui/tooltip'
 import { Button } from '@/components/ui/button'
 import { ConfirmActionDialog } from '@/components/ui/confirm-action-dialog'
 import { cn } from '@/lib/utils'
-import { useNavigationStore, type ResourceCenterResource } from '@/stores/navigation-store'
+import {
+  useNavigationStore,
+  type ResourceCenterIntent,
+  type ResourceCenterResource
+} from '@/stores/navigation-store'
 import { useMarketplaceStore } from '@/stores/marketplace-store'
 import { useSpecialistStore } from '@/stores/specialist-store'
 import { useProjectStore } from '@/stores/project-store'
@@ -134,6 +143,22 @@ const RetainedResourceCatalogs = ({
   )
 }
 
+function ResourceCenterContexts({
+  navigation,
+  skillsActive,
+  children
+}: {
+  navigation: ReactNode
+  skillsActive: boolean
+  children: ReactNode
+}): React.JSX.Element {
+  return (
+    <ResourceNavigationProvider navigation={navigation}>
+      <TeamSkillProvider active={skillsActive}>{children}</TeamSkillProvider>
+    </ResourceNavigationProvider>
+  )
+}
+
 type ResourceDetail =
   | { resource: 'connectors'; view: Extract<ConnectorsView, { kind: 'detail' }> }
   | { resource: 'skills'; view: Extract<SkillsView, { kind: 'detail' | 'marketplace-detail' }> }
@@ -144,17 +169,18 @@ type ResourceDetail =
 
 export const SharingMarketplacePage = ({
   embedded = false,
-  skillDetailRequest,
+  resourceDetailRequest,
   previewScope
 }: {
   embedded?: boolean
-  skillDetailRequest?: { skillId: string }
+  resourceDetailRequest?: ResourceCenterIntent
   previewScope?: string
 }): React.JSX.Element => {
   const { t } = useTranslation()
   const returnToProject = useNavigationStore((state) => state.returnToProject)
   const resourceCenterIntent = useNavigationStore((state) => state.resourceCenterIntent)
-  const initialIntent = embedded ? undefined : resourceCenterIntent
+  const intent = embedded ? resourceDetailRequest : resourceCenterIntent
+  const initialIntent = intent
   const [settingsOrigin, setSettingsOrigin] = useState(initialIntent?.settingsOrigin)
   const appliedIntent = useRef(initialIntent)
   const clearResourceCenterIntent = useNavigationStore((state) => state.clearResourceCenterIntent)
@@ -173,7 +199,7 @@ export const SharingMarketplacePage = ({
   // Returning from the full case library restores the project panel that handed off its list.
   const [activeResource, setActiveResource] = useState<ResourceCenterResource>(() => {
     const list = useNavigationStore.getState().marketplaceListContext
-    return embedded && !skillDetailRequest && list && list.projectId === activeProjectId
+    return embedded && !initialIntent && list && list.projectId === activeProjectId
       ? 'marketplace'
       : (initialIntent?.resource ?? 'skills')
   })
@@ -332,23 +358,10 @@ export const SharingMarketplacePage = ({
     )
   }, [previewScope, editorBusy, leaveState, promptToLeave])
 
-  const appliedSkillRequest = useRef<typeof skillDetailRequest>(undefined)
-  useEffect(() => {
-    if (!embedded || !skillDetailRequest || appliedSkillRequest.current === skillDetailRequest)
-      return
-    appliedSkillRequest.current = skillDetailRequest
-    requestLeave(() => {
-      setActiveResource('skills')
-      setVisitedResources((current) => new Set([...current, 'skills']))
-      setDetail({ resource: 'skills', view: { kind: 'detail', id: skillDetailRequest.skillId } })
-    })
-  }, [embedded, skillDetailRequest, requestLeave])
-
   const toggleLabel = collapsed ? t('Expand sidebar panel') : t('Collapse sidebar panel')
 
   useEffect(() => {
-    if (embedded || !resourceCenterIntent) return
-    const intent = resourceCenterIntent
+    if (!intent) return
     if (appliedIntent.current !== intent) {
       appliedIntent.current = intent
       requestLeave(() => {
@@ -379,8 +392,8 @@ export const SharingMarketplacePage = ({
         }
       })
     }
-    clearResourceCenterIntent()
-  }, [clearResourceCenterIntent, resourceCenterIntent, embedded, requestLeave])
+    if (!embedded) clearResourceCenterIntent()
+  }, [clearResourceCenterIntent, intent, embedded, requestLeave])
 
   const commitResourceSelection = (resource: ResourceCenterResource): void => {
     setActiveResource(resource)
@@ -710,6 +723,7 @@ export const SharingMarketplacePage = ({
             ) : undefined
           }
         >
+          {previewSkill ? <TeamSkillShareButton id={previewSkill.id} /> : null}
           {canEditPreview ? <Button onClick={editPreview}>{t('Edit')}</Button> : null}
         </ResourceDetailActions>
       )}
@@ -724,7 +738,7 @@ export const SharingMarketplacePage = ({
   // Resource center keeps discovery and installed-resource lifecycle actions in one surface. The
   // existing panels remain the owners of their stores, IPC mutations, and detail flows.
   return (
-    <ResourceNavigationProvider navigation={resourceNavigation}>
+    <ResourceCenterContexts navigation={resourceNavigation} skillsActive>
       <div
         className={cn(
           'isolate flex min-h-0 overflow-hidden bg-bg-10 text-text-000',
@@ -809,6 +823,7 @@ export const SharingMarketplacePage = ({
                       >
                         <Icon className="size-4 shrink-0" aria-hidden="true" />
                         {!collapsed && <span className="hidden truncate sm:inline">{label}</span>}
+                        {id === 'skills' ? <TeamSkillUpdateBadge compact={collapsed} /> : null}
                       </button>
                     </li>
                   )
@@ -1117,6 +1132,6 @@ export const SharingMarketplacePage = ({
           loading={leaveState?.busy === true}
         />
       </div>
-    </ResourceNavigationProvider>
+    </ResourceCenterContexts>
   )
 }

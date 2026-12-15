@@ -1,3 +1,6 @@
+/** macOS only. Atomically clones a regular file into an unoccupied destination. */
+export function cloneRegularFile(source: string, destination: string): Promise<void>
+
 export function publishNoReplace(
   rootPath: string,
   relativeParentPath: string,
@@ -17,6 +20,13 @@ export type DirectoryLease = { readonly __directoryLease: unique symbol }
 
 export function openDirectoryLease(path: string, dev: bigint, ino: bigint): DirectoryLease
 export function closeDirectoryLease(lease: DirectoryLease): void
+
+/** POSIX only. Retains the bound root and unlinks its contents relative to directory descriptors. */
+export function clearDirectoryContents(
+  path: string,
+  dev: bigint,
+  ino: bigint
+): Promise<{ removedBytes: number; retainedEntries: number }>
 
 export function removeAnchoredFile(
   rootPath: string,

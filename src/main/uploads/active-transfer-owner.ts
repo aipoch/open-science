@@ -1,8 +1,14 @@
+import { recordPackageAttachmentTransfer } from './package-attachment-pending'
 import { constants, createReadStream } from 'node:fs'
 import { mkdir, open, rm, type FileHandle } from 'node:fs/promises'
 import { join } from 'node:path'
 import { randomUUID } from 'node:crypto'
 
+import {
+  PACKAGE_HTML_INTRODUCTION_FILENAME,
+  packageAttachmentKey,
+  safePackageAttachmentName
+} from '../../shared/package-attachment'
 import {
   MAX_UPLOAD_CHUNK_BYTES,
   MAX_UPLOAD_FILE_BYTES,
@@ -24,6 +30,13 @@ import {
   moveToUniqueUploadFile,
   toSafeUploadFilename
 } from './storage-helpers'
+
+function uploadName(transferId: string, name: string): string {
+  if (!transferId.startsWith('pkg-')) return name.trim() || 'upload'
+  if (packageAttachmentKey(safePackageAttachmentName(name)) === PACKAGE_HTML_INTRODUCTION_FILENAME)
+    throw new Error('HTML introductions must be submitted as text.')
+  return name || 'upload'
+}
 
 type ActiveTransferOwnerOptions = {
   maxFileBytes?: number
@@ -67,7 +80,7 @@ class ActiveTransferOwner {
   // synthetic File objects). Chunks are appended through appendTransfer and committed by finish.
   async beginTransfer(request: BeginUploadTransferRequest): Promise<UploadTransferStatus> {
     const transferId = assertSafePathSegment(request.transferId)
-    const name = request.name.trim() || 'upload'
+    const name = uploadName(transferId, request.name)
     const maxFileBytes = this.options.maxFileBytes ?? MAX_UPLOAD_FILE_BYTES
 
     if (!Number.isSafeInteger(request.size) || request.size < 0) {
@@ -165,11 +178,14 @@ class ActiveTransferOwner {
       if (transfer.cancelled) throw new Error(`Upload cancelled: ${transfer.name}`)
       return this.toTransferStatus(transfer)
     } finally {
-      transfer.writing = false
-      await file?.close()
-      if (transfer.cancelled) {
-        this.activeTransfers.delete(transfer.transferId)
-        await rm(transfer.stagingPath, { force: true })
+      try {
+        await file?.close()
+      } finally {
+        transfer.writing = false
+        if (transfer.cancelled) {
+          this.activeTransfers.delete(transfer.transferId)
+          await rm(transfer.stagingPath, { force: true })
+        }
       }
     }
   }
@@ -202,14 +218,17 @@ class ActiveTransferOwner {
     )
     this.activeTransfers.delete(transfer.transferId)
 
-    return createUploadedAttachment({
-      id: randomUUID(),
-      sessionId: PENDING_UPLOAD_SESSION_ID,
-      filename,
-      originalName: transfer.name,
-      filePath,
-      mimeType: transfer.mimeType
-    })
+    return recordPackageAttachmentTransfer(
+      transfer.transferId,
+      await createUploadedAttachment({
+        id: randomUUID(),
+        sessionId: PENDING_UPLOAD_SESSION_ID,
+        filename,
+        originalName: transfer.name,
+        filePath,
+        mimeType: transfer.mimeType
+      })
+    )
   }
 
   // Cancellation is idempotent so renderer cleanup can safely race a failed transfer.
@@ -238,7 +257,7 @@ class ActiveTransferOwner {
     onProgress?: (progress: UploadTransferProgress) => void
   ): Promise<UploadedAttachment> {
     const transferId = assertSafePathSegment(request.transferId)
-    const originalName = request.name.trim() || 'upload'
+    const originalName = uploadName(transferId, request.name)
     const maxFileBytes = this.options.maxFileBytes ?? MAX_UPLOAD_FILE_BYTES
     if (this.activeLocalTransfers.has(transferId) || this.activeTransfers.has(transferId)) {
       throw new Error(`Upload transfer already exists: ${transferId}`)
@@ -347,14 +366,17 @@ class ActiveTransferOwner {
         toSafeUploadFilename(originalName)
       )
 
-      return createUploadedAttachment({
-        id: randomUUID(),
-        sessionId: PENDING_UPLOAD_SESSION_ID,
-        filename,
-        originalName,
-        filePath,
-        mimeType: request.mimeType
-      })
+      return recordPackageAttachmentTransfer(
+        transferId,
+        await createUploadedAttachment({
+          id: randomUUID(),
+          sessionId: PENDING_UPLOAD_SESSION_ID,
+          filename,
+          originalName,
+          filePath,
+          mimeType: request.mimeType
+        })
+      )
     } catch (error) {
       await output?.close().catch(() => undefined)
       await rm(stagingPath, { force: true })

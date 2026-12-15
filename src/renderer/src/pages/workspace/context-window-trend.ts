@@ -5,6 +5,7 @@ import type {
   AcpModelCallUsage
 } from '../../../../shared/acp-usage-contract'
 import type { PersistedRuntimeSegment } from '../../../../shared/conversation-graph'
+import type { TeamTurnBilling } from '../../../../shared/team'
 
 type ContextWindowTrendSession = Pick<ChatSession, 'activities' | 'conversationGraph' | 'messages'>
 
@@ -27,6 +28,7 @@ export type ContextWindowCallPoint = Readonly<{
   promptMessageId?: string
   prompt: string
   call: AcpModelCallUsage
+  teamTurnBilling?: TeamTurnBilling
   runtime?: PersistedRuntimeSegment
   agentName?: string
 }>
@@ -176,6 +178,7 @@ export const selectContextWindowCallPoints = (
         ...(message.responseToMessageId ? { promptMessageId: message.responseToMessageId } : {}),
         prompt,
         call,
+        ...(message.teamTurnBilling ? { teamTurnBilling: message.teamTurnBilling } : {}),
         ...(runtime ? { runtime } : {}),
         ...(agentName ? { agentName } : {})
       })

@@ -1,4 +1,7 @@
 // @vitest-environment jsdom
+import { strFromU8, unzipSync } from 'fflate'
+import { WEB_CALLER_LOCATION_ATTRIBUTE } from '../../../../shared/web-caller-location'
+import { WEB_EVENT_SURFACE_ATTRIBUTE } from '../../../../shared/web-event-connection'
 import { act } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { fireEvent } from '@testing-library/react'
@@ -8,7 +11,7 @@ import { clickRadixMenuItem, openRadixMenu } from './test-utils'
 import { i18next } from '@/i18n'
 import { useProjectStore } from '@/stores/project-store'
 import { useSettingsStore } from '@/stores/settings-store'
-import { useSpecialistStore } from '@/stores/specialist-store'
+import { useSpecialistStore, useSpecialistMarketplaceInstallStore } from '@/stores/specialist-store'
 import { resetMarketplaceStoreForTests, useMarketplaceStore } from '@/stores/marketplace-store'
 import { createInitialTagState, useTagStore } from '@/stores/tag-store'
 import type { SpecialistListItem } from '../../../../shared/specialist'
@@ -107,6 +110,7 @@ const specialistItems: SpecialistListItem[] = [
 
 beforeEach(() => {
   resetMarketplaceStoreForTests()
+  useSpecialistMarketplaceInstallStore.getState().reset()
   window.api = {
     specialist: {
       selectPackage: vi.fn().mockResolvedValue({ cancelled: true }),
@@ -836,6 +840,37 @@ describe('SpecialistsPanel', () => {
     expect(exportContributionTemplate).toHaveBeenCalledOnce()
     expect(document.body.querySelector('[role="dialog"]')).toBeNull()
     expect(document.body.textContent).not.toContain('Download the fixed starter ZIP')
+  })
+
+  it('downloads a local Web contribution template with the host version and portable instructions', async () => {
+    document.documentElement.setAttribute(WEB_EVENT_SURFACE_ATTRIBUTE, 'true')
+    document.documentElement.setAttribute(WEB_CALLER_LOCATION_ATTRIBUTE, 'local')
+    const saveBlobFile = vi.fn().mockResolvedValue({ saved: true })
+    Object.assign(window.api, {
+      update: { getAppInfo: async () => ({ version: '1.4.1' }) },
+      saveBlobFile
+    })
+    try {
+      await act(async () =>
+        root.render(<SpecialistsPanel view={{ kind: 'import' }} onNavigate={vi.fn()} />)
+      )
+      const button = Array.from(document.body.querySelectorAll('button')).find((item) =>
+        item.textContent?.includes('Download template')
+      )
+      await act(async () => button?.click())
+      await vi.waitFor(() => expect(saveBlobFile).toHaveBeenCalledOnce())
+      const zip = unzipSync(new Uint8Array(saveBlobFile.mock.calls[0][0].data))
+      expect(JSON.parse(strFromU8(zip['manifest.json']))).toMatchObject({
+        exported_with_app_version: '1.4.1',
+        schema_version: 1
+      })
+      expect(JSON.parse(strFromU8(zip['specialist.json'])).name).toBe('')
+      expect(zip['README.txt'].byteLength).toBeGreaterThan(0)
+    } finally {
+      document.documentElement.removeAttribute(WEB_EVENT_SURFACE_ATTRIBUTE)
+      document.documentElement.removeAttribute(WEB_CALLER_LOCATION_ATTRIBUTE)
+      vi.unstubAllGlobals()
+    }
   })
 
   it('quietly restores the Import ZIP entry when the native save dialog is cancelled', async () => {
@@ -2191,13 +2226,26 @@ describe('SpecialistsPanel', () => {
       version: '1.0.0',
       installedVersion: '1.0.0'
     }
-    const catalog = { sources: [], failures: [], specialists: [listing] }
-    const previewDelete = vi.fn().mockResolvedValue({
+    const downloading = { ...listing, id: 'downloading', installedVersion: undefined }
+    const catalog = { sources: [], failures: [], specialists: [listing, downloading] }
+    useSpecialistMarketplaceInstallStore
+      .getState()
+      .setOperation('marketplace-release:official:downloading:1.0.0', 'download')
+    const preview = {
       specialistId: managed.id,
       specialistName: managed.name,
       expectedRevision: 7,
       skills: []
-    })
+    }
+    let resolvePreview!: (value: typeof preview) => void
+    const previewDelete = vi
+      .fn()
+      .mockReturnValueOnce(
+        new Promise((resolve) => {
+          resolvePreview = resolve
+        })
+      )
+      .mockResolvedValue(preview)
     const remove = vi.fn().mockResolvedValue({ status: 'deleted' })
     Object.assign(window.api.specialist, {
       listMarketplace: vi.fn().mockResolvedValue(catalog),
@@ -2212,23 +2260,18 @@ describe('SpecialistsPanel', () => {
     )
     const action = container.querySelector<HTMLButtonElement>('.skill-marketplace-install-action')!
     expect(action.disabled).toBe(false)
-    const pointer = async (type: 'pointerover' | 'pointerout'): Promise<void> => {
-      const event = new MouseEvent(type, { bubbles: true })
-      Object.defineProperty(event, 'pointerType', { value: 'mouse' })
-      await act(async () => action.dispatchEvent(event))
-    }
-    await pointer('pointerover')
-    expect(action.textContent).toBe('Uninstall')
-    await pointer('pointerout')
     expect(action.textContent).toBe('Installed')
-    await pointer('pointerover')
-    await act(async () => fireEvent.keyDown(action, { key: 'Escape' }))
-    expect(action.textContent).toBe('Installed')
-    await pointer('pointerover')
-    expect(action.textContent).toBe('Uninstall')
+    // Opening the confirmation must not depend on a prior hover or first arming click.
     await act(async () => action.click())
     expect(previewDelete).toHaveBeenCalledWith({ id: managed.id })
     expect(remove).not.toHaveBeenCalled()
+    expect(action.disabled).toBe(true)
+    const activeDownload = container.querySelectorAll<HTMLButtonElement>(
+      '.skill-marketplace-install-action'
+    )[1]
+    expect(activeDownload.disabled).toBe(false)
+    expect(activeDownload.textContent).toBe('Installing…')
+    await act(async () => resolvePreview(preview))
     expect(document.querySelector('[role="alertdialog"]')?.textContent).toContain(
       'Uninstall “RNA Reviewer”?'
     )
@@ -2238,7 +2281,6 @@ describe('SpecialistsPanel', () => {
       )!
     await act(async () => dialogButton('Cancel').click())
     expect(remove).not.toHaveBeenCalled()
-    await pointer('pointerover')
     await act(async () => action.click())
     vi.mocked(window.api.specialist.listMarketplace).mockResolvedValue({
       ...catalog,

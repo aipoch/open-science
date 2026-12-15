@@ -1,6 +1,19 @@
 import { randomUUID } from 'node:crypto'
 import { constants } from 'node:fs'
-import { chmod, copyFile, link, mkdtemp, rename, rm, stat } from 'node:fs/promises'
+import {
+  chmod,
+  copyFile,
+  link,
+  lstat,
+  mkdtemp,
+  opendir,
+  readdir,
+  rename,
+  rm,
+  rmdir,
+  stat,
+  unlink
+} from 'node:fs/promises'
 import { basename, dirname, join } from 'node:path'
 
 import { defaultFileDurability, type FileDurability } from '@aipoch/durable-files'
@@ -79,6 +92,61 @@ const publishExclusive = async (
   }
 }
 
+const savePrefix = '.open-science-save-'
+const ownedSaveName = /^\.open-science-save-([1-9]\d{0,9})-[A-Za-z0-9]{6}$/
+
+// Only ESRCH proves the owner is gone; EPERM or any other answer keeps the directory.
+const isOwnerDead = (pid: number): boolean => {
+  if (pid === process.pid || pid > 0x7fff_ffff) return false
+  try {
+    process.kill(pid, 0)
+    return false
+  } catch (error) {
+    return (error as NodeJS.ErrnoException).code === 'ESRCH'
+  }
+}
+
+// A crashed save leaves `.open-science-save-<pid>-XXXXXX` beside the destination. Only that
+// destination directory is inspected, never any other user directory. Removal is fail-closed:
+// it needs POSIX ownership checks (no other account can rename entries in the parent, so the
+// checked paths cannot be swapped for links), a dead owner PID, our private 0700 directory and
+// at most one regular file inside it. Anything else, including Windows, is left untouched.
+const removeAbandonedSaveDirectories = async (directory: string): Promise<void> => {
+  const uid = process.getuid?.()
+  if (uid === undefined) return
+  try {
+    const parent = await lstat(directory)
+    if (!parent.isDirectory()) return
+    const sharedWritable = (parent.mode & 0o022) !== 0
+    if ((parent.uid !== uid && parent.uid !== 0) || (sharedWritable && !(parent.mode & 0o1000)))
+      return
+    for await (const entry of await opendir(directory)) {
+      if (!entry.name.startsWith(savePrefix)) continue
+      const match = ownedSaveName.exec(entry.name)
+      if (!match || !isOwnerDead(Number(match[1]))) continue
+      const candidate = join(directory, entry.name)
+      try {
+        const info = await lstat(candidate)
+        if (!info.isDirectory() || info.uid !== uid || (info.mode & 0o7777) !== 0o700) continue
+        const children = await readdir(candidate)
+        if (children.length > 1) continue
+        if (children.length === 1) {
+          const file = join(candidate, children[0])
+          const child = await lstat(file)
+          if (!child.isFile() || child.uid !== uid) continue
+          await unlink(file)
+        }
+        // rmdir, not recursive rm: anything that appeared meanwhile keeps the directory.
+        await rmdir(candidate)
+      } catch {
+        // A racing host or an unexpected entry leaves the directory in place.
+      }
+    }
+  } catch {
+    // Listing the destination is best-effort and must not block the save.
+  }
+}
+
 // Keeps incomplete bytes private and only changes the user-selected path after the writer and file
 // durability barrier succeed. The private child directory also prevents a temp-path symlink race.
 const publishUserFile = async (
@@ -87,7 +155,8 @@ const publishUserFile = async (
   options: PublishUserFileOptions = {}
 ): Promise<void> => {
   const directory = dirname(destinationPath)
-  const temporaryDirectory = await mkdtemp(join(directory, '.open-science-save-'))
+  await removeAbandonedSaveDirectories(directory)
+  const temporaryDirectory = await mkdtemp(join(directory, `${savePrefix}${process.pid}-`))
   const temporaryPath = join(temporaryDirectory, basename(destinationPath))
   const durability = options.durability ?? defaultFileDurability
 

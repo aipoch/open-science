@@ -60,6 +60,7 @@ describe('electron-builder local evidence exclusion', () => {
       '@aipoch/diagnostics',
       '@aipoch/providers',
       '@aipoch/connector-core',
+      '@aipoch/research-sources',
       '@aipoch/connector-mcp-client',
       '@aipoch/process-tree-native',
       '@aipoch/safe-file-publisher-native',
@@ -515,6 +516,7 @@ describe('electron-builder native image processing', () => {
     })
     expect(config.mac?.extraResources).toEqual([
       { from: 'build/mac-quit-handoff.cjs', to: 'mac-quit-handoff.cjs' },
+      { from: 'build/microphone-locales', to: '.', filter: ['**/InfoPlist.strings'] },
       { from: 'out/desktop-service-launcher', to: 'backend/desktop-service-launcher' }
     ])
     expect(config.linux?.extraResources).toEqual([

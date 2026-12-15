@@ -144,6 +144,59 @@ describe('xAI protocol projection', () => {
     ).toBeGreaterThan(0)
   })
 
+  it('adapts the Codex tool catalog and encrypted reasoning replay for xAI Responses', () => {
+    const cachedSearch = { type: 'web_search', external_web_access: false }
+    const liveSearch = { type: 'web_search', filters: { allowed_domains: ['example.test'] } }
+    const functionTool = { type: 'function', name: 'read', parameters: { type: 'object' } }
+    const sealed = {
+      type: 'reasoning',
+      id: 'rs_fixture',
+      encrypted_content: 'opaque-xai-fixture',
+      summary: []
+    }
+    const plaintext = { ...sealed, content: [{ type: 'reasoning_text', text: 'Thought' }] }
+    const unsealed = { type: 'reasoning', content: null, summary: [] }
+    const toolResult = {
+      type: 'function_call_output',
+      call_id: 'call_read',
+      output: '{"content":null}'
+    }
+    const body = {
+      tools: [functionTool, cachedSearch],
+      additional_tools: [{ ...liveSearch, external_web_access: true, search_context_size: 'high' }],
+      tool_choice: 'auto',
+      include: ['reasoning.encrypted_content'],
+      input: [{ ...sealed, content: null }, plaintext, unsealed, toolResult]
+    }
+    const original = structuredClone(body)
+
+    expect(sanitizeXaiResponsesRequest(body)).toEqual({
+      tool_choice: 'auto',
+      include: body.include,
+      tools: [functionTool, liveSearch],
+      input: [sealed, plaintext, unsealed, toolResult]
+    })
+    expect(body).toEqual(original)
+  })
+
+  it('removes an xAI web search context size with no explicit web access setting', () => {
+    const filters = { allowed_domains: ['example.test'] }
+    expect(
+      sanitizeXaiResponsesRequest({
+        tools: [{ type: 'web_search', search_context_size: 'low', filters }]
+      }).tools
+    ).toEqual([{ type: 'web_search', filters }])
+  })
+
+  it('keeps the cached-only requirement when the caller explicitly selects web search', () => {
+    const body = {
+      tools: [{ type: 'web_search', external_web_access: false }],
+      tool_choice: { type: 'web_search' }
+    }
+
+    expect(sanitizeXaiResponsesRequest(body)).toEqual(body)
+  })
+
   it.each(['native', 'messages', 'chat'] as const)(
     'R08 preserves business schema names and null constraints (%s)',
     (wire) => {

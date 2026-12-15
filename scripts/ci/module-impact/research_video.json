@@ -1,6 +1,9 @@
 {
   "ownerPaths": [
     "src/main/research-video/checkpoint.ts",
+    "src/main/research-video/diagnostics.ts",
+    "src/main/research-video/shareable-html.test.ts",
+    "src/main/research-video/shareable-html.ts",
     "src/main/research-video/export-control.test.ts",
     "src/main/research-video/export-control.ts",
     "src/main/research-video/export-electron.test.ts",
@@ -12,12 +15,15 @@
     "src/main/research-video/mcp-contract.test.ts",
     "src/main/research-video/presentation.test.ts",
     "src/main/research-video/presentation.ts",
+    "src/main/research-video/provider-failure.ts",
     "src/main/research-video/replay-source.test.ts",
     "src/main/research-video/replay-source.ts",
+    "src/main/research-video/review-timing.ts",
     "src/main/research-video/runtime.test.ts",
     "src/main/research-video/session-app.test.ts",
     "src/main/research-video/session-app.ts",
     "src/main/research-video/scene-source.ts",
+    "src/main/research-video/session-evidence.ts",
     "src/main/research-video/session-images.test.ts",
     "src/main/research-video/session-images.ts",
     "src/main/research-video/session-source.ts",
@@ -44,7 +50,11 @@
     "src/shared/research-video-presentation.ts",
     "src/main/research-video/lifecycle.ts",
     "src/main/research-video/stored-presentation.ts",
-    "src/main/research-video/input-context.ts"
+    "src/main/research-video/input-context.ts",
+    "src/main/research-video/diagnostics.ts",
+    "src/main/research-video/provider-failure.ts",
+    "src/main/research-video/review-timing.ts",
+    "src/main/research-video/session-evidence.ts"
   ],
   "consumerModules": [
     "desktop_composition",
@@ -52,10 +62,12 @@
     "host_rpc_transport",
     "settings_model_presentation",
     "workspace_previews",
-    "session_replay"
+    "session_replay",
+    "session_diagnostics"
   ],
   "testFiles": {
     "owner": [
+      "src/main/research-video/shareable-html.test.ts",
       "src/main/research-video/export-control.test.ts",
       "src/main/research-video/export-electron.test.ts",
       "src/main/research-video/input-context.test.ts",
@@ -90,7 +102,9 @@
       "src/renderer/src/pages/workspace/ConversationPanel.interaction.test.tsx",
       "src/main/acp/restricted-inference-runner.test.ts",
       "src/main/composition/project-lifecycle.test.ts",
-      "src/main/session-persistence/coordinator.test.ts"
+      "src/main/session-persistence/coordinator.test.ts",
+      "src/main/composition/research-film.test.ts",
+      "src/main/session-diagnostics/projection.test.ts"
     ]
   },
   "capabilityOverlays": ["e2e_regressions", "windows_sensitive"],

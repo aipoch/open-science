@@ -1,3 +1,8 @@
+import { resolveSessionPackageWebPolicy } from './web-evidence'
+import { createSessionJobHistoryReader } from '../compute/job-repository'
+import { readImportedComputeJobs } from './stored-origin'
+import { operationReplaySource, sceneResearchEvidence } from '../research-video/replay-source'
+import { readFilmEvidence } from '../research-video/session-evidence'
 import sharp from 'sharp'
 import type { ImageTask, ImageTaskResult } from '../../shared/image-task'
 import { ImageTaskOwner } from '../image-model/tasks'
@@ -7,7 +12,21 @@ import { PdfAnnotationRepository } from '../pdf-annotations/repository'
 import { replayAnnotationId } from '../../shared/replay-reference'
 import { writePackageRoCrateMetadata } from './ro-crate'
 import { initDataRoot } from '../storage-root'
+import {
+  PACKAGE_ATTACHMENT_FILE_LIMIT,
+  packageAttachmentDraftSchema,
+  packageNoteFileDestination,
+  resolvePackageNoteLink,
+  type PackageAttachmentDraft,
+  type PackageAttachmentIndex
+} from '../../shared/package-attachment'
 import { createUploadVersionReference } from '../../shared/uploads'
+import {
+  beginPackageAttachmentTransfers,
+  discardPackageAttachmentTransfers,
+  recordPackageAttachmentTransfer
+} from '../uploads/package-attachment-pending'
+import { randomUUID } from 'node:crypto'
 import { join, sep } from 'node:path'
 import { dirname } from 'node:path'
 import { mkdir, readFile, readdir, realpath, stat, symlink, writeFile } from 'node:fs/promises'
@@ -42,6 +61,9 @@ import {
 import { SessionProjectionAfterCommitError } from '../session-persistence/save-session'
 import { healthyNotebookMemoryPolicy } from '../notebook/memory-policy.test-support'
 import { NotebookRuntimeService } from '../notebook/runtime-service'
+import { NotebookLocalRpcServer } from '../notebook/local-rpc-server'
+import { builtinConnectorRegistry } from '../connectors/registry'
+import { ConnectorService } from '../connectors/service'
 import {
   startWorkingFileObservation,
   beginComputeJobFileEvidence,
@@ -64,6 +86,7 @@ import {
   projectConversationMessage
 } from '../../shared/conversation-graph'
 import { PackageImportRecoveryRequiredError, SessionPackageService } from './service'
+import { SessionPackageResources } from './package-resources'
 import * as selection from './selection'
 import * as fsPromises from 'node:fs/promises'
 import * as storageUsage from '../storage/usage'
@@ -82,6 +105,120 @@ vi.mock('electron', () => ({
 }))
 
 const fixtures: Awaited<ReturnType<typeof createProvenanceTestFixture>>[] = []
+
+it('exports neutral package guidance with upstream installation links', async () => {
+  const source = await createProvenanceTestFixture()
+  fixtures.push(source)
+  initDataRoot(source.storageRoot)
+  await source.client.project.create({ data: { id: 'project-1', name: 'Research' } })
+  await new SessionRepository(source.storageRoot).saveSession({
+    id: 'session-1',
+    projectId: 'project-1',
+    title: 'Package guidance',
+    cwd: '',
+    status: 'idle',
+    messages: [],
+    createdAt: 1,
+    updatedAt: 2
+  })
+  const archive = join(source.storageRoot, 'guidance.science')
+  const exporter = new SessionPackageService({
+    storageRoot: source.storageRoot,
+    getClient: async () => source.client
+  })
+  try {
+    await exporter.exportTo({ projectId: 'project-1', sessionId: 'session-1' }, archive)
+    const expanded = join(source.storageRoot, 'guidance-expanded')
+    await readPackageArchive(archive, expanded)
+    const readme = await readFile(join(expanded, 'README.md'), 'utf8')
+    expect(readme).toContain("The user's request or an explicit host action determines the task.")
+    expect(readme).toContain('**Installation choices when Open-Science is missing**')
+    expect(readme).toContain('https://github.com/aipoch/open-science/')
+    expect(readme).not.toContain('treat opening the package as the task')
+    expect(readme).not.toContain('guch96/open-science')
+  } finally {
+    await exporter.close()
+  }
+})
+
+it.each([
+  {
+    change: 'different checksum',
+    actual: sha256('different bytes'),
+    reported: sha256('different bytes')
+  },
+  { change: 'unsafe checksum', actual: 'token=do-not-reflect', reported: '<redacted or missing>' }
+])(
+  'reports allowlisted RO-Crate metadata differences without reflecting package content: $change',
+  async ({ actual, reported }) => {
+    const source = await createProvenanceTestFixture()
+    fixtures.push(source)
+    initDataRoot(source.storageRoot)
+    await source.client.project.create({ data: { id: 'project-1', name: 'Research' } })
+    await new SessionRepository(source.storageRoot).saveSession({
+      id: 'session-1',
+      projectId: 'project-1',
+      title: 'Package metadata',
+      cwd: '',
+      status: 'idle',
+      messages: [],
+      createdAt: 1,
+      updatedAt: 2
+    })
+    const directory = source.storageRoot
+    const archive = join(directory, 'ro-crate-mismatch.science')
+    const exporter = new SessionPackageService({
+      storageRoot: directory,
+      getClient: async () => source.client
+    })
+    try {
+      await exporter.exportTo({ projectId: 'project-1', sessionId: 'session-1' }, archive)
+      const expanded = join(directory, 'ro-crate-mismatch-expanded')
+      await readPackageArchive(archive, expanded)
+      const document = JSON.parse(await readFile(join(expanded, 'ro-crate-metadata.json'), 'utf8'))
+      const readme = document['@graph'].find(
+        (entity: { '@id'?: string }) => entity['@id'] === 'README.md'
+      )
+      readme.sha256 = actual
+      await writeFile(join(expanded, 'ro-crate-metadata.json'), JSON.stringify(document))
+      const manifest = JSON.parse(await readFile(join(expanded, 'manifest.json'), 'utf8'))
+      const metadataIndex = manifest.inventory.findIndex(
+        (entry: { path: string }) => entry.path === 'ro-crate-metadata.json'
+      )
+      manifest.inventory[metadataIndex] = await packageEntry(
+        expanded,
+        'ro-crate-metadata.json',
+        'metadata'
+      )
+      await writeFile(join(expanded, 'manifest.json'), JSON.stringify(manifest))
+      await createTar({ cwd: expanded, file: archive, gzip: true }, [
+        'manifest.json',
+        'session.json',
+        'records.json',
+        'README.md',
+        'ro-crate-metadata.json'
+      ])
+      const service = new SessionPackageService({
+        storageRoot: directory,
+        getClient: async () => {
+          throw new Error('Application database must not be reached')
+        }
+      })
+      const expected = manifest.inventory.find(
+        (entry: { path: string }) => entry.path === 'README.md'
+      ).checksum
+      const pending = service.inspect(archive)
+      const result = expect(pending).rejects
+      await result.toThrow(
+        `RO-Crate metadata does not match the Session package. File: README.md; field: sha256; expected: ${expected}; actual: ${reported}.`
+      )
+      await result.not.toThrow('do-not-reflect')
+      await service.close()
+    } finally {
+      await exporter.close()
+    }
+  }
+)
 
 it('round-trips a compaction activity and its conversation through a science package', async () => {
   const source = await createProvenanceTestFixture()
@@ -162,6 +299,20 @@ it('round-trips a compaction activity and its conversation through a science pac
       }
     ])
     expect(session?.conversationGraph?.activities).toHaveLength(1)
+    // Non-log imports forward the retained archive, so startup reclamation must keep it.
+    const retained = join(
+      target.storageRoot,
+      'artifacts',
+      imported.projectId,
+      imported.sessionId,
+      '.session-package',
+      'source'
+    )
+    const retainedEntries = (await readdir(retained)).sort()
+    expect(retainedEntries).toContain('manifest.json')
+    await importer.recover({ collectDeletedPackages: true })
+    expect((await readdir(retained)).sort()).toEqual(retainedEntries)
+    expect((await importer.readOrigin(imported)).nativeLogOrigin).toBeUndefined()
   } finally {
     await Promise.all([exporter.close(), importer.close()])
   }
@@ -398,36 +549,61 @@ it('resumes historical export in a frame, verifies independent aliases and reuse
     expect((await importer.readOrigin(imported)).sourceManifest.requiredFeatures).toContain(
       'log-evidence'
     )
+    // Log-evidence imports keep verified metadata only; materialized evidence owns the bytes.
+    const evidence = join(
+      target.storageRoot,
+      'artifacts',
+      imported.projectId,
+      imported.sessionId,
+      '.session-package'
+    )
+    await expect(stat(join(evidence, 'source'))).rejects.toMatchObject({ code: 'ENOENT' })
+    expect((await readdir(join(evidence, 'origin-metadata'))).sort()).toEqual([
+      'manifest.json',
+      'records.json'
+    ])
+    expect(await readdir(join(target.storageRoot, 'session-package-imports'))).toEqual([])
+    const reexported = join(target.storageRoot, 'reexported.science')
+    await importer.exportTo(imported, reexported)
+    const reimported = await importer.importFrom(reexported)
+    const reorigin = await importer.readOrigin(reimported)
+    expect(reorigin.nativeLogOrigin).toBe(true)
+    expect(reorigin.sourceManifest.requiredFeatures).toContain('log-evidence')
+    // Earlier builds retained the archive as source/. Startup reclaims it for proven log imports.
+    await mkdir(join(evidence, 'source', 'objects'), { recursive: true })
+    await writeFile(join(evidence, 'source', 'objects', 'duplicate'), 'retained bytes')
+    await importer.recover({ collectDeletedPackages: true })
+    await expect(stat(join(evidence, 'source'))).rejects.toMatchObject({ code: 'ENOENT' })
+    await importer.recover({ collectDeletedPackages: true })
+    expect((await importer.readOrigin(imported)).nativeLogOrigin).toBe(true)
+    // Forking a log import exports natively and never reads the reclaimed archive.
+    const forked = await importer.fork(imported)
+    const refork = await importer.fork(forked)
+    expect((await importer.readOrigin(refork)).sourceManifest.requiredFeatures).toContain(
+      'log-evidence'
+    )
   } finally {
     await exporter.close()
     await importer.close()
   }
 })
 
-it('activates project accounting for imported logs with no generation objects', async () => {
-  const source = await createProvenanceTestFixture()
-  const target = await createProvenanceTestFixture()
-  fixtures.push(source, target)
-  const scope = { projectId: 'project-empty', sessionId: 'session-empty' }
-  await source.client.project.create({ data: { id: scope.projectId, name: 'Empty' } })
-  await new SessionRepository(source.storageRoot).saveSession({
-    id: scope.sessionId,
-    projectId: scope.projectId,
-    title: 'Empty',
-    cwd: '',
-    status: 'idle',
-    messages: [],
-    createdAt: 1,
-    updatedAt: 1
-  })
-  const lane = createFrameNotebookLane(scope.projectId, scope.sessionId, 'root-frame-session-empty')
+const appendEmptyLog = async (
+  source: Awaited<ReturnType<typeof createProvenanceTestFixture>>,
+  scope: { projectId: string; sessionId: string }
+): Promise<void> => {
+  const lane = createFrameNotebookLane(
+    scope.projectId,
+    scope.sessionId,
+    `root-frame-${scope.sessionId}`
+  )
   const document = await source.notebookRepository.loadOrCreate({
     ...scope,
     lane,
     workspaceCwd: source.storageRoot
   })
   await mkdir(document.dataRoot, { recursive: true })
-  const prefix = 'execution-file-evidence/project-empty/session-empty'
+  const prefix = `execution-file-evidence/${scope.projectId}/${scope.sessionId}`
   const capture = await startWorkingFileObservation({
     runId: 'run-empty',
     dataRoot: document.dataRoot,
@@ -465,6 +641,167 @@ it('activates project accounting for imported logs with no generation objects', 
       fileEvidence
     }
   })
+}
+
+it('keeps shared Web sources and reader capabilities through log import, retry and refork', async () => {
+  const source = await createProvenanceTestFixture()
+  const target = await createProvenanceTestFixture()
+  fixtures.push(source, target)
+  initDataRoot(source.storageRoot)
+  const scope = { projectId: 'project', sessionId: 'session' }
+  await source.client.project.create({ data: { id: scope.projectId, name: 'Web' } })
+  const provider = { id: 'openai', auth_mode: 'platform', data_policy_version: 'v1' } as const
+  const time = '2026-12-03T01:42:57.000Z'
+  const attempt = {
+    index: 1,
+    provider,
+    execution: 'model_search',
+    model_service_id: 'private-model',
+    started_at: time,
+    duration_ms: 4,
+    status: 'ok',
+    search_executed: true
+  } as const
+  const citation = {
+    source_id: 'shared-source',
+    url: 'https://example.org/study',
+    evidence_kind: 'provider_citation',
+    attempt_index: 1
+  }
+  await new SessionRepository(source.storageRoot).saveSession({
+    projectId: scope.projectId,
+    id: scope.sessionId,
+    title: 'Web',
+    cwd: '',
+    status: 'idle',
+    createdAt: 1,
+    updatedAt: 2,
+    messages: [
+      {
+        id: 'prompt',
+        role: 'user',
+        content: 'Search',
+        status: 'complete',
+        eventIds: [],
+        createdAt: 1,
+        updatedAt: 1
+      }
+    ],
+    activities: [[citation], [citation], [], []].map((sources, index) => ({
+      id: 'invocation-' + index,
+      kind: 'tool' as const,
+      title: 'Web Search',
+      appOwned: true,
+      providerToolName: 'mcp__open_science_web__web_search',
+      executionInvocationId: 'invocation-' + index,
+      webInvocation: { attempt: 1, configGeneration: 'generation', searchAttempts: [attempt] },
+      promptMessageId: 'prompt',
+      status: 'completed' as const,
+      sortIndex: index,
+      eventIds: [],
+      createdAt: 1,
+      updatedAt: 2,
+      rawOutput: {
+        ...(index === 3
+          ? {
+              schema: 'open-science.web.v3',
+              result_kind: 'restricted_grounded_result',
+              presentation: {
+                status: 'presentation_only',
+                handle: 'volatile_handle_12345678',
+                expires_at: '2027-01-01T00:00:00.000Z'
+              }
+            }
+          : { schema: 'open-science.web.v2', returned_count: sources.length }),
+        operation: 'search',
+        invocation_id: 'invocation-' + index,
+        status: 'ok',
+        request: { query: 'public science' },
+        retrieved_at: time,
+        duration_ms: 4,
+        provider,
+        attempts: [attempt],
+        sources
+      }
+    }))
+  })
+  await appendEmptyLog(source, scope)
+  const exporter = new SessionPackageService({
+    storageRoot: source.storageRoot,
+    getClient: async () => source.client
+  })
+  let interrupted: { sessionId: string; sourceId: string } | undefined
+  const importer = new SessionPackageService({
+    storageRoot: target.storageRoot,
+    getClient: async () => target.client,
+    onForkPrepared: async (_, child) => {
+      if (interrupted) return
+      interrupted = {
+        sessionId: child.id,
+        sourceId: child.activities![0].packageWebEvidence!.sources[0].sourceId
+      }
+      throw new Error('interrupt before publication')
+    }
+  })
+  try {
+    const archive = join(source.storageRoot, 'web.science')
+    await exporter.exportTo(scope, archive, { resolveWebPolicy: resolveSessionPackageWebPolicy })
+    initDataRoot(target.storageRoot)
+    const imported = await importer.importFrom(archive)
+    const sessions = new SessionRepository(target.storageRoot)
+    const readSharedSourceId = async ({ projectId, sessionId }: typeof scope): Promise<string> => {
+      const origin = await importer.readOrigin({ projectId, sessionId })
+      expect(origin.nativeLogOrigin).toBe(true)
+      expect(origin.sourceManifest.requiredFeatures).toEqual(
+        expect.arrayContaining(['web-evidence-v2', 'web-restricted-result-v1'])
+      )
+      const session = await sessions.loadSession(projectId, sessionId)
+      const activities = session!.activities!
+      expect(activities.map((a) => a.packageWebEvidence?.sources.length)).toEqual([1, 1, 0, 0])
+      expect(activities[3].packageWebEvidence?.resultKind).toBe('restricted_grounded_result')
+      expect(JSON.stringify(activities)).not.toContain('volatile_handle')
+      for (const activity of activities) {
+        expect(activity.packageWebEvidence).toMatchObject({
+          activityId: activity.id,
+          invocationId: activity.executionInvocationId
+        })
+      }
+      const id = activities[0].packageWebEvidence!.sources[0].sourceId
+      expect(activities[1].packageWebEvidence!.sources[0].sourceId).toBe(id)
+      return id
+    }
+    const initial = await readSharedSourceId(imported)
+    await expect(importer.fork(imported)).rejects.toThrow('interrupt before publication')
+    const fork = await importer.fork(imported)
+    const next = await readSharedSourceId(fork)
+    expect({ sessionId: fork.sessionId, sourceId: next }).toEqual(interrupted)
+    expect(await readdir(join(target.storageRoot, 'session-package-log-retries'))).toEqual([])
+    expect(next).not.toBe(initial)
+    const child = await importer.fork(fork)
+    expect(await readSharedSourceId(child)).not.toBe(next)
+  } finally {
+    await exporter.close()
+    await importer.close()
+  }
+}, 60_000)
+
+it('activates project accounting for imported logs with no generation objects', async () => {
+  const source = await createProvenanceTestFixture()
+  const target = await createProvenanceTestFixture()
+  fixtures.push(source, target)
+  const scope = { projectId: 'project-empty', sessionId: 'session-empty' }
+  await source.client.project.create({ data: { id: scope.projectId, name: 'Empty' } })
+  await new SessionRepository(source.storageRoot).saveSession({
+    id: scope.sessionId,
+    projectId: scope.projectId,
+    title: 'Empty',
+    cwd: '',
+    status: 'idle',
+    messages: [],
+    createdAt: 1,
+    updatedAt: 1
+  })
+  await appendEmptyLog(source, scope)
   const exporter = new SessionPackageService({
     storageRoot: source.storageRoot,
     getClient: async () => source.client
@@ -505,6 +842,24 @@ it('activates project accounting for imported logs with no generation objects', 
     const first = JSON.parse(await readFile(join(retries, allocation), 'utf8'))
     await importer.recover()
     expect(await readdir(retries)).toEqual([])
+    // Committed recovery finishes without moving the archive objects into the evidence scope.
+    await expect(
+      stat(
+        join(
+          target.storageRoot,
+          'artifacts',
+          first.projectId,
+          first.sessionId,
+          '.session-package',
+          'source'
+        )
+      )
+    ).rejects.toMatchObject({ code: 'ENOENT' })
+    expect(await readdir(join(target.storageRoot, 'session-package-imports'))).toEqual([])
+    expect(
+      (await importer.readOrigin({ projectId: first.projectId, sessionId: first.sessionId }))
+        .nativeLogOrigin
+    ).toBe(true)
     const { SessionProjectionRepository } = await import('../session-persistence/projection')
     const sessions = new SessionRepository(
       target.storageRoot,
@@ -784,7 +1139,7 @@ it('resolves a copying file name once across progress chunks', async () => {
   expect(new Set(counts).size).toBe(1)
 })
 
-it.each(['native', 'forward'] as const)(
+it.each(['native', 'forward', 'damaged import'] as const)(
   'imports a %s compact package with required duplicate evidence and the same safe selection',
   async (path) => {
     const source = await createProvenanceTestFixture()
@@ -833,10 +1188,35 @@ it.each(['native', 'forward'] as const)(
     })
     try {
       let identity = { projectId: 'project-1', sessionId: 'session-1' }
-      if (path === 'forward') {
+      const requiredCopies: string[] = []
+      if (path !== 'native') {
         const complete = join(source.storageRoot, 'full.science')
         await exporter.exportTo(identity, complete)
         identity = await importer.importFrom(complete)
+        if (path === 'damaged import') {
+          const origin = await importer.readOrigin(identity)
+          const retained = join(
+            target.storageRoot,
+            'artifacts',
+            identity.projectId,
+            identity.sessionId,
+            '.session-package',
+            'source'
+          )
+          const object = (checksum: string): string =>
+            join(
+              retained,
+              origin.sourceManifest.inventory.find((entry) => entry.checksum === checksum)!.path
+            )
+          await fsPromises.unlink(object(requiredRow.checksum))
+          await writeFile(object(optionalRow.checksum), Buffer.alloc(Number(optionalRow.sizeBytes)))
+          for (const file of origin.files) {
+            const local = join(target.storageRoot, file.localStorageKey)
+            if (file.sourceChecksum === optionalRow.checksum) await writeFile(local, 'damaged')
+            if (file.sourceChecksum === requiredRow.checksum) requiredCopies.push(local)
+          }
+          await expect(importer.fork(identity)).rejects.toThrow()
+        }
       }
       const archive = join(source.storageRoot, `${path}-compact.science`)
       const choose = async (
@@ -845,9 +1225,9 @@ it.each(['native', 'forward'] as const)(
         expect(
           files.find((file) => file.storageKey === requiredRow.contentStorageKey)
         ).toMatchObject({ requiredForEvidence: true })
-        expect(
-          files.find((file) => file.storageKey === optionalRow.contentStorageKey)
-        ).toMatchObject({ requiredForEvidence: false })
+        const optionalFile = files.find((file) => file.storageKey === optionalRow.contentStorageKey)
+        if (path === 'damaged import') expect(optionalFile).toBeUndefined()
+        else expect(optionalFile).toMatchObject({ requiredForEvidence: false })
         return files.filter((file) => !file.requiredForEvidence).map((file) => file.storageKey)
       }
       await (path === 'native' ? exporter : importer).exportTo(identity, archive, {
@@ -861,6 +1241,12 @@ it.each(['native', 'forward'] as const)(
       expect(receipt.sourceManifest.inventory.map((entry) => entry.storageKey)).toEqual(
         expect.arrayContaining([requiredRow.contentStorageKey, evidenceKey])
       )
+      if (path === 'damaged import') {
+        for (const copy of requiredCopies) await fsPromises.unlink(copy)
+        await expect(importer.exportTo(identity, archive)).rejects.toThrow(
+          'Required Session package evidence is unavailable.'
+        )
+      }
     } finally {
       await Promise.all([exporter.close(), importer.close()])
     }
@@ -1095,10 +1481,14 @@ it.each(['commit', 'rollback'] as const)(
         imported.projectId,
         imported.sessionId
       )
-      const filmEvidence = await new SessionPackageService({
-        storageRoot: target.storageRoot,
-        getClient: async () => client
-      }).readFilmEvidence(filmSession!)
+      const filmEvidence = await readFilmEvidence(
+        async () => client,
+        filmSession!,
+        createSessionJobHistoryReader(
+          async () => client,
+          (scope) => readImportedComputeJobs(target.storageRoot, scope)
+        )
+      )
       expect(filmEvidence.reviews[0]).toMatchObject({
         id: reviews[0].id,
         messageId: reviews[0].turnMessageId,
@@ -1747,6 +2137,16 @@ it(
     initDataRoot(target.storageRoot)
     fixtures.push(source, target)
     await source.client.project.create({ data: { id: 'project-1', name: 'Research' } })
+    const attempt = {
+      index: 1,
+      provider: { id: 'openai', auth_mode: 'platform', data_policy_version: 'v1' },
+      execution: 'model_search',
+      model_service_id: 'sender-model-reference',
+      started_at: '2026-12-03T01:42:57.000Z',
+      duration_ms: 4,
+      status: 'ok',
+      search_executed: true
+    } as const
     const session = await new SessionRepository(source.storageRoot).saveSession({
       id: 'session-1',
       projectId: 'project-1',
@@ -1755,6 +2155,73 @@ it(
       status: 'idle',
       createdAt: 1,
       updatedAt: 2,
+      activities: [
+        {
+          id: 'cancelled-fetch',
+          rawInput: { url: 'https://example.org/study' },
+          kind: 'tool',
+          title: 'Web Fetch',
+          status: 'failed',
+          appOwned: true,
+          toolDisposition: 'cancelled',
+          providerToolName: 'mcp__open_science_web__web_fetch',
+          promptMessageId: 'prompt-1',
+          eventIds: [],
+          sortIndex: 1,
+          createdAt: 1,
+          updatedAt: 2
+        },
+        {
+          id: 'notebook',
+          kind: 'tool',
+          title: 'Notebook',
+          status: 'completed',
+          providerToolName: 'mcp__open_science_notebook__repl_execute',
+          promptMessageId: 'prompt-1',
+          eventIds: [],
+          sortIndex: 2,
+          createdAt: 1,
+          updatedAt: 2,
+          rawOutput: { cursor: 'notebook-plot-position', value: 4 }
+        },
+        {
+          id: 'search',
+          executionInvocationId: 'search-id',
+          kind: 'tool',
+          title: 'Web Search',
+          status: 'completed',
+          appOwned: true,
+          providerToolName: 'mcp__open_science_web__web_search',
+          promptMessageId: 'prompt-1',
+          eventIds: [],
+          sortIndex: 3,
+          createdAt: 1,
+          updatedAt: 2,
+          rawOutput: {
+            schema: 'open-science.web.v2',
+            operation: 'search',
+            invocation_id: 'search-id',
+            status: 'ok',
+            request: { query: 'public science' },
+            retrieved_at: attempt.started_at,
+            duration_ms: 4,
+            provider: attempt.provider,
+            attempts: [attempt],
+            synthesis: {
+              kind: 'model_synthesis',
+              text: 'Public search summary.',
+              attempt_index: 1
+            },
+            sources: [],
+            returned_count: 0
+          },
+          webInvocation: {
+            attempt: 1,
+            configGeneration: 'generation',
+            searchAttempts: [attempt]
+          }
+        }
+      ],
       messages: [
         {
           id: 'prompt-1',
@@ -1837,11 +2304,16 @@ it(
         )
       }
     })
+    const snapshot = await source.client.artifactMessageSnapshot.findFirstOrThrow()
+    const original = join(source.storageRoot, snapshot.storageKey)
+    expect(await readFile(original, 'utf8')).toContain('sender-model-reference')
     const archive = join(source.storageRoot, 'finalized.science')
     await new SessionPackageService({
       storageRoot: source.storageRoot,
       getClient: async () => source.client
-    }).exportTo({ projectId: 'project-1', sessionId: 'session-1' }, archive)
+    }).exportTo({ projectId: 'project-1', sessionId: 'session-1' }, archive, {
+      resolveWebPolicy: resolveSessionPackageWebPolicy
+    })
     const importer = new SessionPackageService({
       storageRoot: target.storageRoot,
       getClient: async () => target.client
@@ -1880,6 +2352,36 @@ it(
         { id: origin.identities['message-1'], content: 'Saved plot.png' }
       ]
     })
+    expect(await fileChecksum(original)).toBe(snapshot.checksum)
+    const portable = origin.sourceManifest.inventory.find(
+      (entry) => entry.storageKey === snapshot.storageKey
+    )!
+    expect(portable.checksum).not.toBe(snapshot.checksum)
+    const contents = await readFile(
+      join(
+        target.storageRoot,
+        'artifacts',
+        imported.projectId,
+        imported.sessionId,
+        '.session-package',
+        'source',
+        portable.path
+      ),
+      'utf8'
+    )
+    expect(contents).toContain('public science')
+    expect(contents).toContain('notebook-plot-position')
+    expect(contents).toContain('Public search summary.')
+    for (const activities of [
+      importedSession?.activities,
+      importedSession?.conversationGraph?.activities
+    ]) {
+      const search = activities?.find(
+        (activity) => activity.packageWebEvidence?.operation === 'search'
+      )
+      expect(search?.packageWebEvidence?.synthesis?.text).toBe('Public search summary.')
+    }
+    expect(contents).not.toContain('sender-model-reference')
     const evidence = origin.files.find((entry) => entry.sourceStorageKey.endsWith('/evidence.json'))
     expect(evidence).toBeDefined()
     expect(evidence?.localChecksum).not.toBe(evidence?.sourceChecksum)
@@ -1900,7 +2402,9 @@ it(
       evidence?.localChecksum
     )
     const forwarded = join(target.storageRoot, 'forwarded.science')
-    await importer.exportTo(imported, forwarded)
+    await importer.exportTo(imported, forwarded, {
+      resolveWebPolicy: resolveSessionPackageWebPolicy
+    })
     const forwardedImport = await importer.importFrom(forwarded)
     const forwardedOrigin = await importer.readOrigin(forwardedImport)
     expect(forwardedOrigin.sourceManifest).toEqual(origin.sourceManifest)
@@ -1925,7 +2429,31 @@ it('keeps terminal Task and Compute results as evidence without installing jobs 
     title: 'Task results',
     cwd: '',
     status: 'idle',
-    messages: [],
+    messages: [
+      {
+        id: 'prompt',
+        role: 'user',
+        content: 'Count samples',
+        status: 'complete',
+        eventIds: [],
+        createdAt: 1,
+        updatedAt: 1
+      }
+    ],
+    activities: [
+      {
+        id: 'submission',
+        kind: 'tool',
+        title: 'Submit compute job',
+        status: 'completed',
+        promptMessageId: 'prompt',
+        rawOutput: { job_id: 'job-1' },
+        sortIndex: 1,
+        eventIds: [],
+        createdAt: 1,
+        updatedAt: 2
+      }
+    ],
     createdAt: 1,
     updatedAt: 2
   })
@@ -1959,6 +2487,12 @@ it('keeps terminal Task and Compute results as evidence without installing jobs 
       finishedAt: new Date(2)
     }
   })
+  const readInherited = vi.fn(async () => [])
+  const readOriginalJobs = createSessionJobHistoryReader(async () => source.client, readInherited)
+  expect(await readOriginalJobs({ projectId: 'project-1', id: 'session-1' })).toMatchObject([
+    { id: 'job-1', stdout: '42' }
+  ])
+  expect(readInherited).not.toHaveBeenCalled()
   const archive = join(source.storageRoot, 'tasks.science')
   await new SessionPackageService({
     storageRoot: source.storageRoot,
@@ -1974,15 +2508,7 @@ it('keeps terminal Task and Compute results as evidence without installing jobs 
     taskRuns: [{ status: 'completed', output: 'Task result' }],
     computeJobs: [{ status: 'success', stdout: '42' }]
   })
-  const importedSession = await new SessionRepository(target.storageRoot).loadSession(
-    imported.projectId,
-    imported.sessionId
-  )
-  const filmEvidence = await importer.readFilmEvidence(importedSession!)
-  expect(filmEvidence.jobs).toEqual([
-    expect.objectContaining({ status: 'success', text: expect.stringContaining('42') })
-  ])
-  expect(filmEvidence.jobs[0].id).toBe(origin.identities['job-1'] ?? 'job-1')
+  await fsPromises.unlink(archive)
   const fork = await importer.fork(imported)
   expect((await importer.readOrigin(fork)).history).toEqual(origin.history)
   const refork = await importer.fork(fork)
@@ -1990,6 +2516,23 @@ it('keeps terminal Task and Compute results as evidence without installing jobs 
     taskRuns: [{ status: 'completed', output: 'Task result' }],
     computeJobs: [{ status: 'success', stdout: '42' }]
   })
+  const readJobs = createSessionJobHistoryReader(
+    async () => target.client,
+    (scope) => readImportedComputeJobs(target.storageRoot, scope)
+  )
+  const sessions = new SessionRepository(target.storageRoot)
+  for (const scope of [imported, refork]) {
+    const session = (await sessions.loadSession(scope.projectId, scope.sessionId))!
+    const evidence = await readFilmEvidence(async () => target.client, session, readJobs)
+    expect(evidence.jobs).toHaveLength(1)
+    const replay = operationReplaySource(session, scope, evidence)
+    expect(replay.replay!.events.filter((event) => event.kind === 'remote-job')).toEqual([
+      expect.objectContaining({ status: 'success', text: expect.stringContaining('42') })
+    ])
+    expect(sceneResearchEvidence(session, scope, evidence)).toContainEqual(
+      expect.objectContaining({ text: expect.stringContaining('42') })
+    )
+  }
   await expect(new FileTaskRunJournal(target.storageRoot).load()).resolves.toEqual([])
   await expect(target.client.computeJob.count()).resolves.toBe(0)
 })
@@ -2056,17 +2599,19 @@ it('forwards the remapped frozen Compute input after deleting its source archive
     await fsPromises.rm(archive)
     const origin = await importer.readOrigin(child)
     expect(origin.sourceManifest.requiredFeatures).toContain('compute-log-evidence')
-    await fsPromises.rm(
-      join(
-        target.storageRoot,
-        'artifacts',
-        child.projectId,
-        child.sessionId,
-        '.session-package',
-        'source'
-      ),
-      { recursive: true }
-    )
+    // Log-evidence imports never retain the archive objects; forks and re-export use metadata.
+    await expect(
+      stat(
+        join(
+          target.storageRoot,
+          'artifacts',
+          child.projectId,
+          child.sessionId,
+          '.session-package',
+          'source'
+        )
+      )
+    ).rejects.toMatchObject({ code: 'ENOENT' })
     for (let hop = 0; hop < 2; hop++) {
       child = await importer.fork(child)
       const records = (await importer.readOrigin(child)).history!.computeJobs
@@ -3393,7 +3938,7 @@ it.each(['root', 'frame'] as const)(
             imported.projectId,
             imported.sessionId,
             '.session-package',
-            'source',
+            'origin-metadata',
             'manifest.json'
           )
         )
@@ -3517,7 +4062,7 @@ it.each(['root', 'frame'] as const)(
           imported.projectId,
           imported.sessionId,
           '.session-package',
-          'source',
+          'origin-metadata',
           'records.json'
         ),
         'utf8'
@@ -3532,17 +4077,18 @@ it.each(['root', 'frame'] as const)(
         .lineageBuilder
     })
     await fsPromises.rm(archive)
-    await fsPromises.rm(
-      join(
-        target.storageRoot,
-        'artifacts',
-        imported.projectId,
-        imported.sessionId,
-        '.session-package',
-        'source'
-      ),
-      { recursive: true }
-    )
+    await expect(
+      stat(
+        join(
+          target.storageRoot,
+          'artifacts',
+          imported.projectId,
+          imported.sessionId,
+          '.session-package',
+          'source'
+        )
+      )
+    ).rejects.toMatchObject({ code: 'ENOENT' })
     await importer.exportTo(imported, join(target.storageRoot, 'without-source.science'))
     const runs = await target.notebookRepository.readSessionRuns(
       imported.projectId,
@@ -4053,7 +4599,23 @@ it('exports duplicate Artifact Version bytes as one self-contained object', asyn
   changed[changed.length - 1] ^= 1
   await writeFile(duplicate, changed)
   try {
-    await expect(exporter.exportTo(request, archive)).rejects.toThrow('content metadata mismatch')
+    await exporter.exportTo(request, archive)
+    const recovered = await readPackageArchive(archive, join(source.storageRoot, 'recovered'))
+    expect(recovered.excludedFiles).toEqual([])
+    expect(
+      recovered.inventory.filter((entry) => contentStorageKeys.has(entry.storageKey!))
+    ).toHaveLength(2)
+    expect(await readFile(duplicate)).toEqual(changed)
+    await writeFile(join(source.storageRoot, entries[0].storageKey!), 'unavailable')
+    const partial = join(source.storageRoot, 'partial.science')
+    await exporter.exportTo(request, partial)
+    const remaining = await readPackageArchive(partial, join(source.storageRoot, 'partial'))
+    expect(new Set(remaining.excludedFiles.map((file) => file.storageKey))).toEqual(
+      contentStorageKeys
+    )
+    expect(remaining.inventory.some((entry) => contentStorageKeys.has(entry.storageKey!))).toBe(
+      false
+    )
   } finally {
     await exporter.close()
   }
@@ -6086,11 +6648,37 @@ it('round-trips delegated Notebook lanes and Compute receipts into replay withou
     const history = origin.history!
     expect(history.computeJobs).toHaveLength(1)
     expect(history.computeJobs[0].stdout).toBe(stdout)
-    expect(
-      importedRuns.some(
-        (run) => run.runId === origin.identities[history.computeJobs[0].producerRunId!]
+    const readJobs = createSessionJobHistoryReader(
+      async () => target.client,
+      (scope) => readImportedComputeJobs(target.storageRoot, scope)
+    )
+    const evidence = await readFilmEvidence(async () => target.client, session, readJobs)
+    const producer = importedRuns.find((run) => run.runId === evidence.jobs[0].producerRunId)!
+    expect(producer.runId).toBe(origin.identities[history.computeJobs[0].producerRunId!])
+    evidence.runs = [
+      {
+        id: producer.runId,
+        messageId: producer.promptMessageId,
+        branchId: producer.messageBranchId,
+        recordedAt: producer.startedAt,
+        code: producer.script,
+        output: producer.text.stdout,
+        language: producer.kernelKind,
+        status: producer.status
+      }
+    ]
+    for (const frame of session.conversationGraph!.frames) {
+      const replay = operationReplaySource(
+        session,
+        { ...imported, branchId: frame.activeBranchId },
+        evidence
       )
-    ).toBe(true)
+      const jobs = replay.replay!.events.filter((event) => event.kind === 'remote-job')
+      if (frame.id === producer.agentFrameId) {
+        expect(jobs).toHaveLength(1)
+        expect(JSON.parse(jobs[0].text).stdout).toBe(stdout)
+      } else expect(jobs).toEqual([])
+    }
     expect(await target.client.computeJob.count()).toBe(0)
     // Optional local artifact for the separate isolated Electron import journey.
     if (process.env.REPLAY_EXAMPLE_ARCHIVE)
@@ -6440,3 +7028,597 @@ it.each(
 )
 
 await configureTestElectronHost(await import('electron'))
+
+it('exports, imports, forwards and forks package attachment bytes and categories independently', async () => {
+  const source = await createProvenanceTestFixture()
+  const target = await createProvenanceTestFixture()
+  fixtures.push(source, target)
+  initDataRoot(target.storageRoot)
+  const identity = { projectId: 'project-1', sessionId: 'session-1' }
+  await source.client.project.create({ data: { id: identity.projectId, name: 'Research' } })
+  await new SessionRepository(source.storageRoot).saveSession({
+    id: identity.sessionId,
+    projectId: identity.projectId,
+    title: 'Supplement',
+    cwd: '',
+    status: 'idle',
+    messages: [],
+    createdAt: 1,
+    updatedAt: 2
+  })
+  const exporter = new SessionPackageService({
+    storageRoot: source.storageRoot,
+    getClient: async () => source.client
+  })
+  const importer = new SessionPackageService({
+    storageRoot: target.storageRoot,
+    getClient: async () => target.client
+  })
+  await exporter.packageAttachments.commit(identity, 'operation', {
+    baseRevision: 0,
+    categories: [{ id: 'cat_data', name: '实验数据' }],
+    files: [],
+    introduction: '实验说明'
+  })
+  const path = join(source.storageRoot, 'research.science')
+  await exporter.exportTo(identity, path)
+  const imported = await importer.importFrom(path)
+  const forwarded = join(target.storageRoot, 'forwarded.science')
+  await importer.exportTo(imported, forwarded)
+  const forwardedRoot = join(target.storageRoot, 'forwarded-attachment-index')
+  const manifest = await readPackageArchive(forwarded, forwardedRoot)
+  expect(
+    JSON.parse(await readFile(join(forwardedRoot, 'attachment', 'attachment.json'), 'utf8'))
+  ).toMatchObject({
+    projectId: manifest.source.projectId,
+    sessionId: manifest.source.sessionId
+  })
+  const fork = await importer.fork(imported)
+  for (const targetId of [imported, fork]) {
+    const index = await importer.packageAttachments.read(targetId)
+    expect(index).toMatchObject({
+      ...targetId,
+      revision: 1,
+      categories: [{ name: '实验数据' }],
+      files: [{ name: 'introduction.md', sha256: sha256('实验说明') }]
+    })
+    expect(
+      await readFile(
+        join(
+          target.storageRoot,
+          'uploads',
+          'attachment',
+          targetId.projectId,
+          targetId.sessionId,
+          'introduction.md'
+        ),
+        'utf8'
+      )
+    ).toBe('实验说明')
+  }
+  const index = (await importer.packageAttachments.read(fork))!
+  await importer.packageAttachments.remove(fork, index.files[0].id)
+  expect((await importer.packageAttachments.read(imported))?.files).toHaveLength(1)
+
+  await target.client.session.update({
+    where: { id: imported.sessionId },
+    data: { deletedAtMs: BigInt(Date.now()) }
+  })
+  await importer.recover({ collectDeletedPackages: true })
+  expect(await importer.packageAttachments.read(imported)).toBeNull()
+})
+
+it('checks exported attachment content for sensitive data before publishing the archive', async () => {
+  const source = await createProvenanceTestFixture()
+  fixtures.push(source)
+  const identity = { projectId: 'project-1', sessionId: 'session-1' }
+  await source.client.project.create({ data: { id: identity.projectId, name: 'Research' } })
+  await new SessionRepository(source.storageRoot).saveSession({
+    id: identity.sessionId,
+    projectId: identity.projectId,
+    title: 'Supplement',
+    cwd: '',
+    status: 'idle',
+    messages: [],
+    createdAt: 1,
+    updatedAt: 2
+  })
+  const exporter = new SessionPackageService({
+    storageRoot: source.storageRoot,
+    getClient: async () => source.client
+  })
+  await exporter.packageAttachments.commit(identity, 'operation', {
+    baseRevision: 0,
+    categories: [],
+    files: [],
+    introduction: 'password=synthetic-private-value'
+  })
+  const destination = join(source.storageRoot, 'blocked.science')
+  await expect(exporter.exportTo(identity, destination)).rejects.toThrow(
+    'Sensitive content detected'
+  )
+  await expect(stat(destination)).rejects.toMatchObject({ code: 'ENOENT' })
+})
+
+it('exports reference-only connectors attempted inside a failed Notebook REPL run', async () => {
+  const source = await createProvenanceTestFixture()
+  fixtures.push(source)
+  initDataRoot(source.storageRoot)
+  const identity = { projectId: 'project-1', sessionId: 'session-1' }
+  await source.client.project.create({ data: { id: identity.projectId, name: 'Research' } })
+  await new SessionRepository(source.storageRoot).saveSession({
+    id: identity.sessionId,
+    projectId: identity.projectId,
+    title: 'Literature search',
+    cwd: '',
+    status: 'idle',
+    messages: [],
+    activities: [
+      {
+        id: 'repl-call',
+        sortIndex: 0,
+        kind: 'tool',
+        status: 'failed',
+        title: 'Notebook REPL',
+        providerToolName: 'mcp__open_science_notebook__repl_execute',
+        eventIds: [],
+        createdAt: 1,
+        updatedAt: 2
+      }
+    ],
+    createdAt: 1,
+    updatedAt: 2
+  })
+  const timeout = vi.fn(async () => {
+    throw new Error('Fixture connector timed out')
+  })
+  const connectorService = new ConnectorService({
+    registry: builtinConnectorRegistry,
+    getConnectors: () => ({
+      enabledIds: [],
+      enabledConnectorIds: ['pubmed', 'europepmc'],
+      autoAllowIds: ['pubmed', 'europepmc']
+    }),
+    resolveApiKey: () => undefined,
+    localToolHandlers: {
+      'pubmed/get_article_metadata': timeout,
+      'europepmc/search_europepmc': timeout
+    }
+  })
+  const notebook = new NotebookRuntimeService({
+    configRoot: source.storageRoot,
+    dataRoot: source.storageRoot,
+    projectId: identity.projectId,
+    repository: source.notebookRepository,
+    memoryPolicy: healthyNotebookMemoryPolicy()
+  })
+  const rpc = new NotebookLocalRpcServer(notebook, { connectorService })
+  notebook.setMcpRpcConnectionResolver(({ sessionId, projectId, agentFrameId, executionCwd }) =>
+    rpc.issueControlConnection(sessionId, projectId, agentFrameId, undefined, executionCwd)
+  )
+  const resources = new SessionPackageResources(
+    {
+      listSkills: vi.fn().mockResolvedValue([]),
+      listConnectors: vi.fn().mockResolvedValue({
+        connectors: [
+          { id: 'pubmed', name: 'pubmed', displayName: 'PubMed' },
+          { id: 'europepmc', name: 'europepmc', displayName: 'Europe PMC' },
+          { id: 'chemistry', name: 'chemistry', displayName: 'Chemistry' }
+        ],
+        customServers: []
+      }),
+      buildSkillExport: vi.fn(),
+      buildCustomServerTemplateExport: vi.fn(),
+      previewSkillArchive: vi.fn()
+    },
+    async () => [],
+    () => ({
+      attachmentImportStatus: vi.fn(),
+      previewExport: vi.fn(),
+      export: vi.fn(),
+      validateAttachment: vi.fn()
+    })
+  )
+  const exporter = new SessionPackageService({
+    resources,
+    storageRoot: source.storageRoot,
+    getClient: async () => source.client
+  })
+  try {
+    const rejected = await notebook.executeControl({
+      ...identity,
+      workspaceCwd: source.storageRoot,
+      code: "await host.mcp('pubmed', 'search_articles', {});"
+    })
+    expect(rejected.status).toBe('failed')
+    const result = await notebook.executeControl({
+      ...identity,
+      workspaceCwd: source.storageRoot,
+      code: `
+        await host.mcp('pubmed', 'get_article_metadata', { pmids: ['12345'] }).catch(() => {});
+        await host.mcp('chemistry', 'not_a_registered_tool', {}).catch(() => {});
+        await host.mcp('europepmc', 'search_europepmc', { query: 'fixture query' });
+      `
+    })
+    expect(result.status).toBe('failed')
+    expect(timeout).toHaveBeenCalledTimes(2)
+    const idle = await notebook.executeControl({
+      ...identity,
+      workspaceCwd: source.storageRoot,
+      code: "if (false) await host.mcp('chemistry', 'pubchem_get_properties', { cids: [1] });"
+    })
+    expect(idle.status).toBe('completed')
+    const runs = await source.notebookRepository.readSessionRuns(
+      identity.projectId,
+      identity.sessionId
+    )
+    expect(runs.map((run) => run.connectorAttempts)).toEqual([
+      ['pubmed'],
+      ['pubmed', 'europepmc'],
+      undefined
+    ])
+    const expected = [
+      { kind: 'connector', id: 'pubmed', name: 'PubMed' },
+      { kind: 'connector', id: 'europepmc', name: 'Europe PMC' }
+    ]
+    const archive = join(source.storageRoot, 'notebook-connectors.science')
+    const unpacked = join(source.storageRoot, 'notebook-connectors')
+    await exporter.exportTo(identity, archive, {
+      selectFiles: async (_files, signal, summary) => {
+        const candidates = summary.packageAttachments?.resources ?? []
+        expect(candidates).toEqual(expected.map((item) => ({ ...item, referenceOnly: true })))
+        const draft = { baseRevision: 0, files: [], categories: [] }
+        await exporter.packageAttachments.commit(
+          identity,
+          'connector-selection',
+          draft,
+          'save',
+          resources.prepare('connector-selection', candidates, null, draft, signal)
+        )
+        return []
+      }
+    })
+    const manifest = await readPackageArchive(archive, unpacked)
+    expect(manifest.requiredFeatures).toContain('attachment-resources-v1')
+    const attachments = join(unpacked, 'attachment')
+    expect(await readdir(attachments)).toEqual(['attachment.json'])
+    expect(JSON.parse(await readFile(join(attachments, 'attachment.json'), 'utf8'))).toMatchObject({
+      files: [],
+      resourceReferences: expected
+    })
+  } finally {
+    await Promise.all([exporter.close(), notebook.dispose(), rpc.close()])
+  }
+})
+
+it.each([50, PACKAGE_ATTACHMENT_FILE_LIMIT])(
+  'exports all %i ordinary attachments without adding an introduction',
+  async (count) => {
+    const source = await createProvenanceTestFixture()
+    fixtures.push(source)
+    initDataRoot(source.storageRoot)
+    const identity = { projectId: 'project-1', sessionId: 'session-1' }
+    await source.client.project.create({ data: { id: identity.projectId, name: 'Research' } })
+    await new SessionRepository(source.storageRoot).saveSession({
+      id: identity.sessionId,
+      projectId: identity.projectId,
+      title: 'Attachment capacity',
+      cwd: '',
+      status: 'idle',
+      messages: [],
+      createdAt: 1,
+      updatedAt: 2
+    })
+    const directory = join(
+      source.storageRoot,
+      'uploads',
+      'attachment',
+      identity.projectId,
+      identity.sessionId
+    )
+    const content = 'Attachment data'
+    const checksum = sha256(content)
+    const files = Array.from({ length: count }, (_, i) => {
+      const name = `file-${i}.txt`
+      return {
+        id: `att_${i}`,
+        name,
+        originalName: name,
+        categoryId: null,
+        size: Buffer.byteLength(content),
+        sha256: checksum,
+        mimeType: 'text/plain',
+        addedAt: '2026-01-01T00:00:00Z'
+      }
+    })
+    const index = {
+      ...identity,
+      schemaVersion: 1,
+      revision: 1,
+      categories: [],
+      files
+    } satisfies PackageAttachmentIndex
+    await mkdir(directory, { recursive: true })
+    await Promise.all(files.map(({ name }) => writeFile(join(directory, name), content)))
+    await writeFile(join(directory, 'attachment.json'), JSON.stringify(index))
+
+    const exporter = new SessionPackageService({
+      storageRoot: source.storageRoot,
+      getClient: async () => source.client
+    })
+    const archive = join(source.storageRoot, 'at-capacity.science')
+    const unpacked = join(source.storageRoot, 'at-capacity-unpacked')
+    try {
+      await exporter.exportTo(identity, archive)
+      const manifest = await readPackageArchive(archive, unpacked)
+      expect(manifest.requiredFeatures?.includes('attachment-capacity-v1')).toBe(count > 50)
+      const attachments = join(unpacked, 'attachment')
+      expect((await readdir(attachments)).sort()).toEqual(
+        ['attachment.json', ...files.map(({ name }) => name)].sort()
+      )
+      expect(JSON.parse(await readFile(join(attachments, 'attachment.json'), 'utf8'))).toEqual(
+        index
+      )
+    } finally {
+      await exporter.close()
+    }
+  },
+  process.platform === 'win32' ? 120_000 : 60_000
+)
+
+it('imports the replacement and both ordinary files at the destinations written in the package note', async () => {
+  const source = await createProvenanceTestFixture()
+  const target = await createProvenanceTestFixture()
+  fixtures.push(source, target)
+  initDataRoot(target.storageRoot)
+  const identity = { projectId: 'project-1', sessionId: 'session-1' }
+  await source.client.project.create({ data: { id: identity.projectId, name: 'Research' } })
+  await new SessionRepository(source.storageRoot).saveSession({
+    id: identity.sessionId,
+    projectId: identity.projectId,
+    title: 'Supplement',
+    cwd: '',
+    status: 'idle',
+    messages: [],
+    createdAt: 1,
+    updatedAt: 2
+  })
+  const exporter = new SessionPackageService({
+    storageRoot: source.storageRoot,
+    getClient: async () => source.client
+  })
+  const importer = new SessionPackageService({
+    storageRoot: target.storageRoot,
+    getClient: async () => target.client
+  })
+  const operation = randomUUID()
+  const firstId = randomUUID()
+  const canonicalName = `att_${firstId}-methods.md`
+  const secondId = randomUUID()
+  const secondName = `att_${secondId}-${canonicalName}`
+  const stage = async (
+    pendingId: string,
+    originalName: string,
+    text: string
+  ): Promise<PackageAttachmentDraft['files'][number]> => {
+    const path = join(source.storageRoot, pendingId)
+    const bytes = Buffer.from(text)
+    await writeFile(path, bytes)
+    const row = { pendingId, originalName, size: bytes.length, categoryId: null }
+    await recordPackageAttachmentTransfer(`pkg-${operation}-${randomUUID()}`, {
+      ...row,
+      id: pendingId,
+      name: originalName,
+      sessionId: '.pending',
+      path
+    })
+    return row
+  }
+  const resource = { kind: 'skill' as const, id: 'methods', name: 'Methods' }
+  await exporter.packageAttachments.commit(
+    identity,
+    operation,
+    { baseRevision: 0, categories: [], files: [] },
+    'save',
+    [{ ...resource, archive: { fileName: 'Methods.md', bytes: Buffer.from('Skill content') } }]
+  )
+  const before = (await exporter.packageAttachments.read(identity))!
+  const firstDestination = packageNoteFileDestination(canonicalName)
+  const secondDestination = packageNoteFileDestination(secondName)
+  const markdown = `[Methods file](${firstDestination})\n\n[Other file](${secondDestination})`
+  beginPackageAttachmentTransfers(operation)
+  try {
+    await stage(firstId, 'methods.md', 'Original methods')
+    const second = await stage(secondId, canonicalName, 'Other file')
+    const replacement = await stage(randomUUID(), 'METHODS.md', 'Replacement methods')
+    await discardPackageAttachmentTransfers(operation, [firstId])
+    const draft = packageAttachmentDraftSchema.parse({
+      baseRevision: before.revision,
+      categories: [],
+      files: [
+        ...before.files.map(({ id, originalName, size, categoryId }) => ({
+          id,
+          originalName,
+          size,
+          categoryId
+        })),
+        { ...replacement, canonicalName },
+        { ...second, canonicalName: secondName }
+      ],
+      introduction: markdown
+    })
+    await exporter.packageAttachments.commit(identity, operation, draft)
+  } finally {
+    await discardPackageAttachmentTransfers(operation)
+  }
+  const archive = join(source.storageRoot, 'research.science')
+  await exporter.exportTo(identity, archive)
+  const imported = await importer.importFrom(archive)
+  const importedIndex = (await importer.packageAttachments.read(imported))!
+  const importedDir = join(
+    target.storageRoot,
+    'uploads/attachment',
+    imported.projectId,
+    imported.sessionId
+  )
+  expect(await readFile(join(importedDir, 'introduction.md'), 'utf8')).toBe(markdown)
+  for (const [destination, originalName, text] of [
+    [firstDestination, 'METHODS.md', 'Replacement methods'],
+    [secondDestination, canonicalName, 'Other file']
+  ]) {
+    const link = resolvePackageNoteLink(importedIndex, destination)
+    expect(link).toEqual({ file: expect.objectContaining({ originalName }) })
+    if (!link || !('file' in link)) throw new Error('Expected an imported attachment link')
+    expect(link.file.resource).toBeUndefined()
+    expect(await readFile(join(importedDir, link.file.name), 'utf8')).toBe(text)
+  }
+})
+
+it('round trips Skill, Connector and Specialist folders through export, import and forwarding', async () => {
+  const { packPackageResourceFolder } = await import('../../shared/package-resource-folder')
+  const { readPackageConnectorTemplate } = await import('./package-connector-template')
+  const source = await createProvenanceTestFixture()
+  const target = await createProvenanceTestFixture()
+  fixtures.push(source, target)
+  initDataRoot(source.storageRoot)
+  const scope = { projectId: 'project-1', sessionId: 'session-1' }
+  await source.client.project.create({ data: { id: scope.projectId, name: 'Research' } })
+  await new SessionRepository(source.storageRoot).saveSession({
+    id: scope.sessionId,
+    projectId: scope.projectId,
+    title: 'Connector folder',
+    cwd: '',
+    status: 'idle',
+    messages: [],
+    createdAt: 1,
+    updatedAt: 2
+  })
+  const { UserSkillRepository } = await import('@aipoch/skills')
+  const { parseSkillDocument } = await import('@aipoch/skills/document')
+  const { validateSpecialistZip } = await import('@aipoch/specialists/node')
+  const skills = new UserSkillRepository(source.storageRoot)
+  const resources = new SessionPackageResources(
+    {
+      listSkills: vi.fn(),
+      listConnectors: vi.fn(),
+      buildSkillExport: vi.fn(),
+      buildCustomServerTemplateExport: vi.fn(),
+      previewSkillArchive: (zip) => skills.previewZip(zip)
+    },
+    vi.fn(),
+    () => ({
+      attachmentImportStatus: vi.fn(),
+      previewExport: vi.fn(),
+      export: vi.fn(),
+      validateAttachment: async (zip) =>
+        validateSpecialistZip(
+          zip,
+          {
+            appVersion: '1.0.0',
+            builtinSkills: [],
+            skills: [],
+            connectorIds: [],
+            protectedSpecialistIds: []
+          },
+          parseSkillDocument
+        ).preview
+    })
+  )
+  const exporter = new SessionPackageService({
+    storageRoot: source.storageRoot,
+    getClient: async () => source.client
+  })
+  const importer = new SessionPackageService({
+    storageRoot: target.storageRoot,
+    getClient: async () => target.client
+  })
+  const op = randomUUID()
+  beginPackageAttachmentTransfers(op)
+  try {
+    const template = { mcpServers: { research: { command: 'research-mcp' } } }
+    const folders: Record<'connector' | 'skill' | 'specialist', Record<string, string>> = {
+      connector: { 'config.json': JSON.stringify(template) },
+      skill: {
+        'SKILL.md':
+          '---\nname: digest-notes\ndescription: Collect notes.\n---\nRead references/notes.md.',
+        'references/notes.md': 'Notes'
+      },
+      specialist: {
+        'manifest.json': JSON.stringify({
+          schema_version: 1,
+          id: 'synthesis',
+          version: '1.0.0',
+          exported_with_app_version: '1.0.0'
+        }),
+        'specialist.json': JSON.stringify({
+          name: 'Synthesizer',
+          description: 'Synthesizes notes.',
+          system_prompt: 'Organize notes.',
+          skill_ids: [],
+          connector_ids: []
+        })
+      }
+    }
+    const signal = new AbortController().signal
+    const uploads = []
+    for (const kind of ['connector', 'skill', 'specialist'] as const) {
+      const members = Object.entries(folders[kind]).map(([path, content]) =>
+        Object.defineProperty(new File([content], path.split('/').at(-1)!), 'webkitRelativePath', {
+          value: `${kind}/${path}`
+        })
+      )
+      const zip = await packPackageResourceFolder(kind, members, signal)
+      const path = join(source.storageRoot, zip.name)
+      await writeFile(path, Buffer.from(await zip.arrayBuffer()))
+      const id = randomUUID()
+      await recordPackageAttachmentTransfer(`pkg-${op}-${randomUUID()}`, {
+        id,
+        path,
+        name: zip.name,
+        originalName: zip.name,
+        size: zip.size,
+        sessionId: '.pending'
+      })
+      const item = await resources.inspect(op, kind, id)
+      expect(item).toHaveProperty('pendingId', id)
+      if (!('pendingId' in item)) throw Error('Expected a valid resource')
+      uploads.push(item)
+    }
+    const draft = { baseRevision: 0, categories: [], files: [], resourceUploads: uploads }
+    await exporter.packageAttachments.commit(
+      scope,
+      op,
+      draft,
+      'save',
+      resources.prepare(op, [], null, draft, signal)
+    )
+    const archive = join(source.storageRoot, 'export.science')
+    await exporter.exportTo(scope, archive)
+    initDataRoot(target.storageRoot)
+    const imported = await importer.importFrom(archive)
+    expect((await importer.readOrigin(imported)).sourceManifest.requiredFeatures).toContain(
+      'attachment-connector-zip-v1'
+    )
+    const index = await importer.packageAttachments.read(imported)
+    expect(index?.files).toMatchObject(
+      uploads.map(({ kind }) => ({
+        originalName: kind + '.zip',
+        resource: { kind },
+        mimeType: 'application/zip'
+      }))
+    )
+    const forwarded = join(target.storageRoot, 'forwarded.science')
+    await importer.exportTo(imported, forwarded)
+    const directory = join(target.storageRoot, 'unpacked')
+    expect((await readPackageArchive(forwarded, directory)).requiredFeatures).toContain(
+      'attachment-connector-zip-v1'
+    )
+    const bytes = await readFile(join(directory, 'attachment/connector.zip'))
+    expect(JSON.parse(readPackageConnectorTemplate('connector.zip', bytes).contents)).toEqual(
+      template
+    )
+  } finally {
+    await discardPackageAttachmentTransfers(op)
+    await Promise.all([exporter.close(), importer.close()])
+  }
+})

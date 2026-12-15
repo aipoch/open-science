@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto'
 import { constants, createReadStream, createWriteStream, rmSync, type Stats } from 'node:fs'
-import { mkdtemp, open, realpath, rm, stat, type FileHandle } from 'node:fs/promises'
+import { open, realpath, rm, stat, type FileHandle } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { basename, isAbsolute, join, relative, sep } from 'node:path'
 import { Transform } from 'node:stream'
@@ -17,6 +17,7 @@ import type { ArtifactRepository } from '../artifacts/repository'
 import type { ManagedFileReadLease } from '../managed-file-versions/read-port'
 import type { ManagedFileVersionService } from '../managed-file-versions/service'
 import type { UploadRepository } from '../uploads/repository'
+import { OS_TEMPORARY_PREFIXES, createOwnedTemporaryDirectory } from '../owned-temporary-directory'
 
 const log = createLogger('acp-file-reference-resolver')
 
@@ -117,7 +118,10 @@ class ReadOnlyLinkedFileProjection implements FileReferenceResolverLifecycle {
       assertUnchanged(await sourceHandle.stat())
       await validateSource()
       assertUnchanged(await stat(sourcePath))
-      directory = await mkdtemp(join(tmpdir(), 'open-science-linked-ro-'))
+      directory = await createOwnedTemporaryDirectory(
+        tmpdir(),
+        OS_TEMPORARY_PREFIXES.linkedReadOnly
+      )
       if (
         !this.isCurrent(
           connectionGeneration,

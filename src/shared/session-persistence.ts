@@ -183,6 +183,7 @@ export {
 } from './session-persistence/turn-anchor'
 export type { TurnOutcome } from './session-persistence/turn-outcome'
 export {
+  retainPreviousTurnOutcome,
   resolveTurnOutcome,
   latestOutcomePrompt,
   legacySessionStateForOutcome,

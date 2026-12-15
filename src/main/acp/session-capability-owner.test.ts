@@ -130,9 +130,13 @@ describe('ACP session capability owner', () => {
     expect(owner.mcpServersFor('session')).toEqual(refresh.mcpServers)
     expect(owner.notebookExecutionIntentFor('session')).toBe(intent)
   })
-  it.each(['discarded', 'url failure', 'activation failure'] as const)(
-    'keeps the committed Notebook HTTP route after refresh is %s',
-    async (outcome) => {
+  it.each([
+    { outcome: 'discarded', memoryTools: false },
+    { outcome: 'url failure', memoryTools: true },
+    { outcome: 'activation failure', memoryTools: true }
+  ])(
+    'keeps the committed Notebook HTTP route after refresh is $outcome',
+    async ({ outcome, memoryTools }) => {
       const host = new AgentMcpHttpHost()
       const releases = [vi.fn(), vi.fn()]
       const activate = vi.fn()
@@ -140,6 +144,7 @@ describe('ACP session capability owner', () => {
       const owner = createOwner({
         artifacts: undefined,
         notebook: {
+          memoryTools,
           projectId: 'project',
           mcpEntryPath: '/app/main.js',
           getRpcConnection: async () => ({
@@ -167,7 +172,8 @@ describe('ACP session capability owner', () => {
           },
           body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/list' })
         })
-        await response.text()
+        const tools = await response.text()
+        if (response.ok) expect(tools.includes('list_memory_categories')).toBe(memoryTools)
         return response.status
       }
       try {
@@ -1344,7 +1350,8 @@ describe('ACP session capability owner', () => {
       expect(registerBridgeMcpSession).toHaveBeenLastCalledWith(
         'provider-2',
         replacement.bridgeMcpTools,
-        expect.arrayContaining(['mcp__open_science_images'])
+        expect.arrayContaining(['mcp__open_science_images']),
+        { projectId: 'project', sessionId: 'session-images' }
       )
       expect(unregisterBridgeMcpSession).toHaveBeenCalledWith('provider-1')
       owner.revokeSession('session-images')
@@ -2455,7 +2462,8 @@ describe('ACP session capability owner', () => {
       'currentModelCall',
       'listModelsCall',
       'llmCall',
-      'viewImageCall'
+      'viewImageCall',
+      'readPdfPageCall'
     ])
     expect(reviewer.mcpServers).toEqual([])
     expect(reviewer.descriptor.capabilities).toEqual([])
@@ -2646,7 +2654,8 @@ describe('ACP session capability owner', () => {
       2,
       'provider-session-2',
       expect.any(Array),
-      expect.arrayContaining(['mcp__open_science_skills'])
+      expect.arrayContaining(['mcp__open_science_skills']),
+      { projectId: 'project', sessionId: 'session-1' }
     )
   })
 
@@ -2727,7 +2736,8 @@ describe('ACP session capability owner', () => {
     expect(registerBridgeMcpSession).toHaveBeenLastCalledWith(
       'provider-session-2',
       replacement.bridgeMcpTools,
-      expect.arrayContaining(['mcp__open_science_skills'])
+      expect.arrayContaining(['mcp__open_science_skills']),
+      { projectId: 'project', sessionId: 'session-1' }
     )
     owner.dispose()
   })

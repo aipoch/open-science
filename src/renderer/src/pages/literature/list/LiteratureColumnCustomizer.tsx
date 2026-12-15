@@ -3,7 +3,7 @@ import { useId, useState, type ReactNode } from 'react'
 import { useTranslation } from 'react-i18next'
 
 import { Button } from '@/components/ui/button'
-import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover'
+import { Popover, PopoverPanel, PopoverTrigger } from '@/components/ui/popover'
 import {
   Select,
   SelectContent,
@@ -171,11 +171,12 @@ const LiteratureColumnCustomizer = <Column extends string>({
           <Columns3 className="size-4" aria-hidden="true" />
         </Button>
       </PopoverTrigger>
-      <PopoverContent
+      <PopoverPanel
+        layout="custom"
         align="end"
         collisionPadding={8}
         aria-labelledby={titleId}
-        className="flex max-h-[min(40rem,var(--radix-popover-content-available-height))] w-80 max-w-[calc(100vw-1rem)] flex-col overflow-hidden rounded-xl border border-border bg-bg-000 p-2 text-sm text-foreground shadow-lg"
+        className="flex max-h-[min(40rem,var(--radix-popover-content-available-height))] w-80 max-w-[calc(100vw-1rem)] flex-col overflow-hidden p-2 text-sm"
       >
         <div className="shrink-0 px-2 pb-1.5 pt-1">
           <p id={titleId} className="text-sm font-medium">
@@ -274,7 +275,7 @@ const LiteratureColumnCustomizer = <Column extends string>({
             })}
           </div>
         </div>
-      </PopoverContent>
+      </PopoverPanel>
     </Popover>
   )
 }

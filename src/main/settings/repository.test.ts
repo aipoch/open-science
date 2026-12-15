@@ -731,47 +731,33 @@ describe('settings repository', () => {
     expect(invalid.providers[0].codexAutoUseHttps).toBeUndefined()
   })
 
-  it('atomically remembers HTTPS only while the preference remains Auto', async () => {
+  it('updates the transport at the current revision and clears the legacy fallback flag', async () => {
     const repository = new SettingsRepository(await createStorageRoot())
-    await repository.upsertProvider({
-      id: 'builtin-codex-subscription',
-      type: 'codex-isolated',
-      codexTransport: 'auto',
-      name: 'Codex subscription'
-    })
+    const id = 'builtin-codex-subscription'
+    await repository.upsertProvider(
+      {
+        id,
+        type: 'codex-isolated',
+        codexTransport: 'auto',
+        codexAutoUseHttps: true,
+        configRevision: 12,
+        name: 'Codex subscription'
+      },
+      undefined,
+      {}
+    )
 
-    await expect(repository.rememberCodexAutoHttpsFallback()).resolves.toBe(true)
-    expect((await repository.getSettings()).providers[0].codexAutoUseHttps).toBe(true)
-    await expect(repository.rememberCodexAutoHttpsFallback()).resolves.toBe(false)
-
-    const stored = (await repository.getSettings()).providers[0]
-    await repository.upsertProvider({
-      ...stored,
-      codexTransport: 'https',
-      codexAutoUseHttps: undefined
-    })
-    await expect(repository.rememberCodexAutoHttpsFallback()).resolves.toBe(false)
-    expect((await repository.getSettings()).providers[0].codexAutoUseHttps).toBeUndefined()
-  })
-
-  it('preserves learned Auto HTTPS when a stale full-provider update lands afterward', async () => {
-    const repository = new SettingsRepository(await createStorageRoot())
-    await repository.upsertProvider({
-      id: 'builtin-codex-subscription',
-      type: 'codex-isolated',
-      codexTransport: 'auto',
-      name: 'Codex subscription'
-    })
-    const staleProvider = (await repository.getSettings()).providers[0]
-
-    await repository.rememberCodexAutoHttpsFallback()
-    await repository.upsertProvider({ ...staleProvider, lastValidatedAt: 123 })
-
-    expect((await repository.getSettings()).providers[0]).toMatchObject({
-      codexTransport: 'auto',
-      codexAutoUseHttps: true,
-      lastValidatedAt: 123
-    })
+    const revision = (await repository.getSettings()).providers[0].configRevision ?? 0
+    await expect(repository.setCodexSubscriptionTransport(id, 'auto', revision)).resolves.toBe(true)
+    const provider = (await repository.getSettings()).providers[0]
+    expect(provider).toMatchObject({ codexTransport: 'auto', configRevision: revision + 1 })
+    expect(provider).not.toHaveProperty('codexAutoUseHttps')
+    await expect(repository.setCodexSubscriptionTransport(id, 'https', revision)).rejects.toThrow(
+      'configuration changed'
+    )
+    await expect(repository.setCodexSubscriptionTransport(id, 'auto', revision + 1)).resolves.toBe(
+      false
+    )
   })
 
   it('returns empty settings when nothing is stored yet', async () => {

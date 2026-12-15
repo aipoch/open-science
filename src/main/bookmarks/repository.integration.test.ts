@@ -53,6 +53,33 @@ describe('BookmarkRepository', () => {
     })
   })
 
+  it('rejects a stale note edit across independent database connections', async () => {
+    const other = createProjectDbClient(root)
+    try {
+      const left = new BookmarkRepository(async () => client)
+      const right = new BookmarkRepository(async () => other)
+      const scope = { projectId: 'project-1', sessionId: 'session-1' }
+      const identity = { ...scope, id: 'bookmark-1' }
+      await left.create({
+        ...identity,
+        target: {
+          kind: 'text',
+          source: { kind: 'agent-message', sessionId: scope.sessionId, messageId: 'message-1' },
+          quote: 'Quote'
+        },
+        note: 'Base'
+      })
+      const [a, b] = await Promise.all([left.list(scope), right.list(scope)])
+      await right.updateNote({ ...identity, expectedNote: b.items[0].note, note: 'Base B' })
+      await expect(
+        left.updateNote({ ...identity, expectedNote: a.items[0].note, note: 'Base A' })
+      ).rejects.toThrow('Bookmark note changed.')
+      expect((await right.list(scope)).items[0].note).toBe('Base B')
+    } finally {
+      await other.$disconnect()
+    }
+  })
+
   it('treats a semantically identical create ID retry as idempotent', async () => {
     const repository = new BookmarkRepository(async () => client)
     const first = {
@@ -228,6 +255,7 @@ describe('BookmarkRepository', () => {
         id: 'bookmark-owned',
         projectId: 'project-1',
         sessionId: 'session-2',
+        expectedNote: '',
         note: 'unauthorized'
       })
     ).rejects.toThrow('Bookmark not found.')

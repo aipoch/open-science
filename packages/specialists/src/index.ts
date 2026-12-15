@@ -11,3 +11,4 @@ export type {
   ExclusiveRunner
 } from './ports'
 export { SpecialistError } from './errors'
+export { compareSemver } from './package/semver'

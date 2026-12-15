@@ -2,6 +2,7 @@ import { createSessionEventHydrator } from '../../shared/session-event-hydrator'
 import { createRuntimePayloadClient } from '../../shared/runtime-payload-client'
 import {
   RUNTIME_PAYLOAD_CAPABILITY,
+  RUNTIME_PAYLOAD_CHANNELS,
   type RuntimePayloadOptions
 } from '../../shared/runtime-payload-transfer'
 import {
@@ -10,6 +11,7 @@ import {
 } from '@/pages/workspace/composer-draft-storage'
 import { createElement } from 'react'
 import type { z } from 'zod'
+import type { AcpSteerFollowUpRequest } from '../../shared/acp'
 import { createRoot } from 'react-dom/client'
 import { flushSync } from 'react-dom'
 import { OpenScienceLogoLoader } from '@/components/OpenScienceLogoLoader'
@@ -26,6 +28,7 @@ import {
   webRpcResponseSchema
 } from '../../shared/web-rpc-contract'
 import { WEB_CALLER_LOCATION_ATTRIBUTE } from '../../shared/web-caller-location'
+import { isDictationChannel } from '../../shared/local-models'
 import {
   WEB_EVENT_CONNECTION_STATE_EVENT,
   WEB_EVENT_CONSUMERS_READY_EVENT,
@@ -34,9 +37,13 @@ import {
   type WebEventConnectionPhase
 } from '../../shared/web-event-connection'
 import {
-  WEB_MANAGED_FILE_SIZE_LIMIT_ERROR_NAME,
-  type SaveManagedFileRequest
-} from '../../shared/file-save'
+  type BrowserSaveManagedFileRequest,
+  chooseDirectoryDownloadStream,
+  chooseDownloadStream,
+  downloadBlob,
+  WEB_BLOB_DOWNLOAD_MAX_BYTES,
+  webManagedFileSizeLimitError
+} from './download-destination'
 import type { OpenArtifactInBrowserRequest } from '../../shared/artifacts'
 import type { AcquireManagedPreviewRequest } from '../../shared/preview-resources'
 import { installWebRendererContracts } from './api-installer'
@@ -69,10 +76,11 @@ const BOOTSTRAP_ATTEMPTS = 8
 const BOOTSTRAP_TIMEOUT_MS = 8_000
 const WEB_RPC_TIMEOUT_MS = 30_000
 const WEB_DOWNLOAD_TIMEOUT_MS = 5 * 60_000
-const WEB_BLOB_DOWNLOAD_MAX_BYTES = 512 * 1024 * 1024
 const EVENT_CONNECTION_ATTEMPTS = 8
 const EVENT_CONNECTION_IDLE_TIMEOUT_MS = 30_000
 const DOMAIN_OWNED_WEB_RPC_CHANNELS = new Set([
+  'local-models:prepare-transcription',
+  'local-models:transcribe',
   'research-video:start',
   'preview-resources:export-research-video',
   'settings:test-image-model',
@@ -88,8 +96,11 @@ const DOMAIN_OWNED_WEB_RPC_CHANNELS = new Set([
   'specialist:package-cancel',
   'settings:install-claude',
   'settings:install-codebuddy',
+  'settings:codebuddy-account',
+  'settings:lab-wait-login',
   'settings:install-codex',
-  'settings:install-opencode'
+  'settings:install-opencode',
+  'sessions:import-package'
 ])
 
 // LAN access uses HTTP. Browsers keep getRandomValues available there but hide randomUUID.
@@ -105,8 +116,10 @@ if (!crypto.randomUUID) {
   })
 }
 
-const clientId = sessionStorage.getItem('open-science-web-client') ?? crypto.randomUUID()
-sessionStorage.setItem('open-science-web-client', clientId)
+// Duplicated tabs inherit sessionStorage, but must acquire independent host leases.
+const clientId = crypto.randomUUID()
+// Keep the dictation operation scoped to this page, independently of transport reconnects.
+let dictationPage: string | undefined
 
 const listeners = new Map<string, Set<Listener>>()
 let eventConnectionController = new AbortController()
@@ -277,6 +290,9 @@ const invokeRaw = async (
       method: 'POST',
       headers: {
         'content-type': 'application/json',
+        ...(isDictationChannel(channel) && {
+          'x-open-science-dictation-page': (dictationPage ??= crypto.randomUUID())
+        }),
         'x-open-science-client': clientId
       },
       body: JSON.stringify(
@@ -290,15 +306,29 @@ const invokeRaw = async (
   // These operations own their completion/cancellation. Connection liveness, not a generic
   // wall clock, bounds their transport while the business owner is legitimately working.
   const connectionSignal = eventConnectionController.signal
+  const steeringFramework =
+    channel === 'acp:steer-follow-up'
+      ? (args[0] as AcpSteerFollowUpRequest | undefined)?.agentTarget?.frameworkId
+      : undefined
+  const waitsForBuiltInSteering =
+    channel === 'acp:steer-follow-up' &&
+    (steeringFramework === undefined || steeringFramework === 'open-science-agent')
+  // Retrying a failed catalog download can wait for project selection after the download.
+  const waitsForPackageRetry =
+    channel === 'sessions:package-operation' &&
+    (args[0] as { action?: string } | undefined)?.action === 'retry-import'
   const { response, body } = await (
-    DOMAIN_OWNED_WEB_RPC_CHANNELS.has(channel)
+    waitsForBuiltInSteering || waitsForPackageRetry || DOMAIN_OWNED_WEB_RPC_CHANNELS.has(channel)
       ? request(connectionSignal)
       : withRequestTimeout(
           WEB_RPC_TIMEOUT_MS,
           request,
           channel === 'uploads:append-transfer' ||
             channel === 'uploads:transfer-status' ||
-            (payloadOptions !== undefined && payloadOptions.transfer?.kind !== 'release')
+            (payloadOptions !== undefined &&
+              (payloadOptions.transfer
+                ? payloadOptions.transfer.kind !== 'release'
+                : RUNTIME_PAYLOAD_CHANNELS.has(channel)))
             ? connectionSignal
             : undefined
         )
@@ -332,6 +362,13 @@ const invokeRaw = async (
 
 let supportsPayload = false
 const payloadClient = createRuntimePayloadClient({
+  onSavePayload: (identity, byteLength) =>
+    window.api?.diagnostics?.reportRendererFailure({
+      source: 'handled-error',
+      surface: 'workspace',
+      errorCategory: 'unknown',
+      sendAttempt: { ...identity, phase: 'save-payload', result: 'completed', byteLength }
+    }),
   invoke: invokeRaw,
   encode: (value) => JSON.stringify(value, encodeBinary),
   decode: (value) => JSON.parse(value, reviveBinary),
@@ -339,7 +376,9 @@ const payloadClient = createRuntimePayloadClient({
 })
 const invoke = async (channel: string, args: unknown[]): Promise<unknown> =>
   rewritePreviewUrls(
-    await (supportsPayload ? payloadClient.invoke(channel, args) : invokeRaw(channel, args))
+    await (supportsPayload && !isDictationChannel(channel)
+      ? payloadClient.invoke(channel, args)
+      : invokeRaw(channel, args))
   )
 
 const rewritePreviewUrls = (value: unknown): unknown => {
@@ -403,6 +442,8 @@ const connectEvents = (): void => {
   url.searchParams.set('stream', eventCursor.streamId)
   url.searchParams.set('after', String(eventCursor.latestSequence))
   url.searchParams.set('liveness', '1')
+  if (window.api.settings?.respondConnectorCredentialRequest)
+    url.searchParams.set('credentials', '1')
   const socket = new WebSocket(url.toString())
   activeEventSocket = socket
   let closed = false
@@ -526,26 +567,6 @@ const subscribe = (channel: string, listener: Listener): (() => void) => {
   }
 }
 
-const downloadBlob = (blob: Blob, name: string): void => {
-  const url = URL.createObjectURL(blob)
-  const anchor = document.createElement('a')
-  anchor.href = url
-  anchor.download = name
-  anchor.click()
-  window.setTimeout(() => URL.revokeObjectURL(url), 0)
-}
-
-type BrowserSaveFileHandle = {
-  createWritable: () => Promise<WritableStream<Uint8Array>>
-}
-
-type BrowserSaveFilePicker = (options: { suggestedName: string }) => Promise<BrowserSaveFileHandle>
-
-const webManagedFileSizeLimitError = (): Error =>
-  Object.assign(new Error('Managed file exceeds the Web Blob download limit.'), {
-    name: WEB_MANAGED_FILE_SIZE_LIMIT_ERROR_NAME
-  })
-
 const MAX_BOOTSTRAP_ISSUES = 3
 
 // A stale Web bundle fails on one issue per unknown channel, so only the first few are listed.
@@ -581,6 +602,7 @@ const installWebApi = async (): Promise<EventCursor> => {
   )
 
   installWebRendererContracts(api, {
+    remote: callerLocation === 'remote',
     availableRpcChannels,
     restrictedRpcChannels,
     invoke,
@@ -626,25 +648,18 @@ const installWebApi = async (): Promise<EventCursor> => {
         downloadBlob(new Blob([request.data], { type: request.mimeType }), request.suggestedName)
         return Promise.resolve({ saved: true })
       },
-      saveManagedFile: async (request: SaveManagedFileRequest) => {
-        const showSaveFilePicker = (
-          window as unknown as { showSaveFilePicker?: BrowserSaveFilePicker }
-        ).showSaveFilePicker
-        let writable: WritableStream<Uint8Array> | undefined
-        if (showSaveFilePicker) {
-          try {
-            const handle = await showSaveFilePicker.call(window, {
-              suggestedName: request.suggestedName
-            })
-            writable = await handle.createWritable()
-          } catch (error) {
-            if (error instanceof Error && error.name === 'AbortError') return { saved: false }
-            throw error
-          }
-        }
+      saveManagedFile: async (request: BrowserSaveManagedFileRequest) => {
+        if (request.signal?.aborted) return { saved: false }
+        const writable = request.browserDownload
+          ? undefined
+          : request.directory
+            ? await chooseDirectoryDownloadStream(request.directory, request.suggestedName)
+            : await chooseDownloadStream(request.suggestedName)
+        if (writable === null) return { saved: false }
 
         let resource: { id: string; url: string; size: number } | undefined
         try {
+          request.signal?.throwIfAborted()
           let previewRequest: AcquireManagedPreviewRequest
           switch (request.source) {
             case 'artifact':
@@ -667,22 +682,36 @@ const installWebApi = async (): Promise<EventCursor> => {
             { ...previewRequest, purpose: 'download' }
           ])) as { id: string; url: string; size: number }
           resource = acquiredResource
+          request.signal?.throwIfAborted()
           if (!writable && acquiredResource.size > WEB_BLOB_DOWNLOAD_MAX_BYTES) {
             throw webManagedFileSizeLimitError()
           }
-          await withRequestTimeout(WEB_DOWNLOAD_TIMEOUT_MS, async (signal) => {
-            const response = await fetch(acquiredResource.url, { signal })
-            if (!response.ok) throw new Error(`Download failed: HTTP ${response.status}`)
-            if (writable) {
-              if (!response.body) throw new Error('Download failed: response body is unavailable.')
-              await response.body.pipeTo(writable, { signal })
-              return
-            }
-            downloadBlob(await response.blob(), request.suggestedName)
-          })
+          await withRequestTimeout(
+            WEB_DOWNLOAD_TIMEOUT_MS,
+            async (signal) => {
+              const response = await fetch(acquiredResource.url, {
+                signal,
+                ...(request.compactResearchFilm && {
+                  headers: { 'X-Open-Science-Film-Download': 'flac' }
+                })
+              })
+              if (!response.ok) throw new Error(`Download failed: HTTP ${response.status}`)
+              if (writable) {
+                if (!response.body)
+                  throw new Error('Download failed: response body is unavailable.')
+                await response.body.pipeTo(writable, { signal })
+                return
+              }
+              const blob = await response.blob()
+              signal.throwIfAborted()
+              downloadBlob(blob, request.suggestedName)
+            },
+            request.signal
+          )
           return { saved: true }
         } catch (error) {
           if (writable) await writable.abort(error).catch(() => undefined)
+          if (request.signal?.aborted) return { saved: false }
           throw error
         } finally {
           if (resource) {

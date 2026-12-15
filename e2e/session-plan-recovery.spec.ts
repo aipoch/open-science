@@ -9,9 +9,8 @@ const DISMISS_PROMPT = 'Create the live dismissal regression Plan.'
 const RECOVERY_PROMPT = 'Create the feedback Stop Resume regression Plan.'
 const FEEDBACK = 'Revise this Plan for the feedback Stop Resume regression.'
 const DISMISS_ACK = 'Plan dismissal acknowledged; the rejected Plan was not executed.'
-const RUNNING =
-  'Plan recovery: the checkpoint is complete and execution is running; ready for Stop.'
-const COMPLETED = 'Plan recovery: continued the pending execution without repeating the checkpoint.'
+const RUNNING = 'Plan recovery: Notebook returned 36 before Stop.'
+const COMPLETED = 'Plan recovery: Notebook returned 42 after Resume.'
 
 async function snapshot(page: Page): Promise<PersistedChatSession> {
   return page.evaluate(async () => (await window.api.sessions.loadAll()).sessions[0])
@@ -228,6 +227,13 @@ test('session Resume continues an approved feedback execution despite the origin
           !prompt.includes('Continue the interrupted turn from where it stopped.')
       )
     ).toHaveLength(0)
+    const scrollToEnd = page
+      .getByRole('button', { name: 'Scroll to end', exact: true })
+      .and(page.locator('[data-active="true"]'))
+    if (await scrollToEnd.isVisible()) await scrollToEnd.click()
+    const result = page.getByText(COMPLETED, { exact: false })
+    await expect(result).toBeInViewport({ ratio: 1 })
+    await result.screenshot({ path: testInfo.outputPath('feedback-notebook-result.png') })
   } finally {
     await attachDiagnostics(app, page, testInfo, 'feedback-execution-resumed')
   }

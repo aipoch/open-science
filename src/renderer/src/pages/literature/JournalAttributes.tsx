@@ -9,7 +9,7 @@ import { useEffect, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 
 import { Button } from '@/components/ui/button'
-import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover'
+import { Popover, PopoverPanel, PopoverTrigger } from '@/components/ui/popover'
 import { cn } from '@/lib/utils'
 import { TAG_COLORS } from '@/pages/settings/tag-presentation'
 import type { LiteratureItemInput } from '@aipoch/literature-library/item'
@@ -240,8 +240,10 @@ function JournalArticleAttributes({
           ) : null}
         </Button>
       </PopoverTrigger>
-      <PopoverContent
-        className="w-[min(360px,calc(100vw-2rem))] overflow-hidden rounded-xl border border-border bg-card p-0 text-card-foreground shadow-dialog"
+      <PopoverPanel
+        layout="custom"
+        aria-label={t('Journal attributes')}
+        className="w-[min(360px,calc(100vw-2rem))] overflow-hidden p-0"
         align="start"
         sideOffset={8}
         collisionPadding={12}
@@ -310,7 +312,7 @@ function JournalArticleAttributes({
             </section>
           ) : null}
         </div>
-      </PopoverContent>
+      </PopoverPanel>
     </Popover>
   )
 }

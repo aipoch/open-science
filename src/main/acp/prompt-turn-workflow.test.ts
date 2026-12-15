@@ -1,4 +1,4 @@
-import { AuthorizedDirectoryNotices } from '../local-fs/authorized-directories'
+import { AuthorizedDirectoriesDelivery } from '../local-fs/authorized-directories'
 import type { ActiveSession, ClientConnection, PromptResponse } from '@agentclientprotocol/sdk'
 import { rmSync } from 'node:fs'
 import { access, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
@@ -8,6 +8,9 @@ import { pathToFileURL } from 'node:url'
 import { describe, expect, it, vi, type Mock } from 'vitest'
 
 import type { AcpPromptRequest } from '../../shared/acp'
+import { CODEX_HISTORY_REPLAY_DESTINATION_CHANGED } from '../../shared/application-command-contract'
+import { assertCodexHistoryReplayDestination } from '../session-persistence/runtime-attachment-recovery'
+import type { PersistedChatSession } from '../../shared/session-persistence'
 import { NotebookExecutionIntent, withNotebookExecutionIntent } from '../notebook/execution-intent'
 import type { ActivePlanProjection } from '../../shared/session-plan/contract'
 import { getAgentFramework, opencodeFramework } from '../agent-framework'
@@ -101,6 +104,7 @@ const deferred = <T>(): Deferred<T> => {
 
 const skillHandle = (kind: 'continue' | 'reload' = 'continue'): TurnSkillHandle => ({
   reloadDecision: { kind },
+  beginReload: vi.fn(),
   prepareProvider: vi.fn(async ({ promptText }) => ({ text: promptText, codexSkillInputs: [] })),
   close: vi.fn()
 })
@@ -154,6 +158,7 @@ const createHarness = (
     authorize?: () => TurnSkillHandle | Promise<TurnSkillHandle>
     notebookInterruptionCause?: AcpPromptTurnWorkflowOptions['environment']['notebookInterruptionCause']
     backend?: AcpBackendGenerationView
+    assertHistoryReplayDestination?: AcpPromptTurnWorkflowOptions['assertHistoryReplayDestination']
     beforePromptDispatch?: AcpPromptTurnWorkflowOptions['environment']['beforePromptDispatch']
     cancellationCheckpoint?: AcpPromptTurnWorkflowOptions['interactions']['cancellationCheckpoint']
     execute?: AcpPromptTurnWorkflowOptions['executor']['execute']
@@ -163,6 +168,8 @@ const createHarness = (
     preflightPlan?: AcpPromptTurnWorkflowOptions['plan']['preflight']
     preemptCompaction?: AcpPromptTurnWorkflowOptions['finalization']['preemptCompaction']
     prepare?: AcpPromptTurnWorkflowOptions['preparation']['prepare']
+    markPromptUploadsUnreadable?: AcpPromptTurnWorkflowOptions['markPromptUploadsUnreadable']
+    unreadableUploads?: ReadonlyArray<Readonly<{ id: string; versionId?: string }>>
     providerReconnectPending?: () => boolean
     resolveComputeExecutionTargetIds?: (sessionId: string) => readonly string[]
     skillRuntimeAllowlist?: readonly string[]
@@ -256,6 +263,7 @@ const createHarness = (
     content: 'provider content',
     skillActivityInputs: [{ name: 'Research', path: '/skills/research/SKILL.md' }],
     ...(input.skillRuntimeAllowlist ? { skillRuntimeAllowlist: input.skillRuntimeAllowlist } : {}),
+    ...(input.unreadableUploads ? { unreadableUploads: input.unreadableUploads } : {}),
     transferContextTurn: vi.fn(() => context),
     close: vi.fn()
   } satisfies ReadyPreparedPromptHandle
@@ -347,6 +355,7 @@ const createHarness = (
     serialization: input.serialization ?? new AcpProviderPromptSerializationOwner(),
     contextUsage,
     providerReconnectPending: input.providerReconnectPending ?? (() => false),
+    assertHistoryReplayDestination: input.assertHistoryReplayDestination,
     environment: {
       connection: input.connection,
       authorizedDirectories: input.authorizedDirectories,
@@ -379,10 +388,15 @@ const createHarness = (
     prepareContinuationReplay: vi.fn<AcpPromptTurnWorkflowOptions['prepareContinuationReplay']>(
       async () => ({ historyPreamble: 'durable history' })
     ),
-    disconnectForReload: vi.fn(async () => journal.push('disconnect')),
+    disconnectForReload: vi.fn(async (_signal, beforeDisconnect) => {
+      const resumeRequest = beforeDisconnect()
+      journal.push('disconnect')
+      return resumeRequest
+    }),
     resumeAfterReload,
     recordAdmittedPrompt: vi.fn(() => journal.push('handoff')),
     beginRuntimeSessionTurn: input.beginRuntimeSessionTurn,
+    markPromptUploadsUnreadable: input.markPromptUploadsUnreadable,
     onPromptStarted: vi.fn(() => {
       journal.push('start')
       input.onPromptStarted?.()
@@ -425,6 +439,53 @@ const request = (sessionId = 's1'): AcpPromptRequest => ({
   text: 'analyze',
   forcedSkillIds: ['research'],
   provenanceContext: { promptMessageId: 'message-1' }
+})
+
+it('publishes both the automatic Skill selection and main prompt Team receipts', async () => {
+  const deployment = 'a'.repeat(64)
+  const selectorRef = `${deployment}:req_abcdefghijklmnop`
+  const mainRef = `${deployment}:req_qrstuvwxyzABCDEF`
+  const harness = createHarness({
+    prepare: ({ onTeamTurnBilling }) => {
+      onTeamTurnBilling?.({ recordRefs: [selectorRef] })
+      return Promise.resolve(harness.prepared)
+    },
+    execute: async ({ onTeamTurnBilling, captureStop }) => {
+      onTeamTurnBilling?.({ recordRefs: [mainRef] })
+      const response = { stopReason: 'end_turn' } as const
+      captureStop(response)
+      return { kind: 'stopped', response, facts: {} }
+    }
+  })
+
+  await harness.workflow.run(request(), { kind: 'user' })
+
+  expect(harness.finalizer).toHaveBeenCalledWith(
+    expect.objectContaining({ teamTurnBilling: { recordRefs: [selectorRef, mainRef] } }),
+    expect.objectContaining({ kind: 'stopped' })
+  )
+})
+
+it('records unreadable uploads without failing the turn when the marker write fails', async () => {
+  const markPromptUploadsUnreadable = vi.fn(async () => {
+    throw new Error('Session storage is unavailable.')
+  })
+  const harness = createHarness({
+    unreadableUploads: [{ id: 'upload-1', versionId: 'version-1' }, { id: 'upload-2' }],
+    markPromptUploadsUnreadable
+  })
+
+  await expect(harness.workflow.run(request(), { kind: 'user' })).resolves.toMatchObject({
+    stopReason: 'end_turn'
+  })
+
+  expect(markPromptUploadsUnreadable).toHaveBeenCalledWith({
+    projectId: 'project-1',
+    sessionId: 's1',
+    promptMessageId: 'message-1',
+    uploads: [{ id: 'upload-1', versionId: 'version-1' }, { id: 'upload-2' }]
+  })
+  expect(harness.executor).toHaveBeenCalledOnce()
 })
 
 describe('Task Run tracing authority', () => {
@@ -1193,6 +1254,27 @@ describe('AcpPromptTurnWorkflow', () => {
     expect(harness.executor.mock.calls[0][0].session).toBe(reloaded)
   })
 
+  it.each([null, 'a'.repeat(64)])(
+    'blocks history replay with an unknown or changed destination before provider dispatch (%s)',
+    async (destination) => {
+      const saved = { codexHistoryReplayDestination: destination } as PersistedChatSession
+      const harness = createHarness({
+        authorize: () => skillHandle('reload'),
+        backend: { ...backend, codexHistoryReplayDestination: 'b'.repeat(64) },
+        assertHistoryReplayDestination: async (_sessionId, _projectId, destination) =>
+          assertCodexHistoryReplayDestination(saved, destination)
+      })
+      harness.resumeAfterReload.mockResolvedValueOnce({ contextReset: true })
+      const turn = { ...request(), resumeFallback: { historyPreamble: 'previous conversation' } }
+
+      await expect(harness.workflow.run(turn, { kind: 'user' })).rejects.toMatchObject({
+        code: CODEX_HISTORY_REPLAY_DESTINATION_CHANGED
+      })
+      expect(harness.executor).not.toHaveBeenCalled()
+      expect(harness.interactions.activatePrompt).not.toHaveBeenCalled()
+    }
+  )
+
   it.each(['cancelled', 'superseded'] as const)(
     'does not reconnect a continuation %s during history preparation',
     async (action) => {
@@ -1405,7 +1487,7 @@ describe('AcpPromptTurnWorkflow', () => {
 
     expect(harness.finalizer).toHaveBeenCalledOnce()
     const [handles, outcome] = harness.finalizer.mock.calls[0]
-    expect(outcome).toEqual({ kind: 'failed', error: failure })
+    expect(outcome).toEqual({ kind: 'failed', error: failure, execution: 'not-started' })
     handles.emitUserMessage()
     handles.failPendingSkillActivities()
     handles.failPendingSkillActivities()
@@ -1762,20 +1844,46 @@ it('does not dispatch after cancellation is accepted during framework preparatio
   }
 })
 
-describe('authorization change notices at user prompt admission', () => {
-  it('retries failed sends, coalesces changes, and retains a change during acceptance', async () => {
+describe('local access block delivery', () => {
+  it('delivers once, then only after the grant set changes', async () => {
     let revision = 'a'
-    const discovery = new AuthorizedDirectoryNotices(async () => ({ revision, directories: [] }))
-    const session = {}
-    await discovery.initialize(session)
-    let failure = false
-    let changeDuringSend = false
+    const delivery = new AuthorizedDirectoriesDelivery(async () => ({ revision, directories: [] }))
     const harness = createHarness({
-      authorizedDirectories: { prepareNotice: () => discovery.prepareNotice(session) },
+      authorizedDirectories: delivery,
+      finalize: (handles, outcome) => new AcpPromptOutcomeFinalizer().finalize(handles, outcome)
+    })
+    const send = (): Promise<PromptResponse> => harness.workflow.run(request(), { kind: 'user' })
+    const reminders = (): readonly string[] | undefined =>
+      harness.preparation.mock.calls.at(-1)?.[0].turnPromptReminders
+    await send()
+    expect(reminders()).toHaveLength(1)
+    expect(reminders()![0]).toContain('<open_science_local_access>')
+    expect(reminders()![0]).toContain('Current working directory: "/session"')
+    expect(reminders()![0]).not.toContain('Local folder access has changed.')
+    // The revision is an internal diffing detail, never described to the agent.
+    expect(reminders()![0]).not.toContain('revision')
+    await send()
+    expect(reminders()).toEqual([])
+    revision = 'b'
+    await send()
+    expect(reminders()).toHaveLength(1)
+    expect(reminders()![0]).toContain('Local folder access has changed.')
+    await send()
+    expect(reminders()).toEqual([])
+  })
+
+  it('keeps the changed grant set pending when the send fails', async () => {
+    let revision = 'a'
+    const delivery = new AuthorizedDirectoriesDelivery(async () => ({
+      revision,
+      directories: [{ path: '/data/shared', name: 'shared', access: 'rw' as const, grantedAt: '' }]
+    }))
+    let failure = false
+    const harness = createHarness({
+      authorizedDirectories: delivery,
       finalize: (handles, outcome) => new AcpPromptOutcomeFinalizer().finalize(handles, outcome),
       execute: async (input) => {
         if (failure) throw new Error('send failed')
-        if (changeDuringSend) revision = 'd'
         await input.onAccepted()
         input.captureStop({ stopReason: 'end_turn' })
         return { kind: 'stopped', response: { stopReason: 'end_turn' }, facts: {} }
@@ -1785,25 +1893,23 @@ describe('authorization change notices at user prompt admission', () => {
     const reminders = (): readonly string[] | undefined =>
       harness.preparation.mock.calls.at(-1)?.[0].turnPromptReminders
     await send()
+    expect(reminders()).toHaveLength(1)
+    await send()
     expect(reminders()).toEqual([])
     revision = 'b'
-    revision = 'c'
     failure = true
     await expect(send()).rejects.toThrow('send failed')
-    expect(reminders()).toEqual(['Local directory authorization has changed.'])
+    expect(reminders()![0]).toContain('Local folder access has changed.')
     failure = false
-    changeDuringSend = true
     await send()
-    changeDuringSend = false
-    await send()
-    expect(reminders()).toEqual(['Local directory authorization has changed.'])
+    expect(reminders()![0]).toContain('Local folder access has changed.')
     await send()
     expect(reminders()).toEqual([])
   })
 
   it.each([
     [
-      'continuation',
+      'specialist-handoff continuation',
       {
         continuation: {
           kind: 'specialist-handoff' as const,
@@ -1814,23 +1920,31 @@ describe('authorization change notices at user prompt admission', () => {
       },
       { kind: 'user' as const }
     ],
-    ['background', {}, { kind: 'app-continuation' as const }],
+    ['autonomous', {}, { kind: 'app-continuation' as const }],
     ['suppressed', { suppressUserMessage: true }, { kind: 'user' as const }]
-  ])('does not inspect or consume notices for %s turns', async (_name, fields, mode) => {
-    const prepareNotice = vi.fn(async () => ({
-      text: 'Local directory authorization has changed.',
-      commit: vi.fn(async () => {})
+  ])('delivers the block on a %s turn', async (_name, fields, mode) => {
+    const commit = vi.fn()
+    const prepare = vi.fn(async () => ({
+      text: '<open_science_local_access>\n</open_science_local_access>',
+      commit
     }))
-    const harness = createHarness({ authorizedDirectories: { prepareNotice } })
+    const harness = createHarness({ authorizedDirectories: { prepare } })
     await harness.workflow.run({ ...request(), ...fields }, mode)
-    expect(prepareNotice).not.toHaveBeenCalled()
+    expect(prepare).toHaveBeenCalledOnce()
+    expect(harness.preparation.mock.calls.at(-1)?.[0].turnPromptReminders).toEqual([
+      '<open_science_local_access>\n</open_science_local_access>'
+    ])
+    expect(commit).toHaveBeenCalledOnce()
   })
 
-  it('does not commit a notice cancelled before provider acceptance', async () => {
-    const commit = vi.fn(async () => {})
+  it('does not commit the block when the prompt is cancelled before acceptance', async () => {
+    const commit = vi.fn()
     const harness = createHarness({
       authorizedDirectories: {
-        prepareNotice: async () => ({ text: 'Local directory authorization has changed.', commit })
+        prepare: async () => ({
+          text: '<open_science_local_access>\n</open_science_local_access>',
+          commit
+        })
       },
       prepare: async () => ({ status: 'cancelled', close: () => {} })
     })
@@ -1838,3 +1952,40 @@ describe('authorization change notices at user prompt admission', () => {
     expect(commit).not.toHaveBeenCalled()
   })
 })
+
+it.each([false, true])(
+  'records definitive no-dispatch evidence only before the adapter boundary (adapter throws=%s)',
+  async (atAdapter) => {
+    const executor = new AcpProviderPromptExecutor({
+      backendGeneration: { current: backend, openCodeUsageApi: () => undefined }
+    })
+    const failure = new Error('request failure')
+    const providerPrompt = vi.fn(() => {
+      throw failure
+    })
+    const harness = createHarness({
+      ...(atAdapter
+        ? {}
+        : {
+            prepare: async () => {
+              throw failure
+            }
+          }),
+      execute: (input) => executor.execute(input)
+    })
+    harness.setSession({
+      sessionId: 'provider-1',
+      prompt: providerPrompt,
+      nextUpdate: async () => ({ kind: 'stop', response: { stopReason: 'end_turn' } })
+    } as unknown as ActiveSession)
+    await expect(harness.workflow.run(request(), { kind: 'user' })).rejects.toThrow(
+      'request failure'
+    )
+    const outcome = harness.finalizer.mock.calls[0][1]
+    expect(outcome).toMatchObject({ kind: 'failed' })
+    expect('execution' in outcome ? outcome.execution : undefined).toBe(
+      atAdapter ? undefined : 'not-started'
+    )
+    expect(providerPrompt).toHaveBeenCalledTimes(atAdapter ? 1 : 0)
+  }
+)

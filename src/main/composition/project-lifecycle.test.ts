@@ -120,6 +120,7 @@ const fixture = ((notebookRuntime?: NotebookRuntimeService) => {
       }
     },
     projectRepository: {},
+    sessionPackageService: { packageAttachments: { removeProject: vi.fn() } },
     artifactProvenanceRepository: {},
     bookmarkRepository: { deleteSessions: vi.fn() },
     reviewerProjectRuntime: {

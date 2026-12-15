@@ -1,3 +1,4 @@
+import { localModelErrorDescription } from '@/lib/local-model-error'
 import { useEffect, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import type { TFunction } from 'i18next'
@@ -236,21 +237,7 @@ export function LocalOcrControl({
         <ErrorNotice
           inline
           tone="amber"
-          description={
-            failed
-              ? t('Could not access local models. Open the local app and try again.')
-              : snapshot?.error === 'integrity'
-                ? t('Model verification failed. Retry to download a complete copy.')
-                : snapshot?.error === 'incompatible'
-                  ? t(
-                      'These model files belong to an unsupported version. Update the app to manage them.'
-                    )
-                  : snapshot?.error === 'storage'
-                    ? t(
-                        'Model files could not be accessed. Check the data folder and available space.'
-                      )
-                    : t('Model download failed. Retry to resume when supported by the server.')
-          }
+          description={localModelErrorDescription(t, failed ? undefined : snapshot?.error)}
         />
       ) : null}
     </div>

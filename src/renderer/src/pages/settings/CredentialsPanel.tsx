@@ -1,3 +1,4 @@
+import { providerDisplayName } from '@/lib/provider-display-name'
 import type { CredentialsServiceId, CredentialsView } from '../../lib/settings-navigation'
 import { RayCredentials } from './RayCredentials'
 import rayIcon from '@/assets/provider-icons/ray.svg'
@@ -752,7 +753,7 @@ export function CredentialsPanel({
                   <KeyRound className="size-4 text-muted-foreground" aria-hidden="true" />
                 </span>
                 <div className="min-w-0 flex-1">
-                  <p className="truncate text-sm font-medium">{provider.name}</p>
+                  <p className="truncate text-sm font-medium">{providerDisplayName(provider, t)}</p>
                   <p className="text-xs text-muted-foreground">
                     {provider.hasKey ? t('API key configured') : t('Provider authentication')}
                   </p>

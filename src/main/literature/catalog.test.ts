@@ -20,6 +20,7 @@ import { normalizeIdentifier } from '@aipoch/literature-library'
 import { toCslItem } from '@aipoch/literature-citations/csl'
 import {
   LITERATURE_IMPORT_IDENTITY_CONFLICT,
+  LITERATURE_IMPORT_TRASHED_MATCH,
   literatureCandidateInputSchema,
   literatureCatalogCommandSchema,
   literatureCatalogSearchRequestSchema,
@@ -3494,11 +3495,16 @@ describe('LiteratureCatalog', () => {
       itemIds: [id]
     } = await catalog.importItems([input])
     await catalog.transact({ kind: 'set-item-lifecycle', itemIds: [id], state: 'deleted' })
-    for (const identifiers of [input.identifiers, [...input.identifiers].reverse()]) {
-      expect((await catalog.inspectImportItems([{ ...input, identifiers }], []))[0]).toMatchObject({
+    for (const [index, identifiers] of [
+      input.identifiers,
+      [...input.identifiers].reverse()
+    ].entries()) {
+      const preview = (await catalog.inspectImportItems([{ ...input, identifiers }], []))[0]
+      expect(preview).toMatchObject({
         status: 'existing',
         existingItemId: id
       })
+      expect(preview.existingItemInTrash).toBe(index === 0 ? true : undefined)
       await expect(catalog.importItems([{ ...input, identifiers }])).resolves.toMatchObject({
         itemIds: [id],
         reusedCount: 1
@@ -3507,6 +3513,60 @@ describe('LiteratureCatalog', () => {
     expect(await client!.literatureItem.findUnique({ where: { id } })).toMatchObject({
       deletedAt: null
     })
+  })
+
+  it('rejects a newly trashed match in the write transaction without partially importing its batch', async () => {
+    const catalog = await setup()
+    const original = candidate().item
+    const {
+      itemIds: [id]
+    } = await catalog.importItems([original])
+    const collection = await catalog.transact({ kind: 'create-collection', name: 'Race target' })
+    const owner = createLiteratureCommandOwner({
+      literatureCatalog: catalog
+    } as unknown as Parameters<typeof createLiteratureCommandOwner>[0])
+    const items = [
+      candidate({ doi: '10.1234/new-before-trash', title: 'New reference' }).item,
+      original
+    ]
+    const preview = await owner.importRecords({ mode: 'preview', items })
+    expect(preview.entries[1]).toMatchObject({ status: 'existing', existingItemId: id })
+    expect(preview.entries[1].existingItemInTrash).toBeUndefined()
+    // Simulate another window trashing the match after the command owner's own read-only
+    // inspection but before its separate committing transaction starts.
+    const inspect = catalog.inspectImportItems.bind(catalog)
+    vi.spyOn(catalog, 'inspectImportItems').mockImplementationOnce(async (...args) => {
+      const entries = await inspect(...args)
+      expect(entries[1].existingItemInTrash).toBeUndefined()
+      await catalog.transact({ kind: 'set-item-lifecycle', itemIds: [id], state: 'deleted' })
+      return entries
+    })
+    const before = await client!.literatureItem.findUnique({ where: { id } })
+    await expect(
+      owner.importRecords({
+        mode: 'commit',
+        items,
+        collectionId: collection.id,
+        onTrashedMatch: 'reject'
+      })
+    ).rejects.toMatchObject({ code: 'command-failed', message: LITERATURE_IMPORT_TRASHED_MATCH })
+    expect(await client!.literatureItem.count()).toBe(1)
+    const trashed = await client!.literatureItem.findUnique({ where: { id } })
+    expect(trashed!.deletedAt).not.toBeNull()
+    expect(trashed!.metadataRevision).toBe(before!.metadataRevision)
+    expect(await client!.literatureCollectionItem.count()).toBe(0)
+    const refreshed = await owner.importRecords({ mode: 'preview', items })
+    expect(refreshed.entries[1].existingItemInTrash).toBe(true)
+    // Existing import entrypoints retain their historical restore-and-reuse behavior.
+    const restored = await owner.importRecords({
+      mode: 'commit',
+      items,
+      collectionId: collection.id
+    })
+    expect(restored.imported).toMatchObject({ createdCount: 1, reusedCount: 1 })
+    expect(await client!.literatureItem.count()).toBe(2)
+    expect((await client!.literatureItem.findUnique({ where: { id } }))!.deletedAt).toBeNull()
+    expect(await client!.literatureCollectionItem.count()).toBe(2)
   })
 
   it('rechecks the current database after preview and preserves Trash and collection links on conflict', async () => {
@@ -3533,25 +3593,38 @@ describe('LiteratureCatalog', () => {
     expect((await client!.literatureItem.findUnique({ where: { id } }))!.deletedAt).not.toBeNull()
   })
 
-  it('keeps preview and commit aligned when later rows use an earlier matching row alias', async () => {
-    const catalog = await setup()
-    const a = candidate().item
-    const {
-      itemIds: [id]
-    } = await catalog.importItems([a])
-    const pmid = { scheme: 'pmid' as const, value: '12345', isPrimary: false }
-    const inputs = [
-      { ...a, identifiers: [...a.identifiers, pmid] },
-      { ...a, identifiers: [pmid] }
-    ]
-    expect(
-      (await catalog.inspectImportItems(inputs, [])).map(({ existingItemId }) => existingItemId)
-    ).toEqual([id, id])
-    await expect(catalog.importItems(inputs)).resolves.toMatchObject({
-      itemIds: [id],
-      reusedCount: 2
-    })
-  })
+  it.each([false, true])(
+    'keeps preview and commit aligned when later rows use an earlier matching row alias in Trash=%s',
+    async (inTrash) => {
+      const catalog = await setup()
+      const a = candidate().item
+      const {
+        itemIds: [id]
+      } = await catalog.importItems([a])
+      if (inTrash)
+        await catalog.transact({ kind: 'set-item-lifecycle', itemIds: [id], state: 'deleted' })
+      const pmid = { scheme: 'pmid' as const, value: '12345', isPrimary: false }
+      const inputs = [
+        { ...a, identifiers: [...a.identifiers, pmid] },
+        { ...a, identifiers: [pmid] }
+      ]
+      const preview = await catalog.inspectImportItems(inputs, [])
+      expect(preview.map(({ existingItemId }) => existingItemId)).toEqual([id, id])
+      expect(preview.map(({ existingItemInTrash }) => existingItemInTrash)).toEqual([
+        inTrash ? true : undefined,
+        inTrash ? true : undefined
+      ])
+      expect((await client!.literatureItem.findUnique({ where: { id } }))!.deletedAt !== null).toBe(
+        inTrash
+      )
+      await expect(catalog.importItems(inputs)).resolves.toMatchObject({
+        itemIds: [id],
+        reusedCount: 2
+      })
+      const restored = await catalog.inspectImportItems(inputs, [])
+      expect(restored.every((entry) => entry.existingItemInTrash === undefined)).toBe(true)
+    }
+  )
 
   it('normalizes multiple primary flags per scheme on explicit writes without discarding history', async () => {
     const catalog = await setup()

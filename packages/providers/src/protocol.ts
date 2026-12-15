@@ -10,11 +10,13 @@ export { normalizeChatCompletionsUsage } from './protocols/usage'
 export type { ProviderTokenUsage } from './protocols/usage'
 export {
   resolveChatReasoningTransport,
+  resolveCompactionReasoningEffort,
   resolveMessagesReasoningTransport,
   resolveResponsesReasoningTransport
 } from './protocols/reasoning'
 export type { ChatReasoningTransport } from './protocols/reasoning'
 export { createResponsesAdapter, convertResponsesRequest } from './responses/adapter'
+export type { ResponsesReasoningSnapshot } from './responses/replay'
 export type {
   ResponsesAdapterOptions,
   ResponsesTurnInput,
@@ -44,3 +46,11 @@ export {
   encodeChatCompletionsStream,
   bufferChatCompletionsToolNames
 } from './protocols/chat-completions/stream'
+
+export {
+  ResponsesStreamError,
+  responsesStreamToChatCompletionsStream,
+  responsesStreamToMessagesStream,
+  type ResponsesToChatCompletionsStreamOptions,
+  type ResponsesToMessagesStreamOptions
+} from './protocols/responses/stream'

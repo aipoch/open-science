@@ -11,7 +11,8 @@ import type { AcquireManagedPreviewOptions, LocalPreviewFile } from './managed-p
 type ManagedPreviewHandlers = {
   getLocalFile?: (ownerId: number, resourceId: string) => LocalPreviewFile | undefined
   inspect: (
-    request: AcquireManagedPreviewRequest
+    request: AcquireManagedPreviewRequest,
+    ownerId?: number
   ) => Promise<AcquireManagedPreviewOptions['snapshot']>
   acquire: (
     ownerId: number,
@@ -97,7 +98,10 @@ export const buildManagedPreviewOwnerRegistry = (
     const ticket = register(lease)
     let resource: ManagedPreviewResource
     if (maxBytes !== undefined) {
-      const snapshot = await handlers.inspect(resourceRequest)
+      const snapshot =
+        resourceRequest.source === 'caseAttachment'
+          ? await handlers.inspect(resourceRequest, ticket.ownerId)
+          : await handlers.inspect(resourceRequest)
       if (!isActive(ticket, lease)) {
         throw new Error('Managed preview owner is no longer available.')
       }

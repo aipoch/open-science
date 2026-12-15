@@ -1,4 +1,5 @@
 import { runtimeMetadata } from '../runtime-metadata'
+import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import type { ApplicationEvents } from '../application-events'
 import { type DiagnosticOperation } from '@aipoch/diagnostics/node'
@@ -11,6 +12,9 @@ import { createNotificationInboxController } from '../notifications/notification
 import { NotificationInboxDbRepository } from '../notifications/notification-inbox-repository'
 import { getProjectDbClient } from '../projects/prisma-client'
 import { NetworkProxyRuntime } from '../settings/network-proxy-runtime'
+import { sweepAbandonedClaudeAcpInstalls } from '../settings/agent-runtime-manager'
+import { sweepAbandonedManagedCodexInstalls } from '../settings/managed-codex'
+import { sweepOsTemporaryScratch } from '../owned-temporary-directory'
 import { SettingsService } from '../settings/service'
 import {
   computeDefaultDataRoot,
@@ -28,6 +32,29 @@ import {
 import { isDataRootMissing } from '../storage/path-presence'
 import { runPackagedWsl2RestartCertification } from '../wsl/wsl2-packaged-restart-certification'
 import { wsl2BashPreviewStatus } from '../wsl/wsl2-preview-gate'
+
+// Scratch is normally removed by its creator's finally block; a crash or forced exit skips it.
+// The config and data roots are owned exclusively by this host for its lifetime, and the shared
+// OS temporary folder is decided by PID liveness only.
+export async function reclaimAbandonedScratch(
+  log: Pick<ReturnType<typeof createLogger>, 'info' | 'warn'>,
+  roots: { temporary: string; data: string; config: string } = {
+    temporary: tmpdir(),
+    data: resolveDataRoot(),
+    config: resolveConfigRoot()
+  }
+): Promise<void> {
+  try {
+    const removed = [
+      ...(await sweepOsTemporaryScratch(roots.temporary)),
+      ...(await sweepAbandonedManagedCodexInstalls(roots.data)),
+      ...(await sweepAbandonedClaudeAcpInstalls(roots.config))
+    ]
+    if (removed.length > 0) log.info('abandoned scratch reclaimed', { count: removed.length })
+  } catch (error) {
+    log.warn('abandoned scratch reclaim failed', diagnosticErrorFields(error))
+  }
+}
 
 export async function composeStorageStartup({
   applicationEvents,
@@ -121,6 +148,9 @@ export async function composeStorageStartup({
     location: samePath(resolveDataRoot(), computeDefaultDataRoot()) ? 'default' : 'custom'
   })
   composition.phase('data-root')
+  // Never delays startup: each sweep only removes scratch whose owner PID is gone (or untagged
+  // `open-science-` scratch past the legacy age), so it may run beside new work.
+  void reclaimAbandonedScratch(storageLog)
   return {
     storedSettings,
     storageLog,

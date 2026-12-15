@@ -62,6 +62,7 @@ export type AppendUserMessageInput = {
 export type AppendPendingUserMessageInput = Omit<AppendUserMessageInput, 'sessionId' | 'isPending'>
 
 export type BranchInNewSessionInput = {
+  messageId?: string
   sourceSessionId: string
   sourceMessageId?: string
   content?: string
@@ -337,6 +338,7 @@ export const createPersistedUpload = (
   versionNumber: attachment.versionNumber,
   createdAt: attachment.createdAt,
   sha256: attachment.sha256 ?? attachment.checksum,
+  ...(attachment.imageUnreadable ? { imageUnreadable: true as const } : {}),
   ...(!attachment.versionId && attachment.sessionId === PENDING_UPLOAD_SESSION_ID && attachment.path
     ? { path: attachment.path }
     : {})

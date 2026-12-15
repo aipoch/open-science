@@ -4,6 +4,7 @@ import { mkdirSync } from 'node:fs'
 import { copyFile, mkdir } from 'node:fs/promises'
 import { dirname, isAbsolute, join } from 'node:path'
 import type { McpServer } from '@agentclientprotocol/sdk'
+import { isTeamProvider } from '../../shared/settings-runtime'
 
 import type {
   AgentFramework,
@@ -88,6 +89,12 @@ const piModelEntry = (provider: ResolvedProvider, reasoning: boolean): Record<st
     name: model,
     api: PI_MODEL_API[wire].api,
     baseUrl,
+    // Pi emits x-session-id for this affinity format on all three Team model APIs.
+    ...(isTeamProvider(provider.type)
+      ? {
+          compat: { sendSessionAffinityHeaders: true, sessionAffinityFormat: 'openrouter' }
+        }
+      : {}),
     ...(reasoning ? { reasoning: true } : {}),
     // MiniMax chat completions inline reasoning as <think> in content unless split out; Pi then
     // stores it as answer text. Split mode streams reasoning_content, which Pi keeps as thinking.

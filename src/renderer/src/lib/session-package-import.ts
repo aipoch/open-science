@@ -35,7 +35,8 @@ const pickScienceFile = (): Promise<File | undefined> =>
 
 export const importSessionPackage = async (
   projectId?: string,
-  file?: File | UseCaseSource
+  file?: File | UseCaseSource,
+  options?: { stageFile?: boolean }
 ): Promise<void> => {
   if (!sessionPackageImportAvailable()) return
   if (importing || packageOperationActive(usePackageOperationStore.getState().operation)) {
@@ -53,7 +54,8 @@ export const importSessionPackage = async (
   try {
     const target = projectId === undefined ? {} : { projectId }
     // Catalog sources are already serializable; only user-selected files require Web staging.
-    if (isWebSurface() && (!file || !('useCase' in file))) {
+    // A clipboard File can also lack a native path on desktop, so paste requests stage its bytes.
+    if ((isWebSurface() || options?.stageFile === true) && (!file || !('useCase' in file))) {
       const selected = file ?? (await pickScienceFile())
       // The user dismissed the picker: nothing was staged and there is nothing to report.
       if (!selected) return
@@ -63,15 +65,17 @@ export const importSessionPackage = async (
         transferId: crypto.randomUUID(),
         name: selected.name
       })
-      const result = await window.api.sessions.importPackage(target, attachment.path)
+      const result = await window.api.sessions.importPackage(target, attachment.path, {
+        stagedUpload: true
+      })
       if (result) {
         await useProjectStore.getState().loadProjects()
       }
       return
     }
-    const result = await (file
-      ? window.api.sessions.importPackage(target, file)
-      : window.api.sessions.importPackage(target))
+    const result = file
+      ? await window.api.sessions.importPackage(target, file)
+      : await window.api.sessions.importPackage(target)
     if (result) await useProjectStore.getState().loadProjects()
   } catch (caught) {
     const commandError = parseApplicationCommandError(caught)

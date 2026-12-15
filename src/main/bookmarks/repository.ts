@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto'
 import { Prisma, type Bookmark as BookmarkRow, type PrismaClient } from '@prisma/client'
 import { isDeepStrictEqual } from 'node:util'
 
+import { ApplicationCommandError } from '../../shared/application-command-contract'
 import {
   bookmarkSchema,
   sanitizeBookmarkTarget,
@@ -205,11 +206,17 @@ class BookmarkRepository {
   async updateNote(request: UpdateBookmarkNoteRequest): Promise<Bookmark> {
     const client = await this.getClient()
     const scope = { id: request.id, projectId: request.projectId, sessionId: request.sessionId }
-    const updated = await client.bookmark.updateMany({ where: scope, data: { note: request.note } })
-    if (updated.count === 0) throw new Error('Bookmark not found.')
-    const row = await client.bookmark.findFirst({ where: scope })
-    if (!row) throw new Error('Bookmark not found.')
-    return toBookmark(row)
+    // Prisma omits undefined filters. A missing baseline must never become an unconditional edit.
+    if (typeof request.expectedNote !== 'string') throw new Error('Missing bookmark note baseline.')
+    const [row] = await client.bookmark.updateManyAndReturn({
+      where: { ...scope, note: request.expectedNote },
+      data: { note: request.note }
+    })
+    if (row) return toBookmark(row)
+    if (await client.bookmark.findFirst({ where: scope, select: { id: true } })) {
+      throw new ApplicationCommandError('edit-conflict', 'Bookmark note changed.')
+    }
+    throw new ApplicationCommandError('bookmark-not-found', 'Bookmark not found.')
   }
 
   async delete(request: { id: string; projectId: string; sessionId: string }): Promise<boolean> {

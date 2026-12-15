@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 
 import type { StorageInfo, StorageStatus } from '../../../shared/storage'
+import { rollbackRecoveredWorkspacePrompt } from '@/lib/acp/workspace-prompt-preparation'
 import { useDeepLinkNavigation } from '@/lib/deep-link'
 import {
   useSessionPersistence,
@@ -56,8 +57,10 @@ const openSettings = (panel: 'model' | 'runtimes'): void =>
 // Owns application initialization order while projecting only the startup state and commands the
 // presentation and event-binding modules need.
 const useApplicationStartup = (): ApplicationStartupProjection => {
-  const sessions = useSessionPersistence()
-  const quitPersistence = useQuitPersistenceFlush()
+  const sessions = useSessionPersistence(rollbackRecoveredWorkspacePrompt)
+  const quitPersistence = useQuitPersistenceFlush(
+    sessions.writeIssues.some((issue) => Boolean(issue.terminalScopes?.length))
+  )
   useDeepLinkNavigation(
     { isHydrated: sessions.isHydrated, isReady: sessions.isReady },
     openSettings

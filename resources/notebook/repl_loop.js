@@ -1456,6 +1456,27 @@ const frozenViewImageResult = (value) => {
   })
 }
 
+async function hostReadPdfPage(options) {
+  const request = exactHostObject(options, 'host.readPdfPage options', {
+    path: true,
+    page: true,
+    includeImage: true
+  })
+  if (!RPC_ENDPOINT) throw new Error('host.readPdfPage is unavailable: RPC endpoint not set')
+  const res = await capturedRpcFetch(RPC_ENDPOINT, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json', authorization: 'Bearer ' + (RPC_TOKEN || '') },
+    body: JSON.stringify({
+      method: 'readPdfPageCall',
+      params: { ...request, control_invocation_id: currentControlInvocation()?.invocationId }
+    })
+  })
+  const body = await res.json().catch(() => ({}))
+  if (!res.ok || body.error)
+    throw new Error(typeof body.error === 'string' ? body.error : JSON.stringify(body.error))
+  return Object.freeze(body.result)
+}
+
 async function hostViewImage(source, options = undefined) {
   if (arguments.length < 1 || arguments.length > 2) {
     throw new TypeError('host.viewImage accepts source and optional options')
@@ -3671,6 +3692,7 @@ const sandbox = {
     artifacts: hostArtifacts,
     artifactPath: hostArtifactPath,
     viewImage: hostViewImage,
+    readPdfPage: hostReadPdfPage,
     lineage: hostLineage,
     frames: hostFrames,
     sessions: hostSessions,

@@ -1,19 +1,49 @@
 /* eslint-disable @typescript-eslint/explicit-function-return-type */
 
-import { findServiceState, readWebToken } from './config-root.mjs'
+import { fileURLToPath } from 'node:url'
+import { readFile } from 'node:fs/promises'
+import { join } from 'node:path'
+import { candidateConfigRoots, findServiceState, readWebToken } from './config-root.mjs'
 import { requestServiceLifetime, verifyServiceConfigRoot } from './runtime-control.mjs'
 import { authenticatedBackendVersion } from './upgrade-diagnostics.mjs'
 
-export const requireStandaloneStartupHandoff = () => {
+export const hasHostNodeShim = (nodeOptions = '') =>
+  /(?:^|[\\/\s="'])(?:genie-safe-delete|safe-delete-bulk-guard|node-safe-delete-shim)\.cjs(?=["'\s]|$)|[\\/]sandbox-center-runtime-kit[\\/]shim[\\/]node-language-shim\.cjs(?=["'\s]|$)/i.test(
+    nodeOptions
+  )
+
+export const requireStandaloneStartupHandoff = ({ configRoot, operation = 'start' } = {}) => {
   // A WorkBuddy/CodeBuddy tool subprocess can outlive its task but keep the task's sandbox hooks.
   // Preserve those protections and hand off before launching a persistent backend or stopping one.
-  if (process.env.CODEBUDDY_SANDBOX_BROKER_TOOL_CALL_ID)
+  if (
+    process.env.CODEBUDDY_SANDBOX_BROKER_TOOL_CALL_ID ||
+    process.env.CODEBUDDY_SAFE_DELETE_BULK_GUARD ||
+    hasHostNodeShim(process.env.NODE_OPTIONS)
+  ) {
+    const command = ['start', 'restart', 'stop'].includes(operation) ? operation : 'start'
+    const cliPath = fileURLToPath(new URL('./cli.mjs', import.meta.url))
+    const argv = [
+      cliPath,
+      command,
+      ...(command === 'stop' ? [] : ['--no-open']),
+      ...(configRoot ? ['--profile', configRoot] : [])
+    ]
     throw Object.assign(
       new Error(
         'This WorkBuddy or CodeBuddy command runs in a task sandbox. Use the host-managed Core MCP or run the command in your own terminal for the same Profile.'
       ),
-      { code: 'host_service_start_requires_handoff' }
+      {
+        code: 'host_service_start_requires_handoff',
+        next: [{ action: 'reload_mcp_groups', owner: 'host' }],
+        handoff: {
+          action: 'run_terminal',
+          owner: 'user',
+          executable: process.execPath,
+          argv
+        }
+      }
     )
+  }
 }
 
 const isAlive = (pid) => {
@@ -63,8 +93,41 @@ const checkHealth = async (state, { fetch = globalThis.fetch, signal } = {}) => 
   return bootstrap
 }
 
+const hasUnreadableOwnerRecord = async (configRoot) => {
+  if (!configRoot) return false
+  try {
+    JSON.parse(await readFile(join(configRoot, 'runtime-owner.json'), 'utf8'))
+  } catch (error) {
+    return error?.code !== 'ENOENT'
+  }
+  try {
+    await requestServiceLifetime(configRoot, 'status', async () => Response.json({}))
+  } catch (error) {
+    return error instanceof Error && error.message === 'The local service owner record is invalid.'
+  }
+  return false
+}
+
+const profileReadFailure = (profile, instance, message) => ({
+  status: 'unconfirmed',
+  profile,
+  instance,
+  lifetime: 'unknown',
+  reason: 'profile_read_failed',
+  message,
+  next: [{ action: 'check_profile' }]
+})
+
 export const getServiceStatus = async ({ configRoot, fetch, signal } = {}) => {
   const state = await findServiceState({ override: configRoot })
+  for (const root of state ? [state.configRoot] : candidateConfigRoots({ override: configRoot })) {
+    if (await hasUnreadableOwnerRecord(root))
+      return profileReadFailure(
+        root,
+        null,
+        'The selected Profile owner record could not be read. Check its contents before retrying.'
+      )
+  }
   if (!state)
     return {
       status: 'stopped',
@@ -85,9 +148,17 @@ export const getServiceStatus = async ({ configRoot, fetch, signal } = {}) => {
 
   try {
     const bootstrap = await checkHealth(state, { fetch, signal })
-    const owner = await requestServiceLifetime(state.configRoot, 'status', fetch, signal).catch(
-      () => undefined
-    )
+    let owner
+    try {
+      owner = await requestServiceLifetime(state.configRoot, 'status', fetch, signal)
+    } catch {
+      if (await hasUnreadableOwnerRecord(state.configRoot))
+        return profileReadFailure(
+          state.configRoot,
+          instance,
+          'The Profile owner record could not be read. Check its contents before restarting the service.'
+        )
+    }
     signal?.throwIfAborted()
     const lifetime = owner?.lifetime
     const lifetimeMatches =
@@ -124,8 +195,14 @@ export const getServiceStatus = async ({ configRoot, fetch, signal } = {}) => {
       ...(lifetimeMatches && typeof owner.restartAdmission === 'string'
         ? { restartAdmission: owner.restartAdmission }
         : {}),
+      ...(lifetimeMatches && (owner.launch === 'cli' || owner.launch === 'desktop')
+        ? { launch: owner.launch }
+        : {}),
       ...(capabilities ? { taskCapabilities: capabilities } : {}),
-      ...(bootstrap?.configRoot && capabilities ? { authenticatedCapabilities: capabilities } : {})
+      ...(bootstrap?.configRoot && capabilities ? { authenticatedCapabilities: capabilities } : {}),
+      ...(bootstrap?.configRoot && typeof bootstrap.platform === 'string'
+        ? { platform: bootstrap.platform }
+        : {})
     }
   } catch (error) {
     return {
@@ -169,7 +246,7 @@ export const stopService = async ({
   signal,
   stop
 } = {}) => {
-  requireStandaloneStartupHandoff()
+  requireStandaloneStartupHandoff({ configRoot, operation: 'stop' })
   if (mode !== 'normal' && mode !== 'force')
     throw Object.assign(new Error('Stop mode must be normal or force.'), {
       code: 'invalid_request'

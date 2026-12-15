@@ -33,6 +33,18 @@ describe('createActiveResearchSafeInstallGate', () => {
     expect(teardown).not.toHaveBeenCalled()
   })
 
+  it('keeps a settings install running even when the caller confirms research interruption', async () => {
+    const teardown = vi.fn<InstallGate>()
+    const gate = createActiveResearchSafeInstallGate(() => ['agent', 'settings-install'], teardown)
+
+    await expect(gate({ force: true })).resolves.toEqual({
+      completed: false,
+      reaped: false,
+      blockedBy: ['agent', 'settings-install']
+    })
+    expect(teardown).not.toHaveBeenCalled()
+  })
+
   it('refuses installation when delegated work starts while teardown is awaiting', async () => {
     let blockers: ReturnType<Parameters<typeof createActiveResearchSafeInstallGate>[0]> = []
     const teardown = vi.fn<InstallGate>().mockImplementation(async () => {

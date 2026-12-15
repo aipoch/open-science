@@ -15,7 +15,9 @@ type Props = ComponentPropsWithRef<'section'> & {
   onFiles?: (files: File[]) => void
 }
 
-// One surface-scoped owner routes native file drops before nested editors see them.
+const isSciencePackage = (file: File): boolean => /\.science$/i.test(file.name)
+
+// One surface-scoped owner routes native file drops and pastes before nested editors see them.
 export const ProjectPackageDropZone = ({
   projectId,
   projectName,
@@ -29,21 +31,28 @@ export const ProjectPackageDropZone = ({
   const [notice, setNotice] = useState<string>()
   const importAvailable = sessionPackageImportAvailable()
   const importEnabled = importAvailable && canImport && projectId !== ''
+  const routeSciencePackage = (files: File[], action: 'drop' | 'paste'): void => {
+    if (files.length !== 1) {
+      setNotice(
+        action === 'paste'
+          ? t('Paste one .science file at a time. No files were added.')
+          : t('Drop one .science file at a time. No files were added.')
+      )
+      return
+    }
+    if (!importEnabled) {
+      setNotice(t('This Project is unavailable for import.'))
+      return
+    }
+    setNotice(undefined)
+    void importSessionPackage(projectId, files[0], { stageFile: action === 'paste' })
+  }
   const { isDragging, dropZoneProps } = useFileDropZone({
     // Even a disabled target consumes native drops to prevent browser navigation.
     enabled: true,
     onFiles: (files) => {
-      if (importAvailable && files.some((file) => /\.science$/i.test(file.name))) {
-        if (files.length !== 1) {
-          setNotice(t('Drop one .science file at a time. No files were added.'))
-          return
-        }
-        if (!importEnabled) {
-          setNotice(t('This Project is unavailable for import.'))
-          return
-        }
-        setNotice(undefined)
-        void importSessionPackage(projectId, files[0])
+      if (importAvailable && files.some(isSciencePackage)) {
+        routeSciencePackage(files, 'drop')
       } else if (canAttach && onFiles) {
         setNotice(undefined)
         onFiles(files)
@@ -55,10 +64,20 @@ export const ProjectPackageDropZone = ({
   const isLocalFileDrag = (event: React.DragEvent<HTMLElement>): boolean =>
     event.currentTarget.contains(event.target as Node) &&
     Array.from(event.dataTransfer.types).includes('Files')
+  // A pasted package reaches the composer before it reaches this owner, so claim it during capture.
+  const handlePasteCapture = (event: React.ClipboardEvent<HTMLElement>): void => {
+    if (!importAvailable || !event.currentTarget.contains(event.target as Node)) return
+    const files = Array.from(event.clipboardData.files)
+    if (!files.some(isSciencePackage)) return
+    event.preventDefault()
+    event.stopPropagation()
+    routeSciencePackage(files, 'paste')
+  }
 
   return (
     <section
       {...props}
+      onPasteCapture={handlePasteCapture}
       onDragEnterCapture={(event) => {
         if (!isLocalFileDrag(event)) return
         dropZoneProps.onDragEnter(event)

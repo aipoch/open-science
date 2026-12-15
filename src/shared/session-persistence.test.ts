@@ -1644,6 +1644,51 @@ describe('upload message persistence', () => {
     ])
     expect(JSON.stringify(restored)).not.toContain('/Users/private/input.csv')
   })
+
+  it('preserves the durable unreadable-image marker and drops malformed values', () => {
+    const base = {
+      id: 'session-1',
+      projectId: 'project-a',
+      title: 'Uploads',
+      cwd: '/workspace',
+      status: 'idle' as const,
+      createdAt: 1,
+      updatedAt: 1
+    }
+    const upload = {
+      id: 'upload-1',
+      versionId: 'upload-version-1',
+      versionNumber: 1,
+      sessionId: 'session-1',
+      name: 'p.png',
+      originalName: 'p.png',
+      size: 47,
+      sha256: 'a'.repeat(64)
+    }
+    const restored = normalizeSessionFile({
+      ...base,
+      messages: [
+        {
+          id: 'message-1',
+          role: 'user',
+          content: 'Look at p.png',
+          status: 'complete',
+          eventIds: [],
+          uploads: [
+            { ...upload, imageUnreadable: true },
+            { ...upload, id: 'upload-2', imageUnreadable: 'yes' }
+          ],
+          createdAt: 1,
+          updatedAt: 1
+        }
+      ]
+    })
+
+    expect(restored?.messages[0].uploads).toEqual([
+      { ...upload, imageUnreadable: true },
+      { ...upload, id: 'upload-2' }
+    ])
+  })
 })
 
 describe('message image persistence', () => {
@@ -4752,6 +4797,42 @@ describe('normalizeSessionFile with activities', () => {
     ).toEqual({ kind: 'before-message', messageId: 'prompt-1' })
   })
 
+  it('preserves the need to confirm an unbound legacy Codex replay after saving', () => {
+    const options = { requireLegacyCodexReplayApproval: true }
+    const legacy: PersistedChatSession = {
+      id: 'legacy-codex-replay',
+      projectId: 'project-a',
+      title: 'Legacy replay',
+      cwd: '/workspace',
+      status: 'idle',
+      messages: [],
+      createdAt: 1,
+      updatedAt: 2,
+      agentFrameworkId: 'codex',
+      providerSessionId: 'legacy-provider-session',
+      pendingHistoryReplay: { kind: 'all' }
+    }
+    const restored = normalizeSessionFile({ version: 2, session: legacy }, options)
+    expect(restored?.codexHistoryReplayDestination).toBeNull()
+    expect(normalizeSessionFile(createSessionFile(restored!), options)).toMatchObject({
+      codexHistoryReplayDestination: null,
+      pendingHistoryReplay: { kind: 'all' }
+    })
+    expect(
+      normalizeSessionFile(createSessionFile(legacy), options)?.codexHistoryReplayDestination
+    ).toBeUndefined()
+    const destination = 'a'.repeat(64)
+    expect(
+      normalizeSessionFile(
+        {
+          version: 2,
+          session: { ...legacy, codexHistoryReplayDestination: destination }
+        },
+        options
+      )?.codexHistoryReplayDestination
+    ).toBe(destination)
+  })
+
   it('loads sessions that predate persisted activities', () => {
     const session = normalizeSessionFile({
       id: 'session-1',
@@ -5721,6 +5802,52 @@ describe('Session deletion result', () => {
         cleanupPending: true
       }).success
     ).toBe(false)
+  })
+})
+
+describe('Side chat snapshot limits', () => {
+  const saved = {
+    version: 1,
+    id: 'side-chat-limits',
+    lifecycle: 'open',
+    frameworkId: 'codex',
+    historyPreamble: 'm'.repeat(24_000),
+    entries: [
+      { id: 'user-1', kind: 'message', role: 'user', text: 'u'.repeat(128_000) },
+      { id: 'assistant-1', kind: 'message', role: 'assistant', text: 'a'.repeat(100_000) }
+    ],
+    createdAt: 1,
+    updatedAt: 2
+  }
+
+  it('preserves long Main snapshots, user prompts and complete assistant replies', () => {
+    expect(sanitizePersistedSideChat(saved)).toEqual(saved)
+  })
+
+  it('rejects oversize user input and keeps the separate advisory limit', () => {
+    expect(
+      sanitizePersistedSideChat({
+        ...saved,
+        entries: [{ ...saved.entries[0], text: 'x'.repeat(128_001) }]
+      })
+    ).toBeUndefined()
+    const withRelay = (size: number): ReturnType<typeof sanitizePersistedSideChat> =>
+      sanitizePersistedSideChat({
+        ...saved,
+        pendingRelays: [{ id: 'relay', text: 'y'.repeat(size), createdAt: 1 }]
+      })
+    expect(withRelay(12_000)).toEqual(saved)
+    expect(withRelay(12_001)).toBeUndefined()
+  })
+
+  it('bounds the serialized transcript across replies, including JSON escapes', () => {
+    const entries = ['first', 'second'].map((id) => ({
+      id,
+      kind: 'message',
+      role: 'assistant',
+      text: '\n'.repeat(128_000)
+    }))
+    expect(sanitizePersistedSideChat({ ...saved, entries })).toBeUndefined()
   })
 })
 

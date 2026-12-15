@@ -1,4 +1,5 @@
 import { DEFAULT_AGENT_FRAMEWORK_ID } from '../../../shared/agent-framework-id'
+import { recoverableConversationPrompt } from '../../../shared/conversation-recovery'
 import { discussionParentForFirstMessage } from '../../../shared/replay-reference'
 import type { StoreApi } from 'zustand'
 import {
@@ -12,7 +13,11 @@ import {
 import { DEFAULT_PERMISSION_PROFILE } from '../../../shared/permission-profiles'
 import { createSessionBranchSource } from '../../../shared/session-branch-source'
 import { applySessionConversationCommands } from '../../../shared/session-conversation-command'
-import { normalizeDelegationPolicy } from '../../../shared/session-persistence'
+import {
+  resolveTurnOutcome,
+  setTurnOutcome,
+  normalizeDelegationPolicy
+} from '../../../shared/session-persistence'
 import { sessionExportLocked, usePackageOperationStore } from './package-operation-store'
 import {
   captureSessionConversationIntents,
@@ -86,12 +91,18 @@ export const createSessionMessageGraphOwner = <
         if (
           session.id !== sessionId ||
           prompt?.role !== 'user' ||
-          session.resumeRecovery?.promptMessageId !== promptMessageId ||
+          !recoverableConversationPrompt(session, promptMessageId) ||
           (session.activeRun && session.activeRun.promptMessageId !== promptMessageId)
         ) {
           return session
         }
 
+        // Freeze legacy error evidence before the optimistic running state hides its fallback.
+        const previousOutcome = resolveTurnOutcome(session, promptMessageId)
+        const recovered =
+          previousOutcome && !prompt.turnOutcome
+            ? setTurnOutcome(session, promptMessageId, previousOutcome)
+            : session
         const previousSegment = session.conversationGraph?.runtimeSegments.findLast(
           (segment) => segment.agentFrameId === session.conversationGraph?.activeFrameId
         )
@@ -102,6 +113,8 @@ export const createSessionMessageGraphOwner = <
         )
         const withProvider = {
           ...session,
+          messages: recovered.messages,
+          conversationGraph: recovered.conversationGraph,
           agentFrameworkId: update?.agentFrameworkId ?? session.agentFrameworkId,
           agentBackendId: update?.agentBackendId ?? session.agentBackendId,
           providerSessionId: update?.providerSessionId ?? session.providerSessionId,
@@ -535,6 +548,7 @@ export const createSessionMessageGraphOwner = <
       isPending: true
     }),
   branchInNewSession: ({
+    messageId,
     sourceSessionId,
     sourceMessageId,
     content,
@@ -580,7 +594,7 @@ export const createSessionMessageGraphOwner = <
       ? undefined
       : {
           ...buildUserMessage({
-            id: createMessageId(),
+            id: messageId ?? createMessageId(),
             content: trimmedContent,
             uploads,
             parts,

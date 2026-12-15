@@ -113,12 +113,29 @@ const WorkspaceSidebarContainer = ({
       ),
     [pendingCredentialRequests]
   )
-  const otherProjects = useProjectStore(
+  const projects = useProjectStore(
     useShallow((state) =>
       state.projects.filter(
         (project) => project.id !== projectId && project.archivedAt === undefined
       )
     )
+  )
+  const otherProjects = useSessionStore(
+    useShallow((state) => {
+      const lastActivityAt = new Map(projects.map((project) => [project.id, project.updatedAt]))
+      for (const session of state.sessions) {
+        if (session.isPending || session.archivedAt !== undefined) continue
+        const previous = lastActivityAt.get(session.projectId)
+        if (previous !== undefined) {
+          lastActivityAt.set(session.projectId, Math.max(previous, session.updatedAt))
+        }
+      }
+      return [...projects].sort(
+        (left, right) =>
+          Number(Boolean(right.pinned)) - Number(Boolean(left.pinned)) ||
+          lastActivityAt.get(right.id)! - lastActivityAt.get(left.id)!
+      )
+    })
   )
   const openProject = useNavigationStore((state) => state.openProject)
   const handleOpenProject = useCallback(

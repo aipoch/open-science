@@ -1,8 +1,10 @@
+import { currentSendAttempt, writeSendAttempt } from '../send-attempt-diagnostics'
 import { assertTaskRunTracingReady, requiresTaskRunTracing } from './task-run-tracing'
 import { SCHEDULE_TURN_META, scheduleTurnPromptText } from '../../shared/session-schedules'
 import { taskPromptOwnerOf } from '../../shared/task-continuation'
 import { SessionPromptAdmissionError } from './runtime-activity-port'
-import type { AuthorizedDirectoryNotices } from '../local-fs/authorized-directories'
+import type { AuthorizedDirectoriesDelivery } from '../local-fs/authorized-directories'
+import { mergeTeamTurnBilling, type TeamTurnBilling } from '../../shared/team'
 import type {
   ActiveSession,
   ClientConnection,
@@ -90,6 +92,15 @@ type AcpPromptRequestState = {
   releaseReloadStartup?: AcpReloadStartupRelease
 }
 
+type AcpReloadResumeRequest = {
+  sessionId: string
+  providerSessionId?: string
+  cwd: string
+  projectId: string
+  permissionProfile: PermissionProfileId
+  memoryEnabled?: boolean
+}
+
 type AcpPromptTurnPlanContext = Readonly<{
   active?: ActivePlanProjection
   protectedPending?: ActivePlanProjection
@@ -109,7 +120,7 @@ type AcpActivatedPromptTurn = Readonly<{
 }>
 
 type AcpPromptTurnEnvironment = Readonly<{
-  authorizedDirectories?: Pick<AuthorizedDirectoryNotices, 'prepareNotice'>
+  authorizedDirectories?: Pick<AuthorizedDirectoriesDelivery, 'prepare'>
   connection?: () => ClientConnection | undefined
   connectionGeneration?: () => number
   backend: () => AcpBackendGenerationView
@@ -197,6 +208,7 @@ type AcpPromptTurnArtifacts = Readonly<{
     onPublished: () => void
   ) => Promise<void>
   dispose: (artifact: ArtifactTurnHandle | undefined) => Promise<void>
+  isShellDraining?: (artifact: ArtifactTurnHandle) => boolean
   sealForPublication: (artifact: ArtifactTurnHandle) => Promise<'empty' | 'ready'>
 }>
 
@@ -278,15 +290,17 @@ type AcpPromptTurnWorkflowOptions = Readonly<{
   prepareContinuationReplay: (
     request: AcpPromptRequest
   ) => Promise<AcpPromptRequest['resumeFallback']>
-  disconnectForReload: () => Promise<unknown>
+  assertHistoryReplayDestination?: (
+    sessionId: string,
+    projectId: string,
+    destination: string | undefined
+  ) => Promise<void>
+  disconnectForReload: (
+    signal: AbortSignal,
+    beforeDisconnect: () => AcpReloadResumeRequest
+  ) => Promise<AcpReloadResumeRequest>
   resumeAfterReload: (
-    input: {
-      sessionId: string
-      providerSessionId?: string
-      cwd: string
-      projectId: string
-      permissionProfile: PermissionProfileId
-    },
+    input: AcpReloadResumeRequest,
     retainStartup: (release: AcpReloadStartupRelease) => void
   ) => Promise<{ contextReset?: boolean }>
   recordAdmittedPrompt: (request: AcpPromptRequest) => void
@@ -306,6 +320,13 @@ type AcpPromptTurnWorkflowOptions = Readonly<{
   ) => Promise<void>
   assertRuntimeSessionAdmissionAvailable?: (sessionId: string) => Promise<void>
   waitForRuntimeSessionTerminalWrites?: (sessionId: string, signal: AbortSignal) => Promise<void>
+  // Persist the uploads whose image bytes could not be decoded so every client can show the warning.
+  markPromptUploadsUnreadable?: (input: {
+    projectId: string
+    sessionId: string
+    promptMessageId: string
+    uploads: ReadonlyArray<Readonly<{ id: string; versionId?: string }>>
+  }) => Promise<void>
   onPromptStarted: (sessionId: string, turnToken: string, promptAttemptId?: string) => void
   emitState: () => void
 }>
@@ -451,36 +472,38 @@ class AcpPromptTurnWorkflow {
       }
     }
 
+    let reloadStarted = false
     try {
       if (skill.reloadDecision.kind === 'reload') {
         this.assertSessionIdle(request.sessionId)
         if (cancellation.cancelled) {
-          skill.close('reload-restored')
+          skill.close('cancelled', { reload: false })
           this.options.interactions.release(reservation)
           return { stopReason: 'cancelled' }
         }
-        const entry = this.options.registry.lookup(request.sessionId)
-        const snapshot = entry?.aggregate.snapshot()
-        // App identity survives replacement; a Skill reconnect must resume the current provider,
-        // not the original provider whose ID happened to seed the App Session.
-        const providerSessionId =
-          entry?.attachment?.providerSessionId ?? snapshot?.providerSessionId
-        const projectId = this.options.resolveProjectId(request.sessionId)
-        await this.options.disconnectForReload()
-        const resumed = await this.options.resumeAfterReload(
-          {
+        const resumeRequest = await this.options.disconnectForReload(reservation.signal, () => {
+          this.assertSessionIdle(request.sessionId)
+          const entry = this.options.registry.lookup(request.sessionId)
+          const snapshot = entry?.aggregate.snapshot()
+          // App identity survives replacement. Resume its current provider Session.
+          const providerSessionId =
+            entry?.attachment?.providerSessionId ?? snapshot?.providerSessionId
+          const resumeRequest: AcpReloadResumeRequest = {
             sessionId: request.sessionId,
             ...(providerSessionId ? { providerSessionId } : {}),
             cwd: snapshot?.cwd ?? this.options.currentCwd(),
-            projectId,
+            projectId: this.options.resolveProjectId(request.sessionId),
             permissionProfile:
               snapshot?.permissionProfile?.selectedProfile ?? DEFAULT_PERMISSION_PROFILE,
             ...(request.memoryEnabled !== undefined ? { memoryEnabled: request.memoryEnabled } : {})
-          },
-          (release) => {
-            cancellation.releaseReloadStartup = release
           }
-        )
+          skill.beginReload()
+          reloadStarted = true
+          return resumeRequest
+        })
+        const resumed = await this.options.resumeAfterReload(resumeRequest, (release) => {
+          cancellation.releaseReloadStartup = release
+        })
         if (cancellation.cancelled) {
           skill.close('reload-restored')
           this.options.interactions.release(reservation)
@@ -498,9 +521,32 @@ class AcpPromptTurnWorkflow {
         }
         reservation = this.reserve(request)
       }
+      // A Skill reload can change the connection and add replay after initial prompt admission.
+      if (
+        this.options.assertHistoryReplayDestination &&
+        (request.contextReset ||
+          request.historyPreamble ||
+          request.historyAttachments?.length ||
+          request.historyImages?.length)
+      ) {
+        await this.options.assertHistoryReplayDestination(
+          request.sessionId,
+          this.options.resolveProjectId(request.sessionId),
+          this.options.environment.backend().codexHistoryReplayDestination
+        )
+        reservation.signal.throwIfAborted()
+      }
     } catch (error) {
-      skill.close('reload-restored')
+      const failedBeforeReload = skill.reloadDecision.kind === 'reload' && !reloadStarted
+      if (failedBeforeReload) {
+        if (reservation.signal.aborted)
+          await this.options.interactions.cancellationCheckpoint(reservation)
+        skill.close(cancellation.cancelled ? 'cancelled' : 'failed', { reload: false })
+      } else {
+        skill.close(rejectedSkillOutcome)
+      }
       this.options.interactions.release(reservation)
+      if (failedBeforeReload && cancellation.cancelled) return { stopReason: 'cancelled' }
       throw error
     }
 
@@ -652,7 +698,10 @@ class AcpPromptTurnWorkflow {
         this.options.onPromptStarted(request.sessionId, interaction.turnToken, mode.promptAttemptId)
       )
       this.options.emitState()
+      writeSendAttempt({ phase: 'prompt-admission', result: 'completed' })
       log.info('prompt start', {
+        ...currentSendAttempt(),
+        ...(mode.promptAttemptId ? { promptAttemptId: mode.promptAttemptId } : {}),
         sessionId: request.sessionId,
         textLength: request.text?.length ?? 0
       })
@@ -704,6 +753,7 @@ class AcpPromptTurnWorkflow {
     let skillFinalized = false
     let userMessageEmitted = false
     let notebookProviderDispatched = false
+    let everDispatched = false
     let sideChatRelay: ReturnType<NonNullable<typeof env.sideChatRelays>['claim']>
     let sideChatRelaySettled = false
     const notebookWorkingFiles = new NotebookWorkingFileObserver()
@@ -725,6 +775,10 @@ class AcpPromptTurnWorkflow {
       })
     }
     let scheduleTurn: { ref: string; close: () => void } | undefined
+    let teamTurnBilling: TeamTurnBilling | undefined
+    const onTeamTurnBilling = (billing: TeamTurnBilling): void => {
+      teamTurnBilling = mergeTeamTurnBilling(teamTurnBilling, billing)
+    }
     const execute = async (): Promise<ProviderPromptOutcome> => {
       artifact = await artifacts.open(sessionId, turnToken, request.provenanceContext)
       if ((await this.checkpoint(interaction)) === 'cancelled') {
@@ -758,11 +812,15 @@ class AcpPromptTurnWorkflow {
         !request.suppressUserMessage
       const planContext =
         turn.plan.active ?? turn.plan.protectedPending ?? turn.plan.protectedRejected
-      // Only an explicit user send carries the notice; continuations never consume it.
-      const authorizationNotice =
-        turn.mode.kind === 'user' && !request.continuation && !request.suppressUserMessage
-          ? await env.authorizedDirectories?.prepareNotice(session)
-          : undefined
+      // Every dispatched prompt carries the block until this provider context has been told the
+      // current grant set. A cancelled or failed send leaves it pending for the next prompt.
+      const providerContext = aggregate?.providerContextKey(session)
+      const localAccessBlock = providerContext
+        ? await env.authorizedDirectories?.prepare(
+            providerContext,
+            snapshot?.cwd ?? this.options.currentCwd()
+          )
+        : undefined
       prepared = await preparation.prepare({
         request: preparationRequest,
         classificationEnabled: visibleUserPrompt,
@@ -787,11 +845,12 @@ class AcpPromptTurnWorkflow {
           : {}),
         turnPromptReminders: [
           ...(request.turnIntent === 'plan-first' ? [PLAN_FIRST_TURN_PROMPT_REMINDER] : []),
-          ...(authorizationNotice ? [authorizationNotice.text] : [])
+          ...(localAccessBlock ? [localAccessBlock.text] : [])
         ],
         signal: interaction.signal,
         isCurrent: () => this.isCurrent(turn),
         cancellationCheckpoint: () => this.checkpoint(interaction),
+        onTeamTurnBilling,
         contextEstimateInput: env.contextEstimateInput(sessionId),
         selectedContextWindow: env.selectedContextWindow(sessionId),
         ...(env.onSkillImportAttachmentEligible
@@ -808,6 +867,32 @@ class AcpPromptTurnWorkflow {
       skillInputs = [...readyPrepared.skillActivityInputs]
       context = readyPrepared.transferContextTurn()
       emitUserMessage()
+      const unreadableUploads = readyPrepared.unreadableUploads
+      const unreadablePromptMessageId = request.provenanceContext?.promptMessageId
+      if (
+        unreadableUploads?.length &&
+        unreadablePromptMessageId &&
+        this.options.markPromptUploadsUnreadable
+      ) {
+        try {
+          await this.options.markPromptUploadsUnreadable({
+            projectId: this.options.resolveProjectId(sessionId),
+            sessionId,
+            promptMessageId: unreadablePromptMessageId,
+            uploads: unreadableUploads
+          })
+        } catch (error) {
+          // The prompt already carries the named notice; a marker write failure is not a turn failure.
+          try {
+            log.warn('unreadable image marker write failed', {
+              sessionId,
+              ...errorLogFields(error)
+            })
+          } catch {
+            // Diagnostics must not replace the prompt lifecycle.
+          }
+        }
+      }
       if (skillInputs.length > 0) {
         env.emitSkillActivities(sessionId, promptTurn, skillInputs, 'in_progress')
         skillStarted = true
@@ -881,8 +966,17 @@ class AcpPromptTurnWorkflow {
             : providerContent,
           cwd,
           frameworkId,
+          onTeamTurnBilling,
           signal: interaction.signal,
           cancellationCheckpoint: () => this.checkpoint(interaction),
+          ...(frameworkId === 'open-science-agent' &&
+          turn.mode.kind === 'user' &&
+          turn.mode.runtimeReviewOwner !== 'task' &&
+          !request.continuation &&
+          !request.suppressUserMessage &&
+          !accumulatedFacts
+            ? { harnessSteeringTurnToken: turnToken }
+            : {}),
           ...(turn.traceThisRun
             ? { authorizeHarnessTracing: true as const }
             : frameworkId === 'open-science-agent' && resolveProjectTracing
@@ -965,6 +1059,7 @@ class AcpPromptTurnWorkflow {
               }
             })
             // A synchronous throw from session.prompt cannot prove that no request left.
+            everDispatched = true
             if (turn.mode.kind === 'app-continuation') {
               turn.mode.onProviderDispatched?.()
             }
@@ -992,11 +1087,16 @@ class AcpPromptTurnWorkflow {
                 publicationPrompt = env.artifactPublicationPrompt?.(sessionId, files)
               if (publicationPrompt) return true
             }
-            return interactions.captureTerminal(interaction, 'stop')
+            return interactions.captureTerminal(interaction, 'stop', {
+              drainingNotebook: Boolean(artifact && artifacts.isShellDraining?.(artifact))
+            })
           },
           onAccepted: async () => {
+            // The folder-access block travelled with the prompt this turn accepted. The synthetic
+            // artifact-publication follow-up is a second dispatch of the same turn, so it must not
+            // gate acknowledgement of a revision the provider already received.
+            localAccessBlock?.commit()
             if (publicationPrompt) return
-            authorizationNotice?.commit()
             if (resumeAccepted) {
               const accept = resumeAccepted
               resumeAccepted = undefined
@@ -1123,7 +1223,11 @@ class AcpPromptTurnWorkflow {
       if (preDispatchOutcome?.kind === 'not-dispatched') await this.checkpoint(interaction)
       outcome = preDispatchOutcome ?? (await execute())
     } catch (error) {
-      outcome = Object.freeze({ kind: 'failed', error })
+      outcome = Object.freeze({
+        kind: 'failed',
+        error,
+        ...(!everDispatched ? { execution: 'not-started' as const } : {})
+      })
     } finally {
       scheduleTurn?.close()
     }
@@ -1144,10 +1248,12 @@ class AcpPromptTurnWorkflow {
         ...(context ? { context } : {}),
         skill,
         ...(model ? { model } : {}),
+        ...(teamTurnBilling ? { teamTurnBilling } : {}),
         providerName: promptBackend?.providerName,
         emitUserMessage,
         emitArtifact: (onPublished) => artifacts.publish(sessionId, artifact, onPublished),
         disposeArtifact: () => artifacts.dispose(artifact),
+        drainNotebookOnStop: Boolean(artifact && artifacts.isShellDraining?.(artifact)),
         failPendingSkillActivities: () => {
           if (!skillStarted || skillFinalized) return
           env.emitSkillActivities(sessionId, promptTurn, skillInputs, 'failed')

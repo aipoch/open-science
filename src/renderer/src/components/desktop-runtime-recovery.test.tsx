@@ -51,6 +51,7 @@ describe('desktop recovery notice', () => {
         getState: async () => ({ phase: 'connected', epoch: 0, closing: false }),
         reconnect,
         quit: vi.fn(),
+        quitAndReopen: vi.fn(),
         reconciled: vi.fn(),
         onStateChanged: (listener: typeof publish) => {
           publish = listener
@@ -74,7 +75,7 @@ describe('desktop recovery notice', () => {
       expect(document.activeElement).toBe(screen.getByRole('dialog'))
       expect(screen.getAllByRole('status')).toHaveLength(1)
       await act(async () => publish({ phase: 'reconnecting', epoch, closing: false }))
-      expect(screen.getByRole('button', { name: 'Quit' })).toBeTruthy()
+      expect(screen.queryByRole('button')).toBeNull()
       expect(screen.getByRole('dialog').contains(document.activeElement)).toBe(true)
       await act(async () => publish({ phase: 'connected', epoch, closing: false }))
       expect(screen.queryByRole('status')).toBeNull()
@@ -155,7 +156,7 @@ describe('desktop recovery notice', () => {
     )
     const draft = screen.getByLabelText('draft')
     await act(async () => publish({ phase: 'disconnected', epoch: 1, closing: false }))
-    expect(screen.getByRole('status').textContent).toContain('Local service connection lost')
+    expect(screen.getByRole('status').textContent).toContain('Connection lost')
     fireEvent.click(screen.getByRole('button', { name: 'Retry' }))
     expect(reconnect).toHaveBeenCalledOnce()
     act(() => publish({ phase: 'reconnecting', epoch: 1, closing: false }))
@@ -183,14 +184,14 @@ describe('desktop recovery notice', () => {
     await act(async () =>
       publish({ phase: 'connected', epoch: 1, closing: false, restartedGeneration: 'new' })
     )
-    expect(screen.getByText('Local service restarted')).toBeTruthy()
+    expect(screen.getByText('Connection restored')).toBeTruthy()
     fireEvent.click(screen.getByRole('button', { name: 'View task' }))
     expect(sessionMocks.openSession).toHaveBeenCalledWith('p', 's', 'user')
     fireEvent.click(screen.getByRole('button', { name: 'Dismiss' }))
     await act(async () =>
       publish({ phase: 'connected', epoch: 2, closing: false, restartedGeneration: 'new' })
     )
-    expect(screen.queryByText('Local service restarted')).toBeNull()
+    expect(screen.queryByText('Connection restored')).toBeNull()
   })
 
   it('does not equate a new service process with interrupted tasks', async () => {
@@ -213,7 +214,7 @@ describe('desktop recovery notice', () => {
         diagnostics: 'safe lifecycle summary'
       })
     )
-    expect(screen.getByRole('dialog', { name: 'Local service keeps stopping' })).toBeTruthy()
+    expect(screen.getByRole('dialog', { name: 'Could not reconnect' })).toBeTruthy()
     fireEvent.click(screen.getByRole('button', { name: 'Save diagnostics', hidden: true }))
     expect(sessionMocks.save).toHaveBeenCalledWith('safe lifecycle summary')
     await act(async () => publish({ phase: 'connected', epoch: 1, closing: false }))
@@ -225,9 +226,55 @@ describe('desktop recovery notice', () => {
     await act(async () =>
       publish({ phase: 'unavailable', epoch: 1, closing: false, reason: 'service-stopped' })
     )
-    expect(screen.getByRole('dialog', { name: 'Local service stopped' })).toBeTruthy()
+    expect(screen.getByRole('dialog', { name: 'Connection lost' })).toBeTruthy()
     expect(screen.queryByText('Local service stopped from the command line')).toBeNull()
   })
+
+  it.each([
+    'credential-recovery-required',
+    'startup-not-retryable',
+    'recovery-timeout',
+    'crash-limit'
+  ] as const)(
+    'offers quit and reopen after %s without exposing technical details',
+    async (reason) => {
+      render(<DesktopRuntimeRecovery saveDiagnostics={sessionMocks.save} />)
+      const failure = {
+        phase: 'unavailable',
+        epoch: 1,
+        closing: false,
+        reason,
+        diagnostics: 'safe failure summary'
+      } as const
+      await act(async () => publish(failure))
+      expect(screen.getByRole('dialog', { name: 'Could not reconnect' })).toBeTruthy()
+      expect(screen.getByText('Quit and reopen Open-Science.')).toBeTruthy()
+      expect(screen.queryByRole('button', { name: 'Retry' })).toBeNull()
+      expect(window.api.desktopRuntime?.quit).not.toHaveBeenCalled()
+      expect(screen.getByText('Diagnostics').closest('details')?.open).toBe(false)
+      fireEvent.click(screen.getByText('Diagnostics'))
+      fireEvent.click(screen.getByRole('button', { name: 'Save diagnostics' }))
+      expect(sessionMocks.save).toHaveBeenCalledWith(failure.diagnostics)
+      expect(screen.queryByRole('button', { name: /^Quit$/ })).toBeNull()
+      fireEvent.click(screen.getByRole('button', { name: 'Quit and reopen' }))
+      expect(window.api.desktopRuntime?.quitAndReopen).toHaveBeenCalledOnce()
+      expect(window.api.desktopRuntime?.quit).not.toHaveBeenCalled()
+    }
+  )
+
+  it.each(['reconnecting', 'reconciling'] as const)(
+    'shows only progress during %s even with an earlier failure',
+    async (phase) => {
+      render(<DesktopRuntimeRecovery saveDiagnostics={sessionMocks.save} />)
+      await act(async () =>
+        publish({ phase, epoch: 2, closing: false, reason: 'recovery-timeout' })
+      )
+      expect(screen.getByRole('dialog', { name: 'Reconnecting…' })).toBeTruthy()
+      expect(screen.queryByRole('button')).toBeNull()
+      expect(screen.queryByText('Diagnostics')).toBeNull()
+      expect(screen.queryByText(/drafts|submitted operations|quit and reopen/i)).toBeNull()
+    }
+  )
 
   it('shows quit progress without stealing focus or presenting another quit decision', async () => {
     render(
@@ -257,7 +304,7 @@ it('offers retry and quit when automatic recovery is unavailable', async () => {
   render(<DesktopRuntimeRecovery saveDiagnostics={sessionMocks.save} />)
   expect(screen.getByRole('button', { name: 'Retry' })).toBeTruthy()
   expect(screen.getByRole('button', { name: 'Quit' })).toBeTruthy()
-  expect(screen.getByRole('status').textContent).toContain('may have completed')
+  expect(screen.getByRole('status').textContent).toContain('Connection lost')
 })
 
 it('leaves planned update shutdown to the update dialog, but exposes a failed handoff', () => {

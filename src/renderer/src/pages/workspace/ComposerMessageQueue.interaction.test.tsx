@@ -122,6 +122,67 @@ describe('ComposerMessageQueue', () => {
     }
   )
 
+  it('keeps an unconfirmed message available to copy or remove while disabling send and edit', async () => {
+    container = document.createElement('div')
+    root = createRoot(container)
+    const actions = {
+      move: vi.fn(),
+      moveTo: vi.fn(),
+      remove: vi.fn(),
+      edit: vi.fn(),
+      sendNow: vi.fn(async () => undefined)
+    }
+    const text = 'Exclude the calibration samples.'
+    const writeText = vi.fn(async () => undefined)
+    const originalClipboard = Object.getOwnPropertyDescriptor(navigator, 'clipboard')
+    Object.defineProperty(navigator, 'clipboard', { configurable: true, value: { writeText } })
+    try {
+      act(() =>
+        root.render(
+          <QueueHarness
+            items={[
+              {
+                id: 'unconfirmed',
+                text,
+                attachmentCount: 0,
+                phase: 'error',
+                error: { kind: 'delivery-unconfirmed' }
+              }
+            ]}
+            announcement="Could not confirm delivery. Check the conversation before sending again."
+            actions={actions}
+          />
+        )
+      )
+      const trigger = container.querySelector('[data-testid="composer-queue-trigger"]')!
+      expect(trigger.textContent).toContain('Needs attention: 1')
+      click(trigger)
+      expect(container.querySelector('[data-queue-error]')?.textContent).toContain(
+        'Could not confirm delivery. Check the conversation before sending again.'
+      )
+      expect(container.querySelector('p[title]')?.textContent).toBe(text)
+      const send = container.querySelector<HTMLButtonElement>('[aria-label="Send now"]')!
+      const edit = container.querySelector<HTMLButtonElement>('[title="Edit queued message"]')!
+      expect(send.disabled).toBe(true)
+      expect(edit.disabled).toBe(true)
+      const copy = [...container.querySelectorAll('button')].find(
+        (button) => button.textContent === 'Copy message'
+      )!
+      await act(async () => copy.click())
+      expect(writeText).toHaveBeenCalledExactlyOnceWith(text)
+      expect(container.querySelector('[data-queue-error] [role="status"]')?.textContent).toBe(
+        'Copied'
+      )
+      click(container.querySelector('[title="Remove queued message"]')!)
+      expect(actions.remove).toHaveBeenCalledExactlyOnceWith('unconfirmed')
+      expect(actions.edit).not.toHaveBeenCalled()
+      expect(actions.sendNow).not.toHaveBeenCalled()
+    } finally {
+      if (originalClipboard) Object.defineProperty(navigator, 'clipboard', originalClipboard)
+      else Reflect.deleteProperty(navigator, 'clipboard')
+    }
+  })
+
   it('keeps Undo reachable when removing the last item empties the queue', () => {
     container = document.createElement('div')
     root = createRoot(container)

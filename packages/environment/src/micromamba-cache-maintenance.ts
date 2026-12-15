@@ -31,3 +31,21 @@ export const maintainPackageCacheBestEffort = async (
   }
   await onSettled?.()
 }
+
+// Post-mutation variant: the mutation has already committed, so cancellation skips cleanup that has
+// not started and a cancelled or failed cleanup never fails the operation (settlement bookkeeping
+// included). CHILD_UNCONFIRMED still propagates so the journaled caller retains recovery evidence.
+export const maintainPackageCacheAfterMutation = async (
+  cacheLockKeys: string[],
+  run: () => Promise<void>,
+  onSettled?: () => Promise<void> | void,
+  signal?: AbortSignal
+): Promise<void> => {
+  if (signal?.aborted) return
+  try {
+    await maintainPackageCacheBestEffort(cacheLockKeys, run, onSettled)
+  } catch (error) {
+    if (isChildUnconfirmedError(error)) throw error
+    logger.warn('post-mutation package cache maintenance failed', diagnosticErrorFields(error))
+  }
+}

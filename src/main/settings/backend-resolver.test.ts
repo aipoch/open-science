@@ -18,7 +18,7 @@ import type { AgentConfigFile, AgentFrameworkId } from '../agent-framework'
 import { opencodeTransportProviderId } from '../agent-framework/opencode'
 import { SKILL_IMPORT_SYSTEM_PROMPT_APPEND } from '../skills/mcp-server'
 import { OPEN_SCIENCE_SKILL_RUNTIME_SESSION_OPTION } from '../skills/runtime-mcp-server'
-import { buildLabProviderRecord } from './lab-provider'
+import { buildTeamProviderRecord } from './team-provider'
 import type { ResolvedProvider } from './provider-env'
 import type { ProviderRuntimeTarget, RuntimeProviderModelSelection } from './provider-accounts'
 import type { StoredProvider, StoredSettings } from './types'
@@ -545,9 +545,9 @@ describe('AgentBackendResolver construction and selection', () => {
 
 describe('AgentBackendResolver configured and explicit targets', () => {
   it.each(['gemini', 'messages'] as const)(
-    'reports no compatible Lab model before starting Codex when Lab only advertises %s',
+    'reports no compatible Team model before starting Codex when Team only advertises %s',
     async (protocol) => {
-      const provider = buildLabProviderRecord('https://lab.example.com', {
+      const provider = buildTeamProviderRecord('https://lab.example.com', {
         user: { id: 'member' },
         device: { id: 'desktop' },
         models: [{ id: 'model-a', protocols: [protocol] }]
@@ -566,7 +566,7 @@ describe('AgentBackendResolver configured and explicit targets', () => {
       )
 
       await expect(harness.resolver.resolveActiveBackend()).rejects.toThrow(
-        'Lab has no models compatible with the current agent.'
+        'team has no models compatible with the current agent.'
       )
       await expect(harness.resolver.resolveActiveModelChangeTarget()).resolves.toBeUndefined()
       expectRuntimeNotStarted(harness.runtime)
@@ -643,6 +643,38 @@ describe('AgentBackendResolver configured and explicit targets', () => {
     expect(harness.createResponsesToChatCompletionsBridge).not.toHaveBeenCalled()
     expect(backend.responsesTransportLease).toBeDefined()
     await backend.responsesTransportLease?.release()
+  })
+
+  it('coalesces concurrent Codex home writes and checks the home again on a later launch', async () => {
+    const provider: StoredProvider = {
+      id: 'builtin-codex-subscription',
+      type: 'codex-isolated',
+      codexAuthMode: 'isolated',
+      name: 'Codex subscription',
+      model: 'gpt-5.4'
+    }
+    const harness = makeHarness({
+      settings: makeSettings({
+        providers: [provider],
+        activeProviderId: provider.id,
+        activeModel: provider.model,
+        agentFrameworkId: 'codex'
+      }),
+      targetOverride: () => ({
+        apiEndpoints: ['responses'],
+        provider: { apiEndpoints: ['responses'] }
+      })
+    })
+    const gate = Promise.withResolvers<undefined>()
+    harness.ensureCodexSubscriptionHome.mockReturnValueOnce(gate.promise)
+    const launch = (): Promise<ResolvedAgentBackend> => harness.resolver.resolveActiveBackend()
+    const pair = Promise.all([launch(), launch()])
+    await vi.waitFor(() => expect(harness.ensureCodexSubscriptionHome).toHaveBeenCalled())
+    gate.resolve(undefined)
+    await pair
+    expect(harness.ensureCodexSubscriptionHome).toHaveBeenCalledOnce()
+    await launch()
+    expect(harness.ensureCodexSubscriptionHome).toHaveBeenCalledTimes(2)
   })
 
   it.each(['start', 'resume'] as const)(
@@ -1014,7 +1046,8 @@ describe('AgentBackendResolver configured and explicit targets', () => {
     try {
       expect((backend.sessionOptions as { settings?: unknown })?.settings).toEqual({
         skipWebFetchPreflight: true,
-        permissions: { ask: ['WebFetch'] }
+        disableBundledSkills: true,
+        permissions: { ask: ['WebFetch'], deny: ['Read(//storage/claude-private/**)'] }
       })
       expect(harness.runtime.provisionClaudeRuntimeConfig).toHaveBeenCalledWith(
         harness.getSettings(),
@@ -1071,25 +1104,9 @@ describe('AgentBackendResolver configured and explicit targets', () => {
     }
   )
 
-  it.each([
-    {
-      providerType: 'claude-shared' as const,
-      expectedSettings: expect.objectContaining({
-        disableBundledSkills: true,
-        permissions: { deny: ['Read(//storage/claude-private/**)'] }
-      })
-    },
-    { providerType: 'claude-isolated' as const, expectedSettings: undefined },
-    {
-      providerType: 'custom' as const,
-      expectedSettings: expect.objectContaining({
-        skipWebFetchPreflight: true,
-        permissions: { ask: ['WebFetch'] }
-      })
-    }
-  ])(
-    'mounts the external canonical Skill projection read-only for $providerType Claude sessions',
-    async ({ providerType, expectedSettings }) => {
+  it.each(['claude-shared', 'claude-isolated', 'custom'] as const)(
+    'isolates native grants and mounts the Skill projection read-only for %s Claude sessions',
+    async (providerType) => {
       const provider: StoredProvider = {
         ...makeStoredProvider('claude-provider'),
         type: providerType
@@ -1102,6 +1119,16 @@ describe('AgentBackendResolver configured and explicit targets', () => {
         })
       })
 
+      const profile = await harness.runtime.provisionClaudeRuntimeConfig()
+      const permissions = {
+        ...profile.privateSettings.permissions,
+        allow: ['Read', 'Write', 'Edit'],
+        ask: ['WebSearch', 'WebFetch']
+      }
+      harness.runtime.provisionClaudeRuntimeConfig.mockResolvedValue({
+        ...profile,
+        privateSettings: { ...profile.privateSettings, permissions }
+      })
       const backend = await harness.resolver.resolveActiveBackend()
       const projectionRoot = '/storage/runtime-support/agent-skills/claude/v1/revision-1'
 
@@ -1115,11 +1142,12 @@ describe('AgentBackendResolver configured and explicit targets', () => {
           }
         }
       })
-      if (expectedSettings === undefined) {
-        expect(backend.sessionOptions).not.toHaveProperty('settings')
-      } else {
-        expect(backend.sessionOptions).toHaveProperty('settings', expectedSettings)
-      }
+      expect(backend.sessionOptions).toHaveProperty('settingSources', [])
+      expect(backend.sessionOptions).toHaveProperty('settings.permissions', {
+        deny: ['Read(//storage/claude-private/**)'],
+        ask: ['WebSearch', 'WebFetch']
+      })
+      expect(permissions.allow).toEqual(['Read', 'Write', 'Edit'])
       expect(backend.sessionOptions).not.toHaveProperty('strictPluginOnlyCustomization')
     }
   )
@@ -1231,13 +1259,46 @@ describe('AgentBackendResolver configured and explicit targets', () => {
       includeSkillAndConnectorContext: false,
       useResolvedModelOutputLimit: true
     })
+    const capped = await harness.resolver.resolveExplicitTarget(target, {
+      includeSkillAndConnectorContext: false,
+      useResolvedModelOutputLimit: true,
+      maxOutputTokens: 8192
+    })
+    const higher = await harness.resolver.resolveExplicitTarget(target, {
+      useResolvedModelOutputLimit: true,
+      maxOutputTokens: 128000
+    })
     const main = await harness.resolver.resolveActiveBackend()
     try {
+      expect(capped.env.CLAUDE_CODE_MAX_OUTPUT_TOKENS).toBe('8192')
+      expect(higher.env.CLAUDE_CODE_MAX_OUTPUT_TOKENS).toBe('64000')
       expect(restricted.env.CLAUDE_CODE_MAX_OUTPUT_TOKENS).toBe('64000')
       expect(main.env).not.toHaveProperty('CLAUDE_CODE_MAX_OUTPUT_TOKENS')
     } finally {
       await restricted.messagesBridgeLease?.release()
+      await capped.messagesBridgeLease?.release()
+      await higher.messagesBridgeLease?.release()
       await main.messagesBridgeLease?.release()
+    }
+  })
+
+  it('applies an explicit task ceiling to a custom Claude target without a published limit', async () => {
+    const harness = makeHarness()
+    const target = {
+      ...(await harness.resolver.captureExplicitTarget()),
+      reasoningEffort: 'low' as const
+    }
+    const restricted = await harness.resolver.resolveExplicitTarget(target, {
+      useResolvedModelOutputLimit: true,
+      maxOutputTokens: 8192
+    })
+    try {
+      expect(restricted.env).toMatchObject({
+        CLAUDE_CODE_MAX_OUTPUT_TOKENS: '8192',
+        CLAUDE_CODE_EFFORT_LEVEL: 'low'
+      })
+    } finally {
+      await restricted.messagesBridgeLease?.release()
     }
   })
 
@@ -1846,6 +1907,62 @@ describe('AgentBackendResolver configured and explicit targets', () => {
 })
 
 describe('AgentBackendResolver runtime delegation', () => {
+  it('isolates concurrent Reviewer files without changing the OpenCode launch fingerprint', async () => {
+    const harness = makeHarness()
+    harness.runtime.probeOpencodeVersion.mockResolvedValue('1.19.5')
+    const target = {
+      frameworkId: 'opencode',
+      providerId: 'provider-a',
+      model: { kind: 'provider-default' },
+      reasoningEffort: 'default'
+    } as const
+    const roots = [join(tmpdir(), 'review-a'), join(tmpdir(), 'review-b')]
+    const resolved = await Promise.all(
+      roots.map((root) =>
+        harness.resolver.resolveExplicitTarget(target, {
+          includeSkillAndConnectorContext: false,
+          opencodeProfile: { root }
+        })
+      )
+    )
+    try {
+      expect(resolved[0].restrictedLaunchKey).toBeTruthy()
+      expect(resolved[0].restrictedLaunchKey).toBe(resolved[1].restrictedLaunchKey)
+      resolved.forEach((backend, i) => {
+        expect(JSON.parse(backend.env.OPENCODE_CONFIG_CONTENT!).agent).toMatchObject({
+          title: { disable: true },
+          'open-science-reviewer': { mode: 'primary', permission: { '*': 'deny' } }
+        })
+        expect(backend.env.XDG_CONFIG_HOME).toBe(join(roots[i], 'opencode', 'config'))
+        expect(backend.env.XDG_DATA_HOME).toBe(join(roots[i], 'opencode', 'data'))
+        expect(backend.env.OPENCODE_TEST_HOME).toBe(join(roots[i], 'opencode', 'home'))
+        expect(backend.opencodeDesktopPlugin).toContain(roots[i])
+        expect(backend.opencodeConfigFiles?.length).toBeGreaterThan(0)
+        expect(backend.opencodeConfigFiles?.every((file) => file.path.startsWith(roots[i]))).toBe(
+          true
+        )
+      })
+      expect(harness.runtime.materializeAgentConfigFiles).toHaveBeenCalledTimes(2)
+    } finally {
+      await Promise.all(resolved.map(releaseResolvedAgentBackendLeases))
+    }
+  })
+
+  it('defers restricted Side chat materialization without suppressing normal OpenCode config', async () => {
+    const harness = makeHarness({ settings: makeSettings({ agentFrameworkId: 'opencode' }) })
+    harness.runtime.probeOpencodeVersion.mockResolvedValue('1.19.5')
+    const side = await harness.resolver.resolveActiveBackend({
+      includeSkillAndConnectorContext: false,
+      opencodeProfile: 'deferred'
+    })
+    await releaseResolvedAgentBackendLeases(side)
+    expect(harness.runtime.materializeAgentConfigFiles).not.toHaveBeenCalled()
+    const main = await harness.resolver.resolveActiveBackend()
+    await releaseResolvedAgentBackendLeases(main)
+    expect(JSON.parse(main.env.OPENCODE_CONFIG_CONTENT!).agent.title).toBeUndefined()
+    expect(harness.runtime.materializeAgentConfigFiles).toHaveBeenCalledOnce()
+  })
+
   it('preserves legacy spawn-config error priority by resolving Claude before the provider', async () => {
     const harness = makeHarness({
       settings: makeSettings({ providers: [], activeProviderId: undefined })
@@ -2606,7 +2723,8 @@ describe('independent built-in harness route', () => {
     expect(backend.modelRoute).toBe('open-science-agent')
     expect(backend.authentication?._meta?.['open-science-agent']).toMatchObject({
       model: 'model-a',
-      modelIdentity: JSON.stringify(['open-science-agent', 'provider-a', 1, 'model-a'])
+      modelIdentity: JSON.stringify(['open-science-agent', 'provider-a', 1, 'model-a']),
+      compactionParameters: { reasoning: { effort: 'low' } }
     })
     expect(JSON.stringify(backend.env)).not.toContain('plain:')
     expect(backend.providerTransportLease?.setTarget('other')).toBe(false)

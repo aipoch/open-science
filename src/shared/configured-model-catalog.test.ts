@@ -8,8 +8,10 @@ import {
 import {
   buildConfiguredModelCatalog,
   configuredModelKey,
-  parseConfiguredModelKey
+  parseConfiguredModelKey,
+  resolveEffectiveCatalogModel
 } from './configured-model-catalog'
+import { TEAM_PROVIDER_TYPE } from './team'
 
 const provider = (
   id: string,
@@ -85,22 +87,22 @@ describe('configured model catalog', () => {
   })
 
   it("derives Lab image support from each model's capability profile", () => {
-    const lab = provider('builtin-lab', ['lab:vision', 'lab:text'], {
+    const team = provider('builtin-lab', ['team:vision', 'team:text'], {
       type: 'lab',
-      model: 'lab:vision',
+      model: 'team:vision',
       modelCapabilities: {
-        'lab:vision': { modalities: { input: ['text', 'image'] } },
-        'lab:text': { modalities: { input: ['text'] } }
+        'team:vision': { modalities: { input: ['text', 'image'] } },
+        'team:text': { modalities: { input: ['text'] } }
       }
     })
     const entries = buildConfiguredModelCatalog({
-      providers: [lab],
+      providers: [team],
       frameworkId: 'open-science-agent',
       frameworkEndpoints: ['chat-completions']
     })
     expect(entries).toEqual([
-      expect.objectContaining({ model: 'lab:vision', supportsImageInput: true }),
-      expect.objectContaining({ model: 'lab:text', supportsImageInput: false })
+      expect.objectContaining({ model: 'team:vision', supportsImageInput: true }),
+      expect.objectContaining({ model: 'team:text', supportsImageInput: false })
     ])
   })
 
@@ -164,22 +166,22 @@ describe('configured model catalog', () => {
   })
 
   it.each(['open-science-agent', 'opencode'] as const)(
-    'marks a non-streaming Lab model unavailable to streaming framework %s',
+    'marks a non-streaming Team model unavailable to streaming framework %s',
     (frameworkId) => {
-      const lab = provider('builtin-lab', ['lab:stream', 'lab:batch'], {
+      const team = provider('builtin-lab', ['team:stream', 'team:batch'], {
         type: 'lab',
-        model: 'lab:stream',
-        modelStreaming: { 'lab:stream': true, 'lab:batch': false }
+        model: 'team:stream',
+        modelStreaming: { 'team:stream': true, 'team:batch': false }
       })
       const entries = buildConfiguredModelCatalog({
-        providers: [lab],
+        providers: [team],
         frameworkId,
         frameworkEndpoints: ['chat-completions']
       })
       expect(entries).toEqual([
-        expect.objectContaining({ model: 'lab:stream', selectable: true }),
+        expect.objectContaining({ model: 'team:stream', selectable: true }),
         expect.objectContaining({
-          model: 'lab:batch',
+          model: 'team:batch',
           selectable: false,
           unavailableReason: 'streaming-unsupported'
         })
@@ -188,13 +190,13 @@ describe('configured model catalog', () => {
   )
 
   it('does not synthesize a default entry for an empty Lab catalog', () => {
-    const lab = provider('builtin-lab', [], {
+    const team = provider('builtin-lab', [], {
       type: 'lab',
-      model: 'lab:removed'
+      model: 'team:removed'
     })
     expect(
       buildConfiguredModelCatalog({
-        providers: [lab],
+        providers: [team],
         frameworkId: 'open-science-agent',
         frameworkEndpoints: ['chat-completions']
       })
@@ -406,4 +408,75 @@ it('keeps a native-only Codex subscription selectable only for native Codex', ()
     })
     expect(catalog[0].selectable).toBe(frameworkId === 'codex')
   }
+})
+
+describe('resolveEffectiveCatalogModel', () => {
+  it('returns undefined instead of falling back when requestedModel is stale', () => {
+    const official = provider('deepseek', ['deepseek-flash'], {
+      type: 'official',
+      vendorId: 'deepseek',
+      model: undefined
+    })
+    const catalog = buildConfiguredModelCatalog({
+      providers: [official],
+      activeProviderId: official.id,
+      frameworkId: 'opencode',
+      frameworkEndpoints: ['chat-completions']
+    })
+
+    expect(resolveEffectiveCatalogModel(official, 'removed-model', catalog)).toBeUndefined()
+  })
+
+  it('returns undefined instead of falling back when requestedModel is stale on a Team provider', () => {
+    const team = provider('team', ['team:chat-compat'], {
+      type: TEAM_PROVIDER_TYPE,
+      model: undefined,
+      modelProtocols: { 'team:chat-compat': ['chat-completions'] }
+    })
+    const catalog = buildConfiguredModelCatalog({
+      providers: [team],
+      activeProviderId: team.id,
+      frameworkId: 'opencode',
+      frameworkEndpoints: ['chat-completions']
+    })
+
+    expect(resolveEffectiveCatalogModel(team, 'team:removed', catalog)).toBeUndefined()
+  })
+
+  it('returns undefined when provider.model is stale against provider.modelCatalog', () => {
+    const synced = provider('gateway', ['available-model'], {
+      model: 'removed-default',
+      modelCatalog: {
+        fetchedAt: 100,
+        models: [{ id: 'available-model' }]
+      }
+    })
+    const catalog = buildConfiguredModelCatalog({
+      providers: [synced],
+      activeProviderId: synced.id,
+      frameworkId: 'opencode',
+      frameworkEndpoints: ['chat-completions']
+    })
+
+    expect(resolveEffectiveCatalogModel(synced, undefined, catalog)).toBeUndefined()
+  })
+
+  it('selects the first framework-compatible Team model when no default is requested', () => {
+    const team = provider('team', ['team:responses-only', 'team:chat-compat'], {
+      type: TEAM_PROVIDER_TYPE,
+      model: undefined,
+      modelProtocols: {
+        'team:responses-only': ['responses'],
+        'team:chat-compat': ['chat-completions']
+      }
+    })
+    const catalog = buildConfiguredModelCatalog({
+      providers: [team],
+      activeProviderId: team.id,
+      frameworkId: 'opencode',
+      frameworkEndpoints: ['chat-completions']
+    })
+
+    expect(resolveEffectiveCatalogModel(team, undefined, catalog)).toBe('team:chat-compat')
+  })
 })

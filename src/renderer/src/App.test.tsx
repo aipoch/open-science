@@ -8,6 +8,12 @@ import { useDesktopRuntimeRecoveryStore } from '@/stores/desktop-runtime-recover
 import { WindowsTitleBar } from '@/components/WindowsTitleBar'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
+import { WEB_CALLER_LOCATION_ATTRIBUTE } from '../../shared/web-caller-location'
+import {
+  WEB_EVENTS_OPEN_EVENT,
+  WEB_EVENT_SURFACE_ATTRIBUTE,
+  WEB_EVENT_CONSUMERS_READY_EVENT
+} from '../../shared/web-event-connection'
 import { createLinearConversationGraph } from '../../shared/conversation-graph'
 
 const mocks = vi.hoisted(() => {
@@ -166,7 +172,6 @@ const mocks = vi.hoisted(() => {
     closeActiveModal: {
       handler: undefined as (() => 'handled' | 'close-preview' | 'close-base') | undefined
     },
-    sideChatParentSessionIds: new Set<string>(),
     presentationProps: {
       settings: undefined as
         { sessionLoadError?: string; onRetryCatalogRecovery?: () => void } | undefined,
@@ -181,7 +186,8 @@ const mocks = vi.hoisted(() => {
             isPreviewPresentationActive?: boolean
             persistenceBlockedSessionIds?: readonly string[]
             persistenceWriteIssues?: readonly SessionWriteIssue[]
-            onReviewPersistence?: () => void
+            onRetryPersistence?: (target: string) => void
+            onDiscardPersistence?: (issue: SessionWriteIssue) => void
             onSessionSizeLimit?: (sessionId: string) => void
           }
         | undefined
@@ -464,7 +470,8 @@ vi.mock('@/pages/workspace/WorkspacePage', () => ({
     isSessionPersistenceReady,
     persistenceBlockedSessionIds,
     persistenceWriteIssues,
-    onReviewPersistence,
+    onRetryPersistence,
+    onDiscardPersistence,
     onSessionSizeLimit,
     canDeleteConversations,
     isPreviewPresentationActive
@@ -472,7 +479,8 @@ vi.mock('@/pages/workspace/WorkspacePage', () => ({
     isSessionPersistenceReady: boolean
     persistenceBlockedSessionIds?: readonly string[]
     persistenceWriteIssues?: readonly SessionWriteIssue[]
-    onReviewPersistence?: () => void
+    onRetryPersistence?: (target: string) => void
+    onDiscardPersistence?: (issue: SessionWriteIssue) => void
     onSessionSizeLimit?: (sessionId: string) => void
     canDeleteConversations: boolean
     isPreviewPresentationActive?: boolean
@@ -483,7 +491,8 @@ vi.mock('@/pages/workspace/WorkspacePage', () => ({
           isPreviewPresentationActive,
           persistenceBlockedSessionIds,
           persistenceWriteIssues,
-          onReviewPersistence,
+          onRetryPersistence,
+          onDiscardPersistence,
           onSessionSizeLimit
         }
       }}
@@ -494,8 +503,7 @@ vi.mock('@/pages/workspace/WorkspacePage', () => ({
   )
 }))
 vi.mock('@/pages/workspace/use-side-chat-controller', () => ({
-  SideChatProvider: ({ children }: { children: ReactNode }): ReactNode => children,
-  useOpenSideChatParentSessionIds: (): ReadonlySet<string> => mocks.sideChatParentSessionIds
+  SideChatProvider: ({ children }: { children: ReactNode }): ReactNode => children
 }))
 
 import { useStorageInfoStore } from '@/stores/storage-info-store'
@@ -661,7 +669,6 @@ describe('App startup routing', () => {
     mocks.literaturePage.renderCount = 0
     mocks.homePage.props = undefined
     mocks.closeActiveModal.handler = undefined
-    mocks.sideChatParentSessionIds.clear()
     for (const key of Object.keys(mocks.presentationProps) as Array<
       keyof typeof mocks.presentationProps
     >) {
@@ -1120,6 +1127,14 @@ describe('App startup routing', () => {
     expect(mocks.presentationProps.skillImportApproval?.active).toBe(false)
   })
 
+  it('replays pending connector credentials after the Web event stream reconnects', async () => {
+    await render()
+    const replay = vi.mocked(window.api.settings.replayPendingConnectorCredentialRequests!)
+    expect(replay).toHaveBeenCalledOnce()
+    window.dispatchEvent(new Event(WEB_EVENTS_OPEN_EVENT))
+    expect(replay).toHaveBeenCalledTimes(2)
+  })
+
   it('keeps Session credential recovery in the workspace and reserves the dialog for sessionless calls', async () => {
     mocks.settings.isLoaded = true
     mocks.navigation.view = 'workspace'
@@ -1138,10 +1153,9 @@ describe('App startup routing', () => {
     expect(mocks.presentationProps.workspace?.isPreviewPresentationActive).toBe(false)
   })
 
-  it('presents main approvals even when a Side chat is open', async () => {
+  it('keeps the workspace and global search inactive during a main approval', async () => {
     mocks.settings.isLoaded = true
     mocks.navigation.view = 'workspace'
-    mocks.sideChatParentSessionIds.add('side-chat-session')
     mocks.compute.pendingApprovals = [{ id: 'compute', sessionId: 'side-chat-session' }]
     await render()
 
@@ -1811,6 +1825,27 @@ describe('App startup routing', () => {
     expect(home?.getAttribute('data-can-delete-projects')).toBe('false')
   })
 
+  it('connects local Web events during first-run setup after session hydration for safe data-root changes', async () => {
+    document.documentElement.setAttribute(WEB_EVENT_SURFACE_ATTRIBUTE, 'true')
+    document.documentElement.setAttribute(WEB_CALLER_LOCATION_ATTRIBUTE, 'local')
+    const ready = vi.fn()
+    window.addEventListener(WEB_EVENT_CONSUMERS_READY_EVENT, ready)
+    try {
+      mocks.startupView = 'onboarding'
+      mocks.settings.isLoaded = true
+      mocks.sessionPersistence.isHydrated = false
+      await render()
+      expect(ready).not.toHaveBeenCalled()
+      mocks.sessionPersistence.isHydrated = true
+      await act(async () => root.render(<App />))
+      await vi.waitFor(() => expect(ready).toHaveBeenCalledOnce())
+    } finally {
+      window.removeEventListener(WEB_EVENT_CONSUMERS_READY_EVENT, ready)
+      document.documentElement.removeAttribute(WEB_EVENT_SURFACE_ATTRIBUTE)
+      document.documentElement.removeAttribute(WEB_CALLER_LOCATION_ATTRIBUTE)
+    }
+  })
+
   it('uses lightweight storage status at startup and defers the full scan to onboarding', async () => {
     mocks.settings.isLoaded = true
     mocks.startupView = 'onboarding'
@@ -2035,7 +2070,7 @@ describe('App startup routing', () => {
     expect(mocks.sessionPersistence.retryWrites).toHaveBeenCalledOnce()
   })
 
-  it('shows a checking status without Retry and navigates only when the affected Session is clicked', async () => {
+  it('keeps a background Session storage check out of the global alert', async () => {
     mocks.settings.isLoaded = true
     mocks.sessionPersistence.isCheckingWrites = true
     mocks.sessionPersistence.writeIssues = [
@@ -2049,17 +2084,8 @@ describe('App startup routing', () => {
       }
     ]
     await render()
-    const alert = container.querySelector('[data-testid="session-persistence-alert"]')!
-    expect(alert.textContent).toContain('Checking conversation storage…')
-    expect(alert.querySelector('[role="status"]')).not.toBeNull()
-    expect(alert.querySelector('[data-testid="session-persistence-retry"]')).toBeNull()
+    expect(container.querySelector('[data-testid="session-persistence-alert"]')).toBeNull()
     expect(mocks.openSession).not.toHaveBeenCalled()
-    alert
-      .querySelector<HTMLButtonElement>(
-        'button[aria-label="Open conversation: Background research"]'
-      )!
-      .click()
-    expect(mocks.openSession).toHaveBeenCalledExactlyOnceWith('project-1', 'other', 'user')
   })
 
   it('requires an explicit confirmation to discard a particular Session’s retained changes', async () => {
@@ -2077,13 +2103,12 @@ describe('App startup routing', () => {
         canDiscard: true
       }
     ]
+    mocks.navigation.view = 'workspace'
     await render()
     await act(async () =>
-      container
-        .querySelector<HTMLButtonElement>(
-          'button[aria-label="Discard retained changes for Background research"]'
-        )!
-        .click()
+      mocks.presentationProps.workspace?.onDiscardPersistence?.(
+        mocks.sessionPersistence.writeIssues[0]
+      )
     )
     const dialog = document.querySelector('[data-testid="session-write-discard-dialog"]')!
     expect(dialog.textContent).toContain('Background research')
@@ -2111,13 +2136,12 @@ describe('App startup routing', () => {
         canDiscard: true
       }
     ]
+    mocks.navigation.view = 'workspace'
     await render()
     await act(async () =>
-      container
-        .querySelector<HTMLButtonElement>(
-          'button[aria-label="Discard retained changes for Other conversation"]'
-        )!
-        .click()
+      mocks.presentationProps.workspace?.onDiscardPersistence?.(
+        mocks.sessionPersistence.writeIssues[0]
+      )
     )
     expect(document.querySelector('[data-testid="session-write-discard-dialog"]')).not.toBeNull()
 
@@ -2161,9 +2185,10 @@ describe('App startup routing', () => {
     expect(mocks.presentationProps.workspace?.persistenceWriteIssues).toEqual(
       mocks.sessionPersistence.writeIssues
     )
-    mocks.presentationProps.workspace?.onReviewPersistence?.()
-    expect(mocks.sessionPersistence.reviewWriteIssues).toHaveBeenCalledOnce()
-    expect(mocks.sessionPersistence.retryWrites).not.toHaveBeenCalled()
+    mocks.presentationProps.workspace?.onRetryPersistence?.('session:session-1')
+    expect(mocks.sessionPersistence.retryWrites).toHaveBeenCalledExactlyOnceWith(
+      'session:session-1'
+    )
     expect(mocks.sessionPersistence.discardWrite).not.toHaveBeenCalled()
   })
 
@@ -2810,7 +2835,29 @@ describe('App startup routing', () => {
     mocks.settings.isLoaded = true
 
     await render()
+    mocks.sessionPersistence.writeIssues = [
+      {
+        target: 'session:one',
+        sessionId: 'one',
+        title: 'First notebook',
+        kind: 'storage',
+        state: 'failed'
+      },
+      {
+        target: 'session:two',
+        sessionId: 'two',
+        title: 'Second notebook',
+        kind: 'connection',
+        state: 'checking'
+      }
+    ]
     act(() => notifyFlushAborted({ reason: 'conflict' }))
+    expect(container.textContent).toContain('First notebook')
+    expect(container.textContent).toContain('Second notebook')
+    mocks.sessionPersistence.writeIssues = mocks.sessionPersistence.writeIssues.slice(1)
+    await act(async () => root.render(<App />))
+    expect(container.textContent).not.toContain('First notebook')
+    expect(container.textContent).toContain('Second notebook')
 
     expect(container.textContent).toContain('Quit was canceled')
     expect(container.textContent).toContain(
@@ -2820,9 +2867,10 @@ describe('App startup routing', () => {
     const retry = container.querySelector<HTMLButtonElement>(
       '[data-testid="session-persistence-retry"]'
     )
-    act(() => retry?.click())
+    await act(async () => retry?.click())
     expect(mocks.sessionPersistence.retryWrites).toHaveBeenCalledOnce()
-    expect(container.textContent).not.toContain('Quit was canceled')
+    expect(container.textContent).toContain('Quit was canceled')
+    expect(container.textContent).toContain('Second notebook')
   })
 
   it('keeps quit recovery controls interactive while Settings covers the base presentation', async () => {

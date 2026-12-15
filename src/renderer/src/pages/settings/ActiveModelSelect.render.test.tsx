@@ -1,9 +1,11 @@
 // @vitest-environment jsdom
 import { act } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
+import { I18nextProvider } from 'react-i18next'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import type { AgentFrameworkView, ProviderView } from '../../../../shared/settings'
+import { initI18n } from '@/i18n'
 import { createInitialSettingsState, useSettingsStore } from '@/stores/settings-store'
 import { ActiveModelSelect } from './ActiveModelSelect'
 
@@ -86,8 +88,8 @@ const render = (): void => {
 }
 
 // Open the Select trigger and click an option by its visible text (portalled to body).
-const openSelect = (): void => {
-  const trigger = document.body.querySelector<HTMLButtonElement>('[aria-label="Main model"]')
+const openSelect = (label = 'Main model'): void => {
+  const trigger = document.body.querySelector<HTMLButtonElement>(`[aria-label="${label}"]`)
   act(() => {
     trigger?.dispatchEvent(new MouseEvent('pointerdown', { bubbles: true, button: 0 }))
     trigger?.dispatchEvent(new MouseEvent('click', { bubbles: true }))
@@ -338,31 +340,41 @@ describe('ActiveModelSelect', () => {
     expect(optionByText('gpt')).toBeDefined()
   })
 
-  it('shows Lab models next to personal models and selects them', () => {
+  it('localizes the team provider and lets the user replace an old model selection', () => {
     const setActiveProvider = vi.fn().mockResolvedValue(undefined)
     useSettingsStore.setState({
       agentFrameworkId: 'opencode',
       agentFrameworks: FRAMEWORKS,
+      activeProviderId: 'builtin-lab',
+      activeModel: 'lab:research-default',
       providers: [
         provider({ id: 'p1', name: 'Gateway', apiEndpoints: ['messages'], models: ['m1'] }),
         provider({
           id: 'builtin-lab',
           type: 'lab',
-          name: 'Lab',
+          name: 'team',
           apiEndpoints: ['chat-completions', 'responses'],
-          models: ['lab:research-default'],
+          models: ['team:research-default'],
           hasKey: false
         })
       ],
       setActiveProvider
     })
-    render()
-    openSelect()
+    act(() =>
+      root.render(
+        <I18nextProvider i18n={initI18n('zh-Hans')}>
+          <ActiveModelSelect />
+        </I18nextProvider>
+      )
+    )
+    expect(container.textContent).toContain('选择模型')
+    openSelect('主模型')
+    expect(document.body.textContent).toContain('团队')
 
-    const labOption = optionByText('research-default')
-    expect(labOption).toBeDefined()
-    expect(labOption?.getAttribute('aria-disabled')).not.toBe('true')
+    const teamOption = optionByText('research-default')
+    expect(teamOption).toBeDefined()
+    expect(teamOption?.getAttribute('aria-disabled')).not.toBe('true')
     clickOption('research-default')
-    expect(setActiveProvider).toHaveBeenCalledWith('builtin-lab', 'lab:research-default')
+    expect(setActiveProvider).toHaveBeenCalledWith('builtin-lab', 'team:research-default')
   })
 })

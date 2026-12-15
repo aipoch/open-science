@@ -6,6 +6,7 @@ import type {
   AgentHomeSkillRef,
   GitHubRepositorySearchView,
   SkillActivationPolicy,
+  SkillBundleImportItem,
   SkillBundlePreviewResult,
   SkillPackageFileInfo,
   SkillReference,
@@ -23,7 +24,7 @@ import {
   type ManualProviderConnection
 } from '@aipoch/providers'
 import { type ReasoningEffort } from './model-preference-contract'
-import type { LabModelCapabilities, LabView } from './lab'
+import type { TEAM_PROVIDER_TYPE, TeamModelCapabilities, TeamView } from './team'
 import { type ReasoningEffortPresetSetting } from './reasoning-effort'
 import type { AgentModelRoute, AgentFrameworkId } from './agent-framework-id'
 export type { AgentFrameworkId } from './agent-framework-id'
@@ -57,13 +58,17 @@ export type ProviderType =
   | 'codex-isolated'
   | 'codebuddy-subscription'
   | 'xai-subscription'
-  | 'lab'
+  | typeof TEAM_PROVIDER_TYPE
 
 // The stored Codex subscription always uses the app-owned runtime type. This discriminator preserves
 // which setup choice produced it so editing an imported profile does not masquerade as an isolated
 // sign-in and accidentally discard its imported loopback route.
 export type CodexSubscriptionAuthMode = 'imported' | 'isolated'
 export type CodexSubscriptionTransport = 'auto' | 'https' | 'websocket'
+export type RestoreCodexSubscriptionTransportRequest = Readonly<{
+  transport: CodexSubscriptionTransport
+  currentProvider: string
+}>
 export type ClaudeSubscriptionProviderId = 'builtin-claude-shared' | 'builtin-claude-isolated'
 
 // Detected claude executable metadata, persisted so later spawns skip re-detection.
@@ -181,16 +186,16 @@ export type ProviderView = {
   manualModels?: readonly ProviderModel[]
   // Models selectable in the composer, projected by main from the provider configuration.
   models: string[]
-  // Per-model protocol sets for app-managed providers whose catalog is heterogeneous (Lab). Absent
+  // Per-model protocol sets for app-managed providers whose catalog is heterogeneous (Team). Absent
   // means the provider-level apiEndpoints apply to every model.
   modelProtocols?: Record<string, ModelProtocol[]>
-  // Per-model streaming support for app-managed catalogs (Lab). Absent means streaming is
+  // Per-model streaming support for app-managed catalogs (Team). Absent means streaming is
   // supported; false makes the model unavailable to streaming-only runtimes.
   modelStreaming?: Record<string, boolean>
-  // Exact Lab deployment address for app-managed Lab providers; non-secret.
+  // Exact Team deployment address for app-managed Team providers; non-secret.
   labServerUrl?: string
-  // Raw per-model capability documents from Lab, keyed by namespaced stored model id.
-  modelCapabilities?: Record<string, LabModelCapabilities>
+  // Raw per-model capability documents from Team, keyed by namespaced stored model id.
+  modelCapabilities?: Record<string, TeamModelCapabilities>
   // Per-model reasoning levels advertised by CodeBuddy's ACP catalog.
   modelReasoningEfforts?: Record<string, ModelReasoningEffort[]>
   // A short, non-secret hint like "sk-…abcd" for display only.
@@ -325,9 +330,8 @@ export type SettingsSnapshot = {
   // for official providers it's the chosen catalog entry. Undefined until a provider exists.
   activeModel?: string
   providers: ProviderView[]
-  // Optional Lab enterprise connection status. Absent on builds without the Lab feature and on
-  // every snapshot produced before the Lab owner has been constructed.
-  lab?: LabView
+  // Team connection status on the settings IPC contract.
+  lab?: TeamView
   // The selected agent backend, and the frameworks available to choose from.
   agentFrameworkId: AgentFrameworkId
   agentFrameworks: AgentFrameworkView[]
@@ -711,6 +715,7 @@ export type InstallPiRequest = {
 
 export type InstallCodeBuddyRequest = {
   source: 'managed'
+  signInAttemptId?: string
 }
 
 export type CodexInstallSource = Exclude<ClaudeInstallSource, 'official-script'>
@@ -907,7 +912,8 @@ export type SkillDetailView = SkillView & {
 
 export type ExportSkillRequest = { id: string }
 
-export type ExportSkillResult = { saved: boolean }
+export type ExportSkillResult =
+  { saved: boolean } | { suggestedName: string; mimeType: 'application/zip'; dataBase64: string }
 
 // Resolves a renderable SKILL.md document by its canonical invocation name across every source the
 // runtime can load from: the managed Skills catalog, enabled bundled connectors (rendered on the
@@ -1009,7 +1015,7 @@ export type PreviewGitHubSkillRequest = {
 // target an existing imported skill to replace).
 export type ImportSkillZipBatchRequest = {
   dataBase64: string
-  items: { subPath: string; replaceId?: string }[]
+  items: SkillBundleImportItem[]
 }
 
 // Per-item outcome of a batch import: the same status as a single import on success, or an error
@@ -1316,6 +1322,7 @@ export type ConnectorTemplateDefinition = {
 }
 
 export type ConnectorTemplateDiagnostic = {
+  existingConnectorName?: string
   severity: 'error' | 'warning'
   code: string
   message: string
@@ -1333,6 +1340,8 @@ export type ConnectorTemplatePreview = {
 }
 
 export type ConnectorTemplateExportPreview = ConnectorTemplatePreview & {
+  contents?: string
+  mcpClientContents?: string
   connectorId: string
   digest?: string
   suggestedFileName?: string

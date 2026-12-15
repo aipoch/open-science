@@ -124,7 +124,9 @@ async function setup() {
 
 it('publishes only after verification and survives restart; authorized source bindings share the same edition', async () => {
   const f = await setup()
-  const generated = await f.cache.generate(f.request, f.caller)
+  const scoped = { ...f.caller, owner: f.caller }
+  const generated = await f.cache.generate(f.request, scoped)
+  await f.cache.recordLayout(f.report(generated!), { ...f.caller })
   await expect(readdir(f.directory)).rejects.toThrow()
   await f.cache.recordLayout(f.report(generated!), f.caller)
   expect(await readdir(f.directory)).toHaveLength(1)
@@ -169,7 +171,8 @@ it('cancels while authorization is pending and never starts generation', async (
   const f = await setup()
   const pending = Promise.withResolvers<PdfTranslationCheckpoint | null>()
   f.owner.readCheckpoint.mockReturnValue(pending.promise)
-  const result = f.cache.generate(f.request, f.caller)
+  const scoped = { ...f.caller, owner: f.caller }
+  const result = f.cache.generate(f.request, scoped)
   f.cache.cancel(f.request.id, f.caller)
   pending.resolve(f.checkpoint)
   expect(await result).toBeNull()

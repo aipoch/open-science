@@ -17,6 +17,7 @@ export type ProcessTreeLogger = { error: (message: string, error?: unknown) => v
 // caller that must guarantee released file handles (the update-install gate) can refuse to proceed.
 export type ProcessTreeKillResult = {
   reaped: boolean
+  candidateSamples?: DarwinCandidateObservation[]
   diagnostics?: {
     failureCategory:
       | 'leader-identity-unavailable'
@@ -45,6 +46,25 @@ type PosixProcessTable = Readonly<{
   complete: boolean
 }>
 
+type DarwinCandidateObservation = {
+  pid: number
+  birthToken: string
+  parentBirthToken?: string
+  pgid: number
+  sid: number
+  coalitionId?: string
+  leaderCoalitionId?: string
+  observedAt: number
+  origin: 'leader-group' | 'orphan-session'
+  reason:
+    | 'marker-unreadable'
+    | 'identity-unavailable'
+    | 'exited'
+    | 'pid-reused'
+    | 'permission-denied'
+    | 'group-identity-unconfirmed'
+}
+
 type PosixProcessTracker = {
   leaderPid: number
   // Null permanently records missing spawn-time proof; later samples cannot adopt a reused pid.
@@ -53,7 +73,16 @@ type PosixProcessTracker = {
   // A failed environment read is an unresolved observation about this exact birth identity, not
   // evidence of ownership and not a permanent failure of every later snapshot. Retain vanished
   // candidates: disappearance alone does not prove that they left no escaped descendants.
-  ambiguousIdentities: Map<string, PosixProcessIdentity>
+  ambiguousIdentities: Map<
+    string,
+    PosixProcessIdentity & { observation: DarwinCandidateObservation }
+  >
+  // Negative evidence applies to a kernel birth identity. Carry it between snapshots even
+  // when a later read of the same exiting process can no longer return its coalition.
+  foreignBirths: Set<string>
+  // A census can already be in flight when a sibling is spawned. Its absence from that older
+  // table cannot invalidate the direct spawn receipt, even if the sibling has since exited.
+  peerLeaderBirths: Set<string>
   complete: boolean
   ownershipToken: string | undefined
 }
@@ -553,6 +582,65 @@ const samePosixIdentity = (
   actual.pid === expected.pid &&
   actual.birthToken === expected.birthToken
 
+function rememberDarwinForeignProcesses(
+  tracker: PosixProcessTracker,
+  table: PosixProcessTable,
+  childrenByParentBirth: Map<string, PosixProcessIdentity[]>
+): void {
+  const leader = tracker.leaderIdentity!
+  const previous = tracker.foreignBirths
+  const leaderOrder = BigInt(leader.birthOrder!)
+  const live = new Set<string>()
+  const roots = [...previous, ...tracker.peerLeaderBirths]
+  for (const candidate of table.processes.values()) {
+    const birth = candidate.birthToken
+    if (
+      !birth ||
+      tracker.ambiguousIdentities.has(birth) ||
+      samePosixIdentity(candidate, tracker.identities.get(candidate.pid))
+    )
+      continue
+    if (previous.has(birth) || tracker.peerLeaderBirths.has(birth)) live.add(birth)
+    else if (
+      candidate.birthOrder &&
+      BigInt(candidate.birthOrder) > leaderOrder &&
+      leader.coalitionId &&
+      candidate.coalitionId &&
+      candidate.coalitionId !== leader.coalitionId
+    ) {
+      live.add(birth)
+      roots.push(birth)
+    }
+  }
+  // Positive ancestry from an independently spawned sibling or foreign coalition also covers
+  // a descendant that later becomes an orphan in our coalition. A missing marker never does.
+  while (roots.length) {
+    for (const child of childrenByParentBirth.get(roots.pop()!) ?? []) {
+      const birth = child.birthToken
+      if (
+        !birth ||
+        live.has(birth) ||
+        tracker.ambiguousIdentities.has(birth) ||
+        samePosixIdentity(child, tracker.identities.get(child.pid))
+      )
+        continue
+      live.add(birth)
+      roots.push(birth)
+    }
+  }
+  tracker.foreignBirths = live
+}
+
+function unavailableDarwinIdentity(pid: number): DarwinCandidateObservation['reason'] {
+  try {
+    process.kill(pid, 0)
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ESRCH') return 'exited'
+    if ((error as NodeJS.ErrnoException).code === 'EPERM') return 'permission-denied'
+  }
+  return 'identity-unavailable'
+}
+
 const captureTrackedDescendants = (
   tracker: PosixProcessTracker,
   table: PosixProcessTable
@@ -642,6 +730,8 @@ const captureTrackedDescendants = (
     const leaderBirthOrder = tracker.leaderIdentity.birthOrder
       ? BigInt(tracker.leaderIdentity.birthOrder)
       : undefined
+    if (leaderBirthOrder !== undefined)
+      rememberDarwinForeignProcesses(tracker, table, childrenByParentBirth)
     for (const candidate of table.processes.values()) {
       if (
         leaderBirthOrder === undefined ||
@@ -654,6 +744,7 @@ const captureTrackedDescendants = (
       if (candidateBirthOrder <= leaderBirthOrder) continue
 
       const birthToken = candidate.birthToken!
+      if (tracker.foreignBirths.has(birthToken)) continue
       // parentBirthToken supplies positive ancestry evidence above, but never negative evidence:
       // XNU pinsertchild(..., in_exec) can replace p_puniqueid with launchd's identity when an
       // orphan execs. Even a parent generation older than our leader cannot exclude this candidate.
@@ -681,40 +772,37 @@ const captureTrackedDescendants = (
         continue
       }
 
-      if (!binding) {
-        tracker.ambiguousIdentities.set(birthToken, candidate)
-        continue
+      const record = (reason: DarwinCandidateObservation['reason']): void => {
+        if (tracker.ambiguousIdentities.has(birthToken)) return
+        tracker.ambiguousIdentities.set(birthToken, {
+          ...candidate,
+          observation: {
+            pid: candidate.pid,
+            birthToken,
+            parentBirthToken: candidate.parentBirthToken,
+            pgid: candidate.pgid,
+            sid: candidate.sid,
+            coalitionId: candidate.coalitionId,
+            leaderCoalitionId: tracker.leaderIdentity?.coalitionId,
+            observedAt: Date.now(),
+            origin: sameLeaderGroup ? 'leader-group' : 'orphan-session',
+            reason
+          }
+        })
       }
-      // Ordinary descendants retain the leader's resource coalition across fork, exec and
-      // reparenting. The native snapshot brackets its coalition read with matching kernel birth
-      // identities. Use that evidence directly: a second read can race with an external service's
-      // exit/PID reuse and turn proven nonownership into permanent evidence debt.
-      // Never use a later observation to discharge an already ambiguous historical identity.
-      const leaderCoalition = tracker.leaderIdentity.coalitionId
-      if (
-        !tracker.ambiguousIdentities.has(birthToken) &&
-        leaderCoalition &&
-        candidate.coalitionId &&
-        candidate.coalitionId !== leaderCoalition
-      ) {
-        continue
-      }
-      const ownershipToken = binding.getDarwinEnvironmentValue(
+      const ownershipToken = binding?.getDarwinEnvironmentValue(
         candidate.pid,
         PROCESS_TREE_OWNERSHIP_ENV
       )
       // The environment query and process table are separate observations. Revalidate the kernel
       // identity before trusting a matching marker; a reused PID never transfers ownership.
-      const current = binding.getDarwinProcess(candidate.pid)
-      if (
-        ownershipToken === null ||
-        !current ||
-        !samePosixIdentity(candidate, normalizeDarwinProcess(current))
-      ) {
-        tracker.ambiguousIdentities.set(birthToken, candidate)
+      const current = binding?.getDarwinProcess(candidate.pid)
+      if (!current || !samePosixIdentity(candidate, normalizeDarwinProcess(current))) {
+        record(current ? 'pid-reused' : unavailableDarwinIdentity(candidate.pid))
         continue
       }
-      if (ownershipToken === tracker.ownershipToken) {
+      if (ownershipToken == null) record('marker-unreadable')
+      else if (ownershipToken === tracker.ownershipToken) {
         // The random spawn-time marker is inherited across exec and reparenting. It supplies a real
         // ownership link when every intermediary disappeared between topology samples; the unique id
         // still guards the later signal against PID reuse.
@@ -723,7 +811,7 @@ const captureTrackedDescendants = (
       } else if (sameLeaderGroup) {
         // This may be a long-lived owned member whose environment is unavailable, or a later group
         // that reused the leader's numeric id. Do not signal an ambiguous process or claim success.
-        tracker.ambiguousIdentities.set(birthToken, candidate)
+        record('group-identity-unconfirmed')
       }
       // A later nonmatching/absent marker cannot discharge an earlier unreadable observation:
       // exec preserves the process birth identity while replacing its environment. Only positive
@@ -789,10 +877,20 @@ export const trackOwnedPosixProcessTree = (child: ChildProcess, ownershipToken?:
     leaderIdentity,
     identities: leaderIdentity ? new Map([[leaderPid, leaderIdentity]]) : new Map(),
     ambiguousIdentities: new Map(),
+    foreignBirths: new Set(),
+    peerLeaderBirths: new Set(),
     complete: true,
     ownershipToken
   }
   trackedPosixProcessTrees.set(child, tracker)
+  if (process.platform === 'darwin' && leaderIdentity?.birthToken) {
+    for (const peer of activePosixProcessTrackers) {
+      // Both roots were witnessed as direct children of this process in private sessions.
+      peer.peerLeaderBirths.add(leaderIdentity.birthToken)
+      if (peer.leaderIdentity?.birthToken)
+        tracker.peerLeaderBirths.add(peer.leaderIdentity.birthToken)
+    }
+  }
   activePosixProcessTrackers.add(tracker)
   if (process.platform === 'darwin') {
     ownershipSampleBurstDeadline = Math.max(
@@ -1210,8 +1308,15 @@ const scanForOwnedDescendants = async (
           if (code === 'EACCES' || code === 'EPERM') {
             // A kernel worker can start after the leader but cannot inherit its userspace marker.
             // Require the kernel's status field; an ordinary task can choose a kworker-like name.
-            const status = readFileSync(`/proc/${pidStr}/status`, 'utf8')
-            if (/\nKthread:[ \t]+1\n/u.test(status)) continue
+            try {
+              const status = readFileSync(`/proc/${pidStr}/status`, 'utf8')
+              if (/\nKthread:[ \t]+1\n/u.test(status)) continue
+            } catch (statusError) {
+              // The candidate can exit between the denied environ read and the status read.
+              const statusCode = (statusError as NodeJS.ErrnoException).code
+              if (statusCode === 'ENOENT' || statusCode === 'ESRCH') continue
+              throw statusError
+            }
           }
           hadRelevantPermissionDenied = true
         }
@@ -1337,6 +1442,8 @@ const terminateRecordedPosixTree = async (
     leaderIdentity: leader,
     identities: new Map([[leader.pid, leader]]),
     ambiguousIdentities: new Map(),
+    foreignBirths: new Set(),
+    peerLeaderBirths: new Set(),
     complete: true,
     ownershipToken: undefined
   }
@@ -1520,6 +1627,11 @@ const terminateTrackedPosixProcessTree = async (
     )
     return {
       reaped: false,
+      ...(ambiguousIdentityCount && {
+        candidateSamples: [...tracker.ambiguousIdentities.values()]
+          .slice(0, 8)
+          .map((entry) => entry.observation)
+      }),
       diagnostics: {
         failureCategory,
         recovery:

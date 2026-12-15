@@ -1,16 +1,13 @@
 import { errorLogFields, type Logger } from '@aipoch/diagnostics/node'
 import { startDiagnosticOperation, type DiagnosticOperation } from '@aipoch/diagnostics/node'
-import {
-  type DatabaseMigrationError,
-  type SchemaMigrationOptions,
-  type SchemaMigrationProgress
-} from './migration-service.js'
+import { type DatabaseMigrationError, type SchemaMigrationProgress } from './migration-service.js'
+import type { ApplicationDatabaseOpenOptions } from './storage-maintenance.js'
 
 type DatabaseStartupLogging = {
   reportBlocked: (error: DatabaseMigrationError) => void
   migrationOptions: (
     forwardProgress: (progress: SchemaMigrationProgress) => void
-  ) => SchemaMigrationOptions
+  ) => ApplicationDatabaseOpenOptions
 }
 
 const createDatabaseStartupLogging = (log: Logger, appVersion: string): DatabaseStartupLogging => {
@@ -70,6 +67,37 @@ const createDatabaseStartupLogging = (log: Logger, appVersion: string): Database
             backupPath: path ?? null,
             ...errorLogFields(error)
           })
+        },
+        onStorageMaintenance: ({
+          conversion,
+          databaseBytes,
+          freePagesBefore,
+          reclaimedPages,
+          durationMs
+        }) => {
+          const fields = { databaseBytes, freePagesBefore, reclaimedPages, durationMs }
+          if (conversion.status === 'failed') {
+            log.warn('database incremental vacuum conversion failed', {
+              ...fields,
+              ...errorLogFields(conversion.error)
+            })
+          } else if (conversion.status === 'skipped') {
+            log.info('database incremental vacuum conversion deferred', {
+              ...fields,
+              reason: conversion.reason,
+              requiredBytes: conversion.requiredBytes ?? null,
+              availableBytes: conversion.availableBytes ?? null
+            })
+          } else if (conversion.status === 'converted' || reclaimedPages > 0) {
+            log.info('database storage maintenance completed', {
+              ...fields,
+              converted: conversion.status === 'converted',
+              conversionDurationMs: conversion.status === 'converted' ? conversion.durationMs : null
+            })
+          }
+        },
+        onStorageMaintenanceFailed: (error) => {
+          log.warn('database storage maintenance failed', errorLogFields(error))
         },
         onCompleted: ({ from, to, applied, adoptedLegacy }) => {
           log.info('database migration completed', { from, to, applied, adoptedLegacy })

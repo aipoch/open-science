@@ -1,11 +1,10 @@
 import { parseApplicationCommandError } from '../../../../../shared/application-command-contract'
 import { scheduleErrorText, scheduleReasonText } from './schedule-reason'
-import { useEffect, useId, useLayoutEffect, useRef, useState } from 'react'
+import { useEffect, useId, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { Textarea } from '@/components/ui/textarea'
 import { Input } from '@/components/ui/input'
-import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover'
-import { RadioGroup } from 'radix-ui'
+import { Popover, PopoverPanel, PopoverTrigger } from '@/components/ui/popover'
 import {
   Select,
   SelectContent,
@@ -13,7 +12,7 @@ import {
   SelectTrigger,
   SelectValue
 } from '@/components/ui/select'
-import { ChevronDown, Clock3, LoaderCircle, X } from 'lucide-react'
+import { ChevronDown, LoaderCircle, Shield, ShieldAlert, ShieldCheck, X } from 'lucide-react'
 import { Button } from '@/components/ui/button'
 import * as Dialog from '@/components/ui/dialog'
 import {
@@ -25,6 +24,7 @@ import {
 import { ConfirmActionDialog } from '@/components/ui/confirm-action-dialog'
 import { ErrorNotice } from '@/components/error-notice'
 import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from '@/components/ui/tooltip'
+import { cn } from '@/lib/utils'
 import { useSessionStore } from '@/stores/session-store'
 import {
   nextScheduleTime,
@@ -46,6 +46,7 @@ import {
 import type { PermissionProfileId } from '../../../../../shared/permission-profiles'
 import { useScheduleDetail } from './use-schedules'
 import { ScheduleExamples } from './ScheduleExamples'
+import { ScheduleDateTimeInput, ScheduleTimeInput } from './ScheduleTimeControls'
 import { ConversationPicker } from '../ConversationPicker'
 import { changeScheduleState, scheduleToggle } from './schedule-task-actions'
 
@@ -122,115 +123,120 @@ function ScheduleSelect({
   )
 }
 
-function ScheduleTimePickerColumns({
-  hour,
-  minute,
-  onValueChange
+function SchedulePermissionField({
+  profile,
+  followsConversation,
+  disabled,
+  onProfileChange
 }: {
-  hour: string
-  minute: string
-  onValueChange: (value: string) => void
+  profile: PermissionProfileId
+  followsConversation: boolean
+  disabled: boolean
+  onProfileChange: (profile: PermissionProfileId) => void
 }): React.JSX.Element {
   const { t } = useTranslation()
-  const listRefs = useRef<Array<HTMLDivElement | null>>([])
-
-  useLayoutEffect(() => {
-    for (const list of listRefs.current) {
-      const checked = list?.querySelector<HTMLElement>('[data-state="checked"]')
-      if (list && checked) {
-        list.scrollTop = Math.max(0, checked.offsetTop - list.offsetTop - 64)
-      }
+  const descriptionId = useId()
+  const label = t('Execution permissions')
+  const options = {
+    full: {
+      label: t('Full access'),
+      description: t(
+        'Run commands, edit files, execute Notebook code, and make network requests without approval prompts.'
+      ),
+      icon: ShieldAlert,
+      color: 'text-status-warning-foreground dark:text-status-warning-dark-foreground',
+      surface:
+        'border-status-warning-foreground/20 bg-status-warning-surface/50 hover:bg-status-warning-surface/75 data-[state=open]:bg-status-warning-surface/75 dark:border-status-warning-dark-foreground/25 dark:bg-status-warning-dark-surface/30 dark:hover:bg-status-warning-dark-surface/50 dark:data-[state=open]:bg-status-warning-dark-surface/50'
+    },
+    auto: {
+      label: t('Auto'),
+      description: t(
+        'Eligible actions are allowed automatically. Actions still requiring approval are declined.'
+      ),
+      icon: ShieldCheck,
+      color: 'text-blue-600 dark:text-blue-400',
+      surface:
+        'border-blue-500/20 bg-blue-500/10 hover:bg-blue-500/15 data-[state=open]:bg-blue-500/15'
+    },
+    ask: {
+      label: t('Existing permissions only'),
+      description: t(
+        'Actions that need additional permission are declined. Task results may be incomplete.'
+      ),
+      icon: Shield,
+      color: 'text-foreground',
+      surface: ''
     }
-  }, [])
-
+  }
+  const selected = options[profile]
+  const Icon = selected.icon
   return (
-    <div className="grid min-h-0 flex-1 grid-cols-2 gap-2">
-      {[
-        { label: t('Hours'), count: 24, value: hour },
-        { label: t('Minutes'), count: 60, value: minute }
-      ].map((column, index) => (
-        <div key={column.label} className="flex min-h-0 min-w-0 flex-col">
-          <div className="shrink-0 pb-2 text-center text-xs text-muted-foreground">
-            {column.label}
-          </div>
-          <RadioGroup.Root
-            ref={(node) => {
-              listRefs.current[index] = node
-            }}
-            aria-label={column.label}
-            orientation="vertical"
-            value={column.value}
-            onValueChange={(part) =>
-              onValueChange(index === 0 ? `${part}:${minute || '00'}` : `${hour || '00'}:${part}`)
-            }
-            className="scrollbar-auto-hide min-h-0 max-h-44 flex-1 space-y-1 overflow-y-auto overscroll-contain"
+    <div className="space-y-1.5 text-sm">
+      <div className="flex items-center justify-between gap-3">
+        <span>{label}</span>
+        {followsConversation ? (
+          <span className="text-muted-foreground">{t('Follow conversation permissions')}</span>
+        ) : (
+          <Select
+            value={profile}
+            disabled={disabled}
+            onValueChange={(value) => onProfileChange(value as PermissionProfileId)}
           >
-            {Array.from({ length: column.count }, (_, number) => {
-              const part = String(number).padStart(2, '0')
-              return (
-                <RadioGroup.Item
-                  key={part}
-                  value={part}
-                  onFocus={() =>
-                    onValueChange(
-                      index === 0 ? `${part}:${minute || '00'}` : `${hour || '00'}:${part}`
-                    )
-                  }
-                  className="relative flex h-8 w-full shrink-0 items-center justify-center rounded-md text-sm tabular-nums hover:bg-muted focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring data-[state=checked]:bg-primary/10 data-[state=checked]:font-semibold data-[state=checked]:text-primary"
-                >
-                  {part}
-                </RadioGroup.Item>
-              )
-            })}
-          </RadioGroup.Root>
-        </div>
-      ))}
-    </div>
-  )
-}
-
-function ScheduleTimeInput({
-  value,
-  onValueChange,
-  portalContainer,
-  ...props
-}: Omit<React.ComponentProps<typeof Input>, 'value' | 'onChange'> & {
-  value: string
-  onValueChange: (value: string) => void
-  portalContainer?: HTMLElement | null
-}): React.JSX.Element {
-  const { t } = useTranslation()
-  const [hour = '00', minute = '00'] = value.split(':')
-  return (
-    <div className="flex items-center rounded-lg border border-border bg-card focus-within:border-ring">
-      <Input
-        {...props}
-        type="time"
-        value={value}
-        onChange={(event) => onValueChange(event.target.value)}
-        className="w-20 border-0 bg-transparent pr-0 tabular-nums shadow-none focus-visible:ring-0 [&::-webkit-calendar-picker-indicator]:hidden"
-      />
-      <Popover>
-        <PopoverTrigger asChild>
-          <Button
-            type="button"
-            size="icon-sm"
-            variant="ghost"
-            className="mr-1"
-            aria-label={t('Choose time')}
-          >
-            <Clock3 className="size-3.5" />
-          </Button>
-        </PopoverTrigger>
-        <PopoverContent
-          container={portalContainer}
-          align="end"
-          className="flex max-h-[var(--radix-popover-content-available-height)] w-40 flex-col overflow-hidden rounded-xl p-2"
-          aria-label={t('Choose time')}
-        >
-          <ScheduleTimePickerColumns hour={hour} minute={minute} onValueChange={onValueChange} />
-        </PopoverContent>
-      </Popover>
+            <SelectTrigger
+              aria-label={label}
+              aria-describedby={descriptionId}
+              className={cn('w-auto max-w-full', selected.color, selected.surface)}
+            >
+              <Icon className="size-4 shrink-0" aria-hidden="true" />
+              <SelectValue>{selected.label}</SelectValue>
+            </SelectTrigger>
+            <SelectContent
+              side="top"
+              align="end"
+              collisionPadding={12}
+              className="w-[min(19rem,var(--radix-select-content-available-width))]"
+            >
+              {Object.entries(options).map(([value, option]) => {
+                const OptionIcon = option.icon
+                const itemId = `${descriptionId}-${value}`
+                return (
+                  <SelectItem
+                    key={value}
+                    value={value}
+                    textValue={option.label}
+                    aria-labelledby={`${itemId}-label`}
+                    aria-describedby={`${itemId}-description`}
+                    icon={
+                      <OptionIcon
+                        className={cn('mt-0.5 size-4', option.color)}
+                        aria-hidden="true"
+                      />
+                    }
+                    className="items-start py-2 [&>span]:min-w-0"
+                  >
+                    <span id={`${itemId}-label`} className="block font-medium">
+                      {option.label}
+                    </span>
+                    <span
+                      id={`${itemId}-description`}
+                      className="mt-0.5 block text-xs leading-snug break-words text-muted-foreground"
+                    >
+                      {option.description}
+                    </span>
+                  </SelectItem>
+                )
+              })}
+            </SelectContent>
+          </Select>
+        )}
+      </div>
+      <p className="text-xs text-muted-foreground" id={descriptionId}>
+        {followsConversation
+          ? t(
+              'Runs with the selected conversation’s permissions. Actions that still require approval are declined.'
+            )
+          : selected.description}
+      </p>
     </div>
   )
 }
@@ -383,7 +389,7 @@ function ScheduleEditor({
         : undefined)
   const base = initialDraft ?? task?.draft
   const [permissionProfile, setPermissionProfile] = useState<PermissionProfileId>(
-    base?.permissionProfile ?? 'ask'
+    base?.permissionProfile ?? (task ? 'ask' : 'full')
   )
   const [zone] = useState(base?.rule.timeZone ?? Intl.DateTimeFormat().resolvedOptions().timeZone)
   const initialAt =
@@ -393,9 +399,9 @@ function ScheduleEditor({
         ? base.rule.anchor
         : undefined
   const [preferredAt, setPreferredAt] = useState(initialAt)
-  const [end, setEnd] = useState(() =>
-    base?.endAt === undefined ? '' : formatScheduleLocalDateTime(base.endAt, zone)
-  )
+  const initialEnd =
+    base?.endAt === undefined ? undefined : formatScheduleLocalDateTime(base.endAt, zone)
+  const [end, setEnd] = useState(() => initialEnd ?? '')
   const [ending, setEnding] = useState(
     base?.endAt !== undefined ? 'date' : base?.maxRuns !== undefined ? 'count' : 'never'
   )
@@ -418,10 +424,14 @@ function ScheduleEditor({
   const [time, setTime] = useState(
     base?.rule.kind === 'daily' || base?.rule.kind === 'weekly' ? base.rule.time : '09:00'
   )
-  const [start, setStart] = useState(() =>
-    formatScheduleLocalDateTime(initialAt ?? Date.now() + 3600000, zone)
+  const initialStart =
+    initialAt === undefined ? undefined : formatScheduleLocalDateTime(initialAt, zone)
+  const [start, setStart] = useState(
+    () => initialStart ?? formatScheduleLocalDateTime(Date.now() + 3600000, zone)
   )
-  const [minutes, setMinutes] = useState(base?.rule.kind === 'interval' ? base.rule.minutes : 30)
+  const [minutes, setMinutes] = useState(
+    base?.rule.kind === 'interval' ? String(base.rule.minutes) : '30'
+  )
   const [days, setDays] = useState<number[]>(
     base?.rule.kind === 'weekly' ? base.rule.weekdays : [new Date().getDay()]
   )
@@ -486,17 +496,23 @@ function ScheduleEditor({
     else onClose()
   }
   const candidates = scheduleLocalInstants(start, zone)
+  const preservedAt =
+    initialAt !== undefined && start === initialStart && candidates.length === 0
+      ? initialAt
+      : undefined
   const at =
-    preferredAt !== undefined && candidates.includes(Math.floor(preferredAt / 60000) * 60000)
-      ? preferredAt
-      : candidates.length === 1
-        ? candidates[0]
-        : NaN
+    preservedAt !== undefined
+      ? preservedAt
+      : preferredAt !== undefined && candidates.includes(Math.floor(preferredAt / 60000) * 60000)
+        ? preferredAt
+        : candidates.length === 1
+          ? candidates[0]
+          : NaN
   const rule: ScheduleRule =
     kind === 'once'
       ? { kind, at, timeZone: zone }
       : kind === 'interval'
-        ? { kind, anchor: at, minutes, timeZone: zone }
+        ? { kind, anchor: at, minutes: minutes.trim() ? Number(minutes) : NaN, timeZone: zone }
         : kind === 'daily'
           ? { kind, time, timeZone: zone }
           : { kind, time, timeZone: zone, weekdays: days }
@@ -506,18 +522,26 @@ function ScheduleEditor({
           kind: action,
           language,
           code,
-          ...(timeout ? { timeoutMs: Number(timeout) } : {})
+          ...(timeout.trim() ? { timeoutMs: Number(timeout) } : {})
         }
       : { kind: action, message }
   const endCandidates = end ? scheduleLocalInstants(end, zone) : []
-  const endAt =
-    base?.endAt !== undefined && endCandidates.includes(Math.floor(base.endAt / 60000) * 60000)
+  const preservedEndAt =
+    base?.endAt !== undefined && end === initialEnd && endCandidates.length === 0
       ? base.endAt
-      : endCandidates.at(-1)
+      : undefined
+  const endAt =
+    preservedEndAt !== undefined
+      ? preservedEndAt
+      : base?.endAt !== undefined && endCandidates.includes(Math.floor(base.endAt / 60000) * 60000)
+        ? base.endAt
+        : endCandidates.at(-1)
   const parsed = scheduleDraftSchema.safeParse({
     ...(sessionId === null ? { permissionProfile } : {}),
     ...(ending === 'date' && kind !== 'once' ? { endAt: endAt ?? NaN } : {}),
-    ...(ending === 'count' && kind !== 'once' ? { maxRuns: Number(limit) } : {}),
+    ...(ending === 'count' && kind !== 'once'
+      ? { maxRuns: limit.trim() ? Number(limit) : NaN }
+      : {}),
     name:
       name.trim() ||
       (task
@@ -1068,7 +1092,9 @@ function ScheduleEditor({
                                   />
                                 </Button>
                               </PopoverTrigger>
-                              <PopoverContent
+                              <PopoverPanel
+                                layout="custom"
+                                aria-label={t('Target conversation')}
                                 container={dialogContent}
                                 align="start"
                                 className="flex max-h-[var(--radix-popover-content-available-height)] w-[var(--radix-popover-trigger-width)] flex-col overflow-hidden p-1"
@@ -1081,7 +1107,7 @@ function ScheduleEditor({
                                     setConversationPickerOpen(false)
                                   }}
                                 />
-                              </PopoverContent>
+                              </PopoverPanel>
                             </Popover>
                             {action === 'run_script' && (
                               <p className="text-xs text-muted-foreground">
@@ -1114,11 +1140,14 @@ function ScheduleEditor({
                           <Input
                             className="w-auto max-w-full"
                             type="number"
-                            min="1"
+                            min={1}
+                            max={525600}
+                            step={1}
+                            inputMode="numeric"
                             {...fieldProps('minutes')}
                             aria-label={t('Minutes')}
                             value={minutes}
-                            onChange={(e) => setMinutes(e.target.valueAsNumber)}
+                            onChange={(e) => setMinutes(e.target.value)}
                           />
                           {fieldError('minutes')}
                         </label>
@@ -1166,13 +1195,16 @@ function ScheduleEditor({
                               portalContainer={dialogContent}
                             />
                           ) : (
-                            <Input
+                            <ScheduleDateTimeInput
                               className="min-w-0 w-auto max-w-full"
-                              type="datetime-local"
                               {...fieldProps(kind === 'once' ? 'at' : 'anchor')}
                               aria-label={kind === 'once' ? t('Time') : t('Start time')}
                               value={start}
-                              onChange={(e) => setStart(e.target.value)}
+                              onValueChange={setStart}
+                              zone={zone}
+                              defaultDateTime={formatScheduleLocalDateTime(now + 3_600_000, zone)}
+                              pickerDisabled={preservedAt !== undefined}
+                              portalContainer={dialogContent}
                             />
                           )}
                           <TooltipProvider>
@@ -1225,35 +1257,12 @@ function ScheduleEditor({
                         </span>
                       </p>
                     )}
-                    <div className="space-y-1.5 text-sm">
-                      <div className="flex items-center justify-between gap-3">
-                        <span>{t('Execution permissions')}</span>
-                        {sessionId === null ? (
-                          <ScheduleSelect
-                            compact
-                            label={t('Execution permissions')}
-                            value={permissionProfile}
-                            disabled={disabled || pending}
-                            onValueChange={(value) =>
-                              setPermissionProfile(value as PermissionProfileId)
-                            }
-                          >
-                            <SelectItem value="ask">{t('Existing permissions only')}</SelectItem>
-                            <SelectItem value="auto">{t('Auto')}</SelectItem>
-                            <SelectItem value="full">{t('Full access')}</SelectItem>
-                          </ScheduleSelect>
-                        ) : (
-                          <span className="text-muted-foreground">
-                            {t('Follow conversation permissions')}
-                          </span>
-                        )}
-                      </div>
-                      <p className="text-xs text-muted-foreground">
-                        {t(
-                          'Runs without approval prompts. Actions requiring approval are declined.'
-                        )}
-                      </p>
-                    </div>
+                    <SchedulePermissionField
+                      profile={permissionProfile}
+                      followsConversation={sessionId !== null}
+                      disabled={disabled || pending}
+                      onProfileChange={setPermissionProfile}
+                    />
                     {(kind !== 'once' || action === 'run_script') && (
                       <details className="group/advanced">
                         <summary className="flex min-h-9 cursor-pointer list-none items-center gap-2 rounded-lg text-sm text-muted-foreground hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring [&::-webkit-details-marker]:hidden">
@@ -1277,17 +1286,24 @@ function ScheduleEditor({
                             </label>
                           )}
                           {kind !== 'once' && ending === 'date' && (
-                            <label className="grid min-w-0 grid-cols-[minmax(0,1fr)] gap-1.5 text-sm">
-                              {t('End time')}
-                              <Input
-                                type="datetime-local"
+                            <div className="grid min-w-0 grid-cols-[minmax(0,1fr)] gap-1.5 text-sm">
+                              <span>{t('End time')}</span>
+                              <ScheduleDateTimeInput
+                                className="w-full"
                                 {...fieldProps('endAt')}
                                 aria-label={t('End time')}
                                 value={end}
-                                onChange={(e) => setEnd(e.target.value)}
+                                onValueChange={setEnd}
+                                zone={zone}
+                                defaultDateTime={formatScheduleLocalDateTime(
+                                  (nextSlot ?? now) + 3_600_000,
+                                  zone
+                                )}
+                                pickerDisabled={preservedEndAt !== undefined}
+                                portalContainer={dialogContent}
                               />
                               {fieldError('endAt')}
-                            </label>
+                            </div>
                           )}
                           {kind !== 'once' && ending === 'count' && (
                             <label className="grid min-w-0 grid-cols-[minmax(0,1fr)] gap-1.5 text-sm">
@@ -1295,6 +1311,8 @@ function ScheduleEditor({
                               <Input
                                 type="number"
                                 min={1}
+                                step={1}
+                                inputMode="numeric"
                                 {...fieldProps('maxRuns')}
                                 aria-label={t('Maximum runs')}
                                 value={limit}
@@ -1309,6 +1327,8 @@ function ScheduleEditor({
                               <Input
                                 type="number"
                                 min={1}
+                                step={1}
+                                inputMode="numeric"
                                 {...fieldProps('timeoutMs')}
                                 aria-label={t('Timeout (ms)')}
                                 value={timeout}

@@ -94,6 +94,10 @@ const diagnosticMessage = (
       return translate('The encryption key is missing from Local State.')
     case 'profile-key-invalid':
       return translate('The encryption key in Local State is invalid.')
+    case 'key-verification-failed':
+    case 'live-proof-failed':
+    case 'profile-verification-failed':
+      return translate('The operation failed; the exact cause is unknown.')
     case 'profile-changed':
       return translate('Local State changed during credential validation.')
     case 'validator-start-failed':
