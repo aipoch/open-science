@@ -100,6 +100,10 @@ export type DelegatedWorkRecord = Readonly<{
 }>
 
 export type DelegatedQuestionAnswer = Readonly<{ questionIndex: number; value: string | string[] }>
+export type DelegatedQuestionDraft = Pick<
+  DelegatedQuestionRequest,
+  'draftAnswers' | 'draftQuestionIndex'
+>
 export type DelegatedQuestionTaskResponse = Readonly<
   Pick<TaskQuestionReceipt, 'source' | 'reviewedRevision' | 'checksum'>
 >

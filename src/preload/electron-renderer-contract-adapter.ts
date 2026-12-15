@@ -188,6 +188,8 @@ export const createElectronRendererContractAdapter = (
         error instanceof ApplicationCommandError &&
         (sessionRead ||
           acpAdmission ||
+          error.code === 'edit-conflict' ||
+          error.code === 'bookmark-not-found' ||
           publicPath === 'settings.getSettings' ||
           publicPath === 'sessions.rename' ||
           publicPath === 'sessions.setPinned' ||

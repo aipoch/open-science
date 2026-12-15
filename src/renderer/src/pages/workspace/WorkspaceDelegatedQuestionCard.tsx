@@ -2,6 +2,8 @@ import { useEffect, useId, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { Check, ChevronLeft, ChevronRight } from 'lucide-react'
 
+import { ErrorNotice } from '@/components/error-notice'
+import { parseApplicationCommandError } from '../../../../shared/application-command-contract'
 import { Button } from '@/components/ui/button'
 import { Textarea } from '@/components/ui/textarea'
 import { cn } from '@/lib/utils'
@@ -38,6 +40,11 @@ const WorkspaceDelegatedQuestionCard = ({
   const [questionIndex, setQuestionIndex] = useState(request.draftQuestionIndex)
   const [submitting, setSubmitting] = useState(false)
   const [error, setError] = useState<{ detail: string; draft: boolean }>()
+  const [conflict, setConflict] = useState(false)
+  const baseline = useRef({
+    draftAnswers: request.draftAnswers,
+    draftQuestionIndex: request.draftQuestionIndex
+  })
   const confirming = useRef(false)
   const confirmationCount = useRef(0)
   const mounted = useRef(true)
@@ -57,15 +64,36 @@ const WorkspaceDelegatedQuestionCard = ({
 
   const drainDrafts = (): void => {
     const response = pendingDraft.current
-    if (draftInFlight.current || !response) return
+    const draft = response?.delegatedQuestion
+    if (draftInFlight.current || !response || !draft || draft.questionIndex === undefined) return
+    const draftQuestionIndex = draft.questionIndex
     pendingDraft.current = undefined
     draftInFlight.current = true
     if (mounted.current) setError(undefined)
     const generation = confirmationCount.current
     void Promise.resolve()
-      .then(() => onRespond(response))
+      // Bind at dispatch so queued writes include our own last acknowledged save.
+      .then(() =>
+        onRespond({ ...response, delegatedQuestion: { ...draft, expectedDraft: baseline.current } })
+      )
+      .then(() => {
+        baseline.current = {
+          draftQuestionIndex,
+          draftAnswers: draft.answers.map(({ questionIndex, value }) => ({
+            questionIndex,
+            value: typeof value === 'string' ? value.trim() : value
+          }))
+        }
+      })
       .catch((error: unknown) => {
-        if (generation === confirmationCount.current) responseError(error, true)
+        if (generation !== confirmationCount.current) return
+        if (parseApplicationCommandError(error)?.code === 'edit-conflict') {
+          pendingDraft.current = undefined
+          cancelScheduledDraft()
+          if (mounted.current) setConflict(true)
+          return
+        }
+        responseError(error, true)
       })
       .finally(() => {
         draftInFlight.current = false
@@ -140,6 +168,7 @@ const WorkspaceDelegatedQuestionCard = ({
   }
 
   const choose = (value: string | string[], debounce = false): void => {
+    if (conflict) return
     const next = [
       ...answers.filter((answer) => answer.questionIndex !== questionIndex),
       ...((Array.isArray(value) ? value.length > 0 : value.trim())
@@ -159,7 +188,7 @@ const WorkspaceDelegatedQuestionCard = ({
   const move = (nextIndex: number): void => {
     cancelScheduledDraft()
     setQuestionIndex(nextIndex)
-    void send('draft', answers, nextIndex).catch(() => undefined)
+    if (!conflict) void send('draft', answers, nextIndex).catch(() => undefined)
   }
 
   const confirm = async (): Promise<void> => {
@@ -208,6 +237,7 @@ const WorkspaceDelegatedQuestionCard = ({
             <button
               key={option.label}
               type="button"
+              disabled={conflict}
               aria-label={option.label}
               aria-describedby={
                 option.description || option.pros || option.cons
@@ -252,6 +282,7 @@ const WorkspaceDelegatedQuestionCard = ({
         <button
           type="button"
           className="w-full border-b border-border-200 px-3 py-3 text-left text-sm font-medium hover:bg-bg-200"
+          disabled={conflict}
           onClick={() => choose(AGENT_DECIDES_ANSWER)}
         >
           {t('Let the agent decide')}
@@ -261,6 +292,7 @@ const WorkspaceDelegatedQuestionCard = ({
             aria-label={t('Type your own answer')}
             placeholder={t('Or type your own answer…')}
             rows={1}
+            readOnly={conflict}
             maxLength={4_000}
             value={
               typeof currentAnswer === 'string' &&
@@ -275,7 +307,12 @@ const WorkspaceDelegatedQuestionCard = ({
             onChange={(event) => choose(event.currentTarget.value, true)}
             onBlur={flushScheduledDraft}
           />
-          <Button type="button" variant="ghost" onClick={() => choose(SKIPPED_ANSWER)}>
+          <Button
+            type="button"
+            variant="ghost"
+            disabled={conflict}
+            onClick={() => choose(SKIPPED_ANSWER)}
+          >
             {t('Skip')}
           </Button>
         </div>
@@ -290,7 +327,7 @@ const WorkspaceDelegatedQuestionCard = ({
         {currentAnswer ? (
           <Button
             type="button"
-            disabled={submitting}
+            disabled={submitting || (conflict && questionIndex === request.questions.length - 1)}
             onClick={() => {
               if (questionIndex === request.questions.length - 1) void confirm()
               else move(questionIndex + 1)
@@ -301,7 +338,16 @@ const WorkspaceDelegatedQuestionCard = ({
           </Button>
         ) : null}
       </div>
-      {error ? (
+      {conflict ? (
+        <ErrorNotice
+          inline
+          role="alert"
+          className="mt-2"
+          description={t(
+            'Answers changed elsewhere. Copy your edits before reopening the session.'
+          )}
+        />
+      ) : error ? (
         <div className="mt-2 text-sm">
           <p role="alert">
             {error.draft
