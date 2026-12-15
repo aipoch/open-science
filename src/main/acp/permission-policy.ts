@@ -1,5 +1,6 @@
 import type { RequestPermissionRequest } from '@agentclientprotocol/sdk'
-import { isAbsolute, relative, resolve } from 'node:path'
+import { lstatSync, realpathSync } from 'node:fs'
+import { dirname, isAbsolute, relative, resolve } from 'node:path'
 
 import type {
   PermissionAutoReviewStrategy,
@@ -174,8 +175,29 @@ const isMcpTool = (
   )
 }
 
+// Native writes do not use the ACP filesystem. Recheck on every automatic decision,
+// including when a pending request is reconsidered after a profile change.
+function isPhysicalCodeBuddyTarget(path: string, cwd: string, create: boolean): boolean {
+  if (path.split(/[\\/]/).includes('..')) return false
+  try {
+    const workspace = realpathSync.native(cwd)
+    const parent = realpathSync.native(dirname(path))
+    if (!isWithinWorkspace(parent, workspace)) return false
+    const target = lstatSync(path, { throwIfNoEntry: false })
+    // lstat sees dangling links as links. Only Write may create a new leaf.
+    if (!target) return create
+    return (
+      target.isFile() &&
+      target.nlink === 1 &&
+      isWithinWorkspace(realpathSync.native(path), workspace)
+    )
+  } catch {
+    return false
+  }
+}
+
 // CodeBuddy omits ACP kind and locations for native writes. Use its exact adapter identity
-// and a single unambiguous destination only for Auto. The filesystem still checks real paths.
+// and a single unambiguous destination only for Auto.
 const isCodeBuddyWorkspaceEdit = (
   call: RequestPermissionRequest['toolCall'],
   name: 'Write' | 'Edit',
@@ -202,14 +224,20 @@ const isCodeBuddyWorkspaceEdit = (
     call.locations?.some((location) => resolve(cwd, location.path) !== resolve(path))
   )
     return false
-  if (name === 'Write') return typeof input.content === 'string' && Object.keys(input).length === 2
+  if (name === 'Write')
+    return (
+      typeof input.content === 'string' &&
+      Object.keys(input).length === 2 &&
+      isPhysicalCodeBuddyTarget(path, cwd, true)
+    )
   return (
     typeof input.old_string === 'string' &&
     typeof input.new_string === 'string' &&
     (input.replace_all === undefined || typeof input.replace_all === 'boolean') &&
     Object.keys(input).every((key) =>
       ['file_path', 'old_string', 'new_string', 'replace_all'].includes(key)
-    )
+    ) &&
+    isPhysicalCodeBuddyTarget(path, cwd, false)
   )
 }
 

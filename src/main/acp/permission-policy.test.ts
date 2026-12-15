@@ -1,6 +1,8 @@
 import type { RequestPermissionRequest, ToolKind } from '@agentclientprotocol/sdk'
+import { link, mkdir, mkdtemp, rm, symlink, writeFile } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, onTestFinished } from 'vitest'
 import { modelFacingAppMcpToolName } from '../agent-framework/app-mcp-names'
 
 import {
@@ -43,14 +45,14 @@ const createPermissionRequest = (
 
 describe('permission policy', () => {
   describe('CodeBuddy Auto file requests', () => {
-    const cwd = resolve('workspace')
+    const cwd = resolve('src/main/acp')
     const policy = {
       frameworkId: 'codebuddy',
       profile: 'auto',
       autoReviewStrategy: 'conservative',
       cwd
     } as const
-    const file = join(cwd, 'nested', 'file.txt')
+    const file = join(cwd, 'permission-policy.test.ts')
     const requestFor = (tool: string, input: unknown): RequestPermissionRequest => ({
       ...createPermissionRequest('other'),
       toolCall: { toolCallId: 'file-1', _meta: { 'codebuddy.ai/toolName': tool }, rawInput: input }
@@ -58,15 +60,47 @@ describe('permission policy', () => {
     it.each([
       ['Write', { file_path: file, content: 'test' }],
       ['Edit', { file_path: file, old_string: 'old', new_string: 'new', replace_all: false }]
-    ] as const)('allows a scoped %s once from the adapter metadata', (name, input) => {
-      const req = requestFor(name, input)
-      expect(resolveAutomaticPermission(req, policy)).toBe('allow')
-      expect(resolveAutomaticPermission(req, { ...policy, profile: 'ask' })).toBeUndefined()
-      expect(
-        resolveAutomaticPermission(req, { ...policy, frameworkId: 'claude-code' })
-      ).toBeUndefined()
-      expect(resolveAutomaticPermission(req, { ...policy, cwd: undefined })).toBeUndefined()
-    })
+    ] as const)(
+      'allows only a physically scoped %s once from the adapter metadata',
+      async (name, input) => {
+        const root = await mkdtemp(join(tmpdir(), 'codebuddy-auto-'))
+        onTestFinished(() => rm(root, { recursive: true, force: true }))
+        const project = join(root, 'project')
+        const other = join(root, 'other')
+        await Promise.all([mkdir(project), mkdir(other)])
+        const local = join(project, 'local')
+        const target = join(other, 'file')
+        await writeFile(target, 'outside')
+        await symlink(other, join(project, 'linked'), 'junction')
+        await link(target, join(project, 'hardlink'))
+        const check = (path: string): string | undefined =>
+          resolveAutomaticPermission(requestFor(name, { ...input, file_path: path }), {
+            ...policy,
+            cwd: project
+          })
+        expect(check(join(project, 'linked', 'file'))).toBeUndefined()
+        expect(check(join(project, 'linked', 'new'))).toBeUndefined()
+        expect(check(join(project, 'hardlink'))).toBeUndefined()
+        expect(check(join(project, 'missing', 'new'))).toBeUndefined()
+        if (process.platform !== 'win32') {
+          await symlink(target, join(project, 'alias'))
+          await symlink(join(other, 'absent'), join(project, 'dangling'))
+          expect(check(join(project, 'alias'))).toBeUndefined()
+          expect(check(join(project, 'dangling'))).toBeUndefined()
+        }
+        expect(check(local)).toBe(name === 'Write' ? 'allow' : undefined)
+        await writeFile(local, 'old')
+        expect(check(local)).toBe('allow')
+        const req = requestFor(name, { ...input, file_path: local })
+        expect(
+          resolveAutomaticPermission(req, { ...policy, cwd: project, profile: 'ask' })
+        ).toBeUndefined()
+        expect(
+          resolveAutomaticPermission(req, { ...policy, cwd: project, frameworkId: 'claude-code' })
+        ).toBeUndefined()
+        expect(resolveAutomaticPermission(req, { ...policy, cwd: undefined })).toBeUndefined()
+      }
+    )
     it.each([
       ['Write', { file_path: 'relative.txt', content: 'x' }],
       ['Write', { file_path: cwd, content: 'x' }],
