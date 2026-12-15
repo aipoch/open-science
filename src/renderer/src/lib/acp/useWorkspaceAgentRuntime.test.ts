@@ -7910,6 +7910,7 @@ describe('workspace agent message sending', () => {
     const finalizeSession = vi.fn().mockResolvedValue([finalizedAttachment])
     vi.stubGlobal('window', {
       api: {
+        diagnostics: { reportRendererFailure: vi.fn() },
         uploads: { finalizeSession },
         sessions: createSessionPolicyApi(),
         acp: { getState: vi.fn().mockResolvedValue(createSnapshot(['branched-runtime-session'])) }
@@ -7951,7 +7952,14 @@ describe('workspace agent message sending', () => {
     await sendWorkspaceMessage(runtime, {
       branchSourceSessionId: 'source-session',
       text: 'Try a different interpretation',
-      attachments: [attachment]
+      attachments: [attachment],
+      composerSnapshot: {
+        draftKey: 'source-session',
+        version: 1,
+        doc: { nodes: [] },
+        annotations: [],
+        attachments: [attachment]
+      }
     })
     await flushRuntimeTasks()
     await flushRuntimeTasks()
@@ -7990,6 +7998,13 @@ describe('workspace agent message sending', () => {
     expect(child.pendingContextReplayMessageId).toBeUndefined()
     expect(runtime.createSession).toHaveBeenCalledTimes(1)
     expect(runtime.sendPrompt).toHaveBeenCalledTimes(2)
+    const branchPromptCall = runtime.sendPrompt.mock.calls[0]
+    expect(branchPromptCall[17]).toEqual(
+      expect.objectContaining({
+        promptMessageId: expect.any(String)
+      })
+    )
+    expect(branchPromptCall[19]).toBeUndefined()
     const retryPromptCall = runtime.sendPrompt.mock.calls[1]
     expect(retryPromptCall[2]).toEqual([finalizedAttachment])
     expect(retryPromptCall[5]).toContain('Inspect the original data')

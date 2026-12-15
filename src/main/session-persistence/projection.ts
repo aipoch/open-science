@@ -55,6 +55,13 @@ const runProjectionTransaction = async <Result>(
   }
 }
 
+// Prisma emits this code for other reasons too. An expired commit following a successful
+// callback is SQLite's explicit rejection of commit, rather than an ambiguous write error.
+export const isExpiredProjectionCommit = (error: unknown): error is Error =>
+  error instanceof Prisma.PrismaClientKnownRequestError &&
+  error.code === 'P2028' &&
+  /\bA commit cannot be executed on an expired transaction\b/i.test(error.message)
+
 const PROJECTION_STATE_ID = 'session-projection'
 // Rebuild the derived catalog once so older rows discover all pending recovery work.
 const PROJECTION_VERSION = 8
@@ -842,11 +849,24 @@ export class SessionProjectionRepository {
     }))
   }
 
-  async prepareSave(session: PersistedChatSession): Promise<PreparedSessionSave> {
+  async pendingSaveMarker(sessionId: string): Promise<string | undefined> {
+    const client = await this.client()
+    const marker = await client.pendingSessionReconciliation.findUnique({ where: { sessionId } })
+    if (!marker) return undefined
+    if (marker.operation === 'delete') throw new Error('Cannot save a Session being deleted.')
+    return JSON.stringify([marker.projectId, marker.operation, marker.markedAt])
+  }
+
+  async prepareSave(
+    session: PersistedChatSession,
+    onPrepared?: () => void
+  ): Promise<PreparedSessionSave> {
     const client = await this.client()
     const projection = buildSessionProjection(session)
     assertProjectionStorageShape(projection)
-    const allocation = await runProjectionTransaction(client, async (tx) => {
+    const allocate = async (
+      tx: Prisma.TransactionClient
+    ): Promise<{ number: number; created: boolean }> => {
       const project = await tx.project.findFirst({
         where: { id: session.projectId, deletedAt: null },
         select: { id: true }
@@ -909,6 +929,11 @@ export class SessionProjectionRepository {
       }
       const created = await tx.session.create({ data: sessionData(projection, number) })
       return { number: created.number, created: true }
+    }
+    const allocation = await runProjectionTransaction(client, async (tx) => {
+      const result = await allocate(tx)
+      onPrepared?.()
+      return result
     })
     const prepared: PreparedSessionSave = {
       session:

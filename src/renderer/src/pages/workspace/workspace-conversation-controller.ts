@@ -1,5 +1,6 @@
 import { reportWorkspaceOperationError } from '@/lib/acp/workspace-operation-error'
 import { getResumeFailureMessage } from '@/lib/acp/useWorkspaceAgentRuntime'
+import type { WorkspaceMessageSendRecovery } from '@/lib/acp/useWorkspaceAgentRuntime'
 import { i18next } from '@/i18n'
 import {
   useCallback,
@@ -159,6 +160,8 @@ type WorkspaceConversationControllerOptions = {
 type WorkspaceConversationController = {
   runtimeInteractionInFlight: boolean
   optimisticMessage: ChatMessage | undefined
+  messageSendRecoveries?: ReadonlyMap<string, WorkspaceMessageSendRecovery>
+  hasRetainedSendPreparation?: boolean
   sendStorageSlow: boolean
   planProjectionRecoveryError: boolean
   availability: {
@@ -166,6 +169,7 @@ type WorkspaceConversationController = {
     submitMode: 'send' | 'queue' | undefined
     revise: boolean
     resume: boolean
+    retrySend?: boolean
     branch: boolean
     planResponse: boolean
   }
@@ -183,6 +187,7 @@ type WorkspaceConversationController = {
     sideChat: { start: (onAccepted?: () => void) => void }
     reportSessionSizeLimit: (sessionId: string) => void
     retry?: (promptMessageId: string) => Promise<void>
+    retrySend?: (promptMessageId: string) => Promise<void>
     resume: () => Promise<void>
     recoverCodexSession: (
       action: 'restore-transport' | 'continue-with-current-setup'
@@ -290,6 +295,18 @@ const hasRuntimeInteraction = (options: WorkspaceConversationControllerOptions):
   )
 }
 
+const hasRetainedSendPreparation = (options: WorkspaceConversationControllerOptions): boolean => {
+  const session = options.activeSession
+  const preview = options.runtime.sendPreview
+  return Boolean(
+    session &&
+    preview?.hasRetainedPreparation?.(
+      session,
+      preview.readRecoveries?.(session.projectId, session.id)
+    )
+  )
+}
+
 const canSubmitImmediately = (options: WorkspaceConversationControllerOptions): boolean => {
   const { activeSession, composer, session } = options
   return (
@@ -300,7 +317,9 @@ const canSubmitImmediately = (options: WorkspaceConversationControllerOptions): 
     (!docIsEmpty(composer.view.doc) ||
       composer.view.attachments.length > 0 ||
       composer.view.annotations.length > 0) &&
-    (options.actionability?.actions.startTurn.allowed ?? true) &&
+    ((options.actionability?.actions.startTurn.allowed ?? true) ||
+      (options.actionability?.actions.startTurn.disabledReason === 'session-running' &&
+        hasRetainedSendPreparation(options))) &&
     !hasRuntimeInteraction(options) &&
     !options.isTurnAdmissionBlocked &&
     !activeSession?.fixLoopActive &&
@@ -328,12 +347,18 @@ const canSubmitNotebookAuthorityRecovery = (
     !options.session.view.specialist.barrierInFlight
   )
 
-const canResume = (options: WorkspaceConversationControllerOptions): boolean =>
+const canResume = (
+  options: WorkspaceConversationControllerOptions,
+  allowRetainedSendPreparation = false
+): boolean =>
   Boolean(
     options.activeSession &&
     options.isPersistenceReady &&
     options.agentConfigurationReady &&
-    (options.actionability?.actions.startTurn.allowed ?? true) &&
+    ((options.actionability?.actions.startTurn.allowed ?? true) ||
+      (allowRetainedSendPreparation &&
+        options.actionability?.actions.startTurn.disabledReason === 'session-running' &&
+        hasRetainedSendPreparation(options))) &&
     !hasRuntimeInteraction(options) &&
     !options.isTurnAdmissionBlocked &&
     !options.activeSession.fixLoopActive &&
@@ -350,6 +375,7 @@ const canQueueDraft = (options: WorkspaceConversationControllerOptions): boolean
     activeSession &&
     // Queue admission must share the composer's live ownership view across durable idle echoes.
     projectSessionActionability(activeSession).activity === 'running' &&
+    !hasRetainedSendPreparation(options) &&
     composer.view.transfers.length === 0 &&
     !composer.view.readingContext.isPending &&
     (!docIsEmpty(composer.view.doc) ||
@@ -528,6 +554,11 @@ const useWorkspaceConversationController = (
   const preview = useSyncExternalStore(subscribePreview, () =>
     activeSessionId && activeProjectId
       ? sendPreview?.read(activeProjectId, activeSessionId)
+      : undefined
+  )
+  const messageSendRecoveries = useSyncExternalStore(subscribePreview, () =>
+    activeSessionId && activeProjectId
+      ? sendPreview?.readRecoveries?.(activeProjectId, activeSessionId)
       : undefined
   )
   const optimisticMessage = useMemo<ChatMessage | undefined>(
@@ -1015,6 +1046,15 @@ const useWorkspaceConversationController = (
           throw new Error('Conversation is not ready for recovery.')
         await current.runtime.retryMessage(current.activeSession.id, promptMessageId)
       },
+      retrySend: async (promptMessageId): Promise<void> => {
+        const current = optionsRef.current
+        if (!canResume(current, true) || !current.activeSession) return
+        await current.runtime.retryMessage(
+          current.activeSession.id,
+          promptMessageId,
+          'send-preparation'
+        )
+      },
       resume: async (): Promise<void> => {
         const current = optionsRef.current
         if (!canResume(current) || !current.activeSession) return
@@ -1136,6 +1176,8 @@ const useWorkspaceConversationController = (
     ),
     admitApplicationMessage: messageQueue.lifecycle.enqueueApplication,
     optimisticMessage,
+    messageSendRecoveries,
+    hasRetainedSendPreparation: hasRetainedSendPreparation(options),
     sendStorageSlow: preview?.storageSlow === true,
     planProjectionRecoveryError,
     availability: {
@@ -1143,6 +1185,7 @@ const useWorkspaceConversationController = (
       submitMode: submitImmediately ? 'send' : queueDraft ? 'queue' : undefined,
       revise: canRevise(options) || canQueueRevision(options),
       resume: canResume(options),
+      retrySend: canResume(options, true),
       branch: !queueBlocksActiveSession && canBranch(options),
       planResponse: options.isPersistenceReady && !options.activeSession?.packageOrigin
     },

@@ -32,6 +32,7 @@ import { bindResumeRequestToProject } from './session-project-binding'
 import { installAgentShutdownGuard } from './shutdown-guard'
 import { withAgentAuthenticationRecovery } from './prompt-error'
 import { withNotebookUserOperation } from '../notebook/execution-intent'
+import { withDesktopComposerCaller } from './prompt-preparation-owner'
 import { callerContextForEvent, canSatisfyHumanApproval } from '../caller-context'
 import { callerLeaseForEvent } from '../caller-lifecycle'
 
@@ -149,12 +150,17 @@ const registerAcpIpcHandlerSet = (
       stateCommand(
         workflows.sendPrompt(
           canSatisfyHumanApproval(callerContextForEvent(_event))
-            ? withNotebookUserOperation(rendererRequest, {
-                assertCurrent: () => {
-                  if (lease.signal.aborted || !lease.isCurrent() || _event.sender?.isDestroyed())
-                    throw new Error('Notebook user operation expired.')
+            ? withNotebookUserOperation(
+                rendererRequest.recoverPreparation === true
+                  ? withDesktopComposerCaller(rendererRequest)
+                  : rendererRequest,
+                {
+                  assertCurrent: () => {
+                    if (lease.signal.aborted || !lease.isCurrent() || _event.sender?.isDestroyed())
+                      throw new Error('Notebook user operation expired.')
+                  }
                 }
-              })
+              )
             : rendererRequest
         )
       )

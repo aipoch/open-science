@@ -45,6 +45,7 @@ import { resolveHistoryReplayTarget, type HistoryReplayDescriptor } from './hist
 import { getResumeFailureMessage } from './workspace-runtime-prompt-preparation-owner'
 import {
   cancelPreparingWorkspacePrompt,
+  isWorkspaceSendRetryInFlight,
   sendWorkspaceMessage,
   type SendWorkspaceMessageIntent
 } from './workspace-runtime-command-owner'
@@ -989,7 +990,7 @@ const cancelWorkspaceRun = async (
   if (cancelPreparingWorkspacePrompt(sessionId)) return
   // A run that only exists because a failed rollback kept its preparation was never admitted, so
   // there is nothing for the provider to cancel; releasing the exact preparation is the stop.
-  if (hasPendingWorkspacePromptRollback(sessionId)) {
+  if (!isWorkspaceSendRetryInFlight(sessionId) && hasPendingWorkspacePromptRollback(sessionId)) {
     const retained = await retryPendingWorkspacePromptRollback(sessionId)
     if (retained.failure !== undefined) {
       throw new Error(retained.failure)

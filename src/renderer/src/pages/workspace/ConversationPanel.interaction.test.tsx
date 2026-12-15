@@ -908,7 +908,12 @@ const createPanelDefaults = (): PanelProps => ({
 const mergePanelProps = (defaults: PanelProps, overrides: DeepPartial<PanelProps>): PanelProps => {
   const merge = (base: unknown, override: unknown): unknown => {
     if (override === undefined) return base
-    if (override === null || typeof override !== 'object' || Array.isArray(override)) {
+    if (
+      override === null ||
+      typeof override !== 'object' ||
+      Array.isArray(override) ||
+      override instanceof Map
+    ) {
       return override
     }
     const baseRecord =
@@ -9362,6 +9367,40 @@ describe('ConversationPanel fix loop lock', () => {
     expect(
       [...container.querySelectorAll('[role="status"]')].map((node) => node.textContent)
     ).toContain('Checking conversation storage…')
+    const stop = container.querySelector<HTMLButtonElement>('[aria-label="Cancel run"]')
+    expect(stop).not.toBeNull()
+    act(() => stop!.click())
+    expect(cancel).toHaveBeenCalledOnce()
+  })
+
+  it('offers Stop while retrying the original message before a new run exists', () => {
+    const cancel = vi.fn()
+    const message = { ...idleSession.messages[0], role: 'user' as const }
+    const activeSession = { ...idleSession, messages: [message] }
+    renderPanel({
+      view: { activeSession, sendPreparing: true },
+      conversation: {
+        messageSendRecoveries: new Map([
+          [
+            message.id,
+            {
+              projectId: activeSession.projectId,
+              status: 'retrying',
+              failure: {
+                kind: 'prepare-transaction-expired',
+                sessionId: activeSession.id,
+                promptMessageId: message.id,
+                messageBranchId: 'branch-1',
+                retryToken: 'prompt-retry-token',
+                detail: 'The preparation transaction expired.'
+              }
+            }
+          ]
+        ]),
+        actions: { cancel }
+      }
+    })
+
     const stop = container.querySelector<HTMLButtonElement>('[aria-label="Cancel run"]')
     expect(stop).not.toBeNull()
     act(() => stop!.click())

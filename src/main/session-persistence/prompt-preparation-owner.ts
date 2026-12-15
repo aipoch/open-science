@@ -128,12 +128,13 @@ export class SessionPromptPreparationOwner {
     )
   }
 
-  observe(session: PersistedChatSession): void {
+  observe(session: PersistedChatSession, previousPreparationId?: string): void {
     for (const [id, receipt] of this.preparations) {
       if (
         receipt.projectId === session.projectId &&
         receipt.sessionId === session.id &&
         (hasNewAdmission(receipt, session) ||
+          (id === previousPreparationId && session.promptPreparation?.id !== id) ||
           (receipt.caller?.aborted && session.promptPreparation?.id !== id) ||
           (receipt.rollbackCommandId &&
             session.runtimeConversationCommandIds?.includes(receipt.rollbackCommandId)))

@@ -1,5 +1,13 @@
 import { currentSendAttempt, traceMainSendWait, withSendAttempt } from '../send-attempt-diagnostics'
 import type { AdmittedSessionResume } from './runtime-coordinator'
+import {
+  assertRuntimeSessionSendRetryCurrent,
+  RuntimeSessionSendExpiredError
+} from '../session-persistence/runtime-session-owner'
+import { readSendAttemptIdentity } from '../../shared/send-attempt-diagnostics'
+import { notebookUserOperation, withNotebookUserOperation } from '../notebook/execution-intent'
+import { DelegateMessagePreAcceptanceError } from '../delegation/execution-port'
+import { composerSend, isDesktopComposerCaller, withComposerSend } from './prompt-preparation-owner'
 import { ApplicationCommandError } from '../../shared/application-command-contract'
 import {
   shouldPersistSessionAgentConfiguration,
@@ -10,12 +18,14 @@ import { parseCodexSessionProviderMismatchParameters } from '../../shared/applic
 import { createHmac, randomBytes, randomUUID } from 'node:crypto'
 import { isDeepStrictEqual } from 'node:util'
 
+import { redactSensitiveText } from '@aipoch/diagnostics'
 import { createLogger, diagnosticErrorFields, errorLogFields } from '@aipoch/diagnostics/node'
 import type {
   AcpContinueInterruptedTurnRequest,
   AcpCreateSessionRequest,
   AcpCreateSessionResponse,
   AcpPromptRequest,
+  AcpPromptPreparationFailure,
   AcpResetSessionContextRequest,
   AcpResumeSessionRequest,
   AcpRuntimeState,
@@ -94,13 +104,15 @@ type SessionArchiveAvailability = {
   ): Promise<Result>
 }
 
+type PromptState = AcpRuntimeState & { promptPreparationFailure?: AcpPromptPreparationFailure }
+
 type AcpHandlerWorkflows = {
   createSession(request: AcpCreateSessionRequest): Promise<AcpCreateSessionResponse>
   resumeSession(request: AcpResumeSessionRequest): Promise<AcpCreateSessionResponse>
   resetSessionContext(request: AcpResetSessionContextRequest): Promise<AcpCreateSessionResponse>
-  continueInterruptedTurn(request: AcpContinueInterruptedTurnRequest): Promise<AcpRuntimeState>
+  continueInterruptedTurn(request: AcpContinueInterruptedTurnRequest): Promise<PromptState>
   saveAsSkill(request: AcpSaveAsSkillRequest): Promise<AcpRuntimeState>
-  sendPrompt(request: AcpPromptRequest): Promise<AcpRuntimeState>
+  sendPrompt(request: AcpPromptRequest): Promise<PromptState>
 }
 
 type InterruptedTurnSessionSource = {
@@ -116,6 +128,10 @@ type InterruptedTurnSessionSource = {
 
 type PromptRecoverySource = InterruptedTurnSessionSource & {
   sessionProjectId(sessionId: string): Promise<string | undefined>
+  loadPreparedSendAuthority?(
+    projectId: string,
+    sessionId: string
+  ): Promise<PersistedChatSession | undefined>
   resolveSessionAgentTarget: SessionAgentTargetResolver
 }
 
@@ -125,14 +141,66 @@ const retryPreparedPrompt = (): ApplicationCommandError =>
     'The Session changed before sending. Retry to prepare the turn again.'
   )
 
+class PreparedSendReconnectError extends Error {
+  constructor(cause: Error) {
+    super(redactSensitiveText(cause.message), { cause })
+    this.name = 'PreparedSendReconnectError'
+  }
+}
+
+const TEMPORARY_RECONNECT_CODES = new Set([
+  'EAI_AGAIN',
+  'ECONNREFUSED',
+  'ECONNRESET',
+  'EPIPE',
+  'ERR_STREAM_PREMATURE_CLOSE',
+  'ETIMEDOUT',
+  'UND_ERR_CONNECT_TIMEOUT',
+  'UND_ERR_SOCKET'
+])
+
+const isTemporaryReconnectFailure = (error: unknown): error is Error => {
+  if (
+    !(error instanceof Error) ||
+    error instanceof ApplicationCommandError ||
+    error.name === 'AbortError'
+  )
+    return false
+  return [error, safeRead(error, 'cause')].some((cause) => {
+    if (!(cause instanceof Error) || cause.name === 'AbortError') return false
+    const code = safeRead(cause, 'code')
+    return (
+      cause.name === 'TimeoutError' ||
+      cause.message === 'ACP session resume timed out.' ||
+      cause.message === 'ACP connection closed' ||
+      (typeof code === 'string' && TEMPORARY_RECONNECT_CODES.has(code))
+    )
+  })
+}
+
 const recoverDetachedPrompt = async (
   source: PromptRecoverySource,
   request: AcpPromptRequest,
   resume: AdmittedSessionResume,
   projectId: string | undefined,
-  interrupted = false
+  interrupted = false,
+  retry?: { failure: RuntimeSessionSendExpiredError; assertCurrent(): void }
 ): Promise<void> => {
-  const session = projectId && (await source.loadSession(projectId, request.sessionId))
+  const readRetrySession = async (
+    proof: NonNullable<typeof retry>
+  ): Promise<PersistedChatSession> => {
+    if (projectId !== proof.failure.scope.projectId || !source.loadPreparedSendAuthority)
+      throw retryPreparedPrompt()
+    proof.assertCurrent()
+    const session = await source.loadPreparedSendAuthority(projectId, request.sessionId)
+    proof.assertCurrent()
+    if (!session) throw retryPreparedPrompt()
+    assertRuntimeSessionSendRetryCurrent(session, proof.failure)
+    return session
+  }
+  const session = retry
+    ? await readRetrySession(retry)
+    : projectId && (await source.loadSession(projectId, request.sessionId))
   if (
     !session ||
     session.id !== request.sessionId ||
@@ -165,32 +233,43 @@ const recoverDetachedPrompt = async (
     shouldPersistSessionAgentConfiguration(session.agentConfiguration, agentTarget)
   )
     throw retryPreparedPrompt()
-  await resume(
-    {
-      sessionId: session.id,
-      projectId: session.projectId,
-      cwd: session.cwd,
-      previousFrameworkId: session.agentFrameworkId,
-      previousBackendId: session.agentBackendId,
-      providerSessionId: session.providerSessionId,
-      providerContinuityToken: session.providerContinuityToken,
-      specialistId: session.specialistId,
-      permissionProfile: session.permissionProfile,
-      memoryEnabled: session.memoryEnabled !== false,
-      agentTarget
-    },
-    (response) => {
-      if (
-        response.contextReset ||
-        response.sessionId !== session.id ||
-        response.frameworkId !== session.agentFrameworkId ||
-        response.backendId !== session.agentBackendId ||
-        response.providerSessionId !== session.providerSessionId ||
-        response.providerContinuityToken !== session.providerContinuityToken
-      )
-        throw retryPreparedPrompt()
-    }
-  )
+  let attachmentVerified = false
+  retry?.assertCurrent()
+  try {
+    await resume(
+      {
+        sessionId: session.id,
+        projectId: session.projectId,
+        cwd: session.cwd,
+        previousFrameworkId: session.agentFrameworkId,
+        previousBackendId: session.agentBackendId,
+        providerSessionId: session.providerSessionId,
+        providerContinuityToken: session.providerContinuityToken,
+        specialistId: session.specialistId,
+        permissionProfile: session.permissionProfile,
+        memoryEnabled: session.memoryEnabled !== false,
+        agentTarget
+      },
+      (response) => {
+        if (
+          response.contextReset ||
+          response.sessionId !== session.id ||
+          response.frameworkId !== session.agentFrameworkId ||
+          response.backendId !== session.agentBackendId ||
+          response.providerSessionId !== session.providerSessionId ||
+          response.providerContinuityToken !== session.providerContinuityToken
+        )
+          throw retryPreparedPrompt()
+        attachmentVerified = true
+      }
+    )
+  } catch (error) {
+    if (!retry || attachmentVerified || !isTemporaryReconnectFailure(error)) throw error
+    // Recheck durable authority under the pending start and its cancellation lease. When this
+    // callback fails the coordinator cannot enter begin-turn or try to dispatch this request.
+    await readRetrySession(retry)
+    throw new PreparedSendReconnectError(error)
+  }
 }
 
 type SaveAsSkillAdmission = (sessionId: string) => void | Promise<void>
@@ -390,6 +469,148 @@ const logResumeDiagnostic = (
   }
 }
 
+const createPreparedSendRecovery = (
+  runtime: AcpHandlerWorkflowRuntime,
+  taskNotifications: PromptNotifications | undefined,
+  interruptedTurnSessions: InterruptedTurnSessionSource | PromptRecoverySource | undefined
+): {
+  sendPrompt(request: AcpPromptRequest): Promise<PromptState>
+  retry(request: AcpContinueInterruptedTurnRequest): Promise<PromptState>
+} => {
+  type RetryReceipt = {
+    token: string
+    request: AcpPromptRequest
+    failure: RuntimeSessionSendExpiredError
+  }
+  type SendReservation = { receipt?: RetryReceipt }
+  const sendRetries = new Map<string, SendReservation>()
+  const startSend = async (
+    request: AcpPromptRequest,
+    reservation: SendReservation,
+    retry?: RuntimeSessionSendExpiredError
+  ): Promise<PromptState> => {
+    const operation = notebookUserOperation(request)
+    const sendAttempt = readSendAttemptIdentity(request.sendAttempt)
+    const provenance = request.provenanceContext
+    const composer =
+      (retry !== undefined ||
+        (request.recoverPreparation === true && isDesktopComposerCaller(request))) &&
+      operation &&
+      sendAttempt &&
+      provenance?.agentFrameId &&
+      sendAttempt.promptMessageId === provenance.promptMessageId &&
+      provenance.messageBranchId &&
+      provenance.runtimeSegmentId &&
+      !request.notebookSubmission
+    const assertReservationCurrent = (): void => {
+      if (sendRetries.get(request.sessionId) !== reservation) throw retryPreparedPrompt()
+    }
+    const guardedRequest = composer
+      ? withComposerSend(request, {
+          assertCallerCurrent: () => {
+            operation.assertCurrent()
+            if (retry) assertReservationCurrent()
+          },
+          retryRevision: retry?.retryRevision,
+          retryPreparationId: retry?.retryPreparationId
+        })
+      : request
+    const send = composerSend(guardedRequest)
+    const assertRecoveryCurrent = (): void => {
+      assertReservationCurrent()
+      operation?.assertCurrent()
+      send?.cancellationSignal?.throwIfAborted()
+    }
+    const tracked = taskNotifications?.trackPrompt(guardedRequest)
+    try {
+      await withSendAttempt(
+        request.sendAttempt,
+        { sessionId: request.sessionId, promptMessageId: provenance?.promptMessageId },
+        () =>
+          traceMainSendWait('dispatch-prompt', async () => {
+            if (interruptedTurnSessions && 'resolveSessionAgentTarget' in interruptedTurnSessions) {
+              await runtime.startPrompt(guardedRequest, async (resume) =>
+                recoverDetachedPrompt(
+                  interruptedTurnSessions,
+                  guardedRequest,
+                  resume,
+                  await interruptedTurnSessions.sessionProjectId(request.sessionId),
+                  retry !== undefined,
+                  retry && { failure: retry, assertCurrent: assertRecoveryCurrent }
+                )
+              )
+            } else await runtime.startPrompt(guardedRequest)
+          })
+      )
+    } catch (error) {
+      if (tracked) taskNotifications?.untrackPrompt(request.sessionId, tracked)
+      const failure = error instanceof DelegateMessagePreAcceptanceError ? error.cause : error
+      const reconnect = failure instanceof PreparedSendReconnectError ? failure : undefined
+      const proof = failure instanceof RuntimeSessionSendExpiredError ? failure : reconnect && retry
+      if (!composer || !proof) throw error
+      assertRecoveryCurrent()
+      const { scope, retryPreparationId } = proof
+      const token = randomUUID()
+      reservation.receipt = { token, request: structuredClone(request), failure: proof }
+      // Keep one in-memory receipt per Session. Pending sends keep their reservation until they
+      // settle, so another window cannot retry the same receipt while reconnect is in flight.
+      if (sendRetries.size > 500) {
+        for (const [sessionId, entry] of sendRetries) {
+          if (entry !== reservation && entry.receipt) {
+            sendRetries.delete(sessionId)
+            break
+          }
+        }
+      }
+      return {
+        ...runtime.getState(),
+        promptPreparationFailure: {
+          kind: reconnect ? 'agent-reconnect-failed' : 'prepare-transaction-expired',
+          sessionId: scope.sessionId,
+          promptMessageId: scope.promptMessageId,
+          messageBranchId: scope.messageBranchId,
+          retryToken: token,
+          ...(retryPreparationId ? { pendingPreparationId: retryPreparationId } : {}),
+          detail: reconnect?.message ?? proof.message
+        }
+      }
+    } finally {
+      if (!reservation.receipt && sendRetries.get(request.sessionId) === reservation)
+        sendRetries.delete(request.sessionId)
+    }
+    return runtime.getState()
+  }
+  return {
+    async sendPrompt(request): Promise<PromptState> {
+      const reservation: SendReservation = {}
+      sendRetries.set(request.sessionId, reservation)
+      return startSend(request, reservation)
+    },
+    async retry(request): Promise<PromptState> {
+      const operation = notebookUserOperation(request)
+      const reservation = sendRetries.get(request.sessionId)
+      const retry = reservation?.receipt
+      if (
+        !operation ||
+        !reservation ||
+        !retry ||
+        request.preparationRetryToken !== retry.token ||
+        request.projectId !== retry.failure.scope.projectId ||
+        request.promptMessageId !== retry.failure.scope.promptMessageId ||
+        request.contextReset !== undefined
+      )
+        throw retryPreparedPrompt()
+      operation.assertCurrent()
+      delete reservation.receipt
+      return startSend(
+        withNotebookUserOperation(retry.request, operation),
+        reservation,
+        retry.failure
+      )
+    }
+  }
+}
+
 // Owns the application side effects shared by Electron and its captured Web compatibility adapter.
 // Transport handlers translate untrusted payloads before invoking this narrow interface.
 const createAcpHandlerWorkflows = (
@@ -398,7 +619,8 @@ const createAcpHandlerWorkflows = (
   taskNotifications?: PromptNotifications,
   archiveAvailability?: SessionArchiveAvailability,
   interruptedTurnSessions?: InterruptedTurnSessionSource | PromptRecoverySource,
-  saveAsSkillAdmission?: SaveAsSkillAdmission
+  saveAsSkillAdmission?: SaveAsSkillAdmission,
+  sendRecovery = createPreparedSendRecovery(runtime, taskNotifications, interruptedTurnSessions)
 ): AcpHandlerWorkflows => ({
   async createSession(request): Promise<AcpCreateSessionResponse> {
     try {
@@ -457,7 +679,9 @@ const createAcpHandlerWorkflows = (
               previousBackendId: pendingFork.agentBackendId,
               providerSessionId: pendingFork.providerSessionId,
               providerContinuityToken: pendingFork.providerContinuityToken,
-              ...(pendingFork.providerSessionId === undefined && { [freshSessionAttachment]: true })
+              ...(pendingFork.providerSessionId === undefined && {
+                [freshSessionAttachment]: true
+              })
             })
           })
           await interruptedTurnSessions?.completeRuntimeAttachment?.(
@@ -505,7 +729,8 @@ const createAcpHandlerWorkflows = (
     )
   },
 
-  async continueInterruptedTurn(request): Promise<AcpRuntimeState> {
+  async continueInterruptedTurn(request): Promise<PromptState> {
+    if (request.preparationRetryToken !== undefined) return sendRecovery.retry(request)
     if (!interruptedTurnSessions) {
       throw new Error('Interrupted turn continuation is not available.')
     }
@@ -626,37 +851,7 @@ const createAcpHandlerWorkflows = (
     return save()
   },
 
-  async sendPrompt(request): Promise<AcpRuntimeState> {
-    // Track before invoking so the terminal event can name this prompt. A rejected admission rolls
-    // back only its own token, preserving any older in-flight prompt tracked for the same Session.
-    const tracked = taskNotifications?.trackPrompt(request)
-    try {
-      await withSendAttempt(
-        request.sendAttempt,
-        {
-          sessionId: request.sessionId,
-          promptMessageId: request.provenanceContext?.promptMessageId
-        },
-        () =>
-          traceMainSendWait('dispatch-prompt', async () => {
-            if (interruptedTurnSessions && 'resolveSessionAgentTarget' in interruptedTurnSessions) {
-              await runtime.startPrompt(request, async (resume) =>
-                recoverDetachedPrompt(
-                  interruptedTurnSessions,
-                  request,
-                  resume,
-                  await interruptedTurnSessions.sessionProjectId(request.sessionId)
-                )
-              )
-            } else await runtime.startPrompt(request)
-          })
-      )
-    } catch (error) {
-      if (tracked) taskNotifications?.untrackPrompt(request.sessionId, tracked)
-      throw error
-    }
-    return runtime.getState()
-  }
+  sendPrompt: sendRecovery.sendPrompt
 })
 
 export { createAcpHandlerWorkflows }

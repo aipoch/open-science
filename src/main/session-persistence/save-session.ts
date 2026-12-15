@@ -3,6 +3,7 @@ import type { RuntimeSessionChanges } from '../../shared/runtime-session-project
 
 // Main-only evidence from the reducer which produced this candidate. Never part of IPC options.
 export type MainSessionSaveOptions = {
+  beginOrdinarySend?: BeginOrdinarySendSave
   runtimeChanges?: {
     previous: PersistedChatSession
     changes: RuntimeSessionChanges
@@ -10,6 +11,23 @@ export type MainSessionSaveOptions = {
   // Invoked once the authoritative JSON/JSONL replacement has committed and before derived
   // catalog writes. Upstream terminal receipts use it to acknowledge event durability.
   onJsonCommitted?: (session: PersistedChatSession) => void
+}
+
+export type BeginOrdinarySendSave = {
+  retryExpiredPreparation: boolean
+  assertCurrent(): void
+  assertUnpublished(session: PersistedChatSession): void
+}
+
+// Constructed only inside the Session write lane after an expired commit and durable recheck.
+export class SessionSendPreparationExpiredError extends Error {
+  constructor(
+    readonly revision: number,
+    cause: Error
+  ) {
+    super(cause.message, { cause })
+    this.name = 'SessionSendPreparationExpiredError'
+  }
 }
 
 type RevisionedSessionRepository = {

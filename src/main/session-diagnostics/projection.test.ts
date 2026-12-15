@@ -4,6 +4,34 @@ import { OPENCODE_CLASSIFICATION_FAILURE_EVENT } from '../diagnostics/opencode-c
 import { projectDiagnosticLog, projectDiagnosticSession } from './projection'
 
 describe('diagnostic log projection', () => {
+  describe('session projection transaction failure', () => {
+    const event = { scope: 'session-persistence', msg: 'projection transaction failed' }
+
+    it('preserves false, zero and the exact Prisma code', () => {
+      const data = { prismaCode: 'P2028', transactionStarted: false, admissionMs: 0 }
+      expect(projectDiagnosticLog({ ...event, data }).diagnostics).toEqual(data)
+    })
+
+    it.each([
+      { prismaCode: 'p2028', transactionStarted: 'false', admissionMs: '0' },
+      { prismaCode: 'P20280', transactionStarted: 0, admissionMs: -1 },
+      { prismaCode: 'P202', transactionStarted: null, admissionMs: NaN },
+      { prismaCode: 'P２０２８', transactionStarted: {}, admissionMs: Infinity },
+      { prismaCode: 'P2028\n', admissionMs: null },
+      { prismaCode: 2028 }
+    ])('omits malformed fields (case %#)', (data) => {
+      expect(projectDiagnosticLog({ ...event, data }).diagnostics).toBeUndefined()
+    })
+
+    it.each([
+      { ...event, scope: 'unrelated' },
+      { ...event, msg: 'projection transaction failed again' }
+    ])('omits transaction fields from unrelated events (case %#)', (otherEvent) => {
+      const data = { prismaCode: 'P2028', transactionStarted: true, admissionMs: 243 }
+      expect(projectDiagnosticLog({ ...otherEvent, data }).diagnostics).toBeUndefined()
+    })
+  })
+
   it('exports only checked xAI bridge failure evidence', () => {
     const data = {
       operationId: 'attempt-1',

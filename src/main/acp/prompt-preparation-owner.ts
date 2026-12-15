@@ -56,6 +56,31 @@ import {
 } from './session-reference-prompt'
 import { codeBuddySkillRuntimeRoot, type TurnSkillHandle } from './turn-skill-owner'
 
+// Only the application command path marks a composer send. Wire data cannot set the guard.
+type ComposerSend = {
+  assertCallerCurrent(): void
+  retryRevision?: number
+  retryPreparationId?: string
+  cancellationSignal?: AbortSignal
+  assertAttemptCurrent?(): void
+  onDispatched?(): void
+}
+
+const composerSendKey = Symbol('ACP composer send')
+const desktopComposerKey = Symbol('Desktop ACP composer caller')
+
+export const withDesktopComposerCaller = (request: AcpPromptRequest): AcpPromptRequest =>
+  Object.assign({}, request, { [desktopComposerKey]: true })
+
+export const isDesktopComposerCaller = (request: AcpPromptRequest): boolean =>
+  (request as { [desktopComposerKey]?: true })[desktopComposerKey] === true
+
+export const withComposerSend = (request: AcpPromptRequest, send: ComposerSend): AcpPromptRequest =>
+  Object.assign({}, request, { [composerSendKey]: send })
+
+export const composerSend = (request: AcpPromptRequest): ComposerSend | undefined =>
+  (request as { [composerSendKey]?: ComposerSend })[composerSendKey]
+
 const log = createLogger('acp-prompt-preparation-owner')
 type SelectBridgeSkills = NonNullable<
   ResolvedAgentBackend['responsesTransportLease']
