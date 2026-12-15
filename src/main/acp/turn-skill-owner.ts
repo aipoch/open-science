@@ -16,6 +16,15 @@ import { AcpSessionPresentationPolicy } from './session-presentation-policy'
 const log = createLogger('acp-turn-skill-owner')
 const presentation = new AcpSessionPresentationPolicy()
 
+// CodeBuddy can co-load the host API guide. It never authorizes creation on its own.
+export const isSkillAuthoringRoute = (skills: readonly { name: string }[]): boolean => {
+  const workflow = skills.filter(({ name }) => name !== 'self-awareness')
+  return (
+    workflow.length > 0 &&
+    workflow.every(({ name }) => name === 'customize' || name === 'skill-creator')
+  )
+}
+
 // Diagnostic metadata only: never grants authority or carries Specialist configuration.
 type AcpSpecialistResolutionContext = Readonly<{
   sessionId: string
@@ -348,6 +357,11 @@ class AcpTurnSkillOwner {
               ? [
                   'Follow these documents before any Notebook or Connector call. Do not call `mcp__skills__load_skill`; the documents are already loaded.',
                   'Do not use Notebook `host.skills` to load, read, list, or discover routed Skills.',
+                  ...(isSkillAuthoringRoute(loadedCodeBuddySkills)
+                    ? [
+                        'For new Skill creation only, check (await host.capabilities()).skills. When available, use host.skills to read skill-creator, list this draft, edit and validate. Show the draft and ask the user to reply exactly "Publish <draft-name>" with the actual name in a separate message. Only on that exact confirmation, publish the existing draft unchanged and read back the returned id. Only one new name is allowed. Never overwrite, delete, or write directly to the Skill directory.'
+                      ]
+                    : []),
                   'Use only the `host.mcp` Connector names and methods documented below; do not guess Connector names or methods.',
                   'Resolve every relative reference, script, or asset path in a loaded document against its `resource-root`.',
                   'When `shell-resource-root` is present, use it instead of `resource-root` for Notebook shell calls, including paths in document examples. Native Read and host Notebook kernels still use `resource-root`.',

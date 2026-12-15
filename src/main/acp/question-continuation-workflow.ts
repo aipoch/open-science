@@ -1,3 +1,4 @@
+import { markHumanContinuation } from './prompt-intent-admission'
 import { randomUUID } from 'node:crypto'
 import type { PromptResponse } from '@agentclientprotocol/sdk'
 import { createLogger, diagnosticErrorFields } from '@aipoch/diagnostics/node'
@@ -373,6 +374,13 @@ class AcpQuestionContinuationWorkflow {
               ...(retryable && !response.retryContinuation ? { retryable: true as const } : {})
             }
           })
+        }
+        if (
+          resolution.request.durable?.kind === 'agent-user-choice' &&
+          resolution.decision.action === 'accept' &&
+          resolution.decision.answers?.length
+        ) {
+          markHumanContinuation(continuation)
         }
         this.deps.continuations.set(resolution.request.sessionId, {
           request: continuation,

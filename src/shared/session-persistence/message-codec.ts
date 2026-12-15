@@ -435,7 +435,10 @@ export const sanitizeMessage = (
   if (pdfContext) sanitized.pdfContext = pdfContext
   if (
     role === 'user' &&
-    (message.turnIntent === 'plan-first' || message.turnIntent === 'save-as-skill')
+    (message.turnIntent === 'plan-first' ||
+      message.turnIntent === 'save-as-skill' ||
+      message.turnIntent === 'create-skill' ||
+      message.turnIntent === 'resume-skill')
   ) {
     sanitized.turnIntent = message.turnIntent
   }

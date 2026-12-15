@@ -315,49 +315,67 @@ afterEach(() => {
 })
 
 describe('workspace conversation controller', () => {
-  it('turns a confirmed cold Notebook Resume into a new message without touching the draft', async () => {
-    vi.stubGlobal('api', {
-      notebook: {
-        getProjectActivity: async () => ({
-          kernels: [],
-          backgroundRuns: [],
-          executionRefusals: [refusalAtOrder(1)]
-        })
-      }
-    })
-    const recovered = session({
-      status: 'error',
-      resumeRecovery: {
-        kind: 'resume-required',
-        promptMessageId: 'message-user-a',
-        cause: 'notebook-authority-lost'
-      }
-    })
-    const input = options({ activeSession: recovered })
-    const hook = renderWithComposer(input)
-    mounted.push(hook)
-    act(() => hook.composer.current.actions.changeDoc(textDoc('Keep this unsent draft')))
-    input.runtime.resumeInterruptedSession = vi.fn(async () => ({
-      continued: false,
-      resumeRecovery: recovered.resumeRecovery
-    }))
-
-    expect(hook.composer.current.view.doc).toEqual(textDoc('Keep this unsent draft'))
-    expect(hook.result.current.availability.submit).toBe(true)
-    await act(async () => hook.result.current.actions.resume())
-
-    expect(input.runtime.resumeInterruptedSession).toHaveBeenCalledOnce()
-    expect(input.runtime.sendMessage).toHaveBeenCalledOnce()
-    expect(input.runtime.sendMessage).toHaveBeenCalledWith(
-      expect.objectContaining({
-        sessionId: recovered.id,
-        projectId: recovered.projectId,
-        text: 'Continue the current task.',
-        requireExistingSession: true
+  it.each([
+    ['codebuddy', ['customize'], ['customize'], 'create-skill'],
+    ['codebuddy', ['customize'], [], undefined],
+    ['codebuddy', ['customize', 'other'], [], 'create-skill'],
+    ['codebuddy', [], [], 'create-skill'],
+    ['opencode', ['customize'], [], 'create-skill']
+  ] as const)(
+    'preserves only the CodeBuddy skill creation entry on cold Notebook Resume (%s, %j)',
+    async (agentFrameworkId, ids, expected, turnIntent) => {
+      vi.stubGlobal('api', {
+        notebook: {
+          getProjectActivity: async () => ({
+            kernels: [],
+            backgroundRuns: [],
+            executionRefusals: [refusalAtOrder(1)]
+          })
+        }
       })
-    )
-    expect(hook.composer.current.view.doc).toEqual(textDoc('Keep this unsent draft'))
-  })
+      const recovered = session({
+        agentFrameworkId,
+        messages: [
+          {
+            ...session().messages[0],
+            turnIntent,
+            parts: ids.map((id) => ({ type: 'skill' as const, id, name: id }))
+          }
+        ],
+        status: 'error',
+        resumeRecovery: {
+          kind: 'resume-required',
+          promptMessageId: 'message-user-a',
+          cause: 'notebook-authority-lost'
+        }
+      })
+      const input = options({ activeSession: recovered })
+      const hook = renderWithComposer(input)
+      mounted.push(hook)
+      act(() => hook.composer.current.actions.changeDoc(textDoc('Keep this unsent draft')))
+      input.runtime.resumeInterruptedSession = vi.fn(async () => ({
+        continued: false,
+        resumeRecovery: recovered.resumeRecovery
+      }))
+
+      expect(hook.composer.current.view.doc).toEqual(textDoc('Keep this unsent draft'))
+      expect(hook.result.current.availability.submit).toBe(true)
+      await act(async () => hook.result.current.actions.resume())
+
+      expect(input.runtime.resumeInterruptedSession).toHaveBeenCalledOnce()
+      expect(input.runtime.sendMessage).toHaveBeenCalledOnce()
+      expect(input.runtime.sendMessage).toHaveBeenCalledWith(
+        expect.objectContaining({
+          sessionId: recovered.id,
+          projectId: recovered.projectId,
+          text: 'Continue the current task.',
+          forcedSkillIds: expected,
+          requireExistingSession: true
+        })
+      )
+      expect(hook.composer.current.view.doc).toEqual(textDoc('Keep this unsent draft'))
+    }
+  )
 
   it('does not automatically send a new message after an ordinary Resume', async () => {
     const input = options()

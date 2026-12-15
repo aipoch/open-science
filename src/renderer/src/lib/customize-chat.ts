@@ -22,15 +22,22 @@ export type CustomizeGoal = 'specialist' | 'skill'
 export const CUSTOMIZE_PREFILL_TEXT = '  Help me create a new specialist.'
 export const CUSTOMIZE_SKILL_PREFILL_TEXT = '  Help me create a new skill.'
 
-// Builds the unsent composer document for `Chat with agent`: a real `/customize` Skill chip followed
-// by the editable sentence. The result is a normal ComposerDoc — the renderer treats it exactly like
-// a user-picked Skill chip, never as an executable string.
-export const buildCustomizePrefillDoc = (goal: CustomizeGoal = 'specialist'): ComposerDoc => ({
-  nodes: [
-    { type: 'skill', id: CUSTOMIZE_SKILL_REF.id, name: CUSTOMIZE_SKILL_REF.name },
-    {
-      type: 'text',
-      text: goal === 'skill' ? CUSTOMIZE_SKILL_PREFILL_TEXT : CUSTOMIZE_PREFILL_TEXT
-    }
-  ]
-})
+const skillCreationChips = new WeakSet<object>()
+
+// A pasted, manually selected or replayed Customize chip has no entry-point provenance.
+export const isSkillCreationPrefill = (doc: ComposerDoc): boolean =>
+  doc.nodes.some((node) => node.type === 'skill' && skillCreationChips.has(node))
+
+export const buildCustomizePrefillDoc = (goal: CustomizeGoal = 'specialist'): ComposerDoc => {
+  const chip = { type: 'skill' as const, ...CUSTOMIZE_SKILL_REF }
+  if (goal === 'skill') skillCreationChips.add(chip)
+  return {
+    nodes: [
+      chip,
+      {
+        type: 'text',
+        text: goal === 'skill' ? CUSTOMIZE_SKILL_PREFILL_TEXT : CUSTOMIZE_PREFILL_TEXT
+      }
+    ]
+  }
+}

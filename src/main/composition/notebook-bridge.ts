@@ -44,6 +44,10 @@ import { type SessionAuxiliaryTurnUsageRecord } from '../session-persistence/aux
 import type { SessionPersistenceCommands } from '../session-persistence/coordinator'
 import { createDefaultSessionRepository } from '../session-persistence/ipc'
 import { SettingsService } from '../settings/service'
+import {
+  CodeBuddySkillAuthoring,
+  type SkillAuthoringScope
+} from '../skills/codebuddy-skill-authoring'
 import { HostSkillsService } from '../skills/host-skills-service'
 import type { SkillAuthoringCatalog } from '@aipoch/skills'
 import { SpecialistService } from '../specialist/service'
@@ -166,6 +170,11 @@ export async function composeNotebookBridge({
     },
     onPublishedSkillsChanged: requestSkillCatalogRefresh
   })
+  const codeBuddyAuthoring = new CodeBuddySkillAuthoring({
+    storageRoot: configRoot,
+    catalog: hostSkillsCatalog,
+    refresh: requestSkillCatalogRefresh
+  })
   const hostLlmLog = createLogger('notebook:host-llm')
   const visionInferenceRunner = new RestrictedInferenceRunner({
     appVersion: runtimeMetadata().version,
@@ -281,8 +290,16 @@ export async function composeNotebookBridge({
       // Keep its privileged Host SDK channel on an explicitly shared local socket instead.
       transport: 'pipe',
       onSessionReleased: (sessionId) => completionGateCoordinator.releaseSession(sessionId),
-      isHostSkillsAvailable: (sessionId) =>
-        runtimeRef.current?.getSessionFramework(sessionId) !== 'codebuddy',
+      isHostSkillsAvailable: (sessionId) => {
+        const framework = runtimeRef.current?.getSessionFramework(sessionId)
+        return Boolean(framework && framework !== 'codebuddy')
+      },
+      resolveSkillAuthoring: (sessionId, promptId, active) => {
+        const scope = (): SkillAuthoringScope | undefined =>
+          runtimeRef.current?.skillAuthoringScope(sessionId, promptId)
+        const key = scope()
+        return key ? codeBuddyAuthoring.bind(key, () => active() && scope() === key) : undefined
+      },
       resolveSpecialistSkillIds: async (specialistId) => {
         const profile = await specialistService.resolveRunnableById(specialistId)
         if (!profile.enabled) return []

@@ -168,6 +168,11 @@ type NotebookLocalRpcServerOptions = {
   now?: () => number
   authorizedDirectories?: () => Promise<AuthorizedDirectoriesSnapshot>
   onSessionReleased?: (sessionId: string) => void
+  resolveSkillAuthoring?: (
+    sessionId: string,
+    promptId: string,
+    current: () => boolean
+  ) => NotebookLocalRpcServerOptions['skillsService']
   isHostSkillsAvailable?: (sessionId: string) => boolean
   resolveSpecialistSkillIds?: (specialistId: string) => Promise<readonly string[]>
   transport?: LocalRpcListenOptions['transport']
@@ -778,6 +783,7 @@ class NotebookLocalRpcServer {
   private readonly requestBytes: number
   private readonly now: () => number
   private readonly onSessionReleased: NotebookLocalRpcServerOptions['onSessionReleased']
+  private readonly resolveSkillAuthoring: NotebookLocalRpcServerOptions['resolveSkillAuthoring']
   private readonly isHostSkillsAvailable: NotebookLocalRpcServerOptions['isHostSkillsAvailable']
   private readonly transport: NotebookLocalRpcServerOptions['transport']
   private readonly connectorService: NotebookLocalRpcServerOptions['connectorService']
@@ -888,6 +894,7 @@ class NotebookLocalRpcServer {
     this.requestBytes = options.requestBytes ?? LOCAL_RESOURCE_BUDGETS.requestBytes
     this.now = options.now ?? Date.now
     this.onSessionReleased = options.onSessionReleased
+    this.resolveSkillAuthoring = options.resolveSkillAuthoring
     this.isHostSkillsAvailable = options.isHostSkillsAvailable
     this.resolveSpecialistSkillIds = options.resolveSpecialistSkillIds
     this.transport = options.transport
@@ -2667,6 +2674,7 @@ class NotebookLocalRpcServer {
 
   private async projectHostCapabilityState(
     sessionBinding: NotebookRpcSessionBinding,
+    skillsAvailable: boolean,
     controlInvocation?: TrustedControlInvocationIdentity
   ): Promise<Readonly<{ capabilities: HostCapabilityProjection; delegationAllowed: boolean }>> {
     const allowsMethod = (method: string): boolean =>
@@ -2712,9 +2720,7 @@ class NotebookLocalRpcServer {
           mcp: Boolean(this.connectorService),
           compute: Boolean(this.computeService),
           agents: Boolean(this.agentsService),
-          skills:
-            Boolean(this.skillsService) &&
-            (this.isHostSkillsAvailable?.(sessionBinding.sessionId) ?? true),
+          skills: skillsAvailable,
           artifacts: Boolean(this.hostArtifacts),
           lineage: Boolean(this.hostLineage),
           frames: Boolean(this.hostFrames),
@@ -2888,6 +2894,7 @@ class NotebookLocalRpcServer {
         )
       }
       if (method === 'hostSdkHelp') delete params.view_image_available
+      let authorizedSkills: NotebookLocalRpcServerOptions['skillsService']
       let hostCapabilities: HostCapabilityProjection | undefined
       let delegationAllowed: boolean | undefined
       if (isArtifactRpcMethod(method)) {
@@ -3091,18 +3098,38 @@ class NotebookLocalRpcServer {
               'host.agents.switch requires an active trusted control invocation.'
             )
           }
+          if (
+            method === 'skillsCall' ||
+            method === 'capabilitiesCall' ||
+            method === 'hostSdkHelp'
+          ) {
+            if (this.isHostSkillsAvailable?.(sessionBinding.sessionId) ?? true) {
+              authorizedSkills = this.skillsService
+            } else if (
+              sessionBinding.isControl &&
+              !sessionBinding.delegatedNotebook &&
+              sessionBinding.delegatedWorkRole !== 'delegate' &&
+              controlAuthority?.active &&
+              initialControlInvocation?.executionMode === 'foreground' &&
+              initialControlInvocation.originatingTurnId
+            ) {
+              authorizedSkills = this.resolveSkillAuthoring?.(
+                sessionBinding.sessionId,
+                initialControlInvocation.originatingTurnId,
+                () => controlAuthority.active && !disconnect.signal.aborted
+              )
+            }
+          }
           if (method === 'capabilitiesCall' || method === 'hostSdkHelp') {
             const state = await this.projectHostCapabilityState(
               sessionBinding,
+              Boolean(authorizedSkills),
               initialControlInvocation
             )
             hostCapabilities = state.capabilities
             delegationAllowed = state.delegationAllowed
           }
-          if (
-            method === 'skillsCall' &&
-            !(this.isHostSkillsAvailable?.(sessionBinding.sessionId) ?? true)
-          ) {
+          if (method === 'skillsCall' && !authorizedSkills) {
             throw new RpcHttpError(403, 'host.skills is unavailable for this Agent framework.')
           }
           if (
@@ -3489,7 +3516,8 @@ class NotebookLocalRpcServer {
                       )
                         controlAuthority.connectorAttempts.add(id)
                     }
-                  : undefined
+                  : undefined,
+                authorizedSkills
               )
 
       writeJson(response, 200, { result, ...terminationMetadata() })
@@ -3728,7 +3756,8 @@ class NotebookLocalRpcServer {
     onArtifactMetadataBytes?: (bytes: number) => void,
     onExecutionSettled?: (error?: unknown) => void,
     artifactCapability?: ArtifactRpcCapability,
-    recordConnectorAttempt?: ConnectorCallContext['recordConnectorAttempt']
+    recordConnectorAttempt?: ConnectorCallContext['recordConnectorAttempt'],
+    authorizedSkills?: NotebookLocalRpcServerOptions['skillsService']
   ): Promise<unknown> {
     if (WSL_SETUP_RPC_METHODS.has(method)) {
       if (!this.wslSetup || !this.wslSetupSessions) {
@@ -4736,10 +4765,10 @@ class NotebookLocalRpcServer {
     // to host.agents, but operation semantics live entirely in HostSkillsService. Reserved routing
     // fields are stripped before dispatch so delete approval can only target the server-bound Session.
     if (method === 'skillsCall') {
-      if (!this.skillsService) throw new Error('Skills service is not configured.')
+      if (!authorizedSkills) throw new Error('Skills service is not configured.')
       const sessionId = typeof params.sessionId === 'string' ? params.sessionId : undefined
       const op = typeof params.op === 'string' ? params.op : ''
-      return this.skillsService.dispatch(
+      return authorizedSkills.dispatch(
         { op, params: stripAgentsReservedParams(params) },
         { sessionId }
       )

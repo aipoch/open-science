@@ -793,7 +793,7 @@ export type AcpPromptRequest = {
   // Renderer-owned Session preference. Main still applies the higher-priority global Memory gate.
   memoryEnabled?: boolean
   // Closed, application-owned behavior requested for this Conversation Turn only.
-  turnIntent?: 'plan-first'
+  turnIntent?: 'plan-first' | 'create-skill' | 'resume-skill'
   // An application-owned continuation retains the originating user request but must not create a
   // second visible user-message event. It is never accepted from renderer IPC.
   continuation?: {

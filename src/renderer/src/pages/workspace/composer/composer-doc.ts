@@ -480,6 +480,8 @@ const PASTED_TEXT_NODE_TYPE = 'pasted-text'
 const SLOT_NODE_TYPE = 'slot'
 export const PASTED_TEXT_CARET_MARKER = '\u2060'
 const pastedTextByAnchor = new WeakMap<HTMLElement, ComposerPastedTextNode>()
+// Retain identity while typing. Copied or restored markup cannot recreate an entry-point intent.
+const skillByChip = new WeakMap<HTMLElement, Extract<ComposerNode, { type: 'skill' }>>()
 const literatureByChip = new WeakMap<HTMLElement, ComposerLiteratureNode>()
 const literatureScopeByChip = new WeakMap<HTMLElement, ComposerLiteratureScopeNode>()
 const pastedTextCaretHosts = new WeakSet<Text>()
@@ -614,7 +616,11 @@ const readDom = (
         if (id !== null) {
           // Chip label is `/<name>`; strip the leading slash to recover the display name.
           const label = el.textContent ?? ''
-          nodes.push({ type: 'skill', id, name: label.replace(/^\//, '') })
+          const original = skillByChip.get(el)
+          const name = label.replace(/^\//, '')
+          nodes.push(
+            original?.id === id && original.name === name ? original : { type: 'skill', id, name }
+          )
         }
         return
       }
@@ -698,11 +704,14 @@ const ARTIFACT_CHIP_BASE_CLASS =
 
 // Render a skill chip span: an atomic, non-editable blue mention token. Exported so the mention hook
 // inserts the exact same markup it re-renders here, and the styling can never drift between the two.
-export const createSkillChip = (node: { id: string; name: string }): HTMLSpanElement => {
+export const createSkillChip = (
+  node: Extract<ComposerNode, { type: 'skill' }>
+): HTMLSpanElement => {
   const span = document.createElement('span')
   span.setAttribute('contenteditable', 'false')
   span.setAttribute('data-mention-type', SKILL_MENTION_TYPE)
   span.setAttribute('data-skill-id', node.id)
+  skillByChip.set(span, node)
   // Clicking opens Skill details without selecting the token or changing the draft.
   span.className = `${ARTIFACT_CHIP_BASE_CLASS} cursor-pointer bg-skill-chip text-skill-chip-foreground`
   span.textContent = `/${node.name}`

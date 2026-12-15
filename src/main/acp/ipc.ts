@@ -28,6 +28,7 @@ import { toAcpStateCommandResponse } from '../../shared/acp'
 import { sanitizeMessageParts, sanitizeSessionReferences } from '../../shared/session-persistence'
 import { AcpRuntimeCoordinator } from './runtime-coordinator'
 import type { AcpHandlerWorkflows } from './handler-workflows'
+import { admitPromptIntent } from './prompt-intent-admission'
 import { bindResumeRequestToProject } from './session-project-binding'
 import { installAgentShutdownGuard } from './shutdown-guard'
 import { withAgentAuthenticationRecovery } from './prompt-error'
@@ -138,7 +139,7 @@ const registerAcpIpcHandlerSet = (
     const rendererRequest: AcpPromptRequest = {
       ...untrustedRequest,
       memoryEnabled: request.memoryEnabled !== false,
-      turnIntent: request.turnIntent === 'plan-first' ? 'plan-first' : undefined,
+      turnIntent: admitPromptIntent(request.turnIntent, callerContextForEvent(_event)),
       ...(referencedSessions.length > 0 ? { referencedSessions } : {}),
       ...(parts.length > 0 ? { parts } : {}),
       permissionPrompts: undefined,

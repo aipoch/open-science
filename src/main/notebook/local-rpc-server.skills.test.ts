@@ -5,6 +5,8 @@ import { join } from 'node:path'
 
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
+import { UserSkillRepository, type BundledSkill } from '@aipoch/skills'
+import { CodeBuddySkillAuthoring } from '../skills/codebuddy-skill-authoring'
 import { NotebookLocalRpcServer } from './local-rpc-server'
 import { NotebookRunRepository } from './repository'
 import { healthyNotebookMemoryPolicy } from './memory-policy.test-support'
@@ -139,6 +141,127 @@ describe('notebook RPC skillsCall route', () => {
       await server.close()
     }
   })
+  it('binds new Skill publication to the confirmed foreground invocation and private draft', async () => {
+    const runtime = await makeService()
+    const users = new UserSkillRepository(storageRoot!)
+    const creator: BundledSkill = {
+      id: 'skill-creator',
+      name: 'skill-creator',
+      displayName: 'Skill Creator',
+      description: 'Create Skills.',
+      source: 'featured',
+      updatedAt: '2026-08-09',
+      sourceDir: join(process.cwd(), 'resources/skills/skill-creator')
+    }
+    let publish = false
+    let release!: () => void
+    const refresh = vi.fn()
+    const authoring = new CodeBuddySkillAuthoring({
+      storageRoot: storageRoot!,
+      refresh,
+      catalog: {
+        list: async () => [creator, ...(await users.list())],
+        withSkillRead: (id, read) =>
+          id === creator.id ? read(creator) : users.withSkillReadLock(id, read),
+        publishPersonalDirectory: async (name, path, overwrite) => {
+          await new Promise<void>((resolve) => {
+            release = resolve
+          })
+          return users.publishPersonalDirectory(name, path, overwrite)
+        },
+        deletePublished: (id) => users.delete(id)
+      }
+    })
+    const key = {}
+    const server = new NotebookLocalRpcServer(runtime, {
+      transport: 'tcp',
+      isHostSkillsAvailable: () => false,
+      resolveSkillAuthoring: (_session, prompt, active) =>
+        prompt === 'prompt' ? authoring.bind({ draft: key, publish }, active) : undefined
+    })
+    const connection = await server.issueControlConnection('owner', 'project-a', 'root-frame-owner')
+    const begin = (
+      executionMode: 'foreground' | 'background'
+    ): ReturnType<typeof connection.beginControlInvocation> =>
+      connection.beginControlInvocation({
+        executionMode,
+        originatingTurnId: 'prompt',
+        turnId: 'turn',
+        controlInvocationGeneration: 1,
+        toolInvocationId: 'tool'
+      })
+    const call = async (
+      nonce: string,
+      op: string,
+      params: Record<string, unknown> = {}
+    ): Promise<{ status: number; result?: unknown }> => {
+      const response = await fetch(connection.endpoint, {
+        method: 'POST',
+        headers: {
+          authorization: `Bearer ${connection.token}`,
+          'content-type': 'application/json',
+          'x-open-science-control-invocation': nonce
+        },
+        body: JSON.stringify({
+          method: op === 'caps' ? 'capabilitiesCall' : 'skillsCall',
+          params: { op, ...params }
+        })
+      })
+      return { ...((await response.json()) as object), status: response.status }
+    }
+    try {
+      const background = begin('background')
+      expect((await call(background.nonce, 'list')).status).toBe(403)
+      background()
+      const end = begin('foreground')
+      const { nonce } = end
+      expect(await call(nonce, 'caps')).toMatchObject({ result: { skills: true } })
+      expect(await call(nonce, 'read', { name: 'skill-creator' })).toMatchObject({
+        result: { origin: 'featured' }
+      })
+      const name = 'sample-creation'
+      const content =
+        '---\nname: sample-creation\ndescription: Test creation.\n---\nReview the input.'
+      expect(await call(nonce, 'edit', { name, path: 'SKILL.md', content })).toMatchObject({
+        result: { status: 'edited' }
+      })
+      expect(
+        (await call(nonce, 'edit', { name: 'other', path: 'SKILL.md', content })).status
+      ).not.toBe(200)
+      expect(await call(nonce, 'validate', { name })).toMatchObject({ result: { valid: true } })
+      expect((await call(nonce, 'publish', { name, overwrite: true })).status).not.toBe(200)
+      expect((await call(nonce, 'publish', { name })).status).not.toBe(200)
+      expect(await users.list()).toHaveLength(0)
+      end()
+      expect((await call(nonce, 'publish', { name })).status).toBe(403)
+      const next = begin('foreground')
+      publish = true
+      expect((await call(next.nonce, 'edit', { name, content })).status).not.toBe(200)
+      expect((await call(next.nonce, 'publish', { name, overwrite: true })).status).not.toBe(200)
+      const publishing = call(next.nonce, 'publish', { name })
+      await vi.waitFor(() => expect(release).toBeDefined())
+      const queued = authoring
+        .bind({ draft: key, publish: false }, () => true)
+        .dispatch({ op: 'edit', params: { name, content, path: 'SKILL.md' } })
+      const rejected = expect(queued).rejects.toThrow('already been published')
+      release()
+      await rejected
+      expect(await publishing).toMatchObject({
+        result: { id: 'personal-sample-creation' }
+      })
+      expect(await call(next.nonce, 'read', { name })).toMatchObject({
+        result: { content, origin: 'personal' }
+      })
+      expect((await call(next.nonce, 'read', { name: 'other' })).status).not.toBe(200)
+      expect(await call(next.nonce, 'read', { name: 'personal-sample-creation' })).toMatchObject({
+        result: { content }
+      })
+      expect(refresh).toHaveBeenCalledOnce()
+      next()
+    } finally {
+      connection.release()
+      await server.close()
+    }
+  })
 })
-
 configureTestRuntimeMetadata()

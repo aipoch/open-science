@@ -211,6 +211,7 @@
     "src/main/acp/session-plan-delivery-owner.ts",
     "src/main/acp/session-presentation-policy.test.ts",
     "src/main/acp/session-presentation-policy.ts",
+    "src/main/acp/prompt-intent-admission.ts",
     "src/main/acp/session-project-binding.ts",
     "src/main/acp/session-reference-prompt.test.ts",
     "src/main/acp/session-reference-prompt.ts",

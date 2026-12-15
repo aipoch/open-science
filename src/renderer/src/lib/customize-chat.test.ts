@@ -1,10 +1,17 @@
 // @vitest-environment jsdom
 import { describe, expect, it } from 'vitest'
 
-import { docToSkillIds, docToText, emptyDoc } from '@/pages/workspace/composer/composer-doc'
+import {
+  applyDocToDom,
+  domToDoc,
+  docToSkillIds,
+  docToText,
+  emptyDoc
+} from '@/pages/workspace/composer/composer-doc'
 
 import {
   buildCustomizePrefillDoc,
+  isSkillCreationPrefill,
   CUSTOMIZE_PREFILL_TEXT,
   CUSTOMIZE_SKILL_PREFILL_TEXT,
   CUSTOMIZE_SKILL_REF
@@ -43,6 +50,16 @@ describe('customize-chat prefill doc', () => {
       '/Customize  Help me create a new skill.'
     )
     expect(docToSkillIds(buildCustomizePrefillDoc('skill'))).toEqual(['customize'])
+  })
+
+  it('keeps skill creation intent while typing but not across copied markup or specialist setup', () => {
+    const root = document.createElement('div')
+    applyDocToDom(root, buildCustomizePrefillDoc('skill'))
+    root.append(' Add a description')
+    expect(isSkillCreationPrefill(domToDoc(root))).toBe(true)
+    expect(isSkillCreationPrefill(domToDoc(root.cloneNode(true) as HTMLElement))).toBe(false)
+    applyDocToDom(root, buildCustomizePrefillDoc('specialist'))
+    expect(isSkillCreationPrefill(domToDoc(root))).toBe(false)
   })
 
   it('reports the customize skill id through the normal picked-Skill mechanism', () => {

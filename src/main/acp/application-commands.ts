@@ -44,6 +44,7 @@ import {
   resolveElicitationResponseSessionId,
   resolvePermissionResponseSessionId
 } from './response-session-admission'
+import { admitPromptIntent } from './prompt-intent-admission'
 import { bindResumeRequestToProject } from './session-project-binding'
 import type { AcpRuntimeCoordinator } from './runtime-coordinator'
 import { PlanCommandError, type ActivePlanProjection } from '../../shared/session-plan/contract'
@@ -421,7 +422,7 @@ const registerAcpCommands = (
       'acp:send-prompt': (invocation) => {
         const request: AcpPromptRequest = {
           ...invocation.args[0],
-          turnIntent: invocation.args[0].turnIntent === 'plan-first' ? 'plan-first' : undefined,
+          turnIntent: admitPromptIntent(invocation.args[0].turnIntent, invocation.callerContext),
           permissionPrompts: undefined,
           continuation: undefined,
           suppressUserMessage: undefined

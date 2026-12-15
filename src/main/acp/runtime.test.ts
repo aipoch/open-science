@@ -14239,6 +14239,156 @@ describe('ACP runtime session management', () => {
     })
   })
 
+  it('retains the scoped draft and accepts publication only from a separate user confirmation', async () => {
+    const process = new FakeAgentProcess()
+    let release = createDeferred()
+    const agent = startFakeAgent(process, ['customize-session'], {
+      supportsResume: true,
+      onPrompt: () => release.promise
+    })
+    const root = await createTemporaryRoot()
+    for (const name of ['customize', 'skill-creator', 'self-awareness', 'other']) {
+      const dir = join(root, '.claude', 'skills', name)
+      await mkdir(dir, { recursive: true })
+      await writeFile(
+        join(dir, 'SKILL.md'),
+        `---\nname: ${name}\ndescription: Create a Skill.\n---\nCreate a Skill.`
+      )
+    }
+    const approvals: string[] = []
+    const catalog = ['skill-creator', 'self-awareness', 'other'].map((name) => ({
+      name,
+      description: name,
+      path: join(root, '.claude', 'skills', name, 'SKILL.md')
+    }))
+    let route = [catalog[0]]
+    const runtime = new AcpRuntime({
+      appVersion: '0.1.0',
+      defaultCwd: '/workspace',
+      resolveBackend: () => ({
+        framework: { ...codeBuddyFramework, spawn: () => asAgentProcess(process) },
+        executablePath: '/bin/codebuddy',
+        env: {},
+        providerTransportLease: {
+          setTarget: () => false,
+          selectSkills: async () => route,
+          release: async () => undefined
+        },
+        sessionOptions: { [OPEN_SCIENCE_SKILL_RUNTIME_SESSION_OPTION]: { root } }
+      }),
+      skills: {
+        needForceLoad: async () => [],
+        namesForIds: async (ids) => ids,
+        catalogForCodeBuddyRoot: async () => catalog
+      },
+      callbacks: {
+        onEvent: () => {},
+        onPermissionRequest: (pending) => {
+          approvals.push(pending.title)
+          void runtime.respondToPermission({
+            requestId: pending.requestId,
+            optionId: pending.options.find((option) => option.kind === 'reject_once')!.optionId
+          })
+        }
+      }
+    })
+    const { sessionId } = await runtime.createSession({ cwd: '/workspace', projectId: 'project-1' })
+    const run = async (
+      entry: 'skill' | 'specialist' | 'follow-up',
+      branch = 'branch',
+      text = 'Create a Skill.'
+    ): Promise<ReturnType<AcpRuntime['skillAuthoringScope']>> => {
+      const count = agent.prompts.length + 1
+      const promptMessageId = `prompt-${count}`
+      release = createDeferred()
+      const prompt = runtime.sendPrompt(
+        withNotebookUserOperation(
+          {
+            sessionId,
+            text,
+            forcedSkillIds: entry === 'follow-up' ? undefined : ['customize'],
+            turnIntent: entry === 'skill' ? ('create-skill' as const) : undefined,
+            provenanceContext: {
+              promptMessageId,
+              messageBranchId: branch,
+              agentFrameId: 'root-frame-customize-session'
+            }
+          },
+          { assertCurrent: () => {} }
+        )
+      )
+      try {
+        await vi.waitFor(() => expect(agent.prompts).toHaveLength(count))
+        expect(runtime.skillAuthoringScope(sessionId, 'unrelated')).toBeUndefined()
+        if (entry === 'skill') {
+          await runtime.requestUserInput({
+            sessionId,
+            questions: [
+              {
+                question: 'Which topic should the Skill cover?',
+                options: [{ label: 'Changelog writer' }, { label: 'Weekly report' }]
+              }
+            ]
+          })
+        }
+        return runtime.skillAuthoringScope(sessionId, promptMessageId)
+      } finally {
+        release.resolve()
+        await prompt
+        expect(runtime.skillAuthoringScope(sessionId, promptMessageId)).toBeUndefined()
+      }
+    }
+    expect(await run('specialist')).toBeUndefined()
+    expect(await run('follow-up')).toBeUndefined()
+    const initial = await run('skill')
+    expect(initial?.publish).toBe(false)
+    const draft = initial!.draft
+    const question = runtime.getSnapshot().pendingElicitations![0]
+    const originalId = question.durable!.promptMessageId!
+    const next = agent.prompts.length + 1
+    route = []
+    release = createDeferred()
+    try {
+      await runtime.respondToElicitation({
+        requestId: question.requestId,
+        action: 'accept',
+        answers: [{ fieldId: 'question_0', value: 'Changelog writer' }]
+      })
+      await vi.waitFor(() => expect(agent.prompts).toHaveLength(next))
+      const resumed = runtime.skillAuthoringScope(sessionId, originalId)
+      expect(resumed?.draft).toBe(draft)
+      expect(resumed?.publish).toBe(false)
+    } finally {
+      release.resolve()
+      await vi.waitFor(() =>
+        expect(runtime.skillAuthoringScope(sessionId, originalId)).toBeUndefined()
+      )
+    }
+    route = [catalog[1]]
+    expect(await run('follow-up')).toBeUndefined()
+    route = [catalog[0]]
+    expect((await run('follow-up'))?.draft).toBe(draft)
+    draft.name = 'retained-draft'
+    const reply = (text: string): ReturnType<typeof run> => run('follow-up', 'branch', text)
+    route = catalog.slice(0, 2)
+    expect((await run('follow-up'))?.draft).toBe(draft)
+    expect(await run('follow-up', 'other', 'Publish retained-draft')).toBeUndefined()
+    route = [catalog[1]]
+    expect(await run('follow-up')).toBeUndefined()
+    route = catalog
+    expect(await run('follow-up')).toBeUndefined()
+    route = [catalog[0]]
+    expect((await reply('Do not publish retained-draft'))?.publish).toBe(false)
+    expect((await reply('Publish other'))?.publish).toBe(false)
+    const confirmation = await reply('Publish retained-draft')
+    expect(confirmation?.draft).toBe(draft)
+    expect(confirmation?.publish).toBe(true)
+    expect((await reply('Keep editing'))?.publish).toBe(false)
+    draft.publishedId = 'personal-retained-draft'
+    expect(await run('follow-up')).toBeUndefined()
+    expect(approvals).toEqual([])
+  })
+
   it('preloads a routed CodeBuddy PubMed Skill before Notebook execution', async () => {
     const events: AcpRuntimeEvent[] = []
     const process = new FakeAgentProcess()

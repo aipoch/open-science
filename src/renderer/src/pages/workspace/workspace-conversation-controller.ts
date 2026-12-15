@@ -1,3 +1,4 @@
+import { isSkillCreationPrefill } from '@/lib/customize-chat'
 import { reportWorkspaceOperationError } from '@/lib/acp/workspace-operation-error'
 import { getResumeFailureMessage } from '@/lib/acp/useWorkspaceAgentRuntime'
 import { i18next } from '@/i18n'
@@ -839,7 +840,11 @@ const useWorkspaceConversationController = (
             ...(wasNewConversation && submitted.setupSessionToken
               ? { setupSessionToken: submitted.setupSessionToken }
               : {}),
-            ...(mode === 'plan-first' ? { turnIntent: 'plan-first' as const } : {}),
+            ...(mode === 'plan-first'
+              ? { turnIntent: 'plan-first' as const }
+              : wasNewConversation && isSkillCreationPrefill(submitted.doc)
+                ? { turnIntent: 'create-skill' as const }
+                : {}),
             specialistId: draftSpecialistId,
             ...(wasNewConversation && computeHosts.length > 0
               ? {
@@ -1070,13 +1075,26 @@ const useWorkspaceConversationController = (
                 return
               const notebookSubmission = notebookSubmissionFor(latest)
               if (!notebookSubmission) return
+              // Cold recovery sends a new user turn. Restore only the explicit creator
+              // selection from the interrupted message, never the unsent composer.
+              const selected = source.messages
+                .find(
+                  ({ id, role, turnIntent }) =>
+                    id === promptMessageId && role === 'user' && turnIntent === 'create-skill'
+                )
+                ?.parts?.filter((part) => part.type === 'skill')
+              const resumeCustomize =
+                source.agentFrameworkId === 'codebuddy' &&
+                selected?.length === 1 &&
+                selected[0].id === 'customize'
               resumeFollowUpRef.current = undefined
               void latest.runtime
                 .sendMessage({
                   sessionId,
                   projectId: target.projectId,
                   text: i18next.t('Continue the current task.'),
-                  forcedSkillIds: [],
+                  forcedSkillIds: resumeCustomize ? ['customize'] : [],
+                  ...(resumeCustomize ? { turnIntent: 'resume-skill' as const } : {}),
                   notebookSubmission,
                   requireExistingSession: true
                 })

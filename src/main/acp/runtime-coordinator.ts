@@ -1,3 +1,4 @@
+import type { SkillAuthoringScope } from '../skills/codebuddy-skill-authoring'
 import { normalizePermissionProfile } from '../../shared/permission-profiles'
 import { OpenCodeCatalogMismatch } from '../agent-framework/opencode-desktop-plugin'
 import { traceMainSendWait } from '../send-attempt-diagnostics'
@@ -592,6 +593,10 @@ class AcpRuntimeCoordinator {
         .get(sessionId)
         ?.isSessionReferenceAllowed(sessionId, referencedSessionId) ?? false
     )
+  }
+
+  skillAuthoringScope(sessionId: string, promptId: string): SkillAuthoringScope | undefined {
+    return this.findRuntimeForSession(sessionId)?.skillAuthoringScope(sessionId, promptId)
   }
 
   getSessionFramework(sessionId: string): AgentFrameworkId | undefined {

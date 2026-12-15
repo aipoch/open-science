@@ -1,3 +1,4 @@
+import type { SkillAuthoringScope } from '../skills/codebuddy-skill-authoring'
 import { usesUploadReferences } from '../../shared/uploads'
 import { assertTaskRunTracingReady } from './task-run-tracing'
 import type { NetworkApprovalRecordStatus } from '../../shared/sandbox-network-approval'
@@ -1307,6 +1308,10 @@ class AcpRuntime {
 
   // The completion-gate adapter uses this public runtime fact to claim only the framework it owns.
   // A session keeps its original framework while a different active backend is prepared elsewhere.
+  skillAuthoringScope(sessionId: string, promptId: string): SkillAuthoringScope | undefined {
+    return this.promptTurnWorkflow.skillAuthoringScope(sessionId, promptId)
+  }
+
   getSessionFramework(sessionId: string): AgentFrameworkId | undefined {
     return this.sessionRegistry.lookup(sessionId)?.aggregate.snapshot().frameworkId
   }

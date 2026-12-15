@@ -14,6 +14,7 @@ export type HostSkillsResult =
 type Options = {
   storageRoot: string
   catalog: SkillAuthoringCatalog
+  beforeMutation?: () => void
   approveDelete?: (
     request: { name: string; origin: SkillAuthoringSummary['origin'] },
     context: TrustedCallingSession
@@ -59,6 +60,7 @@ export class HostSkillsService {
       }
       if (op === 'validate') return await this.authoring.validate({ name })
       return await this.authoring.runMutationExclusive(async () => {
+        this.options.beforeMutation?.()
         if (op === 'edit') {
           if (!name.trim()) throw new Error('name is required')
           const content = asString(params.content)

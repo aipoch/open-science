@@ -136,7 +136,7 @@ type SendWorkspaceMessageIntent = {
   text: string
   attribution?: MessageAttribution
   requireExistingSession?: boolean
-  turnIntent?: 'plan-first'
+  turnIntent?: AcpPromptRequest['turnIntent']
   // One human click; consumed only by fresh prompt dispatch and never persisted.
   notebookSubmission?: AcpPromptRequest['notebookSubmission']
   attachments?: UploadedAttachment[]

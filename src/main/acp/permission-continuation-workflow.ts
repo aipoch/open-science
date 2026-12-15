@@ -1,3 +1,4 @@
+import { markHumanContinuation } from './prompt-intent-admission'
 import type { PromptResponse } from '@agentclientprotocol/sdk'
 import {
   ACP_RESTORED_PERMISSION_CLEAR_FAILED_EVENT_TITLE,
@@ -201,32 +202,34 @@ class AcpPermissionContinuationWorkflow {
           ? PERMISSION_DENIED_CONTINUATION_TEXT
           : `The user approved the pending tool permission${scope ? ` for ${scope}` : ''}. Retry only ` +
             'the exact parked tool call and continue the current task. Do not broaden or reinterpret the approval.'
+    const followUp: AcpPromptRequest = {
+      sessionId: restored.sessionId,
+      text,
+      memoryEnabled: continuation.memoryEnabled,
+      suppressUserMessage: true,
+      provenanceContext: continuation.provenanceContext,
+      ...(continuation.referencedSessions?.length
+        ? { referencedSessions: continuation.referencedSessions }
+        : {}),
+      ...(continuation.parts?.length ? { parts: continuation.parts } : {}),
+      ...(continuation.historyReplay?.historyPreamble
+        ? { historyPreamble: continuation.historyReplay.historyPreamble }
+        : {}),
+      ...(continuation.historyReplay?.historyAttachments.length
+        ? { historyAttachments: continuation.historyReplay.historyAttachments }
+        : {}),
+      ...(continuation.historyReplay?.historyImages.length
+        ? { historyImages: continuation.historyReplay.historyImages }
+        : {})
+    }
+    if (!task && !response.cancelled && !decision.denied) markHumanContinuation(followUp)
     this.deps.continuations.set(restored.sessionId, {
       condition: 'always',
       send: (request, onProviderDispatched) =>
         this.deps.send(request, permissionContinuation, onProviderDispatched),
       settle: (outcome) =>
         this.settlePermissionContinuation(restored.sessionId, permissionContinuation, outcome),
-      request: {
-        sessionId: restored.sessionId,
-        text,
-        memoryEnabled: continuation.memoryEnabled,
-        suppressUserMessage: true,
-        provenanceContext: continuation.provenanceContext,
-        ...(continuation.referencedSessions?.length
-          ? { referencedSessions: continuation.referencedSessions }
-          : {}),
-        ...(continuation.parts?.length ? { parts: continuation.parts } : {}),
-        ...(continuation.historyReplay?.historyPreamble
-          ? { historyPreamble: continuation.historyReplay.historyPreamble }
-          : {}),
-        ...(continuation.historyReplay?.historyAttachments.length
-          ? { historyAttachments: continuation.historyReplay.historyAttachments }
-          : {}),
-        ...(continuation.historyReplay?.historyImages.length
-          ? { historyImages: continuation.historyReplay.historyImages }
-          : {})
-      }
+      request: followUp
     })
     this.deps.schedule(restored.sessionId)
     const settlementState = response.cancelled

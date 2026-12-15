@@ -1,3 +1,4 @@
+import { markHumanContinuation } from './prompt-intent-admission'
 import {
   recoverableConversationPrompt,
   canResendConversationPrompt
@@ -313,7 +314,12 @@ const buildContinuationRequest = (
           : {}),
     ...(contextReset ? { contextReset: true } : {})
   }
-  const operation = resendOriginal ? notebookUserOperation(request) : undefined
+  const caller = notebookUserOperation(request)
+  if (caller && !caller.task) {
+    caller.assertCurrent()
+    markHumanContinuation(continuationRequest)
+  }
+  const operation = resendOriginal ? caller : undefined
   return operation
     ? withNotebookUserOperation(continuationRequest, {
         ...operation,

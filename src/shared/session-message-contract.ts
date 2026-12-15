@@ -158,7 +158,7 @@ export type PersistedChatMessage = {
   failureHistory?: Exclude<TurnOutcome, { kind: 'completed' }>[]
   // Closed turn identity needed to reconstruct an interrupted turn after an app restart. Ordinary
   // messages omit it; unknown values are discarded by the persistence sanitizer.
-  turnIntent?: 'plan-first' | 'save-as-skill'
+  turnIntent?: 'plan-first' | 'save-as-skill' | 'create-skill' | 'resume-skill'
   // A side-chat relay is durable context, but remains advisory rather than a direct user turn.
   relayedFrom?: { kind: 'side-chat'; direction: 'to-main' }
   // Whole-turn totals reported with the completed Agent response; absent for older sessions/providers.
