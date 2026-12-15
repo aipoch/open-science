@@ -62,7 +62,9 @@ Use the capability catalog and detail schemas to find the operations the install
 
 For the README setup request, install or connect MCP, discover capabilities, check readiness, and report what is missing and the next step. Keep the browser closed. If the user only asks where to act, give the page name or menu path. For requested setup changes, prefer the installed CLI or MCP capabilities.
 
-When the user asks to open Open-Science, check whether the current host actually exposes a built-in browser opener that can reach the local service. In Codex, use open_in_codex with a browser target and placement right when available. Check get_service_status for the intended Profile. If the service is stopped, call start_service only when the user authorizes startup. With the service running, use Core open_in_builtin_browser with {} for the home page, {section: "model"} for Settings > Model, {section: "notebook"} for Settings > Runtimes, or both projectId and sessionId for a validated Project Session. The result has status host_open_required, url and expiresAt. Pass the short-lived, single-use url directly to the native opener. Do not print or prefetch it. Use the opener's result to report whether the page opened. A queued result means the open is pending. Request a fresh link if the queued link expires and the host is ready to open it.
+When the user asks to start Open-Science in Codex Desktop, use its built-in browser for interactive startup if open_in_codex is available to the current chat. Honor an explicit browser choice. A request to start only the service or keep the browser closed ends once the service is verified running.
+
+For an interactive startup or a request to open Open-Science, check whether the current host actually exposes a built-in browser opener that can reach the local service. In Codex, use open_in_codex with a browser target and placement right when available. Check get_service_status for the intended Profile. If the service is stopped, call start_service only when the user authorizes startup. With the service running, use Core open_in_builtin_browser with {} for the home page, {section: "model"} for Settings > Model, {section: "notebook"} for Settings > Runtimes, or both projectId and sessionId for a validated Project Session. The result has status host_open_required, url and expiresAt. Pass the short-lived, single-use url directly to the native opener. Do not print or prefetch it. Confirm actual navigation using the host's browser state when available. A queued result alone means the open is pending. Request a fresh link only if the queued link expires and the host is ready to open it.
 
 For an explicit system-browser request or an ordinary request when the host lacks a built-in opener, use open_setup for the home page or settings and open_session for a Session. Keep a Provider sign-in on the existing open_setup flow and pass the handoffId when supplied. If the user explicitly requests a built-in browser and it is unavailable, report that outcome. If a built-in opening attempt fails, report the failure. For an ordinary request, you may then offer the system browser as a separate action.
 
@@ -2001,7 +2003,7 @@ const definitions = [
   localCapability(
     'start_service',
     'setup',
-    'Explicitly start or reuse the selected local Profile service. Call only after the user requests startup; status checks never start the backend.',
+    'Explicitly start or reuse the selected local Profile service without opening a browser. Call only after the user requests startup. For interactive startup in Codex Desktop, follow the Agent guide to open the running Profile in the built-in browser when available. Status checks never start the backend.',
     z.strictObject({}),
     { ...setupWrite, openWorldHint: false },
     (_args, context) =>

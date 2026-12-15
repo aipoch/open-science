@@ -1587,10 +1587,15 @@ unconfirmed. Check active work separately before relaying a stop request.
 
 ### Open in a built-in browser
 
-When the user asks to open Open-Science, check whether the current host exposes a native browser
-opener that can reach the local service. In Codex, use `open_in_codex` when it is available. Check
-Core's `get_service_status` for the intended Profile. If stopped, call `start_service` only when the
-user authorizes startup and verify that the service is running.
+In Codex Desktop, a request to start Open-Science opens its built-in browser when `open_in_codex`
+is available to the current chat. Honor an explicit browser choice. For a service-only request,
+start the service and leave the browser closed.
+
+For an interactive startup or a request to open Open-Science, check whether the current host
+provides a native browser opener that can reach the local service. Check Core's `get_service_status`
+for the intended Profile. If stopped, call `start_service` only when the user authorizes startup.
+It starts the backend without opening a browser. Verify that the service is running before
+requesting a browser link.
 
 Call Core MCP's `open_in_builtin_browser` with one of these destinations:
 
@@ -1604,9 +1609,9 @@ Call Core MCP's `open_in_builtin_browser` with one of these destinations:
 The tool returns `{status: "host_open_required", url, expiresAt}`. Pass `url` directly to the host
 opener without printing or prefetching it. In Codex, call
 `open_in_codex({ placement: "right", target: { type: "browser", url } })`.
-The result means the short-lived, single-use link is ready. Use the host opener's result to report
-whether the page opened or is still queued. Request a fresh link if the queued link expires and
-the host is ready to open it.
+The MCP result means the short-lived, single-use link is ready. Confirm actual navigation using
+the host's browser state when available. A `queued` receipt alone means the open is pending.
+Request a fresh link only if the queued link expires and the host is ready to open it.
 
 Use `open_setup` for the home page or settings and `open_session` for a Session when the user asks
 for the system browser. Use the same fallback for an ordinary request when the host lacks a

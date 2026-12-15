@@ -226,9 +226,11 @@ for a separate installation, where you configure your own model provider.
 
 When asked to open Open-Science, an agent with a built-in browser can use Core's
 `open_in_builtin_browser` to get a short-lived, single-use link for the home page, settings, or a
-Session. The host opens the link using its own browser tool, such as Codex's `open_in_codex` when
-available. See [Open in a built-in browser](packages/open-science/CLI.md#open-in-a-built-in-browser)
-for supported destinations and system-browser options.
+Session. In Codex Desktop, an interactive startup uses `start_service` for a stopped Profile and
+opens it in the built-in browser with `open_in_codex` when available. A service-only startup leaves
+the browser closed. See
+[Open in a built-in browser](packages/open-science/CLI.md#open-in-a-built-in-browser) for supported
+destinations and system-browser options.
 
 ### Open a .science package with an agent
 

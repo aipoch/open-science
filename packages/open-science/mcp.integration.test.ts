@@ -4375,6 +4375,12 @@ it('discovers the same local guide and capability schemas without a running serv
   const fallback = await client.callTool({ name: 'get_agent_guide' })
   expect(contents[0]).toHaveProperty('text', fallback.structuredContent?.result)
   expect(fallback.structuredContent?.result).toMatch(/same machine/)
+  expect(fallback.structuredContent?.result).toContain(
+    'When the user asks to start Open-Science in Codex Desktop, use its built-in browser'
+  )
+  expect(fallback.structuredContent?.result).toContain(
+    'A request to start only the service or keep the browser closed ends once the service is verified running.'
+  )
   const { stdout: cliGuide } = await runCli([
     'tools',
     'call',
