@@ -39,10 +39,18 @@ type RenderResult = {
 
 const ASPIRIN_SMILES = 'CC(=O)Oc1ccccc1C(=O)O'
 
+// Uneven oxygen spacing makes this long chain faster to canonicalize.
+// Leave the first six atoms as carbons for the extra bonds in the ring tests.
+function chainSmiles(atoms: number): string {
+  let chain = ''
+  for (let length = 8; chain.length < atoms; length++) chain += 'C'.repeat(length) + 'O'
+  return chain.slice(0, atoms)
+}
+
 // Supply simple non-overlapping coordinates for the large V3000 input fixtures.
-function carbonChain(atoms: number): Molecule {
-  const molecule = Molecule.fromSmiles('C'.repeat(atoms), { noCoordinates: true })
-  for (let i = 0; i < atoms; i++) {
+function chainWithCoordinates(smiles: string): Molecule {
+  const molecule = Molecule.fromSmiles(smiles, { noCoordinates: true })
+  for (let i = 0; i < molecule.getAllAtoms(); i++) {
     molecule.setAtomX(i, i)
     molecule.setAtomY(i, i % 2)
   }
@@ -73,8 +81,10 @@ describe('molecule/render_molecule', () => {
   it.each([999, 1000])(
     'round-trips a %i-atom structure from SMILES and V3000 input',
     async (atoms) => {
-      const smiles = 'C'.repeat(atoms)
-      const source = carbonChain(atoms)
+      const smiles = chainSmiles(atoms)
+      const source = chainWithCoordinates(smiles)
+      const expectedSmiles = source.toSmiles()
+      const expectedFormula = source.getMolecularFormula().formula
       for (const args of [{ smiles }, { molfile: source.toMolfileV3() }]) {
         const out = (await renderMolecule.run!(ctx, args)) as RenderResult
         expect(out.valid).toBe(true)
@@ -82,9 +92,9 @@ describe('molecule/render_molecule', () => {
         const restored = Molecule.fromMolfile(out.molfile!)
         expect(restored.getAllAtoms()).toBe(atoms)
         expect(restored.getAllBonds()).toBe(atoms - 1)
-        expect(restored.toSmiles()).toBe(source.toSmiles())
+        expect(restored.toSmiles()).toBe(expectedSmiles)
         expect(out.heavy_atom_count).toBe(atoms)
-        expect(out.formula).toBe(source.getMolecularFormula().formula)
+        expect(out.formula).toBe(expectedFormula)
       }
     },
     // Each case round-trips both inputs; OpenChemLib is slower under CI's V8 coverage.
@@ -92,7 +102,7 @@ describe('molecule/render_molecule', () => {
   )
 
   it.each([999, 1000])('round-trips a structure with 999 atoms and %i bonds', async (bonds) => {
-    const source = carbonChain(999)
+    const source = chainWithCoordinates(chainSmiles(999))
     source.addBond(0, 2)
     if (bonds === 1000) source.addBond(3, 5)
     expect(source.getAllAtoms()).toBe(999)
