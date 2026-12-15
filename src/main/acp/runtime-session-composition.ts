@@ -274,6 +274,7 @@ const composeAcpRuntimeSessionOwners = (options: AcpRuntimeOptions, base: AcpRun
   const permissionContext = new AcpPermissionContext({
     emitPermissionRequest: (request) => publication.publishPermissionRequest(request),
     routing: {
+      openCodeReadGateway: () => options.mcpHttpHost?.openCodeReadGateway,
       resolveAppSessionId: (sessionId) => sessionRegistry.resolveAppSessionId(sessionId),
       sessionSnapshot: (sessionId) => {
         const snapshot = sessionRegistry.lookup(sessionId)?.aggregate.snapshot()
@@ -327,6 +328,7 @@ const composeAcpRuntimeSessionOwners = (options: AcpRuntimeOptions, base: AcpRun
     },
     conversationGrants: options.permissionGrantStore,
     permissionGrantRegistry: options.permissionGrantRegistry,
+    permissionProfileCeiling: options.permissionProfileCeiling,
     permissionGrantContext: options.permissionGrantContext,
     permissionWaitHooks: {
       persist: (candidate) => permissionWaitOwner.persist(candidate),

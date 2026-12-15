@@ -1,4 +1,5 @@
 import type { RequestPermissionRequest, ToolKind } from '@agentclientprotocol/sdk'
+import { join, resolve } from 'node:path'
 import { describe, expect, it } from 'vitest'
 import { modelFacingAppMcpToolName } from '../agent-framework/app-mcp-names'
 
@@ -41,6 +42,78 @@ const createPermissionRequest = (
 })
 
 describe('permission policy', () => {
+  describe('CodeBuddy Auto file requests', () => {
+    const cwd = resolve('workspace')
+    const policy = {
+      frameworkId: 'codebuddy',
+      profile: 'auto',
+      autoReviewStrategy: 'conservative',
+      cwd
+    } as const
+    const file = join(cwd, 'nested', 'file.txt')
+    const requestFor = (tool: string, input: unknown): RequestPermissionRequest => ({
+      ...createPermissionRequest('other'),
+      toolCall: { toolCallId: 'file-1', _meta: { 'codebuddy.ai/toolName': tool }, rawInput: input }
+    })
+    it.each([
+      ['Write', { file_path: file, content: 'test' }],
+      ['Edit', { file_path: file, old_string: 'old', new_string: 'new', replace_all: false }]
+    ] as const)('allows a scoped %s once from the adapter metadata', (name, input) => {
+      const req = requestFor(name, input)
+      expect(resolveAutomaticPermission(req, policy)).toBe('allow')
+      expect(resolveAutomaticPermission(req, { ...policy, profile: 'ask' })).toBeUndefined()
+      expect(
+        resolveAutomaticPermission(req, { ...policy, frameworkId: 'claude-code' })
+      ).toBeUndefined()
+      expect(resolveAutomaticPermission(req, { ...policy, cwd: undefined })).toBeUndefined()
+    })
+    it.each([
+      ['Write', { file_path: 'relative.txt', content: 'x' }],
+      ['Write', { file_path: cwd, content: 'x' }],
+      ['Write', { file_path: join(cwd, '..', 'other.txt'), content: 'x' }],
+      ['Write', { file_path: file, content: 'x', command: 'other' }],
+      ['Write', { file_path: file }],
+      ['Edit', { file_path: file, old_string: 'x' }],
+      ['Edit', { file_path: file, old_string: 'x', new_string: 'y', replace_all: 'true' }],
+      ['Write', null],
+      ['Bash', { file_path: file, content: 'x' }]
+    ] as const)('requires review for ambiguous %s input %j', (name, input) => {
+      expect(resolveAutomaticPermission(requestFor(name, input), policy)).toBeUndefined()
+    })
+    it('does not infer a file edit from a title, MCP identity or conflicting tool data', () => {
+      const req = requestFor('Write', { file_path: file, content: 'x' })
+      const outside = join(cwd, '..', 'other.txt')
+      const conflicts: Partial<RequestPermissionRequest['toolCall']>[] = [
+        { title: 'Write', _meta: {} },
+        { title: 'mcp__external__Write' },
+        { _meta: { ...req.toolCall._meta, toolName: 'Bash' } },
+        { _meta: { ...req.toolCall._meta, toolName: 'Write', tool_name: 'Bash' } },
+        { kind: 'execute' },
+        { kind: 'think' },
+        { kind: 'edit', locations: [{ path: join(cwd, 'other.txt') }] },
+        {
+          kind: 'edit',
+          locations: [{ path: file }],
+          rawInput: { file_path: outside, content: 'x' }
+        }
+      ]
+      for (const patch of conflicts) {
+        expect(
+          resolveAutomaticPermission({ ...req, toolCall: { ...req.toolCall, ...patch } }, policy),
+          JSON.stringify(patch)
+        ).toBeUndefined()
+      }
+      expect(
+        resolveAutomaticPermission(withTrustedMcpToolIdentity(req, 'external/Write'), policy)
+      ).toBeUndefined()
+      expect(
+        resolveAutomaticPermission(
+          { ...req, options: [{ optionId: 'always', kind: 'allow_always', name: 'Always' }] },
+          policy
+        )
+      ).toBeUndefined()
+    })
+  })
   it.each(['claude-code', 'opencode', 'codex', 'codebuddy', 'pi', 'open-science-agent'] as const)(
     'allows mounted image tools in Auto and prompts in Ask on %s',
     (frameworkId) => {

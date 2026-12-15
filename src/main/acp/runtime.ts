@@ -1,6 +1,7 @@
 import { usesUploadReferences } from '../../shared/uploads'
 import { assertTaskRunTracingReady } from './task-run-tracing'
 import type { NetworkApprovalRecordStatus } from '../../shared/sandbox-network-approval'
+import type { PermissionProfileId } from '../../shared/permission-profiles'
 import { withTaskPromptOwner } from '../../shared/task-continuation'
 import {
   registerResourceObservation,
@@ -1327,6 +1328,10 @@ class AcpRuntime {
     return this.withOperationLease(() => this.contextCompactionWorkflow.compact(request))
   }
 
+  permissionProfileForApproval(sessionId: string): PermissionProfileId | undefined {
+    return this.permissionContext.permissionProfileForApproval(sessionId)
+  }
+
   hasFullAccess(sessionId: string): boolean {
     return this.permissionContext.hasFullAccess(sessionId)
   }
@@ -1426,8 +1431,7 @@ class AcpRuntime {
     if (request.profile === 'ask') {
       this.options.web?.cancelSession?.(request.sessionId)
     }
-    // Make the requested posture authoritative before the provider mode request can yield. A
-    // downgrade from Full must affect broker decisions immediately, even while setMode is in flight.
+    // Restrict new decisions before setMode yields. Only a confirmed mode may expand access.
     this.permissionContext.beginPermissionProfileTransition(
       request.sessionId,
       requestedPermissionProfile,

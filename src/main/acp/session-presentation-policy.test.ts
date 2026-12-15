@@ -438,6 +438,7 @@ describe('ACP Session presentation policy', () => {
               tools: { type: 'preset', preset: 'claude_code' },
               plugins: [{ type: 'local', path: '/app/claude' }],
               settingSources: ['user'],
+              permissionMode: 'default',
               disallowedTools: [
                 'Agent',
                 'Task',

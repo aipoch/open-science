@@ -1,6 +1,6 @@
 /* eslint-disable @typescript-eslint/explicit-function-return-type */
 import { createHash } from 'node:crypto'
-import { mkdtemp, rm } from 'node:fs/promises'
+import { mkdir, mkdtemp, realpath, rm, symlink, unlink, writeFile } from 'node:fs/promises'
 import { createServer } from 'node:http'
 import type { AddressInfo } from 'node:net'
 import { join } from 'node:path'
@@ -120,6 +120,70 @@ it('checks each shared Session mount against the plugin catalog without native M
     await host.close()
     api.closeAllConnections()
     await new Promise<void>((ok) => api.close(() => ok()))
+  }
+})
+
+it.each([false, true])('binds native reads to one live turn, dedicated=%s', async (dedicated) => {
+  const host = new AgentMcpHttpHost()
+  const root = await mkdtemp(join(tmpdir(), 'desktop-read-'))
+  try {
+    const cwd = join(root, 'workspace')
+    const other = join(root, 'sibling')
+    await Promise.all([mkdir(cwd), mkdir(other)])
+    await writeFile(join(cwd, 'local'), 'local')
+    await writeFile(join(other, 'external'), 'external')
+    await symlink(other, join(cwd, 'link'), 'junction')
+    const backend = await host.enableDesktopTools(
+      {
+        framework: createOpencodeFramework(),
+        executablePath: 'fixture',
+        env: { OPENCODE_CONFIG_CONTENT: '{"permission":{"read":"allow","bash":"deny"}}' },
+        opencodeDesktopPlugin: join(root, 'desktop.mjs'),
+        opencodeUsageApi: { baseUrl: 'http://localhost', authorization: 'fixture' }
+      },
+      dedicated
+    )
+    expect(JSON.parse(backend.env.OPENCODE_CONFIG_CONTENT).permission).toEqual({
+      read: 'ask',
+      bash: 'deny'
+    })
+    const gateway = host.openCodeReadGateway!
+    expect(Boolean(host.desktopTools)).toBe(!dedicated)
+    expect(Boolean(host.openCodeNotebookRoute)).toBe(!dedicated)
+    const abort = new AbortController()
+    gateway.bind('A', [], abort.signal)
+    gateway.bind('B', [], new AbortController().signal)
+    const prepare = async (sessionID: string, filePath: string, callID = 'same') =>
+      (
+        await fetch(gateway.endpoint + '/prepare', {
+          method: 'POST',
+          headers: { authorization: 'Bearer ' + gateway.token, 'content-type': 'application/json' },
+          body: JSON.stringify({ tool: 'read', sessionID, callID, filePath })
+        })
+      ).status
+    expect(await prepare('unknown', 'local')).toBe(403)
+    expect(await prepare('A', 'local')).toBe(204)
+    expect(await prepare('B', join('link', 'external'))).toBe(204)
+    expect(await gateway.takeRead('A', 'same', cwd)).toMatchObject({ local: true })
+    expect(await gateway.takeRead('A', 'same', cwd)).toBeUndefined()
+    expect(await prepare('A', 'local')).toBe(403)
+    const read = await gateway.takeRead('B', 'same', cwd)
+    expect(read).toMatchObject({ local: false, path: await realpath(join(other, 'external')) })
+    expect(await read?.isCurrent()).toBe(true)
+    await unlink(join(cwd, 'link'))
+    await symlink(cwd, join(cwd, 'link'), 'junction')
+    await writeFile(join(cwd, 'external'), 'replacement')
+    expect(await read?.isCurrent()).toBe(false)
+    expect(await prepare('B', 'local', 'pending')).toBe(204)
+    const pending = await gateway.takeRead('B', 'pending', cwd)
+    gateway.bind('B', [], new AbortController().signal)
+    expect(await pending?.isCurrent()).toBe(false)
+    expect(await prepare('A', 'local', 'later')).toBe(204)
+    abort.abort()
+    expect(await gateway.takeRead('A', 'later', cwd)).toBeUndefined()
+  } finally {
+    await host.close()
+    await rm(root, { recursive: true, force: true })
   }
 })
 

@@ -15,6 +15,7 @@ import {
   createCodexAuthEnvironment,
   ensureCodexAuthHome,
   importCodexAuthentication,
+  prepareCodexRuntimeHomeAuthentication,
   inspectAppOwnedCodexAuthentication,
   publishCodexSubscription,
   projectSafeCodexProviderRoute,
@@ -37,7 +38,13 @@ const session = (overrides: Partial<CodexAuthSession> = {}): CodexAuthSession =>
 })
 
 const autoTransportConfig = (prefix: string[] = []): string =>
-  [...prefix, 'cli_auth_credentials_store = "file"', ''].join('\n')
+  [
+    ...prefix,
+    'features.plugins = false',
+    'features.remote_plugin = false',
+    'cli_auth_credentials_store = "file"',
+    ''
+  ].join('\n')
 
 const storedChatGptAuth = JSON.stringify({
   auth_mode: 'chatgpt',
@@ -209,13 +216,71 @@ describe('resolveEffectiveCodexSubscriptionTransport', () => {
 })
 
 describe('ensureCodexAuthHome', () => {
+  it.each([
+    ['features."plugins" = true', 'features.remote_plugin = false'],
+    ['["features"]\nremote_plugin = true', 'plugins = false'],
+    ['features = { plugins = true }', undefined]
+  ])('preserves explicit feature preferences in %s', async (settings, missing) => {
+    const root = await mkdtemp(join(tmpdir(), 'codex-feature-defaults-'))
+    const home = codexSubscriptionStorageDir(root)
+    const path = join(home, 'config.toml')
+    try {
+      await mkdir(home, { recursive: true })
+      await writeFile(path, settings + '\n[other]\nplugins = true\n')
+      await ensureCodexAuthHome('isolated', root)
+      const config = await readFile(path, 'utf8')
+      for (const line of settings.split('\n')) expect(config).toContain(line)
+      expect(config).toContain('[other]\nplugins = true\n')
+      expect(config.split('\n').filter((line) => line.endsWith(' = false'))).toEqual(
+        missing ? [missing] : []
+      )
+      await ensureCodexAuthHome('isolated', root)
+      expect(await readFile(path, 'utf8')).toBe(config)
+    } finally {
+      await rm(root, { recursive: true, force: true })
+    }
+  })
+
+  it.each(['auto', 'https', 'websocket'] as const)(
+    'keeps subscription startup flags stable across concurrent %s syncs',
+    async (transport) => {
+      const root = await mkdtemp(join(tmpdir(), 'codex-startup-sync-'))
+      const home = codexSubscriptionStorageDir(root)
+      const path = join(home, 'config.toml')
+      try {
+        await Promise.all(
+          Array.from({ length: 6 }, () => ensureCodexAuthHome('isolated', root, transport))
+        )
+        const first = await readFile(path, 'utf8')
+        expect(first).toContain('features.plugins = false\nfeatures.remote_plugin = false\n')
+        expect(first).toContain('cli_auth_credentials_store = "file"')
+        await ensureCodexAuthHome('isolated', root, transport)
+        expect(await readFile(path, 'utf8')).toBe(first)
+        await writeFile(join(home, 'auth.json'), storedChatGptAuth)
+        const runtimeHome = join(root, 'runtime')
+        await prepareCodexRuntimeHomeAuthentication({
+          sourceHome: home,
+          runtimeHome,
+          useSubscriptionAuthentication: true,
+          subscriptionTransport: transport
+        })
+        const runtime = await readFile(join(runtimeHome, 'config.toml'), 'utf8')
+        expect(runtime).toContain('features.plugins = false\nfeatures.remote_plugin = false\n')
+        expect(runtime).toContain('cli_auth_credentials_store = "file"')
+        expect(await readFile(join(home, 'auth.json'), 'utf8')).toBe(storedChatGptAuth)
+      } finally {
+        await rm(root, { recursive: true, force: true })
+      }
+    }
+  )
+
   it('projects Auto, HTTPS, and WebSocket as distinct public profile configurations', async () => {
     const root = await mkdtemp(join(tmpdir(), 'codex-auth-transports-'))
     const configPath = join(codexSubscriptionStorageDir(root), 'config.toml')
     try {
       await ensureCodexAuthHome('isolated', root, 'auto')
       expect(await readFile(configPath, 'utf8')).toBe(
-        'cli_auth_credentials_store = "file"\nthread_unload_delay_secs = 0\n'
+        'features.plugins = false\nfeatures.remote_plugin = false\ncli_auth_credentials_store = "file"\nthread_unload_delay_secs = 0\n'
       )
 
       await ensureCodexAuthHome('isolated', root, 'https')
@@ -231,7 +296,7 @@ describe('ensureCodexAuthHome', () => {
 
       await ensureCodexAuthHome('isolated', root, 'auto')
       expect(await readFile(configPath, 'utf8')).toBe(
-        'cli_auth_credentials_store = "file"\nthread_unload_delay_secs = 0\n'
+        'features.plugins = false\nfeatures.remote_plugin = false\ncli_auth_credentials_store = "file"\nthread_unload_delay_secs = 0\n'
       )
     } finally {
       await rm(root, { recursive: true, force: true })
@@ -240,7 +305,8 @@ describe('ensureCodexAuthHome', () => {
 
   it('creates the same app-owned home with file-only credentials and Auto transport for both auth modes', async () => {
     const root = await mkdtemp(join(tmpdir(), 'codex-auth-home-'))
-    const expectedConfig = 'cli_auth_credentials_store = "file"\nthread_unload_delay_secs = 0\n'
+    const expectedConfig =
+      'features.plugins = false\nfeatures.remote_plugin = false\ncli_auth_credentials_store = "file"\nthread_unload_delay_secs = 0\n'
     try {
       await ensureCodexAuthHome('shared', root)
       expect(existsSync(codexSubscriptionStorageDir(root))).toBe(true)
@@ -403,6 +469,7 @@ describe('importCodexAuthentication', () => {
       await writeFile(
         join(source, 'config.toml'),
         [
+          'features.plugins = true',
           'model_provider = "subscription-route"',
           '[model_providers.subscription-route]',
           'base_url = "http://127.0.0.1:1087/v1"',
@@ -412,10 +479,14 @@ describe('importCodexAuthentication', () => {
         ].join('\n')
       )
 
+      const sourceConfig = await readFile(join(source, 'config.toml'), 'utf8')
       await importCodexAuthentication(source, destination)
       await ensureCodexAuthHome('shared', root, 'websocket')
+      expect(await readFile(join(source, 'config.toml'), 'utf8')).toBe(sourceConfig)
 
       const configToml = await readFile(join(destination, 'config.toml'), 'utf8')
+      expect(configToml).not.toContain('features.plugins = true')
+      expect(configToml.match(/^features\.(?:plugins|remote_plugin) = false$/gm)).toHaveLength(2)
       expect(configToml).toContain('model_provider = "subscription-route"')
       expect(configToml).toContain('base_url = "http://127.0.0.1:1087/v1"')
       expect(configToml).not.toContain('open-science-chatgpt-websocket')
@@ -569,6 +640,8 @@ describe('importCodexAuthentication', () => {
       expect(await readFile(join(destination, 'config.toml'), 'utf8')).toBe(
         [
           'model = "app-default"',
+          'features.plugins = false',
+          'features.remote_plugin = false',
           'cli_auth_credentials_store = "file"',
           '# Open-Science: begin imported Codex route selection',
           'model_provider = "subscription-route"',

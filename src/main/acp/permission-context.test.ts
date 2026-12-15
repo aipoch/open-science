@@ -9,7 +9,8 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
 import { sanitizeSessionPermissionRuntimeContext } from '../../shared/session-persistence'
-import { opencodeFramework } from '../agent-framework'
+import { claudeCodeFramework, opencodeFramework } from '../agent-framework'
+import { resolvePermissionProfileApplication } from './permission-profile-controller'
 import { createLogger, flushLogs, initLogger } from '@aipoch/diagnostics/node'
 import {
   AcpPermissionContext,
@@ -367,6 +368,111 @@ describe('ACP permission context', () => {
       vi.useRealTimers()
     }
   })
+
+  it.each(['ask', 'auto', 'full'] as const)(
+    'admits only verified OpenCode workspace reads once under %s',
+    async (selectedProfile) => {
+      const emit = vi.fn()
+      const isCurrent = vi.fn(async () => true)
+      const takeRead = vi.fn(
+        async (): Promise<import('./opencode-desktop-tools').OpenCodeRead | undefined> => ({
+          path: '/workspace/file',
+          local: true,
+          isCurrent
+        })
+      )
+      const context = new AcpPermissionContext({
+        emitPermissionRequest: emit,
+        routing: permissionRouting({
+          openCodeReadGateway: () => ({ takeRead }),
+          resolveAppSessionId: () => 'app',
+          capturePrompt: () => ({ sequence: 1, isCancellationAccepted: () => false }),
+          currentInteractionSequence: () => 1,
+          sessionSnapshot: () => ({
+            cwd: '/workspace',
+            frameworkId: 'opencode',
+            permissionProfile: { selectedProfile }
+          })
+        })
+      })
+      try {
+        const request = permissionRequest('native', 'call', { kind: 'read', title: 'read' })
+        request.options.unshift({ optionId: 'always', name: 'Allow always', kind: 'allow_always' })
+        expect(await context.handleProviderRequest(request)).toEqual({
+          outcome: { outcome: 'selected', optionId: 'allow-once' }
+        })
+        expect(takeRead).toHaveBeenCalledWith('native', 'call', '/workspace')
+        isCurrent.mockResolvedValue(false)
+        expect(await context.handleProviderRequest(request)).toEqual({
+          outcome: { outcome: 'cancelled' }
+        })
+        takeRead.mockReset().mockImplementation(async () => undefined)
+        expect(await context.handleProviderRequest(request)).toEqual({
+          outcome: { outcome: 'cancelled' }
+        })
+        expect(emit).not.toHaveBeenCalled()
+      } finally {
+        context.dispose()
+      }
+    }
+  )
+
+  it.each(['ask', 'auto'] as const)(
+    'uses the canonical external read target for %s even if ACP reports a local path',
+    async (selectedProfile) => {
+      const context = new AcpPermissionContext({
+        emitPermissionRequest: vi.fn(),
+        routing: permissionRouting({
+          openCodeReadGateway: () => ({
+            takeRead: async () => ({
+              path: '/outside/data',
+              local: false,
+              isCurrent: async () => true
+            })
+          }),
+          resolveAppSessionId: () => 'app',
+          capturePrompt: () => ({ sequence: 1, isCancellationAccepted: () => false }),
+          currentInteractionSequence: () => 1,
+          sessionSnapshot: () => ({
+            cwd: '/workspace',
+            frameworkId: 'opencode',
+            permissionProfile: { selectedProfile, autoReviewStrategy: 'conservative' }
+          })
+        })
+      })
+      try {
+        const request = permissionRequest('native', 'read-1', {
+          kind: 'read',
+          title: 'read',
+          rawInput: { filePath: '/workspace/local' },
+          locations: [{ path: '/workspace/local' }]
+        })
+        request.options.unshift({ optionId: 'always', name: 'Allow always', kind: 'allow_always' })
+        const result = context.handleProviderRequest(request)
+        await vi.waitFor(() => expect(context.getPendingRequests()).toHaveLength(1))
+        const pending = context.getPendingRequests()[0]
+        expect(pending).toMatchObject({
+          sessionId: 'app',
+          rawInput: { filePath: '/outside/data' }
+        })
+        expect(pending.toolLocations).toEqual([{ path: '/outside/data' }])
+        // The broker can remember a Session decision, but OpenCode never gets a persistent grant.
+        expect(pending.options.map(({ optionId }) => optionId)).not.toContain('always')
+        expect(pending.options.map(({ scope, kind }) => scope ?? kind)).toEqual([
+          'once',
+          'reject_once',
+          'session'
+        ])
+        await context.respondToPermission(
+          { requestId: pending.requestId, optionId: 'reject-once' },
+          HUMAN_PERMISSION_ACTION_ORIGIN
+        )
+        expect(await result).toEqual({ outcome: { outcome: 'selected', optionId: 'reject-once' } })
+      } finally {
+        context.dispose()
+      }
+    }
+  )
 
   it('retains an already observed OpenCode binding identity when only permission has arguments', async () => {
     const context = new AcpPermissionContext({
@@ -1632,6 +1738,72 @@ describe('ACP permission context', () => {
     )
   })
 
+  it.each([false, true])(
+    'requires native bypass for Notebook authorization after a rollback (native=%s)',
+    (native) => {
+      const authorized = vi.fn()
+      const full = {
+        selectedProfile: 'full' as const,
+        effectiveProfile: 'full' as const,
+        currentModeId: native ? 'bypassPermissions' : 'default',
+        availableModeIds: ['default', 'bypassPermissions'],
+        fullAccessAvailable: true
+      }
+      const context = new AcpPermissionContext({
+        emitPermissionRequest: vi.fn(),
+        routing: permissionRouting({
+          currentFramework: () =>
+            native
+              ? {
+                  ...claudeCodeFramework,
+                  mapPermissionProfile: resolvePermissionProfileApplication
+                }
+              : claudeCodeFramework,
+          sessionSnapshot: () => ({
+            cwd: '/workspace',
+            frameworkId: 'claude-code',
+            permissionProfile: full
+          }),
+          capturePrompt: () => ({
+            sequence: 1,
+            promptMessageId: 'prompt-1',
+            isCancellationAccepted: () => false
+          })
+        }),
+        onNotebookExecutionAuthorized: authorized
+      })
+      const observe = (toolCallId: string): void =>
+        context.observeProviderUpdate({
+          sessionId: 'session-1',
+          update: {
+            sessionUpdate: 'tool_call',
+            toolCallId,
+            title: 'mcp__open-science-notebook__notebook_execute',
+            kind: 'execute',
+            status: 'pending',
+            rawInput: { language: 'python', code: 'print(1)' }
+          }
+        })
+      context.setLivePermissionProfile('session-1', full)
+      context.beginPermissionProfileTransition(
+        'session-1',
+        { ...full, selectedProfile: 'ask', effectiveProfile: 'ask', currentModeId: 'default' },
+        () => true
+      )
+      observe('during')
+      expect(authorized).not.toHaveBeenCalled()
+      context.setLivePermissionProfile('session-1', full)
+      observe('after-rollback')
+      if (!native) {
+        expect(authorized).not.toHaveBeenCalled()
+        return
+      }
+      expect(authorized).toHaveBeenCalledExactlyOnceWith(
+        expect.objectContaining({ toolCallId: 'after-rollback' })
+      )
+    }
+  )
+
   it('authorizes a native Claude Notebook call once when executable input arrives late', () => {
     const onNotebookExecutionAuthorized = vi.fn()
     const context = new AcpPermissionContext({
@@ -1762,6 +1934,89 @@ describe('ACP permission context', () => {
     await expect(pending).resolves.toEqual({
       outcome: { outcome: 'selected', optionId: 'allow-once' }
     } satisfies RequestPermissionResponse)
+  })
+
+  it.each([
+    ['notebook_execute', 'python'],
+    ['repl_execute', 'javascript'],
+    ['bash_execute', 'bash']
+  ])(
+    'waits for delayed managed OpenCode %s arguments without trusting a sibling',
+    async (tool, language) => {
+      vi.useFakeTimers()
+      const onOpenCodeWaitTimeout = vi.fn()
+      const context = new AcpPermissionContext({
+        emitPermissionRequest: vi.fn(),
+        routing: permissionRouting({ openCodeReadGateway: () => ({ takeRead: vi.fn() }) }),
+        onOpenCodeWaitTimeout
+      })
+      try {
+        const title = 'open_science_notebook_' + tool
+        const pending = context.restoreToolCall(permissionRequest('A', 'call', { title }), {
+          sessionId: 'A',
+          framework: 'opencode',
+          mcpServerNames: NOTEBOOK_SERVERS,
+          isCancelled: () => false
+        })
+        const notify = (sessionId: string): void =>
+          observe(
+            context,
+            {
+              sessionId,
+              update: {
+                sessionUpdate: 'tool_call',
+                toolCallId: 'call',
+                title,
+                kind: 'other',
+                status: 'in_progress',
+                rawInput: { code: sessionId }
+              }
+            },
+            'opencode'
+          )
+        notify('B')
+        await vi.advanceTimersByTimeAsync(2_200)
+        expect(context.snapshot().sessions.A?.pendingWaiters).toBe(1)
+        notify('A')
+        const restored = await pending
+        expect(trustedMcpToolIdentity(restored!)).toBe('open-science-notebook/' + tool)
+        expect(restored?.toolCall.rawInput).toEqual({ code: 'A', language })
+        expect(onOpenCodeWaitTimeout).not.toHaveBeenCalled()
+      } finally {
+        context.dispose()
+        vi.useRealTimers()
+      }
+    }
+  )
+
+  it('bounds a missing managed Notebook observation without granting identity', async () => {
+    vi.useFakeTimers()
+    const onOpenCodeWaitTimeout = vi.fn()
+    const context = new AcpPermissionContext({
+      emitPermissionRequest: vi.fn(),
+      routing: permissionRouting({ openCodeReadGateway: () => ({ takeRead: vi.fn() }) }),
+      onOpenCodeWaitTimeout
+    })
+    try {
+      const request = permissionRequest('A', 'call')
+      const pending = context.restoreToolCall(request, {
+        sessionId: 'A',
+        framework: 'opencode',
+        mcpServerNames: NOTEBOOK_SERVERS,
+        isCancelled: () => false
+      })
+      await vi.advanceTimersByTimeAsync(5_000)
+      expect(trustedMcpToolIdentity((await pending)!)).toBeUndefined()
+      expect(onOpenCodeWaitTimeout).toHaveBeenCalledWith({
+        sessionId: 'A',
+        toolCallId: 'call',
+        waitMs: 5_000
+      })
+      expect(context.snapshot().sessions.A?.pendingWaiters ?? 0).toBe(0)
+    } finally {
+      context.dispose()
+      vi.useRealTimers()
+    }
   })
 
   it('drops waiter and preview residue when OpenCode correlation times out', async () => {
