@@ -19,7 +19,7 @@ import type {
   AcpTurnTokenUsage
 } from './acp-usage-contract'
 import type { ArtifactFile, FileReference } from './artifacts'
-import type { DelegatedQuestionAnswer } from './delegated-work-contract'
+import type { DelegatedQuestionAnswer, DelegatedQuestionDraft } from './delegated-work-contract'
 import type {
   AgentTurnProvenanceContext,
   ElicitationResponse as BaseElicitationResponse,
@@ -87,6 +87,7 @@ export type ElicitationResponse = BaseElicitationResponse & {
     action: 'draft' | 'confirm'
     answers: readonly DelegatedQuestionAnswer[]
     questionIndex?: number
+    expectedDraft?: DelegatedQuestionDraft
   }>
   // Added only when a restored provider session had to adopt fresh context. The bounded transcript
   // and media use the same replay path as ordinary post-reset prompts.

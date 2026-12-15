@@ -1,5 +1,6 @@
 import { createContext, useContext } from 'react'
 
+import { parseApplicationCommandError } from '../../../../../shared/application-command-contract'
 import type { Bookmark, BookmarkTarget } from '../../../../../shared/bookmarks'
 
 type BookmarkPort = Readonly<{
@@ -12,9 +13,16 @@ type BookmarkPort = Readonly<{
   loadError?: string
   retryLoad: () => void
   create: (id: string, target: BookmarkTarget, note: string) => Promise<Bookmark>
-  updateNote: (id: string, note: string) => Promise<Bookmark>
+  updateNote: (id: string, note: string, expectedNote: string) => Promise<Bookmark>
   remove: (id: string) => Promise<boolean>
 }>
+
+export const bookmarkNoteError = (
+  error: unknown
+): 'edit-conflict' | 'bookmark-not-found' | undefined => {
+  const code = parseApplicationCommandError(error)?.code
+  return code === 'edit-conflict' || code === 'bookmark-not-found' ? code : undefined
+}
 
 const unavailableError = (): Error => new Error('Bookmarks require a persisted Session.')
 

@@ -2487,7 +2487,14 @@ const ConversationPanel = ({
 
                 {activeSession && delegatedQuestion ? (
                   <WorkspaceDelegatedQuestionCard
-                    key={delegatedQuestion.requestId}
+                    key={JSON.stringify([
+                      activeSession.projectId,
+                      activeSession.id,
+                      delegatedQuestion.requestId,
+                      delegatedQuestion.sourceFrameId,
+                      delegatedQuestion.sourceMessageBranchId,
+                      delegatedQuestion.rootBranchId
+                    ])}
                     projectId={activeSession.projectId}
                     sessionId={activeSession.id}
                     request={delegatedQuestion}

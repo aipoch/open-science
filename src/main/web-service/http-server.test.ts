@@ -1336,6 +1336,8 @@ describe('startWebHttpServer', () => {
 
     for (const [code, expectedStatus] of [
       ['command-unavailable', 404],
+      ['bookmark-not-found', 404],
+      ['edit-conflict', 409],
       ['session-details-conflict', 409],
       ['session-revision-conflict', 409],
       ['session-package-busy', 409],

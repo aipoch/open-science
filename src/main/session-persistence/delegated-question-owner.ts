@@ -1,3 +1,5 @@
+import { isDeepStrictEqual } from 'node:util'
+import { ApplicationCommandError } from '../../shared/application-command-contract'
 import { resolveActiveConversationMessages } from '../../shared/conversation-graph'
 import type {
   DelegatedWorkAttemptRecord,
@@ -94,10 +96,18 @@ class SessionDelegatedQuestionPersistenceOwner {
           throw new Error('Delegated question is no longer pending.')
         }
         if (
+          graph.frames.find((frame) => frame.id === request.sourceFrameId)?.activeBranchId !==
+            request.sourceMessageBranchId ||
           rootFrame?.activeBranchId !== request.rootBranchId ||
           !rootPath.some((message) => message.id === request.rootOriginMessageId)
         ) {
           throw new Error('Delegated question branch is inactive.')
+        }
+        if (
+          request.draftQuestionIndex !== input.expectedDraft?.draftQuestionIndex ||
+          !isDeepStrictEqual(request.draftAnswers, input.expectedDraft.draftAnswers)
+        ) {
+          throw new ApplicationCommandError('edit-conflict', 'Delegated question draft changed.')
         }
         questions[index] = {
           ...request,
