@@ -643,7 +643,7 @@ async function startCategoryDrag(): Promise<{
   place(2, 192, 88)
   place(3, 236, 44, 32)
   place(4, 280, 44)
-  document.elementFromPoint = (x) => (x >= 10 && x < 410 ? list : null)
+  document.elementFromPoint = (x, y) => (x >= 10 && x < 410 && y >= 40 && y < 360 ? list : null)
   onTestFinished(() => {
     Reflect.deleteProperty(document, 'elementFromPoint')
   })
@@ -662,6 +662,41 @@ async function startCategoryDrag(): Promise<{
     hint: () => document.querySelector('[data-slot="category-drag-preview"]')?.textContent
   }
 }
+
+it('accelerates toward the edge and stops scrolling on retreat, sideways exit and cancellation', async () => {
+  const drag = await startCategoryDrag()
+  const list = drag.button.closest('fieldset')!
+  Object.defineProperties(list, { scrollHeight: { value: 1600 }, clientHeight: { value: 320 } })
+  list.scrollTop = 400
+  vi.useFakeTimers({ toFake: ['performance', 'requestAnimationFrame', 'cancelAnimationFrame'] })
+  onTestFinished(() => {
+    vi.useRealTimers()
+  })
+  const travel = (): number => {
+    const start = list.scrollTop
+    act(() => vi.advanceTimersByTime(160))
+    return list.scrollTop - start
+  }
+
+  await drag.move(90, 320)
+  const slow = travel()
+  expect(slow).toBeGreaterThan(0)
+  await drag.move(90, 358)
+  expect(travel()).toBeGreaterThan(slow)
+  await drag.move(90, 200)
+  expect(travel()).toBe(0)
+  await drag.move(90, 32)
+  expect(travel()).toBeLessThan(0)
+  expect(drag.line()).toBeNull()
+  expect(drag.zones()).toBeNull()
+  await drag.move(420, 42)
+  expect(travel()).toBe(0)
+  await drag.move(90, 42)
+  expect(travel()).toBeLessThan(0)
+  await act(async () => fireEvent.keyDown(window, { key: 'Escape' }))
+  expect(travel()).toBe(0)
+  expect(drag.updates).toHaveLength(0)
+})
 
 it.each([1, 2])(
   'aligns the guide on a shared edge and saves the chosen level %i',

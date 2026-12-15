@@ -17,6 +17,20 @@ import { cn } from '@/lib/utils'
 
 const edgeRadius = 14
 const indent = 32
+const pointerGap = 8
+
+function scrollSpeed(list: HTMLElement, x: number, y: number): number {
+  const box = list.getBoundingClientRect()
+  const band = Math.min(80, box.height / 4)
+  const distance = Math.min(y - box.top, box.bottom - y)
+  if (!band || distance >= band || distance < -40 || x < box.left || x >= box.right) return 0
+  // Tolerate vertical overshoot for scrolling only. Drops still require a hit inside the list.
+  const hitY = Math.min(box.bottom - 1, Math.max(box.top + 1, y))
+  if (!list.contains(list.ownerDocument.elementFromPoint(x, hitY))) return 0
+  const proximity = 1 - Math.max(0, distance) / band
+  const speed = 120 * proximity + 600 * proximity ** 2
+  return y < box.top + band ? -speed : speed
+}
 
 interface Boundary {
   key: string
@@ -247,8 +261,8 @@ function DragPreview({ view }: { view: Preview }): React.JSX.Element {
           className="pointer-events-none fixed flex max-w-[min(22rem,calc(100vw-1rem))] flex-col items-start gap-1 text-xs"
           style={{
             zIndex: layer + 10,
-            left: Math.max(8, Math.min(x + 14, window.innerWidth - 360)),
-            ...(y > 150 ? { bottom: window.innerHeight - y + 28 } : { top: y + 28 })
+            left: Math.max(8, Math.min(x + pointerGap, window.innerWidth - 360)),
+            ...(y > 150 ? { bottom: window.innerHeight - y + pointerGap } : { top: y + pointerGap })
           }}
         >
           <div className="flex max-w-full items-center gap-2 rounded-lg border bg-popover px-2.5 py-1.5 text-popover-foreground shadow-menu">
@@ -305,7 +319,9 @@ export function AttachmentCategoryList({
     const gesture: Gesture = { drag: categoryDrag(draft, source.dataset.attachmentCategoryId!) }
     let x = clientX,
       y = clientY,
-      frame = 0
+      frame = 0,
+      lastTime = 0,
+      remainder = 0
     const controller = new AbortController()
     const { signal } = controller
     function finish(): void {
@@ -315,16 +331,22 @@ export function AttachmentCategoryList({
       cancel.current = null
       setPreview(undefined)
     }
-    function scrollAtEdge(): void {
-      const box = list.getBoundingClientRect()
-      if (!list.contains(list.ownerDocument.elementFromPoint(x, y))) return
-      const delta = Math.max(0, y - box.bottom + 28) - Math.max(0, box.top + 28 - y)
-      if (!delta) return
-      frame = requestAnimationFrame(() => {
+    function scrollAtEdge(now: number): void {
+      frame = 0
+      const speed = scrollSpeed(list, x, y)
+      if (!speed) return
+      // Carry fractional pixels at low speeds and cap long frames to avoid jumps.
+      const elapsed = Math.max(0, Math.min(32, now - lastTime))
+      lastTime = now
+      const delta = remainder + (speed * elapsed) / 1000
+      const step = Math.trunc(delta)
+      remainder = delta - step
+      if (step) {
         const top = list.scrollTop
-        list.scrollTop += Math.sign(delta) * Math.ceil(Math.abs(delta) / 4)
-        if (top !== list.scrollTop) scrollAtEdge()
-      })
+        list.scrollTop += step
+        if (list.scrollTop === top) return
+      }
+      frame = requestAnimationFrame(scrollAtEdge)
     }
     cancel.current = finish
     button.setPointerCapture(pointerId)
@@ -337,9 +359,12 @@ export function AttachmentCategoryList({
         if (!suppressClick.current && Math.hypot(x - clientX, y - clientY) < 5) return
         if (!suppressClick.current) source.dataset.moving = ''
         suppressClick.current = true
-        cancelAnimationFrame(frame)
         setPreview(previewAt(list, draft, gesture, x, y))
-        scrollAtEdge()
+        if (!frame && list.scrollHeight > list.clientHeight) {
+          lastTime = performance.now()
+          remainder = 0
+          frame = requestAnimationFrame(scrollAtEdge)
+        }
       },
       { signal }
     )
@@ -399,7 +424,11 @@ export function AttachmentCategoryList({
       }}
     >
       {children}
-      {preview && <DragPreview view={preview} />}
+      {/* Keep the fieldset's direct children stable when switching drop indicators.
+          Chromium can otherwise recreate its anonymous scroller and lose scrollTop. */}
+      <div className="pointer-events-none absolute inset-0">
+        {preview && <DragPreview view={preview} />}
+      </div>
     </fieldset>
   )
 }

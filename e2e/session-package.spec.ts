@@ -3135,6 +3135,63 @@ async function openResourceExport(app: ElectronApp): Promise<{
   return { page, dialog, archive, projectId, sessionId }
 }
 
+test('scrolls long attachment lists in both directions during a category drag', async ({
+  app
+}, testInfo) => {
+  const { page, dialog } = await openResourceExport(app)
+  await dialog.getByRole('button', { name: 'Attachments', exact: true }).click()
+  const panel = dialog.getByRole('tabpanel', { name: 'Files', exact: true })
+  const path = testInfo.outputPath('Research')
+  await mkdir(join(path, 'Data'), { recursive: true })
+  await Promise.all(
+    Array.from({ length: 24 }, (_, i) =>
+      writeFile(join(path, 'Data', `sample-${i}.csv`), `sample,${i}`)
+    )
+  )
+  await panel.locator('input[webkitdirectory]').setInputFiles(path)
+  await expect(panel.getByTitle('sample-23.csv')).toBeVisible()
+  await panel.getByRole('button', { name: 'New category' }).click()
+  const input = panel.getByRole('textbox', { name: 'Category', exact: true })
+  await input.fill('Reports')
+  await input.press('Enter')
+  const list = panel.locator('fieldset')
+  const scrollTop = (): Promise<number> => list.evaluate((el) => el.scrollTop)
+  await panel.getByRole('button', { name: 'Reports', exact: true }).hover()
+  const box = (await list.boundingBox())!
+  const x = box.x + box.width * 0.75
+  const start = await scrollTop()
+  await page.mouse.down()
+  await page.mouse.move(x, box.y + box.height - 36)
+  await expect.poll(scrollTop, { timeout: 5000 }).toBeGreaterThan(start + 40)
+  await page.mouse.move(x, box.y + box.height + 8)
+  const outside = await scrollTop()
+  await expect.poll(scrollTop).toBeGreaterThan(outside + 80)
+  const center = Math.floor(box.y + box.height / 2)
+  await page.mouse.move(x, center)
+  const preview = page.locator('[data-slot="category-drag-preview"]')
+  const zones = list.locator('[data-slot="category-drop-zones"]')
+  await expect(zones).toBeVisible()
+  const middle = await scrollTop()
+  expect(middle).toBeGreaterThan(outside + 80)
+  const target = (await zones.boundingBox())!
+  expect(target.y).toBeLessThan(center)
+  expect(target.y + target.height).toBeGreaterThan(center)
+  const tip = (await preview.boundingBox())!
+  expect(center - (tip.y + tip.height)).toBeCloseTo(8, 0)
+  if (process.env.OPEN_SCIENCE_E2E_ATTACHMENT_SCREENSHOTS === '1')
+    await page.screenshot({ path: testInfo.outputPath('scroll.png'), scale: 'css' })
+  await page.mouse.move(x, box.y + 36)
+  await expect.poll(scrollTop).toBeLessThan(middle - 40)
+  await page.mouse.move(x, box.y - 8)
+  await expect.poll(scrollTop).toBe(0)
+  await page.keyboard.press('Escape')
+  await page.mouse.up()
+  await expect(preview).toHaveCount(0)
+  await expect(list.locator('[data-category-trigger]').first()).toHaveText('Reports')
+  await dialog.getByRole('button', { name: 'Choose save location…' }).click()
+  await expect(dialog.getByText('Session package exported', { exact: true })).toBeVisible()
+})
+
 test('sorts, nests and flattens attachment categories before export', async ({ app }, testInfo) => {
   const { page, dialog, archive } = await openResourceExport(app)
   await dialog.getByRole('button', { name: 'Attachments', exact: true }).click()
