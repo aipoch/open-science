@@ -1,10 +1,8 @@
 {
   "ownerPaths": [
-    "src/renderer/src/pages/workspace/previews/PackageGuidePreview.tsx",
     "src/renderer/src/pages/workspace/previews/PackageAttachmentArchivePreview.tsx",
     "src/renderer/src/pages/workspace/previews/use-package-attachment-preview.ts",
     "src/renderer/src/pages/workspace/previews/PackageAttachmentArchivePreview.test.tsx",
-    "src/renderer/src/pages/workspace/previews/PackageGuidePreview.test.tsx",
     "src/renderer/src/pages/workspace/previews/PreviewFallback.test.tsx",
     "src/renderer/src/pages/workspace/previews/PreviewFallback.tsx",
     "src/renderer/src/pages/workspace/previews/PreviewFileContent.test.tsx",
@@ -375,7 +373,6 @@
     "owner": [
       "src/renderer/src/pages/workspace/previews/use-video-controls-visibility.test.tsx",
       "src/renderer/src/pages/workspace/previews/PackageAttachmentArchivePreview.test.tsx",
-      "src/renderer/src/pages/workspace/previews/PackageGuidePreview.test.tsx",
       "src/renderer/src/pages/workspace/previews/PreviewFallback.test.tsx",
       "src/renderer/src/pages/workspace/previews/PreviewFileContent.test.tsx",
       "src/renderer/src/pages/workspace/previews/PreviewTextAnnotationSurface.test.tsx",
