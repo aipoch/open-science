@@ -1767,22 +1767,22 @@ describe('Notebook execution code risk', () => {
       'erase'
     ]
     for (const [target, template, wrapper] of consumers)
-      for (const empty of ['[]', '()', '[*[]]+[]'])
-        for (const callback of callbacks)
-          for (const route of ['direct', 'forwarded'])
-            it(`does not invoke empty callback target=${target} input=${empty} callback=${callback} route=${route}`, async () => {
-              const code = (active: boolean): string => {
-                const values = active ? (target.endsWith('starmap') ? '[(1,)]' : '[1]') : empty
-                const args = template.replaceAll('CALLBACK', callback).replaceAll('VALUES', values)
-                const call =
-                  route === 'direct' ? `${target}(${args})` : `operator.call(${target},${args})`
-                return prelude + (wrapper ? `${wrapper}(${call})` : call)
-              }
-              expect(await analyzeNotebookCodeRisk('python', code(false))).toEqual([])
-              expect((await analyzeNotebookCodeRisk('python', code(true))).length).toBeGreaterThan(
-                0
-              )
-            })
+      for (const callback of callbacks)
+        for (const route of ['direct', 'forwarded'])
+          it(`does not invoke empty callback target=${target} template=${template} callback=${callback} route=${route}`, async () => {
+            const code = (values: string): string => {
+              const args = template.replaceAll('CALLBACK', callback).replaceAll('VALUES', values)
+              const call =
+                route === 'direct' ? `${target}(${args})` : `operator.call(${target},${args})`
+              return prelude + (wrapper ? `${wrapper}(${call})` : call)
+            }
+            for (const empty of ['[]', '()', '[*[]]+[]'])
+              expect(await analyzeNotebookCodeRisk('python', code(empty)), empty).toEqual([])
+            const active = target.endsWith('starmap') ? '[(1,)]' : '[1]'
+            expect((await analyzeNotebookCodeRisk('python', code(active))).length).toBeGreaterThan(
+              0
+            )
+          })
     it.each(consumers)(
       'recognizes saved native consumer %s %s',
       async (target, template, wrapper) => {
@@ -2223,26 +2223,32 @@ describe('Notebook execution code risk', () => {
     for (const form of options)
       for (const target of ['open', 'builtins.open', 'io.open', 'opener']) {
         const receiver = `${target}("target.txt",**${form})`
-        for (const method of ['read', 'readline', 'readlines'])
-          for (const route of [
-            'getattr(RECEIVER,"METHOD",os.unlink)',
-            'operator.call(getattr,RECEIVER,"METHOD",lambda:os.unlink("target.txt"))'
-          ])
-            it(`reads a closed native file target=${target} method=${method} route=${route} form=${form}`, async () => {
-              const code = route.replaceAll('RECEIVER', receiver).replaceAll('METHOD', method)
-              expect(await analyzeNotebookCodeRisk('python', prelude + `${code}()`)).toEqual([])
+        for (const route of [
+          'getattr(RECEIVER,"METHOD",os.unlink)',
+          'operator.call(getattr,RECEIVER,"METHOD",lambda:os.unlink("target.txt"))'
+        ])
+          it(`reads a closed native file target=${target} route=${route} form=${form}`, async () => {
+            const lookup = route.replaceAll('RECEIVER', receiver)
+            for (const method of ['read', 'readline', 'readlines']) {
+              const code = lookup.replaceAll('METHOD', method)
+              expect(
+                await analyzeNotebookCodeRisk('python', prelude + `${code}()`),
+                method
+              ).toEqual([])
               expect(
                 await analyzeNotebookCodeRisk(
                   'python',
                   prelude + `saved=${code};opener=str;D=str;saved()`
-                )
+                ),
+                method
               ).toEqual([])
-              const erase = route.replaceAll('RECEIVER', receiver).replaceAll('METHOD', 'missing')
-              const eraseArgs = route.includes('lambda:') ? '' : '"target.txt"'
-              expect(
-                (await analyzeNotebookCodeRisk('python', prelude + `${erase}(${eraseArgs})`)).length
-              ).toBeGreaterThan(0)
-            })
+            }
+            const erase = lookup.replaceAll('METHOD', 'missing')
+            const eraseArgs = route.includes('lambda:') ? '' : '"target.txt"'
+            expect(
+              (await analyzeNotebookCodeRisk('python', prelude + `${erase}(${eraseArgs})`)).length
+            ).toBeGreaterThan(0)
+          })
         for (const route of selectors)
           it(`selects a native file reader target=${target} route=${route} form=${form}`, async () => {
             const code = route.replaceAll('READER', `${receiver}.read`)
@@ -2250,14 +2256,13 @@ describe('Notebook execution code risk', () => {
             expect(
               await analyzeNotebookCodeRisk('python', prelude + `saved=${code};D=str;saved()`)
             ).toEqual([])
-            const erase = route.replaceAll('READER', 'os.unlink')
-            expect(
-              (await analyzeNotebookCodeRisk('python', prelude + `${erase}("target.txt")`)).map(
-                (risk) => risk.operation
-              )
-            ).toContain('os.unlink')
           })
       }
+    it.each(selectors)('detects a deletion function selected via %s', async (route) => {
+      const erase = route.replaceAll('READER', 'os.unlink')
+      const risks = await analyzeNotebookCodeRisk('python', prelude + `${erase}("target.txt")`)
+      expect(risks.map((risk) => risk.operation)).toContain('os.unlink')
+    })
     it.each([
       'getattr(open("target.txt",**options),"read",os.unlink)()',
       'getattr(open("target.txt",**dict(mode=mode)),"read",os.unlink)()',
