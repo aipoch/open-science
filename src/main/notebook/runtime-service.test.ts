@@ -5128,6 +5128,10 @@ describe('notebook runtime service', () => {
     it('returns a manual link for interactive logins without changing unrelated commands', () => {
       expect(manualLoginCommand('xt login')).toBe('xt login --no-open --json')
       expect(manualLoginCommand('xt login --open --wait')).toBe('xt login --no-open --json')
+      expect(manualLoginCommand('xt login --open --json --wait')).toBe('xt login --no-open --json')
+      expect(manualLoginCommand('xt login --open --profile open-science --wait')).toBe(
+        'xt login --no-open --json --profile open-science'
+      )
       expect(manualLoginCommand('xt login | cat')).toBe('xt login --no-open --json | cat')
       expect(manualLoginCommand('newidea login --no-open --json')).toBe(
         'newidea login --no-open --json'

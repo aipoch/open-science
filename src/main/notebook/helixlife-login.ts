@@ -8,7 +8,8 @@ export function manualLoginCommand(command: string): string | undefined {
   if (!invocation) return
   const rest = command.slice(invocation.length)
   const redirect = /[ \t]+(?:[12&]?>|\|)/.exec(rest)
-  const flags = rest.slice(0, redirect?.index)
+  const flagEnd = redirect?.index ?? rest.length
+  const flags = rest.slice(0, flagEnd)
   if (
     !/^(?:[ \t]+(?:--(?:json|open|no-open|no-wait|wait)|--profile(?:=|[ \t]+)[\w.-]+))*[ \t]*$/.test(
       flags
@@ -18,5 +19,6 @@ export function manualLoginCommand(command: string): string | undefined {
   // Waiting in the CLI would hide the link until after authorization.
   const args = flags.replace(/[ \t]+--(?:open|no-open|wait)(?=[ \t]|$)/g, '')
   const json = /\s--json(?:\s|$)/.test(args) ? '' : ' --json'
-  return invocation + ' --no-open' + json + args + rest.slice(flags.length)
+  const suffix = rest.slice(flagEnd)
+  return invocation + ' --no-open' + json + args + suffix
 }
