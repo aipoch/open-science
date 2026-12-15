@@ -219,6 +219,7 @@ describe('ensureCodexAuthHome', () => {
   it.each([
     ['features."plugins" = true', 'features.remote_plugin = false'],
     ['["features"]\nremote_plugin = true', 'plugins = false'],
+    ['[profile]\nremote_plugin = true\n[features]\nplugins = true', 'remote_plugin = false'],
     ['features = { plugins = true }', undefined]
   ])('preserves explicit feature preferences in %s', async (settings, missing) => {
     const root = await mkdtemp(join(tmpdir(), 'codex-feature-defaults-'))
@@ -230,6 +231,13 @@ describe('ensureCodexAuthHome', () => {
       await ensureCodexAuthHome('isolated', root)
       const config = await readFile(path, 'utf8')
       for (const line of settings.split('\n')) expect(config).toContain(line)
+      const header = settings
+        .split('\n')
+        .find((line) => line === '[features]' || line === '["features"]')
+      if (header && missing) {
+        expect(config).toContain(settings.replace(header, header + '\n' + missing) + '\n[other]')
+        expect(config).not.toMatch(/^features\./m)
+      }
       expect(config).toContain('[other]\nplugins = true\n')
       expect(config.split('\n').filter((line) => line.endsWith(' = false'))).toEqual(
         missing ? [missing] : []
