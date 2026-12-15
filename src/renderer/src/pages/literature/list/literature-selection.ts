@@ -72,7 +72,7 @@ export const createLiteratureSelectionStore = (): LiteratureSelectionStore => {
       if (selection === snapshot) {
         if (remaining.length) store.replace(remaining)
         else store.clear()
-        return snapshot
+        return store.getSnapshot()
       }
       removeItems(removed)
       return null

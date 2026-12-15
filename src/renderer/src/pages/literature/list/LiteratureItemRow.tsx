@@ -133,14 +133,14 @@ export const LiteratureItemRow = memo(function LiteratureItemRow({
     attachment.versions.some((version) => version.availability === 'unavailable')
   )
   const title = (
-    <span className="flex min-h-16 w-full min-w-0 items-center gap-2 px-2 py-2">
+    <>
       <span className="min-w-0 line-clamp-2 break-words font-medium text-foreground">
         {entry.item.title}
       </span>
       {entry.mergedIntoItemId ? (
         <span className="shrink-0 text-xs text-muted-foreground">{t('Merged duplicate')}</span>
       ) : null}
-    </span>
+    </>
   )
   return (
     <LiteratureSelectionRow
@@ -162,12 +162,14 @@ export const LiteratureItemRow = memo(function LiteratureItemRow({
       <td className="p-0 align-middle">
         <LiteratureTextTooltip text={entry.item.title}>
           {trash ? (
-            title
+            <span className="flex min-h-16 w-full min-w-0 items-center gap-2 px-2 py-2">
+              {title}
+            </span>
           ) : (
             <button
               type="button"
               data-literature-selection-title=""
-              className="block h-full w-full text-left outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
+              className="flex h-full min-h-16 w-full min-w-0 items-center gap-2 px-2 py-2 text-left outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
               onClick={(event) =>
                 actions.current.openSelectedItemDetail(entry, event.currentTarget)
               }
