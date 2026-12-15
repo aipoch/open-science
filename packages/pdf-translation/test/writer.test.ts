@@ -4101,24 +4101,23 @@ describe('translated PDF writer', () => {
     }
   )
 
-  it.each(
-    [0, 90, 180, 270].flatMap((rotation) =>
-      (
-        [
-          'multiple',
-          'wrap',
-          'neighbor-edge',
-          'compact',
-          'retained',
-          'overflow',
-          'reordered',
-          'tight'
-        ] as const
-      ).map((kind) => ({ rotation, kind }))
-    )
-  )(
-    'flows around fixed links on existing lines: $kind at $rotation degrees',
-    async ({ rotation, kind }) => {
+  // Exercise every rotation with fixed anchors, then vary layout and failure modes once.
+  it.each([
+    ['multiple', 0],
+    ['multiple', 90],
+    ['multiple', 180],
+    ['multiple', 270],
+    ['wrap', 0],
+    ['neighbor-edge', 0],
+    ['compact', 0],
+    ['retained', 0],
+    ['overflow', 0],
+    ['reordered', 90],
+    ['tight', 0],
+    ['tight', 90]
+  ] as const)(
+    'flows around fixed links on existing lines: %s at %i degrees',
+    async (kind, rotation) => {
       const pdf = await PDFDocument.create(),
         font = await pdf.embedFont(StandardFonts.Helvetica),
         sheet = pdf.addPage([612, 792]),

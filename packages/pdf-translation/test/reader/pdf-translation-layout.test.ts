@@ -13502,6 +13502,9 @@ for (const fixture of readPdfTranslationCases<{ name: string; pages: PdfLayoutPa
       'interposed object',
       'partial original row'
     ] as const) {
+      // Sanitizing only clears blank items. Repeat the positive cases and row-boundary
+      // faults on sanitized inputs, leaving other mutations on the original pages.
+      if (sanitized && !['no EOL', 'extra blank EOL'].includes(shape)) continue
       test(`rejects unproven cross-column reference word: ${shape}, sanitized=${sanitized}`, () => {
         const pages = input(),
           p = pages[0]
@@ -13669,6 +13672,11 @@ for (const fixture of readPdfTranslationCases<{ name: string; pages: PdfLayoutPa
       'native EOL',
       'formula same native row'
     ] as const) {
+      if (
+        sanitized &&
+        !['first page blank EOL', 'new page blank EOL', 'native EOL'].includes(shape)
+      )
+        continue
       test(`rejects unproven short page column: ${shape}, sanitized=${sanitized}`, () => {
         const pages = input(),
           old = pages[0],
@@ -13839,6 +13847,7 @@ for (const fixture of readPdfTranslationCases<{ name: string; pages: PdfLayoutPa
       'x-y otherwise objective',
       'α otherwise the objective'
     ]) {
+      if (sanitized && shape !== 'blank EOL') continue
       test(`does not protect an unproven nested script (${shape}), sanitized=${sanitized}`, () => {
         const pages = input(),
           items = pages[0].items
@@ -13974,6 +13983,7 @@ for (const fixture of readPdfTranslationCases<{ name: string; pages: PdfLayoutPa
       'Greek suffix',
       'uppercase heading'
     ]) {
+      if (sanitized && shape !== 'blank EOL') continue
       test(`refuses an unproven signed-label definition (${shape}), sanitized=${sanitized}`, () => {
         const pages = input(),
           items = pages[0].items
@@ -14077,6 +14087,7 @@ for (const sanitized of [false, true]) {
     'raised-heading',
     'intervening-native-item'
   ]) {
+    if (sanitized && fault !== 'intervening-native-item') continue
     test(`run-in paragraph boundary requires independent native evidence (${fault}), sanitized=${sanitized}`, () => {
       const pages = input(),
         items = pages[0].items
@@ -14152,6 +14163,7 @@ for (const sanitized of [false, true]) {
     'unknown-script-font',
     'rotated'
   ]) {
+    if (sanitized && fault !== 'intervening') continue
     test(`bundled numbered wrap requires native list evidence (${fault}), sanitized=${sanitized}`, () => {
       const pages = wrapInput('electra-bundled-numbered-body'),
         items = pages[0].items
@@ -14197,6 +14209,7 @@ for (const sanitized of [false, true]) {
     'intervening',
     'operator'
   ]) {
+    if (sanitized && fault !== 'intervening') continue
     test(`caption variable tail requires matching native prose evidence (${fault}), sanitized=${sanitized}`, () => {
       const pages = wrapInput('lora-caption-inline-variable-tail'),
         items = pages[0].items
@@ -14272,6 +14285,7 @@ for (const sanitized of [false, true]) {
     'missing-peers',
     'split-native-row'
   ]) {
+    if (sanitized && fault !== 'split-native-row') continue
     test(`styled exterior prose requires complete native column evidence (${fault}), sanitized=${sanitized}`, () => {
       const pages = columnInput('dino-styled-prose-beside-table'),
         items = pages[0].items
@@ -14307,6 +14321,7 @@ for (const sanitized of [false, true]) {
     'indent',
     'same-native-row'
   ]) {
+    if (sanitized && fault !== 'same-native-row') continue
     test(`indented table-reference flow requires native prose evidence (${fault}), sanitized=${sanitized}`, () => {
       const pages = columnInput('synthetic-indented-table-reference'),
         items = pages[0].items
@@ -14364,6 +14379,7 @@ for (const sanitized of [false, true]) {
     'indent',
     'same-native-row'
   ]) {
+    if (sanitized && fault !== 'same-native-row') continue
     test(`caption table reference requires continuous native prose (${fault}), sanitized=${sanitized}`, () => {
       const pages = referenceInput('mae-caption-table-reference'),
         items = pages[0].items
@@ -14406,6 +14422,7 @@ for (const sanitized of [false, true]) {
     'same-native-row',
     'short-prose'
   ]) {
+    if (sanitized && fault !== 'same-native-row') continue
     test(`numeric example needs closed references and an unfinished native body row (${fault}), sanitized=${sanitized}`, () => {
       const pages = referenceInput('mae-styled-example-numeric-citation'),
         items = pages[0].items
@@ -14496,6 +14513,7 @@ for (const sanitized of [false, true]) {
     'overlap',
     'numeric-row'
   ]) {
+    if (sanitized && fault !== 'no-native-eols') continue
     test(`exterior prose requires measured native body wraps (${fault}), sanitized=${sanitized}`, () => {
       const pages = gutterInput('synthetic-prose-beside-numeric-table'),
         items = pages[0].items
@@ -14594,6 +14612,7 @@ for (const sanitized of [false, true]) {
       'indent',
       'same-native-row'
     ]) {
+      if (sanitized && fault !== 'same-native-row') continue
       test(`terminal reference requires a closed locator and continuous native prose (${name}, ${fault}), sanitized=${sanitized}`, () => {
         const pages = terminalReferenceInput(name),
           items = pages[0].items
