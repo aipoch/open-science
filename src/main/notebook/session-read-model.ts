@@ -109,6 +109,7 @@ type NotebookSessionReadModelOptions<Session extends NotebookSessionReadSource> 
   runtimeBindings: (session: Session) => NotebookRuntimeBindings
   runtimeEnvironment?: (session: Session, language: NotebookLanguage) => string
   isRestartRecommended: (processKey: string, session: Session) => boolean
+  folderAccess?: (processKey: string, session: Session) => NotebookEnvironmentStatus['folderAccess']
 }
 
 // Projects live Session Aggregate state and durable run history without owning either source.
@@ -557,12 +558,14 @@ class NotebookSessionReadModel<Session extends NotebookSessionReadSource> {
       if (!statuses.has(processKey)) statuses.set(processKey, 'terminated')
     }
     return Array.from(statuses, ([processKey, status]) => {
-      if (processKey === 'repl') return { processKey, kind: 'repl', status }
+      const folderAccess = this.options.folderAccess?.(processKey, session)
+      if (processKey === 'repl') return { processKey, kind: 'repl', status, folderAccess }
       const separator = processKey.indexOf(':')
       return {
         processKey,
         kind: processKey.slice(0, separator) === 'r' ? 'r' : 'python',
         environment: processKey.slice(separator + 1),
+        folderAccess,
         status,
         restartRecommended: this.options.isRestartRecommended(processKey, session)
       }

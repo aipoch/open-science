@@ -1,29 +1,77 @@
-import { useState } from 'react'
+import { useContext, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { ErrorNotice } from '@/components/error-notice'
+import { useGrantedFoldersStore } from '@/stores/granted-folders-store'
+import {
+  effectiveLocalRoot,
+  parentLocalPath,
+  sameLocalDirectory
+} from '../../../../shared/local-fs'
+import { NotebookFolderContext } from './notebook-folder-context'
 import type { NotebookRunRecord } from '../../../../shared/notebook'
 import { useNotebookNetworkStatus } from '../settings/use-notebook-network-status'
-import { GrantFolderAccessDialog } from './GrantFolderAccessDialog'
+import { GrantFolderAccessDialog, type FolderGrantResult } from './GrantFolderAccessDialog'
 import { notebookFolderAccessPath } from './notebook-folder-access'
 
-const FolderAccessAction = ({ path }: { path: string }): React.JSX.Element | null => {
+const FolderAccessAction = ({
+  path,
+  shell
+}: {
+  path: string
+  shell: boolean
+}): React.JSX.Element | null => {
   const { t } = useTranslation()
   const [open, setOpen] = useState(false)
-  const [granted, setGranted] = useState(false)
+  const [result, setResult] = useState<FolderGrantResult>()
+  const current = useGrantedFoldersStore((state) =>
+    state.roots.find((item) => item.id === result?.root.id)
+  )
   const status = useNotebookNetworkStatus()
+  const access = useContext(NotebookFolderContext)
   if (status.kind !== 'ready') return null
+  const platform = window.api.platform
+  const granted =
+    current &&
+    current.access === result?.root.access &&
+    (sameLocalDirectory(current.path, path, platform) ||
+      sameLocalDirectory(current.path, parentLocalPath(path, platform), platform))
+  const alreadyWritable = granted && result.action === 'selected' && current.access === 'rw'
+  const updated = granted && result.action !== 'selected'
+  const actual = access?.restricted
+    ? effectiveLocalRoot(path, access.roots, platform)?.access
+    : undefined
+  let message = t(
+    'File access failed. System permissions or Notebook protection may be responsible.'
+  )
+  if (alreadyWritable) {
+    message = t(
+      'This folder already allows reading and writing. Check the Notebook environment, system permissions and file path.'
+    )
+  } else if (updated) {
+    if (shell || (actual === 'rw' && current.access === 'rw'))
+      message = t('Folder access was updated. Run the command again when you are ready.')
+    else if (actual === 'ro' && current.access === 'rw')
+      message = t(
+        'Shared access now allows reading and writing. This Notebook still has read-only access. Use a new Session or restart this Notebook after computation finishes.'
+      )
+    else if (current.access === 'rw' && result.action === 'updated') {
+      message = t(
+        'Shared access now allows reading and writing. This Notebook may still have read-only access. Use a new Session or restart this Notebook after computation finishes.'
+      )
+    } else {
+      message = t(
+        'Running Notebook processes may still use previous permissions. A new Session uses the latest permissions.'
+      )
+    }
+  }
   return (
     <div className="mt-2" data-testid="notebook-folder-access-notice">
       <ErrorNotice
         inline
-        tone={granted ? 'teal' : 'amber'}
-        description={
-          granted
-            ? t('Folder access was updated. Run the command again when you are ready.')
-            : t('File access failed. System permissions or Notebook protection may be responsible.')
-        }
+        tone={updated ? 'teal' : 'amber'}
+        description={message}
         primaryButton={
-          granted
+          granted && current.access === 'rw'
             ? undefined
             : {
                 label: t('Grant folder access'),
@@ -36,7 +84,7 @@ const FolderAccessAction = ({ path }: { path: string }): React.JSX.Element | nul
         open={open}
         onOpenChange={setOpen}
         initialPath={path}
-        onGranted={() => setGranted(true)}
+        onGranted={setResult}
       />
     </div>
   )
@@ -50,5 +98,11 @@ export const NotebookFolderAccessNotice = ({
 }): React.JSX.Element | null => {
   const path = notebookFolderAccessPath(run, window.api?.platform ?? '')
   if (!path || !window.api?.localFs) return null
-  return <FolderAccessAction key={`${run.runId}:${path}`} path={path} />
+  return (
+    <FolderAccessAction
+      key={`${run.runId}:${path}`}
+      path={path}
+      shell={run.kernelKind === 'bash'}
+    />
+  )
 }

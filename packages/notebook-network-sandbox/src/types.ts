@@ -136,6 +136,7 @@ export type NotebookSandboxedProcess = Readonly<{
   // Only launchers backed by a kill-on-close Job Object may provide this proof check.
   confirmProcessTreeTermination?: () => Promise<boolean>
   requestProcessTreeTermination?: () => Promise<boolean>
+  restrictFolderWrites?: (path: string) => Promise<boolean>
   confirmProcessState?: () => Promise<NotebookSandboxProcessState>
   beginSpawn?: () => Readonly<{ started: () => void; notStarted: () => void }>
   annotateStderr: (stderr: string, stdout?: string) => string

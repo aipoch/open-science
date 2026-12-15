@@ -3,7 +3,7 @@
 // listDir'd on first expand); a file row's send action inserts a linked-folder reference into the
 // composer draft. The "Grant folder…" header action reuses the Files tab's grant dialog; all list
 // mutations flow through the granted-folders store, so the tree reflects them immediately.
-import { ArrowUpRight, Check, ChevronRight, File, Folder, FolderPlus, X } from 'lucide-react'
+import { ArrowUpRight, Check, ChevronRight, Ellipsis, File, Folder, FolderPlus } from 'lucide-react'
 import { useState } from 'react'
 
 import type { LinkedFolderFileReference } from '../../../../shared/artifacts'
@@ -21,8 +21,14 @@ import { useTranslation } from 'react-i18next'
 import { cn } from '@/lib/utils'
 import { useGrantedFoldersStore } from '@/stores/granted-folders-store'
 
-import { GrantFolderAccessDialog } from './GrantFolderAccessDialog'
+import {
+  GrantFolderAccessDialog,
+  FolderGrantFeedback,
+  type FolderGrantResult
+} from './GrantFolderAccessDialog'
 import { grantedRootAccessBadgeClassName } from './granted-root-access-badge'
+import { FolderAccessMenu, FolderWriteRestriction } from './project-files-granted-root-menu-row'
+import { useFolderAccessActions } from './use-folder-access-actions'
 
 type DirListing =
   | { kind: 'loading' }
@@ -41,14 +47,13 @@ export const ComposerYourFilesMenu = ({
   const roots = useGrantedFoldersStore((state) => state.roots)
   const loaded = useGrantedFoldersStore((state) => state.loaded)
   const refresh = useGrantedFoldersStore((state) => state.refresh)
-  const remove = useGrantedFoldersStore((state) => state.remove)
+  const actions = useFolderAccessActions()
 
-  // Expansion and listing state are keyed by absolute directory path; both survive collapse so
-  // re-expanding a directory never re-reads it.
+  // Cache successful listings across collapse. Re-expanding a failed directory retries the read.
   const [expandedDirs, setExpandedDirs] = useState<Record<string, boolean>>({})
   const [listings, setListings] = useState<Record<string, DirListing>>({})
   const [grantDialogOpen, setGrantDialogOpen] = useState(false)
-  const [rootRemoveStates, setRootRemoveStates] = useState<Record<string, 'removing' | 'error'>>({})
+  const [folderGrant, setFolderGrant] = useState<FolderGrantResult>()
   // Files inserted during this submenu session, keyed `${rootId}:${relativePath}`. Purely local:
   // the set resets when the submenu closes, so the green check marks "added this time".
   const [addedKeys, setAddedKeys] = useState<ReadonlySet<string>>(new Set())
@@ -78,18 +83,19 @@ export const ComposerYourFilesMenu = ({
   const toggleDir = (path: string): void => {
     const nextExpanded = !expandedDirs[path]
     setExpandedDirs((previous) => ({ ...previous, [path]: nextExpanded }))
-    if (nextExpanded && listings[path] === undefined) loadDir(path)
+    if (nextExpanded && (!listings[path] || listings[path].kind === 'error')) loadDir(path)
   }
 
-  // The submenu opening is the first moment the list is needed; skip the fetch when another
-  // surface already loaded it (or when the bridge is unavailable, e.g. tests/web). Closing the
+  // Refresh on open to pick up changes made in another window. Closing the
   // submenu also clears the "added" check marks — they only ever mean "added this time".
   const handleSubOpenChange = (open: boolean): void => {
     if (!open) {
+      actions.clear()
       setAddedKeys(new Set())
+      setFolderGrant(undefined)
       return
     }
-    if (loaded || !window.api?.localFs) return
+    if (!window.api?.localFs) return
     void refresh().catch(() => undefined)
   }
 
@@ -103,21 +109,6 @@ export const ComposerYourFilesMenu = ({
       mimeType: undefined
     })
     setAddedKeys((previous) => new Set(previous).add(`${root.id}:${relativePath}`))
-  }
-
-  const removeRoot = (rootId: string): void => {
-    setRootRemoveStates((previous) => ({ ...previous, [rootId]: 'removing' }))
-    void remove(rootId)
-      .then(() => {
-        setRootRemoveStates((previous) => {
-          const next = { ...previous }
-          delete next[rootId]
-          return next
-        })
-      })
-      .catch(() => {
-        setRootRemoveStates((previous) => ({ ...previous, [rootId]: 'error' }))
-      })
   }
 
   // Recursive rows for one expanded directory: subdirectories expand further, files are inert
@@ -272,7 +263,10 @@ export const ComposerYourFilesMenu = ({
           {/* One provider for every row tooltip inside the portaled submenu. */}
           <TooltipProvider delayDuration={200}>
             {/* Header: the grant action stays one click away even when no root is granted yet. */}
-            <div className="flex items-center justify-end px-1.5 pb-1 pt-0.5">
+            <div className="flex items-center justify-between gap-2 px-1.5 pb-1 pt-0.5">
+              <span className="text-xs text-muted-foreground">
+                {t('Shared across all sessions')}
+              </span>
               <button
                 type="button"
                 data-testid="your-files-grant-folder"
@@ -283,6 +277,13 @@ export const ComposerYourFilesMenu = ({
                 {t('Grant folder…')}
               </button>
             </div>
+            {folderGrant ? (
+              <FolderGrantFeedback
+                result={folderGrant}
+                onDismiss={() => setFolderGrant(undefined)}
+              />
+            ) : null}
+            {actions.feedback}
             {loaded && roots.length === 0 ? (
               <div className="px-2 py-1.5 text-[12px] leading-4 text-text-300">
                 {t('No folders granted yet.')}
@@ -290,11 +291,8 @@ export const ComposerYourFilesMenu = ({
             ) : null}
             {roots.map((root) => {
               const isExpanded = expandedDirs[root.path] === true
-              const removeState = rootRemoveStates[root.id]
               return (
                 <div key={root.id} data-testid={`your-files-root-${root.id}`}>
-                  {/* Fixed height + opacity-based reveal for the × action: hover only changes the
-                      background, so the row (and the list below it) never shifts. */}
                   <div className="group relative flex h-[30px] items-center gap-1.5 rounded-md pr-1.5 pl-1.5 text-[13px] text-text-000 hover:bg-bg-200 [@media(pointer:coarse)]:h-11">
                     <button
                       type="button"
@@ -319,39 +317,31 @@ export const ComposerYourFilesMenu = ({
                       <span className="min-w-0 flex-1 truncate">{root.name}</span>
                     </button>
                     <span className={grantedRootAccessBadgeClassName(root.access)}>
-                      {root.access}
+                      {root.access === 'ro' ? t('Read-only') : t('Read & write')}
                     </span>
-                    {/* Plain button (not a menu item) so removing access never closes the menu. */}
-                    <button
-                      type="button"
-                      data-testid={`your-files-remove-${root.id}`}
-                      aria-label={t('Remove access to {{name}}', { name: root.name })}
-                      disabled={removeState === 'removing'}
-                      onClick={(event) => {
-                        event.stopPropagation()
-                        event.preventDefault()
-                        removeRoot(root.id)
-                      }}
-                      className="relative z-10 flex size-[22px] shrink-0 items-center justify-center rounded-[5px] text-text-100 opacity-100 transition-opacity duration-150 hover:bg-bg-300 hover:text-text-000 focus-visible:outline-none focus-visible:ring-[3px] focus-visible:ring-ring/50 disabled:pointer-events-auto disabled:opacity-50 motion-reduce:transition-none [@media(hover:hover)]:opacity-0 [@media(hover:hover)]:group-hover:opacity-100 [@media(hover:hover)]:focus-visible:opacity-100 [@media(hover:none)]:opacity-100 [@media(pointer:coarse)]:size-11"
-                    >
-                      <X className="size-3.5" strokeWidth={2} aria-hidden="true" />
-                    </button>
+                    <DropdownMenuSub>
+                      <Tooltip>
+                        <TooltipTrigger
+                          asChild
+                          onFocus={(event) => {
+                            if (!event.currentTarget.matches(':focus-visible'))
+                              event.preventDefault()
+                          }}
+                        >
+                          <DropdownMenuSubTrigger
+                            data-testid={`your-files-manage-${root.id}`}
+                            aria-label={t('Manage access for {{name}}', { name: root.name })}
+                            className="relative z-10 flex size-7 min-h-0 shrink-0 justify-center p-0 [@media(pointer:coarse)]:size-11"
+                          >
+                            <Ellipsis className="size-4" aria-hidden="true" />
+                          </DropdownMenuSubTrigger>
+                        </TooltipTrigger>
+                        <TooltipContent>{t('Manage access')}</TooltipContent>
+                      </Tooltip>
+                      <FolderAccessMenu root={root} actions={actions} />
+                    </DropdownMenuSub>
                   </div>
-                  {removeState === 'error' ? (
-                    <div
-                      role="alert"
-                      className="flex items-center justify-between gap-2 px-2 py-1 text-[11px] leading-4 text-danger-000"
-                    >
-                      <span>{t('Could not remove folder access.')}</span>
-                      <button
-                        type="button"
-                        onClick={() => removeRoot(root.id)}
-                        className="shrink-0 rounded px-1.5 py-0.5 font-medium hover:bg-danger-900 focus-visible:outline-none focus-visible:ring-[3px] focus-visible:ring-ring/50"
-                      >
-                        {t('Retry')}
-                      </button>
-                    </div>
-                  ) : null}
+                  <FolderWriteRestriction root={root} />
                   {isExpanded ? renderDirRows(root, root.path, '', 1) : null}
                 </div>
               )
@@ -361,7 +351,14 @@ export const ComposerYourFilesMenu = ({
       </DropdownMenuSub>
       {/* Hosted here so a fresh grant is one click from the tree; the dialog updates the store on
           success, which re-renders the root list above. */}
-      <GrantFolderAccessDialog open={grantDialogOpen} onOpenChange={setGrantDialogOpen} />
+      <GrantFolderAccessDialog
+        open={grantDialogOpen}
+        onOpenChange={setGrantDialogOpen}
+        onGranted={(result) => {
+          setFolderGrant(result)
+          if (!expandedDirs[result.root.path]) toggleDir(result.root.path)
+        }}
+      />
     </>
   )
 }

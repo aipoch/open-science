@@ -76,6 +76,9 @@ import type { NotebookCellDisclosure } from './notebook-run-height'
 import { NotebookInputDataStrip } from './NotebookInputDataStrip'
 import { NotebookRunEvidence } from './NotebookRunEvidence'
 import { NotebookRunOutputs } from './NotebookRunOutputs'
+import { NotebookFolderContext } from './notebook-folder-context'
+import { NotebookFolderDifferences } from './NotebookFolderDifferences'
+import { useGrantedFoldersStore } from '@/stores/granted-folders-store'
 import {
   createNotebookFrameFilterOptions,
   normalizeNotebookRootFrameRuns,
@@ -1135,6 +1138,25 @@ const NotebookPreview = ({ item, isActive = true }: NotebookPreviewProps): React
 
   // R-only restart prompt: an R install/uninstall flags the active R env until its kernel restarts.
   const activeEnvName = effectiveActiveEnv
+  const folderEnvironment =
+    session &&
+    !session.packageOrigin &&
+    session.contentLoaded !== false &&
+    agentHistory?.isRoot !== false &&
+    notebookState?.sessionId === item.notebook.sessionId
+      ? notebookState.environments.find(
+          (entry) =>
+            entry.folderAccess &&
+            entry.kind === effectiveActiveKind &&
+            (entry.kind === 'repl' || entry.environment === activeEnvName)
+        )
+      : undefined
+  useEffect(() => {
+    if (!folderEnvironment?.folderAccess) return
+    return useGrantedFoldersStore.subscribe((next, previous) => {
+      if (previous.loaded && previous.roots !== next.roots) void loadNotebookState()
+    })
+  }, [folderEnvironment, loadNotebookState])
   const restartOwner = `${item.notebook.sessionId}:${activeEnvName ?? ''}`
   const [restartConfirmationOwner, setRestartConfirmationOwner] = useState(restartOwner)
   if (restartConfirmationOwner !== restartOwner) {
@@ -1486,9 +1508,12 @@ const NotebookPreview = ({ item, isActive = true }: NotebookPreviewProps): React
     }
   }
 
-  // Restarts only the selected R environment, then replaces state so its banner clears.
-  const handleRestart = async (): Promise<void> => {
-    if (!activeEnvName) return
+  const handleRestart = async (target?: NotebookEnvironmentStatus): Promise<void> => {
+    if (target && (!target.folderAccess?.kernelEpochId || target.status !== 'idle')) {
+      setActionError(t('The Notebook has changed or is no longer idle.'))
+      return
+    }
+    if (target?.kind !== 'repl' && !activeEnvName) return
     setIsRestarting(true)
     setActionError(null)
     namespaceRequestId.current += 1
@@ -1497,15 +1522,28 @@ const NotebookPreview = ({ item, isActive = true }: NotebookPreviewProps): React
     setNamespaceSnapshot(undefined)
     setNamespaceStatus('unavailable')
     try {
-      const next = await window.api.notebook.restart({
-        ...createNotebookRequest(item.notebook),
-        language: 'r',
-        environment: activeEnvName
-      })
+      const request = createNotebookRequest(item.notebook)
+      const expectedKernelEpochId = target?.folderAccess?.kernelEpochId
+      const next = await window.api.notebook.restart(
+        target?.kind === 'repl'
+          ? { ...request, kernel: 'repl', expectedKernelEpochId }
+          : {
+              ...request,
+              language: target?.kind ?? 'r',
+              environment: activeEnvName!,
+              ...(target ? { expectedKernelEpochId } : {})
+            }
+      )
       namespaceRefreshQueued.current = showVariables
       applyNotebookState(next)
     } catch (error) {
-      setActionError(getErrorMessage(error))
+      const message = getErrorMessage(error)
+      setActionError(
+        message.includes('The Notebook has changed or is no longer idle.')
+          ? t('The Notebook has changed or is no longer idle.')
+          : message
+      )
+      if (target) await loadNotebookState()
     } finally {
       setIsRestarting(false)
     }
@@ -1545,34 +1583,36 @@ const NotebookPreview = ({ item, isActive = true }: NotebookPreviewProps): React
             />
           ) : null}
         </div>
-        <NotebookRunList
-          key={historyScope}
-          ref={runList}
-          active={isActive}
-          followOnMount={followEnabled && !focusedRun ? cellsFollowing : undefined}
-          runs={visibleRuns}
-          viewportRef={cellsViewportRef}
-          renderRun={(run, index, disclosure) => {
-            const staleness = visibleStalenessForRun(run)
-            return (
-              <NotebookRunCell
-                disclosure={disclosure}
-                run={run}
-                allowFolderAccess={Boolean(
-                  session && session.contentLoaded !== false && !session.packageOrigin
-                )}
-                index={index}
-                loadRun={loadNotebookRunEvidence}
-                staleness={staleness}
-                causedByRunIndex={
-                  staleness?.state === 'stale'
-                    ? visibleRunIndexById.get(staleness.causedByRunId)
-                    : undefined
-                }
-              />
-            )
-          }}
-        />
+        <NotebookFolderContext.Provider value={folderEnvironment?.folderAccess}>
+          <NotebookRunList
+            key={historyScope}
+            ref={runList}
+            active={isActive}
+            followOnMount={followEnabled && !focusedRun ? cellsFollowing : undefined}
+            runs={visibleRuns}
+            viewportRef={cellsViewportRef}
+            renderRun={(run, index, disclosure) => {
+              const staleness = visibleStalenessForRun(run)
+              return (
+                <NotebookRunCell
+                  disclosure={disclosure}
+                  run={run}
+                  allowFolderAccess={Boolean(
+                    session && session.contentLoaded !== false && !session.packageOrigin
+                  )}
+                  index={index}
+                  loadRun={loadNotebookRunEvidence}
+                  staleness={staleness}
+                  causedByRunIndex={
+                    staleness?.state === 'stale'
+                      ? visibleRunIndexById.get(staleness.causedByRunId)
+                      : undefined
+                  }
+                />
+              )
+            }}
+          />
+        </NotebookFolderContext.Provider>
         {visiblePendingCode.map(({ activity, code }) => (
           <div key={activity.id} data-testid="notebook-pending-code">
             <div role="status" className="px-3 py-2 text-xs text-text-300">
@@ -2028,6 +2068,15 @@ const NotebookPreview = ({ item, isActive = true }: NotebookPreviewProps): React
           </div>
         ) : null}
 
+        {folderEnvironment && (
+          <NotebookFolderDifferences
+            key={folderEnvironment.folderAccess?.kernelEpochId}
+            environment={folderEnvironment}
+            workspace={item.notebook.notebookSessionRoot}
+            restarting={isRestarting}
+            onRestart={(target) => void handleRestart(target)}
+          />
+        )}
         {restartRecommended ? (
           <div
             className="flex shrink-0 items-center justify-between gap-2 border-b border-border-100 bg-bg-300 px-3 py-1.5 text-[11px] text-text-100"

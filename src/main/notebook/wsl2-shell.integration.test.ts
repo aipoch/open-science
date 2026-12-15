@@ -61,7 +61,10 @@ describe.runIf(enabled)('Notebook WSL2 Bash execution', () => {
       resourceRoot: join(process.cwd(), 'packages', 'notebook-network-sandbox', 'vendor'),
       getSettings: async () => ({
         ...DEFAULT_NOTEBOOK_NETWORK_SETTINGS,
-        allowedDomains: ['example.com']
+        // Notebook HTTP requests require a protocol and port specific exception.
+        trustedPrivateDestinations: [
+          { hostname: 'example.com', port: 80, protocol: 'http', approvedAddresses: [] }
+        ]
       }),
       getParentProxy: async () => ({ http: `http://127.0.0.1:${fixturePort}` }),
       persistAlwaysAllow: vi.fn(),

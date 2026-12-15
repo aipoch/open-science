@@ -5,8 +5,10 @@ import { join } from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
 import { sandboxedPackageSpawn } from './package-process-sandbox'
-import type { NotebookProcessSandbox } from './process-sandbox'
-import type { GrantedLocalRoot } from '../../shared/local-fs'
+import {
+  NotebookFolderPermissionsChangedError,
+  type NotebookProcessSandbox
+} from './process-sandbox'
 import { terminateProcessTree } from '../process-tree'
 import { environmentChildCleanup } from '@aipoch/environment'
 
@@ -100,43 +102,130 @@ describe('sandboxedPackageSpawn', () => {
     }
   )
 
-  it('passes GUI-authorized roots to the package sandbox with their access mode', async () => {
+  it.each(['ready', 'changed-again', 'incomplete'] as const)(
+    'only retries a stale installer before spawn and after verified cleanup (%s)',
+    async (outcome) => {
+      const calls: string[] = []
+      let attempts = 0
+      const spawn = sandboxedPackageSpawn({
+        processSandbox: {
+          wrap: async (invocation) => {
+            attempts++
+            calls.push('prepare')
+            return {
+              ...invocation,
+              beginSpawn: () => {
+                if (attempts === 1 || outcome === 'changed-again')
+                  throw new NotebookFolderPermissionsChangedError()
+                return { started: () => calls.push('start'), notStarted: vi.fn() }
+              },
+              annotateStderr: (text) => text,
+              cleanup: async () => {
+                calls.push('cleanup')
+                return {
+                  processesTerminated: true,
+                  networkClosed: true,
+                  temporaryResourcesRemoved: outcome !== 'incomplete'
+                }
+              }
+            }
+          }
+        },
+        request: { language: 'r', packages: ['example'] },
+        runtimeRoot: process.cwd(),
+        storageRoot: process.cwd()
+      })
+      const run = spawn(process.execPath, ['-e', ''], process.env)
+      if (outcome === 'ready') await expect(run).resolves.toMatchObject({ code: 0 })
+      else await expect(run).rejects.toBeInstanceOf(NotebookFolderPermissionsChangedError)
+      expect(calls).toEqual([
+        'prepare',
+        'cleanup',
+        ...(outcome === 'incomplete'
+          ? []
+          : ['prepare', ...(outcome === 'ready' ? ['start'] : []), 'cleanup'])
+      ])
+    }
+  )
+
+  it('refuses stale permissions before an installer can start', async () => {
+    const cleanup = vi.fn()
+    const onChild = vi.fn()
+    const spawn = sandboxedPackageSpawn({
+      processSandbox: {
+        wrap: async (invocation) => ({
+          ...invocation,
+          beginSpawn: () => {
+            throw new NotebookFolderPermissionsChangedError()
+          },
+          annotateStderr: (text) => text,
+          cleanup
+        })
+      },
+      request: { language: 'python', packages: ['example'] },
+      runtimeRoot: process.cwd(),
+      storageRoot: process.cwd()
+    })
+    await expect(spawn(process.execPath, ['-e', ''], process.env, onChild)).rejects.toBeInstanceOf(
+      NotebookFolderPermissionsChangedError
+    )
+    expect(onChild).not.toHaveBeenCalled()
+    expect(cleanup).toHaveBeenCalledWith(
+      'spawn-failed',
+      expect.objectContaining({
+        processesTerminated: true,
+        processState: 'never-started'
+      })
+    )
+  })
+
+  it('leaves GUI grant resolution to the sandbox owner at launch', async () => {
     const storageRoot = mkdtempSync(join(tmpdir(), 'open-science-package-grants-'))
     const runtimeRoot = join(storageRoot, 'runtime')
     const grantedRoot = join(storageRoot, 'authorized-runtime')
     mkdirSync(runtimeRoot)
     mkdirSync(grantedRoot)
     temporaryDirectories.push(storageRoot)
-    const grantedRoots: GrantedLocalRoot[] = [
-      { id: 'rw-root', path: grantedRoot, name: 'authorized-runtime', access: 'rw' },
-      { id: 'ro-root', path: join(storageRoot, 'read-only'), name: 'read-only', access: 'ro' }
-    ]
+    const started = vi.fn()
+    const notStarted = vi.fn()
     const processSandbox: NotebookProcessSandbox = {
       wrap: vi.fn(async (invocation) => ({
         executable: invocation.executable,
         args: invocation.args,
         env: invocation.env,
+        beginSpawn: () => ({ started, notStarted }),
         annotateStderr: (stderr: string) => stderr,
         cleanup: vi.fn()
       }))
     }
+    const oldOptions = {
+      getGrantedLocalRoots: vi.fn(async () => [
+        { id: 'rw-root', path: grantedRoot, name: 'authorized-runtime', access: 'rw' as const }
+      ])
+    }
     const spawn = sandboxedPackageSpawn({
+      ...oldOptions,
       processSandbox,
       request: { language: 'python', packages: [] },
       runtimeRoot,
       storageRoot,
-      platform: 'win32',
-      getGrantedLocalRoots: async () => grantedRoots
+      platform: 'win32'
     })
 
     await spawn(process.execPath, ['-e', ''], {})
 
     const filesystem = vi.mocked(processSandbox.wrap).mock.calls[0]![0].filesystem
     expect(filesystem.readWriteRoots).not.toContain(grantedRoot)
-    expect(filesystem.readOnlyRoots).not.toContain(grantedRoots[1]!.path)
-    expect(filesystem.optionalReadWriteRoots).toContain(grantedRoot)
-    expect(filesystem.optionalReadOnlyRoots).toContain(grantedRoots[1]!.path)
+    expect(filesystem.optionalReadWriteRoots ?? []).not.toContain(grantedRoot)
+    expect(oldOptions.getGrantedLocalRoots).not.toHaveBeenCalled()
     expect(filesystem.readWriteRoots).toContain(runtimeRoot)
+    expect(started).toHaveBeenCalledOnce()
+    expect(notStarted).not.toHaveBeenCalled()
+    await spawn(process.execPath, ['-e', ''], {}, undefined, () => {
+      throw new Error('cancelled')
+    })
+    expect(started).toHaveBeenCalledOnce()
+    expect(notStarted).toHaveBeenCalledOnce()
   })
 
   it.each(

@@ -3213,6 +3213,11 @@ if (process.argv.includes('--version')) {
             }
           )
         } else if (prompt.includes(kernelRecoveryRequest)) {
+          if (prompt.includes('Release Notebook call: '))
+            await waitForReleaseFile(
+              releaseGateFromPrompt(prompt, 'Release Notebook call: '),
+              90_000
+            )
           reply = await withMcpClient(context.params.sessionId, 'open-science-notebook', (client) =>
             exerciseKernelRecovery(client, prompt, toolResult)
           )

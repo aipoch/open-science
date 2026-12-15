@@ -234,6 +234,16 @@ const linuxLaunch = async (request: LinuxLaunchRequest): Promise<LinuxLaunch> =>
     '/proc'
   ]
 
+  // In broader access mode bwrap can create missing mask targets only before
+  // their storage parent is bound read-only. Keep the final deny mounts below.
+  if (layout.restrictFolders === false) {
+    for (const root of new Set([...layout.deniedReadRoots, ...layout.deniedWriteRoots])) {
+      if (layout.readOnlyRoots.some((parent) => contains(parent, root)) && !existsSync(root)) {
+        argumentsList.push('--dir', root)
+      }
+    }
+  }
+
   // Temporary mounts hide AppImage resources too. Restore only explicit read grants before
   // applying private-root masks and deny overrides; unrelated host temporary files stay hidden.
   for (const root of layout.readOnlyRoots) {

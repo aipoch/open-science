@@ -11,6 +11,7 @@ import {
 } from '@/stores/granted-folders-store'
 
 import { ComposerYourFilesMenu } from './ComposerYourFilesMenu'
+import { NotebookSessionRootContext } from './notebook-folder-context'
 
 // React's act() refuses to run unless the environment opts in to act-aware scheduling.
 ;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
@@ -23,6 +24,10 @@ const subState = vi.hoisted(() => ({
 // Radix DropdownMenu calls pointer-capture APIs that jsdom does not implement.
 // Replace with a flat render so the submenu content is always visible in the DOM.
 vi.mock('@/components/ui/dropdown-menu', () => ({
+  DropdownMenuLabel: ({ children }: PropsWithChildren): React.JSX.Element => (
+    <span>{children}</span>
+  ),
+  DropdownMenuSeparator: (): React.JSX.Element => <hr />,
   DropdownMenu: ({ children }: PropsWithChildren): React.JSX.Element => <div>{children}</div>,
   DropdownMenuTrigger: ({ children }: PropsWithChildren): React.JSX.Element => <>{children}</>,
   DropdownMenuContent: ({ children }: PropsWithChildren): React.JSX.Element => (
@@ -32,7 +37,7 @@ vi.mock('@/components/ui/dropdown-menu', () => ({
     children,
     onOpenChange
   }: PropsWithChildren<{ onOpenChange?: (open: boolean) => void }>): React.JSX.Element => {
-    subState.onOpenChange = onOpenChange
+    if (onOpenChange) subState.onOpenChange = onOpenChange
     return <div>{children}</div>
   },
   DropdownMenuSubTrigger: ({
@@ -152,25 +157,100 @@ const renderMenu = (onInsertFileReference = vi.fn()): ReturnType<typeof vi.fn> =
 }
 
 describe('ComposerYourFilesMenu', () => {
+  it('only reports workspace writes inside the active Windows Notebook root', () => {
+    Object.assign(window.api, { platform: 'win32' })
+    useGrantedFoldersStore.setState({ roots: [{ ...ROOT, path: 'D:\\Lab\\Notebook\\data' }] })
+    const renderWithRoot = (path: string): void => {
+      act(() => {
+        root.render(
+          <NotebookSessionRootContext.Provider value={path}>
+            <ComposerYourFilesMenu onInsertFileReference={vi.fn()} />
+          </NotebookSessionRootContext.Provider>
+        )
+      })
+    }
+    const notice = 'The current workspace still allows reading and writing.'
+    renderWithRoot('d:\\lab\\notebook')
+    expect(container.textContent).toContain(notice)
+    renderWithRoot('D:\\Lab\\Notebook-B')
+    expect(container.textContent).not.toContain(notice)
+  })
+
+  it('keeps writable parent access visible after the last writer exits', () => {
+    Object.assign(window.api, { platform: 'win32' })
+    const parent: GrantedLocalRoot = { id: 'parent', name: 'Lab', path: 'D:\\Lab', access: 'rw' }
+    const child = { ...ROOT, path: 'D:\\Lab\\data' }
+    useGrantedFoldersStore.setState({
+      roots: [parent, { ...child, writeRestriction: { unverifiedSessionIds: ['session-b'] } }]
+    })
+    renderMenu()
+    const row = container.querySelector('[data-testid="your-files-root-root-1"]')!
+    expect(row.textContent).toContain('session-b')
+    expect(row.textContent).toContain('Access through Lab: Read & write.')
+    act(() => useGrantedFoldersStore.setState({ roots: [parent, child] }))
+    expect(row.textContent).not.toContain('session-b')
+    expect(row.textContent).toContain('Access through Lab: Read & write.')
+    act(() => useGrantedFoldersStore.setState({ roots: [child] }))
+    expect(row.textContent).not.toContain('Access through Lab')
+  })
+
+  it.each(['darwin', 'linux'])(
+    'explains retained write access on %s until the last writer exits',
+    (platform) => {
+      Object.assign(window.api, { platform })
+      useGrantedFoldersStore.setState({
+        roots: [{ ...ROOT, writeRestriction: { unverifiedSessionIds: ['session-b'] } }]
+      })
+      renderMenu()
+      const row = container.querySelector('[data-testid="your-files-root-root-1"]')!
+      expect(row.textContent).toContain('This grant gives new Notebooks read-only access.')
+      expect(row.textContent).toContain(
+        'Existing Notebooks may still create, modify or delete files.'
+      )
+      expect(row.textContent).toContain('Restart each affected Notebook when idle')
+      expect(row.textContent).toContain('session-b')
+      expect(row.textContent).not.toContain('Files already open for writing')
+      act(() => useGrantedFoldersStore.setState({ roots: [ROOT] }))
+      expect(row.textContent).not.toContain('Existing Notebooks')
+      expect(row.textContent).toContain('Read-only')
+    }
+  )
+
+  it.each([
+    ['win32', 'In standard mode, your system account'],
+    [undefined, 'Files already open for writing']
+  ])('keeps the warning until all old writers are restricted on %s', (platform, explanation) => {
+    Object.assign(window.api, { platform })
+    useGrantedFoldersStore.setState({
+      roots: [{ ...ROOT, writeRestriction: { unverifiedSessionIds: ['session-b'] } }]
+    })
+    renderMenu()
+    const row = container.querySelector('[data-testid="your-files-root-root-1"]')!
+    expect(row.textContent).toContain('Existing Notebooks may still create or modify files.')
+    expect(row.textContent).toContain('session-b')
+    act(() =>
+      useGrantedFoldersStore.setState({
+        roots: [{ ...ROOT, writeRestriction: { unverifiedSessionIds: [] } }]
+      })
+    )
+    expect(row.textContent).not.toContain('Existing Notebooks may still create or modify files.')
+    expect(row.textContent).toContain(explanation)
+  })
+
   it('renders the trigger and granted roots with their access badges', () => {
     renderMenu()
 
     expect(container.querySelector('[data-testid="composer-your-files-trigger"]')).not.toBeNull()
     const rootRow = container.querySelector('[data-testid="your-files-root-root-1"]')
     expect(rootRow?.textContent).toContain('data')
-    expect(rootRow?.textContent).toContain('ro')
+    expect(rootRow?.textContent).toContain('Read-only')
   })
 
   it('keeps hidden row actions visible to keyboard and no-hover users', async () => {
     renderMenu()
 
-    const removeButton = container.querySelector('[data-testid="your-files-remove-root-1"]')
-    expect(removeButton?.classList).not.toContain('opacity-0')
-    expect(removeButton?.classList).toContain('[@media(hover:hover)]:opacity-0')
-    expect(removeButton?.classList).toContain('[@media(hover:hover)]:focus-visible:opacity-100')
-    expect(removeButton?.classList).toContain('focus-visible:ring-[3px]')
-    expect(removeButton?.classList).toContain('[@media(pointer:coarse)]:size-11')
-    expect(removeButton?.parentElement?.classList).toContain('[@media(pointer:coarse)]:h-11')
+    const manage = container.querySelector('[data-testid="your-files-manage-root-1"]')
+    expect(manage?.classList).toContain('[@media(pointer:coarse)]:size-11')
 
     await click(container.querySelector('[data-testid="your-files-root-toggle-root-1"]'))
     await flush()
@@ -273,18 +353,43 @@ describe('ComposerYourFilesMenu', () => {
     )
   })
 
-  it('removes access via the store from the hover × action', async () => {
+  it('revokes from the shared permissions menu without expanding the folder', async () => {
     renderMenu()
 
-    const removeButton = container.querySelector('[data-testid="your-files-remove-root-1"]')
-    expect(removeButton?.className).toContain('focus-visible:opacity-100')
-    expect(removeButton?.className).toContain('[@media(hover:none)]:opacity-100')
-    expect(removeButton?.className).toContain('motion-reduce:transition-none')
+    const removeButton = container.querySelector('[data-testid="granted-root-remove-root-1"]')
+    expect(removeButton?.textContent).toContain('Revoke access')
     await click(removeButton)
     await flush()
 
-    expect(removeGrantedRoot).toHaveBeenCalledWith({ id: 'root-1' })
+    expect(removeGrantedRoot).toHaveBeenCalledWith({
+      id: 'root-1',
+      expected: { id: ROOT.id, path: ROOT.path, access: ROOT.access }
+    })
+    expect(listDir).not.toHaveBeenCalled()
+    expect(container.textContent).toContain('Removed shared access to data.')
     expect(container.querySelector('[data-testid="your-files-root-root-1"]')).toBeNull()
+  })
+
+  it('keeps another folder’s failure and collapsed details when a later removal succeeds', async () => {
+    const other = { ...ROOT, id: 'other', name: 'other', path: '/Users/roxi/other' }
+    const both = [ROOT, other]
+    useGrantedFoldersStore.setState({ roots: both })
+    vi.mocked(window.api.localFs.listGrantedRoots).mockResolvedValue(both)
+    removeGrantedRoot
+      .mockRejectedValueOnce(new Error('storage failure'))
+      .mockResolvedValueOnce([ROOT])
+    renderMenu()
+    await click(container.querySelector('[data-testid="granted-root-remove-root-1"]'))
+    await click(container.querySelector('[data-testid="granted-root-remove-other"]'))
+    expect(container.textContent).toContain('Removed shared access to other.')
+    const alert = container.querySelector('[data-testid="granted-root-error-toast"]')
+    expect(alert?.textContent).toContain(ROOT.name)
+    expect(alert?.querySelector('details')?.open).toBe(false)
+    expect(alert?.querySelector('details')?.textContent).toContain('storage failure')
+    await click(
+      [...container.querySelectorAll('button')].find((button) => button.textContent === 'Retry')
+    )
+    expect(removeGrantedRoot).toHaveBeenLastCalledWith(expect.objectContaining({ id: ROOT.id }))
   })
 
   it('keeps failed access removal visible and retryable', async () => {
@@ -293,11 +398,11 @@ describe('ComposerYourFilesMenu', () => {
       .mockResolvedValueOnce([])
     renderMenu()
 
-    await click(container.querySelector('[data-testid="your-files-remove-root-1"]'))
+    await click(container.querySelector('[data-testid="granted-root-remove-root-1"]'))
     await flush()
 
     const alert = container.querySelector<HTMLElement>('[role="alert"]')
-    const retry = [...(alert?.querySelectorAll('button') ?? [])].find(
+    const retry = [...container.querySelectorAll('button')].find(
       (button) => button.textContent === 'Retry'
     )
     expect(container.querySelector('[data-testid="your-files-root-root-1"]')).not.toBeNull()
@@ -309,6 +414,26 @@ describe('ComposerYourFilesMenu', () => {
     await flush()
 
     expect(container.querySelector('[data-testid="your-files-root-root-1"]')).toBeNull()
+  })
+
+  it('retries a disconnected listing when the user expands the folder again', async () => {
+    listDir.mockRejectedValueOnce(
+      new Error(
+        "Error invoking remote method 'local-fs:list-dir': DesktopRuntimeWriteNotSubmittedError: Desktop runtime is disconnected."
+      )
+    )
+    renderMenu()
+    const toggle = container.querySelector('[data-testid="your-files-root-toggle-root-1"]')
+    await click(toggle)
+    await flush()
+    expect(container.textContent).toContain('Local service connection lost')
+    expect(container.textContent).not.toContain('DesktopRuntimeWriteNotSubmittedError')
+    await click(toggle)
+    await click(toggle)
+    await flush()
+    expect(container.textContent).toContain('study.csv')
+    expect(container.textContent).not.toContain('Local service connection lost')
+    expect(window.api.localFs.grantRoot).not.toHaveBeenCalled()
   })
 
   it('shows a quiet inline note when listing a directory fails', async () => {
@@ -328,6 +453,21 @@ describe('ComposerYourFilesMenu', () => {
     await flush()
 
     expect(document.body.querySelector('[data-testid="grant-folder-access-dialog"]')).not.toBeNull()
+  })
+
+  it('locates the selected folder without granting the same permission again', async () => {
+    listDir.mockResolvedValueOnce({
+      resolvedPath: '/Users/roxi',
+      entries: [entry('data', true)],
+      truncated: false
+    })
+    renderMenu()
+    await click(container.querySelector('[data-testid="your-files-grant-folder"]'))
+    await click(document.body.querySelector('[data-testid="grant-access-folder-data"]'))
+    await click(document.body.querySelector('[data-testid="grant-access-grant"]'))
+    expect(container.textContent).toContain('study.csv')
+    expect(container.textContent).not.toContain('Granted access')
+    expect(window.api.localFs.grantRoot).not.toHaveBeenCalled()
   })
 
   it('marks a sent file with a green check and ignores repeat clicks', async () => {

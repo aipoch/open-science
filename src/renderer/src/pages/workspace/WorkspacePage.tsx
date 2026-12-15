@@ -1,3 +1,4 @@
+import { NotebookSessionRootContext } from './notebook-folder-context'
 import { registerSessionHistoryReader } from '@/lib/session-persistence/session-history-visibility'
 import {
   createTabDraftSettings,
@@ -2771,7 +2772,9 @@ const WorkspaceConversationOwner = ({
       }
     >
       <LibraryPreviewNavigationContext.Provider value={onOpenLibraryMention}>
-        <ImageEditingProvider>{content}</ImageEditingProvider>
+        <NotebookSessionRootContext.Provider value={activeNotebookReference?.notebookSessionRoot}>
+          <ImageEditingProvider>{content}</ImageEditingProvider>
+        </NotebookSessionRootContext.Provider>
       </LibraryPreviewNavigationContext.Provider>
     </LibraryReferenceActionsContext.Provider>
   )

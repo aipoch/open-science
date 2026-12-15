@@ -584,6 +584,32 @@ describe('Windows AppContainer launch', () => {
     expect(launch.argv).toEqual([request.executable, ...request.args])
   })
 
+  it('reports an unverified folder restriction when the native host is unavailable', async () => {
+    const root = mkdtempSync(join(tmpdir(), 'missing-restrict-host-'))
+    try {
+      const launch = windowsLaunch({
+        command: '',
+        cwd: root,
+        gatewayPort: 49700,
+        gatewayCredentials: { username: 'command', password: 'secret' },
+        env: {},
+        filesystem: {
+          readOnlyRoots: [],
+          readWriteRoots: [],
+          optionalReadWriteRoots: [root],
+          deniedReadRoots: [],
+          deniedWriteRoots: []
+        },
+        hostPath: join(root, 'missing-host.exe'),
+        installationId: '0123456789abcdef01234567',
+        ownershipRoot: root
+      })
+      await expect(launch.restrictFolderWrites(root)).resolves.toBe(false)
+    } finally {
+      rmSync(root, { recursive: true, force: true })
+    }
+  })
+
   it('supplies the AppContainer-local data base when the command environment is isolated', () => {
     const localAppData = join(tmpdir(), 'local-app-data')
     const runtimeRoot = join(tmpdir(), 'runtime')

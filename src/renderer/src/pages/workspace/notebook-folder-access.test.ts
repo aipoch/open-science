@@ -24,6 +24,21 @@ const run = (overrides: Partial<NotebookRunRecord> = {}): NotebookRunRecord => (
 })
 
 describe('Notebook folder recovery candidate', () => {
+  it.each([String.raw`C:\通路包\结果.csv`, String.raw`\\fixture-host\share\通路包\结果.csv`])(
+    'matches the Windows folder after a Python permission error for %s',
+    (path) => {
+      const escaped = path.replaceAll('\\', '\\\\')
+      const traceback = `PermissionError: [Errno 13] Permission denied: '${escaped}'`
+      const record = run({
+        kernelKind: 'python',
+        text: { ...run().text, stderr: diagnostic(escaped), traceback }
+      })
+      expect(notebookFolderAccessPath(record, 'win32')).toBe(path)
+      record.text.stderr = ''
+      expect(notebookFolderAccessPath(record, 'win32')).toBe(path)
+    }
+  )
+
   it.each([
     ['linux', '/fixture/config/settings.json'],
     ['darwin', '/fixture/config with spaces/settings.json'],

@@ -2107,6 +2107,8 @@ mod windows_host {
         installation_id: String,
         snapshots: Vec<AclSnapshot>,
         leases: Vec<AclLeaseRecord>,
+        #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+        restricted_writes: BTreeSet<(String, String)>,
     }
 
     #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
@@ -4063,6 +4065,7 @@ mod windows_host {
     fn acl_snapshot_with_grants(
         baseline: &AclSnapshot,
         grants: &[(&AclLeaseRecord, &AclLeaseGrant)],
+        restricted_writes: &BTreeSet<(String, String)>,
     ) -> Result<AclSnapshot> {
         if grants.is_empty() {
             return Ok(baseline.clone());
@@ -4131,8 +4134,15 @@ mod windows_host {
                 )
             }?;
         }
-        for ((_, grant), sid) in grants.iter().zip(&sids) {
-            let (mask, flags) = match grant.access {
+        for ((lease, grant), sid) in grants.iter().zip(&sids) {
+            let access = if grant.access == AclGrant::ModifyTree
+                && restricted_writes.contains(&(lease.lease_id.clone(), grant.path.clone()))
+            {
+                AclGrant::ReadOnlyTree
+            } else {
+                grant.access
+            };
+            let (mask, flags) = match access {
                 AclGrant::ReadOnlyDirectory => (DIRECTORY_TRAVERSAL_ACCESS, 0),
                 AclGrant::ReadOnlyTree => (
                     FILE_GENERIC_READ.0 | FILE_GENERIC_EXECUTE.0,
@@ -4173,6 +4183,69 @@ mod windows_host {
         Ok(desired)
     }
 
+    pub fn restrict_folder_writes(
+        installation_id: &str,
+        requested_root: &str,
+        lease_id: &str,
+        folder: &str,
+    ) -> Result<()> {
+        let root = ownership_directory(installation_id, requested_root)?;
+        require_absolute_acl_path(folder, "folder")?;
+        let _lock = OperationLock::acquire(installation_id)?;
+        let mut state = read_acl_state(installation_id, &root)?.context("no active ACL state")?;
+        let lease = state
+            .leases
+            .iter()
+            .find(|lease| lease.lease_id == lease_id)
+            .context("unknown command filesystem lease")?;
+        let receipts = read_acl_lease_receipts(installation_id, &root)?;
+        if !process_is_running(lease.owner_process_id)
+            || receipts.get(lease_id).is_none_or(|(_, receipt)| receipt != lease)
+        {
+            bail!("unverified command filesystem lease");
+        }
+        let target = Path::new(folder);
+        let grant = lease
+            .grants
+            .iter()
+            .find(|grant| {
+                grant.access == AclGrant::ModifyTree && paths_equal(&grant.path, target)
+            })
+            .context("folder has no direct write grant")?;
+        if lease.grants.iter().any(|other| {
+            other.access == AclGrant::ModifyTree && !paths_equal(&other.path, target)
+                && path_is_within(folder, Path::new(&other.path))
+                && !state.restricted_writes.contains(&(lease_id.to_owned(), other.path.clone()))
+        }) {
+            bail!("another granted folder permits writes");
+        }
+        validate_acl_plan_path(&grant.path, "ro", "target", true, Some(&state), &BTreeSet::new())?;
+        let snapshot = state
+            .snapshots
+            .iter()
+            .find(|entry| paths_equal(&entry.path, target))
+            .context("missing original folder permissions")?;
+        let grants = state
+            .leases
+            .iter()
+            .flat_map(|owner| {
+                owner.grants.iter().filter(|entry| paths_equal(&entry.path, target))
+                    .map(move |entry| (owner, entry))
+            })
+            .collect::<Vec<_>>();
+        // Keep the immutable launch receipt verifiable. Persist the narrower policy before
+        // applying it so a concurrent lease rebuild or a retry cannot restore the old grant.
+        if state.restricted_writes.insert((lease_id.to_owned(), grant.path.clone())) {
+            write_acl_state(&root, &state)?;
+        }
+        let desired = acl_snapshot_with_grants(snapshot, &grants, &state.restricted_writes)?;
+        restore_acl_snapshot(&desired)?;
+        if capture_acl_snapshot(&desired.path)? != desired {
+            bail!("folder restriction could not be verified");
+        }
+        Ok(())
+    }
+
     fn rebuild_acl_state(state: &mut AclState, ownership_root: &Path) -> Result<()> {
         refresh_runtime_acl_snapshots(state, ownership_root)?;
         let mut snapshots = state.snapshots.iter().collect::<Vec<_>>();
@@ -4191,13 +4264,16 @@ mod windows_host {
                         .map(move |grant| (*lease, grant))
                 })
                 .collect::<Vec<_>>();
-            restore_acl_snapshot(&acl_snapshot_with_grants(snapshot, &grants)?)
+            restore_acl_snapshot(&acl_snapshot_with_grants(snapshot, &grants, &state.restricted_writes)?)
                 .with_context(|| AclPathFailure(snapshot.path.clone()))?;
         }
         Ok(())
     }
 
     fn prune_acl_snapshots(state: &mut AclState) {
+        state.restricted_writes.retain(|(lease_id, _)| {
+            state.leases.iter().any(|lease| lease.lease_id == *lease_id)
+        });
         let active_paths = state
             .leases
             .iter()
@@ -4466,7 +4542,11 @@ mod windows_host {
                 installation_id: installation_id.to_owned(),
                 snapshots: Vec::new(),
                 leases: Vec::new(),
+                restricted_writes: BTreeSet::new(),
             });
+            if state.leases.iter().any(|lease| lease.lease_id == record.lease_id) || path.try_exists()? {
+                bail!("duplicate command filesystem lease");
+            }
             for grant in &record.grants {
                 if !state
                     .snapshots
@@ -5067,7 +5147,10 @@ mod windows_host {
         if !profile_exists(sid.0)? || !loopback_contains(sid.0)? {
             bail!("Notebook AppContainer setup is incomplete");
         }
-        let lease_id = new_lease_id()?;
+        let lease_id = match spec.termination_proof_token.as_deref() {
+            Some(token) if valid_lease_id(token) => token.to_owned(),
+            _ => new_lease_id()?,
+        };
         let capability_name = command_capability_name(installation_id, &lease_id);
         let mut capability = CommandCapability::new(capability_name)?;
         let mut lease = AclLease::acquire(
@@ -5687,6 +5770,7 @@ mod windows_host {
                                 installation_id: installation_id.into(),
                                 snapshots: vec![snapshot],
                                 leases: vec![lease],
+                                restricted_writes: BTreeSet::new(),
                             },
                         )
                         .unwrap();
@@ -5801,6 +5885,7 @@ mod windows_host {
                         installation_id: installation_id.into(),
                         snapshots: vec![snapshot],
                         leases: vec![],
+                        restricted_writes: BTreeSet::new(),
                     },
                 )
                 .unwrap();
@@ -6152,6 +6237,7 @@ mod windows_host {
                     installation_id: installation_id.into(),
                     snapshots: vec![],
                     leases: vec![receipt.clone()],
+                    restricted_writes: BTreeSet::new(),
                 },
             )
             .unwrap();
@@ -6240,6 +6326,138 @@ mod windows_host {
             assert!(receipt_path.is_file());
             assert!(!acl_state_path(&root).exists());
             fs::remove_dir_all(&parent).unwrap();
+        }
+
+        #[test]
+        fn live_appcontainer_downgrade_preserves_open_writer_and_denies_new_writes() -> Result<()> {
+            use base64::Engine;
+
+            struct TestProfile(Vec<u16>);
+            impl Drop for TestProfile {
+                fn drop(&mut self) {
+                    unsafe { DeleteAppContainerProfile(PCWSTR(self.0.as_ptr())) }.unwrap();
+                }
+            }
+            let installation_id = &new_resource_key()?[..24];
+            let profile_name = format!("OpenScience.Test.{installation_id}");
+            let name = wide(&profile_name);
+            let label = PCWSTR(name.as_ptr());
+            let _sid = OwnedSid(unsafe { CreateAppContainerProfile(label, label, label, None) }?);
+            let _profile = TestProfile(name);
+            let parent = unique_test_root("live-downgrade");
+            let root = parent.join(installation_id);
+            let data = parent.join("数据");
+            let control = parent.join("control");
+            fs::create_dir_all(&data)?;
+            fs::create_dir_all(&control)?;
+            let result = data.join("结果.csv");
+            fs::write(&result, "")?;
+            fs::write(data.join("replace.csv"), "replacement")?;
+            let data_path = data.to_string_lossy().into_owned();
+            let baseline = capture_acl_snapshot(&data_path)?;
+            let run = |writer: bool| -> Result<u32> {
+                let mut spec = policy_spec(vec![], vec![control.to_string_lossy().into_owned()], vec![], vec![]);
+                if writer {
+                    spec.optional_read_write_roots.push(data_path.clone());
+                } else {
+                    spec.optional_read_only_roots.push(data_path.clone());
+                }
+                let script = r#"
+                    $ErrorActionPreference = 'Stop'
+                    $folder = [IO.Path]::GetFullPath('..\数据')
+                    $result = $folder + '\结果.csv'
+                    function Denied($operation) {
+                        try { & $operation } catch {
+                            if ($_.Exception.GetBaseException() -is [UnauthorizedAccessException]) { return }
+                            throw
+                        }
+                        throw "Unexpected write: $operation"
+                    }
+                    if ($writer) {
+                        $file = [IO.File]::Open($result, 'Open', 'Write', 'ReadWrite, Delete')
+                        $file.WriteByte(65)
+                        $file.Flush()
+                        [IO.File]::WriteAllText('ready', "$PID")
+                        while (![IO.File]::Exists('continue')) { Start-Sleep -Milliseconds 20 }
+                        $file.WriteByte(66)
+                        $file.Flush()
+                        Denied { [IO.File]::Open($result, 'Open', 'Write', 'ReadWrite, Delete').Dispose() }
+                        $file.Dispose()
+                    }
+                    Denied { [IO.File]::OpenWrite($result).Dispose() }
+                    Denied { [IO.File]::WriteAllText($folder + '\new.csv', 'new') }
+                    Denied { [IO.File]::WriteAllText($result, 'overwrite') }
+                    Denied { [IO.File]::Delete($result) }
+                    Denied { [IO.File]::Move($result, $folder + '\moved.csv') }
+                    Denied { [IO.File]::Replace($folder + '\replace.csv', $result, $folder + '\backup.csv') }
+                    [IO.File]::WriteAllText("done-$writer", "$PID|$([IO.File]::ReadAllText($result))")
+                    if ($writer) {
+                        while (![IO.File]::Exists('finish')) { Start-Sleep -Milliseconds 20 }
+                        Denied { [IO.File]::OpenWrite($result).Dispose() }
+                        Denied { [IO.File]::WriteAllText($folder + '\new.csv', 'new') }
+                    }
+                "#;
+                let code = format!("$writer = ${writer}\n{script}");
+                let encoded = base64::engine::general_purpose::STANDARD.encode(
+                    code.encode_utf16().flat_map(u16::to_le_bytes).collect::<Vec<_>>(),
+                );
+                spec.executable = Path::new(&std::env::var_os("SystemRoot").unwrap())
+                    .join(r"System32\WindowsPowerShell\v1.0\powershell.exe")
+                    .to_string_lossy().into_owned();
+                spec.cwd = control.to_string_lossy().into_owned();
+                spec.arguments = vec!["-NoProfile".into(), "-NonInteractive".into(), "-EncodedCommand".into(), encoded];
+                let lock = OperationLock::acquire(installation_id)?;
+                let sid = profile_sid(&profile_name)?;
+                let id = new_lease_id()?;
+                let mut capability = CommandCapability::new(command_capability_name(installation_id, &id))?;
+                let mut lease = AclLease::acquire(installation_id, &root, id, &capability, &spec)?;
+                let exit = launch_child(&spec, sid.0, &mut capability, lock, 20_000, None);
+                lease.release()?;
+                exit
+            };
+            std::thread::scope(|scope| -> Result<()> {
+                let writer = scope.spawn(|| run(true));
+                while !control.join("ready").exists() && !writer.is_finished() {
+                    std::thread::sleep(std::time::Duration::from_millis(10));
+                }
+                if writer.is_finished() {
+                    bail!("writer exited before downgrade: {:?}", writer.join().unwrap());
+                }
+                assert_eq!(fs::read_to_string(&result)?, "A");
+                let state = read_acl_state(installation_id, &root)?.unwrap();
+                let [lease] = state.leases.as_slice() else { bail!("expected one writer") };
+                let restrict = |id: &str, path: &str| {
+                    restrict_folder_writes(installation_id, &root.to_string_lossy(), id, path)
+                };
+                assert!(restrict(&new_lease_id()?, &data_path).is_err());
+                assert!(restrict(&lease.lease_id, &parent.to_string_lossy()).is_err());
+                restrict(&lease.lease_id, &data_path)?;
+                recover_acl_leases(installation_id, &root, false)?;
+                restrict(&lease.lease_id, &data_path)?;
+                fs::write(data.join("external.csv"), "outside")?;
+                fs::write(control.join("continue"), "")?;
+                while !control.join("done-True").exists() && !writer.is_finished() {
+                    std::thread::sleep(std::time::Duration::from_millis(10));
+                }
+                if writer.is_finished() {
+                    bail!("writer exited during downgrade: {:?}", writer.join().unwrap());
+                }
+                let reader = run(false);
+                fs::write(control.join("finish"), "")?;
+                assert_eq!(writer.join().unwrap()?, 0);
+                assert_eq!(reader?, 0);
+                Ok(())
+            })?;
+            let pid = fs::read_to_string(control.join("ready"))?;
+            assert_eq!(fs::read_to_string(control.join("done-True"))?, format!("{pid}|AB"));
+            assert!(fs::read_to_string(control.join("done-False"))?.ends_with("|AB"));
+            assert_eq!(fs::read_to_string(&result)?, "AB");
+            assert_eq!(fs::read_to_string(data.join("replace.csv"))?, "replacement");
+            assert_eq!(fs::read_to_string(data.join("external.csv"))?, "outside");
+            assert!(!data.join("new.csv").exists());
+            assert_eq!(capture_acl_snapshot(&data_path)?.dacl_sddl, baseline.dacl_sddl);
+            fs::remove_dir_all(parent)?;
+            Ok(())
         }
 
         #[test]
@@ -6462,6 +6680,7 @@ mod windows_host {
                     installation_id: installation_id.into(),
                     snapshots: vec![snapshot],
                     leases: vec![stale],
+                    restricted_writes: BTreeSet::new(),
                 },
             )
             .unwrap();
@@ -7844,6 +8063,7 @@ exit 1"#
                 schema_version: ACL_STATE_SCHEMA,
                 installation_id: installation_id.into(),
                 snapshots: vec![original.clone()],
+                restricted_writes: BTreeSet::new(),
                 leases: vec![AclLeaseRecord {
                     schema_version: ACL_LEASE_SCHEMA,
                     installation_id: installation_id.into(),
@@ -8462,6 +8682,17 @@ fn run() -> Result<i32> {
                 owner,
                 decode_launch_spec(&encoded)?,
             )? as i32)
+        }
+        Some("restrict-folder-writes") => {
+            let installation_id = args.next().context("missing installation identity")?;
+            let ownership_root = args.next().context("missing ownership root")?;
+            let lease_id = args.next().context("missing command lease")?;
+            let folder = args.next().context("missing target folder")?;
+            if args.next().is_some() {
+                bail!("unexpected folder restriction argument");
+            }
+            windows_host::restrict_folder_writes(&installation_id, &ownership_root, &lease_id, &folder)?;
+            Ok(0)
         }
         Some("launch") => {
             let installation_id = args.next().context("missing installation identity")?;

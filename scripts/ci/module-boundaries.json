@@ -8791,6 +8791,8 @@
         "src/renderer/src/pages/workspace/use-notebook-runs-by-id.ts",
         "src/renderer/src/pages/workspace/workspace-compute-host-access-controller.ts",
         "src/renderer/src/pages/workspace/NotebookFolderAccessNotice.tsx",
+        "src/renderer/src/pages/workspace/NotebookFolderDifferences.tsx",
+        "src/renderer/src/pages/workspace/notebook-folder-context.ts",
         "src/renderer/src/pages/workspace/notebook-folder-access.ts"
       ],
       "layer": "presentation-runtime",
@@ -8807,7 +8809,8 @@
         "src/renderer/src/pages/workspace/SessionNotebookDialog.tsx": "presentation-adapter",
         "src/renderer/src/pages/workspace/notebook-code.tsx": "presentation-adapter",
         "src/renderer/src/pages/workspace/notebook-input-preview.ts": "presentation-model",
-        "src/renderer/src/pages/workspace/NotebookFolderAccessNotice.tsx": "presentation-adapter"
+        "src/renderer/src/pages/workspace/NotebookFolderAccessNotice.tsx": "presentation-adapter",
+        "src/renderer/src/pages/workspace/NotebookFolderDifferences.tsx": "presentation-adapter"
       },
       "consumerModules": [],
       "requiredTests": [
@@ -8826,6 +8829,7 @@
         "src/renderer/src/pages/workspace/use-notebook-runs-by-id.test.ts",
         "src/renderer/src/pages/workspace/workspace-compute-host-access-controller.test.ts",
         "src/renderer/src/pages/workspace/NotebookFolderAccessNotice.interaction.test.tsx",
+        "src/renderer/src/pages/workspace/NotebookFolderDifferences.interaction.test.tsx",
         "src/renderer/src/pages/workspace/notebook-folder-access.test.ts",
         "src/main/host-layer-dependencies.architecture.test.ts"
       ],
@@ -9046,6 +9050,7 @@
         "src/renderer/src/pages/workspace/WorkspaceRunMarks.preview.tsx",
         "src/renderer/src/pages/workspace/preview-tab-actions.ts",
         "src/renderer/src/pages/workspace/project-files-granted-root-menu-row.tsx",
+        "src/renderer/src/pages/workspace/use-folder-access-actions.tsx",
         "src/renderer/src/pages/workspace/use-managed-file-download.ts"
       ],
       "layer": "presentation-runtime",
@@ -9058,7 +9063,8 @@
         "src/renderer/src/pages/workspace/SessionHoverPreview.tsx": "presentation-adapter",
         "src/renderer/src/pages/workspace/WorkspaceRunMarks.preview.tsx": "presentation-adapter",
         "src/renderer/src/pages/workspace/preview-tab-actions.ts": "presentation-adapter",
-        "src/renderer/src/pages/workspace/project-files-granted-root-menu-row.tsx": "presentation-adapter"
+        "src/renderer/src/pages/workspace/project-files-granted-root-menu-row.tsx": "presentation-adapter",
+        "src/renderer/src/pages/workspace/use-folder-access-actions.tsx": "presentation-adapter"
       },
       "consumerModules": [],
       "requiredTests": [

@@ -26,7 +26,6 @@ import {
   validateLocalPath
 } from '../../../../shared/local-fs'
 import { Button } from '@/components/ui/button'
-import { ConfirmActionDialog } from '@/components/ui/confirm-action-dialog'
 import {
   dialogCancelButtonClassName,
   dialogCloseButtonClassName,
@@ -43,12 +42,52 @@ import {
   DropdownMenuTrigger
 } from '@/components/ui/dropdown-menu'
 import { cn } from '@/lib/utils'
-import { useGrantedFoldersStore } from '@/stores/granted-folders-store'
+import {
+  FOLDER_ACCESS_CHANGED,
+  FOLDER_ACCESS_UNKNOWN,
+  useGrantedFoldersStore
+} from '@/stores/granted-folders-store'
 
 type ListingState =
   | { kind: 'loading' }
   | { kind: 'ok'; entries: LocalDirEntry[] }
   | { kind: 'error'; summary: string }
+
+export type FolderGrantResult = { root: GrantedLocalRoot; action: 'added' | 'updated' | 'selected' }
+
+export const FolderGrantFeedback = ({
+  result,
+  onDismiss
+}: {
+  result: FolderGrantResult
+  onDismiss: () => void
+}): React.JSX.Element | null => {
+  const { t } = useTranslation()
+  const { root, action } = result
+  const current = useGrantedFoldersStore((state) => state.roots.find((item) => item.id === root.id))
+  if (action === 'selected' || current?.access !== root.access) return null
+  const access = root.access === 'ro' ? t('Read-only') : t('Read & write')
+  return (
+    <ErrorNotice
+      inline
+      tone="teal"
+      role="status"
+      title={
+        action === 'added'
+          ? t('Granted access to {{name}} · {{access}}', { name: root.name, access })
+          : t('Updated shared access to {{name}} · {{access}}', { name: root.name, access })
+      }
+      description={
+        action === 'updated' && root.access === 'ro'
+          ? t('Running Notebook processes may still be able to create or edit files.')
+          : t(
+              'Running Notebook processes may still use previous permissions. A new Session uses the latest permissions.'
+            )
+      }
+      dismissButton={{ label: t('Close'), onClick: onDismiss }}
+    />
+  )
+}
 
 // One custom-dot radio option for the access-level choice in the footer.
 const AccessRadio = ({
@@ -148,7 +187,7 @@ const GrantFolderAccessDialogContent = ({
   onGrantingChange
 }: {
   onOpenChange: (open: boolean) => void
-  onGranted?: (root: GrantedLocalRoot) => void
+  onGranted?: (result: FolderGrantResult) => void
   initialPath?: string
   onGrantingChange: (granting: boolean) => void
 }): React.JSX.Element => {
@@ -198,13 +237,13 @@ const GrantFolderAccessDialogContent = ({
       document.addEventListener('pointerdown', disarmDriveMenu, { capture: true, once: true })
     }
   }
-  const [selectedAccess, setAccess] = useState<GrantedLocalRootAccess>()
-  const access =
-    selectedAccess ??
-    roots.find((root) => sameLocalDirectory(root.path, cwd, platform))?.access ??
-    'ro'
+  const [selection, setSelection] = useState<{
+    access: GrantedLocalRootAccess
+    expected: GrantedLocalRoot | null
+  }>()
+  const existing = roots.find((root) => sameLocalDirectory(root.path, cwd, platform))
+  const access = selection?.access ?? existing?.access ?? 'ro'
   const [grantError, setGrantError] = useState<string | null>(null)
-  const [grantConfirmationOpen, setGrantConfirmationOpen] = useState(false)
   const [isGranting, setIsGranting] = useState(false)
   const grantingRef = useRef(false)
   const grantAttemptRef = useRef(0)
@@ -217,20 +256,18 @@ const GrantFolderAccessDialogContent = ({
     [onGrantingChange]
   )
 
-  // On mount: resolve home (the initial location), enumerate the mounted drives for the drive
-  // dropdown, and refresh the granted roots so handleGrant's fallback can tell which root the
-  // grant just added.
   useEffect(() => {
     if (!window.api?.localFs) return
     let cancelled = false
+    void window.api.localFs
+      .listDrives()
+      .then((items) => {
+        if (!cancelled) setDrives(items)
+      })
+      .catch(() => undefined)
     void (async () => {
-      const [fetchedRoots, fetchedDrives] = await Promise.all([
-        window.api.localFs.getRoots(),
-        // A drive-enumeration failure must not take the whole dialog down with it.
-        window.api.localFs.listDrives().catch(() => [])
-      ])
-      // Prefilled recovery must know existing rights before enabling confirmation.
-      if (initialPath) await refresh()
+      const [fetchedRoots] = await Promise.all([window.api.localFs.getRoots(), refresh()])
+      if (cancelled) return
       let initialDirectory = fetchedRoots.home
       if (initialPath && validateLocalPath(initialPath, platform) === undefined) {
         initialDirectory = initialPath
@@ -251,8 +288,6 @@ const GrantFolderAccessDialogContent = ({
       if (cancelled) return
       setHome(fetchedRoots.home)
       setCwd(initialDirectory)
-      setDrives(fetchedDrives)
-      if (!initialPath) await refresh().catch(() => undefined)
     })().catch((error: Error) => {
       if (!cancelled) setInitializationError(error.message)
     })
@@ -300,7 +335,7 @@ const GrantFolderAccessDialogContent = ({
 
   const navigateTo = (path: string): void => {
     setGrantError(null)
-    setAccess(undefined)
+    setSelection(undefined)
     setCwd(path)
   }
 
@@ -332,28 +367,47 @@ const GrantFolderAccessDialogContent = ({
 
   const isHome = home !== undefined && sameLocalDirectory(cwd, home, platform)
 
+  const submitLabel = (): string => {
+    if (isGranting) return existing ? t('Updating…') : t('Granting…')
+    if (existing?.access === access) return t('Use this folder')
+    if (existing) return access === 'ro' ? t('Change to read-only') : t('Change to read & write')
+    return access === 'ro' ? t('Grant read-only access') : t('Grant read & write access')
+  }
+
   const handleGrant = async (): Promise<void> => {
     if (grantingRef.current || isHome || listing.kind !== 'ok' || result?.kind !== 'ok') return
+    const expected = selection ? selection.expected : (existing ?? null)
     grantingRef.current = true
     const attempt = ++grantAttemptRef.current
     setIsGranting(true)
     onGrantingChange(true)
     try {
-      const nextRoots = await grant(result.path, access)
+      if (grantError === FOLDER_ACCESS_UNKNOWN) {
+        await refresh().catch(() => {
+          throw new Error(FOLDER_ACCESS_UNKNOWN)
+        })
+        setGrantError(null)
+        setSelection(undefined)
+        return
+      }
+      const reuse = expected?.access === access
+      const nextRoots = reuse ? await refresh() : await grant(result.path, access, expected)
       if (attempt !== grantAttemptRef.current) return
-      const granted =
-        nextRoots.find((root) => sameLocalDirectory(root.path, cwd, platform)) ??
-        nextRoots.find((root) => !roots.some((existing) => existing.id === root.id))
+      const granted = nextRoots.find((root) => sameLocalDirectory(root.path, result.path, platform))
+      if (reuse && (granted?.id !== expected.id || granted.access !== access))
+        throw new Error(FOLDER_ACCESS_CHANGED)
       onOpenChange(false)
-      if (granted) onGranted?.(granted)
+      if (granted)
+        onGranted?.({ root: granted, action: reuse ? 'selected' : existing ? 'updated' : 'added' })
     } catch (error) {
       if (attempt !== grantAttemptRef.current) return
-      setGrantError(error instanceof Error ? error.message : String(error ?? ''))
+      const message = error instanceof Error ? error.message : String(error ?? '')
+      if (message === FOLDER_ACCESS_CHANGED) setSelection(undefined)
+      setGrantError(message)
     } finally {
       if (attempt === grantAttemptRef.current) {
         grantingRef.current = false
         setIsGranting(false)
-        setGrantConfirmationOpen(false)
         onGrantingChange(false)
       }
     }
@@ -540,7 +594,7 @@ const GrantFolderAccessDialogContent = ({
             <span className="text-text-300" aria-hidden="true">
               ›
             </span>
-            {crumbs.length === 0 ? (
+            {cwd && crumbs.length === 0 ? (
               // At a drive root there are no segment crumbs; the current-location chip stands in
               // for the tail crumb.
               <CurrentCrumb
@@ -630,13 +684,16 @@ const GrantFolderAccessDialogContent = ({
           data-testid="grant-access-footer"
           className={cn(dialogFooterClassName, 'flex-col items-stretch gap-2.5')}
         >
-          {initialPath ? (
-            <p className="text-xs text-text-200">
-              {t(
-                'This folder permission applies across Sessions until you revoke it in Files. Commands will not run automatically.'
-              )}
-            </p>
-          ) : null}
+          <p className="text-xs leading-relaxed text-text-100">
+            {initialPath
+              ? t(
+                  'This folder permission applies across Sessions until you revoke it in Files. Commands will not run automatically.'
+                )
+              : t(
+                  'All Sessions share this permission. Running Notebook processes may need a restart to use it.'
+                )}
+            {access === 'rw' ? ` ${t('Allows creating, editing, and deleting files.')}` : null}
+          </p>
           {isHome ? (
             <div className="flex items-start gap-2 rounded-lg bg-bg-200 px-3 py-2 text-xs leading-[18px] text-text-100">
               <Info className="mt-px size-3.5 shrink-0" strokeWidth={1.8} aria-hidden="true" />
@@ -650,16 +707,33 @@ const GrantFolderAccessDialogContent = ({
               inline
               role="alert"
               className="max-h-[min(180px,30svh)] overflow-y-auto [container-type:normal]"
-              title={t('Folder access could not be updated.')}
-              description={grantError || undefined}
+              title={
+                grantError === FOLDER_ACCESS_CHANGED
+                  ? t('Folder permissions changed. Review the current settings.')
+                  : grantError === FOLDER_ACCESS_UNKNOWN
+                    ? t('Could not confirm the latest folder permissions.')
+                    : t('Folder access could not be updated.')
+              }
+              diagnosticsLabel={t('Technical details')}
+              errorCode={
+                grantError === FOLDER_ACCESS_CHANGED || grantError === FOLDER_ACCESS_UNKNOWN
+                  ? undefined
+                  : grantError || undefined
+              }
             />
           ) : null}
-          <div className="flex items-center gap-2.5">
+          <div className="flex flex-wrap items-center justify-end gap-2.5">
             <RadioGroup.Root
               aria-label={t('Access level')}
               value={access}
-              disabled={isGranting}
-              onValueChange={(value) => setAccess(value as GrantedLocalRootAccess)}
+              disabled={isGranting || grantError === FOLDER_ACCESS_UNKNOWN}
+              onValueChange={(value) => {
+                setGrantError(null)
+                setSelection({
+                  access: value as GrantedLocalRootAccess,
+                  expected: existing ?? null
+                })
+              }}
               orientation="horizontal"
               className="flex items-center gap-2.5"
             >
@@ -681,28 +755,14 @@ const GrantFolderAccessDialogContent = ({
               type="button"
               data-testid="grant-access-grant"
               disabled={isHome || isGranting || listing.kind !== 'ok'}
-              onClick={() => setGrantConfirmationOpen(true)}
+              onClick={() => void handleGrant()}
               className="bg-primary text-primary-foreground hover:bg-primary/90 disabled:bg-primary disabled:text-primary-foreground disabled:opacity-40"
             >
-              {t('Grant this folder')}
+              {grantError === FOLDER_ACCESS_UNKNOWN ? t('Reload') : submitLabel()}
             </Button>
           </div>
         </div>
       </Dialog.Content>
-      <ConfirmActionDialog
-        open={grantConfirmationOpen}
-        title={t('Grant folder access')}
-        description={t(
-          'Changing Notebook file access will stop active Notebook kernels. Continue?'
-        )}
-        cancelLabel={t('Cancel')}
-        confirmLabel={t('Grant this folder')}
-        loadingLabel={t('Working…')}
-        loading={isGranting}
-        testId="grant-folder-access-confirmation"
-        onCancel={() => setGrantConfirmationOpen(false)}
-        onConfirm={() => void handleGrant()}
-      />
     </>
   )
 }
@@ -715,8 +775,7 @@ export const GrantFolderAccessDialog = ({
 }: {
   open: boolean
   onOpenChange: (open: boolean) => void
-  // Called with the granted root after a successful grant (the dialog has already closed).
-  onGranted?: (root: GrantedLocalRoot) => void
+  onGranted?: (result: FolderGrantResult) => void
   // Untrusted failure path: directory validation happens only after this dialog is opened.
   initialPath?: string
 }): React.JSX.Element => {

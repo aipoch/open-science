@@ -709,6 +709,7 @@
       "role": "owner",
       "runner": "playwright",
       "paths": [
+        "e2e/certification/folder-access-helpers.ts",
         "e2e/certification/helpers.ts",
         "e2e/fixtures/brand-storage-data.ts",
         "e2e/fixtures/capability-host.ts",

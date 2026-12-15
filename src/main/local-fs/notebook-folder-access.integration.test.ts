@@ -46,7 +46,7 @@ it.skipIf(process.platform !== 'win32' || process.env.OPEN_SCIENCE_TEST_PATH_ACL
         roots = roots.filter((entry) => entry.id !== id)
       }
     }
-    const policyChange = vi.fn(async () => ({ reaped: true }))
+    const policyChange = vi.fn(async () => undefined)
     const service = new LocalFsService(store, policyChange)
     const executable = resolve(
       process.env.OPEN_SCIENCE_TEST_WINDOWS_NODE ??
@@ -121,7 +121,7 @@ it.skipIf(process.platform !== 'win32' || process.env.OPEN_SCIENCE_TEST_PATH_ACL
         expect(policyChange).not.toHaveBeenCalled()
       }
       const [grant] = await service.grantRoot({ path: folder, access: 'ro' })
-      expect(policyChange).not.toHaveBeenCalled()
+      expect(policyChange).toHaveBeenCalledExactlyOnceWith(folder)
       for (const session of [sessionA, sessionB]) {
         const retried = await execute(session)
         expect(retried.status, retried.stderr).toBe(0)
