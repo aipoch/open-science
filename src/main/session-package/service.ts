@@ -224,6 +224,7 @@ import {
   prepareWebEvidence,
   projectWebDerivedValue,
   remapWebEvidence,
+  WebEvidenceIdentityError,
   withoutWebRuntimeData,
   type WebPolicyResolver,
   type WebEvidenceProjection,
@@ -1275,6 +1276,8 @@ export class SessionPackageService {
       return result
     } catch (error) {
       if (this.signal.aborted) diagnostic.cancel()
+      else if (error instanceof WebEvidenceIdentityError)
+        diagnostic.fail(error, { reason: 'missing-web-identity', identityKind: error.identityKind })
       else diagnostic.fail(error)
       throw error
     }
@@ -1808,16 +1811,13 @@ export class SessionPackageService {
         () => rm(staging, { recursive: true, force: true })
       )
     }
-    const webProjection = await this.prepareWebProjection(
-      session,
-      options,
-      filmOrigin?.webEvidence
-        ? (mapPackageReferences(
-            filmOrigin.webEvidence,
-            filmOrigin.identities
-          ) as PackageRecords['webEvidence'])
-        : undefined
-    )
+    const inheritedWeb = filmOrigin?.webEvidence
+      ? (mapPackageReferences(
+          filmOrigin.webEvidence,
+          filmOrigin.identities
+        ) as PackageRecords['webEvidence'])
+      : undefined
+    const webProjection = await this.prepareWebProjection(session, options, inheritedWeb)
     diagnostic.phase('read-notebooks')
     const assertSettled = (): void => {
       assertSettledHistory(session)
@@ -2035,7 +2035,18 @@ export class SessionPackageService {
       retainedFiles.push({ storageKey: key, filename: key, ...integrity })
     }
     const sessionJson = JSON.stringify({ version: 2, session: sharedSession })
-    let publicRecords = projectWebRecords({ ...records, tables: snapshots.tables }, webProjection)
+    // A local fork skips sharing policy, but its manifest and durable identity plan
+    // still need the inherited evidence. Keep the native records intact for the final comparison.
+    const snapshotRecords = (): PackageRecords =>
+      projectWebRecords(
+        {
+          ...records,
+          tables: snapshots.tables,
+          ...(options.consumeSnapshot && inheritedWeb ? { webEvidence: inheritedWeb } : {})
+        },
+        webProjection
+      )
+    let publicRecords = snapshotRecords()
     let recordsJson = JSON.stringify(publicRecords)
     const fixedMetadataBytes = Buffer.byteLength(sessionJson) + Buffer.byteLength(PACKAGE_README)
     diagnostic.phase('select-files', {
@@ -2124,7 +2135,7 @@ export class SessionPackageService {
     if (selection.includePdfNotes) {
       records.pdfNotes = await capturePackagePdfNotes(client, records, excludedKeys)
       retainInheritedPdfNotes(records, inheritedPdfNotes, excludedKeys)
-      publicRecords = projectWebRecords({ ...records, tables: snapshots.tables }, webProjection)
+      publicRecords = snapshotRecords()
       recordsJson = JSON.stringify(publicRecords)
       metadataBytes = fixedMetadataBytes + Buffer.byteLength(recordsJson)
     }
@@ -3044,7 +3055,6 @@ export class SessionPackageService {
         if (!existing) await writeFile(targetPath, contents, { flag: 'wx' })
       }
       const bookmarkIdentities = { ...native.identities }
-      let forkWebEvidence: PackageRecords['webEvidence']
       if (forkSource?.packageOrigin) {
         const origin = await this.readOrigin({
           projectId: forkSource.projectId,
@@ -3054,12 +3064,6 @@ export class SessionPackageService {
           if (native.identities[originalId])
             bookmarkIdentities[localId] = native.identities[originalId]
         }
-        forkWebEvidence = origin.webEvidence
-          ? (mapPackageReferences(
-              origin.webEvidence,
-              origin.identities
-            ) as PackageRecords['webEvidence'])
-          : undefined
       }
       await installPackageReproducibility(
         destinationRoot,
@@ -3165,12 +3169,14 @@ export class SessionPackageService {
           )
         )
         session = preserveLocalForkWebEvidence(forkSource, session, bookmarkIdentities)
-        if (forkWebEvidence) {
+        if (records.webEvidence) {
+          // Forwarded archives use the sender's IDs, native snapshots use local IDs.
+          // The staged session and evidence always share the allocation's source IDs.
           const inheritedWeb = remapWebEvidence(
-            forkSource,
+            sourceSession,
             session,
-            forkWebEvidence,
-            bookmarkIdentities
+            records.webEvidence,
+            native.identities
           )
           session = inheritedWeb.session
           native.records.webEvidence = inheritedWeb.webEvidence
