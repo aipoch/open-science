@@ -23,6 +23,7 @@ test('reacquires a mounted managed image capability after recovery', async () =>
     await expect
       .poll(() => page.evaluate(() => window.api?.databaseStartup.getState()), { timeout: 60_000 })
       .toMatchObject({ phase: 'ready' })
+    await page.evaluate(() => window.api.locale.setPreference({ preference: 'en' }))
     await page.evaluate(() => window.api.settings.markOnboardingComplete())
     await page.reload({ waitUntil: 'domcontentloaded' })
     await createProjectViaUi(page, 'Preview recovery')
@@ -131,7 +132,7 @@ test('reacquires a mounted managed image capability after recovery', async () =>
       .poll(() => page.evaluate(() => window.devicePixelRatio))
       .toBeGreaterThan(beforeZoom)
     // Observe the real native availability callback without changing platform support or permissions.
-    await app.evaluate(({ Notification }) => {
+    const unpackagedMac = await app.evaluate(({ app, Notification }) => {
       const original = Notification.isSupported.bind(Notification)
       const probe = globalThis as typeof globalThis & { recoveryNotificationChecks: number }
       probe.recoveryNotificationChecks = 0
@@ -139,6 +140,7 @@ test('reacquires a mounted managed image capability after recovery', async () =>
         probe.recoveryNotificationChecks++
         return original()
       }
+      return process.platform === 'darwin' && !app.isPackaged
     })
     const notification = await page.evaluate(async () => {
       const api = window.api.notifications
@@ -146,15 +148,20 @@ test('reacquires a mounted managed image capability after recovery', async () =>
         throw new Error('Desktop notification methods missing after recovery')
       return { availability: await api.getDesktopAvailability(), result: await api.sendTest() }
     })
-    expect(['supported', 'unavailable']).toContain(notification.availability)
-    expect(['shown', 'unconfirmed', 'unavailable', 'failed']).toContain(notification.result)
-    expect(
-      await app.evaluate(
-        () =>
-          (globalThis as typeof globalThis & { recoveryNotificationChecks: number })
-            .recoveryNotificationChecks
-      )
-    ).toBeGreaterThan(0)
+    const checks = await app.evaluate(
+      () =>
+        (globalThis as typeof globalThis & { recoveryNotificationChecks: number })
+          .recoveryNotificationChecks
+    )
+    if (unpackagedMac) {
+      // Source builds bypass Notification Center before even probing native support.
+      expect(notification).toEqual({ availability: 'unavailable', result: 'unavailable' })
+      expect(checks).toBe(0)
+    } else {
+      expect(['supported', 'unavailable']).toContain(notification.availability)
+      expect(['shown', 'unconfirmed', 'unavailable', 'failed']).toContain(notification.result)
+      expect(checks).toBeGreaterThan(0)
+    }
     console.info('Post-recovery native notification owner result:', JSON.stringify(notification))
   } finally {
     await app.evaluate(({ app }) => app.exit(0)).catch(() => undefined)

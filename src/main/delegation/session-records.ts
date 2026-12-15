@@ -1,6 +1,9 @@
 import type { AgentFrameworkId } from '../../shared/settings'
 import type { ArtifactFile } from '../../shared/artifacts'
-import type { DelegatedQuestionTaskResponse } from '../../shared/delegated-work-contract'
+import type {
+  DelegatedQuestionDraft,
+  DelegatedQuestionTaskResponse
+} from '../../shared/delegated-work-contract'
 import type { JsonValue, StructuredOutputEvidence } from './structured-output'
 import type {
   DelegatedWorkAttemptRecord,
@@ -84,6 +87,7 @@ type AdmitQuestionInput = Readonly<{
 }>
 
 type UpdateQuestionDraftInput = Readonly<{
+  expectedDraft: DelegatedQuestionDraft
   expectedRevision: number
   requestId: string
   draftAnswers: readonly DelegatedQuestionAnswer[]

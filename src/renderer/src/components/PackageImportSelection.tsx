@@ -12,6 +12,7 @@ import {
   dialogCancelButtonClassName,
   dialogFormInputClassName
 } from '@/components/ui/dialog-chrome'
+import { packageIntroductionFilename } from '../../../shared/package-attachment'
 import { PROJECT_NAME_MAX_LENGTH } from '../../../shared/projects'
 import { useProjectStore } from '@/stores/project-store'
 import {
@@ -140,7 +141,11 @@ export const PackageImportSelection = ({
                     defaultValue_one: '{{count}} attachment, {{size}}'
                   })}
                   {preview.packageAttachments.hasReadme && (
-                    <code className="ml-2">{'introduction.md'}</code>
+                    <code className="ml-2">
+                      {packageIntroductionFilename(
+                        preview.packageAttachments.introductionFormat ?? 'md'
+                      )}
+                    </code>
                   )}
                 </p>
               ) : null}

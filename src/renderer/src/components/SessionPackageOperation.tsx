@@ -1,5 +1,5 @@
 import { openPackageAttachment } from '@/lib/package-attachments/package-attachment-actions'
-import { PACKAGE_NOTE_FILENAME } from '../../../shared/package-attachment'
+import { getPackageIntroduction } from '../../../shared/package-attachment'
 import { PackageWebOmissions } from './PackageWebOmissions'
 import { importSessionPackage } from '@/lib/session-package-import'
 import {
@@ -80,7 +80,9 @@ import { flushSessionPersistence } from '@/lib/session-persistence/session-persi
 
 const packageErrorText = (error: string | undefined, t: TFunction): string | undefined =>
   error === 'Required Web execution evidence cannot be shared under the current data policy.'
-    ? t('Required Web execution evidence cannot be shared under the current data policy.')
+    ? t(
+        'Could not create the session package. Export diagnostics from the session menu for troubleshooting.'
+      )
     : error
 
 const openPackageSession = (operation: PackageOperationSnapshot): boolean => {
@@ -96,7 +98,7 @@ const openPackageSession = (operation: PackageOperationSnapshot): boolean => {
       ?.list({ projectId })
       .then((groups) => {
         const group = groups.find((g) => g.index.sessionId === sessionId)
-        const note = group?.index.files.find((f) => f.name === PACKAGE_NOTE_FILENAME)
+        const note = getPackageIntroduction(group?.index)
         if (
           group &&
           note &&
@@ -1198,7 +1200,7 @@ export const SessionPackageOperation = ({
               titleRef.current?.focus()
             }}
             className={dialogPanelClassName(
-              'flex flex-col overflow-hidden p-0',
+              'z-[51] flex flex-col overflow-hidden p-0',
               operation.kind === 'fork'
                 ? 'max-h-[min(85svh,800px,var(--windows-content-max-height))] w-[min(560px,calc(100vw-2rem))]'
                 : 'max-h-[var(--workflow-dialog-max-height)] transition-[height] duration-[220ms] ease-[cubic-bezier(0.2,0.8,0.2,1)] motion-reduce:transition-none',
@@ -1431,7 +1433,7 @@ export const SessionPackageOperation = ({
                               role="alert"
                               description={packageErrorText(error ?? operation.error, t)}
                             />
-                            {operation.state === 'failed' && !operation.exportBlocked ? (
+                            {operation.state === 'failed' && operation.kind !== 'export' ? (
                               <details className="min-w-0 pt-0.5 text-xs text-muted-foreground open:basis-full">
                                 <summary className="w-fit cursor-pointer rounded-sm hover:text-foreground focus-visible:outline-2 focus-visible:outline-ring">
                                   {t('Details')}
@@ -1452,8 +1454,17 @@ export const SessionPackageOperation = ({
                             <summary className="w-fit cursor-pointer rounded-sm text-muted-foreground hover:text-foreground focus-visible:outline-2 focus-visible:outline-ring">
                               {t('Sensitive-content evidence')}
                             </summary>
-                            <pre className="mt-3 whitespace-pre-wrap break-all rounded-md bg-muted/50 p-3 text-xs leading-5 text-muted-foreground">
-                              {JSON.stringify(operation.sensitiveContent, null, 2)}
+                            <pre className="mt-3 whitespace-pre-wrap rounded-md bg-muted/50 p-3 text-xs leading-5 text-muted-foreground [overflow-wrap:anywhere]">
+                              {operation.sensitiveContent
+                                .map(({ location, context }) => {
+                                  const source = location.startsWith('session.json')
+                                    ? t('Conversation')
+                                    : location.startsWith('records.json')
+                                      ? t('Package contents')
+                                      : location
+                                  return [source, context].join('\n')
+                                })
+                                .join('\n\n')}
                             </pre>
                           </details>
                         ) : null}

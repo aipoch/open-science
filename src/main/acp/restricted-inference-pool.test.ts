@@ -1,6 +1,6 @@
 import { mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { dirname, join } from 'node:path'
 import { afterEach, expect, it, vi } from 'vitest'
 import { harnessFramework } from '../agent-framework/harness'
 import { codexFramework } from '../agent-framework/codex'
@@ -11,6 +11,11 @@ import type { AcpRuntimeOptions } from './runtime-contract'
 import { RestrictedInferencePool } from './restricted-inference-pool'
 import { RestrictedInferenceRunner } from './restricted-inference-runner'
 import type { RestrictedRuntimeProfile } from './restricted-runtime-profile'
+
+vi.mock('node:fs/promises', async (importOriginal) => {
+  const fs = await importOriginal<typeof import('node:fs/promises')>()
+  return { ...fs, rm: vi.fn(fs.rm) }
+})
 
 const profile = (systemPrompt: string): RestrictedRuntimeProfile => ({
   agentName: 'test',
@@ -156,16 +161,83 @@ it('rotates a busy process without interrupting a long-running sibling', async (
   await pool.shutdown()
 })
 
+const openCodeBackend = (): ResolvedAgentBackend => ({
+  ...backend(),
+  framework: getAgentFramework('opencode'),
+  opencodeMajorVersion: 1,
+  opencodeDesktopPlugin: 'managed',
+  opencodeUsageApi: { baseUrl: 'http://127.0.0.1:1234', authorization: 'test' }
+})
+
+it('limits the common OpenCode role to compatible, tool-less Session details and host.llm tasks', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'restricted-opencode-roles-'))
+  const { pool, runtimes } = harness(root)
+  const details = {
+    ...profile('metadata only'),
+    agentName: 'Session details',
+    description: 'Generate metadata'
+  }
+  const host = {
+    ...profile('answer only'),
+    agentName: 'open-science-host-llm',
+    description: 'Answer'
+  }
+  const lease = (
+    task: RestrictedRuntimeProfile,
+    change: Partial<ResolvedAgentBackend> = {}
+  ): NonNullable<ReturnType<RestrictedInferencePool['acquire']>> =>
+    pool.acquire({ ...openCodeBackend(), ...change }, {}, task)!
+  try {
+    const a = lease(details)
+    const b = lease(host)
+    await Promise.all([a.createSession({ cwd: 'details' }), b.createSession({ cwd: 'host' })])
+    expect(runtimes).toHaveLength(1)
+    const r = runtimes[0]
+    expect(r.createSession).toHaveBeenCalledWith(
+      { cwd: 'details' },
+      undefined,
+      undefined,
+      details.systemPrompt
+    )
+    expect(r.createSession).toHaveBeenCalledWith(
+      { cwd: 'host' },
+      undefined,
+      undefined,
+      host.systemPrompt
+    )
+    const launch = await r.connection
+    const config = JSON.parse(launch!.env.OPENCODE_CONFIG_CONTENT!)
+    expect(config.default_agent).toBe('open-science-inference')
+    expect(config.agent[config.default_agent].permission).toEqual({ '*': 'deny' })
+    expect(config.permission).toEqual({ '*': 'deny' })
+    expect(config.agent.title).toEqual({ disable: true })
+    expect(launch!.systemPromptAppends).toEqual([])
+    expect(r.options.sessionCapabilityPolicy).toEqual({
+      role: 'restricted-inference',
+      delegation: 'denied'
+    })
+    const separate = [
+      lease(host, { sessionModel: 'model-b' }),
+      lease(host, { sessionEffort: 'low' }),
+      lease(host, { restrictedLaunchKey: 'provider-revision-2' }),
+      lease({ ...host, steps: 2 }),
+      lease({ ...host, taskOnly: true }),
+      lease({ ...host, agentName: 'other' }),
+      lease({ ...host, openCodePermissions: { '*': 'deny', read: 'allow' } }),
+      lease({ ...host, openCodePermissions: { '*': 'allow' } })
+    ]
+    expect(runtimes).toHaveLength(1 + separate.length)
+    await Promise.all([a, b, ...separate].map((item) => item.shutdownForQuit()))
+  } finally {
+    await pool.shutdown()
+    await rm(root, { recursive: true, force: true })
+  }
+})
+
 it('shares only concurrent OpenCode calls with the same restricted agent configuration', async () => {
   const root = await mkdtemp(join(tmpdir(), 'restricted-opencode-'))
   const { pool, runtimes, acquire } = harness(root)
-  const config = (): ResolvedAgentBackend => ({
-    ...backend(),
-    framework: getAgentFramework('opencode'),
-    opencodeMajorVersion: 1,
-    opencodeDesktopPlugin: 'managed',
-    opencodeUsageApi: { baseUrl: 'http://127.0.0.1:1234', authorization: 'test' }
-  })
+  const config = openCodeBackend
   try {
     expect(
       pool.acquire({ ...config(), opencodeDesktopPlugin: undefined }, {}, profile('x'))
@@ -180,8 +252,12 @@ it('shares only concurrent OpenCode calls with the same restricted agent configu
     expect(openCode.agent.title).toEqual({ disable: true })
     expect(openCode.agent.test.permission).toEqual({ '*': 'deny' })
     expect(openCode.permission).toEqual({ '*': 'deny' })
-    const other = pool.acquire(config(), {}, { ...profile('a'), agentName: 'other' })!
+    const other = pool.acquire(config(), {}, { ...profile('a'), agentName: 'title' })!
     expect(runtimes).toHaveLength(2)
+    await other.createSession({ cwd: 'title' })
+    const title = JSON.parse((await runtimes[1].connection)!.env.OPENCODE_CONFIG_CONTENT!)
+    expect(title.agent.title.mode).toBe('primary')
+    expect(title.agent.title.disable).toBeUndefined()
     await other.shutdownForQuit()
     await a.lease.shutdownForQuit()
     expect(runtimes[0].shutdownForQuit).not.toHaveBeenCalled()
@@ -210,6 +286,140 @@ const codexBackend = (): ResolvedAgentBackend => ({
     registerToolLessSession: vi.fn(),
     unregisterToolLessSession: vi.fn(() => true),
     release: vi.fn(async () => undefined)
+  }
+})
+
+it('isolates native Codex inference by account and uses separate disposable working directories', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'native-inference-'))
+  const { pool, runtimes, acquire } = harness(root)
+  const native: ResolvedAgentBackend = {
+    ...codexBackend(),
+    providerId: 'builtin-codex-subscription',
+    modelRoute: 'codex-responses',
+    codexSubscriptionTransport: 'https',
+    codexHistoryReplayDestination: 'a',
+    responsesTransportLease: undefined,
+    env: { CODEX_HOME: root }
+  }
+  try {
+    expect(
+      pool.acquire({ ...native, codexHistoryReplayDestination: undefined }, {}, profile('missing'))
+    ).toBeUndefined()
+    await writeFile(join(root, 'auth.json'), '{"tokens":{"access_token":"test-only"}}')
+    const a = acquire('a', native)
+    const b = acquire('b', native)
+    const other = acquire('other', { ...native, codexHistoryReplayDestination: 'b' })
+    const [one, two] = await Promise.all([a.open(), b.open(), other.open()])
+    expect(runtimes).toHaveLength(2)
+    expect(one.sessionId).not.toBe(two.sessionId)
+    expect(one.sessionId).toContain(join(root, 'runtime-support', 'restricted-inference'))
+    const prepared = await runtimes[0].connection
+    expect(JSON.parse(prepared!.env.CODEX_CONFIG!).features.shell_tool).toBe(false)
+    await a.lease.shutdownForQuit()
+    expect(runtimes[0].shutdownForQuit).not.toHaveBeenCalled()
+    await b.lease.shutdownForQuit()
+    expect(runtimes[0].shutdownForQuit).toHaveBeenCalledOnce()
+    await other.lease.shutdownForQuit()
+  } finally {
+    await pool.shutdown()
+    await rm(root, { recursive: true, force: true })
+  }
+})
+
+it('returns a reaped worker before a file retry completes and joins the retry at shutdown', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'restricted-delayed-'))
+  const { pool, acquire } = harness(root)
+  const retry = Promise.withResolvers<void>()
+  const started = Promise.withResolvers<void>()
+  try {
+    const call = acquire('a', codexBackend())
+    const { sessionId } = await call.open()
+    const path = dirname(sessionId)
+    vi.mocked(rm)
+      .mockRejectedValueOnce(new Error('file busy'))
+      .mockImplementationOnce(async () => {
+        started.resolve()
+        await retry.promise
+        await rm(path, { recursive: true, force: true })
+      })
+    await expect(call.lease.shutdownForQuit()).resolves.toEqual({ reaped: true })
+    const finished = vi.fn()
+    const gate = pool.shutdownForUpdateGate().then(finished)
+    await started.promise
+    expect(finished).not.toHaveBeenCalled()
+    expect(() => pool.admissionGeneration()).toThrow('shutting down')
+    retry.resolve()
+    await gate
+    expect(finished).toHaveBeenCalledWith({ reaped: true })
+    await expect(readdir(path)).rejects.toMatchObject({ code: 'ENOENT' })
+  } finally {
+    retry.resolve()
+    await pool.shutdown()
+    await rm(root, { recursive: true, force: true })
+  }
+})
+
+it('reports incomplete cleanup until the locked profile is removed without closing the process or bridge twice', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'restricted-locked-'))
+  const { pool, runtimes, acquire } = harness(root)
+  const first = codexBackend()
+  try {
+    const call = acquire('a', first)
+    const { sessionId } = await call.open()
+    const path = dirname(sessionId)
+    const locked = Object.assign(new Error('profile locked'), { code: 'EBUSY' })
+    const fs = await vi.importActual<typeof import('node:fs/promises')>('node:fs/promises')
+    let busy = true
+    vi.mocked(rm).mockImplementation(async (target, options) => {
+      if (busy && target === path) throw locked
+      await fs.rm(target, options)
+    })
+    await expect(call.lease.shutdownForQuit()).resolves.toEqual({ reaped: true })
+    await expect(readdir(path)).resolves.toBeDefined()
+
+    const next = acquire('b', codexBackend())
+    const replacement = await next.open()
+    expect(dirname(replacement.sessionId)).not.toBe(path)
+    await next.lease.shutdownForQuit()
+    const gate = pool.shutdownForUpdateGate()
+    expect(pool.shutdownForUpdateGate()).toBe(gate)
+    await expect(gate).resolves.toEqual({ reaped: false })
+    await expect(pool.shutdownForUpdateGate()).resolves.toEqual({ reaped: false })
+    await expect(pool.shutdown()).resolves.toEqual({ reaped: false })
+    await expect(readdir(path)).resolves.toBeDefined()
+    busy = false
+    await expect(pool.shutdown()).resolves.toEqual({ reaped: true })
+    await expect(readdir(path)).rejects.toMatchObject({ code: 'ENOENT' })
+    vi.mocked(rm).mockClear()
+    await expect(pool.shutdown()).resolves.toEqual({ reaped: true })
+    expect(rm).not.toHaveBeenCalled()
+    expect(runtimes[0].shutdownForQuit).toHaveBeenCalledOnce()
+    expect(first.responsesTransportLease?.unregisterToolLessSession).toHaveBeenCalledOnce()
+    expect(first.responsesTransportLease?.release).toHaveBeenCalledOnce()
+  } finally {
+    vi.mocked(rm).mockReset()
+    await pool.shutdown()
+    await rm(root, { recursive: true, force: true })
+  }
+})
+
+it('includes profiles first locked during the update gate and recovers on the next update', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'restricted-gate-'))
+  const { pool, acquire, runtimes } = harness(root)
+  try {
+    const call = acquire('a', codexBackend())
+    const path = dirname((await call.open()).sessionId)
+    const remove = vi.mocked(rm).mockRejectedValue(new Error('profile locked'))
+    await expect(pool.shutdownForUpdateGate()).resolves.toEqual({ reaped: false })
+    await expect(readdir(path)).resolves.toBeDefined()
+    remove.mockReset()
+    await expect(pool.shutdownForUpdateGate()).resolves.toEqual({ reaped: true })
+    await expect(readdir(path)).rejects.toMatchObject({ code: 'ENOENT' })
+    expect(runtimes[0].shutdownForQuit).toHaveBeenCalledOnce()
+  } finally {
+    vi.mocked(rm).mockReset()
+    await pool.shutdown()
+    await rm(root, { recursive: true, force: true })
   }
 })
 
@@ -511,70 +721,82 @@ it('skips resolution on early abort and cancels a runaway stream only once', asy
   }
 })
 
-it.each(['open-science-agent', 'pi'] as const)(
-  'runs independent %s consumers without mixing output or cancelling a sibling',
-  async (frameworkId) => {
-    const root = await mkdtemp(join(tmpdir(), 'restricted-pool-'))
-    const { pool, runtimes } = harness(root)
-    if (frameworkId === 'pi') await writeFile(join(root, 'models.json'), '{}')
-    const build = (profileNamespace: string): RestrictedInferenceRunner =>
-      new RestrictedInferenceRunner({
-        appVersion: '1',
-        configRoot: root,
-        profileNamespace,
-        restrictedInferencePool: pool,
-        resolveTarget: async () => ({
-          ...backend(),
-          framework: getAgentFramework(frameworkId),
-          ...(frameworkId === 'pi' ? { args: ['--agent-dir', root] } : {})
-        })
+it.each([
+  ['open-science-agent', 'cancel'],
+  ['pi', 'cancel'],
+  ['opencode', 'cancel'],
+  ['opencode', 'permission']
+] as const)('isolates independent %s consumers on %s', async (frameworkId, interruption) => {
+  const root = await mkdtemp(join(tmpdir(), 'restricted-pool-'))
+  const { pool, runtimes } = harness(root)
+  if (frameworkId === 'pi') await writeFile(join(root, 'models.json'), '{}')
+  const build = (profileNamespace: string): RestrictedInferenceRunner =>
+    new RestrictedInferenceRunner({
+      appVersion: '1',
+      configRoot: root,
+      profileNamespace,
+      restrictedInferencePool: pool,
+      resolveTarget: async () => ({
+        ...(frameworkId === 'opencode' ? openCodeBackend() : backend()),
+        framework: getAgentFramework(frameworkId),
+        ...(frameworkId === 'pi' ? { args: ['--agent-dir', root] } : {})
       })
-    const input = {
-      target: {
-        frameworkId,
-        providerId: 'p',
-        model: { kind: 'required', id: 'model-a' },
-        reasoningEffort: 'default'
-      },
-      prompt: 'test',
-      agentName: 'test',
-      description: 'test',
-      systemPrompt: 'first'
-    } as const
-    const a = build('session-details'),
-      b = build('host-llm')
-    try {
-      const controller = new AbortController()
-      const cancelled = expect(
-        a.run({ ...input, signal: controller.signal })
-      ).rejects.toMatchObject({
-        code: 'cancelled'
+    })
+  const input = {
+    target: {
+      frameworkId,
+      providerId: 'p',
+      model: { kind: 'required', id: 'model-a' },
+      reasoningEffort: 'default'
+    },
+    prompt: 'test',
+    agentName: 'Session details',
+    description: 'Generate metadata',
+    systemPrompt: 'first'
+  } as const
+  const a = build('session-details'),
+    b = build('host-llm')
+  try {
+    const controller = new AbortController()
+    const cancelled = expect(a.run({ ...input, signal: controller.signal })).rejects.toMatchObject({
+      code: interruption === 'cancel' ? 'cancelled' : 'tool-violation'
+    })
+    const sibling = b.run({
+      ...input,
+      agentName: 'open-science-host-llm',
+      description: 'Answer',
+      systemPrompt: 'second'
+    })
+    await vi.waitFor(() => expect(runtimes[0]?.prompts.size).toBe(2))
+    const r = runtimes[0]
+    expect(runtimes).toHaveLength(1)
+    const ids = [...r.prompts.keys()]
+    const first = ids.find((id) => id.includes('session-details'))!
+    const second = ids.find((id) => id.includes('host-llm'))!
+    if (interruption === 'cancel') controller.abort()
+    else {
+      r.options.callbacks?.onPermissionRequest?.({ sessionId: first, requestId: 'denied' } as never)
+      expect(r.respondToPermission).toHaveBeenCalledExactlyOnceWith({
+        requestId: 'denied',
+        cancelled: true
       })
-      const sibling = b.run({ ...input, systemPrompt: 'second' })
-      await vi.waitFor(() => expect(runtimes[0]?.prompts.size).toBe(2))
-      const r = runtimes[0]
-      expect(runtimes).toHaveLength(1)
-      const ids = [...r.prompts.keys()]
-      const first = ids.find((id) => id.includes('session-details'))!
-      const second = ids.find((id) => id.includes('host-llm'))!
-      controller.abort()
-      r.prompts.get(first)!.resolve({ stopReason: 'end_turn' })
-      await cancelled
-      expect(r.cancelPrompt).toHaveBeenCalledExactlyOnceWith({ sessionId: first })
-      expect(r.shutdownForQuit).not.toHaveBeenCalled()
-      for (const sessionId of ids)
-        r.options.callbacks?.onEvent?.({
-          sessionId,
-          kind: 'message',
-          role: 'assistant',
-          text: sessionId
-        } as never)
-      r.prompts.get(second)!.resolve({ stopReason: 'end_turn' })
-      await expect(sibling).resolves.toMatchObject({ text: second })
-    } finally {
-      await pool.shutdown()
-      await Promise.all([a.shutdown(), b.shutdown()])
-      await rm(root, { recursive: true, force: true })
     }
+    r.prompts.get(first)!.resolve({ stopReason: 'end_turn' })
+    await cancelled
+    expect(r.cancelPrompt).toHaveBeenCalledExactlyOnceWith({ sessionId: first })
+    expect(r.shutdownForQuit).not.toHaveBeenCalled()
+    for (const sessionId of ids)
+      r.options.callbacks?.onEvent?.({
+        sessionId,
+        kind: 'message',
+        role: 'assistant',
+        text: sessionId
+      } as never)
+    r.prompts.get(second)!.resolve({ stopReason: 'end_turn' })
+    await expect(sibling).resolves.toMatchObject({ text: second })
+  } finally {
+    await pool.shutdown()
+    await Promise.all([a.shutdown(), b.shutdown()])
+    await rm(root, { recursive: true, force: true })
   }
-)
+})

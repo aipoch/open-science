@@ -1123,7 +1123,9 @@ it('isolates concurrent OpenCode Attempts and a continuation without releasing s
         updatedAt: '2026-09-17'
       }
     ])
+    const ceiling = vi.fn(() => 'full' as 'ask' | 'full')
     const frameworks = createProductionDelegatedFrameworkRuntime({
+      resolvePermissionProfile: ceiling,
       capacity: 3,
       dataRoot,
       runtime: { settingsService: {} } as never,
@@ -1185,6 +1187,13 @@ it('isolates concurrent OpenCode Attempts and a continuation without releasing s
     const running = [0, 1, 2].map((index) => start(index, reservation.slotIds[index]))
     await Promise.all(running.map(({ handle }) => handle.accepted))
     expect(controls.length).toBe(3)
+    ceiling.mockReturnValue('ask')
+    expect(spy.mock.calls.map(([options]) => options.permissionProfileCeiling?.())).toEqual([
+      'ask',
+      'ask',
+      'ask'
+    ])
+    expect(ceiling).toHaveBeenLastCalledWith('session-opencode')
     const first = [...controls]
     for (const key of [
       'XDG_CONFIG_HOME',
@@ -2408,6 +2417,7 @@ it('shares compatible built-in Agent Attempts only inside their own delegate bat
 })
 
 it('shares one pooled Codex runtime between Attempts with the same launch configuration', async () => {
+  const ceiling = vi.fn(() => 'full' as 'ask' | 'full' | undefined)
   const dataRoot = await mkdtemp(join(tmpdir(), 'delegated-codex-shared-'))
   const admitted = backend('codex')
   const spawnSpy = vi.spyOn(codexFramework, 'spawn')
@@ -2443,6 +2453,7 @@ it('shares one pooled Codex runtime between Attempts with the same launch config
   })
   try {
     const frameworks = createProductionDelegatedFrameworkRuntime({
+      resolvePermissionProfile: ceiling,
       capacity: 2,
       dataRoot,
       shareDelegateRuntimes: true,
@@ -2462,13 +2473,14 @@ it('shares one pooled Codex runtime between Attempts with the same launch config
     const reservation = await selected.execution.reserve(2)
     const attempt = async (
       attemptId: string,
-      slotId: string
+      slotId: string,
+      sessionId = 'session-codex'
     ): Promise<RunningDelegateExecution> => {
       const workspace = join(dataRoot, attemptId)
       await mkdir(workspace, { recursive: true })
       return selected.execution.run(
         {
-          session: { projectId: 'project-1', sessionId: 'session-codex' },
+          session: { projectId: 'project-1', sessionId },
           frameId: 'child-frame',
           attemptId,
           runtimeSegmentId: `segment-${attemptId}`,
@@ -2489,9 +2501,19 @@ it('shares one pooled Codex runtime between Attempts with the same launch config
         slotId
       )
     }
-    const first = await attempt('codex-shared-a', reservation.slotIds[0])
+    const foreignSlot = reservation.slotIds[0]
+    const foreign = await attempt('foreign', foreignSlot, 'other-session')
+    await expect(foreign.completion).rejects.toThrow('does not belong to the certified Session')
+    expect(ceiling).not.toHaveBeenCalled()
+    const replacement = await selected.execution.reserve(1)
+    const first = await attempt('codex-shared-a', replacement.slotIds[0])
     const second = await attempt('codex-shared-b', reservation.slotIds[1])
     await expect(first.completion).resolves.toMatchObject({ status: 'completed' })
+    ceiling.mockReturnValue('ask')
+    expect(spy.mock.calls[0][0].permissionProfileCeiling?.()).toBe('ask')
+    expect(ceiling).toHaveBeenLastCalledWith('session-codex')
+    ceiling.mockReturnValue(undefined)
+    expect(spy.mock.calls[0][0].permissionProfileCeiling?.()).toBe('ask')
     await expect(second.completion).resolves.toMatchObject({ status: 'completed' })
     expect(runtimeCreations).toBe(1)
     expect(fixedBackends).toHaveLength(1)

@@ -605,7 +605,12 @@ export class TeamAccountOwner {
         ) {
           throw new TeamApiError('cancelled', 'The team session changed.')
         }
-        if (retryError instanceof TeamApiError && retryError.code === 'unauthorized') {
+        // Refreshing credentials on the same connection does not advance its generation.
+        if (
+          retryError instanceof TeamApiError &&
+          retryError.code === 'unauthorized' &&
+          this.access?.token === refreshed
+        ) {
           await this.expire('unauthorized', startGeneration)
         }
         throw retryError

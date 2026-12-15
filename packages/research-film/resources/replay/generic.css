@@ -824,6 +824,25 @@ body.render {
 .dv-caption .dv-word.on {
   opacity: 1;
 }
+.dv-caption .dv-caption-zh,
+.dv-caption .dv-caption-en {
+  display: block;
+  width: 100%;
+}
+.dv-caption .dv-caption-zh {
+  color: #f5db91;
+  font-size: 0.82em;
+  line-height: 1.2;
+}
+.dv-caption .dv-caption-en {
+  display: flex;
+  justify-content: center;
+  flex-wrap: wrap;
+  column-gap: 0.28em;
+}
+.dv-caption .dv-caption-zh {
+  overflow-wrap: anywhere;
+}
 .dv-editorial {
   position: absolute;
   inset: 0;

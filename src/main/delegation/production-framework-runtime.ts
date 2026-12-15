@@ -5,7 +5,7 @@ import { resolveEffectiveSpecialistSkills } from '@aipoch/specialists'
 import { OPEN_SCIENCE_SKILL_RUNTIME_SESSION_OPTION } from '../skills/runtime-mcp-constants'
 import { DelegatedProcessOwnership } from './process-ownership'
 import type { ChildProcessWithoutNullStreams } from 'node:child_process'
-import { chmod, lstat, mkdir, readdir, readFile, rm } from 'node:fs/promises'
+import { chmod, lstat, mkdir, readdir, readFile } from 'node:fs/promises'
 import { dirname, join } from 'node:path'
 import { filterSpecialistConnectorSkills } from '../../shared/specialist'
 import {
@@ -24,6 +24,7 @@ import {
   type ResolvedAgentBackend,
   type SessionSetup
 } from '../agent-framework'
+import { removeRuntimeProfile } from '../acp/restricted-runtime-profile'
 import { createAcpRuntime, type AcpRuntimeCompositionOptions } from '../acp/runtime-composition'
 import {
   DelegateSessionRegistry,
@@ -37,7 +38,7 @@ import type {
   AcpDelegateRuntime,
   PreparedDelegateExecution
 } from './acp-execution'
-import { DelegateRuntimePool } from './delegate-runtime-pool'
+import { DelegateIdleBudget, DelegateRuntimePool } from './delegate-runtime-pool'
 import { assertCodexLaunchIsolated } from './codex-execution'
 import { assertPiNativeDelegationDisabled } from './pi-execution'
 import { CODEX_ACP_VERSION, CODEX_VERSION } from '../settings/managed-codex'
@@ -266,6 +267,7 @@ const createProductionDelegatedFrameworkRuntime = (
 } => {
   let standaloneOwnership: DelegatedProcessOwnership | undefined
   const pools = new Map<SessionKey, SharedDelegateRuntimePool>()
+  const idleBudget = new DelegateIdleBudget()
   let draining: Promise<void> | undefined
   const frameworks = createProductionDelegatedFrameworks({
     capacity: options.capacity,
@@ -289,6 +291,12 @@ const createProductionDelegatedFrameworkRuntime = (
       >()
       // Each entry owns a process and its prepared Specialist configuration.
       const poolId = { projectId: session.projectId, sessionId: session.id }
+      // Both pooled and dedicated Attempts belong to this root. Re-read it for each decision
+      // so a downgrade takes effect before the provider acknowledges the root mode change.
+      const resolveProfile = options.resolvePermissionProfile
+      const permissionProfileCeiling = resolveProfile
+        ? () => resolveProfile(poolId.sessionId) ?? DEFAULT_PERMISSION_PROFILE
+        : undefined
       const getPool = (): SharedDelegateRuntimePool => {
         if (draining) throw new Error('Shared delegate runtimes are shutting down.')
         const existing = pools.get(poolId)
@@ -299,6 +307,7 @@ const createProductionDelegatedFrameworkRuntime = (
         >({
           // The built-in Agent only serves this batch; a later batch has its own admission.
           idleMs: frameworkId === 'open-science-agent' ? 0 : SHARED_RUNTIME_IDLE_MS,
+          idleBudget,
           onEmpty: () => {
             if (pools.get(poolId) === sharedRuntimes) pools.delete(poolId)
           },
@@ -317,12 +326,7 @@ const createProductionDelegatedFrameworkRuntime = (
             const releasePreparation = async (): Promise<void> => {
               prepared?.dispose()
               await makeRuntimeCopyRemovable(config.home)
-              await rm(config.home, {
-                recursive: true,
-                force: true,
-                maxRetries: 10,
-                retryDelay: 100
-              })
+              await removeRuntimeProfile(config.home, 10)
             }
             // The home path is deterministic per configuration, so an interrupted run (crash or
             // failed cleanup) can leave its profile and session files behind. Settle any process
@@ -389,6 +393,7 @@ const createProductionDelegatedFrameworkRuntime = (
               const storeReleases = new Set<() => void>()
               const runtime = createAcpRuntime({
                 ...options.runtime,
+                permissionProfileCeiling,
                 // A lost connection makes the process unusable for later Attempts; never hand it out
                 // again. Attempts still attached fail through their own runtime callbacks.
                 onDisconnected: () => {
@@ -578,6 +583,12 @@ const createProductionDelegatedFrameworkRuntime = (
       const prepareScope = async (
         input: DelegateExecutionInput
       ): Promise<PreparedProductionFrameworkScope> => {
+        if (
+          input.session.projectId !== poolId.projectId ||
+          input.session.sessionId !== poolId.sessionId
+        ) {
+          throw new Error('Delegated Attempt does not belong to the certified Session.')
+        }
         const permissionPrompts = input.permissionPrompts
         if (!input.workspaceCwd) throw new Error('Delegated Attempt has no prepared Frame cwd.')
         if (!input.executionModel) {
@@ -610,12 +621,7 @@ const createProductionDelegatedFrameworkRuntime = (
           if (frameworkId === 'opencode') {
             await makeRuntimeCopyRemovable(runtimeHome)
           }
-          await rm(runtimeHome, {
-            recursive: true,
-            force: true,
-            maxRetries: 10,
-            retryDelay: 100
-          })
+          await removeRuntimeProfile(runtimeHome, 10)
         }
         let processCleanupStarted = false
         const openCodeStoreReleases = new Set<() => void>()
@@ -859,7 +865,7 @@ const createProductionDelegatedFrameworkRuntime = (
               frameworkId === 'open-science-agent',
             permissionPrompts,
             permissionProfile:
-              options.resolvePermissionProfile?.(input.session.sessionId) ??
+              permissionProfileCeiling?.() ??
               durable.permissionProfile ??
               DEFAULT_PERMISSION_PROFILE,
             capability,
@@ -1077,6 +1083,7 @@ const createProductionDelegatedFrameworkRuntime = (
         }
         return createAcpRuntime({
           ...options.runtime,
+          permissionProfileCeiling,
           notebookRpcServer: options.notebookRpcServer(),
           fixedBackend: backend,
           preparedSkills: owned.preparedSkills,

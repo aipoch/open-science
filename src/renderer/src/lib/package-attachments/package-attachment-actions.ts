@@ -1,5 +1,7 @@
 import {
-  PACKAGE_NOTE_FILENAME,
+  getPackageIntroduction,
+  isPackageIntroductionFilename,
+  isPackageAttachmentZip,
   packageAttachmentPreviewPath,
   packageResourceKey,
   type PackageAttachmentGroup,
@@ -16,7 +18,8 @@ export function openPackageAttachment(
 ): void {
   const { projectId, sessionId } = group.index
   const workbench = usePreviewWorkbenchStore.getState()
-  const isPackageNote = file.name === PACKAGE_NOTE_FILENAME
+  const isPackageNote = getPackageIntroduction(group.index)?.id === file.id
+  if (!isPackageNote && isPackageIntroductionFilename(file.name)) return
   workbench.upsertAndActivateItem({
     ...createPreviewFileItem({
       projectId,
@@ -28,6 +31,7 @@ export function openPackageAttachment(
       mimeType: file.mimeType,
       size: file.size
     }),
+    attachmentIsZip: isPackageAttachmentZip(file),
     attachmentResource: file.resource
       ? { kind: file.resource.kind, importedSession: group.readOnly }
       : null,

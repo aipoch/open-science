@@ -7,7 +7,13 @@ export type DesktopRuntimeRecoveryState = Readonly<{
   closing: boolean
   shutdownProgress?: boolean
   reason?:
-    'connection-lost' | 'process-exited' | 'crash-limit' | 'recovery-timeout' | 'service-stopped'
+    | 'connection-lost'
+    | 'process-exited'
+    | 'crash-limit'
+    | 'recovery-timeout'
+    | 'service-stopped'
+    | 'credential-recovery-required'
+    | 'startup-not-retryable'
   /** Safe lifecycle metadata only: never credentials, environment, or research content. */
   diagnostics?: string
   /** Set only after a new generation has passed the full synchronization barrier. */
@@ -48,10 +54,25 @@ export function isDesktopRuntimeConnectionError(
   )
 }
 
+/** The terminal recovery notice offers a full Desktop restart. */
+export function isDesktopRuntimeRecoveryFailed({
+  phase,
+  reason
+}: DesktopRuntimeRecoveryState): boolean {
+  if (phase !== 'disconnected' && phase !== 'unavailable') return false
+  return (
+    reason === 'credential-recovery-required' ||
+    reason === 'startup-not-retryable' ||
+    reason === 'crash-limit' ||
+    reason === 'recovery-timeout'
+  )
+}
+
 export const DESKTOP_RUNTIME_RECOVERY_CHANNELS = {
   getState: 'desktop-runtime:get-state',
   reconnect: 'desktop-runtime:reconnect',
   quit: 'desktop-runtime:quit',
+  quitAndReopen: 'desktop-runtime:quit-and-reopen',
   reconciled: 'desktop-runtime:reconciled',
   stateChanged: 'desktop-runtime:state-changed'
 } as const

@@ -141,6 +141,27 @@ describe('claudeCodeFramework', () => {
     })
   })
 
+  it('keeps native allow rules out of the session without mutating the private settings', () => {
+    const permissions = Object.freeze({
+      allow: ['Read', 'Write', 'Edit'],
+      ask: ['WebFetch'],
+      deny: ['Read(//private/**)']
+    })
+    const settings = Object.freeze({ permissions, disableBundledSkills: true })
+    const setup = claudeCodeFramework.buildSessionSetup({
+      systemPromptAppends: [],
+      sessionOptions: { settings, settingSources: [] }
+    })
+
+    const options = (setup.meta?.claudeCode as { options: Record<string, unknown> }).options
+    expect(options.settings).toMatchObject({
+      disableBundledSkills: true,
+      permissions: { ask: ['WebFetch'], deny: ['Read(//private/**)'] }
+    })
+    expect(options.settings).not.toHaveProperty('permissions.allow')
+    expect(settings.permissions.allow).toEqual(['Read', 'Write', 'Edit'])
+  })
+
   it('rejects unresolved settings paths that could override ACP session policy', () => {
     expect(() =>
       claudeCodeFramework.buildSessionSetup({
@@ -152,6 +173,7 @@ describe('claudeCodeFramework', () => {
 
   it('injects resolved settings and local plugins into Claude session options', () => {
     const sessionOptions = {
+      permissionMode: 'bypassPermissions',
       settings: { apiKeyHelper: '/app/claude/api-key-helper' },
       plugins: [{ type: 'local', path: '/app/claude' }]
     }
@@ -166,6 +188,7 @@ describe('claudeCodeFramework', () => {
         emitRawSDKMessages: [{ type: 'assistant' }, { type: 'result' }],
         options: {
           ...sessionOptions,
+          permissionMode: 'default',
           settingSources: ['user'],
           tools: { type: 'preset', preset: 'claude_code' }
         }

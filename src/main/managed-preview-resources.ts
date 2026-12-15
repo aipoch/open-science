@@ -1,8 +1,13 @@
+import { htmlDraftFrameDocument } from './managed-preview-policy'
 import { randomUUID } from 'node:crypto'
 import type { BigIntStats } from 'node:fs'
 import { open, stat, realpath } from 'node:fs/promises'
 import { basename, extname } from 'node:path'
 
+import {
+  PACKAGE_HTML_INTRODUCTION_FILENAME,
+  PACKAGE_INTRODUCTION_HTML_MAX_BYTES
+} from '../shared/package-attachment'
 import type { OfficePreviewAdmissionError } from '../shared/office-preview'
 import {
   VIDEO_PREVIEW_MIME_BY_EXTENSION,
@@ -171,10 +176,12 @@ export type LocalPreviewFile = { projectId: string; sessionId: string; path: str
 type ResourceEntry = ManagedPreviewResource & {
   localFile?: LocalPreviewFile
   ownerId: number
-  filePath: string
+  filePath?: string
+  draftFrame?: true
   trustedLease?: ManagedPreviewTrustedLease
   detachRevocation?: () => void
   localOnly?: boolean
+  introductionDownload?: boolean
   sandboxedAttachment?: boolean
   imagePreview?: ResizedImagePreview
   activeReaders?: number
@@ -191,12 +198,13 @@ type PreviewProtocolFileHandle = RangeReader & { close: () => Promise<void> }
 
 type PreviewProtocolResource = Pick<ManagedPreviewResource, 'sceneFilmPlayer'> &
   (
-    | Pick<ResourceEntry, 'filePath' | 'mimeType'>
+    | { filePath: string; mimeType: string }
     | {
         fileHandle: PreviewProtocolFileHandle
         mimeType: string
         size: number
         signal?: AbortSignal
+        introductionDownload?: boolean
         sandboxedAttachment?: boolean
         verifyUnchanged: () => Promise<void>
       }
@@ -322,6 +330,42 @@ class ManagedPreviewResources {
     request: AcquireManagedPreviewRequest,
     options?: AcquireManagedPreviewOptions
   ): Promise<ManagedPreviewResource> {
+    // Only serve the fixed bootstrap. Remote callers must prove access to the indexed
+    // introduction through the normal project/session, digest and file checks.
+    const draft = request.source === 'html-draft-frame'
+    if (draft || (request.source === 'packageAttachment' && request.introductionFrame === true)) {
+      if (request.purpose || request.imagePreview || (draft && request.path !== 'draft.html'))
+        throw new Error('Invalid HTML draft frame request.')
+      if (!draft) {
+        const lease = await this.openTrustedLease(request, ownerId)
+        if (!lease) throw new Error('Package introduction unavailable.')
+        try {
+          if (
+            basename(lease.path) !== PACKAGE_HTML_INTRODUCTION_FILENAME ||
+            lease.size > PACKAGE_INTRODUCTION_HTML_MAX_BYTES
+          )
+            throw new Error('Package introduction unavailable.')
+        } finally {
+          await lease.close()
+        }
+      }
+      const id = this.createId()
+      const resource = {
+        id,
+        url: `${PREVIEW_SCHEME}://${id}/draft.html`,
+        size: htmlDraftFrameDocument.byteLength,
+        mimeType: 'text/html; charset=utf-8',
+        version: 1
+      }
+      this.resources.set(id, {
+        ...resource,
+        ownerId,
+        sandboxedAttachment: true,
+        localOnly: draft,
+        draftFrame: true
+      })
+      return resource
+    }
     const trustedLease = await this.openTrustedLease(request, ownerId)
     let imagePreview: ResizedImagePreview | undefined
     let admitted = false
@@ -375,6 +419,17 @@ class ManagedPreviewResources {
         throw new Error('Managed preview file changed after admission.')
       }
 
+      const introductionDownload =
+        (request.source === 'packageAttachment' || request.source === 'caseAttachment') &&
+        request.purpose === 'download'
+      if (
+        introductionDownload &&
+        (!trustedLease ||
+          request.imagePreview ||
+          basename(filePath) !== PACKAGE_HTML_INTRODUCTION_FILENAME ||
+          fileSnapshot.size <= PACKAGE_INTRODUCTION_HTML_MAX_BYTES)
+      )
+        throw new Error('Package introduction download unavailable.')
       let mimeType =
         request.purpose === 'download'
           ? 'application/octet-stream'
@@ -512,6 +567,7 @@ class ManagedPreviewResources {
         releasePath,
         ...(trustedLease ? { trustedLease } : {}),
         ...(signal ? { detachRevocation: () => signal.removeEventListener('abort', revoke) } : {}),
+        ...(introductionDownload && { introductionDownload: true }),
         ...(request.source === 'caseAttachment' ? { localOnly: true } : {}),
         ...(request.source === 'caseAttachment' || request.source === 'packageAttachment'
           ? { sandboxedAttachment: true }
@@ -677,11 +733,13 @@ class ManagedPreviewResources {
 
     const previewScope = {
       sandboxedAttachment: resource.sandboxedAttachment,
+      introductionDownload: resource.introductionDownload,
       signal: resource.trustedLease?.signal
     }
 
-    if (resource.imagePreview) {
-      let data: Buffer | undefined = resource.imagePreview.data
+    const memory = resource.draftFrame ? htmlDraftFrameDocument : resource.imagePreview?.data
+    if (memory) {
+      let data: Buffer | undefined = memory
       const size = data.byteLength
       const releaseRead = this.retainResourceRead(resource)
       return {
@@ -720,6 +778,7 @@ class ManagedPreviewResources {
       }
     }
 
+    if (!resource.filePath) throw new Error('Managed preview file is unavailable.')
     if (!resource.strictSnapshot && !resource.strictObservation) {
       return { filePath: resource.filePath, mimeType: resource.mimeType }
     }
@@ -871,7 +930,7 @@ class ManagedPreviewResources {
     ownerId?: number
   ): Promise<ManagedPreviewTrustedLease | undefined> {
     if (request.source === 'packageAttachment') {
-      if (!this.options.openPackageAttachment || request.purpose === 'download')
+      if (!this.options.openPackageAttachment)
         return Promise.reject(new Error('Package attachment preview is unavailable.'))
       return this.options.openPackageAttachment(request)
     }
@@ -880,8 +939,7 @@ class ManagedPreviewResources {
         ownerId === undefined ||
         !this.options.openCaseAttachment ||
         request.projectId !== undefined ||
-        request.sessionId !== undefined ||
-        request.purpose === 'download'
+        request.sessionId !== undefined
       )
         return Promise.reject(new Error('Case attachment preview is unavailable.'))
       return this.options.openCaseAttachment(ownerId, request.path)

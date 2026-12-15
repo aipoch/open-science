@@ -1,4 +1,7 @@
 import { createHash, randomUUID } from 'node:crypto'
+import { realpath } from 'node:fs/promises'
+import { isAbsolute, relative, resolve, sep } from 'node:path'
+import { isPathInsideWorkspace } from './workspace-path'
 import {
   desktopTicketField as ticketField,
   OpenCodeCatalogMismatch
@@ -19,6 +22,33 @@ import { LOCAL_RESOURCE_BUDGETS, readBoundedJsonBody } from '../resource-budget'
 
 type Mount = Extract<McpServer, { type: 'http' }>
 type Api = NonNullable<ResolvedAgentBackend['opencodeUsageApi']>
+
+// A child named "..config" is still protected. Only a complete ".." segment escapes.
+function containsReadTarget(root: string, target: string): boolean {
+  const child = relative(root, target)
+  return !isAbsolute(child) && child !== '..' && !child.startsWith('..' + sep)
+}
+
+async function permittedReadPath(
+  requested: string,
+  protectedRoots: readonly string[]
+): Promise<string | undefined> {
+  try {
+    const path = await realpath(requested)
+    for (const root of protectedRoots) {
+      if (containsReadTarget(root, requested) || containsReadTarget(root, path)) return undefined
+      const physicalRoot = await realpath(root).catch((error: NodeJS.ErrnoException) => {
+        // A provider's configuration directory may not have been created yet.
+        if (error.code !== 'ENOENT') throw error
+        return undefined
+      })
+      if (physicalRoot && containsReadTarget(physicalRoot, path)) return undefined
+    }
+    return path
+  } catch {
+    return undefined
+  }
+}
 
 async function withClient<T>(
   mount: Mount,
@@ -47,7 +77,13 @@ async function withClient<T>(
   }
 }
 
-type Turn = { lifetime: AbortController; mounts: ReadonlyMap<string, Mount>; calls: Set<string> }
+// Keep consumed IDs until turn release. Only an unconsumed native read carries a path.
+type Turn = {
+  lifetime: AbortController
+  mounts: ReadonlyMap<string, Mount>
+  calls: Map<string, string | undefined>
+}
+export type OpenCodeRead = { path: string; local: boolean; isCurrent: () => Promise<boolean> }
 type Catalog = Map<string, Tool[]>
 
 // Directory-scoped OpenCode clients see immutable schemas only. Session credentials stay
@@ -68,7 +104,8 @@ export class OpenCodeDesktopTools {
   constructor(
     readonly endpoint: string,
     private readonly hostAuthorization: string,
-    private readonly api: Api
+    private readonly api: Api,
+    readonly readsOnly = false
   ) {}
 
   async verifyNotebook(cwd: string, mount: McpServer, signal: AbortSignal): Promise<void> {
@@ -214,7 +251,7 @@ export class OpenCodeDesktopTools {
     const turn: Turn = {
       lifetime: new AbortController(),
       mounts: new Map(this.mounts(desktopServers).map((s) => [s.name, s])),
-      calls: new Set()
+      calls: new Map()
     }
     this.turns.get(nativeId)?.lifetime.abort()
     this.turns.set(nativeId, turn)
@@ -231,6 +268,34 @@ export class OpenCodeDesktopTools {
     signal.addEventListener('abort', release, { once: true })
     if (signal.aborted || this.lifetime.signal.aborted) release()
     return release
+  }
+
+  // OpenCode requests ACP approval before it publishes the read arguments. Only trust
+  // the authenticated before-hook for this exact native Session, turn and call.
+  async takeRead(
+    nativeId: string,
+    callID: string,
+    cwd: string,
+    protectedRoots: readonly string[]
+  ): Promise<OpenCodeRead | undefined> {
+    const turn = this.turns.get(nativeId)
+    const file = turn?.calls.get(callID)
+    if (!turn || !file || !isAbsolute(cwd)) return undefined
+    turn.calls.set(callID, undefined)
+    const requested = resolve(cwd, file)
+    const [root, path] = await Promise.all([
+      realpath(cwd).catch(() => undefined),
+      permittedReadPath(requested, protectedRoots)
+    ])
+    if (!root || !path || turn.lifetime.signal.aborted) return undefined
+    return {
+      path,
+      local: isPathInsideWorkspace(cwd, requested) && isPathInsideWorkspace(root, path),
+      // Re-resolve both sides at the final allow-once response to the native read.
+      isCurrent: async () =>
+        (await permittedReadPath(requested, protectedRoots)) === path &&
+        !turn.lifetime.signal.aborted
+    }
   }
 
   close(): void {
@@ -256,19 +321,25 @@ export class OpenCodeDesktopTools {
     if (name === 'prepare') {
       if (!body) return reject(405)
       const { sessionID, callID, tool, digest } = body
-      if (typeof digest !== 'string' || !/^[0-9a-f]{64}$/.test(digest)) return reject(400)
       const turn = typeof sessionID === 'string' ? this.turns.get(sessionID) : undefined
+      if (!turn || typeof callID !== 'string' || !callID || turn.calls.has(callID))
+        return reject(403)
+      if (tool === 'read') {
+        const path = body.filePath
+        if (typeof path !== 'string' || !path || path.includes('\0')) return reject(400)
+        turn.calls.set(callID, path)
+        response.writeHead(204).end()
+        return
+      }
+      if (typeof digest !== 'string' || !/^[0-9a-f]{64}$/.test(digest)) return reject(400)
       if (
-        !turn ||
-        typeof callID !== 'string' ||
         typeof tool !== 'string' ||
-        turn.calls.has(callID) ||
         !Array.from(turn.mounts.keys()).some((n) =>
           this.catalog?.get(n)?.some((t) => n + '_' + t.name === tool)
         )
       )
         return reject(403)
-      turn.calls.add(callID)
+      turn.calls.set(callID, undefined)
       const ticket = randomUUID()
       this.tickets.set(ticket, { turn, tool, digest })
       response

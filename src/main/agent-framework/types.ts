@@ -37,8 +37,8 @@ export type AgentConfigFile = {
   path: string
   content: string
   mode?: number
-  // The path is derived from the content. Publish it atomically and reuse an existing byte-identical
-  // file so concurrent framework starts can safely share it.
+  // Concurrent writers must publish identical bytes (a content-derived path or
+  // fixed startup config). Publish atomically and reuse an identical file.
   contentAddressed?: boolean
 }
 

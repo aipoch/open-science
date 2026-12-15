@@ -10,6 +10,8 @@ import { pipeline } from 'node:stream/promises'
 import { createLogger, errorLogFields, type Logger } from '@aipoch/diagnostics/node'
 import { normalizeMessagesRootUrl } from '@aipoch/providers/protocol'
 import {
+  DEFAULT_MAX_PROVIDER_RESPONSE_BYTES,
+  readSseRecords,
   fetchProviderRequest,
   withProviderRequestPolicy,
   type ProviderRequestPolicy
@@ -58,6 +60,7 @@ export type MessagesBridgeTarget = Readonly<{
   key?: string
   requestPolicy?: ProviderRequestPolicy
   model: string
+  emptyOutputRecovery?: 'observe' | 'disable-thinking'
   backgroundModel?: string
   useApiKeyHeader?: boolean
 }>
@@ -99,6 +102,43 @@ const requestHeaders = (
   }
   headers.set('content-type', 'application/json')
   return headers
+}
+
+async function* observeEmptyOutput(
+  records: AsyncIterable<string>,
+  onExhausted: () => void
+): AsyncGenerator<string> {
+  let thinking = false
+  let otherContent = false
+  for await (const record of records) {
+    const data = record
+      .split(/\r?\n/)
+      .filter((line) => line.startsWith('data:'))
+      .map((line) => line.slice(5))
+      .join('\n')
+    if (data) {
+      try {
+        const event = JSON.parse(data)
+        if (event.type === 'content_block_start') {
+          const block = event.content_block
+          if (block?.type === 'thinking') thinking = true
+          else if (block?.type !== 'text' || block.text?.trim()) otherContent = true
+        } else if (event.delta?.type === 'text_delta' && event.delta.text?.trim())
+          otherContent = true
+        else if (
+          event.type === 'message_delta' &&
+          event.delta?.stop_reason === 'max_tokens' &&
+          thinking &&
+          !otherContent
+        )
+          onExhausted()
+      } catch {
+        // An unknown record cannot establish that the response contained only thinking.
+        otherContent = true
+      }
+    }
+    yield record + '\n\n'
+  }
 }
 
 export class MessagesBridge {
@@ -194,6 +234,19 @@ export class MessagesBridge {
       target.backgroundModel !== undefined && requestedModel === target.backgroundModel
         ? requestedModel
         : target.model
+    const filmRequest =
+      target.emptyOutputRecovery && requestUrl.pathname === '/v1/messages' && model === target.model
+    const disableThinking = filmRequest && target.emptyOutputRecovery === 'disable-thinking'
+    if (disableThinking) {
+      defaultDiagnostics.info('Sending Film model request with thinking disabled', { model })
+      parsed.thinking = { type: 'disabled' }
+      if (
+        parsed.output_config &&
+        typeof parsed.output_config === 'object' &&
+        'effort' in parsed.output_config
+      )
+        delete parsed.output_config.effort
+    }
     const body = JSON.stringify({ ...parsed, model })
     const headersToForward = requestHeaders(request, target.key, target.useApiKeyHeader)
     const replayKey = providerRequestFingerprint(
@@ -281,6 +334,24 @@ export class MessagesBridge {
     for (const [name, value] of Object.entries(headers)) response.setHeader(name, value)
     if (!upstream.body) {
       response.end()
+      return
+    }
+    if (
+      filmRequest &&
+      !disableThinking &&
+      upstream.ok &&
+      parsed.stream === true &&
+      upstream.headers.get('content-type')?.includes('text/event-stream')
+    ) {
+      const records = readSseRecords(upstream, DEFAULT_MAX_PROVIDER_RESPONSE_BYTES, request.signal)
+      await pipeline(
+        Readable.from(
+          observeEmptyOutput(records, () => {
+            defaultDiagnostics.info('Model exhausted thinking budget without text', { model })
+          })
+        ),
+        response
+      )
       return
     }
     await pipeline(Readable.from(upstream.body as AsyncIterable<Uint8Array>), response)

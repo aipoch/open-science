@@ -62,6 +62,8 @@ const makeHarness = (
     revoke?(): Promise<void>
     confirmProcessCleanup?: PreparedDelegateExecution['confirmProcessCleanup']
     createRuntimeError?: Error
+    beforeSessionCreated?(): Promise<void>
+    beforeProfileApplied?(profile: string): Promise<void>
     dispose?(): Promise<void>
     createSessionError?(executionId: string): Error | undefined
     permissionResponseError?(executionId: string): Error | undefined
@@ -143,6 +145,7 @@ const makeHarness = (
       return {
         createSession: async (request) => {
           createdSessions.push(request)
+          if (scopePaths.beforeSessionCreated) await scopePaths.beforeSessionCreated()
           const error = scopePaths.createSessionError?.(scope.executionId)
           if (error) throw error
           return { sessionId: providerSessionId }
@@ -162,6 +165,7 @@ const makeHarness = (
           responses.push(response)
         },
         setPermissionProfile: async ({ profile }: { profile: string }) => {
+          if (scopePaths.beforeProfileApplied) await scopePaths.beforeProfileApplied(profile)
           permissionProfiles.push(profile)
         },
         deleteSession: async () => {
@@ -709,6 +713,126 @@ describe('ACP delegate execution production adapter', () => {
 
     controls.get('full-access')?.complete()
     await running.completion
+  })
+
+  it('applies the latest startup change before sending the first child prompt', async () => {
+    const entered = deferred<void>()
+    const release = deferred<void>()
+    const { execution, controls } = makeHarness(1, {
+      permissionProfile: () => 'full',
+      beforeSessionCreated: () => {
+        entered.resolve()
+        return release.promise
+      }
+    })
+    const reservation = await execution.reserve(1)
+    const running = execution.run(makeInput('starting'), reservation.slotIds[0])
+    await entered.promise
+    const changes = Promise.all([
+      running.setPermissionProfile('auto'),
+      running.setPermissionProfile('ask')
+    ])
+    const child = controls.get('starting')!
+    expect(child.prompts).toEqual([])
+    release.resolve()
+    await changes
+    await running.accepted
+    expect(child.permissionProfiles).toEqual(['ask'])
+    expect(child.prompts).toHaveLength(1)
+    child.complete()
+    await running.completion
+  })
+
+  it('checks again when the startup target changes during a provider mode request', async () => {
+    const creating = deferred<void>()
+    const created = deferred<void>()
+    const setting = deferred<void>()
+    const applied = deferred<void>()
+    const { execution, controls } = makeHarness(1, {
+      permissionProfile: () => 'full',
+      beforeSessionCreated: () => {
+        creating.resolve()
+        return created.promise
+      },
+      beforeProfileApplied: async (profile) => {
+        if (profile !== 'auto') return
+        setting.resolve()
+        await applied.promise
+      }
+    })
+    const reservation = await execution.reserve(1)
+    const running = execution.run(makeInput('overlap'), reservation.slotIds[0])
+    await creating.promise
+    const first = running.setPermissionProfile('auto')
+    created.resolve()
+    await setting.promise
+    const latest = running.setPermissionProfile('ask')
+    const child = controls.get('overlap')!
+    expect(child.prompts).toEqual([])
+    applied.resolve()
+    await Promise.all([first, latest, running.accepted])
+    expect(child.permissionProfiles).toEqual(['auto', 'ask'])
+    expect(child.prompts).toHaveLength(1)
+    child.complete()
+    await running.completion
+  })
+
+  it('never sends the initial prompt if the startup downgrade fails', async () => {
+    const entered = deferred<void>()
+    const release = deferred<void>()
+    const { execution, controls } = makeHarness(1, {
+      permissionProfile: () => 'full',
+      beforeSessionCreated: () => {
+        entered.resolve()
+        return release.promise
+      },
+      beforeProfileApplied: async () => {
+        throw new Error('mode rejected')
+      }
+    })
+    const reservation = await execution.reserve(1)
+    const running = execution.run(makeInput('refused'), reservation.slotIds[0])
+    await entered.promise
+    const results = Promise.allSettled([
+      running.setPermissionProfile('ask'),
+      running.accepted,
+      running.completion
+    ])
+    release.resolve()
+    expect((await results).map((result) => result.status)).toEqual([
+      'rejected',
+      'rejected',
+      'rejected'
+    ])
+    expect(controls.get('refused')?.prompts).toEqual([])
+  })
+
+  it('settles a queued permission change if the Attempt is cancelled during creation', async () => {
+    const entered = deferred<void>()
+    const release = deferred<void>()
+    const { execution, controls } = makeHarness(1, {
+      beforeSessionCreated: () => {
+        entered.resolve()
+        return release.promise
+      }
+    })
+    const reservation = await execution.reserve(1)
+    const running = execution.run(makeInput('cancel-start'), reservation.slotIds[0])
+    await entered.promise
+    const results = Promise.allSettled([
+      running.setPermissionProfile('ask'),
+      running.accepted,
+      running.completion
+    ])
+    const cancelling = running.cancel()
+    release.resolve()
+    await cancelling
+    expect((await results).map((result) => result.status)).toEqual([
+      'rejected',
+      'rejected',
+      'fulfilled'
+    ])
+    expect(controls.get('cancel-start')?.prompts).toEqual([])
   })
 
   it('changes the permission profile for an active delegated Session', async () => {

@@ -157,13 +157,14 @@ const BookmarksProvider = ({
   )
 
   const updateNote = useCallback(
-    async (id: string, note: string): Promise<Bookmark> => {
+    async (id: string, note: string, expectedNote: string): Promise<Bookmark> => {
       if (!projectId || !sessionId || !writable) throw unavailableError()
       const scopeRevision = scopeRevisionRef.current
       const updated = await (window.api.bookmarks as BookmarksApi).updateNote({
         projectId,
         sessionId,
         id,
+        expectedNote,
         note
       })
       if (scopeRevisionRef.current === scopeRevision) {

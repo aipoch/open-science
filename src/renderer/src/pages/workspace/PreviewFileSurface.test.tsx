@@ -5210,6 +5210,27 @@ describe('PreviewFileSurface file header actions', () => {
     })
   })
 
+  it.each([
+    ['research-video-saved-player', { compactResearchFilm: true }],
+    [localHtmlItem.id, {}]
+  ] as const)(
+    'requests lossless compression only for local Film downloads (%s)',
+    async (id, options) => {
+      await act(async () => {
+        root.render(<PreviewFileSurface item={{ ...localHtmlItem, id }} onClose={vi.fn()} />)
+      })
+      await openMenu(container.querySelector('[aria-label="More actions"]'))
+      await clickMenuItem('Download')
+
+      expect(window.api.saveManagedFile).toHaveBeenCalledExactlyOnceWith({
+        source: 'local',
+        path: localHtmlItem.path,
+        suggestedName: localHtmlItem.name,
+        ...options
+      })
+    }
+  )
+
   it('offers browser and containing-folder actions only for local HTML files', async () => {
     await act(async () => {
       root.render(<PreviewFileSurface item={localHtmlItem} onClose={vi.fn()} />)

@@ -17,7 +17,10 @@ import { spawn } from 'node:child_process'
 import { dirname, isAbsolute, join, resolve } from 'node:path'
 import { runtimeMetadataIfConfigured } from '../runtime-metadata'
 import { resolveBootstrapConfigRoot } from '../storage/config-root'
-import { resolvePermissionProfileApplication } from '../acp/permission-profile-controller'
+import {
+  DEFAULT_MODE_ID,
+  resolvePermissionProfileApplication
+} from '../acp/permission-profile-controller'
 import { nodeRuntimeEnvironment } from '../node-process-host'
 import { isProductionDelegatedWorkFramework } from '../delegation/production-readiness'
 import {
@@ -220,8 +223,17 @@ export const harnessFramework: AgentFramework<'open-science-agent'> = {
         : {})
     }
   },
-  mapPermissionProfile: (profile, modes) =>
-    resolvePermissionProfileApplication(profile, modes, {
+  mapPermissionProfile: (profile, modes) => {
+    const application = resolvePermissionProfileApplication(profile, modes, {
       brokerEnforcesFullAccess: true
     })
+    // The built-in host owns approvals. Its single default mode has no transition to perform.
+    if (
+      modes?.currentModeId === DEFAULT_MODE_ID &&
+      modes.availableModes.length === 1 &&
+      modes.availableModes[0].id === DEFAULT_MODE_ID
+    )
+      return { state: application.state }
+    return application
+  }
 }

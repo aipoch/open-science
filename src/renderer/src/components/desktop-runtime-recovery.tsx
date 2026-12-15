@@ -18,6 +18,7 @@ import { useNavigationStore } from '@/stores/navigation-store'
 import * as Dialog from '@/components/ui/dialog'
 import { dialogOverlayClassName, dialogPanelClassName } from '@/components/ui/dialog-chrome'
 import { Button } from '@/components/ui/button'
+import { isDesktopRuntimeRecoveryFailed } from '../../../shared/desktop-runtime-recovery'
 
 /** Keeps the application mounted: recovery must never discard editors or composer drafts. */
 export function DesktopRuntimeRecovery({
@@ -53,7 +54,8 @@ export function DesktopRuntimeRecovery({
         )
       }
       if (next.phase !== 'connected') flushComposerDrafts()
-      useDesktopRuntimeRecoveryStore.setState(next)
+      // Each event is a complete snapshot. A retry can omit the previous failure and diagnostics.
+      useDesktopRuntimeRecoveryStore.setState(next, true)
     }
     let receivedEvent = false
     const remove = api.onStateChanged((next) => {
@@ -131,28 +133,27 @@ export function DesktopRuntimeRecovery({
     return null
   const busy = state.phase === 'reconnecting' || state.phase === 'reconciling'
   const connected = state.phase === 'connected'
+  const failed = isDesktopRuntimeRecoveryFailed(state)
+  const quit = {
+    label: t('Quit', { context: 'verb', ns: 'common' }),
+    onClick: () => {
+      void window.api.desktopRuntime?.quit()
+    }
+  }
   const title = state.shutdownProgress
     ? t('Closing Open-Science…')
     : connected
       ? interrupted.length
-        ? t('Local service restarted')
+        ? t('Connection restored')
         : t('Diagnostics')
-      : state.reason === 'crash-limit'
-        ? t('Local service keeps stopping')
-        : state.reason === 'recovery-timeout'
-          ? t('Unable to restore the local service connection')
-          : state.reason === 'service-stopped'
-            ? t('Local service stopped')
-            : busy && state.reason === 'process-exited'
-              ? t('Restarting local service…')
-              : busy
-                ? t('Restoring local service connection…')
-                : t('Local service connection lost')
+      : busy
+        ? t('Reconnecting…')
+        : failed
+          ? t('Could not reconnect')
+          : t('Connection lost')
   const notice = (
     <Alert
-      level={
-        state.reason === 'crash-limit' || state.reason === 'recovery-timeout' ? 'error' : 'warning'
-      }
+      level={failed ? 'error' : 'warning'}
       variant="inline"
       icon={busy || state.shutdownProgress ? LoaderCircle : Unplug}
       iconClassName={
@@ -163,21 +164,11 @@ export function DesktopRuntimeRecovery({
       description={
         state.shutdownProgress
           ? t('Saving changes and closing the app…')
-          : connected
-            ? interrupted.length
+          : failed
+            ? t('Quit and reopen Open-Science.')
+            : connected && interrupted.length
               ? t('Some tasks were interrupted. Open them to resume.')
               : undefined
-            : state.reason === 'crash-limit'
-              ? t(
-                  'Automatic recovery has paused. Your drafts, projects and saved records are kept. You can retry now.'
-                )
-              : state.reason === 'service-stopped'
-                ? t(
-                    'Your windows and drafts are kept. The local service will not restart automatically. Reconnect to check task status.'
-                  )
-                : t(
-                    'Your local drafts remain open. Submitted operations may have completed; they will not be retried.'
-                  )
       }
       dismissLabel={t('Dismiss')}
       onDismiss={
@@ -198,26 +189,25 @@ export function DesktopRuntimeRecovery({
                   useNavigationStore.getState().openSession(session.projectId, session.id, 'user')
                 }
               }
-            : !connected && !busy && !state.shutdownProgress
+            : failed && !state.shutdownProgress
               ? {
-                  label: t('Retry'),
+                  label: t('Quit and reopen'),
                   onClick: () => {
-                    void window.api.desktopRuntime?.reconnect()
+                    void window.api.desktopRuntime?.quitAndReopen()
                   }
                 }
-              : undefined,
-        secondary:
-          !connected && !state.shutdownProgress
-            ? {
-                label: t('Quit', { context: 'verb', ns: 'common' }),
-                onClick: () => {
-                  void window.api.desktopRuntime?.quit()
-                }
-              }
-            : undefined
+              : !connected && !busy && !state.shutdownProgress
+                ? {
+                    label: t('Retry'),
+                    onClick: () => {
+                      void window.api.desktopRuntime?.reconnect()
+                    }
+                  }
+                : undefined,
+        secondary: !connected && !busy && !failed && !state.shutdownProgress ? quit : undefined
       }}
     >
-      {!connected && !state.shutdownProgress ? (
+      {!connected && !busy && !state.shutdownProgress ? (
         <details className="mt-3 text-sm">
           <summary>{t('Diagnostics')}</summary>
           <pre className="my-2 max-h-36 overflow-auto whitespace-pre-wrap break-all text-xs">
@@ -243,7 +233,7 @@ export function DesktopRuntimeRecovery({
           </Button>
         </details>
       ) : null}
-      {diagnosticResult ? (
+      {!busy && diagnosticResult ? (
         <p className="mt-2 text-sm">
           {diagnosticResult === 'downloaded'
             ? t('Diagnostics download started.')

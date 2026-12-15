@@ -9,7 +9,7 @@ import { createInterface } from 'node:readline'
 import { promisify } from 'node:util'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { configureTestRuntimeMetadata } from '../../../test/runtime-metadata'
-import type { AcpPermissionRequest, AcpRuntimeState } from '../../shared/acp'
+import type { AcpPermissionRequest } from '../../shared/acp'
 import type { NotebookRunSummary, ShellRuntimeBinding } from '../../shared/notebook'
 import type { DiscoveredInterpreter } from '@aipoch/environment/contracts'
 import { AcpPermissionBroker } from '../acp/permission-broker'
@@ -141,7 +141,8 @@ const pythonNativeKeywordForms = [
 ]
 afterEach(async () => {
   for (const service of services.splice(0)) await service.shutdownAll()
-  for (const root of roots.splice(0)) await rm(root, { recursive: true, force: true })
+  for (const root of roots.splice(0))
+    await rm(root, { recursive: true, force: true, maxRetries: 5 })
 })
 
 async function harness(
@@ -296,7 +297,8 @@ describe('host-owned one-shot execution admission', () => {
       bindNotebookApprovals(
         service,
         () => ({
-          getState: () => ({ permissionProfiles: {} }) as AcpRuntimeState,
+          permissionProfileForApproval: (sessionId) =>
+            broker.permissionProfileForApproval(sessionId),
           requestAppApproval: (input) => broker.requestAppApproval(input),
           pendingNotebookReviews: (sessionId) => broker.pendingNotebookReviews(sessionId)
         }),
@@ -385,11 +387,7 @@ describe('host-owned one-shot execution admission', () => {
         return runKernel(input)
       })
       bindNotebookApprovals(service, () => ({
-        getState: () =>
-          ({
-            permissionProfiles: {},
-            pendingPermissions: broker.getPendingRequests().map(projectPermissionRequest)
-          }) as AcpRuntimeState,
+        permissionProfileForApproval: (sessionId) => broker.permissionProfileForApproval(sessionId),
         requestAppApproval: (input) =>
           broker.requestAppApproval({
             ...input,

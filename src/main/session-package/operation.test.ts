@@ -1,7 +1,10 @@
 import { sessionPackageCommandContracts } from '../../shared/session-package'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { SessionPackageOperation } from './operation'
-import type { PackageAttachmentIndex } from '../../shared/package-attachment'
+import {
+  PACKAGE_NOTE_INLINE_BYTES,
+  type PackageAttachmentIndex
+} from '../../shared/package-attachment'
 
 afterEach(() => vi.useRealTimers())
 
@@ -530,6 +533,72 @@ it('captures sessionTitle for export selection and tracks org-case upload destin
       description: 'Uploaded from desktop'
     })
     await expect(run).resolves.toEqual({ excludedStorageKeys: [], includePdfNotes: false })
+  } finally {
+    owner.cancel()
+    await run.catch(() => undefined)
+  }
+})
+
+it('refuses a stale folder confirmation and preserves the draft on a failed batch', async () => {
+  const owner = new SessionPackageOperation()
+  const run = owner.run('export', session, () =>
+    owner.selectFiles([], undefined, {
+      metadataBytes: 0,
+      retainedFiles: [],
+      packageAttachments: { index: null, readOnly: false }
+    })
+  )
+  const operationId = owner.snapshot!.id
+  const categoryId = 'cat_data'
+  const expected = {
+    baseRevision: 0,
+    categories: [{ id: categoryId, name: 'Data' }],
+    files: [{ categoryId, pendingId: crypto.randomUUID(), originalName: 'a.csv', size: 1 }]
+  }
+  const draft = {
+    ...expected,
+    files: [{ ...expected.files[0], pendingId: crypto.randomUUID() }],
+    introductionFormat: 'html' as const,
+    introduction: '<p>Keep this</p>'.padEnd(PACKAGE_NOTE_INLINE_BYTES + 1)
+  }
+  const request = { action: 'delete-attachment-folder' as const, operationId, categoryId, expected }
+  try {
+    const update = { action: 'update-attachment-draft' as const, operationId, draft }
+    const reuseHtmlDraftId = owner.respond(update)?.htmlDraftId
+    expect(reuseHtmlDraftId).toBeTruthy()
+    const reuse = { ...update, reuseHtmlDraftId, draft: { ...draft, introduction: undefined } }
+    const read = (): Buffer =>
+      Buffer.from(
+        owner.respond({
+          action: 'read-attachment-html-draft',
+          operationId,
+          htmlDraftId: reuseHtmlDraftId!
+        })!.htmlDraftBody!.content,
+        'base64'
+      )
+    owner.respond({ ...update, draft: reuse.draft })
+    expect(read().toString()).toBe(draft.introduction)
+    owner.respond(reuse)
+    await expect(owner.deleteAttachment(request, async () => null)).rejects.toThrow(/changed/)
+    expect(owner.attachmentDraft).toEqual(draft)
+    const reviewed = { ...request, expected: { ...expected, files: draft.files } }
+    await expect(
+      owner.deleteAttachment(reviewed, async () => {
+        throw new Error('write failed')
+      })
+    ).rejects.toThrow('write failed')
+    expect(owner.attachmentDraft).toEqual(draft)
+    await owner.deleteAttachment(reviewed, async () => null)
+    expect(owner.attachmentDraft).toEqual({ ...draft, categories: [], files: [] })
+    expect(owner.snapshot?.packageAttachmentDraft?.introduction).toBeUndefined()
+    const replace = (introduction: string): void => {
+      owner.respond({ ...update, draft: { ...reuse.draft, introduction } })
+      expect(() => owner.respond(reuse)).toThrow(/introduction changed/)
+      expect(read).toThrow(/unavailable/)
+      expect(owner.attachmentDraft?.introduction).toBe(introduction)
+    }
+    replace('new')
+    replace('')
   } finally {
     owner.cancel()
     await run.catch(() => undefined)

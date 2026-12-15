@@ -424,6 +424,7 @@ const WRAPPED_COMMAND_KEYS = [
   'packageAttachmentExpand',
   'packageAttachmentCancelDrop',
   'packageAttachmentList',
+  'packageAttachmentPreparePreview',
   'packageAttachmentRead',
   'packageAttachmentResourceStatus',
   'packageAttachmentDelete',
@@ -600,6 +601,7 @@ describe('Data and content application commands', () => {
     const owner = {
       resourceStatus: vi.fn().mockResolvedValue(null),
       list: vi.fn().mockResolvedValue([]),
+      preparePreview: vi.fn().mockResolvedValue({ status: 'file' }),
       read: vi
         .fn()
         .mockResolvedValue({ content: 'attachment', encoding: 'utf8', size: 10, truncated: false }),
@@ -626,6 +628,10 @@ describe('Data and content application commands', () => {
       return Promise.allSettled([
         dispatcher.invoke(dataContentApplicationCommands.packageAttachmentList, input(project)),
         dispatcher.invoke(dataContentApplicationCommands.packageAttachmentRead, input(file)),
+        dispatcher.invoke(
+          dataContentApplicationCommands.packageAttachmentPreparePreview,
+          input(removal)
+        ),
         dispatcher.invoke(dataContentApplicationCommands.packageAttachmentDelete, input(removal)),
         dispatcher.invoke(
           dataContentApplicationCommands.packageAttachmentStageForChat,
@@ -643,7 +649,7 @@ describe('Data and content application commands', () => {
       [callerContext, () => false]
     ] as const) {
       expect((await invokeAll(caller, isCurrent)).map((result) => result.status)).toEqual(
-        Array(4).fill('rejected')
+        Array(5).fill('rejected')
       )
     }
     expect(deps.withDataRootWrite).not.toHaveBeenCalled()
@@ -654,20 +660,21 @@ describe('Data and content application commands', () => {
       (await invokeAll(callerContext, () => true, unavailable.dispatcher)).map(
         ({ status }) => status
       )
-    ).toEqual(Array(4).fill('rejected'))
+    ).toEqual(Array(5).fill('rejected'))
     expect(deps.withDataRootWrite).not.toHaveBeenCalled()
-    for (let index = 0; index < 4; index++) {
+    for (let index = 0; index < 5; index++) {
       deps.withDataRootWrite.mockRejectedValueOnce(new Error('Storage migration in progress'))
     }
     const guarded = await invokeAll(remoteCaller)
-    expect(guarded.map((result) => result.status)).toEqual(Array(4).fill('rejected'))
+    expect(guarded.map((result) => result.status)).toEqual(Array(5).fill('rejected'))
     Object.values(owner).forEach((operation) => expect(operation).not.toHaveBeenCalled())
     expect((await invokeAll(electronCaller)).map((result) => result.status)).toEqual(
-      Array(4).fill('fulfilled')
+      Array(5).fill('fulfilled')
     )
-    expect(deps.withDataRootWrite).toHaveBeenCalledTimes(8)
+    expect(deps.withDataRootWrite).toHaveBeenCalledTimes(10)
     expect(owner.list).toHaveBeenCalledWith(project)
     expect(owner.read).toHaveBeenCalledWith(file)
+    expect(owner.preparePreview).toHaveBeenCalledWith(removal)
     const query = dataContentApplicationCommands.packageAttachmentResourceStatus
     await expect(
       router.dispatcher.invoke(query, invocation([removal], remoteCaller))
@@ -694,12 +701,23 @@ describe('Data and content application commands', () => {
       playerPath: '/host/player.html',
       sourcePath: '/host/source.zip'
     }
+    const animation = {
+      animationFile: 'anims/plot.js',
+      role: 'shared',
+      completed: 2,
+      total: 5,
+      category: 'syntax'
+    }
     const status = vi.fn(async () => ({
       result: film,
+      animationFailure: { ...animation, syntaxMessage: 'Unexpected token in /host/private.js' },
       error: '/host/model.log',
       blockingSession: { projectId: 'other', sessionId: 'private' }
     }))
-    const start = vi.fn(async () => ({}))
+    const start = vi.fn(async () => ({
+      error: 'Invalid script',
+      animationFailure: { ...animation, animationFile: '/host/private.js', syntaxMessage: '' }
+    }))
     const cancel = vi.fn()
     const router = createApplicationCommandRouter()
     registerDataContentApplicationCommands(router.registrar, {
@@ -716,9 +734,19 @@ describe('Data and content application commands', () => {
       [scope],
       remoteCaller
     ).result
-    expect(card).toMatchObject({ result: { id: film.id, duration: 46 } })
+    expect(card).toMatchObject({
+      result: { id: film.id, duration: 46 },
+      animationFailure: animation
+    })
     expect(JSON.stringify(card)).not.toMatch(/\/host|private|playerPath|sourcePath/)
-    await dispatchCommand(router, 'researchVideoPresentationStart', [scope], remoteCaller).result
+    const started = await dispatchCommand(
+      router,
+      'researchVideoPresentationStart',
+      [scope],
+      remoteCaller
+    ).result
+    expect(started).not.toHaveProperty('animationFailure')
+    expect(started).toMatchObject({ error: 'Research film generation failed.' })
     expect(start).toHaveBeenCalledExactlyOnceWith(scope, 'web')
     await expect(
       dispatchCommand(
@@ -976,6 +1004,7 @@ describe('Data and content application commands', () => {
         'packageAttachments:expand-dropped-paths',
         'packageAttachments:cancel-dropped-paths',
         'packageAttachments:list',
+        'packageAttachments:prepare-preview',
         'packageAttachments:read',
         'packageAttachments:resource-status',
         'packageAttachments:delete',

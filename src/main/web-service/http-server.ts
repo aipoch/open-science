@@ -568,8 +568,9 @@ const publicApplicationCommandError = (
 
 const applicationCommandErrorStatus = (error: ApplicationCommandError): number => {
   if (error.code === 'invalid-command-arguments' || error.code.startsWith('csl-')) return 400
-  if (error.code === 'command-unavailable') return 404
+  if (error.code === 'command-unavailable' || error.code === 'bookmark-not-found') return 404
   if (
+    error.code === 'edit-conflict' ||
     error.code === 'session-details-conflict' ||
     error.code === 'session-revision-conflict' ||
     error.code === 'session-package-busy' ||

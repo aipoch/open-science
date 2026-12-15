@@ -75,12 +75,14 @@ const ComposerFailureNoticeSlot = ({
   notices,
   handlers,
   onDismiss,
-  primaryButton
+  primaryButton,
+  secondaryButton
 }: {
   notices: readonly ComposerNotice[]
   handlers: NoticeActionHandlers
   onDismiss?: (notice: ComposerNotice) => void
   primaryButton?: AlertAction
+  secondaryButton?: AlertAction
 }): React.JSX.Element | null => {
   const { t } = useTranslation()
   const agentFrameworkId = useSettingsStore((state) =>
@@ -445,7 +447,7 @@ const ComposerFailureNoticeSlot = ({
         data-notice-operation={current.operation}
         data-prompt-message-id={current.promptMessageId}
         data-notice-category={current.failure.category}
-        actions={{ primary: primaryButton, extra: extraActions }}
+        actions={{ primary: primaryButton, secondary: secondaryButton, extra: extraActions }}
         footer={moreNotices}
         className="mb-2 min-w-0 gap-2 [&_pre]:max-h-40 [&_pre]:overflow-auto"
         description={
@@ -516,6 +518,7 @@ export const ComposerNoticeSlot = ({
         ]}
         handlers={{}}
         primaryButton={persistence.actions?.primary}
+        secondaryButton={persistence.actions?.secondary}
       />
     ) : persistence ? (
       <Alert variant="inline" {...persistence} className="mb-2" />

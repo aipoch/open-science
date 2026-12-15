@@ -109,7 +109,7 @@ describe('declarative research illustration', () => {
       )
     ).toThrow('topic-specific illustration')
   })
-  it('rejects executable markup, remote references, excessive geometry and unknown cues', () => {
+  it('rejects invalid geometry and normalizes authored illustration cues', () => {
     for (const element of [
       { kind: 'image', href: 'https://example.com/x.svg' },
       { kind: 'path', d: '<svg onload="alert(1)"/>' },
@@ -142,6 +142,9 @@ describe('declarative research illustration', () => {
       }),
       1
     )
+    expect(spec.scenes[0].panels[1].at).toBe('0')
+    expect(buildVideoTimeline(spec, {}, true).scenes[0].panels[1].t_in).toBeCloseTo(0.3)
+    spec.scenes[0].panels[1].at = '1'
     expect(() => buildVideoTimeline(spec, {}, true)).toThrow('missing line')
   })
   it('draws reproducibly after seeking backwards and honors reduced motion', () => {

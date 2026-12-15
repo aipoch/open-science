@@ -130,14 +130,12 @@ const setup = (
     emitState: vi.fn()
   })
   const turnSkill = {
-    reloadDecision: { kind: 'continue' as const },
     prepareProvider: vi.fn(async () => ({
       text: 'prepared task',
       skillScopeGuidance:
         '<open_science_specialist_skill_scope>\n- Research\n</open_science_specialist_skill_scope>',
       codexSkillInputs: [{ name: 'Research', path: '/missing/Research/SKILL.md' }]
-    })),
-    close: vi.fn()
+    }))
   }
   const prepare = (overrides: Record<string, unknown> = {}): Promise<PreparedPromptHandle> =>
     owner.prepare({

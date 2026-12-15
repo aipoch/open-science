@@ -8,6 +8,7 @@ import {
   type PersistedChatSession
 } from '../../shared/session-persistence'
 import type { ResearchVideoPresentationRequest } from '../../shared/research-video-presentation'
+import type { NotebookRunRecord } from '../../shared/notebook'
 import type {
   ResearchVideoSessionSource,
   ReplayEvidence,
@@ -20,6 +21,12 @@ const bounded = (text: string): string =>
     : text.slice(0, 12000) + '\n[Source excerpt; remaining content omitted.]'
 const printable = (value: unknown): string =>
   typeof value === 'string' ? value : (JSON.stringify(value) ?? '')
+
+export function notebookReplayOutput(text: NotebookRunRecord['text']): string {
+  const parts = [text.stdout, text.stderr, text.traceback, ...text.plain]
+  return [...new Set(parts.map((part) => part?.trimEnd()).filter(Boolean))].join('\n')
+}
+
 const referencesJob = (value: unknown, id: string, depth = 0): boolean => {
   if (depth > 12) return false
   if (typeof value === 'string') {
@@ -64,7 +71,9 @@ function collectBranchEvidence(
     graph && branchId ? resolveMessageBranchPath(graph, branchId) : session.messages
   ).filter((m) => !isHiddenControlMessage(m) && ['user', 'agent', 'assistant'].includes(m.role))
   const messageIds = new Set(messages.map((m) => m.id))
-  const activities =
+  const allActivities = graph?.activities ?? session.activities ?? []
+  const activitiesById = new Map(allActivities.map((activity) => [activity.id, activity]))
+  const visibleActivities =
     graph && branch
       ? resolveActiveConversationActivities({
           ...graph,
@@ -73,9 +82,12 @@ function collectBranchEvidence(
             f.id === branch.agentFrameId ? { ...f, activeBranchId: branch.id } : f
           )
         }).activities
-      : (session.activities ?? []).filter(
-          (a) => a.promptMessageId && messageIds.has(a.promptMessageId)
-        )
+      : allActivities
+  // The UI projection keeps the visible activity order but drops branch provenance.
+  const activities = visibleActivities.flatMap(({ id }) => {
+    const activity = activitiesById.get(id)
+    return activity?.promptMessageId && messageIds.has(activity.promptMessageId) ? [activity] : []
+  })
   const events: ReplayEvidence[] = []
   const omissions: string[] = []
   // Parent runs are visible only before the fork; sibling runs never become inherited evidence.
@@ -147,7 +159,6 @@ function collectBranchEvidence(
   if (planRecords.some((p) => !p.messageId || !messageIds.has(p.messageId)))
     omissions.push('Plans without a selected-branch prompt link are omitted.')
   const linkedJobs = new Map<string, string>()
-  const allActivities = graph?.activities ?? session.activities ?? []
   for (const job of records.jobs) {
     if (job.producerRunId && producerMessages.has(job.producerRunId)) {
       const messageId = producerMessages.get(job.producerRunId)
@@ -213,8 +224,15 @@ function collectBranchEvidence(
         text: p.text,
         recordedAt: p.at
       })
+    const notebookRuns = runsByMessage.get(message.id) ?? []
     if (includeReplayDetails) {
-      for (const a of activities.filter((a) => a.promptMessageId === message.id))
+      for (const a of activities.filter((a) => a.promptMessageId === message.id)) {
+        // A Notebook record for the same invocation already carries the code and recorded output.
+        if (
+          a.executionInvocationId &&
+          notebookRuns.some((run) => run.executionInvocationId === a.executionInvocationId)
+        )
+          continue
         add({
           id: `activity:${a.id}`,
           messageId: message.id,
@@ -233,8 +251,9 @@ function collectBranchEvidence(
               .join('\n') || 'No execution output is recorded.',
           recordedAt: a.createdAt
         })
+      }
     }
-    for (const run of runsByMessage.get(message.id) ?? []) {
+    for (const run of notebookRuns) {
       add({
         id: `notebook:${run.id}`,
         messageId: message.id,

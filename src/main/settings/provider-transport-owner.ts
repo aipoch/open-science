@@ -142,6 +142,7 @@ type LeasedResponsesConnection = ResponsesConnection & {
 }
 
 type ProviderTransportRequest = Readonly<{
+  emptyOutputRecovery?: MessagesBridgeTarget['emptyOutputRecovery']
   activeTarget: ProviderRuntimeTarget
   plan: BackendRoutePlan
 }>
@@ -1168,6 +1169,11 @@ class ProviderTransportOwner {
             )
           : this.createMessagesBridge(
               transport.targets.map(({ runtimeTarget, ...target }) => ({
+                ...(input.emptyOutputRecovery &&
+                  target.id === transport.initialTargetId &&
+                  target.model === 'deepseek-v4.1-flash' && {
+                    emptyOutputRecovery: input.emptyOutputRecovery
+                  }),
                 ...target,
                 ...(runtimeTarget
                   ? {

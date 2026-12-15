@@ -277,10 +277,33 @@ describe('WorkspaceDelegatedQuestionCard', () => {
       expect.objectContaining({
         delegatedQuestion: expect.objectContaining({
           action: 'draft',
+          expectedDraft: { draftAnswers: [], draftQuestionIndex: 0 },
           answers: [{ questionIndex: 0, value: 'final' }]
         })
       })
     )
+  })
+
+  it('keeps unsaved text and stops queued writes after a draft conflict', async () => {
+    const save = Promise.withResolvers<void>()
+    const onRespond = vi.fn(() => save.promise)
+    const { unmount } = render(
+      <WorkspaceDelegatedQuestionCard
+        projectId="p"
+        sessionId="s"
+        request={request}
+        onRespond={onRespond}
+      />
+    )
+    fireEvent.click(screen.getByRole('button', { name: 'Strict' }))
+    const input = screen.getByRole('textbox')
+    fireEvent.change(input, { target: { value: 'My edits' } })
+    await act(async () => save.reject({ code: 'edit-conflict', message: 'Draft changed.' }))
+    expect(screen.getByRole('alert').textContent).toContain('Answers changed elsewhere.')
+    expect((input as HTMLTextAreaElement).value).toBe('My edits')
+    unmount()
+    await act(async () => Promise.resolve())
+    expect(onRespond).toHaveBeenCalledTimes(1)
   })
 
   it('keeps the confirmation result when an earlier draft fails later', async () => {
@@ -421,7 +444,14 @@ describe('WorkspaceDelegatedQuestionCard', () => {
     await waitFor(() => expect(onRespond).toHaveBeenCalledTimes(2))
     expect(onRespond).toHaveBeenLastCalledWith(
       expect.objectContaining({
-        delegatedQuestion: expect.objectContaining({ action: 'draft', questionIndex: 1 })
+        delegatedQuestion: expect.objectContaining({
+          action: 'draft',
+          questionIndex: 1,
+          expectedDraft: {
+            draftQuestionIndex: 0,
+            draftAnswers: [{ questionIndex: 0, value: 'Strict' }]
+          }
+        })
       })
     )
   })

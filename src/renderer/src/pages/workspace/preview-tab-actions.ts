@@ -25,6 +25,7 @@ import type {
 } from '@/components/action-menu'
 import type { SaveManagedFileRequest } from '../../../../shared/file-save'
 
+import { isLocalFilmPreview } from './preview-support'
 import type { PdfContextLinkState } from './use-pdf-context-action'
 
 export type PreviewTabActionCommand =
@@ -226,7 +227,12 @@ const downloadManagedFile = async (
     return
   }
 
-  await deps.saveManagedFile({ source, path: item.path, suggestedName: item.name })
+  await deps.saveManagedFile({
+    source,
+    path: item.path,
+    suggestedName: item.name,
+    ...(isLocalFilmPreview(item) && { compactResearchFilm: true })
+  })
 }
 
 export const runPreviewTabAction = (

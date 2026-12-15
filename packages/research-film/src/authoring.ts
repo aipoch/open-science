@@ -4,10 +4,11 @@ import {
   SCENE_SERIES,
   SCENE_EXHIBIT_PROMPT
 } from './scene-adapter.js'
-import { mkdir, readFile, readdir, rename, rm, writeFile } from 'node:fs/promises'
+import { cp, mkdir, readFile, readdir, rename, rm, writeFile } from 'node:fs/promises'
 import { join, relative, sep } from 'node:path'
 import {
   parseResearchVideoScreenplay,
+  parseResearchVideoScreenplayJson,
   RESEARCH_VIDEO_ANIMATION_PROMPT,
   RESEARCH_VIDEO_SCREENPLAY_PROMPT,
   applyExplanationStyle,
@@ -16,14 +17,20 @@ import {
 import {
   writeResearchVideoAnimations,
   researchVideoAnimationPlan,
-  type ResearchVideoAnimationInput
+  ResearchFilmAppUsageError,
+  type ResearchVideoAnimationInput,
+  type FilmAnimationSyntaxFailure
 } from './animation-authoring.js'
-import type { ResearchVideoSessionSource } from './source.js'
+import { isPortableResearchVideoPath, type ResearchVideoSessionSource } from './source.js'
 import type { FilmVisualIssue } from './visual-review.js'
+import { MAX_VISUAL_REPAIR_ROUNDS } from './progress.js'
+import { readVideoSourceFile } from './build-player.js'
+import { createFilmTableReader, FilmCsvError, projectFilmChart } from './csv.js'
 import type { VideoSpec } from './timeline.js'
 import { researchFilmResources } from './resources.js'
 import {
   checkFilmScript,
+  FILM_CLOSING_LINE,
   FILM_SCRIPT_REVIEW_PROMPT,
   scoreFilmScript,
   type FilmNarration
@@ -40,8 +47,19 @@ import {
   ResearchFilmDraftError,
   writeWithResearchFilmCorrection,
   type FilmAuthoringCheckpoint,
+  type FilmValidationAttempt,
   type ResearchFilmCorrection as Correction
 } from './authoring-correction.js'
+import {
+  assertEnglishVideoSpec,
+  needsChineseFilmCaptions,
+  requireChineseFilmCaption
+} from './narration-language.js'
+
+const legacyBrandCaption = 'Made with Open-Science.'
+
+const directCanvasDraw =
+  /: function (\w+)\(\s*ctx\s*,\s*(?:time|t)\s*,\s*(?:width|w)\s*,\s*(?:height|h)\s*\)/u
 
 // Offer the schematic for explicit, affirmative English descriptions of this mechanism.
 function describesRaisedGateReflection(text: string): boolean {
@@ -82,7 +100,8 @@ export type ResearchFilmAuthor = {
   writeScreenplay(
     source: ResearchVideoSessionSource,
     signal: AbortSignal,
-    correction?: Correction
+    correction?: Correction,
+    stagedFiles?: readonly string[]
   ): Promise<string>
   writeAnimation?(
     source: ResearchVideoSessionSource,
@@ -91,6 +110,9 @@ export type ResearchFilmAuthor = {
     correction?: Correction
   ): Promise<string>
 }
+
+const readScriptStandard = (): Promise<string> =>
+  readFile(join(researchFilmResources().authoringDirectory, 'SCRIPT.md'), 'utf8')
 
 /** The host selects the model and accounts for usage; prompts and authoring resources belong here. */
 export function createResearchFilmAuthor(
@@ -101,20 +123,22 @@ export function createResearchFilmAuthor(
     signal: AbortSignal
   ) => Promise<string>
 ): ResearchFilmAuthor {
-  const standard = (): Promise<string> =>
-    readFile(join(researchFilmResources().authoringDirectory, 'SCRIPT.md'), 'utf8')
+  const captions = (source: ResearchVideoSessionSource, fields: string): string =>
+    needsChineseFilmCaptions(source)
+      ? `\nThis conversation requires bilingual captions. Supply a concise Chinese translation in ${fields} for EVERY spoken body line. English remains the spoken track. Preserve verbatim evidence separately.`
+      : ''
   return {
     reviewScript: async (source, narration, warnings, signal, correction) =>
       infer(
         source,
-        FILM_SCRIPT_REVIEW_PROMPT + '\n\n' + (await standard()),
+        FILM_SCRIPT_REVIEW_PROMPT + '\n\n' + (await readScriptStandard()),
         { source, narration, warnings, correction },
         signal
       ),
     writeReplay: (source, signal, correction) =>
       infer(
         source,
-        REPLAY_AUTHORING_PROMPT,
+        REPLAY_AUTHORING_PROMPT + captions(source, 'each scene’s narrationZh'),
         {
           source: {
             ...source,
@@ -158,7 +182,12 @@ export function createResearchFilmAuthor(
     },
     writeSceneTour: (source, signal, correction) => {
       if (source.scene?.exhibits?.length)
-        return infer(source, SCENE_EXHIBIT_PROMPT, { source, correction }, signal)
+        return infer(
+          source,
+          SCENE_EXHIBIT_PROMPT + captions(source, 'openingZh and every stop’s narrationZh'),
+          { source, correction },
+          signal
+        )
       const cover = source.scene
         ? sceneCover(source.scene)
         : {
@@ -168,7 +197,7 @@ export function createResearchFilmAuthor(
           }
       return infer(
         source,
-        SCENE_VIDEO_AUTHORING_PROMPT,
+        SCENE_VIDEO_AUTHORING_PROMPT + captions(source, 'each body cue’s captionLinesZh array'),
         {
           source,
           correction,
@@ -222,15 +251,20 @@ export function createResearchFilmAuthor(
         signal
       )
     },
-    writeScreenplay: async (source, signal, correction) =>
+    writeScreenplay: async (source, signal, correction, stagedFiles = []) =>
       infer(
         source,
-        RESEARCH_VIDEO_SCREENPLAY_PROMPT + '\n\n' + (await standard()),
-        correction ? { source, correction } : source,
+        RESEARCH_VIDEO_SCREENPLAY_PROMPT +
+          captions(
+            source,
+            'each line’s captionZh (including the concluding answer, except for the fixed brand line)'
+          ) +
+          '\n\n' +
+          (await readScriptStandard()),
+        { source, correction, stagedFiles },
         signal
       ),
     async writeAnimation(source, input, signal, correction) {
-      const kit = await readFile(join(researchFilmResources().authoringDirectory, 'KIT.md'), 'utf8')
       signal.throwIfAborted()
       const scenes = input.spec.scenes.filter((scene) =>
         scene.panels.some((panel) =>
@@ -262,19 +296,77 @@ export function createResearchFilmAuthor(
           )
         )
       )
+      const relatedMessages = source.messages.filter(
+        (message) =>
+          references.has(message.i) ||
+          references.has(message.id) ||
+          message.artifactIds.some((id) => references.has(id))
+      )
+      const kitExamples: string[] = []
+      const sceneText = JSON.stringify(scenes)
+      const chartEvidence = sceneText + ' ' + relatedMessages.map((message) => message.md).join(' ')
+      if (/matrix|confusion|heat[ -]?map|矩阵|熱圖|热图/iu.test(chartEvidence))
+        kitExamples.push(
+          'Use k.matrix(box, { rows, cols, values, display, focus: [[row, column]] }, { p, tone: "blue" }) for every confusion matrix or heat map you draw. Do not lay out the grid or the cell values by hand. Pass the supplied rectangular data in row order. Omit display to show the raw numbers. Use a matching string[][] only for explicit cell labels. Focus uses zero-based indices.'
+        )
+      if (
+        /\b(trend|threshold|trajectory|series|time course|error bars?)\b|趋势|阈值|趨勢|閾值|误差棒/iu.test(
+          chartEvidence
+        )
+      )
+        kitExamples.push(
+          'Use k.seriesPlot(box, { x, series: [{ label, y, lo, hi, tone }], refs: [{ y, label }], marks: [{ series: 0, index: 0, label }] }, { p, xLabel, yLabel }). Use this for multi-series trends and error bars. Pass ordered numeric x values or category strings in display order. Match every series and any optional bounds to x. Let the primitive lay out axes, ticks and annotations. Use only observed points and supplied intervals.'
+        )
+      if (
+        /confidence interval|credible interval|forest plot|\b(mean|bounds|intervals?)\b|置信区间|可信区间|区间估计|信賴區間/iu.test(
+          chartEvidence
+        )
+      )
+        kitExamples.push(
+          'Use k.intervals(box, [{ label, mean, lo, hi, display, tone }], { p, ref: { value, label }, unit }). Use this for any plotted comparison of estimates with intervals. Let it place the row labels, estimates and bounds. The reference and unit are optional. Use the reported estimate and uncertainty bounds.'
+        )
+      if (input.shared)
+        kitExamples.push(
+          'Define reusable geometry in a function such as drawSubject(k, bounds, state). The calling scene supplies the position, size and state. Put the required chart primitive in this helper when it owns the chart; have dependent scenes call it instead of duplicating the chart.'
+        )
+      else
+        kitExamples.push(
+          'This file is already the body of (function(k) { ... }). At the top level call the supplied helper directly, for example: const box = { x: 30, y: 30, w: k.W - 60, h: k.H - 60 }; drawSubject(k, box, { progress: k.seg(0, 1) });',
+          'Do not wrap the scene in an uncalled function draw(k). Return JavaScript statements, never raw <svg> or <html>. Use valid JavaScript even when populating k.dom.'
+        )
+      if (scenes.some((scene) => scene.panels.some((p) => Array.isArray(p.data) && p.data.length)))
+        kitExamples.push(
+          'Read only a CSV declared by the panel. k.data(name).col(column) returns its values. k.data(name).at(valueColumn, timeColumn, t) interpolates at t.'
+        )
+      if (
+        source.sessionApp &&
+        'libs' in input.spec &&
+        Array.isArray(input.spec.libs) &&
+        input.spec.libs.includes('libs/app.js')
+      ) {
+        kitExamples.push(
+          'The user approved the Session App. Render the actual module using the export signatures in source.sessionApp.api. Do not draw a substitute or display the call as text. For a stateful renderer, keep one instance in k.once, step its world from k.t, reset on backward seeks, and blit its canvas with k.ctx.drawImage.'
+        )
+        if (input.requiresSessionAppCall)
+          kitExamples.push(
+            'This scene must execute a window.APP export call at runtime. Call the export as drawing code, or invoke a supplied shared helper that does so.'
+          )
+        for (const signature of source.sessionApp.api) {
+          const draw = directCanvasDraw.exec(signature)
+          if (draw)
+            kitExamples.push(
+              `This App exports a direct Canvas 2D drawing function. Use window.APP.${draw[1]}(k.ctx, k.seg(0, 'end'), k.W, k.H); do not redraw its geometry with the Kit.`
+            )
+        }
+      }
       return infer(
         source,
-        RESEARCH_VIDEO_ANIMATION_PROMPT + '\n\n' + kit,
+        RESEARCH_VIDEO_ANIMATION_PROMPT,
         {
+          kitExamples,
           source: {
             ...source,
-            messages: source.messages.filter(
-              (message) =>
-                unresolvedCitation ||
-                references.has(message.i) ||
-                references.has(message.id) ||
-                message.artifactIds.some((id) => references.has(id))
-            )
+            messages: unresolvedCitation ? source.messages : relatedMessages
           },
           ...input,
           spec: { ...input.spec, scenes },
@@ -289,6 +381,100 @@ export function createResearchFilmAuthor(
   }
 }
 
+export class ResearchFilmScreenplayAssetError extends Error {
+  constructor(
+    readonly category: 'invalid-path' | 'unstaged',
+    message: string
+  ) {
+    super(message)
+  }
+}
+
+function normalizeScreenplayAssets(
+  spec: ResearchVideoScreenplay,
+  stagedFiles: readonly string[],
+  onPreviewOmitted?: (field: string) => void,
+  onSceneError?: (id: string, error: ResearchFilmScreenplayAssetError) => void
+): void {
+  const staged = new Set(stagedFiles)
+  const normalize = (value: unknown, field: string): string | undefined => {
+    if (!isPortableResearchVideoPath(value))
+      throw new ResearchFilmScreenplayAssetError(
+        'invalid-path',
+        `Invalid portable asset path at ${field}: ${JSON.stringify(value)}.`
+      )
+    if (staged.has(value)) return value
+    const unprefixed = value.slice('files/'.length)
+    if (value.startsWith('files/') && staged.has(unprefixed)) return unprefixed
+    return undefined
+  }
+  const unavailable = (value: unknown, field: string, reason = ''): never => {
+    const names = stagedFiles.slice(0, 16)
+    const remaining = stagedFiles.length - names.length
+    throw new ResearchFilmScreenplayAssetError(
+      'unstaged',
+      `Unstaged asset at ${field}: ${JSON.stringify(value)}. Available staged files: ${JSON.stringify(names)}${
+        remaining ? ` (+${remaining} more)` : ''
+      }.${reason}`
+    )
+  }
+  const fields = [
+    { owner: spec, field: 'start_file', key: 'start_file' },
+    ...spec.scenes.map((scene) => ({
+      owner: scene,
+      field: `scene "${scene.id}".file`,
+      key: 'file'
+    }))
+  ].filter(({ owner, key }) => owner[key] !== undefined)
+  const tryScene = <T>(sceneId: string | undefined, check: () => T): T | undefined => {
+    try {
+      return check()
+    } catch (error) {
+      if (!sceneId || !onSceneError || !(error instanceof ResearchFilmScreenplayAssetError))
+        throw error
+      onSceneError(sceneId, error)
+    }
+  }
+  const previews = fields.map(({ owner, field, key }) =>
+    tryScene(key === 'file' ? String(owner.id) : undefined, () => normalize(owner[key], field))
+  )
+  const hasPreview = previews.some((file) => file !== undefined)
+  const firstSceneFile = previews[fields.findIndex(({ owner }) => owner === spec.scenes[0])]
+  for (const scene of spec.scenes) {
+    tryScene(scene.id, () => {
+      for (const [index, panel] of scene.panels.entries()) {
+        const field = `scene "${scene.id}".panels[${index}].${panel.type}`
+        for (const key of ['file', 'csv'] as const) {
+          const value = panel[key]
+          if (value !== undefined)
+            panel[key] =
+              normalize(value, `${field}.${key}`) ?? unavailable(value, `${field}.${key}`)
+        }
+        if (Array.isArray(panel.data))
+          panel.data = panel.data.map((value, i) => {
+            const item = `${field}.data[${i}]`
+            return normalize(value, item) ?? unavailable(value, item)
+          })
+      }
+    })
+  }
+  for (const [index, { owner, field, key }] of fields.entries()) {
+    tryScene(key === 'file' ? String(owner.id) : undefined, () => {
+      if (!isPortableResearchVideoPath(owner[key])) return
+      const path = previews[index]
+      if (path !== undefined) {
+        owner[key] = path
+      } else {
+        // The player falls back to the previous scene's file or the first file in its preview tabs.
+        if (hasPreview && !(key === 'start_file' && firstSceneFile !== undefined))
+          unavailable(owner[key], field, ' Omitting this preview would show a different file.')
+        delete owner[key]
+        onPreviewOmitted?.(field)
+      }
+    })
+  }
+}
+
 /** Author one frozen source, with one bounded correction and drained parallel animation requests. */
 export async function authorResearchFilmSource(options: {
   source: ResearchVideoSessionSource
@@ -297,24 +483,45 @@ export async function authorResearchFilmSource(options: {
   signal: AbortSignal
   checkpoint?: FilmAuthoringCheckpoint
   visualIssues?: FilmVisualIssue[]
+  reviewedScreenplay?: string
   reviewedScripts?: ReadonlyMap<string, string>
   sceneTimingFeedback?: string
   drawSessionApp?: 'switch' | 'continue'
   onAnimations?: (completed: number, total: number) => void
+  onPreviewOmitted?: (field: string) => void
+  onVoiceNormalized?: () => void
+  onScreenplayAssetError?: (
+    category: ResearchFilmScreenplayAssetError['category'],
+    attempt: FilmValidationAttempt
+  ) => void
+  onAnimationSyntaxError?: (
+    failure: FilmAnimationSyntaxFailure,
+    attempt: FilmValidationAttempt,
+    syntaxContext?: string
+  ) => void
+  onAnimationRepairFallback?: (file: string, category: string) => void
 }): Promise<{
   specPath: string
   title: string
   spec?: VideoSpec
+  screenplay?: string
   scriptScore?: number
   sceneTour?: SceneVideoTour
 }> {
   const { source, directory, author, signal } = options
+  const bilingual = needsChineseFilmCaptions(source)
   signal.throwIfAborted()
   if (source.provenance.mode === 'operation-replay') {
     if (!author.writeReplay) throw new Error('Operation replay authoring is unavailable.')
     const spec = await writeWithResearchFilmCorrection(
       (correction) => author.writeReplay!(source, signal, correction),
-      (output) => parseReplayCase(output, source),
+      (output) => {
+        const replay = parseReplayCase(output, source)
+        if (bilingual)
+          for (const scene of replay.scenes)
+            requireChineseFilmCaption(scene.narrationZh, `${scene.id}.narrationZh`)
+        return replay
+      },
       signal,
       options.checkpoint,
       `${REPLAY_RUNTIME_VERSION}:case`
@@ -337,6 +544,18 @@ export async function authorResearchFilmSource(options: {
           source.scene
         )
         tour.workspaceChat = 'session'
+        if (bilingual)
+          for (const [i, cue] of tour.narration.entries()) {
+            if (cue.role !== 'signoff')
+              requireChineseFilmCaption(
+                cue.captionLinesZh?.join(''),
+                exhibits?.length
+                  ? i === 0
+                    ? 'openingZh'
+                    : `stops[${i - 1}].narrationZh`
+                  : `narration[${i}].captionLinesZh`
+              )
+          }
         const closingShot = tour.shots.at(-1)
         const signoff = tour.narration.at(-1)
         if (
@@ -428,21 +647,28 @@ export async function authorResearchFilmSource(options: {
       throw error
     }
   )
-  const stagedFiles = new Set(
-    entries
-      .filter((entry) => entry.isFile())
-      .map((entry) =>
-        relative(filesDirectory, join(entry.parentPath, entry.name)).split(sep).join('/')
-      )
-  )
+  const stagedFiles = entries
+    .filter((entry) => entry.isFile())
+    .map((entry) =>
+      relative(filesDirectory, join(entry.parentPath, entry.name)).split(sep).join('/')
+    )
+    .filter(isPortableResearchVideoPath)
+    .sort()
+  const table = createFilmTableReader(async (name) => {
+    signal.throwIfAborted()
+    // Never include host storage paths in model feedback.
+    return readVideoSourceFile(filesDirectory, name).catch(() => {
+      throw new FilmCsvError(`Cannot read staged CSV: ${name}`)
+    })
+  })
   const layoutIssues = options.visualIssues?.filter((issue) => !issue.script)
-  const previous = layoutIssues?.length ? await options.checkpoint?.read('screenplay') : undefined
+  const previous = layoutIssues?.length
+    ? (options.reviewedScreenplay ?? (await options.checkpoint?.read('screenplay')))
+    : undefined
   // Layout repairs preserve narration outside the reported lines.
   const mergeRepair = (output: string): string => {
     if (!previous || !layoutIssues?.length) return output
-    const parse = (
-      raw: string
-    ): {
+    type RepairableScreenplay = {
       version?: number
       scenes: {
         id?: string
@@ -451,7 +677,9 @@ export async function authorResearchFilmSource(options: {
         highlight?: unknown
         lines: VideoSpec['scenes'][number]['lines']
       }[]
-    } => JSON.parse(raw.trim().replace(/^```(?:json)?\s*\n([\s\S]*?)\n```$/u, '$1'))
+    }
+    const parse = (raw: string): RepairableScreenplay =>
+      parseResearchVideoScreenplayJson(raw) as RepairableScreenplay
     const original = parse(previous)
     const revised = parse(output)
     for (const [i, scene] of original.scenes.entries()) {
@@ -477,31 +705,108 @@ export async function authorResearchFilmSource(options: {
     }
     return JSON.stringify(original)
   }
-  const writeSpec = async (feedback?: string): Promise<ResearchVideoScreenplay> => {
+  const checkpoint =
+    options.checkpoint && options.reviewedScreenplay !== undefined
+      ? {
+          read: async (): Promise<string> => options.reviewedScreenplay!,
+          save: options.checkpoint.save
+        }
+      : options.checkpoint
+  const mergeSceneCorrection = (
+    output: string,
+    original: ResearchVideoScreenplay,
+    ids: ReadonlySet<string>
+  ): string => {
+    const revised = parseResearchVideoScreenplayJson(output) as Partial<ResearchVideoScreenplay>
+    const replacements = new Map<string, VideoSpec['scenes'][number]>()
+    if (!Array.isArray(revised?.scenes))
+      throw new ResearchFilmDraftError('Return the corrected scenes with their original IDs.')
+    for (const scene of revised.scenes) {
+      if (!scene || typeof scene.id !== 'string' || replacements.has(scene.id))
+        throw new ResearchFilmDraftError('Scene replacements need unique original IDs.')
+      replacements.set(scene.id, scene)
+    }
+    const expected =
+      replacements.size === ids.size ? ids : new Set(original.scenes.map((scene) => scene.id))
+    if (expected.size !== replacements.size || [...expected].some((id) => !replacements.has(id)))
+      throw new ResearchFilmDraftError('Return each affected scene with its original ID.')
+    return JSON.stringify({
+      ...original,
+      scenes: original.scenes.map((scene) =>
+        ids.has(scene.id) ? replacements.get(scene.id) : scene
+      )
+    })
+  }
+  const writeSpec = (
+    feedback?: string
+  ): Promise<{
+    spec: ResearchVideoScreenplay
+    screenplay: string
+  }> => {
+    let patch: { original: ResearchVideoScreenplay; ids: ReadonlySet<string> } | undefined
     return writeWithResearchFilmCorrection(
-      (correction) => author.writeScreenplay(source, signal, correction),
-      (output) => {
-        const parsed = parseResearchVideoScreenplay(mergeRepair(output), source.messages.length)
+      (correction) =>
+        author.writeScreenplay(
+          source,
+          signal,
+          correction && patch
+            ? { ...correction, draft: JSON.stringify(patch.original) }
+            : correction,
+          stagedFiles
+        ),
+      async (output, attempt) => {
+        const merged = patch
+          ? mergeSceneCorrection(output, patch.original, patch.ids)
+          : mergeRepair(output)
+        const rejects = new Map<string, Set<string>>()
+        let assetCategory: ResearchFilmScreenplayAssetError['category'] | undefined
+        const noteSceneError = (id: string, message: string): void => {
+          const issues = rejects.get(id) ?? new Set<string>()
+          issues.add(message)
+          rejects.set(id, issues)
+        }
+        const parsed = parseResearchVideoScreenplay(merged, source.messages.length, {
+          onMissingSource: (scene) =>
+            noteSceneError(
+              scene.id,
+              `Scene "${scene.id}".msg ${scene.msg} refers to a missing source message. Choose its exact i from source.messages.`
+            ),
+          onVoiceNormalized: options.onVoiceNormalized
+        })
         const lastScene = parsed.scenes.at(-1)!
         // Older illustration screenplays have no scene roles. Supply the fixed
         // user-profile sign-off when resuming one through the generation path.
         if (lastScene.role === undefined) {
           if (lastScene.panels.at(-1)?.type === 'end_card') lastScene.role = 'outro'
-          else
+          else {
             parsed.scenes.push({
               id: 'outro',
               role: 'outro',
               msg: lastScene.msg,
-              lines: [{ caption: 'Made with Open-Science.' }],
+              lines: [{ caption: legacyBrandCaption }],
               panels: [{ type: 'end_card' }]
             })
+          }
         } else {
           if (lastScene.role !== 'outro' || lastScene.panels.at(-1)?.type !== 'end_card')
             throw new Error('Finish with an outro scene whose final panel is an end_card.')
           applyExplanationStyle(parsed)
           checkFilmScript(parsed)
         }
-        researchVideoAnimationPlan(parsed)
+        assertEnglishVideoSpec(parsed)
+        if (bilingual) {
+          const finalLine = parsed.scenes.at(-1)!.lines.at(-1)!
+          for (const scene of parsed.scenes)
+            for (const [i, line] of scene.lines.entries()) {
+              if (
+                line === finalLine &&
+                (line.caption === legacyBrandCaption || line.caption === FILM_CLOSING_LINE.caption)
+              )
+                continue
+              requireChineseFilmCaption(line.captionZh, `${scene.id}.lines[${i}].captionZh`)
+            }
+        }
+        const { scripts } = researchVideoAnimationPlan(parsed)
         const libs = parsed.libs
         if (
           (libs !== undefined &&
@@ -518,47 +823,83 @@ export async function authorResearchFilmSource(options: {
           throw new Error(
             'Use only the approved session app, when supplied, as libs:["libs/app.js"]. External libraries and asset bundles are not supported.'
           )
-        const voice = parsed.voice as { voice?: unknown; speed?: unknown } | undefined
         if (
-          voice &&
-          ((voice.voice !== undefined && voice.voice !== 'af_heart') ||
-            (voice.speed !== undefined && voice.speed !== 1))
-        )
-          throw new Error('This version supports af_heart English narration at speed 1 only')
-        const assets = new Set<unknown>([parsed.start_file])
+          !options.drawSessionApp &&
+          source.sessionApp?.api.some((api) => directCanvasDraw.test(api))
+        ) {
+          if (!scripts.length)
+            throw new ResearchFilmAppUsageError(
+              'Add an animation panel for the approved Session App and draw it using its documented Canvas API.'
+            )
+          parsed.libs = ['libs/app.js']
+        }
+        signal.throwIfAborted()
+        try {
+          normalizeScreenplayAssets(parsed, stagedFiles, options.onPreviewOmitted, (id, error) => {
+            options.onScreenplayAssetError?.(error.category, attempt)
+            assetCategory ??= error.category
+            noteSceneError(id, error.message)
+          })
+        } catch (error) {
+          if (error instanceof ResearchFilmScreenplayAssetError)
+            options.onScreenplayAssetError?.(error.category, attempt)
+          throw error
+        }
+        // Validate both drafts and resumed checkpoints before accepting their evidence.
         for (const scene of parsed.scenes) {
-          assets.add(scene.file)
+          if (rejects.has(scene.id)) continue
           for (const panel of scene.panels) {
-            assets.add(panel.file)
-            assets.add(panel.csv)
-            if (Array.isArray(panel.data)) for (const file of panel.data) assets.add(file)
+            try {
+              if (panel.type === 'line_chart')
+                projectFilmChart(panel, await table(String(panel.csv)))
+              if (panel.type === 'animation' && Array.isArray(panel.data))
+                for (const name of panel.data) await table(String(name))
+            } catch (error) {
+              if (!(error instanceof FilmCsvError)) throw error
+              noteSceneError(scene.id, `Scene "${scene.id}": ${error.message}`)
+            }
           }
         }
-        for (const file of assets) {
-          signal.throwIfAborted()
-          if (file === undefined) continue
-          if (typeof file !== 'string' || !stagedFiles.has(file))
-            throw new Error(
-              'Reference only files staged in the supplied session; omit unavailable assets.'
-            )
+        if (rejects.size) {
+          const canPatch = attempt === 'draft' && !feedback && parsed.case && rejects.size <= 2
+          if (canPatch) patch = { original: parsed, ids: new Set(rejects.keys()) }
+          const repair = canPatch
+            ? `Return {"scenes":[...]} containing only these scenes with their original IDs: ${JSON.stringify([...rejects.keys()])}. Preserve supported captions, spoken text and values.`
+            : 'Return a corrected complete script using the frozen evidence.'
+          const reasons = [...rejects.values()].slice(0, 2).map((issues) => [...issues].join(' '))
+          const message = [...reasons, repair].join('\n')
+          if (assetCategory) throw new ResearchFilmScreenplayAssetError(assetCategory, message)
+          throw new ResearchFilmDraftError(message)
         }
-        return parsed
+        // Style defaults add fields after parsing. Restore schema order before hashing animation inputs
+        // so a checkpoint read produces the same script keys as the first attempt.
+        if (parsed.case) {
+          const spec = parseResearchVideoScreenplay(JSON.stringify(parsed), source.messages.length)
+          return { spec, screenplay: JSON.stringify(spec) }
+        }
+        const original = parseResearchVideoScreenplayJson(merged) as { scenes: VideoSpec['scenes'] }
+        // Legacy illustration checkpoints retain the legacy schema.
+        return {
+          spec: parsed,
+          screenplay: JSON.stringify({
+            title: parsed.title,
+            scenes: parsed.scenes
+              .slice(0, original.scenes.length)
+              .map(({ msg, lines, panels }) => ({ msg, lines, panels }))
+          })
+        }
       },
       signal,
-      previous && options.checkpoint
-        ? {
-            read: options.checkpoint.read,
-            save: (key, value) => options.checkpoint!.save(key, mergeRepair(value))
-          }
-        : options.checkpoint,
-      'screenplay',
-      feedback
+      checkpoint,
+      options.drawSessionApp ? 'drawn-screenplay' : 'screenplay',
+      feedback,
+      (validated) => validated.screenplay
     )
   }
   const layoutFeedback = layoutIssues
     ?.map((issue) => `Scene ${issue.scene}: ${issue.message}`)
     .join('\n')
-  const spec = await writeSpec(
+  const { spec, screenplay } = await writeSpec(
     layoutFeedback ||
       (options.drawSessionApp === 'switch'
         ? 'The session app could not run. Omit libs and use a self-contained drawing of the subject. Keep the source facts and approved narration.'
@@ -571,7 +912,8 @@ export async function authorResearchFilmSource(options: {
           spec,
           (lines, warnings) => review(source, lines, warnings, signal),
           signal,
-          options.checkpoint
+          options.checkpoint,
+          { messages: source.messages, standard: await readScriptStandard() }
         )
       )?.score
     : undefined
@@ -585,22 +927,46 @@ export async function authorResearchFilmSource(options: {
     options.checkpoint,
     options.onAnimations,
     options.visualIssues,
-    options.reviewedScripts
+    options.reviewedScripts,
+    options.onAnimationSyntaxError,
+    options.onAnimationRepairFallback
   )
   signal.throwIfAborted()
   const specPath = join(directory, 'video.json')
   await writeFile(specPath, JSON.stringify(spec), { flag: 'wx', mode: 0o600, signal })
-  return { specPath, title: spec.title, spec, scriptScore }
+  return { specPath, title: spec.title, spec, screenplay, scriptScore }
 }
 
 // The loose screenplay and animations must travel with the standalone player and source bundle.
 const draftFiles = ['output', 'video.json', 'anims'] as const
-async function moveFilmDraft(from: string, to: string): Promise<void> {
+async function transferFilmDraft(from: string, to: string, retain = false): Promise<void> {
   const entries = await readdir(from)
   for (const name of draftFiles) {
     if (name === 'anims' && !entries.includes(name)) continue
-    await rename(join(from, name), join(to, name))
+    const source = join(from, name)
+    const destination = join(to, name)
+    if (retain) await cp(source, destination, { recursive: true, force: false, errorOnExist: true })
+    else await rename(source, destination)
   }
+}
+
+export type ResearchFilmRepairDraft = {
+  visualIssues: FilmVisualIssue[]
+  visualRepairs: number
+  screenplay: string
+  result: {
+    title: string
+    duration: number
+    preparationMs: number
+    scriptScore?: number
+    usedSessionApp?: boolean
+    visualIssueCount?: number
+  }
+}
+
+export type ResearchFilmRepairCheckpoint = {
+  resume?: ResearchFilmRepairDraft & { directory: string }
+  save(directory: string, draft: ResearchFilmRepairDraft): Promise<void>
 }
 
 /** Complete source-to-player pipeline. Storage publication and model leases remain host-owned. */
@@ -613,6 +979,7 @@ export async function generateResearchFilm(
     engineDirectory: string
     speech?: import('./remote-speech.js').RemoteSpeechConfig
     onProgress?: (progress: import('./progress.js').ResearchVideoStep) => void
+    repairCheckpoint?: ResearchFilmRepairCheckpoint
     reviewPlayer?: (
       source: ResearchVideoSessionSource,
       playerPath: string,
@@ -625,9 +992,11 @@ export async function generateResearchFilm(
     title: string
     scriptScore?: number
     usedSessionApp?: boolean
+    visualIssueCount?: number
   }
 > {
-  options.onProgress?.({ phase: 'writing' })
+  const review = options.source.provenance.mode !== 'operation-replay' && options.reviewPlayer
+  const resumed = review ? options.repairCheckpoint?.resume : undefined
   // A checked draft may need a second build. Keep authoring units available between passes,
   // including for callers without persistent recovery storage.
   const memory = new Map<string, string>()
@@ -637,43 +1006,105 @@ export async function generateResearchFilm(
       memory.set(key, value)
     }
   }
-  const review = options.source.provenance.mode !== 'operation-replay' && options.reviewPlayer
-  let visualIssues: FilmVisualIssue[] = []
-  let drawSessionApp = false
+  let visualIssues: FilmVisualIssue[] = resumed?.visualIssues ?? []
+  let reviewedScreenplay = resumed?.screenplay
+  let drawSessionApp = Boolean(
+    resumed && options.source.sessionApp && !resumed.result.usedSessionApp
+  )
   const reviewedScripts = new Map<string, string>()
+  const rememberScripts = async (spec: VideoSpec, directory: string): Promise<void> => {
+    const { shared, scripts } = researchVideoAnimationPlan(spec)
+    reviewedScripts.clear()
+    for (const name of [...shared, ...scripts])
+      reviewedScripts.set(
+        name,
+        await readFile(join(directory, name), { encoding: 'utf8', signal: options.signal })
+      )
+  }
   const bestDirectory = join(options.directory, 'best-layout')
   let best:
     | {
         renderFailures: number
         textDefects: number
+        directory: string
         result: Awaited<ReturnType<typeof generateResearchFilm>>
       }
-    | undefined
+    | undefined = resumed
+    ? {
+        renderFailures: 0,
+        textDefects: resumed.visualIssues.length,
+        directory: resumed.directory,
+        result: {
+          ...resumed.result,
+          visualIssueCount: resumed.visualIssues.length,
+          playerPath: join(options.directory, 'output', 'player.html'),
+          sourcePath: join(options.directory, 'output', 'sources.zip')
+        }
+      }
+    : undefined
   let ownsBestDirectory = false
   const restoreBest = async (
-    result: Awaited<ReturnType<typeof generateResearchFilm>>
-  ): Promise<typeof result> => {
+    draft: NonNullable<typeof best>
+  ): Promise<NonNullable<typeof best>['result']> => {
     for (const name of draftFiles)
       await rm(join(options.directory, name), { recursive: true, force: true })
-    await moveFilmDraft(bestDirectory, options.directory)
+    await transferFilmDraft(draft.directory, options.directory, draft.directory !== bestDirectory)
     options.signal.throwIfAborted()
-    return result
+    return draft.result
   }
   let sceneTimingFeedback: string | undefined
-  let visualRepairs = 0
+  let visualRepairs = resumed?.visualRepairs ?? 0
+  let repairRound = visualRepairs
+  let boundedRepair = Boolean(resumed)
+  const reportRepair = (completed?: number, total?: number): void => {
+    options.onProgress?.({
+      phase: 'repairing',
+      repairRound: boundedRepair ? visualRepairs : repairRound,
+      ...(boundedRepair && { maxRepairRounds: MAX_VISUAL_REPAIR_ROUNDS }),
+      ...(total !== undefined && total > 0 && { completed, total })
+    })
+  }
+  if (resumed) reportRepair()
+  else options.onProgress?.({ phase: 'writing' })
   try {
+    if (resumed)
+      await rememberScripts(
+        parseResearchVideoScreenplay(resumed.screenplay, options.source.messages.length),
+        resumed.directory
+      )
     for (let pass = 0; ; pass++) {
-      const { specPath, title, spec, scriptScore, sceneTour } = await authorResearchFilmSource({
+      const authored = await authorResearchFilmSource({
         ...options,
         checkpoint,
         visualIssues,
+        reviewedScreenplay,
         reviewedScripts,
         sceneTimingFeedback,
-        drawSessionApp: drawSessionApp ? (pass === 0 ? 'switch' : 'continue') : undefined,
-        onAnimations: pass ? undefined : options.onAnimations
+        drawSessionApp: drawSessionApp
+          ? pass === 0 && !resumed
+            ? 'switch'
+            : 'continue'
+          : undefined,
+        onAnimations: repairRound ? reportRepair : options.onAnimations
+      }).catch((error: unknown) => {
+        if (!(error instanceof ResearchFilmAppUsageError) || drawSessionApp) throw error
+        return undefined
       })
       options.signal.throwIfAborted()
-      if (pass === 0) options.onProgress?.({ phase: 'loading' })
+      if (!authored) {
+        drawSessionApp = true
+        visualIssues = []
+        reviewedScreenplay = undefined
+        reviewedScripts.clear()
+        await rm(join(options.directory, 'anims'), { recursive: true, force: true })
+        boundedRepair = false
+        repairRound++
+        reportRepair()
+        pass = -1
+        continue
+      }
+      const { specPath, title, spec, screenplay, scriptScore, sceneTour } = authored
+      if (pass === 0 && !resumed) options.onProgress?.({ phase: 'loading' })
       const result = await options.generate(
         {
           specPath,
@@ -692,12 +1123,17 @@ export async function generateResearchFilm(
           }
         },
         options.signal,
-        pass === 0 ? options.onProgress : undefined
+        pass === 0 && !resumed ? options.onProgress : undefined
       )
       const usedSessionApp = Boolean(
         spec && 'libs' in spec && Array.isArray(spec.libs) && spec.libs.includes('libs/app.js')
       )
-      const candidate = { ...result, title, scriptScore, usedSessionApp }
+      const candidate: Awaited<ReturnType<typeof generateResearchFilm>> = {
+        ...result,
+        title,
+        scriptScore,
+        usedSessionApp
+      }
       if (sceneTour && result.duration > (sceneTour.extensionReason ? 70 : 60)) {
         const seconds = Math.ceil(result.duration)
         if (sceneTimingFeedback)
@@ -734,6 +1170,7 @@ export async function generateResearchFilm(
       )
       const renderFailures = visualIssues.filter((issue) => issue.renderFailure).length
       const textDefects = visualIssues.filter((issue) => issue.textLayout).length
+      candidate.visualIssueCount = visualIssues.length
       const blocking = visualIssues.find((issue) => issue.cardOverflow || issue.opaqueOutline)
       const better =
         !blocking &&
@@ -741,14 +1178,23 @@ export async function generateResearchFilm(
         (!best ||
           renderFailures < best.renderFailures ||
           (renderFailures === best.renderFailures && textDefects < best.textDefects))
-      if (ranked && visualRepairs >= 3) {
+      if (ranked && visualRepairs >= MAX_VISUAL_REPAIR_ROUNDS) {
         if (blocking && !best)
           throw new Error(
             (blocking.cardOverflow ? 'Text still extends outside a film card. ' : '') +
               blocking.message
           )
+        if (renderFailures && (!best || best.renderFailures))
+          throw new ResearchFilmDraftError(
+            'The film still has drawing failures. ' +
+              visualIssues
+                .filter((issue) => issue.renderFailure)
+                .slice(0, 3)
+                .map((issue) => issue.message)
+                .join(' ')
+          )
         if (better || !best) return candidate
-        return await restoreBest(best.result)
+        return await restoreBest(best)
       }
       if (ranked) visualRepairs++
       const useDrawing =
@@ -761,22 +1207,32 @@ export async function generateResearchFilm(
               .map((issue) => `${issue.scene}: ${issue.message}`)
               .join(' ')
         )
-      options.onProgress?.({ phase: 'repairing' })
-      const { shared, scripts } = researchVideoAnimationPlan(spec)
-      reviewedScripts.clear()
+      boundedRepair = ranked
+      repairRound++
+      reportRepair()
+      if (better && renderFailures === 0 && textDefects > 0 && screenplay)
+        await options.repairCheckpoint?.save(options.directory, {
+          visualIssues,
+          visualRepairs,
+          screenplay,
+          result: {
+            title,
+            duration: result.duration,
+            preparationMs: result.preparationMs,
+            scriptScore,
+            usedSessionApp
+          }
+        })
       if (useDrawing) {
         drawSessionApp = true
         visualIssues = []
+        reviewedScreenplay = undefined
+        reviewedScripts.clear()
         pass = -1
-      } else
-        for (const name of [...shared, ...scripts])
-          reviewedScripts.set(
-            name,
-            await readFile(join(options.directory, name), {
-              encoding: 'utf8',
-              signal: options.signal
-            })
-          )
+      } else {
+        reviewedScreenplay = screenplay
+        await rememberScripts(spec, options.directory)
+      }
 
       // These are private staging files. Narration and authoring checkpoints survive rebuilding.
       if (better) {
@@ -787,8 +1243,8 @@ export async function generateResearchFilm(
           for (const name of draftFiles)
             await rm(join(bestDirectory, name), { recursive: true, force: true })
         }
-        await moveFilmDraft(options.directory, bestDirectory)
-        best = { renderFailures, textDefects, result: candidate }
+        await transferFilmDraft(options.directory, bestDirectory)
+        best = { renderFailures, textDefects, result: candidate, directory: bestDirectory }
         continue
       }
       for (const name of draftFiles) {
@@ -797,8 +1253,14 @@ export async function generateResearchFilm(
       }
     }
   } catch (error) {
-    if (!best || !(error instanceof ResearchFilmDraftError) || options.signal.aborted) throw error
-    return await restoreBest(best.result)
+    if (
+      !best ||
+      best.renderFailures ||
+      !(error instanceof ResearchFilmDraftError) ||
+      options.signal.aborted
+    )
+      throw error
+    return await restoreBest(best)
   } finally {
     if (ownsBestDirectory) await rm(bestDirectory, { recursive: true, force: true })
   }

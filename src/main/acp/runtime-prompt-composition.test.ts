@@ -24,7 +24,7 @@ describe('ACP Runtime Prompt composition', () => {
         },
         reload: {
           prepareContinuationReplay: vi.fn(async () => undefined),
-          disconnect: vi.fn(async () => undefined),
+          disconnect: vi.fn(async (_signal, beforeDisconnect) => beforeDisconnect()),
           resume: vi.fn(async () => ({}))
         }
       }

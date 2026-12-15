@@ -1,5 +1,6 @@
 import { OpenCodeCatalogMismatch } from '../agent-framework/opencode-desktop-plugin'
 import { taskRunTracing } from './task-run-tracing'
+import { freshSessionAttachment } from './session-agent-target'
 import { SessionPromptAdmissionError } from './runtime-activity-port'
 import { readFileSync } from 'node:fs'
 import { spawn } from 'node:child_process'
@@ -9,6 +10,7 @@ import { RequestError } from '@agentclientprotocol/sdk'
 import { describe, expect, it, vi } from 'vitest'
 
 import type {
+  AcpCreateSessionRequest,
   AcpCreateSessionResponse,
   AcpPermissionRequest,
   AcpPermissionResponse,
@@ -367,6 +369,7 @@ const createFakeRuntime = (options: {
     requestRetirement,
     requestProviderReconnect,
     requestIdleRelease: vi.fn(),
+    setForeground: vi.fn(),
     applyReasoningEffortChange,
     applyModelChange,
     captureBackend,
@@ -506,6 +509,26 @@ describe('full-access subscriptions across runtime ownership', () => {
     return { coordinator, created }
   }
 
+  it('moves foreground protection with the logical Session during a model change', async () => {
+    const { coordinator, created } = setup()
+    const document = new AbortController()
+    coordinator.setForegroundSessions(document.signal, ['session'])
+    await coordinator.createSession({ agentTarget: target })
+    const old = created.at(-1)!.runtime
+    expect(old.setForeground).toHaveBeenCalledExactlyOnceWith(true)
+    await coordinator.resumeSession({
+      sessionId: 'session',
+      cwd: '/workspace',
+      agentTarget: { ...target, model: 'new' }
+    })
+    const current = created.at(-1)!.runtime
+    expect(current).not.toBe(old)
+    expect(old.setForeground).toHaveBeenLastCalledWith(false)
+    expect(current.setForeground).toHaveBeenCalledExactlyOnceWith(true)
+    document.abort()
+    expect(current.setForeground).toHaveBeenLastCalledWith(false)
+  })
+
   it('follows a full-to-full handoff and ignores the old owner before notifying a downgrade', async () => {
     const { coordinator, created } = setup()
     await coordinator.createSession({ agentTarget: target })
@@ -611,6 +634,35 @@ describe('full-access subscriptions across runtime ownership', () => {
 })
 
 describe('AcpRuntimeCoordinator', () => {
+  it('holds a shared runtime until the last pane or document releases it', async () => {
+    const runtimes: AcpRuntime[] = []
+    const coordinator = new AcpRuntimeCoordinator((callbacks) => {
+      const { runtime } = createFakeRuntime({
+        frameworkId: 'pi',
+        sessionIds: ['A', 'B'],
+        callbacks
+      })
+      runtimes.push(runtime)
+      return runtime
+    })
+    const first = new AbortController()
+    const second = new AbortController()
+    await coordinator.createSession()
+    await coordinator.createSession()
+    expect(runtimes).toHaveLength(1)
+    const { setForeground } = runtimes[0]
+    coordinator.setForegroundSessions(first.signal, ['A'])
+    coordinator.setForegroundSessions(first.signal, ['A', 'B'])
+    coordinator.setForegroundSessions(second.signal, ['B'])
+    coordinator.setForegroundSessions(first.signal, [])
+    first.abort()
+    expect(setForeground).toHaveBeenCalledExactlyOnceWith(true)
+    second.abort()
+    coordinator.setForegroundSessions(second.signal, ['A'])
+    expect(setForeground).toHaveBeenCalledTimes(2)
+    expect(setForeground).toHaveBeenLastCalledWith(false)
+  })
+
   it('releases an unaccepted context reset so retry can prepare history before sending', async () => {
     const session = materializeSessionConversationGraph({
       id: 'session-1',
@@ -1107,17 +1159,89 @@ describe('AcpRuntimeCoordinator', () => {
   })
 
   it.each(
-    [false, true].flatMap((draining) =>
-      ['direct', 'background', 'reviewer'].map((route) => ({ draining, route }))
+    (['pi', 'open-science-agent', 'opencode'] as const).flatMap((frameworkId) =>
+      [false, true].map((idle) => ({ frameworkId, idle }))
     )
   )(
-    'releases only the failed Codex writer before switching models ($route, draining: $draining)',
-    async ({ draining, route }) => {
+    'replays Codex history after $frameworkId with a live sibling (idle: $idle)',
+    async ({ frameworkId, idle }) => {
+      const created: ReturnType<typeof createFakeRuntime>[] = []
+      const coordinator = new AcpRuntimeCoordinator((callbacks, _store, target) => {
+        const fake = createFakeRuntime({
+          callbacks,
+          frameworkId: target?.frameworkId ?? 'codex',
+          sessionIds: ['a', 'b']
+        })
+        created.push(fake)
+        return fake.runtime
+      })
+      const agentTarget = {
+        frameworkId: 'codex',
+        model: 'model',
+        providerId: 'provider',
+        reasoningEffort: 'default'
+      } as const
+      await coordinator.createSession({ projectId: 'project', agentTarget })
+      await coordinator.createSession({ projectId: 'project', agentTarget })
+      const codex = created.at(-1)!
+      const request = { sessionId: 'a', projectId: 'project', cwd: '/workspace', agentTarget }
+      const away = {
+        ...request,
+        previousFrameworkId: 'codex' as const,
+        agentTarget: { ...agentTarget, frameworkId }
+      }
+      const release = vi.mocked(codex.runtime.releaseSessionForTransfer)
+      release.mockRejectedValueOnce(new Error('close failed')).mockImplementation(async () => {
+        codex.setStateSilently({ sessionIds: ['b'] })
+        return 'old-thread'
+      })
+      // Detaching a writer keeps its framework affinity for later resumes.
+      vi.spyOn(codex.runtime, 'isSessionUsingFramework').mockImplementation(
+        (_id, framework) => framework === 'codex'
+      )
+      await expect(coordinator.resumeSession(away)).rejects.toThrow('close failed')
+      expect(created.at(-1)!.runtime.captureSessionResumeCleanup).toHaveBeenCalledOnce()
+      expect(codex.resumeSession).not.toHaveBeenCalled()
+      expect(coordinator.getSessionFramework('a')).toBe('codex')
+      await coordinator.resumeSession(away)
+      expect(release.mock.calls).toEqual([['a'], ['a']])
+      expect(coordinator.getSessionFramework('a')).toBe(frameworkId)
+      if (idle) {
+        created.at(-1)!.emitState({ sessionIds: [], sessionId: undefined })
+        codex.emitState({ sessionIds: ['b'] })
+        expect(coordinator.getSessionFramework('a')).toBeUndefined()
+      }
+      await expect(
+        coordinator.resumeSession(idle ? { ...request, previousFrameworkId: frameworkId } : request)
+      ).resolves.toMatchObject({
+        sessionId: 'a',
+        contextReset: true
+      })
+      expect(codex.resumeSession).toHaveBeenCalledWith(
+        expect.objectContaining({ sessionId: 'a', [freshSessionAttachment]: true })
+      )
+      expect(coordinator.getSessionFramework('b')).toBe('codex')
+      expect(codex.requestRetirement).not.toHaveBeenCalled()
+      await coordinator.resumeSession({ ...request, previousFrameworkId: frameworkId })
+      expect(release).toHaveBeenCalledTimes(2)
+      expect(freshSessionAttachment in codex.resumeSession.mock.calls.at(-1)![0]).toBe(false)
+    }
+  )
+
+  it.each(
+    (['codex', 'pi'] as const).flatMap((frameworkId) =>
+      [false, true].flatMap((draining) =>
+        ['direct', 'background', 'reviewer'].map((route) => ({ frameworkId, draining, route }))
+      )
+    )
+  )(
+    'releases only the $frameworkId writer before switching models ($route, draining: $draining)',
+    async ({ frameworkId, draining, route }) => {
       let writer: AcpRuntime | undefined
       const created: ReturnType<typeof createFakeRuntime>[] = []
       const coordinator = new AcpRuntimeCoordinator((callbacks) => {
         const fake = createFakeRuntime({
-          frameworkId: 'codex',
+          frameworkId,
           sessionIds: ['thread-1', 'sibling'],
           callbacks,
           beforeResume: async () => {
@@ -1136,7 +1260,7 @@ describe('AcpRuntimeCoordinator', () => {
         return fake.runtime
       })
       const target = {
-        frameworkId: 'codex',
+        frameworkId,
         providerId: 'provider',
         model: 'rejected-model',
         reasoningEffort: 'high'
@@ -1198,7 +1322,7 @@ describe('AcpRuntimeCoordinator', () => {
     }
   )
 
-  it.each(['codex', 'claude-code', 'opencode'] as const)(
+  it.each(['codex', 'pi', 'claude-code', 'opencode'] as const)(
     'drains a root-admitted prompt waiting at the dispatch gate before model handoff (%s)',
     async (frameworkId) => {
       const gate = createDeferred<void>()
@@ -1250,7 +1374,7 @@ describe('AcpRuntimeCoordinator', () => {
         adoption.resolve()
         await resume
         expect(owner.sendPrompt).toHaveBeenCalledOnce()
-        if (frameworkId === 'codex')
+        if (frameworkId === 'codex' || frameworkId === 'pi')
           expect(owner.runtime.releaseSessionForTransfer).toHaveBeenCalledOnce()
         else expect(owner.runtime.releaseSessionForTransfer).not.toHaveBeenCalled()
       } finally {
@@ -1560,14 +1684,18 @@ describe('AcpRuntimeCoordinator', () => {
     expect(owner.steerFollowUp).toHaveBeenCalledOnce()
   })
 
-  it('shares certified OpenCode admissions only within a project, profile, and compatible catalog', async () => {
+  function createDesktopOpenCodeCoordinator(): {
+    coordinator: AcpRuntimeCoordinator
+    created: ReturnType<typeof createFakeRuntime>[]
+    request: AcpCreateSessionRequest
+  } {
     const created: Array<ReturnType<typeof createFakeRuntime>> = []
     const coordinator = new AcpRuntimeCoordinator(
       (callbacks, _grants, _target, _profile, dedicated) => {
         const prefix = 'runtime-' + created.length + '-'
         const fake = createFakeRuntime({
           frameworkId: 'opencode',
-          sessionIds: [prefix + 'a', prefix + 'b'],
+          sessionIds: [prefix + 'a', prefix + 'b', prefix + 'c'],
           callbacks
         })
         fake.runtime.supportsOpenCodeDesktopSharing = () => !dedicated
@@ -1590,18 +1718,60 @@ describe('AcpRuntimeCoordinator', () => {
       true
     )
     const request = { cwd: '/project', projectId: 'project', permissionProfile: 'ask' as const }
+    return { coordinator, created, request }
+  }
+
+  it('shares certified OpenCode sessions across permission profiles without overriding their requests', async () => {
+    const { coordinator, created, request } = createDesktopOpenCodeCoordinator()
+    const full = { ...request, permissionProfile: 'full' as const }
     const [a, b] = await Promise.all([
       coordinator.createSession(request),
-      coordinator.createSession(request)
+      coordinator.createSession(full)
     ])
     expect(a.sessionId).not.toBe(b.sessionId)
+    const auto = { ...request, permissionProfile: 'auto' as const }
+    await coordinator.createSession(auto)
+    const owner = created.find((f) => f.createSession.mock.calls.length === 3)
+    expect(owner?.createSession.mock.calls.map(([input]) => input)).toEqual(
+      expect.arrayContaining([request, full, auto])
+    )
+  })
+
+  it('keeps the OpenCode owner available to siblings and new sessions after a permission change', async () => {
+    const { coordinator, created, request } = createDesktopOpenCodeCoordinator()
+    const a = await coordinator.createSession(request)
+    const b = await coordinator.createSession(request)
     const owner = created.find((f) => f.createSession.mock.calls.length === 2)!
-    expect(owner).toBeDefined()
-    await coordinator.createSession({ ...request, permissionProfile: 'full' })
-    await coordinator.createSession({ ...request, projectId: 'other' })
-    expect(owner.createSession).toHaveBeenCalledTimes(2)
+    const change = { sessionId: a.sessionId, profile: 'full' as const }
+    await coordinator.setPermissionProfile(change)
+    expect(owner.setPermissionProfile).toHaveBeenCalledExactlyOnceWith(change)
+    expect(owner.requestRetirement).not.toHaveBeenCalled()
+    await coordinator.setPermissionProfile({ sessionId: a.sessionId, profile: 'ask' })
+    const c = await coordinator.createSession(request)
+    expect(owner.createSession).toHaveBeenCalledTimes(3)
+    expect(owner.requestRetirement).not.toHaveBeenCalled()
+    expect(coordinator.getSnapshot().sessionIds).toEqual(
+      expect.arrayContaining([a.sessionId, b.sessionId, c.sessionId])
+    )
+  })
+
+  it('keeps OpenCode project, tool configuration and catalog isolation across profiles', async () => {
+    const { coordinator, created, request } = createDesktopOpenCodeCoordinator()
+    const a = await coordinator.createSession(request)
+    const owner = created.find((f) => f.createSession.mock.calls.length === 1)!
+    for (const scope of [
+      { projectId: 'other' },
+      { memoryEnabled: false },
+      { specialistId: 'specialist' },
+      { literatureContext: true as const },
+      { setupSessionToken: 'setup' }
+    ]) {
+      await coordinator.createSession({ ...request, ...scope })
+      expect(owner.createSession).toHaveBeenCalledOnce()
+    }
     owner.createSession.mockRejectedValueOnce(new OpenCodeCatalogMismatch())
-    const isolated = await coordinator.createSession(request)
+    const isolated = await coordinator.createSession({ ...request, permissionProfile: 'full' })
+    expect(owner.createSession).toHaveBeenCalledTimes(2)
     expect(isolated.sessionId).not.toMatch(a.sessionId.slice(0, -1))
     expect(owner.requestRetirement).not.toHaveBeenCalled()
   })
@@ -3186,6 +3356,9 @@ describe('AcpRuntimeCoordinator', () => {
     await coordinator.resumeSession({ sessionId: 'session-1', cwd: '/workspace' })
     expect(delegated.wakeMessages).toHaveBeenCalledWith('session-1')
 
+    created[0].runtime.permissionProfileForApproval = () => 'ask'
+    await coordinator.setPermissionProfile({ sessionId: 'session-1', profile: 'full' })
+    expect(delegated.setPermissionProfile).not.toHaveBeenCalled()
     await coordinator.setPermissionProfile({ sessionId: 'session-1', profile: 'ask' })
     expect(created[0].setPermissionProfile).toHaveBeenCalledWith({
       sessionId: 'session-1',

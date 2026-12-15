@@ -132,6 +132,8 @@ describe('codebuddy framework', () => {
       '--strict-mcp-config',
       '--setting-sources',
       'user',
+      '--permission-mode',
+      'default',
       '--tools',
       expect.not.stringMatching(/Agent|Skill|Workflow|Task|WebFetch|WebSearch|Bash/),
       '--disallowedTools',
@@ -437,7 +439,7 @@ describe('codebuddy framework', () => {
     )
   })
 
-  it('maps full access onto CodeBuddy fullAccess mode', () => {
+  it('keeps Full access in the broker when CodeBuddy advertises fullAccess', () => {
     const framework = createCodeBuddyFramework()
     expect(
       framework.mapPermissionProfile('full', {
@@ -447,7 +449,15 @@ describe('codebuddy framework', () => {
           { id: 'fullAccess', name: 'Full access' }
         ]
       })
-    ).toMatchObject({ modeId: 'fullAccess', state: { fullAccessAvailable: true } })
+    ).toEqual({
+      state: {
+        selectedProfile: 'full',
+        effectiveProfile: 'full',
+        currentModeId: 'default',
+        availableModeIds: ['default', 'fullAccess'],
+        fullAccessAvailable: true
+      }
+    })
   })
 
   it('adapts only CodeBuddy reasoning-effort aliases', () => {

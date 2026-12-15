@@ -30,6 +30,7 @@ import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from '@/comp
 
 type AlertAction = {
   label: string
+  ariaLabel?: string
   variant?: 'default' | 'secondary' | 'outline' | 'ghost'
   testId?: string
   description?: string
@@ -80,6 +81,7 @@ const AlertActionButton = ({
       <Button
         type="button"
         data-testid={button.testId}
+        aria-label={button.ariaLabel}
         className={cn(
           'focus-visible:transition-none',
           compact && 'h-auto min-h-8 max-w-full whitespace-normal text-left',

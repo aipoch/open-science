@@ -553,6 +553,7 @@ type ElectronApp = {
   restart: (options?: {
     resourceProfilePhase?: string
     gracefulTimeoutMs?: number
+    retryPersistence?: boolean
   }) => Promise<Page>
   restartAfterCrash: (options?: { force?: boolean }) => Promise<Page>
   restartWithCorruptHistoricalSessionFile: (projectId: string) => Promise<Page>
@@ -2133,9 +2134,13 @@ class ElectronAppHarness implements ElectronApp {
   }
 
   async restart(
-    options: { resourceProfilePhase?: string; gracefulTimeoutMs?: number } = {}
+    options: {
+      resourceProfilePhase?: string
+      gracefulTimeoutMs?: number
+      retryPersistence?: boolean
+    } = {}
   ): Promise<Page> {
-    await this.closeForCleanup(true, options.gracefulTimeoutMs)
+    await this.closeForCleanup(true, options.gracefulTimeoutMs, options.retryPersistence)
     if (options.resourceProfilePhase) {
       if (!this.resourceProfiler) throw new Error('Runtime resource profiling is not active.')
       this.resourceProfiler.markPhase(options.resourceProfilePhase)
@@ -2467,7 +2472,8 @@ class ElectronAppHarness implements ElectronApp {
 
   private async closeForCleanup(
     requireGraceful = false,
-    gracefulTimeoutMs = CLEANUP_GRACEFUL_TIMEOUT_MS
+    gracefulTimeoutMs = CLEANUP_GRACEFUL_TIMEOUT_MS,
+    retryPersistence = true
   ): Promise<void> {
     if (!this.application) return
 
@@ -2510,7 +2516,7 @@ class ElectronAppHarness implements ElectronApp {
                     }
                   )
                 }
-                if (requireGraceful && page) {
+                if (requireGraceful && retryPersistence && page) {
                   const readWindowId = async (): Promise<number> =>
                     (await application.browserWindow(page)).evaluate((window) => window.id)
                   let windowId: number

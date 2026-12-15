@@ -97,10 +97,15 @@ import {
   refreshPreviewFileItemFromProjectFile,
   resolveArtifactVersionDescriptor
 } from './preview-file-item'
+import {
+  PackageAttachmentArchivePreview,
+  PackageAttachmentPreviewStatus
+} from './previews/PackageAttachmentArchivePreview'
 import { PreviewFileContent } from './previews/PreviewFileContent'
 import { PreviewLoadingContent } from './previews/PreviewFallback'
 import { PreviewRuntimeBoundary } from './previews/preview-runtime'
-import { getFileExtension } from './preview-support'
+import { usePackageAttachmentPreview } from './previews/use-package-attachment-preview'
+import { getFileExtension, isLocalFilmPreview } from './preview-support'
 import type { PreviewDownloadVersionContext } from './previews/preview-runtime-context'
 import type {
   ActivePdfTranslation,
@@ -275,6 +280,7 @@ const PreviewFileHeader = ({
   provenanceEntry = 'menu',
   tooltipClassName,
   managedControls,
+  attachmentStatus,
   managedControlsOnly = false,
   checkingVersion,
   downloadVersionContext,
@@ -296,6 +302,7 @@ const PreviewFileHeader = ({
   onViewInContext?: () => void
   viewInContextDisabled?: boolean
   managedControls?: React.ReactNode
+  attachmentStatus?: React.ReactNode
   checkingVersion: boolean
   managedControlsOnly?: boolean
   downloadVersionContext?: PreviewDownloadVersionContext
@@ -358,7 +365,11 @@ const PreviewFileHeader = ({
       data-testid="preview-card-header"
       className={`flex shrink-0 items-center gap-1 border-b border-border-300/50 px-2 ${
         // The local header carries the file path on a second line, so it grows past one row.
-        item.source === 'local' ? 'min-h-8 py-0.5' : 'h-8'
+        attachmentStatus
+          ? 'flex-wrap pt-1 pb-2'
+          : item.source === 'local'
+            ? 'min-h-8 py-0.5'
+            : 'h-8'
       }`}
     >
       {!managedControlsOnly && onOpenProvenance && provenanceEntry === 'leading' ? (
@@ -653,6 +664,7 @@ const PreviewFileHeader = ({
           </Tooltip>
         </TooltipProvider>
       ) : null}
+      {attachmentStatus}
     </header>
   )
 }
@@ -1095,6 +1107,7 @@ const PreviewFileSurfaceContent = forwardRef<PreviewFileSurfaceHandle, PreviewFi
           : resolvedPreviewItem,
       [managedNavigationInspect, contentVersion, previewItem.selectedVersionId, resolvedPreviewItem]
     )
+    const attachmentPreview = usePackageAttachmentPreview(contentItem, Boolean(workbenchConnected))
     // An editor owns a draft of its confirmed baseline, even when a newer head arrives.
     const actionItem = imageEditorItem ?? resolvedPreviewItem
     const provenanceItem =
@@ -1225,7 +1238,8 @@ const PreviewFileSurfaceContent = forwardRef<PreviewFileSurfaceHandle, PreviewFi
         await window.api.saveManagedFile({
           source: 'local',
           path: resolvedPreviewItem.path,
-          suggestedName: resolvedPreviewItem.name
+          suggestedName: resolvedPreviewItem.name,
+          ...(isLocalFilmPreview(resolvedPreviewItem) && { compactResearchFilm: true })
         })
       } catch (error) {
         console.error(`Failed to download local file: ${resolvedPreviewItem.name}`, error)
@@ -1986,6 +2000,11 @@ const PreviewFileSurfaceContent = forwardRef<PreviewFileSurfaceHandle, PreviewFi
             >
               <PreviewFileHeader
                 item={actionItem}
+                attachmentStatus={
+                  attachmentPreview.preview && (
+                    <PackageAttachmentPreviewStatus preview={attachmentPreview.preview} />
+                  )
+                }
                 onClose={closePreview}
                 onOpenFullScreen={
                   workbenchConnected && contentItem.format === 'video'
@@ -2436,6 +2455,15 @@ const PreviewFileSurfaceContent = forwardRef<PreviewFileSurfaceHandle, PreviewFi
                     <PreviewRuntimeBoundary item={contentItem}>
                       <PreviewLoadingContent />
                     </PreviewRuntimeBoundary>
+                  ) : renderContent &&
+                    attachmentPreview.preview &&
+                    attachmentPreview.preview.status !== 'file' ? (
+                    <PackageAttachmentArchivePreview
+                      key={previewContentKey}
+                      item={contentItem}
+                      preview={attachmentPreview.preview}
+                      retry={attachmentPreview.retry}
+                    />
                   ) : renderContent ? (
                     <PptxDraftFrame
                       item={previewItem}

@@ -15,7 +15,8 @@ vi.mock('./credential-identity/bootstrap', () => ({
     appName: 'Open-Science (DEV)',
     exists: true
   }),
-  prepareCredentialValidation: () => () => {}
+  prepareCredentialValidation: () => () => {},
+  resolveDevelopmentMacCredentialIdentity: (identity: unknown): unknown => identity
 }))
 vi.mock('./storage/electron-profile', () => ({
   resolveBootstrapConfigRoot: () => '/isolated-test',

@@ -6,6 +6,7 @@ import type { AgentUserChoiceRequest, AgentUserChoiceResult } from '../../shared
 import type { PermissionProfileId } from '../../shared/permission-profiles'
 import type { ReviewWithChecks } from '../../shared/reviewer'
 import type { SpecialistView } from '../../shared/specialist'
+import type { UpdateQuestionDraftInput } from './session-records'
 import type { TaskPermissionDecision } from '../acp/permission-broker'
 import type { DelegatedArtifactEvidence } from './artifact-evidence-contract'
 import type { AuthenticatedDelegateCaller } from './authenticated-delegate-caller'
@@ -260,11 +261,7 @@ type DurableDelegatedWork = Readonly<{
   ): Promise<AgentUserChoiceResult>
   updateQuestionDraft(
     session: SessionKey,
-    input: Readonly<{
-      requestId: string
-      draftAnswers: readonly DelegatedQuestionAnswer[]
-      questionIndex: number
-    }>
+    input: Omit<UpdateQuestionDraftInput, 'expectedRevision'>
   ): Promise<void>
   confirmQuestion(
     session: SessionKey,

@@ -27,6 +27,7 @@ import type {
 import { ResizablePanel, ResizablePanelGroup } from '@/components/ui/resizable'
 import { VerticalResizeHandle } from '@/components/ui/vertical-resize-handle'
 import { cn } from '@/lib/utils'
+import { useWorkspaceCloseHandler } from '@/hooks/useCloseActivePaneShortcut'
 import { useMediaQuery } from '@/hooks/useMediaQuery'
 
 import { MobilePreviewSheet } from './MobilePreviewSheet'
@@ -109,6 +110,7 @@ type AnimatedResizablePanelOptions = {
   enabled?: boolean
   panelState: ResizablePanelState
   fillRemainingSpace?: boolean
+  isPreview?: boolean
   defaultOpenSize: number
   minOpenSize: number
   requestVersion?: number
@@ -135,6 +137,7 @@ const useAnimatedResizablePanel = ({
   enabled = true,
   panelState,
   fillRemainingSpace = false,
+  isPreview = false,
   defaultOpenSize,
   minOpenSize,
   requestVersion = 0,
@@ -151,6 +154,7 @@ const useAnimatedResizablePanel = ({
   const animationRevisionRef = useRef(0)
   const lastOpenSizeRef = useRef(defaultOpenSize)
   const hasSyncedInitialSizeRef = useRef(false)
+  const lastRequest = useRef(requestVersion)
   const [animationTarget, setAnimationTarget] = useState<number | null>(null)
 
   const animatePanelSize = useCallback(
@@ -259,6 +263,13 @@ const useAnimatedResizablePanel = ({
         if (!isOppositeDrag) return
       }
 
+      // The disabled divider cannot open a collapsed preview. A late layout
+      // measurement must not reserve space or persist a spurious open request.
+      if (isPreview && !animationDirection && panelState === 'collapsed' && !isNearCollapsedSize) {
+        animatePanelSize(0, 'closing', { animate: false })
+        return
+      }
+
       if (!isNearCollapsedSize && animationDirection === null) {
         lastOpenSizeRef.current = panelSize.asPercentage
       }
@@ -267,6 +278,9 @@ const useAnimatedResizablePanel = ({
         collapseFocusTargetRef.current?.focus()
       }
 
+      // Publishing the initial zero measurement would schedule an empty save
+      // while the incoming project's preview snapshot is still loading.
+      if (isPreview && measuredState === panelState) return
       const accepted = onPanelStateChange(measuredState)
       if (isNearCollapsedSize && accepted === false) {
         animatePanelSize(Math.max(lastOpenSizeRef.current, minOpenSize), 'opening')
@@ -276,6 +290,8 @@ const useAnimatedResizablePanel = ({
       animatePanelSize,
       collapseFocusTargetRef,
       enabled,
+      isPreview,
+      panelState,
       minOpenSize,
       onPanelStateChange,
       onPixelWidthChange
@@ -297,7 +313,10 @@ const useAnimatedResizablePanel = ({
       hasSyncedInitialSizeRef.current = false
       return
     }
-    const shouldAnimate = hasSyncedInitialSizeRef.current
+    const shouldAnimate =
+      hasSyncedInitialSizeRef.current &&
+      (!isPreview || panelState === 'collapsed' || requestVersion !== lastRequest.current)
+    lastRequest.current = requestVersion
     hasSyncedInitialSizeRef.current = true
 
     if (panelState === 'collapsed') {
@@ -311,7 +330,15 @@ const useAnimatedResizablePanel = ({
     animatePanelSize(Math.max(lastOpenSizeRef.current, minOpenSize), 'opening', {
       animate: shouldAnimate
     })
-  }, [animatePanelSize, enabled, fillRemainingSpace, minOpenSize, panelState, requestVersion])
+  }, [
+    animatePanelSize,
+    enabled,
+    fillRemainingSpace,
+    isPreview,
+    minOpenSize,
+    panelState,
+    requestVersion
+  ])
 
   useEffect(
     () => () => {
@@ -473,6 +500,7 @@ const useWorkspacePanelLayout = (
     previewPort.state === 'collapsed' ? PANEL_COLLAPSED_SIZE_CSS : PREVIEW_PANEL_DEFAULT_SIZE_CSS
   )
   const preview = useAnimatedResizablePanel({
+    isPreview: true,
     enabled: !isMobile,
     panelState: previewPort.state,
     defaultOpenSize: PREVIEW_PANEL_DEFAULT_SIZE,
@@ -686,6 +714,7 @@ type WorkspacePanelLayoutProps = {
   secondaryConversation?: React.ReactNode
   sidebarOpenRequest?: number
   hasPreviewItems: boolean
+  hasDraftContent?: boolean
   isPreviewPresentationActive?: boolean
   restoredPlanResponder?: RestoredPlanResponder
   previewAnnotations?: PreviewInteractionPort
@@ -710,6 +739,13 @@ type WorkspacePanelLayoutProps = {
   }) => React.ReactNode
 }
 
+function paneForTarget(target: EventTarget | null): WorkspacePane | undefined {
+  if (!(target instanceof Element)) return undefined
+  const panel = target.closest('#main-content, #right-panel-resizable')
+  if (!panel) return undefined
+  return panel.id === 'main-content' ? 'conversation' : 'preview'
+}
+
 // Adapts the controller to the desktop split view and mobile drawer/sheet without owning page data.
 const WorkspacePanelLayout = ({
   projectId,
@@ -718,6 +754,7 @@ const WorkspacePanelLayout = ({
   secondaryConversation,
   sidebarOpenRequest,
   hasPreviewItems,
+  hasDraftContent = false,
   isPreviewPresentationActive = true,
   restoredPlanResponder,
   previewAnnotations,
@@ -773,6 +810,55 @@ const WorkspacePanelLayout = ({
       })
     },
     [projectId, preview.state]
+  )
+  // Portal events bubble through the React owner, which can be in the other
+  // pane. Track the actual DOM destination, including non-focusable message text.
+  const lastPane = useRef<WorkspacePane | undefined>(undefined)
+  useLayoutEffect(() => {
+    lastPane.current = undefined
+    if (isMobile) return
+    const rememberPane = (event: Event): void => {
+      const pane = paneForTarget(event.target)
+      if (pane) lastPane.current = pane
+    }
+    document.addEventListener('pointerdown', rememberPane, true)
+    document.addEventListener('focusin', rememberPane, true)
+    return () => {
+      document.removeEventListener('pointerdown', rememberPane, true)
+      document.removeEventListener('focusin', rememberPane, true)
+    }
+  }, [isMobile, projectId])
+
+  useWorkspaceCloseHandler(
+    isMobile
+      ? undefined
+      : () => {
+          const focusedFrame = document.activeElement?.matches('iframe, webview')
+            ? paneForTarget(document.activeElement)
+            : undefined
+          const pane = collapsed
+            ? 'preview'
+            : preview.state === 'collapsed'
+              ? 'conversation'
+              : (focusedFrame ?? lastPane.current ?? 'preview')
+          const key = tabs[pane].active
+          if (!key) {
+            if (pane === 'preview') preview.collapse()
+            else setConversationState('collapsed')
+            return true
+          }
+          if (
+            preview.state === 'collapsed' &&
+            key.startsWith('draft:') &&
+            tabs.conversation.tabs.length === 1
+          ) {
+            // Keep unsent content accessible. Only a blank start surface may close the window.
+            return hasDraftContent
+          }
+          presentation.close(key)
+          // A declined dirty-file guard must consume the shortcut too.
+          return true
+        }
   )
   const conversation = useAnimatedResizablePanel({
     enabled: !isMobile,

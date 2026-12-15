@@ -36,15 +36,30 @@ export function ResearchVideoProgressLine({
     rendering: t('Rendering video frames…'),
     encoding: t('Finishing video encoding…'),
     verifying: filmStep ? t('Checking film visuals…') : t('Verifying video…'),
-    repairing: t('Repairing film visuals…'),
+    repairing: progress.repairRound
+      ? progress.maxRepairRounds
+        ? t('Repairing film visuals, round {{round}} of {{total}}…', {
+            round: progress.repairRound,
+            total: progress.maxRepairRounds
+          })
+        : t('Repairing film visuals, round {{round}}…', { round: progress.repairRound })
+      : t('Repairing film visuals…'),
     completed: t('Research film ready'),
     cancelled: t('Research video cancelled'),
     failed: t('Research video failed')
   }
   const counted = progress.total !== undefined && progress.completed !== undefined
-  const elapsed = t('Elapsed: {{seconds}} s', {
-    seconds: Math.max(0, Math.floor(((progress.endedAt ?? now) - progress.startedAt) / 1000))
-  })
+  const seconds = Math.max(0, Math.floor(((progress.endedAt ?? now) - progress.startedAt) / 1000))
+  const hours = Math.floor(seconds / 3600)
+  const minutes = Math.floor(seconds / 60) % 60
+  const duration = [
+    hours ? `${hours}h` : null,
+    seconds >= 60 ? `${minutes}m` : null,
+    `${seconds % 60}s`
+  ]
+    .filter(Boolean)
+    .join(' ')
+  const elapsed = t('Elapsed: {{duration}}', { duration })
 
   if (compact) {
     return (
@@ -113,6 +128,13 @@ export function ResearchVideoProgressLine({
           <p className="text-sm font-medium text-foreground">{labels[progress.phase]}</p>
         )}
       </div>
+      {!terminal && progress.modelWait && (
+        <p role="status">
+          {progress.modelWait === 'retry'
+            ? t('Waiting before retrying the model request…')
+            : t('Still waiting for the model response…')}
+        </p>
+      )}
       <div className="flex flex-wrap items-baseline justify-between gap-x-4 gap-y-1 tabular-nums">
         {counted && (
           <p>

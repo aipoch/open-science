@@ -1,8 +1,21 @@
 import { expect, it } from 'vitest'
 import type { PersistedChatSession } from '../../shared/session-persistence'
-import { operationReplaySource, sceneResearchEvidence } from './replay-source'
+import { notebookReplayOutput, operationReplaySource, sceneResearchEvidence } from './replay-source'
 import { researchVideoGenerationBlock } from './session-source'
 const request = { projectId: 'p', sessionId: 's', mode: 'operation-replay' as const }
+
+it('preserves the failed Notebook command output once when stderr is also stored as plain text', () => {
+  const stderr = 'cat: t03-missing.csv: No such file or directory'
+  expect(
+    notebookReplayOutput({
+      stdout: 'Started\n',
+      stderr: stderr + '\n',
+      traceback: '',
+      plain: [stderr, 'The command stopped.']
+    })
+  ).toBe(['Started', stderr, 'The command stopped.'].join('\n'))
+})
+
 it('keeps attachment-only input, distinguishes automatic messages and joins only attributable records', () => {
   const session = {
     id: 's',
@@ -116,7 +129,14 @@ it('does not expose a sibling branch or assign a globally ambiguous remote job t
         agentFrameId: 'frame',
         messageBranchId: 'other',
         title: 'Selected run',
-        rawOutput: { job_id: 'job' }
+        status: 'completed',
+        executionInvocationId: 'selected-invocation',
+        providerToolName: 'Bash',
+        rawInput: { command: 'printf done' },
+        rawOutput: { job_id: 'job' },
+        terminalOutput: 'done',
+        terminalExitCode: 0,
+        createdAt: 2
       }
     ]
   }
@@ -130,15 +150,42 @@ it('does not expose a sibling branch or assign a globally ambiguous remote job t
   const source = operationReplaySource(
     session,
     { ...request, branchId: 'other' },
-    { reviews: [], jobs: [{ id: 'job', text: 'Ambiguous', status: 'completed', recordedAt: 1 }] }
+    {
+      reviews: [],
+      jobs: [
+        { id: 'job', text: 'Ambiguous', status: 'completed', recordedAt: 3 },
+        {
+          id: 'unique',
+          producerRunId: 'selected-invocation',
+          text: 'Linked output',
+          status: 'completed',
+          recordedAt: 4
+        }
+      ]
+    }
   )
   expect(source.messages.map((m) => m.id)).toEqual(['b'])
-  expect(source.replay!.events.some((e) => e.kind === 'remote-job')).toBe(false)
+  expect(source.replay!.events.filter((e) => e.kind === 'execution')).toEqual([
+    {
+      id: 'activity:act-b',
+      messageId: 'b',
+      kind: 'execution',
+      title: 'Selected run',
+      status: 'completed',
+      text: 'Bash\nRecorded input: {"command":"printf done"}\ndone\n{"job_id":"job"}\nExit code: 0',
+      recordedAt: 2
+    }
+  ])
+  expect(source.replay!.events.filter((e) => e.kind === 'remote-job').map((e) => e.id)).toEqual([
+    'job:unique'
+  ])
   expect(JSON.stringify(source)).not.toContain('Private sibling')
   expect(() => operationReplaySource(session, { ...request, branchId: 'missing' })).toThrow(
     'branch'
   )
   graph.messages[0].content = ''
+  expect(researchVideoGenerationBlock(session, request)).toBeUndefined()
+  graph.activities = []
   expect(researchVideoGenerationBlock(session, request)).toBe('empty')
   expect(researchVideoGenerationBlock(session, { ...request, branchId: 'other' })).toBeUndefined()
   expect(researchVideoGenerationBlock(session, { ...request, branchId: 'missing' })).toBe(
@@ -151,11 +198,16 @@ it('projects only Notebook records with both branch and prompt provenance', () =
     id: 's',
     projectId: 'p',
     title: 'Study',
-    messages: [{ id: 'human', role: 'user', content: 'Study', createdAt: 1 }]
+    messages: [{ id: 'human', role: 'user', content: 'Study', createdAt: 1 }],
+    activities: [
+      { id: 'same-run', promptMessageId: 'human', executionInvocationId: 'invoke', title: 'Shell' },
+      { id: 'other-run', promptMessageId: 'human', executionInvocationId: 'other', title: 'Shell' }
+    ]
   } as unknown as PersistedChatSession
   const run = {
     id: 'run',
     messageId: 'human',
+    executionInvocationId: 'invoke',
     status: 'failed',
     code: 'print(1)',
     output: 'Actual error',
@@ -171,6 +223,10 @@ it('projects only Notebook records with both branch and prompt provenance', () =
       { ...run, id: 'unlinked', messageId: undefined }
     ]
   })
+  expect(source.replay!.events.filter((e) => e.kind === 'execution').map((e) => e.id)).toEqual([
+    'activity:other-run',
+    'notebook:run'
+  ])
   expect(source.replay!.events.filter((e) => e.execution)).toEqual([
     expect.objectContaining({
       id: 'notebook:run',

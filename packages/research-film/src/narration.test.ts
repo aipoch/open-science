@@ -1,10 +1,61 @@
-import { mkdtemp, readFile, rm } from 'node:fs/promises'
+import { mkdtemp, readFile, readdir, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { describe, expect, it, vi } from 'vitest'
 import { encodeVideoWav, mixFilmNarration, prepareVideoNarration } from './narration.js'
+import { RESEARCH_FILM_ENGLISH_NARRATION_REQUIRED } from './narration-language.js'
 
 describe('research video narration', () => {
+  it('uses the English caption for synthesis and saved timing when say is empty', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'research-video-empty-say-'))
+    const caption = 'The water rises.'
+    const synthesize = vi.fn(async () => ({ samples: new Float32Array(2400), sampleRate: 24000 }))
+    try {
+      const result = await prepareVideoNarration({
+        spec: {
+          scenes: [
+            { id: 's', msg: 0, lines: [{ caption, say: '', captionZh: '水位上升。' }], panels: [] }
+          ]
+        },
+        synthesizer: { identity: 'fixture', proportionalTiming: true, synthesize },
+        outputDirectory: join(root, 'voice'),
+        signal: new AbortController().signal
+      })
+      expect(synthesize).toHaveBeenCalledExactlyOnceWith(caption)
+      expect(result.voices.s_0.words).toHaveLength(3)
+      expect(JSON.parse(await readFile(join(root, 'voice/timings.json'), 'utf8')).say.s_0).toBe(
+        caption
+      )
+    } finally {
+      await rm(root, { recursive: true, force: true })
+    }
+  })
+
+  it.each([
+    { caption: '中文旁白' },
+    { caption: '中文旁白', say: '' },
+    { caption: '中文字幕', say: 'The water rises.' },
+    { caption: 'The water rises.', say: '   ' },
+    { caption: 'The water rises.', say: '中文旁白' }
+  ])('rejects invalid caption or narration %j before synthesis or file creation', async (line) => {
+    const root = await mkdtemp(join(tmpdir(), 'research-video-english-only-'))
+    const synthesize = vi.fn(async () => ({ samples: new Float32Array(2400), sampleRate: 24000 }))
+    try {
+      await expect(
+        prepareVideoNarration({
+          spec: { scenes: [{ id: 's', msg: 0, lines: [line], panels: [] }] },
+          synthesizer: { identity: 'fixture', synthesize },
+          outputDirectory: join(root, 'voice'),
+          signal: new AbortController().signal
+        })
+      ).rejects.toThrow(RESEARCH_FILM_ENGLISH_NARRATION_REQUIRED)
+      expect(synthesize).not.toHaveBeenCalled()
+      expect(await readdir(root)).toEqual([])
+    } finally {
+      await rm(root, { recursive: true, force: true })
+    }
+  })
+
   it('speaks original skill say text while aligning expanded numbers and units to caption words', async () => {
     const root = await mkdtemp(join(tmpdir(), 'research-video-say-'))
     try {
@@ -34,6 +85,40 @@ describe('research video narration', () => {
       expect(words[5][1]).toBeCloseTo(0.8)
       expect(words[6][1]).toBeCloseTo(0.9)
       expect(JSON.parse(await readFile(join(root, 'voice/timings.json'), 'utf8')).say.s_0).toBe(say)
+    } finally {
+      await rm(root, { recursive: true, force: true })
+    }
+  })
+
+  it('synthesizes English while preserving an optional Chinese caption', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'research-video-bilingual-'))
+    try {
+      const synthesize = vi.fn(async (text: string) => ({
+        samples: new Float32Array(text.split(' ').length * 2400),
+        sampleRate: 24000
+      }))
+      await prepareVideoNarration({
+        spec: {
+          scenes: [
+            {
+              id: 's',
+              msg: 0,
+              lines: [
+                {
+                  caption: 'The result is uncertain.',
+                  captionZh: '结果仍然不确定。'
+                }
+              ],
+              panels: []
+            }
+          ]
+        },
+        synthesizer: { identity: 'fixture', synthesize },
+        outputDirectory: join(root, 'voice'),
+        signal: new AbortController().signal
+      })
+      expect(synthesize).toHaveBeenCalledWith('The result is uncertain.')
+      expect(synthesize.mock.calls.every(([text]) => !/\p{Script=Han}/u.test(text))).toBe(true)
     } finally {
       await rm(root, { recursive: true, force: true })
     }

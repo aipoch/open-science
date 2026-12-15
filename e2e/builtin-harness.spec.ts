@@ -10,7 +10,7 @@ import { createJournalAgentStore } from '@aipoch/agent-harness'
 import type { PersistedChatSession } from '../src/shared/session-persistence'
 import { test } from './fixtures/electron-app'
 import { createProject, openProjectSession, openRecentSession } from './certification/helpers'
-import { submitPromptViaUi } from './fixtures/conversation'
+import { submitPromptViaUi, waitForBackgroundRelease } from './fixtures/conversation'
 import { openSettingsPage } from './fixtures/settings-preferences'
 import {
   capabilityHost,
@@ -2462,8 +2462,10 @@ test('built-in harness retains warm turns and releases its idle process', async 
     await run(2, 'warm')
     expect(await initializedCount()).toBe(cold)
     await app.markResourceProfilePhase('idle-expiry')
-    await host.page.waitForTimeout(65_000)
+    const session = await waitForBackgroundRelease(host.page)
     await app.sampleResourceProfileNow()
+    await session.click()
+    await expect(host.page.getByText('IDLE_REPLY_2', { exact: true })).toBeVisible()
     await run(3, 'after-expiry')
     expect(await initializedCount()).toBe(cold + 1)
     expect(host.requests).toHaveLength(3)
@@ -2486,7 +2488,7 @@ test('built-in harness retains warm turns and releases its idle process', async 
       contentType: 'application/json'
     })
     await app.markResourceProfilePhase('final-idle-expiry')
-    await host.page.waitForTimeout(65_000)
+    await waitForBackgroundRelease(host.page)
     await app.sampleResourceProfileNow()
   } finally {
     const profile = await app.finishResourceProfile()

@@ -1,3 +1,4 @@
+import type { MessagesBridgeTarget } from './messages-bridge'
 import { codeBuddyAccounts } from '../../shared/codebuddy-subscription'
 import { codeBuddyAccountEnvironment } from './codebuddy-profile'
 import { importCodeBuddyHistory, type CodeBuddySessionProfile } from './codebuddy-session-profile'
@@ -32,6 +33,7 @@ import {
   type AgentModelRoute,
   type ResolvedAgentBackend
 } from '../agent-framework'
+import { claudeSessionSettings } from '../agent-framework/claude-code'
 import { codeBuddyStorageDir } from '../agent-framework/codebuddy'
 import { codexStorageDir, codexSubscriptionStorageDir } from '../agent-framework/codex'
 import { desktopPluginFile } from '../agent-framework/opencode-desktop-plugin'
@@ -90,8 +92,12 @@ export type AgentBackendResolutionContext = {
   includeSkillAndConnectorContext?: boolean
   forceCodexNativeResponsesCompatibility?: boolean
   isolateConfiguration?: boolean
+  // A restricted caller either owns a private profile or writes the final config itself.
+  opencodeProfile?: 'deferred' | Readonly<{ root: string }>
   // A disposable single-target runtime can set a process-wide output budget safely.
   useResolvedModelOutputLimit?: boolean
+  emptyOutputRecovery?: MessagesBridgeTarget['emptyOutputRecovery']
+  maxOutputTokens?: number
 }
 
 // Compare upstream configuration before local bridges substitute per-launch URLs and tokens.
@@ -191,6 +197,20 @@ export class AgentBackendResolver {
   private readonly ensureCodexSubscriptionHome: (
     transport: CodexSubscriptionTransport
   ) => Promise<void>
+  private subscriptionSetup?: { transport: CodexSubscriptionTransport; done: Promise<void> }
+
+  // Concurrent cold starts otherwise both replace config.toml on Windows.
+  // Coalesce only in-flight work, so later account/config changes are rechecked.
+  private prepareSubscriptionHome(transport: CodexSubscriptionTransport): Promise<void> {
+    const pending = this.subscriptionSetup
+    if (pending?.transport === transport) return pending.done
+    const prepare = (): Promise<void> => this.ensureCodexSubscriptionHome(transport)
+    const done = (pending ? pending.done.then(prepare, prepare) : prepare()).finally(() => {
+      if (this.subscriptionSetup?.done === done) this.subscriptionSetup = undefined
+    })
+    this.subscriptionSetup = { transport, done }
+    return done
+  }
 
   constructor(private readonly options: AgentBackendResolverOptions) {
     this.readSettings = options.readSettings
@@ -710,11 +730,20 @@ export class AgentBackendResolver {
         context.skillWhitelist,
         context.isolateConfiguration
       )
-      const outputLimit =
+      const scopedOutput =
         context.useResolvedModelOutputLimit && usesAppProviderTransport(target.provider.type)
-          ? resolveProviderOutputLimit({ ...target.provider, model: target.effectiveModel })
-          : undefined
-      const transport = await this.transports.acquire({ activeTarget: target, plan })
+      const providerLimit = scopedOutput
+        ? resolveProviderOutputLimit({ ...target.provider, model: target.effectiveModel })
+        : undefined
+      const outputLimit =
+        scopedOutput && context.maxOutputTokens !== undefined
+          ? Math.min(context.maxOutputTokens, providerLimit ?? context.maxOutputTokens)
+          : providerLimit
+      const transport = await this.transports.acquire({
+        activeTarget: target,
+        plan,
+        ...(context.emptyOutputRecovery && { emptyOutputRecovery: context.emptyOutputRecovery })
+      })
       return {
         framework,
         providerId: target.providerId,
@@ -725,6 +754,11 @@ export class AgentBackendResolver {
         env: {
           ...envOverrides,
           ...(transport.environment ?? {}),
+          // The SDK can start requests before the ACP session effort arrives.
+          ...(context.maxOutputTokens !== undefined &&
+            sessionEffort && {
+              CLAUDE_CODE_EFFORT_LEVEL: sessionEffort
+            }),
           ...(outputLimit === undefined
             ? {}
             : { CLAUDE_CODE_MAX_OUTPUT_TOKENS: String(outputLimit) })
@@ -749,7 +783,7 @@ export class AgentBackendResolver {
         ? resolveEffectiveCodexSubscriptionTransport(target.provider)
         : undefined
     if (codexSubscriptionTransport) {
-      await this.ensureCodexSubscriptionHome(codexSubscriptionTransport)
+      await this.prepareSubscriptionHome(codexSubscriptionTransport)
     }
     const { replayDestination: subscriptionDestination, ...codexRoute } =
       (codexSubscriptionTransport
@@ -818,8 +852,14 @@ export class AgentBackendResolver {
         throw new Error('The Pi model bridge is unavailable.')
       }
       const codeBuddySession = framework.id === 'codebuddy' ? context.codeBuddySession : undefined
+      const opencodeProfile =
+        framework.id === 'opencode' && !includeSkillAndConnectorContext
+          ? context.opencodeProfile
+          : undefined
+      const configRoot =
+        typeof opencodeProfile === 'object' ? opencodeProfile.root : this.storageRoot
       const modelConfig = framework.prepareModelConfig(provider, {
-        storageRoot: this.storageRoot,
+        storageRoot: configRoot,
         ...(codeBuddySession ? { codeBuddySession } : {}),
         executablePath,
         ...(skillDiscovery ? { skillDiscovery } : {}),
@@ -839,6 +879,17 @@ export class AgentBackendResolver {
           ? { systemPromptAppends: persistentSystemPromptAppends }
           : {})
       })
+      // A fixed Reviewer has a private profile. Its native title request has no
+      // consumer. Deferred Side chats replace the entire agent map later.
+      if (
+        typeof opencodeProfile === 'object' &&
+        opencodeVersion === '1.19.5' &&
+        modelConfig.env?.OPENCODE_CONFIG_CONTENT
+      ) {
+        const config = JSON.parse(modelConfig.env.OPENCODE_CONFIG_CONTENT)
+        config.agent.title = { disable: true }
+        modelConfig.env.OPENCODE_CONFIG_CONTENT = JSON.stringify(config)
+      }
       if (codeBuddySession?.providerSessionId) {
         const legacy =
           provider.codeBuddySite && provider.type === 'codebuddy-subscription'
@@ -854,7 +905,9 @@ export class AgentBackendResolver {
           codeBuddySession.providerSessionId
         )
       }
-      await this.runtime.materializeAgentConfigFiles(modelConfig.configFiles)
+      if (opencodeProfile !== 'deferred') {
+        await this.runtime.materializeAgentConfigFiles(modelConfig.configFiles)
+      }
       const opencodeUsagePort =
         framework.id === 'opencode' && opencodeMajorVersion === 1
           ? await this.runtime.reserveOpenCodeUsagePort()
@@ -939,7 +992,7 @@ export class AgentBackendResolver {
               ...(opencodeVersion === '1.19.5'
                 ? {
                     opencodeDesktopPlugin: join(
-                      opencodeConfigDir(this.storageRoot),
+                      opencodeConfigDir(configRoot),
                       'open-science-managed',
                       desktopPluginFile
                     )
@@ -1090,28 +1143,20 @@ export class AgentBackendResolver {
         mainAllowedNames: runtimeConfig.mainAllowedNames
       }
     }
-    const sessionOptions =
-      target.providerType === 'claude-shared'
-        ? {
-            // The SDK rejects a settings file path combined with a session sandbox. Pass the exact
-            // app-owned settings snapshot instead; settingsPath remains the CLI probe seam.
-            settings: runtimeConfig.privateSettings,
-            // Share login and transcript storage, not personal instructions, tools or permissions.
-            settingSources: [],
-            strictMcpConfig: true,
-            permissionMode: 'default',
-            ...skillProjectionOptions
-          }
-        : usesAppProviderTransport(provider.type)
-          ? {
-              settings: {
-                skipWebFetchPreflight: true,
-                permissions: { ask: ['WebFetch'] },
-                ...(modelConfig ?? {})
-              },
-              ...skillProjectionOptions
-            }
-          : skillProjectionOptions
+    // Loading the login directory as a settings source would restore native grants
+    // before the desktop broker sees a request, even with a sanitized inline snapshot.
+    const appTransport = usesAppProviderTransport(provider.type)
+    const sessionOptions = {
+      settingSources: [],
+      settings: {
+        ...claudeSessionSettings(runtimeConfig.privateSettings, appTransport),
+        ...(appTransport ? { skipWebFetchPreflight: true, ...modelConfig } : {})
+      },
+      ...(target.providerType === 'claude-shared'
+        ? { strictMcpConfig: true, permissionMode: 'default' }
+        : {}),
+      ...skillProjectionOptions
+    }
 
     return {
       envOverrides,
