@@ -3,7 +3,11 @@ import type {
   ManagedPreviewResource
 } from '../../../../shared/preview-resources'
 import type { ArtifactPreviewResult } from '../../../../shared/artifacts'
-import { PACKAGE_INTRODUCTION_HTML_MAX_BYTES } from '../../../../shared/package-attachment'
+import {
+  formatPackageNoteLink,
+  PACKAGE_INTRODUCTION_HTML_MAX_BYTES,
+  type PackageIntroductionFormat
+} from '../../../../shared/package-attachment'
 
 export { PACKAGE_INTRODUCTION_HTML_MAX_BYTES } from '../../../../shared/package-attachment'
 
@@ -33,6 +37,29 @@ export async function acquireIntroductionResource(
   else signal.addEventListener('abort', release, { once: true })
   signal.throwIfAborted()
   return resource
+}
+
+function escapeHtml(value: string): string {
+  return value
+    .replaceAll('&', '&amp;')
+    .replaceAll('<', '&lt;')
+    .replaceAll('>', '&gt;')
+    .replaceAll('"', '&quot;')
+}
+
+export function formatAttachmentInsertion(
+  format: PackageIntroductionFormat,
+  option: { name: string; kind: 'link' | 'image'; destination: string }
+): string {
+  if (format === 'md') {
+    const link = formatPackageNoteLink(option.name, option.destination)
+    return option.kind === 'image' ? '!' + link : link
+  }
+  const name = escapeHtml(option.name)
+  const destination = escapeHtml(option.destination)
+  return option.kind === 'image'
+    ? `<img src="${destination}" alt="${name}">`
+    : `<a href="${destination}">${name}</a>`
 }
 
 export function decodeIntroduction(preview?: ArtifactPreviewResult): string | undefined {

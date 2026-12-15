@@ -446,6 +446,73 @@ it('offers to reload saved Markdown when its edited pages refer to older bytes',
   expect(updates.at(-1)?.introductionPages).toBeUndefined()
 })
 
+async function hoverUpload(button: HTMLElement): Promise<HTMLElement> {
+  vi.useFakeTimers()
+  try {
+    await act(async () => {
+      fireEvent.pointerMove(button, { pointerType: 'mouse' })
+      await vi.advanceTimersByTimeAsync(250)
+    })
+  } finally {
+    vi.useRealTimers()
+  }
+  return within(document.body).getByRole('button', { name: 'Copy prompt' })
+}
+
+it('copies the introduction prompt with the same destinations as the attachment picker', async () => {
+  const index = savedIndex(2, 1)
+  Object.assign(index.files[0], {
+    originalName: 'results.csv',
+    name: 'results (2).csv',
+    categoryId: 'cat_0'
+  })
+  const draft = packageAttachmentDraftFromIndex(index)
+  draft.files[1].deleted = true
+  let clipboard = ''
+  vi.stubGlobal('navigator', {
+    clipboard: {
+      writeText: async (value: string) => {
+        clipboard = value
+      }
+    }
+  })
+  const { ui, updates } = await render(index, undefined, draft)
+  const copy = await hoverUpload(ui.getByRole('button', { name: 'Upload files' }))
+  await act(async () => copy.click())
+  expect(clipboard).toContain('introduction.md')
+  expect(clipboard).toContain('results.csv')
+  expect(clipboard).toContain('./results%20%282%29.csv')
+  expect(clipboard).not.toContain('Category 0/')
+  expect(clipboard).not.toContain('original-1.txt')
+  expect(copy.textContent).toContain('Copied')
+  expect(updates).toEqual([])
+})
+
+it('allows retrying a failed prompt copy with no attachments', async () => {
+  let clipboard = ''
+  let denied = true
+  vi.stubGlobal('navigator', {
+    clipboard: {
+      writeText: async (value: string) => {
+        if (denied) throw new Error('Denied')
+        clipboard = value
+      }
+    }
+  })
+  const { ui } = await render(introIndex('html'), undefined, undefined, '<p>Private draft</p>')
+  const options = ui.getByRole('button', { name: 'Upload options' })
+  const copy = await hoverUpload(options)
+  await act(async () => fireEvent.keyDown(options, { key: 'c', ctrlKey: true }))
+  expect(copy.textContent).toContain('Try again')
+  denied = false
+  await act(async () => copy.click())
+  expect(clipboard).toContain('introduction.html')
+  expect(clipboard).toContain('<a href=')
+  expect(clipboard).toContain('<img src=')
+  expect(clipboard).not.toContain('Private draft')
+  expect(copy.textContent).toContain('Copied')
+})
+
 it('opens the file picker directly and the folder picker from the upload menu', async () => {
   const { ui } = await render(savedIndex())
   const panel: HTMLElement = ui.getByRole('tabpanel', { name: 'Files' })

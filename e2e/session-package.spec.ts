@@ -1458,6 +1458,59 @@ async function openIntroductionExport(
   return { page, projectId, dialog, archive, open }
 }
 
+test('copies attachment links for an agent from the upload tip', async ({ app }, testInfo) => {
+  const { page, dialog } = await openIntroductionExport(app, '实验数据与分析方法')
+  await page.setViewportSize({ width: 1200, height: 800 })
+  const picker = page.waitForEvent('filechooser')
+  await dialog.getByRole('button', { name: 'Upload files', exact: true }).click()
+  await (
+    await picker
+  ).setFiles({
+    name: 'sample data.csv',
+    mimeType: 'text/csv',
+    buffer: Buffer.from('sample,value\nA,42')
+  })
+  await expect(dialog.getByText('sample data.csv', { exact: true })).toBeVisible()
+  await page.evaluate(() => window.api.locale.setPreference({ preference: 'zh-Hans' }))
+  const upload = page.getByRole('button', { name: '上传文件', exact: true })
+  const copy = page.getByRole('button', { name: '复制提示词', exact: true })
+  await page.emulateMedia({ colorScheme: 'light' })
+  await expect(page.locator('html')).not.toHaveClass(/\bdark\b/)
+  await upload.hover()
+  await expect(copy).toBeVisible()
+  await copy.hover()
+  await page.screenshot({
+    path: testInfo.outputPath('attachment-prompt-light.png'),
+    animations: 'disabled'
+  })
+  await copy.click()
+  await expect(page.getByRole('button', { name: '已复制', exact: true })).toBeVisible()
+  const prompt = await app.readClipboardText()
+  expect(prompt).toContain('introduction.md')
+  expect(prompt).toContain('./sample%20data.csv')
+  expect(prompt).not.toContain('A,42')
+  await page.screenshot({
+    path: testInfo.outputPath('attachment-prompt-copied.png'),
+    animations: 'disabled'
+  })
+  await page.keyboard.press('Escape')
+  await expect(page.getByRole('tooltip')).toBeHidden()
+  await expect(upload).toBeVisible()
+
+  await page.emulateMedia({ colorScheme: 'dark' })
+  await expect(page.locator('html')).toHaveClass(/\bdark\b/)
+  const options = page.getByRole('button', { name: '上传选项', exact: true })
+  await options.hover()
+  await expect(copy).toBeVisible()
+  await page.screenshot({
+    path: testInfo.outputPath('attachment-prompt-dark.png'),
+    animations: 'disabled'
+  })
+  await options.click()
+  await expect(page.getByRole('menuitem', { name: '上传文件夹' })).toBeVisible()
+  await expect(copy).toBeHidden()
+})
+
 test('switches introduction formats and saves only the selected HTML draft', async ({
   app
 }, testInfo) => {
