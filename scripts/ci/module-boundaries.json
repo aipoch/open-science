@@ -9050,7 +9050,6 @@
         "src/renderer/src/pages/workspace/WorkspaceRunMarks.preview.tsx",
         "src/renderer/src/pages/workspace/preview-tab-actions.ts",
         "src/renderer/src/pages/workspace/project-files-granted-root-menu-row.tsx",
-        "src/renderer/src/pages/workspace/use-folder-access-actions.tsx",
         "src/renderer/src/pages/workspace/use-managed-file-download.ts"
       ],
       "layer": "presentation-runtime",
@@ -9063,8 +9062,7 @@
         "src/renderer/src/pages/workspace/SessionHoverPreview.tsx": "presentation-adapter",
         "src/renderer/src/pages/workspace/WorkspaceRunMarks.preview.tsx": "presentation-adapter",
         "src/renderer/src/pages/workspace/preview-tab-actions.ts": "presentation-adapter",
-        "src/renderer/src/pages/workspace/project-files-granted-root-menu-row.tsx": "presentation-adapter",
-        "src/renderer/src/pages/workspace/use-folder-access-actions.tsx": "presentation-adapter"
+        "src/renderer/src/pages/workspace/project-files-granted-root-menu-row.tsx": "presentation-adapter"
       },
       "consumerModules": [],
       "requiredTests": [
@@ -9124,7 +9122,10 @@
       "externalImports": ["lucide-react", "react", "react-i18next"]
     },
     "workspace_folder_access": {
-      "sources": ["src/renderer/src/pages/workspace/GrantFolderAccessDialog.tsx"],
+      "sources": [
+        "src/renderer/src/pages/workspace/GrantFolderAccessDialog.tsx",
+        "src/renderer/src/pages/workspace/use-folder-access-actions.tsx"
+      ],
       "layer": "presentation-adapter",
       "sourceLayers": {},
       "consumerModules": [],

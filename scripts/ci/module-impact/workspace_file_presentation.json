@@ -14,7 +14,6 @@
     "src/renderer/src/pages/workspace/preview-tab-actions.test.ts",
     "src/renderer/src/pages/workspace/preview-tab-actions.ts",
     "src/renderer/src/pages/workspace/project-files-granted-root-menu-row.tsx",
-    "src/renderer/src/pages/workspace/use-folder-access-actions.tsx",
     "src/renderer/src/pages/workspace/use-managed-file-download.ts"
   ],
   "interfacePaths": [
@@ -32,8 +31,7 @@
     "src/renderer/src/pages/workspace/preview-file-item.ts",
     "src/renderer/src/pages/workspace/preview-support.ts",
     "src/renderer/src/pages/workspace/project-file-preview-queue.ts",
-    "src/renderer/src/pages/workspace/project-files-granted-root-menu-row.tsx",
-    "src/renderer/src/pages/workspace/use-folder-access-actions.tsx"
+    "src/renderer/src/pages/workspace/project-files-granted-root-menu-row.tsx"
   ],
   "consumerModules": [],
   "testFiles": {
