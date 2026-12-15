@@ -14,10 +14,7 @@ import {
 import { packageResourceInputLimit } from '../../shared/package-resource-input'
 import type { PersistedChatSession } from '../../shared/session-persistence'
 import { assertRegularStoragePath } from '../artifacts/provenance-storage'
-import {
-  readBoundedManagedFilePreview,
-  readBoundedManagedFilePreviewLease
-} from '../managed-file-preview'
+import { readBoundedManagedFilePreviewLease } from '../managed-file-preview'
 import type { ProjectRepository } from '../projects/repository'
 import type { SessionRepository } from '../session-persistence/repository'
 import { isImportedResearchSession } from '../storage/session-package-state'
@@ -187,12 +184,11 @@ export function createPackageAttachmentCommands(
           await lease.close()
         }
       }
-      return attachments.withFile(
+      return attachments.readPreview(
         { projectId, sessionId },
         attachmentId,
         expectedSha256,
-        (_file, path) =>
-          readBoundedManagedFilePreview(path, { path, ...options }, 'Invalid preview encoding.')
+        options
       )
     },
     async delete(raw) {

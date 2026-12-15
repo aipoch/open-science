@@ -17,10 +17,18 @@ import { Client } from '@modelcontextprotocol/sdk/client/index.js'
 import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js'
 import { flushLogs, getLogFilePath, initLogger } from '@aipoch/diagnostics/node'
 import { create as createTar, extract as extractTar } from 'tar'
+import { PDFDocument } from 'pdf-lib'
 import { expect, it, vi } from 'vitest'
 import { configureTestRuntimeMetadata } from '../../../test/runtime-metadata'
 import type { ResolveArtifactVersionDescriptorsRequest } from '../../shared/artifacts'
 import { createLinearConversationGraph } from '../../shared/conversation-graph'
+import {
+  PACKAGE_INTRODUCTION_HTML_MAX_BYTES,
+  getPackageIntroduction,
+  packageNoteFileDestination,
+  resolvePackageNoteLink,
+  type PackageAttachmentIndex
+} from '../../shared/package-attachment'
 import type { PackageOperationRequest } from '../../shared/session-package'
 import type { LoadSessionRequest, PersistedChatSession } from '../../shared/session-persistence'
 import { createApplicationCommandRouter } from '../application-command-router'
@@ -41,6 +49,7 @@ import { startWebHttpServer } from '../web-service/http-server'
 import { HeadlessTaskApi } from '../web-service/task-api'
 import { SessionPackageDesktop } from './desktop'
 import { SessionPackageService } from './service'
+import { readArchivePackageAttachments, readPackageArchive } from './archive'
 
 const cli = resolve('packages/open-science/cli.mjs')
 const exec = promisify(execFile)
@@ -1074,6 +1083,33 @@ it('reports invalid and missing input and preserves the failure after restart', 
   )
 })
 
+async function callCorePackageTool(
+  sdk: Client,
+  name: string,
+  args: Record<string, unknown>
+): Promise<Record<string, unknown>> {
+  const response = await sdk.callTool({ name, arguments: args })
+  expect(response.isError, `${name}: ${JSON.stringify(content(response))}`).not.toBe(true)
+  return result(response)
+}
+
+async function roundTripAttachments(
+  sdk: Client,
+  sourcePath: string,
+  destinationPath: string
+): Promise<(typeof source)[]> {
+  const imported = await callCorePackageTool(sdk, 'import_session', {
+    sourcePath,
+    targetProjectId: source.projectId
+  })
+  const { projectId, sessionId } = imported.session as typeof source
+  const identity = { projectId, sessionId }
+  await callCorePackageTool(sdk, 'export_session', { ...identity, destinationPath })
+  const forked = await callCorePackageTool(sdk, 'fork_session', identity)
+  const { projectId: forkProjectId, sessionId: forkSessionId } = forked.session as typeof source
+  return [identity, { projectId: forkProjectId, sessionId: forkSessionId }]
+}
+
 it('transfers attachment bytes and categories through the Core MCP stdio tools', async () => {
   await withPackageService(
     async ({ root, sdk, service }) => {
@@ -1081,32 +1117,18 @@ it('transfers attachment bytes and categories through the Core MCP stdio tools',
         baseRevision: 0,
         categories: [{ id: 'cat_data', name: '数据' }],
         files: [],
-        markdown: 'Study notes'
+        introduction: 'Study notes'
       })
 
-      const call = async (
-        name: string,
-        args: Record<string, unknown>
-      ): Promise<{ session: typeof source }> => {
-        const response = await sdk.callTool({ name, arguments: args })
-        expect(response.isError, `${name}: ${JSON.stringify(content(response))}`).not.toBe(true)
-        return content(response).result as { session: typeof source }
-      }
       const destinationPath = join(root, 'attachments.science')
-      await call('export_session', { ...source, destinationPath })
-      const { session: imported } = await call('import_session', {
-        sourcePath: destinationPath,
-        targetProjectId: source.projectId
-      })
-      const importedIdentity = { projectId: imported.projectId, sessionId: imported.sessionId }
-      await call('export_session', {
-        ...importedIdentity,
-        destinationPath: join(root, 'forwarded.science')
-      })
-      const { session: forked } = await call('fork_session', importedIdentity)
+      await callCorePackageTool(sdk, 'export_session', { ...source, destinationPath })
+      const sessions = await roundTripAttachments(
+        sdk,
+        destinationPath,
+        join(root, 'forwarded.science')
+      )
 
-      for (const { projectId, sessionId } of [imported, forked]) {
-        const identity = { projectId, sessionId }
+      for (const identity of sessions) {
         const index = await service.packageAttachments.read(identity)
         expect(index).toMatchObject({
           categories: [{ name: '数据' }],
@@ -1115,6 +1137,171 @@ it('transfers attachment bytes and categories through the Core MCP stdio tools',
         const { path } = await service.packageAttachments.locate(identity, index!.files[0].id)
         expect(await readFile(path, 'utf8')).toBe('Study notes')
       }
+    },
+    { mcpGroup: 'core' }
+  )
+}, 30_000)
+
+async function writeIndexedAttachment(
+  dir: string,
+  id: string,
+  name: string,
+  bytes: Uint8Array,
+  mimeType: string
+): Promise<PackageAttachmentIndex['files'][number]> {
+  await writeFile(join(dir, name), bytes)
+  return {
+    id,
+    name,
+    originalName: name,
+    categoryId: null,
+    size: bytes.byteLength,
+    sha256: createHash('sha256').update(bytes).digest('hex'),
+    mimeType,
+    addedAt: new Date(0).toISOString()
+  }
+}
+
+it('preserves HTML introductions and attached resources through real CLI and Core MCP stdio', async () => {
+  await withPackageService(
+    async ({ root, sdk, callCli, service }) => {
+      const pngName = '研究 图.png'
+      const pdfName = 'research report.pdf'
+      const html = `<!doctype html><html lang="en"><body><h1>Study notes</h1><img alt="Study figure" src="${packageNoteFileDestination(pngName)}"><p><a href="${packageNoteFileDestination(pdfName)}">Read the report</a></p></body></html>`
+      const png = Buffer.from(
+        'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAACXBIWXMAAAPoAAAD6AG1e1JrAAAADElEQVQImWP4//8/AAX+Av5Y8msOAAAAAElFTkSuQmCC',
+        'base64'
+      )
+      const report = await PDFDocument.create()
+      report.addPage().drawText('Study report')
+      const dir = join(root, 'uploads/attachment', source.projectId, source.sessionId)
+      await mkdir(dir, { recursive: true })
+      const files = await Promise.all([
+        writeIndexedAttachment(
+          dir,
+          'att_html',
+          'introduction.html',
+          Buffer.from(html),
+          'text/html'
+        ),
+        writeIndexedAttachment(dir, 'att_png', pngName, png, 'image/png'),
+        writeIndexedAttachment(dir, 'att_pdf', pdfName, await report.save(), 'application/pdf')
+      ])
+      await writeFile(
+        join(dir, 'attachment.json'),
+        JSON.stringify({
+          schemaVersion: 1,
+          ...source,
+          revision: 1,
+          categories: [],
+          files,
+          introductionFormat: 'html'
+        })
+      )
+      const destinationPath = join(root, 'html.science')
+      const cli = JSON.parse(
+        (await callCli('export_session', { ...source, destinationPath })).stdout
+      )
+      expect(cli.result).toMatchObject({ completionStatus: 'completed' })
+      await expect(service.inspect(destinationPath)).resolves.toMatchObject({
+        packageAttachments: { hasReadme: true, introductionFormat: 'html', count: 3 }
+      })
+      const extracted = join(root, 'html-source')
+      const { inventory } = await readPackageArchive(destinationPath, extracted)
+      const attachmentDir = join(extracted, 'attachment')
+      const index = await readArchivePackageAttachments(extracted)
+      const note = getPackageIntroduction(index)!
+      expect(note).toMatchObject({ name: 'introduction.html', mimeType: 'text/html' })
+      const htmlPath = join(attachmentDir, note.name)
+      expect(await readFile(htmlPath, 'utf8')).toBe(html)
+      const writeLegacyPackage = async (
+        file: string,
+        attachments: PackageAttachmentIndex
+      ): Promise<void> => {
+        await writeFile(join(attachmentDir, 'attachment.json'), JSON.stringify(attachments))
+        await createTar({ file, gzip: true, cwd: extracted }, [
+          'manifest.json',
+          ...inventory.map(({ path }) => path),
+          'attachment/attachment.json',
+          ...attachments.files.map(({ name }) => 'attachment/' + name)
+        ])
+      }
+      const unselected = join(root, 'legacy-html-only.science')
+      await writeLegacyPackage(unselected, {
+        ...index,
+        introductionFormat: undefined,
+        files: [note]
+      })
+      expect((await service.inspect(unselected)).packageAttachments).toBeUndefined()
+      const before = await readFile(unselected)
+      const projected = join(root, 'legacy-projected.science')
+      for (const identity of await roundTripAttachments(sdk, unselected, projected)) {
+        const selection = await service.packageAttachments.selection(identity, false)
+        expect(selection.index?.files ?? []).toEqual([])
+        expect(selection.legacyHtmlSource).toBeUndefined()
+      }
+      expect((await service.inspect(projected)).packageAttachments).toBeUndefined()
+      expect(await readFile(unselected)).toEqual(before)
+      const oversizedHtml = Buffer.concat([
+        Buffer.from(html),
+        Buffer.alloc(PACKAGE_INTRODUCTION_HTML_MAX_BYTES + 1 - Buffer.byteLength(html), 32)
+      ])
+      const legacyHtml = await writeIndexedAttachment(
+        attachmentDir,
+        note.id,
+        note.name,
+        oversizedHtml,
+        note.mimeType
+      )
+      const legacyMd = await writeIndexedAttachment(
+        attachmentDir,
+        'att_legacy',
+        'introduction.md',
+        Buffer.from('Unselected legacy Markdown'),
+        'text/markdown'
+      )
+      const visibleLegacyFiles = index.files.map((file) =>
+        file.id === note.id ? legacyHtml : file
+      )
+      const legacy = join(root, 'html-with-legacy-md.science')
+      await writeLegacyPackage(legacy, { ...index, files: [...visibleLegacyFiles, legacyMd] })
+      const original = await readFile(legacy)
+      const forwarded = join(root, 'html-forwarded.science')
+      const sessions = await roundTripAttachments(sdk, legacy, forwarded)
+      for (const identity of sessions) {
+        const selection = await service.packageAttachments.selection(identity, true)
+        expect(selection).toMatchObject({
+          index: { introductionFormat: 'html', files: visibleLegacyFiles }
+        })
+        expect(selection.introduction).toBeUndefined()
+        await expect(
+          service.packageAttachments.readPreview(identity, legacyHtml.id, legacyHtml.sha256, {
+            encoding: 'base64',
+            maxBytes: PACKAGE_INTRODUCTION_HTML_MAX_BYTES
+          })
+        ).rejects.toThrow('This HTML introduction is too large to preview.')
+        const { path } = await service.packageAttachments.locate(
+          identity,
+          legacyHtml.id,
+          legacyHtml.sha256
+        )
+        expect((await readFile(path)).equals(oversizedHtml)).toBe(true)
+        expect(
+          resolvePackageNoteLink(selection.index!, packageNoteFileDestination(pngName))
+        ).toMatchObject({
+          file: { name: pngName, size: png.length }
+        })
+      }
+      const newExtracted = join(root, 'forwarded-extracted')
+      await readPackageArchive(forwarded, newExtracted)
+      expect((await readArchivePackageAttachments(newExtracted)).files).toEqual(visibleLegacyFiles)
+      expect((await readdir(join(newExtracted, 'attachment'))).sort()).toEqual(
+        ['attachment.json', 'introduction.html', pdfName, pngName].sort()
+      )
+      expect(
+        (await readFile(join(newExtracted, 'attachment', note.name))).equals(oversizedHtml)
+      ).toBe(true)
+      expect(await readFile(legacy)).toEqual(original)
     },
     { mcpGroup: 'core' }
   )

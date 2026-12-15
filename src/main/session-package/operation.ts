@@ -1,10 +1,13 @@
 import type { TeamCaseUploadMetadata } from '../../shared/team-cases'
 import {
-  PACKAGE_NOTE_FILENAME,
+  PACKAGE_INTRODUCTION_HTML_MAX_BYTES,
+  getPackageIntroductionFormat,
+  isPackageIntroductionFilename,
   packageAttachmentDraftFromIndex,
   packageAttachmentFolderContents,
   packageResourceKey,
   type PackageAttachmentDraft,
+  type PackageIntroductionFormat,
   type PackageAttachmentIndex
 } from '../../shared/package-attachment'
 import { ApplicationCommandError } from '../../shared/application-command-contract'
@@ -58,6 +61,7 @@ export class SessionPackageOperation {
     'state' | 'progress' | 'cleanupPending'
   >
   private current?: PackageOperationSnapshot
+  private htmlDraft?: { id: string; text: string }
   private controller?: AbortController
   private importResponse?: (target?: SessionPackageImportRequest) => void
   private pendingImports: NonNullable<PackageOperationSnapshot['pendingImports']> = []
@@ -321,11 +325,59 @@ export class SessionPackageOperation {
     return this.selectedUploadTarget ? { ...this.selectedUploadTarget } : undefined
   }
 
+  get attachmentDraft(): PackageAttachmentDraft | undefined {
+    const draft = this.current?.packageAttachmentDraft
+    if (!draft) return undefined
+    const copy = structuredClone(draft)
+    if (this.current?.htmlDraftId) copy.introduction = this.htmlDraft!.text
+    return copy
+  }
+
+  private setAttachmentDraft(
+    draft: PackageAttachmentDraft,
+    format: PackageIntroductionFormat,
+    reuseHtmlDraftId?: string
+  ): void {
+    if (!this.current) return
+    const { introduction, introductionPages } = draft
+    let htmlDraftId = format === 'html' ? this.current.htmlDraftId : undefined
+    if (format === 'html' && introductionPages !== undefined)
+      throw new Error('Package description pages require Markdown.')
+    if (reuseHtmlDraftId !== undefined) {
+      if (
+        format !== 'html' ||
+        introduction !== undefined ||
+        reuseHtmlDraftId !== this.htmlDraft?.id
+      )
+        throw new Error('The HTML introduction changed. Save the draft again.')
+      htmlDraftId = reuseHtmlDraftId
+    } else if (format === 'html' && introduction !== undefined) {
+      if (introduction && Buffer.byteLength(introduction) > PACKAGE_INTRODUCTION_HTML_MAX_BYTES)
+        throw new Error('Package description is too large.')
+      if (introduction !== this.htmlDraft?.text)
+        this.htmlDraft = introduction ? { id: randomUUID(), text: introduction } : undefined
+      htmlDraftId = this.htmlDraft?.id
+    }
+    this.current = {
+      ...this.current,
+      htmlDraftId,
+      packageAttachmentDraft: {
+        ...draft,
+        introductionFormat:
+          draft.introductionFormat ??
+          (introduction !== undefined || introductionPages ? format : undefined),
+        introduction: htmlDraftId ? undefined : introduction
+      }
+    }
+  }
+
   restoreAttachmentDraft(
-    draft: NonNullable<PackageOperationSnapshot['packageAttachmentDraft']>,
+    draft: PackageAttachmentDraft,
+    format: PackageIntroductionFormat,
     error: string
   ): void {
-    if (this.current) this.current = { ...this.current, packageAttachmentDraft: draft, error }
+    this.setAttachmentDraft(draft, format)
+    if (this.current) this.current = { ...this.current, error }
   }
   async deleteAttachment(
     request: Extract<
@@ -381,7 +433,7 @@ export class SessionPackageOperation {
       }
     } else {
       const file = attachments.index?.files.find((item) => item.id === request.attachmentId)
-      if (!file || file.name === PACKAGE_NOTE_FILENAME)
+      if (!file || isPackageIntroductionFilename(file.name))
         throw new Error('Package attachment selection is unavailable.')
       if (revision !== request.baseRevision)
         throw new Error('Package attachments changed. Review the updated selection.')
@@ -483,16 +535,31 @@ export class SessionPackageOperation {
       (request.action === 'update-attachment-draft' || request.action === 'select')
     )
       throw new Error('Wait for the attachment to be deleted.')
-    if (request.action === 'update-attachment-draft') {
-      const selection = this.current.summary?.packageAttachments
-      if (
-        this.current.kind !== 'export' ||
-        this.current.state !== 'awaiting-selection' ||
-        !selection ||
-        selection.readOnly
-      )
+    if (
+      request.action === 'update-attachment-draft' ||
+      request.action === 'read-attachment-html-draft'
+    ) {
+      const { id, kind, state, progress, htmlDraftId, summary } = this.current
+      const selection = summary?.packageAttachments
+      if (kind !== 'export' || state !== 'awaiting-selection' || !selection || selection.readOnly)
         throw new Error('Package attachment selection is unavailable.')
-      this.current = { ...this.current, packageAttachmentDraft: request.draft }
+      if (request.action === 'read-attachment-html-draft') {
+        if (request.htmlDraftId !== htmlDraftId || !this.htmlDraft)
+          throw new Error('Package attachment selection is unavailable.')
+        // Recover a fresh renderer without broadcasting the body in progress events.
+        const bytes = Buffer.from(this.htmlDraft.text)
+        return {
+          id,
+          kind,
+          state,
+          progress,
+          htmlDraftId,
+          htmlDraftBody: { size: bytes.length, content: bytes.toString('base64') }
+        }
+      }
+      const { draft } = request
+      const format = draft.introductionFormat ?? getPackageIntroductionFormat(selection.index)
+      this.setAttachmentDraft(draft, format, request.reuseHtmlDraftId)
       this.publish()
     } else if (request.action === 'set-speed') {
       if (
@@ -726,6 +793,7 @@ export class SessionPackageOperation {
       const completed: PackageOperationSnapshot = {
         ...this.current!,
         state: 'succeeded',
+        htmlDraftId: undefined,
         packageAttachmentDraft: undefined,
         files: undefined,
         summary: undefined,
@@ -743,6 +811,7 @@ export class SessionPackageOperation {
       const failed: PackageOperationSnapshot = {
         ...this.current!,
         state: controller.signal.aborted && !recoveryRequired ? 'cancelled' : 'failed',
+        htmlDraftId: undefined,
         packageAttachmentDraft: undefined,
         files: undefined,
         summary: undefined,
@@ -771,6 +840,7 @@ export class SessionPackageOperation {
       this.diagnosticSnapshot = undefined
       this.selection = undefined
       this.selectedUploadTarget = undefined
+      this.htmlDraft = undefined
       this.importResponse = undefined
       this.controller = undefined
       this.publish()

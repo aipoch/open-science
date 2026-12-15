@@ -4,6 +4,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, expect, it, vi, type Mock } from 'vitest'
 import { caseAttachmentPreviewPath } from '../../shared/case-attachments'
+import { getPackageIntroduction } from '../../shared/package-attachment'
 import { writePackageArchive } from './archive'
 import { CaseAttachmentPreviews } from './case-attachments'
 import { ManagedPreviewResources } from '../managed-preview-resources'
@@ -84,6 +85,7 @@ async function fixture(
         schemaVersion: 1,
         ...identity,
         revision: 1,
+        ...(name === 'introduction.html' ? { introductionFormat: 'html' } : {}),
         categories: [],
         files: [
           {
@@ -159,6 +161,36 @@ it('serves verified UTF-8 pages and managed preview bytes only to the current ow
   authority.controller.abort()
   await expect(resources.resolveProtocolResource(resource.id)).rejects.toThrow('not available')
   await vi.waitFor(async () => expect(await readdir(tempRoot)).toEqual([]))
+})
+
+it('returns the selected HTML introduction and serves its verified bytes for official and team cases', async () => {
+  const html = '<p>研究结果</p>'
+  const { archive, preview, tempRoot } = await fixture(true, html, 'introduction.html', 'text/html')
+  const team = new CaseAttachmentPreviews({
+    tempRoot,
+    team: {
+      previewConnection: lease,
+      downloadPreview: async () => ({ path: archive, release: async () => {} })
+    }
+  })
+  previews.push(team)
+  for (const [owner, caseSource] of [
+    [preview, source],
+    [team, { kind: 'team', caseId: 'case-1' }]
+  ] as const) {
+    const requestId = randomUUID()
+    const { index } = await owner.open(1, lease(), { requestId, source: caseSource })
+    const note = getPackageIntroduction(index)
+    expect(index?.introductionFormat).toBe('html')
+    expect(note).toMatchObject({ name: 'introduction.html', sha256: checksum(html) })
+    await expect(
+      owner.read(1, {
+        requestId,
+        attachmentId: note!.id,
+        expectedSha256: note!.sha256
+      })
+    ).resolves.toMatchObject({ content: html, truncated: false })
+  }
 })
 
 it('returns no index for legacy archives and releases temporary contents', async () => {

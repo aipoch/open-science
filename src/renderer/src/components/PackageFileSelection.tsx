@@ -5,7 +5,7 @@ import {
 import type { PackageAttachmentDraft } from '../../../shared/package-attachment'
 import { PackageWebOmissions } from './PackageWebOmissions'
 import { InlineNotice } from '@/components/ui/inline-notice'
-import { useEffect, useId, useMemo, useRef, useState } from 'react'
+import { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { Checkbox } from 'radix-ui'
 import {
@@ -164,6 +164,14 @@ export const PackageFileSelection = ({
 }): React.JSX.Element => {
   const { t } = useTranslation()
   const [attachmentBusy, setAttachmentBusy] = useState(false)
+  const handleBusy = useCallback(
+    (busy: boolean, unsaved: boolean) => {
+      setAttachmentBusy(busy)
+      onAttachmentBusyChange?.(busy || unsaved)
+    },
+    [onAttachmentBusyChange]
+  )
+  const [attachmentBlocked, setAttachmentBlocked] = useState(false)
   const submitting = useRef(false)
   const attachmentSave = useRef<{ flush: () => Promise<boolean> }>(null)
   const thresholdId = useId()
@@ -184,11 +192,17 @@ export const PackageFileSelection = ({
   const [caseDescription, setCaseDescription] = useState(initialTeamCase?.description ?? '')
   const [uploadValidationError, setUploadValidationError] = useState<string>()
   const [showRetainedFiles, setShowRetainedFiles] = useState(false)
-  const { excludedStorageKeys, selectionPreset, threshold, setThreshold } =
-    usePackageOperationStore()
+  const {
+    excludedStorageKeys,
+    selectionPreset,
+    threshold,
+    setThreshold,
+    includePdfNotes,
+    setIncludePdfNotes,
+    includeResearchFilms,
+    setIncludeResearchFilms
+  } = usePackageOperationStore()
   const [query, setQuery] = useState('')
-  const [includePdfNotes, setIncludePdfNotes] = useState(false)
-  const [includeResearchFilms, setIncludeResearchFilms] = useState(false)
   const [customizing, setCustomizing] = useState(false)
   const [showFileFilters, setShowFileFilters] = useState(false)
   const [page, setPage] = useState(0)
@@ -380,7 +394,7 @@ export const PackageFileSelection = ({
     return parsed.data
   }
   const submitSelection = async (metadata?: TeamCaseUploadMetadata): Promise<void> => {
-    if (attachmentBusy || submitting.current) return
+    if (attachmentBusy || attachmentBlocked || submitting.current) return
     submitting.current = true
     try {
       if (attachmentSave.current && !(await attachmentSave.current.flush())) return
@@ -388,8 +402,8 @@ export const PackageFileSelection = ({
       if (operationId && current.operation?.id !== operationId) return
       await onSelect(
         [...(current.excludedStorageKeys ?? [])],
-        includePdfNotes,
-        includeResearchFilms,
+        current.includePdfNotes,
+        current.includeResearchFilms,
         metadata
       )
     } finally {
@@ -955,10 +969,8 @@ export const PackageFileSelection = ({
               key={operationId}
               onSize={onAttachmentSizeChange}
               saved={attachmentDraft}
-              onBusy={(busy, unsaved) => {
-                setAttachmentBusy(busy)
-                onAttachmentBusyChange?.(busy || unsaved)
-              }}
+              onBusy={handleBusy}
+              onBlocked={setAttachmentBlocked}
               saveRef={attachmentSave}
             />
           )}
@@ -1092,7 +1104,7 @@ export const PackageFileSelection = ({
         {canUploadToTeam ? (
           <Button
             variant={teamCaseOpen ? 'default' : 'outline'}
-            disabled={requiredOversized || attachmentBusy}
+            disabled={requiredOversized || attachmentBusy || attachmentBlocked}
             onClick={handleTeamUploadClick}
           >
             <Upload className="size-4" aria-hidden="true" />
@@ -1101,7 +1113,7 @@ export const PackageFileSelection = ({
         ) : null}
         <Button
           variant={canUploadToTeam && teamCaseOpen ? 'outline' : 'default'}
-          disabled={requiredOversized || attachmentBusy}
+          disabled={requiredOversized || attachmentBusy || attachmentBlocked}
           onClick={() => void submitSelection()}
         >
           {t('Choose save location…')}

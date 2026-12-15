@@ -2,8 +2,12 @@ import { describe, expect, it } from 'vitest'
 import {
   PACKAGE_NOTE_FILENAME,
   formatPackageNoteLink,
+  getPackageIntroduction,
+  getPackageIntroductionFormat,
+  isPackageIntroductionFilename,
   isPackageAttachmentName,
   packageAttachmentDraftNames,
+  packageAttachmentDraftSchema,
   packageAttachmentIndexSchema,
   packageNotePageSchema,
   packageNoteFileDestination,
@@ -32,18 +36,84 @@ const index = {
 }
 
 describe('portable package attachments', () => {
-  it('allows 1000 ordinary files and counts introduction.md against that limit', () => {
-    const files = Array.from({ length: 1000 }, (_, i) => ({
-      ...file,
-      id: `att_file-${i}`,
-      name: `file-${i}.csv`
-    }))
-    const note = { ...file, name: PACKAGE_NOTE_FILENAME }
-    expect(packageAttachmentIndexSchema.safeParse({ ...index, files }).success).toBe(true)
-    expect(
-      packageAttachmentIndexSchema.safeParse({ ...index, files: [...files, note] }).success
-    ).toBe(false)
+  it('accepts either a full introduction or Markdown pages as the draft source', () => {
+    const draft = { baseRevision: 0, categories: [], files: [] }
+    const introductionPages = [{ offset: 0, end: 3, text: 'Updated' }]
+    expect(packageAttachmentDraftSchema.parse({ ...draft, introduction: '' })).toMatchObject({
+      introduction: ''
+    })
+    expect(packageAttachmentDraftSchema.safeParse({ ...draft, introductionPages }).success).toBe(
+      true
+    )
+    for (const source of [
+      { introduction: '', introductionPages },
+      { introductionFormat: 'html', introductionPages },
+      { markdown: 'Legacy' },
+      { markdownPages: introductionPages },
+      { uploadedMarkdown: 'Legacy' }
+    ]) {
+      expect(packageAttachmentDraftSchema.safeParse({ ...draft, ...source }).success).toBe(false)
+    }
   })
+
+  it('selects only the indexed introduction format and reserves both filenames', () => {
+    const md = { ...file, id: 'att_md', name: 'introduction.md' }
+    const html = { ...file, id: 'att_html', name: 'introduction.html' }
+    const both = { ...index, files: [file, md, html] }
+    expect(getPackageIntroductionFormat(both)).toBe('md')
+    expect(getPackageIntroduction(packageAttachmentIndexSchema.parse(both))).toEqual(md)
+    expect(
+      getPackageIntroduction(
+        packageAttachmentIndexSchema.parse({ ...both, introductionFormat: 'html' })
+      )
+    ).toEqual(html)
+    expect(
+      getPackageIntroduction({ ...both, introductionFormat: 'html', files: [md] })
+    ).toBeUndefined()
+    expect(getPackageIntroduction({ ...both, files: [html] })).toBeUndefined()
+    for (const introductionFormat of ['pdf', null]) {
+      expect(packageAttachmentIndexSchema.safeParse({ ...both, introductionFormat }).success).toBe(
+        false
+      )
+    }
+    expect(isPackageIntroductionFilename('INTRODUCTION.HTML')).toBe(true)
+    expect(isPackageAttachmentName('INTRODUCTION.HTML')).toBe(false)
+    const legacy = { ...both, files: [md, { ...html, name: 'Introduction.HTML' }] }
+    expect(getPackageIntroduction(packageAttachmentIndexSchema.parse(legacy))).toEqual(md)
+    expect(
+      packageAttachmentIndexSchema.safeParse({ ...legacy, introductionFormat: 'html' }).success
+    ).toBe(false)
+    expect(resolvePackageNoteLink(both, 'attachment/测量.csv')).toEqual({ file })
+    expect(resolvePackageNoteLink(both, './attachment/introduction.html')).toBeUndefined()
+    expect(resolvePackageNoteLink(both, './other/测量.csv')).toBeUndefined()
+  })
+
+  it.each(['md', 'html'] as const)(
+    'allows 1000 ordinary files and counts introduction.%s against that limit',
+    (introductionFormat) => {
+      const files = Array.from({ length: 1000 }, (_, i) => ({
+        ...file,
+        id: `att_file-${i}`,
+        name: `file-${i}.csv`
+      }))
+      const note = { ...file, name: `introduction.${introductionFormat}` }
+      expect(packageAttachmentIndexSchema.safeParse({ ...index, files }).success).toBe(true)
+      expect(
+        packageAttachmentIndexSchema.safeParse({
+          ...index,
+          introductionFormat,
+          files: [...files.slice(1), note]
+        }).success
+      ).toBe(true)
+      expect(
+        packageAttachmentIndexSchema.safeParse({
+          ...index,
+          introductionFormat,
+          files: [...files, note]
+        }).success
+      ).toBe(false)
+    }
+  )
 
   it('requires archive filenames in NFC and permits an empty description page', () => {
     expect(isPackageAttachmentName('Cafe\u0301.txt')).toBe(false)
@@ -101,18 +171,23 @@ describe('portable package attachments', () => {
     const destination = packageNoteResourceDestination(resource)
     expect(destination).toBe('./.resources/skill/catalog%2Fmethods%231')
     const snapshot = { ...file, resource }
-    expect(resolvePackageNoteLink(index, destination)).toBeUndefined()
-    expect(resolvePackageNoteLink({ ...index, files: [snapshot] }, destination)).toEqual({
-      file: snapshot
-    })
-    expect(
-      resolvePackageNoteLink({ ...index, resourceReferences: [resource] }, destination)
-    ).toEqual({
-      resource
-    })
+    for (const prefix of ['', './', 'attachment/', './attachment/']) {
+      const path = prefix + destination.slice(2)
+      expect(resolvePackageNoteLink(index, path)).toBeUndefined()
+      expect(resolvePackageNoteLink({ ...index, files: [snapshot] }, path)).toEqual({
+        file: snapshot
+      })
+      expect(resolvePackageNoteLink({ ...index, resourceReferences: [resource] }, path)).toEqual({
+        resource
+      })
+      expect(resolvePackageNoteLink(index, prefix + '测量.csv')).toEqual({ file })
+    }
   })
 
   it.each([
+    'attachment/attachment/测量.csv',
+    'attachment/../测量.csv',
+    './attachment//测量.csv',
     '../测量.csv',
     '%2e%2e%2f测量.csv',
     '/测量.csv',

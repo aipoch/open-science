@@ -7058,7 +7058,7 @@ it('exports, imports, forwards and forks package attachment bytes and categories
     baseRevision: 0,
     categories: [{ id: 'cat_data', name: '实验数据' }],
     files: [],
-    markdown: '实验说明'
+    introduction: '实验说明'
   })
   const path = join(source.storageRoot, 'research.science')
   await exporter.exportTo(identity, path)
@@ -7131,7 +7131,7 @@ it('checks exported attachment content for sensitive data before publishing the 
     baseRevision: 0,
     categories: [],
     files: [],
-    markdown: 'password=synthetic-private-value'
+    introduction: 'password=synthetic-private-value'
   })
   const destination = join(source.storageRoot, 'blocked.science')
   await expect(exporter.exportTo(identity, destination)).rejects.toThrow(
@@ -7272,7 +7272,7 @@ it('exports reference-only connectors attempted inside a failed Notebook REPL ru
           identity,
           'connector-selection',
           draft,
-          false,
+          'save',
           resources.prepare('connector-selection', candidates, null, draft, signal)
         )
         return []
@@ -7419,7 +7419,7 @@ it('imports the replacement and both ordinary files at the destinations written 
     identity,
     operation,
     { baseRevision: 0, categories: [], files: [] },
-    false,
+    'save',
     [{ ...resource, archive: { fileName: 'Methods.md', bytes: Buffer.from('Skill content') } }]
   )
   const before = (await exporter.packageAttachments.read(identity))!
@@ -7445,7 +7445,7 @@ it('imports the replacement and both ordinary files at the destinations written 
         { ...replacement, canonicalName },
         { ...second, canonicalName: secondName }
       ],
-      markdown
+      introduction: markdown
     })
     await exporter.packageAttachments.commit(identity, operation, draft)
   } finally {
@@ -7589,7 +7589,7 @@ it('round trips Skill, Connector and Specialist folders through export, import a
       scope,
       op,
       draft,
-      false,
+      'save',
       resources.prepare(op, [], null, draft, signal)
     )
     const archive = join(source.storageRoot, 'export.science')

@@ -1,5 +1,5 @@
 import { openPackageAttachment } from '@/lib/package-attachments/package-attachment-actions'
-import { PACKAGE_NOTE_FILENAME } from '../../../shared/package-attachment'
+import { getPackageIntroduction } from '../../../shared/package-attachment'
 import { PackageWebOmissions } from './PackageWebOmissions'
 import { importSessionPackage } from '@/lib/session-package-import'
 import {
@@ -99,7 +99,7 @@ const openPackageSession = (operation: PackageOperationSnapshot): boolean => {
       ?.list({ projectId })
       .then((groups) => {
         const group = groups.find((g) => g.index.sessionId === sessionId)
-        const note = group?.index.files.find((f) => f.name === PACKAGE_NOTE_FILENAME)
+        const note = getPackageIntroduction(group?.index)
         if (
           group &&
           note &&

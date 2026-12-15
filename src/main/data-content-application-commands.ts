@@ -1361,6 +1361,9 @@ const registerDataContentApplicationCommands = (
         }
       },
       'preview-resources:acquire': (invocation) => {
+        if (invocation.args[0].source === 'html-draft-frame') {
+          assertElectronOrLocalWebCaller(invocation, 'preview-resources:acquire')
+        }
         if (invocation.args[0].source === 'local') {
           assertLocalCaller(invocation, 'preview-resources:acquire')
         }

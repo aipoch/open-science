@@ -161,10 +161,9 @@ established by this review. Release-specific changes belong in the
   in, forking, running code, exporting data, or uploading files. The imported session is read-only,
   and continuing the work needs a fork you approve. An import without a preset project now asks for
   a destination project first, so the place a package lands is chosen before anything is written.
-  A package can also carry supplemental attachments — the files chosen at export, each with a
-  category and a Markdown description — and those files are material too. They travel with the
-  package through an import, a re-export, and a fork, so a fork carries them onward to whoever
-  receives it. A package can carry a resource folder as well — a Skill, a Connector or a Specialist —
+  Treat supplemental files and the Markdown or HTML introduction as research material too.
+  Anyone who receives a re-export or fork also receives these files.
+  A package can also carry a resource folder — a Skill, a Connector or a Specialist —
   and an attached resource can be installed straight from its preview. Installing a Connector
   installs a server definition, so the import asks for an explicit trust gesture before it writes
   anything; a resource that already exists on the machine is reported with its version before the
