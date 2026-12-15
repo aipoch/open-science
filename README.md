@@ -174,9 +174,10 @@ Choose your agent to see its setup options. For clients with local command acces
 
 Also listed in the [local client guide](packages/open-science/CLI.md#other-local-clients): Amp, AtomCode, Claude Desktop, Cline, CodeBuddy, MiMo, OpenClaw, Raven and Vela.
 
-Connecting starts the standalone Open-Science service or reuses the one already running for
-your profile. You can open the desktop app later. The published 1.3.0 CLI requires an existing
-service; with that version, open Open-Science or run `npx --yes @aipoch/open-science@1.3.0 start --no-open` first.
+Connecting registers the MCP adapter for the selected Profile. Use Core's `get_service_status`
+to check the local service. If it is stopped, use `start_service` when the user authorizes startup.
+The published 1.3.0 CLI requires an existing service. With that version, open Open-Science or run
+`npx --yes @aipoch/open-science@1.3.0 start --no-open` first.
 
 For local file delivery, run the agent, MCP server, and Open-Science service on the same machine
 with access to the same files. The MCP process needs access to the selected profile and the
@@ -222,6 +223,14 @@ executable with `mcp --group core`, `mcp --group research`, or `mcp --group lite
 capability discovery. A file written inside a Notebook is a working file;
 publish it as an Artifact to download it through MCP. A `.science` package is the research handoff
 for a separate installation, where you configure your own model provider.
+
+When asked to open Open-Science, an agent with a built-in browser can use Core's
+`open_in_builtin_browser` to get a short-lived, single-use link for the home page, settings, or a
+Session. In Codex Desktop, an interactive startup uses `start_service` for a stopped Profile and
+opens it in the built-in browser with `open_in_codex` when available. A service-only startup leaves
+the browser closed. See
+[Open in a built-in browser](packages/open-science/CLI.md#open-in-a-built-in-browser) for supported
+destinations and system-browser options.
 
 ### Open a .science package with an agent
 
@@ -301,10 +310,10 @@ For a new local dataset, use Research MCP's `upload_project_file` or
 The target Session must be writable. Pass the returned `sourceVersionId` in
 `start_run.uploadVersionIds` or `open-science run --upload-version <id>`. The service validates the
 version in the selected Project and prepares it for Notebook access. After a timeout or disconnect,
-query `get_project_file_upload` with the original upload request ID. To open a
-Session in the local browser, use Core MCP's `open_session` or
-`open-science session open --project <id> --session <id>` after the user requests it. These opening
-actions establish local browser authentication without returning its token in the Agent response.
+query `get_project_file_upload` with the original upload request ID. If the user asks to view the
+Session, follow [the MCP browser-opening flow](packages/open-science/CLI.md#open-in-a-built-in-browser).
+For the system browser, the CLI equivalent is
+`open-science session open --project <id> --session <id>`.
 
 If an import, Fork or export response is lost or times out, keep the original operation and
 correlation IDs and query `get_package_operation` before doing anything else. An unconfirmed result
