@@ -5,7 +5,11 @@ import { readPdfTranslationCases } from '../fixtures/read-cases'
 import { expect, it as test } from 'vitest'
 import assert from 'node:assert/strict'
 import { groupPdfTranslationPages as extractDocument } from '../../src/reader/layout/layout.js'
-import { type PdfLayoutPage, type PdfLayoutTextItem } from '../../src/reader/layout/types.js'
+import {
+  type LayoutUnit,
+  type PdfLayoutPage,
+  type PdfLayoutTextItem
+} from '../../src/reader/layout/types.js'
 
 function interveningBulletPage(scale = 1): PdfLayoutPage {
   const item = (
@@ -13428,6 +13432,25 @@ for (const fixture of readPdfTranslationCases<{
   }
 }
 
+// Keep the original item indices and the complete rows that supply evidence for each mutation.
+// The positive tests also parse the full document to guard against removing required context.
+function throughNativeRows(pages: PdfLayoutPage[], ...lastItems: (number | undefined)[]) {
+  for (const [index, last] of lastItems.entries()) {
+    if (last === undefined) continue
+    const page = pages[index]
+    expect(page.items[last].hasEOL).toBe(true)
+    page.items = page.items.slice(0, last + 1)
+  }
+  return pages
+}
+
+function expectSameOwner(pages: PdfLayoutPage[], key: string, full: LayoutUnit) {
+  const owner = extractDocument(document(pages)).units.find((unit) => unit.items.includes(key))
+  expect(owner?.items).toEqual(full.items)
+  expect(owner?.source).toBe(full.source)
+  expect(owner?.sourceOnly).toBe(full.sourceOnly)
+}
+
 for (const fixture of readPdfTranslationCases<{ name: string; pages: PdfLayoutPage[] }>(
   'cross-column-reference-native.jsonl'
 )) {
@@ -13448,10 +13471,13 @@ for (const fixture of readPdfTranslationCases<{ name: string; pages: PdfLayoutPa
               }
         )
       }))
+    // Keep the next author and the second-page entry containing the complete word.
+    const focusedInput = () => throughNativeRows(input(), 102, 114)
     test(`restores the native cross-column reference word, sanitized=${sanitized}`, () => {
       const pages = input(),
         result = extractDocument(document(pages))
       const owner = result.units.find((u) => u.items.includes('1:93'))!
+      expectSameOwner(focusedInput(), '1:93', owner)
       expect(owner.items).toEqual([93, 94, 95, 96, 98, 99, 100].map((i) => `1:${i}`))
       expect(owner.sourceOnly).toBe(true)
       expect(owner.source).toContain(
@@ -13506,7 +13532,7 @@ for (const fixture of readPdfTranslationCases<{ name: string; pages: PdfLayoutPa
       // faults on sanitized inputs, leaving other mutations on the original pages.
       if (sanitized && !['no EOL', 'extra blank EOL'].includes(shape)) continue
       test(`rejects unproven cross-column reference word: ${shape}, sanitized=${sanitized}`, () => {
-        const pages = input(),
+        const pages = focusedInput(),
           p = pages[0]
         if (shape === 'no reference heading')
           for (const item of p.items) if (item.str === 'References') item.str = 'Discussion'
@@ -13606,10 +13632,13 @@ for (const fixture of readPdfTranslationCases<{ name: string; pages: PdfLayoutPa
               }
         )
       }))
+    // Keep the page break, following equation and all four potential width witnesses.
+    const focusedInput = () => throughNativeRows(input(), undefined, 111)
     test(`joins a short page word using independent native column rows, sanitized=${sanitized}`, () => {
       const pages = input(),
         result = extractDocument(document(pages))
       const unit = result.units.find((u) => u.items.includes('1:155'))!
+      expectSameOwner(focusedInput(), '1:155', unit)
       expect(unit.items).toEqual(
         [138, 140, 142, 144, 145, 146, 147, 148, 149, 150, 152, 153, 154, 155]
           .map((i) => `1:${i}`)
@@ -13678,7 +13707,7 @@ for (const fixture of readPdfTranslationCases<{ name: string; pages: PdfLayoutPa
       )
         continue
       test(`rejects unproven short page column: ${shape}, sanitized=${sanitized}`, () => {
-        const pages = input(),
+        const pages = focusedInput(),
           old = pages[0],
           p = pages[1]
         if (shape === 'no lexicon' || shape === 'compound lexicon')
@@ -13785,11 +13814,14 @@ for (const fixture of readPdfTranslationCases<{ name: string; pages: PdfLayoutPa
               }
         )
       }))
+    // Keep the entire paragraph up to the following list.
+    const focusedInput = () => throughNativeRows(input(), 195)
     test(`keeps a nested inline subscript with its original native row, sanitized=${sanitized}`, () => {
       const pages = input(),
         original = structuredClone(pages),
         result = extractDocument(document(pages)),
         owner = result.units.find((unit) => unit.items.includes('1:158'))!
+      expectSameOwner(focusedInput(), '1:158', owner)
       expect(owner.items).toContain('1:159')
       expect(owner.items).toContain('1:160')
       expect(owner.items).toContain('1:171')
@@ -13849,7 +13881,7 @@ for (const fixture of readPdfTranslationCases<{ name: string; pages: PdfLayoutPa
     ]) {
       if (sanitized && shape !== 'blank EOL') continue
       test(`does not protect an unproven nested script (${shape}), sanitized=${sanitized}`, () => {
-        const pages = input(),
+        const pages = focusedInput(),
           items = pages[0].items
         if (shape === 'unknown base font') items[158].fontName = undefined
         if (shape === 'unknown first font') items[159].fontName = undefined
@@ -14256,9 +14288,12 @@ for (const sanitized of [false, true]) {
             }
       )
     }))
+  // Keep the adjacent table through its first row of numbers.
+  const focusedInput = () => throughNativeRows(columnInput('dino-styled-prose-beside-table'), 277)
   test(`styled prose beside a table retains its serialized body rows, sanitized=${sanitized}`, () => {
     const result = extractDocument(document(columnInput('dino-styled-prose-beside-table')))
     const owner = result.units.find((unit) => unit.items.includes('1:35'))!
+    expectSameOwner(focusedInput(), '1:35', owner)
     expect(owner.source).toMatch(
       /^Classification initial\. We separate the models on the SequeNce dataset \[58\] without report\. We train with the equal measureme \[42\] and a local size of 1024, observation over 16 ITEm/u
     )
@@ -14287,7 +14322,7 @@ for (const sanitized of [false, true]) {
   ]) {
     if (sanitized && fault !== 'split-native-row') continue
     test(`styled exterior prose requires complete native column evidence (${fault}), sanitized=${sanitized}`, () => {
-      const pages = columnInput('dino-styled-prose-beside-table'),
+      const pages = focusedInput(),
         items = pages[0].items
       if (fault === 'same-style') items[35].fontName = items[37].fontName
       if (fault === 'missing-label-font') delete items[35].fontName
