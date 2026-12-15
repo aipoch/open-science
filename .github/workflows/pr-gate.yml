@@ -936,6 +936,7 @@ jobs:
         # in platform jobs with the required native dependencies, so do not duplicate those files.
         run: >-
           npx vitest run
+          ${{ matrix.scope == 'host' && '--config=scripts/ci/vitest.ubuntu-host.config.ts' || '' }}
           --coverage
           --coverage.reporter=text-summary
           --testTimeout=30000
