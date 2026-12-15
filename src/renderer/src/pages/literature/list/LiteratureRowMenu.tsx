@@ -45,6 +45,7 @@ type Destination = { id: string; name: string }
 type ExportFormat = ReferenceExportRequest['format']
 export type LiteratureMenuActions = LiteratureCopyOptions & {
   total: number
+  moveBetweenCollections: boolean
   collections: Destination[]
   projects: Destination[]
   moveSelectedItems: (id: string, singleId?: string) => Promise<void>
@@ -64,7 +65,6 @@ type MenuProps = {
   store: LiteratureSelectionStore
   actions: RefObject<LiteratureRowActions>
   trash: boolean
-  moving: boolean
   blocked: boolean
   pendingAttachments: readonly { itemId: string; pending: boolean }[]
   children: ReactNode
@@ -126,7 +126,6 @@ export function LiteratureRowMenu({
   store,
   actions,
   trash,
-  moving,
   blocked,
   pendingAttachments,
   children
@@ -289,7 +288,7 @@ export function LiteratureRowMenu({
       ]
     ])
     submenu(
-      moving ? 'Move to collection' : 'Add to collection',
+      menu.moveBetweenCollections ? 'Move to collection' : 'Add to collection',
       Folder,
       menu.collections.map(({ id, name }) => [
         `collection:${id}`,

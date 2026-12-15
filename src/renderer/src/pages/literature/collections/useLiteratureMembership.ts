@@ -80,11 +80,13 @@ export function useLiteratureMembership({
     setLinkFailure(undefined)
     let resolvedIds: readonly string[] = itemIds ?? []
     let completed = 0
+    let unavailable: string[] = []
     let skipped = retry?.skipped ?? 0
     try {
       resolvedIds = itemIds ?? (await resolveSelectedItemIds())
       if (retry) {
         const activeIds: string[] = []
+        const skippedIds: string[] = []
         for (let offset = 0; offset < resolvedIds.length; offset += LITERATURE_BATCH_COMMAND_SIZE) {
           const batch = resolvedIds.slice(offset, offset + LITERATURE_BATCH_COMMAND_SIZE)
           const entries = await Promise.all(batch.map((id) => detailController.read(id)))
@@ -96,9 +98,11 @@ export function useLiteratureMembership({
               entry.mergedIntoItemId === undefined
             )
               activeIds.push(batch[index])
+            else skippedIds.push(batch[index])
           })
         }
-        skipped += resolvedIds.length - activeIds.length
+        unavailable = skippedIds
+        skipped += unavailable.length
         resolvedIds = activeIds
       }
       for (let offset = 0; offset < resolvedIds.length; offset += LITERATURE_BATCH_COMMAND_SIZE) {
@@ -107,7 +111,8 @@ export function useLiteratureMembership({
         completed += batch.length
       }
       if (linkScopeRef.current === scopeKey) {
-        selectionStore.finishBatch(selection, [], moving ? resolvedIds : [])
+        // A successful move retires the whole original request, including skipped IDs.
+        selectionStore.finishBatch(selection, [], moving ? (itemIds ?? resolvedIds) : unavailable)
         if (skipped)
           setLinkFailure({
             command,
@@ -131,7 +136,7 @@ export function useLiteratureMembership({
             selection: selectionStore.finishBatch(
               selection,
               remaining,
-              moving ? resolvedIds.slice(0, completed) : []
+              moving ? [...unavailable, ...resolvedIds.slice(0, completed)] : unavailable
             )
           })
         } else {

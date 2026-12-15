@@ -704,9 +704,12 @@ const LiteratureLibraryPage = (): React.JSX.Element => {
     previousTrashRows.current = section === 'trash' ? rowNumbers : null
     if (section !== 'trash' || !previous) return
     const { selectedIds } = selectionStore.getSnapshot()
+    if (!selectedIds.size) return
+    const removed: string[] = []
     for (const id of previous.keys()) {
-      if (selectedIds.has(id) && !rowNumbers.has(id)) selectionStore.remove(id)
+      if (selectedIds.has(id) && !rowNumbers.has(id)) removed.push(id)
     }
+    selectionStore.removeItems(removed)
   }, [rowNumbers, section, selectionStore])
 
   useLayoutEffect(() => {
@@ -799,6 +802,8 @@ const LiteratureLibraryPage = (): React.JSX.Element => {
     onError: setError
   })
 
+  // Smart membership is computed. Adding its results must not unlink the source.
+  const moveSourceCollectionId = selectedCollection?.smart ? undefined : collectionId
   const {
     linkFailure,
     setLinkFailure,
@@ -807,7 +812,7 @@ const LiteratureLibraryPage = (): React.JSX.Element => {
     createCollectionForSelection,
     addSelectedItemsToProject
   } = useLiteratureMembership({
-    collectionId,
+    collectionId: moveSourceCollectionId,
     selectionStore,
     detailController,
     entriesKey,
@@ -2260,6 +2265,7 @@ const LiteratureLibraryPage = (): React.JSX.Element => {
                                         startingReadingProjectId={startingReadingProjectId}
                                         requestReadSelection={requestReadSelection}
                                         setReadingStatus={setReadingStatus}
+                                        moveBetweenCollections={Boolean(moveSourceCollectionId)}
                                         batchCollections={batchCollections}
                                         activeProjects={activeProjects}
                                         projectsLoaded={projectsLoaded}
@@ -2583,6 +2589,7 @@ const LiteratureLibraryPage = (): React.JSX.Element => {
                         style: citationStyleRef,
                         locale: citationLocale,
                         resolveSelectedItemIds,
+                        moveBetweenCollections: Boolean(moveSourceCollectionId),
                         collections: batchCollections,
                         projects: projectsLoaded ? activeProjects : [],
                         moveSelectedItems,

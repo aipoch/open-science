@@ -179,7 +179,6 @@ export function LiteratureResultsTable({
                   store={selectionStore}
                   actions={rowActions}
                   trash={section === 'trash'}
-                  moving={Boolean(collectionId)}
                   blocked={selectionBlocked}
                   pendingAttachments={attachmentOperations}
                 >

@@ -146,7 +146,8 @@ export function useLiteratureLifecycle({
           if (entry.mergedIntoItemId) skipped.add(entry.id)
           else restorable.add(entry.id)
         }
-        if (page.nextOffset === undefined) break
+        if (restorable.size + skipped.size === selectedIds.size || page.nextOffset === undefined)
+          break
         offset = page.nextOffset
       }
       if (restorable.size + skipped.size !== selectedIds.size)
@@ -268,7 +269,7 @@ export function useLiteratureLifecycle({
       setIsBatching(false)
       return
     }
-    if (preservePermanentDeleteSelection) permanentDeleteIds.forEach(selectionStore.remove)
+    if (preservePermanentDeleteSelection) selectionStore.removeItems(permanentDeleteIds)
     else clearSelection()
     setPermanentDeleteIds([])
     setPermanentDeleteResult({

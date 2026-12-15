@@ -110,6 +110,7 @@ it('retranslates shared rating labels without replacing focused row controls or 
         style: { current: 'apa' },
         locale: 'en-US',
         resolveSelectedItemIds: vi.fn(),
+        moveBetweenCollections: false,
         collections: [],
         projects: [],
         moveSelectedItems: vi.fn(),

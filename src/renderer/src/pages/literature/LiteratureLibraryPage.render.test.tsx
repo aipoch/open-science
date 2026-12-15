@@ -10112,6 +10112,90 @@ describe('LiteratureLibraryPage', () => {
     expect(screen.getByRole('button', { name: /^Filters/ }).textContent).toBe('Filters1')
   })
 
+  it('adds smart results to a manual collection from the row menu and toolbar', async () => {
+    const entries = [createLibraryItem(1), createLibraryItem(2)]
+    const collections = [
+      { id: 'screen', name: 'Screening', smart: true, itemCount: 2 },
+      { id: 'target', name: 'Saved', itemCount: 0 }
+    ]
+    search.mockImplementation(async ({ scope }) => {
+      if (scope === 'collections') return { entries: collections }
+      if (scope === 'library') return { entries, totalCount: entries.length }
+      return { entries: [] }
+    })
+    transact.mockImplementation(async (command) => {
+      if (command.kind === 'smart-collection')
+        return {
+          kind: 'collection',
+          id: 'screen',
+          smart: {
+            configured: true,
+            sourceAvailable: true,
+            scope: { kind: 'library' },
+            counts: { match: 2, review: 0, 'no-match': 0, pending: 0 },
+            matches: 2,
+            pending: 0,
+            total: 2,
+            overrides: 0,
+            rows: []
+          }
+        }
+      return { kind: 'item', id: 'item-1', state: 'linked' }
+    })
+    useNavigationStore.setState({ pendingLiteratureCollectionId: 'screen' })
+    render(<LiteratureLibraryPage />)
+    const first = await screen.findByLabelText<HTMLInputElement>('Select Reference 1')
+    fireEvent.click(first)
+    fireEvent.contextMenu(screen.getByLabelText('Select Reference 2').closest('tr')!)
+    fireEvent.click(await screen.findByRole('menuitem', { name: 'Add to collection' }))
+    fireEvent.click(await screen.findByRole('menuitem', { name: 'Saved' }))
+    const add = { kind: 'move-collection-items', targetCollectionId: 'target' }
+    await waitFor(() => expect(transact).toHaveBeenCalledWith({ ...add, itemIds: ['item-2'] }))
+    await waitFor(() =>
+      expect(screen.getByLabelText('Select Reference 1')).toHaveProperty('disabled', false)
+    )
+    expect(screen.getByLabelText('Select Reference 1')).toHaveProperty('checked', true)
+    fireEvent.click(await selectionButton('Add to collection'))
+    const menu = within(
+      document.querySelector<HTMLElement>('[data-slot="literature-batch-collection-popover"]')!
+    )
+    fireEvent.click(await menu.findByRole('button', { name: /Saved/ }))
+    await waitFor(() => expect(transact).toHaveBeenCalledWith({ ...add, itemIds: ['item-1'] }))
+  })
+
+  it('selects Trash ranges by title and stops reading when the restore selection is complete', async () => {
+    const entries = Array.from({ length: 250 }, (_, index) => ({
+      ...createLibraryItem(index),
+      deletedAt: 2,
+      ...(index === 2 ? { mergedIntoItemId: 'survivor' } : {})
+    }))
+    const offsets: number[] = []
+    search.mockImplementation(async ({ scope, lifecycle, offset = 0, limit = 25 }) => {
+      if (scope !== 'library' || lifecycle !== 'deleted') return { entries: [] }
+      offsets.push(offset)
+      return {
+        entries: entries.slice(offset, offset + limit),
+        totalCount: entries.length,
+        nextOffset: offset + limit < entries.length ? offset + limit : undefined
+      }
+    })
+    render(<LiteratureLibraryPage />)
+    fireEvent.click(screen.getByRole('button', { name: 'Trash' }))
+    const first = await screen.findByLabelText('Select Reference 1')
+    fireEvent.click(first)
+    const title = screen.getByText('Reference 3')
+    expect(title.closest('button')).toBeNull()
+    fireEvent.click(title, { shiftKey: true })
+    expect(screen.getByText('3 selected')).toBeTruthy()
+    expect(screen.queryByRole('dialog')).toBeNull()
+    offsets.length = 0
+    fireEvent.contextMenu(first.closest('tr')!)
+    fireEvent.click(await screen.findByRole('menuitem', { name: 'Restore' }))
+    expect(await screen.findByText('Can restore: 2. Merged duplicates skipped: 1.')).toBeTruthy()
+    expect(offsets).toEqual([0])
+    expect(transact).not.toHaveBeenCalled()
+  })
+
   it('disables context restoration when all selected rows are merged aliases', async () => {
     const entries = [1, 2].map((id) => ({
       ...createLibraryItem(id),
@@ -11939,6 +12023,11 @@ describe('LiteratureLibraryPage', () => {
             }) as HTMLInputElement
           ).readOnly
         ).toBe(true)
+      } else if (action === 'detail') {
+        expect(within(row).queryByRole('button', { name: entry.item.title })).toBeNull()
+        fireEvent.click(within(row).getByText(entry.item.title))
+        expect(screen.queryByRole('dialog')).toBeNull()
+        expect(within(row).getByRole('checkbox')).toHaveProperty('checked', false)
       } else {
         const target =
           action === 'preview'
@@ -11947,9 +12036,7 @@ describe('LiteratureLibraryPage', () => {
               ? within(row).getByRole('combobox', { name: `Reference type: ${entry.item.title}` })
               : action === 'rating'
                 ? within(row).getByRole('button', { name: 'Set rating to 1' })
-                : action === 'tags'
-                  ? within(row).getByRole('button', { name: 'Manage Tags' })
-                  : within(row).getByRole('button', { name: entry.item.title })
+                : within(row).getByRole('button', { name: 'Manage Tags' })
         expect((target as HTMLButtonElement).disabled).toBe(true)
         fireEvent.click(target)
         expect(screen.queryByTestId('literature-pdf-preview')).toBeNull()

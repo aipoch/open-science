@@ -9,6 +9,7 @@ export type LiteratureSelectionStore = Readonly<{
   subscribe: (listener: () => void) => () => void
   clear: () => void
   remove: (itemId: string) => void
+  removeItems: (itemIds: readonly string[]) => void
   finishBatch: (
     selection: LiteratureSelectionSnapshot | null,
     remaining: readonly string[],
@@ -66,6 +67,7 @@ export const createLiteratureSelectionStore = (): LiteratureSelectionStore => {
       })
     },
     remove: (itemId) => removeItems([itemId]),
+    removeItems,
     finishBatch: (selection, remaining, removed) => {
       if (selection === snapshot) {
         if (remaining.length) store.replace(remaining)
@@ -131,8 +133,13 @@ export const selectionForBatch = (
 export const onlyMergedItemsSelected = (
   selection: LiteratureSelectionSnapshot,
   items: readonly { id: string; mergedIntoItemId?: string }[]
-): boolean =>
-  !selection.allMatchingSelected &&
-  [...selection.selectedIds].every((id) =>
-    items.some((item) => item.id === id && Boolean(item.mergedIntoItemId))
-  )
+): boolean => {
+  if (selection.allMatchingSelected) return false
+  let remaining = selection.selectedIds.size
+  for (const item of items) {
+    if (!selection.selectedIds.has(item.id)) continue
+    if (!item.mergedIntoItemId) return false
+    remaining--
+  }
+  return remaining === 0
+}

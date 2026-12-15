@@ -62,6 +62,7 @@ export function LiteratureSelectionToolbar({
   startingReadingProjectId,
   requestReadSelection,
   setReadingStatus,
+  moveBetweenCollections,
   batchCollections,
   activeProjects,
   projectsLoaded,
@@ -103,6 +104,7 @@ export function LiteratureSelectionToolbar({
   startingReadingProjectId: string | undefined
   requestReadSelection: () => Promise<void>
   setReadingStatus: (status: LiteratureReadingStatus) => Promise<void>
+  moveBetweenCollections: boolean
   batchCollections: LiteratureCollectionView[]
   activeProjects: LiteratureProject[]
   projectsLoaded: boolean
@@ -268,7 +270,7 @@ export function LiteratureSelectionToolbar({
                   <LiteratureBatchDestinationMenus
                     collections={batchCollections}
                     disabled={isBatching}
-                    moveBetweenCollections={Boolean(collectionId)}
+                    moveBetweenCollections={moveBetweenCollections}
                     projects={activeProjects}
                     projectsLoaded={projectsLoaded}
                     onCreateCollection={createCollectionForSelection}

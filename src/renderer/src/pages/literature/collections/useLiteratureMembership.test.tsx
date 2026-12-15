@@ -137,6 +137,31 @@ it.each(['project', 'move'] as const)(
   }
 )
 
+it('drops unavailable retry IDs from a changed selection without losing active references', async () => {
+  const { result, transact, props } = mountMembership()
+  props.selectionStore.replace(['gone', 'active'])
+  transact.mockRejectedValueOnce(new Error('Link failed')).mockResolvedValue(linked)
+  await act(() => result.current.addSelectedItemsToProject('target'))
+  props.selectionStore.replace(['gone', 'active', 'other'])
+  vi.spyOn(props.detailController, 'read').mockResolvedValueOnce(undefined)
+  await act(() => result.current.retryLinkBatch(result.current.linkFailure!))
+  expect(transact).toHaveBeenLastCalledWith(expect.objectContaining({ itemIds: ['active'] }))
+  expect([...props.selectionStore.getSnapshot().selectedIds]).toEqual(['active', 'other'])
+  expect(result.current.linkFailure?.skipped).toBe(1)
+})
+
+it('publishes one selection change for a batch of vanished rows and none on repeat', () => {
+  const store = createLiteratureSelectionStore()
+  store.replace(ids)
+  const listener = vi.fn()
+  store.subscribe(listener)
+  const vanished = ids.slice(0, 100)
+  store.removeItems(vanished)
+  expect([...store.getSnapshot().selectedIds]).toEqual(ids.slice(100))
+  store.removeItems(vanished)
+  expect(listener).toHaveBeenCalledTimes(1)
+})
+
 it('keeps a different selection of the same size when retrying a project link', async () => {
   const { result, transact, props } = mountMembership()
   props.selectionStore.replace(['first', 'second'])
