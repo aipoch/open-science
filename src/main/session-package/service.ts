@@ -1,3 +1,6 @@
+import { buffer as readStreamBuffer } from 'node:stream/consumers'
+import { CONNECTOR_TEMPLATE_ZIP_MAX_BYTES } from '../../shared/package-resource-input'
+import { readPackageConnectorTemplate } from './package-connector-template'
 import { PackageAttachmentStore } from './package-attachment-store'
 import {
   snapshotPackageAttachments,
@@ -6,6 +9,8 @@ import {
 import {
   hasExtendedPackageAttachmentCapacity,
   hasNestedPackageAttachmentFolders,
+  hasPackageConnectorArchives,
+  isPackageConnectorArchive,
   hasPackageResources,
   packageAttachmentIndexSchema
 } from '../../shared/package-attachment'
@@ -39,7 +44,11 @@ import {
   startDiagnosticOperation,
   type DiagnosticOperation
 } from '@aipoch/diagnostics/node'
-import { defaultFileDurability, writeDurableJsonFile } from '@aipoch/durable-files'
+import {
+  defaultFileDurability,
+  readFileWithinLimit,
+  writeDurableJsonFile
+} from '@aipoch/durable-files'
 import type { PrismaClient } from '@prisma/client'
 import { randomUUID } from 'node:crypto'
 import { createReadStream } from 'node:fs'
@@ -100,6 +109,7 @@ import {
   digestFileWithinBudget,
   observeFile,
   sameFileObservation,
+  type FileDigest,
   type FileObservation
 } from '../bounded-file-io'
 import { paceFileIo } from '../file-io-pacing'
@@ -214,6 +224,7 @@ import {
   prepareWebEvidence,
   projectWebDerivedValue,
   remapWebEvidence,
+  withoutWebRuntimeData,
   type WebPolicyResolver,
   type WebEvidenceProjection,
   type WebPackageActivity,
@@ -404,7 +415,8 @@ const fileContainsWebRuntimeData = async (
 const assertWebShareableFile = async (
   path: string,
   projection: WebEvidenceProjection | undefined,
-  signal: AbortSignal
+  signal: AbortSignal,
+  contents?: Buffer
 ): Promise<void> => {
   if (!projection) return
   let tail = ''
@@ -415,7 +427,10 @@ const assertWebShareableFile = async (
   const seenInvocations = new Set<string>()
   const seenRestricted = new Set<string>()
   const seenAttributableRestricted = new Set<string>()
-  for await (const chunk of createReadStream(path, { highWaterMark: 64 * 1024, signal })) {
+  const chunks = contents
+    ? [contents]
+    : createReadStream(path, { highWaterMark: 64 * 1024, signal })
+  for await (const chunk of chunks) {
     await paceFileIo(chunk.length, signal)
     signal.throwIfAborted()
     decoder ??= new TextDecoder(
@@ -434,7 +449,11 @@ const assertWebShareableFile = async (
     seenRuntimeField ||= /"(?:next_cursor|cursor|model_service_id|handle)\\*"\s*:\s*\\*"/.test(text)
     if (!checkedRuntimeFields && seenWebIdentity && seenRuntimeField) {
       try {
-        if (await fileContainsWebRuntimeData(path, decoder.encoding, signal))
+        if (
+          contents
+            ? containsWebRuntimeData(JSON.parse(text))
+            : await fileContainsWebRuntimeData(path, decoder.encoding, signal)
+        )
           throw new WebPackagePolicyError()
       } catch (error) {
         throw new WebPackagePolicyError(error)
@@ -531,6 +550,66 @@ const projectWebSessionCopies = (projection: WebEvidenceProjection): PersistedCh
       activities: graphActivities
     }
   }
+}
+
+type PortableWebSnapshot = {
+  integrity: FileDigest
+  read: () => Promise<string>
+}
+
+// Only these two app-owned snapshots can be re-sealed independently. Never rewrite a
+// user file or checkpoint, or change the source rows used for the final consistency check.
+const prepareWebSnapshots = async (
+  records: PackageRecords,
+  projection: WebEvidenceProjection | undefined,
+  source: (key: string) => Promise<string>,
+  signal: AbortSignal
+): Promise<{ tables: PackageRecords['tables']; files: Map<string, PortableWebSnapshot> }> => {
+  const tables = { ...records.tables }
+  const files = new Map<string, PortableWebSnapshot>()
+  if (!projection) return { tables, files }
+  for (const table of ['ArtifactMessageSnapshot', 'ReviewScopeSnapshot'] as const) {
+    tables[table] = []
+    for (const row of records.tables[table]) {
+      const key = row.storageKey
+      if (typeof key !== 'string') throw new Error('Invalid snapshot storage key.')
+      const read = async (): Promise<string> => {
+        signal.throwIfAborted()
+        const original = await readFileWithinLimit(await source(key), PACKAGE_MAX_JSON_BYTES)
+        if (
+          (row.checksum && sha256(original) !== row.checksum) ||
+          (table === 'ReviewScopeSnapshot' && original !== row.snapshotJson)
+        )
+          throw new Error('Session package snapshot checksum mismatch.')
+        return original
+      }
+      const original = await read()
+      const parsed: unknown = JSON.parse(original)
+      const projected = withoutWebRuntimeData(parsed)
+      if (projected === parsed) {
+        tables[table].push(row)
+        continue
+      }
+      const contents = JSON.stringify(projected)
+      const checksum = sha256(contents)
+      tables[table].push({
+        ...row,
+        checksum,
+        ...(table === 'ReviewScopeSnapshot' ? { snapshotJson: contents } : {})
+      })
+      // Re-read after file selection instead of holding all message snapshots in memory.
+      files.set(key, {
+        integrity: { checksum, sizeBytes: Buffer.byteLength(contents) },
+        read: async () => {
+          const copy = JSON.stringify(withoutWebRuntimeData(JSON.parse(await read())))
+          if (sha256(copy) !== checksum)
+            throw new Error('The Session changed during export. Try again.')
+          return copy
+        }
+      })
+    }
+  }
+  return { tables, files }
 }
 
 const omittedWebLogLanes = new WeakMap<WebEvidenceProjection, Set<string>>()
@@ -1108,6 +1187,7 @@ export class SessionPackageService {
     this.closed = true
     this.shutdown.abort(new Error('Session package service is closed.'))
     await this.operationTail
+    await this.packageAttachments.closePreviews()
   }
 
   private get configRoot(): string {
@@ -1258,11 +1338,21 @@ export class SessionPackageService {
       index: NonNullable<typeof attachmentIndex>,
       projection: WebEvidenceProjection | undefined
     ): Promise<void> => {
-      for (const name of ['attachment.json', ...index.files.map((file) => file.name)]) {
-        const location = `attachment/${name}`
+      for (const file of [undefined, ...index.files]) {
+        const location = `attachment/${file?.name ?? 'attachment.json'}`
         const path = join(directory, location)
-        await assertWebShareableFile(path, projection, this.signal)
-        await checkSensitive(() => assertShareableFile(path, this.signal, location))
+        if (file && isPackageConnectorArchive(file)) {
+          // Apply the JSON sharing checks to the actual template inside the new ZIP envelope.
+          const bytes = await readStreamBuffer(
+            createReadStream(path, { end: CONNECTOR_TEMPLATE_ZIP_MAX_BYTES, signal: this.signal })
+          )
+          const { contents: template } = readPackageConnectorTemplate(file.originalName, bytes)
+          await assertWebShareableFile(path, projection, this.signal, Buffer.from(template))
+          await checkSensitive(() => assertShareable(template, this.signal, location))
+        } else {
+          await assertWebShareableFile(path, projection, this.signal)
+          await checkSensitive(() => assertShareableFile(path, this.signal, location))
+        }
       }
     }
     const filmOrigin =
@@ -1381,7 +1471,31 @@ export class SessionPackageService {
         sourceRecords.webEvidence
       )
       if (forwardedWeb) forwardedSession = projectWebSessionCopies(forwardedWeb)
-      const records = projectWebRecords(sourceRecords, forwardedWeb)
+      const snapshots = await prepareWebSnapshots(
+        sourceRecords,
+        forwardedWeb,
+        async (key) => {
+          const entry = manifest.inventory.find((item) => item.storageKey === key)
+          if (!entry) throw new Error('Session package omits required content.')
+          return contentPath(entry)
+        },
+        this.signal
+      )
+      const records = projectWebRecords(
+        { ...sourceRecords, tables: snapshots.tables },
+        forwardedWeb
+      )
+      const portableInventory = manifest.inventory.map((entry) => {
+        const snapshot = entry.storageKey && snapshots.files.get(entry.storageKey)
+        // A deduplicated object may also belong to another, immutable file.
+        return snapshot
+          ? {
+              ...entry,
+              path: 'objects/' + sha256('snapshot/' + entry.storageKey),
+              ...snapshot.integrity
+            }
+          : entry
+      })
       await checkSensitive(() => assertShareable(forwardedSession, this.signal, 'session.json'))
       // Inspect the raw envelope so malformed legacy Side Chat data dropped by the Session
       // sanitizer cannot bypass the rewrite and be copied into the forwarded package.
@@ -1425,7 +1539,7 @@ export class SessionPackageService {
       const plannedFiles = markRequiredPackageFiles(
         records,
         selectable,
-        manifest.inventory.filter(
+        portableInventory.filter(
           (entry) =>
             (!entry.storageKey || !optionalKeys.has(entry.storageKey)) &&
             !previousFilmKeys.has(entry.storageKey ?? '')
@@ -1476,7 +1590,7 @@ export class SessionPackageService {
                   : entry.sizeBytes),
               0
             ),
-          retainedFiles: manifest.inventory
+          retainedFiles: portableInventory
             .filter(
               (entry) =>
                 entry.storageKey &&
@@ -1527,7 +1641,7 @@ export class SessionPackageService {
             (feature !== 'log-evidence' || !!records.logEvidence) &&
             (feature !== 'compute-log-evidence' || hasComputeLogEvidence(records.logEvidence))
         ),
-        inventory: manifest.inventory
+        inventory: portableInventory
           .filter(
             (entry) =>
               entry.path !== PACKAGE_RO_CRATE_METADATA &&
@@ -1588,6 +1702,14 @@ export class SessionPackageService {
               await writeFile(join(staging, entry.path), PACKAGE_README)
               continue
             }
+            const snapshot = entry.storageKey && snapshots.files.get(entry.storageKey)
+            if (snapshot) {
+              const path = join(staging, entry.path)
+              await writeFile(path, await snapshot.read())
+              await assertWebShareableFile(path, forwardedWeb, this.signal)
+              await checkSensitive(() => assertShareableFile(path, this.signal, entry.storageKey))
+              continue
+            }
             if (!options.consumeSnapshot)
               await assertWebShareableFile(contentPath(entry), forwardedWeb, this.signal)
             await checkSensitive(() =>
@@ -1631,6 +1753,7 @@ export class SessionPackageService {
             (feature) =>
               feature !== 'attachment' &&
               feature !== 'attachment-resources-v1' &&
+              feature !== 'attachment-connector-zip-v1' &&
               feature !== 'attachment-folders-v1' &&
               feature !== 'attachment-capacity-v1'
           )
@@ -1640,6 +1763,8 @@ export class SessionPackageService {
             const features = (forwarded.requiredFeatures ??= [])
             features.push('attachment')
             if (hasPackageResources(attachmentIndex)) features.push('attachment-resources-v1')
+            if (hasPackageConnectorArchives(attachmentIndex))
+              features.push('attachment-connector-zip-v1')
             if (hasNestedPackageAttachmentFolders(attachmentIndex))
               features.push('attachment-folders-v1')
             if (hasExtendedPackageAttachmentCapacity(attachmentIndex))
@@ -1844,6 +1969,15 @@ export class SessionPackageService {
     const optionalKeys = new Set(
       [...selectable, ...inheritedExclusions].map((file) => file.storageKey)
     )
+    const snapshots = await prepareWebSnapshots(
+      records,
+      webProjection,
+      async (key) => {
+        await assertPackageSourcePath(this.options.storageRoot, sourceKey(key))
+        return resolveStorageKey(this.options.storageRoot, sourceKey(key))
+      },
+      this.signal
+    )
     const retainedFiles: PackageSelectionSummary['retainedFiles'] = []
     const measuredContent = new Map<string, { checksum: string; sizeBytes: number }>()
     const immutableVersions = new Set(
@@ -1867,6 +2001,11 @@ export class SessionPackageService {
       if (optionalKeys.has(key)) continue
       this.signal.throwIfAborted()
       await assertPackageSourcePath(this.options.storageRoot, sourceKey(key))
+      const snapshot = snapshots.files.get(key)
+      if (snapshot) {
+        retainedFiles.push({ storageKey: key, filename: key, ...snapshot.integrity })
+        continue
+      }
       const portableNotebook = portableNotebooks.get(key)
       if (portableNotebook) {
         const contents = JSON.stringify(
@@ -1896,7 +2035,7 @@ export class SessionPackageService {
       retainedFiles.push({ storageKey: key, filename: key, ...integrity })
     }
     const sessionJson = JSON.stringify({ version: 2, session: sharedSession })
-    let publicRecords = projectWebRecords(records, webProjection)
+    let publicRecords = projectWebRecords({ ...records, tables: snapshots.tables }, webProjection)
     let recordsJson = JSON.stringify(publicRecords)
     const fixedMetadataBytes = Buffer.byteLength(sessionJson) + Buffer.byteLength(PACKAGE_README)
     diagnostic.phase('select-files', {
@@ -1985,7 +2124,7 @@ export class SessionPackageService {
     if (selection.includePdfNotes) {
       records.pdfNotes = await capturePackagePdfNotes(client, records, excludedKeys)
       retainInheritedPdfNotes(records, inheritedPdfNotes, excludedKeys)
-      publicRecords = projectWebRecords(records, webProjection)
+      publicRecords = projectWebRecords({ ...records, tables: snapshots.tables }, webProjection)
       recordsJson = JSON.stringify(publicRecords)
       metadataBytes = fixedMetadataBytes + Buffer.byteLength(recordsJson)
     }
@@ -2007,29 +2146,32 @@ export class SessionPackageService {
       options.consumeSnapshot ? this.dataTemporaryRoot : this.packageTemporaryRoot,
       'open-science-package-export-'
     )
-    let notebookStaging: string | undefined
+    let portableStaging: string | undefined
     return withPackageCleanup(
       async () => {
         // Keep the portable package format independent of the local record layout.
-        const notebookSources = new Map<string, string>()
-        for (const [key, document] of portableNotebooks) {
-          notebookStaging ??= await createOwnedTemporaryDirectory(
+        const portableSources = new Map<string, string>()
+        const stage = async (key: string, contents: string): Promise<void> => {
+          portableStaging ??= await createOwnedTemporaryDirectory(
             this.packageTemporaryRoot,
             'open-science-notebook-export-'
           )
-          const snapshot = join(notebookStaging, `${notebookSources.size}.json`)
-          const contents = JSON.stringify(
-            encodeRunDocumentDataPaths(document, this.options.storageRoot)
-          )
+          const snapshot = join(portableStaging, `${portableSources.size}.json`)
           const bytes = Buffer.byteLength(contents)
           if (bytes > PACKAGE_MAX_FILE_BYTES)
             throw new Error('Invalid or oversized package source file.')
-          await assertPackageCapacity(notebookStaging, bytes)
+          await assertPackageCapacity(portableStaging, bytes)
           await writeFile(snapshot, contents)
-          notebookSources.set(key, snapshot)
+          portableSources.set(key, snapshot)
         }
+        for (const [key, document] of portableNotebooks)
+          await stage(
+            key,
+            JSON.stringify(encodeRunDocumentDataPaths(document, this.options.storageRoot))
+          )
+        for (const [key, snapshot] of snapshots.files) await stage(key, await snapshot.read())
         const sourcePath = (key: string): string =>
-          notebookSources.get(key) ?? resolveStorageKey(this.options.storageRoot, sourceKey(key))
+          portableSources.get(key) ?? resolveStorageKey(this.options.storageRoot, sourceKey(key))
         diagnostic.phase('copy-content')
         await checkSensitive(() => assertShareable(publicRecords, this.signal, 'records.json'))
         const totalBytes = metadataBytes
@@ -2238,6 +2380,9 @@ export class SessionPackageService {
           ...(attachmentIndex && hasPackageResources(attachmentIndex)
             ? (['attachment-resources-v1'] as const)
             : []),
+          ...(attachmentIndex && hasPackageConnectorArchives(attachmentIndex)
+            ? (['attachment-connector-zip-v1'] as const)
+            : []),
           ...(attachmentIndex && hasNestedPackageAttachmentFolders(attachmentIndex)
             ? (['attachment-folders-v1'] as const)
             : []),
@@ -2429,7 +2574,7 @@ export class SessionPackageService {
       },
       async () => {
         await rm(directory, { recursive: true, force: true })
-        if (notebookStaging) await rm(notebookStaging, { recursive: true, force: true })
+        if (portableStaging) await rm(portableStaging, { recursive: true, force: true })
       }
     )
   }
@@ -2495,6 +2640,7 @@ export class SessionPackageService {
     if (options.consumeSnapshot) return undefined
     const projection = await prepareWebEvidence(session, {
       resolvePolicy: options.resolveWebPolicy,
+      packageReview: Boolean(options.onSensitiveContent),
       existingEvidence,
       loadSnapshot: this.options.webEvidence?.loadSnapshot
         ? (id, activity) => this.options.webEvidence!.loadSnapshot!(session, id, activity)

@@ -4,11 +4,19 @@ import { safeNetworkErrorCode } from '../settings/provider-failure-observation'
 import { readHarnessErrorDiagnostics, readProviderErrorCode } from '../../shared/failure/contract'
 import { diagnosticText, projectDiagnosticError, type DiagnosticTextOptions } from './detail'
 import { AGENT_FRAMEWORK_ID_VALUES, isAgentFrameworkId } from '../../shared/agent-framework-id'
-import { credentialDiagnosticSchema } from '../credential-identity/diagnostic'
+import { backendStartupStatusSchema } from '../diagnostics/backend-startup-status'
+import { credentialFailureClassificationSchema } from '../credential-identity/diagnostic'
+import {
+  isProviderPromptFailureCategory,
+  providerPromptFailureIdPattern
+} from '../../shared/provider-prompt-failure'
 import {
   OPENCODE_CLASSIFICATION_FAILURE_EVENT,
   openCodeClassificationDiagnosticSchema
 } from '../diagnostics/opencode-classification'
+import { FILM_FAILURE_CODES, FILM_PROVIDER_READINESS_REASONS } from '../research-video/diagnostics'
+import { researchVideoResolutionSchema } from '@aipoch/research-film/contracts'
+import { FILM_REVIEW_PHASES } from '../research-video/review-timing'
 
 /** Diagnostic projections keep only known evidence fields and bounded redacted error text. */
 type ObjectValue = Record<string, unknown>
@@ -335,7 +343,6 @@ const diagnosticStringFields = [
   'generation',
   'failureGeneration',
   'startupStage',
-  'credentialReason',
   'step',
   'result'
 ] as const
@@ -448,6 +455,32 @@ export function projectDiagnosticLog(
     if (event.success) result.diagnostics = event.data
     return result
   }
+  if (source.scope === 'node-runtime' && source.msg === 'credential recovery required') {
+    const failure = credentialFailureClassificationSchema.safeParse(data)
+    if (failure.success) {
+      result.diagnostics = {
+        credentialReason: failure.data.reason,
+        ...(failure.data.diagnostic ? { credentialDiagnostic: failure.data.diagnostic } : {})
+      }
+    }
+    return result
+  }
+  if (source.scope === 'desktop-bootstrap' && source.msg === 'backend startup status') {
+    const { elapsedMs, ...record } = data
+    const parsed = backendStartupStatusSchema.safeParse(record)
+    if (!parsed.success) return result
+    const status = parsed.data
+    result.diagnostics = {
+      requestId: status.attemptId,
+      startupStage: status.stage,
+      status: status.kind,
+      ...(status.code ? { errorCategory: status.code } : {}),
+      ...(status.reason ? { reason: status.reason, credentialReason: status.reason } : {}),
+      ...(status.diagnostic ? { credentialDiagnostic: status.diagnostic } : {}),
+      ...(typeof elapsedMs === 'number' && Number.isFinite(elapsedMs) ? { elapsedMs } : {})
+    }
+    return result
+  }
   const diagnostic = fields(data, options)
   if (source.msg === 'tool call failed') {
     // Tool failure diagnostics retain allowlisted identifiers and presence flags.
@@ -487,17 +520,85 @@ export function projectDiagnosticLog(
       diagnostic.status = data.status
   }
   if (source.scope === 'research-video') {
+    if (FILM_FAILURE_CODES.some((code) => code === data.failureCode))
+      diagnostic.failureCode = data.failureCode
+    if (FILM_PROVIDER_READINESS_REASONS.some((reason) => reason === data.providerReadinessReason))
+      diagnostic.providerReadinessReason = data.providerReadinessReason
+    if (data.runtimeStatus === 'not_ready' || data.runtimeStatus === 'missing')
+      diagnostic.runtimeStatus = data.runtimeStatus
+    if (data.surface === 'electron' || data.surface === 'web') diagnostic.surface = data.surface
+    if (data.format === 'mp4') diagnostic.format = data.format
+    if (researchVideoResolutionSchema.options.some((resolution) => resolution === data.resolution))
+      diagnostic.resolution = data.resolution
+    if (
+      ['screenplay', 'script-review', 'animation', 'replay', 'scene-video'].some(
+        (phase) => phase === data.modelPhase
+      )
+    )
+      diagnostic.modelPhase = data.modelPhase
+    for (const key of ['resumeRequested', 'installNarration', 'modelUnavailable']) {
+      if (typeof data[key] === 'boolean') diagnostic[key] = data[key]
+    }
+    for (const key of ['filmStep', 'visualIssueCount', 'repairRound', 'maxRepairRounds']) {
+      if (Number.isSafeInteger(data[key]) && Number(data[key]) >= 0) diagnostic[key] = data[key]
+    }
+    if (
+      typeof data.filmDurationSeconds === 'number' &&
+      Number.isFinite(data.filmDurationSeconds) &&
+      data.filmDurationSeconds > 0
+    )
+      diagnostic.filmDurationSeconds = data.filmDurationSeconds
     if (identifier(data.invocationId))
       diagnostic.invocationId = diagnosticText(data.invocationId, options, 200)
     if (isAgentFrameworkId(data.frameworkId)) diagnostic.frameworkId = data.frameworkId
     if (identifier(data.providerId))
       diagnostic.providerId = diagnosticText(data.providerId, options, 200)
-    if (data.purpose === 'correction') diagnostic.purpose = data.purpose
+    if (['initial', 'correction', 'visual-repair'].includes(data.purpose as string))
+      diagnostic.purpose = data.purpose
+    if (
+      typeof data.providerFailureId === 'string' &&
+      providerPromptFailureIdPattern.test(data.providerFailureId)
+    )
+      diagnostic.providerFailureId = diagnosticText(data.providerFailureId, options, 160)
+    if (isProviderPromptFailureCategory(data.providerFailureCategory))
+      diagnostic.providerFailureCategory = data.providerFailureCategory
+    if (
+      typeof data.providerHttpStatus === 'number' &&
+      Number.isInteger(data.providerHttpStatus) &&
+      data.providerHttpStatus >= 400 &&
+      data.providerHttpStatus <= 599
+    )
+      diagnostic.providerHttpStatus = data.providerHttpStatus
+    if (
+      typeof data.animationFile === 'string' &&
+      /^anims\/[a-zA-Z0-9][\w-]{0,100}\.js$/.test(data.animationFile)
+    )
+      diagnostic.animationFile = data.animationFile
+    if (
+      source.msg === 'film animation syntax rejected' &&
+      typeof data.syntaxContext === 'string' &&
+      /^[()[\]{}<>.,:=;+*/?!&|'"` …-]{1,120}$/u.test(data.syntaxContext)
+    )
+      diagnostic.syntaxContext = data.syntaxContext
+    for (const key of ['maxOutputTokens', 'firstTextTimeoutMs']) {
+      if (Number.isSafeInteger(data[key]) && Number(data[key]) > 0) diagnostic[key] = data[key]
+    }
+    if (data.animationRole === 'shared' || data.animationRole === 'scene')
+      diagnostic.animationRole = data.animationRole
+    if (['draft', 'correction', 'checkpoint'].includes(data.validationAttempt as string))
+      diagnostic.validationAttempt = data.validationAttempt
     if (['generation', 'speech'].includes(data.workerRole as string))
       diagnostic.workerRole = data.workerRole
     if (data.lane === 0 || data.lane === 1) diagnostic.lane = data.lane
     if (typeof data.totalMs === 'number' && Number.isFinite(data.totalMs) && data.totalMs >= 0)
       diagnostic.totalMs = data.totalMs
+    if (
+      ['film review timing', 'film review load retry', 'film export load retry'].includes(
+        source.msg as string
+      ) &&
+      (data.aspect === '16x9' || data.aspect === '9x16')
+    )
+      diagnostic.aspect = data.aspect
     const stages = object(data.stagesMs)
     const stagesMs: ObjectValue = {}
     for (const phase of [
@@ -513,7 +614,10 @@ export function projectDiagnosticLog(
       'alignment',
       'mixing',
       'build',
-      'publishing'
+      'verifying',
+      'repairing',
+      'publishing',
+      ...(source.msg === 'film review timing' ? FILM_REVIEW_PHASES : [])
     ]) {
       const ms = stages[phase]
       if (typeof ms === 'number' && Number.isFinite(ms) && ms >= 0) stagesMs[phase] = ms
@@ -555,9 +659,25 @@ export function projectDiagnosticLog(
     // No ordinary exit is different from a zero exit or an older log with no exit evidence.
     if (data.exitCode === null) diagnostic.exitCode = null
   }
-  if (source.scope === 'desktop-runtime-recovery') {
-    const credential = credentialDiagnosticSchema.safeParse(data.credentialDiagnostic)
-    if (credential.success) diagnostic.credentialDiagnostic = credential.data
+  const isDesktopRecoveryFailure =
+    source.scope === 'desktop-runtime-recovery' && source.msg === 'desktop runtime recovery failed'
+  if (
+    isDesktopRecoveryFailure ||
+    (source.scope === 'desktop-bootstrap' &&
+      (source.msg === 'desktop startup failed' ||
+        source.msg === 'backend recovery startup status')) ||
+    (source.scope === 'node-runtime' && source.msg === 'startup failed')
+  ) {
+    const credential = credentialFailureClassificationSchema.safeParse(
+      data.startupFailure ??
+        (isDesktopRecoveryFailure
+          ? { reason: data.credentialReason, diagnostic: data.credentialDiagnostic }
+          : undefined)
+    )
+    if (credential.success) {
+      diagnostic.credentialReason = credential.data.reason
+      if (credential.data.diagnostic) diagnostic.credentialDiagnostic = credential.data.diagnostic
+    }
   }
   if (source.scope === 'permission' && source.msg === 'permission decision trace') {
     for (const [key, allowed] of Object.entries(permissionLogStates)) {

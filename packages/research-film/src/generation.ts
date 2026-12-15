@@ -455,7 +455,7 @@ export async function generateResearchVideoInWorker(
       SCENE_VIDEO_ALIGNMENT_ENGINE,
       input.provenance?.modelRevision,
       synthesizers[0].identity,
-      tour
+      { ...tour, narration: tour.narration.map((cue) => ({ ...cue, captionLinesZh: undefined })) }
     ])
     const cache = await narrationCheckpoint(speech, inputKey, !!input.retainNarration)
     const voice = join(speech, 'voice')
@@ -478,7 +478,11 @@ export async function generateResearchVideoInWorker(
         await writeFile(mixPath, narration.mix, { flag: 'wx' })
         await writeFile(
           timingPath,
-          JSON.stringify({ clock: narration.clock, captions: narration.captions }),
+          JSON.stringify({
+            clock: narration.clock,
+            captions: narration.captions,
+            captionCueIndices: narration.captionCueIndices
+          }),
           { flag: 'wx' }
         )
         await cache.save()
@@ -492,6 +496,7 @@ export async function generateResearchVideoInWorker(
       mix: narration.mix,
       clock: narration.clock,
       captions: narration.captions,
+      captionCueIndices: narration.captionCueIndices,
       outputDirectory: input.outputDirectory,
       signal: new AbortController().signal
     })

@@ -14,7 +14,11 @@ import {
 } from '../../shared/session-persistence'
 import type { PersistedToolActivity } from '../../shared/session-message-contract'
 import type { WebResult } from '../../shared/web-tools'
-import type { PackageSelectionSummary, SessionPackageManifest } from '../../shared/session-package'
+import type {
+  PackageSelectionSummary,
+  SensitiveContentEvidence,
+  SessionPackageManifest
+} from '../../shared/session-package'
 import { WebSnapshotStore, webTextHash } from '../web/snapshot-store'
 import { webEvidenceScope } from '../web/evidence-lifecycle'
 import { SessionPackageService } from './service'
@@ -283,6 +287,49 @@ it('round-trips allowed Web bodies with independent IDs, no live grants, and pre
   expect(replay.records.webEvidence?.snapshots[0].sourceSha256).toBe(snapshot.sha256)
   const origin = await importer.readOrigin(forked)
   expect(mapPackageReferences(origin.webEvidence, origin.identities)).toBeDefined()
+})
+
+it('routes flagged page text and its file copy through the package review', async () => {
+  const source = await fixture()
+  const input = session()
+  const text = snapshot.text + '\nAuthorization: Bearer synthetic-private-value'
+  const sha256 = webTextHash(text)
+  for (const row of [...input.activities!, ...input.conversationGraph!.activities]) {
+    const receipt = result()
+    receipt.document!.sha256 = sha256
+    row.rawOutput = receipt
+    row.toolContent = [
+      { type: 'content', content: { type: 'text', text: JSON.stringify(receipt) } }
+    ]
+  }
+  await storeSession(source, input)
+  await source.compatibilityRepository.writePendingFile({
+    projectId: input.projectId,
+    sessionId: 'artifact-session-1',
+    runId: 'artifact-run-1',
+    filename: 'copy.txt',
+    mimeType: 'text/plain',
+    source: { kind: 'inline', content: text, encoding: 'utf8' }
+  })
+  await source.repository.createVersion(
+    createArtifactVersionRequest({ filename: 'copy.txt', contentType: 'text/plain' })
+  )
+  const exporter = service(source, { ...snapshot, text, sha256 })
+  const archive = join(source.storageRoot, 'review.science')
+  const findings: SensitiveContentEvidence[] = []
+  await exporter.exportTo({ projectId: input.projectId, sessionId: input.id }, archive, {
+    ...packageExport,
+    onSensitiveContent: (error) => {
+      if (error.evidence) findings.push(error.evidence)
+    }
+  })
+  expect(findings.some((item) => item.location.startsWith('records.json'))).toBe(true)
+  expect(findings.some((item) => item.sourceStorageKey)).toBe(true)
+  expect(JSON.stringify(findings)).not.toContain('synthetic-private-value')
+  const exported = await unpack(archive, join(source.storageRoot, 'review'))
+  expect(exported.records.webEvidence?.snapshots[0].projectedSha256).toBe(sha256)
+  expect(exported.manifest.excludedFiles).toEqual([])
+  expect(JSON.stringify(exported.session)).not.toContain('sender-private-cursor')
 })
 
 it('reapplies current policy when forwarding and cannot bypass unknown policy with sensitive-content approval', async () => {

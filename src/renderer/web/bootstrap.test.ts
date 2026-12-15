@@ -831,7 +831,11 @@ describe('Web bootstrap event connection', () => {
         if (String(input) === '/api/bootstrap') {
           return Promise.resolve(
             new Response(
-              JSON.stringify({ ...bootstrapPayload, rpcChannels: ['projects:create'] }),
+              JSON.stringify({
+                ...bootstrapPayload,
+                rpcChannels: ['projects:create'],
+                rpcCapabilities: ['bounded-payload-v1']
+              }),
               { status: 200, headers: { 'content-type': 'application/json' } }
             )
           )

@@ -8,7 +8,7 @@ import { persistentContentReferences } from '../storage/prisma-content-reference
 import type { NotebookDependencyAnalyzer } from '@aipoch/notebook-analysis'
 import { createNotebookDependencyAnalyzer } from '../notebook/dependency-analysis-adapter'
 import { parseLiteratureAttachmentVersionReference } from '../../shared/literature-attachment-reference'
-import { parsePackageAttachmentPreviewPath } from '../../shared/package-attachment'
+import { parsePackageAttachmentContentPath } from '../../shared/package-attachment'
 import type { ManagedPreviewSource } from '../../shared/preview-resources'
 import { createDefaultArtifactRepository } from '../artifacts/ipc'
 import { ProvenanceMessageSnapshotRepository } from '../artifacts/provenance-message-snapshot'
@@ -199,7 +199,7 @@ export function composeManagedFiles({
     openPackageAttachment: async ({ projectId, sessionId, path }) => {
       if (!packageAttachments || !projectId || !sessionId)
         throw new Error('Invalid package attachment scope.')
-      const { attachmentId, expectedSha256 } = parsePackageAttachmentPreviewPath(path)
+      const { attachmentId, expectedSha256, memberPath } = parsePackageAttachmentContentPath(path)
       const [project, session] = await Promise.all([
         projectRepository.get(projectId),
         sessionRepository.loadSession(projectId, sessionId)
@@ -212,7 +212,12 @@ export function composeManagedFiles({
         session.archivedAt !== undefined
       )
         throw new Error('Session unavailable.')
-      return packageAttachments.openPreview({ projectId, sessionId }, attachmentId, expectedSha256)
+      return packageAttachments.openPreview(
+        { projectId, sessionId },
+        attachmentId,
+        expectedSha256,
+        memberPath
+      )
     },
     openStagedEdit: async (key) => pptxEditSessions.openStaged(key),
     resolvePath: resolveManagedFilePath,

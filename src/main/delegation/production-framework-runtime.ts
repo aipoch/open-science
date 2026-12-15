@@ -5,7 +5,7 @@ import { resolveEffectiveSpecialistSkills } from '@aipoch/specialists'
 import { OPEN_SCIENCE_SKILL_RUNTIME_SESSION_OPTION } from '../skills/runtime-mcp-constants'
 import { DelegatedProcessOwnership } from './process-ownership'
 import type { ChildProcessWithoutNullStreams } from 'node:child_process'
-import { chmod, lstat, mkdir, readdir, readFile, rm } from 'node:fs/promises'
+import { chmod, lstat, mkdir, readdir, readFile } from 'node:fs/promises'
 import { dirname, join } from 'node:path'
 import { filterSpecialistConnectorSkills } from '../../shared/specialist'
 import {
@@ -24,6 +24,7 @@ import {
   type ResolvedAgentBackend,
   type SessionSetup
 } from '../agent-framework'
+import { removeRuntimeProfile } from '../acp/restricted-runtime-profile'
 import { createAcpRuntime, type AcpRuntimeCompositionOptions } from '../acp/runtime-composition'
 import {
   DelegateSessionRegistry,
@@ -37,7 +38,7 @@ import type {
   AcpDelegateRuntime,
   PreparedDelegateExecution
 } from './acp-execution'
-import { DelegateRuntimePool } from './delegate-runtime-pool'
+import { DelegateIdleBudget, DelegateRuntimePool } from './delegate-runtime-pool'
 import { assertCodexLaunchIsolated } from './codex-execution'
 import { assertPiNativeDelegationDisabled } from './pi-execution'
 import { CODEX_ACP_VERSION, CODEX_VERSION } from '../settings/managed-codex'
@@ -266,6 +267,7 @@ const createProductionDelegatedFrameworkRuntime = (
 } => {
   let standaloneOwnership: DelegatedProcessOwnership | undefined
   const pools = new Map<SessionKey, SharedDelegateRuntimePool>()
+  const idleBudget = new DelegateIdleBudget()
   let draining: Promise<void> | undefined
   const frameworks = createProductionDelegatedFrameworks({
     capacity: options.capacity,
@@ -299,6 +301,7 @@ const createProductionDelegatedFrameworkRuntime = (
         >({
           // The built-in Agent only serves this batch; a later batch has its own admission.
           idleMs: frameworkId === 'open-science-agent' ? 0 : SHARED_RUNTIME_IDLE_MS,
+          idleBudget,
           onEmpty: () => {
             if (pools.get(poolId) === sharedRuntimes) pools.delete(poolId)
           },
@@ -317,12 +320,7 @@ const createProductionDelegatedFrameworkRuntime = (
             const releasePreparation = async (): Promise<void> => {
               prepared?.dispose()
               await makeRuntimeCopyRemovable(config.home)
-              await rm(config.home, {
-                recursive: true,
-                force: true,
-                maxRetries: 10,
-                retryDelay: 100
-              })
+              await removeRuntimeProfile(config.home, 10)
             }
             // The home path is deterministic per configuration, so an interrupted run (crash or
             // failed cleanup) can leave its profile and session files behind. Settle any process
@@ -610,12 +608,7 @@ const createProductionDelegatedFrameworkRuntime = (
           if (frameworkId === 'opencode') {
             await makeRuntimeCopyRemovable(runtimeHome)
           }
-          await rm(runtimeHome, {
-            recursive: true,
-            force: true,
-            maxRetries: 10,
-            retryDelay: 100
-          })
+          await removeRuntimeProfile(runtimeHome, 10)
         }
         let processCleanupStarted = false
         const openCodeStoreReleases = new Set<() => void>()

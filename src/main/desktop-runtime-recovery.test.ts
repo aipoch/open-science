@@ -31,6 +31,339 @@ afterEach(() => {
   vi.mocked(isRuntimeProcessAlive).mockReturnValue(true)
 })
 describe('same-backend desktop recovery', () => {
+  it('discovers a slow replacement and synchronizes it without repeating the launch', async () => {
+    vi.useFakeTimers()
+    const original = client()
+    const replacement = client(8)
+    Object.assign(replacement, { runtimeInfo: () => ({ generation: 'replacement' }) })
+    vi.mocked(isRuntimeProcessAlive).mockImplementation((pid) => pid === 8)
+    const restart = vi.fn(async () => {
+      throw new DesktopBackendStartupError('Slow startup', 'bootstrap', false, '/logs')
+    })
+    const discover = vi.fn().mockResolvedValueOnce(undefined).mockResolvedValue(replacement)
+    const connect = vi.fn(async () => original)
+    const activate = vi.fn(async (_client, _signal, announce) => announce())
+    const recovery = createDesktopRuntimeRecovery({
+      client: original,
+      connect,
+      restart,
+      discover,
+      activate,
+      automatic: true,
+      timeoutMs: 1_000,
+      onState: vi.fn()
+    })
+    recovery.disconnect(original)
+    await vi.advanceTimersByTimeAsync(1_000)
+    expect(restart).toHaveBeenCalledOnce()
+    expect(discover).toHaveBeenCalledTimes(2)
+    expect(connect).not.toHaveBeenCalled()
+    expect(activate).toHaveBeenCalledExactlyOnceWith(
+      replacement,
+      expect.any(AbortSignal),
+      expect.any(Function)
+    )
+    expect(recovery.state()).toMatchObject({
+      phase: 'connected',
+      generation: 'replacement',
+      restartedGeneration: 'replacement'
+    })
+  })
+
+  it('publishes timeout diagnostics when the next retry starts after the deadline', async () => {
+    vi.useFakeTimers()
+    const original = client()
+    const connect = vi.fn(async () => {
+      throw Object.assign(new Error('endpoint refused'), { code: 'ECONNREFUSED' })
+    })
+    const recovery = createDesktopRuntimeRecovery({
+      client: original,
+      connect,
+      activate: vi.fn(),
+      onState: vi.fn(),
+      automatic: true,
+      timeoutMs: 400
+    })
+    recovery.disconnect(original)
+    await vi.advanceTimersByTimeAsync(400)
+    expect(connect).toHaveBeenCalledOnce()
+    expect(recovery.state()).toMatchObject({ phase: 'disconnected', reason: 'recovery-timeout' })
+    expect(JSON.parse(recovery.state().diagnostics!)).toMatchObject({
+      timedOut: true,
+      operation: 'connect',
+      failurePid: 7,
+      failureGeneration: 'test-generation',
+      error: { message: 'endpoint refused', code: 'ECONNREFUSED' }
+    })
+  })
+
+  it('keeps a manual repair failure through later discovery misses and requires child exit before relaunch', async () => {
+    vi.useFakeTimers()
+    const original = client()
+    const replacement = client(9)
+    Object.assign(replacement, { runtimeInfo: () => ({ generation: 'replacement' }) })
+    const slow = { pid: 8, exitCode: null as number | null, signalCode: null }
+    const repair: NonNullable<
+      Parameters<typeof createDesktopRuntimeRecovery>[0]['repair']
+    > = async (_signal, trackLaunch) => {
+      trackLaunch(slow as import('node:child_process').ChildProcess)
+      throw new DesktopBackendStartupError('Slow repair', 'bootstrap', false, '/logs')
+    }
+    const discover = vi.fn(async () => undefined)
+    const restart = vi.fn(async () => replacement)
+    const connect = vi.fn(async () => {
+      throw new Error('old endpoint unavailable')
+    })
+    const recovery = createDesktopRuntimeRecovery({
+      client: original,
+      connect,
+      restart,
+      repair: vi.fn(repair),
+      discover,
+      activate: vi.fn(async () => undefined),
+      automatic: true,
+      timeoutMs: 700,
+      onState: vi.fn()
+    })
+    recovery.disconnect(original)
+    await recovery.reconnect()
+    vi.mocked(isRuntimeProcessAlive).mockImplementation((pid) => pid === 9)
+    await vi.advanceTimersByTimeAsync(700)
+    expect(recovery.state().reason).toBe('recovery-timeout')
+    expect(JSON.parse(recovery.state().diagnostics!)).toMatchObject({
+      timedOut: true,
+      operation: 'repair',
+      failureGeneration: 'test-generation',
+      failurePid: 7,
+      error: { message: 'Slow repair' }
+    })
+    await recovery.reconnect()
+    expect(discover).toHaveBeenCalledTimes(3)
+    expect(connect).toHaveBeenCalledOnce()
+    expect(restart).not.toHaveBeenCalled()
+    slow.exitCode = 1
+    await recovery.reconnect()
+    expect(discover).toHaveBeenCalledTimes(4)
+    expect(restart).toHaveBeenCalledOnce()
+    expect(recovery.state()).toMatchObject({
+      phase: 'connected',
+      restartedGeneration: 'replacement'
+    })
+  })
+
+  it('stops automatic discovery if the newly authenticated backend is already stopping', async () => {
+    vi.useFakeTimers()
+    const original = client()
+    const next = client(8)
+    Object.assign(next, {
+      runtimeInfo: () => ({ generation: 'replacement', controlReason: 'runtime-stopping' })
+    })
+    vi.mocked(isRuntimeProcessAlive).mockImplementation((pid) => pid === 8)
+    const restart = vi
+      .fn()
+      .mockRejectedValue(
+        new DesktopBackendStartupError('Slow startup', 'bootstrap', false, '/logs')
+      )
+    const discover = vi.fn().mockResolvedValue(next)
+    const activate = vi.fn()
+    const recovery = createDesktopRuntimeRecovery({
+      client: original,
+      connect: vi.fn(),
+      restart,
+      discover,
+      activate,
+      automatic: true,
+      timeoutMs: 1_000,
+      onState: vi.fn()
+    })
+    recovery.disconnect(original)
+    await vi.advanceTimersByTimeAsync(2_000)
+    expect(restart).toHaveBeenCalledOnce()
+    expect(discover).toHaveBeenCalledOnce()
+    expect(next.close).toHaveBeenCalledOnce()
+    expect(activate).not.toHaveBeenCalled()
+    expect(recovery.state().reason).toBe('service-stopped')
+    expect(JSON.parse(recovery.state().diagnostics!)).toMatchObject({ timedOut: false })
+  })
+
+  it('keeps timeout diagnostics terminal if the candidate disconnects at the deadline', async () => {
+    vi.useFakeTimers()
+    const original = client()
+    const next = client()
+    const activation = deferred<void>()
+    const recovery = createDesktopRuntimeRecovery({
+      client: original,
+      connect: async () => next,
+      activate: async (_client, _signal, ready) => {
+        ready()
+        await activation.promise
+      },
+      onState: vi.fn(),
+      automatic: true,
+      timeoutMs: 500
+    })
+    recovery.disconnect(original)
+    const attempt = recovery.reconnect()
+    await vi.advanceTimersByTimeAsync(0)
+    expect(recovery.state().phase).toBe('reconciling')
+    vi.setSystemTime(Date.now() + 500)
+    recovery.disconnect(next)
+    await attempt
+    activation.resolve()
+    expect(recovery.state()).toMatchObject({ phase: 'disconnected', reason: 'recovery-timeout' })
+    expect(JSON.parse(recovery.state().diagnostics!)).toMatchObject({ timedOut: true })
+  })
+
+  it('does not start activation when waiting for control used the remaining deadline', async () => {
+    let now = Date.now()
+    const clock = vi.spyOn(Date, 'now').mockImplementation(() => now)
+    try {
+      const original = client()
+      const next = client()
+      const refreshed = deferred<ReturnType<DesktopRuntimeClient['runtimeInfo']>>()
+      const refreshControl = vi.fn(() => refreshed.promise)
+      Object.assign(next, {
+        runtimeInfo: () => ({ generation: 'test-generation', controlReason: 'operation-pending' }),
+        refreshControl
+      })
+      const activate = vi.fn()
+      const recovery = createDesktopRuntimeRecovery({
+        client: original,
+        connect: async () => next,
+        activate,
+        timeoutMs: 1_000,
+        onState: vi.fn()
+      })
+      recovery.disconnect(original)
+      const attempt = recovery.reconnect()
+      await vi.waitFor(() => expect(refreshControl).toHaveBeenCalledOnce())
+      now += 1_000
+      Object.assign(next, { runtimeInfo: () => ({ generation: 'test-generation' }) })
+      refreshed.resolve(next.runtimeInfo())
+      await attempt
+      expect(activate).not.toHaveBeenCalled()
+      expect(recovery.state().reason).toBe('recovery-timeout')
+      expect(JSON.parse(recovery.state().diagnostics!)).toMatchObject({ timedOut: true })
+    } finally {
+      clock.mockRestore()
+    }
+  })
+
+  it('retries an explicitly retryable startup error', async () => {
+    vi.useFakeTimers()
+    const original = client()
+    const next = client(8)
+    vi.mocked(isRuntimeProcessAlive).mockImplementation((pid) => pid === 8)
+    const restart = vi
+      .fn()
+      .mockRejectedValueOnce(
+        new DesktopBackendStartupError('Exited during startup', 'bootstrap', true, '/logs')
+      )
+      .mockResolvedValue(next)
+    const discover = vi.fn()
+    const recovery = createDesktopRuntimeRecovery({
+      client: original,
+      connect: vi.fn(),
+      restart,
+      discover,
+      activate: vi.fn(async (_client, _signal, ready) => ready()),
+      automatic: true,
+      timeoutMs: 1_000,
+      onState: vi.fn()
+    })
+    recovery.disconnect(original)
+    await vi.advanceTimersByTimeAsync(500)
+    expect(restart).toHaveBeenCalledTimes(2)
+    expect(discover).not.toHaveBeenCalled()
+    expect(recovery.state().phase).toBe('connected')
+  })
+
+  it('allows a new automatic round to restart after a tracked slow child has exited', async () => {
+    vi.useFakeTimers()
+    const original = client()
+    const slow = { pid: 8, exitCode: null as number | null, signalCode: null }
+    const discovered = client(9)
+    const next = client(10)
+    const alive = new Set([8, 9, 10])
+    vi.mocked(isRuntimeProcessAlive).mockImplementation((pid) => alive.has(pid))
+    const restart = vi
+      .fn<NonNullable<Parameters<typeof createDesktopRuntimeRecovery>[0]['restart']>>()
+      .mockImplementationOnce(async (_signal, _authorization, trackLaunch) => {
+        trackLaunch(slow as import('node:child_process').ChildProcess)
+        throw new DesktopBackendStartupError('Slow startup', 'bootstrap', false, '/logs')
+      })
+      .mockResolvedValue(next)
+    const discover = vi.fn().mockResolvedValueOnce(discovered).mockResolvedValue(undefined)
+    const recovery = createDesktopRuntimeRecovery({
+      client: original,
+      connect: vi.fn(),
+      restart,
+      discover,
+      activate: vi.fn(async (_client, _signal, ready) => ready()),
+      automatic: true,
+      timeoutMs: 1_000,
+      onState: vi.fn()
+    })
+    recovery.disconnect(original)
+    await vi.advanceTimersByTimeAsync(500)
+    expect(recovery.state().phase).toBe('connected')
+    expect(restart).toHaveBeenCalledOnce()
+    slow.exitCode = 75
+    alive.delete(slow.pid)
+    alive.delete(discovered.processId())
+    recovery.disconnect(discovered)
+    await vi.advanceTimersByTimeAsync(250)
+    expect(discover).toHaveBeenCalledTimes(2)
+    expect(restart).toHaveBeenCalledTimes(2)
+    expect(recovery.state().phase).toBe('connected')
+  })
+
+  it('deduplicates discovery after canceled startup and closes an attachment that arrives after quit', async () => {
+    vi.useFakeTimers()
+    const original = client()
+    const next = client(8)
+    const late = deferred<DesktopRuntimeClient>()
+    const discover = vi.fn(() => late.promise)
+    const restart = vi.fn<
+      NonNullable<Parameters<typeof createDesktopRuntimeRecovery>[0]['restart']>
+    >(async (_signal, _authorization, trackLaunch) => {
+      trackLaunch({
+        pid: 8,
+        exitCode: null,
+        signalCode: null
+      } as import('node:child_process').ChildProcess)
+      return new Promise(() => {})
+    })
+    const activate = vi.fn()
+    vi.mocked(isRuntimeProcessAlive).mockImplementation((pid) => pid === 8)
+    const recovery = createDesktopRuntimeRecovery({
+      client: original,
+      restart,
+      discover,
+      connect: vi.fn(),
+      activate,
+      onState: vi.fn(),
+      timeoutMs: 500
+    })
+    recovery.disconnect(original)
+    const starting = recovery.reconnect()
+    await vi.advanceTimersByTimeAsync(0)
+    recovery.setClosing(true)
+    await starting
+    recovery.setClosing(false)
+    const finding = recovery.reconnect()
+    expect(recovery.reconnect()).toBe(finding)
+    await vi.advanceTimersByTimeAsync(0)
+    expect(discover).toHaveBeenCalledOnce()
+    expect(restart).toHaveBeenCalledOnce()
+    recovery.setClosing(true)
+    await finding
+    late.resolve(next)
+    await vi.advanceTimersByTimeAsync(0)
+    expect(next.close).toHaveBeenCalledOnce()
+    expect(activate).not.toHaveBeenCalled()
+  })
+
   it.each(['connect', 'control'])(
     'keeps the concrete failure when %s reaches the deadline',
     async (stage) => {
@@ -116,12 +449,15 @@ describe('same-backend desktop recovery', () => {
       'desktop runtime recovery failed',
       expect.objectContaining({ startupStage: 'credentials', error: diagnostics.error })
     )
-    expect(recoveryLog.warn.mock.lastCall?.[1]).toHaveProperty('credentialDiagnostic', {
-      code: 'inventory-failed',
-      source: 'cookies',
-      stage: 'read-files',
-      reason: 'operation-failed',
-      systemCode: 'EACCES'
+    expect(recoveryLog.warn.mock.lastCall?.[1]).toHaveProperty('startupFailure', {
+      reason: 'ciphertext-inventory-unavailable',
+      diagnostic: {
+        code: 'inventory-failed',
+        source: 'cookies',
+        stage: 'read-files',
+        reason: 'operation-failed',
+        systemCode: 'EACCES'
+      }
     })
   })
   it('deduplicates concurrent attempts, waits for reconciliation, ignores old disconnects', async () => {
@@ -474,6 +810,91 @@ describe('reconciliation event buffer', () => {
 })
 
 describe('automatic recovery rounds', () => {
+  it.each([
+    { operation: 'restart', reason: 'windows-profile-key-unavailable' },
+    { operation: 'restart', reason: 'decryption-failed' },
+    {
+      operation: 'repair',
+      reason: 'ciphertext-inventory-unavailable',
+      diagnostic: {
+        code: 'inventory-failed',
+        source: 'cookies',
+        stage: 'read-files',
+        reason: 'operation-failed',
+        systemCode: 'EBUSY'
+      }
+    }
+  ] as const)(
+    'pauses Windows $operation after $reason until the user retries',
+    async ({ operation, reason, ...details }) => {
+      const platform = vi.spyOn(process, 'platform', 'get').mockReturnValue('win32')
+      try {
+        vi.useFakeTimers()
+        const original = client()
+        let alive = operation === 'repair'
+        vi.mocked(isRuntimeProcessAlive).mockImplementation(() => alive)
+        const failure = new DesktopBackendStartupError(
+          'Startup failed',
+          'credentials',
+          true,
+          '/logs',
+          {
+            protocolVersion: 1,
+            attemptId: '84467a64-32a4-40d9-88a7-c509b8bcc923',
+            stage: 'credentials',
+            kind: 'failed',
+            code: 'credential-unavailable',
+            reason,
+            ...details
+          }
+        )
+        const launch = vi.fn(async (): Promise<DesktopRuntimeClient> => {
+          alive = false
+          throw failure
+        })
+        const recovery = createDesktopRuntimeRecovery({
+          client: original,
+          automatic: true,
+          connect: vi.fn().mockRejectedValue(new Error('Endpoint unavailable')),
+          restart: launch,
+          repair: launch,
+          activate: async () => undefined,
+          onState: vi.fn()
+        })
+        recovery.disconnect(original)
+        // Manual repair can finish while the first automatic retry is still queued.
+        if (operation === 'repair') await recovery.reconnect()
+        await vi.advanceTimersByTimeAsync(20_000)
+        expect(launch).toHaveBeenCalledOnce()
+        expect(recovery.state()).toMatchObject({
+          phase: 'unavailable',
+          reason: 'credential-recovery-required'
+        })
+        expect(JSON.parse(recovery.state().diagnostics!)).toMatchObject({
+          operation,
+          reason: 'credential-recovery-required',
+          credentialReason: reason,
+          ...('diagnostic' in details ? { credentialDiagnostic: details.diagnostic } : {})
+        })
+        launch.mockImplementation(async () => {
+          alive = true
+          return client(8)
+        })
+        const retry = recovery.reconnect()
+        expect(recovery.state()).toMatchObject({
+          phase: 'reconnecting',
+          reason: undefined,
+          diagnostics: undefined
+        })
+        await retry
+        expect(launch).toHaveBeenCalledTimes(2)
+        expect(recovery.state().phase).toBe('connected')
+      } finally {
+        platform.mockRestore()
+      }
+    }
+  )
+
   it.each([false, true])(
     'never authorizes a stop committed after reconnecting a live generation (quit canceled: %s)',
     async (cancelQuit) => {
@@ -675,6 +1096,49 @@ describe('automatic recovery rounds', () => {
     recovery.setClosing(true)
   })
 
+  it('keeps automatic retry in progress without flashing manual actions between attempts', async () => {
+    vi.useFakeTimers()
+    const original = client()
+    const onState = vi.fn()
+    const recovery = createDesktopRuntimeRecovery({
+      client: original,
+      automatic: true,
+      connect: vi.fn().mockRejectedValue(new Error('ECONNREFUSED')),
+      activate: vi.fn(),
+      onState
+    })
+    recovery.disconnect(original)
+    await vi.advanceTimersByTimeAsync(600)
+    expect(onState.mock.calls.map(([state]) => state.phase)).not.toContain('unavailable')
+    recovery.setClosing(true)
+  })
+
+  it('does not launch another backend after a non-retryable startup timeout', async () => {
+    vi.useFakeTimers()
+    vi.mocked(isRuntimeProcessAlive).mockReturnValue(false)
+    const original = client()
+    const restart = vi
+      .fn()
+      .mockRejectedValue(
+        new DesktopBackendStartupError('Surviving backend', 'bootstrap', false, '/logs')
+      )
+    const recovery = createDesktopRuntimeRecovery({
+      client: original,
+      automatic: true,
+      restart,
+      connect: vi.fn(),
+      activate: vi.fn(),
+      onState: vi.fn()
+    })
+    recovery.disconnect(original)
+    await vi.advanceTimersByTimeAsync(15_000)
+    expect(restart).toHaveBeenCalledOnce()
+    expect(recovery.state()).toMatchObject({
+      phase: 'unavailable',
+      reason: 'startup-not-retryable'
+    })
+  })
+
   it('stops automatic restarts after the third proven process death', async () => {
     vi.useFakeTimers()
     const original = client()
@@ -735,6 +1199,10 @@ describe('automatic recovery rounds', () => {
     recovery.disconnect(original)
     await vi.advanceTimersByTimeAsync(2000)
     expect(recovery.state()).toMatchObject({ phase: 'disconnected', reason: 'recovery-timeout' })
+    expect(JSON.parse(recovery.state().diagnostics!)).toMatchObject({
+      timedOut: true,
+      error: { message: 'connection refused' }
+    })
     const count = connect.mock.calls.length
     await vi.advanceTimersByTimeAsync(2000)
     expect(connect).toHaveBeenCalledTimes(count)
@@ -787,11 +1255,15 @@ describe('automatic recovery rounds', () => {
     })
     recovery.disconnect(original)
     await vi.advanceTimersByTimeAsync(300)
+    // Cross the wall-clock deadline before the deadline timer callback gets to run.
+    vi.setSystemTime(Date.now() + 1_000)
     recovery.setClosing(true)
-    await vi.advanceTimersByTimeAsync(1000)
+    await vi.advanceTimersByTimeAsync(0)
+    expect(recovery.state()).toMatchObject({ closing: true, reason: 'connection-lost' })
+    expect(JSON.parse(recovery.state().diagnostics!)).toMatchObject({ timedOut: false })
     recovery.setClosing(false)
-    await vi.advanceTimersByTimeAsync(1000)
     expect(recovery.state()).toMatchObject({ phase: 'disconnected', reason: 'recovery-timeout' })
+    expect(JSON.parse(recovery.state().diagnostics!)).toMatchObject({ timedOut: true })
     expect(connect).toHaveBeenCalledTimes(1)
     recovery.setClosing(true)
   })

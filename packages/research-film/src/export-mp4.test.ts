@@ -225,13 +225,14 @@ setTimeout(() => {}, 4000);`
       const fallbackPath = join(root, 'encoder-fallback')
       const captured = Promise.withResolvers<void>()
       const outputPath = join(root, 'output.mp4')
+      let result: Promise<unknown> | undefined
       try {
         await writeFile(
           encoderPath,
-          `#!${process.execPath}\nconst fs = require('node:fs');\nprocess.on('SIGTERM', () => {});\nfs.writeFileSync(${JSON.stringify(pidPath)}, String(process.pid));\nsetTimeout(() => fs.writeFileSync(${JSON.stringify(fallbackPath)}, 'timed out'), 2000);`,
+          `#!${process.execPath}\nconst fs = require('node:fs');\nprocess.on('SIGTERM', () => {});\nfs.writeFileSync(${JSON.stringify(pidPath)}, String(process.pid));\nsetTimeout(() => fs.writeFileSync(${JSON.stringify(fallbackPath)}, 'timed out'), 8000);`,
           { mode: 0o700 }
         )
-        const result = exportResearchVideoMp4({
+        result = exportResearchVideoMp4({
           renderer: {
             capture: async () => {
               captured.resolve()
@@ -247,7 +248,12 @@ setTimeout(() => {}, 4000);`
           duration: 1 / 30,
           signal: controller.signal
         }).catch((error: unknown) => error)
-        const pid = await vi.waitFor(async () => Number(await readFile(pidPath, 'utf8')))
+        const pid = await Promise.race([
+          vi.waitFor(async () => Number(await readFile(pidPath, 'utf8')), { timeout: 5000 }),
+          result.then((error) => {
+            throw error ?? new Error('Encoder exited before signalling readiness')
+          })
+        ])
         await captured.promise
         controller.abort()
         expect(await result).toMatchObject({ code: 'ABORT_ERR' })
@@ -256,6 +262,7 @@ setTimeout(() => {}, 4000);`
         expect(await readdir(root)).not.toContain('output.mp4')
       } finally {
         controller.abort()
+        await result
         await rm(root, { recursive: true, force: true })
       }
     }

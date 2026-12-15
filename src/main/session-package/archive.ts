@@ -4,6 +4,7 @@ import {
   isPackageAttachmentName,
   hasExtendedPackageAttachmentCapacity,
   hasNestedPackageAttachmentFolders,
+  hasPackageConnectorArchives,
   hasPackageResources,
   PACKAGE_ATTACHMENT_LIMIT,
   PACKAGE_ATTACHMENT_FILE_LIMIT,
@@ -502,6 +503,11 @@ export const validatePackageDirectory = async (
   const extendedCapacity = Boolean(manifest.requiredFeatures?.includes('attachment-capacity-v1'))
   if (attachmentDir) {
     const index = await readArchivePackageAttachments(directory)
+    if (
+      hasPackageConnectorArchives(index) !==
+      Boolean(manifest.requiredFeatures?.includes('attachment-connector-zip-v1'))
+    )
+      throw new Error('Session package Connector archive declaration is invalid.')
     if (hasExtendedPackageAttachmentCapacity(index) !== extendedCapacity)
       throw new Error('Session package attachment capacity declaration is invalid.')
     if (
@@ -530,6 +536,8 @@ export const validatePackageDirectory = async (
         throw new Error('Session package attachment checksum or size mismatch.')
     }
   }
+  if (!attachmentDir && manifest.requiredFeatures?.includes('attachment-connector-zip-v1'))
+    throw new Error('Session package Connector archive declaration is invalid.')
   if (!attachmentDir && extendedCapacity)
     throw new Error('Session package attachment capacity declaration is invalid.')
   if (!attachmentDir && manifest.requiredFeatures?.includes('attachment-resources-v1'))

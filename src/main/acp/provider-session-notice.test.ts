@@ -6,7 +6,10 @@ import { describe, expect, it } from 'vitest'
 
 import type { AcpRuntimeEvent } from '../../shared/acp'
 import type { AgentFrameworkId } from '../../shared/settings'
-import { normalizeProviderSessionNotice } from './provider-session-notice'
+import {
+  extractProviderPromptFailure,
+  normalizeProviderSessionNotice
+} from './provider-session-notice'
 import { toAcpRuntimeEvent } from './runtime-events'
 import { externalAcpAvailable, externalAcpFile } from '../../../test/acp-agent-runtime'
 
@@ -32,6 +35,42 @@ const notification = (
 
 const normalize = (source: SessionNotification, framework?: AgentFrameworkId): AcpRuntimeEvent =>
   normalizeProviderSessionNotice(source, framework, toAcpRuntimeEvent(source, 'event-notice', 42))
+
+it.each([
+  ['claude-code', 'access', ['login'], 'auth'],
+  ['claude-code', 'limit', [], 'quota'],
+  ['claude-code', 'limit', ['retry'], undefined],
+  ['claude-code', 'limit', ['new_session'], undefined],
+  ['codex', 'limit', [], undefined]
+] as const)(
+  'classifies final AIR failures for %s with %s and %j',
+  (framework, category, actions, expected) => {
+    const failure = extractProviderPromptFailure(
+      {
+        jetbrains: {
+          air: {
+            version: 1,
+            sessionFailure: {
+              id: 'incident-1',
+              revision: 1,
+              severity: 'error',
+              category,
+              actions,
+              title: 'HTTP 503',
+              httpStatus: '503'
+            }
+          }
+        }
+      },
+      framework
+    )
+    expect(failure).toEqual({
+      id: 'incident-1',
+      revision: 1,
+      ...(expected && { category: expected })
+    })
+  }
+)
 
 // Frozen original @openma/pi-acp 0.1.8 producer branches. No bootstrap rewrite is involved.
 const piNoticeProducers = `function retry(event) { switch(event.type) {
@@ -78,6 +117,36 @@ const ui = {
 };`
 
 describe('provider session notice provenance', () => {
+  it('limits the default Pi bridge to the strict unscoped retry producer', () => {
+    const retry = notification('Retry detail', { pi: { notice: 'auto_retry' } })
+    const retryEvent = toAcpRuntimeEvent(retry, 'retry', 42)
+    expect(normalizeProviderSessionNotice(retry, 'pi', retryEvent, false)).toMatchObject({
+      kind: 'system',
+      status: 'provider-notice',
+      level: 'warning'
+    })
+    expect(normalizeProviderSessionNotice(retry, 'codex', retryEvent, false)).toBe(retryEvent)
+    for (const source of [
+      notification('Retry detail', { pi: { notice: 'auto_retry' } }, 'model-message'),
+      notification('Retry detail', { pi: { notice: 'auto_retry', failure: 'fatal' } }),
+      notification('Retry detail', { pi: { notice: 'auto_retry' }, failure: true }),
+      notification('Retry detail', {
+        pi: { notify: { level: 'warning', message: 'Retry detail' } }
+      }),
+      notification('Retry detail', {
+        'open-science/provider-notice': { version: 1, level: 'warning' }
+      }),
+      notification('Retrying (attempt 1/3) is model prose'),
+      {
+        sessionId: 'session-notice',
+        update: { sessionUpdate: 'session_info_update', _meta: { pi: { notice: 'auto_retry' } } }
+      } as SessionNotification
+    ]) {
+      const event = toAcpRuntimeEvent(source, 'ordinary-chat', 42)
+      expect(normalizeProviderSessionNotice(source, 'pi', event, false)).toBe(event)
+    }
+  })
+
   it.each([undefined, 'info', 'warning', 'error'] as const)(
     'bridges the original Pi retry and notify producers without rewriting the adapter: %s',
     (level) => {

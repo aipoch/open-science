@@ -14,7 +14,7 @@ export const packageNotePageSchema = z
   .refine((page) => page.end > page.offset || (page.end === 0 && page.offset === 0 && !page.text))
 export type PackageNotePage = z.infer<typeof packageNotePageSchema>
 export const PACKAGE_ATTACHMENT_LIMIT = 50
-export const PACKAGE_ATTACHMENT_FILE_LIMIT = 100
+export const PACKAGE_ATTACHMENT_FILE_LIMIT = 1000
 const LEGACY_PACKAGE_ATTACHMENT_FILE_LIMIT = 50
 export const PACKAGE_ATTACHMENT_CATEGORY_LIMIT = 50
 export const PACKAGE_ATTACHMENT_FOLDER_LEVELS = 4
@@ -200,6 +200,10 @@ export const packageAttachmentIndexSchema = z
 export type PackageAttachmentIndex = z.infer<typeof packageAttachmentIndexSchema>
 export const hasPackageResources = (index: PackageAttachmentIndex): boolean =>
   Boolean(index.resourceReferences?.length || index.files.some((file) => file.resource))
+export const isPackageConnectorArchive = (file: PackageAttachmentIndex['files'][number]): boolean =>
+  file.resource?.kind === 'connector' && /\.zip$/i.test(file.originalName)
+export const hasPackageConnectorArchives = (index: PackageAttachmentIndex): boolean =>
+  index.files.some(isPackageConnectorArchive)
 export const hasNestedPackageAttachmentFolders = (index: PackageAttachmentIndex): boolean =>
   index.categories.some(({ parentId }) => Boolean(parentId))
 export const hasExtendedPackageAttachmentCapacity = (index: PackageAttachmentIndex): boolean =>
@@ -241,6 +245,25 @@ export const packageAttachmentDraftSchema = z.strictObject({
     .optional()
 })
 export type PackageAttachmentDraft = z.infer<typeof packageAttachmentDraftSchema>
+
+export function packageAttachmentFolderContents(
+  draft: Pick<PackageAttachmentDraft, 'categories' | 'files'>,
+  categoryId: string
+): { categoryIds: Set<string>; files: PackageAttachmentDraft['files'] } {
+  const categoryIds = new Set(
+    draft.categories
+      .filter(({ id }) =>
+        packageAttachmentCategoryPath(draft.categories, id).some(
+          (folder) => folder.id === categoryId
+        )
+      )
+      .map(({ id }) => id)
+  )
+  const files = draft.files.filter(
+    (file) => !file.deleted && file.categoryId && categoryIds.has(file.categoryId)
+  )
+  return { categoryIds, files }
+}
 
 export const packageAttachmentDraftFromIndex = (
   index: PackageAttachmentIndex | null | undefined
@@ -416,15 +439,40 @@ export const packageAttachmentReferenceSchema = packageAttachmentProjectSchema.e
   sessionId: packageAttachmentProjectSchema.shape.projectId,
   attachmentId: file.shape.id
 })
+const archiveMemberPathSchema = z.string().min(1).max(8192)
 export const packageAttachmentReadSchema = packageAttachmentReferenceSchema.extend({
   expectedSha256: file.shape.sha256.optional(),
+  memberPath: archiveMemberPathSchema.optional(),
   encoding: z.enum(['utf8', 'base64']).optional(),
   offset: z.number().int().nonnegative().optional(),
   maxBytes: z.number().int().positive().optional()
 })
-export const packageAttachmentDeleteSchema = packageAttachmentReferenceSchema.extend({
+export const packageAttachmentVersionSchema = packageAttachmentReferenceSchema.extend({
   expectedSha256: file.shape.sha256
 })
+export const packageAttachmentDeleteSchema = packageAttachmentVersionSchema
+
+const attachmentPreviewSchema = z.discriminatedUnion('status', [
+  z.strictObject({ status: z.literal('file'), kind: packageResourceKindSchema.optional() }),
+  z.strictObject({ status: z.literal('invalid'), kind: packageResourceKindSchema }),
+  z.strictObject({
+    status: z.literal('archive'),
+    kind: packageResourceKindSchema,
+    reused: z.boolean(),
+    entry: archiveMemberPathSchema,
+    members: z.array(
+      z.strictObject({
+        path: archiveMemberPathSchema,
+        size: z.number().int().nonnegative()
+      })
+    )
+  })
+])
+export type PackageAttachmentPreview = z.infer<typeof attachmentPreviewSchema>
+
+export const isPackageAttachmentZip = (file: { name: string; originalName: string }): boolean =>
+  /\.zip$/i.test(file.originalName) || /\.zip$/i.test(file.name)
+
 export const packageAttachmentPreviewPath = (id: string, sha256: string): string =>
   `${id}:${sha256}`
 export function parsePackageAttachmentPreviewPath(path: string): {
@@ -433,15 +481,48 @@ export function parsePackageAttachmentPreviewPath(path: string): {
 } {
   const [attachmentId, expectedSha256, extra] = path.split(':', 3)
   if (extra !== undefined) throw new Error('Invalid package attachment preview reference.')
-  return packageAttachmentDeleteSchema.pick({ attachmentId: true, expectedSha256: true }).parse({
+  return packageAttachmentVersionSchema.pick({ attachmentId: true, expectedSha256: true }).parse({
     attachmentId,
     expectedSha256
   })
 }
+export const packageAttachmentMemberPreviewPath = (
+  archivePath: string,
+  memberPath: string
+): string => archivePath + '/' + memberPath
+
+export function parsePackageAttachmentContentPath(path: string): {
+  attachmentId: string
+  expectedSha256: string
+  memberPath?: string
+} {
+  const separator = path.indexOf('/')
+  if (separator < 0) return parsePackageAttachmentPreviewPath(path)
+  return {
+    ...parsePackageAttachmentPreviewPath(path.slice(0, separator)),
+    memberPath: archiveMemberPathSchema.parse(path.slice(separator + 1))
+  }
+}
+
 export const packageAttachmentStageSchema = packageAttachmentReferenceSchema.extend({
   targetSessionId: packageAttachmentProjectSchema.shape.projectId
 })
+const packageAttachmentResourceStatusSchema = z.strictObject({
+  kind: packageResourceKindSchema,
+  name: z.string(),
+  sessionTitle: z.string(),
+  items: z
+    .array(
+      z.strictObject({ name: z.string(), status: z.enum(['imported', 'missing', 'different']) })
+    )
+    .min(1)
+})
+export type PackageAttachmentResourceStatus = z.infer<typeof packageAttachmentResourceStatusSchema>
 export const packageAttachmentCommandContracts = {
+  resourceStatus: defineApplicationCommandContract(
+    z.tuple([packageAttachmentVersionSchema]),
+    packageAttachmentResourceStatusSchema.nullable()
+  ),
   list: defineApplicationCommandContract(
     z.tuple([packageAttachmentProjectSchema]),
     z.array(
@@ -451,6 +532,10 @@ export const packageAttachmentCommandContracts = {
         readOnly: z.boolean()
       })
     )
+  ),
+  preparePreview: defineApplicationCommandContract(
+    z.tuple([packageAttachmentVersionSchema]),
+    attachmentPreviewSchema
   ),
   read: defineApplicationCommandContract(
     z.tuple([packageAttachmentReadSchema]),
@@ -476,7 +561,13 @@ export type PackageAttachmentGroup = {
   readOnly: boolean
 }
 export interface PackageAttachmentApi {
+  resourceStatus(
+    request: z.infer<typeof packageAttachmentVersionSchema>
+  ): Promise<PackageAttachmentResourceStatus | null>
   list(request: z.infer<typeof packageAttachmentProjectSchema>): Promise<PackageAttachmentGroup[]>
+  preparePreview(
+    request: z.infer<typeof packageAttachmentVersionSchema>
+  ): Promise<PackageAttachmentPreview>
   read(
     request: z.infer<typeof packageAttachmentReadSchema>
   ): Promise<import('./artifacts').ArtifactPreviewResult>

@@ -58,6 +58,32 @@ it('scores each criterion, returns precise failures, and only reuses the score f
   expect((await scoreFilmScript(newer, score, signal, checkpoint))?.score).toBe(9)
   expect(score).toHaveBeenCalledTimes(2)
 })
+it('reuses an unscored review until its evidence or rules change and retries transport failures', async () => {
+  const entries = new Map<string, string>()
+  const checkpoint = {
+    read: async (key: string) => entries.get(key),
+    save: async (key: string, value: string) => {
+      entries.set(key, value)
+    }
+  }
+  const score = vi
+    .fn()
+    .mockResolvedValueOnce('invalid review')
+    .mockRejectedValueOnce(new Error('Transport unavailable'))
+    .mockResolvedValue(JSON.stringify(passes))
+  const review = (md: string, standard: string): ReturnType<typeof scoreFilmScript> =>
+    scoreFilmScript(spec, score, new AbortController().signal, checkpoint, {
+      messages: [{ i: 0, id: 'result', role: 'assistant', md, artifactIds: [] }],
+      standard
+    })
+  expect(await review('12 mm', 'original')).toBeUndefined()
+  expect(await review('12 mm', 'original')).toBeUndefined()
+  expect(score).toHaveBeenCalledTimes(1)
+  await expect(review('18 mm', 'original')).rejects.toThrow('Transport unavailable')
+  expect((await review('18 mm', 'original'))?.score).toBe(9)
+  expect((await review('18 mm', 'updated'))?.score).toBe(9)
+  expect(score).toHaveBeenCalledTimes(4)
+})
 it('requires an introduction on both tracks even when the model passes all nine criteria', async () => {
   const draft = structuredClone(spec)
   draft.scenes.unshift({
@@ -84,6 +110,8 @@ it('requires an introduction on both tracks even when the model passes all nine 
   expect((await scoreFilmScript(draft, review, signal))?.score).toBe(8)
   draft.scenes[0].lines[0].say = 'How close did it come?'
   expect((await scoreFilmScript(draft, review, signal))?.score).toBe(8)
+  draft.scenes[0].lines[0].say = ''
+  expect(await scoreFilmScript(draft, review, signal)).toMatchObject({ score: 9, findings: [] })
   draft.scenes[0].lines = [
     { caption: 'How close did an Open-Science agent come?' },
     { caption: 'The agent saved its route.' }

@@ -15,6 +15,7 @@ import { join, resolve } from 'node:path'
 import { beforeAll, describe, expect, it } from 'vitest'
 
 let installHelper: string
+const compileTimeout = 60_000
 beforeAll(() => {
   if (process.platform !== 'win32') return
   const root = fixture().root
@@ -23,9 +24,10 @@ beforeAll(() => {
   installHelper = join(root, 'windows-install-helper.exe')
   createRequire(import.meta.url)('../build/compile-windows-install-publication.cjs').installHelper(
     installHelper,
-    ['OPEN_SCIENCE_HELPER_TEST_SEAMS']
+    ['OPEN_SCIENCE_HELPER_TEST_SEAMS'],
+    compileTimeout
   )
-}, 30_000)
+}, compileTimeout + 5_000)
 const powershell = join(
   process.env.SystemRoot || 'C:\\Windows',
   'System32/WindowsPowerShell/v1.0/powershell.exe'

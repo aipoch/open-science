@@ -17,12 +17,14 @@ import {
   PACKAGE_NOTE_INLINE_BYTES,
   type PackageNotePage,
   packageAttachmentDraftNames,
+  packageAttachmentFolderContents,
   packageAttachmentIndexSchema,
   packageAttachmentKey,
   packageResourceKey,
   safePackageAttachmentName,
   type PackageAttachmentDraft,
   type PackageAttachmentIndex,
+  type PackageAttachmentPreview,
   type PackageResource
 } from '../../shared/package-attachment'
 import {
@@ -34,6 +36,7 @@ import { assertPathInsideRoot } from '../uploads/storage-helpers'
 import { pendingPackageAttachment } from '../uploads/package-attachment-pending'
 import { fileChecksum, PACKAGE_MAX_JSON_BYTES } from './archive'
 import { MAX_UPLOAD_FILE_BYTES } from '../../shared/uploads'
+import { PackageAttachmentPreviewCache } from './package-attachment-preview'
 import { fileIdentity } from './materialize'
 import {
   caseAttachmentPreviewMimeType,
@@ -87,6 +90,8 @@ async function writeEditedNote(
   }
 }
 export class PackageAttachmentStore {
+  private readonly previewCache = new PackageAttachmentPreviewCache()
+  private previewClosing = false
   private readonly exports = new Set<string>()
   async lockExport(identity: SessionPackageRequest): Promise<void> {
     const dir = this.directory(identity)
@@ -149,12 +154,14 @@ export class PackageAttachmentStore {
     const keep = new Set([
       'attachment.json',
       '.session-package-owner',
+      ...this.previewCache.keep(dir, index?.files ?? []),
       ...(index?.files.map((f) => packageAttachmentKey(f.name)) ?? [])
     ])
     try {
       for (const name of await readdir(dir))
         if (!keep.has(packageAttachmentKey(name)))
           await rm(join(dir, name), { recursive: true, force: true })
+      this.previewCache.forgetPruned(dir, keep)
       await defaultFileDurability.syncDirectory(dir)
       this.recovered.add(dir)
     } catch (error) {
@@ -177,6 +184,7 @@ export class PackageAttachmentStore {
       if (await optional(assertRegularStoragePath(this.root, key).then(() => true))) {
         await rm(dir, { recursive: true, force: true })
       }
+      this.previewCache.forgetPruned(dir, new Set())
       this.recovered.delete(dir)
       this.exports.delete(dir)
     })
@@ -237,12 +245,36 @@ export class PackageAttachmentStore {
     })
   }
 
-  openPreview(
+  preparePreview(
     identity: SessionPackageRequest,
     id: string,
     expectedSha256: string
+  ): Promise<PackageAttachmentPreview> {
+    return this.withFile(identity, id, expectedSha256, (file, path) => {
+      if (this.previewClosing) throw new Error('Package attachment preview is closed.')
+      return this.previewCache.prepare(file, path)
+    })
+  }
+
+  async closePreviews(): Promise<void> {
+    this.previewClosing = true
+    await Promise.allSettled(this.writes.values())
+    await this.previewCache.close()
+  }
+
+  openPreview(
+    identity: SessionPackageRequest,
+    id: string,
+    expectedSha256: string,
+    memberPath?: string
   ): Promise<ManagedPreviewTrustedLease> {
-    return this.withFile(identity, id, expectedSha256, async (file, path) => {
+    return this.withFile(identity, id, expectedSha256, async (attachment, attachmentPath) => {
+      const member =
+        memberPath === undefined
+          ? undefined
+          : await this.previewCache.member(attachment, this.directory(identity), memberPath)
+      const file = member ?? attachment
+      const path = member?.diskPath ?? attachmentPath
       const input = await open(
         path,
         constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0) | (constants.O_NONBLOCK ?? 0)
@@ -275,7 +307,7 @@ export class PackageAttachmentStore {
           snapshot,
           versionToken: Number(snapshot.mtimeNs / 1_000_000n),
           checksum: file.sha256,
-          mimeType: caseAttachmentPreviewMimeType(file.mimeType),
+          mimeType: member ? undefined : caseAttachmentPreviewMimeType(attachment.mimeType),
           read,
           readRange: async (begin, end) => {
             const buffer = Buffer.alloc(end - begin)
@@ -290,6 +322,16 @@ export class PackageAttachmentStore {
         throw error
       }
     })
+  }
+  private async publishRemoval(
+    identity: SessionPackageRequest,
+    dir: string,
+    next: PackageAttachmentIndex
+  ): Promise<PackageAttachmentIndex> {
+    await writeDurableJsonFile(join(dir, 'attachment.json'), JSON.stringify(next))
+    this.recovered.delete(dir)
+    await this.pruneUnindexed(identity, dir, next)
+    return next
   }
   async remove(
     identity: SessionPackageRequest,
@@ -313,10 +355,45 @@ export class PackageAttachmentStore {
         revision: index.revision + 1,
         files: index.files.filter((file) => file.id !== id)
       }
-      await writeDurableJsonFile(join(dir, 'attachment.json'), JSON.stringify(next))
-      this.recovered.delete(dir)
-      await this.pruneUnindexed(identity, dir, next)
-      return next
+      return this.publishRemoval(identity, dir, next)
+    })
+  }
+  async removeFolder(
+    identity: SessionPackageRequest,
+    { categoryId, attachmentIds }: { categoryId: string; attachmentIds: ReadonlySet<string> },
+    expectedRevision: number
+  ): Promise<PackageAttachmentIndex | null> {
+    const dir = this.directory(identity)
+    return this.serial(dir, async () => {
+      if (this.exports.has(dir))
+        throw new Error('This session is being exported. Try again when it finishes.')
+      const index = await this.readCurrentIndex(identity, dir)
+      if ((index?.revision ?? 0) !== expectedRevision)
+        throw new Error('Package attachments changed. Review the updated selection.')
+      for (const id of attachmentIds) {
+        const file = index?.files.find((row) => row.id === id)
+        if (!file || file.resource || file.name === PACKAGE_NOTE_FILENAME)
+          throw new Error('Package attachment selection is unavailable.')
+      }
+      // Draft-only folders do not create or advance a stored index.
+      if (!index) return null
+      // Empty descendants may already have been removed in the draft.
+      const { categoryIds } = packageAttachmentFolderContents(index, categoryId)
+      if (!attachmentIds.size && !categoryIds.size) return index
+      const next = packageAttachmentIndexSchema.parse({
+        ...index,
+        revision: index.revision + 1,
+        categories: index.categories.filter((c) => !categoryIds.has(c.id)),
+        files: index.files
+          .filter((file) => !attachmentIds.has(file.id))
+          .map((file) =>
+            // A file moved out in the draft survives even if the export is cancelled.
+            file.categoryId && categoryIds.has(file.categoryId)
+              ? { ...file, categoryId: null }
+              : file
+          )
+      })
+      return this.publishRemoval(identity, dir, next)
     })
   }
   async selection(
@@ -521,7 +598,7 @@ export class PackageAttachmentStore {
             size: bytes.byteLength,
             sha256: createHash('sha256').update(bytes).digest('hex'),
             mimeType:
-              resource.kind === 'connector'
+              resource.kind === 'connector' && !/\.zip$/i.test(originalName)
                 ? 'application/json'
                 : /\.(md|markdown)$/i.test(originalName)
                   ? 'text/markdown'

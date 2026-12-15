@@ -1368,7 +1368,7 @@ for (const savePhase of ['preflight', 'final'] as const)
     }
   })
 
-test('manual retry repairs a verified App service with an unusable desktop socket', async () => {
+test('manual reconnect repairs a verified App service with an unusable desktop socket', async () => {
   test.skip(process.platform === 'win32', 'This controlled residual uses a POSIX socket path.')
   test.setTimeout(90_000)
   const f = await launchFixture()
@@ -1415,10 +1415,16 @@ test('manual retry repairs a verified App service with an unusable desktop socke
     await unlink(owner.desktop.path)
     await f.app.evaluate(disconnectFixtureServiceConnection)
     const recovery = f.page.getByTestId('local-service-recovery')
-    await expect(recovery.getByRole('button', { name: 'Retry', exact: true })).toBeVisible({
+    await expect(
+      recovery.getByRole('button', { name: 'Quit and reopen', exact: true })
+    ).toBeVisible({
       timeout: 18_000
     })
-    await recovery.getByRole('button', { name: 'Retry', exact: true }).click()
+    expect((await f.page.evaluate(() => window.api.desktopRuntime!.getState())).reason).toBe(
+      'recovery-timeout'
+    )
+    // Exercise the repair command directly. Terminal recovery offers a full restart in the UI.
+    await f.page.evaluate(() => window.api.desktopRuntime!.reconnect())
     await expect
       .poll(() => f.page.evaluate(() => window.api.desktopRuntime!.getState()), { timeout: 35_000 })
       .toMatchObject({ phase: 'connected' })
@@ -1640,10 +1646,13 @@ test('restarts after proven service exit and stops automatic recovery on the thi
           .poll(() => f.page.evaluate(() => window.api.desktopRuntime!.getState()), {
             timeout: 20000
           })
-          .toMatchObject({ phase: 'unavailable' })
+          .toMatchObject({ phase: 'unavailable', reason: 'crash-limit' })
         await new Promise((resolveWait) => setTimeout(resolveWait, 1500))
         expect(await captureFixtureService(f.roots.storageRoot)).toBeUndefined()
-        await f.page.getByRole('button', { name: 'Retry', exact: true }).click()
+        await expect(
+          f.page.getByRole('button', { name: 'Quit and reopen', exact: true })
+        ).toBeVisible()
+        await f.page.evaluate(() => window.api.desktopRuntime!.reconnect())
         await expect
           .poll(() => f.page.evaluate(() => window.api.desktopRuntime!.getState()))
           .toMatchObject({ phase: 'connected' })

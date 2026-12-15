@@ -602,7 +602,7 @@ const composeAcpRuntimeBaseOwners = (options: AcpRuntimeOptions) => {
     sessionInteractions,
     sessionCapabilities,
     generationActivity,
-    notifyGenerationActivityChanged: generationActivityChanged,
+    notifyGenerationActivityChanged: () => generationActivity.activityChanged(),
     connectionTransitions,
     bindGenerationConnectionEffects,
     turnSkills,

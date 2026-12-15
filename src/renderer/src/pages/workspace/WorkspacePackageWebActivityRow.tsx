@@ -83,6 +83,14 @@ export const WorkspacePackageWebActivityRow = ({
         evidence.resultKind === 'restricted_grounded_result') ? (
         <p className="text-text-100">{t('Result unavailable')}</p>
       ) : null}
+      {!stopped && evidence.synthesis?.text ? (
+        <section className="space-y-1">
+          <h3 className="font-medium">{t('Model-generated response')}</h3>
+          <p className="whitespace-pre-wrap [overflow-wrap:anywhere]">
+            {text(evidence.synthesis.text)}
+          </p>
+        </section>
+      ) : null}
       {!stopped &&
         evidence.sources
           .filter(({ title, url, snippet }) => title || url || snippet)

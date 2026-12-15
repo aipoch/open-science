@@ -20,6 +20,7 @@ type DurableJsonFileStat = {
 
 type DurableJsonReadOptions = {
   maxBytes?: number
+  preserveInvalidJson?: boolean
 }
 
 type DurableJsonWriteOptions = {
@@ -190,6 +191,7 @@ const recognizeTemporarySuffix = (
   name: string
 ): RecognizedTemporarySuffix | undefined => {
   const prefix = `${basename(filePath)}.`
+  if (!name.startsWith(prefix) || !name.endsWith('.tmp')) return undefined
   const suffix = name.slice(prefix.length, -'.tmp'.length)
   const currentMatch =
     /^(\d+)-[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/iu.exec(suffix)
@@ -213,14 +215,18 @@ const isProcessAlive = (pid: number): boolean => {
     process.kill(pid, 0)
     return true
   } catch (error) {
-    return typeof error === 'object' && error !== null && 'code' in error && error.code === 'EPERM'
+    // A failed probe only confirms the writer exited when the operating system reports no PID.
+    return !(
+      typeof error === 'object' &&
+      error !== null &&
+      'code' in error &&
+      error.code === 'ESRCH'
+    )
   }
 }
 
 // Read-only observers can ignore an unpublished write regardless of its creator's liveness.
 export const isDurableJsonTemporaryFileName = (filePath: string, name: string): boolean =>
-  name.startsWith(basename(filePath) + '.') &&
-  name.endsWith('.tmp') &&
   recognizeTemporarySuffix(filePath, name) !== undefined
 
 export const isRecoverableDurableJsonTemporaryFile = (filePath: string, name: string): boolean => {
@@ -233,7 +239,6 @@ const listTemporaryCandidates = async (
   dependencies: DurableJsonFileDependencies
 ): Promise<TemporaryCandidate[]> => {
   const directory = dirname(filePath)
-  const prefix = `${basename(filePath)}.`
   let entries: DurableJsonDirectoryEntry[]
   try {
     entries = await dependencies.readDirectoryEntries(directory)
@@ -244,12 +249,9 @@ const listTemporaryCandidates = async (
 
   const candidates = await Promise.all(
     entries
-      .filter((entry) => {
-        if (!entry.isFile() || !entry.name.startsWith(prefix) || !entry.name.endsWith('.tmp')) {
-          return false
-        }
-        return isRecoverableDurableJsonTemporaryFile(filePath, entry.name)
-      })
+      .filter(
+        (entry) => entry.isFile() && isRecoverableDurableJsonTemporaryFile(filePath, entry.name)
+      )
       .map(async (entry) => {
         const path = join(directory, entry.name)
         return { name: entry.name, path, mtimeMs: (await dependencies.stat(path)).mtimeMs }
@@ -271,19 +273,30 @@ const cleanupTemporaryCandidates = async (
   )
 }
 
-const assertNoRecoveryBarrier = async <Value>(
+const findRemovableTemporaryCandidates = async <Value>(
   candidates: readonly TemporaryCandidate[],
   decode: (contents: string) => Value,
-  dependencies: DurableJsonFileDependencies,
-  readContents: (path: string) => Promise<string> = dependencies.readFile
-): Promise<void> => {
+  readContents: (path: string) => Promise<string>,
+  preserveInvalidJson: boolean
+): Promise<TemporaryCandidate[]> => {
+  const removable: TemporaryCandidate[] = []
   for (const candidate of candidates) {
+    let contents: string
     try {
-      decode(await readContents(candidate.path))
+      contents = await readContents(candidate.path)
+    } catch (error) {
+      if (isMissingFileError(error)) continue
+      throw error
+    }
+    try {
+      decode(contents)
     } catch (error) {
       if (error instanceof DurableJsonRecoveryBarrierError) throw error
+      if (preserveInvalidJson && error instanceof SyntaxError) continue
     }
+    removable.push(candidate)
   }
+  return removable
 }
 
 export const readDurableJsonFile = async <Value>(
@@ -310,7 +323,12 @@ export const readDurableJsonFile = async <Value>(
     } catch (error) {
       if (!isMissingFileError(error)) throw error
       const candidates = await listTemporaryCandidates(filePath, dependencies)
-      await assertNoRecoveryBarrier(candidates, decode, dependencies, readContents)
+      const removable = await findRemovableTemporaryCandidates(
+        candidates,
+        decode,
+        readContents,
+        options.preserveInvalidJson ?? false
+      )
       for (const candidate of candidates) {
         let candidateContents: string
         try {
@@ -334,7 +352,7 @@ export const readDurableJsonFile = async <Value>(
           dependencies.wait
         )
         await dependencies.syncDirectory(dirname(filePath))
-        await cleanupTemporaryCandidates(candidates, dependencies)
+        await cleanupTemporaryCandidates(removable, dependencies)
         return { status: 'found', value }
       }
       return { status: 'missing' }
@@ -342,8 +360,13 @@ export const readDurableJsonFile = async <Value>(
 
     const value = decode(primaryContents)
     const candidates = await listTemporaryCandidates(filePath, dependencies)
-    await assertNoRecoveryBarrier(candidates, decode, dependencies, readContents)
-    await cleanupTemporaryCandidates(candidates, dependencies)
+    const removable = await findRemovableTemporaryCandidates(
+      candidates,
+      decode,
+      readContents,
+      options.preserveInvalidJson ?? false
+    )
+    await cleanupTemporaryCandidates(removable, dependencies)
     return { status: 'found', value }
   })
 }

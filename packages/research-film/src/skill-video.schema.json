@@ -87,8 +87,7 @@
           },
           "msg": {
             "type": "integer",
-            "minimum": 0,
-            "description": "session message the background scrolls to"
+            "description": "exact zero-based message index from the frozen session"
           },
           "highlight": {
             "type": "string",
@@ -132,6 +131,11 @@
                   "type": "string",
                   "maxLength": 5000,
                   "description": "on-screen words, shown in single-row phrases; newly authored lines use up to 220 characters"
+                },
+                "captionZh": {
+                  "type": "string",
+                  "maxLength": 64,
+                  "description": "optional Chinese source caption shown above the English caption"
                 },
                 "say": {
                   "type": "string",

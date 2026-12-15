@@ -25,7 +25,8 @@ export class ResearchVideoPlaybackClock {
   async play(): Promise<void> {
     if (this.disposed) throw new Error('Player is disposed')
     this.wantsPlayback = true
-    if (this.media.ended || this.time >= this.duration) this.seek(0)
+    // Chromium can truncate the last frame's media timestamp to whole microseconds.
+    if (this.media.ended || this.duration - this.time <= 1 / 30 + 1e-6) this.seek(0)
     await this.media.play()
     if (this.disposed || !this.wantsPlayback) this.media.pause()
   }

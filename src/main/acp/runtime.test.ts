@@ -29258,6 +29258,161 @@ describe('ACP runtime skill force-load + nudge', () => {
     }
   )
 
+  it.each(['active Reviewer', 'starting Reviewer', 'cancelled send', 'sibling prompt'] as const)(
+    'coordinates an OpenCode bound Skill reload with a %s',
+    async (scenario) => {
+      const reviewerReady = createDeferred()
+      const allowReviewerStartup = createDeferred()
+      const finishReview = createDeferred()
+      const siblingStarted = createDeferred()
+      const finishSibling = createDeferred()
+      const mainSkillCheck = createDeferred()
+      const processes: FakeAgentProcess[] = []
+      const agents: Array<ReturnType<typeof startFakeAgent>> = []
+      const runtime = new AcpRuntime({
+        appVersion: '0.1.0',
+        defaultCwd: '/workspace',
+        resolveBackend: ({ skillWhitelist }) => ({
+          framework: {
+            ...opencodeFramework,
+            spawn: () => {
+              const process = new FakeAgentProcess()
+              processes.push(process)
+              agents.push(
+                startFakeAgent(process, ['reviewer'], {
+                  onNewSession: async () => {
+                    if (scenario !== 'starting Reviewer') return
+                    reviewerReady.resolve()
+                    await allowReviewerStartup.promise
+                  },
+                  onPrompt: async ({ text }) => {
+                    if (text === 'check the prior answer') {
+                      reviewerReady.resolve()
+                      await finishReview.promise
+                    }
+                    if (text.includes('question in another Session')) {
+                      siblingStarted.resolve()
+                      await finishSibling.promise
+                    }
+                  }
+                })
+              )
+              return asAgentProcess(process)
+            }
+          },
+          executablePath: '/bin/agent',
+          env: {},
+          sessionOptions: {
+            [OPEN_SCIENCE_SKILL_RUNTIME_SESSION_OPTION]: {
+              nativeAllowedNames: skillWhitelist ?? ['unrelated-skill']
+            }
+          }
+        }),
+        resolveSpecialistIdentity: resolveForceLoadSpecialistIdentity,
+        resolveSpecialistSkills: resolveForceLoadSpecialistSkills,
+        skills: {
+          needForceLoad: async () => {
+            mainSkillCheck.resolve()
+            return []
+          },
+          namesForIds: async (ids) => ids
+        }
+      })
+      const review = runtime.withActivity({}, async (activity) => {
+        const { session } = await activity.buildReviewerSession({
+          cwd: '/workspace',
+          mcpServers: [
+            {
+              type: 'http',
+              name: 'open-science-reviewer',
+              url: 'http://127.0.0.1:1/mcp',
+              headers: []
+            }
+          ]
+        })
+        try {
+          return await session.prompt([{ type: 'text', text: 'check the prior answer' }])
+        } finally {
+          activity.disposeReviewerSession(session)
+        }
+      })
+      void review.catch(() => {})
+      let prompt: Promise<PromptResponse> | undefined
+      let sibling: Promise<PromptResponse> | undefined
+      try {
+        await reviewerReady.promise
+        const session = await runtime.resumeSession({
+          sessionId: 'main',
+          cwd: '/workspace',
+          previousFrameworkId: 'opencode',
+          specialistId: 'force-load-specialist'
+        })
+        prompt = runtime.sendPrompt({ sessionId: session.sessionId, text: 'follow-up question' })
+        void prompt.catch(() => {})
+        await mainSkillCheck.promise
+        await new Promise<void>((resolve) => setImmediate(resolve))
+        expect(processes[0].killed).toBe(false)
+
+        if (scenario === 'cancelled send') {
+          await runtime.cancelPrompt({ sessionId: session.sessionId, userInitiated: true })
+          await expect(prompt).resolves.toMatchObject({ stopReason: 'cancelled' })
+        }
+        if (scenario === 'sibling prompt') {
+          const other = await runtime.resumeSession({
+            sessionId: 'other',
+            cwd: '/workspace',
+            previousFrameworkId: 'opencode'
+          })
+          sibling = runtime.sendPrompt({
+            sessionId: other.sessionId,
+            text: 'question in another Session'
+          })
+          await Promise.race([
+            siblingStarted.promise,
+            sibling.then(() => {
+              throw new Error('The sibling prompt completed without reaching the test gate')
+            })
+          ])
+        }
+        allowReviewerStartup.resolve()
+        finishReview.resolve()
+        await expect(review).resolves.toMatchObject({ stopReason: 'end_turn' })
+        if (scenario === 'cancelled send') {
+          expect(processes[0].killed).toBe(false)
+          expect(agents).toHaveLength(1)
+          expect(agents[0].prompts).toEqual([
+            { sessionId: 'reviewer', text: 'check the prior answer' }
+          ])
+          return
+        }
+        if (sibling) {
+          await new Promise<void>((resolve) => setImmediate(resolve))
+          expect(processes[0].killed).toBe(false)
+          finishSibling.resolve()
+          await expect(sibling).resolves.toMatchObject({ stopReason: 'end_turn' })
+        }
+        await expect(prompt).resolves.toMatchObject({ stopReason: 'end_turn' })
+        expect(processes[0].killed).toBe(true)
+        expect(agents).toHaveLength(2)
+        expect(agents[0].prompts[0]).toEqual({
+          sessionId: 'reviewer',
+          text: 'check the prior answer'
+        })
+        expect(agents[1].resumedSessions).toEqual([expect.objectContaining({ sessionId: 'main' })])
+        expect(agents[1].prompts).toEqual([
+          { sessionId: 'main', text: expect.stringContaining('follow-up question') }
+        ])
+      } finally {
+        allowReviewerStartup.resolve()
+        finishReview.resolve()
+        finishSibling.resolve()
+        await runtime.disconnect()
+        await Promise.allSettled([review, prompt, sibling])
+      }
+    },
+    2_000
+  )
+
   it('continues disabled owned Skill prompts inside a reviewer activity lease', async () => {
     const spawner = createFreshAgentSpawner()
     const runtime = new AcpRuntime({

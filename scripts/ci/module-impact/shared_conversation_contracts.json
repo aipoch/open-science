@@ -67,7 +67,9 @@
     "src/shared/use-cases.test.ts",
     "src/shared/session-history.ts",
     "src/shared/session-persistence/metadata-commands.test.ts",
-    "src/shared/session-package-web.ts"
+    "src/shared/session-package-web.ts",
+    "src/shared/package-resource-folder.ts",
+    "src/shared/package-resource-folder.test.ts"
   ],
   "interfacePaths": [
     "src/shared/package-attachment.ts",
@@ -198,7 +200,8 @@
     "src/shared/team-cases.ts",
     "src/shared/use-cases.ts",
     "src/shared/session-history.ts",
-    "src/shared/session-package-web.ts"
+    "src/shared/session-package-web.ts",
+    "src/shared/package-resource-folder.ts"
   ],
   "consumerModules": [
     "shared_application_contracts",
@@ -224,7 +227,8 @@
       "src/shared/session-persistence/turn-outcome-codec.test.ts",
       "src/shared/session-persistence/prompt-preparation.test.ts",
       "src/shared/use-cases.test.ts",
-      "src/shared/session-persistence/metadata-commands.test.ts"
+      "src/shared/session-persistence/metadata-commands.test.ts",
+      "src/shared/package-resource-folder.test.ts"
     ],
     "contract": ["src/shared/session-persistence.architecture.test.ts"],
     "consumer": [

@@ -48,6 +48,7 @@ const sessionResponse = {
 
 const createDependencies = (): AcpApplicationCommandDependencies => ({
   runtime: {
+    setForegroundSessions: vi.fn(),
     getSnapshot: vi.fn(() => snapshot),
     getState: vi.fn(() => ({ ...commandResponse.result, revision: commandResponse.revision })),
     connect: vi.fn(async () => snapshot),
@@ -105,6 +106,29 @@ const invocation = <Args extends readonly unknown[]>(
 }
 
 describe('ACP application commands', () => {
+  it('binds foreground selection to the desktop caller and rejects invalid or remote reports', async () => {
+    const dependencies = createDependencies()
+    const router = createApplicationCommandRouter()
+    registerAcpCommands(router.registrar, dependencies)
+    const command = acpCommands.setForegroundSessions
+    const request = invocation<readonly [string[]]>([['a', 'b']])
+    await router.dispatcher.invoke(command, request)
+    expect(dependencies.runtime.setForegroundSessions).toHaveBeenCalledWith(
+      request.callerLease.signal,
+      ['a', 'b']
+    )
+    await expect(router.dispatcher.invoke(command, invocation([['a', 'b', 'c']]))).rejects.toThrow(
+      'Invalid arguments'
+    )
+    await expect(
+      router.dispatcher.invoke(command, invocation([['']], createElectronCallerContext(7)))
+    ).rejects.toThrow('Invalid arguments')
+    await expect(
+      router.dispatcher.invoke(command, invocation([['a']], createWebCallerContext('web')))
+    ).rejects.toThrow('desktop')
+    expect(dependencies.runtime.setForegroundSessions).toHaveBeenCalledOnce()
+  })
+
   it('routes delegated question responses to the delegated owner without calling Main elicitation', async () => {
     const dependencies = createDependencies()
     const respondDelegatedQuestion = vi.fn(async () => undefined)
@@ -156,6 +180,7 @@ describe('ACP application commands', () => {
       'acp:revoke-permission-grant',
       'acp:save-as-skill',
       'acp:send-prompt',
+      'acp:set-foreground-sessions',
       'acp:set-permission-profile',
       'acp:steer-follow-up'
     ])

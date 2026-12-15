@@ -114,3 +114,66 @@ describe('research video timeline', () => {
     )
   })
 })
+
+it('fits panel windows and ordered reveals after measured narration gets shorter', () => {
+  const spec: VideoSpec = {
+    scenes: [
+      {
+        id: 'result',
+        msg: 0,
+        lines: [{ caption: 'Short.' }],
+        panels: [
+          {
+            type: 'stats',
+            at: 'end+2',
+            until: '0-1',
+            items: [
+              { value: '4', at: 'end+1' },
+              { value: '11', at: '0-2' }
+            ]
+          }
+        ]
+      },
+      { id: 'close', msg: 0, lines: [{ caption: 'Done.' }], panels: [] }
+    ]
+  }
+  const timeline = buildVideoTimeline(spec, {
+    result_0: { duration: 0.3, words: [[0, 0.3]] },
+    close_0: { duration: 0.3, words: [[0, 0.3]] }
+  })
+  const scene = timeline.scenes[0]
+  const [panel] = scene.panels
+  expect(panel.t_in).toBeCloseTo(scene.dur - 0.6)
+  expect(panel.t_out).toBeCloseTo(panel.t_in + 0.55)
+  expect(panel.items?.map((item) => item.value)).toEqual(['4', '11'])
+  expect(panel.items?.map((item) => item.t_in)).toEqual([0.95, 0.95])
+})
+it('keeps an optional Chinese caption synchronized to the English audio timeline', () => {
+  const timeline = buildVideoTimeline(
+    {
+      scenes: [
+        {
+          id: 's',
+          msg: 0,
+          lines: [{ caption: 'The result is uncertain.', captionZh: '结果仍然不确定。' }],
+          panels: []
+        }
+      ]
+    },
+    {
+      s_0: {
+        duration: 1,
+        words: [
+          [0, 0.25],
+          [0.25, 0.5],
+          [0.5, 0.75],
+          [0.75, 1]
+        ]
+      }
+    }
+  )
+  expect(timeline.captions['16x9'][0]?.captionZh).toBe('结果仍然不确定。')
+  expect(timeline.captions['9x16'].every((phrase) => phrase.captionZh === '结果仍然不确定。')).toBe(
+    true
+  )
+})

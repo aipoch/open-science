@@ -4,12 +4,12 @@
     {
       "path": "generic.js",
       "sourceSha256": "4c2c16c171f0135b2202f71036c419a5b08ed12ec71f061a38e0228129fd13af",
-      "bundledSha256": "1500ae983ebe5027c0495186fc536b07af4bbd47af1455dbe04a330f6608fcd7"
+      "bundledSha256": "22b96beeb8bd5e76ee6e5e9f10def022f42f242d26bdeaaca63b97e7a04f4f26"
     },
     {
       "path": "generic.css",
       "sourceSha256": "77a1106e12b157b742d1f76d63ff3aa495f57dce08baae749773d3cccef76983",
-      "bundledSha256": "c85bcf3fef5accc0f732a1e22adec8249a0be7c42c531ad7e21c60732350324d"
+      "bundledSha256": "731891af4cdb83b68271919f0da2402dd0a5df7b6de98458e1b69048432faa67"
     },
     {
       "path": "opening-layout.css",

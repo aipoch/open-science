@@ -2,6 +2,7 @@ import { createSessionEventHydrator } from '../../shared/session-event-hydrator'
 import { createRuntimePayloadClient } from '../../shared/runtime-payload-client'
 import {
   RUNTIME_PAYLOAD_CAPABILITY,
+  RUNTIME_PAYLOAD_CHANNELS,
   type RuntimePayloadOptions
 } from '../../shared/runtime-payload-transfer'
 import {
@@ -325,7 +326,10 @@ const invokeRaw = async (
           request,
           channel === 'uploads:append-transfer' ||
             channel === 'uploads:transfer-status' ||
-            (payloadOptions !== undefined && payloadOptions.transfer?.kind !== 'release')
+            (payloadOptions !== undefined &&
+              (payloadOptions.transfer
+                ? payloadOptions.transfer.kind !== 'release'
+                : RUNTIME_PAYLOAD_CHANNELS.has(channel)))
             ? connectionSignal
             : undefined
         )

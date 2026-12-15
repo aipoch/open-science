@@ -1,0 +1,60 @@
+/* The popover is portaled. Extend one shadow around its anchor and details together. */
+.package-resource-status-details::before {
+  content: '';
+  position: absolute;
+  inset: calc(-1 * var(--radix-popover-trigger-height)) 0 0;
+  border-radius: var(--radius-md);
+  box-shadow: var(--shadow-menu-value);
+  pointer-events: none;
+}
+
+.package-resource-status-details[data-state='closed'] {
+  pointer-events: none;
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .package-resource-status-header {
+    transition: border-radius 100ms ease-out;
+  }
+
+  .package-resource-status-details {
+    animation: package-resource-details-open 120ms ease-out both;
+  }
+
+  .package-resource-status-details[data-state='closed'] {
+    animation: package-resource-details-close 100ms ease-in both;
+  }
+
+  .package-resource-status-details::before {
+    transition: opacity 120ms ease-out;
+  }
+
+  @starting-style {
+    .package-resource-status-details::before {
+      opacity: 0;
+    }
+  }
+
+  .package-resource-status-details[data-state='closed']::before {
+    opacity: 0;
+    transition-duration: 100ms;
+  }
+}
+
+@keyframes package-resource-details-open {
+  from {
+    grid-template-rows: 0fr;
+  }
+  to {
+    grid-template-rows: 1fr;
+  }
+}
+
+@keyframes package-resource-details-close {
+  from {
+    grid-template-rows: 1fr;
+  }
+  to {
+    grid-template-rows: 0fr;
+  }
+}

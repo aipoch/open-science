@@ -79,6 +79,7 @@ import {
   normalizePackageAttachmentCategoryName,
   packageAttachmentCategoryPath,
   packageAttachmentDraftFromIndex,
+  packageAttachmentFolderContents,
   packageAttachmentDraftNames,
   packageAttachmentKey,
   packageNoteFileDestination,
@@ -96,6 +97,10 @@ import {
   packageResourceInputLimit
 } from '../../../shared/package-resource-input'
 import {
+  packPackageResourceFolder,
+  PackageResourceFolderError
+} from '../../../shared/package-resource-folder'
+import {
   packageResourceCommandProblem,
   packageResourceUploadError,
   type ResourceUploadErrorCode
@@ -104,6 +109,13 @@ import { formatPackageBytes, type PackageSelectionSummary } from '../../../share
 import type { UploadedAttachment } from '../../../shared/uploads'
 
 type Selection = NonNullable<PackageSelectionSummary['packageAttachments']>
+type FolderReview = {
+  id: string
+  name: string
+  draft: PackageAttachmentDraft
+  folders: number
+  files: number
+}
 type Row = PackageAttachmentDraft['files'][number]
 type Intake = PackageAttachmentFileInput & { replaceNote?: boolean }
 type AttachmentTab = 'files' | PackageResourceKind
@@ -111,7 +123,7 @@ type UploadNotice = {
   tab: AttachmentTab
   message: string
   details?: string
-  warning?: true
+  level?: 'error' | 'warning' | 'success'
   dismissed?: boolean
 }
 export type PackageAttachmentSize = { operationId: string; bytes: number }
@@ -169,52 +181,68 @@ function AttachmentDeleteButton({
   prompt,
   confirmLabel,
   disabled,
-  blockedReason,
+  folder,
   onConfirm
 }: {
   label: string
   prompt: string
   confirmLabel: string
   disabled: boolean
-  blockedReason?: string
-  onConfirm: () => void
+  folder?: Pick<FolderReview, 'id' | 'name' | 'draft'>
+  onConfirm: (review?: FolderReview) => void
 }): React.JSX.Element {
   const { t } = useTranslation()
+  const [review, setReview] = useState<FolderReview>()
+  const title = review ? t('Delete folder “{{name}}”?', { name: review.name }) : prompt
+  const button = (
+    <Button
+      type="button"
+      variant="ghost"
+      size="icon-sm"
+      aria-label={label}
+      disabled={disabled}
+      className="rounded-md border-0 text-muted-foreground hover:bg-foreground/8 hover:text-destructive dark:hover:bg-foreground/12"
+    >
+      <Trash2 className="size-3.5" aria-hidden="true" />
+    </Button>
+  )
+  const trigger = (
+    <TooltipProvider>
+      <Tooltip>
+        <TooltipTrigger
+          asChild
+          onFocus={(event) => {
+            if (!event.currentTarget.matches(':focus-visible')) event.preventDefault()
+          }}
+        >
+          <PopoverTrigger asChild>{button}</PopoverTrigger>
+        </TooltipTrigger>
+        <TooltipContent>{label}</TooltipContent>
+      </Tooltip>
+    </TooltipProvider>
+  )
   return (
-    <Popover>
-      <TooltipProvider>
-        <Tooltip>
-          <TooltipTrigger
-            asChild
-            onFocus={(event) => {
-              if (!event.currentTarget.matches(':focus-visible')) event.preventDefault()
-            }}
-          >
-            <PopoverTrigger asChild>
-              <Button
-                type="button"
-                variant="ghost"
-                size="icon-sm"
-                aria-label={label}
-                aria-disabled={blockedReason ? true : undefined}
-                disabled={disabled}
-                className="rounded-md border-0 text-muted-foreground hover:bg-foreground/8 hover:text-destructive aria-disabled:cursor-not-allowed aria-disabled:opacity-50 aria-disabled:hover:bg-transparent aria-disabled:hover:text-muted-foreground dark:hover:bg-foreground/12 dark:aria-disabled:hover:bg-transparent"
-                onClick={(event) => {
-                  if (blockedReason) event.preventDefault()
-                }}
-              >
-                <Trash2 className="size-3.5" aria-hidden="true" />
-              </Button>
-            </PopoverTrigger>
-          </TooltipTrigger>
-          <TooltipContent>{blockedReason ?? label}</TooltipContent>
-        </Tooltip>
-      </TooltipProvider>
+    <Popover
+      onOpenChange={(open) => {
+        if (!open || !folder) {
+          setReview(undefined)
+          return
+        }
+        // Keep the counts and deletion request tied to the same reviewed draft.
+        const contents = packageAttachmentFolderContents(folder.draft, folder.id)
+        setReview({
+          ...folder,
+          folders: contents.categoryIds.size - 1,
+          files: contents.files.length
+        })
+      }}
+    >
+      {trigger}
       <PopoverPanel
-        aria-label={prompt}
+        aria-label={title}
         align="end"
         arrow={false}
-        className="w-64"
+        className={review ? undefined : 'w-64'}
         bodyClassName="p-3"
         footer={
           <>
@@ -228,16 +256,31 @@ function AttachmentDeleteButton({
                 type="button"
                 size="xs"
                 variant="destructive"
-                disabled={disabled || Boolean(blockedReason)}
-                onClick={onConfirm}
+                disabled={disabled}
+                onClick={() => onConfirm(review)}
               >
-                {confirmLabel}
+                {review ? t('Confirm deletion') : confirmLabel}
               </Button>
             </PopoverClose>
           </>
         }
       >
-        <p className="break-words text-sm font-medium">{prompt}</p>
+        <p className="break-words text-sm font-medium">{title}</p>
+        {review && (
+          <div className="mt-2 space-y-1.5 leading-relaxed">
+            <p>
+              {t('Subfolders: {{folders}} · Files: {{files}}', {
+                folders: review.folders,
+                files: review.files
+              })}
+            </p>
+            <p className="text-muted-foreground">
+              {t(
+                'This will permanently delete the folder and its contents from this Session. This cannot be undone. Original files on your computer will not be affected.'
+              )}
+            </p>
+          </div>
+        )}
       </PopoverPanel>
     </Popover>
   )
@@ -444,7 +487,7 @@ export function PackageAttachmentSelection({
   const [loadedPage, setPage] = useState<{ pendingId?: string; page: PackageNotePage }>()
   const [category, setCategory] = useState('')
   const [preview, setPreview] = useState(false)
-  const [tab, setTab] = useState('files')
+  const [tab, setTab] = useState<AttachmentTab>('files')
   const [reveal, setReveal] = useState<{ destination?: string; categoryId?: string | null }>()
   const tabListRef = useRef<HTMLDivElement>(null)
   const categoryEditorTrigger = useRef<HTMLButtonElement>(null)
@@ -452,7 +495,14 @@ export function PackageAttachmentSelection({
   useLayoutEffect(() => {
     if (categoryEditor && tab === 'files') newCategoryInput.current?.focus()
   }, [categoryEditor, tab])
-  const [uploadNotice, setUploadNotice] = useState<UploadNotice>()
+  const [uploadNotices, setUploadNotices] = useState<Partial<Record<AttachmentTab, UploadNotice>>>(
+    {}
+  )
+  const setUploadNotice = (notice: UploadNotice): void =>
+    setUploadNotices((current) => ({ ...current, [notice.tab]: notice }))
+  const packedFolder = useRef<
+    { kind: PackageResourceKind; pendingId: string; fileName: string } | undefined
+  >(undefined)
   const [noteError, setNoteError] = useState<{
     level: 'warning' | 'error'
     message: string
@@ -461,7 +511,11 @@ export function PackageAttachmentSelection({
   }>()
   const [pageRequest, retryPage] = useState(0)
   const [noteCapacityRejected, setNoteCapacityRejected] = useState(false)
-  const [intake, setIntake] = useState<{ owner: AttachmentTab | 'note'; progress?: number }>()
+  const [intake, setIntake] = useState<{
+    owner: AttachmentTab | 'note'
+    progress?: number
+    folderName?: string
+  }>()
   const [dropTarget, setDropTarget] = useState<string | null>()
   const dragDepth = useRef(0)
 
@@ -483,6 +537,16 @@ export function PackageAttachmentSelection({
           operationId,
           draft
         })
+        const packed = packedFolder.current
+        if (packed && draft.resourceUploads?.some((item) => item.pendingId === packed.pendingId)) {
+          packedFolder.current = undefined
+          if (draftRef.current.resourceUploads?.some((item) => item.pendingId === packed.pendingId))
+            setUploadNotice({
+              tab: packed.kind,
+              level: 'success',
+              message: t('Folder packaged as {{name}}.', { name: packed.fileName })
+            })
+        }
       },
       (failure) => {
         setSaveError(
@@ -544,12 +608,13 @@ export function PackageAttachmentSelection({
     )
   )
   const isRegularFile = (row: Row): boolean => !row.id || !storedResources.has(row.id)
-  const dismissUploadNotice = (owner: string): void =>
-    setUploadNotice((current) =>
-      current?.tab === owner ? { ...current, dismissed: true } : current
-    )
-  const deleteSavedAttachment = async (
-    attachmentId: string,
+  const dismissUploadNotice = (owner: AttachmentTab): void =>
+    setUploadNotices((current) => {
+      const notice = current[owner]
+      return notice ? { ...current, [owner]: { ...notice, dismissed: true } } : current
+    })
+  const deleteAttachment = async (
+    target: string | FolderReview,
     owner: AttachmentTab
   ): Promise<void> => {
     if (deleting.current || controller.current || selection.readOnly) return
@@ -559,23 +624,44 @@ export function PackageAttachmentSelection({
     dismissUploadNotice(owner)
     try {
       if (!(await draftSave.flush())) return
-      const result = await window.api.sessions.packageOperation({
-        action: 'delete-attachment',
-        operationId,
-        attachmentId,
-        baseRevision: draftRef.current.baseRevision
-      })
+      const result = await window.api.sessions.packageOperation(
+        typeof target === 'string'
+          ? {
+              action: 'delete-attachment',
+              operationId,
+              attachmentId: target,
+              baseRevision: draftRef.current.baseRevision
+            }
+          : {
+              action: 'delete-attachment-folder',
+              operationId,
+              categoryId: target.id,
+              expected: {
+                baseRevision: target.draft.baseRevision,
+                categories: target.draft.categories,
+                files: target.draft.files
+              }
+            }
+      )
       const attachments = result?.summary?.packageAttachments
       if (result?.id === operationId && attachments) {
         const next =
           result.packageAttachmentDraft ?? packageAttachmentDraftFromIndex(attachments.index)
         draftRef.current = next
         setDraft(next)
+        if (
+          categoryEditor?.parentId &&
+          !next.categories.some((c) => c.id === categoryEditor.parentId)
+        )
+          closeCategoryEditor()
       }
     } catch (error) {
       setUploadNotice({
         tab: owner,
-        message: t('Could not remove the attachment. Try again.'),
+        message:
+          typeof target === 'string'
+            ? t('Could not remove the attachment. Try again.')
+            : t('Could not delete the folder. Review the attachments and try again.'),
         details: redactSensitiveText(error instanceof Error ? error.message : String(error)).slice(
           0,
           4096
@@ -656,8 +742,31 @@ export function PackageAttachmentSelection({
       count: 0,
       defaultValue_one: 'Too many attachments. You can add {{count}} more.'
     })
-  const uploadResource = (kind: PackageResourceKind, file: File): Promise<void> =>
+  const uploadResource = (kind: PackageResourceKind, selected: File | File[]): Promise<void> =>
     runIntake(kind, async (signal, report) => {
+      const current = draftRef.current
+      const storedCount = current.files.filter((row) => !row.deleted && !isRegularFile(row)).length
+      if (storedCount + (current.resourceUploads?.length ?? 0) >= PACKAGE_ATTACHMENT_LIMIT) {
+        report(capacityMessage())
+        return
+      }
+      let file: File
+      if (Array.isArray(selected)) {
+        const folderName = selected[0]?.webkitRelativePath.split('/')[0]
+        setIntake({ owner: kind, folderName })
+        try {
+          file = await packPackageResourceFolder(kind, selected, signal)
+        } catch (error) {
+          if (!(error instanceof PackageResourceFolderError)) throw error
+          report(
+            t('Could not package this folder. Check its contents and try again.'),
+            `${error.code}\n${error.message}`
+          )
+          return
+        }
+        signal.throwIfAborted()
+        setIntake({ owner: kind })
+      } else file = selected
       const limit = packageResourceInputLimit(kind, file.name)
       const showProblem = (code: ResourceUploadErrorCode, technicalInfo?: string): void => {
         const notice = packageResourceUploadError(t, kind, limit, code, technicalInfo)
@@ -677,21 +786,18 @@ export function PackageAttachmentSelection({
         )
         return
       }
-      const current = draftRef.current
-      const storedCount = current.files.filter((row) => !row.deleted && !isRegularFile(row)).length
-      if (storedCount + (current.resourceUploads?.length ?? 0) >= PACKAGE_ATTACHMENT_LIMIT) {
-        report(capacityMessage())
-        return
-      }
       const pending = await stageAttachment(file, file.name, signal)
-      signal.throwIfAborted()
+      let releaseUpload = true
       try {
+        signal.throwIfAborted()
         const result = await window.api.sessions.packageOperation({
           action: 'inspect-attachment-resource',
           operationId,
           kind,
           pendingId: pending.id
         })
+        // Current hosts discard rejected and duplicate transfers during inspection.
+        releaseUpload = !result?.packageResourceProblem && !result?.packageAttachmentDuplicate
         signal.throwIfAborted()
         if (result?.packageResourceProblem) {
           const { code, technicalInfo } = result.packageResourceProblem
@@ -719,12 +825,9 @@ export function PackageAttachmentSelection({
         const duplicate =
           result?.packageAttachmentDuplicate ?? (legacyDuplicate ? resource?.name : undefined)
         if (duplicate) {
-          if (legacyDuplicate)
-            await window.api.uploads.deleteUpload({ path: pending.path }).catch(() => undefined)
-          signal.throwIfAborted()
           setUploadNotice({
             tab: kind,
-            warning: true,
+            level: 'warning',
             message: t('Skipped {{name}} because it is already attached.', {
               name: duplicate
             })
@@ -738,13 +841,25 @@ export function PackageAttachmentSelection({
           )
           return
         }
+        if (Array.isArray(selected))
+          packedFolder.current = {
+            kind,
+            pendingId: resource.pendingId,
+            fileName: resource.fileName ?? file.name
+          }
         update({
           ...current,
           resourceUploads: [...(current.resourceUploads ?? []), resource]
         })
+        // Draft saves can be retried, so keep its transfer until the export operation releases it.
+        releaseUpload = false
       } catch (error) {
+        if (signal.aborted) return
         const { code, technicalInfo } = packageResourceCommandProblem(error)
         showProblem(code, technicalInfo)
+      } finally {
+        if (releaseUpload)
+          await window.api.uploads.deleteUpload({ path: pending.path }).catch(() => undefined)
       }
     })
   const accept = (
@@ -894,7 +1009,7 @@ export function PackageAttachmentSelection({
         }
         setUploadNotice({
           tab: owner,
-          warning: true,
+          level: 'warning',
           message: messages.join('\n')
         })
       }
@@ -965,7 +1080,7 @@ export function PackageAttachmentSelection({
       return resource && packageResourceKey(resource) === key
     })
     if (saved?.id) {
-      void deleteSavedAttachment(saved.id, resource.kind)
+      void deleteAttachment(saved.id, resource.kind)
       return
     }
     update({
@@ -1081,7 +1196,7 @@ export function PackageAttachmentSelection({
   }
   const editingDisabled = selection.readOnly || Boolean(intake) || deletionPending
   const tabIntake = intake?.owner === tab ? intake : undefined
-  const activeUploadNotice = uploadNotice?.tab === tab ? uploadNotice : undefined
+  const activeUploadNotice = uploadNotices[tab]
   const showUploadNotice = Boolean(activeUploadNotice && !activeUploadNotice.dismissed)
   const showUploadFeedback = showUploadNotice || Boolean(tabIntake)
   const uploadFeedback = (
@@ -1103,7 +1218,11 @@ export function PackageAttachmentSelection({
             level="info"
             role="status"
             className="mx-2 mb-1 rounded-md bg-muted px-3 py-2 text-xs"
-            description={t('Processing selected files…')}
+            description={
+              tabIntake.folderName
+                ? t('Packaging {{name}}…', { name: tabIntake.folderName })
+                : t('Processing selected files…')
+            }
           >
             <div className="flex items-center gap-2">
               <ProgressBar label={t('Upload progress')} value={tabIntake.progress} />
@@ -1117,14 +1236,14 @@ export function PackageAttachmentSelection({
           <ErrorNotice
             key={activeUploadNotice.details}
             inline
-            role="alert"
-            level={activeUploadNotice.warning ? 'warning' : 'error'}
-            className="mx-2 mb-1 max-h-28 overflow-y-auto rounded-md px-3 py-1 text-xs data-[notice-level=warning]:bg-status-warning-surface data-[notice-level=error]:bg-status-failure-surface dark:data-[notice-level=warning]:bg-status-warning-dark-surface dark:data-[notice-level=error]:bg-status-failure-dark-surface [&>details]:border-0 [&>details]:pt-0 [&>div]:items-center"
+            role={activeUploadNotice.level === 'success' ? 'status' : 'alert'}
+            level={activeUploadNotice.level ?? 'error'}
+            className="mx-2 mb-1 max-h-28 overflow-y-auto rounded-md px-3 py-1 text-xs data-[notice-level=success]:bg-status-success-surface data-[notice-level=warning]:bg-status-warning-surface data-[notice-level=error]:bg-status-failure-surface dark:data-[notice-level=success]:bg-status-success-dark-surface dark:data-[notice-level=warning]:bg-status-warning-dark-surface dark:data-[notice-level=error]:bg-status-failure-dark-surface [&>details]:border-0 [&>details]:pt-0 [&>div]:items-center"
             description={activeUploadNotice.message}
             errorCode={activeUploadNotice.details}
             diagnosticsLabel={t('Technical details')}
             dismissButton={{
-              label: t('Dismiss error'),
+              label: activeUploadNotice.level === 'success' ? t('Dismiss') : t('Dismiss error'),
               onClick: () => {
                 tabListRef.current
                   ?.querySelector<HTMLButtonElement>('[aria-selected="true"]')
@@ -1405,7 +1524,7 @@ export function PackageAttachmentSelection({
                 disabled={editingDisabled}
                 onConfirm={() => {
                   if (f.id) {
-                    void deleteSavedAttachment(f.id, 'files')
+                    void deleteAttachment(f.id, 'files')
                     return
                   }
                   const current = draftRef.current
@@ -1521,15 +1640,17 @@ export function PackageAttachmentSelection({
                   label={t('Delete category')}
                   prompt={t('Delete “{{name}}”?', { name: c.name })}
                   confirmLabel={t('Delete')}
-                  blockedReason={
-                    files.some((f) => f.categoryId === c.id)
-                      ? t('Move or delete the files in this category first.')
-                      : draft.categories.some((category) => category.parentId === c.id)
-                        ? t('Delete the subfolders first.')
-                        : undefined
+                  folder={
+                    rows.length || draft.categories.some((category) => category.parentId === c.id)
+                      ? { id: c.id, name: c.name, draft }
+                      : undefined
                   }
                   disabled={editingDisabled}
-                  onConfirm={() => {
+                  onConfirm={(review) => {
+                    if (review) {
+                      void deleteAttachment(review, 'files')
+                      return
+                    }
                     const current = draftRef.current
                     if (
                       current.files.some((file) => !file.deleted && file.categoryId === c.id) ||
@@ -1813,7 +1934,7 @@ export function PackageAttachmentSelection({
           </div>
           <Tabs.Root
             value={tab}
-            onValueChange={setTab}
+            onValueChange={(value) => setTab(value as AttachmentTab)}
             className="flex min-w-0 flex-col rounded-lg bg-muted/30"
             style={{ height: paneHeight }}
           >
@@ -2002,7 +2123,7 @@ export function PackageAttachmentSelection({
                     else excluded.add(key)
                     update({ ...current, excludedResourceKeys: [...excluded] })
                   }}
-                  onUpload={(file) => void uploadResource(kind, file)}
+                  onUpload={(selected) => void uploadResource(kind, selected)}
                 />
               </Tabs.Content>
             ))}

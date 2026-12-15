@@ -3,7 +3,11 @@ import { mkdtemp, mkdir, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, expect, it } from 'vitest'
+import { build } from 'esbuild'
 import { createLogger, errorLogFields, flushLogs, initLogger } from '@aipoch/diagnostics/node'
+import type { DesktopRuntimeClient } from '../desktop-runtime-client'
+import { createDesktopRuntimeRecovery } from '../desktop-runtime-recovery'
+import { startOrAttachDesktopBackend } from '../desktop-runtime-launcher'
 import { logPermissionDiagnostic } from '../permission-grants/diagnostics'
 import { exportDiagnosticFiles } from '../diagnostics/integration-test-helpers'
 import { NotebookExecutionIntent } from '../notebook/execution-intent'
@@ -392,4 +396,127 @@ it('exports separate Desktop and Runtime logs with transport budgets and redacte
     budgets
   )
   expect(files['logs/main.log']).not.toContain('runtime-attach')
+})
+
+it('exports a backend Cookies EBUSY through the real Desktop recovery log', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'desktop-cookie-diagnostics-'))
+  roots.push(root)
+  const configRoot = join(root, 'config')
+  const desktopDir = join(root, 'desktop-logs')
+  const profilePath = join(root, 'synthetic-private-profile')
+  const cookies = join(profilePath, 'Network', 'Cookies')
+  const entry = join(root, 'backend.cjs')
+  await mkdir(configRoot)
+  await mkdir(join(profilePath, 'Network'), { recursive: true })
+  await writeFile(cookies, 'synthetic-cookie-content')
+  await build({
+    stdin: {
+      contents: `
+        import { createBackendStartupReporter } from './src/main/backend-startup';
+        import { readCredentialCiphertexts } from './src/main/credential-identity/ciphertext-inventory';
+        const fs = require('node:fs');
+        const { join } = require('node:path');
+        const configRoot = process.env.OPEN_SCIENCE_CONFIG_ROOT;
+        const profilePath = process.env.OPEN_SCIENCE_USER_DATA;
+        const locked = join(profilePath, 'Network', 'Cookies');
+        const open = fs.openSync;
+        fs.openSync = (path, ...args) => {
+          if (path === locked) {
+            throw Object.assign(new Error('read failed at ' + path + ' cookie=synthetic-cookie-value'), { code: 'EBUSY' });
+          }
+          return open(path, ...args);
+        };
+        const reporter = createBackendStartupReporter();
+        reporter.phase('credentials');
+        try {
+          readCredentialCiphertexts({ configRoot, profilePath });
+        } catch (error) {
+          reporter.failed(error);
+          setTimeout(() => process.exit(1), 100);
+        }
+      `,
+      resolveDir: process.cwd()
+    },
+    outfile: entry,
+    bundle: true,
+    platform: 'node',
+    format: 'cjs'
+  })
+
+  initLogger({ logDir: desktopDir, mirrorToConsole: false })
+  const original = {
+    processId: () => 0x7fffffff,
+    runtimeInfo: () => ({ generation: 'test-generation' })
+  } as unknown as DesktopRuntimeClient
+  const recovery = createDesktopRuntimeRecovery({
+    client: original,
+    connect: async () => {
+      throw new Error('Unexpected attempt to reuse the old backend')
+    },
+    restart: async (signal) => {
+      await startOrAttachDesktopBackend({
+        configRoot,
+        profilePath,
+        version: 'test',
+        command: process.execPath,
+        entry,
+        packaged: false,
+        timeoutMs: 5000,
+        signal
+      })
+      throw new Error('Unexpected startup success')
+    },
+    activate: async () => {},
+    onState: () => {}
+  })
+  recovery.disconnect(original)
+  const state = await recovery.reconnect()
+  const failure = {
+    operation: 'restart',
+    startupStage: 'credentials',
+    credentialReason: 'ciphertext-inventory-unavailable',
+    credentialDiagnostic: {
+      code: 'inventory-failed',
+      source: 'cookies',
+      stage: 'read-files',
+      reason: 'operation-failed',
+      systemCode: 'EBUSY'
+    }
+  }
+  expect(JSON.parse(state.diagnostics!)).toMatchObject(failure)
+  createLogger('desktop-runtime-recovery').warn('unrelated sensitive payload', {
+    credentialReason: 'synthetic-api-secret',
+    credentialDiagnostic: { cookie: 'synthetic-cookie-value', path: profilePath },
+    privateKey: 'synthetic-private-key',
+    authorization: 'Bearer synthetic-bearer-value'
+  })
+  await flushLogs()
+
+  const logPath = join(desktopDir, 'main.log')
+  const files = await exportDiagnosticFiles(
+    { configRoot, dataRoot: join(root, 'data'), desktopLogPath: logPath, appVersion: 'test' },
+    { projectId: 'project', sessionId: 'session', selectedItems: ['desktop-log:main.log'] }
+  )
+  const raw = await readFile(logPath, 'utf8')
+  const exported = files['logs/desktop/main.log']
+  const records = exported
+    .trim()
+    .split('\n')
+    .map((line) => JSON.parse(line))
+  expect(
+    records.find((record) => record.event === 'desktop runtime recovery failed')
+  ).toMatchObject({
+    diagnostics: failure
+  })
+  for (const value of [
+    'synthetic-private-profile',
+    'synthetic-cookie-value',
+    'synthetic-cookie-content',
+    'synthetic-api-secret',
+    'synthetic-private-key',
+    'synthetic-bearer-value'
+  ]) {
+    expect(raw).not.toContain(value)
+    expect(Object.values(files).join('\n')).not.toContain(value)
+  }
 })

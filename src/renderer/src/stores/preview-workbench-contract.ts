@@ -1,6 +1,7 @@
 import type { ManagedPreviewSource } from '../../../shared/preview-resources'
 import type { NotebookSessionReference } from '../../../shared/notebook'
 import type { ProjectFileOriginSession } from '../../../shared/project-files'
+import type { PersistedPreviewFileItem } from '../../../shared/preview-state'
 import type { PackageResource } from '../../../shared/package-attachment'
 import type { FindingLocator } from '../../../shared/reviewer'
 import type { SessionPdfSourceKind } from '../../../shared/session-persistence'
@@ -49,6 +50,11 @@ export type PreviewFileItem = PreviewItemBase & {
   format: PreviewFileFormat
   name: string
   isPackageNote?: boolean
+  // Live index and embedded preview hints only. Neither is persisted.
+  attachmentIsZip?: boolean
+  attachmentMember?: 'skillManifest' | 'file'
+  // Only a layout hint. The main process verifies the current source and bytes.
+  attachmentResource?: PersistedPreviewFileItem['attachmentResource']
   mimeType?: string
   size?: number
   mtimeMs?: number

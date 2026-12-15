@@ -250,6 +250,7 @@ describe('application command composition', () => {
       'acp:respond-elicitation',
       'acp:respond-permission',
       'acp:respond-plan',
+      'acp:set-foreground-sessions',
       'bookmarks:create',
       'bookmarks:delete',
       'bookmarks:list',

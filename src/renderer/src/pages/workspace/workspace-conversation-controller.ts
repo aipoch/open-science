@@ -159,6 +159,7 @@ type WorkspaceConversationControllerOptions = {
 type WorkspaceConversationController = {
   runtimeInteractionInFlight: boolean
   optimisticMessage: ChatMessage | undefined
+  sendStorageSlow: boolean
   planProjectionRecoveryError: boolean
   availability: {
     submit: boolean
@@ -1135,6 +1136,7 @@ const useWorkspaceConversationController = (
     ),
     admitApplicationMessage: messageQueue.lifecycle.enqueueApplication,
     optimisticMessage,
+    sendStorageSlow: preview?.storageSlow === true,
     planProjectionRecoveryError,
     availability: {
       submit: submitImmediately || queueDraft,

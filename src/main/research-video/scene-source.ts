@@ -11,6 +11,7 @@ import {
 import type { PersistedChatSession } from '../../shared/session-persistence'
 import { resolveMessageBranchPath } from '../../shared/conversation-graph'
 import { SAFE_SEGMENT_PATTERN } from '../artifacts/storage-layout'
+import { FilmDiagnosticError } from './diagnostics'
 
 const MAX_SCENE_LAYERS = 32
 const SCENE_LAYER_NAME = /^[A-Za-z][A-Za-z0-9_-]{0,63}$/u
@@ -144,7 +145,8 @@ export async function stageSceneVideoSource(
     if (layers.length > MAX_SCENE_LAYERS || layers.some((name) => !SCENE_LAYER_NAME.test(name)))
       continue
     const sha256 = createHash('sha256').update(bytes).digest('hex')
-    if (f.checksum && f.checksum !== sha256) throw new Error('Research scene content changed.')
+    if (f.checksum && f.checksum !== sha256)
+      throw new FilmDiagnosticError('asset-changed', 'Research scene content changed.')
     scene = {
       artifactId: f.versionId,
       filename: basename(f.name),

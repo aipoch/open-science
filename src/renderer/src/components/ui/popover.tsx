@@ -121,7 +121,8 @@ function PopoverPanel({
         // Keep the requested surface-to-anchor gap when Radix adds the arrow height.
         sideOffset={arrow ? sideOffset - panelArrowHeight : sideOffset}
         collisionPadding={collisionPadding}
-        arrowPadding={8}
+        // Keep the arrow base clear of the 12px rounded-xl corners, including rotated side arrows.
+        arrowPadding={16}
         {...props}
         style={layer > 40 ? { ...style, zIndex: layer + 10 } : style}
         onInteractOutside={(event) => {

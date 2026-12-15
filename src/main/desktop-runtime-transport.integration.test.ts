@@ -3,7 +3,7 @@ import { PermissionApprovalPresence } from './permission-approval-presence'
 import { randomUUID } from 'node:crypto'
 import { once } from 'node:events'
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import type { WebSocket } from 'ws'
+import { WebSocket } from 'ws'
 import { ApplicationCommandError } from '../shared/application-command-contract'
 import { ApplicationEventHub } from './application-events'
 import type { ApplicationInvocation } from './application-command-router'
@@ -146,7 +146,7 @@ it('rebinds notification actions to the recovered attachment and rejects old cap
 
 describe('desktop projection of application commands and events', () => {
   it.each(['renderer', 'host'] as const)(
-    'rejects an oversized %s response without disconnecting other calls',
+    'pages an oversized %s response without disconnecting other calls',
     async (caller) => {
       // The file fits the preview read cap, but JSON escapes expand it past the 16 MiB wire cap.
       const content = '\0'.repeat(3 * 1024 * 1024)
@@ -181,11 +181,10 @@ describe('desktop projection of application commands and events', () => {
           ? client.invoke(document, 'artifacts:read-preview', [])
           : client.invokeHost('artifacts:read-preview')
       const other = client.invoke(document, 'compute:jobs:list', [])
-      await expect(oversized).rejects.toMatchObject({
-        code: 'command-failed',
-        message: 'Desktop runtime response exceeds the transport byte budget.'
-      })
-      await expect(other).resolves.toEqual([])
+      await expect(Promise.all([oversized, other])).resolves.toMatchObject([
+        { content, truncated: false },
+        []
+      ])
       await expect(client.invoke(document, 'compute:jobs:list', [])).resolves.toEqual([])
       events.publish('runtime:policy-changed', undefined)
       await vi.waitFor(() =>
@@ -279,6 +278,201 @@ describe('desktop projection of application commands and events', () => {
     await vi.waitFor(() => expect(operationSignal?.aborted).toBe(true))
   })
 
+  it('retries a temporarily full socket before submitting a session save', async () => {
+    const save = vi.fn(async () => 'saved')
+    const server = await startDesktopRuntimeTransport({
+      version: 'test',
+      events: new ApplicationEventHub(),
+      commands: { commandNames: () => ['sessions:save-session'], invoke: save }
+    })
+    cleanups.push(server.close)
+    const client = await connectDesktopRuntime({
+      endpoint: server.endpoint,
+      onEvent: vi.fn(),
+      onDisconnect: vi.fn()
+    })
+    cleanups.push(async () => client.close())
+    const pressure = vi
+      .spyOn(WebSocket.prototype, 'bufferedAmount', 'get')
+      .mockReturnValueOnce(16 * 1024 * 1024)
+    try {
+      await expect(
+        client.invoke(randomUUID(), 'sessions:save-session', [{ id: 'session' }])
+      ).resolves.toBe('saved')
+      expect(save).toHaveBeenCalledOnce()
+    } finally {
+      pressure.mockRestore()
+    }
+  })
+
+  it('keeps room for result pages while a save and host reads share the connection', async () => {
+    const started = Promise.withResolvers<void>()
+    const finishSave = Promise.withResolvers<void>()
+    const finishReads = Promise.withResolvers<void>()
+    const result = 'r'.repeat(8 * 1024 * 1024)
+    const server = await startDesktopRuntimeTransport({
+      version: 'test',
+      events: new ApplicationEventHub(),
+      commands: {
+        commandNames: () => ['sessions:save-session'],
+        invoke: async () => {
+          started.resolve()
+          await finishSave.promise
+          return result
+        }
+      },
+      hostCommands: {
+        commandNames: () => ['desktop:transport-pressure'],
+        invoke: async (_name, invocation) => {
+          if (invocation.args[0] === 'hold') await finishReads.promise
+          return []
+        }
+      }
+    })
+    cleanups.push(server.close)
+    const client = await connectDesktopRuntime({
+      endpoint: server.endpoint,
+      onEvent: vi.fn(),
+      onDisconnect: vi.fn()
+    })
+    cleanups.push(async () => client.close())
+    const save = client.invoke(randomUUID(), 'sessions:save-session', [])
+    await started.promise
+    // Use a small ordinary host response to saturate RPC slots without the separate read limit.
+    const reads = Promise.all(
+      Array.from({ length: 254 }, () => client.invokeHost('desktop:transport-pressure', ['hold']))
+    )
+    try {
+      await expect(client.invokeHost('desktop:transport-pressure')).rejects.toMatchObject({
+        code: 'payload-capacity-busy'
+      })
+      finishSave.resolve()
+      expect(((await save) as string).length).toBe(result.length)
+    } finally {
+      finishSave.resolve()
+      finishReads.resolve()
+      await Promise.all([reads, save])
+    }
+  })
+
+  it.each([
+    ['artifacts:read-preview', 'slots', 'renderer'],
+    ['artifacts:read-preview', 'slots', 'host'],
+    ['artifacts:read-preview', 'cancel-download', 'host'],
+    ['sessions:load-history-page', 'slots', 'renderer'],
+    ['sessions:load-one', 'slots', 'event'],
+    ['pdf-translation:generate-pdf', 'slots', 'host'],
+    ['pdf-translation:generate-pdf', 'buffer', 'renderer'],
+    ['pdf-translation:generate-pdf', 'close-before-commit', 'renderer']
+  ])('handles an admitted %s under %s pressure for %s', async (channel, pressure, caller) => {
+    const content = 'x'.repeat(8 * 1024 * 1024)
+    const upload = channel === 'pdf-translation:generate-pdf'
+    const invoke = vi.fn(async () => content)
+    const gate = Promise.withResolvers<void>()
+    const server = await startDesktopRuntimeTransport({
+      version: 'test',
+      events: new ApplicationEventHub(),
+      commands: { commandNames: () => [channel], invoke },
+      hostCommands: {
+        commandNames: () => ['desktop:transport-pressure', channel],
+        invoke: async (name, invocation) => {
+          if (name === channel) return invoke()
+          if (invocation.args[0] !== 'probe') await gate.promise
+          return []
+        }
+      }
+    })
+    cleanups.push(server.close)
+    const client = await connectDesktopRuntime({
+      endpoint: server.endpoint,
+      onEvent: vi.fn(),
+      onDisconnect: vi.fn()
+    })
+    cleanups.push(async () => client.close())
+    let injected = false
+    let released = false
+    const cancellation = new AbortController()
+    const document = randomUUID()
+    const finalOffset = Buffer.byteLength(stringifyRpcJson([content]))
+    let commits = 0
+    let holds: Promise<PromiseSettledResult<unknown>[]> | undefined
+    const buffer = vi.spyOn(WebSocket.prototype, 'bufferedAmount', 'get')
+    const emit = WebSocket.prototype.emit
+    const messages = vi.spyOn(WebSocket.prototype, 'emit').mockImplementation(function (
+      this: WebSocket,
+      event,
+      ...args
+    ) {
+      const emitted = emit.call(this, event, ...args)
+      if (event !== 'message' || !Buffer.isBuffer(args[0])) return emitted
+      const prefix = args[0].toString('utf8', 0, 512)
+      if (prefix.includes('"kind":"release"')) released = true
+      if (prefix.includes('"kind":"commit"')) commits++
+      if (pressure === 'close-before-commit') {
+        if (prefix.includes(`"nextOffset":${finalOffset}`)) {
+          buffer.mockImplementationOnce(() => {
+            injected = true
+            queueMicrotask(() => client.release(document))
+            return 16 * 1024 * 1024
+          })
+        }
+        return emitted
+      }
+      if (!injected && prefix.includes('"$payload"')) {
+        injected = true
+        if (pressure === 'buffer') buffer.mockReturnValueOnce(16 * 1024 * 1024)
+        else if (pressure === 'cancel-download') cancellation.abort(new Error('Cancelled download'))
+        else
+          holds = Promise.allSettled(
+            Array.from({ length: 256 }, () => client.invokeHost('desktop:transport-pressure'))
+          )
+      }
+      return emitted
+    })
+    try {
+      const args = upload ? [content] : []
+      const operation =
+        caller === 'event'
+          ? client.loadSessionForEvent({ projectId: 'project', sessionId: 'session' })
+          : caller === 'host'
+            ? client.invokeHost(channel, args, cancellation.signal)
+            : client.invoke(document, channel, args)
+      if (pressure === 'cancel-download') {
+        await expect(operation).rejects.toMatchObject({ code: 'payload-write-unconfirmed' })
+        expect(injected).toBe(true)
+        expect(released).toBe(true)
+        expect(invoke).toHaveBeenCalledOnce()
+        return
+      }
+      if (pressure === 'close-before-commit') {
+        await expect(operation).rejects.toBeDefined()
+        expect(injected).toBe(true)
+        expect(commits).toBe(0)
+        expect(invoke).not.toHaveBeenCalled()
+        return
+      }
+      const result = await operation
+      expect(commits).toBe(upload ? 1 : 0)
+      expect(injected).toBe(true)
+      expect(result === content).toBe(true)
+      expect(invoke).toHaveBeenCalledOnce()
+      expect(released).toBe(true)
+      if (holds)
+        await expect(client.invokeHost('desktop:transport-pressure', ['probe'])).resolves.toEqual(
+          []
+        )
+    } finally {
+      messages.mockRestore()
+      buffer.mockRestore()
+      gate.resolve()
+      await holds
+    }
+    if (holds)
+      expect(
+        (await holds).filter((item) => item.status === 'fulfilled').length
+      ).toBeGreaterThanOrEqual(254)
+  })
+
   it('keeps an abandoned host command budgeted until the runtime settles it', async () => {
     let release!: () => void
     const released = new Promise<void>((resolve) => (release = resolve))
@@ -312,7 +506,10 @@ describe('desktop projection of application commands and events', () => {
     })
     await Promise.all(abandoned)
     // The runtime still counts these requests; the client must not exceed its admission limit.
-    await expect(client.invokeHost('projects:list')).rejects.toThrow('Too many pending')
+    await expect(client.invokeHost('projects:list')).rejects.toMatchObject({
+      code: 'payload-capacity-busy',
+      message: 'Too many pending desktop requests.'
+    })
     release()
     await vi.waitFor(async () => expect(await client.invokeHost('projects:list')).toEqual([]))
     expect(onDisconnect).not.toHaveBeenCalled()

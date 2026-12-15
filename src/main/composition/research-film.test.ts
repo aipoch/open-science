@@ -31,7 +31,7 @@ vi.mock('node:timers/promises', async (original) => ({
 }))
 vi.mock('@aipoch/diagnostics/node', async (original) => ({
   ...(await original<typeof import('@aipoch/diagnostics/node')>()),
-  createLogger: () => ({ info: mocks.log })
+  createLogger: () => ({ info: mocks.log, warn: mocks.log })
 }))
 vi.mock('../storage-root', () => ({ resolveDataRoot: () => mocks.root }))
 vi.mock('../runtime-metadata', () => ({ runtimeMetadata: () => ({ version: 'test' }) }))
@@ -161,7 +161,14 @@ it.each(outcomes)(
         usage: { inputTokens: 10, outputTokens: 20 }
       }
       if (outcome === 'recovered')
-        mocks.run.mockResolvedValueOnce({ ...result, text: '{', stopReason: 'max_tokens' })
+        mocks.run
+          .mockRejectedValueOnce(
+            new RestrictedInferenceError('first-text-timeout', 'No text', {
+              ...result.usage,
+              cacheTokens: 0
+            })
+          )
+          .mockResolvedValueOnce({ ...result, text: '{"title":', stopReason: 'end_turn' })
       mocks.run.mockResolvedValueOnce({
         ...result,
         stopReason: 'end_turn',
@@ -235,11 +242,18 @@ it.each(outcomes)(
           })
         })
       if (outcome === 'recovered')
-        mocks.run.mockResolvedValueOnce({
-          ...result,
-          text: 'function draw(',
-          stopReason: 'max_tokens'
-        })
+        mocks.run
+          .mockRejectedValueOnce(
+            new RestrictedInferenceError('first-text-timeout', 'No text', {
+              ...result.usage,
+              cacheTokens: 0
+            })
+          )
+          .mockResolvedValueOnce({
+            ...result,
+            text: 'function draw(',
+            stopReason: 'max_tokens'
+          })
       mocks.run.mockResolvedValue({ ...result, text: '', stopReason: 'refusal' })
     }
     mocks.shutdown.mockImplementation(async () => {
@@ -293,7 +307,7 @@ it.each(outcomes)(
           })
         ),
         captureActiveExplicitAgentBackendTarget: vi.fn(async () => ({
-          frameworkId: 'pi',
+          frameworkId: outcome === 'recovered' ? 'claude-code' : 'pi',
           providerId: 'test',
           model:
             outcome === 'refusal' ? { kind: 'provider-default' } : { kind: 'required', id: 'test' },
@@ -572,7 +586,7 @@ it.each(outcomes)(
         expect(status.result).toBeUndefined()
         const calls =
           outcome === 'recovered'
-            ? 5
+            ? 7
             : ['max_tokens', 'max_turn_requests', 'empty'].includes(outcome)
               ? 2
               : 1
@@ -582,8 +596,11 @@ it.each(outcomes)(
         expect(input.settingsService.getSettingsView).toHaveBeenCalledTimes(
           outcome === 'recovered' ? 3 : 2
         )
-        expect(new Set(mocks.run.mock.calls.map(([request]) => request.target)).size).toBe(1)
-        if (calls > 1) {
+        expect(
+          new Set(mocks.run.mock.calls.map(([request]) => JSON.stringify(request.target.model)))
+            .size
+        ).toBe(1)
+        if (calls > 1 && outcome !== 'recovered') {
           const correction = JSON.parse(mocks.run.mock.calls[1][0].prompt).correction
           expect(correction).toMatchObject({
             draft: '',
@@ -595,7 +612,35 @@ it.each(outcomes)(
             expect(call.outputLimitBytes).toBeUndefined()
             expect(call.systemPrompt).not.toMatch(/at most \d+ (?:visible|output) tokens/)
           }
-          const animationCorrection = JSON.parse(mocks.run.mock.calls[4][0].prompt)
+          expect(
+            mocks.run.mock.calls.map(([call]) => [
+              call.target.reasoningEffort,
+              call.maxOutputTokens,
+              call.firstTextTimeoutMs
+            ])
+          ).toEqual([
+            ['low', 16384, 120000],
+            ['low', 16384, 180000],
+            ['low', 16384, 180000],
+            ['low', 4096, 180000],
+            ['low', 8192, 180000],
+            ['low', 8192, 180000],
+            ['low', 8192, 180000]
+          ])
+          const [first, retry, screenplayCorrection] = mocks.run.mock.calls.map(
+            ([call]) => call.prompt
+          )
+          expect(retry).toBe(first)
+          expect(JSON.parse(screenplayCorrection).correction).toMatchObject({ draft: '{"title":' })
+          expect(mocks.run.mock.calls[0][0].emptyOutputRecovery).toBe('observe')
+          expect(
+            mocks.run.mock.calls
+              .slice(1)
+              .every(([call]) => call.emptyOutputRecovery === 'disable-thinking')
+          ).toBe(true)
+          expect(mocks.run.mock.calls[5][0].prompt).toBe(mocks.run.mock.calls[4][0].prompt)
+          expect(mocks.delay).toHaveBeenCalledOnce()
+          const animationCorrection = JSON.parse(mocks.run.mock.calls[6][0].prompt)
           expect(animationCorrection).toMatchObject({
             path: 'anims/evidence.js',
             correction: { draft: '' }
@@ -637,10 +682,17 @@ it.each(outcomes)(
 
 it.each([
   'network',
+  'provider-503',
+  'provider-429',
+  'provider-auth',
+  'provider-quota',
+  'provider-service',
+  'unconfirmed-cleanup',
   'provider-cancelled',
   'provider-interrupted',
   'deadline',
   'local-limit',
+  'animation-first-text-limit',
   'shared-limit',
   'cancel-wait',
   'permanent'
@@ -663,7 +715,11 @@ it.each([
       author = options
       return createOwner(options)
     })
-  const target = { frameworkId: 'pi', providerId: 'test', model: { kind: 'required', id: 'test' } }
+  const target = {
+    frameworkId: scenario === 'animation-first-text-limit' ? 'claude-code' : 'pi',
+    providerId: 'test',
+    model: { kind: 'required', id: 'test' }
+  }
   const capture = vi.fn(async () => target)
   const usage = { inputTokens: 10, outputTokens: 20, cacheTokens: 0 }
   const recordUsage = vi.fn()
@@ -675,6 +731,20 @@ it.each([
     usage
   }
   const networkFailure = Object.assign(new Error('Connection reset'), { code: 'ECONNRESET', usage })
+  const providerFailure = new RestrictedInferenceError(
+    'provider-failed',
+    'Provider failed',
+    usage,
+    {
+      id: 'fixture-incident',
+      revision: 1,
+      category:
+        scenario === 'provider-auth' ? 'auth' : scenario === 'provider-quota' ? 'quota' : 'service',
+      ...(scenario === 'provider-service'
+        ? {}
+        : { httpStatus: scenario === 'provider-429' ? 429 : 503 })
+    }
+  )
   const controller = new AbortController()
   const runtime = await composeApplicationRuntime(async (modules) =>
     composeResearchFilm({
@@ -705,12 +775,56 @@ it.each([
       expect.objectContaining({ requireConfirmedCleanup: true, allowCodeBuddySubscription: true })
     )
     mocks.run.mockResolvedValue(response)
+    if (scenario === 'animation-first-text-limit') {
+      mocks.run.mockRejectedValue(
+        new RestrictedInferenceError('first-text-timeout', 'No text', usage)
+      )
+      await expect(
+        author.writeAnimation!(
+          source,
+          {
+            path: 'anims/result.js',
+            shared: false,
+            spec: { scenes: [] },
+            sharedFiles: {}
+          },
+          controller.signal
+        )
+      ).rejects.toThrow('no research film content')
+      expect(
+        mocks.run.mock.calls.map(([call]) => [call.emptyOutputRecovery, call.firstTextTimeoutMs])
+      ).toEqual([
+        ['observe', 90_000],
+        ['disable-thinking', 180_000],
+        ['disable-thinking', 180_000]
+      ])
+      expect(new Set(mocks.run.mock.calls.map(([call]) => call.prompt)).size).toBe(1)
+      expect(mocks.delay).toHaveBeenCalledOnce()
+      return
+    }
     if (scenario === 'provider-cancelled')
       mocks.run.mockResolvedValueOnce({ ...response, text: '', stopReason: 'cancelled' })
     else if (scenario === 'provider-interrupted')
       mocks.run.mockRejectedValueOnce(
         new RestrictedInferenceError('cancelled', 'Interrupted', usage)
       )
+    else if (scenario === 'unconfirmed-cleanup')
+      mocks.run.mockRejectedValueOnce(
+        Object.assign(
+          new RestrictedInferenceError('transport-unavailable', 'Cleanup not confirmed', usage),
+          { cause: networkFailure }
+        )
+      )
+    else if (
+      [
+        'provider-503',
+        'provider-429',
+        'provider-auth',
+        'provider-quota',
+        'provider-service'
+      ].includes(scenario)
+    )
+      mocks.run.mockRejectedValueOnce(providerFailure)
     else if (scenario === 'deadline')
       mocks.run.mockImplementationOnce(
         ({ signal }: { signal: AbortSignal }) =>
@@ -743,7 +857,14 @@ it.each([
     }
     // Exercise the public author callback wired by composition, leaving filesystem publication
     // and output correction to their existing owner/engine suites.
-    const write = (): Promise<string> => author.writeReplay!(source, controller.signal)
+    const write = (): Promise<string> =>
+      scenario.startsWith('provider-')
+        ? author.writeScreenplay(source, controller.signal, {
+            draft: '{}',
+            error: 'Overlapping labels',
+            purpose: 'visual-repair'
+          })
+        : author.writeReplay!(source, controller.signal)
     if (scenario === 'shared-limit') {
       // Two concurrent units exhaust the shared allowance. A later correction gets no new budget.
       await Promise.all([
@@ -768,6 +889,36 @@ it.each([
       )
       expect(mocks.run).toHaveBeenCalledTimes(scenario === 'permanent' ? 1 : 2)
       expect(mocks.delay).toHaveBeenCalledTimes(scenario === 'permanent' ? 0 : 1)
+      return
+    }
+    if (
+      ['provider-429', 'provider-auth', 'provider-quota', 'provider-service'].includes(scenario)
+    ) {
+      await expect(write()).rejects.toMatchObject({
+        failure: {
+          phase: 'screenplay',
+          purpose: 'visual-repair',
+          category: providerFailure.providerFailure!.category
+        }
+      })
+      expect(mocks.run).toHaveBeenCalledOnce()
+      expect(mocks.delay).not.toHaveBeenCalled()
+      expect(recordUsage).toHaveBeenCalledOnce()
+      expect(mocks.log).toHaveBeenCalledWith(
+        'film model failure',
+        expect.objectContaining({
+          requestId: expect.any(String),
+          providerFailureId: 'fixture-incident',
+          providerFailureCategory: providerFailure.providerFailure!.category,
+          retryCount: 0
+        })
+      )
+      return
+    }
+    if (['provider-cancelled', 'provider-interrupted', 'unconfirmed-cleanup'].includes(scenario)) {
+      await expect(write()).rejects.toThrow(/cancelled|Interrupted|Cleanup not confirmed/)
+      expect(mocks.run).toHaveBeenCalledOnce()
+      expect(mocks.delay).not.toHaveBeenCalled()
       return
     }
     const pending = write()

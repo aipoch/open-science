@@ -15,7 +15,7 @@ import { createRequire } from 'node:module'
 import { mkdir, mkdtemp, readFile, realpath, rename, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
-import { expect, test } from '@playwright/test'
+import { expect, test, type TestInfo } from '@playwright/test'
 import { chromium, type Browser, type ElectronApplication } from 'playwright'
 import {
   closeElectronApplicationForCleanup,
@@ -265,6 +265,21 @@ for (const stalled of [false, true]) {
 
 // eslint-disable-next-line no-empty-pattern
 test('actual Electron relaunch starts a new Desktop and Runtime and reads the original Session', async ({}, testInfo) => {
+  await verifyNativeRelaunch(testInfo, 'migration')
+})
+
+for (const scenario of ['clean', 'retry'] as const) {
+  // eslint-disable-next-line no-empty-pattern
+  test(`Windows Quit and reopen starts a connected successor after ${scenario} save`, async ({}, testInfo) => {
+    test.skip(process.platform !== 'win32')
+    await verifyNativeRelaunch(testInfo, scenario)
+  })
+}
+
+async function verifyNativeRelaunch(
+  testInfo: TestInfo,
+  scenario: 'migration' | 'clean' | 'retry'
+): Promise<void> {
   test.skip(
     !['darwin', 'win32', 'linux'].includes(process.platform) ||
       Boolean(process.env.OPEN_SCIENCE_E2E_EXECUTABLE),
@@ -391,17 +406,56 @@ test('actual Electron relaunch starts a new Desktop and Runtime and reads the or
     const firstOwner = JSON.parse(await readFile(join(configRoot, 'runtime-owner.json'), 'utf8'))
     const firstService = await captureFixtureService(configRoot)
     if (firstService) capturedServices.push(firstService)
-    await page
-      .evaluate(
-        async (target) => {
-          const result = await window.api.storage.setDataRootAndRelaunch(target, true)
-          if (!result.ok) throw new Error(JSON.stringify(result))
-        },
-        join(root, 'new-data')
-      )
-      .catch((error) => {
-        if (!/closed|destroyed/.test(String(error))) throw error
-      })
+    if (scenario !== 'migration') {
+      for (let crash = 0; crash < 3; crash++) {
+        const service = await captureFixtureService(configRoot)
+        if (!service) throw new Error('Missing fixture service')
+        await cleanupFixtureService(service)
+        if (crash < 2) {
+          await expect
+            .poll(
+              async () => {
+                const state = await page.evaluate(() => window.api.desktopRuntime!.getState())
+                return (
+                  state.phase === 'connected' &&
+                  !!state.restartedGeneration &&
+                  state.generation !== service.generation
+                )
+              },
+              { timeout: 25_000 }
+            )
+            .toBe(true)
+        }
+      }
+      await expect
+        .poll(() => page.evaluate(() => window.api.desktopRuntime!.getState()))
+        .toMatchObject({ reason: 'crash-limit' })
+      if (scenario === 'retry') {
+        await page.evaluate(() => {
+          const remove = window.api.sessions.onFlushRequest!(({ requestId }) => {
+            remove()
+            window.api.sessions.sendFlushResponse!({ requestId, status: 'conflict' })
+          })
+        })
+      }
+      await page.getByRole('button', { name: 'Quit and reopen', exact: true }).click()
+      if (scenario === 'retry')
+        await page
+          .getByRole('alertdialog', { name: 'Saving is not finished' })
+          .getByRole('button', { name: 'Retry saving', exact: true })
+          .click()
+    } else
+      await page
+        .evaluate(
+          async (target) => {
+            const result = await window.api.storage.setDataRootAndRelaunch(target, true)
+            if (!result.ok) throw new Error(JSON.stringify(result))
+          },
+          join(root, 'new-data')
+        )
+        .catch((error) => {
+          if (!/closed|destroyed/.test(String(error))) throw error
+        })
     await expect.poll(() => firstDesktop.exitCode, { timeout: 25000 }).toBe(0)
     desktop = undefined
     await expect
@@ -439,6 +493,9 @@ test('actual Electron relaunch starts a new Desktop and Runtime and reads the or
     await expect
       .poll(() => page.evaluate(() => window.api?.databaseStartup.getState()), { timeout: 60000 })
       .toMatchObject({ phase: 'ready' })
+    await expect
+      .poll(() => page.evaluate(() => window.api.desktopRuntime!.getState()))
+      .toMatchObject({ phase: 'connected' })
     expect(
       await page.evaluate((identity) => window.api.sessions.loadOne(identity), identity)
     ).toMatchObject({
@@ -542,4 +599,4 @@ test('actual Electron relaunch starts a new Desktop and Runtime and reads the or
     )
     if (completed) await removeTreeForCleanup(root)
   }
-})
+}
