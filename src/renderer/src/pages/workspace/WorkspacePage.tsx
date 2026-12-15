@@ -125,6 +125,7 @@ import { hasCurrentRunningDelegatedAttempt } from '../../../../shared/delegated-
 import {
   appendArtifactMention,
   docArtifactCount,
+  docIsEmpty,
   MAX_COMPOSER_ARTIFACT_MENTIONS
 } from './composer/composer-doc'
 import {
@@ -2428,6 +2429,12 @@ const WorkspaceConversationOwner = ({
             <WorkspacePanelLayout
               projectId={scopedProjectId}
               tabs={layoutTabs}
+              hasDraftContent={
+                !!paneTab?.startsWith('draft:') &&
+                (!docIsEmpty(draftDoc) ||
+                  draftAttachments.length > 0 ||
+                  activeAnnotations.length > 0)
+              }
               primaryPane={primaryPane}
               secondaryConversation={secondaryConversation}
               hasPreviewItems={layoutTabs.preview.tabs.length > 0 || previewItems.length > 0}
