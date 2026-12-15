@@ -701,7 +701,8 @@ class AcpPromptContentOwner {
         fileId: attachment.id
       }
       const lease =
-        (input.uploadReferencesOnly || input.pinUploadVersions) && attachment.versionId
+        (input.uploadReferencesOnly || input.pinUploadVersions || attachment.taskInput) &&
+        attachment.versionId
           ? await this.options.managedFileVersions.openVersion(identity, attachment.versionId)
           : await this.options.managedFileVersions.openLatest(identity)
 
@@ -711,6 +712,9 @@ class AcpPromptContentOwner {
         unreadableImage?: true
       }
       try {
+        if (attachment.taskInput && lease.logicalFile.sessionId !== attachment.sessionId) {
+          throw new Error('Explicit Upload Version belongs to a different Session.')
+        }
         const exactAttachment: UploadedAttachment = {
           id: lease.logicalFile.id,
           versionId: lease.version.id,

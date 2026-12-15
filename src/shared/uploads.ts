@@ -109,6 +109,7 @@ export type UploadedAttachment = {
   size: number
   checksum?: string
   createdAt?: string
+  taskInput?: true
 }
 
 // Upload IPC/finalization contract. The durable unreadable-image marker is deliberately absent:
@@ -144,6 +145,8 @@ export type PersistedUploadedAttachment = {
   mimeType?: string
   size: number
   sha256?: string
+  // Task API selected this exact Version. Replay must not substitute the managed head.
+  taskInput?: true
   // Reader-only legacy fields. The Session sanitizer deliberately never emits either field, so
   // every newly written Session JSON remains path-free and uses sha256 as its checksum name.
   path?: string

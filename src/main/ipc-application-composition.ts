@@ -23,7 +23,7 @@ import { type DiagnosticOperation } from '@aipoch/diagnostics/node'
 import type { ArtifactReproducibilityCheckState } from '../shared/artifact-reproducibility'
 import type { SessionSummary } from '../shared/session-persistence'
 import { type AppIconPreview, type AppIconVariant } from '../shared/settings'
-import { createUploadVersionReference, type UploadTransferProgress } from '../shared/uploads'
+import type { UploadTransferProgress } from '../shared/uploads'
 import type { ReadProjectFileRequest, UploadProjectFileRequest } from '../shared/project-files'
 import { createAcpRuntime } from './acp/runtime-composition'
 import type { ApplicationCommandComposition } from './application-command-composition-contract'
@@ -1184,24 +1184,24 @@ export const createApplicationModules = async (
         ),
       projectFiles: {
         listFiles: (request) => sessionAuthority.projectFilesRepository.listFiles(request),
-        resolveUploadReference: async (projectId, versionId) => {
+        resolveUploadInput: async (projectId, versionId) => {
           const [entry] = await sessionAuthority.projectFilesRepository.readHostArtifactCatalog({
             projectId,
             versionId
           })
           if (entry?.source !== 'upload' || !entry.sessionId) return undefined
           return {
-            id: `upload:${entry.sourceFileId}`,
-            source: 'upload',
-            sourceFileId: entry.sourceFileId,
+            id: entry.sourceFileId,
             versionId: entry.versionId,
+            versionNumber: entry.versionNumber,
+            sessionId: entry.sessionId,
             name: entry.filename,
+            originalName: entry.filename,
             mimeType: entry.contentType,
-            path: createUploadVersionReference(entry.versionId, {
-              projectId,
-              sessionId: entry.sessionId,
-              fileId: entry.sourceFileId
-            })
+            size: entry.sizeBytes,
+            sha256: entry.checksum,
+            createdAt: entry.createdAt,
+            taskInput: true
           }
         },
         readFile: (request: ReadProjectFileRequest) =>

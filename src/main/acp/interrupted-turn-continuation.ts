@@ -17,6 +17,7 @@ import {
 } from '../../shared/conversation-graph'
 import { hasDurableRuntimeSessionAdmission } from '../../shared/runtime-session-admission'
 import { buildSessionHistoryReplay } from '../../shared/session-history-replay'
+import { taskUploadReference } from './file-reference-resolver'
 import { buildSaveAsSkillHistoryReplay } from './save-as-skill-history'
 import { sessionPdfContextToFileReferences } from '../../shared/session-pdf-context'
 import {
@@ -213,6 +214,9 @@ const buildContinuationRequest = (
     request.contextReset && prompt.turnIntent !== 'save-as-skill'
       ? completedRecoveryTools(session, prompt.id)
       : ''
+  const taskUploads = prompt.uploads?.filter((upload) => upload.taskInput) ?? []
+  const taskReferences = taskUploads.map((upload) => taskUploadReference(session.projectId, upload))
+  const taskVersionIds = new Set(taskReferences.map((reference) => reference.versionId))
   const preparedAnnotations = prepareAnnotationsForAgent(
     resendOriginal
       ? prompt.content
@@ -220,6 +224,14 @@ const buildContinuationRequest = (
     prompt.annotations ?? [],
     livePrompt?.referencedArtifacts?.length ? livePrompt.referencedArtifacts : referencedArtifacts
   )
+  // Use the durable selection even when the original request is still in memory. An ordinary
+  // file reference or an annotation may name the same Version without pinning it.
+  const continuationReferences = [
+    ...(preparedAnnotations.referencedArtifacts ?? []).filter(
+      (reference) => reference.source !== 'upload' || !taskVersionIds.has(reference.versionId)
+    ),
+    ...taskReferences
+  ]
   const referencedSessions = sanitizeSessionReferences(prompt.parts)
   const provenanceContext = resolveProvenanceContext(session, request)
   const contextReset = request.contextReset
@@ -269,8 +281,10 @@ const buildContinuationRequest = (
     contextReset && !resendOriginal
       ? undefined
       : livePrompt?.attachments?.length
-        ? livePrompt.attachments
-        : prompt.uploads?.map((upload) => toRuntimeUploadedAttachment(upload, session.projectId))
+        ? livePrompt.attachments.filter((upload) => !taskVersionIds.has(upload.versionId))
+        : prompt.uploads
+            ?.filter((upload) => !upload.taskInput)
+            .map((upload) => toRuntimeUploadedAttachment(upload, session.projectId))
   const retainedPromptImages = contextReset && !resendOriginal ? undefined : prompt.images
 
   const continuationRequest: AcpPromptRequest = {
@@ -289,9 +303,7 @@ const buildContinuationRequest = (
         : skillIds?.length
           ? { forcedSkillIds: skillIds }
           : {}),
-    ...(preparedAnnotations.referencedArtifacts?.length
-      ? { referencedArtifacts: preparedAnnotations.referencedArtifacts }
-      : {}),
+    ...(continuationReferences.length ? { referencedArtifacts: continuationReferences } : {}),
     ...(livePrompt?.referencedSessions?.length
       ? { referencedSessions: livePrompt.referencedSessions }
       : referencedSessions.length

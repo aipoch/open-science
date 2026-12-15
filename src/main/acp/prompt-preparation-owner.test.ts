@@ -15,6 +15,7 @@ import { harnessFramework } from '../agent-framework/harness'
 import { HARNESS_USER_TEXT_RANGE } from '../harness-acp/config'
 import { OPEN_SCIENCE_SKILL_RUNTIME_SESSION_OPTION } from '../skills/runtime-mcp-server'
 import type { ContextWindowTurnHandle } from './context-usage-tracker'
+import { taskUploadReference } from './file-reference-resolver'
 import type { ImageInputCompatibilityOwner } from './image-input-compatibility-owner'
 import {
   AcpPromptPreparationOwner,
@@ -235,6 +236,64 @@ describe('AcpPromptPreparationOwner', () => {
     const text = fixture.promptContent.prepare.mock.calls[0][0].text
     expect(text).toContain('attachment inventory is unavailable')
     expect(text).not.toContain('Invalid private index')
+  })
+
+  it('registers an exact Task upload once when recovered history includes the same version', async () => {
+    const fixture = setup()
+    const selected = {
+      id: 'file',
+      versionId: 'v1',
+      sessionId: 'source-session',
+      name: 'plot.png',
+      originalName: 'plot.png',
+      path: '',
+      size: 10
+    }
+    const otherVersion = { ...selected, versionId: 'v2' }
+    const reference = taskUploadReference('project-1', selected)
+    fixture.promptContent.prepare.mockResolvedValueOnce({
+      content: 'provider-content',
+      historyImageCount: 0,
+      close: fixture.promptClose,
+      uploadReferences: [otherVersion],
+      turnInputs: { uploads: [otherVersion], references: [reference] }
+    })
+    const handle = await fixture.prepare({
+      request: request({
+        referencedArtifacts: [reference],
+        historyAttachments: [selected, otherVersion],
+        historyAttachmentBindings: [selected]
+      }),
+      backend: {
+        framework: opencodeFramework,
+        session: { modelRequired: false },
+        prompt: { systemPromptAppends: [] },
+        context: { window: 100_000, supportsImageInput: true },
+        adapter: { nativeMcpEnabled: true, bridgeMcpAliasesEnabled: false }
+      }
+    })
+    expect(handle.status).toBe('ready')
+    expect(fixture.promptContent.prepare).toHaveBeenCalledWith(
+      expect.objectContaining({ references: [reference], historyUploads: [otherVersion] })
+    )
+    expect(fixture.registerTurnInputs).toHaveBeenCalledTimes(2)
+    expect(fixture.registerTurnInputs).toHaveBeenNthCalledWith(
+      1,
+      expect.objectContaining({
+        uploads: [otherVersion],
+        references: [],
+        materializeOnly: true,
+        optionalHistoricalUploadVersionIds: ['v2']
+      })
+    )
+    expect(fixture.registerTurnInputs).toHaveBeenNthCalledWith(
+      2,
+      expect.objectContaining({
+        uploads: [],
+        references: [reference]
+      })
+    )
+    if (handle.status === 'ready') handle.close()
   })
 
   it('restores historical bindings without recording them as current turn attachments', async () => {

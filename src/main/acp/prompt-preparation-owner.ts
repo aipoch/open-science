@@ -24,6 +24,7 @@ import {
   formatUploadedFilesManifest,
   getUploadedAttachmentName,
   imageAttachmentMimeType,
+  uploadIdentityKey,
   usesUploadReferences,
   type UploadedAttachment
 } from '../../shared/uploads'
@@ -39,6 +40,7 @@ import type {
 } from './context-usage-tracker'
 import type { ImageInputCompatibilityPort } from './image-input-compatibility-port'
 import type { AcpClassificationImageLoader } from './classification-image-loader'
+import { exactUploadVersion } from './file-reference-resolver'
 import { buildLiteratureReferencePrompt } from './literature-reference-prompt'
 import type { AcpPromptContentOwner } from './prompt-content-owner'
 import type { AcpProviderModelCallUsage } from './provider-turn-adapter'
@@ -558,7 +560,16 @@ class AcpPromptPreparationOwner {
 
       const skillImportAttachmentPaths = new Set<string>()
       const references = [...(input.request.referencedArtifacts ?? [])]
-      const requestedHistoryUploads = input.request.historyAttachments ?? []
+      const taskUploadKeys = new Set(
+        references.flatMap((reference) =>
+          reference.source === 'upload' && reference.sourceFileId && exactUploadVersion in reference
+            ? [uploadIdentityKey({ id: reference.sourceFileId, versionId: reference.versionId })]
+            : []
+        )
+      )
+      const requestedHistoryUploads = (input.request.historyAttachments ?? []).filter(
+        (upload) => !taskUploadKeys.has(uploadIdentityKey(upload))
+      )
       const referenceOnlyUploads = usesUploadReferences(input.backend.framework.id)
       const historyUploads = referenceOnlyUploads
         ? requestedHistoryUploads
@@ -701,7 +712,12 @@ class AcpPromptPreparationOwner {
         ? [
             ...new Map(
               [...bindingUploads, ...historyUploads]
-                .filter((upload) => upload.versionId && !currentVersionIds.has(upload.versionId))
+                .filter(
+                  (upload) =>
+                    upload.versionId &&
+                    !currentVersionIds.has(upload.versionId) &&
+                    !taskUploadKeys.has(uploadIdentityKey(upload))
+                )
                 .map((upload) => [upload.versionId, upload])
             ).values()
           ]

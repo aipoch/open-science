@@ -1,5 +1,5 @@
 export { TaskRunTracingError } from '../../shared/task-api'
-import type { ArtifactReference } from '../../shared/artifacts'
+import type { PersistedUploadedAttachment } from '../../shared/uploads'
 import type {
   ListProjectFilesRequest,
   ProjectFilesPage,
@@ -8,6 +8,8 @@ import type {
   UploadProjectFileRequest,
   UploadProjectFileResult
 } from '../../shared/project-files'
+
+type TaskUploadInput = PersistedUploadedAttachment & { versionId: string; taskInput: true }
 
 type TaskControlPorts = {
   findSessionAfterCatalogHydration?(sessionId: string): Promise<{ projectId: string } | undefined>
@@ -21,14 +23,11 @@ type TaskControlPorts = {
       request: UploadProjectFileRequest,
       startPublication: () => void
     ): Promise<UploadProjectFileResult>
-    resolveUploadReference?(
-      projectId: string,
-      versionId: string
-    ): Promise<ArtifactReference | undefined>
+    resolveUploadInput?(projectId: string, versionId: string): Promise<TaskUploadInput | undefined>
   }
   specialists: {
     resolve(reference: string): Promise<{ id: string }>
   }
 }
 
-export type { TaskControlPorts }
+export type { TaskControlPorts, TaskUploadInput }
