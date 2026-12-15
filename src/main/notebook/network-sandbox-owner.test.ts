@@ -933,6 +933,63 @@ describe('NotebookNetworkSandboxOwner', () => {
     }
   })
 
+  it('tracks separate protected Shell and package writers in one session without kernel epochs', async () => {
+    const fixtureRoot = await mkdtemp(join(tmpdir(), 'os-worker-folder-'))
+    fixtureDirectories.push(fixtureRoot)
+    const folder: GrantedLocalRoot = { id: 'x', name: 'x', path: 'D:\\data', access: 'rw' }
+    const owner = new NotebookNetworkSandboxOwner({
+      resourceRoot: fixtureRoot,
+      temporaryRoot: join(fixtureRoot, 'commands'),
+      platform: 'win32',
+      getGrantedLocalRoots: async () => [folder],
+      getSettings: async () => DEFAULT_NOTEBOOK_NETWORK_SETTINGS,
+      persistAlwaysAllow: vi.fn(),
+      requestDecision: vi.fn()
+    })
+    const wrap = backend.wrap.getMockImplementation()!
+    const launch = async (
+      runtime: 'bash' | 'python'
+    ): Promise<{ worker: NotebookSandboxedSpawn; restrict: ReturnType<typeof vi.fn> }> => {
+      const restrict = vi.fn().mockResolvedValue(true)
+      backend.wrap.mockImplementationOnce(async (command) => ({
+        ...(await wrap(command)),
+        restrictFolderWrites: restrict
+      }))
+      const worker = await owner.wrap({
+        executable: runtime === 'bash' ? 'bash.exe' : 'python.exe',
+        args: [],
+        env: {},
+        cwd: fixtureRoot,
+        commandText: runtime === 'bash' ? 'pwd' : 'pip install example',
+        sessionId: 'A',
+        projectId: 'project',
+        runtime,
+        windowsProtectionRequired: true,
+        filesystem: {
+          readOnlyRoots: [],
+          readWriteRoots: [],
+          deniedReadRoots: [],
+          deniedWriteRoots: []
+        }
+      })
+      worker.beginSpawn!().started()
+      return { worker, restrict }
+    }
+    try {
+      const shell = await launch('bash')
+      const installer = await launch('python')
+      await owner.restrictFolderWrites(folder.path)
+      expect(shell.restrict).toHaveBeenCalledExactlyOnceWith(folder.path)
+      expect(installer.restrict).toHaveBeenCalledExactlyOnceWith(folder.path)
+      await shell.worker.cleanup('exit', { processesTerminated: true })
+      expect(owner.writeRestriction(folder.path)).toEqual({ unverifiedSessionIds: [] })
+      await installer.worker.cleanup('exit', { processesTerminated: true })
+      expect(owner.writeRestriction(folder.path)).toBeUndefined()
+    } finally {
+      await owner.dispose()
+    }
+  })
+
   it('restricts only live writers and remembers the reduced access until exit', async () => {
     const fixtureRoot = await mkdtemp(join(tmpdir(), 'os-live-folder-'))
     fixtureDirectories.push(fixtureRoot)

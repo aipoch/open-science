@@ -1294,7 +1294,9 @@ class NotebookNetworkSandboxOwner implements NotebookProcessSandbox {
       throw preparationCause ?? error
     }
     if (!wrapped) throw new Error('Notebook network sandbox did not return a process.')
-    const epoch = invocation.kernelEpochId
+    // Shell and package workers share a session but each owns a separate write lease.
+    const epoch =
+      invocation.kernelEpochId ?? (wrapped.restrictFolderWrites ? randomUUID() : undefined)
     const access =
       epoch && includeExecutionRoots
         ? {
