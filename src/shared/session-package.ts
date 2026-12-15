@@ -487,6 +487,7 @@ const packageFeatureSchema = z.enum([
   'attachment',
   'attachment-resources-v1',
   'attachment-connector-zip-v1',
+  'attachment-introduction-html-v1',
   'attachment-folders-v1',
   'attachment-capacity-v1',
   'literature',
