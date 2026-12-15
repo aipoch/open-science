@@ -7,6 +7,24 @@ export const submitPromptViaUi = async (page: Page, prompt: string): Promise<voi
   await page.getByRole('button', { name: 'Send message', exact: true }).click()
 }
 
+// Visible sessions stay warm. Leave the conversation before waiting for the idle timer.
+export const waitForBackgroundRelease = async (page: Page): Promise<Locator> => {
+  const sessionId = await page
+    .getByTestId('workspace-file-drop-zone')
+    .getAttribute('data-session-id')
+  expect(sessionId).toBeTruthy()
+  await page.getByRole('button', { name: 'New', exact: true }).click()
+  await expect(page.getByRole('heading', { name: 'New conversation' })).toBeVisible()
+  await expect
+    .poll(() => page.evaluate(async () => (await window.api.acp.getState()).sessionIds), {
+      timeout: 90_000
+    })
+    .toEqual([])
+  return page
+    .getByRole('navigation', { name: 'Sessions' })
+    .locator(`[data-session-id="${sessionId}"] [data-slot="session-open-button"]`)
+}
+
 // Start the native drag before locating a tab strip that only appears during a drag.
 export const dragIntoTemporaryTabStrip = async (
   page: Page,
