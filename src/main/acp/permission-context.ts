@@ -240,8 +240,8 @@ const MAX_OPENCODE_MCP_TOOL_INPUTS_PER_SESSION = 32
 const MAX_PERMISSION_CODE_PREVIEW_CHARS = 7_500
 const OPENCODE_PERMISSION_CONTEXT_WAIT_MS = 1_000
 // A shared OpenCode process can queue several Sessions' tool updates behind their
-// permission requests. The Notebook host needs the matching observation to issue a receipt.
-const OPENCODE_NOTEBOOK_CONTEXT_WAIT_MS = 5_000
+// permission requests. Notebook receipts and scoped Skill decisions both need a matching update.
+const OPENCODE_MANAGED_CONTEXT_WAIT_MS = 5_000
 
 const notebookExecutionMethod = (
   identity: string | undefined
@@ -1315,9 +1315,8 @@ class AcpPermissionContext {
       // request already has arguments. Notifications and requests may reach their handlers apart.
       const candidate = resolveCanonicalMcpToolIdentity(params.toolCall.title ?? '', mcpServerNames)
       const isNotebookBindingCandidate = candidate === 'open-science-notebook/notebook_bind_runtime'
-      const managedExecution = Boolean(
-        notebookExecutionMethod(candidate) && this.options.routing.openCodeReadGateway?.()
-      )
+      const managed = Boolean(this.options.routing.openCodeReadGateway?.())
+      const managedExecution = managed && Boolean(notebookExecutionMethod(candidate))
       if (
         isMcpRequest &&
         isRecord(restored.toolCall.rawInput) &&
@@ -1328,9 +1327,10 @@ class AcpPermissionContext {
         return restored
       }
 
-      const waitMs = managedExecution
-        ? OPENCODE_NOTEBOOK_CONTEXT_WAIT_MS
-        : OPENCODE_PERMISSION_CONTEXT_WAIT_MS
+      const waitMs =
+        managedExecution || (managed && isNativeSkillCandidate)
+          ? OPENCODE_MANAGED_CONTEXT_WAIT_MS
+          : OPENCODE_PERMISSION_CONTEXT_WAIT_MS
       const outcome = await this.waitForOpenCodeMcpToolInput(
         sessionId,
         params.toolCall.toolCallId,

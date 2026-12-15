@@ -717,6 +717,58 @@ describe('ACP permission context', () => {
     }
   })
 
+  it.each([true, false])(
+    'correlates delayed managed Skill identity only for its own call, match=%s',
+    async (match) => {
+      vi.useFakeTimers()
+      const onOpenCodeWaitTimeout = vi.fn()
+      const context = new AcpPermissionContext({
+        emitPermissionRequest: vi.fn(),
+        routing: permissionRouting({ openCodeReadGateway: () => ({ takeRead: vi.fn() }) }),
+        onOpenCodeWaitTimeout
+      })
+      try {
+        const pending = context.restoreToolCall(
+          permissionRequest('A', 'call', { title: 'skill' }),
+          {
+            sessionId: 'A',
+            framework: 'opencode',
+            mcpServerNames: [],
+            isCancelled: () => false
+          }
+        )
+        await vi.advanceTimersByTimeAsync(1500)
+        const notify = (sessionId: string): void =>
+          observe(
+            context,
+            {
+              sessionId,
+              update: {
+                sessionUpdate: 'tool_call',
+                toolCallId: 'call',
+                title: 'skill',
+                kind: 'other',
+                status: 'in_progress',
+                rawInput: { name: 'example' }
+              }
+            },
+            'opencode'
+          )
+        notify('B')
+        expect(context.snapshot().sessions.A?.pendingWaiters).toBe(1)
+        if (match) notify('A')
+        else await vi.advanceTimersByTimeAsync(3500)
+        expect(
+          isManagedSkillPermission((await pending)!, { frameworkId: 'opencode', profile: 'ask' })
+        ).toBe(match)
+        expect(onOpenCodeWaitTimeout).toHaveBeenCalledTimes(match ? 0 : 1)
+      } finally {
+        context.dispose()
+        vi.useRealTimers()
+      }
+    }
+  )
+
   it.each([
     'no-update',
     'foreign-session',
