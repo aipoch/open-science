@@ -4,7 +4,11 @@ import { dirname } from 'node:path'
 
 import type { PrismaClient } from '@prisma/client'
 
-import { migrationSqlExecutor } from './migration-sql-executor.js'
+import {
+  checkpointTruncateWalIfActive,
+  migrationSqlExecutor,
+  type WalCheckpointOptions
+} from './migration-sql-executor.js'
 import type { SchemaMigrationOptions } from './migration-service.js'
 
 // Physical space reclamation for the application database. PRAGMAs here change page bookkeeping,
@@ -100,9 +104,9 @@ const sameDevice = async (left: string, right: string): Promise<boolean> => {
   }
 }
 
-// `VACUUM` in rollback-journal mode writes a full temporary copy (temp directory) and journals
-// original pages beside the database. Budget live pages for the compact copy and the full
-// original file for the rollback journal.
+// `VACUUM` writes a compact temporary copy (temp directory) and records original/rebuilt pages in
+// the rollback journal or WAL beside the database. Budget live pages for the temporary copy and
+// the full original file beside the database.
 const checkConversionSpace = async (
   databaseBytes: number,
   liveBytes: number,
@@ -150,7 +154,8 @@ const checkConversionSpace = async (
 // Bounded in pages so a caller can run it opportunistically without stalling other queries.
 const reclaimApplicationDatabaseFreePages = async (
   client: PrismaClient,
-  storage?: DatabaseStoragePages
+  storage?: DatabaseStoragePages,
+  checkpointOptions?: WalCheckpointOptions
 ): Promise<{ freePagesBefore: number; reclaimedPages: number }> => {
   const current = storage ?? (await readStoragePages(client))
   if (current.autoVacuum !== AUTO_VACUUM_INCREMENTAL || current.pageSize <= 0) {
@@ -162,9 +167,19 @@ const reclaimApplicationDatabaseFreePages = async (
   const maxPages = Math.max(1, Math.floor(MAX_INCREMENTAL_VACUUM_BYTES / current.pageSize))
   await migrationSqlExecutor.query(client, `PRAGMA incremental_vacuum(${maxPages})`)
   const after = await readStoragePages(client)
+  const reclaimedPages = Math.max(0, current.freePages - after.freePages)
+  if (reclaimedPages > 0) {
+    const truncated = await checkpointTruncateWalIfActive(client, checkpointOptions)
+    if (!truncated) {
+      return {
+        freePagesBefore: current.freePages,
+        reclaimedPages: 0
+      }
+    }
+  }
   return {
     freePagesBefore: current.freePages,
-    reclaimedPages: Math.max(0, current.freePages - after.freePages)
+    reclaimedPages
   }
 }
 
@@ -210,6 +225,9 @@ const maintainApplicationDatabaseStorage = async (
     client,
     storage
   )
+  if (conversion.status === 'converted' && reclaimedPages === 0) {
+    await checkpointTruncateWalIfActive(client)
+  }
   return {
     databaseBytes,
     conversion,

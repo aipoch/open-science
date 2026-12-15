@@ -1,7 +1,8 @@
 import type { JournalResult } from '@aipoch/journal-catalog/contracts'
 import { expect } from '@playwright/test'
-import { open } from 'node:fs/promises'
+import { open, stat } from 'node:fs/promises'
 import { join } from 'node:path'
+import { DatabaseSync } from 'node:sqlite'
 import type { ElectronApplication, Page } from 'playwright'
 import { test } from './fixtures/electron-app'
 
@@ -161,6 +162,53 @@ test('resolves journals through real IPC in two windows and persists colors outs
   })
 })
 
+const hasActiveSqliteWriteTransaction = async (
+  configRoot: string,
+  initialWalSize: number
+): Promise<boolean> => {
+  const journalFile = await open(join(configRoot, 'open-science.db-journal'), 'r').catch(
+    () => undefined
+  )
+  if (journalFile) {
+    try {
+      const header = Buffer.alloc(8)
+      await journalFile.read(header, 0, 8, 0)
+      if (header.toString('hex') === 'd9d505f920a163d7') return true
+    } finally {
+      await journalFile.close()
+    }
+  }
+
+  const walFile = await open(join(configRoot, 'open-science.db-wal'), 'r').catch(() => undefined)
+  if (!walFile) return false
+  let hasWalHeader = false
+  let walSize = 0
+  try {
+    const header = Buffer.alloc(4)
+    await walFile.read(header, 0, 4, 0)
+    const magic = header.toString('hex')
+    hasWalHeader = magic === '377f0682' || magic === '377f0683'
+    walSize = (await walFile.stat()).size
+  } finally {
+    await walFile.close()
+  }
+  if (!hasWalHeader) return false
+  if (walSize > initialWalSize) return true
+
+  const probe = new DatabaseSync(join(configRoot, 'open-science.db'))
+  try {
+    probe.exec('PRAGMA busy_timeout = 0')
+    probe.exec('BEGIN IMMEDIATE')
+    probe.exec('ROLLBACK')
+    return false
+  } catch (error) {
+    const message = error instanceof Error ? error.message : String(error)
+    return /database is locked|SQLITE_BUSY/i.test(message)
+  } finally {
+    probe.close()
+  }
+}
+
 for (const crash of [false, true]) {
   test(`keeps a journal import atomic when ${crash ? 'crashing' : 'quitting'} with its commit pending`, async ({
     app
@@ -177,6 +225,10 @@ for (const crash of [false, true]) {
     const draft = await prepare(page, 100_000, 'Invented interrupted source')
     const application = (app as unknown as { application: ElectronApplication }).application
     const configRoot = await application.evaluate(() => process.env.OPEN_SCIENCE_CONFIG_ROOT!)
+    const initialWalSize = await stat(join(configRoot, 'open-science.db-wal')).then(
+      (entry) => entry.size,
+      () => 0
+    )
     await page.evaluate((draft) => {
       const state = window as typeof window & { journalCommitPending?: boolean }
       state.journalCommitPending = true
@@ -189,25 +241,14 @@ for (const crash of [false, true]) {
         }
       )
     }, draft)
-    // Wait for a real rollback journal with a flushed header: the transaction has
-    // reached disk, so this tests recovery rather than killing only its preparation.
+    // Wait until SQLite has entered the active write transaction on disk (flushed rollback
+    // journal, grown WAL sidecar, or active WAL writer lock), so this tests real recovery
+    // rather than killing only in-memory preparation.
     await expect
-      .poll(
-        async () => {
-          const file = await open(join(configRoot, 'open-science.db-journal'), 'r').catch(
-            () => undefined
-          )
-          if (!file) return false
-          try {
-            const header = Buffer.alloc(8)
-            await file.read(header, 0, 8, 0)
-            return header.toString('hex') === 'd9d505f920a163d7'
-          } finally {
-            await file.close()
-          }
-        },
-        { timeout: 30_000, intervals: [25] }
-      )
+      .poll(() => hasActiveSqliteWriteTransaction(configRoot, initialWalSize), {
+        timeout: 30_000,
+        intervals: [25]
+      })
       .toBe(true)
     expect(
       await page.evaluate(
