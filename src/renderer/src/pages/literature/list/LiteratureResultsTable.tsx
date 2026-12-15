@@ -20,10 +20,12 @@ import { useAttachmentOperationsStore } from '../workflows/literature-attachment
 import { LiteratureItemRow, LiteratureRowActions } from './LiteratureItemRow'
 import { LiteratureSelectPageCheckbox } from './LiteratureSelection'
 import { LiteratureRowNumbers } from './literature-row-numbers'
+import { LiteratureRowMenu, type LiteratureMenuActions } from './LiteratureRowMenu'
 import type { LiteratureSelectionStore } from './literature-selection'
 import { useLiteratureTable } from './useLiteratureTable'
 
 export function LiteratureResultsTable({
+  menu,
   tableScrollRef,
   tableMinWidth,
   selectedCollection,
@@ -48,6 +50,7 @@ export function LiteratureResultsTable({
   entriesPageTransitionLoading,
   entriesPagination
 }: {
+  menu: LiteratureMenuActions
   tableScrollRef: React.RefObject<HTMLDivElement | null>
   tableMinWidth: number
   selectedCollection: LiteratureCollectionView | undefined
@@ -75,6 +78,7 @@ export function LiteratureResultsTable({
   entriesPagination: React.JSX.Element | null
 }): React.JSX.Element {
   const { t } = useTranslation()
+  const selectionBlocked = smartTableBlocked || isBatching || entriesPageTransitionLoading
   const ratingLabels = useMemo(
     () => [1, 2, 3, 4, 5].map((rating) => t('Set rating to {{rating}}', { rating })),
     [t]
@@ -97,7 +101,7 @@ export function LiteratureResultsTable({
               <tr>
                 <th className="w-11 px-3 py-2.5">
                   <LiteratureSelectPageCheckbox
-                    disabled={smartTableBlocked}
+                    disabled={selectionBlocked}
                     itemIds={items.map((item) => item.id)}
                     label={t('Select all references')}
                     store={selectionStore}
@@ -169,7 +173,16 @@ export function LiteratureResultsTable({
             </thead>
             <TooltipProvider disableHoverableContent delayDuration={150} skipDelayDuration={300}>
               <LiteratureRowNumbers.Provider value={rowNumbers}>
-                <tbody className="divide-y divide-border-300/70">
+                <LiteratureRowMenu
+                  menu={menu}
+                  items={items}
+                  store={selectionStore}
+                  actions={rowActions}
+                  trash={section === 'trash'}
+                  moving={Boolean(collectionId)}
+                  blocked={selectionBlocked}
+                  pendingAttachments={attachmentOperations}
+                >
                   {items.map((entry) => (
                     <LiteratureItemRow
                       key={entry.id}
@@ -177,7 +190,7 @@ export function LiteratureResultsTable({
                       trash={section === 'trash'}
                       smart={Boolean(selectedCollection?.smart)}
                       smartTableBlocked={smartTableBlocked}
-                      isBatching={isBatching}
+                      selectionBlocked={selectionBlocked}
                       decisionDisabled={
                         isBatching ||
                         pendingDecisions.has(`${collectionId}:${entry.id}`) ||
@@ -209,7 +222,7 @@ export function LiteratureResultsTable({
                       actions={rowActions}
                     />
                   ))}
-                </tbody>
+                </LiteratureRowMenu>
               </LiteratureRowNumbers.Provider>
             </TooltipProvider>
           </LiteratureTable>

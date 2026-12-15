@@ -6,7 +6,11 @@ import {
 } from '@aipoch/literature-library/contracts'
 import { useState } from 'react'
 import { useTranslation } from 'react-i18next'
-import type { LiteratureSelectionStore } from '../list/literature-selection'
+import {
+  selectionForBatch,
+  type LiteratureSelectionSnapshot,
+  type LiteratureSelectionStore
+} from '../list/literature-selection'
 
 const LITERATURE_BATCH_COMMAND_SIZE = 200
 
@@ -18,6 +22,7 @@ type LinkFailure = {
   completed: number
   scopeKey: string
   skipped: number
+  selection: LiteratureSelectionSnapshot | null
 }
 
 /** One owner for association receipts and retries across selection and scope changes. */
@@ -50,39 +55,35 @@ export function useLiteratureMembership({
 }): {
   linkFailure: LinkFailure | undefined
   setLinkFailure: React.Dispatch<React.SetStateAction<LinkFailure | undefined>>
-  runLinkBatch: (
-    command: LinkFailure['command'],
-    itemIds?: readonly string[],
-    previousCompleted?: number,
-    previousSkipped?: number,
-    reconcile?: boolean
-  ) => Promise<void>
-  moveSelectedItems: (collectionId: string) => Promise<void>
+  retryLinkBatch: (failure: LinkFailure) => Promise<void>
+  moveSelectedItems: (collectionId: string, singleId?: string) => Promise<void>
   createCollectionForSelection: (name: string) => Promise<boolean>
-  addSelectedItemsToProject: (projectId: string) => Promise<void>
+  addSelectedItemsToProject: (projectId: string, singleId?: string) => Promise<void>
 } {
   const { api: hostApi } = useLiteratureHost()
 
   const { t } = useTranslation()
   const [linkFailure, setLinkFailure] = useState<LinkFailure>()
-  const clearSelection = (): void => selectionStore.clear()
   const runLinkBatch = async (
-    command: NonNullable<typeof linkFailure>['command'],
+    command: LinkFailure['command'],
     itemIds?: readonly string[],
-    previousCompleted = 0,
-    previousSkipped = 0,
-    reconcile = false
+    retry?: LinkFailure
   ): Promise<void> => {
+    const selection = retry
+      ? retry.selection
+      : selectionForBatch(selectionStore.getSnapshot(), itemIds)
+    const moving = command.kind === 'move-collection-items' && command.sourceCollectionId
+    const previousCompleted = retry?.completed ?? 0
     const scopeKey = entriesKey
     setIsBatching(true)
     setError(undefined)
     setLinkFailure(undefined)
     let resolvedIds: readonly string[] = itemIds ?? []
     let completed = 0
-    let skipped = previousSkipped
+    let skipped = retry?.skipped ?? 0
     try {
       resolvedIds = itemIds ?? (await resolveSelectedItemIds())
-      if (reconcile) {
+      if (retry) {
         const activeIds: string[] = []
         for (let offset = 0; offset < resolvedIds.length; offset += LITERATURE_BATCH_COMMAND_SIZE) {
           const batch = resolvedIds.slice(offset, offset + LITERATURE_BATCH_COMMAND_SIZE)
@@ -106,27 +107,32 @@ export function useLiteratureMembership({
         completed += batch.length
       }
       if (linkScopeRef.current === scopeKey) {
-        clearSelection()
+        selectionStore.finishBatch(selection, [], moving ? resolvedIds : [])
         if (skipped)
           setLinkFailure({
             command,
             itemIds: [],
             completed: previousCompleted + completed,
             scopeKey,
-            skipped
+            skipped,
+            selection: null
           })
       }
     } catch {
       if (linkScopeRef.current === scopeKey) {
         if (resolvedIds.length) {
           const remaining = resolvedIds.slice(completed)
-          selectionStore.replace(remaining)
           setLinkFailure({
             command,
             itemIds: remaining,
             completed: previousCompleted + completed,
             skipped,
-            scopeKey
+            scopeKey,
+            selection: selectionStore.finishBatch(
+              selection,
+              remaining,
+              moving ? resolvedIds.slice(0, completed) : []
+            )
           })
         } else {
           setError(t('Selected references could not be loaded.'))
@@ -148,13 +154,19 @@ export function useLiteratureMembership({
     }
   }
 
-  const moveSelectedItems = async (targetCollectionId: string): Promise<void> => {
+  const moveSelectedItems = async (
+    targetCollectionId: string,
+    singleId?: string
+  ): Promise<void> => {
     if (!targetCollectionId || isBatching) return
-    await runLinkBatch({
-      kind: 'move-collection-items',
-      targetCollectionId,
-      ...(collectionId ? { sourceCollectionId: collectionId } : {})
-    })
+    await runLinkBatch(
+      {
+        kind: 'move-collection-items',
+        targetCollectionId,
+        ...(collectionId ? { sourceCollectionId: collectionId } : {})
+      },
+      singleId ? [singleId] : undefined
+    )
   }
 
   const createCollectionForSelection = async (name: string): Promise<boolean> => {
@@ -193,15 +205,18 @@ export function useLiteratureMembership({
     }
   }
 
-  const addSelectedItemsToProject = async (projectId: string): Promise<void> => {
+  const addSelectedItemsToProject = async (projectId: string, singleId?: string): Promise<void> => {
     if (!projectId || isBatching) return
-    await runLinkBatch({ kind: 'set-project-items', projectId, included: true, source: 'library' })
+    await runLinkBatch(
+      { kind: 'set-project-items', projectId, included: true, source: 'library' },
+      singleId ? [singleId] : undefined
+    )
   }
 
   return {
     linkFailure,
     setLinkFailure,
-    runLinkBatch,
+    retryLinkBatch: (failure) => runLinkBatch(failure.command, failure.itemIds, failure),
     moveSelectedItems,
     createCollectionForSelection,
     addSelectedItemsToProject

@@ -34,7 +34,7 @@ import { LiteratureBatchDestinationMenus } from '../collections/LiteratureBatchD
 import type { useSmartDecisionBatch } from '../collections/useSmartDecisionBatch'
 import { type BatchLookupMode } from '../workflows/LiteratureBatchLookupDialog'
 import { LiteratureExportMenu } from './LiteratureLibraryMenus'
-import type { LiteratureSelectionStore } from './literature-selection'
+import { onlyMergedItemsSelected, type LiteratureSelectionStore } from './literature-selection'
 import type { ReferenceExportRequest } from '@aipoch/literature-library/client'
 
 const LITERATURE_BATCH_COMMAND_SIZE = 200
@@ -73,10 +73,7 @@ export function LiteratureSelectionToolbar({
   previewRestoreSelection,
   exportSelectedItems,
   requestBatchLookup,
-  setMergeSurvivorId,
-  setMergeFieldSources,
-  setMergeError,
-  setMergeOpen,
+  openMerge,
   runLifecycleAction,
   requestPermanentDeletion
 }: {
@@ -117,10 +114,7 @@ export function LiteratureSelectionToolbar({
   previewRestoreSelection: () => Promise<void>
   exportSelectedItems: (format: ReferenceExportRequest['format']) => Promise<boolean>
   requestBatchLookup: (mode: BatchLookupMode) => Promise<void>
-  setMergeSurvivorId: React.Dispatch<React.SetStateAction<string>>
-  setMergeFieldSources: React.Dispatch<React.SetStateAction<Record<string, string>>>
-  setMergeError: React.Dispatch<React.SetStateAction<string | undefined>>
-  setMergeOpen: React.Dispatch<React.SetStateAction<boolean>>
+  openMerge: () => void
   runLifecycleAction: (state: 'active' | 'deleted') => Promise<void>
   requestPermanentDeletion: (itemIds: string[]) => void
 }): React.JSX.Element {
@@ -288,13 +282,7 @@ export function LiteratureSelectionToolbar({
                       type="button"
                       variant="outline"
                       size="sm"
-                      disabled={
-                        isBatching ||
-                        (!selection.allMatchingSelected &&
-                          [...selection.selectedIds].every((id) =>
-                            items.some((item) => item.id === id && Boolean(item.mergedIntoItemId))
-                          ))
-                      }
+                      disabled={isBatching || onlyMergedItemsSelected(selection, items)}
                       onClick={() => void previewRestoreSelection()}
                     >
                       <RotateCcw className="size-3.5" aria-hidden="true" />
@@ -348,17 +336,7 @@ export function LiteratureSelectionToolbar({
                         selection.selectedIds.size <= 20 ? (
                           <>
                             <PopoverClose asChild>
-                              <DropdownMenuItem
-                                onSelect={() => {
-                                  const firstSelected = items.find((item) =>
-                                    selection.selectedIds.has(item.id)
-                                  )
-                                  setMergeSurvivorId(firstSelected?.id ?? '')
-                                  setMergeFieldSources({})
-                                  setMergeError(undefined)
-                                  setMergeOpen(true)
-                                }}
-                              >
+                              <DropdownMenuItem onSelect={openMerge}>
                                 <Merge className="mr-2 size-4" aria-hidden="true" />
                                 {t('Merge')}
                               </DropdownMenuItem>

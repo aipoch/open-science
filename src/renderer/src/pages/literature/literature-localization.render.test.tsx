@@ -104,6 +104,25 @@ it('retranslates shared rating labels without replacing focused row controls or 
   const persistInlineItem = vi.fn().mockResolvedValue(undefined)
   render(
     <LiteratureResultsTable
+      menu={{
+        scope: 'library',
+        total: 1,
+        style: { current: 'apa' },
+        locale: 'en-US',
+        resolveSelectedItemIds: vi.fn(),
+        collections: [],
+        projects: [],
+        moveSelectedItems: vi.fn(),
+        addSelectedItemsToProject: vi.fn(),
+        requestReadSelection: vi.fn(),
+        readingPending: false,
+        requestBatchLookup: vi.fn(),
+        exportSelectedItems: vi.fn(),
+        openMerge: vi.fn(),
+        previewRestoreSelection: vi.fn(),
+        runLifecycleAction: vi.fn(),
+        setError: vi.fn()
+      }}
       tableScrollRef={createRef()}
       tableMinWidth={600}
       selectedCollection={undefined}
