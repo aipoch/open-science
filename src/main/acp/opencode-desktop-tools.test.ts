@@ -162,12 +162,39 @@ it.each([false, true])('binds native reads to one live turn, dedicated=%s', asyn
         })
       ).status
     expect(await prepare('unknown', 'local')).toBe(403)
+    const protectedAlias = join(root, 'private')
+    await symlink(other, protectedAlias, 'junction')
+    const protectedRoots = [join(root, 'not-created'), protectedAlias, join(cwd, 'local')]
+    await writeFile(join(other, '..config'), 'private')
+    const publicFolder = join(root, 'public')
+    await mkdir(publicFolder)
+    await writeFile(join(publicFolder, 'allowed'), 'public')
+    await symlink(publicFolder, join(other, 'back'), 'junction')
+    for (const target of [
+      'local',
+      join('link', 'external'),
+      other,
+      join(other, 'external'),
+      join(other, '..config'),
+      join(protectedAlias, 'back', 'allowed')
+    ]) {
+      expect(await prepare('A', target, target)).toBe(204)
+      expect(await gateway.takeRead('A', target, cwd, protectedRoots)).toBeUndefined()
+      expect(await gateway.takeRead('A', target, cwd, [])).toBeUndefined()
+    }
+    await writeFile(join(cwd, 'external'), 'safe')
+    expect(await prepare('A', 'external', 'retarget')).toBe(204)
+    const retarget = await gateway.takeRead('A', 'retarget', cwd, protectedRoots)
+    expect(await retarget?.isCurrent()).toBe(true)
+    await unlink(protectedAlias)
+    await symlink(cwd, protectedAlias, 'junction')
+    expect(await retarget?.isCurrent()).toBe(false)
     expect(await prepare('A', 'local')).toBe(204)
     expect(await prepare('B', join('link', 'external'))).toBe(204)
-    expect(await gateway.takeRead('A', 'same', cwd)).toMatchObject({ local: true })
-    expect(await gateway.takeRead('A', 'same', cwd)).toBeUndefined()
+    expect(await gateway.takeRead('A', 'same', cwd, [])).toMatchObject({ local: true })
+    expect(await gateway.takeRead('A', 'same', cwd, [])).toBeUndefined()
     expect(await prepare('A', 'local')).toBe(403)
-    const read = await gateway.takeRead('B', 'same', cwd)
+    const read = await gateway.takeRead('B', 'same', cwd, [])
     expect(read).toMatchObject({ local: false, path: await realpath(join(other, 'external')) })
     expect(await read?.isCurrent()).toBe(true)
     await unlink(join(cwd, 'link'))
@@ -175,12 +202,12 @@ it.each([false, true])('binds native reads to one live turn, dedicated=%s', asyn
     await writeFile(join(cwd, 'external'), 'replacement')
     expect(await read?.isCurrent()).toBe(false)
     expect(await prepare('B', 'local', 'pending')).toBe(204)
-    const pending = await gateway.takeRead('B', 'pending', cwd)
+    const pending = await gateway.takeRead('B', 'pending', cwd, [])
     gateway.bind('B', [], new AbortController().signal)
     expect(await pending?.isCurrent()).toBe(false)
     expect(await prepare('A', 'local', 'later')).toBe(204)
     abort.abort()
-    expect(await gateway.takeRead('A', 'later', cwd)).toBeUndefined()
+    expect(await gateway.takeRead('A', 'later', cwd, [])).toBeUndefined()
   } finally {
     await host.close()
     await rm(root, { recursive: true, force: true })

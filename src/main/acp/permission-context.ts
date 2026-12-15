@@ -106,6 +106,7 @@ type AuthorizedPermissionActionOrigin = Readonly<{
 type AcpPermissionContextOptions = {
   emitPermissionRequest: (request: AcpPermissionRequest) => void
   routing: {
+    protectedReadRoots?: () => readonly string[]
     openCodeReadGateway?: () =>
       Pick<import('./opencode-desktop-tools').OpenCodeDesktopTools, 'takeRead'> | undefined
     webToolOperationFor?: (sessionId: string, identity: string) => 'search' | 'fetch' | undefined
@@ -526,7 +527,12 @@ class AcpPermissionContext {
     if (gateway && params.toolCall.kind === 'read' && params.toolCall.title === 'read') {
       const cwd = aggregateSnapshot?.cwd
       if (!cwd || isCancelled()) return { outcome: { outcome: 'cancelled' } }
-      nativeRead = await gateway.takeRead(params.sessionId, params.toolCall.toolCallId, cwd)
+      nativeRead = await gateway.takeRead(
+        params.sessionId,
+        params.toolCall.toolCallId,
+        cwd,
+        routing.protectedReadRoots?.() ?? []
+      )
       if (!nativeRead || isCancelled()) return { outcome: { outcome: 'cancelled' } }
       normalizedParams = {
         ...params,

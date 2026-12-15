@@ -385,6 +385,7 @@ describe('ACP permission context', () => {
         emitPermissionRequest: emit,
         routing: permissionRouting({
           openCodeReadGateway: () => ({ takeRead }),
+          protectedReadRoots: () => ['/protected'],
           resolveAppSessionId: () => 'app',
           capturePrompt: () => ({ sequence: 1, isCancellationAccepted: () => false }),
           currentInteractionSequence: () => 1,
@@ -401,7 +402,7 @@ describe('ACP permission context', () => {
         expect(await context.handleProviderRequest(request)).toEqual({
           outcome: { outcome: 'selected', optionId: 'allow-once' }
         })
-        expect(takeRead).toHaveBeenCalledWith('native', 'call', '/workspace')
+        expect(takeRead).toHaveBeenCalledWith('native', 'call', '/workspace', ['/protected'])
         isCurrent.mockResolvedValue(false)
         expect(await context.handleProviderRequest(request)).toEqual({
           outcome: { outcome: 'cancelled' }
