@@ -139,13 +139,17 @@
   function drawCaption(t) {
     const c = chunks.find((c) => t >= c.words[0][1] - 0.05 && t < c.end)
     if (c !== lastChunk) {
-      capBox.replaceChildren(...(c ? c.words : []).map((x) => h('span', { class: 'w' }, x[0])))
+      capBox.replaceChildren()
+      if (c?.captionZh) capBox.append(h('div', { class: 'caption-zh' }, c.captionZh))
+      const english = h('div', { class: 'caption-en' })
+      english.append(...(c ? c.words : []).map((x) => h('span', { class: 'w' }, x[0])))
+      capBox.append(english)
       lastChunk = c
     }
     capBox.style.opacity = c ? 1 : 0
     if (c)
       capBox
-        .querySelectorAll('.w')
+        .querySelectorAll('.caption-en .w')
         .forEach((s, i) => s.classList.toggle('on', t >= c.words[i][1] - 0.03))
   }
 
@@ -275,9 +279,15 @@
     const keep = [...capBox.childNodes]
     try {
       for (const chunk of chunks) {
-        capBox.replaceChildren(...chunk.words.map(([word]) => h('span', { class: 'w on' }, word)))
+        capBox.replaceChildren()
+        if (chunk.captionZh) capBox.append(h('div', { class: 'caption-zh' }, chunk.captionZh))
+        const english = h('div', { class: 'caption-en' })
+        english.append(...chunk.words.map(([word]) => h('span', { class: 'w on' }, word)))
+        capBox.append(english)
         const [x, y, w, height] = rectOf(capBox)
-        const rows = new Set([...capBox.children].map((span) => span.offsetTop))
+        const rows = new Set(
+          [...capBox.querySelectorAll('.caption-en .w')].map((span) => span.offsetTop)
+        )
         // A readable wrap or a narrow margin alone should not spend a repair attempt.
         const clipped =
           x < 0 ||
@@ -294,7 +304,7 @@
             textLayout: clipped,
             line: sc.lines.findIndex((line) => time <= sc.start + line.t1 + 0.001),
             message:
-              'This caption does not fit on one row inside the safe area: "' +
+              'This bilingual caption does not fit inside the safe area: "' +
               chunk.words.map(([word]) => word).join(' ') +
               '". Rephrase the line and keep its evidence.'
           })

@@ -69,7 +69,7 @@ const runtimeImportSpecifiers = (path: string, source: string): string[] => {
     path,
     source,
     ScriptTarget.Latest,
-    true,
+    false,
     extname(path) === '.tsx' ? ScriptKind.TSX : ScriptKind.TS
   )
   const visit = (node: Node): void => {
@@ -119,11 +119,12 @@ const resolveRelativeImport = (source: string, specifier: string): string | unde
 
 const boundaryViolations = (source: string, text: string): string[] => {
   // Each protected target is a named .ts file, so resolving a relative specifier to it
-  // requires its basename in the source path or text. Escapes can hide that text: keep the AST path
-  // for every file containing a backslash. This deliberately admits false positives.
+  // requires its basename in the source path or text. An escaped relative path starts
+  // with a dot or an escape. Keep multiline templates too, but skip unrelated escapes
+  // such as those in regular expressions.
   // preProcessFile alone misses namespace exports and require() in template expressions.
   if (
-    !text.includes('\\') &&
+    !/['"`](?:\\|\.[^\\\r\n]*\\)|`\.[^\\`]*\\/.test(text) &&
     !protectedModuleNames.some((name) => source.includes(name) || text.includes(name))
   )
     return []
@@ -173,6 +174,8 @@ it.each([
   ['nested require', 'const store = `${require("./pdf-annotations/document-store")}`'],
   ['nested import', 'const store = `${import("./pdf-annotations/document-store")}`'],
   ['escaped path', String.raw`import './pdf-annotations/docu\u006dent-store'`],
+  ['escaped relative prefix', String.raw`import '\x2e/pdf-annotations/docu\u006dent-store'`],
+  ['multiline template', 'import(`./unused\n/../pdf-annotations/docu\\x6dent-store`)'],
   ['hex escape', String.raw`require('./pdf-annotations/docu\x6dent-store')`],
   ['identity escape', String.raw`require('./pdf-annotations/docu\ment-store')`],
   ['line continuation', "require('./pdf-annotations/docu\\\nment-store')"],

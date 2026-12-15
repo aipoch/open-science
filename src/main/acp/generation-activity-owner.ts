@@ -16,7 +16,9 @@ type AcpGenerationActivityOwnerOptions = Readonly<{
 export class AcpGenerationActivityOwner {
   private activityLeaseCount = 0
   private operationLeaseCount = 0
+  private reviewerStartupCount = 0
   private readonly startupTokens = new Set<AcpGenerationStartupToken>()
+  private readonly promptReloadWaiters = new Set<() => void>()
   private additionalActivity: (() => boolean) | undefined
 
   constructor(private readonly options: AcpGenerationActivityOwnerOptions) {}
@@ -57,16 +59,61 @@ export class AcpGenerationActivityOwner {
     this.additionalActivity = probe
   }
 
+  activityChanged(): void {
+    this.options.activityChanged()
+    if (this.promptReloadWaiters.size === 0 || this.promptReloadBlocked()) return
+    for (const resolve of this.promptReloadWaiters) resolve()
+  }
+
+  async withReviewerStartup<T>(work: () => Promise<T>): Promise<T> {
+    this.reviewerStartupCount += 1
+    try {
+      return await work()
+    } finally {
+      this.reviewerStartupCount -= 1
+      this.activityChanged()
+    }
+  }
+
+  async runPromptReload<T>(signal: AbortSignal, work: () => Promise<T>): Promise<T> {
+    while (this.promptReloadBlocked()) {
+      signal.throwIfAborted()
+      const ready = Promise.withResolvers<void>()
+      const wakeOnAbort = (): void => ready.resolve()
+      this.promptReloadWaiters.add(ready.resolve)
+      signal.addEventListener('abort', wakeOnAbort, { once: true })
+      try {
+        await ready.promise
+      } finally {
+        this.promptReloadWaiters.delete(ready.resolve)
+        signal.removeEventListener('abort', wakeOnAbort)
+      }
+    }
+    signal.throwIfAborted()
+    // Start teardown in the same turn as the final activity check.
+    return work()
+  }
+
+  private promptReloadBlocked(): boolean {
+    // Reload waits for Reviewer startup, live Reviewer sessions, and active primary interactions.
+    // Reviewer correction can itself send a primary turn while holding the workflow lease.
+    return (
+      this.reviewerStartupCount > 0 ||
+      this.options.hasActiveReviewerSessions() ||
+      this.options.hasActivePrompts()
+    )
+  }
+
   async withOperation<T>(work: () => Promise<T>): Promise<T> {
     const endObservation = this.options.observeWork?.()
     this.operationLeaseCount += 1
     try {
-      this.options.activityChanged()
+      this.activityChanged()
       return await work()
     } finally {
       this.operationLeaseCount -= 1
       endObservation?.()
-      this.options.activityChanged()
+      this.activityChanged()
     }
   }
 
@@ -74,12 +121,12 @@ export class AcpGenerationActivityOwner {
     const endObservation = this.options.observeWork?.()
     this.activityLeaseCount += 1
     try {
-      this.options.activityChanged()
+      this.activityChanged()
       return await work()
     } finally {
       this.activityLeaseCount -= 1
       endObservation?.()
-      this.options.activityChanged()
+      this.activityChanged()
     }
   }
 
@@ -110,7 +157,7 @@ export class AcpGenerationActivityOwner {
     change()
     const after = this.blockers()
     if (before.reconnect !== after.reconnect || before.retirement !== after.retirement) {
-      this.options.activityChanged()
+      this.activityChanged()
     }
   }
 }

@@ -131,7 +131,7 @@ type AcpPromptPreparationInput = Readonly<{
   bridgeSkillsAvailable: boolean
   skillImportEnabled: boolean
   skillImportTurnToken: string
-  turnSkill: TurnSkillHandle
+  turnSkill: Pick<TurnSkillHandle, 'prepareProvider'>
   omitMainScopeGuidance?: () => boolean
   protectedContext?: string
   selectedComputeHostIds?: readonly string[]

@@ -560,6 +560,105 @@ it('retains schema-safe credential inventory diagnostics in recovery evidence', 
   })
 })
 
+it.each([
+  { scope: 'desktop-runtime-recovery', msg: 'desktop runtime recovery failed' },
+  { scope: 'desktop-bootstrap', msg: 'desktop startup failed' },
+  { scope: 'desktop-bootstrap', msg: 'backend recovery startup status' },
+  { scope: 'node-runtime', msg: 'startup failed' }
+])('projects only allowlisted credential failures for $scope $msg', (event) => {
+  const reason = 'ciphertext-inventory-unavailable'
+  const diagnostic = {
+    code: 'inventory-failed',
+    source: 'cookies',
+    stage: 'read-files',
+    reason: 'operation-failed',
+    systemCode: 'EBUSY',
+    lockedStore: 'identity-changed'
+  }
+  const fields = { startupFailure: { reason, diagnostic } }
+  expect(projectDiagnosticLog({ ...event, data: fields }).diagnostics).toEqual({
+    credentialReason: reason,
+    credentialDiagnostic: diagnostic
+  })
+  for (const code of [
+    'live-proof-failed',
+    'key-verification-failed',
+    'profile-verification-failed'
+  ]) {
+    const startupFailure = { reason: 'windows-profile-key-unavailable', diagnostic: { code } }
+    expect(projectDiagnosticLog({ ...event, data: { startupFailure } }).diagnostics).toEqual({
+      credentialReason: startupFailure.reason,
+      credentialDiagnostic: { code }
+    })
+  }
+  const rejected = [
+    { reason, diagnostic: { ...diagnostic, lockedStore: 'synthetic-cookie' } },
+    { reason: 'synthetic-api-key', diagnostic },
+    { reason, diagnostic, cookie: 'synthetic-cookie' },
+    { reason, diagnostic: { ...diagnostic, path: 'C:\\synthetic-user\\Cookies' } },
+    { reason, diagnostic: { ...diagnostic, systemCode: 'PRIVATE' } },
+    { reason, diagnostic: { code: 'dpapi-unprotect-failed', osStatus: 0x100000000 } }
+  ]
+  for (const startupFailure of rejected)
+    expect(projectDiagnosticLog({ ...event, data: { startupFailure } })).not.toHaveProperty(
+      'diagnostics'
+    )
+  expect(
+    projectDiagnosticLog({ ...event, msg: 'unrelated event', data: fields })
+  ).not.toHaveProperty('diagnostics')
+})
+
+it('preserves classified runtime credential errors and drops arbitrary reasons', () => {
+  const event = { scope: 'node-runtime', msg: 'credential recovery required' }
+  const diagnostic = { code: 'secret-dpapi-failed', osStatus: 5 }
+  const reason = 'native-secret-operation-failed'
+  expect(projectDiagnosticLog({ ...event, data: { reason, diagnostic } }).diagnostics).toEqual({
+    credentialReason: reason,
+    credentialDiagnostic: diagnostic
+  })
+  expect(
+    projectDiagnosticLog({ ...event, data: { reason: 'synthetic-secret' } })
+  ).not.toHaveProperty('diagnostics')
+})
+
+it('exports original initial startup status records with their launch correlation', () => {
+  const reason = 'ciphertext-inventory-unavailable'
+  const diagnostic = {
+    code: 'inventory-failed',
+    source: 'cookies',
+    stage: 'read-files',
+    reason: 'operation-failed',
+    systemCode: 'EBUSY'
+  }
+  const event = {
+    scope: 'desktop-bootstrap',
+    msg: 'backend startup status',
+    data: {
+      protocolVersion: 1,
+      attemptId: '9706f945-efc7-4fe8-b52e-cd1978a126a7',
+      stage: 'credentials',
+      kind: 'failed',
+      code: 'credential-unavailable',
+      reason,
+      diagnostic,
+      elapsedMs: 12
+    }
+  }
+  expect(projectDiagnosticLog(event).diagnostics).toEqual({
+    requestId: event.data.attemptId,
+    startupStage: 'credentials',
+    status: 'failed',
+    errorCategory: 'credential-unavailable',
+    reason,
+    credentialReason: reason,
+    credentialDiagnostic: diagnostic,
+    elapsedMs: 12
+  })
+  expect(
+    projectDiagnosticLog({ ...event, data: { ...event.data, reason: 'synthetic-secret' } })
+  ).not.toHaveProperty('diagnostics')
+})
+
 it('preserves permission trace classifications and rejects spoofed raw identity fields', () => {
   expect(
     projectDiagnosticLog({

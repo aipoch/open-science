@@ -4,6 +4,8 @@ import { join } from 'node:path'
 import { constants } from 'node:fs'
 import { z } from 'zod'
 import {
+  RESEARCH_FILM_ENGLISH_NARRATION_REQUIRED,
+  RESEARCH_FILM_CHINESE_CAPTION_REQUIRED,
   assertResearchVideoPlayerSize,
   researchVideoResolutionSchema
 } from '@aipoch/research-film/contracts'
@@ -62,7 +64,12 @@ type FilmOutput = {
 export type FilmResponse = (ResearchVideoPresentationRequest & StatusView) | FilmOutput
 
 function publicFilmError(message: string): string {
-  if (message === RESEARCH_FILM_SCENE_REQUIRED) return message
+  if (
+    message === RESEARCH_FILM_SCENE_REQUIRED ||
+    message === RESEARCH_FILM_ENGLISH_NARRATION_REQUIRED ||
+    message === RESEARCH_FILM_CHINESE_CAPTION_REQUIRED
+  )
+    return message
   const words = /^The draft has (\d+) spoken words\./u.exec(message)
   if (words) return `The 3D narration draft exceeded the word limit (${words[1]} words).`
   return 'Film generation failed. Check the Film host logs.'

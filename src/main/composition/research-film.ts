@@ -279,16 +279,17 @@ export async function composeResearchFilm({
         payload && typeof payload === 'object' && 'correction' in payload
           ? payload.correction
           : null
-      const phase: ResearchFilmProviderFailure['phase'] =
-        systemPrompt === REPLAY_AUTHORING_PROMPT
-          ? 'replay'
-          : source.provenance.mode === 'scene-video'
-            ? 'scene-video'
-            : systemPrompt.startsWith(RESEARCH_VIDEO_SCREENPLAY_PROMPT)
-              ? 'screenplay'
-              : systemPrompt.startsWith(FILM_SCRIPT_REVIEW_PROMPT)
-                ? 'script-review'
-                : 'animation'
+      const phase: ResearchFilmProviderFailure['phase'] = systemPrompt.startsWith(
+        REPLAY_AUTHORING_PROMPT
+      )
+        ? 'replay'
+        : source.provenance.mode === 'scene-video'
+          ? 'scene-video'
+          : systemPrompt.startsWith(RESEARCH_VIDEO_SCREENPLAY_PROMPT)
+            ? 'screenplay'
+            : systemPrompt.startsWith(FILM_SCRIPT_REVIEW_PROMPT)
+              ? 'script-review'
+              : 'animation'
       const purpose: ResearchFilmProviderFailure['purpose'] =
         correction &&
         typeof correction === 'object' &&

@@ -105,6 +105,8 @@ describe('AcpTurnSkillOwner', () => {
       const handle = await owner.authorize({ specialistId: 'specialist' })
       expect(needForceLoad).toHaveBeenCalledWith(['enabled', 'disabled'])
       expect(handle.reloadDecision).toEqual({ kind: 'reload' })
+      expect(owner.backendPreparation()).toEqual({ forcedSkillIds: [] })
+      handle.beginReload()
       expect(owner.backendPreparation()).toMatchObject({ forcedSkillIds: ['disabled'] })
       const prepared = await handle.prepareProvider({
         frameworkId: 'codex',
@@ -139,6 +141,7 @@ describe('AcpTurnSkillOwner', () => {
         frameworkId: 'opencode',
         nativeSkillScope: ['mcp-genes']
       })
+      handle.beginReload()
       expect(owner.backendPreparation()).toEqual({
         forcedSkillIds: [],
         skillWhitelist: ['mcp-orphadata']
@@ -201,6 +204,7 @@ describe('AcpTurnSkillOwner', () => {
       nativeSkillScope: ['mcp-genes']
     })
     expect(first.reloadDecision.kind).toBe('reload')
+    first.beginReload()
     expect(owner.backendPreparation().skillWhitelist).toEqual(['mcp-orphadata'])
     first.close('completed')
     const next = await owner.authorize({
@@ -212,6 +216,7 @@ describe('AcpTurnSkillOwner', () => {
     next.close('completed')
     const main = await owner.authorize({ ...context, nativeSkillScope: ['mcp-orphadata'] })
     expect(main.reloadDecision.kind).toBe('reload')
+    main.beginReload()
     expect(owner.backendPreparation()).toEqual({ forcedSkillIds: [] })
     main.close('completed')
     const mainAgain = await owner.authorize({ ...context, nativeSkillScope: ['mcp-genes'] })
@@ -228,7 +233,8 @@ describe('AcpTurnSkillOwner', () => {
       requestSkillsReload
     })
     const handle = await owner.authorize({ specialistId: 'specialist' })
-    expect(owner.backendPreparation().forcedSkillIds).toEqual(['disabled'])
+    expect(handle.reloadDecision.kind).toBe('reload')
+    expect(owner.backendPreparation().forcedSkillIds).toEqual([])
 
     handle.close('failed', { reload: false })
     handle.close('reload-restored')
@@ -360,6 +366,7 @@ describe('AcpTurnSkillOwner', () => {
       selectedSkillIds: ['first']
     })
     expect(first.reloadDecision).toEqual({ kind: 'reload' })
+    first.beginReload()
     expect(owner.backendPreparation()).toEqual({ forcedSkillIds: ['first'] })
 
     const successor = await owner.authorize({
@@ -367,6 +374,7 @@ describe('AcpTurnSkillOwner', () => {
       selectedSkillIds: ['successor']
     })
     expect(successor.reloadDecision).toEqual({ kind: 'reload' })
+    successor.beginReload()
     expect(owner.backendPreparation()).toEqual({ forcedSkillIds: ['successor'] })
 
     first.close('completed')
@@ -408,6 +416,7 @@ describe('AcpTurnSkillOwner', () => {
     await vi.waitFor(() => expect(completions.has('newer')).toBe(true))
     completions.get('newer')?.(['newer'])
     const newer = await newerAuthorization
+    newer.beginReload()
     expect(owner.backendPreparation()).toMatchObject({ forcedSkillIds: ['newer'] })
 
     completions.get('older')?.(['older'])
@@ -451,6 +460,7 @@ describe('AcpTurnSkillOwner', () => {
     completions.get('first-session')?.(['first-session'])
     const first = await firstSession
     expect(first.reloadDecision).toEqual({ kind: 'reload' })
+    first.beginReload()
     expect(owner.backendPreparation()).toMatchObject({ forcedSkillIds: ['first-session'] })
   })
 
@@ -475,6 +485,7 @@ describe('AcpTurnSkillOwner', () => {
         specialistId: 'specialist-1',
         selectedSkillIds: ['disabled']
       })
+      handle.beginReload()
       expect(owner.backendPreparation()).toMatchObject({ forcedSkillIds: ['disabled'] })
       expect(owner.backendPreparation()).toMatchObject({ forcedSkillIds: ['disabled'] })
 
@@ -497,6 +508,7 @@ describe('AcpTurnSkillOwner', () => {
       specialistId: 'specialist-1',
       selectedSkillIds: ['disabled']
     })
+    handle.beginReload()
 
     const firstConnect = owner.backendPreparation()
     const reconnect = owner.backendPreparation()

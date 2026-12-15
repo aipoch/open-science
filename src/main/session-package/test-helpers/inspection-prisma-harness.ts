@@ -1,9 +1,12 @@
+/* c8 ignore file */
+// inspection-worker.integration.test.ts bundles this fixture into disposable Node processes
+// so a native Prisma crash fails the test without taking down Vitest or its coverage collector.
 import assert from 'node:assert/strict'
 import { mkdir, readdir, stat } from 'node:fs/promises'
 import { join } from 'node:path'
 import { isMainThread, parentPort, Worker, workerData } from 'node:worker_threads'
 import { paceFileIo } from '../../file-io-pacing'
-import { createProjectDbClient } from '../../projects/prisma-client'
+import { createProjectDbClient, migrateApplicationDatabase } from '../../projects/prisma-client'
 import { createPackageInspector, type InspectionWorkerInput } from '../inspection-worker'
 import { withPackageTransfer } from '../transfer'
 
@@ -39,7 +42,7 @@ async function run(): Promise<void> {
   await mkdir(database)
   const client = createProjectDbClient(database)
   try {
-    await client.$executeRawUnsafe('CREATE TABLE parent_probe (id INTEGER PRIMARY KEY)')
+    await migrateApplicationDatabase(client)
     for (const [index, stage] of (
       ['seed', 'transaction', 'transaction', undefined] as const
     ).entries()) {
@@ -51,9 +54,14 @@ async function run(): Promise<void> {
       let drainedPace = false
       let pendingGrants = 0
       let verified = 0
-      let parentWrite: Promise<number> | undefined
+      let parentWrite: Promise<{ id: string }> | undefined
       const cancel = (): void => {
-        parentWrite = client.$executeRaw`INSERT INTO parent_probe (id) VALUES (${index})`.then()
+        parentWrite = client.project
+          .create({
+            data: { id: String(index), name: 'Parent probe' },
+            select: { id: true }
+          })
+          .then()
         controller.abort(reason)
       }
       const inspect = createPackageInspector((options) => {
@@ -90,7 +98,7 @@ async function run(): Promise<void> {
       if (stage) {
         await assert.rejects(inspection, (error) => error === reason)
         assert(reachedPrisma)
-        assert.equal(await parentWrite, 1)
+        assert.deepEqual(await parentWrite, { id: String(index) })
         assert.equal(verified, 0)
         if (stage === 'transaction') {
           assert.equal(pendingGrants, 2)
@@ -104,11 +112,10 @@ async function run(): Promise<void> {
       await assert.rejects(stat(path), { code: 'ENOENT' })
       assert.deepEqual(await readdir(temporaryRoot), [])
     }
-    assert.deepEqual(await client.$queryRaw`SELECT id FROM parent_probe ORDER BY id`, [
-      { id: 0 },
-      { id: 1 },
-      { id: 2 }
-    ])
+    assert.deepEqual(
+      await client.project.findMany({ select: { id: true }, orderBy: { id: 'asc' } }),
+      [{ id: '0' }, { id: '1' }, { id: '2' }]
+    )
   } finally {
     await client.$disconnect()
   }

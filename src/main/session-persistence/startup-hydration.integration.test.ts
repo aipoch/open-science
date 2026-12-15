@@ -72,7 +72,7 @@ afterEach(async () => {
   filesystem.beforeRemove = undefined
   filesystem.beforeRead = undefined
   await client?.$disconnect()
-  if (root) await rm(root, { recursive: true, force: true })
+  if (root) await rm(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 })
   vi.restoreAllMocks()
   for (const log of Object.values(diagnostics)) log.mockClear()
 })

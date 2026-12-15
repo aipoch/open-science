@@ -16,7 +16,8 @@ import { createProjectViaUi, homeNewProjectButton } from './fixtures/project'
 import {
   activatePermissionDecisionViaDom,
   dragIntoTemporaryTabStrip,
-  submitPromptViaUi
+  submitPromptViaUi,
+  waitForBackgroundRelease
 } from './fixtures/conversation'
 
 const PROJECT_NAME = 'Agent journey project'
@@ -631,12 +632,9 @@ test('persists Memory toggles after idle provider release and restart', async ({
       .filter((entry) => entry.sessionId === sessionId && entry.prompt.includes(text))
       .map(({ prompt }) => prompt.includes('<open_science_main_agent_scope>'))
   await expect.poll(() => mainScopeMarkers(USER_MESSAGE)).toEqual([false])
-  await expect
-    .poll(() => page.evaluate(async () => (await window.api.acp.getState()).sessionIds), {
-      // The provider remains warm for 60 seconds after its last activity.
-      timeout: 90_000
-    })
-    .toEqual([])
+  const session = await waitForBackgroundRelease(page)
+  await session.click()
+  await expect(page.getByText(AGENT_REPLY, { exact: true })).toBeVisible()
 
   await page.getByRole('button', { name: /Agent controls:/ }).click()
   const memory = page.getByRole('menuitem', { name: 'Memory', exact: true })
