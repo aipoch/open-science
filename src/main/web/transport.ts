@@ -13,7 +13,11 @@ import { WebSemaphore } from './limits'
 
 export const WEB_FETCH_BODY_LIMIT = 5 * 1024 * 1024
 export type WebResource = { body: Buffer; contentType: string; finalUrl: string }
-export type WebTransport = (url: string, signal: AbortSignal) => Promise<WebResource>
+export type WebTransport = (
+  url: string,
+  signal: AbortSignal,
+  onRedirect?: (nextOrigin: string, statusCode: number) => void
+) => Promise<WebResource>
 type Address = { address: string; family: number }
 export type WebTransportDependencies = {
   resolveProxy?: (url: string) => Promise<string>
@@ -177,7 +181,7 @@ export const createWebTransport = (dependencies: WebTransportDependencies = {}):
     dependencies.resolveProxy ?? ((url: string) => runtimeNetwork().resolveProxy(url))
   const resolveAddresses =
     dependencies.lookup ?? ((hostname: string) => lookup(hostname, { all: true, verbatim: true }))
-  return async (input, signal) => {
+  return async (input, signal, onRedirect) => {
     let url = parseWebUrl(input)
     for (let hop = 0; hop <= 5; hop++) {
       signal.throwIfAborted()
@@ -288,6 +292,7 @@ export const createWebTransport = (dependencies: WebTransportDependencies = {}):
         if ([301, 302, 303, 307, 308].includes(status)) {
           if (hop === 5 || !response.headers.location) throw new WebToolError('HTTP_ERROR')
           url = parseWebUrl(new URL(response.headers.location, url).href)
+          onRedirect?.(url.origin, status)
           continue
         }
         if (status < 200 || status >= 300)

@@ -81,12 +81,12 @@ test('queries daily network logs on demand and confirms retention changes', asyn
     await db.project.create({
       data: {
         id: 'audit-project',
-        name: 'Current project',
+        name: 'https://project.test/?key=demo-project',
         sessions: {
           create: {
             id: 'audit-session',
             number: 4100,
-            title: 'Current session',
+            title: 'https://session.test/?token=demo-session',
             status: 'idle',
             presentedStatus: 'idle',
             createdAtMs: Date.now(),
@@ -189,9 +189,13 @@ test('queries daily network logs on demand and confirms retention changes', asyn
   await expect(headers.nth(projectColumn + 3)).toHaveText('Session name')
   const identityCells = strictRow.getByRole('cell')
   await expect(identityCells.nth(projectColumn)).toHaveText('audit-project')
-  await expect(identityCells.nth(projectColumn + 1)).toHaveText('Current project')
+  await expect(identityCells.nth(projectColumn + 1)).toHaveText(
+    'https://project.test/?key=[redacted]'
+  )
   await expect(identityCells.nth(projectColumn + 2)).toHaveText('audit-session')
-  await expect(identityCells.nth(projectColumn + 3)).toHaveText('Current session')
+  await expect(identityCells.nth(projectColumn + 3)).toHaveText(
+    'https://session.test/?token=[redacted]'
+  )
   const notebookChip = strictRow.getByText('Notebook', { exact: true })
   const gatewayChip = strictRow.getByText('Sandbox gateway', { exact: true })
   await expect(notebookChip).toBeVisible()
@@ -329,7 +333,9 @@ test('queries daily network logs on demand and confirms retention changes', asyn
   await settings.screenshot({ path: testInfo.outputPath('advanced-options.png') })
   const addressFilter = settings.getByRole('textbox', { name: 'Address', exact: true })
   const gatewayRow = table.getByRole('row').filter({ hasText: 'run-strict' })
-  const displayedAddress = await gatewayRow.getByText(/^https:\/\//).innerText()
+  const displayedAddress = await gatewayRow
+    .getByText('https://example.org:443', { exact: true })
+    .innerText()
   await addressFilter.fill(displayedAddress)
   await submit.click()
   await expect(gatewayRow).toBeVisible()
@@ -376,6 +382,13 @@ test('queries daily network logs on demand and confirms retention changes', asyn
     'Project name': 'Captured project',
     'Session name': 'Captured session'
   })
+  expect(csv.data[1]).toMatchObject({
+    'Project name': 'https://project.test/?key=[redacted]',
+    'Session name': 'https://session.test/?token=[redacted]'
+  })
+  expect(JSON.stringify(csv.data)).not.toMatch(/demo-project|demo-session/)
+  await identityCells.nth(projectColumn + 3).scrollIntoViewIfNeeded()
+  await settings.screenshot({ path: testInfo.outputPath('redacted-names.png') })
   const empty = settings.getByText('No matching network records.', { exact: true })
   await advanced.click()
   await sessionFilter.fill('other-session')
@@ -463,4 +476,55 @@ test('queries daily network logs on demand and confirms retention changes', asyn
     })
   )
   expect(journal.truncated).toBe(false)
+})
+
+test('keeps a first-page read warning until a clean search replaces the results', async ({
+  app
+}, testInfo) => {
+  await app.completeOnboarding()
+  const application = (app as unknown as { application: ElectronApplication }).application
+  const configRoot = await application.evaluate(() => process.env.OPEN_SCIENCE_CONFIG_ROOT!)
+  expect(await realpath(configRoot)).toContain(await realpath(tmpdir()))
+  const dir = join(configRoot, 'logs/network')
+  await mkdir(dir, { recursive: true })
+  const t = new Date().toISOString()
+  const path = join(dir, `notebook-${t.slice(0, 10)}.log`)
+  const records = Array.from({ length: 101 }, (_, i) =>
+    JSON.stringify({
+      t,
+      level: 'info',
+      scope: 'notebook:network',
+      msg: 'network access',
+      data: {
+        source: 'web',
+        runtime: 'web',
+        actor: 'agent',
+        outcome: 'completed',
+        projectId: 'project',
+        sessionId: 'session',
+        projectName: 'Project',
+        sessionName: 'Session',
+        requestId: String(i),
+        host: `page-${i}.test`,
+        protocol: 'https',
+        port: 443
+      }
+    })
+  ).join('\n')
+  await writeFile(path, records + '\ninvalid record\n')
+  const settings = await openSettingsPage(app.page, 'Network')
+  await settings
+    .getByRole('region', { name: 'Agent & Notebook network' })
+    .getByRole('button', { name: 'Open', exact: true })
+    .click()
+  const warning = settings.getByText('Network logs may be incomplete.', { exact: true })
+  await expect(warning).toBeVisible()
+  await settings.getByRole('button', { name: 'Load more' }).click()
+  await expect(settings.locator('tbody tr')).toHaveCount(101)
+  await expect(warning).toBeVisible({ timeout: 3000 })
+  await settings.screenshot({ path: testInfo.outputPath('warning-after-append.png') })
+  await writeFile(path, records + '\n')
+  await settings.getByRole('button', { name: 'Search', exact: true }).click()
+  await expect(settings.locator('tbody tr')).toHaveCount(100)
+  await expect(warning).toHaveCount(0)
 })

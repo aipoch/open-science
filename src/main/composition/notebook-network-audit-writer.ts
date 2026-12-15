@@ -2,7 +2,11 @@ import type {
   NotebookNetworkAuditData,
   NotebookNetworkAuditPage
 } from '../../shared/notebook-network-audit'
-import { type NotebookNetworkAudit, notebookNetworkAudit } from '../notebook/network-audit'
+import {
+  type NotebookNetworkAudit,
+  notebookNetworkAudit,
+  redactNetworkAuditText
+} from '../notebook/network-audit'
 import { getProjectDbClient } from '../projects/prisma-client'
 
 export function notebookNetworkAuditWriter(
@@ -60,9 +64,12 @@ export async function fillNetworkAuditNames(
           ...record,
           data: {
             ...data,
-            projectName: data.projectName || project.name,
+            projectName: data.projectName || redactNetworkAuditText(project.name),
             sessionName:
-              data.sessionName || project.sessions.find(({ id }) => id === data.sessionId)?.title
+              data.sessionName ||
+              redactNetworkAuditText(
+                project.sessions.find(({ id }) => id === data.sessionId)?.title
+              )
           }
         }
       })

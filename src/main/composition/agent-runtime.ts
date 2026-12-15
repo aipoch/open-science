@@ -39,8 +39,10 @@ import { SettingsService } from '../settings/service'
 import { createMainPromptSideChatRelay } from '../side-chat/main-prompt-relay'
 import { SideChatRuntimeOwner } from '../side-chat/runtime-owner'
 import { SpecialistService } from '../specialist/service'
+import { resolveConfigRoot } from '../storage-root'
 import { createDefaultUploadRepository } from '../uploads/ipc'
 import { WslSetupSessionOwner } from '../wsl/wsl-setup-session-owner'
+import { notebookNetworkAuditWriter } from './notebook-network-audit-writer'
 
 export async function composeAgentRuntime({
   schedules,
@@ -158,6 +160,7 @@ export async function composeAgentRuntime({
   const runtime = await modules.add(
     {
       appVersion: runtimeMetadata().version,
+      networkAudit: notebookNetworkAuditWriter(resolveConfigRoot()),
       mcpEntryPath: mainEntryPath,
       repository: artifactRepository,
       runRegistry: artifactRunRegistry,

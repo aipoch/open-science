@@ -22,7 +22,7 @@ const SCAN_LIMIT = 8 * 1024 * 1024
 const log = createLogger('notebook:network-audit')
 type Cursor = { file: string; offset: number }
 
-const text = (value: unknown, limit = 512): string | undefined =>
+export const redactNetworkAuditText = (value: unknown, limit = 512): string | undefined =>
   typeof value === 'string'
     ? // Strip control characters from untrusted diagnostic fields.
       // eslint-disable-next-line no-control-regex
@@ -38,22 +38,22 @@ export function projectNetworkAuditData(value: NotebookNetworkAuditData): Notebo
         : value.source === 'web' || (value.source === 'connector' && value.runtime !== 'repl')
           ? ('agent' as const)
           : ('notebook' as const),
-    eventId: text(value.eventId) ?? randomUUID(),
-    requestId: text(value.requestId) ?? '',
-    projectId: text(value.projectId) ?? '',
-    projectName: text(value.projectName),
-    sessionId: text(value.sessionId) ?? '',
-    sessionName: text(value.sessionName),
+    eventId: redactNetworkAuditText(value.eventId) ?? randomUUID(),
+    requestId: redactNetworkAuditText(value.requestId) ?? '',
+    projectId: redactNetworkAuditText(value.projectId) ?? '',
+    projectName: redactNetworkAuditText(value.projectName),
+    sessionId: redactNetworkAuditText(value.sessionId) ?? '',
+    sessionName: redactNetworkAuditText(value.sessionName),
     sessionNumber: Number.isSafeInteger(value.sessionNumber) ? value.sessionNumber : undefined,
-    notebookRunId: text(value.notebookRunId),
-    executionId: text(value.executionId),
+    notebookRunId: redactNetworkAuditText(value.notebookRunId),
+    executionId: redactNetworkAuditText(value.executionId),
     durationMs:
       Number.isFinite(value.durationMs) && value.durationMs! >= 0 ? value.durationMs : undefined
   }
   if (value.source === 'connector') {
     // Names can come from an invalid call. Do not persist URLs or free-form payloads as names.
     const name = (label: string): string =>
-      /^[\p{L}\p{N}_. -]{1,128}$/u.test(label) ? text(label)! : '[redacted]'
+      /^[\p{L}\p{N}_. -]{1,128}$/u.test(label) ? redactNetworkAuditText(label)! : '[redacted]'
     const omitted = value.httpAddressesOmitted
     const requests: ConnectorRequestAudit = {
       addresses: [],
@@ -82,8 +82,8 @@ export function projectNetworkAuditData(value: NotebookNetworkAuditData): Notebo
     : undefined
   const destination = {
     ...common,
-    runtime: text(value.runtime) ?? '',
-    host: text(value.host) ?? '',
+    runtime: redactNetworkAuditText(value.runtime) ?? '',
+    host: redactNetworkAuditText(value.host) ?? '',
     port: value.port,
     protocol: value.protocol,
     statusCode:
@@ -103,10 +103,10 @@ export function projectNetworkAuditData(value: NotebookNetworkAuditData): Notebo
     ...destination,
     source: 'gateway',
     mode: value.mode,
-    address: text(value.address),
+    address: redactNetworkAuditText(value.address),
     decision: ['allowed', 'blocked'].includes(value.decision ?? '') ? value.decision : undefined,
     outcome,
-    reason: text(value.reason)
+    reason: redactNetworkAuditText(value.reason)
   }
 }
 
@@ -438,8 +438,10 @@ export class NotebookNetworkAudit {
     this.queue = this.queue
       .then(async () => {
         const snapshot = await names
-        if (snapshot?.projectName) record.data.projectName = text(snapshot.projectName)
-        if (snapshot?.sessionName) record.data.sessionName = text(snapshot.sessionName)
+        if (snapshot?.projectName)
+          record.data.projectName = redactNetworkAuditText(snapshot.projectName)
+        if (snapshot?.sessionName)
+          record.data.sessionName = redactNetworkAuditText(snapshot.sessionName)
         await this.ready
         const dir = await directory(this.root, true)
         const file = await open(

@@ -9,8 +9,7 @@ import { applyRuntimeSessionEvents } from '../../shared/runtime-session-projecti
 import { sanitizeRawToolPayload, sanitizeToolContent } from '../../shared/tool-detail-sanitizer'
 import { SearchService } from '../web/search-service'
 import { WebSessionSlots } from '../web/limits'
-import { WebService } from '../web/service'
-import { notebookNetworkAuditWriter } from '../composition/notebook-network-audit-writer'
+import { WebService, type WebServiceOptions } from '../web/service'
 import { getWebSnapshotStore } from '../web/snapshot-store'
 import { WebEvidenceLifecycle } from '../web/evidence-lifecycle'
 import { WebRuntimeEvidence } from '../web/runtime-evidence'
@@ -158,6 +157,7 @@ type AcpRuntimeArtifacts = {
 }
 
 type AcpRuntimeCompositionOptions = AcpRuntimeArtifacts & {
+  networkAudit?: WebServiceOptions['networkAudit']
   schedules?: import('../schedules/mcp').ScheduleMcp
   appVersion: string
   mcpEntryPath: string
@@ -293,6 +293,7 @@ const isPdfAttachmentVersion = (version: { filename: string; contentType: string
 
 // Composes the compatibility façade while the coordinator remains the cross-generation Session owner.
 const createAcpRuntime = ({
+  networkAudit,
   schedules,
   appVersion,
   mcpEntryPath,
@@ -375,7 +376,7 @@ const createAcpRuntime = ({
   const webSnapshots = getWebSnapshotStore(join(dataRoot, 'web-evidence'))
   const webSearchService = new SearchService({ sessionSlots: webSessionSlots })
   const webService = new WebService({
-    networkAudit: notebookNetworkAuditWriter(configRoot),
+    networkAudit,
     sessionSlots: webSessionSlots,
     store: webSnapshots
   })

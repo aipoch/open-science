@@ -36,8 +36,9 @@ import { createDefaultSessionRepository } from '../session-persistence/ipc'
 import { createSessionRuntimeLookup } from '../session-persistence/runtime-lookup'
 import { SettingsService } from '../settings/service'
 import { SpecialistService } from '../specialist/service'
-import { resolveDataRoot } from '../storage-root'
+import { resolveConfigRoot, resolveDataRoot } from '../storage-root'
 import { createDefaultUploadRepository } from '../uploads/ipc'
+import { notebookNetworkAuditWriter } from './notebook-network-audit-writer'
 
 export function composeDelegation({
   getAvailableShellRuntimeBinding,
@@ -109,6 +110,7 @@ export function composeDelegation({
     shareDelegateRuntimes: true,
     runtime: {
       appVersion: runtimeMetadata().version,
+      networkAudit: notebookNetworkAuditWriter(resolveConfigRoot()),
       mcpEntryPath: mainEntryPath,
       repository: artifactRepository,
       runRegistry: artifactRunRegistry,

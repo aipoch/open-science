@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto'
 import { performance } from 'node:perf_hooks'
+import { createLogger } from '@aipoch/diagnostics/node'
 import type { NotebookNetworkAuditData } from '../../shared/notebook-network-audit'
 import type { NotebookNetworkAudit } from '../notebook/network-audit'
 import {
@@ -17,6 +18,9 @@ import { WebSnapshotStore, type WebSnapshot } from './snapshot-store'
 import { WebSessionSlots } from './limits'
 
 import type { WebSearchContext } from './search-service'
+
+const log = createLogger('web-fetch')
+type FetchOutcome = Extract<NotebookNetworkAuditData, { source: 'web' }>['outcome']
 
 export type WebFetchContext = WebSearchContext & {
   auditScope?: { projectId: string; sessionId: string }
@@ -239,18 +243,16 @@ export class WebService {
     context: WebFetchContext,
     requestId: string
   ): ReturnType<WebTransport> {
-    const began = performance.now()
-    let outcome: Extract<NotebookNetworkAuditData, { source: 'web' }>['outcome'] = 'completed'
-    try {
-      return await this.transport(url, signal)
-    } catch (error) {
-      outcome = context.signal?.aborted ? 'cancelled' : timeout.aborted ? 'timeout' : 'failed'
-      throw error
-    } finally {
-      if (this.options.networkAudit && context.auditScope) {
-        const destination = new URL(url)
-        this.options.networkAudit.record({
-          ...context.auditScope,
+    const { networkAudit } = this.options
+    const { auditScope } = context
+    if (!networkAudit || !auditScope) return this.transport(url, signal)
+
+    let destination = new URL(url)
+    let began = performance.now()
+    const record = (outcome: FetchOutcome, statusCode?: number): void => {
+      try {
+        networkAudit.record({
+          ...auditScope,
           actor: 'agent',
           source: 'web',
           runtime: 'web',
@@ -259,9 +261,26 @@ export class WebService {
           port: Number(destination.port || (destination.protocol === 'https:' ? 443 : 80)),
           protocol: destination.protocol === 'https:' ? 'https' : 'http',
           outcome,
+          statusCode,
           durationMs: performance.now() - began
         })
+      } catch {
+        log.warn('Could not record web fetch network activity')
       }
+    }
+
+    let outcome: FetchOutcome = 'completed'
+    try {
+      return await this.transport(url, signal, (nextOrigin, statusCode) => {
+        record('completed', statusCode)
+        destination = new URL(nextOrigin)
+        began = performance.now()
+      })
+    } catch (error) {
+      outcome = context.signal?.aborted ? 'cancelled' : timeout.aborted ? 'timeout' : 'failed'
+      throw error
+    } finally {
+      record(outcome)
     }
   }
 }

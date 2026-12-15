@@ -157,10 +157,14 @@ function NetworkLogContent(): React.JSX.Element {
           30_000
         )
         if (!mounted.current || sequence.current !== id) return
-        setPage((previous) => ({
-          ...result,
-          records: append ? [...(previous?.records ?? []), ...result.records] : result.records
-        }))
+        setPage((previous) => {
+          if (!append || !previous) return result
+          return {
+            ...result,
+            records: [...previous.records, ...result.records],
+            warnings: [...new Set([...previous.warnings, ...result.warnings])]
+          }
+        })
         if (!append) {
           applied.current = query
           setDays(String(result.retentionDays))

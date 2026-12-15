@@ -157,3 +157,23 @@ it('exports every matching page with separate name columns and literal spreadshe
     { 'Session ID': 'session-2' }
   ])
 })
+
+it('retains read warnings through pagination and failed searches until a new search succeeds', async () => {
+  const page = { records: [], retentionDays: 90, warnings: ['Invalid record'], cursor: 'next' }
+  query
+    .mockResolvedValueOnce(page)
+    .mockResolvedValueOnce({ ...page, cursor: 'last' })
+    .mockResolvedValueOnce({ ...page, cursor: undefined, warnings: [] })
+    .mockRejectedValueOnce(new Error('read failed'))
+  await act(async () => root.render(<NotebookNetworkLogs />))
+  const warning = 'Network logs may be incomplete.'
+  for (let i = 0; i < 2; i++) {
+    await act(async () => fireEvent.click(screen.getByRole('button', { name: 'Load more' })))
+    expect(screen.getAllByText(warning)).toHaveLength(1)
+  }
+  const form = container.querySelector('form')!
+  await act(async () => fireEvent.submit(form))
+  expect(screen.queryByText(warning)).not.toBeNull()
+  await act(async () => fireEvent.submit(form))
+  expect(screen.queryByText(warning)).toBeNull()
+})
