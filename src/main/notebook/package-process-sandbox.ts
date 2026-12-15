@@ -35,10 +35,8 @@ import {
 import type { InstallRequest } from '../../shared/notebook-env'
 import { assertProcessTreeSupport, terminateProcessTree } from '../process-tree'
 import { buildNotebookKernelEnvironment, PIP_TRANSPORT_ENV_KEYS } from '@aipoch/environment'
-import {
-  NotebookFolderPermissionsChangedError,
-  type NotebookProcessSandbox
-} from './process-sandbox'
+import { NotebookFolderPermissionsChangedError } from '../../shared/local-fs'
+import type { NotebookProcessSandbox } from './process-sandbox'
 import { kernelExecutableReadRoot } from './kernel-executable-read-root'
 
 type PackageProcessSandboxOptions = Readonly<{

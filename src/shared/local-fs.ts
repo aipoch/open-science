@@ -3,6 +3,12 @@
 // No I/O here: everything is pure and directly unit-testable. Main-process I/O lives in
 // src/main/local-fs/, the renderer talks to it via window.api.localFs.
 
+export class NotebookFolderPermissionsChangedError extends Error {
+  constructor() {
+    super('Folder permissions changed during startup. Retry the Notebook cell.')
+  }
+}
+
 // A single entry returned by a local directory listing (files and directories).
 export type LocalDirEntry = {
   name: string
