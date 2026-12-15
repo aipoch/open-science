@@ -6,6 +6,8 @@ import sharp from 'sharp'
 import { mkdir, readFile, rm, writeFile } from 'node:fs/promises'
 import { dirname, join } from 'node:path'
 import { test as base } from './fixtures/electron-app'
+import { createManagedPreviewProtocolHandler } from '../src/main/managed-preview-handler'
+import { ManagedPreviewResources } from '../src/main/managed-preview-resources'
 import { readPackageArchive, writePackageArchive } from '../src/main/session-package/archive'
 
 const title = 'Rainfall and river discharge'
@@ -136,6 +138,44 @@ const test = base.extend<{
 })
 test.use({ windowMode: 'normal' })
 
+// Exercise the managed response without relying on Electron's navigation guard or the app's CSP.
+base('blocks script and meta refresh navigation inside HTML introductions', async ({ page }) => {
+  const resources = new ManagedPreviewResources({ resolvePath: async () => '' })
+  const frame = await resources.acquire(1, { source: 'html-draft-frame', path: 'draft.html' })
+  const response = await createManagedPreviewProtocolHandler(resources)(new Request(frame.url))
+  const body = await response.text()
+  resources.releaseOwner(1)
+  const requests: string[] = []
+  await page.route('**/*', (route) => {
+    if (route.request().url() === 'https://preview.invalid/')
+      return route.fulfill({ headers: Object.fromEntries(response.headers), body })
+    requests.push(route.request().url())
+    return route.abort()
+  })
+  const blocked = new Set<string>()
+  page.on('console', (message) => {
+    const target = message.text().match(/https:\/\/(script|refresh)\.invalid/)
+    if (target && message.text().includes('frame-src')) blocked.add(target[1])
+  })
+  for (const html of [
+    `<script>location.replace('https://script.invalid/')</script>`,
+    '<meta http-equiv="refresh" content="0;url=https://refresh.invalid/">'
+  ]) {
+    await page.evaluate((html) => {
+      const iframe = document.createElement('iframe')
+      iframe.sandbox.add('allow-scripts')
+      iframe.src = 'https://preview.invalid/#test'
+      window.addEventListener('message', (event) => {
+        if (event.source === iframe.contentWindow && event.data?.htmlDraftFrame === 'test')
+          event.ports[0].postMessage({ parts: [html] })
+      })
+      document.body.append(iframe)
+    }, html)
+  }
+  await expect.poll(() => blocked.size + requests.length).toBe(2)
+  expect(requests).toEqual([])
+})
+
 async function serveTeam(
   bytes: Buffer
 ): Promise<{ origin: string; downloads: () => number; close: () => Promise<void> }> {
@@ -251,7 +291,9 @@ for (const source of ['official', 'team'] as const) {
           name: /^(science|session) package attachments?$/i
         })
         await expect(banner).toHaveAttribute('aria-expanded', 'false')
-        const frame = dialog.frameLocator('iframe[title="Preview of introduction.html"]')
+        const frame = dialog
+          .frameLocator('iframe[title="Preview of introduction.html"]')
+          .frameLocator('iframe[srcdoc]')
         const report = introductionFormat === 'html' ? frame : dialog
         const note = report.getByRole('heading', { name: noteHeading, exact: true })
         const noteName = 'introduction.' + introductionFormat
@@ -497,7 +539,9 @@ test('local Web reads case attachments, cancels a pending download and opens an 
     await expect(dialog.getByText('Could not load case attachments.')).toBeVisible()
     await rm(catalog.gate + '.fail')
     await dialog.getByRole('button', { name: 'Try again' }).click()
-    const report = dialog.frameLocator('iframe[title="Preview of introduction.html"]')
+    const report = dialog
+      .frameLocator('iframe[title="Preview of introduction.html"]')
+      .frameLocator('iframe[srcdoc]')
     await expect(report.getByRole('heading', { name: noteHeading })).toBeVisible()
     await report.getByRole('button', { name: '1.8 cm' }).click()
     await expect(report.getByRole('button', { name: '18 mm' })).toBeVisible()

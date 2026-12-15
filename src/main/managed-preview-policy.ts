@@ -4,9 +4,8 @@ export const scenePlayerPolicy =
 
 export const scenePreviewHeader = 'x-open-science-scene-video'
 
-// This first document hands a private port to its editor before any authored HTML runs.
-// document.open replaces the DOM inside the same sandbox and response CSP.
-export const htmlDraftFrameDocument = Buffer.from(`<!doctype html><meta charset="utf-8"><script>
+// Only this inner document is replaced with authored HTML.
+const introductionDocument = `<!doctype html><meta charset="utf-8"><script>
 (() => {
   const channel = new MessageChannel();
   const port = channel.port1;
@@ -49,14 +48,37 @@ export const htmlDraftFrameDocument = Buffer.from(`<!doctype html><meta charset=
       document.addEventListener('click', event => {
         const anchor = event.target.closest?.('a[href]');
         const href = anchor ? anchor.getAttribute('href') : imageDestination(event.target);
-        if (!href || href.startsWith('#')) return;
+        if (!href) return;
         event.preventDefault();
+        // A relative fragment in srcdoc otherwise resolves against the embedding URL.
+        if (href.startsWith('#')) {
+          location.hash = href;
+          return;
+        }
         if (event.isTrusted) send(href);
       }, true);
       document.write(html);
       document.close();
     }
   };
-  parent.postMessage({ htmlDraftFrame: location.hash.slice(1) }, '*', [channel.port2]);
+  parent.postMessage(null, '*', [channel.port2]);
 })();
-</script>`)
+</script>`
+
+// Keep the response CSP on a fixed parent. Its frame-src 'none' permits inline srcdoc
+// but blocks the child's own URL navigations, including script and refresh redirects.
+export const htmlDraftFrameDocument = Buffer.from(`<!doctype html><meta charset="utf-8">
+<style>html,body,iframe{display:block;width:100%;height:100%;margin:0;border:0}</style>
+<script>
+(() => {
+  function ready(event) {
+    if (event.source !== frames[0] || event.ports.length !== 1) return;
+    removeEventListener('message', ready);
+    parent.postMessage({ htmlDraftFrame: location.hash.slice(1) }, '*', [event.ports[0]]);
+  }
+  addEventListener('message', ready);
+})();
+</script>
+<iframe title="introduction.html" sandbox="allow-scripts" referrerpolicy="no-referrer" srcdoc="${introductionDocument
+  .replaceAll('&', '&amp;')
+  .replaceAll('"', '&quot;')}"></iframe>`)

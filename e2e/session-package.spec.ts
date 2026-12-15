@@ -1505,7 +1505,9 @@ test('switches introduction formats and saves only the selected HTML draft', asy
   const withImage = `${htmlDraft} <img src="./figure%20%26%20chart.png" alt="figure &amp; chart.png">`
   await expect(htmlEditor).toHaveValue(withImage)
   await dialog.getByRole('radio', { name: 'Preview', exact: true }).click()
-  const previewFrame = dialog.frameLocator('iframe[title="Preview of introduction.html"]')
+  const previewFrame = dialog
+    .frameLocator('iframe[title="Preview of introduction.html"]')
+    .frameLocator('iframe[srcdoc]')
   await expect(previewFrame.getByRole('heading', { name: 'Methods for readers' })).toBeVisible()
   await previewFrame.getByRole('button', { name: 'Calculate' }).click()
   await expect(previewFrame.getByRole('button', { name: '3' })).toBeVisible()
@@ -1603,7 +1605,9 @@ test('opens the imported HTML chart and its indexed CSV in separate workspace ta
   const panel = page.locator('#right-panel')
   const note = panel.getByRole('tab', { name: 'introduction.html', exact: true })
   await expect(note).toHaveAttribute('aria-selected', 'true')
-  const frame = panel.frameLocator('iframe[title="Preview of introduction.html"]')
+  const frame = panel
+    .frameLocator('iframe[title="Preview of introduction.html"]')
+    .frameLocator('iframe[srcdoc]')
   await expect(frame.locator('svg polyline')).toHaveCount(2)
   await expect(frame.locator('svg polyline').first()).toBeVisible()
   await expect(frame.locator('#reading')).toContainText('1.8 cm')

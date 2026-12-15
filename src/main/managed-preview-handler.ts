@@ -13,6 +13,7 @@ const HTML_PREVIEW_CSP = [
   'media-src data: blob:',
   'worker-src blob:',
   "connect-src 'none'",
+  "frame-src 'none'",
   "object-src 'none'",
   "base-uri 'none'",
   "form-action 'none'"
