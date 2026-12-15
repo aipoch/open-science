@@ -291,6 +291,12 @@ const createProductionDelegatedFrameworkRuntime = (
       >()
       // Each entry owns a process and its prepared Specialist configuration.
       const poolId = { projectId: session.projectId, sessionId: session.id }
+      // Both pooled and dedicated Attempts belong to this root. Re-read it for each decision
+      // so a downgrade takes effect before the provider acknowledges the root mode change.
+      const resolveProfile = options.resolvePermissionProfile
+      const permissionProfileCeiling = resolveProfile
+        ? () => resolveProfile(poolId.sessionId) ?? DEFAULT_PERMISSION_PROFILE
+        : undefined
       const getPool = (): SharedDelegateRuntimePool => {
         if (draining) throw new Error('Shared delegate runtimes are shutting down.')
         const existing = pools.get(poolId)
@@ -387,6 +393,7 @@ const createProductionDelegatedFrameworkRuntime = (
               const storeReleases = new Set<() => void>()
               const runtime = createAcpRuntime({
                 ...options.runtime,
+                permissionProfileCeiling,
                 // A lost connection makes the process unusable for later Attempts; never hand it out
                 // again. Attempts still attached fail through their own runtime callbacks.
                 onDisconnected: () => {
@@ -576,6 +583,12 @@ const createProductionDelegatedFrameworkRuntime = (
       const prepareScope = async (
         input: DelegateExecutionInput
       ): Promise<PreparedProductionFrameworkScope> => {
+        if (
+          input.session.projectId !== poolId.projectId ||
+          input.session.sessionId !== poolId.sessionId
+        ) {
+          throw new Error('Delegated Attempt does not belong to the certified Session.')
+        }
         const permissionPrompts = input.permissionPrompts
         if (!input.workspaceCwd) throw new Error('Delegated Attempt has no prepared Frame cwd.')
         if (!input.executionModel) {
@@ -852,7 +865,7 @@ const createProductionDelegatedFrameworkRuntime = (
               frameworkId === 'open-science-agent',
             permissionPrompts,
             permissionProfile:
-              options.resolvePermissionProfile?.(input.session.sessionId) ??
+              permissionProfileCeiling?.() ??
               durable.permissionProfile ??
               DEFAULT_PERMISSION_PROFILE,
             capability,
@@ -1070,6 +1083,7 @@ const createProductionDelegatedFrameworkRuntime = (
         }
         return createAcpRuntime({
           ...options.runtime,
+          permissionProfileCeiling,
           notebookRpcServer: options.notebookRpcServer(),
           fixedBackend: backend,
           preparedSkills: owned.preparedSkills,

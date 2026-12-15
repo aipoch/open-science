@@ -464,7 +464,7 @@ describe('HeadlessTaskApi Notebook execution', () => {
           setRuntimeBindingApproval: vi.fn()
         },
         () => ({
-          getState: () => ({ permissionProfiles: {} }) as never,
+          permissionProfileForApproval: () => undefined,
           requestAppApproval: originalOwner,
           pendingNotebookReviews: () => []
         })
