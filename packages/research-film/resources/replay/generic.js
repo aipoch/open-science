@@ -3437,7 +3437,12 @@
     visible(caption, !!item)
     if (!item) return
     if (Array.isArray(item.words) && item.words.length) {
-      caption.replaceChildren(
+      caption.replaceChildren()
+      if (item.captionZh) {
+        caption.append(h('div', { class: 'dv-caption-zh' }, item.captionZh))
+      }
+      const english = h('div', { class: 'dv-caption-en' })
+      english.append(
         ...item.words.map((w) => {
           const token =
             typeof w === 'string'
@@ -3452,6 +3457,7 @@
           )
         })
       )
+      caption.append(english)
     } else caption.textContent = item.text || ''
   }
   function framedConversationScroll(scene, bottomFollow) {

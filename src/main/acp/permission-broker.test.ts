@@ -3742,6 +3742,48 @@ describe('session full-access authority subscriptions', () => {
     fullAccessAvailable: true
   })
 
+  it.each([
+    ['ask', 'auto', 'ask'],
+    ['ask', 'full', 'ask'],
+    ['auto', 'full', 'auto'],
+    ['full', 'auto', 'auto'],
+    ['full', 'ask', 'ask'],
+    ['auto', 'ask', 'ask']
+  ] as const)(
+    'enforces the stricter profile during %s → %s until confirmation',
+    async (from, to, interim) => {
+      const broker = new AcpPermissionBroker(vi.fn())
+      broker.setLivePermissionProfile('session', profile(from))
+      broker.setLivePermissionProfile('other', profile('full'))
+      broker.invalidatePermissionProfile('session')
+      expect(broker.permissionProfileForApproval('session')).toBe('ask')
+      broker.beginPermissionProfileTransition('session', profile(to), () => true)
+      expect(broker.permissionProfileForApproval('session')).toBe(interim)
+      expect(broker.hasFullAccess('session')).toBe(false)
+      expect(broker.hasFullAccess('other')).toBe(true)
+      expect(broker.setProviderPermissionProfile('session', profile('full'))).toBe(false)
+      await broker.applyPermissionProfile('session', profile(to))
+      expect(broker.permissionProfileForApproval('session')).toBe(to)
+    }
+  )
+
+  it.each(permissionRoutes)(
+    'holds new $modelRoute tool calls until Full is confirmed',
+    async (route) => {
+      const emit = vi.fn()
+      const broker = new AcpPermissionBroker(emit)
+      broker.setLivePermissionProfile('session', profile('ask'))
+      broker.beginPermissionProfileTransition('session', profile('full'), () => true)
+      const pending = broker.requestPermission(createPermissionRequest('session'), {
+        ...route,
+        profile: 'full'
+      })
+      expect(emit).toHaveBeenCalledOnce()
+      await broker.applyPermissionProfile('session', profile('full'))
+      await expect(pending).resolves.toMatchObject({ outcome: { optionId: 'allow-once' } })
+    }
+  )
+
   it('tracks transitions, rejects stale provider updates, restores rollback and unsubscribes', () => {
     const broker = new AcpPermissionBroker(vi.fn())
     const changed = vi.fn()
@@ -3783,13 +3825,86 @@ describe('session full-access authority subscriptions', () => {
     expect(changed).toHaveBeenCalledExactlyOnceWith(false)
   })
 
+  it.each([
+    ['ask', 'auto'],
+    ['ask', 'full'],
+    ['auto', 'full']
+  ] as const)('does not let the provider raise %s to %s', (from, to) => {
+    const broker = new AcpPermissionBroker(vi.fn())
+    broker.setLivePermissionProfile('session', profile(from))
+    expect(broker.setProviderPermissionProfile('session', profile(to))).toBe(false)
+    expect(broker.permissionProfileForApproval('session')).toBe(from)
+  })
+
+  it('caps new and pending child approvals during a root change and follows rollback', async () => {
+    const root = new AcpPermissionBroker(vi.fn())
+    root.setLivePermissionProfile('root', profile('full'))
+    const emit = vi.fn()
+    const child = new AcpPermissionBroker(emit, undefined, undefined, undefined, undefined, () =>
+      root.permissionProfileForApproval('root')
+    )
+    child.setLivePermissionProfile('child', profile('full'))
+    expect(child.hasFullAccess('child')).toBe(true)
+    root.invalidatePermissionProfile('root')
+    expect(child.hasFullAccess('child')).toBe(false)
+    root.beginPermissionProfileTransition('root', profile('auto'), () => true)
+    expect(child.permissionProfileForApproval('child')).toBe('auto')
+    const pending = child.requestPermission(createPermissionRequest('child'), { profile: 'full' })
+    expect(emit).toHaveBeenCalledOnce()
+    expect(await child.applyPermissionProfile('child', profile('full'))).toEqual([])
+    root.setLivePermissionProfile('root', profile('full'))
+    expect(child.hasFullAccess('child')).toBe(true)
+    await child.applyPermissionProfile('child', profile('full'))
+    await expect(pending).resolves.toMatchObject({ outcome: { optionId: 'allow-once' } })
+    child.setLivePermissionProfile('child', profile('ask'))
+    expect(child.hasFullAccess('child')).toBe(false)
+  })
+
+  it('rechecks the root before releasing an automatic approval after a durable write', async () => {
+    let ceiling: 'ask' | 'full' = 'full'
+    const entered = Promise.withResolvers<void>()
+    const release = Promise.withResolvers<void>()
+    const child = new AcpPermissionBroker(
+      vi.fn(),
+      undefined,
+      undefined,
+      undefined,
+      {
+        persist: async () => true,
+        settleLive: async () => {
+          entered.resolve()
+          await release.promise
+        }
+      },
+      () => ceiling
+    )
+    child.setLivePermissionProfile('session-1', profile('ask'))
+    const request = child.requestPermission(
+      createCodexExecutePermissionRequest('python child.py'),
+      {
+        profile: 'ask',
+        frameworkId: 'codex',
+        cwd: '/workspace',
+        projectId: 'project-1',
+        promptMessageId: 'prompt-1'
+      }
+    )
+    await new Promise<void>((resolve) => setImmediate(resolve))
+    const upgrade = child.applyPermissionProfile('session-1', profile('full'))
+    await entered.promise
+    ceiling = 'ask'
+    release.resolve()
+    await upgrade
+    await expect(request).resolves.toEqual({ outcome: { outcome: 'cancelled' } })
+  })
+
   it('keeps provider updates bound to the current attachment authority', () => {
     const broker = new AcpPermissionBroker(vi.fn())
     let current = true
     expect(broker.setProviderPermissionProfile('session', profile('full'))).toBe(false)
-    broker.setLivePermissionProfile('session', profile('ask'), () => current)
-    expect(broker.setProviderPermissionProfile('session', profile('full'))).toBe(true)
-    expect(broker.hasFullAccess('session')).toBe(true)
+    broker.setLivePermissionProfile('session', profile('full'), () => current)
+    expect(broker.setProviderPermissionProfile('session', profile('ask'))).toBe(true)
+    expect(broker.hasFullAccess('session')).toBe(false)
     current = false
     expect(broker.hasFullAccess('session')).toBe(false)
     expect(broker.setProviderPermissionProfile('session', profile('full'))).toBe(false)

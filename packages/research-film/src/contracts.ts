@@ -1,4 +1,8 @@
 export * from './progress.js'
+export {
+  RESEARCH_FILM_CHINESE_CAPTION_REQUIRED,
+  RESEARCH_FILM_ENGLISH_NARRATION_REQUIRED
+} from './narration-language.js'
 export * from './visual-review.js'
 export * from './playback.js'
 export * from './export-options.js'

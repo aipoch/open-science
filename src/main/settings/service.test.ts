@@ -1308,6 +1308,8 @@ describe('SettingsService: providers', () => {
     )
     expect(await readFile(join(storageRoot, 'codex-subscription', 'config.toml'), 'utf8')).toBe(
       [
+        'features.plugins = false',
+        'features.remote_plugin = false',
         'cli_auth_credentials_store = "file"',
         'thread_unload_delay_secs = 0',
         '# Open-Science: begin imported Codex route selection',
@@ -2041,7 +2043,7 @@ describe('SettingsService: providers', () => {
     expect(codexAuth.cancelLogin).toHaveBeenCalledOnce()
     expect(codexAuth.logoutIsolated).not.toHaveBeenCalled()
     await expect(readFile(appConfigPath, 'utf8')).resolves.toBe(
-      'cli_auth_credentials_store = "file"\nthread_unload_delay_secs = 0\n'
+      'features.plugins = false\nfeatures.remote_plugin = false\ncli_auth_credentials_store = "file"\nthread_unload_delay_secs = 0\n'
     )
     const stored = (await repository.getSettings()).providers[0]
     expect(stored.lastValidatedAt).toBeUndefined()
@@ -3750,7 +3752,7 @@ describe('SettingsService: preflight & spawn config', () => {
     expect(backend.env.NO_PROXY).toContain('127.0.0.1')
     expect(backend.proxyEnvironmentMode).toBe('replace')
     expect(await readFile(join(storageRoot, 'codex-subscription', 'config.toml'), 'utf8')).toBe(
-      'cli_auth_credentials_store = "file"\nthread_unload_delay_secs = 0\n'
+      'features.plugins = false\nfeatures.remote_plugin = false\ncli_auth_credentials_store = "file"\nthread_unload_delay_secs = 0\n'
     )
     expect(await readFile(join(storageRoot, 'codex', 'config.toml'), 'utf8')).toBe(
       'model = "account-default"\ncli_auth_credentials_store = "ephemeral"\n'
@@ -4342,7 +4344,13 @@ describe('SettingsService: preflight & spawn config', () => {
 
     const config = await resolveActiveBackend(service)
 
-    expect(config.sessionOptions).not.toHaveProperty('settings')
+    expect(config.sessionOptions).toHaveProperty('settingSources', [])
+    expect(config.sessionOptions).not.toHaveProperty('settings.skipWebFetchPreflight')
+    expect(config.sessionOptions).not.toHaveProperty('settings.permissions.allow')
+    expect(config.sessionOptions).not.toHaveProperty(
+      'settings.permissions.ask',
+      expect.arrayContaining(['WebFetch'])
+    )
     expect(claudeSkillProjectionRoot(config)).toContain(getClaudeSkillRuntimeRoot(storageRoot))
   })
 

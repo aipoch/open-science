@@ -83,7 +83,7 @@ function agentIntroductionIssue(narration: FilmNarration): string | undefined {
     for (const line of lines) {
       const first =
         /\b(?:an Open[- ]Science agent|(?:the )?Open[- ]Science agent|the agent)\b/i.exec(
-          line[track] ?? line.caption
+          line[track] || line.caption
         )
       if (first && /^an Open[- ]Science agent$/i.test(first[0])) break
       if (first || line === introduction)

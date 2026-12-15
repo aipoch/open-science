@@ -5,9 +5,11 @@ import * as fsPromises from 'node:fs/promises'
 import { PackageCleanupPendingError } from './cleanup'
 import { afterAll, afterEach, beforeAll, expect, it, vi } from 'vitest'
 import { build } from 'esbuild'
+import { execFile } from 'node:child_process'
+import { promisify } from 'node:util'
 import { Worker, type WorkerOptions } from 'node:worker_threads'
 import { once } from 'node:events'
-import { mkdtemp, readdir, rm, symlink, writeFile, stat } from 'node:fs/promises'
+import { mkdtemp, readFile, readdir, rm, symlink, writeFile, stat } from 'node:fs/promises'
 import { join, resolve } from 'node:path'
 import { tmpdir } from 'node:os'
 import {
@@ -228,6 +230,64 @@ it('matches inline native validation and uses the parent pacing owner', async ()
     await expect(stat(root)).rejects.toMatchObject({ code: 'ENOENT' })
 })
 
+it('cancels seed migration and validation with real Prisma in the parent and Worker', async () => {
+  const { archive } = await fixture(true)
+  const temporary = await mkdtemp(join(tmpdir(), 'os-prisma-inspection-'))
+  roots.push(temporary)
+  const worker = join(bundleRoot, 'prisma-inspection.mjs')
+  const parent = join(bundleRoot, 'prisma-inspection-parent.mjs')
+  const options = { bundle: true, platform: 'node', format: 'esm', packages: 'external' } as const
+  await Promise.all([
+    build({
+      ...options,
+      entryPoints: [resolve('src/main/session-package/test-helpers/inspection-prisma-harness.ts')],
+      outfile: parent
+    }),
+    build({
+      ...options,
+      entryPoints: [resolve('src/main/session-package/inspection-worker-entry.ts')],
+      outfile: worker,
+      plugins: [
+        {
+          name: 'pause-inspection-after-native-write',
+          setup(build) {
+            build.onLoad(
+              { filter: /[/\\]session-package[/\\]validation\.ts$/ },
+              async ({ path }) => {
+                const source = await readFile(path, 'utf8')
+                const seed = 'await migrateApplicationDatabase(client)'
+                const transaction = 'await publishRecords(transaction)'
+                expect(source).toContain(seed)
+                expect(source).toContain(transaction)
+                const instrumented = source
+                  .replace(seed, `${seed}\nawait pauseInspectionAt('seed')`)
+                  .replace(transaction, `await pauseInspectionAt('transaction')\n${transaction}`)
+                return {
+                  contents:
+                    "import { pauseInspectionAt } from './test-helpers/inspection-prisma-harness'\n" +
+                    instrumented,
+                  loader: 'ts',
+                  resolveDir: resolve('src/main/session-package')
+                }
+              }
+            )
+          }
+        }
+      ]
+    })
+  ])
+  // A native panic must fail this assertion without taking down the Vitest runner.
+  const { stderr } = await promisify(execFile)(
+    process.execPath,
+    [parent, worker, archive, temporary],
+    {
+      timeout: 30_000,
+      windowsHide: true
+    }
+  )
+  expect(stderr).not.toMatch(/failed to delete napi ref|EBUSY/)
+}, 45_000)
+
 it('rejects malformed archives without retaining validation files', async () => {
   const root = await mkdtemp(join(tmpdir(), 'package-worker-malformed-'))
   roots.push(root)
@@ -276,12 +336,103 @@ it.each(['cancel', 'timeout'] as const)(
     await ready
     const exited = once(worker, 'exit')
     if (mode === 'cancel') controller.abort(reason)
-    else await vi.advanceTimersByTimeAsync(10 * 60_000)
+    else await vi.advanceTimersByTimeAsync(10 * 60_000 + 1000)
     await rejected
     await exited
     await expect(stat(root)).rejects.toMatchObject({ code: 'ENOENT' })
   }
 )
+
+it.each(['cancel', 'timeout'] as const)(
+  'lets a worker that requested Prisma finish before %s removes its directory',
+  async (mode) => {
+    if (mode === 'timeout') vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    const directory = await mkdtemp(join(tmpdir(), 'package-worker-prisma-permission-'))
+    roots.push(directory)
+    const ready = Promise.withResolvers<void>()
+    const exited = Promise.withResolvers<number>()
+    const messages: string[] = []
+    let root = ''
+    const inspect = createPackageInspector((options) => {
+      root = (options.workerData as InspectionWorkerInput).temporaryRoot
+      const worker = new Worker(
+        `
+        const {parentPort, workerData} = require('node:worker_threads')
+        const {writeFileSync} = require('node:fs')
+        const {join} = require('node:path')
+        parentPort.on('message', ({kind}) => {
+          if (kind === 'prisma-granted') parentPort.postMessage('granted')
+          if (kind !== 'cancel') return
+          parentPort.postMessage('cancelled')
+          parentPort.postMessage({kind: 'result', preview: {}, verified: {}})
+          setTimeout(() => {
+            writeFileSync(join(workerData.temporaryRoot, 'finished'), 'closed')
+            parentPort.postMessage('finished')
+            parentPort.close()
+          }, 30)
+        })
+        parentPort.postMessage({kind: 'prisma-request'})
+        parentPort.postMessage('ready')
+      `,
+        { ...options, eval: true }
+      )
+      workers.push(worker)
+      worker.on('message', (message) => {
+        if (message === 'ready') ready.resolve()
+        if (typeof message === 'string') messages.push(message)
+      })
+      worker.once('exit', exited.resolve)
+      return worker
+    })
+    const controller = new AbortController()
+    const reason = new Error('User cancelled inspection')
+    const verified = vi.fn()
+    const result = inspect('unused', directory, controller.signal, undefined, undefined, verified)
+    const rejected =
+      mode === 'cancel'
+        ? expect(result).rejects.toBe(reason)
+        : expect(result).rejects.toThrow('made no progress for ten minutes')
+    await ready.promise
+    if (mode === 'cancel') controller.abort(reason)
+    else await vi.advanceTimersByTimeAsync(10 * 60_000)
+    await rejected
+    expect(await exited.promise).toBe(0)
+    expect(messages).toEqual(['ready', 'granted', 'cancelled', 'finished'])
+    expect(verified).not.toHaveBeenCalled()
+    await expect(stat(root)).rejects.toMatchObject({ code: 'ENOENT' })
+  }
+)
+
+it('denies a Prisma request queued behind cancellation', async () => {
+  const directory = await mkdtemp(join(tmpdir(), 'package-worker-denied-'))
+  roots.push(directory)
+  const controller = new AbortController()
+  const reason = new Error('Cancelled before Prisma access')
+  const commands: string[] = []
+  const inspect = createPackageInspector((options) => {
+    const worker = new Worker(
+      `
+        const {parentPort} = require('node:worker_threads')
+        parentPort.on('message', ({kind}) => {
+          parentPort.postMessage(kind)
+          if (kind === 'cancel') setImmediate(() => parentPort.close())
+        })
+        parentPort.postMessage({kind: 'progress', progress: {phase: 'validating'}})
+        parentPort.postMessage({kind: 'prisma-request'})
+      `,
+      { ...options, eval: true }
+    )
+    workers.push(worker)
+    worker.on('message', (message) => {
+      if (typeof message === 'string') commands.push(message)
+    })
+    return worker
+  })
+  await expect(
+    inspect('unused', directory, controller.signal, undefined, () => controller.abort(reason))
+  ).rejects.toBe(reason)
+  expect(commands).toEqual(['cancel'])
+})
 
 it.each(['crash', 'exit', 'capacity'] as const)(
   'cleans an unsuccessful worker: %s',

@@ -1,0 +1,220 @@
+import {
+  createContext,
+  useContext,
+  useEffect,
+  useEffectEvent,
+  useMemo,
+  useState,
+  type ComponentProps,
+  type ReactNode
+} from 'react'
+import { useTranslation } from 'react-i18next'
+import { openPackageIntroductionAnchor } from '@/lib/package-attachments/package-introduction-content'
+import type { ElementContent, Root } from 'hast'
+import { AgentMarkdown, type AgentMarkdownExtension } from '@/components/streamdown/AgentMarkdown'
+import {
+  PackageIntroductionImages,
+  introductionImageIdentity,
+  type ResolvePackageIntroductionImage
+} from '@/lib/package-attachments/package-introduction-images'
+
+const PackageNoteLinks = createContext<{
+  content: string
+  open: (destination: string) => boolean
+  images: PackageIntroductionImages
+  resolveImage?: ResolvePackageIntroductionImage
+  unavailableMessage: string
+}>({
+  content: '',
+  open: () => false,
+  images: new PackageIntroductionImages(),
+  unavailableMessage: ''
+})
+const InsideFallbackLink = createContext(false)
+const packageLinkTag = 'package-note-link'
+const packageImageTag = 'package-note-image'
+const isRelativePackageLink = (href: unknown): href is string =>
+  typeof href === 'string' && href.length > 0 && !/^(?:[a-z][a-z\d+.-]*:|\/)/i.test(href)
+const focusQuote = (quote: HTMLSpanElement | null): void => quote?.focus()
+
+function preparePackageNoteLinks() {
+  return (tree: Root): void => {
+    function visit(
+      children: (Root['children'][number] | ElementContent)[],
+      inAuthorLink: boolean
+    ): void {
+      for (const node of children) {
+        if (!node || node.type !== 'element') continue
+        const { href, title, alt, src } = node.properties
+        const isAuthorLink = node.tagName === 'a'
+        if (isAuthorLink && isRelativePackageLink(href)) {
+          // Keep the sanitized relative destination before harden resolves dot segments against
+          // its dummy URL origin. The component never emits a navigable browser href.
+          node.tagName = packageLinkTag
+          node.properties = { destination: href, title }
+        }
+        // Leave explicit HTTP(S) images to AgentMarkdown's per-image approval gate.
+        if (node.tagName === 'img' && !(typeof src === 'string' && /^https?:\/\//i.test(src))) {
+          node.tagName = packageImageTag
+          // Hardening may remove an authored href. Its images still belong to that link.
+          node.properties = { destination: src, alt, inAuthorLink }
+        }
+        visit(node.children, inAuthorLink || isAuthorLink)
+      }
+    }
+    visit(tree.children, false)
+  }
+}
+
+function PackageNoteLink({
+  children,
+  destination,
+  title,
+  imageLabel
+}: Record<string, unknown> & { children?: ReactNode }): React.JSX.Element {
+  const { content, open, unavailableMessage } = useContext(PackageNoteLinks)
+  const [failed, setFailed] = useState<{ content: string; destination: string }>()
+  const unavailable = failed?.content === content && failed.destination === destination
+  if (failed && !unavailable) setFailed(undefined)
+  if (typeof destination !== 'string' || !destination) return <>{children}</>
+  if (unavailable) {
+    // Note links can be inside a paragraph or heading, so keep the replacement phrasing content.
+    return (
+      <span
+        ref={focusQuote}
+        role="blockquote"
+        tabIndex={-1}
+        className="my-2 block border-s-2 border-sd-prose-th ps-3 wrap-anywhere text-sm text-sd-prose-quote focus-visible:keyboard-focus"
+      >
+        <span className="block font-medium">{children}</span>
+        <span role="alert" className="block font-normal">
+          {unavailableMessage}
+        </span>
+      </span>
+    )
+  }
+  return (
+    <button
+      type="button"
+      role="link"
+      title={typeof title === 'string' ? title : undefined}
+      aria-label={typeof imageLabel === 'string' ? imageLabel : undefined}
+      data-streamdown="link"
+      className="max-w-full cursor-pointer wrap-anywhere appearance-none text-start font-medium text-primary underline focus-visible:keyboard-focus"
+      onClick={(event) => {
+        if (destination.startsWith('#'))
+          openPackageIntroductionAnchor(event.currentTarget, destination)
+        else if (!open(destination)) setFailed({ content, destination })
+      }}
+    >
+      {children}
+    </button>
+  )
+}
+
+function PackageNoteImage({
+  destination,
+  alt,
+  inAuthorLink
+}: Record<string, unknown>): React.JSX.Element {
+  const { images, resolveImage } = useContext(PackageNoteLinks)
+  const inFallbackLink = useContext(InsideFallbackLink)
+  const label = typeof alt === 'string' ? alt : ''
+  const source =
+    isRelativePackageLink(destination) && !destination.startsWith('#') ? destination : undefined
+  const image = source ? resolveImage?.(source) : undefined
+  const { t } = useTranslation()
+  const identity = image && introductionImageIdentity(image)
+  const [loaded, setLoaded] = useState<{
+    images: PackageIntroductionImages
+    identity: typeof identity
+    url: string
+  }>()
+  const [failed, setFailed] = useState<string>()
+  const retain = useEffectEvent(() => image && images.retain(image))
+  useEffect(() => {
+    const lease = retain()
+    if (!lease) return
+    void lease.blob
+      .then((blob) => {
+        const url = blob && lease.objectUrl(blob)
+        if (url) setLoaded({ images, identity, url })
+      })
+      .catch(() => undefined)
+    return lease.release
+  }, [identity, images])
+
+  const url = loaded?.images === images && loaded.identity === identity ? loaded.url : undefined
+  if (!url || url === failed) return <span>{label || t('Image unavailable')}</span>
+  const node = (
+    <img
+      src={url}
+      alt={label}
+      decoding="async"
+      loading={image && 'file' in image ? 'lazy' : undefined}
+      onError={() => setFailed(url)}
+    />
+  )
+  if (!source || inAuthorLink || inFallbackLink) return node
+  return (
+    <PackageNoteLink destination={source} imageLabel={label || source}>
+      {node}
+    </PackageNoteLink>
+  )
+}
+
+function PackageNoteFallbackLink({
+  href,
+  title,
+  children
+}: ComponentProps<'a'>): React.JSX.Element {
+  return (
+    <InsideFallbackLink.Provider value>
+      {isRelativePackageLink(href) ? (
+        <PackageNoteLink destination={href} title={title}>
+          {children}
+        </PackageNoteLink>
+      ) : (
+        <span>{children}</span>
+      )}
+    </InsideFallbackLink.Provider>
+  )
+}
+
+const packageNoteExtension: AgentMarkdownExtension = {
+  allowedTags: {},
+  components: { [packageLinkTag]: PackageNoteLink, [packageImageTag]: PackageNoteImage },
+  beforeLinkHardening: preparePackageNoteLinks,
+  fallbackLink: PackageNoteFallbackLink,
+  fallbackImage: ({ src, alt }) => <PackageNoteImage destination={src} alt={alt} />
+}
+
+export function PackageNoteMarkdown({
+  content,
+  onOpenLink,
+  resolveImage
+}: {
+  content: string
+  onOpenLink: (destination: string) => boolean
+  resolveImage?: ResolvePackageIntroductionImage
+}): React.JSX.Element {
+  const { t } = useTranslation()
+  const imageScope = useMemo(
+    () => ({ content, images: new PackageIntroductionImages() }),
+    [content]
+  )
+  return (
+    <PackageNoteLinks.Provider
+      value={{
+        ...imageScope,
+        open: onOpenLink,
+        resolveImage,
+        unavailableMessage: t('The linked attachment could not be found in this package.')
+      }}
+    >
+      <div data-package-introduction="">
+        <AgentMarkdown content={content} extension={packageNoteExtension} />
+      </div>
+    </PackageNoteLinks.Provider>
+  )
+}

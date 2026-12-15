@@ -23,13 +23,7 @@ import { DurableDelegatedWorkError } from './durable-delegated-work-error'
 import type { ConfirmTaskDelegateQuestion } from './durable-delegated-work-contract'
 import { terminalizeUnsuccessfulAttempt } from './attempt-runtime-transcript'
 import type { DelegateCapacityReservation } from './execution-port'
-import type { SessionKey } from './session-records'
-
-type UpdateQuestionDraftInput = Readonly<{
-  requestId: string
-  draftAnswers: readonly DelegatedQuestionAnswer[]
-  questionIndex: number
-}>
+import type { SessionKey, UpdateQuestionDraftInput } from './session-records'
 
 type ConfirmQuestionInput = Readonly<{
   requestId: string
@@ -178,7 +172,10 @@ class DelegatedUserQuestionOwner {
     return { action: 'pending' }
   }
 
-  async updateDraft(session: SessionKey, input: UpdateQuestionDraftInput): Promise<void> {
+  async updateDraft(
+    session: SessionKey,
+    input: Omit<UpdateQuestionDraftInput, 'expectedRevision'>
+  ): Promise<void> {
     const snapshot = await this.options.records.snapshot()
     if (!sameSession(snapshot.session, session)) {
       throw new DurableDelegatedWorkError('authorization', 'delegated question Session mismatch')
@@ -215,7 +212,8 @@ class DelegatedUserQuestionOwner {
         ...answer,
         value: sanitizeAgentUserChoiceAnswer(request.questions[answer.questionIndex], answer.value)!
       })),
-      input.questionIndex
+      input.questionIndex,
+      input.expectedDraft
     )
   }
 

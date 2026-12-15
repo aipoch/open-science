@@ -12,6 +12,11 @@ import { parseResearchVideoScreenplay } from './screenplay.js'
 import { FILM_CLOSING_LINE } from './script-review.js'
 import { ResearchFilmOutputLimitError } from './authoring-correction.js'
 import type { ResearchVideoStep } from './progress.js'
+import { RESEARCH_FILM_ENGLISH_NARRATION_REQUIRED } from './narration-language.js'
+import {
+  needsChineseFilmCaptions,
+  RESEARCH_FILM_CHINESE_CAPTION_REQUIRED
+} from './narration-language.js'
 
 const source = {
   sessionTitle: 'Evidence',
@@ -67,6 +72,200 @@ const spec = {
     }
   ]
 }
+
+it.each([
+  ['水位從二十公分升至二十五公分。', true],
+  ['请 compare the water level 结果', true],
+  ['请 compare the values in 结果.csv', true],
+  ['Compare `水位` with the sample at https://example.test/结果', false],
+  ['Inspect the following sample:\n```js\nconst sample = "水位"\n```', false],
+  ['Read the file `结果.html` and examine the graph.', false],
+  ['Open 结果.csv', false],
+  ['Open reports/结果.csv and compare it with 数据.json.', false],
+  ['Open C:\\reports\\实验结果.csv', false],
+  ['打开 结果.csv，观察水位的变化。', true],
+  ['水温が上がりました。', false],
+  ['Examine the water tank.', false]
+])('selects the subtitle track from visible dialogue: %s', (md, expected) => {
+  expect(
+    needsChineseFilmCaptions({
+      ...source,
+      sessionTitle: '水位',
+      messages: [{ ...source.messages[0], md: String(md) }]
+    })
+  ).toBe(expected)
+})
+
+it.each([
+  { missing: undefined, fixed: true },
+  { missing: 'result', fixed: true },
+  { missing: 'result', fixed: false },
+  { missing: 'outro', fixed: false }
+])(
+  'requires Chinese subtitles through the conclusion but not the brand signoff (missing: $missing, fixed: $fixed)',
+  async ({ missing, fixed }) => {
+    const directory = await mkdtemp(join(tmpdir(), 'film-required-zh-'))
+    try {
+      const full = {
+        ...spec,
+        scenes: spec.scenes.map((scene) => ({
+          ...scene,
+          lines: scene.lines.map((line) =>
+            line === FILM_CLOSING_LINE ? line : { ...line, captionZh: '实验结果仍有不确定性。' }
+          )
+        }))
+      }
+      const partial = structuredClone(full)
+      if (missing) {
+        const scene = partial.scenes.find((scene) => scene.id === missing)!
+        scene.lines[0] = { caption: scene.lines[0].caption, captionZh: 'English only' }
+      }
+      const writeScreenplay = vi
+        .fn()
+        .mockResolvedValueOnce(JSON.stringify(partial))
+        .mockResolvedValue(JSON.stringify(fixed ? full : partial))
+      const draft = authorResearchFilmSource({
+        source: { ...source, messages: [{ ...source.messages[0], md: '请展示实验结果。' }] },
+        directory,
+        signal: new AbortController().signal,
+        author: { writeScreenplay, writeAnimation: async () => '// draw' }
+      })
+      if (fixed) {
+        const written = (await draft).spec!
+        expect(written.scenes[1].lines[0].captionZh).toBe('实验结果仍有不确定性。')
+        expect(written.scenes.at(-1)?.lines.at(-1)).toEqual(FILM_CLOSING_LINE)
+      } else {
+        await expect(draft).rejects.toThrow(RESEARCH_FILM_CHINESE_CAPTION_REQUIRED)
+        await expect(readFile(join(directory, 'video.json'))).rejects.toMatchObject({
+          code: 'ENOENT'
+        })
+      }
+      expect(writeScreenplay).toHaveBeenCalledTimes(missing ? 2 : 1)
+      if (missing)
+        expect(writeScreenplay.mock.calls[1][2].error).toContain(`${missing}.lines[0].captionZh`)
+    } finally {
+      await rm(directory, { recursive: true, force: true })
+    }
+  }
+)
+
+it.each([
+  { caption: 'Made with Open-Science.', accepted: true },
+  { caption: FILM_CLOSING_LINE.caption, accepted: true },
+  { caption: 'The result remains uncertain.', accepted: false }
+])(
+  'only exempts a fixed brand line on a legacy end card: $caption',
+  async ({ caption, accepted }) => {
+    const directory = await mkdtemp(join(tmpdir(), 'film-legacy-signoff-'))
+    try {
+      const writeScreenplay = vi.fn().mockResolvedValue(
+        JSON.stringify({
+          title: 'Evidence',
+          scenes: [
+            {
+              msg: 0,
+              lines: [{ caption: 'Compare the results.', captionZh: '比较结果。' }],
+              panels: [
+                { type: 'title', text: 'Evidence' },
+                {
+                  type: 'illustration',
+                  description: 'A flat trend',
+                  elements: [{ kind: 'line', x: 10, y: 20, x2: 80, y2: 20 }]
+                }
+              ]
+            },
+            { msg: 0, lines: [{ caption }], panels: [{ type: 'end_card', text: 'Open-Science' }] }
+          ]
+        })
+      )
+      const draft = authorResearchFilmSource({
+        source: { ...source, messages: [{ ...source.messages[0], md: '请比较结果。' }] },
+        directory,
+        signal: new AbortController().signal,
+        author: { writeScreenplay }
+      })
+      if (accepted) {
+        expect((await draft).spec?.scenes.at(-1)?.lines).toEqual([{ caption }])
+        expect(writeScreenplay).toHaveBeenCalledOnce()
+      } else {
+        await expect(draft).rejects.toThrow(RESEARCH_FILM_CHINESE_CAPTION_REQUIRED)
+        expect(writeScreenplay.mock.calls[1][2].error).toContain('scene-2.lines[0].captionZh')
+      }
+    } finally {
+      await rm(directory, { recursive: true, force: true })
+    }
+  }
+)
+
+it('requests one English replacement when the screenplay contains Chinese narration', async () => {
+  const directory = await mkdtemp(join(tmpdir(), 'film-english-only-'))
+  try {
+    const invalid = structuredClone(spec)
+    invalid.scenes[0].lines[0].caption = '中文字幕'
+    const writeScreenplay = vi
+      .fn()
+      .mockResolvedValueOnce(JSON.stringify(invalid))
+      .mockResolvedValueOnce(
+        JSON.stringify({
+          ...spec,
+          scenes: spec.scenes.map((scene, i) =>
+            i
+              ? scene
+              : {
+                  ...scene,
+                  lines: scene.lines.map((line, j) =>
+                    j ? line : { ...line, captionZh: '中文字幕' }
+                  )
+                }
+          )
+        })
+      )
+    const result = await authorResearchFilmSource({
+      source,
+      directory,
+      author: { writeScreenplay, writeAnimation: async () => '// animation' },
+      signal: new AbortController().signal
+    })
+    expect(writeScreenplay).toHaveBeenCalledTimes(2)
+    expect(writeScreenplay.mock.calls[1][2]).toMatchObject({
+      draft: JSON.stringify(invalid),
+      error: expect.stringContaining('Keep the original Chinese')
+    })
+    const written = JSON.parse(await readFile(result.specPath, 'utf8'))
+    expect(written.scenes[0].lines[0]).toEqual({
+      caption: spec.scenes[0].lines[0].caption,
+      captionZh: '中文字幕'
+    })
+  } finally {
+    await rm(directory, { recursive: true, force: true })
+  }
+})
+
+it.each(['中文字幕', undefined])(
+  'stops after one unsuccessful English replacement: %s',
+  async (english) => {
+    const directory = await mkdtemp(join(tmpdir(), 'film-english-only-failed-'))
+    try {
+      const invalid = structuredClone(spec)
+      Object.assign(invalid.scenes[0].lines[0], { caption: english, captionZh: '中文字幕' })
+      const writeScreenplay = vi.fn().mockResolvedValue(JSON.stringify(invalid))
+      await expect(
+        authorResearchFilmSource({
+          source,
+          directory,
+          author: { writeScreenplay, writeAnimation: async () => '// animation' },
+          signal: new AbortController().signal
+        })
+      ).rejects.toThrow(RESEARCH_FILM_ENGLISH_NARRATION_REQUIRED)
+      expect(writeScreenplay).toHaveBeenCalledTimes(2)
+      await expect(readFile(join(directory, 'video.json'))).rejects.toMatchObject({
+        code: 'ENOENT'
+      })
+    } finally {
+      await rm(directory, { recursive: true, force: true })
+    }
+  }
+)
 
 it('repairs the faulty drawing, reuses good units, and checks the rebuilt HTML before returning', async () => {
   const directory = await mkdtemp(join(tmpdir(), 'film-html-review-'))

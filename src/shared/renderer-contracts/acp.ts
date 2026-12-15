@@ -118,6 +118,13 @@ export const contracts = {
     'acp',
     ['acp:send-prompt']
   ),
+  'acp.setForegroundSessions': callable<(sessionIds: string[]) => Promise<void>>()('acp', [
+    'acp:set-foreground-sessions',
+    ELECTRON,
+    undefined,
+    undefined,
+    RUNTIME_VALIDATED
+  ]),
   'acp.setPermissionProfile': callable<
     (request: AcpSetPermissionProfileRequest) => Promise<AcpStateCommandResponse>
   >()('acp', ['acp:set-permission-profile']),

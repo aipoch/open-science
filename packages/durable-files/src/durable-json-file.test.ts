@@ -370,6 +370,25 @@ describe('durable JSON file recovery', () => {
     await expect(readdir(root)).resolves.toEqual(['settings.json.1700000000000-1.tmp'])
   })
 
+  it('leaves an unreadable recovery candidate in place', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'durable-json-unreadable-temp-'))
+    roots.push(root)
+    const filePath = join(root, 'settings.json')
+    const temporaryPath = `${filePath}.1700000000000-1.tmp`
+    await writeFile(filePath, '{"source":"committed"}')
+    await writeFile(temporaryPath, '{"source":"staged"}')
+    const failure = Object.assign(new Error('Unavailable'), { code: 'EACCES' })
+
+    await expect(
+      readDurableJsonFile(filePath, JSON.parse, {
+        readFile: (path) =>
+          path === temporaryPath ? Promise.reject(failure) : readFile(path, 'utf8')
+      })
+    ).rejects.toBe(failure)
+    await expect(readFile(filePath, 'utf8')).resolves.toBe('{"source":"committed"}')
+    await expect(readFile(temporaryPath, 'utf8')).resolves.toBe('{"source":"staged"}')
+  })
+
   it('does not promote or remove a temp owned by a live process', async () => {
     const root = await mkdtemp(join(tmpdir(), 'durable-json-live-writer-'))
     roots.push(root)
@@ -414,6 +433,26 @@ describe('durable JSON file recovery', () => {
       value: {}
     })
     await expect(readdir(root)).resolves.toEqual(['settings.json'])
+  })
+
+  it('leaves a temp alone when the writer PID cannot be checked', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'durable-json-unverifiable-writer-'))
+    roots.push(root)
+    const filePath = join(root, 'settings.json')
+    const temporary = 'settings.json.123-12345678-1234-1234-1234-123456789abc.tmp'
+    await writeFile(join(root, temporary), '{}')
+    const probe = vi.spyOn(process, 'kill').mockImplementation(() => {
+      throw Object.assign(new Error('liveness probe failed'), { code: 'EINVAL' })
+    })
+    try {
+      await expect(readDurableJsonFile(filePath, JSON.parse)).resolves.toEqual({
+        status: 'missing'
+      })
+      expect(probe).toHaveBeenCalledWith(123, 0)
+      await expect(readdir(root)).resolves.toEqual([temporary])
+    } finally {
+      probe.mockRestore()
+    }
   })
 })
 

@@ -23,7 +23,8 @@ const draft: PackageAttachmentDraft = {
     size: i,
     id: 'att_' + i
   })),
-  markdown: '[data](data.csv)'
+  introductionFormat: 'md',
+  introduction: '[data](data.csv)'
 }
 
 it('flattens every source level into an existing deep category without replacing any file', () => {
@@ -33,7 +34,8 @@ it('flattens every source level into an existing deep category without replacing
   expect(next.categories.map((c) => c.name)).toEqual(['Report', 'DATA', 'Notes', 'Appendix'])
   expect(next.files.map((f) => f.categoryId)).toEqual(['cat_f', 'cat_f', 'cat_f', 'cat_d', null])
   expect(next.files.map((f) => f.id)).toEqual(draft.files.map((f) => f.id))
-  expect(next.markdown).toBe(draft.markdown)
+  expect(next.introductionFormat).toBe(draft.introductionFormat)
+  expect(next.introduction).toBe(draft.introduction)
   expect(packageAttachmentDraftSchema.safeParse(next).success).toBe(true)
   expect(draft.files[0].categoryId).toBe('cat_a')
 })

@@ -505,7 +505,9 @@ type ConversationPanelSessionTools = {
   menuBindings?: React.ComponentProps<typeof SessionHeaderMenu>['bindings']
   exportDiagnostics?: (session: ChatSession) => void
   newConversation?: (targetPane?: WorkspacePane) => void
-  reviewPersistence?: () => void
+  retryPersistence?: (target: string) => void
+  newConversationAfterSizeLimit?: () => void
+  discardPersistence?: () => void
   togglePin?: (session: ChatSession) => void
   editSession?: (session: ChatSession) => void
   notebookReference: NotebookSessionReference | undefined
@@ -1710,7 +1712,7 @@ const ConversationPanel = ({
     (persistenceIssue?.kind === 'storage' || persistenceIssue?.kind === 'connection') &&
     (checkingSend ||
       (composerNotices.notices[0]?.operation === 'action' &&
-        Boolean(sessionTools.reviewPersistence)))
+        Boolean(sessionTools.retryPersistence)))
   const noticeHandlers: NoticeActionHandlers = {
     'restore-codex-transport': {
       available: () => !isRemoteWebSurface(),
@@ -1727,9 +1729,9 @@ const ConversationPanel = ({
         !checkingSend &&
         Boolean(
           deliveryOwnsStorageNotice ||
-          (activeSession?.isPending && sendCheck && sessionTools.reviewPersistence)
+          (activeSession?.isPending && sendCheck && sessionTools.retryPersistence)
         ),
-      run: () => sessionTools.reviewPersistence?.()
+      run: () => sendCheck && sessionTools.retryPersistence?.(`session:${sendCheck.sessionId}`)
     },
     'check-send': {
       available: (notice) => notice.operation === 'action' && Boolean(sendCheck),
@@ -2391,7 +2393,7 @@ const ConversationPanel = ({
                   handlers={noticeHandlers}
                   onDismiss={composerNotices.dismiss}
                   persistence={
-                    persistenceBlocked && !deliveryOwnsStorageNotice
+                    (persistenceBlocked || persistenceIssue) && !deliveryOwnsStorageNotice
                       ? {
                           role: persistenceChecking ? 'status' : 'alert',
                           level: persistenceChecking ? 'info' : 'error',
@@ -2417,24 +2419,47 @@ const ConversationPanel = ({
                                       'Some conversation changes could not be confirmed as saved. Review the affected conversations and retry before closing the app.'
                                     )
                                   : t(
-                                      'Open-Science could not save the latest conversation changes. Retry before closing the app.'
+                                      'Changes to this conversation could not be saved. Check free disk space and write access to the data folder, then retry.'
                                     ),
                           primaryButton:
-                            persistenceSizeLimit && sessionTools.newConversation
+                            persistenceSizeLimit && sessionTools.newConversationAfterSizeLimit
                               ? {
                                   label: t('New conversation'),
-                                  onClick: () => sessionTools.newConversation?.()
+                                  onClick: sessionTools.newConversationAfterSizeLimit
                                 }
-                              : !persistenceChecking && sessionTools.reviewPersistence
+                              : persistenceIssue &&
+                                  !persistenceChecking &&
+                                  sessionTools.retryPersistence
                                 ? {
-                                    label: t('Review recovery options'),
-                                    onClick: sessionTools.reviewPersistence
+                                    label: t('Retry'),
+                                    loading: persistenceIssue.retrying,
+                                    onClick: () =>
+                                      sessionTools.retryPersistence?.(persistenceIssue.target)
                                   }
-                                : undefined
+                                : undefined,
+                          secondaryButton:
+                            !persistenceChecking && sessionTools.discardPersistence
+                              ? {
+                                  label: t('Discard retained changes…'),
+                                  ariaLabel: t('Discard retained changes for {{title}}', {
+                                    title:
+                                      persistenceIssue?.title ||
+                                      activeSession?.title ||
+                                      persistenceIssue?.sessionId
+                                  }),
+                                  onClick: sessionTools.discardPersistence,
+                                  disabled: persistenceIssue?.retrying
+                                }
+                              : undefined
                         }
                       : undefined
                   }
                 />
+                {conversation.sendStorageSlow && !persistenceBlocked && (
+                  <p role="status" className="mb-2 text-sm text-muted-foreground">
+                    {t('Checking conversation storage…')}
+                  </p>
+                )}
                 {conversation.planProjectionRecoveryError && activeSession ? (
                   <UnavailablePlanNotice
                     key={`${activeSession.id}:${String(activeSession.runtimeContext?.revision)}`}
@@ -2462,7 +2487,14 @@ const ConversationPanel = ({
 
                 {activeSession && delegatedQuestion ? (
                   <WorkspaceDelegatedQuestionCard
-                    key={delegatedQuestion.requestId}
+                    key={JSON.stringify([
+                      activeSession.projectId,
+                      activeSession.id,
+                      delegatedQuestion.requestId,
+                      delegatedQuestion.sourceFrameId,
+                      delegatedQuestion.sourceMessageBranchId,
+                      delegatedQuestion.rootBranchId
+                    ])}
                     projectId={activeSession.projectId}
                     sessionId={activeSession.id}
                     request={delegatedQuestion}

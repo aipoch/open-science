@@ -24,6 +24,63 @@ afterEach(() => {
   rmSync(root, { recursive: true, force: true })
 })
 
+it.each([
+  { owners: ['current'], expected: 'Open-Science (DEV)' },
+  { owners: ['legacy', 'legacy'], expected: 'Open Science (DEV)' },
+  { owners: ['legacy', 'current'], expected: undefined }
+])('checks the full DEV credential inventory for $owners', async ({ owners, expected }) => {
+  const { resolveDevelopmentMacCredentialIdentity } = await import('./bootstrap')
+  const { createNodeSecureStorageCipher } = await import('./node-cipher')
+  const preferred = {
+    backend: 'mac-keychain',
+    appName: 'Open-Science (DEV)',
+    exists: true
+  } as const
+  const legacy = { ...preferred, appName: 'Open Science (DEV)' }
+  const ciphertexts = owners.map((owner) => {
+    const cipher = createNodeSecureStorageCipher(owner === 'current' ? preferred : legacy, root, {
+      readPassword: () => Buffer.from(`fixture-${owner}-password`),
+      unprotect: () => {
+        throw new Error('Unexpected Windows key operation')
+      }
+    })
+    try {
+      return cipher.encryptString('fixture-credential')
+    } finally {
+      cipher.dispose()
+    }
+  })
+  native.run.mockImplementation((_file: string, args: string[]) => {
+    if (args[0] === 'read-key') {
+      const owner = args[1] === preferred.appName ? 'current' : 'legacy'
+      return { status: 0, signal: null, stdout: Buffer.from(`fixture-${owner}-password`) }
+    }
+    expect(args).toEqual([legacy.appName])
+    return {
+      status: 0,
+      signal: null,
+      stdout: JSON.stringify({
+        schemaVersion: 1,
+        platform: 'darwin',
+        identity: legacy.appName,
+        status: 'exists',
+        reason: 'account-metadata-found'
+      })
+    }
+  })
+
+  const select = (): string =>
+    resolveDevelopmentMacCredentialIdentity(preferred, root, ciphertexts).appName
+  if (expected) expect(select()).toBe(expected)
+  else expect(select).toThrow(expect.objectContaining({ reason: 'decryption-failed' }))
+
+  expect(native.run.mock.calls.map(([, args]) => args)).toEqual([
+    [legacy.appName],
+    ['read-key', preferred.appName],
+    ...(expected === preferred.appName ? [] : [['read-key', legacy.appName]])
+  ])
+})
+
 // Execute the real selection, inventory, validation and later-access owners. Only the helper
 // process and Electron cipher are doubles; native query classification has its own injected tests.
 it.each([

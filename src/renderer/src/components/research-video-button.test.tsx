@@ -11,6 +11,7 @@ import type {
   ResearchVideoPresentationStatus
 } from '../../../shared/research-video-presentation'
 import { ResearchVideoButton } from './research-video-button'
+import { RESEARCH_FILM_ENGLISH_NARRATION_REQUIRED } from '@aipoch/research-film/contracts'
 import {
   RESEARCH_FILM_BUSY_MESSAGE,
   RESEARCH_FILM_MODEL_TIMEOUT_MESSAGE,
@@ -260,6 +261,10 @@ it.each([
   [
     'Film is still waiting for the disk. Try again after the disk responds.',
     'Waiting for storage. Try again after it responds.'
+  ],
+  [
+    RESEARCH_FILM_ENGLISH_NARRATION_REQUIRED,
+    'Research films require English captions and narration for the audio track. Add an English translation for the Chinese caption and try again.'
   ]
 ])('explains %s without losing diagnostic details', async (error, summary) => {
   status = { error, progress: { phase: 'failed', startedAt: Date.now() } }

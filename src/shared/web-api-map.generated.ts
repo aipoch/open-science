@@ -232,6 +232,7 @@ export const WEB_INVOKE_CHANNELS = {
   'notifications.takePendingOpenSession': 'notifications:take-pending-open-session',
   'packageAttachments.delete': 'packageAttachments:delete',
   'packageAttachments.list': 'packageAttachments:list',
+  'packageAttachments.preparePreview': 'packageAttachments:prepare-preview',
   'packageAttachments.read': 'packageAttachments:read',
   'packageAttachments.stageForChat': 'packageAttachments:stage-for-chat',
   'pdfAnnotations.cancelImport': 'pdf-annotations:cancel-import',

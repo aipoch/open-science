@@ -1,6 +1,10 @@
 import { SandboxNetworkApprovalOwner } from './sandbox-network-approval-owner'
 import { recordResourceEvent } from '../resource-diagnostics/recorder'
 import { createLogger } from '@aipoch/diagnostics/node'
+import { codeBuddyStorageDir } from '../agent-framework/codebuddy'
+import { codexStorageDir, codexSubscriptionStorageDir } from '../agent-framework/codex'
+import { opencodeStorageDir } from '../agent-framework/opencode'
+import { getAppClaudeConfigDir } from '../settings/provider-env'
 import type { SessionPermissionProfileState } from '../../shared/permission-profiles'
 import { SESSION_PLAN_SYSTEM_PROMPT_APPEND } from '../session-plan/guidance'
 import { SESSION_PLAN_FILE_SYSTEM_PROMPT_APPEND } from '../session-plan/plan-context-guidance'
@@ -25,6 +29,22 @@ import {
 } from './session-update-projector'
 
 const log = createLogger('acp')
+
+// ACP filesystem requests and native OpenCode reads must protect the same materialized
+// skills, provider credentials and runtime-specific directories, even for a broad cwd.
+export function runtimeProtectedReadRoots(options: AcpRuntimeOptions): readonly string[] {
+  const additional = options.additionalProtectedReadRoots ?? []
+  if (!options.artifacts) return additional
+  const root = options.artifacts.configRoot
+  return [
+    ...additional,
+    getAppClaudeConfigDir(root),
+    opencodeStorageDir(root),
+    codexStorageDir(root),
+    codexSubscriptionStorageDir(root),
+    codeBuddyStorageDir(root)
+  ]
+}
 
 /* eslint-disable @typescript-eslint/explicit-function-return-type */
 const composeAcpRuntimeSessionOwners = (options: AcpRuntimeOptions, base: AcpRuntimeBaseOwners) => {
@@ -274,6 +294,8 @@ const composeAcpRuntimeSessionOwners = (options: AcpRuntimeOptions, base: AcpRun
   const permissionContext = new AcpPermissionContext({
     emitPermissionRequest: (request) => publication.publishPermissionRequest(request),
     routing: {
+      openCodeReadGateway: () => options.mcpHttpHost?.openCodeReadGateway,
+      protectedReadRoots: () => runtimeProtectedReadRoots(options),
       resolveAppSessionId: (sessionId) => sessionRegistry.resolveAppSessionId(sessionId),
       sessionSnapshot: (sessionId) => {
         const snapshot = sessionRegistry.lookup(sessionId)?.aggregate.snapshot()
@@ -327,6 +349,7 @@ const composeAcpRuntimeSessionOwners = (options: AcpRuntimeOptions, base: AcpRun
     },
     conversationGrants: options.permissionGrantStore,
     permissionGrantRegistry: options.permissionGrantRegistry,
+    permissionProfileCeiling: options.permissionProfileCeiling,
     permissionGrantContext: options.permissionGrantContext,
     permissionWaitHooks: {
       persist: (candidate) => permissionWaitOwner.persist(candidate),

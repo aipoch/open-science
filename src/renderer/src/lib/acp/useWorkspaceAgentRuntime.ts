@@ -68,6 +68,7 @@ import {
 import {
   createWorkspaceRuntimeEventProcessor,
   drainWorkspaceRuntimeEventsForPersistence,
+  drainWorkspaceRuntimeEventsForQuit,
   processVisibleWorkspaceRuntimeEvents,
   processWorkspaceRuntimeEvents,
   refreshDelegatedWorkSessions,
@@ -757,6 +758,7 @@ const useWorkspaceSubagentRuntimeSession = (
 export {
   createWorkspaceRuntimeEventProcessor,
   drainWorkspaceRuntimeEventsForPersistence,
+  drainWorkspaceRuntimeEventsForQuit,
   getResumeFailureMessage,
   pendingWorkspacePermissions,
   processVisibleWorkspaceRuntimeEvents,

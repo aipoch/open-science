@@ -119,7 +119,7 @@ const artifactCapabilityBinding = {
 afterEach(async () => {
   initializeDataRootWriteAvailability(false)
   if (storageRoot) {
-    await rm(storageRoot, { recursive: true, force: true })
+    await rm(storageRoot, { recursive: true, force: true, maxRetries: 5 })
     storageRoot = undefined
   }
 })
@@ -5663,13 +5663,13 @@ describe('real ACP / RPC / Runtime approval wiring', () => {
       service,
       () =>
         ({
-          getState: () => ({ permissionProfiles: { session: { selectedProfile: state.profile } } }),
+          permissionProfileForApproval: () => state.profile,
           requestAppApproval: (input: Parameters<AcpPermissionContext['requestAppApproval']>[0]) =>
             context.requestAppApproval(input),
           pendingNotebookReviews: (sessionId: string) => context.pendingNotebookReviews(sessionId)
         }) as unknown as Pick<
           AcpRuntimeCoordinator,
-          'getState' | 'requestAppApproval' | 'pendingNotebookReviews'
+          'permissionProfileForApproval' | 'requestAppApproval' | 'pendingNotebookReviews'
         >
     )
     let call = 0
@@ -5755,7 +5755,7 @@ describe('real ACP / RPC / Runtime approval wiring', () => {
       context.dispose()
       await server.close()
       await service.shutdownAll()
-      await rm(root, { recursive: true, force: true })
+      await rm(root, { recursive: true, force: true, maxRetries: 5 })
     })
     return {
       root,

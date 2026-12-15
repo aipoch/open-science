@@ -6,6 +6,8 @@ import sharp from 'sharp'
 import { mkdir, readFile, rm, writeFile } from 'node:fs/promises'
 import { dirname, join } from 'node:path'
 import { test as base } from './fixtures/electron-app'
+import { createManagedPreviewProtocolHandler } from '../src/main/managed-preview-handler'
+import { ManagedPreviewResources } from '../src/main/managed-preview-resources'
 import { readPackageArchive, writePackageArchive } from '../src/main/session-package/archive'
 
 const title = 'Rainfall and river discharge'
@@ -15,7 +17,7 @@ const dataName =
 const observations = 'Station A: 18 mm rain, 42 cubic metres per second.'
 const sha256 = (bytes: Buffer | string): string => createHash('sha256').update(bytes).digest('hex')
 
-async function makeArchive(gate: string): Promise<Buffer> {
+async function makeArchive(gate: string, introductionFormat: 'md' | 'html'): Promise<Buffer> {
   const directory = join(dirname(gate), 'package')
   const manifest = await readPackageArchive(
     'src/main/session-package/fixtures/session-package-v0.31.1-minimal.science',
@@ -36,18 +38,43 @@ async function makeArchive(gate: string): Promise<Buffer> {
     .png()
     .toBuffer()
   await writeFile(gate + '.png', plot)
+  const markdown = Buffer.from(
+    `# ${noteHeading}
+
+The field team measured rainfall and river discharge at three stations.
+
+![River discharge in the introduction](./attachment/river-discharge.png)
+
+[Read the station observations](./${dataName})
+`
+  )
+  const html = Buffer.from(`<!doctype html>
+    <html>
+      <head>
+        <style>
+          .observations { color: rgb(23, 107, 102); background-image: url(https://preview-fixture.invalid/stylesheet); }
+        </style>
+        <script src="https://preview-fixture.invalid/external.js"></script>
+        <link rel="stylesheet" href="https://preview-fixture.invalid/style.css">
+      </head>
+      <body>
+        <style>body { font: 16px system-ui; color:#183b47; margin:1rem } img { display:block; max-width:100% } button { padding:0.4rem } </style>
+        <h1>${noteHeading}</h1>
+        <button onclick="this.textContent='18 mm'">1.8 cm</button>
+        <a href="#summary">Jump to measurement summary</a>
+        <table tabindex="-1" id="summary" class="observations">
+          <caption>Measurement summary</caption><tr><th>Station</th><td>A</td></tr>
+        </table>
+        <img alt="River discharge in the introduction" src="attachment/river-discharge.png"
+          srcset="https://preview-fixture.invalid/srcset 2x">
+        <img hidden alt="External image" src="https://preview-fixture.invalid/external.png">
+        <a href="./attachment/${encodeURIComponent(dataName)}">Read the station observations</a>
+      </body>
+    </html>`)
   const sources = [
-    {
-      name: 'introduction.md',
-      mimeType: 'text/markdown',
-      bytes: Buffer.from(
-        '# ' +
-          noteHeading +
-          '\n\nThe field team measured rainfall and river discharge at three stations.\n\n[Read the station observations](./' +
-          dataName +
-          ')'
-      )
-    },
+    introductionFormat === 'html'
+      ? { name: 'introduction.html', mimeType: 'text/html', bytes: html }
+      : { name: 'introduction.md', mimeType: 'text/markdown', bytes: markdown },
     { name: dataName, mimeType: 'text/plain', bytes: Buffer.from(observations) },
     { name: 'river-discharge.png', mimeType: 'image/png', bytes: plot }
   ]
@@ -73,6 +100,7 @@ async function makeArchive(gate: string): Promise<Buffer> {
       projectId: manifest.source.projectId,
       sessionId: manifest.source.sessionId,
       categories: [],
+      ...(introductionFormat === 'html' ? { introductionFormat } : {}),
       files
     })
   )
@@ -85,13 +113,16 @@ async function makeArchive(gate: string): Promise<Buffer> {
   return readFile(archive)
 }
 
-const test = base.extend<{ catalog: { gate: string; bytes: Buffer } }>({
+const test = base.extend<{
+  introductionFormat: 'md' | 'html'
+  catalog: { gate: string; bytes: Buffer }
+}>({
+  introductionFormat: ['html', { option: true }],
   catalog: [
-    // eslint-disable-next-line no-empty-pattern -- Playwright requires fixture destructuring.
-    async ({}, runFixture, info) => {
+    async ({ introductionFormat }, runFixture, info) => {
       const gate = info.outputPath('catalog')
       await mkdir(dirname(gate), { recursive: true })
-      const bytes = await makeArchive(gate)
+      const bytes = await makeArchive(gate, introductionFormat)
       await writeFile(gate, '')
       const old = process.env.OPEN_SCIENCE_E2E_USE_CASE_GATE
       process.env.OPEN_SCIENCE_E2E_USE_CASE_GATE = gate
@@ -106,6 +137,44 @@ const test = base.extend<{ catalog: { gate: string; bytes: Buffer } }>({
   ]
 })
 test.use({ windowMode: 'normal' })
+
+// Exercise the managed response without relying on Electron's navigation guard or the app's CSP.
+base('blocks script and meta refresh navigation inside HTML introductions', async ({ page }) => {
+  const resources = new ManagedPreviewResources({ resolvePath: async () => '' })
+  const frame = await resources.acquire(1, { source: 'html-draft-frame', path: 'draft.html' })
+  const response = await createManagedPreviewProtocolHandler(resources)(new Request(frame.url))
+  const body = await response.text()
+  resources.releaseOwner(1)
+  const requests: string[] = []
+  await page.route('**/*', (route) => {
+    if (route.request().url() === 'https://preview.invalid/')
+      return route.fulfill({ headers: Object.fromEntries(response.headers), body })
+    requests.push(route.request().url())
+    return route.abort()
+  })
+  const blocked = new Set<string>()
+  page.on('console', (message) => {
+    const target = message.text().match(/https:\/\/(script|refresh)\.invalid/)
+    if (target && message.text().includes('frame-src')) blocked.add(target[1])
+  })
+  for (const html of [
+    `<script>location.replace('https://script.invalid/')</script>`,
+    '<meta http-equiv="refresh" content="0;url=https://refresh.invalid/">'
+  ]) {
+    await page.evaluate((html) => {
+      const iframe = document.createElement('iframe')
+      iframe.sandbox.add('allow-scripts')
+      iframe.src = 'https://preview.invalid/#test'
+      window.addEventListener('message', (event) => {
+        if (event.source === iframe.contentWindow && event.data?.htmlDraftFrame === 'test')
+          event.ports[0].postMessage({ parts: [html] })
+      })
+      document.body.append(iframe)
+    }, html)
+  }
+  await expect.poll(() => blocked.size + requests.length).toBe(2)
+  expect(requests).toEqual([])
+})
 
 async function serveTeam(
   bytes: Buffer
@@ -190,11 +259,12 @@ const existingRecords = (page: Page): Promise<{ projects: string[]; sessions: st
   }))
 
 for (const source of ['official', 'team'] as const) {
-  test(
+  const scenario = source === 'team' ? test.extend({ introductionFormat: 'md' }) : test
+  scenario(
     source === 'official'
       ? 'official case attachments open, switch and collapse in the marketplace dialog'
       : 'team case attachments load once and return focus to the marketplace card',
-    async ({ app, catalog }) => {
+    async ({ app, catalog, introductionFormat }, testInfo) => {
       const team = source === 'team' ? await serveTeam(catalog.bytes) : undefined
       try {
         await app.completeOnboarding()
@@ -221,7 +291,46 @@ for (const source of ['official', 'team'] as const) {
           name: /^(science|session) package attachments?$/i
         })
         await expect(banner).toHaveAttribute('aria-expanded', 'false')
-        const note = dialog.getByRole('heading', { name: noteHeading, exact: true })
+        const frame = dialog
+          .frameLocator('iframe[title="Preview of introduction.html"]')
+          .frameLocator('iframe[srcdoc]')
+        const report = introductionFormat === 'html' ? frame : dialog
+        const note = report.getByRole('heading', { name: noteHeading, exact: true })
+        const noteName = 'introduction.' + introductionFormat
+        const noteTab = dialog.getByRole('tab', { name: noteName, exact: true })
+        const dataTab = dialog.getByRole('tab', { name: dataName, exact: true })
+        const inlineImage = report.locator('img[alt="River discharge in the introduction"]')
+        const externalRequests: string[] = []
+        const blocked = new Set<string>()
+        page.on('console', (message) => {
+          const text = message.text()
+          const match = text.match(
+            /^Loading the (?:script|stylesheet|image) 'https:\/\/preview-fixture\.invalid\/([\w.]+)' violates the following Content Security Policy directive:/
+          )
+          if (match) {
+            blocked.add(match[1])
+            app.allowRendererConsoleError(text)
+          }
+        })
+        await page.route('https://preview-fixture.invalid/**', (route) => {
+          externalRequests.push(route.request().url())
+          return route.abort()
+        })
+        const expectInlineImage = async (): Promise<void> => {
+          await expect
+            .poll(() => inlineImage.evaluate((image: HTMLImageElement) => image.naturalWidth))
+            .toBe(640)
+          await inlineImage.click()
+          await expect(
+            dialog.getByRole('tab', { name: 'river-discharge.png', exact: true })
+          ).toHaveAttribute('aria-selected', 'true')
+          await expect(
+            dialog.getByRole('img', { name: 'river-discharge.png', exact: true })
+          ).toHaveJSProperty('naturalWidth', 640)
+          await page.screenshot({ path: testInfo.outputPath(source + '-image.png') })
+          await noteTab.click()
+          await expect(note).toBeVisible()
+        }
         const dataRow = dialog.getByRole('button', { name: dataName, exact: true })
         const dataPreview = dialog.getByText(observations, { exact: false }).last()
         const closeDetails = async (): Promise<void> => {
@@ -234,8 +343,12 @@ for (const source of ['official', 'team'] as const) {
           expect(team.downloads()).toBe(0)
           await banner.click()
           await expect(note).toBeVisible()
-          await dataRow.click()
+          await expectInlineImage()
+          await report.getByRole('link', { name: 'Read the station observations' }).click()
+          await expect(dataTab).toHaveAttribute('aria-selected', 'true')
           await expect(dataPreview).toBeVisible()
+          await noteTab.click()
+          await expect(note).toBeVisible()
           expect(team.downloads()).toBe(1)
           await closeDetails()
           return
@@ -276,7 +389,7 @@ for (const source of ['official', 'team'] as const) {
         await expect(dialog).toHaveCSS('transition-duration', '0.18s')
         await expectTitleAboveBanner()
         const topBar = (await header.boundingBox())!
-        const previewPanel = dialog.getByRole('region', { name: 'introduction.md', exact: true })
+        const previewPanel = dialog.getByRole('region', { name: noteName, exact: true })
         const preview = (await previewPanel.boundingBox())!
         expect(preview.y).toBeGreaterThanOrEqual(topBar.y + topBar.height - 1)
         expect(preview.x + preview.width).toBeLessThanOrEqual(topBar.x + topBar.width + 1)
@@ -325,14 +438,37 @@ for (const source of ['official', 'team'] as const) {
         expect(
           (await dataRow.getByText(dataSize, { exact: true }).boundingBox())!.y
         ).toBeGreaterThan((await fileName.boundingBox())!.y)
+        const units = frame.getByRole('button', { name: '1.8 cm' })
+        await units.click()
+        const reading = frame.getByRole('button', { name: '18 mm' })
+        await expect(reading).toBeVisible()
+        const stationLink = frame.getByRole('link', { name: 'Read the station observations' })
+        await stationLink.evaluate((link: HTMLElement) => link.click())
+        await expect(dialog.getByRole('tab')).toHaveCount(1)
+        await page.screenshot({ path: testInfo.outputPath('official-introduction.png') })
+        await expectInlineImage()
+        await expect(reading).toBeVisible()
+        const table = frame.getByRole('table', { name: 'Measurement summary' })
+        await expect(table).toHaveCSS('color', 'rgb(23, 107, 102)')
+        await frame.getByRole('link', { name: 'Jump to measurement summary' }).click()
+        await expect(table).toBeFocused()
+        expect(externalRequests).toEqual([])
+        expect(blocked).toEqual(new Set(['external.js', 'style.css', 'stylesheet', 'external.png']))
         await dataRow.click()
         await expect(dataPreview).toBeVisible()
-        await expect(note).toHaveCount(0)
+        await expect(dataTab).toHaveAttribute('aria-selected', 'true')
+        await expect(noteTab).toHaveAttribute('aria-selected', 'false')
+        await expect(dialog.getByRole('tab')).toHaveCount(2)
+        await expect(dialog.getByRole('tab', { name: 'river-discharge.png' })).toHaveCount(0)
         expect(await downloads()).toBe(1)
-        await dialog.getByRole('button', { name: 'introduction.md', exact: true }).click()
-        await dialog.getByText('Read the station observations', { exact: true }).click()
+        await noteTab.click()
+        await expect(reading).toBeVisible()
+        await stationLink.press('Enter')
         await expect(dataPreview).toBeVisible()
+        await expect(dataTab).toHaveCount(1)
         await dialog.getByRole('button', { name: 'river-discharge.png', exact: true }).click()
+        await expect(dataTab).toHaveCount(0)
+        await expect(dialog.getByRole('tab')).toHaveCount(2)
         const plot = dialog.getByRole('img', { name: 'river-discharge.png', exact: true })
         await expect
           .poll(() => plot.evaluate((image: HTMLImageElement) => image.naturalWidth))
@@ -374,7 +510,7 @@ test('local Web reads case attachments, cancels a pending download and opens an 
   app,
   browser,
   catalog
-}) => {
+}, testInfo) => {
   await app.completeOnboarding()
   const before = await existingRecords(app.page)
   const web = await browser.newPage({ viewport: { width: 1440, height: 960 } })
@@ -403,7 +539,20 @@ test('local Web reads case attachments, cancels a pending download and opens an 
     await expect(dialog.getByText('Could not load case attachments.')).toBeVisible()
     await rm(catalog.gate + '.fail')
     await dialog.getByRole('button', { name: 'Try again' }).click()
-    await expect(dialog.getByRole('heading', { name: noteHeading })).toBeVisible()
+    const report = dialog
+      .frameLocator('iframe[title="Preview of introduction.html"]')
+      .frameLocator('iframe[srcdoc]')
+    await expect(report.getByRole('heading', { name: noteHeading })).toBeVisible()
+    await report.getByRole('button', { name: '1.8 cm' }).click()
+    await expect(report.getByRole('button', { name: '18 mm' })).toBeVisible()
+    await expect
+      .poll(() =>
+        report
+          .locator('img[alt="River discharge in the introduction"]')
+          .evaluate((img: HTMLImageElement) => img.naturalWidth)
+      )
+      .toBe(640)
+    await web.screenshot({ path: testInfo.outputPath('local-web-introduction.png') })
     await dialog.getByRole('button', { name: 'river-discharge.png', exact: true }).click()
     await expect
       .poll(() =>

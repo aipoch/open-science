@@ -110,6 +110,8 @@ it('requires an introduction on both tracks even when the model passes all nine 
   expect((await scoreFilmScript(draft, review, signal))?.score).toBe(8)
   draft.scenes[0].lines[0].say = 'How close did it come?'
   expect((await scoreFilmScript(draft, review, signal))?.score).toBe(8)
+  draft.scenes[0].lines[0].say = ''
+  expect(await scoreFilmScript(draft, review, signal)).toMatchObject({ score: 9, findings: [] })
   draft.scenes[0].lines = [
     { caption: 'How close did an Open-Science agent come?' },
     { caption: 'The agent saved its route.' }

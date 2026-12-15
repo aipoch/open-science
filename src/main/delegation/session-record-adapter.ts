@@ -115,12 +115,13 @@ const createSessionDelegatedWorkRecords = (
         options.commands.admitQuestion(key, { expectedRevision, request })
       )
     },
-    async updateQuestionDraft(requestId, draftAnswers, questionIndex) {
+    async updateQuestionDraft(requestId, draftAnswers, questionIndex, expectedDraft) {
       await mutate((expectedRevision) =>
         options.commands.updateQuestionDraft(key, {
           expectedRevision,
           requestId,
           draftAnswers,
+          expectedDraft,
           questionIndex
         })
       )

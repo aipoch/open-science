@@ -131,6 +131,14 @@ const prepareOpenCodeRuntime = async (
     config.instructions = config.instructions.map(remapInstruction)
   if (env.OPENCODE_CONFIG_CONTENT) {
     const overlay = parseConfig(env.OPENCODE_CONFIG_CONTENT)
+    // Only the managed 1.19.5 adapter advertises the desktop plugin. An Attempt
+    // has no consumer for the native title. Keep the parent snapshot untouched.
+    if (admitted.opencodeDesktopPlugin && admitted.opencodeMajorVersion === 1) {
+      const agents = overlay.agent
+      if (agents !== undefined && (!agents || typeof agents !== 'object' || Array.isArray(agents)))
+        throw new Error('OpenCode delegated agents must be a JSON object.')
+      overlay.agent = { ...agents, title: { disable: true } }
+    }
     const remap = (value: string): string => {
       const path = relative(sourceRoot, value)
       return path && path !== '..' && !path.startsWith(`..${sep}`) && !isAbsolute(path)

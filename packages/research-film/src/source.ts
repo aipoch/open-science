@@ -43,7 +43,7 @@ export type ResearchVideoSessionSource = {
     title?: string
     sceneColor?: string
     versionNumber?: number
-    interaction?: { exhibit: string; title: string; narration: string }
+    interaction?: { exhibit: string; title: string; narration: string; narrationZh?: string }
     study?: import('./visual-review.js').SceneStudy
     exhibits?: string[]
     layers?: string[]

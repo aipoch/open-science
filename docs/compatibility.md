@@ -19,6 +19,10 @@ These promises apply on the documented supported platforms and with the required
 credentials available. They do not guarantee identical model responses, third-party service
 availability, scientific conclusions or byte-for-byte reproduction of an analysis.
 
+A `.science` package can include either `introduction.md` or `introduction.html`.
+The `introductionFormat` field in `attachment/attachment.json` defaults to `md`.
+Self-contained HTML up to 8 MiB runs in a sandbox. Use attachments for larger assets.
+
 ## Version and deprecation rules
 
 - **Patch (`1.x.y`):** backward-compatible fixes, including security fixes.

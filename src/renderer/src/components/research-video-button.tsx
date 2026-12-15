@@ -40,6 +40,10 @@ import { ErrorNotice } from './error-notice'
 import { DownloadProgressLine } from './DownloadProgressLine'
 import { ResearchVideoProgressLine } from './research-video-progress'
 import { assertResearchVideoPlayerSize } from '@aipoch/research-film/contracts'
+import {
+  RESEARCH_FILM_CHINESE_CAPTION_REQUIRED,
+  RESEARCH_FILM_ENGLISH_NARRATION_REQUIRED
+} from '@aipoch/research-film/contracts'
 import { localModelDownloadProgress, type LocalModelSnapshot } from '../../../shared/local-models'
 import type {
   FilmClientResult as ResearchVideoPresentation,
@@ -492,6 +496,12 @@ function ResearchVideoModeButton({
     )
   }
   const filmErrors: Record<string, string> = {
+    [RESEARCH_FILM_CHINESE_CAPTION_REQUIRED]: t(
+      'The draft is missing Chinese subtitles. Try generating the film again.'
+    ),
+    [RESEARCH_FILM_ENGLISH_NARRATION_REQUIRED]: t(
+      'Research films require English captions and narration for the audio track. Add an English translation for the Chinese caption and try again.'
+    ),
     [RESEARCH_FILM_MODEL_TIMEOUT_MESSAGE]: t('Model request timed out. Try again.'),
     'Research film readiness check timed out. Try again.': t(
       'Generation preparation timed out. Try again.'

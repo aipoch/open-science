@@ -179,7 +179,9 @@ type WorkspacePageProps = {
   retrySessionLoad?: (projectId: string, sessionId: string) => void
   persistenceBlockedSessionIds?: readonly string[]
   persistenceWriteIssues?: readonly SessionWriteIssue[]
-  onReviewPersistence?: () => void
+  onRetryPersistence?: (target: string) => void
+  onContinueAfterSizeLimit?: (target: string) => void
+  onDiscardPersistence?: (issue: SessionWriteIssue) => void
   onSessionSizeLimit?: (sessionId: string) => void
   canDeleteConversations: boolean
   isPreviewPresentationActive?: boolean
@@ -255,6 +257,14 @@ const isConversationTab = (
   tab: WorkspaceTab | undefined
 ): tab is Exclude<WorkspaceTab, `preview:${string}`> =>
   tab !== undefined && !tab.startsWith('preview:')
+
+// Visibility belongs to the workspace, not OS focus. A minimized window can
+// still own a conversation while the user reads its results elsewhere.
+const publishForegroundSessions = (sessions: string[]): void => {
+  void window.api?.acp?.setForegroundSessions?.(sessions).catch(() => {
+    // Retention is best effort. An unavailable desktop runtime can still resume normally.
+  })
+}
 
 const WorkspacePage = (props: WorkspacePageProps): React.JSX.Element => {
   const project = useNavigationStore((state) => state.activeProjectId) ?? ''
@@ -369,6 +379,22 @@ const WorkspacePage = (props: WorkspacePageProps): React.JSX.Element => {
     return () => setSecondaryPreviewOwner((current) => (current === owner ? undefined : current))
   }, [])
   const secondaryTab = !mobile && ownedLeftChat ? ownedRightChat : undefined
+  // A replacement desktop service needs the current selection even if no tab changed.
+  const connectedEpoch = useDesktopRuntimeRecoveryStore((state) =>
+    state.phase === 'connected' ? state.epoch : undefined
+  )
+  useEffect(() => {
+    if (connectedEpoch === undefined) return
+    const sessions = new Set<string>()
+    for (const tab of [primary, secondaryTab]) {
+      if (tab?.startsWith('session:') && (tab === selectedTab || tab === left || tab === right)) {
+        sessions.add(tabId(tab))
+      }
+    }
+    publishForegroundSessions([...sessions])
+  }, [primary, secondaryTab, selectedTab, left, right, connectedEpoch])
+  useEffect(() => () => publishForegroundSessions([]), [])
+
   const secondaryConversation = secondaryTab ? (
     <DraftSettingsContext.Provider value={settingsFor(secondaryTab)}>
       <WorkspaceComposerDraftsProvider>
@@ -418,7 +444,9 @@ const WorkspaceConversationOwner = ({
   retrySessionLoad,
   persistenceBlockedSessionIds = [],
   persistenceWriteIssues = [],
-  onReviewPersistence,
+  onRetryPersistence,
+  onContinueAfterSizeLimit,
+  onDiscardPersistence,
   onSessionSizeLimit = () => undefined,
   canDeleteConversations,
   isPreviewPresentationActive = true
@@ -689,6 +717,13 @@ const WorkspaceConversationOwner = ({
         : storedActiveSession,
     [hasPersistedActiveFixLoop, storedActiveSession]
   )
+  const persistenceIssue =
+    activeSession &&
+    persistenceWriteIssues.find(
+      (issue) =>
+        issue.sessionId === activeSession.id &&
+        (!issue.projectId || issue.projectId === activeSession.projectId)
+    )
   const activeSessionLoadError = activeSession
     ? sessionLoadErrorsBySession[`${activeSession.projectId}\0${activeSession.id}`]
     : undefined
@@ -1473,13 +1508,17 @@ const WorkspaceConversationOwner = ({
   }, [activeSessionId, activeSessionCwd, activeSessionProjectId])
 
   // Keeps New as a local draft reset after persistence hydration has selected restored sessions.
-  const openNewConversation = (targetPane: WorkspacePane = 'conversation'): void => {
+  const openNewConversation = (
+    targetPane: WorkspacePane = 'conversation',
+    beforeOpen?: () => void
+  ): void => {
     if (!isSessionPersistenceReady) return
     const scope = workbenchPreviewGuardScope(
       scopedProjectId,
       panePreviewId(scopedProjectId, targetPane)
     )
     previewLeaveGuards.request(scope, () => {
+      beforeOpen?.()
       // The draft effect saves the outgoing doc/attachments and restores the new-conversation state.
       clearActionError()
       sessionController.actions.clearExportError()
@@ -2121,9 +2160,7 @@ const WorkspaceConversationOwner = ({
           canEditLocalDraft,
           sendPreparing: activeSessionHasSendPreparation,
           persistenceBlocked: persistenceBlockedSessionIds.includes(activeSession?.id ?? ''),
-          persistenceIssue: persistenceWriteIssues.find(
-            ({ sessionId }) => sessionId === activeSession?.id
-          ),
+          persistenceIssue,
           actionError: visibleActionError,
           actionErrorCode:
             !activeSession && visibleActionError === actionError
@@ -2224,7 +2261,18 @@ const WorkspaceConversationOwner = ({
         }}
         sessionTools={{
           newConversation: openNewConversation,
-          reviewPersistence: onReviewPersistence,
+          retryPersistence: onRetryPersistence,
+          newConversationAfterSizeLimit:
+            activeSession && onContinueAfterSizeLimit
+              ? () =>
+                  openNewConversation(primaryPane, () =>
+                    onContinueAfterSizeLimit(`session:${activeSession.id}`)
+                  )
+              : undefined,
+          discardPersistence:
+            persistenceIssue?.canDiscard && onDiscardPersistence
+              ? () => onDiscardPersistence(persistenceIssue)
+              : undefined,
           menuBindings: createSessionActionBindings({
             canMutateConversations: isSessionPersistenceReady,
             canDeleteConversations: false,

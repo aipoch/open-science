@@ -7,7 +7,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { parseUseCases, USE_CASE_MANIFEST_URL, type UseCase } from '../../shared/use-cases'
 import { assertPackageCapacity, PackageCapacityError, packageDiskReserveBytes } from './capacity'
-import { createPackageTemporaryDirectory } from './cleanup'
+import { createPackageTemporaryDirectory, withPackageCleanup } from './cleanup'
 
 export type UseCaseDownloadFailureReason =
   | 'manifest'
@@ -228,8 +228,9 @@ export const downloadUseCase = async (
     signal.throwIfAborted()
     return { path, release }
   } catch (error) {
-    await release()
-    if (signal.aborted || error instanceof PackageCapacityError) throw error
-    throw classifyDownloadError(error)
+    return withPackageCleanup(async () => {
+      if (signal.aborted || error instanceof PackageCapacityError) throw error
+      throw classifyDownloadError(error)
+    }, release)
   }
 }
