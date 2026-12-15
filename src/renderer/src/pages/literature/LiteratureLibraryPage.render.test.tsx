@@ -11253,6 +11253,7 @@ describe('LiteratureLibraryPage', () => {
     })
     fireEvent.click(screen.getByRole('button', { name: 'Retry' }))
     await screen.findByText('Updated: 201. Not updated: 0. Unavailable: 2.')
+    expect(screen.queryByText(/^\d+ selected$/)).toBeNull()
     expect(screen.queryByRole('button', { name: 'Retry' })).toBeNull()
     expect(await within(target).findByText('201')).toBeTruthy()
     const move = {

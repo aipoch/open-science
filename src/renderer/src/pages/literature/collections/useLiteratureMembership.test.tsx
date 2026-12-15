@@ -89,6 +89,7 @@ it.each(['project', 'new collection'] as const)(
       selection: props.selectionStore.getSnapshot(),
       scopeKey: 'source'
     })
+    expect(failure.selection).toBe(props.selectionStore.getSnapshot())
     expect([...props.selectionStore.getSnapshot().selectedIds]).toEqual(failure.itemIds)
     expect(props.loadEntries).toHaveBeenCalledWith(true)
     expect(props.loadProjectCounts).toHaveBeenCalledOnce()
