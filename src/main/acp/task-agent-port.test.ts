@@ -26,7 +26,7 @@ import { UploadRepository } from '../uploads/repository'
 import { stageUploadFixtures } from '../uploads/repository.test-utils'
 import { createManagedFileReferenceResolver } from './file-reference-resolver'
 import { continueInterruptedTurn } from './interrupted-turn-continuation'
-import { AcpPromptContentOwner } from './prompt-content-owner'
+import { AcpPromptContentOwner, type PreparedAcpPromptContent } from './prompt-content-owner'
 import {
   materializeSessionAgentConfiguration,
   toAcpSessionAgentTarget,
@@ -118,8 +118,11 @@ describe('ACP Task Agent port', () => {
         inputAuthority: new ImmutableInputAuthority({ storageRoot: root, managedFileVersions })
       })
       const preparedForProvider = vi.fn()
-      const sendPrompt = vi.fn(async (request: AcpPromptRequest, requestProjectId = projectId) => {
-        const prepared = await owner.prepare({
+      const preparePrompt = (
+        request: AcpPromptRequest,
+        requestProjectId = projectId
+      ): Promise<PreparedAcpPromptContent> =>
+        owner.prepare({
           appSessionId: request.sessionId,
           projectId: requestProjectId,
           text: request.text,
@@ -130,6 +133,8 @@ describe('ACP Task Agent port', () => {
           codexSkillInputs: [],
           skillImportEnabled: false
         })
+      const sendPrompt = vi.fn(async (request: AcpPromptRequest, requestProjectId = projectId) => {
+        const prepared = await preparePrompt(request, requestProjectId)
         try {
           const blocks = typeof prepared.content === 'string' ? [] : prepared.content
           if (request.historyAttachments?.length) {
@@ -321,6 +326,64 @@ describe('ACP Task Agent port', () => {
       await rm(oldPath)
       await expect(restart(false)).rejects.toThrow(/unavailable/i)
       expect(preparedForProvider).toHaveBeenCalledTimes(4)
+
+      const followUpId = 'prompt-after-task'
+      const followUpText = 'Summarize the study.'
+      await reopened.saveSession({
+        ...saved,
+        messages: [
+          ...saved.messages,
+          {
+            ...originalPrompt,
+            id: followUpId,
+            content: followUpText,
+            uploads: undefined,
+            createdAt: 3,
+            updatedAt: 4,
+            turnOutcome: { kind: 'failed', execution: 'not-started', settledAt: 4 }
+          }
+        ],
+        updatedAt: 4
+      })
+      const persisted = await reopened.loadSession(projectId, sessionId)
+      const startContinuation = vi.fn(async (request: AcpPromptRequest) => {
+        expect(request.text).toBe(followUpText)
+        expect(request.historyAttachments?.map((input) => input.versionId)).toEqual(
+          uploadInputs.map((input) => input.versionId)
+        )
+        const prepared = await preparePrompt(request)
+        try {
+          const blocks = typeof prepared.content === 'string' ? [] : prepared.content
+          expect(blocks.map((block) => block.type)).toEqual(['text', 'image'])
+          expect(prepared.historyImageCount).toBe(1)
+          expect(prepared.turnInputs?.uploads.map((input) => input.versionId)).toEqual([
+            figure.versionId
+          ])
+        } finally {
+          prepared.close()
+        }
+      })
+      await continueInterruptedTurn(
+        {
+          runtime: {
+            getState: () => ({ promptInFlightSessionIds: [] }) as unknown as AcpRuntimeState,
+            getLatestUserPrompt: () => undefined,
+            startContinuation
+          },
+          loadSession: (projectId, sessionId) => reopened.loadSession(projectId, sessionId)
+        },
+        {
+          projectId,
+          sessionId,
+          promptMessageId: followUpId,
+          contextReset: {
+            runtimeSegmentId: persisted!.conversationGraph!.runtimeSegments.at(-1)!.id,
+            historyReplayTarget: 'claude-code',
+            supportsImageInput: true
+          }
+        }
+      )
+      expect(startContinuation).toHaveBeenCalledOnce()
     } finally {
       await db.$disconnect()
       await rm(root, { recursive: true, force: true })

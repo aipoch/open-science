@@ -64,7 +64,9 @@ export const filterWorkspaceHistoryAttachments = (
 ): UploadedAttachment[] =>
   supportsImageInput === false && supportsImageRelay !== true
     ? attachments.filter(
-        (attachment) => !imageAttachmentMimeType(attachment.name, attachment.mimeType)
+        // Main handles Task inputs as exact file references, including when images cannot be inlined.
+        (attachment) =>
+          attachment.taskInput || !imageAttachmentMimeType(attachment.name, attachment.mimeType)
       )
     : attachments
 

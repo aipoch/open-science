@@ -29,6 +29,10 @@ import {
   readBoundedManagedFilePreview,
   readBoundedManagedFilePreviewLease
 } from '../managed-file-preview'
+import {
+  isMissingManagedFileVersionContent,
+  ManagedFileVersionError
+} from '../managed-file-versions/error'
 import type { ManagedFileVersionService } from '../managed-file-versions/service'
 import {
   buildImageContentData,
@@ -185,6 +189,14 @@ const isImageBlock = (block: ContentBlock): boolean =>
   block.type === 'image' ||
   (block.type === 'resource_link' && block.mimeType?.startsWith('image/') === true)
 
+const isUnavailableHistoricalTaskUpload = (error: unknown): boolean =>
+  (error instanceof ManagedFileVersionError &&
+    (error.code === 'FILE_NOT_FOUND' ||
+      error.code === 'FILE_DELETED' ||
+      error.code === 'VERSION_NOT_FOUND' ||
+      error.code === 'PERMISSION_DENIED')) ||
+  isMissingManagedFileVersionContent(error)
+
 const errorMessage = (error: unknown): string => {
   try {
     const raw = error instanceof Error ? (error as { message?: unknown }).message : error
@@ -292,6 +304,7 @@ class AcpPromptContentOwner {
       currentImages.push(await prepareModelImageData(Buffer.from(image.data, 'base64')))
     }
     let promptUploads: UploadedAttachment[] = []
+    const skippedHistoryIndexes = new Set<number>()
     const resolvedReferences: FileReference[] = []
     let historyImageCount = 0
     const imageSources: Array<VisionEvidenceSource | undefined> = []
@@ -408,13 +421,14 @@ class AcpPromptContentOwner {
       let admittedCurrentUploads = 0
       const appendUploads = async (start: number, end: number): Promise<void> => {
         for (let index = start; index < end; index += 1) {
-          if (input.pinUploadVersions && index < input.historyUploads.length) continue
+          const isHistoryUpload = index < input.historyUploads.length
+          if (input.pinUploadVersions && isHistoryUpload) continue
           const upload = promptUploads[index]
           const nativeImage = Boolean(
             input.uploadReferencesOnly &&
             input.nativeCurrentUploadImages &&
             !input.reserveNativeUploadImageBudget?.aborted &&
-            index >= input.historyUploads.length &&
+            !isHistoryUpload &&
             upload.versionId &&
             upload.size <= MAX_AUTO_PROCESS_IMAGE_BYTES &&
             this.options.managedFileVersions &&
@@ -424,7 +438,7 @@ class AcpPromptContentOwner {
           if (
             input.uploadReferencesOnly &&
             !nativeImage &&
-            (index < input.historyUploads.length ||
+            (isHistoryUpload ||
               !input.skillImportEnabled ||
               !/\.(?:skill|zip)$/i.test(upload.originalName || upload.name))
           )
@@ -432,7 +446,7 @@ class AcpPromptContentOwner {
           const resolved = await this.createAttachmentContentBlocks(
             input,
             upload,
-            index < input.historyUploads.length,
+            isHistoryUpload,
             fileTextBudget,
             snapshots,
             nativeImage
@@ -440,7 +454,10 @@ class AcpPromptContentOwner {
             if (!nativeImage) throw error
             return undefined
           })
-          if (!resolved) continue
+          if (!resolved) {
+            if (isHistoryUpload) skippedHistoryIndexes.add(index)
+            continue
+          }
 
           if (resolved.unreadableImage && index >= input.historyUploads.length) {
             const identity = uploadIdentityKey(resolved.attachment)
@@ -534,7 +551,9 @@ class AcpPromptContentOwner {
 
     const preparedContent = this.attachCodexSkillInputs(content, input.codexSkillInputs)
     const turnInputUploads = promptUploads.filter(
-      (upload, index) => index >= input.historyUploads.length || upload.versionId
+      (upload, index) =>
+        !skippedHistoryIndexes.has(index) &&
+        (index >= input.historyUploads.length || upload.versionId)
     )
     const hasTurnInputs = turnInputUploads.length > 0 || resolvedReferences.length > 0
 
@@ -690,7 +709,9 @@ class AcpPromptContentOwner {
     fileTextBudget: PromptFileTextBudget,
     snapshots: TurnResourceSnapshotStore,
     nativeImage = false
-  ): Promise<{ attachment: UploadedAttachment; blocks: ContentBlock[]; unreadableImage?: true }> {
+  ): Promise<
+    { attachment: UploadedAttachment; blocks: ContentBlock[]; unreadableImage?: true } | undefined
+  > {
     if (!this.options.uploadRepository) throw new Error('Upload storage is not configured.')
     let unreadableImage = false
 
@@ -703,8 +724,20 @@ class AcpPromptContentOwner {
       const lease =
         (input.uploadReferencesOnly || input.pinUploadVersions || attachment.taskInput) &&
         attachment.versionId
-          ? await this.options.managedFileVersions.openVersion(identity, attachment.versionId)
+          ? await this.options.managedFileVersions
+              .openVersion(identity, attachment.versionId)
+              .catch((error: unknown) => {
+                if (
+                  isHistoryUpload &&
+                  attachment.taskInput &&
+                  isUnavailableHistoricalTaskUpload(error)
+                ) {
+                  return undefined
+                }
+                throw error
+              })
           : await this.options.managedFileVersions.openLatest(identity)
+      if (!lease) return undefined
 
       let prepared: {
         attachment: UploadedAttachment

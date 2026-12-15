@@ -14128,19 +14128,24 @@ describe('resendEditedWorkspaceMessage', () => {
     expect(runtime.sendPrompt.mock.calls[0]?.[3]).toEqual(['skill-forecast'])
   })
 
-  it.each(['second prompt, edited', ''])(
-    'routes a source Upload Version during retry with text %j',
-    async (text) => {
+  it.each([
+    { text: 'second prompt, edited', taskInput: false },
+    { text: '', taskInput: false },
+    { text: 'second prompt, edited', taskInput: true }
+  ])(
+    'retains the source Upload Version on edit ($text, Task input $taskInput)',
+    async ({ text, taskInput }) => {
       const sourceUpload = {
         id: 'upload-source',
         versionId: 'upload-version-source',
         versionNumber: 1,
         sessionId: 'source-session',
-        name: 'measurements.csv',
-        originalName: 'measurements.csv',
-        mimeType: 'text/csv',
+        name: taskInput ? 'measurements.png' : 'measurements.csv',
+        originalName: taskInput ? 'measurements.png' : 'measurements.csv',
+        mimeType: taskInput ? 'image/png' : 'text/csv',
         size: 24,
-        sha256: 'source-checksum'
+        sha256: 'source-checksum',
+        ...(taskInput ? { taskInput: true as const } : {})
       }
       useSessionStore.setState({
         ...createInitialSessionState(),
@@ -14179,11 +14184,11 @@ describe('resendEditedWorkspaceMessage', () => {
         sendPrompt: vi.fn().mockResolvedValue(createSnapshot(['session-1']))
       }
 
-      const resent = await resendEditedWorkspaceMessage(runtime, {
-        sessionId: 'session-1',
-        messageId: 'user-2',
-        text
-      })
+      const resent = await resendEditedWorkspaceMessage(
+        runtime,
+        { sessionId: 'session-1', messageId: 'user-2', text },
+        { agentFrameworkId: 'claude-code', supportsImageInput: false }
+      )
       await flushRuntimeTasks()
 
       expect(resent).toBe(true)
@@ -14192,7 +14197,8 @@ describe('resendEditedWorkspaceMessage', () => {
         expect.objectContaining({
           id: 'upload-source',
           versionId: 'upload-version-source',
-          path: 'upload-version:default-project/source-session/upload-source/upload-version-source'
+          path: 'upload-version:default-project/source-session/upload-source/upload-version-source',
+          ...(taskInput ? { taskInput: true } : {})
         })
       ])
       expect(runtime.sendPrompt.mock.calls[0]?.[6]).toBeUndefined()
@@ -14200,7 +14206,13 @@ describe('resendEditedWorkspaceMessage', () => {
       const editedSession = useSessionStore.getState().sessions[0]
       expect(editedSession.messages.at(-1)).toMatchObject({
         content: text,
-        uploads: [expect.objectContaining({ versionId: 'upload-version-source' })]
+        uploads: [
+          expect.objectContaining({
+            versionId: 'upload-version-source',
+            sessionId: 'source-session',
+            ...(taskInput ? { taskInput: true } : {})
+          })
+        ]
       })
       expect(
         editedSession.conversationGraph?.messages.find((message) => message.id === 'user-2')

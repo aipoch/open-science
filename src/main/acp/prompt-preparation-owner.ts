@@ -40,7 +40,7 @@ import type {
 } from './context-usage-tracker'
 import type { ImageInputCompatibilityPort } from './image-input-compatibility-port'
 import type { AcpClassificationImageLoader } from './classification-image-loader'
-import { exactUploadVersion } from './file-reference-resolver'
+import { exactUploadVersion, taskUploadReference } from './file-reference-resolver'
 import { buildLiteratureReferencePrompt } from './literature-reference-prompt'
 import type { AcpPromptContentOwner } from './prompt-content-owner'
 import type { AcpProviderModelCallUsage } from './provider-turn-adapter'
@@ -327,6 +327,8 @@ class AcpPromptPreparationOwner {
     }
 
     try {
+      const attachments = input.request.attachments ?? []
+      const currentUploads = attachments.filter((attachment) => !attachment.taskInput)
       const requestText = this.options.presentation.continuationText(input.request)
       const computeExecutionTargetReminder =
         this.options.presentation.computeExecutionTargetReminder(input.selectedComputeHostIds ?? [])
@@ -381,7 +383,7 @@ class AcpPromptPreparationOwner {
                     currentImages: input.request.currentImages,
                     currentUploads: usesUploadReferences(input.backend.framework.id)
                       ? []
-                      : (input.request.attachments ?? []),
+                      : currentUploads,
                     signal
                   }),
                 usageContext: { projectId: context.projectId, sessionId: context.sessionId },
@@ -559,7 +561,21 @@ class AcpPromptPreparationOwner {
         .join('\n\n')
 
       const skillImportAttachmentPaths = new Set<string>()
-      const references = [...(input.request.referencedArtifacts ?? [])]
+      // Editing a Task message carries its selected Upload Versions as current attachments.
+      // Resolve them through the same required reference path as the original Task and Retry.
+      const currentTaskReferences = attachments
+        .filter((attachment) => attachment.taskInput)
+        .map((attachment) => taskUploadReference(input.projectId, attachment))
+      const currentTaskVersions = new Set(
+        currentTaskReferences.map((reference) => reference.versionId)
+      )
+      const references = [
+        ...(input.request.referencedArtifacts ?? []).filter(
+          (reference) =>
+            reference.source !== 'upload' || !currentTaskVersions.has(reference.versionId)
+        ),
+        ...currentTaskReferences
+      ]
       const taskUploadKeys = new Set(
         references.flatMap((reference) =>
           reference.source === 'upload' && reference.sourceFileId && exactUploadVersion in reference
@@ -664,7 +680,7 @@ class AcpPromptPreparationOwner {
         currentImages: input.request.currentImages ?? [],
         historyUploads,
         pinUploadVersions: referenceOnlyUploads,
-        currentUploads: input.request.attachments ?? [],
+        currentUploads,
         references,
         codexSkillInputs,
         skillImportEnabled: input.skillImportEnabled,
@@ -723,7 +739,7 @@ class AcpPromptPreparationOwner {
           ]
         : []
       const historicalIds = new Set(historicalUploads.map((upload) => upload.versionId))
-      const currentUploads = (prepared.turnInputs?.uploads ?? []).filter(
+      const currentInputUploads = (prepared.turnInputs?.uploads ?? []).filter(
         (upload) => !historicalIds.has(upload.versionId)
       )
       const registerTurnInputs = this.options.notebook?.registerTurnInputs
@@ -750,10 +766,10 @@ class AcpPromptPreparationOwner {
             })) ?? []
           if (await cancelled()) return cancelPrepared()
         }
-        if (currentUploads.length || prepared.turnInputs?.references.length) {
+        if (currentInputUploads.length || prepared.turnInputs?.references.length) {
           const currentInputs = await registerTurnInputs({
             ...registration,
-            uploads: currentUploads,
+            uploads: currentInputUploads,
             references: prepared.turnInputs?.references ?? [],
             ...(referenceOnlyUploads ? { versionDistinctUploadPaths: true } : {})
           })

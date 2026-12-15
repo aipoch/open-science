@@ -173,6 +173,7 @@ export const toPersistedUploadedAttachment = (
   originalName: attachment.originalName,
   ...(attachment.mimeType ? { mimeType: attachment.mimeType } : {}),
   size: attachment.size,
+  ...(attachment.taskInput ? { taskInput: true as const } : {}),
   ...(attachment.checksum ? { sha256: attachment.checksum } : {})
 })
 
@@ -242,6 +243,7 @@ export const toRuntimeUploadedAttachment = (
   path: getUploadedAttachmentPath(attachment, projectId),
   ...(attachment.mimeType ? { mimeType: attachment.mimeType } : {}),
   size: attachment.size,
+  ...(attachment.taskInput ? { taskInput: true as const } : {}),
   ...(attachment.sha256 || attachment.checksum
     ? { checksum: attachment.sha256 ?? attachment.checksum }
     : {})

@@ -238,62 +238,97 @@ describe('AcpPromptPreparationOwner', () => {
     expect(text).not.toContain('Invalid private index')
   })
 
-  it('registers an exact Task upload once when recovered history includes the same version', async () => {
+  it.each(['reference', 'edited attachment'] as const)(
+    'registers an exact Task upload from a %s once when history includes the same version',
+    async (source) => {
+      const fixture = setup()
+      const selected = {
+        id: 'file',
+        versionId: 'v1',
+        sessionId: 'source-session',
+        name: 'plot.png',
+        originalName: 'plot.png',
+        path: '',
+        size: 10
+      }
+      const otherVersion = { ...selected, versionId: 'v2' }
+      const reference = taskUploadReference('project-1', selected)
+      fixture.promptContent.prepare.mockResolvedValueOnce({
+        content: 'provider-content',
+        historyImageCount: 0,
+        close: fixture.promptClose,
+        uploadReferences: [otherVersion],
+        turnInputs: { uploads: [otherVersion], references: [reference] }
+      })
+      const handle = await fixture.prepare({
+        request: request({
+          ...(source === 'reference'
+            ? { referencedArtifacts: [reference] }
+            : { attachments: [{ ...selected, taskInput: true }] }),
+          historyAttachments: [selected, otherVersion],
+          historyAttachmentBindings: [selected]
+        }),
+        backend: {
+          framework: opencodeFramework,
+          session: { modelRequired: false },
+          prompt: { systemPromptAppends: [] },
+          context: { window: 100_000, supportsImageInput: true },
+          adapter: { nativeMcpEnabled: true, bridgeMcpAliasesEnabled: false }
+        }
+      })
+      expect(handle.status).toBe('ready')
+      expect(fixture.promptContent.prepare).toHaveBeenCalledWith(
+        expect.objectContaining({
+          references: [reference],
+          historyUploads: [otherVersion],
+          currentUploads: []
+        })
+      )
+      expect(fixture.registerTurnInputs).toHaveBeenCalledTimes(2)
+      expect(fixture.registerTurnInputs).toHaveBeenNthCalledWith(
+        1,
+        expect.objectContaining({
+          uploads: [otherVersion],
+          references: [],
+          materializeOnly: true,
+          optionalHistoricalUploadVersionIds: ['v2']
+        })
+      )
+      expect(fixture.registerTurnInputs).toHaveBeenNthCalledWith(
+        2,
+        expect.objectContaining({
+          uploads: [],
+          references: [reference]
+        })
+      )
+      if (handle.status === 'ready') handle.close()
+    }
+  )
+
+  it('rejects an edited Task attachment when exact preparation fails', async () => {
     const fixture = setup()
-    const selected = {
+    const attachment = {
       id: 'file',
       versionId: 'v1',
       sessionId: 'source-session',
       name: 'plot.png',
       originalName: 'plot.png',
       path: '',
-      size: 10
+      size: 10,
+      taskInput: true as const
     }
-    const otherVersion = { ...selected, versionId: 'v2' }
-    const reference = taskUploadReference('project-1', selected)
-    fixture.promptContent.prepare.mockResolvedValueOnce({
-      content: 'provider-content',
-      historyImageCount: 0,
-      close: fixture.promptClose,
-      uploadReferences: [otherVersion],
-      turnInputs: { uploads: [otherVersion], references: [reference] }
-    })
-    const handle = await fixture.prepare({
-      request: request({
-        referencedArtifacts: [reference],
-        historyAttachments: [selected, otherVersion],
-        historyAttachmentBindings: [selected]
-      }),
-      backend: {
-        framework: opencodeFramework,
-        session: { modelRequired: false },
-        prompt: { systemPromptAppends: [] },
-        context: { window: 100_000, supportsImageInput: true },
-        adapter: { nativeMcpEnabled: true, bridgeMcpAliasesEnabled: false }
-      }
-    })
-    expect(handle.status).toBe('ready')
+    const error = new Error('The selected Version is unavailable.')
+    fixture.promptContent.prepare.mockRejectedValueOnce(error)
+    await expect(fixture.prepare({ request: request({ attachments: [attachment] }) })).rejects.toBe(
+      error
+    )
     expect(fixture.promptContent.prepare).toHaveBeenCalledWith(
-      expect.objectContaining({ references: [reference], historyUploads: [otherVersion] })
-    )
-    expect(fixture.registerTurnInputs).toHaveBeenCalledTimes(2)
-    expect(fixture.registerTurnInputs).toHaveBeenNthCalledWith(
-      1,
       expect.objectContaining({
-        uploads: [otherVersion],
-        references: [],
-        materializeOnly: true,
-        optionalHistoricalUploadVersionIds: ['v2']
+        currentUploads: [],
+        references: [taskUploadReference('project-1', attachment)]
       })
     )
-    expect(fixture.registerTurnInputs).toHaveBeenNthCalledWith(
-      2,
-      expect.objectContaining({
-        uploads: [],
-        references: [reference]
-      })
-    )
-    if (handle.status === 'ready') handle.close()
+    expect(fixture.registerTurnInputs).not.toHaveBeenCalled()
   })
 
   it('restores historical bindings without recording them as current turn attachments', async () => {
@@ -1515,7 +1550,7 @@ describe('AcpPromptPreparationOwner', () => {
 
 describe('optional main-prompt classification', () => {
   const catalog = [{ name: 'Research', description: 'Research', path: '/allowed/SKILL.md' }]
-  it('loads only current-turn images for Jev capability selection', async () => {
+  it('loads ordinary current images for skill classification and keeps edited Task uploads on the exact-read path', async () => {
     const classifySkills = vi.fn(async (input) => {
       await input.loadImages(input.signal)
       return [{ name: 'Research', path: '/allowed/SKILL.md' }]
@@ -1531,6 +1566,12 @@ describe('optional main-prompt classification', () => {
       mimeType: 'image/png',
       size: 1
     }
+    const taskAttachment = {
+      ...attachment,
+      id: 'task-file',
+      versionId: 'task-v1',
+      taskInput: true as const
+    }
     fixture.turnSkill.prepareProvider.mockImplementationOnce(async (input) => {
       await input.codex.selectSkills(
         input.selectionText,
@@ -1542,7 +1583,7 @@ describe('optional main-prompt classification', () => {
     })
 
     await fixture.prepare({
-      request: request({ currentImages: [currentImage], attachments: [attachment] })
+      request: request({ currentImages: [currentImage], attachments: [attachment, taskAttachment] })
     })
 
     expect(fixture.classificationImages.load).toHaveBeenCalledWith({
@@ -1552,6 +1593,12 @@ describe('optional main-prompt classification', () => {
       currentUploads: [attachment],
       signal: expect.any(AbortSignal)
     })
+    expect(fixture.promptContent.prepare).toHaveBeenCalledWith(
+      expect.objectContaining({
+        currentUploads: [attachment],
+        references: [taskUploadReference('project-1', taskAttachment)]
+      })
+    )
   })
   it.each(['selected', 'fallback', 'error', 'stale', 'reviewer', 'task'] as const)(
     'handles %s without misattributing usage or applying stale results',

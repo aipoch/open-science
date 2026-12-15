@@ -87,10 +87,7 @@ const buildSessionHistoryReplayMedia = (
   ).map((upload) =>
     referenceOnly && !upload.versionId && !upload.path
       ? { ...upload, path: '' }
-      : {
-          ...toRuntimeUploadedAttachment(upload, projectId),
-          ...(upload.taskInput ? { taskInput: true as const } : {})
-        }
+      : toRuntimeUploadedAttachment(upload, projectId)
   )
 
   for (let messageIndex = messages.length - 1; messageIndex >= 0; messageIndex -= 1) {
