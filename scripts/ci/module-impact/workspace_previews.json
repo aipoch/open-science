@@ -64,6 +64,7 @@
     "src/renderer/src/pages/workspace/previews/renderers/PdfPreview.test.tsx",
     "src/renderer/src/pages/workspace/previews/renderers/PdfFigurePreviewPanel.tsx",
     "src/renderer/src/pages/workspace/previews/renderers/PdfPreview.tsx",
+    "src/renderer/src/pages/workspace/previews/renderers/PdfTranslationRuntime.tsx",
     "src/renderer/src/pages/workspace/previews/renderers/PdfThumbnail.test.tsx",
     "src/renderer/src/pages/workspace/previews/renderers/PdfThumbnail.tsx",
     "src/renderer/src/pages/workspace/previews/renderers/PlanJsonPreview.test.tsx",
