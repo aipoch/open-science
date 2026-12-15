@@ -63,12 +63,17 @@ async function fixture(
     inventory.push({ path, kind, sizeBytes: 2, checksum: checksum('{}') })
   }
   const identity = { projectId: 'project', sessionId: 'session' }
+  const htmlIntroduction = name === 'introduction.html'
   await writeFile(
     join(directory, 'manifest.json'),
     JSON.stringify({
       format: 'open-science-session',
       schemaVersion: 1,
-      ...(hasAttachments && { requiredFeatures: ['attachment'] }),
+      ...(hasAttachments && {
+        requiredFeatures: htmlIntroduction
+          ? ['attachment', 'attachment-introduction-html-v1']
+          : ['attachment']
+      }),
       createdAt: 1,
       source: { ...identity, projectName: 'Research', title: 'Example' },
       inventory,
@@ -85,7 +90,7 @@ async function fixture(
         schemaVersion: 1,
         ...identity,
         revision: 1,
-        ...(name === 'introduction.html' ? { introductionFormat: 'html' } : {}),
+        ...(htmlIntroduction ? { introductionFormat: 'html' } : {}),
         categories: [],
         files: [
           {

@@ -1574,7 +1574,8 @@ test('switches introduction formats and saves only the selected HTML draft', asy
   await dialog.getByRole('button', { name: 'Choose save location…', exact: true }).click()
   await expect(dialog.getByText('Session package exported', { exact: true })).toBeVisible()
   const unpacked = testInfo.outputPath('html-introduction-export')
-  await readPackageArchive(archive, unpacked)
+  const manifest = await readPackageArchive(archive, unpacked)
+  expect(manifest.requiredFeatures).toContain('attachment-introduction-html-v1')
   const root = join(unpacked, 'attachment')
   const index = JSON.parse(
     await readFile(join(root, 'attachment.json'), 'utf8')

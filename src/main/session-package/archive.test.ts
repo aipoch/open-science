@@ -1,4 +1,5 @@
 import {
+  packageAttachmentFeatures,
   readArchivePackageAttachments,
   readPackageArchive,
   validatePackageDirectory,
@@ -741,8 +742,19 @@ it('checks both legacy introduction files before projecting the selected one and
     })
   )
   const { projectId, sessionId } = manifest.source
-  const index = { schemaVersion: 1, projectId, sessionId, revision: 1, categories: [] }
+  const index = { schemaVersion: 1 as const, projectId, sessionId, revision: 1, categories: [] }
   const indexPath = join(attachment, 'attachment.json')
+  const selected = { ...index, files, introductionFormat: 'html' as const }
+  expect(packageAttachmentFeatures(selected)).toEqual([
+    'attachment',
+    'attachment-introduction-html-v1'
+  ])
+  for (const candidate of [
+    { ...index, files },
+    { ...selected, introductionFormat: 'md' as const },
+    { ...selected, files: [{ ...files[1], name: 'report.html' }] }
+  ])
+    expect(packageAttachmentFeatures(candidate)).toEqual(['attachment'])
   const writeIndex = (filesToWrite: typeof files, introductionFormat?: 'html'): Promise<void> =>
     writeFile(indexPath, JSON.stringify({ ...index, files: filesToWrite, introductionFormat }))
   await writeIndex(files)
@@ -759,7 +771,23 @@ it('checks both legacy introduction files before projecting the selected one and
   await expect(readArchivePackageAttachments(extracted)).resolves.toMatchObject({
     files: [files[0]]
   })
+  const declareHtml = (enabled: boolean): Promise<void> =>
+    writeFile(
+      join(root, 'manifest.json'),
+      JSON.stringify({
+        ...manifest,
+        requiredFeatures: enabled
+          ? ['attachment', 'attachment-introduction-html-v1']
+          : ['attachment']
+      })
+    )
+  await declareHtml(true)
+  await expect(validatePackageDirectory(root)).rejects.toThrow(/HTML introduction declaration/)
+  await declareHtml(false)
   await writeIndex(files, 'html')
+  await expect(validatePackageDirectory(root)).rejects.toThrow(/HTML introduction declaration/)
+  await expect(writePackageArchive(root, archive)).rejects.toThrow(/HTML introduction declaration/)
+  await declareHtml(true)
   await expect(validatePackageDirectory(root)).resolves.toBeDefined()
   await expect(readArchivePackageAttachments(root)).resolves.toMatchObject({
     introductionFormat: 'html',
@@ -770,6 +798,8 @@ it('checks both legacy introduction files before projecting the selected one and
   await rm(join(attachment, files[1].name))
   await writeFile(join(attachment, files[0].name), 'content md')
   await writeIndex([files[0]], 'html')
+  await expect(validatePackageDirectory(root)).rejects.toThrow(/HTML introduction declaration/)
+  await declareHtml(false)
   await expect(validatePackageDirectory(root)).resolves.toBeDefined()
   await expect(readArchivePackageAttachments(root)).resolves.toMatchObject({
     introductionFormat: 'html',

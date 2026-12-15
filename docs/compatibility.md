@@ -21,7 +21,9 @@ availability, scientific conclusions or byte-for-byte reproduction of an analysi
 
 A `.science` package can include either `introduction.md` or `introduction.html`.
 The `introductionFormat` field in `attachment/attachment.json` defaults to `md`.
-Self-contained HTML up to 8 MiB runs in a sandbox. Use attachments for larger assets.
+Only a selected, present HTML introduction requires `attachment-introduction-html-v1`.
+Older clients prompt for an update. For an unmarked HTML preview build, keep the original
+and re-export from its source session with an updated client. HTML runs in a sandbox up to 8 MiB.
 
 ## Version and deprecation rules
 

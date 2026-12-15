@@ -106,7 +106,13 @@ The field team measured rainfall and river discharge at three stations.
   )
   await writeFile(
     join(directory, 'manifest.json'),
-    JSON.stringify({ ...manifest, requiredFeatures: ['attachment'] })
+    JSON.stringify({
+      ...manifest,
+      requiredFeatures:
+        introductionFormat === 'html'
+          ? ['attachment', 'attachment-introduction-html-v1']
+          : ['attachment']
+    })
   )
   const archive = gate + '.science'
   await writePackageArchive(directory, archive)

@@ -1207,7 +1207,9 @@ it('preserves HTML introductions and attached resources through real CLI and Cor
         packageAttachments: { hasReadme: true, introductionFormat: 'html', count: 3 }
       })
       const extracted = join(root, 'html-source')
-      const { inventory } = await readPackageArchive(destinationPath, extracted)
+      const { inventory, requiredFeatures } = await readPackageArchive(destinationPath, extracted)
+      const htmlFeature = 'attachment-introduction-html-v1'
+      expect(requiredFeatures).toContain(htmlFeature)
       const attachmentDir = join(extracted, 'attachment')
       const index = await readArchivePackageAttachments(extracted)
       const note = getPackageIntroduction(index)!
@@ -1226,6 +1228,15 @@ it('preserves HTML introductions and attached resources through real CLI and Cor
           ...attachments.files.map(({ name }) => 'attachment/' + name)
         ])
       }
+      const manifestPath = join(extracted, 'manifest.json')
+      const manifest = JSON.parse(await readFile(manifestPath, 'utf8'))
+      await writeFile(
+        manifestPath,
+        JSON.stringify({
+          ...manifest,
+          requiredFeatures: requiredFeatures?.filter((feature) => feature !== htmlFeature)
+        })
+      )
       const unselected = join(root, 'legacy-html-only.science')
       await writeLegacyPackage(unselected, {
         ...index,
@@ -1263,11 +1274,19 @@ it('preserves HTML introductions and attached resources through real CLI and Cor
       const visibleLegacyFiles = index.files.map((file) =>
         file.id === note.id ? legacyHtml : file
       )
+      await writeFile(manifestPath, JSON.stringify(manifest))
       const legacy = join(root, 'html-with-legacy-md.science')
       await writeLegacyPackage(legacy, { ...index, files: [...visibleLegacyFiles, legacyMd] })
       const original = await readFile(legacy)
       const forwarded = join(root, 'html-forwarded.science')
       const sessions = await roundTripAttachments(sdk, legacy, forwarded)
+      const forkPath = join(root, 'fork.science')
+      await callCorePackageTool(sdk, 'export_session', {
+        ...sessions[1],
+        destinationPath: forkPath
+      })
+      const fork = await readPackageArchive(forkPath, join(root, 'fork-extracted'))
+      expect(fork.requiredFeatures).toContain(htmlFeature)
       for (const identity of sessions) {
         const selection = await service.packageAttachments.selection(identity, true)
         expect(selection).toMatchObject({
@@ -1293,7 +1312,9 @@ it('preserves HTML introductions and attached resources through real CLI and Cor
         })
       }
       const newExtracted = join(root, 'forwarded-extracted')
-      await readPackageArchive(forwarded, newExtracted)
+      expect((await readPackageArchive(forwarded, newExtracted)).requiredFeatures).toContain(
+        htmlFeature
+      )
       expect((await readArchivePackageAttachments(newExtracted)).files).toEqual(visibleLegacyFiles)
       expect((await readdir(join(newExtracted, 'attachment'))).sort()).toEqual(
         ['attachment.json', 'introduction.html', pdfName, pngName].sort()
