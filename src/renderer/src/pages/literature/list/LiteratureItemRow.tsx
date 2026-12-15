@@ -398,7 +398,7 @@ export const LiteratureItemRow = memo(function LiteratureItemRow({
                 variant="ghost"
                 size="icon-sm"
                 aria-label={t('More actions')}
-                disabled={smartTableBlocked}
+                disabled={selectionBlocked}
                 className="transition-none"
               >
                 <MoreHorizontal className="size-4" aria-hidden="true" />

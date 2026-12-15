@@ -2516,12 +2516,19 @@ describe('LiteratureLibraryPage', () => {
       expect.soft(screen.queryByRole('dialog')).toBeNull()
       expect.soft(selected()).toEqual([3, 1])
       expect.soft(checkbox(2).disabled).toBe(true)
+      expect
+        .soft(within(row(2)).getByRole('button', { name: 'More actions' }))
+        .toHaveProperty('disabled', true)
       expect.soft(screen.getByLabelText('Select all references')).toHaveProperty('disabled', true)
       await act(async () => {
         entries = entries.filter(({ id }) => id !== 'item-3' && id !== 'item-1')
         pending.resolve({ kind: 'item', id: 'item-3', state: 'deleted' })
       })
       await waitFor(() => expect(checkbox(2).disabled).toBe(false))
+      expect(within(row(2)).getByRole('button', { name: 'More actions' })).toHaveProperty(
+        'disabled',
+        false
+      )
       fireEvent.click(row(2), { shiftKey: true })
       expect(selected()).toEqual([2])
     })
@@ -10959,9 +10966,15 @@ describe('LiteratureLibraryPage', () => {
     fireEvent.click(previous.closest('tr')!, { shiftKey: true })
     expect.soft(previous.checked).toBe(false)
     expect.soft(previous.disabled).toBe(true)
+    expect
+      .soft(within(previous.closest('tr')!).getByRole('button', { name: 'More actions' }))
+      .toHaveProperty('disabled', true)
     expect.soft(screen.getByLabelText('Select all references')).toHaveProperty('disabled', true)
     const next = await screen.findByLabelText<HTMLInputElement>('Select Reference 25')
     expect(next.disabled).toBe(false)
+    expect(
+      within(next.closest('tr')!).getByRole('button', { name: 'More actions' })
+    ).toHaveProperty('disabled', false)
     fireEvent.click(next, { shiftKey: true })
     expect(screen.getByText('1 selected')).not.toBeNull()
   })
