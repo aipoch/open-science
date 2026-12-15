@@ -32,7 +32,6 @@
     "src/renderer/src/pages/workspace/NotebookFolderAccessNotice.interaction.test.tsx",
     "src/renderer/src/pages/workspace/NotebookFolderDifferences.interaction.test.tsx",
     "src/renderer/src/pages/workspace/NotebookFolderDifferences.tsx",
-    "src/renderer/src/pages/workspace/notebook-folder-context.ts",
     "src/renderer/src/pages/workspace/NotebookFolderAccessNotice.tsx",
     "src/renderer/src/pages/workspace/notebook-folder-access.test.ts",
     "src/renderer/src/pages/workspace/notebook-folder-access.ts",

@@ -8792,7 +8792,6 @@
         "src/renderer/src/pages/workspace/workspace-compute-host-access-controller.ts",
         "src/renderer/src/pages/workspace/NotebookFolderAccessNotice.tsx",
         "src/renderer/src/pages/workspace/NotebookFolderDifferences.tsx",
-        "src/renderer/src/pages/workspace/notebook-folder-context.ts",
         "src/renderer/src/pages/workspace/notebook-folder-access.ts"
       ],
       "layer": "presentation-runtime",
@@ -9124,6 +9123,7 @@
     "workspace_folder_access": {
       "sources": [
         "src/renderer/src/pages/workspace/GrantFolderAccessDialog.tsx",
+        "src/renderer/src/pages/workspace/notebook-folder-context.ts",
         "src/renderer/src/pages/workspace/use-folder-access-actions.tsx"
       ],
       "layer": "presentation-adapter",

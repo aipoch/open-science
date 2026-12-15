@@ -3,10 +3,12 @@
     "src/renderer/src/pages/workspace/GrantFolderAccessDialog.interaction.test.tsx",
     "src/renderer/src/pages/workspace/GrantFolderAccessDialog.layers.test.tsx",
     "src/renderer/src/pages/workspace/GrantFolderAccessDialog.tsx",
+    "src/renderer/src/pages/workspace/notebook-folder-context.ts",
     "src/renderer/src/pages/workspace/use-folder-access-actions.tsx"
   ],
   "interfacePaths": [
     "src/renderer/src/pages/workspace/GrantFolderAccessDialog.tsx",
+    "src/renderer/src/pages/workspace/notebook-folder-context.ts",
     "src/renderer/src/pages/workspace/use-folder-access-actions.tsx"
   ],
   "fullTestReason": "Shared folder permission actions now coordinate the composer and project files menus with Notebook access and persisted filter state. Run the full suite until this expanded boundary is reviewed.",
