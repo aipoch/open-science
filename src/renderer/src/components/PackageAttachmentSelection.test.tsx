@@ -728,6 +728,22 @@ it.each([1, 2])(
   }
 )
 
+it('cancels a sort if scrolling changes the drop action before the preview updates', async () => {
+  const drag = await startCategoryDrag()
+  await drag.move(90, 293)
+  expect(drag.hint()).toContain('Release to move before “Category 4”')
+  // Layout has moved one frame, but the scroll event has not fired yet.
+  const list = drag.button.closest('fieldset')!
+  list.scrollTop += 6
+  for (const row of list.querySelectorAll('[data-attachment-category-id]')) {
+    const { x, y, width, height } = row.getBoundingClientRect()
+    row.getBoundingClientRect = () => new DOMRect(x, y - 6, width, height)
+  }
+  await drag.release(90, 293)
+  expect(drag.updates).toHaveLength(0)
+  expect(drag.hint()).toBeUndefined()
+})
+
 it.each(['flatten', 'nest'])(
   'uses the full expanded category to %s the source tree',
   async (mode) => {
@@ -735,15 +751,17 @@ it.each(['flatten', 'nest'])(
     await drag.move(90, 214)
     expect(drag.zones()?.style.height).toBe('88px')
     expect(drag.line()).toBeNull()
-    const x = mode === 'flatten' ? 90 : 320
+    const x = mode === 'flatten' ? 110 : 310
     await drag.move(x, 258)
     expect(drag.zones()?.style.height).toBe('88px')
+    // The visible label is centered exactly on the first child's top edge.
+    await drag.move(x, 236)
     expect(drag.hint()).toContain(
       mode === 'flatten'
         ? 'Release to move all files into “Category 2” and remove all source categories'
         : 'Release to add as a subcategory of “Category 2”'
     )
-    await drag.release(x, 258)
+    await drag.release(x, 236)
     expect(drag.updates).toHaveLength(1)
     const { categories, files } = drag.updates[0]
     if (mode === 'flatten') {

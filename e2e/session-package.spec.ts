@@ -2651,6 +2651,15 @@ test('permanently removes a saved attachment as soon as removal is confirmed', a
   }
 })
 
+// Finish the reopened selection so Electron can quit without waiting for the export.
+async function cancelReopenedExport(dialog: Locator): Promise<void> {
+  await dialog
+    .locator('[data-package-footer]')
+    .getByRole('button', { name: 'Cancel', exact: true })
+    .click()
+  await expect(dialog.getByText('Package operation cancelled', { exact: true })).toBeVisible()
+}
+
 test('deletes a collapsed attachment folder and all descendants with one confirmation', async ({
   app
 }, testInfo) => {
@@ -2746,6 +2755,71 @@ test('deletes a collapsed attachment folder and all descendants with one confirm
   await open()
   await expect(panel.getByTitle('report.txt')).toBeVisible()
   await expect(folder).toHaveCount(0)
+  await cancelReopenedExport(dialog)
+})
+
+test('keeps a moved folder after deleting its old parent and discarding the export', async ({
+  app
+}, testInfo) => {
+  const { page, dialog, open } = await openIntroductionExport(app, 'Moved folder', 'moved-folder')
+  const panel = dialog.getByRole('tabpanel', { name: 'Files', exact: true })
+  const folder = (name: string): Locator => panel.getByRole('button', { name, exact: true })
+  const source = testInfo.outputPath('Research')
+  const old = join(source, 'Archive')
+  await mkdir(join(old, 'Samples'), { recursive: true })
+  await writeFile(join(old, 'Samples', 'keep.csv'), 'keep')
+  await writeFile(join(old, 'remove.txt'), 'remove')
+  await panel.locator('input[webkitdirectory]').setInputFiles(source)
+  await expect(panel.getByTitle('keep.csv')).toBeVisible()
+  await dialog.getByRole('button', { name: 'Choose save location…' }).click()
+  await expect(dialog.getByText('Session package exported', { exact: true })).toBeVisible()
+  await dialog.getByRole('button', { name: 'Close', exact: true }).click()
+  await open()
+  await folder('Samples').hover()
+  await page.mouse.down()
+  const target = (await folder('Research').locator('../..').boundingBox())!
+  await page.mouse.move(target.x + target.width * 0.75, target.y + 22)
+  await expect(page.locator('[data-slot="category-drag-preview"]')).toContainText(
+    'Release to add as a subcategory of “Research”'
+  )
+  await page.mouse.up()
+  const archive = folder('Archive')
+  await expect(archive.locator('../..').getByTitle('keep.csv')).toHaveCount(0)
+  await archive.locator('..').getByRole('button', { name: 'Delete category' }).click()
+  const confirmation = page.getByRole('dialog', { name: 'Delete folder “Archive”?' })
+  await expect(confirmation).toContainText('Subfolders: 0')
+  await expect(confirmation).toContainText('Files: 1')
+  await confirmation.getByRole('button', { name: 'Confirm deletion' }).click()
+  await expect(archive).toHaveCount(0)
+
+  // An unrelated edit must still be discarded.
+  await folder('New category').click()
+  const input = panel.getByRole('textbox', { name: 'Category', exact: true })
+  await input.fill('Scratch')
+  await input.press('Enter')
+  await expect(folder('Scratch')).toBeVisible()
+  await dialog
+    .locator('[data-package-footer]')
+    .getByRole('button', { name: 'Cancel', exact: true })
+    .click()
+  await page.getByRole('button', { name: 'Discard changes' }).click()
+  await expect(dialog.getByText('Package operation cancelled', { exact: true })).toBeVisible()
+  await dialog.getByRole('button', { name: 'Close', exact: true }).click()
+  await open()
+  await expect(panel.getByTitle('keep.csv')).toBeVisible()
+  if (process.env.OPEN_SCIENCE_E2E_ATTACHMENT_SCREENSHOTS === '1')
+    await dialog.screenshot({ path: testInfo.outputPath('reopen.png') })
+  const research = folder('Research').locator('../..')
+  await expect(
+    research
+      .getByRole('button', { name: 'Samples', exact: true })
+      .locator('../..')
+      .getByTitle('keep.csv')
+  ).toBeVisible()
+  await expect(archive).toHaveCount(0)
+  await expect(folder('Scratch')).toHaveCount(0)
+  await expect(panel.getByTitle('remove.txt')).toHaveCount(0)
+  await cancelReopenedExport(dialog)
 })
 
 test('waits for native folder enumeration and preserves four logical attachment folder levels', async ({
@@ -3278,7 +3352,10 @@ test('sorts, nests and flattens attachment categories before export', async ({ a
   await page.mouse.move(target.x + 50, target.y + target.height / 2)
   await expect(preview).toContainText('Release to move all files')
   await expect(zones).toBeVisible()
-  expect((await zones.boundingBox())!.height).toBeCloseTo((await group.boundingBox())!.height, 0)
+  const zone = (await zones.boundingBox())!
+  expect(zone.height).toBeCloseTo((await group.boundingBox())!.height, 0)
+  await page.mouse.move(zone.x + zone.width / 4, zone.y + zone.height / 2)
+  await expect(preview).toContainText('Release to move all files')
   await capture('flatten')
   await page.mouse.up()
   await expect(folder('Experiment')).toHaveCount(0)

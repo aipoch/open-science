@@ -28,7 +28,7 @@ import {
   isPackageIntroductionFilename,
   type PackageNotePage,
   packageAttachmentDraftNames,
-  packageAttachmentFolderContents,
+  packageAttachmentCategoryPath,
   packageAttachmentIndexSchema,
   packageAttachmentKey,
   packageIntroductionFilename,
@@ -464,7 +464,15 @@ export class PackageAttachmentStore {
   }
   async removeFolder(
     identity: SessionPackageRequest,
-    { categoryId, attachmentIds }: { categoryId: string; attachmentIds: ReadonlySet<string> },
+    {
+      categoryIds,
+      remainingCategories,
+      attachmentIds
+    }: {
+      categoryIds: ReadonlySet<string>
+      remainingCategories: PackageAttachmentDraft['categories']
+      attachmentIds: ReadonlySet<string>
+    },
     expectedRevision: number
   ): Promise<PackageAttachmentIndex | null> {
     const dir = this.directory(identity)
@@ -481,20 +489,39 @@ export class PackageAttachmentStore {
       }
       // Draft-only folders do not create or advance a stored index.
       if (!index) return null
-      // Empty descendants may already have been removed in the draft.
-      const { categoryIds } = packageAttachmentFolderContents(index, categoryId)
-      if (!attachmentIds.size && !categoryIds.size) return filterInactivePackageIntroduction(index)
+      // Use the reviewed membership, including branches moved into or out of the
+      // folder. Empty folders already pruned from the draft follow their parent.
+      const survivors = new Map(remainingCategories.map((c) => [c.id, c]))
+      const removed = new Set(categoryIds)
+      for (const { id } of index.categories) {
+        if (categoryIds.has(id) || survivors.has(id)) continue
+        const ancestor = packageAttachmentCategoryPath(index.categories, id).findLast(
+          (c) => categoryIds.has(c.id) || survivors.has(c.id)
+        )
+        if (ancestor && categoryIds.has(ancestor.id)) removed.add(id)
+      }
+      const kept = index.categories.filter((c) => !removed.has(c.id))
+      if (!attachmentIds.size && kept.length === index.categories.length)
+        return filterInactivePackageIntroduction(index)
+      // Only reparent orphans. Do not publish unrelated draft moves or renames.
+      const categories = kept.map((c) => {
+        if (!c.parentId || !removed.has(c.parentId)) return c
+        const path = packageAttachmentCategoryPath(
+          remainingCategories,
+          survivors.get(c.id)?.parentId
+        )
+        const parent = path.findLast((p) => kept.some((saved) => saved.id === p.id))
+        return { ...c, parentId: parent?.id }
+      })
       const next = packageAttachmentIndexSchema.parse({
         ...index,
         revision: index.revision + 1,
-        categories: index.categories.filter((c) => !categoryIds.has(c.id)),
+        categories,
         files: index.files
           .filter((file) => !attachmentIds.has(file.id))
           .map((file) =>
             // A file moved out in the draft survives even if the export is cancelled.
-            file.categoryId && categoryIds.has(file.categoryId)
-              ? { ...file, categoryId: null }
-              : file
+            file.categoryId && removed.has(file.categoryId) ? { ...file, categoryId: null } : file
           )
       })
       return this.publishRemoval(identity, dir, next)

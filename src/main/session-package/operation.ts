@@ -45,7 +45,12 @@ import type {
 
 type AttachmentRemoval =
   | { attachmentId: string }
-  | { categoryId: string; attachmentIds: Set<string>; pendingIds: string[] }
+  | {
+      categoryIds: Set<string>
+      remainingCategories: PackageAttachmentDraft['categories']
+      attachmentIds: Set<string>
+      pendingIds: string[]
+    }
 
 export class PackageExportBlockedError extends Error {}
 
@@ -421,14 +426,16 @@ export class SessionPackageOperation {
       const folder = packageAttachmentFolderContents(draft, request.categoryId)
       const { categoryIds } = folder
       if (!categoryIds.size) throw new Error('Package attachment selection is unavailable.')
+      const remainingCategories = categories.filter((c) => !categoryIds.has(c.id))
       target = {
-        categoryId: request.categoryId,
+        categoryIds,
+        remainingCategories,
         attachmentIds: new Set(folder.files.flatMap((f) => (f.id ? [f.id] : []))),
         pendingIds: folder.files.flatMap((f) => (f.pendingId ? [f.pendingId] : []))
       }
       nextDraft = {
         ...draft,
-        categories: categories.filter((c) => !categoryIds.has(c.id)),
+        categories: remainingCategories,
         files: files.filter((f) => !f.categoryId || !categoryIds.has(f.categoryId))
       }
     } else {

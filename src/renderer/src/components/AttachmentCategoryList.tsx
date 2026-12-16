@@ -82,6 +82,17 @@ function previewAt(
     return view
   }
 
+  // A child edge can run right through the labels of an expanded drop zone.
+  // Keep the visible center strip active, without covering the outer sort edges.
+  const active = previous?.getBoundingClientRect()
+  const overLabels =
+    active &&
+    x >= active.left &&
+    x < active.right &&
+    y > active.top + edgeRadius &&
+    y < active.bottom - edgeRadius &&
+    Math.abs(y - (Math.max(active.top, bounds.top) + Math.min(active.bottom, bounds.bottom)) / 2) <=
+      edgeRadius
   const slots = new Map<number, Destination>()
   let target: HTMLElement | undefined
   let edge = 0
@@ -104,7 +115,7 @@ function previewAt(
     }
   }
 
-  if (slots.size) {
+  if (slots.size && !overLabels) {
     // A subtree's bottom and the next sibling's top share one edge. Pick a
     // level there, then step only on deliberate horizontal movement.
     gesture.zone = previous
@@ -303,6 +314,10 @@ export function AttachmentCategoryList({
   onMove: (next: PackageAttachmentDraft, parentId?: string) => void
 }): React.JSX.Element {
   const [preview, setPreview] = useState<Preview>()
+  const displayed = useRef<Preview | undefined>(undefined)
+  useLayoutEffect(() => {
+    displayed.current = preview
+  }, [preview])
   const cancel = useRef<() => void>(null)
   const suppressClick = useRef(false)
   useLayoutEffect(() => () => cancel.current?.(), [draft, disabled, canDrag])
@@ -372,11 +387,18 @@ export function AttachmentCategoryList({
       'pointerup',
       (e) => {
         if (e.pointerId !== pointerId) return
-        const plan = suppressClick.current
-          ? previewAt(list, draft, gesture, e.clientX, e.clientY).destination?.plan
-          : undefined
+        // Scrolling can move a different drop action under a stationary pointer
+        // before React has shown its preview. Never commit an unseen action.
+        const shown = displayed.current
+        const destination = shown?.drag === gesture.drag ? shown.destination : undefined
+        const hit = destination && previewAt(list, draft, gesture, e.clientX, e.clientY).destination
         finish()
-        if (plan?.apply) onMove(plan.apply(), plan.parentId)
+        if (
+          destination?.plan.apply &&
+          hit?.id === destination.id &&
+          hit.placement === destination.placement
+        )
+          onMove(destination.plan.apply(), destination.plan.parentId)
       },
       { signal }
     )
