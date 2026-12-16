@@ -480,6 +480,48 @@ describe('Windows AppContainer launch', () => {
     })
   })
 
+  it('waits for persistent Shell Job proof beyond the ordinary stop window', async () => {
+    const root = mkdtempSync(join(tmpdir(), 'shell-job-proof-'))
+    const request = {
+      command: 'unused',
+      cwd: root,
+      hostPath: join(root, 'host.exe'),
+      ownershipRoot: root,
+      gatewayPort: 49700,
+      gatewayCredentials: { username: 'unused', password: 'unused' },
+      env: {},
+      windowsShellControlPipe: 'test-control'
+    }
+    try {
+      const launches = [
+        windowsSupervisedLaunch(request),
+        windowsLaunch({
+          ...request,
+          installationId: '0123456789abcdef01234567',
+          filesystem: {
+            readOnlyRoots: [],
+            readWriteRoots: [root],
+            deniedReadRoots: [],
+            deniedWriteRoots: []
+          }
+        })
+      ]
+      const stopping = launches.map((launch) => launch.requestProcessTreeTermination())
+      // The native supervisor can still be draining its Job after the usual two seconds.
+      await new Promise((resolve) => setTimeout(resolve, 3500))
+      for (const { processTreeProof: proof } of launches) {
+        expect(readFileSync(proof.requestPath, 'utf8')).toBe(proof.token)
+        writeFileSync(
+          proof.path,
+          JSON.stringify({ version: 1, token: proof.token, processState: 'started-and-reaped' })
+        )
+      }
+      await expect(Promise.all(stopping)).resolves.toEqual([true, true])
+    } finally {
+      rmSync(root, { recursive: true, force: true })
+    }
+  }, 10_000)
+
   it('retries a termination request after its temporary directory becomes available', async () => {
     const root = mkdtempSync(join(tmpdir(), 'os-proof-retry-'))
     const temporary = join(root, 'initially-missing')
