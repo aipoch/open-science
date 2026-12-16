@@ -1,6 +1,6 @@
 import { LiteratureOverviewBatch } from './detail/LiteratureOverviewBatch'
 import { FileDropZone } from '@/components/FileDropZone'
-import { ErrorNotice } from '@/components/error-notice'
+import { Alert } from '@/components/ui/alert'
 import type { LiteraturePreviewItem } from './renderer-host'
 import { useLiteratureHost } from './renderer-host'
 import { ConfirmActionDialog } from '@/components/ui/confirm-action-dialog'
@@ -147,7 +147,7 @@ import {
 } from './list/literature-selection'
 import { LiteratureSearchInput } from './list/LiteratureSearchInput'
 import { LiteratureSelectionBoundary } from './list/LiteratureSelection'
-import { LiteratureErrorNotice } from './LiteratureErrorNotice'
+import { LiteratureAlert } from './LiteratureAlert'
 import { LiteratureBackgroundTasks } from './workflows/LiteratureBackgroundTasks'
 import {
   LiteratureBatchLookupDialog,
@@ -698,19 +698,38 @@ const LiteratureLibraryPage = (): React.JSX.Element => {
     requestMetadataExit(metadataDirtyRef.current, () => changeDetailMode('view'))
   }
 
+  const previousTrashRows = useRef<ReadonlyMap<string, number> | null>(null)
+  useLayoutEffect(() => {
+    const previous = previousTrashRows.current
+    previousTrashRows.current = section === 'trash' ? rowNumbers : null
+    if (section !== 'trash' || !previous) return
+    const { selectedIds } = selectionStore.getSnapshot()
+    if (!selectedIds.size) return
+    const removed: string[] = []
+    for (const id of previous.keys()) {
+      if (selectedIds.has(id) && !rowNumbers.has(id)) removed.push(id)
+    }
+    selectionStore.removeItems(removed)
+  }, [rowNumbers, section, selectionStore])
+
+  useLayoutEffect(() => {
+    if (entriesTotalCount === 0 && selectionStore.getSnapshot().allMatchingSelected)
+      selectionStore.clear()
+  }, [entriesTotalCount, selectionStore])
+
   const appliedTagRevision = useRef(tagRevision)
   useEffect(() => {
     if (appliedTagRevision.current === tagRevision) return
     appliedTagRevision.current = tagRevision
     if (tagId !== 'all') {
-      clearSelection()
+      if (section !== 'trash' || selectionStore.getSnapshot().allMatchingSelected) clearSelection()
       // Keep surviving keyed editors mounted during an authoritative background refresh.
       void reloadEntries(true, true)
     } else {
       // Previously visited filtered scopes must not resurrect old assignment membership.
       void refreshItems([])
     }
-  }, [clearSelection, refreshItems, reloadEntries, tagId, tagRevision])
+  }, [clearSelection, refreshItems, reloadEntries, section, selectionStore, tagId, tagRevision])
 
   const loadEntries = useCallback(
     (force = false, preservePage = false): Promise<boolean | undefined> => {
@@ -751,6 +770,7 @@ const LiteratureLibraryPage = (): React.JSX.Element => {
     setRestorePreview,
     dialogRestorePreview,
     permanentDeleteIds,
+    preservePermanentDeleteSelection,
     setPermanentDeleteIds,
     permanentDeleteFailed,
     permanentDeletionDiagnostic,
@@ -782,15 +802,17 @@ const LiteratureLibraryPage = (): React.JSX.Element => {
     onError: setError
   })
 
+  // Smart membership is computed. Adding its results must not unlink the source.
+  const moveSourceCollectionId = selectedCollection?.smart ? undefined : collectionId
   const {
     linkFailure,
     setLinkFailure,
-    runLinkBatch,
+    retryLinkBatch,
     moveSelectedItems,
     createCollectionForSelection,
     addSelectedItemsToProject
   } = useLiteratureMembership({
-    collectionId,
+    collectionId: moveSourceCollectionId,
     selectionStore,
     detailController,
     entriesKey,
@@ -1448,12 +1470,12 @@ const LiteratureLibraryPage = (): React.JSX.Element => {
     }
   })
 
-  const requestBatchLookup = async (mode: BatchLookupMode): Promise<void> => {
+  const requestBatchLookup = async (mode: BatchLookupMode, singleId?: string): Promise<void> => {
     if (isBatching) return
     setIsBatching(true)
     setError(undefined)
     try {
-      const itemIds = await resolveSelectedItemIds()
+      const itemIds = singleId ? [singleId] : await resolveSelectedItemIds()
       if (itemIds.length > LITERATURE_JOB_MAX_ITEMS) {
         setError(
           t('Select no more than {{limit}} references for this task.', {
@@ -1564,6 +1586,14 @@ const LiteratureLibraryPage = (): React.JSX.Element => {
     loadProjectCounts
   })
 
+  const openMerge = (): void => {
+    const { selectedIds } = selectionStore.getSnapshot()
+    setMergeSurvivorId(items.find((item) => selectedIds.has(item.id))?.id ?? '')
+    setMergeFieldSources({})
+    setMergeError(undefined)
+    setMergeOpen(true)
+  }
+
   const entriesPagination =
     entriesTotalCount > 0 ? (
       <LiteraturePagination
@@ -1576,7 +1606,7 @@ const LiteratureLibraryPage = (): React.JSX.Element => {
           defaultValue_one: '{{count}} reference'
         })}
         pageSizeLabel={t('References per page')}
-        disabled={selectionBlocked}
+        disabled={selectionBlocked || (section !== 'inbox' && isBatching)}
         loading={entriesLoading}
         onOffsetChange={(offset) => {
           clearSelection()
@@ -1860,10 +1890,15 @@ const LiteratureLibraryPage = (): React.JSX.Element => {
             />
 
             {fileImportError ? (
-              <ErrorNotice inline role="alert" tone="amber" description={fileImportError} />
+              <Alert level="warning" variant="inline" role="alert" description={fileImportError} />
             ) : null}
             {sourceImportMessage && !sourceSearchDestination ? (
-              <ErrorNotice inline level="success" role="status" description={sourceImportMessage} />
+              <Alert
+                level="success"
+                variant="inline"
+                role="status"
+                description={sourceImportMessage}
+              />
             ) : null}
             {selectedCollection?.smart && (
               <SmartCollectionPanel
@@ -1973,50 +2008,54 @@ const LiteratureLibraryPage = (): React.JSX.Element => {
             >
               <div className="flex min-h-0 flex-1 flex-col">
                 {decisionFailures.map((failure) => (
-                  <LiteratureErrorNotice
+                  <LiteratureAlert
                     key={failure.key}
                     className="mt-3 w-full"
                     description={t('The decision could not be saved in {{collection}}.', {
                       collection: failure.collection
                     })}
-                    primaryButton={{
-                      label: t('Retry'),
-                      onClick: failure.retry,
-                      disabled: pendingDecisions.has(failure.key)
-                    }}
-                    secondaryButton={{
-                      label: t('Dismiss'),
-                      onClick: () =>
-                        setDecisionFailures((current) =>
-                          current.filter((entry) => entry.key !== failure.key)
-                        )
+                    actions={{
+                      primary: {
+                        label: t('Retry'),
+                        onClick: failure.retry,
+                        disabled: pendingDecisions.has(failure.key)
+                      },
+                      secondary: {
+                        label: t('Dismiss'),
+                        onClick: () =>
+                          setDecisionFailures((current) =>
+                            current.filter((entry) => entry.key !== failure.key)
+                          )
+                      }
                     }}
                   />
                 ))}
                 {smartRefreshFailure && smartRefreshFailure === collectionId && (
-                  <LiteratureErrorNotice
+                  <LiteratureAlert
                     className="mt-3 w-full"
                     description={t(
                       'Decision saved, but results could not be refreshed. Reload the collection to see the latest results.'
                     )}
-                    primaryButton={{
-                      label: t('Retry'),
-                      disabled: entriesLoading || isBatching || pendingDecisions.size > 0,
-                      onClick: () => {
-                        void Promise.all([loadEntries(true, true), refreshSmartSummary()])
-                          .then(([refreshed, summary]) => {
-                            if (
-                              refreshed === true &&
-                              summary &&
-                              currentCollectionId.current === collectionId
-                            ) {
-                              setSmartRefreshFailure(undefined)
-                              setError(undefined)
-                            }
-                          })
-                          .catch(() => {
-                            /* Keep the saved-state warning and its read-only retry. */
-                          })
+                    actions={{
+                      primary: {
+                        label: t('Retry'),
+                        disabled: entriesLoading || isBatching || pendingDecisions.size > 0,
+                        onClick: () => {
+                          void Promise.all([loadEntries(true, true), refreshSmartSummary()])
+                            .then(([refreshed, summary]) => {
+                              if (
+                                refreshed === true &&
+                                summary &&
+                                currentCollectionId.current === collectionId
+                              ) {
+                                setSmartRefreshFailure(undefined)
+                                setError(undefined)
+                              }
+                            })
+                            .catch(() => {
+                              /* Keep the saved-state warning and its read-only retry. */
+                            })
+                        }
                       }
                     }}
                   />
@@ -2235,6 +2274,7 @@ const LiteratureLibraryPage = (): React.JSX.Element => {
                                         startingReadingProjectId={startingReadingProjectId}
                                         requestReadSelection={requestReadSelection}
                                         setReadingStatus={setReadingStatus}
+                                        moveBetweenCollections={Boolean(moveSourceCollectionId)}
                                         batchCollections={batchCollections}
                                         activeProjects={activeProjects}
                                         projectsLoaded={projectsLoaded}
@@ -2246,10 +2286,7 @@ const LiteratureLibraryPage = (): React.JSX.Element => {
                                         previewRestoreSelection={previewRestoreSelection}
                                         exportSelectedItems={exportSelectedItems}
                                         requestBatchLookup={requestBatchLookup}
-                                        setMergeSurvivorId={setMergeSurvivorId}
-                                        setMergeFieldSources={setMergeFieldSources}
-                                        setMergeError={setMergeError}
-                                        setMergeOpen={setMergeOpen}
+                                        openMerge={openMerge}
                                         runLifecycleAction={runLifecycleAction}
                                         requestPermanentDeletion={requestPermanentDeletion}
                                       />
@@ -2312,7 +2349,7 @@ const LiteratureLibraryPage = (): React.JSX.Element => {
                 ) : null}
                 {linkFailure && linkFailure.scopeKey === entriesKey ? (
                   <div className="mt-2">
-                    <LiteratureErrorNotice
+                    <LiteratureAlert
                       className="w-full min-w-0 rounded-md px-3 py-1.5"
                       description={
                         linkFailure.skipped
@@ -2329,45 +2366,44 @@ const LiteratureLibraryPage = (): React.JSX.Element => {
                               remaining: linkFailure.itemIds.length
                             })
                       }
-                      primaryButton={
-                        linkFailure.itemIds.length
+                      actions={{
+                        primary: linkFailure.itemIds.length
                           ? {
                               label: t('Retry'),
                               disabled: isBatching,
-                              onClick: () =>
-                                void runLinkBatch(
-                                  linkFailure.command,
-                                  linkFailure.itemIds,
-                                  linkFailure.completed,
-                                  linkFailure.skipped,
-                                  true
-                                )
+                              onClick: () => void retryLinkBatch(linkFailure)
                             }
                           : undefined
-                      }
+                      }}
                     />
                   </div>
                 ) : null}
                 {lifecycleFailure ? (
                   <div className="mt-5">
-                    <LiteratureErrorNotice
+                    <LiteratureAlert
                       title={t('Literature could not be updated.')}
                       description={t('Updated: {{completed}}. Not updated: {{remaining}}.', {
                         completed: lifecycleFailure.completed,
                         remaining: lifecycleFailure.itemIds.length
                       })}
-                      secondaryButton={{
-                        label: t('Retry'),
-                        disabled: isBatching,
-                        onClick: () =>
-                          void setItemsLifecycle(lifecycleFailure.itemIds, lifecycleFailure.state)
+                      actions={{
+                        secondary: {
+                          label: t('Retry'),
+                          disabled: isBatching,
+                          onClick: () =>
+                            void setItemsLifecycle(
+                              lifecycleFailure.itemIds,
+                              lifecycleFailure.state,
+                              lifecycleFailure.selection
+                            )
+                        }
                       }}
                     />
                   </div>
                 ) : null}
                 {candidateUpdateUncertain || candidateCountsFailed ? (
                   <div className="mt-2">
-                    <LiteratureErrorNotice
+                    <LiteratureAlert
                       className="w-fit max-w-full rounded-md px-3 py-1.5 [&>div]:items-center"
                       description={
                         candidateUpdateUncertain
@@ -2381,10 +2417,12 @@ const LiteratureLibraryPage = (): React.JSX.Element => {
                               .filter(Boolean)
                               .join(' ')
                       }
-                      primaryButton={{
-                        label: t('Retry'),
-                        disabled: isBatching || Boolean(pendingCandidateId),
-                        onClick: () => void retryCandidateReads()
+                      actions={{
+                        primary: {
+                          label: t('Retry'),
+                          disabled: isBatching || Boolean(pendingCandidateId),
+                          onClick: () => void retryCandidateReads()
+                        }
                       }}
                     />
                   </div>
@@ -2396,7 +2434,7 @@ const LiteratureLibraryPage = (): React.JSX.Element => {
                 ) : null}
                 {permanentDeleteResult?.cleanupPending ? (
                   <div className="mt-2">
-                    <LiteratureErrorNotice
+                    <LiteratureAlert
                       title={t(
                         'References were permanently deleted. Some files are awaiting cleanup.'
                       )}
@@ -2408,14 +2446,16 @@ const LiteratureLibraryPage = (): React.JSX.Element => {
                 ) : null}
                 {permanentDeleteResult && (permanentDeleteResult.refreshFailed || entriesFailed) ? (
                   <div className="mt-2">
-                    <LiteratureErrorNotice
+                    <LiteratureAlert
                       description={t(
                         'References were permanently deleted, but the view could not be refreshed.'
                       )}
-                      primaryButton={{
-                        label: t('Retry'),
-                        loading: isBatching,
-                        onClick: () => void refreshAfterPermanentDeletion()
+                      actions={{
+                        primary: {
+                          label: t('Retry'),
+                          loading: isBatching,
+                          onClick: () => void refreshAfterPermanentDeletion()
+                        }
                       }}
                     />
                   </div>
@@ -2436,25 +2476,26 @@ const LiteratureLibraryPage = (): React.JSX.Element => {
                   error === t('Literature could not be loaded.')
                 ) ? (
                   <div className="mt-2">
-                    <LiteratureErrorNotice
+                    <LiteratureAlert
                       className="w-fit max-w-full rounded-md px-3 py-1.5 [&>div]:items-center"
                       description={linkedItemError || error || undefined}
-                      primaryButton={
-                        !linkedItemError && error === t('Literature could not be loaded.')
-                          ? {
-                              label: t('Retry'),
-                              disabled: isBatching,
-                              onClick: () => {
-                                void Promise.all([
-                                  loadEntries(true, true),
-                                  loadCollections(),
-                                  loadInboxCounts(),
-                                  loadProjectCounts()
-                                ]).catch(() => setError(t('Literature could not be loaded.')))
+                      actions={{
+                        primary:
+                          !linkedItemError && error === t('Literature could not be loaded.')
+                            ? {
+                                label: t('Retry'),
+                                disabled: isBatching,
+                                onClick: () => {
+                                  void Promise.all([
+                                    loadEntries(true, true),
+                                    loadCollections(),
+                                    loadInboxCounts(),
+                                    loadProjectCounts()
+                                  ]).catch(() => setError(t('Literature could not be loaded.')))
+                                }
                               }
-                            }
-                          : undefined
-                      }
+                            : undefined
+                      }}
                     />
                   </div>
                 ) : null}
@@ -2558,6 +2599,26 @@ const LiteratureLibraryPage = (): React.JSX.Element => {
                     )
                   ) : items.length > 0 || entriesPageTransitionLoading ? (
                     <LiteratureResultsTable
+                      menu={{
+                        scope: entriesKey,
+                        total: entriesTotalCount,
+                        style: citationStyleRef,
+                        locale: citationLocale,
+                        resolveSelectedItemIds,
+                        moveBetweenCollections: Boolean(moveSourceCollectionId),
+                        collections: batchCollections,
+                        projects: projectsLoaded ? activeProjects : [],
+                        moveSelectedItems,
+                        addSelectedItemsToProject,
+                        requestReadSelection,
+                        readingPending: Boolean(startingReadingProjectId || batchReading),
+                        requestBatchLookup,
+                        exportSelectedItems,
+                        openMerge,
+                        previewRestoreSelection,
+                        runLifecycleAction,
+                        setError
+                      }}
                       tableScrollRef={tableScrollRef}
                       tableMinWidth={tableMinWidth}
                       selectedCollection={selectedCollection}
@@ -3000,17 +3061,19 @@ const LiteratureLibraryPage = (): React.JSX.Element => {
                   </div>
                 ) : permanentDeleteFailed ? (
                   <div className="mt-3">
-                    <LiteratureErrorNotice
+                    <LiteratureAlert
                       title={t('Literature could not be deleted permanently.')}
                       description={t(
                         'Refresh references to check their current state before trying again.'
                       )}
-                      primaryButton={{
-                        label: t('Refresh'),
-                        onClick: () => {
-                          setPermanentDeleteIds([])
-                          clearSelection()
-                          void loadEntries(true)
+                      actions={{
+                        primary: {
+                          label: t('Refresh'),
+                          onClick: () => {
+                            setPermanentDeleteIds([])
+                            if (!preservePermanentDeleteSelection) clearSelection()
+                            void loadEntries(true)
+                          }
                         }
                       }}
                     />

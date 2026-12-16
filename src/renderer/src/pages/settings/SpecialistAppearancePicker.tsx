@@ -1,4 +1,4 @@
-import { Notice } from '@/components/notice'
+import { Alert } from '@/components/ui/alert'
 /* Hallmark · component: Specialist appearance picker · genre: modern-minimal · theme: Open-Science Settings
  * states: default · hover · focus · active · disabled · loading · error · success
  * contrast: uses the project semantic foreground, muted, ring, destructive, and success tokens
@@ -278,9 +278,9 @@ const SpecialistAppearancePicker = ({
                 <span>{t('Saved')}</span>
               </>
             ) : saveState === 'error' ? (
-              <Notice
-                inline
+              <Alert
                 level="error"
+                variant="inline"
                 className="w-full"
                 description={
                   revisionConflict
@@ -289,10 +289,12 @@ const SpecialistAppearancePicker = ({
                       )
                     : t('Appearance wasn’t saved. Try again.')
                 }
-                primaryButton={{
-                  label: t('Try again'),
-                  onClick: () => {
-                    if (pendingPatch) void save(pendingPatch)
+                actions={{
+                  primary: {
+                    label: t('Try again'),
+                    onClick: () => {
+                      if (pendingPatch) void save(pendingPatch)
+                    }
                   }
                 }}
               />

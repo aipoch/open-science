@@ -9,7 +9,7 @@ import {
 } from '@aipoch/literature-discovery/contracts'
 import type { LiteratureItemView } from '@aipoch/literature-library/contracts'
 import { ExternalTextLink } from '@/components/ExternalTextLink'
-import { ErrorNotice } from '@/components/error-notice'
+import { Alert } from '@/components/ui/alert'
 import { Button } from '@/components/ui/button'
 import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from '@/components/ui/tooltip'
 import { useLiteratureHost } from '../renderer-host'
@@ -271,7 +271,7 @@ function PublicationCheck({
             </p>
           ) : null}
           {issue ? (
-            <ErrorNotice inline role="alert" tone="amber" description={issueMessage()} />
+            <Alert level="warning" variant="inline" role="alert" description={issueMessage()} />
           ) : null}
           {snapshot ? (
             snapshot.notices.length === 0 ? (

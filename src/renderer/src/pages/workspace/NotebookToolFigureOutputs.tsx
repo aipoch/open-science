@@ -6,7 +6,7 @@ import * as Dialog from '@/components/ui/dialog'
 
 import { dialogOverlayClassName, dialogPanelClassName } from '@/components/ui/dialog-chrome'
 import { useRetainedDialogValue } from '@/components/ui/use-retained-dialog-value'
-import { ErrorNotice } from '@/components/error-notice'
+import { Alert } from '@/components/ui/alert'
 import { resolveProjectId } from '../../../../shared/project-scope'
 import type { NotebookRunRecord, NotebookSessionReference } from '../../../../shared/notebook'
 
@@ -73,14 +73,17 @@ const NotebookToolFigureCard = ({
   const payload = captured ?? loaded
   if (payload === null)
     return (
-      <ErrorNotice
-        inline
+      <Alert
+        level="warning"
+        variant="inline"
         description={t('Preview unavailable.')}
-        primaryButton={{
-          label: t('Retry'),
-          onClick: () => {
-            requested.current = false
-            setLoaded(undefined)
+        actions={{
+          primary: {
+            label: t('Retry'),
+            onClick: () => {
+              requested.current = false
+              setLoaded(undefined)
+            }
           }
         }}
       />

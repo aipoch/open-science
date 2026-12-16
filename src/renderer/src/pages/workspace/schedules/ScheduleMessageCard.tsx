@@ -17,7 +17,7 @@ import { ScheduleRunProblem } from './ScheduleRunProblem'
 import { ScheduleTiming } from './SchedulePage'
 import { ScheduleTaskIcon } from './ScheduleRunStatus'
 import { useScheduleSelection } from './use-schedule-selection'
-import { ErrorNotice } from '@/components/error-notice'
+import { Alert } from '@/components/ui/alert'
 import { ScheduleRunResultDialog } from './ScheduleRunResultDialog'
 import { ScheduleDialog } from './ScheduleDialog'
 
@@ -199,7 +199,12 @@ export function ScheduleMessageCards({ promptId }: { promptId: string }): React.
         </Card>
       ))}
       {error && (
-        <ErrorNotice inline title={t('Results')} description={scheduleErrorText(error, t)} />
+        <Alert
+          level="warning"
+          variant="inline"
+          title={t('Results')}
+          description={scheduleErrorText(error, t)}
+        />
       )}
       {failed && (
         <ScheduleRunResultDialog

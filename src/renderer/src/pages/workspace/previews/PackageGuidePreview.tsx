@@ -15,7 +15,7 @@ import { sessionExportLocked, usePackageOperationStore } from '@/stores/package-
 import type { ChatSession } from '@/stores/session-store-contract'
 import { SessionDiscussionButton } from '../SessionDiscussionButton'
 import { createSessionReplayItem } from '../workspace-session-actions'
-import { ErrorNotice } from '@/components/error-notice'
+import { Alert } from '@/components/ui/alert'
 import { Button } from '@/components/ui/button'
 import { ScrollArea } from '@/components/ui/scroll-area'
 import { cn } from '@/lib/utils'
@@ -145,21 +145,21 @@ export function PackageGuidePreview({
       <ScrollArea className="min-h-0 flex-1 [&_[data-slot=scroll-area-viewport]>div]:!block">
         <div className="space-y-3 px-2.5 pb-4 @md/attachments:px-3.5">
           {error && (
-            <ErrorNotice
-              inline
+            <Alert
+              variant="inline"
+              level="warning"
               title={t('Could not load package attachments')}
-              primaryButton={{ label: t('Retry'), onClick: refresh }}
+              actions={{ primary: { label: t('Retry'), onClick: refresh } }}
             />
           )}
           {unavailable && (
-            <ErrorNotice
-              inline
+            <Alert
+              variant="inline"
+              level="warning"
               title={t('Unavailable')}
               description={unavailable}
-              dismissButton={{
-                label: t('Dismiss error'),
-                onClick: () => setUnavailable(undefined)
-              }}
+              dismissLabel={t('Dismiss error')}
+              onDismiss={() => setUnavailable(undefined)}
             />
           )}
           {!group && !error && (

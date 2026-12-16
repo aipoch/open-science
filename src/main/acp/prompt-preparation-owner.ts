@@ -47,7 +47,11 @@ import type {
   AcpSessionPresentationPolicy,
   AcpSessionToolingAvailability
 } from './session-presentation-policy'
-import { buildSessionReferencePrompt } from './session-reference-prompt'
+import {
+  buildForkAttachmentPrompt,
+  buildSessionReferencePrompt,
+  type ReadForkAttachments
+} from './session-reference-prompt'
 import { codeBuddySkillRuntimeRoot, type TurnSkillHandle } from './turn-skill-owner'
 
 const log = createLogger('acp-prompt-preparation-owner')
@@ -84,6 +88,7 @@ type AcpPromptPreparationOwnerOptions = Readonly<{
     | 'usage'
     | 'refreshUsage'
   >
+  readForkAttachments?: ReadForkAttachments
   prepareSessionReading?: PrepareSessionReading
   classifySkills?: ClassifySkills
   classifyReadingRoute?: ClassifyReadingRoute
@@ -508,6 +513,23 @@ class AcpPromptPreparationOwner {
         input.request.provenanceContext?.promptMessageId ?? input.fallbackPromptMessageId
       )
       if (await cancelled()) return cancelPrepared()
+      let packageInventory: string | undefined
+      if ((input.role ?? 'primary') === 'primary' && this.options.readForkAttachments) {
+        const scope = { projectId: input.projectId, sessionId: input.request.sessionId }
+        try {
+          packageInventory = buildForkAttachmentPrompt(
+            await this.options.readForkAttachments(scope)
+          )
+        } catch (error) {
+          log.warn('Failed to read fork attachment inventory', {
+            ...scope,
+            ...diagnosticErrorFields(error)
+          })
+          packageInventory =
+            'The science package attachment inventory is unavailable. Do not infer that the Session has no attachments.'
+        }
+        if (await cancelled()) return cancelPrepared()
+      }
       const replNamespaceUnavailable =
         input.tooling.notebook &&
         (input.role ?? 'primary') === 'primary' &&
@@ -525,6 +547,7 @@ class AcpPromptPreparationOwner {
         buildSessionReferencePrompt(input.request.referencedSessions),
         buildLiteratureReferencePrompt(input.request.parts),
         selectedContent.context,
+        packageInventory,
         replNamespaceUnavailable
           ? '<open_science_repl_state>At turn preparation, no retained REPL namespace is available. Previous JavaScript variables are unavailable. Initialize needed values from verified conversation results or saved data before using them; do not probe old variable names or replay side effects. This does not invalidate prior results or saved files.</open_science_repl_state>'
           : undefined,

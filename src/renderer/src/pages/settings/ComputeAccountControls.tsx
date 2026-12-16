@@ -15,7 +15,7 @@ import {
   dialogPanelClassName,
   dialogTitleClassName
 } from '@/components/ui/dialog-chrome'
-import { InlineNotice } from '@/components/ui/inline-notice'
+import { Alert } from '@/components/ui/alert'
 import { useTranslation } from 'react-i18next'
 import type {
   ComputeAccountProvider,
@@ -348,11 +348,17 @@ function OpenAccountDialog({
               </div>
             }
             {failure && !busy && !status?.runtimeError && (
-              <InlineNotice level="error" role="alert" className="mt-3">
-                {!error && reason === 'dependency'
-                  ? t('Preparation failed. Retry or choose another environment.')
-                  : failure}
-              </InlineNotice>
+              <Alert
+                level="error"
+                variant="inline"
+                role="alert"
+                className="mt-3"
+                description={
+                  !error && reason === 'dependency'
+                    ? t('Preparation failed. Retry or choose another environment.')
+                    : failure
+                }
+              />
             )}
           </div>
           <div className={dialogFooterClassName}>

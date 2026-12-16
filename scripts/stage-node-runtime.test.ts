@@ -161,20 +161,24 @@ it('rejects unsupported targets before downloading', async () => {
   )
 })
 
-it('retries a transient Node runtime download before succeeding', async () => {
+it('retries connection and body failures without keeping partial Node runtime bytes', async () => {
   const attempts: number[] = []
   const delays: number[] = []
-  const response = { ok: true, body: [] }
+  function* interruptedBody(): Generator<Buffer> {
+    yield Buffer.from('partial')
+    throw new TypeError('terminated', { cause: new Error('read ETIMEDOUT') })
+  }
   const result = await fetchNodeRuntimeArchive('https://nodejs.org/runtime.zip', {
     fetchImpl: async () => {
       attempts.push(attempts.length + 1)
-      if (attempts.length < 3) throw new Error('connect timeout')
-      return response
+      if (attempts.length === 1) throw new Error('connect timeout')
+      if (attempts.length === 2) return { ok: true, body: interruptedBody() }
+      return { ok: true, body: [Buffer.from('complete')] }
     },
     delay: async (milliseconds) => delays.push(milliseconds),
     log: () => undefined
   })
-  expect(result).toBe(response)
+  expect(result).toEqual(Buffer.from('complete'))
   expect(attempts).toEqual([1, 2, 3])
   expect(delays).toEqual(NODE_RUNTIME_DOWNLOAD_BACKOFF_MS)
 })

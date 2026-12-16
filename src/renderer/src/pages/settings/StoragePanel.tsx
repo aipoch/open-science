@@ -1,6 +1,5 @@
 import { storageErrorMessage } from '@/lib/storage-error'
-import { Notice } from '@/components/notice'
-import { InlineNotice } from '@/components/ui/inline-notice'
+import { Alert } from '@/components/ui/alert'
 import * as AlertDialog from '@/components/ui/alert-dialog'
 import {
   CheckCircle2,
@@ -443,14 +442,15 @@ const StoragePanel = ({ onContinueToAgent }: StoragePanelProps): React.JSX.Eleme
               </div>
             </div>
             {revealError ? (
-              <InlineNotice level="error" role="alert">
-                {revealError}
-              </InlineNotice>
+              <Alert level="error" variant="inline" role="alert" description={revealError} />
             ) : null}
             {environmentCheckError ? (
-              <InlineNotice level="error" role="alert">
-                {environmentCheckError}
-              </InlineNotice>
+              <Alert
+                level="error"
+                variant="inline"
+                role="alert"
+                description={environmentCheckError}
+              />
             ) : null}
             <div className="flex flex-wrap items-center gap-2">
               <Button type="button" variant="outline" onClick={() => void handleRevealAppStorage()}>
@@ -496,11 +496,11 @@ const StoragePanel = ({ onContinueToAgent }: StoragePanelProps): React.JSX.Eleme
       >
         {storageStatus === null ? (
           storageLoadError ? (
-            <Notice
+            <Alert
               level="error"
               role="alert"
               description={t('Could not scan storage usage. Try again.')}
-              primaryButton={{ label: t('Retry'), onClick: retryStorageInfo }}
+              actions={{ primary: { label: t('Retry'), onClick: retryStorageInfo } }}
             />
           ) : (
             <p className="text-sm text-muted-foreground">{t('Loading…')}</p>
@@ -512,11 +512,15 @@ const StoragePanel = ({ onContinueToAgent }: StoragePanelProps): React.JSX.Eleme
               {storageStatus.dataRoot}
             </pre>
             {window.api.platform !== 'win32' && /\s/u.test(storageStatus.dataRoot) ? (
-              <InlineNotice className="mt-2" role="alert">
-                {t(
+              <Alert
+                level="warning"
+                variant="inline"
+                className="mt-2"
+                role="alert"
+                description={t(
                   'The current data location contains spaces. R environments cannot run reliably here. Use Change location to move your data to a path without spaces. You can cancel and keep the current location; your existing data will remain available.'
                 )}
-              </InlineNotice>
+              />
             ) : null}
             <p className="mt-1.5 text-xs text-muted-foreground">
               {info
@@ -586,15 +590,23 @@ const StoragePanel = ({ onContinueToAgent }: StoragePanelProps): React.JSX.Eleme
                   </p>
                 ) : null}
                 {pathError ? (
-                  <InlineNotice level="error" className="mt-2" role="alert">
-                    {pathError}
-                  </InlineNotice>
+                  <Alert
+                    level="error"
+                    variant="inline"
+                    className="mt-2"
+                    role="alert"
+                    description={pathError}
+                  />
                 ) : null}
 
                 {defaultError ? (
-                  <InlineNotice level="error" className="mt-2" role="alert">
-                    {defaultError}
-                  </InlineNotice>
+                  <Alert
+                    level="error"
+                    variant="inline"
+                    className="mt-2"
+                    role="alert"
+                    description={defaultError}
+                  />
                 ) : null}
 
                 {(kind === 'move' || kind === 'adopt' || kind === 'recover') && inspection ? (
@@ -661,15 +673,23 @@ const StoragePanel = ({ onContinueToAgent }: StoragePanelProps): React.JSX.Eleme
                 )}
 
                 {kind === 'invalid' && inspection?.error ? (
-                  <InlineNotice level="error" className="mt-2" role="alert">
-                    {inspection.error}
-                  </InlineNotice>
+                  <Alert
+                    level="error"
+                    variant="inline"
+                    className="mt-2"
+                    role="alert"
+                    description={inspection.error}
+                  />
                 ) : null}
 
                 {adoptError ? (
-                  <InlineNotice level="error" className="mt-2" role="alert">
-                    {adoptError}
-                  </InlineNotice>
+                  <Alert
+                    level="error"
+                    variant="inline"
+                    className="mt-2"
+                    role="alert"
+                    description={adoptError}
+                  />
                 ) : null}
 
                 <div className="mt-3 flex gap-2">
@@ -748,11 +768,11 @@ const StoragePanel = ({ onContinueToAgent }: StoragePanelProps): React.JSX.Eleme
         >
           {info === null ? (
             storageLoadError ? (
-              <Notice
+              <Alert
                 level="error"
                 role="alert"
                 description={t('Could not scan storage usage. Try again.')}
-                primaryButton={{ label: t('Retry'), onClick: retryStorageInfo }}
+                actions={{ primary: { label: t('Retry'), onClick: retryStorageInfo } }}
               />
             ) : (
               <p className="text-sm text-muted-foreground">{t('Scanning…')}</p>
@@ -760,14 +780,22 @@ const StoragePanel = ({ onContinueToAgent }: StoragePanelProps): React.JSX.Eleme
           ) : (
             <>
               {storageLoadError ? (
-                <InlineNotice level="error" className="mb-3" role="alert">
-                  {t('Could not scan storage usage. Try again.')}
-                </InlineNotice>
+                <Alert
+                  level="error"
+                  variant="inline"
+                  className="mb-3"
+                  role="alert"
+                  description={t('Could not scan storage usage. Try again.')}
+                />
               ) : null}
               {workspaceOpenError ? (
-                <InlineNotice level="error" className="mb-3" role="alert">
-                  {workspaceOpenError}
-                </InlineNotice>
+                <Alert
+                  level="error"
+                  variant="inline"
+                  className="mb-3"
+                  role="alert"
+                  description={workspaceOpenError}
+                />
               ) : null}
               <p className="mb-3 text-xs text-muted-foreground">
                 {t(

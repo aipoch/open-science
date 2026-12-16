@@ -3,7 +3,7 @@ import {
   type NetworkEditorLeaveState
 } from './NotebookNetworkAccessEditor'
 export type { NetworkEditorLeaveState } from './NotebookNetworkAccessEditor'
-import { InlineNotice } from '@/components/ui/inline-notice'
+import { Alert } from '@/components/ui/alert'
 import { LoaderCircle } from 'lucide-react'
 import { useEffect, useState } from 'react'
 import { useTranslation } from 'react-i18next'
@@ -13,8 +13,6 @@ import {
   type NotebookNetworkStatusReason
 } from '../../../../shared/notebook-network'
 import { DownloadProgressLine } from '@/components/DownloadProgressLine'
-import { ErrorNotice } from '@/components/error-notice'
-import { Notice } from '@/components/notice'
 import { formatBytes } from '../../../../shared/update'
 import { Button } from '@/components/ui/button'
 
@@ -165,8 +163,8 @@ const NotebookNetworkDomainsForm = ({
               </p>
               {preparing ? (
                 <div className="mt-2" aria-live="polite">
-                  <Notice
-                    inline
+                  <Alert
+                    variant="inline"
                     role="status"
                     icon={LoaderCircle}
                     iconClassName="animate-spin motion-reduce:animate-none"
@@ -226,8 +224,9 @@ const NotebookNetworkDomainsForm = ({
                 </p>
               ) : null}
               {window.api.platform === 'win32' && status.kind === 'error' ? (
-                <ErrorNotice
-                  inline
+                <Alert
+                  level="warning"
+                  variant="inline"
                   className="mt-2"
                   role="alert"
                   title={
@@ -244,8 +243,9 @@ const NotebookNetworkDomainsForm = ({
                 </p>
               ) : null}
               {cancelError ? (
-                <ErrorNotice
-                  inline
+                <Alert
+                  level="warning"
+                  variant="inline"
                   className="mt-2"
                   role="alert"
                   description={t('Could not cancel. Try again.')}
@@ -351,9 +351,14 @@ const NotebookNetworkDomainsForm = ({
       </section>
 
       {status.kind !== 'checking' && status.kind !== 'ready' ? (
-        <InlineNotice level="warning">
-          {t('Protection is not active. These rules apply only to protected execution.')}
-        </InlineNotice>
+        <Alert
+          level="warning"
+          variant="inline"
+          role="note"
+          description={t(
+            'Protection is not active. These rules apply only to protected execution.'
+          )}
+        />
       ) : null}
       <NotebookNetworkAccessEditor onLeaveStateChange={onLeaveStateChange} />
     </div>

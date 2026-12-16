@@ -17,7 +17,7 @@ import {
 } from 'lucide-react'
 
 import { Button } from '@/components/ui/button'
-import { ErrorNotice } from '@/components/error-notice'
+import { Alert } from '@/components/ui/alert'
 import { Input } from '@/components/ui/input'
 import { Switch } from '@/components/ui/switch'
 import { Textarea } from '@/components/ui/textarea'
@@ -1497,7 +1497,8 @@ const WorkspaceElicitationRecovery = ({
       (hasModelConfiguration && unwrapIpcErrorDetail(detail) === NO_ACTIVE_PROVIDER_MESSAGE))
   return (
     <div data-testid="elicitation-recovery" className="rounded-2xl bg-bg-000 p-4 shadow-sm">
-      <ErrorNotice
+      <Alert
+        level="warning"
         title={
           error?.ending
             ? t('Could not end this wait.')
@@ -1510,20 +1511,21 @@ const WorkspaceElicitationRecovery = ({
             ? t('Your response was saved.')
             : undefined
         }
-        primaryButton={{
-          label: t('End this wait'),
-          onClick: () => void respond(false),
-          loading: busy
+        actions={{
+          primary: {
+            label: t('End this wait'),
+            onClick: () => void respond(false),
+            loading: busy
+          },
+          secondary:
+            elicitation.continuationRecovery?.retryable && !retryAttempted
+              ? {
+                  label: t('Retry continuation'),
+                  onClick: () => void respond(true),
+                  disabled: busy
+                }
+              : undefined
         }}
-        secondaryButton={
-          elicitation.continuationRecovery?.retryable && !retryAttempted
-            ? {
-                label: t('Retry continuation'),
-                onClick: () => void respond(true),
-                disabled: busy
-              }
-            : undefined
-        }
       >
         {providerUnavailable ? (
           <p className="text-sm">
@@ -1534,7 +1536,7 @@ const WorkspaceElicitationRecovery = ({
           <summary>{t('Error details')}</summary>
           {detail}
         </details>
-      </ErrorNotice>
+      </Alert>
     </div>
   )
 }

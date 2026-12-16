@@ -1,5 +1,5 @@
 import { useTranslation } from 'react-i18next'
-import { ErrorNotice } from '@/components/error-notice'
+import { Alert } from '@/components/ui/alert'
 
 import { selectFrameworkApiEndpoints, useSettingsStore } from '@/stores/settings-store'
 import { isProviderUsableByFramework } from '../../../../shared/settings-runtime'
@@ -52,9 +52,9 @@ const ModelFrameworkCompatibilityAlert = (): React.JSX.Element | null => {
       )
 
   return (
-    <ErrorNotice
+    <Alert
+      level="warning"
       role="alert"
-      tone="amber"
       title={
         modelUnsupportedByBridge
           ? t('Model not supported over the Codex bridge')

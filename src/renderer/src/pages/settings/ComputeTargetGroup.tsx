@@ -15,7 +15,7 @@ import modalIcon from '@/assets/provider-icons/modal.svg'
 import rayIcon from '@/assets/provider-icons/ray.svg'
 import kubernetesIcon from '@/assets/provider-icons/kubernetes.svg'
 import { DiagnosticDetails } from '@/components/diagnostic-details'
-import { ErrorNotice } from '@/components/error-notice'
+import { Alert } from '@/components/ui/alert'
 import { Button } from '@/components/ui/button'
 import { TooltipProvider } from '@/components/ui/tooltip'
 import {
@@ -278,9 +278,9 @@ export function ComputeTargetGroup<T extends { providerId: string; displayName: 
         />
       )}
       {loadError && (
-        <ErrorNotice role="alert" description={t("Couldn't load hosts.")}>
+        <Alert level="warning" role="alert" description={t("Couldn't load hosts.")}>
           <DiagnosticDetails detail={loadError} />
-        </ErrorNotice>
+        </Alert>
       )}
       {targets.length > 0 ? (
         <TooltipProvider delayDuration={200}>

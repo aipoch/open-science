@@ -2381,10 +2381,8 @@ const ConversationPanel = ({
                           description: t(
                             'Send or clear your current draft before starting a discussion.'
                           ),
-                          dismissButton: {
-                            label: t('Dismiss'),
-                            onClick: () => onSetComposerError(null)
-                          }
+                          dismissLabel: t('Dismiss'),
+                          onDismiss: () => onSetComposerError(null)
                         }
                       : undefined
                   }
@@ -2420,36 +2418,38 @@ const ConversationPanel = ({
                                   : t(
                                       'Changes to this conversation could not be saved. Check free disk space and write access to the data folder, then retry.'
                                     ),
-                          primaryButton:
-                            persistenceSizeLimit && sessionTools.newConversationAfterSizeLimit
-                              ? {
-                                  label: t('New conversation'),
-                                  onClick: sessionTools.newConversationAfterSizeLimit
-                                }
-                              : persistenceIssue &&
-                                  !persistenceChecking &&
-                                  sessionTools.retryPersistence
+                          actions: {
+                            primary:
+                              persistenceSizeLimit && sessionTools.newConversationAfterSizeLimit
                                 ? {
-                                    label: t('Retry'),
-                                    loading: persistenceIssue.retrying,
-                                    onClick: () =>
-                                      sessionTools.retryPersistence?.(persistenceIssue.target)
+                                    label: t('New conversation'),
+                                    onClick: sessionTools.newConversationAfterSizeLimit
                                   }
-                                : undefined,
-                          secondaryButton:
-                            !persistenceChecking && sessionTools.discardPersistence
-                              ? {
-                                  label: t('Discard retained changes…'),
-                                  ariaLabel: t('Discard retained changes for {{title}}', {
-                                    title:
-                                      persistenceIssue?.title ||
-                                      activeSession?.title ||
-                                      persistenceIssue?.sessionId
-                                  }),
-                                  onClick: sessionTools.discardPersistence,
-                                  disabled: persistenceIssue?.retrying
-                                }
-                              : undefined
+                                : persistenceIssue &&
+                                    !persistenceChecking &&
+                                    sessionTools.retryPersistence
+                                  ? {
+                                      label: t('Retry'),
+                                      loading: persistenceIssue.retrying,
+                                      onClick: () =>
+                                        sessionTools.retryPersistence?.(persistenceIssue.target)
+                                    }
+                                  : undefined,
+                            secondary:
+                              !persistenceChecking && sessionTools.discardPersistence
+                                ? {
+                                    label: t('Discard retained changes…'),
+                                    ariaLabel: t('Discard retained changes for {{title}}', {
+                                      title:
+                                        persistenceIssue?.title ||
+                                        activeSession?.title ||
+                                        persistenceIssue?.sessionId
+                                    }),
+                                    onClick: sessionTools.discardPersistence,
+                                    disabled: persistenceIssue?.retrying
+                                  }
+                                : undefined
+                          }
                         }
                       : undefined
                   }

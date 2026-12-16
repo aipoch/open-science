@@ -9,7 +9,7 @@ import {
 } from './citation-graph'
 import { ExternalTextLink } from '@/components/ExternalTextLink'
 import { parseApplicationCommandError } from '../../../../../shared/application-command-contract'
-import { ErrorNotice } from '@/components/error-notice'
+import { Alert } from '@/components/ui/alert'
 import { lookupCachedLiteratureMetadata } from '../literature-metadata-lookup'
 import {
   fullCreatorLabel,
@@ -114,15 +114,18 @@ export function CitationPaperDetails({
             ))}
           </div>
         ) : settled?.reference === reference && settled?.retryable ? (
-          <ErrorNotice
-            inline
+          <Alert
+            level="warning"
+            variant="inline"
             role="alert"
             description={t('The provider is temporarily unavailable. Please try again later.')}
-            primaryButton={{
-              label: t('Retry'),
-              onClick: () => {
-                setSettled(undefined)
-                setAttempt((n) => n + 1)
+            actions={{
+              primary: {
+                label: t('Retry'),
+                onClick: () => {
+                  setSettled(undefined)
+                  setAttempt((n) => n + 1)
+                }
               }
             }}
           />

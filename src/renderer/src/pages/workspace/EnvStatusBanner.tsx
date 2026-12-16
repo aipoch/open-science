@@ -1,4 +1,4 @@
-import { ErrorNotice } from '@/components/error-notice'
+import { Alert } from '@/components/ui/alert'
 import { useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 
@@ -55,9 +55,10 @@ const EnvironmentErrorBanner = ({
     <div
       data-testid="env-status-banner"
       data-bottom-notice
-      className="pointer-events-auto fixed right-3 bottom-3 z-toast w-[min(420px,calc(100vw-24px))] rounded-2xl bg-card text-left shadow-notice"
+      className="pointer-events-auto fixed right-3 bottom-3 z-toast w-[min(420px,calc(100vw-24px))] text-left"
     >
-      <ErrorNotice
+      <Alert
+        level="warning"
         role="alert"
         title={
           statusError
@@ -74,20 +75,9 @@ const EnvironmentErrorBanner = ({
             : t('The Notebook environment needs attention. You can continue using other features.')
         }
         className="[&_pre]:max-h-40 [&_pre]:overflow-y-auto"
-        errorCode={ui.message}
-        diagnosticsLabel={t('Diagnostics')}
-        secondaryButton={
-          !recoveryBlocked && onOpenRuntimes
-            ? { label: t('Open Settings'), onClick: onOpenRuntimes }
-            : undefined
-        }
-        dismissButton={{
-          label: t('Close'),
-          onClick: () => setDismissed(true),
-          testId: 'env-status-banner-dismiss'
-        }}
-        primaryButton={
-          onAction
+        diagnostics={{ mode: 'disclosure', label: t('Diagnostics'), text: ui.message }}
+        actions={{
+          primary: onAction
             ? {
                 label: recoveryBlocked
                   ? onOpenRuntimes
@@ -98,8 +88,15 @@ const EnvironmentErrorBanner = ({
                 loading: retrying,
                 testId: 'env-status-banner-retry'
               }
-            : undefined
-        }
+            : undefined,
+          secondary:
+            !recoveryBlocked && onOpenRuntimes
+              ? { label: t('Open Settings'), onClick: onOpenRuntimes }
+              : undefined
+        }}
+        dismissLabel={t('Close')}
+        onDismiss={() => setDismissed(true)}
+        dismissTestId={'env-status-banner-dismiss'}
       />
     </div>
   )

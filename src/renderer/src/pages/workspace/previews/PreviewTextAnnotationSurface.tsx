@@ -15,7 +15,7 @@ import type {
 } from '../../../../../shared/pdf-annotations'
 
 import type { PdfSelectionTranslation } from './renderers/PdfSelectionTranslation'
-import { ErrorNotice } from '@/components/error-notice'
+import { Alert } from '@/components/ui/alert'
 import type { PreviewFileItem } from '@/stores/preview-workbench-contract'
 import type {
   Annotation,
@@ -1170,21 +1170,24 @@ export const PreviewTextAnnotationSurface = ({
           data-annotation-trigger="true"
         >
           {failedQuickMarks.map((request) => (
-            <ErrorNotice
+            <Alert
+              level="warning"
+              variant="inline"
               key={request.id}
-              inline
               role="alert"
               title={t('Annotation could not be saved. Try again.')}
-              content={
+              description={
                 <p className="line-clamp-2 break-words">
                   {request.target.selector.kind === 'text' ? request.target.selector.exact : ''}
                 </p>
               }
-              primaryButton={{ label: t('Retry'), onClick: () => saveQuickMark(request) }}
-              secondaryButton={{
-                label: t('Dismiss'),
-                onClick: () =>
-                  setFailedQuickMarks((current) => current.filter(({ id }) => id !== request.id))
+              actions={{
+                primary: { label: t('Retry'), onClick: () => saveQuickMark(request) },
+                secondary: {
+                  label: t('Dismiss'),
+                  onClick: () =>
+                    setFailedQuickMarks((current) => current.filter(({ id }) => id !== request.id))
+                }
               }}
             />
           ))}

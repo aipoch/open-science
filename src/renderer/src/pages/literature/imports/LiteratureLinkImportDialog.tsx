@@ -3,7 +3,7 @@ import { useTranslation } from 'react-i18next'
 import { TriangleAlert } from 'lucide-react'
 import { Button } from '@/components/ui/button'
 import { Textarea } from '@/components/ui/textarea'
-import { ErrorNotice } from '@/components/error-notice'
+import { Alert } from '@/components/ui/alert'
 import {
   dialogBodyClassName,
   dialogFooterClassName,
@@ -458,7 +458,7 @@ export function LiteratureLinkImportDialog({
         ) : null}
         {inputError ? (
           <div id={`${id}-error`}>
-            <ErrorNotice inline role="alert" description={inputError} />
+            <Alert level="warning" variant="inline" role="alert" description={inputError} />
           </div>
         ) : null}
       </div>

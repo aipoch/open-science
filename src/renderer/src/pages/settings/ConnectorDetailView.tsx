@@ -1,6 +1,6 @@
 import { ResourceDetailHeader } from '../marketplace/ResourceDetailLayout'
 import { connectorDescription, connectorToolDescription } from './connector-copy'
-import { ErrorNotice } from '@/components/error-notice'
+import { Alert } from '@/components/ui/alert'
 import { ArrowUpRight, ChevronRight } from 'lucide-react'
 import { useEffect, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
@@ -187,10 +187,10 @@ const ConnectorDetailView = ({
       ) : null}
 
       {operationError ? (
-        <ErrorNotice
-          inline
+        <Alert
+          level="warning"
+          variant="inline"
           role="alert"
-          tone="amber"
           className="mt-4"
           description={operationError}
         />
