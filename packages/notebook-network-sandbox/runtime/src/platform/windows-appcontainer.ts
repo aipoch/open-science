@@ -808,7 +808,10 @@ const setWindowsRuntimeAccess = async (
   return result
 }
 
-const createProcessTreeTerminationProof = (proofRoot: string): ProcessTreeTerminationProof => {
+const createProcessTreeTerminationProof = (
+  proofRoot: string,
+  persistentShell: boolean
+): ProcessTreeTerminationProof => {
   const token = randomUUID()
   const path = join(proofRoot, `.open-science-process-tree-terminated-${token}.proof`)
   const requestPath = `${path}.request`
@@ -861,7 +864,8 @@ const createProcessTreeTerminationProof = (proofRoot: string): ProcessTreeTermin
       // The supervisor is the only process allowed to publish started-and-reaped. Ask it to
       // terminate its own Job before falling back to PID/tree teardown. This request is
       // idempotent and token-bound by the launch-specific path.
-      if (!requestSent) {
+      const firstDelivery = !requestSent
+      if (firstDelivery) {
         requestSent = await writeFile(requestPath, token, { encoding: 'utf8' }).then(
           () => true,
           () => false
@@ -873,6 +877,16 @@ const createProcessTreeTerminationProof = (proofRoot: string): ProcessTreeTermin
       for (let attempt = 0; attempt < 80; attempt++) {
         await new Promise((resolve) => setTimeout(resolve, 25))
         if ((await confirmState()) !== 'termination-unknown') return true
+      }
+      // The persistent Shell's outer Job also contains the only process that can publish
+      // proof. Only the first successful write starts the extra five-second Job
+      // drain window (run_suspended_process_in_job). Rechecks get the ordinary window.
+      if (persistentShell && firstDelivery) {
+        const deadline = performance.now() + 5_000
+        do {
+          await new Promise((resolve) => setTimeout(resolve, 100))
+          if ((await confirmState()) !== 'termination-unknown') return true
+        } while (performance.now() < deadline)
       }
       return false
     })().finally(() => {
@@ -934,7 +948,10 @@ const windowsLaunch = (
   })
   const policyInvocation = { ...directInvocation, args: [...policyArguments] }
   const layout = normalizeFilesystemLayout(request.filesystem)
-  const proof = createProcessTreeTerminationProof(request.ownershipRoot)
+  const proof = createProcessTreeTerminationProof(
+    request.ownershipRoot,
+    Boolean(request.windowsShellControlPipe)
+  )
   const specification = Buffer.from(
     JSON.stringify({
       executable: policyInvocation.executable,
@@ -1034,7 +1051,10 @@ const windowsSupervisedLaunch = (
   const direct = windowsStandardLaunch(request)
   const [executable, ...args] = direct.argv
   if (!executable) throw new Error('Windows supervisor received an empty command.')
-  const proof = createProcessTreeTerminationProof(request.ownershipRoot)
+  const proof = createProcessTreeTerminationProof(
+    request.ownershipRoot,
+    Boolean(request.windowsShellControlPipe)
+  )
   const specification = Buffer.from(
     JSON.stringify({
       executable,
