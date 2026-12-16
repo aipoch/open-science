@@ -82,6 +82,7 @@ export type ReviewerSessionRole = typeof REVIEWER_SESSION_ROLE
 
 export type ReviewerSessionRequest = {
   cwd: string
+  signal?: AbortSignal
   mcpServers: McpServer[]
   systemPromptAppend?: string
 }
@@ -91,6 +92,7 @@ export type ReviewerSessionResult = {
   cwd: string
   promptPrefix?: string
   role: ReviewerSessionRole
+  cancelReviewerPrompt?: () => Promise<void>
   initialOutputTruncated?: () => Promise<boolean>
 }
 
@@ -208,9 +210,11 @@ export class ReviewerSessionOwner {
     request: ReviewerSessionRequest,
     capability: ReviewerSessionCreateCapability
   ): Promise<ReviewerSessionResult> {
+    request.signal?.throwIfAborted()
     const { server, socket } = this.validateRequest(request)
     const mcpServerNames = [REVIEWER_MCP_SERVER_NAME]
     const connection = await capability.ensureConnected(request.cwd)
+    request.signal?.throwIfAborted()
     this.dependencies.assertCurrentConnection(connection)
     const { framework, sessionOptions, supportsSessionClose } =
       this.dependencies.currentSessionSetup()
@@ -250,6 +254,7 @@ export class ReviewerSessionOwner {
     }
 
     try {
+      request.signal?.throwIfAborted()
       const session = await connection.agent
         .buildSession({
           cwd: reviewerCwd,
@@ -269,6 +274,7 @@ export class ReviewerSessionOwner {
       let identityActivated = false
 
       try {
+        request.signal?.throwIfAborted()
         const permission = framework.mapPermissionProfile('ask', session.modes)
         if (permission.modeId && permission.modeId !== session.modes?.currentModeId) {
           await connection.agent.request(acp.methods.agent.session.setMode, {
@@ -277,8 +283,10 @@ export class ReviewerSessionOwner {
           })
         }
 
+        request.signal?.throwIfAborted()
         await capability.configureModel?.(connection, session)
         if (framework.id === 'opencode') await applyOpencodeReviewerMode(connection, session)
+        request.signal?.throwIfAborted()
         this.activateIdentity(reservation, {
           session,
           cwd: reviewerCwd,
@@ -293,6 +301,18 @@ export class ReviewerSessionOwner {
           session,
           cwd: reviewerCwd,
           promptPrefix: setup.promptPrefix,
+          ...(framework.id === 'codebuddy'
+            ? {
+                cancelReviewerPrompt: async () => {
+                  if (this.activeById.get(session.sessionId)?.token !== reservation.token)
+                    throw new Error('Reviewer session is no longer active.')
+                  this.dependencies.assertCurrentConnection(connection)
+                  await connection.agent.notify(acp.methods.agent.session.cancel, {
+                    sessionId: session.sessionId
+                  })
+                }
+              }
+            : {}),
           role: REVIEWER_SESSION_ROLE
         }
       } catch (error) {

@@ -358,6 +358,7 @@ export class ReviewerMcpServer {
     executionLogActivityIds: new Set<string>(),
     artifactReads: new Map<string, ReviewerArtifactEvidenceCoverage>()
   }
+  private readonly toolDiscovery = Promise.withResolvers<void>()
   private readonly submissionClosed = Promise.withResolvers<void>()
   private submissionsClosed = false
   private submissionInFlight?: Promise<CallToolResult>
@@ -438,6 +439,10 @@ export class ReviewerMcpServer {
 
   get acceptedChecks(): NewCheck[] | undefined {
     return this.resolvedChecks
+  }
+
+  get toolsListed(): Promise<void> {
+    return this.toolDiscovery.promise
   }
 
   get submissionFeedback(): string | undefined {
@@ -988,6 +993,19 @@ export class ReviewerMcpServer {
       })
       transport.onclose = () => {
         if (transport.sessionId) this.transports.delete(transport.sessionId)
+      }
+      // A JSON-RPC error can also return HTTP 200. Only a sent catalog containing
+      // this review's submission tool can unblock the first prompt.
+      const send = transport.send.bind(transport)
+      transport.send = async (message, options) => {
+        await send(message, options)
+        if (
+          'result' in message &&
+          Array.isArray(message.result.tools) &&
+          message.result.tools.some((tool) => tool.name === REVIEWER_MCP_TOOLS.submitFindings)
+        ) {
+          this.toolDiscovery.resolve()
+        }
       }
       await this.buildMcpServer().connect(transport)
     } else {
