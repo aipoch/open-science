@@ -1313,7 +1313,7 @@ describe('AcpSessionUpdateProjector', () => {
     ])
   })
 
-  it('projects CodeBuddy fullAccess mode onto the Full access profile', () => {
+  it('keeps Ask when CodeBuddy advertises fullAccess without user confirmation', () => {
     const projector = createProjector({
       selectedProfile: 'ask',
       effectiveProfile: 'ask',
@@ -1337,12 +1337,12 @@ describe('AcpSessionUpdateProjector', () => {
         }
       )
     ).toMatchObject([
-      { kind: 'live-profile', sessionId: 'session-1', selectedProfile: 'full' },
+      { kind: 'live-profile', sessionId: 'session-1', selectedProfile: 'ask' },
       {
         kind: 'current-mode',
         sessionId: 'session-1',
-        currentModeId: 'fullAccess',
-        selectedProfile: 'full'
+        currentModeId: 'default',
+        selectedProfile: 'ask'
       }
     ])
   })

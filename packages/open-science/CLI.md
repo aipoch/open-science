@@ -245,10 +245,10 @@ To open a Session directly without printing its private URL, use:
 open-science session open --project <project-id-or-name> --session <session-id> --json
 ```
 
-Core MCP exposes the same action as `open_session({projectId, sessionId})`. Use it when the user
-requests opening the page, including after an unauthenticated Session link displays `Unauthorized`.
-It validates the Session's Project before launching the local browser. The result `launch_requested`
-confirms that the operating system accepted the launch, not that the page finished loading.
+Core MCP exposes the same action as `open_session({projectId, sessionId})`. It validates the
+Session's Project before launching the system browser. The result `launch_requested` confirms that
+the operating system accepted the launch. For a built-in browser, follow
+[Open in a built-in browser](#open-in-a-built-in-browser).
 `get_session_url` remains a token-free lookup for browsers with an existing local login cookie.
 
 Use `--port <port>` to override `OPEN_SCIENCE_WEB_PORT`, or the default port of `44100` when neither is set. `start` discovers the matching npm platform package, the standalone
@@ -383,14 +383,16 @@ or validation failure. While the terminal command is still awaiting user action,
 remains pending. A failed or cancelled handoff needs a fresh user decision and a new command.
 
 `configure_provider` also offers the Kilo Gateway free route where supported. Use the installed
-CLI or MCP capabilities for requested setup. Call `open_setup` only when the user explicitly asks
-to open Web or the chosen Provider's sign-in flow requires a browser handoff. The tool opens the
-same profile without returning its private URL. The user completes sign-in and consent.
+CLI or MCP capabilities for requested setup. If the chosen Provider's sign-in flow requires a
+browser handoff, use `open_setup` with the `handoffId` from the flow when supplied. The user
+completes sign-in and consent in the system browser. For ordinary settings navigation, see
+[Open in a built-in browser](#open-in-a-built-in-browser).
 
 Before submitting research that needs Python or R, use `get_setup_status` with that `language`.
 A setup check installs nothing. If the requested environment is missing, `next` offers
 `prepare_notebook_environment` for that language. The manual location is Settings → Runtimes.
-On an explicit request to open that page, call `open_setup` with `{"section":"notebook"}`.
+If the user requests the page, use `{"section":"notebook"}` with the appropriate
+[browser-opening tool](#open-in-a-built-in-browser).
 Generate and retain a unique `operationId` (for example a UUID) before using
 `prepare_notebook_environment` with `language` and `operationId`. The tool observes for 1,000 ms by
 default; set `timeoutMs` to `0` to return immediately, or up to `30000` to wait longer. After a timeout
@@ -1583,6 +1585,41 @@ On a running instance, `get_service_status` reports the verified `lifetime` when
 `stopping` indicates shutdown in progress. A `lifetime` of `"unknown"` leaves those facts
 unconfirmed. Check active work separately before relaying a stop request.
 
+### Open in a built-in browser
+
+In Codex Desktop, a request to start Open-Science opens its built-in browser when `open_in_codex`
+is available to the current chat. Honor an explicit browser choice. For a service-only request,
+start the service and leave the browser closed.
+
+For an interactive startup or a request to open Open-Science, check whether the current host
+provides a native browser opener that can reach the local service. Check Core's `get_service_status`
+for the intended Profile. If stopped, call `start_service` only when the user authorizes startup.
+It starts the backend without opening a browser. Verify that the service is running before
+requesting a browser link.
+
+Call Core MCP's `open_in_builtin_browser` with one of these destinations:
+
+| Destination         | Arguments                                 |
+| ------------------- | ----------------------------------------- |
+| Home page           | `{}`                                      |
+| Settings > Model    | `{"section":"model"}`                     |
+| Settings > Runtimes | `{"section":"notebook"}`                  |
+| Project Session     | `{"projectId":"<id>","sessionId":"<id>"}` |
+
+The tool returns `{status: "host_open_required", url, expiresAt}`. Pass `url` directly to the host
+opener without printing or prefetching it. In Codex, call
+`open_in_codex({ placement: "right", target: { type: "browser", url } })`.
+The MCP result means the short-lived, single-use link is ready. Confirm actual navigation using
+the host's browser state when available. A `queued` receipt alone means the open is pending.
+Request a fresh link only if the queued link expires and the host is ready to open it.
+
+Use `open_setup` for the home page or settings and `open_session` for a Session when the user asks
+for the system browser. Use the same fallback for an ordinary request when the host lacks a
+built-in opener. Keep a Provider sign-in with a `handoffId` on the existing `open_setup` flow.
+If the built-in browser was explicitly requested and is unavailable, report that outcome.
+If a built-in opening attempt fails, report the failure before offering a separate system-browser
+action for an ordinary request.
+
 ### Discover capabilities
 
 Use MCP `list_capabilities` (optional `group` and `checkService`) and `describe_capability` (`name`),
@@ -1637,7 +1674,8 @@ The returned data is limited to what Notebook retained and the call never starts
 | `cancel_model_connection_handoff`       | Cancel a pending model connection handoff                                  |
 | `save_api_provider`                     | Validate and save an API Provider connection                               |
 | `activate_provider`                     | Select a saved API Provider and model                                      |
-| `configure_provider`, `open_setup`      | Set up the keyless provider or open same-profile Web                       |
+| `configure_provider`, `open_setup`      | Set up a keyless Provider or open Web in the system browser                |
+| `open_in_builtin_browser`               | Prepare a single-use link for the host's built-in browser                  |
 | `list_compute_hosts`                    | List paged non-secret SSH Compute Host profiles and probes                 |
 | `save_compute_host`                     | Create or update a host from an SSH alias and overrides                    |
 | `set_compute_host_password`             | Create a hidden local password handoff without a password field            |
@@ -1667,7 +1705,7 @@ The returned data is limited to what Notebook retained and the call never starts
 | `read_project_file`                     | Read a bounded range of one exact file Version                             |
 | `upload_project_file`                   | Upload a selected local file into a writable Project Session               |
 | `get_project_file_upload`               | Query the durable receipt of an upload by its original request ID          |
-| `open_session`                          | Open a validated Session in the authenticated local browser                |
+| `open_session`                          | Open a validated Session in the system browser                             |
 | `list_session_branches`                 | List Frame and Message Branch selections for a Session                     |
 | `list_session_history`                  | Read a bounded page of one Message Branch history                          |
 | `list_notebook_runs`                    | List bounded Notebook Run metadata for one branch                          |

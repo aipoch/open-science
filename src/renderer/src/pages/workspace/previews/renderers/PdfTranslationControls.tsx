@@ -1,5 +1,5 @@
 /* Hallmark · component: translation controls · theme: existing Open-Science tokens */
-import { ErrorNotice } from '@/components/error-notice'
+import { Alert } from '@/components/ui/alert'
 import { DiagnosticDetails } from '@/components/diagnostic-details'
 import { Button } from '@/components/ui/button'
 import * as Dialog from '@/components/ui/dialog'
@@ -1143,85 +1143,89 @@ export function PdfTranslationControls({
               <p>{t('No eligible paragraphs were found in the prepared text.')}</p>
             ) : null}
             {state.status === 'error' ? (
-              <ErrorNotice
-                inline
+              <Alert
+                level={providerFailure ? 'info' : 'warning'}
+                variant="inline"
                 role={providerFailure ? 'status' : 'alert'}
-                tone={providerFailure ? 'teal' : 'amber'}
                 title={providerFailure ? undefined : t('Could not finish translation')}
-                content={
-                  <DiagnosticDetails
-                    copyable
-                    detail={
-                      state.errorDetails?.trim() ||
-                      (providerFailure?.status
-                        ? `HTTP ${providerFailure.status}`
-                        : state.failure && `pdf-translation:${state.failure}`)
-                    }
-                  />
-                }
                 description={
-                  providerDescription ??
-                  (state.failure === 'model-changed'
-                    ? target?.id === 'local'
-                      ? t('Start a new translation to change the model.')
-                      : t(
-                          'The main model changed. Restore the previous model in Settings, or start a new translation.'
-                        )
-                    : state.failure === 'document-busy'
-                      ? t(
-                          'This PDF is already being translated in another reader. Stop that translation before continuing here.'
-                        )
-                      : state.failure === 'checkpoint-failed'
-                        ? t(
-                            'Could not save translation progress. Reopen the PDF to load the latest saved result before continuing.'
-                          )
-                        : state.failure === 'unsupported-language'
-                          ? t(
-                              'This target language is not supported for translated PDFs. Choose a supported language.'
-                            )
-                          : state.failure === 'unsupported-model'
-                            ? target?.id === 'local'
+                  <>
+                    <div>
+                      {providerDescription ??
+                        (state.failure === 'model-changed'
+                          ? target?.id === 'local'
+                            ? t('Start a new translation to change the model.')
+                            : t(
+                                'The main model changed. Restore the previous model in Settings, or start a new translation.'
+                              )
+                          : state.failure === 'document-busy'
+                            ? t(
+                                'This PDF is already being translated in another reader. Stop that translation before continuing here.'
+                              )
+                            : state.failure === 'checkpoint-failed'
                               ? t(
-                                  'Check the local model installation in Translation settings, then retry.'
+                                  'Could not save translation progress. Reopen the PDF to load the latest saved result before continuing.'
                                 )
-                              : t(
-                                  'This model connection does not support translation without tools. Choose a supported main model in Settings.'
-                                )
-                            : state.failure === 'timeout'
-                              ? t(
-                                  'The model took too long to respond. Completed paragraphs are kept; retry the remaining text.'
-                                )
-                              : state.failure === 'incomplete-output'
+                              : state.failure === 'unsupported-language'
                                 ? t(
-                                    'The model returned an incomplete paragraph. It was not accepted. Retry to continue.'
+                                    'This target language is not supported for translated PDFs. Choose a supported language.'
                                   )
-                                : target?.id === 'local'
-                                  ? t(
-                                      'Check the local model installation in Translation settings, then retry.'
-                                    )
-                                  : t(
-                                      'Completed paragraphs are kept. Check the model connection in Settings, then retry.'
-                                    ))
+                                : state.failure === 'unsupported-model'
+                                  ? target?.id === 'local'
+                                    ? t(
+                                        'Check the local model installation in Translation settings, then retry.'
+                                      )
+                                    : t(
+                                        'This model connection does not support translation without tools. Choose a supported main model in Settings.'
+                                      )
+                                  : state.failure === 'timeout'
+                                    ? t(
+                                        'The model took too long to respond. Completed paragraphs are kept; retry the remaining text.'
+                                      )
+                                    : state.failure === 'incomplete-output'
+                                      ? t(
+                                          'The model returned an incomplete paragraph. It was not accepted. Retry to continue.'
+                                        )
+                                      : target?.id === 'local'
+                                        ? t(
+                                            'Check the local model installation in Translation settings, then retry.'
+                                          )
+                                        : t(
+                                            'Completed paragraphs are kept. Check the model connection in Settings, then retry.'
+                                          ))}
+                    </div>
+                    {
+                      <DiagnosticDetails
+                        copyable
+                        detail={
+                          state.errorDetails?.trim() ||
+                          (providerFailure?.status
+                            ? `HTTP ${providerFailure.status}`
+                            : state.failure && `pdf-translation:${state.failure}`)
+                        }
+                      />
+                    }
+                  </>
                 }
-                primaryButton={
-                  target?.id !== 'local' &&
-                  (providerFailure
-                    ? ['authentication', 'permission', 'request', 'http'].includes(
-                        providerFailure.kind
-                      )
-                    : !state.failure ||
-                      ['model-changed', 'unsupported-model', 'unknown'].includes(state.failure))
-                    ? { label: t('Model settings'), onClick: openModelSettings }
-                    : undefined
-                }
-                secondaryButton={
-                  state.failedUnitId && onSkip
-                    ? {
-                        label: t('Skip and continue'),
-                        onClick: () => onSkip(state.failedUnitId!)
-                      }
-                    : undefined
-                }
+                actions={{
+                  primary:
+                    target?.id !== 'local' &&
+                    (providerFailure
+                      ? ['authentication', 'permission', 'request', 'http'].includes(
+                          providerFailure.kind
+                        )
+                      : !state.failure ||
+                        ['model-changed', 'unsupported-model', 'unknown'].includes(state.failure))
+                      ? { label: t('Model settings'), onClick: openModelSettings }
+                      : undefined,
+                  secondary:
+                    state.failedUnitId && onSkip
+                      ? {
+                          label: t('Skip and continue'),
+                          onClick: () => onSkip(state.failedUnitId!)
+                        }
+                      : undefined
+                }}
               />
             ) : null}
             <div className="flex flex-wrap gap-2">

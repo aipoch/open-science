@@ -58,7 +58,9 @@ const openSettings = (panel: 'model' | 'runtimes'): void =>
 // presentation and event-binding modules need.
 const useApplicationStartup = (): ApplicationStartupProjection => {
   const sessions = useSessionPersistence(rollbackRecoveredWorkspacePrompt)
-  const quitPersistence = useQuitPersistenceFlush()
+  const quitPersistence = useQuitPersistenceFlush(
+    sessions.writeIssues.some((issue) => Boolean(issue.terminalScopes?.length))
+  )
   useDeepLinkNavigation(
     { isHydrated: sessions.isHydrated, isReady: sessions.isReady },
     openSettings

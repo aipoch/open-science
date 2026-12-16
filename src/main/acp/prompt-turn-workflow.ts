@@ -102,6 +102,15 @@ type AcpPromptRequestState = {
   releaseReloadStartup?: AcpReloadStartupRelease
 }
 
+type AcpReloadResumeRequest = {
+  sessionId: string
+  providerSessionId?: string
+  cwd: string
+  projectId: string
+  permissionProfile: PermissionProfileId
+  memoryEnabled?: boolean
+}
+
 type AcpPromptTurnPlanContext = Readonly<{
   active?: ActivePlanProjection
   protectedPending?: ActivePlanProjection
@@ -296,15 +305,12 @@ type AcpPromptTurnWorkflowOptions = Readonly<{
     projectId: string,
     destination: string | undefined
   ) => Promise<void>
-  disconnectForReload: () => Promise<unknown>
+  disconnectForReload: (
+    signal: AbortSignal,
+    beforeDisconnect: () => AcpReloadResumeRequest
+  ) => Promise<AcpReloadResumeRequest>
   resumeAfterReload: (
-    input: {
-      sessionId: string
-      providerSessionId?: string
-      cwd: string
-      projectId: string
-      permissionProfile: PermissionProfileId
-    },
+    input: AcpReloadResumeRequest,
     retainStartup: (release: AcpReloadStartupRelease) => void
   ) => Promise<{ contextReset?: boolean }>
   recordAdmittedPrompt: (request: AcpPromptRequest) => void
@@ -510,36 +516,38 @@ class AcpPromptTurnWorkflow {
       }
     }
 
+    let reloadStarted = false
     try {
       if (skill.reloadDecision.kind === 'reload') {
         this.assertSessionIdle(request.sessionId)
         if (cancellation.cancelled) {
-          skill.close('reload-restored')
+          skill.close('cancelled', { reload: false })
           this.options.interactions.release(reservation)
           return { stopReason: 'cancelled' }
         }
-        const entry = this.options.registry.lookup(request.sessionId)
-        const snapshot = entry?.aggregate.snapshot()
-        // App identity survives replacement; a Skill reconnect must resume the current provider,
-        // not the original provider whose ID happened to seed the App Session.
-        const providerSessionId =
-          entry?.attachment?.providerSessionId ?? snapshot?.providerSessionId
-        const projectId = this.options.resolveProjectId(request.sessionId)
-        await this.options.disconnectForReload()
-        const resumed = await this.options.resumeAfterReload(
-          {
+        const resumeRequest = await this.options.disconnectForReload(reservation.signal, () => {
+          this.assertSessionIdle(request.sessionId)
+          const entry = this.options.registry.lookup(request.sessionId)
+          const snapshot = entry?.aggregate.snapshot()
+          // App identity survives replacement. Resume its current provider Session.
+          const providerSessionId =
+            entry?.attachment?.providerSessionId ?? snapshot?.providerSessionId
+          const resumeRequest: AcpReloadResumeRequest = {
             sessionId: request.sessionId,
             ...(providerSessionId ? { providerSessionId } : {}),
             cwd: snapshot?.cwd ?? this.options.currentCwd(),
-            projectId,
+            projectId: this.options.resolveProjectId(request.sessionId),
             permissionProfile:
               snapshot?.permissionProfile?.selectedProfile ?? DEFAULT_PERMISSION_PROFILE,
             ...(request.memoryEnabled !== undefined ? { memoryEnabled: request.memoryEnabled } : {})
-          },
-          (release) => {
-            cancellation.releaseReloadStartup = release
           }
-        )
+          skill.beginReload()
+          reloadStarted = true
+          return resumeRequest
+        })
+        const resumed = await this.options.resumeAfterReload(resumeRequest, (release) => {
+          cancellation.releaseReloadStartup = release
+        })
         if (cancellation.cancelled) {
           skill.close('reload-restored')
           this.options.interactions.release(reservation)
@@ -573,8 +581,16 @@ class AcpPromptTurnWorkflow {
         reservation.signal.throwIfAborted()
       }
     } catch (error) {
-      skill.close(rejectedSkillOutcome)
+      const failedBeforeReload = skill.reloadDecision.kind === 'reload' && !reloadStarted
+      if (failedBeforeReload) {
+        if (reservation.signal.aborted)
+          await this.options.interactions.cancellationCheckpoint(reservation)
+        skill.close(cancellation.cancelled ? 'cancelled' : 'failed', { reload: false })
+      } else {
+        skill.close(rejectedSkillOutcome)
+      }
       this.options.interactions.release(reservation)
+      if (failedBeforeReload && cancellation.cancelled) return { stopReason: 'cancelled' }
       throw error
     }
 

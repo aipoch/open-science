@@ -1,5 +1,5 @@
 import { openPackageAttachment } from '@/lib/package-attachments/package-attachment-actions'
-import { PACKAGE_NOTE_FILENAME } from '../../../shared/package-attachment'
+import { getPackageIntroduction } from '../../../shared/package-attachment'
 import { PackageWebOmissions } from './PackageWebOmissions'
 import { importSessionPackage } from '@/lib/session-package-import'
 import {
@@ -38,8 +38,7 @@ import {
   SelectTrigger,
   SelectValue
 } from '@/components/ui/select'
-import { ErrorNotice } from '@/components/error-notice'
-import { noticeToneClassNames } from '@/components/ui/notice-chrome'
+import { Alert } from '@/components/ui/alert'
 import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from '@/components/ui/tooltip'
 import {
   dialogBodyClassName,
@@ -81,7 +80,9 @@ import { flushSessionPersistence } from '@/lib/session-persistence/session-persi
 
 const packageErrorText = (error: string | undefined, t: TFunction): string | undefined =>
   error === 'Required Web execution evidence cannot be shared under the current data policy.'
-    ? t('Required Web execution evidence cannot be shared under the current data policy.')
+    ? t(
+        'Could not create the session package. Export diagnostics from the session menu for troubleshooting.'
+      )
     : error
 
 const openPackageSession = (operation: PackageOperationSnapshot): boolean => {
@@ -97,7 +98,7 @@ const openPackageSession = (operation: PackageOperationSnapshot): boolean => {
       ?.list({ projectId })
       .then((groups) => {
         const group = groups.find((g) => g.index.sessionId === sessionId)
-        const note = group?.index.files.find((f) => f.name === PACKAGE_NOTE_FILENAME)
+        const note = getPackageIntroduction(group?.index)
         if (
           group &&
           note &&
@@ -407,20 +408,20 @@ const BrowserTransferRow = ({
         ) : null}
       </div>
       {transfer.state === 'failed' ? (
-        <ErrorNotice
-          inline
+        <Alert
+          level="error"
+          variant="inline"
           role="alert"
-          tone="red"
           description={t(
             'Unable to prepare browser import. Resolve the startup error and try again.'
           )}
         />
       ) : null}
       {transfer.cleanupPending ? (
-        <ErrorNotice
-          inline
+        <Alert
+          level="warning"
+          variant="inline"
           role="alert"
-          tone="amber"
           description={t(
             'Some temporary files could not be removed. Retry cleanup without repeating the transfer.'
           )}
@@ -1095,11 +1096,11 @@ export const SessionPackageOperation = ({
     <>
       {operation.importQueueFull ? (
         <div className="flex items-start gap-3">
-          <ErrorNotice
-            inline
+          <Alert
+            level="warning"
+            variant="inline"
             className="min-w-0 flex-1"
             role="alert"
-            tone="amber"
             description={t('Waiting list is full. Open remaining packages later.')}
           />
           <Button
@@ -1130,10 +1131,10 @@ export const SessionPackageOperation = ({
             />
           ))}
           {operation.browserReceiptOnly && error ? (
-            <ErrorNotice
-              inline
+            <Alert
+              level="warning"
+              variant="inline"
               role="alert"
-              tone="amber"
               description={packageErrorText(error, t)}
             />
           ) : null}
@@ -1142,18 +1143,20 @@ export const SessionPackageOperation = ({
       {operation.browserReceiptOnly &&
       sourceOperation?.cleanupPending &&
       !packageOperationActive(sourceOperation) ? (
-        <ErrorNotice
-          inline
+        <Alert
+          level="warning"
+          variant="inline"
           role="status"
-          tone="amber"
           title={sourceOperation.importFilename}
           description={t(
             'Some temporary files could not be removed. Retry cleanup without repeating the transfer.'
           )}
-          primaryButton={{
-            label: t('Retry cleanup'),
-            onClick: () =>
-              void respond({ action: 'retry-cleanup', operationId: sourceOperation.id })
+          actions={{
+            primary: {
+              label: t('Retry cleanup'),
+              onClick: () =>
+                void respond({ action: 'retry-cleanup', operationId: sourceOperation.id })
+            }
           }}
         />
       ) : null}
@@ -1291,12 +1294,12 @@ export const SessionPackageOperation = ({
                       inert={!showAttachmentSizeWarning}
                       aria-hidden={!showAttachmentSizeWarning || undefined}
                     >
-                      <ErrorNotice
-                        inline
+                      <Alert
+                        level="warning"
+                        variant="card"
                         role="alert"
-                        tone="amber"
-                        className="mt-2 rounded-md bg-status-warning-surface px-3 py-1.5 dark:bg-status-warning-dark-surface [&>div]:items-center"
-                        content={
+                        className="mt-2"
+                        description={
                           <p className="text-status-warning-foreground dark:text-status-warning-dark-foreground">
                             {t(
                               'Attachments total {{size}}. Large packages may be harder to share.',
@@ -1304,12 +1307,10 @@ export const SessionPackageOperation = ({
                             )}
                           </p>
                         }
-                        dismissButton={{
-                          label: t('Dismiss attachment size warning'),
-                          onClick: () => {
-                            titleRef.current?.focus({ preventScroll: true })
-                            setAttachmentWarningDismissedFor(operation.id)
-                          }
+                        dismissLabel={t('Dismiss attachment size warning')}
+                        onDismiss={() => {
+                          titleRef.current?.focus({ preventScroll: true })
+                          setAttachmentWarningDismissedFor(operation.id)
                         }}
                       />
                     </div>
@@ -1425,14 +1426,14 @@ export const SessionPackageOperation = ({
                         {transferSettings}
                         {error || operation.error ? (
                           <div className="flex flex-wrap items-start gap-x-3 gap-y-2">
-                            <ErrorNotice
-                              inline
+                            <Alert
+                              level="warning"
+                              variant="inline"
                               className="min-w-0 flex-1 basis-64"
                               role="alert"
-                              tone="amber"
                               description={packageErrorText(error ?? operation.error, t)}
                             />
-                            {operation.state === 'failed' && !operation.exportBlocked ? (
+                            {operation.state === 'failed' && operation.kind !== 'export' ? (
                               <details className="min-w-0 pt-0.5 text-xs text-muted-foreground open:basis-full">
                                 <summary className="w-fit cursor-pointer rounded-sm hover:text-foreground focus-visible:outline-2 focus-visible:outline-ring">
                                   {t('Details')}
@@ -1453,8 +1454,17 @@ export const SessionPackageOperation = ({
                             <summary className="w-fit cursor-pointer rounded-sm text-muted-foreground hover:text-foreground focus-visible:outline-2 focus-visible:outline-ring">
                               {t('Sensitive-content evidence')}
                             </summary>
-                            <pre className="mt-3 whitespace-pre-wrap break-all rounded-md bg-muted/50 p-3 text-xs leading-5 text-muted-foreground">
-                              {JSON.stringify(operation.sensitiveContent, null, 2)}
+                            <pre className="mt-3 whitespace-pre-wrap rounded-md bg-muted/50 p-3 text-xs leading-5 text-muted-foreground [overflow-wrap:anywhere]">
+                              {operation.sensitiveContent
+                                .map(({ location, context }) => {
+                                  const source = location.startsWith('session.json')
+                                    ? t('Conversation')
+                                    : location.startsWith('records.json')
+                                      ? t('Package contents')
+                                      : location
+                                  return [source, context].join('\n')
+                                })
+                                .join('\n\n')}
                             </pre>
                           </details>
                         ) : null}
@@ -1500,10 +1510,10 @@ export const SessionPackageOperation = ({
                           </div>
                         ) : null}
                         {operation.cleanupPending && !active ? (
-                          <ErrorNotice
-                            inline
+                          <Alert
+                            level="warning"
+                            variant="inline"
                             role="status"
-                            tone="amber"
                             description={t(
                               'Some temporary files could not be removed. Retry cleanup without repeating the transfer.'
                             )}
@@ -1550,11 +1560,11 @@ export const SessionPackageOperation = ({
                     <>
                       {notices}
                       {error || operation.error ? (
-                        <ErrorNotice
-                          inline
-                          role="alert"
+                        <Alert
                           level="warning"
-                          className={cn('rounded-md px-3 py-2.5', noticeToneClassNames.warning)}
+                          variant="card"
+                          role="alert"
+
                           description={packageErrorText(error ?? operation.error, t)}
                         />
                       ) : null}

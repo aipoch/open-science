@@ -4,7 +4,8 @@ import { useTranslation } from 'react-i18next'
 import { Button } from '@/components/ui/button'
 import { Textarea } from '@/components/ui/textarea'
 import { Popover, PopoverPanel, PopoverTrigger } from '@/components/ui/popover'
-import { useBookmarks } from './bookmark-context'
+import { Alert } from '@/components/ui/alert'
+import { bookmarkNoteError, useBookmarks } from './bookmark-context'
 
 export const BookmarkMarker = ({
   id,
@@ -18,20 +19,21 @@ export const BookmarkMarker = ({
   note: string
 }): React.JSX.Element => {
   const { t } = useTranslation()
-  const { available, updateNote, remove } = useBookmarks()
+  const { available, updateNote, remove, retryLoad } = useBookmarks()
   const [open, setOpen] = useState(false)
+  const [expectedNote, setExpectedNote] = useState(note)
   const [draft, setDraft] = useState(note)
   const [saving, setSaving] = useState(false)
-  const [error, setError] = useState(false)
-  const [deleting, setDeleting] = useState(false)
+  const [error, setError] = useState<string>()
   return (
     <Popover
       open={open}
       onOpenChange={(next) => {
         setOpen(next)
         if (next) {
+          setExpectedNote(note)
           setDraft(note)
-          setError(false)
+          setError(undefined)
         }
       }}
     >
@@ -64,11 +66,10 @@ export const BookmarkMarker = ({
               disabled={!available || saving}
               onClick={() => {
                 setSaving(true)
-                setDeleting(true)
-                setError(false)
+                setError(undefined)
                 void remove(id)
                   .then(() => setOpen(false))
-                  .catch(() => setError(true))
+                  .catch(() => setError(t('Bookmark could not be deleted. Try again.')))
                   .finally(() => setSaving(false))
               }}
             >
@@ -82,11 +83,22 @@ export const BookmarkMarker = ({
               disabled={!available || saving}
               onClick={() => {
                 setSaving(true)
-                setDeleting(false)
-                setError(false)
-                void updateNote(id, draft.trim())
+                setError(undefined)
+                void updateNote(id, draft.trim(), expectedNote)
                   .then(() => setOpen(false))
-                  .catch(() => setError(true))
+                  .catch((error: unknown) => {
+                    const reason = bookmarkNoteError(error)
+                    if (reason === 'edit-conflict') {
+                      retryLoad()
+                      setError(
+                        t('This note changed elsewhere. Copy your edits before reopening it.')
+                      )
+                    } else if (reason === 'bookmark-not-found') {
+                      setError(t('This bookmark was deleted.'))
+                    } else {
+                      setError(t('Bookmark note could not be saved. Try again.'))
+                    }
+                  })
                   .finally(() => setSaving(false))
               }}
             >
@@ -109,13 +121,7 @@ export const BookmarkMarker = ({
           disabled={!available || saving}
           onChange={(event) => setDraft(event.target.value)}
         />
-        {error ? (
-          <p role="alert" className="text-xs text-destructive">
-            {deleting
-              ? t('Bookmark could not be deleted. Try again.')
-              : t('Bookmark note could not be saved. Try again.')}
-          </p>
-        ) : null}
+        {error ? <Alert variant="inline" level="warning" role="alert" description={error} /> : null}
       </PopoverPanel>
     </Popover>
   )

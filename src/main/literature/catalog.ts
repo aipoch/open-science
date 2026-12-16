@@ -1650,7 +1650,10 @@ class LiteratureCatalog {
     )
   }
 
-  async applyMetadata(input: ApplyLiteratureMetadataInput): Promise<LiteratureItemView> {
+  async applyMetadata(
+    input: ApplyLiteratureMetadataInput,
+    onUpdated?: (transaction: Prisma.TransactionClient) => Promise<void>
+  ): Promise<LiteratureItemView> {
     await this.updateItem(
       {
         kind: 'update-item',
@@ -1659,7 +1662,8 @@ class LiteratureCatalog {
         item: input.item
       },
       input.sources ?? [input.source],
-      input.operationId
+      input.operationId,
+      onUpdated
     )
     const updated = await this.get(input.itemId)
     if (!updated) throw new Error('Literature Item is unavailable.')
@@ -2025,18 +2029,49 @@ class LiteratureCatalog {
     inputs: readonly LiteratureItemInput[],
     collectionId?: string,
     duplicatePolicy: LiteratureDuplicatePolicy = 'reuse',
-    onTrashedMatch?: 'reject'
+    onTrashedMatch?: 'reject',
+    onImported?: (
+      transaction: Prisma.TransactionClient,
+      result: LiteratureRecordImportReceipt
+    ) => Promise<void>
   ): Promise<LiteratureRecordImportReceipt> {
     const client = await this.getClient()
     return this.commit(
       client,
-      (tx) => this.domain(tx).importItems(inputs, collectionId, duplicatePolicy, onTrashedMatch),
+      async (tx) => {
+        const result = await this.domain(tx).importItems(
+          inputs,
+          collectionId,
+          duplicatePolicy,
+          onTrashedMatch
+        )
+        await onImported?.(tx, result)
+        return result
+      },
       (result) => ({
         itemIds: result.itemIds,
         collectionIds: collectionId ? [collectionId] : undefined
       }),
       { timeout: 60_000 }
     ).finally(() => duplicateGroups.delete(client))
+  }
+
+  async importLinkedItem(
+    item: LiteratureItemInput,
+    sources: readonly LiteratureSourceInput[],
+    onLinked: (transaction: Prisma.TransactionClient, itemId: string) => Promise<void>
+  ): Promise<LiteratureRecordImportReceipt> {
+    return this.importItems(
+      [item],
+      undefined,
+      'separate',
+      undefined,
+      async (transaction, { itemIds }) => {
+        const [itemId] = itemIds
+        for (const source of sources) await this.attachSource(transaction, { itemId, source })
+        await onLinked(transaction, itemId)
+      }
+    )
   }
 
   // Read-only identity analysis uses the same resolver as the committing transaction.
@@ -2344,12 +2379,21 @@ class LiteratureCatalog {
   private async updateItem(
     command: Extract<LiteratureCatalogCommand, { kind: 'update-item' }>,
     sources: readonly LiteratureSourceInput[] = [],
-    operationId?: string
+    operationId?: string,
+    onUpdated?: (transaction: Prisma.TransactionClient) => Promise<void>
   ): Promise<LiteratureCatalogReceipt> {
     const client = await this.getClient()
-    return this.commit(client, (tx) => this.domain(tx).updateItem(command, sources, operationId), {
-      itemIds: [normalizeSpace(command.itemId)]
-    }).finally(() => duplicateGroups.delete(client))
+    return this.commit(
+      client,
+      async (tx) => {
+        const result = await this.domain(tx).updateItem(command, sources, operationId)
+        await onUpdated?.(tx)
+        return result
+      },
+      {
+        itemIds: [normalizeSpace(command.itemId)]
+      }
+    ).finally(() => duplicateGroups.delete(client))
   }
 
   private async stageCandidate(

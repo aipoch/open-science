@@ -11,6 +11,7 @@ import type {
   ResearchVideoPresentationStatus
 } from '../../../shared/research-video-presentation'
 import { ResearchVideoButton } from './research-video-button'
+import { RESEARCH_FILM_ENGLISH_NARRATION_REQUIRED } from '@aipoch/research-film/contracts'
 import {
   RESEARCH_FILM_BUSY_MESSAGE,
   RESEARCH_FILM_MODEL_TIMEOUT_MESSAGE,
@@ -260,6 +261,10 @@ it.each([
   [
     'Film is still waiting for the disk. Try again after the disk responds.',
     'Waiting for storage. Try again after it responds.'
+  ],
+  [
+    RESEARCH_FILM_ENGLISH_NARRATION_REQUIRED,
+    'Research films require English captions and narration for the audio track. Add an English translation for the Chinese caption and try again.'
   ]
 ])('explains %s without losing diagnostic details', async (error, summary) => {
   status = { error, progress: { phase: 'failed', startedAt: Date.now() } }
@@ -839,8 +844,8 @@ it('blocks known failures before narration download and rechecks when the entry 
   await click('Generate research film')
   expect(api.researchVideo.status).toHaveBeenCalledWith({ ...request, checkReadiness: true })
   expect(document.body.textContent).toContain('Runtime unavailable')
-  expect(document.querySelector('[data-notice-level="warning"]')).not.toBeNull()
-  expect(document.querySelector('[data-notice-level="info"]')).toBeNull()
+  expect(document.querySelector('[data-alert-level="warning"]')).not.toBeNull()
+  expect(document.querySelector('[data-alert-level="info"]')).toBeNull()
   expect(document.body.textContent).not.toContain('Install and generate')
   expect(api.localModels.install).not.toHaveBeenCalled()
   expect(api.researchVideo.start).not.toHaveBeenCalled()
@@ -861,7 +866,7 @@ it('opens model settings from the missing-model warning without starting a film'
   })
   status = { preflightError: 'Select a model in Settings before generating a research film.' }
   await click('生成研究短片')
-  expect(document.querySelector('[data-notice-level="warning"]')?.textContent).toBe(
+  expect(document.querySelector('[data-alert-level="warning"]')?.textContent).toBe(
     '生成研究短片前，请在设置中选择模型。'
   )
   await click('选择模型')

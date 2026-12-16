@@ -155,6 +155,36 @@ describe('Application command client', () => {
     }
   )
 
+  it('cancels a queued save without cancelling its active document transfer', async () => {
+    const client = createApplicationCommandClient()
+    const context = createWebCallerContext('waiting-save')
+    const channel = 'sessions:save-session'
+    const dispatcher: ApplicationCommandByNameDispatcher = {
+      commandNames: () => [channel],
+      invoke: vi.fn(async () => 'saved')
+    }
+    const options = { acceptPayload: 1 as const }
+    const descriptor = (await client.invoke(dispatcher, channel, context, [], {
+      ...options,
+      transfer: { kind: 'upload', byteLength: 10 }
+    })) as { $payload: { snapshotId: string } }
+    const cancellation = new AbortController()
+    const pending = client.invoke(dispatcher, channel, context, [], options, cancellation.signal)
+    const reason = new Error('cancelled wait')
+    const cancelled = expect(pending).rejects.toBe(reason)
+    cancellation.abort(reason)
+    try {
+      await cancelled
+      expect(dispatcher.invoke).not.toHaveBeenCalled()
+    } finally {
+      await client.invoke(dispatcher, channel, context, [], {
+        ...options,
+        transfer: { kind: 'release', snapshotId: descriptor.$payload.snapshotId }
+      })
+      client.dispose()
+    }
+  })
+
   it('keeps payload transfer identity stable when an invocation has cancellation', async () => {
     const dispatcher: ApplicationCommandByNameDispatcher = {
       commandNames: () => ['sessions:load-one'],

@@ -4,14 +4,11 @@ import { readPackageConnectorTemplate } from './package-connector-template'
 import { PackageAttachmentStore } from './package-attachment-store'
 import {
   snapshotPackageAttachments,
-  copyPackageAttachmentContents
+  copyPackageAttachmentContents,
+  type PreparedAttachmentSnapshot
 } from './package-attachment-snapshot'
 import {
-  hasExtendedPackageAttachmentCapacity,
-  hasNestedPackageAttachmentFolders,
-  hasPackageConnectorArchives,
   isPackageConnectorArchive,
-  hasPackageResources,
   packageAttachmentIndexSchema
 } from '../../shared/package-attachment'
 import { legacySpecialistResources, type SessionPackageResources } from './package-resources'
@@ -44,7 +41,11 @@ import {
   startDiagnosticOperation,
   type DiagnosticOperation
 } from '@aipoch/diagnostics/node'
-import { defaultFileDurability, writeDurableJsonFile } from '@aipoch/durable-files'
+import {
+  defaultFileDurability,
+  readFileWithinLimit,
+  writeDurableJsonFile
+} from '@aipoch/durable-files'
 import type { PrismaClient } from '@prisma/client'
 import { randomUUID } from 'node:crypto'
 import { createReadStream } from 'node:fs'
@@ -105,6 +106,7 @@ import {
   digestFileWithinBudget,
   observeFile,
   sameFileObservation,
+  type FileDigest,
   type FileObservation
 } from '../bounded-file-io'
 import { paceFileIo } from '../file-io-pacing'
@@ -130,6 +132,7 @@ import {
   readPackageJson,
   readArchivePackageAttachments,
   validatePackageDirectory,
+  packageAttachmentFeatures,
   type ArchiveInput,
   type VerifiedArchive,
   writePackageArchive
@@ -219,6 +222,8 @@ import {
   prepareWebEvidence,
   projectWebDerivedValue,
   remapWebEvidence,
+  WebEvidenceIdentityError,
+  withoutWebRuntimeData,
   type WebPolicyResolver,
   type WebEvidenceProjection,
   type WebPackageActivity,
@@ -342,6 +347,7 @@ type PackageOptions = {
 type PackageExportOptions = {
   resolveWebPolicy?: WebPolicyResolver
   archiveDestination?: () => string
+  attachmentSnapshot?: () => PreparedAttachmentSnapshot | undefined
   onArchiveDigest?: (digest: { sizeBytes: number; checksum: string }) => void
   // Internal fixture/consumer policy; no application command accepts it.
   allowSensitiveContent?: boolean
@@ -544,6 +550,66 @@ const projectWebSessionCopies = (projection: WebEvidenceProjection): PersistedCh
       activities: graphActivities
     }
   }
+}
+
+type PortableWebSnapshot = {
+  integrity: FileDigest
+  read: () => Promise<string>
+}
+
+// Only these two app-owned snapshots can be re-sealed independently. Never rewrite a
+// user file or checkpoint, or change the source rows used for the final consistency check.
+const prepareWebSnapshots = async (
+  records: PackageRecords,
+  projection: WebEvidenceProjection | undefined,
+  source: (key: string) => Promise<string>,
+  signal: AbortSignal
+): Promise<{ tables: PackageRecords['tables']; files: Map<string, PortableWebSnapshot> }> => {
+  const tables = { ...records.tables }
+  const files = new Map<string, PortableWebSnapshot>()
+  if (!projection) return { tables, files }
+  for (const table of ['ArtifactMessageSnapshot', 'ReviewScopeSnapshot'] as const) {
+    tables[table] = []
+    for (const row of records.tables[table]) {
+      const key = row.storageKey
+      if (typeof key !== 'string') throw new Error('Invalid snapshot storage key.')
+      const read = async (): Promise<string> => {
+        signal.throwIfAborted()
+        const original = await readFileWithinLimit(await source(key), PACKAGE_MAX_JSON_BYTES)
+        if (
+          (row.checksum && sha256(original) !== row.checksum) ||
+          (table === 'ReviewScopeSnapshot' && original !== row.snapshotJson)
+        )
+          throw new Error('Session package snapshot checksum mismatch.')
+        return original
+      }
+      const original = await read()
+      const parsed: unknown = JSON.parse(original)
+      const projected = withoutWebRuntimeData(parsed)
+      if (projected === parsed) {
+        tables[table].push(row)
+        continue
+      }
+      const contents = JSON.stringify(projected)
+      const checksum = sha256(contents)
+      tables[table].push({
+        ...row,
+        checksum,
+        ...(table === 'ReviewScopeSnapshot' ? { snapshotJson: contents } : {})
+      })
+      // Re-read after file selection instead of holding all message snapshots in memory.
+      files.set(key, {
+        integrity: { checksum, sizeBytes: Buffer.byteLength(contents) },
+        read: async () => {
+          const copy = JSON.stringify(withoutWebRuntimeData(JSON.parse(await read())))
+          if (sha256(copy) !== checksum)
+            throw new Error('The Session changed during export. Try again.')
+          return copy
+        }
+      })
+    }
+  }
+  return { tables, files }
 }
 
 const omittedWebLogLanes = new WeakMap<WebEvidenceProjection, Set<string>>()
@@ -1121,6 +1187,7 @@ export class SessionPackageService {
     this.closed = true
     this.shutdown.abort(new Error('Session package service is closed.'))
     await this.operationTail
+    await this.packageAttachments.closePreviews()
   }
 
   private get configRoot(): string {
@@ -1208,6 +1275,8 @@ export class SessionPackageService {
       return result
     } catch (error) {
       if (this.signal.aborted) diagnostic.cancel()
+      else if (error instanceof WebEvidenceIdentityError)
+        diagnostic.fail(error, { reason: 'missing-web-identity', identityKind: error.identityKind })
       else diagnostic.fail(error)
       throw error
     }
@@ -1248,7 +1317,7 @@ export class SessionPackageService {
         request,
         '',
         draft,
-        true,
+        'lock-for-export',
         resourceCatalog.prepare('', [], attachmentIndex, draft, this.signal)
       )
     }
@@ -1404,7 +1473,31 @@ export class SessionPackageService {
         sourceRecords.webEvidence
       )
       if (forwardedWeb) forwardedSession = projectWebSessionCopies(forwardedWeb)
-      const records = projectWebRecords(sourceRecords, forwardedWeb)
+      const snapshots = await prepareWebSnapshots(
+        sourceRecords,
+        forwardedWeb,
+        async (key) => {
+          const entry = manifest.inventory.find((item) => item.storageKey === key)
+          if (!entry) throw new Error('Session package omits required content.')
+          return contentPath(entry)
+        },
+        this.signal
+      )
+      const records = projectWebRecords(
+        { ...sourceRecords, tables: snapshots.tables },
+        forwardedWeb
+      )
+      const portableInventory = manifest.inventory.map((entry) => {
+        const snapshot = entry.storageKey && snapshots.files.get(entry.storageKey)
+        // A deduplicated object may also belong to another, immutable file.
+        return snapshot
+          ? {
+              ...entry,
+              path: 'objects/' + sha256('snapshot/' + entry.storageKey),
+              ...snapshot.integrity
+            }
+          : entry
+      })
       await checkSensitive(() => assertShareable(forwardedSession, this.signal, 'session.json'))
       // Inspect the raw envelope so malformed legacy Side Chat data dropped by the Session
       // sanitizer cannot bypass the rewrite and be copied into the forwarded package.
@@ -1448,7 +1541,7 @@ export class SessionPackageService {
       const plannedFiles = markRequiredPackageFiles(
         records,
         selectable,
-        manifest.inventory.filter(
+        portableInventory.filter(
           (entry) =>
             (!entry.storageKey || !optionalKeys.has(entry.storageKey)) &&
             !previousFilmKeys.has(entry.storageKey ?? '')
@@ -1499,7 +1592,7 @@ export class SessionPackageService {
                   : entry.sizeBytes),
               0
             ),
-          retainedFiles: manifest.inventory
+          retainedFiles: portableInventory
             .filter(
               (entry) =>
                 entry.storageKey &&
@@ -1550,7 +1643,7 @@ export class SessionPackageService {
             (feature !== 'log-evidence' || !!records.logEvidence) &&
             (feature !== 'compute-log-evidence' || hasComputeLogEvidence(records.logEvidence))
         ),
-        inventory: manifest.inventory
+        inventory: portableInventory
           .filter(
             (entry) =>
               entry.path !== PACKAGE_RO_CRATE_METADATA &&
@@ -1611,6 +1704,14 @@ export class SessionPackageService {
               await writeFile(join(staging, entry.path), PACKAGE_README)
               continue
             }
+            const snapshot = entry.storageKey && snapshots.files.get(entry.storageKey)
+            if (snapshot) {
+              const path = join(staging, entry.path)
+              await writeFile(path, await snapshot.read())
+              await assertWebShareableFile(path, forwardedWeb, this.signal)
+              await checkSensitive(() => assertShareableFile(path, this.signal, entry.storageKey))
+              continue
+            }
             if (!options.consumeSnapshot)
               await assertWebShareableFile(contentPath(entry), forwardedWeb, this.signal)
             await checkSensitive(() =>
@@ -1648,13 +1749,15 @@ export class SessionPackageService {
             request,
             staging,
             selection.excludedAttachmentResourceKeys,
-            forwarded.source
+            forwarded.source,
+            options.attachmentSnapshot?.()
           )
           forwarded.requiredFeatures = forwarded.requiredFeatures?.filter(
             (feature) =>
               feature !== 'attachment' &&
               feature !== 'attachment-resources-v1' &&
               feature !== 'attachment-connector-zip-v1' &&
+              feature !== 'attachment-introduction-html-v1' &&
               feature !== 'attachment-folders-v1' &&
               feature !== 'attachment-capacity-v1'
           )
@@ -1662,14 +1765,7 @@ export class SessionPackageService {
             if (!options.consumeSnapshot)
               await checkAttachmentSnapshot(staging, attachmentIndex, forwardedWeb)
             const features = (forwarded.requiredFeatures ??= [])
-            features.push('attachment')
-            if (hasPackageResources(attachmentIndex)) features.push('attachment-resources-v1')
-            if (hasPackageConnectorArchives(attachmentIndex))
-              features.push('attachment-connector-zip-v1')
-            if (hasNestedPackageAttachmentFolders(attachmentIndex))
-              features.push('attachment-folders-v1')
-            if (hasExtendedPackageAttachmentCapacity(attachmentIndex))
-              features.push('attachment-capacity-v1')
+            features.push(...packageAttachmentFeatures(attachmentIndex))
           }
           if (selection.includeResearchFilms || options.consumeSnapshot)
             await appendFilms(staging, records, forwarded, forwardedFilms, forwardedWeb)
@@ -1709,16 +1805,13 @@ export class SessionPackageService {
         () => rm(staging, { recursive: true, force: true })
       )
     }
-    const webProjection = await this.prepareWebProjection(
-      session,
-      options,
-      filmOrigin?.webEvidence
-        ? (mapPackageReferences(
-            filmOrigin.webEvidence,
-            filmOrigin.identities
-          ) as PackageRecords['webEvidence'])
-        : undefined
-    )
+    const inheritedWeb = filmOrigin?.webEvidence
+      ? (mapPackageReferences(
+          filmOrigin.webEvidence,
+          filmOrigin.identities
+        ) as PackageRecords['webEvidence'])
+      : undefined
+    const webProjection = await this.prepareWebProjection(session, options, inheritedWeb)
     diagnostic.phase('read-notebooks')
     const assertSettled = (): void => {
       assertSettledHistory(session)
@@ -1870,6 +1963,15 @@ export class SessionPackageService {
     const optionalKeys = new Set(
       [...selectable, ...inheritedExclusions].map((file) => file.storageKey)
     )
+    const snapshots = await prepareWebSnapshots(
+      records,
+      webProjection,
+      async (key) => {
+        await assertPackageSourcePath(this.options.storageRoot, sourceKey(key))
+        return resolveStorageKey(this.options.storageRoot, sourceKey(key))
+      },
+      this.signal
+    )
     const retainedFiles: PackageSelectionSummary['retainedFiles'] = []
     const measuredContent = new Map<string, { checksum: string; sizeBytes: number }>()
     const immutableVersions = new Set(
@@ -1893,6 +1995,11 @@ export class SessionPackageService {
       if (optionalKeys.has(key)) continue
       this.signal.throwIfAborted()
       await assertPackageSourcePath(this.options.storageRoot, sourceKey(key))
+      const snapshot = snapshots.files.get(key)
+      if (snapshot) {
+        retainedFiles.push({ storageKey: key, filename: key, ...snapshot.integrity })
+        continue
+      }
       const portableNotebook = portableNotebooks.get(key)
       if (portableNotebook) {
         const contents = JSON.stringify(
@@ -1922,7 +2029,18 @@ export class SessionPackageService {
       retainedFiles.push({ storageKey: key, filename: key, ...integrity })
     }
     const sessionJson = JSON.stringify({ version: 2, session: sharedSession })
-    let publicRecords = projectWebRecords(records, webProjection)
+    // A local fork skips sharing policy, but its manifest and durable identity plan
+    // still need the inherited evidence. Keep the native records intact for the final comparison.
+    const snapshotRecords = (): PackageRecords =>
+      projectWebRecords(
+        {
+          ...records,
+          tables: snapshots.tables,
+          ...(options.consumeSnapshot && inheritedWeb ? { webEvidence: inheritedWeb } : {})
+        },
+        webProjection
+      )
+    let publicRecords = snapshotRecords()
     let recordsJson = JSON.stringify(publicRecords)
     const fixedMetadataBytes = Buffer.byteLength(sessionJson) + Buffer.byteLength(PACKAGE_README)
     diagnostic.phase('select-files', {
@@ -2011,7 +2129,7 @@ export class SessionPackageService {
     if (selection.includePdfNotes) {
       records.pdfNotes = await capturePackagePdfNotes(client, records, excludedKeys)
       retainInheritedPdfNotes(records, inheritedPdfNotes, excludedKeys)
-      publicRecords = projectWebRecords(records, webProjection)
+      publicRecords = snapshotRecords()
       recordsJson = JSON.stringify(publicRecords)
       metadataBytes = fixedMetadataBytes + Buffer.byteLength(recordsJson)
     }
@@ -2033,29 +2151,32 @@ export class SessionPackageService {
       options.consumeSnapshot ? this.dataTemporaryRoot : this.packageTemporaryRoot,
       'open-science-package-export-'
     )
-    let notebookStaging: string | undefined
+    let portableStaging: string | undefined
     return withPackageCleanup(
       async () => {
         // Keep the portable package format independent of the local record layout.
-        const notebookSources = new Map<string, string>()
-        for (const [key, document] of portableNotebooks) {
-          notebookStaging ??= await createOwnedTemporaryDirectory(
+        const portableSources = new Map<string, string>()
+        const stage = async (key: string, contents: string): Promise<void> => {
+          portableStaging ??= await createOwnedTemporaryDirectory(
             this.packageTemporaryRoot,
             'open-science-notebook-export-'
           )
-          const snapshot = join(notebookStaging, `${notebookSources.size}.json`)
-          const contents = JSON.stringify(
-            encodeRunDocumentDataPaths(document, this.options.storageRoot)
-          )
+          const snapshot = join(portableStaging, `${portableSources.size}.json`)
           const bytes = Buffer.byteLength(contents)
           if (bytes > PACKAGE_MAX_FILE_BYTES)
             throw new Error('Invalid or oversized package source file.')
-          await assertPackageCapacity(notebookStaging, bytes)
+          await assertPackageCapacity(portableStaging, bytes)
           await writeFile(snapshot, contents)
-          notebookSources.set(key, snapshot)
+          portableSources.set(key, snapshot)
         }
+        for (const [key, document] of portableNotebooks)
+          await stage(
+            key,
+            JSON.stringify(encodeRunDocumentDataPaths(document, this.options.storageRoot))
+          )
+        for (const [key, snapshot] of snapshots.files) await stage(key, await snapshot.read())
         const sourcePath = (key: string): string =>
-          notebookSources.get(key) ?? resolveStorageKey(this.options.storageRoot, sourceKey(key))
+          portableSources.get(key) ?? resolveStorageKey(this.options.storageRoot, sourceKey(key))
         diagnostic.phase('copy-content')
         await checkSensitive(() => assertShareable(publicRecords, this.signal, 'records.json'))
         const totalBytes = metadataBytes
@@ -2255,24 +2376,14 @@ export class SessionPackageService {
           this.options.storageRoot,
           request,
           directory,
-          selection.excludedAttachmentResourceKeys
+          selection.excludedAttachmentResourceKeys,
+          request,
+          options.attachmentSnapshot?.()
         )
         if (attachmentIndex && !options.consumeSnapshot)
           await checkAttachmentSnapshot(directory, attachmentIndex, webProjection)
         const requiredFeatures = [
-          ...(attachmentIndex ? (['attachment'] as const) : []),
-          ...(attachmentIndex && hasPackageResources(attachmentIndex)
-            ? (['attachment-resources-v1'] as const)
-            : []),
-          ...(attachmentIndex && hasPackageConnectorArchives(attachmentIndex)
-            ? (['attachment-connector-zip-v1'] as const)
-            : []),
-          ...(attachmentIndex && hasNestedPackageAttachmentFolders(attachmentIndex)
-            ? (['attachment-folders-v1'] as const)
-            : []),
-          ...(attachmentIndex && hasExtendedPackageAttachmentCapacity(attachmentIndex)
-            ? (['attachment-capacity-v1'] as const)
-            : []),
+          ...packageAttachmentFeatures(attachmentIndex),
           ...(publicRecords.logEvidence ? (['log-evidence'] as const) : []),
           ...(hasComputeLogEvidence(publicRecords.logEvidence)
             ? (['compute-log-evidence'] as const)
@@ -2458,7 +2569,7 @@ export class SessionPackageService {
       },
       async () => {
         await rm(directory, { recursive: true, force: true })
-        if (notebookStaging) await rm(notebookStaging, { recursive: true, force: true })
+        if (portableStaging) await rm(portableStaging, { recursive: true, force: true })
       }
     )
   }
@@ -2524,6 +2635,7 @@ export class SessionPackageService {
     if (options.consumeSnapshot) return undefined
     const projection = await prepareWebEvidence(session, {
       resolvePolicy: options.resolveWebPolicy,
+      packageReview: Boolean(options.onSensitiveContent),
       existingEvidence,
       loadSnapshot: this.options.webEvidence?.loadSnapshot
         ? (id, activity) => this.options.webEvidence!.loadSnapshot!(session, id, activity)
@@ -2927,7 +3039,6 @@ export class SessionPackageService {
         if (!existing) await writeFile(targetPath, contents, { flag: 'wx' })
       }
       const bookmarkIdentities = { ...native.identities }
-      let forkWebEvidence: PackageRecords['webEvidence']
       if (forkSource?.packageOrigin) {
         const origin = await this.readOrigin({
           projectId: forkSource.projectId,
@@ -2937,12 +3048,6 @@ export class SessionPackageService {
           if (native.identities[originalId])
             bookmarkIdentities[localId] = native.identities[originalId]
         }
-        forkWebEvidence = origin.webEvidence
-          ? (mapPackageReferences(
-              origin.webEvidence,
-              origin.identities
-            ) as PackageRecords['webEvidence'])
-          : undefined
       }
       await installPackageReproducibility(
         destinationRoot,
@@ -3048,12 +3153,14 @@ export class SessionPackageService {
           )
         )
         session = preserveLocalForkWebEvidence(forkSource, session, bookmarkIdentities)
-        if (forkWebEvidence) {
+        if (records.webEvidence) {
+          // Forwarded archives use the sender's IDs, native snapshots use local IDs.
+          // The staged session and evidence always share the allocation's source IDs.
           const inheritedWeb = remapWebEvidence(
-            forkSource,
+            sourceSession,
             session,
-            forkWebEvidence,
-            bookmarkIdentities
+            records.webEvidence,
+            native.identities
           )
           session = inheritedWeb.session
           native.records.webEvidence = inheritedWeb.webEvidence

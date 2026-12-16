@@ -132,6 +132,11 @@
                   "maxLength": 5000,
                   "description": "on-screen words, shown in single-row phrases; newly authored lines use up to 220 characters"
                 },
+                "captionZh": {
+                  "type": "string",
+                  "maxLength": 64,
+                  "description": "optional Chinese source caption shown above the English caption"
+                },
                 "say": {
                   "type": "string",
                   "maxLength": 5000,

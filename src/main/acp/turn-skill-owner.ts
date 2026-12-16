@@ -98,6 +98,7 @@ const codeBuddySkillRuntimeRoot = (
 }
 type TurnSkillHandle = Readonly<{
   reloadDecision: Readonly<{ kind: 'continue' | 'reload' }>
+  beginReload: () => void
   prepareProvider: (input: ProviderPreparationInput) => Promise<ProviderPreparation>
   close: (outcome: TurnSkillOutcome, options?: { reload?: boolean }) => void
 }>
@@ -176,9 +177,11 @@ class AcpTurnSkillOwner {
           forcedSkillIds: Object.freeze([...disabled]),
           ...(scope ? { scope } : {})
         }
-        if (needsReload) this.forced = state
         return Object.freeze({
           reloadDecision: Object.freeze({ kind: needsReload ? 'reload' : 'continue' }),
+          beginReload: () => {
+            if (needsReload && !state.outcome) this.forced = state
+          },
           prepareProvider: (providerInput) =>
             input.role === 'restricted-inference'
               ? Promise.resolve({ text: providerInput.promptText, codexSkillInputs: [] })

@@ -5,6 +5,7 @@ import type { ReactNode } from 'react'
 import type { PDFDocumentLoadingTask } from 'pdfjs-dist'
 import type { Project } from '../../../../shared/projects'
 import type { PdfAnnotation, PdfAnnotationSource } from '../../../../shared/pdf-annotations'
+import type { TeamView } from '../../../../shared/team'
 import type {
   LiteratureScopeReference,
   SessionPdfContextSource
@@ -127,6 +128,13 @@ type SelectorStore<State> = {
   getState(): State
 }
 
+export type LiteratureTeamView = TeamView &
+  Readonly<{
+    // Treat a missing team role as a regular member.
+    role?: 'org_admin' | 'member'
+    orgName?: string
+  }>
+
 export type LiteratureRendererHost = {
   FileTypeIcon: ComponentType<{ name: string; mimeType?: string; className?: string }>
   getPreviewFormatForFile(file: { name: string; mimeType?: string }): LiteraturePreviewFormat
@@ -148,6 +156,7 @@ export type LiteratureRendererHost = {
     ncbi: NcbiCredentialsView
     openAlex: OpenAlexCredentialView
     encryptionAvailable: boolean
+    team?: LiteratureTeamView
     loadConnectors(): Promise<void>
     validateOpenAlexCredential(
       request: ValidateOpenAlexCredentialRequest

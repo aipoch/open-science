@@ -60,7 +60,7 @@ export function useLiteratureReading({
   ) => Promise<void>
   requestReadWithAgent: (item: LiteraturePreviewItem) => void
   readingProjectFormDialog: LiteratureProjectCreation
-  requestReadSelection: () => Promise<void>
+  requestReadSelection: (singleId?: string) => Promise<void>
 } {
   const { readLiteratureSelectionPage } = useLiteratureClient()
 
@@ -163,7 +163,7 @@ export function useLiteratureReading({
   const readingProjectFormDialog = useProjectFormDialog({
     onCreated: (project) => void startReadingInProject(project.id)
   })
-  const requestReadSelection = async (): Promise<void> => {
+  const requestReadSelection = async (singleId?: string): Promise<void> => {
     if (batchReading || isBatching) return
     const request = ++batchReadingRequestRef.current
     setReadingSelectionEntries(undefined)
@@ -171,9 +171,10 @@ export function useLiteratureReading({
     setBatchReading({})
     try {
       let entries: LiteratureItemView[]
-      if (!selection.allMatchingSelected) {
+      if (singleId || !selection.allMatchingSelected) {
+        const ids = singleId ? [singleId] : [...selection.selectedIds]
         entries = await Promise.all(
-          [...selection.selectedIds].map(async (id) => {
+          ids.map(async (id) => {
             const entry = items.find((item) => item.id === id) ?? (await detailController.read(id))
             if (!entry || !isItem(entry)) throw new Error('Selected reference unavailable')
             return entry

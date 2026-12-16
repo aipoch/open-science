@@ -1,7 +1,7 @@
 import { cuePattern, cueWord, normalizeVideoCue } from './cues.js'
 import { videoIllustrationSchema } from './illustration.js'
 
-export type VideoLine = { caption: string; say?: string }
+export type VideoLine = { caption: string; captionZh?: string; say?: string }
 export type VideoPanel = {
   type: string
   at?: string
@@ -27,6 +27,7 @@ export type WordTime = [word: string, start: number, end: number]
 export type ResolvedLine = {
   key: string
   caption: string
+  captionZh?: string
   t0: number
   t1: number
   voiced: boolean
@@ -290,7 +291,7 @@ export type VideoTimeline = {
   duration: number
   frames: number
   scenes: ResolvedScene[]
-  captions: Record<'16x9' | '9x16', Array<{ words: WordTime[]; end: number }>>
+  captions: Record<'16x9' | '9x16', Array<{ words: WordTime[]; end: number; captionZh?: string }>>
 }
 
 export function buildVideoTimeline(
@@ -361,6 +362,11 @@ export function buildVideoTimeline(
     const lines = scene.lines.map((line, n): ResolvedLine => {
       if (typeof line.caption !== 'string' || !line.caption.trim() || line.caption.length > 5000)
         throw new Error('Invalid caption')
+      if (
+        line.captionZh !== undefined &&
+        (typeof line.captionZh !== 'string' || !line.captionZh.trim() || line.captionZh.length > 64)
+      )
+        throw new Error('Keep each Chinese subtitle between 1 and 64 characters.')
       const key = `${scene.id}_${n}`
       const voice = voices[key]
       if (!voice && !preview) throw new Error(`Missing narration: ${key}`)
@@ -372,6 +378,7 @@ export function buildVideoTimeline(
       const result = {
         key,
         caption: line.caption,
+        ...(line.captionZh ? { captionZh: line.captionZh } : {}),
         t0: round(current),
         t1: round(current + duration),
         voiced: !!voice,
@@ -409,7 +416,7 @@ export function buildVideoTimeline(
     start += resolved.dur
   }
   if (start > 3600) throw new Error('Video exceeds one hour')
-  const chunks: Array<{ words: WordTime[]; end: number }> = []
+  const chunks: Array<{ words: WordTime[]; end: number; captionZh?: string }> = []
   for (const scene of scenes)
     for (const line of scene.lines) {
       const timed = line.words.map<WordTime>(([word, a, b]) => [
@@ -418,7 +425,11 @@ export function buildVideoTimeline(
         round(scene.start + b)
       ])
       for (const words of captionPhrases(timed, 7, 42, true))
-        chunks.push({ words, end: round(words.at(-1)![2] + 0.35) })
+        chunks.push({
+          words,
+          end: round(words.at(-1)![2] + 0.35),
+          ...(line.captionZh ? { captionZh: line.captionZh } : {})
+        })
     }
   chunks.forEach((chunk, i) => {
     const next = chunks[i + 1]?.words[0][1]
@@ -426,7 +437,11 @@ export function buildVideoTimeline(
   })
   const tall = chunks.flatMap((chunk) => {
     const parts = captionPhrases(chunk.words, 4, 22, false)
-    return parts.map((words, i) => ({ words, end: parts[i + 1]?.[0][1] ?? chunk.end }))
+    return parts.map((words, i) => ({
+      words,
+      end: parts[i + 1]?.[0][1] ?? chunk.end,
+      ...(chunk.captionZh ? { captionZh: chunk.captionZh } : {})
+    }))
   })
   return {
     fps: 30,

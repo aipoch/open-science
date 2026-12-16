@@ -65,6 +65,28 @@ const fixture = async (
 }
 
 describe('OpenCode delegated runtime preparation', () => {
+  it('disables native titles for managed Attempts without changing the parent or its permissions', async () => {
+    const { root, backend } = await fixture('1.19.5')
+    backend.opencodeMajorVersion = 1
+    backend.opencodeDesktopPlugin = 'managed'
+    const original = JSON.stringify(backend)
+    const parent = JSON.parse(backend.env.OPENCODE_CONFIG_CONTENT)
+    expect(parent.agent.title).toBeUndefined()
+    const runtime = await prepareOpenCodeRuntime(backend, join(root, 'attempt'))
+    prepared.push(runtime)
+    const overlay = JSON.parse(runtime.backend.env.OPENCODE_CONFIG_CONTENT)
+    expect(overlay.agent).toEqual({ ...parent.agent, title: { disable: true } })
+    expect(overlay.permission).toEqual({
+      ...parent.permission,
+      external_directory: {
+        '*': 'deny',
+        [join(root, 'attempt', 'config', 'opencode', 'skills', '*')]: 'allow'
+      }
+    })
+    expect(() => assertOpenCodeNativeDelegationDisabled(runtime.modelConfig)).not.toThrow()
+    expect(JSON.stringify(backend)).toBe(original)
+  })
+
   it('keeps the 2.x plugin and companion service inside the delegated runtime', async () => {
     const { root, backend } = await fixture('2.1.4')
     backend.opencodeMajorVersion = 2
@@ -77,6 +99,7 @@ describe('OpenCode delegated runtime preparation', () => {
     const runtime = await prepareOpenCodeRuntime(backend, join(root, 'attempt'))
     prepared.push(runtime)
     const overlay = JSON.parse(runtime.backend.env.OPENCODE_CONFIG_CONTENT)
+    expect(overlay.agent?.title).toBeUndefined()
     expect(overlay.plugins).toEqual([
       join(runtime.backend.env.XDG_CONFIG_HOME, 'opencode', 'open-science-v2')
     ])

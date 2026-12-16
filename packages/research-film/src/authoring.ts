@@ -30,6 +30,7 @@ import type { VideoSpec } from './timeline.js'
 import { researchFilmResources } from './resources.js'
 import {
   checkFilmScript,
+  FILM_CLOSING_LINE,
   FILM_SCRIPT_REVIEW_PROMPT,
   scoreFilmScript,
   type FilmNarration
@@ -49,6 +50,13 @@ import {
   type FilmValidationAttempt,
   type ResearchFilmCorrection as Correction
 } from './authoring-correction.js'
+import {
+  assertEnglishVideoSpec,
+  needsChineseFilmCaptions,
+  requireChineseFilmCaption
+} from './narration-language.js'
+
+const legacyBrandCaption = 'Made with Open-Science.'
 
 const directCanvasDraw =
   /: function (\w+)\(\s*ctx\s*,\s*(?:time|t)\s*,\s*(?:width|w)\s*,\s*(?:height|h)\s*\)/u
@@ -115,6 +123,10 @@ export function createResearchFilmAuthor(
     signal: AbortSignal
   ) => Promise<string>
 ): ResearchFilmAuthor {
+  const captions = (source: ResearchVideoSessionSource, fields: string): string =>
+    needsChineseFilmCaptions(source)
+      ? `\nThis conversation requires bilingual captions. Supply a concise Chinese translation in ${fields} for EVERY spoken body line. English remains the spoken track. Preserve verbatim evidence separately.`
+      : ''
   return {
     reviewScript: async (source, narration, warnings, signal, correction) =>
       infer(
@@ -126,7 +138,7 @@ export function createResearchFilmAuthor(
     writeReplay: (source, signal, correction) =>
       infer(
         source,
-        REPLAY_AUTHORING_PROMPT,
+        REPLAY_AUTHORING_PROMPT + captions(source, 'each scene’s narrationZh'),
         {
           source: {
             ...source,
@@ -170,7 +182,12 @@ export function createResearchFilmAuthor(
     },
     writeSceneTour: (source, signal, correction) => {
       if (source.scene?.exhibits?.length)
-        return infer(source, SCENE_EXHIBIT_PROMPT, { source, correction }, signal)
+        return infer(
+          source,
+          SCENE_EXHIBIT_PROMPT + captions(source, 'openingZh and every stop’s narrationZh'),
+          { source, correction },
+          signal
+        )
       const cover = source.scene
         ? sceneCover(source.scene)
         : {
@@ -180,7 +197,7 @@ export function createResearchFilmAuthor(
           }
       return infer(
         source,
-        SCENE_VIDEO_AUTHORING_PROMPT,
+        SCENE_VIDEO_AUTHORING_PROMPT + captions(source, 'each body cue’s captionLinesZh array'),
         {
           source,
           correction,
@@ -237,7 +254,13 @@ export function createResearchFilmAuthor(
     writeScreenplay: async (source, signal, correction, stagedFiles = []) =>
       infer(
         source,
-        RESEARCH_VIDEO_SCREENPLAY_PROMPT + '\n\n' + (await readScriptStandard()),
+        RESEARCH_VIDEO_SCREENPLAY_PROMPT +
+          captions(
+            source,
+            'each line’s captionZh (including the concluding answer, except for the fixed brand line)'
+          ) +
+          '\n\n' +
+          (await readScriptStandard()),
         { source, correction, stagedFiles },
         signal
       ),
@@ -486,12 +509,19 @@ export async function authorResearchFilmSource(options: {
   sceneTour?: SceneVideoTour
 }> {
   const { source, directory, author, signal } = options
+  const bilingual = needsChineseFilmCaptions(source)
   signal.throwIfAborted()
   if (source.provenance.mode === 'operation-replay') {
     if (!author.writeReplay) throw new Error('Operation replay authoring is unavailable.')
     const spec = await writeWithResearchFilmCorrection(
       (correction) => author.writeReplay!(source, signal, correction),
-      (output) => parseReplayCase(output, source),
+      (output) => {
+        const replay = parseReplayCase(output, source)
+        if (bilingual)
+          for (const scene of replay.scenes)
+            requireChineseFilmCaption(scene.narrationZh, `${scene.id}.narrationZh`)
+        return replay
+      },
       signal,
       options.checkpoint,
       `${REPLAY_RUNTIME_VERSION}:case`
@@ -514,6 +544,18 @@ export async function authorResearchFilmSource(options: {
           source.scene
         )
         tour.workspaceChat = 'session'
+        if (bilingual)
+          for (const [i, cue] of tour.narration.entries()) {
+            if (cue.role !== 'signoff')
+              requireChineseFilmCaption(
+                cue.captionLinesZh?.join(''),
+                exhibits?.length
+                  ? i === 0
+                    ? 'openingZh'
+                    : `stops[${i - 1}].narrationZh`
+                  : `narration[${i}].captionLinesZh`
+              )
+          }
         const closingShot = tour.shots.at(-1)
         const signoff = tour.narration.at(-1)
         if (
@@ -736,19 +778,33 @@ export async function authorResearchFilmSource(options: {
         // user-profile sign-off when resuming one through the generation path.
         if (lastScene.role === undefined) {
           if (lastScene.panels.at(-1)?.type === 'end_card') lastScene.role = 'outro'
-          else
+          else {
             parsed.scenes.push({
               id: 'outro',
               role: 'outro',
               msg: lastScene.msg,
-              lines: [{ caption: 'Made with Open-Science.' }],
+              lines: [{ caption: legacyBrandCaption }],
               panels: [{ type: 'end_card' }]
             })
+          }
         } else {
           if (lastScene.role !== 'outro' || lastScene.panels.at(-1)?.type !== 'end_card')
             throw new Error('Finish with an outro scene whose final panel is an end_card.')
           applyExplanationStyle(parsed)
           checkFilmScript(parsed)
+        }
+        assertEnglishVideoSpec(parsed)
+        if (bilingual) {
+          const finalLine = parsed.scenes.at(-1)!.lines.at(-1)!
+          for (const scene of parsed.scenes)
+            for (const [i, line] of scene.lines.entries()) {
+              if (
+                line === finalLine &&
+                (line.caption === legacyBrandCaption || line.caption === FILM_CLOSING_LINE.caption)
+              )
+                continue
+              requireChineseFilmCaption(line.captionZh, `${scene.id}.lines[${i}].captionZh`)
+            }
         }
         const { scripts } = researchVideoAnimationPlan(parsed)
         const libs = parsed.libs

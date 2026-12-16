@@ -212,6 +212,15 @@ it('validates scene tours and produces word timings without Python tooling', asy
       narration: [{ at: 0, text: 'Follow the wave.', role: 'signoff' }]
     })
   ).toThrow(/signoff/)
+  expect(() => parseSceneVideoTour({ ...tour, narration: [{ at: 3, text: '中文旁白' }] })).toThrow(
+    'Research films require English captions and narration for the audio track.'
+  )
+  expect(() =>
+    parseSceneVideoTour({
+      ...tour,
+      narration: [{ at: 3, text: 'Follow the wave.', captionLines: ['中文字幕'] }]
+    })
+  ).toThrow('Research films require English captions and narration for the audio track.')
   expect(() =>
     parseSceneVideoTour({ ...tour, shots: [{ ...tour.shots[0], productionCreditAt: 900 }] })
   ).toThrow(/credit/)
@@ -266,7 +275,37 @@ it('extends the authored action interval when the synthesized voice overruns its
     [2, 3]
   ])
   expect(result.captions).toEqual([[['Rise', 1, 3]], [['Observe', 3, 5]]])
+  expect(result.captionCueIndices).toEqual([0, 1])
   expect(result.mix.readUInt32LE(40)).toBe(6 * 24_000 * 2)
+})
+
+it('carries optional Chinese scene captions alongside English word timings', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'scene-video-bilingual-'))
+  roots.push(root)
+  const result = await prepareSceneVideoNarration({
+    tour: parseSceneVideoTour({
+      ...tour,
+      narration: [
+        {
+          at: 3,
+          text: 'Follow the wave.',
+          captionLines: ['Follow the wave.'],
+          captionLinesZh: ['跟随波浪。']
+        }
+      ]
+    }),
+    synthesizer: {
+      identity: 'test',
+      synthesize: async () => ({
+        samples: new Float32Array(48_000 / 2),
+        sampleRate: 48_000,
+        wordEdges: [0, 0.2, 0.32, 0.5]
+      })
+    },
+    outputDirectory: join(root, 'voice'),
+    signal: new AbortController().signal
+  })
+  expect(result.captions.flat().map(([word]) => word)).toEqual(['Follow', 'the', 'wave.'])
 })
 
 it('reuses verified scene speech on retry and rebuilds damaged audio', async () => {
@@ -284,8 +323,21 @@ it('reuses verified scene speech on retry and rebuilds damaged audio', async () 
     samples: new Float32Array(12000),
     wordEdges: [0, 0.2, 0.32, 0.5]
   }))
-  for (const expectedCalls of [1, 1, 2]) {
-    if (expectedCalls === 2) await writeFile(join(root, 'speech', 'voice', 'mix.wav'), 'damaged')
+  for (const [attempt, expectedCalls] of [2, 2, 4].entries()) {
+    const translation = `第${attempt + 1}次。`
+    const translatedCue = attempt % 2
+    await writeFile(
+      specPath,
+      JSON.stringify({
+        ...tour,
+        narration: [3, 3.25].map((at, index) => ({
+          ...tour.narration[0],
+          at,
+          ...(index === translatedCue && { captionLinesZh: [translation] })
+        }))
+      })
+    )
+    if (attempt === 2) await writeFile(join(root, 'speech', 'voice', 'mix.wav'), 'damaged')
     const temporaryDirectory = await mkdtemp(join(root, 'attempt-'))
     await generateResearchVideoInWorker(
       {
@@ -301,6 +353,81 @@ it('reuses verified scene speech on retry and rebuilds damaged audio', async () 
       [{ identity: 'test', synthesize }]
     )
     expect(synthesize).toHaveBeenCalledTimes(expectedCalls)
+    const bundle = unzipSync(await readFile(join(temporaryDirectory, 'output/sources.zip')))
+    expect(
+      JSON.parse(strFromU8(bundle['captions.json'])).map(
+        (phrase: { textZh: string }) => phrase.textZh
+      )
+    ).toEqual(
+      translatedCue === 0
+        ? [translation, translation, undefined, undefined]
+        : [undefined, undefined, translation, translation]
+    )
+    const timing = JSON.parse(await readFile(join(root, 'speech', 'voice', 'timing.json'), 'utf8'))
+    expect(timing.captionCueIndices).toEqual([0, 0, 1, 1])
+  }
+})
+
+it('associates subtitles only with phrases inside the owning playback window', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'scene-cue-subtitles-'))
+  roots.push(root)
+  const tourPath = join(root, 'tour.json'),
+    scenePath = join(root, 'scene.html')
+  await writeFile(scenePath, '<canvas></canvas>')
+  await writeFile(
+    tourPath,
+    JSON.stringify({
+      ...tour,
+      narration: [
+        { at: 1, text: 'Rise.', captionLinesZh: ['上升。'] },
+        { at: 2, text: 'Hold.' },
+        { at: 4, text: 'Fall.', captionLinesZh: ['下降。'] }
+      ]
+    })
+  )
+  const result = await buildSceneVideoPlayer({
+    tourPath,
+    scenePath,
+    mix: Buffer.alloc(48),
+    clock: [
+      [1, 1],
+      [2, 3]
+    ],
+    captions: [[['Rise.', 1, 3]], [['Hold.', 3, 4]], [['Hold.', 4.999995, 5]], [['Fall.', 5, 6]]],
+    outputDirectory: join(root, 'output')
+  })
+  const expected = [
+    { words: [['Rise.', 1, 3]], textZh: '上升。' },
+    [['Hold.', 3, 4]],
+    [['Hold.', 4.999995, 5]],
+    { words: [['Fall.', 5, 6]], textZh: '下降。' }
+  ]
+  const bundle = unzipSync(await readFile(result.sourcePath))
+  expect(JSON.parse(strFromU8(bundle['captions.json']))).toEqual(expected)
+  const html = await readFile(result.playerPath, 'utf8')
+  expect(JSON.parse(html.match(/const assets = (\{[^\n]+\});?\n/)![1]!).captions).toEqual(expected)
+})
+
+it('keeps the native translation for an omitted interaction in a bilingual plan but not an English-only plan', () => {
+  const interaction = {
+    exhibit: 'compare',
+    title: 'Compare',
+    narration: 'Compare both traces.',
+    narrationZh: '对比两条曲线。'
+  }
+  const plan = {
+    opening: 'The curves overlap.',
+    stops: [{ exhibit: 'overlay', title: 'Overlay', narration: 'Inspect the overlay.' }]
+  }
+  for (const bilingual of [true, false]) {
+    const film = buildExhibitTour(
+      bilingual ? { ...plan, openingZh: '曲线重合。' } : plan,
+      ['overlay', 'compare'],
+      interaction
+    )
+    const cue = film.narration.find((c) => c.text === interaction.narration)
+    expect(cue).toBeDefined()
+    expect(cue?.captionLinesZh).toEqual(bilingual ? [interaction.narrationZh] : undefined)
   }
 })
 
@@ -491,6 +618,51 @@ it('authors scene geometry from Session messages without an input file', async (
   const html = await readFile(join(directory, 'scene.html'), 'utf8')
   expect(html).toContain('\\u003c/script>Orbit')
   expect(html).not.toContain(label)
+})
+
+it('repairs a missing body subtitle in a Chinese water-tank tour, without requiring a signoff translation', async () => {
+  const directory = await mkdtemp(join(tmpdir(), 'tank-zh-'))
+  roots.push(directory)
+  const source = {
+    sessionTitle: 'Tank',
+    project: 'p',
+    messages: [
+      { id: 'm', i: 0, role: 'user', md: '水位从二十厘米升到二十五厘米。', artifactIds: [] }
+    ],
+    provenance: {
+      projectId: 'p',
+      sessionId: 's',
+      mode: 'scene-video' as const,
+      sourceClaimsIndependentlyVerified: false
+    }
+  }
+  const draft = { ...tour, narration: [...tour.narration, { at: 12, role: 'signoff' }] }
+  const fixed = {
+    ...draft,
+    narration: [{ ...tour.narration[0], captionLinesZh: ['观察水面。'] }, draft.narration[1]]
+  }
+  const writeSceneTour = vi
+    .fn()
+    .mockResolvedValueOnce(JSON.stringify(draft))
+    .mockResolvedValueOnce(JSON.stringify(fixed))
+  const result = await authorResearchFilmSource({
+    directory,
+    source,
+    signal: new AbortController().signal,
+    author: {
+      writeSceneTour,
+      writeScreenplay: vi.fn(),
+      writeSceneWorld: async () =>
+        JSON.stringify({
+          world: [
+            { kind: 'sphere', center: [0, 0, 0], axis: [0, 1, 0], radius: 1, color: '#0099ff' }
+          ]
+        })
+    }
+  })
+  expect(writeSceneTour).toHaveBeenCalledTimes(2)
+  expect(writeSceneTour.mock.calls[1][2].error).toContain('narration[0].captionLinesZh')
+  expect(result.sceneTour?.narration[0].captionLinesZh).toEqual(['观察水面。'])
 })
 
 it('anchors an illustrated reflection to a supported Session observation and its narrated cue', async () => {

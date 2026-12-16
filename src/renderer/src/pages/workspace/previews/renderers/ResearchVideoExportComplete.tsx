@@ -2,7 +2,7 @@ import { useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { FolderOpen, Play } from 'lucide-react'
 import { Button } from '@/components/ui/button'
-import { ErrorNotice } from '@/components/error-notice'
+import { Alert } from '@/components/ui/alert'
 import { WorkflowDialogFrame } from '@/components/ui/workflow-dialog-frame'
 import { dialogBodyClassName, dialogFooterClassName } from '@/components/ui/dialog-chrome'
 
@@ -65,7 +65,7 @@ export function ResearchVideoExportComplete({
     >
       <div className={dialogBodyClassName}>
         <p className="break-all text-sm text-muted-foreground">{filePath}</p>
-        {error && <ErrorNotice inline tone="amber" description={error} />}
+        {error && <Alert level="warning" variant="inline" description={error} />}
       </div>
     </WorkflowDialogFrame>
   )

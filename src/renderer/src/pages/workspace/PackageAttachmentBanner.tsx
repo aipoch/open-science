@@ -3,7 +3,7 @@ import { useId, useLayoutEffect, useRef, useState } from 'react'
 import { ChevronDown, Files, Folder, Link2, Paperclip, Plug, ScrollText, Users } from 'lucide-react'
 import { useTranslation } from 'react-i18next'
 
-import { ErrorNotice } from '@/components/error-notice'
+import { Alert } from '@/components/ui/alert'
 import { packageAttachmentDescription } from '@/lib/package-attachment-description'
 import { cn } from '@/lib/utils'
 import {
@@ -11,7 +11,8 @@ import {
   usePreviewWorkbenchStore
 } from '@/stores/preview-workbench-store'
 import {
-  PACKAGE_NOTE_FILENAME,
+  getPackageIntroduction,
+  getPackageIntroductionFormat,
   packageResourceKey,
   type PackageAttachmentIndex,
   type PackageResource
@@ -153,7 +154,9 @@ export function PackageAttachmentBanner({
   const [unavailableReference, setUnavailableReference] = useState<string>()
   const { groups } = usePackageAttachments(projectId)
   const group = groups.find((candidate) => candidate.index.sessionId === sessionId)
-  if (!group || (!group.index.files.length && !group.index.resourceReferences?.length)) return null
+  if (!group) return null
+  const index = group.index
+  if (!index.files.length && !index.resourceReferences?.length) return null
 
   const openReference = async (resource: PackageResource): Promise<void> => {
     const request = ++openRequest.current
@@ -172,7 +175,7 @@ export function PackageAttachmentBanner({
 
   return (
     <PackageAttachmentBannerView
-      index={group.index}
+      index={index}
       expanded={expanded}
       layout="workspace-overlay"
       listId={listId}
@@ -187,14 +190,13 @@ export function PackageAttachmentBanner({
       onOpenReference={(resource) => void openReference(resource)}
       listNotice={
         unavailableReference && (
-          <ErrorNotice
+          <Alert
+            level="warning"
             className="mb-2"
             title={t('Unavailable')}
             description={unavailableReference}
-            dismissButton={{
-              label: t('Dismiss error'),
-              onClick: () => setUnavailableReference(undefined)
-            }}
+            dismissLabel={t('Dismiss error')}
+            onDismiss={() => setUnavailableReference(undefined)}
           />
         )
       }
@@ -354,7 +356,7 @@ export function PackageAttachmentBannerView({
           )
         : sizing?.height
   const files = index?.files.filter((file) => !file.resource) ?? []
-  const note = files.find((file) => file.name === PACKAGE_NOTE_FILENAME)
+  const note = getPackageIntroduction(index)
   const resourceFiles = index?.files.filter((file) => file.resource) ?? []
   const references = index?.resourceReferences ?? []
   const resourceCount = resourceFiles.length + references.length
@@ -369,7 +371,7 @@ export function PackageAttachmentBannerView({
   const renderFile = (file: PackageAttachmentIndex['files'][number]): React.JSX.Element => (
     <AttachmentRow
       key={file.id}
-      name={file.resource?.name ?? file.originalName}
+      name={file === note ? file.name : (file.resource?.name ?? file.originalName)}
       size={file.size}
       icon={
         <FileTypeIcon
@@ -481,7 +483,7 @@ export function PackageAttachmentBannerView({
           )}
         >
           <p className="px-2.5 pb-2 text-xs leading-5 text-muted-foreground">
-            {packageAttachmentDescription(t, Boolean(note))}
+            {packageAttachmentDescription(t, note && getPackageIntroductionFormat(index))}
           </p>
           {listNotice}
           <ul className="space-y-2">

@@ -1271,6 +1271,48 @@ describe('Team account owner', () => {
     )
   })
 
+  it('preserves a newer session when an older retry returns a late 401', async () => {
+    const dir = await createRoot()
+    await seedSettings(dir)
+    const credentials = new TeamCredentialStore(dir)
+    await seedSession(credentials)
+    const api = createApi()
+    let token = 1
+    api.refreshToken.mockImplementation(async () => ({
+      accessToken: `at_${++token}`,
+      refreshToken: `rt_${token}`,
+      expiresIn: 900,
+      tokenExpiresAt: Date.now() + 900_000
+    }))
+    const started = Promise.withResolvers<void>()
+    const retry = Promise.withResolvers<never>()
+    const unauthorized = new TeamApiError('unauthorized', 'expired', 401, 'SESSION_INVALID')
+    api.listCases = vi
+      .fn()
+      .mockRejectedValueOnce(unauthorized)
+      .mockImplementationOnce(() => {
+        started.resolve()
+        return retry.promise
+      })
+      .mockResolvedValue({ items: [], total: 0, page: 2, page_size: 20 })
+    const { owner } = await createOwner(dir, api)
+    await owner.check()
+
+    const older = owner.listCases({ page: 1 })
+    await started.promise
+    expect(api.listCases.mock.calls[1][1]).toBe('at_2')
+    await owner.getAccessToken(true)
+    await owner.listCases({ page: 2 })
+    expect(api.listCases.mock.calls[2][1]).toBe('at_3')
+    retry.reject(unauthorized)
+    await expect(older).rejects.toBe(unauthorized)
+    expect(api.listCases).toHaveBeenCalledTimes(3)
+    expect({
+      state: owner.getView().state,
+      token: (await credentials.readCredentialSnapshot()).session?.accessToken
+    }).toEqual({ state: 'authenticated', token: 'at_3' })
+  })
+
   it('marks the session expired if a retried org-case request still returns 401', async () => {
     const dir = await createRoot()
     await seedSettings(dir)

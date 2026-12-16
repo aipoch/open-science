@@ -15,10 +15,11 @@ import { usePackageAttachments } from '@/lib/package-attachments/use-package-att
 import type { PreviewFileItem } from '@/stores/preview-workbench-contract'
 
 import { unwrapIpcErrorDetail } from '../../../../shared/failure/messages'
-import { ErrorNotice } from '@/components/error-notice'
+import { Alert } from '@/components/ui/alert'
 import { useNavigationStore } from '@/stores/navigation-store'
 import { AttachmentImportConflict } from './attachment-import-conflict'
 
+import { useHorizontalScrollFade } from './use-horizontal-scroll-fade'
 import './package-resource-import-status.css'
 
 type ImportState = 'idle' | 'running' | 'succeeded' | { error: Error; dismissed: boolean }
@@ -150,6 +151,7 @@ function ResourceStatusIsland({
     }
   }, [projectId, sessionId, path, kind])
 
+  const actionsRef = useHorizontalScrollFade<HTMLDivElement>({ wheel: true, observeContent: true })
   if (result === null || (!importedSession && !result)) return null
   const confirmed = result && !failed
   const complete = confirmed && result.items.every((item) => item.status === 'imported')
@@ -182,73 +184,78 @@ function ResourceStatusIsland({
         <PopoverAnchor asChild>
           <div
             className={cn(
-              'package-resource-status-header grid w-full min-w-0 grid-cols-[minmax(0,max-content)_auto_minmax(1.75rem,1fr)] grid-rows-[2.5rem] rounded-md text-xs',
+              'package-resource-status-header w-full min-w-0 rounded-md text-xs',
               open && 'rounded-b-none',
               tone
             )}
           >
-            <PopoverTrigger asChild>
-              <button
-                type="button"
-                aria-labelledby={labelId + ' ' + actionId}
-                className="col-span-full row-start-1 grid cursor-pointer grid-cols-subgrid items-center rounded-[inherit] text-start focus-visible:keyboard-focus"
-              >
-                <span className="flex min-w-0 items-center gap-1.5 ps-3">
-                  <Icon className="size-4 shrink-0" aria-hidden="true" />
-                  <span id={labelId} role="status" className="truncate font-medium">
-                    {title}
-                  </span>
-                </span>
-                <span id={actionId} className="sr-only">
-                  {t('Import details')}
-                </span>
-                <ChevronDown
-                  className={cn(
-                    'col-start-3 me-3 size-3.5 justify-self-end transition-transform duration-100 motion-reduce:transition-none',
-                    open && 'rotate-180'
-                  )}
-                  aria-hidden="true"
-                />
-              </button>
-            </PopoverTrigger>
-            {showImportAction && (
-              <div className="pointer-events-none col-start-2 row-start-1 flex items-center gap-2 ps-2">
-                <span aria-hidden="true" className="h-4 w-px shrink-0 bg-current opacity-30" />
-                <Button
-                  type="button"
-                  size="xs"
-                  variant="default"
-                  className="pointer-events-auto disabled:pointer-events-auto disabled:opacity-100"
-                  disabled={busy}
-                  aria-busy={busy || undefined}
-                  onClick={() => void startImport()}
-                >
-                  {busy && (
-                    <LoaderCircle
+            <div
+              ref={actionsRef}
+              className="scroll-fade-x overflow-x-auto overscroll-x-contain rounded-[inherit] [scrollbar-width:none]"
+            >
+              <div className="grid h-10 w-max min-w-full grid-cols-[max-content_auto_minmax(1.75rem,1fr)] rounded-[inherit]">
+                <PopoverTrigger asChild>
+                  <button
+                    type="button"
+                    aria-labelledby={labelId + ' ' + actionId}
+                    className="col-span-full row-start-1 grid cursor-pointer grid-cols-subgrid items-center rounded-[inherit] text-start focus-visible:keyboard-focus focus-visible:-outline-offset-2"
+                  >
+                    <span className="flex min-w-0 items-center gap-1.5 ps-3">
+                      <Icon className="size-4 shrink-0" aria-hidden="true" />
+                      <span id={labelId} role="status" className="font-medium whitespace-nowrap">
+                        {title}
+                      </span>
+                    </span>
+                    <span id={actionId} className="sr-only">
+                      {t('Import details')}
+                    </span>
+                    <ChevronDown
+                      className={cn(
+                        'col-start-3 me-3 size-3.5 justify-self-end transition-transform duration-100 motion-reduce:transition-none',
+                        open && 'rotate-180'
+                      )}
                       aria-hidden="true"
-                      className="animate-spin motion-reduce:animate-none"
                     />
-                  )}
-                  {actionLabel}
-                </Button>
+                  </button>
+                </PopoverTrigger>
+                {showImportAction && (
+                  <div className="pointer-events-none col-start-2 row-start-1 flex items-center gap-2 ps-2">
+                    <span aria-hidden="true" className="h-4 w-px shrink-0 bg-current opacity-30" />
+                    <Button
+                      type="button"
+                      size="xs"
+                      variant="default"
+                      className="pointer-events-auto disabled:pointer-events-auto disabled:opacity-100"
+                      disabled={busy}
+                      aria-busy={busy || undefined}
+                      onClick={() => void startImport()}
+                    >
+                      {busy && (
+                        <LoaderCircle
+                          aria-hidden="true"
+                          className="animate-spin motion-reduce:animate-none"
+                        />
+                      )}
+                      {actionLabel}
+                    </Button>
+                  </div>
+                )}
               </div>
-            )}
+            </div>
             {importError && !importError.dismissed && (
-              <ErrorNotice
-                inline
-                tone="red"
+              <Alert
+                variant="inline"
+                level="error"
                 role="alert"
-                className="col-span-full mx-3 mb-2 max-h-40 overflow-y-auto"
+                className="mx-3 max-h-40 overflow-y-auto pb-2"
                 description={
                   unwrapIpcErrorDetail(importError.error.message) ||
                   t('Unable to read the selected content file.')
                 }
-                dismissButton={{
-                  label: t('Dismiss error'),
-                  onClick: () => setAction({ ...importError, dismissed: true })
-                }}
-                secondaryButton={
-                  recovery
+                dismissLabel={t('Dismiss error')}
+                onDismiss={() => setAction({ ...importError, dismissed: true })}
+                actions={{
+                  secondary: recovery
                     ? {
                         label:
                           recovery.resource === 'connectors' && recovery.view?.kind === 'add'
@@ -258,7 +265,7 @@ function ResourceStatusIsland({
                           useNavigationStore.getState().openResourceCenter('user', recovery)
                       }
                     : undefined
-                }
+                }}
               />
             )}
           </div>

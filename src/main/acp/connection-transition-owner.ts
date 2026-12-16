@@ -29,6 +29,7 @@ export class AcpConnectionTransitionOwner {
   private providerIntent = false
   private skillsIntent = false
   private idleReleaseIntent = false
+  private foreground = false
   private idleReleaseTimer: ReturnType<typeof setTimeout> | undefined
   private retirementIntent = false
   private retirementCompleted = false
@@ -92,6 +93,15 @@ export class AcpConnectionTransitionOwner {
     this.activityChanged()
   }
 
+  // Only idle eviction respects visibility. Provider changes, retirement and
+  // shutdown must still be able to tear down a foreground connection.
+  setForeground(foreground: boolean): void {
+    if (this.foreground === foreground) return
+    this.foreground = foreground
+    if (foreground) this.cancelIdleReleaseTimer()
+    else this.activityChanged()
+  }
+
   async requestRetirement(): Promise<void> {
     if (this.retirementCompleted) return
     if (this.retirementInFlight) return this.retirementInFlight
@@ -114,7 +124,7 @@ export class AcpConnectionTransitionOwner {
       return
     }
     if (!this.providerIntent && !this.skillsIntent) {
-      if (!this.idleReleaseIntent || this.options.blockers().retirement) {
+      if (this.foreground || !this.idleReleaseIntent || this.options.blockers().retirement) {
         this.cancelIdleReleaseTimer()
         return
       }

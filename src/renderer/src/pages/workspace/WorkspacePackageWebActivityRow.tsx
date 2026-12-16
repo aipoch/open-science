@@ -4,7 +4,7 @@ import type { PackageWebActivityEvidence } from '../../../../shared/session-pack
 import { sanitizeToolDetailText } from '../../../../shared/tool-detail-sanitizer'
 import { PackageWebOmissions } from '@/components/PackageWebOmissions'
 import { ExternalTextLink } from '@/components/ExternalTextLink'
-import { ErrorNotice } from '@/components/error-notice'
+import { Alert } from '@/components/ui/alert'
 import {
   WorkspaceWebActivityDetails,
   WorkspaceWebActivityFact
@@ -69,8 +69,9 @@ export const WorkspacePackageWebActivityRow = ({
       {stopped ? (
         <p role="status">{status}</p>
       ) : phase === 'failed' ? (
-        <ErrorNotice
-          inline
+        <Alert
+          level="warning"
+          variant="inline"
           title={
             evidence.operation === 'fetch'
               ? t('The web page could not be read')
@@ -82,6 +83,14 @@ export const WorkspacePackageWebActivityRow = ({
       (evidence.status === 'unavailable' ||
         evidence.resultKind === 'restricted_grounded_result') ? (
         <p className="text-text-100">{t('Result unavailable')}</p>
+      ) : null}
+      {!stopped && evidence.synthesis?.text ? (
+        <section className="space-y-1">
+          <h3 className="font-medium">{t('Model-generated response')}</h3>
+          <p className="whitespace-pre-wrap [overflow-wrap:anywhere]">
+            {text(evidence.synthesis.text)}
+          </p>
+        </section>
       ) : null}
       {!stopped &&
         evidence.sources

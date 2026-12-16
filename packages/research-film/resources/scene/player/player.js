@@ -620,23 +620,39 @@ function typeClosingLine(track, node, text, keys, age) {
 }
 
 function updateCaptions(time) {
-  const phrase = assets.captions.find((line) => line[0][1] <= time && time < line.at(-1)[2]) ?? null
+  const phrase =
+    assets.captions.find((line) => {
+      const words = Array.isArray(line) ? line : line.words
+      return words[0]?.[1] <= time && time < words.at(-1)?.[2]
+    }) ?? null
   if (phrase !== captionPhrase) {
     captionPhrase = phrase
     activeWord = null
     captions.replaceChildren()
     captions.hidden = !phrase
-    if (phrase)
-      for (const [i, [text]] of phrase.entries()) {
+    if (phrase) {
+      const words = Array.isArray(phrase) ? phrase : phrase.words
+      if (!Array.isArray(phrase) && phrase.textZh) {
+        const chinese = document.createElement('div')
+        chinese.className = 'caption-zh'
+        chinese.textContent = phrase.textZh
+        captions.append(chinese)
+      }
+      const english = document.createElement('div')
+      english.className = 'caption-en'
+      captions.append(english)
+      for (const [i, [text]] of words.entries()) {
         const word = document.createElement('span')
         word.textContent = text
-        if (i) captions.append(' ')
-        captions.append(word)
+        if (i) english.append(' ')
+        english.append(word)
       }
+    }
   }
   if (!phrase) return
-  const index = phrase.findIndex(([, from, to]) => from <= time && time < to)
-  const word = captions.children[index] ?? null
+  const words = Array.isArray(phrase) ? phrase : phrase.words
+  const index = words.findIndex(([, from, to]) => from <= time && time < to)
+  const word = captions.querySelector('.caption-en')?.children[index] ?? null
   if (word !== activeWord) {
     activeWord?.classList.remove('spoken')
     word?.classList.add('spoken')

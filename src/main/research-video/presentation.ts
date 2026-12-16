@@ -29,6 +29,7 @@ import {
   ResearchFilmAnimationSyntaxError,
   ResearchFilmOutputLimitError,
   ResearchFilmScreenplayAssetError,
+  needsChineseFilmCaptions,
   REPLAY_RUNTIME_VERSION,
   ResearchVideoWorkerError,
   ResearchVideoSpeechCleanupError,
@@ -802,6 +803,7 @@ export function createResearchVideoPresentationOwner(options: {
         JSON.stringify([
           conversation,
           checksums,
+          ...(needsChineseFilmCaptions(source) ? ['required-chinese-captions-v1'] : []),
           ...(request.mode === 'operation-replay' ? [REPLAY_RUNTIME_VERSION] : []),
           ...(request.mode === 'scene-video'
             ? [

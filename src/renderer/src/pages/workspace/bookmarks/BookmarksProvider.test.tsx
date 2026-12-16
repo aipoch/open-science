@@ -263,12 +263,13 @@ describe('BookmarksProvider', () => {
     await act(async () => undefined)
 
     await act(async () => {
-      await latest?.updateNote('bookmark-1', 'review this')
+      await latest?.updateNote('bookmark-1', 'review this', original.note)
     })
     expect(updateNote).toHaveBeenCalledWith({
       projectId: 'project-1',
       sessionId: 'session-2',
       id: 'bookmark-1',
+      expectedNote: original.note,
       note: 'review this'
     })
     expect(latest?.bookmarks[0]?.note).toBe('review this')
@@ -391,7 +392,7 @@ describe('BookmarksProvider', () => {
         operation === 'create'
           ? latest!.create(original.id, target, committed.note)
           : operation === 'updateNote'
-            ? latest!.updateNote(original.id, committed.note)
+            ? latest!.updateNote(original.id, committed.note, original.note)
             : latest!.remove(original.id)
 
       await act(async () => latest!.retryLoad())

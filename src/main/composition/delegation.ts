@@ -129,7 +129,7 @@ export function composeDelegation({
     notebookRpcServer: requireNotebookRpcServer,
     readSession: ({ projectId, sessionId }) => sessionRepository.loadSession(projectId, sessionId),
     resolvePermissionProfile: (sessionId) =>
-      runtimeRef.current?.getSnapshot().permissionProfiles[sessionId]?.selectedProfile
+      runtimeRef.current?.permissionProfileForApproval(sessionId)
   })
   const delegatedArtifactTurns = new ArtifactTurnOwner({
     dataRoot,

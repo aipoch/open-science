@@ -2,14 +2,14 @@ import { Bookmark as BookmarkIcon, Loader2, ArrowUpRight, Pencil, Trash2 } from 
 import { useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 
-import { ErrorNotice } from '@/components/error-notice'
+import { Alert } from '@/components/ui/alert'
 import { Button } from '@/components/ui/button'
 import { Textarea } from '@/components/ui/textarea'
 import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from '@/components/ui/tooltip'
 import { Popover, PopoverPanel, PopoverTrigger } from '@/components/ui/popover'
 import type { Bookmark } from '../../../../../shared/bookmarks'
 import { requestBookmarkReveal } from '../annotations/annotation-reveal'
-import { useBookmarks } from './bookmark-context'
+import { bookmarkNoteError, useBookmarks } from './bookmark-context'
 
 const bookmarkQuote = (
   bookmark: Bookmark,
@@ -83,6 +83,7 @@ const BookmarksPopover = (): React.JSX.Element | null => {
   const { available, bookmarks, total, loading, loadError, retryLoad, updateNote, remove } =
     useBookmarks()
   const [editingId, setEditingId] = useState<string>()
+  const [expectedNote, setExpectedNote] = useState('')
   const [editingNote, setEditingNote] = useState('')
   const [pendingId, setPendingId] = useState<string>()
   const [operationError, setOperationError] = useState<string>()
@@ -97,9 +98,19 @@ const BookmarksPopover = (): React.JSX.Element | null => {
     setPendingId(editingId)
     setOperationError(undefined)
     try {
-      await updateNote(editingId, editingNote.trim())
+      await updateNote(editingId, editingNote.trim(), expectedNote)
       setEditingId(undefined)
     } catch (error) {
+      const reason = bookmarkNoteError(error)
+      if (reason === 'edit-conflict') {
+        retryLoad()
+        setOperationError(t('This note changed elsewhere. Copy your edits before reopening it.'))
+        return
+      }
+      if (reason === 'bookmark-not-found') {
+        setOperationError(t('This bookmark was deleted.'))
+        return
+      }
       console.error('Failed to update bookmark note', error)
       setOperationError(t('Bookmark note could not be saved. Try again.'))
     } finally {
@@ -183,9 +194,9 @@ const BookmarksPopover = (): React.JSX.Element | null => {
           operationError || isEditing ? (
             <>
               {operationError ? (
-                <ErrorNotice
-                  inline
+                <Alert
                   level="error"
+                  variant="inline"
                   role="alert"
                   className="w-full text-xs"
                   description={operationError}
@@ -198,7 +209,10 @@ const BookmarksPopover = (): React.JSX.Element | null => {
                     type="button"
                     size="xs"
                     variant="ghost"
-                    onClick={() => setEditingId(undefined)}
+                    onClick={() => {
+                      setEditingId(undefined)
+                      setOperationError(undefined)
+                    }}
                   >
                     {t('Cancel')}
                   </Button>
@@ -293,6 +307,7 @@ const BookmarksPopover = (): React.JSX.Element | null => {
                           className="grid size-5 place-items-center rounded hover:bg-muted hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
                           onClick={() => {
                             setEditingId(bookmark.id)
+                            setExpectedNote(bookmark.note)
                             setEditingNote(bookmark.note)
                             setOperationError(undefined)
                           }}

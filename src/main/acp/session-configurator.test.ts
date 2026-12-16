@@ -8,6 +8,7 @@ import {
   codexFramework,
   opencodeFramework
 } from '../agent-framework'
+import { harnessFramework } from '../agent-framework/harness'
 import type { AcpBackendGenerationView } from './backend-generation-owner'
 import { PermissionProfileUnavailableError } from './permission-profile-controller'
 import { AcpSessionConfigurator } from './session-configurator'
@@ -77,6 +78,139 @@ describe('AcpSessionConfigurator', () => {
       }
     )
 
+    it('applies all built-in profiles without resending the only native mode', async () => {
+      const request = vi.fn(async () => ({}))
+      const configurator = new AcpSessionConfigurator({
+        assertCurrentConnection: vi.fn(),
+        diagnosticContext: () => ({ framework: harnessFramework.id })
+      })
+      for (const profile of ['full', 'ask', 'auto', 'full'] as const) {
+        const input = {
+          backend: backendView({ modelRequired: false }, harnessFramework),
+          connection: { agent: { request } } as unknown as ClientConnection,
+          session: {
+            sessionId: 'built-in',
+            modes: { currentModeId: 'default', availableModes: [{ id: 'default', name: 'Ask' }] }
+          } as unknown as ActiveSession,
+          permissionProfile: profile
+        }
+        const result = await configurator.configurePermissionProfile(input, true)
+        expect(result).toMatchObject({
+          selectedProfile: profile,
+          effectiveProfile: profile,
+          fullAccessAvailable: true,
+          currentModeId: 'default'
+        })
+        if (profile === 'auto') expect(result.autoReviewStrategy).toBe('conservative')
+      }
+      expect(request).not.toHaveBeenCalled()
+    })
+
+    it.each([claudeCodeFramework, codeBuddyFramework])(
+      'keeps $id on default through live broker changes and corrects resumed bypass',
+      async (framework) => {
+        const request = vi.fn(async () => ({}))
+        const configurator = new AcpSessionConfigurator({
+          assertCurrentConnection: vi.fn(),
+          diagnosticContext: () => ({ framework: framework.id })
+        })
+        const modes = {
+          currentModeId: 'default',
+          availableModes: ['default', 'auto', 'acceptEdits', 'bypassPermissions', 'fullAccess'].map(
+            (id) => ({ id, name: id })
+          )
+        }
+        const input = {
+          backend: backendView({ modelRequired: false }, framework),
+          connection: { agent: { request } } as unknown as ClientConnection,
+          session: { sessionId: 'pinned', modes } as unknown as ActiveSession
+        }
+        for (const permissionProfile of ['ask', 'auto', 'full', 'ask'] as const) {
+          const state = await configurator.configurePermissionProfile(
+            { ...input, permissionProfile },
+            true
+          )
+          expect(state).toMatchObject({
+            selectedProfile: permissionProfile,
+            effectiveProfile: permissionProfile,
+            currentModeId: 'default',
+            fullAccessAvailable: true
+          })
+          if (permissionProfile === 'auto') expect(state.autoReviewStrategy).toBe('conservative')
+        }
+        expect(request).not.toHaveBeenCalled()
+        modes.currentModeId = framework.id === 'codebuddy' ? 'fullAccess' : 'bypassPermissions'
+        request.mockRejectedValueOnce(new Error('default refused'))
+        await expect(
+          configurator.configure({ ...input, permissionProfile: 'full' })
+        ).rejects.toThrow('default refused')
+        expect(request).toHaveBeenCalledExactlyOnceWith(acp.methods.agent.session.setMode, {
+          sessionId: 'pinned',
+          modeId: 'default'
+        })
+      }
+    )
+
+    it('changes the Codex broker profile without RPCs on a read-only session', async () => {
+      const request = vi.fn(async () => ({}))
+      const configurator = new AcpSessionConfigurator({
+        assertCurrentConnection: vi.fn(),
+        diagnosticContext: () => ({ framework: 'codex' })
+      })
+      const input = {
+        backend: backendView({ modelRequired: false }, codexFramework),
+        connection: { agent: { request } } as unknown as ClientConnection,
+        session: {
+          sessionId: 'codex',
+          modes: {
+            currentModeId: 'read-only',
+            availableModes: [{ id: 'read-only', name: 'Read only' }]
+          }
+        } as unknown as ActiveSession
+      }
+      for (const permissionProfile of ['ask', 'auto', 'full', 'ask'] as const) {
+        const actual = await configurator.configurePermissionProfile(
+          { ...input, permissionProfile },
+          true
+        )
+        expect(actual).toMatchObject({
+          currentModeId: 'read-only',
+          selectedProfile: permissionProfile,
+          effectiveProfile: permissionProfile,
+          fullAccessAvailable: true
+        })
+      }
+      expect(request).not.toHaveBeenCalled()
+    })
+
+    it('does not accept Full when Codex refuses to leave native bypass on attach', async () => {
+      const request = vi.fn(async () => {
+        throw new Error('read-only refused')
+      })
+      const configurator = new AcpSessionConfigurator({
+        assertCurrentConnection: vi.fn(),
+        diagnosticContext: () => ({ framework: 'codex' })
+      })
+      await expect(
+        configurator.configure({
+          backend: backendView({ modelRequired: false }, codexFramework),
+          connection: { agent: { request } } as unknown as ClientConnection,
+          session: {
+            sessionId: 'codex',
+            modes: {
+              currentModeId: 'agent-full-access',
+              availableModes: ['read-only', 'agent-full-access'].map((id) => ({ id, name: id }))
+            }
+          } as unknown as ActiveSession,
+          permissionProfile: 'full'
+        })
+      ).rejects.toThrow('read-only refused')
+      expect(request).toHaveBeenCalledExactlyOnceWith(acp.methods.agent.session.setMode, {
+        sessionId: 'codex',
+        modeId: 'read-only'
+      })
+    })
+
     it('keeps OpenCode broker-enforced profiles available without a mode RPC', async () => {
       const request = vi.fn(async () => ({}))
       const configurator = new AcpSessionConfigurator({
@@ -131,7 +265,7 @@ describe('AcpSessionConfigurator', () => {
     const session = {
       sessionId: 'session-1',
       modes: {
-        currentModeId: 'default',
+        currentModeId: 'bypassPermissions',
         availableModes: [
           { id: 'default', name: 'Default' },
           { id: 'bypassPermissions', name: 'Full access' }
@@ -154,7 +288,7 @@ describe('AcpSessionConfigurator', () => {
     expect(requests).toEqual([
       {
         method: acp.methods.agent.session.setMode,
-        params: { sessionId: 'session-1', modeId: 'bypassPermissions' }
+        params: { sessionId: 'session-1', modeId: 'default' }
       },
       {
         method: acp.methods.agent.session.setConfigOption,
@@ -166,7 +300,7 @@ describe('AcpSessionConfigurator', () => {
       }
     ])
     expect(facts).toMatchObject({
-      permissionProfile: { selectedProfile: 'full', currentModeId: 'bypassPermissions' },
+      permissionProfile: { selectedProfile: 'full', currentModeId: 'default' },
       appliedModel: 'model-b',
       configOptions: postModelOptions
     })
@@ -182,7 +316,7 @@ describe('AcpSessionConfigurator', () => {
     const session = {
       sessionId: 'session-1',
       modes: {
-        currentModeId: 'default',
+        currentModeId: 'bypassPermissions',
         availableModes: [
           { id: 'default', name: 'Default' },
           { id: 'bypassPermissions', name: 'Full access' }
@@ -204,9 +338,9 @@ describe('AcpSessionConfigurator', () => {
     expect(request).toHaveBeenCalledOnce()
     expect(request).toHaveBeenCalledWith(acp.methods.agent.session.setMode, {
       sessionId: 'session-1',
-      modeId: 'bypassPermissions'
+      modeId: 'default'
     })
-    expect(profile).toMatchObject({ selectedProfile: 'full', currentModeId: 'bypassPermissions' })
+    expect(profile).toMatchObject({ selectedProfile: 'full', currentModeId: 'default' })
     expect(Object.isFrozen(profile)).toBe(true)
     expect(Object.isFrozen(profile.availableModeIds)).toBe(true)
   })
@@ -224,7 +358,7 @@ describe('AcpSessionConfigurator', () => {
       session: {
         sessionId: 'session-1',
         modes: {
-          currentModeId: 'default',
+          currentModeId: 'bypassPermissions',
           availableModes: [
             { id: 'default', name: 'Default' },
             { id: 'bypassPermissions', name: 'Full' }
@@ -236,7 +370,7 @@ describe('AcpSessionConfigurator', () => {
     })
     expect(request).toHaveBeenCalledWith(
       acp.methods.agent.session.setMode,
-      { sessionId: 'session-1', modeId: 'bypassPermissions' },
+      { sessionId: 'session-1', modeId: 'default' },
       { cancellationSignal }
     )
   })

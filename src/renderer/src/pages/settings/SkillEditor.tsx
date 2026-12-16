@@ -13,7 +13,7 @@ import type { SkillPackageFileInfo, SkillReference } from '@aipoch/skills/docume
 import { serializePersonalSkillDocument } from '@aipoch/skills/document'
 import { isSkillPackageBudgetedPath, SKILL_IMPORT_LIMITS } from '@aipoch/skills/document'
 import { parseSkillDocument, parseSkillDocumentWithStatus } from '@aipoch/skills/document'
-import { ErrorNotice } from '@/components/error-notice'
+import { Alert } from '@/components/ui/alert'
 import { FileDropOverlay } from '@/components/FileDropOverlay'
 import { Button } from '@/components/ui/button'
 import { isSafeSkillReferenceName } from '@aipoch/skills/document'
@@ -159,7 +159,7 @@ type SkillEditorProps = {
 }
 
 const SkillEditorAlert = ({ message }: { message: string }): React.JSX.Element => (
-  <ErrorNotice inline role="alert" tone="amber" className="mt-2" description={message} />
+  <Alert level="warning" variant="inline" role="alert" className="mt-2" description={message} />
 )
 
 // Create/edit form for a personal skill: Identity (name/description) + Content (SKILL.md body).
@@ -862,11 +862,11 @@ const SkillEditLoader = ({
     if (loadState === 'not-found') {
       return (
         <div role="alert" className="flex min-h-64 justify-center p-5">
-          <ErrorNotice
+          <Alert
+            level="error"
             icon={AlertTriangle}
-            tone="red"
             title={t('This Skill is no longer available.')}
-            primaryButton={{ label: t('Back'), onClick: onDone }}
+            actions={{ primary: { label: t('Back'), onClick: onDone } }}
           />
         </div>
       )

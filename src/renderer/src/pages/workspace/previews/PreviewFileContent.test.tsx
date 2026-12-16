@@ -389,6 +389,7 @@ describe('PreviewFileContent', () => {
       resourceReferences: [resource]
     }
     window.api.packageAttachments = {
+      preparePreview: vi.fn().mockResolvedValue({ status: 'file' }),
       list: vi.fn().mockResolvedValue([
         { index: { ...index, sessionId: 'other', files: [note, otherFile] }, readOnly: true },
         { index, readOnly: true }
@@ -477,7 +478,32 @@ describe('PreviewFileContent', () => {
       }
     )
     window.api.packageAttachments = {
-      list: vi.fn().mockResolvedValue([]),
+      preparePreview: vi.fn().mockResolvedValue({ status: 'file' }),
+      list: vi.fn().mockResolvedValue([
+        {
+          title: 'Package',
+          readOnly: true,
+          index: {
+            schemaVersion: 1,
+            projectId: 'project-1',
+            sessionId: 'session-1',
+            revision: 1,
+            categories: [],
+            files: [
+              {
+                id: 'att_note',
+                name: 'introduction.md',
+                originalName: 'introduction.md',
+                sha256: 'a'.repeat(64),
+                mimeType: 'text/markdown',
+                categoryId: null,
+                addedAt: '2026-12-02T08:09:00Z',
+                size: content.length
+              }
+            ]
+          }
+        }
+      ]),
       read,
       delete: vi.fn(),
       stageForChat: vi.fn(),

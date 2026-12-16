@@ -521,6 +521,38 @@ describe('unconfirmed Session writes', () => {
     expect(h.saveSession).toHaveBeenCalledOnce()
   })
 
+  it('makes a timed out confirmation reviewable and accepts late authority', async () => {
+    const { persistence, saveSession, base } = harness()
+    const desired = { ...base, title: 'Pending' }
+    saveSession.mockRejectedValueOnce(new DesktopRuntimeDisconnectedError())
+    await expect(
+      persistence.saveSession(desired, { conflictRebaseFields: ['title'] })
+    ).rejects.toThrow()
+    const target = `session:${base.id}`
+    const authority = Promise.withResolvers<PersistedChatSession>()
+    const checking = persistence.recovery.reconcile(
+      () => authority.promise,
+      {},
+      () => true
+    )
+    vi.useFakeTimers()
+    try {
+      const pending = persistence.flush(target, new AbortController().signal)
+      const rejected = expect(pending).rejects.toMatchObject({ code: 'session-save-unconfirmed' })
+      await vi.advanceTimersByTimeAsync(30_000)
+      await rejected
+      expect(persistence.recovery.getSnapshot()).toMatchObject([
+        { target, state: 'failed', reviewRequired: true, canDiscard: true }
+      ])
+    } finally {
+      vi.useRealTimers()
+      authority.resolve(desired)
+      await checking
+    }
+    expect(persistence.recovery.has(target)).toBe(false)
+    expect(saveSession).toHaveBeenCalledOnce()
+  })
+
   it('an old authoritative read cannot clear a newer retained edit', async () => {
     const reportRendererFailure = vi.fn()
     vi.stubGlobal('window', { api: { diagnostics: { reportRendererFailure } } })
@@ -685,6 +717,36 @@ describe('unconfirmed Session writes', () => {
     rejectRetry(new DesktopRuntimeDisconnectedError())
     await rejected
     expect(h.persistence.recovery.get('manifest')?.manifest).toEqual({ lastSessionId: 'latest' })
+  })
+
+  it('does not release a later retained version on an earlier save receipt', async () => {
+    const h = harness()
+    const desired = { ...h.base, pinned: true }
+    h.saveSession.mockRejectedValueOnce(new DesktopRuntimeDisconnectedError())
+    await expect(
+      h.persistence.saveSession(desired, { conflictRebaseFields: ['pinned'] })
+    ).rejects.toThrow()
+    const acknowledgment = Promise.withResolvers<PersistedChatSession>()
+    h.saveSession.mockImplementationOnce(() => acknowledgment.promise)
+    const retry = h.persistence.saveSession(desired, { conflictRebaseFields: ['pinned'] })
+    await vi.waitFor(() => expect(h.saveSession).toHaveBeenCalledTimes(2))
+    // The user turns pin off and on again while this receipt is in flight.
+    for (const pinned of [false, true]) {
+      h.persistence.recovery.retainChanges('session:session-1', () => ({
+        base: h.base,
+        session: { ...h.base, pinned },
+        options: { conflictRebaseFields: ['pinned'] }
+      }))
+    }
+    acknowledgment.resolve(desired)
+    await retry
+    await expect(h.persistence.flush('session:session-1')).rejects.toThrow()
+    await h.persistence.recovery.reconcile(
+      async () => desired,
+      {},
+      () => true
+    )
+    await expect(h.persistence.flush('session:session-1')).resolves.toBeUndefined()
   })
 
   it('keeps a newer edit when an older explicit retry rejects', async () => {

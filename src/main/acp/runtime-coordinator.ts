@@ -1,12 +1,13 @@
 import type { SkillAuthoringScope } from '../skills/codebuddy-skill-authoring'
-import { normalizePermissionProfile } from '../../shared/permission-profiles'
 import { OpenCodeCatalogMismatch } from '../agent-framework/opencode-desktop-plugin'
 import { traceMainSendWait } from '../send-attempt-diagnostics'
 import type { CodeBuddySessionProfile } from '../settings/codebuddy-session-profile'
 import { DEFAULT_ARTIFACT_PROJECT_ID } from '../../shared/artifacts'
 import { requiresTaskRunTracing, requireTracingFramework } from './task-run-tracing'
 import { SessionPromptAdmissionError } from './runtime-activity-port'
+import { freshSessionAttachment } from './session-agent-target'
 import type { NetworkApprovalRecordStatus } from '../../shared/sandbox-network-approval'
+import type { PermissionProfileId } from '../../shared/permission-profiles'
 import {
   trackLifecycleSettlement,
   hasPendingLifecycleSettlement,
@@ -236,6 +237,7 @@ class AcpRuntimeCoordinator {
   private skillsReloadGeneration = 0
   private configurationGeneration = 0
   private readonly sessionRuntimes = new Map<string, AcpRuntime>()
+  private readonly foregroundSessions = new Map<AbortSignal, readonly string[]>()
   private readonly fullAccessSubscriptions = new Map<string, Set<() => void>>()
   private readonly sessionConnectionStatuses = new Map<string, AcpStateSnapshot['status']>()
   private readonly permissionRuntimes = new Map<string, AcpRuntime>()
@@ -1080,13 +1082,15 @@ class AcpRuntimeCoordinator {
             'ACP session adoption was superseded before CodeBuddy profile preparation.'
           )
       }
+      const destinationFramework = transfersOwnership
+        ? (target?.frameworkId ?? runtime.captureBackend().framework?.id)
+        : undefined
       if (
-        transfersOwnership &&
-        owner &&
-        owner.isSessionUsingFramework(request.sessionId, 'codex') &&
-        (target?.frameworkId ?? runtime.captureBackend().framework?.id) === 'codex'
+        (destinationFramework === 'codex' || destinationFramework === 'pi') &&
+        owner?.isSessionUsingFramework(request.sessionId, destinationFramework)
       ) {
-        // Adoption fences new starts; drain already-admitted prompts before detaching their writer.
+        // Drain before the new process reads the transcript. Pi caches a live copy
+        // that would otherwise shadow later turns on return to this model.
         await this.waitForSessionInteractionRelease(request.sessionId)
         await this.waitForSessionDrain(owner, request.sessionId)
         if (this.pendingSessionAdoptions.get(request.sessionId) !== pendingAdoption) {
@@ -1102,6 +1106,18 @@ class AcpRuntimeCoordinator {
         }
         if (this.pendingSessionAdoptions.get(request.sessionId) !== pendingAdoption) {
           throw new Error('ACP session adoption was superseded before provider resume')
+        }
+      }
+      if (
+        destinationFramework === 'codex' &&
+        runtime.isSessionUsingFramework(request.sessionId, 'codex')
+      ) {
+        // The detached Codex affinity predates the turns completed in the other Agent.
+        const previous =
+          owner?.getSessionFramework(request.sessionId) ?? request.previousFrameworkId
+        if (previous && previous !== 'codex') {
+          const fresh = { ...request, [freshSessionAttachment]: true }
+          request = fresh
         }
       }
       const writerTransfer = this.sessionWriterTransfers.get(request.sessionId)
@@ -1145,14 +1161,14 @@ class AcpRuntimeCoordinator {
       await this.waitForSessionDrain(owner, request.sessionId)
     }
 
-    if (
-      resumeGeneration !== this.initializationGeneration ||
-      (admissionCurrent && !admissionCurrent()) ||
-      (pendingAdoption &&
-        (this.pendingSessionAdoptions.get(request.sessionId) !== pendingAdoption ||
-          !this.runtimes.has(runtime) ||
-          (this.retiredRuntimes.has(runtime) && !pinnedRuntime)))
-    ) {
+    const adoptionCurrent = (): boolean =>
+      resumeGeneration === this.initializationGeneration &&
+      (!admissionCurrent || admissionCurrent()) &&
+      (!pendingAdoption ||
+        (this.pendingSessionAdoptions.get(request.sessionId) === pendingAdoption &&
+          this.runtimes.has(runtime) &&
+          (!this.retiredRuntimes.has(runtime) || !!pinnedRuntime)))
+    if (!adoptionCurrent()) {
       // Catalog notifications can arrive again while session/new is attaching. Retry only this
       // uncommitted admission after releasing its writer; never retry an admitted prompt or tool.
       const retrySkills =
@@ -1204,9 +1220,28 @@ class AcpRuntimeCoordinator {
     ) {
       try {
         verifyAttachment?.(response)
+        if (
+          transfersOwnership &&
+          owner &&
+          !this.retiredRuntimes.has(owner) &&
+          response.frameworkId &&
+          response.frameworkId !== 'codex' &&
+          owner.isSessionUsingFramework(request.sessionId, 'codex') &&
+          owner.getSnapshot().sessionIds.some((id) => id !== request.sessionId)
+        ) {
+          // After the incoming Agent attaches and the old turn drains, close only this
+          // writer. Otherwise a sibling can republish it when the new Agent goes idle.
+          await owner.releaseSessionForTransfer(request.sessionId)
+          if (
+            !adoptionCurrent() ||
+            this.sessionResumeOperations.get(request.sessionId)?.invalidated
+          ) {
+            throw new Error('ACP session adoption was superseded during Codex writer release.')
+          }
+        }
       } catch (error) {
-        // A prepared prompt cannot adopt fresh context. Release the provisional writer so the
-        // renderer's next preparation can resume explicitly and open its history replay Segment.
+        // An unaccepted attachment cannot own the next prompt. Release the provisional
+        // writer so a retry can resume explicitly and open its history replay Segment.
         pendingAdoption.cleanup = this.captureSessionAdoptionCleanup(
           request.sessionId,
           pendingAdoption,
@@ -2586,6 +2621,10 @@ class AcpRuntimeCoordinator {
     return this.runtimeForSession(input.sessionId).requestAppPermission(input)
   }
 
+  permissionProfileForApproval(sessionId: string): PermissionProfileId | undefined {
+    return this.findRuntimeForSession(sessionId)?.permissionProfileForApproval(sessionId)
+  }
+
   hasFullAccess(sessionId: string): boolean {
     return this.findRuntimeForSession(sessionId)?.hasFullAccess(sessionId) ?? false
   }
@@ -2626,21 +2665,14 @@ class AcpRuntimeCoordinator {
   }
 
   async setPermissionProfile(request: AcpSetPermissionProfileRequest): Promise<AcpRuntimeState> {
-    const owner = this.runtimeForSession(request.sessionId)
-    const previous =
-      this.desktopOpenCode &&
-      owner.getState().permissionProfiles[request.sessionId]?.selectedProfile
-    await owner.setPermissionProfile(request)
+    await this.runtimeForSession(request.sessionId).setPermissionProfile(request)
+    // Superseded requests can resolve without committing. Never forward a stale upgrade.
     if (
-      this.desktopOpenCode &&
-      owner.supportsOpenCodeDesktopSharing() &&
-      previous !== request.profile
+      this.delegatedWork &&
+      this.permissionProfileForApproval(request.sessionId) === request.profile
     ) {
-      // Let admitted turns drain with their own permission state. Later admissions must select
-      // a generation keyed by the newly selected profile.
-      await this.retireRuntimeGenerations([owner], 'permission-profile')
+      await this.delegatedWork.setPermissionProfile(request.sessionId, request.profile)
     }
-    await this.delegatedWork?.setPermissionProfile(request.sessionId, request.profile)
     return this.getState()
   }
 
@@ -3113,10 +3145,50 @@ class AcpRuntimeCoordinator {
     ])
   }
 
+  // A desktop document can show two conversations. Remember their logical ids
+  // even before attachment so a reconnect or model change follows the selection.
+  setForegroundSessions(document: AbortSignal, sessionIds: readonly string[]): void {
+    if (document.aborted) return
+    if (!this.foregroundSessions.has(document)) {
+      if (!sessionIds.length) return
+      document.addEventListener(
+        'abort',
+        () => {
+          this.updateForeground(() => this.foregroundSessions.delete(document))
+        },
+        { once: true }
+      )
+    }
+    this.updateForeground(() => this.foregroundSessions.set(document, sessionIds))
+  }
+
+  private foregroundRuntimes(): Set<AcpRuntime> {
+    const runtimes = new Set<AcpRuntime>()
+    for (const sessions of this.foregroundSessions.values()) {
+      for (const id of sessions) {
+        const runtime = this.sessionRuntimes.get(id)
+        if (runtime) runtimes.add(runtime)
+      }
+    }
+    return runtimes
+  }
+
+  private updateForeground(change: () => void): void {
+    const before = this.foregroundRuntimes()
+    change()
+    const after = this.foregroundRuntimes()
+    // Remove newly visible connections from the idle cache before adding old
+    // ones, otherwise the capacity limit could evict the new foreground.
+    for (const runtime of after) if (!before.has(runtime)) runtime.setForeground(true)
+    for (const runtime of before) if (!after.has(runtime)) runtime.setForeground(false)
+  }
+
   private setSessionRuntime(sessionId: string, runtime: AcpRuntime | undefined): void {
     if (this.sessionRuntimes.get(sessionId) === runtime) return
-    if (runtime) this.sessionRuntimes.set(sessionId, runtime)
-    else this.sessionRuntimes.delete(sessionId)
+    this.updateForeground(() => {
+      if (runtime) this.sessionRuntimes.set(sessionId, runtime)
+      else this.sessionRuntimes.delete(sessionId)
+    })
     for (const rebind of this.fullAccessSubscriptions.get(sessionId) ?? []) rebind()
   }
 
@@ -3152,7 +3224,7 @@ class AcpRuntimeCoordinator {
     cwd?: string,
     session?: Pick<
       AcpResumeSessionRequest,
-      'projectId' | 'providerSessionId' | 'permissionProfile' | 'memoryEnabled' | 'specialistId'
+      'projectId' | 'providerSessionId' | 'memoryEnabled' | 'specialistId'
     > &
       Pick<AcpCreateSessionRequest, 'literatureContext' | 'setupSessionToken'>
   ): Promise<AcpRuntime> {
@@ -3179,9 +3251,10 @@ class AcpRuntimeCoordinator {
     if (defaultRuntime && defaultRuntime !== this.activeRuntime)
       return this.runtimeForTarget(target, sessionId, cwd, session)
     if (this.desktopOpenCode && (target?.frameworkId ?? scopedDefault) === 'opencode' && session) {
+      // Managed OpenCode uses a fixed tool policy. The broker applies each Session's
+      // current permission profile independently, including while a prompt is running.
       const scope = JSON.stringify([
         session.projectId ?? DEFAULT_ARTIFACT_PROJECT_ID,
-        normalizePermissionProfile(session.permissionProfile),
         session.memoryEnabled ?? true,
         session.specialistId ?? null,
         session.literatureContext ?? false,

@@ -350,6 +350,31 @@ const isCodexCredentialStoreAssignment = (line: string): boolean =>
     line
   )
 
+// The app-server starts plugin discovery before it receives the Session's
+// CODEX_CONFIG. Only write these defaults to application-owned homes.
+const applyPluginDefaults = (lines: string[], insertionIndex: number): void => {
+  const missing = new Set(['plugins', 'remote_plugin'])
+  let table = -1
+  let topLevel = true
+  for (const [index, line] of lines.entries()) {
+    if (/^\s*\[/.test(line)) {
+      if (table !== -1) break
+      topLevel = false
+      if (/^\s*\[\s*(?:features|"features"|'features')\s*\]/.test(line)) table = index
+    } else if (topLevel && parseTomlAssignmentKey(line) === 'features') {
+      const dotted = line.match(/^\s*(?:features|"features"|'features')\s*\.\s*(.*)$/)
+      // An inline table is self-contained and cannot be extended with dotted keys.
+      if (!dotted) return
+      missing.delete(parseTomlAssignmentKey(dotted[1]) ?? '')
+    } else if (table !== -1) {
+      missing.delete(parseTomlAssignmentKey(line) ?? '')
+    }
+  }
+  const prefix = table === -1 ? 'features.' : ''
+  const defaults = [...missing].map((key) => `${prefix}${key} = false`)
+  lines.splice(table === -1 ? insertionIndex : table + 1, 0, ...defaults)
+}
+
 // CODEX_HOME isolates file-backed auth.json, but the default/auto store can still select the
 // process-wide OS keyring. Pin subscription profiles to file storage so status, login, and logout
 // cannot observe or mutate the user's global Codex CLI credential.
@@ -396,10 +421,13 @@ const serializeCodexCredentialStore = (
       : 'cli_auth_credentials_store = "ephemeral"',
     ...(unloadIdleThreads ? ['thread_unload_delay_secs = 0'] : [])
   )
+  applyPluginDefaults(result, insertionIndex)
   result.push('')
 
   return result.join('\n')
 }
+
+export const CODEX_PROVIDER_CONFIG_TOML = serializeCodexCredentialStore('', 'ephemeral', true)
 
 // Persisted pre-brand markers remain technical compatibility identities. Match only complete
 // known marker lines; ordinary comments and user TOML values keep their original spelling.
@@ -723,7 +751,17 @@ const ensureCodexAuthConfigHome = async (
   if (nextConfigToml === existingConfigToml) return
 
   await mkdir(codexHome, { recursive: true })
-  await writePrivateFileAtomically(configPath, nextConfigToml)
+  try {
+    await writePrivateFileAtomically(configPath, nextConfigToml)
+  } catch (error) {
+    // Concurrent admissions can publish the same subscription config. On
+    // Windows the losing rename may fail while the winner is open for reading.
+    // Accept only a byte-identical result, never a different transport.
+    const code = (error as NodeJS.ErrnoException).code
+    if (!code || !['EPERM', 'EBUSY', 'EEXIST', 'ENOTEMPTY'].includes(code)) throw error
+    if ((await readCodexConfig(configPath)) !== nextConfigToml) throw error
+    return
+  }
   const previousProviderId = readCodexModelProvider(existingConfigToml) ?? 'openai'
   const nextProviderId = readCodexModelProvider(nextConfigToml) ?? 'openai'
   if (previousProviderId !== nextProviderId) {

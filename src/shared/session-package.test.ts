@@ -2,6 +2,18 @@ import { sessionPackageCommandContracts, sessionPackageManifestSchema } from './
 import { expect, it } from 'vitest'
 import { packageOperationRequestSchema, sessionPackageImportRequestSchema } from './session-package'
 
+it('admits description page requests only for Markdown', () => {
+  const request = { action: 'read-attachment-note-page', operationId: 'op', offset: 64 * 1024 }
+  expect(packageOperationRequestSchema.safeParse(request).success).toBe(true)
+  expect(
+    packageOperationRequestSchema.safeParse({ ...request, introductionFormat: 'md' }).success
+  ).toBe(true)
+  expect(
+    packageOperationRequestSchema.safeParse({ ...request, introductionFormat: 'html', offset: 0 })
+      .success
+  ).toBe(false)
+})
+
 it('accepts one bounded destination and keeps project-name drafts ephemeral', () => {
   expect(sessionPackageImportRequestSchema.parse({ projectName: '  Research  ' })).toEqual({
     projectName: 'Research'
@@ -257,4 +269,20 @@ it('validates org-case upload metadata and result snapshots on package export co
     saved: true,
     uploadedCase: { id: 'case_1', name: 'Trimmed Case', code: '7Q2M9X4B' }
   })
+})
+
+it('requires a reviewed attachment tree for a folder deletion', () => {
+  const request = {
+    action: 'delete-attachment-folder',
+    operationId: 'export',
+    categoryId: 'cat_data',
+    expected: { baseRevision: 1, categories: [{ id: 'cat_data', name: 'Data' }], files: [] }
+  }
+  expect(packageOperationRequestSchema.parse(request)).toEqual(request)
+  expect(packageOperationRequestSchema.safeParse({ ...request, expected: undefined }).success).toBe(
+    false
+  )
+  expect(packageOperationRequestSchema.safeParse({ ...request, categoryId: '../' }).success).toBe(
+    false
+  )
 })

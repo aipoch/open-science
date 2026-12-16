@@ -116,3 +116,29 @@ it('reveals keyboard-focused controls and removes the listener when detached', (
   fireEvent.focusIn(button)
   expect(scrollIntoView).toHaveBeenCalledTimes(1)
 })
+
+it('only redirects unmodified vertical wheel input on opted-in rows', () => {
+  function Row(): React.JSX.Element {
+    const ref = useHorizontalScrollFade<HTMLDivElement>({ wheel: true })
+    return <div data-testid="row" ref={ref} />
+  }
+  const { unmount } = render(<Row />)
+  const row = screen.getByTestId('row')
+  setScrollGeometry(row, { clientWidth: 100, scrollWidth: 300, scrollLeft: 0 })
+  const wheel = (options: WheelEventInit): boolean =>
+    fireEvent.wheel(row, { deltaY: 40, cancelable: true, ...options })
+  for (const options of [
+    { ctrlKey: true },
+    { metaKey: true },
+    { shiftKey: true },
+    { deltaX: 30 }
+  ]) {
+    expect(wheel(options)).toBe(true)
+  }
+  expect(row.scrollLeft).toBe(0)
+  expect(wheel({})).toBe(false)
+  expect(row.scrollLeft).toBe(40)
+  unmount()
+  expect(wheel({})).toBe(true)
+  expect(row.scrollLeft).toBe(40)
+})

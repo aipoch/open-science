@@ -52,6 +52,7 @@ const INSTALLED_BUT_NOT_DELIVERED_EVENTS = {} as const satisfies Record<
 const GENERATED_SOURCE_OMISSIONS = [
   'artifacts.onReproducibilityCheckChanged',
   'acp.continueNotebookExecution',
+  'acp.setForegroundSessions',
   'update.openProcessManager',
   'researchVideo.onActivityChanged',
   'packageAttachments.expandDroppedPaths',
@@ -72,6 +73,7 @@ const GENERATED_SOURCE_OMISSIONS = [
   'desktopRuntime.getState',
   'desktopRuntime.onStateChanged',
   'desktopRuntime.quit',
+  'desktopRuntime.quitAndReopen',
   'desktopRuntime.reconciled',
   'desktopRuntime.reconnect',
   'diagnostics.reportRendererFailure',
@@ -198,6 +200,7 @@ const REMOTE_LOCAL_ONLY_CHANNELS: GroupedInventory = {
   caseAttachments: ['close', 'open', 'progress', 'read'],
   'local-models': ['prepare-transcription', 'transcribe', 'cancel-transcription'],
   connectors: ['credential-replay-pending', 'credential-respond'],
+  literature: ['team'],
   specialist: [
     'cancel-handoff',
     'create',

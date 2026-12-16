@@ -188,6 +188,10 @@ export const projectFilesGetOverviewContracts = {
   'packageAttachments.list': callable<PackageAttachmentApi['list']>()('project-files', [
     'packageAttachments:list'
   ]),
+  'packageAttachments.preparePreview': callable<PackageAttachmentApi['preparePreview']>()(
+    'project-files',
+    ['packageAttachments:prepare-preview']
+  ),
   'packageAttachments.resourceStatus': callable<PackageAttachmentApi['resourceStatus']>()(
     'project-files',
     ['packageAttachments:resource-status', ELECTRON],

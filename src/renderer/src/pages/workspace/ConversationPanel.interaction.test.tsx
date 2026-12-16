@@ -764,6 +764,7 @@ const createPanelDefaults = (): PanelProps => ({
   conversation: {
     runtimeInteractionInFlight: false,
     optimisticMessage: undefined,
+    sendStorageSlow: false,
     planProjectionRecoveryError: false,
     availability: {
       submit: false,
@@ -1148,7 +1149,7 @@ describe('ConversationPanel header spacing', () => {
   it.each(['connection', 'conflict'] as const)(
     'keeps a %s write explanation and recovery entry local after the global warning closes',
     (kind) => {
-      const reviewPersistence = vi.fn()
+      const retryPersistence = vi.fn()
       renderPanel({
         view: {
           persistenceBlocked: true,
@@ -1161,7 +1162,7 @@ describe('ConversationPanel header spacing', () => {
             reviewRequired: true
           }
         },
-        sessionTools: { reviewPersistence }
+        sessionTools: { retryPersistence }
       })
 
       expect(container.textContent).not.toContain('256 MiB')
@@ -1172,11 +1173,11 @@ describe('ConversationPanel header spacing', () => {
           : 'This conversation changed in another window. Local changes are retained.'
       )
       const review = [...container.querySelectorAll('button')].find(
-        (button) => button.textContent === 'Review recovery options'
+        (button) => button.textContent === 'Retry'
       )
       expect(review).toBeDefined()
       act(() => review!.click())
-      expect(reviewPersistence).toHaveBeenCalledOnce()
+      expect(retryPersistence).toHaveBeenCalledExactlyOnceWith('session:session-1')
     }
   )
 
@@ -1593,12 +1594,13 @@ describe('ConversationPanel composer errors', () => {
     }
   )
 
-  it('uses the shared ErrorNotice with the semantic failure tone', () => {
+  it('renders composer failures in the shared error Alert', () => {
     renderPanel({ composer: { view: { error: 'Annotation payload is too large.' } } })
 
     const alert = container.querySelector('[role="alert"]')
     expect(alert?.textContent).toContain('An unexpected application error occurred')
     const notice = container.querySelector('[data-testid="composer-notice-slot"]')
+    expect(notice?.getAttribute('data-alert-level')).toBe('error')
     expect(notice?.querySelector('pre')?.textContent).toContain('Annotation payload is too large.')
     expect(notice?.querySelector('.text-status-failure-foreground')).not.toBeNull()
     expect(alert?.className).not.toContain('bg-red-50')
@@ -9335,6 +9337,7 @@ describe('ConversationPanel fix loop lock', () => {
     // Other operations, such as a memory change, also hold the preparation lock.
     renderPanel({ view })
     expect(container.querySelector('[aria-label="Cancel run"]')).toBeNull()
+    expect(container.textContent).not.toContain('Checking conversation storage…')
 
     renderPanel({
       view,
@@ -9348,9 +9351,13 @@ describe('ConversationPanel fix loop lock', () => {
           createdAt: 0,
           updatedAt: 0
         },
+        sendStorageSlow: true,
         actions: { cancel }
       }
     })
+    expect(
+      [...container.querySelectorAll('[role="status"]')].map((node) => node.textContent)
+    ).toContain('Checking conversation storage…')
     const stop = container.querySelector<HTMLButtonElement>('[aria-label="Cancel run"]')
     expect(stop).not.toBeNull()
     act(() => stop!.click())
@@ -11000,7 +11007,7 @@ describe('ConversationPanel unified failure notices', () => {
     })
     expect(slot()).toBeNull()
     await act(async () => {})
-    expect(slot()?.dataset.noticeLevel).toBe('warning')
+    expect(slot()?.dataset.alertLevel).toBe('warning')
     expect(loadOne).toHaveBeenCalledExactlyOnceWith({
       projectId: check.projectId,
       sessionId: check.sessionId

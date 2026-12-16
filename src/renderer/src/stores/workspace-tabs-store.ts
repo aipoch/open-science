@@ -107,6 +107,34 @@ export function placeWorkspaceTab(
   }
 }
 
+// Keep user placements. A file missing from local storage (e.g. after a restore on
+// another device) belongs in the right pane unless it already lives on the left.
+export function addMissingPreviewTabs(
+  layout: WorkspaceTabs,
+  previews: readonly { id: string }[],
+  activeItemId?: string
+): WorkspaceTabs {
+  let next = layout
+  for (const item of previews) {
+    const key = previewTab(item.id)
+    if (!tabPane(next, key)) {
+      const group = next.preview
+      next = {
+        ...next,
+        previewEmptiedByMove: false,
+        preview: {
+          tabs: [...group.tabs, key],
+          active:
+            item.id === activeItemId && (!group.active || group.active.startsWith('preview:'))
+              ? key
+              : (group.active ?? key)
+        }
+      }
+    }
+  }
+  return next
+}
+
 // Only placement metadata is local. Session and preview owners still decide which content exists.
 const storageKey = (project: string): string => `open-science:workspace-tabs:v1:${project}`
 function readLayout(project: string): WorkspaceTabs {

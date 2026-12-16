@@ -58,7 +58,10 @@ import { SessionPlanInteractionOwner } from '../session-plan/session-plan-intera
 import { composeAcpRuntimeBaseOwners } from './runtime-base-composition'
 import type { RuntimeEventInput } from './runtime-snapshot-owner'
 import { AcpPermissionContext } from './permission-context'
-import { PermissionProfileUnavailableError } from './permission-profile-controller'
+import {
+  PermissionProfileUnavailableError,
+  resolvePermissionProfileApplication
+} from './permission-profile-controller'
 import { permissionRequestFingerprint } from './permission-broker'
 import { ACP_STEERING_METHOD } from './native-follow-up'
 import { ContextUsageTracker, type TokenCounter } from './context-usage-tracker'
@@ -199,6 +202,12 @@ vi.mock('../process-tree', async (importOriginal) => ({
     return { reaped: true }
   })
 }))
+
+// Exercise native RPC races independently of the broker-only production adapters.
+const nativeModeFramework = {
+  ...claudeCodeFramework,
+  mapPermissionProfile: resolvePermissionProfileApplication
+}
 
 // Minimal child-process stand-in that exposes the streams the runtime expects.
 class FakeAgentProcess extends EventEmitter {
@@ -941,6 +950,7 @@ const startPermissionProbeAgent = (
       kind: 'allow_once' | 'allow_always' | 'reject_once' | 'reject_always'
     }>
     onPermissionResponse?: (response: unknown) => void
+    beforePermissionProbe?: () => Promise<void>
     followingPermission?: {
       toolCall: acp.RequestPermissionRequest['toolCall']
       onResponse: (response: unknown) => Promise<void> | void
@@ -985,6 +995,7 @@ const startPermissionProbeAgent = (
       return {}
     })
     .onRequest(acp.methods.agent.session.prompt, async (ctx) => {
+      if (options.beforePermissionProbe) await options.beforePermissionProbe()
       if (options.announceToolCall) {
         await ctx.client.notify(acp.methods.client.session.update, {
           sessionId: ctx.params.sessionId,
@@ -2988,7 +2999,7 @@ describe('ACP Notebook permission presentation contract', () => {
       false
     ]
   ] as const)(
-    'projects native Full Access %s Notebook calls as executing without a permission request',
+    'authorizes Full Access %s Notebook calls once without prompting the user',
     async (_name, framework, modelRoute, backendId, modes, lateInput) => {
       const process = new FakeAgentProcess()
       const toolCallId = `native-full-${modelRoute}`
@@ -3022,7 +3033,9 @@ describe('ACP Notebook permission presentation contract', () => {
               announcedProviderToolName: 'mcp__open-science-notebook__notebook_execute'
             }),
         modes,
-        skipPermissionRequest: true
+        // Both adapters ask the broker even under Full.
+        sparseCodexMcpApproval: isCodex,
+        providerToolName: isCodex ? undefined : 'mcp__open-science-notebook__notebook_execute'
       })
       const bridgeLease =
         modelRoute === 'codex-bridge' ? createBackendLeaseHarness().lease : undefined
@@ -3084,6 +3097,18 @@ describe('ACP Notebook permission presentation contract', () => {
       {
         announceToolCall: true,
         announcedProviderToolName: 'open_science_notebook_notebook_execute'
+      }
+    ],
+    [
+      'Codex broker Full Access with trusted MCP metadata',
+      codexFramework,
+      createModes(['read-only', 'agent', 'agent-full-access'], 'read-only'),
+      {
+        codexMcpIdentity: {
+          server: 'open-science-notebook',
+          tool: 'notebook_execute',
+          arguments: { language: 'python', code: 'print(1)' }
+        }
       }
     ],
     [
@@ -6715,7 +6740,7 @@ describe('ACP runtime session management', () => {
     }
   })
 
-  it('applies native Full access before the first prompt', async () => {
+  it('applies broker Full access without enabling native bypass before the first prompt', async () => {
     const process = new FakeAgentProcess()
     const fakeAgent = startFakeAgent(process, ['full-session'], {
       modes: createModes(['default', 'bypassPermissions'])
@@ -6731,16 +6756,14 @@ describe('ACP runtime session management', () => {
     expect(runtime.getSnapshot().permissionProfiles[session.sessionId]).toMatchObject({
       selectedProfile: 'full',
       effectiveProfile: 'full',
-      currentModeId: 'bypassPermissions',
+      currentModeId: 'default',
       fullAccessAvailable: true
     })
-    expect(fakeAgent.modeChanges).toEqual([
-      { sessionId: 'full-session', modeId: 'bypassPermissions' }
-    ])
+    expect(fakeAgent.modeChanges).toEqual([])
 
     await runtime.sendPrompt({ sessionId: session.sessionId, text: 'continue' })
 
-    expect(fakeAgent.actions).toEqual(['mode:bypassPermissions', 'prompt:continue'])
+    expect(fakeAgent.actions).toEqual(['prompt:continue'])
   })
 
   const terminalGenerationActions = [
@@ -8023,9 +8046,9 @@ describe('ACP runtime session management', () => {
     })
   })
 
-  it('rejects Full access when native bypass is not advertised', async () => {
+  it('rejects Full access when default mode is not advertised', async () => {
     const process = new FakeAgentProcess()
-    startFakeAgent(process, ['full-session'], { modes: createModes(['default']) })
+    startFakeAgent(process, ['full-session'], { modes: createModes(['auto']) })
     const runtime = new AcpRuntime({
       appVersion: '0.2.0',
       defaultCwd: '/workspace',
@@ -14497,7 +14520,10 @@ describe('ACP runtime session management', () => {
       const dataHome = await mkdtemp(join(tmpdir(), 'acp-user-stop-'))
       const agent = startFakeAgent(process, ['stop-session'], {
         onPrompt: () => release.promise,
-        modes: createModes(['agent', 'read-only', 'agent-full-access']),
+        modes:
+          framework.id === 'claude-code' || framework.id === 'codebuddy'
+            ? createModes(['default'])
+            : createModes(['agent', 'read-only', 'agent-full-access']),
         replyForPrompt: () => 'late assistant reply'
       })
       const events: AcpRuntimeEvent[] = []
@@ -16171,7 +16197,7 @@ describe('ACP runtime session management', () => {
     expect(snapshot.permissionProfiles[session.sessionId]).toMatchObject({
       selectedProfile: 'full',
       effectiveProfile: 'full',
-      currentModeId: 'bypassPermissions'
+      currentModeId: 'default'
     })
   })
 
@@ -16198,6 +16224,7 @@ describe('ACP runtime session management', () => {
       }
     })
     const runtime = new AcpRuntime({
+      framework: nativeModeFramework,
       appVersion: '0.1.0',
       defaultCwd: '/workspace',
       spawnAgent: () => asAgentProcess(process),
@@ -16241,11 +16268,11 @@ describe('ACP runtime session management', () => {
     { framework: codeBuddyFramework, bypass: 'fullAccess', profile: 'ask' as const },
     { framework: codeBuddyFramework, bypass: 'fullAccess', profile: 'auto' as const }
   ])(
-    'A03: preserves $framework.id Full state without publishing an unavailable $profile downgrade',
+    'rejects bypass-only $framework.id sessions before publishing $profile',
     async ({ framework, bypass, profile }) => {
       const process = new FakeAgentProcess()
       const onSetMode = vi.fn()
-      const onStateChanged = vi.fn()
+
       startPermissionProbeAgent(process, {
         newSessionId: 'native-bypass-session',
         toolCallId: 'tool-1',
@@ -16257,30 +16284,60 @@ describe('ACP runtime session management', () => {
         appVersion: '0.1.0',
         defaultCwd: '/workspace',
         spawnAgent: () => asAgentProcess(process),
-        framework,
-        callbacks: { onStateChanged }
+        framework
       })
-      const session = await runtime.createSession({ cwd: '/workspace', permissionProfile: 'full' })
-      const previousProfile = structuredClone(
-        runtime.getSnapshot().permissionProfiles[session.sessionId]
-      )
-      expect(previousProfile).toMatchObject({
-        selectedProfile: 'full',
-        effectiveProfile: 'full',
-        currentModeId: bypass
-      })
-      onSetMode.mockClear()
-      onStateChanged.mockClear()
-
-      await expect
-        .soft(runtime.setPermissionProfile({ sessionId: session.sessionId, profile }))
-        .rejects.toThrow(PermissionProfileUnavailableError)
-
-      expect
-        .soft(runtime.getSnapshot().permissionProfiles[session.sessionId])
-        .toEqual(previousProfile)
-      expect.soft(onStateChanged).not.toHaveBeenCalled()
+      await expect(
+        runtime.createSession({ cwd: '/workspace', permissionProfile: profile })
+      ).rejects.toThrow(PermissionProfileUnavailableError)
+      expect(runtime.getSnapshot().sessionIds).toEqual([])
       expect(onSetMode).not.toHaveBeenCalled()
+    }
+  )
+
+  it.each([true, false])(
+    'withholds Full until the provider confirms the change (success %s)',
+    async (success) => {
+      const process = new FakeAgentProcess()
+      const entered = createDeferred()
+      const release = createDeferred()
+      startPermissionProbeAgent(process, {
+        newSessionId: 'upgrading',
+        toolCallId: 'command',
+        toolTitle: 'Run command',
+        modes: createModes(['default', 'bypassPermissions']),
+        onSetMode: async ({ modeId, notifyCurrentMode }) => {
+          if (modeId !== 'bypassPermissions') return
+          await notifyCurrentMode('bypassPermissions')
+          entered.resolve()
+          await release.promise
+          if (!success) throw new Error('mode rejected')
+        }
+      })
+      const runtime = new AcpRuntime({
+        framework: nativeModeFramework,
+        appVersion: '0.1.0',
+        defaultCwd: '/workspace',
+        spawnAgent: () => asAgentProcess(process)
+      })
+      const { sessionId } = await runtime.createSession({
+        cwd: '/workspace',
+        permissionProfile: 'ask'
+      })
+      const changed = vi.fn()
+      const unsubscribe = runtime.subscribeFullAccess(sessionId, changed)
+      const selecting = runtime.setPermissionProfile({ sessionId, profile: 'full' })
+      await entered.promise
+      try {
+        expect.soft(runtime.hasFullAccess(sessionId)).toBe(false)
+        expect.soft(changed).not.toHaveBeenCalled()
+      } finally {
+        release.resolve()
+      }
+      if (success) await selecting
+      else await expect(selecting).rejects.toMatchObject({ data: { details: 'mode rejected' } })
+      expect(runtime.hasFullAccess(sessionId)).toBe(success)
+      expect(changed.mock.calls).toEqual(success ? [[true]] : [])
+      unsubscribe()
     }
   )
 
@@ -16301,6 +16358,7 @@ describe('ACP runtime session management', () => {
       }
     })
     const runtime = new AcpRuntime({
+      framework: nativeModeFramework,
       appVersion: '0.1.0',
       defaultCwd: '/workspace',
       spawnAgent: () => asAgentProcess(process),
@@ -16427,6 +16485,7 @@ describe('ACP runtime session management', () => {
         }
       })
       const runtime = new AcpRuntime({
+        framework: nativeModeFramework,
         appVersion: '0.1.0',
         defaultCwd: '/workspace',
         spawnAgent: () => asAgentProcess(process),
@@ -16449,7 +16508,7 @@ describe('ACP runtime session management', () => {
         (error: Error) => error
       )
       await fullModeEntered.promise
-      expect(runtime.hasFullAccess(session.sessionId)).toBe(operation === 'profile')
+      expect(runtime.hasFullAccess(session.sessionId)).toBe(false)
       const revoked = vi.fn()
       const unsubscribe = runtime.subscribeFullAccess(session.sessionId, revoked)
       const selectingAsk = runtime.setPermissionProfile({
@@ -16457,7 +16516,7 @@ describe('ACP runtime session management', () => {
         profile: 'ask'
       })
       expect(runtime.hasFullAccess(session.sessionId)).toBe(false)
-      if (operation === 'profile') expect(revoked).toHaveBeenCalledWith(false)
+      expect(revoked).not.toHaveBeenCalled()
       unsubscribe()
       releaseFullMode.resolve()
 
@@ -16476,6 +16535,54 @@ describe('ACP runtime session management', () => {
 
       runtime.respondToPermission({ requestId: permission.requestId, cancelled: true })
       await expect(prompting).resolves.toMatchObject({ stopReason: 'end_turn' })
+    }
+  )
+
+  it.each(['downgrade', 'failed upgrade'])(
+    'ignores a delayed Full notification in the next prompt after a %s',
+    async (scenario) => {
+      const process = new FakeAgentProcess()
+      let notifyFull!: () => Promise<void>
+      const requested = createDeferred<AcpPermissionRequest>()
+      startPermissionProbeAgent(process, {
+        newSessionId: 'late-full',
+        toolCallId: 'command',
+        toolTitle: 'Run command',
+        modes: createModes(['default', 'bypassPermissions']),
+        onSetMode: ({ modeId, notifyCurrentMode }) => {
+          if (modeId !== 'bypassPermissions') return
+          notifyFull = () => notifyCurrentMode(modeId)
+          if (scenario === 'failed upgrade') throw new Error('mode rejected')
+        },
+        beforePermissionProbe: () => notifyFull()
+      })
+      const runtime = new AcpRuntime({
+        framework: nativeModeFramework,
+        appVersion: '0.1.0',
+        defaultCwd: '/workspace',
+        spawnAgent: () => asAgentProcess(process),
+        callbacks: { onPermissionRequest: requested.resolve }
+      })
+      try {
+        const { sessionId } = await runtime.createSession({
+          cwd: '/workspace',
+          permissionProfile: scenario === 'downgrade' ? 'full' : 'ask'
+        })
+        if (scenario === 'downgrade')
+          await runtime.setPermissionProfile({ sessionId, profile: 'ask' })
+        else
+          await expect(
+            runtime.setPermissionProfile({ sessionId, profile: 'full' })
+          ).rejects.toMatchObject({ data: { details: 'mode rejected' } })
+        const prompting = runtime.sendPrompt({ sessionId, text: 'run a command' })
+        const permission = await Promise.race([requested.promise, prompting.then(() => undefined)])
+        expect(runtime.permissionProfileForApproval(sessionId)).toBe('ask')
+        expect(permission).toBeDefined()
+        runtime.respondToPermission({ requestId: permission!.requestId, cancelled: true })
+        await prompting
+      } finally {
+        await runtime.shutdownForQuit()
+      }
     }
   )
 
@@ -16572,6 +16679,7 @@ describe('ACP runtime session management', () => {
       }
     })
     const runtime = new AcpRuntime({
+      framework: nativeModeFramework,
       appVersion: '0.1.0',
       defaultCwd: '/workspace',
       spawnAgent: () => asAgentProcess(process),
@@ -16632,6 +16740,7 @@ describe('ACP runtime session management', () => {
       }
     })
     const runtime = new AcpRuntime({
+      framework: nativeModeFramework,
       appVersion: '0.1.0',
       defaultCwd: '/workspace',
       spawnAgent: () => asAgentProcess(process)
@@ -19718,10 +19827,12 @@ describe('ACP runtime session management', () => {
     const process = new FakeAgentProcess()
     const staleModeStarted = createDeferred()
     const releaseStaleMode = createDeferred()
+    let holdFirstCorrection = true
     const fakeAgent = startFakeAgent(process, ['shared-primary', 'shared-primary'], {
       modes: createModes(['read-only', 'agent', 'agent-full-access'], 'agent'),
       onSetMode: async ({ modeId }) => {
-        if (modeId === 'agent-full-access') {
+        if (modeId === 'read-only' && holdFirstCorrection) {
+          holdFirstCorrection = false
           staleModeStarted.resolve()
           await releaseStaleMode.promise
         }
@@ -20360,10 +20471,12 @@ describe('ACP runtime session management', () => {
         clear: vi.fn(),
         close: vi.fn(async () => undefined)
       } as unknown as AgentMcpHttpHost
+      let holdFirstCorrection = true
       const fakeAgent = startFakeAgent(process, ['stale-provider', 'successor-provider'], {
         modes: createModes(['read-only', 'agent', 'agent-full-access'], 'agent'),
         onSetMode: async ({ modeId }) => {
-          if (modeId === 'agent-full-access') {
+          if (modeId === 'read-only' && holdFirstCorrection) {
+            holdFirstCorrection = false
             staleModeStarted.resolve()
             await releaseStaleMode.promise
           }
@@ -21810,6 +21923,7 @@ describe('ACP runtime session management', () => {
           claudeCode: {
             emitRawSDKMessages: [{ type: 'assistant' }, { type: 'result' }],
             options: {
+              permissionMode: 'default',
               settingSources: ['user'],
               tools: { type: 'preset', preset: 'claude_code' },
               disallowedTools: [
@@ -23862,7 +23976,7 @@ describe('ACP runtime session management', () => {
       toolTitle: 'Run nested input',
       toolKind: 'execute',
       toolRawInput: { command: 'npm test', metadata: { source: 'provider' } },
-      modes: createModes(['read-only', 'agent'], 'agent'),
+      modes: createModes(['default', 'auto']),
       permissionOptions: [
         { optionId: 'allow-once', name: 'Allow once', kind: 'allow_once' },
         { optionId: 'reject', name: 'Reject', kind: 'reject_once' }
@@ -23955,7 +24069,7 @@ describe('ACP runtime session management', () => {
       optionId: 'allow-once',
       name: 'Allow once'
     })
-    expect(retainedSnapshot.permissionProfiles.s1.availableModeIds).toEqual(['read-only', 'agent'])
+    expect(retainedSnapshot.permissionProfiles.s1.availableModeIds).toEqual(['default', 'auto'])
 
     runtime.respondToPermission({
       requestId: retainedSnapshot.pendingPermissions[0].requestId,
@@ -25836,6 +25950,7 @@ describe('ACP runtime session management', () => {
       }
     })
     const runtime = new AcpRuntime({
+      framework: nativeModeFramework,
       appVersion: '0.1.0',
       defaultCwd: '/workspace',
       spawnAgent: () => asAgentProcess(process),
@@ -29408,6 +29523,161 @@ describe('ACP runtime skill force-load + nudge', () => {
     }
   )
 
+  it.each(['active Reviewer', 'starting Reviewer', 'cancelled send', 'sibling prompt'] as const)(
+    'coordinates an OpenCode bound Skill reload with a %s',
+    async (scenario) => {
+      const reviewerReady = createDeferred()
+      const allowReviewerStartup = createDeferred()
+      const finishReview = createDeferred()
+      const siblingStarted = createDeferred()
+      const finishSibling = createDeferred()
+      const mainSkillCheck = createDeferred()
+      const processes: FakeAgentProcess[] = []
+      const agents: Array<ReturnType<typeof startFakeAgent>> = []
+      const runtime = new AcpRuntime({
+        appVersion: '0.1.0',
+        defaultCwd: '/workspace',
+        resolveBackend: ({ skillWhitelist }) => ({
+          framework: {
+            ...opencodeFramework,
+            spawn: () => {
+              const process = new FakeAgentProcess()
+              processes.push(process)
+              agents.push(
+                startFakeAgent(process, ['reviewer'], {
+                  onNewSession: async () => {
+                    if (scenario !== 'starting Reviewer') return
+                    reviewerReady.resolve()
+                    await allowReviewerStartup.promise
+                  },
+                  onPrompt: async ({ text }) => {
+                    if (text === 'check the prior answer') {
+                      reviewerReady.resolve()
+                      await finishReview.promise
+                    }
+                    if (text.includes('question in another Session')) {
+                      siblingStarted.resolve()
+                      await finishSibling.promise
+                    }
+                  }
+                })
+              )
+              return asAgentProcess(process)
+            }
+          },
+          executablePath: '/bin/agent',
+          env: {},
+          sessionOptions: {
+            [OPEN_SCIENCE_SKILL_RUNTIME_SESSION_OPTION]: {
+              nativeAllowedNames: skillWhitelist ?? ['unrelated-skill']
+            }
+          }
+        }),
+        resolveSpecialistIdentity: resolveForceLoadSpecialistIdentity,
+        resolveSpecialistSkills: resolveForceLoadSpecialistSkills,
+        skills: {
+          needForceLoad: async () => {
+            mainSkillCheck.resolve()
+            return []
+          },
+          namesForIds: async (ids) => ids
+        }
+      })
+      const review = runtime.withActivity({}, async (activity) => {
+        const { session } = await activity.buildReviewerSession({
+          cwd: '/workspace',
+          mcpServers: [
+            {
+              type: 'http',
+              name: 'open-science-reviewer',
+              url: 'http://127.0.0.1:1/mcp',
+              headers: []
+            }
+          ]
+        })
+        try {
+          return await session.prompt([{ type: 'text', text: 'check the prior answer' }])
+        } finally {
+          activity.disposeReviewerSession(session)
+        }
+      })
+      void review.catch(() => {})
+      let prompt: Promise<PromptResponse> | undefined
+      let sibling: Promise<PromptResponse> | undefined
+      try {
+        await reviewerReady.promise
+        const session = await runtime.resumeSession({
+          sessionId: 'main',
+          cwd: '/workspace',
+          previousFrameworkId: 'opencode',
+          specialistId: 'force-load-specialist'
+        })
+        prompt = runtime.sendPrompt({ sessionId: session.sessionId, text: 'follow-up question' })
+        void prompt.catch(() => {})
+        await mainSkillCheck.promise
+        await new Promise<void>((resolve) => setImmediate(resolve))
+        expect(processes[0].killed).toBe(false)
+
+        if (scenario === 'cancelled send') {
+          await runtime.cancelPrompt({ sessionId: session.sessionId, userInitiated: true })
+          await expect(prompt).resolves.toMatchObject({ stopReason: 'cancelled' })
+        }
+        if (scenario === 'sibling prompt') {
+          const other = await runtime.resumeSession({
+            sessionId: 'other',
+            cwd: '/workspace',
+            previousFrameworkId: 'opencode'
+          })
+          sibling = runtime.sendPrompt({
+            sessionId: other.sessionId,
+            text: 'question in another Session'
+          })
+          await Promise.race([
+            siblingStarted.promise,
+            sibling.then(() => {
+              throw new Error('The sibling prompt completed without reaching the test gate')
+            })
+          ])
+        }
+        allowReviewerStartup.resolve()
+        finishReview.resolve()
+        await expect(review).resolves.toMatchObject({ stopReason: 'end_turn' })
+        if (scenario === 'cancelled send') {
+          expect(processes[0].killed).toBe(false)
+          expect(agents).toHaveLength(1)
+          expect(agents[0].prompts).toEqual([
+            { sessionId: 'reviewer', text: 'check the prior answer' }
+          ])
+          return
+        }
+        if (sibling) {
+          await new Promise<void>((resolve) => setImmediate(resolve))
+          expect(processes[0].killed).toBe(false)
+          finishSibling.resolve()
+          await expect(sibling).resolves.toMatchObject({ stopReason: 'end_turn' })
+        }
+        await expect(prompt).resolves.toMatchObject({ stopReason: 'end_turn' })
+        expect(processes[0].killed).toBe(true)
+        expect(agents).toHaveLength(2)
+        expect(agents[0].prompts[0]).toEqual({
+          sessionId: 'reviewer',
+          text: 'check the prior answer'
+        })
+        expect(agents[1].resumedSessions).toEqual([expect.objectContaining({ sessionId: 'main' })])
+        expect(agents[1].prompts).toEqual([
+          { sessionId: 'main', text: expect.stringContaining('follow-up question') }
+        ])
+      } finally {
+        allowReviewerStartup.resolve()
+        finishReview.resolve()
+        finishSibling.resolve()
+        await runtime.disconnect()
+        await Promise.allSettled([review, prompt, sibling])
+      }
+    },
+    2_000
+  )
+
   it('continues disabled owned Skill prompts inside a reviewer activity lease', async () => {
     const spawner = createFreshAgentSpawner()
     const runtime = new AcpRuntime({
@@ -29504,7 +29774,10 @@ describe('ACP runtime skill force-load + nudge', () => {
               const process = new FakeAgentProcess()
               agents.push(
                 startFakeAgent(process, [sessionId, replacementProviderId], {
-                  modes: createModes(['read-only', 'agent', 'agent-full-access'], 'read-only'),
+                  modes:
+                    framework.id === 'claude-code' || framework.id === 'codebuddy'
+                      ? createModes(['default'])
+                      : createModes(['read-only', 'agent', 'agent-full-access'], 'read-only'),
                   onPrompt: ({ prompt }) => {
                     receivedPrompts.push(prompt)
                   }
@@ -29573,7 +29846,10 @@ describe('ACP runtime skill force-load + nudge', () => {
         let prompts = 0
         agents.push(
           startFakeAgent(process, ['11111111-1111-4111-8111-111111111111'], {
-            modes: createModes(['read-only', 'agent', 'agent-full-access'], 'read-only'),
+            modes:
+              framework.id === 'claude-code' || framework.id === 'codebuddy'
+                ? createModes(['default'])
+                : createModes(['read-only', 'agent', 'agent-full-access'], 'read-only'),
             onPrompt: async () => {
               if (++prompts === 1) {
                 firstPrompt.resolve()

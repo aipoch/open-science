@@ -2,10 +2,13 @@
 import { fireEvent, within } from '@testing-library/dom'
 import { act } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
-import { afterEach, beforeEach, expect, it, vi, type Mock } from 'vitest'
+import { afterEach, beforeEach, expect, it, onTestFinished, vi, type Mock } from 'vitest'
 import {
   PACKAGE_ATTACHMENT_CATEGORY_LIMIT,
+  PACKAGE_ATTACHMENT_FILE_LIMIT,
   PACKAGE_ATTACHMENT_LIMIT,
+  PACKAGE_INTRODUCTION_HTML_MAX_BYTES,
+  PACKAGE_NOTE_INLINE_BYTES,
   packageAttachmentDraftFromIndex,
   packageAttachmentDraftSchema,
   type PackageAttachmentDraft,
@@ -14,6 +17,12 @@ import {
 } from '../../../shared/package-attachment'
 import type { PackageOperationRequest } from '../../../shared/session-package'
 import { PackageAttachmentSelection } from './PackageAttachmentSelection'
+
+// Exercise the last slot without mounting 1000 file rows in jsdom.
+vi.mock('../../../shared/package-attachment', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('../../../shared/package-attachment')>()),
+  PACKAGE_ATTACHMENT_FILE_LIMIT: 10
+}))
 
 let container: HTMLDivElement
 let root: Root
@@ -66,7 +75,19 @@ async function render(
     request: PackageOperationRequest,
     name?: string
   ) => OperationResponse | Promise<OperationResponse> = () => null,
-  saved?: PackageAttachmentDraft
+  saved?: PackageAttachmentDraft,
+  introduction?: string,
+  {
+    reservedFileCount,
+    legacyHtmlSource,
+    expand = true,
+    read = vi.fn()
+  }: {
+    reservedFileCount?: number
+    legacyHtmlSource?: { id: string; sha256: string }
+    expand?: boolean
+    read?: Mock
+  } = {}
 ): Promise<{
   ui: ReturnType<typeof within>
   stageLocalFile: Mock
@@ -76,10 +97,10 @@ async function render(
 }> {
   const staged = new Map<string, string>()
   const updates: PackageAttachmentDraft[] = []
-  const stageLocalFile = vi.fn(async (file: File) => {
+  const stageLocalFile = vi.fn(async (file: File, { name }: { name: string }) => {
     const id = crypto.randomUUID()
-    staged.set(id, file.name)
-    return { id, path: `/pending/${id}`, originalName: file.name, size: file.size }
+    staged.set(id, name)
+    return { id, path: `/pending/${id}`, originalName: name, size: file.size }
   })
   const packageOperation = vi.fn(
     async (request: PackageOperationRequest): Promise<OperationResponse> => {
@@ -93,6 +114,11 @@ async function render(
   )
   vi.stubGlobal('api', {
     sessions: { packageOperation },
+    packageAttachments: { read },
+    previewResources: {
+      acquire: vi.fn(async () => ({ id: 'draft-frame', url: 'about:blank' })),
+      release: vi.fn(async () => undefined)
+    },
     uploads: {
       stageLocalFile,
       deleteUpload: vi.fn(async () => undefined)
@@ -103,7 +129,7 @@ async function render(
     root.render(
       <PackageAttachmentSelection
         operationId={operationId}
-        selection={{ index, readOnly: false }}
+        selection={{ index, readOnly: false, introduction, reservedFileCount, legacyHtmlSource }}
         saved={saved}
         saveRef={saveRef}
         onSize={vi.fn()}
@@ -112,9 +138,313 @@ async function render(
     )
   )
   const ui = within(container)
-  await act(async () => ui.getByRole('button', { name: 'Attachments' }).click())
+  if (expand) await act(async () => ui.getByRole('button', { name: 'Attachments' }).click())
   return { ui, stageLocalFile, updates, packageOperation, flush: () => saveRef.current!.flush() }
 }
+
+async function chooseFormat(trigger: HTMLElement, value: 'md' | 'html'): Promise<void> {
+  Element.prototype.scrollIntoView ??= () => undefined
+  await act(async () => fireEvent.keyDown(trigger, { key: 'ArrowDown' }))
+  const option = within(document.body).getByRole('option', { name: value })
+  await act(async () => fireEvent.keyDown(option, { key: 'Enter' }))
+}
+
+const introIndex = (format: 'html' | 'md', size = 1, count = 1): PackageAttachmentIndex => {
+  const index = savedIndex(count)
+  if (format === 'html') index.introductionFormat = format
+  const name = 'introduction.' + format
+  Object.assign(index.files[0], { name, originalName: name, size })
+  return index
+}
+
+async function pick(selector: string, ...files: File[]): Promise<void> {
+  await act(async () => fireEvent.change(container.querySelector(selector)!, { target: { files } }))
+}
+
+const pickFile = (): Promise<void> =>
+  pick('[role="tabpanel"] input[multiple]', new File(['x'], 'new.txt'))
+
+const legacyHtmlSource = { id: 'att_old', sha256: 'b'.repeat(64) }
+it('loads legacy HTML only on manual switch, keeps it in source mode and respects explicit clearing', async () => {
+  const bytes = Buffer.from('<h1>旧 HTML</h1>')
+  const { ui, updates, packageOperation } = await render(
+    introIndex('md'),
+    () => ({
+      ...operationResult,
+      htmlDraftBody: { size: bytes.length, content: bytes.toString('base64') }
+    }),
+    undefined,
+    'M',
+    { legacyHtmlSource, reservedFileCount: 1 }
+  )
+  const format = ui.getByRole('combobox', { name: 'Introduction format' })
+  await act(async () => ui.getByRole('radio', { name: 'Preview' }).click())
+  expect(packageOperation).not.toHaveBeenCalled()
+  await chooseFormat(format, 'html')
+  const editor = (): HTMLTextAreaElement =>
+    ui.getByRole('textbox', { name: 'introduction.html' }) as HTMLTextAreaElement
+  expect(editor().value).toBe(bytes.toString())
+  expect(window.api.previewResources.acquire).not.toHaveBeenCalled()
+  for (const value of ['Edited', '']) {
+    await act(async () => fireEvent.change(editor(), { target: { value } }))
+    await chooseFormat(format, 'md')
+    await chooseFormat(format, 'html')
+    expect(editor().value).toBe(value)
+    expect(updates.at(-1)?.introduction).toBe(value)
+  }
+  expect(
+    packageOperation.mock.calls.filter(([r]) => r.action === 'read-legacy-attachment-html')
+  ).toHaveLength(1)
+})
+
+it('keeps Markdown on a failed legacy read and ignores a late retry after unmount', async () => {
+  const { ui, updates, packageOperation } = await render(
+    introIndex('md'),
+    () => {
+      throw new Error('Changed')
+    },
+    undefined,
+    'M',
+    { legacyHtmlSource }
+  )
+  const format = ui.getByRole('combobox', { name: 'Introduction format' })
+  await chooseFormat(format, 'html')
+  expect(format.textContent).toBe('md')
+  expect(ui.getByRole('alert')).toBeDefined()
+  const retry = Promise.withResolvers<OperationResponse>()
+  packageOperation.mockReturnValueOnce(retry.promise)
+  await chooseFormat(format, 'html')
+  expect(packageOperation).toHaveBeenCalledTimes(2)
+  await act(async () => root.render(null))
+  await act(async () =>
+    retry.resolve({ ...operationResult, htmlDraftBody: { size: 1, content: 'YQ==' } })
+  )
+  expect(updates).toEqual([])
+})
+
+it('only submits the selected introduction while restoring both drafts during format changes', async () => {
+  const { ui, updates } = await render(savedIndex())
+  const format = ui.getByRole('combobox', { name: 'Introduction format' })
+  const source = (filename: string): HTMLTextAreaElement =>
+    ui.getByRole('textbox', { name: filename }) as HTMLTextAreaElement
+
+  expect(format.textContent).toBe('md')
+  await act(async () =>
+    fireEvent.change(source('introduction.md'), { target: { value: '# Notes' } })
+  )
+  await chooseFormat(format, 'html')
+  expect(source('introduction.html').value).toBe('')
+  expect(ui.getByRole('status').textContent).toContain('without an introduction')
+  expect(updates.at(-1)).toMatchObject({ introductionFormat: 'html', introduction: '' })
+  await act(async () =>
+    fireEvent.change(source('introduction.html'), {
+      target: { value: '<h1>HTML notes</h1>' }
+    })
+  )
+  await chooseFormat(format, 'md')
+  expect(updates.at(-2)).toMatchObject({
+    introductionFormat: 'html',
+    introduction: '<h1>HTML notes</h1>'
+  })
+  expect(source('introduction.md').value).toBe('# Notes')
+  expect(updates.at(-1)).toMatchObject({ introductionFormat: 'md', introduction: '# Notes' })
+  await chooseFormat(format, 'html')
+  expect(source('introduction.html').value).toBe('<h1>HTML notes</h1>')
+})
+
+it('opens the stored HTML introduction even when a historical Markdown file is present', async () => {
+  const index = introIndex('html', 1, 2)
+  index.files[1].name = index.files[1].originalName = 'introduction.md'
+  const { ui } = await render(index, undefined, undefined, '<h1>Saved</h1>')
+  expect(ui.getByRole('combobox', { name: 'Introduction format' }).textContent).toBe('html')
+  expect(
+    (ui.getByRole('textbox', { name: 'introduction.html' }) as HTMLTextAreaElement).value
+  ).toBe('<h1>Saved</h1>')
+  const files = within(ui.getByRole('tabpanel', { name: 'Files' }))
+  expect(files.queryByText('introduction.md')).toBeNull()
+  expect(files.queryByText('introduction.html')).toBeNull()
+})
+
+it('blocks both reserved filenames from the regular attachment picker', async () => {
+  const { ui, stageLocalFile, updates } = await render(savedIndex())
+  const fileInput = ui.getByRole('tabpanel', { name: 'Files' }).querySelector('input[multiple]')!
+  for (const name of ['Introduction.MD', 'introduction.html.']) {
+    await act(async () =>
+      fireEvent.change(fileInput, { target: { files: [new File(['notes'], name)] } })
+    )
+    expect(ui.getByRole('alert').textContent).toContain('reserved for the package introduction')
+  }
+  expect(stageLocalFile).not.toHaveBeenCalled()
+  expect(updates).toHaveLength(0)
+})
+
+it('reads an exact-limit HTML replacement as UTF-8 and keeps it through rejected replacements', async () => {
+  const { ui, updates, stageLocalFile, packageOperation } = await render(savedIndex())
+  const format = ui.getByRole('combobox', { name: 'Introduction format' })
+  await chooseFormat(format, 'html')
+  const input = container.querySelector('input[accept=".html"]')!
+  const text = '<p>' + 'é'.repeat((PACKAGE_INTRODUCTION_HTML_MAX_BYTES - 8) / 2) + '</p>\n'
+  const file = new File([text], 'notes.HTML')
+  await act(async () => fireEvent.change(input, { target: { files: [file] } }))
+  expect(updates.at(-1)).toMatchObject({
+    introductionFormat: 'html',
+    introductionPages: undefined
+  })
+  expect(updates.at(-1)?.introduction).toBe(text)
+  for (const [replacement, message] of [
+    [new File([file, 'a'], 'large.html'), 'exceeds the upload size limit'],
+    [new File([Uint8Array.of(0xc3, 0x28)], 'invalid.html'), 'encoded in UTF-8']
+  ] as const) {
+    const previous = updates.length
+    await act(async () => fireEvent.change(input, { target: { files: [replacement] } }))
+    expect(ui.getByRole('alert').textContent).toContain(message)
+    expect(updates).toHaveLength(previous)
+  }
+  await chooseFormat(format, 'md')
+  await chooseFormat(format, 'html')
+  expect(
+    (ui.getByRole('textbox', { name: 'introduction.html' }) as HTMLTextAreaElement).value
+  ).toBe(text)
+  expect(window.api.previewResources.acquire).not.toHaveBeenCalled()
+  expect(stageLocalFile).not.toHaveBeenCalled()
+  expect(packageOperation).not.toHaveBeenCalledWith(
+    expect.objectContaining({ action: 'read-attachment-note-page' })
+  )
+  expect(ui.queryByRole('button', { name: 'Next page' })).toBeNull()
+  await act(async () => ui.getByRole('radio', { name: 'Preview' }).click())
+  expect(window.api.previewResources.acquire).toHaveBeenCalledExactlyOnceWith({
+    source: 'html-draft-frame',
+    path: 'draft.html'
+  })
+  expect(ui.getByTitle('Preview of introduction.html')).toBeDefined()
+  await act(async () => ui.getByRole('button', { name: 'Attachments' }).click())
+  expect(window.api.previewResources.release).toHaveBeenCalledWith({ resourceId: 'draft-frame' })
+}, 30_000)
+
+it('loads an existing large HTML introduction once when opening the editor', async () => {
+  const text = 'a'.repeat(PACKAGE_NOTE_INLINE_BYTES + 1)
+  const index = introIndex('html', text.length)
+  const [file] = index.files
+  const read = vi.fn(async () => ({
+    encoding: 'base64',
+    size: file.size,
+    truncated: false,
+    content: btoa(text)
+  }))
+  const { ui, packageOperation } = await render(index, undefined, undefined, undefined, {
+    expand: false,
+    read
+  })
+  expect(read).not.toHaveBeenCalled()
+  const toggle = ui.getByRole('button', { name: 'Attachments' })
+  await act(async () => toggle.click())
+  expect(read).toHaveBeenCalledExactlyOnceWith({
+    projectId: index.projectId,
+    sessionId: index.sessionId,
+    attachmentId: file.id,
+    expectedSha256: file.sha256,
+    encoding: 'base64',
+    maxBytes: PACKAGE_INTRODUCTION_HTML_MAX_BYTES
+  })
+  expect(
+    (ui.getByRole('textbox', { name: 'introduction.html' }) as HTMLTextAreaElement).value
+  ).toBe(text)
+  expect(ui.queryByRole('button', { name: 'Next page' })).toBeNull()
+  await act(async () => toggle.click())
+  await act(async () => toggle.click())
+  expect(read).toHaveBeenCalledTimes(1)
+  expect(packageOperation).not.toHaveBeenCalled()
+})
+
+it('offers a download for an oversized historical HTML introduction without reading its text', async () => {
+  const index = introIndex('html', PACKAGE_INTRODUCTION_HTML_MAX_BYTES + 1)
+  const { ui, packageOperation, flush } = await render(index)
+  expect(ui.queryByRole('textbox', { name: 'introduction.html' })).toBeNull()
+  expect(ui.getByRole('button', { name: /download/i })).toBeDefined()
+  await act(async () => expect(await flush()).toBe(true))
+  expect(packageOperation).not.toHaveBeenCalled()
+  expect(window.api.packageAttachments.read).not.toHaveBeenCalled()
+})
+
+it('keeps the saved introduction identity when an empty replacement removes its text', async () => {
+  const index = introIndex('html')
+  const { ui, updates } = await render(index, undefined, undefined, '<p>Original</p>')
+  await pick('input[accept=".html"]', new File([], 'empty.html'))
+  expect(
+    (ui.getByRole('textbox', { name: 'introduction.html' }) as HTMLTextAreaElement).value
+  ).toBe('')
+  expect(ui.getByRole('status').textContent).toContain('without an introduction')
+  expect(updates.at(-1)).toMatchObject({
+    introductionFormat: 'html',
+    introduction: '',
+    files: [{ id: index.files[0].id }]
+  })
+})
+
+it.each([0, 1])(
+  'counts a stored note with %i hidden slots and frees capacity on clear or switch',
+  async (reservedFileCount) => {
+    const index = introIndex(
+      'md',
+      reservedFileCount,
+      PACKAGE_ATTACHMENT_FILE_LIMIT - reservedFileCount
+    )
+    const { ui, updates, stageLocalFile } = await render(
+      index,
+      undefined,
+      undefined,
+      reservedFileCount ? 'M' : '',
+      { reservedFileCount }
+    )
+    await pickFile()
+    expect(ui.getByRole('alert').textContent).toContain('Too many attachments')
+    expect(stageLocalFile).not.toHaveBeenCalled()
+    expect(updates).toHaveLength(0)
+    if (reservedFileCount) {
+      await chooseFormat(ui.getByRole('combobox', { name: 'Introduction format' }), 'html')
+      await pick('input[accept=".html"]', new File(['<p>H</p>'], 'note.html'))
+    } else await pick('input[accept=".md"]', new File([], 'empty.md'))
+    await pickFile()
+    expect(updates.at(-1)?.files.at(-1)?.originalName).toBe('new.txt')
+    expect(updates.at(-1)?.introduction).toBe(reservedFileCount ? '<p>H</p>' : '')
+    if (reservedFileCount) {
+      await chooseFormat(ui.getByRole('combobox', { name: 'Introduction format' }), 'md')
+      expect(ui.getByRole('alert').textContent).toContain('Too many attachments')
+      expect(updates.at(-1)?.introductionFormat).toBe('html')
+    }
+  }
+)
+
+it('offers to reload saved Markdown when its edited pages refer to older bytes', async () => {
+  const index = savedIndex(1)
+  index.files[0].name = index.files[0].originalName = 'introduction.md'
+  index.files[0].size = PACKAGE_NOTE_INLINE_BYTES + 1
+  const [file] = index.files
+  const { ui, updates } = await render(
+    index,
+    (request) =>
+      request.action === 'read-attachment-note-page'
+        ? { ...operationResult, packageNotePage: { offset: 0, end: 12, text: '<p>Fresh</p>' } }
+        : operationResult,
+    {
+      ...packageAttachmentDraftFromIndex(index),
+      introductionPages: [
+        {
+          offset: 0,
+          end: 12,
+          text: '<p>Edited</p>',
+          source: { id: file.id, sha256: 'b'.repeat(64) }
+        }
+      ]
+    }
+  )
+  const editor = ui.getByRole('textbox', { name: 'introduction.md' }) as HTMLTextAreaElement
+  expect(editor.readOnly).toBe(true)
+  expect(editor.value).toBe('<p>Fresh</p>')
+  await act(async () => ui.getByRole('button', { name: 'Reload' }).click())
+  expect(editor.readOnly).toBe(false)
+  expect(updates.at(-1)?.introductionPages).toBeUndefined()
+})
 
 it('opens the file picker directly and the folder picker from the upload menu', async () => {
   const { ui } = await render(savedIndex())
@@ -179,8 +509,8 @@ it('announces a packed folder only after its draft is saved, including after a r
   const skill = new File(['---\nname: screening\n---\nScreening'], 'SKILL.md')
   Object.defineProperty(skill, 'webkitRelativePath', { value: 'screening/SKILL.md' })
   await act(async () => fireEvent.change(picker, { target: { files: [skill] } }))
+  await act(async () => vi.waitFor(() => expect(updates[0]?.resourceUploads).toHaveLength(1)))
   expect(stageLocalFile.mock.calls[0][0].name).toBe('screening.zip')
-  expect(updates[0]?.resourceUploads).toHaveLength(1)
   expect(within(panel).queryByText('Folder packaged as screening.zip.')).toBeNull()
   await act(async () => save.resolve())
   expect(ui.getByRole('alert').textContent).toContain('Could not save changes.')
@@ -188,7 +518,7 @@ it('announces a packed folder only after its draft is saved, including after a r
   await act(async () => ui.getByRole('button', { name: 'Retry' }).click())
   const success = within(panel).getByRole('status')
   expect(success.textContent).toBe('Folder packaged as screening.zip.')
-  expect(success.closest('[data-notice-level]')?.getAttribute('data-notice-level')).toBe('success')
+  expect(success.closest('[data-alert-level]')?.getAttribute('data-alert-level')).toBe('success')
   await select('Connectors')
   expect(ui.queryByRole('status')).toBeNull()
   await select('Skills')
@@ -284,6 +614,189 @@ it('uploads files and folders into the category whose menu was opened', async ()
   expect(updates.at(-1)?.files.at(-1)).toMatchObject({ categoryId: null })
 })
 
+async function startCategoryDrag(): Promise<{
+  updates: PackageAttachmentDraft[]
+  button: HTMLElement
+  move: (x: number, y: number) => Promise<boolean>
+  release: (x: number, y: number) => Promise<boolean>
+  line: () => HTMLElement | null
+  zones: () => HTMLElement | null
+  hint: () => string | null | undefined
+}> {
+  const index = savedIndex(1, 5)
+  index.categories[1].parentId = 'cat_0'
+  index.categories[3].parentId = 'cat_2'
+  index.files[0].categoryId = 'cat_1'
+  const { ui, updates } = await render(index)
+  const button: HTMLElement = ui.getByRole('button', { name: 'Category 0' })
+  const list = button.closest('fieldset')!
+  // jsdom has no layout or pointer capture. Each expanded box includes its descendants.
+  list.getBoundingClientRect = () => new DOMRect(10, 40, 400, 320)
+  list.querySelector('[data-category-icon]')!.getBoundingClientRect = () =>
+    new DOMRect(34, 74, 16, 16)
+  function place(id: number, top: number, height: number, indent = 0): void {
+    const category = list.querySelector(`[data-attachment-category-id="cat_${id}"]`)!
+    category.getBoundingClientRect = () => new DOMRect(10 + indent, top, 400 - indent, height)
+  }
+  place(0, 60, 132)
+  place(1, 104, 88, 32)
+  place(2, 192, 88)
+  place(3, 236, 44, 32)
+  place(4, 280, 44)
+  document.elementFromPoint = (x, y) => (x >= 10 && x < 410 && y >= 40 && y < 360 ? list : null)
+  onTestFinished(() => {
+    Reflect.deleteProperty(document, 'elementFromPoint')
+  })
+  button.setPointerCapture = vi.fn()
+  const pointer = { pointerId: 1, isPrimary: true, button: 0 }
+  await act(async () => fireEvent.pointerDown(button, { ...pointer, clientX: 90, clientY: 82 }))
+  return {
+    updates,
+    button,
+    move: (clientX: number, clientY: number) =>
+      act(async () => fireEvent.pointerMove(button, { ...pointer, clientX, clientY })),
+    release: (clientX: number, clientY: number) =>
+      act(async () => fireEvent.pointerUp(button, { ...pointer, clientX, clientY })),
+    line: () => list.querySelector<HTMLElement>('[data-slot="category-sort-line"]'),
+    zones: () => list.querySelector<HTMLElement>('[data-slot="category-drop-zones"]'),
+    hint: () => document.querySelector('[data-slot="category-drag-preview"]')?.textContent
+  }
+}
+
+it('accelerates toward the edge and stops scrolling on retreat, sideways exit and cancellation', async () => {
+  const drag = await startCategoryDrag()
+  const list = drag.button.closest('fieldset')!
+  Object.defineProperties(list, { scrollHeight: { value: 1600 }, clientHeight: { value: 320 } })
+  list.scrollTop = 400
+  vi.useFakeTimers({ toFake: ['performance', 'requestAnimationFrame', 'cancelAnimationFrame'] })
+  onTestFinished(() => {
+    vi.useRealTimers()
+  })
+  const travel = (): number => {
+    const start = list.scrollTop
+    act(() => vi.advanceTimersByTime(160))
+    return list.scrollTop - start
+  }
+
+  await drag.move(90, 320)
+  const slow = travel()
+  expect(slow).toBeGreaterThan(0)
+  await drag.move(90, 358)
+  expect(travel()).toBeGreaterThan(slow)
+  await drag.move(90, 200)
+  expect(travel()).toBe(0)
+  await drag.move(90, 32)
+  expect(travel()).toBeLessThan(0)
+  expect(drag.line()).toBeNull()
+  expect(drag.zones()).toBeNull()
+  await drag.move(420, 42)
+  expect(travel()).toBe(0)
+  await drag.move(90, 42)
+  expect(travel()).toBeLessThan(0)
+  await act(async () => fireEvent.keyDown(window, { key: 'Escape' }))
+  expect(travel()).toBe(0)
+  expect(drag.updates).toHaveLength(0)
+})
+
+it.each([1, 2])(
+  'aligns the guide on a shared edge and saves the chosen level %i',
+  async (level) => {
+    const drag = await startCategoryDrag()
+    await drag.move(90, 267)
+    expect(drag.line()?.style.left).toBe('32px')
+    expect(drag.line()?.style.top).toBe('240px')
+    expect(drag.hint()).toContain('Release to move before “Category 4”')
+    await drag.move(122, 267)
+    expect(drag.line()?.style.left).toBe('64px')
+    expect(drag.hint()).toContain('Release to move after “Category 3”')
+    if (level === 1) {
+      await drag.move(90, 267)
+      expect(drag.line()?.style.left).toBe('32px')
+    }
+    expect(drag.updates).toHaveLength(0)
+    await drag.release(level === 1 ? 90 : 122, 267)
+    expect(drag.updates).toHaveLength(1)
+    expect(drag.updates[0].categories[2].parentId).toBe(level === 1 ? undefined : 'cat_2')
+    expect(drag.updates[0].categories.map((c) => c.id)).toEqual([
+      'cat_2',
+      'cat_3',
+      'cat_0',
+      'cat_1',
+      'cat_4'
+    ])
+    expect(drag.hint()).toBeUndefined()
+  }
+)
+
+it('cancels a sort if scrolling changes the drop action before the preview updates', async () => {
+  const drag = await startCategoryDrag()
+  await drag.move(90, 293)
+  expect(drag.hint()).toContain('Release to move before “Category 4”')
+  // Layout has moved one frame, but the scroll event has not fired yet.
+  const list = drag.button.closest('fieldset')!
+  list.scrollTop += 6
+  for (const row of list.querySelectorAll('[data-attachment-category-id]')) {
+    const { x, y, width, height } = row.getBoundingClientRect()
+    row.getBoundingClientRect = () => new DOMRect(x, y - 6, width, height)
+  }
+  await drag.release(90, 293)
+  expect(drag.updates).toHaveLength(0)
+  expect(drag.hint()).toBeUndefined()
+})
+
+it.each(['flatten', 'nest'])(
+  'uses the full expanded category to %s the source tree',
+  async (mode) => {
+    const drag = await startCategoryDrag()
+    await drag.move(90, 214)
+    expect(drag.zones()?.style.height).toBe('88px')
+    expect(drag.line()).toBeNull()
+    const x = mode === 'flatten' ? 110 : 310
+    await drag.move(x, 258)
+    expect(drag.zones()?.style.height).toBe('88px')
+    // The visible label is centered exactly on the first child's top edge.
+    await drag.move(x, 236)
+    expect(drag.hint()).toContain(
+      mode === 'flatten'
+        ? 'Release to move all files into “Category 2” and remove all source categories'
+        : 'Release to add as a subcategory of “Category 2”'
+    )
+    await drag.release(x, 236)
+    expect(drag.updates).toHaveLength(1)
+    const { categories, files } = drag.updates[0]
+    if (mode === 'flatten') {
+      expect(categories.map((c) => c.id)).toEqual(['cat_2', 'cat_3', 'cat_4'])
+      expect(files[0].categoryId).toBe('cat_2')
+    } else {
+      expect(categories.find((c) => c.id === 'cat_0')?.parentId).toBe('cat_2')
+      expect(categories.find((c) => c.id === 'cat_1')?.parentId).toBe('cat_0')
+      expect(files[0].categoryId).toBe('cat_1')
+    }
+  }
+)
+
+it('clears invalid drop cues and cancels a drag without saving or toggling the folder', async () => {
+  const drag = await startCategoryDrag()
+  await drag.move(92, 82)
+  expect(drag.hint()).toBeUndefined()
+  await drag.move(90, 214)
+  expect(drag.zones()).not.toBeNull()
+  await drag.move(90, 126)
+  expect(drag.hint()).toContain('Cannot move a category into itself or its descendants')
+  expect(drag.zones()).toBeNull()
+  await drag.move(420, 280)
+  expect(drag.line()).toBeNull()
+  expect(drag.zones()).toBeNull()
+  await drag.move(90, 280)
+  await act(async () => fireEvent.keyDown(window, { key: 'Escape' }))
+  expect(drag.hint()).toBeUndefined()
+  expect(drag.line()).toBeNull()
+  await drag.release(90, 280)
+  await act(async () => fireEvent.click(drag.button, { detail: 1 }))
+  expect(drag.button.getAttribute('aria-expanded')).toBe('true')
+  expect(drag.updates).toHaveLength(0)
+})
+
 it('creates a subcategory inline under a collapsed parent up to the fourth level', async () => {
   const index = savedIndex(0, 4)
   index.categories = index.categories.map((category, i) =>
@@ -315,7 +828,7 @@ it('creates a subcategory inline under a collapsed parent up to the fourth level
   expect(document.activeElement).toBe(create)
 })
 
-it.each([99, 100])(
+it.each([PACKAGE_ATTACHMENT_FILE_LIMIT - 1, PACKAGE_ATTACHMENT_FILE_LIMIT])(
   'checks renamed file contents only when there is capacity (%i saved files)',
   async (count) => {
     const { ui, updates, packageOperation, stageLocalFile } = await render(
@@ -327,14 +840,15 @@ it.each([99, 100])(
     )
     const panel = ui.getByRole('tabpanel', { name: 'Files' })
     const files = [new File(['duplicate'], 'renamed.txt')]
-    if (count < 100) files.push(new File(['fresh'], 'new.txt'), new File(['extra'], 'extra.txt'))
+    if (count < PACKAGE_ATTACHMENT_FILE_LIMIT)
+      files.push(new File(['fresh'], 'new.txt'), new File(['extra'], 'extra.txt'))
     await act(async () =>
       fireEvent.change(panel.querySelector('input[type=file]')!, {
         target: { files }
       })
     )
     const alert = within(panel).getByRole('alert')
-    if (count === 100) {
+    if (count === PACKAGE_ATTACHMENT_FILE_LIMIT) {
       expect(alert.textContent).toContain('Too many attachments.')
       expect(stageLocalFile).not.toHaveBeenCalled()
       expect(updates).toEqual([])
@@ -347,7 +861,7 @@ it.each([99, 100])(
         ([request]) => request.action === 'inspect-attachment-upload'
       )
     ).toHaveLength(2)
-    expect(updates.at(-1)?.files).toHaveLength(100)
+    expect(updates.at(-1)?.files).toHaveLength(PACKAGE_ATTACHMENT_FILE_LIMIT)
     expect(updates.at(-1)?.files.at(-1)).toMatchObject({ originalName: 'new.txt' })
   }
 )
@@ -444,9 +958,7 @@ it('shows the note replacement error above the editor while attachments are expa
   const alert = ui.getByRole('alert')
   expect(alert.textContent).toContain('Choose a local .md file')
   expect(alert.compareDocumentPosition(editor) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
-  expect(alert.closest('[data-notice-level="warning"]')?.classList).toContain(
-    'bg-status-warning-surface'
-  )
+  expect(alert.closest('[data-alert-level="warning"]')?.classList).toContain('alert-card')
 })
 
 it('uses the error surface when uploading a replacement note fails', async () => {
@@ -459,13 +971,11 @@ it('uses the error surface when uploading a replacement note fails', async () =>
   )
   const alert = ui.getByRole('alert')
   expect(alert.textContent).toContain('Check the selected files and try again.')
-  expect(alert.closest('[data-notice-level="error"]')?.classList).toContain(
-    'bg-status-failure-surface'
-  )
+  expect(alert.closest('[data-alert-level="error"]')?.classList).toContain('alert-card')
 })
 
 it('keeps the existing draft ready to export when a new introduction exceeds capacity', async () => {
-  const index = savedIndex(100)
+  const index = savedIndex(PACKAGE_ATTACHMENT_FILE_LIMIT)
   const { ui, updates, flush } = await render(index)
   const editor = ui.getByRole('textbox', { name: 'introduction.md' }) as HTMLTextAreaElement
 
@@ -528,7 +1038,7 @@ it.each([
   const alert = within(panel).getByRole('alert')
   expect(alert.textContent).toContain('Too many attachments.')
   expect(stageLocalFile).not.toHaveBeenCalled()
-  expect(alert.closest('[data-notice-level]')?.getAttribute('data-notice-level')).toBe('error')
+  expect(alert.closest('[data-alert-level]')?.getAttribute('data-alert-level')).toBe('error')
   expect(updates).toEqual([])
 })
 
@@ -586,7 +1096,7 @@ it('waits for the last note edit before removing a saved file', async () => {
     'update-attachment-draft'
   ])
   await act(async () => first.resolve(operationResult))
-  expect(updates.map(({ markdown }) => markdown)).toEqual(['First edit', 'Final note'])
+  expect(updates.map(({ introduction }) => introduction)).toEqual(['First edit', 'Final note'])
   expect(packageOperation.mock.calls.map(([request]) => request.action)).toEqual([
     'update-attachment-draft',
     'update-attachment-draft'
@@ -602,7 +1112,10 @@ it('waits for the last note edit before removing a saved file', async () => {
 
 it('keeps a failed note save recoverable and out of the visible error summary', async () => {
   const { ui, updates } = await render(savedIndex(), (request) => {
-    if (request.action === 'update-attachment-draft' && request.draft.markdown === 'Edited note') {
+    if (
+      request.action === 'update-attachment-draft' &&
+      request.draft.introduction === 'Edited note'
+    ) {
       if (updates.length === 1) throw new Error('Could not write /tmp/private-workspace')
     }
     return operationResult
@@ -612,7 +1125,7 @@ it('keeps a failed note save recoverable and out of the visible error summary', 
   expect(ui.getByRole('alert').textContent).toContain('Could not save changes.')
   expect(ui.getByRole('alert').textContent).not.toContain('private-workspace')
   await act(async () => ui.getByRole('button', { name: 'Retry' }).click())
-  expect(updates.map(({ markdown }) => markdown)).toEqual(['Edited note', 'Edited note'])
+  expect(updates.map(({ introduction }) => introduction)).toEqual(['Edited note', 'Edited note'])
   expect(editor.value).toBe('Edited note')
 })
 
@@ -667,3 +1180,26 @@ it.each([
     }
   }
 )
+
+it('keeps a folder intact when deletion fails and requests a new confirmation', async () => {
+  const index = savedIndex(1, 1)
+  index.files[0].categoryId = 'cat_0'
+  const { ui } = await render(index, async (request) => {
+    if (request.action === 'delete-attachment-folder')
+      throw new Error('Package attachments changed. Review the updated selection.')
+    return null
+  })
+  await act(async () => ui.getByRole('button', { name: 'Delete category' }).click())
+  const confirmation = within(document.body).getByRole('dialog', {
+    name: 'Delete folder “Category 0”?'
+  })
+  await act(async () =>
+    within(confirmation).getByRole('button', { name: 'Confirm deletion' }).click()
+  )
+  expect(ui.getByRole('alert').textContent).toContain('Review')
+  expect(ui.getByRole('button', { name: 'Category 0' })).toBeTruthy()
+  expect(ui.getByText('original-0.txt')).toBeTruthy()
+  expect(
+    within(document.body).queryByRole('dialog', { name: 'Delete folder “Category 0”?' })
+  ).toBeNull()
+})

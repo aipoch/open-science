@@ -86,6 +86,7 @@ const DOMAIN_OWNED_WEB_RPC_CHANNELS = new Set([
   'settings:test-image-model',
   'literature:overview-batch',
   'literature:collect',
+  'literature:team',
   'storage:migrate',
   'notebook:execute',
   'notebook:run-cell',

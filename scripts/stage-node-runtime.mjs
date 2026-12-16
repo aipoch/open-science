@@ -208,32 +208,38 @@ export async function fetchNodeRuntimeArchive(
   url,
   { dispatcher, fetchImpl = fetch, delay = sleep, log = console.warn } = {}
 ) {
-  for (let attempt = 0; attempt <= NODE_RUNTIME_DOWNLOAD_BACKOFF_MS.length; attempt += 1) {
-    let response
+  for (let attempt = 0; ; attempt += 1) {
+    let retryable = true
     try {
-      response = await fetchImpl(url, {
+      const response = await fetchImpl(url, {
         signal: AbortSignal.timeout(120_000),
         dispatcher
       })
+      if (!response.ok || !response.body) {
+        retryable = response.ok || response.status === 429 || response.status >= 500
+        await response.body?.cancel?.()
+        throw new Error(`Node runtime download failed (${response.status}).`)
+      }
+      // Fetch resolves at headers. A failed body must restart with an empty buffer.
+      const chunks = []
+      let size = 0
+      for await (const chunk of response.body) {
+        size += chunk.length
+        if (size > archiveLimit) {
+          retryable = false
+          throw new Error('Node runtime archive exceeds the download limit.')
+        }
+        chunks.push(chunk)
+      }
+      return Buffer.concat(chunks, size)
     } catch (error) {
-      if (attempt === NODE_RUNTIME_DOWNLOAD_BACKOFF_MS.length) throw error
+      if (!retryable || attempt === NODE_RUNTIME_DOWNLOAD_BACKOFF_MS.length) throw error
       const pause = NODE_RUNTIME_DOWNLOAD_BACKOFF_MS[attempt]
       log(
         `Node runtime download failed (attempt ${attempt + 1}/${NODE_RUNTIME_DOWNLOAD_BACKOFF_MS.length + 1}); retrying after ${pause}ms`
       )
       await delay(pause)
-      continue
     }
-    if (response.ok && response.body) return response
-    if (response.body?.cancel) await response.body.cancel()
-    const error = new Error(`Node runtime download failed (${response.status}).`)
-    const retryable = response.ok || response.status === 429 || response.status >= 500
-    if (!retryable || attempt === NODE_RUNTIME_DOWNLOAD_BACKOFF_MS.length) throw error
-    const pause = NODE_RUNTIME_DOWNLOAD_BACKOFF_MS[attempt]
-    log(
-      `Node runtime download failed (attempt ${attempt + 1}/${NODE_RUNTIME_DOWNLOAD_BACKOFF_MS.length + 1}); retrying after ${pause}ms`
-    )
-    await delay(pause)
   }
 }
 
@@ -356,21 +362,13 @@ export async function stageNodeRuntime({
     if (error.code !== 'ENOENT') throw error
     const dispatcher = new EnvHttpProxyAgent()
     try {
-      const response = await fetchNodeRuntimeArchive(
+      const bytes = await fetchNodeRuntimeArchive(
         `https://nodejs.org/dist/v${nodeRuntime.version}/${source.file}`,
         { dispatcher }
       )
       const temporary = `${archive}.${randomUUID()}.partial`
       try {
-        const chunks = []
-        let size = 0
-        for await (const chunk of response.body) {
-          size += chunk.length
-          if (size > archiveLimit)
-            throw new Error('Node runtime archive exceeds the download limit.')
-          chunks.push(chunk)
-        }
-        await writeFile(temporary, Buffer.concat(chunks), { flag: 'wx' })
+        await writeFile(temporary, bytes, { flag: 'wx' })
         await verifyNodeArchive(temporary, source.sha256)
         await rename(temporary, archive)
       } finally {

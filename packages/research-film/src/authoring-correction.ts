@@ -1,4 +1,8 @@
 import { createHash } from 'node:crypto'
+import {
+  MissingChineseFilmCaption,
+  ResearchFilmEnglishNarrationError
+} from './narration-language.js'
 
 // A replacement draft was unavailable. An already checked playable draft can still be used.
 export class ResearchFilmDraftError extends Error {}
@@ -97,9 +101,13 @@ export async function writeWithResearchFilmCorrection<T>(
         ...(feedback && { purpose: 'visual-repair' as const }),
         error: incomplete
           ? 'The previous response was incomplete. Return a complete replacement. Simplify presentation and code where possible, preserve evidence and qualifications, and omit commentary. Do not continue the partial response.'
-          : error instanceof Error
-            ? error.message
-            : String(error)
+          : error instanceof MissingChineseFilmCaption
+            ? `Supply Chinese translations for every body caption, including ${error.field}. Keep English narration, evidence IDs and timing unchanged. Return the complete draft.`
+            : error instanceof ResearchFilmEnglishNarrationError
+              ? `Translate the English caption and spoken fields at ${error.location} into English. Keep the original Chinese in the corresponding Chinese subtitle field for this format. Do not change evidence, scene IDs or timing cues. Return the complete draft.`
+              : error instanceof Error
+                ? error.message
+                : String(error)
       }
       if (feedback) correction.error += `\nHTML review: ${feedback}`
       continue

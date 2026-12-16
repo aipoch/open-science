@@ -627,6 +627,11 @@ const dataContentApplicationCommands = Object.freeze({
     'list',
     packageAttachmentCommandContracts.list
   ),
+  packageAttachmentPreparePreview: commandFor<PackageAttachmentApi>()(
+    'packageAttachments:prepare-preview',
+    'preparePreview',
+    packageAttachmentCommandContracts.preparePreview
+  ),
   packageAttachmentResourceStatus: commandFor<PackageAttachmentApi>()(
     'packageAttachments:resource-status',
     'resourceStatus',
@@ -946,6 +951,7 @@ const dataContentApplicationCommandGroups = Object.freeze([
     dataContentApplicationCommands.packageAttachmentExpand,
     dataContentApplicationCommands.packageAttachmentCancelDrop,
     dataContentApplicationCommands.packageAttachmentList,
+    dataContentApplicationCommands.packageAttachmentPreparePreview,
     dataContentApplicationCommands.packageAttachmentRead,
     dataContentApplicationCommands.packageAttachmentResourceStatus,
     dataContentApplicationCommands.packageAttachmentDelete,
@@ -1355,6 +1361,9 @@ const registerDataContentApplicationCommands = (
         }
       },
       'preview-resources:acquire': (invocation) => {
+        if (invocation.args[0].source === 'html-draft-frame') {
+          assertElectronOrLocalWebCaller(invocation, 'preview-resources:acquire')
+        }
         if (invocation.args[0].source === 'local') {
           assertLocalCaller(invocation, 'preview-resources:acquire')
         }
@@ -1461,6 +1470,8 @@ const registerDataContentApplicationCommands = (
       },
       'packageAttachments:list': (invocation) =>
         withPackageAttachments(invocation, (owner) => owner.list(invocation.args[0])),
+      'packageAttachments:prepare-preview': (invocation) =>
+        withPackageAttachments(invocation, (owner) => owner.preparePreview(invocation.args[0])),
       'packageAttachments:read': (invocation) =>
         withPackageAttachments(invocation, (owner) => owner.read(invocation.args[0])),
       'packageAttachments:resource-status': (invocation) => {
@@ -1752,7 +1763,10 @@ const registerDataContentApplicationCommands = (
           invocation,
           dataContentApplicationCommands.sessionPackageOperation.name
         )
-        if (invocation.args[0].action === 'delete-attachment') {
+        if (
+          invocation.args[0].action === 'delete-attachment' ||
+          invocation.args[0].action === 'delete-attachment-folder'
+        ) {
           return withPackageAttachments(invocation, async () =>
             dependencies.electron.sessionPackageOperation(invocation)
           )

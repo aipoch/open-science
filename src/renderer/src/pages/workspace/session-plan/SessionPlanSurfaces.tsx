@@ -1,4 +1,4 @@
-import { ErrorNotice } from '@/components/error-notice'
+import { Alert } from '@/components/ui/alert'
 /*
  * Hallmark · component: Plan approval card · genre: modern-minimal · theme: existing semantic tokens
  * pre-emit critique: P5 · H5 · E5 · S5 · R5 · V4
@@ -686,9 +686,9 @@ const PlanPreviewSurface = ({
         <PlanDocumentBody projection={projection} compactSummary />
       ) : (
         <div className="flex min-h-0 flex-1 items-center justify-center p-8">
-          <ErrorNotice
+          <Alert
+            level="error"
             role="alert"
-            tone="red"
             className="max-w-sm"
             description={t('Invalid Plan document. This preview cannot be displayed.')}
           />

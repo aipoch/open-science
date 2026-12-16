@@ -1,4 +1,4 @@
-import { ErrorNotice } from '@/components/error-notice'
+import { Alert } from '@/components/ui/alert'
 import { LoaderCircle } from 'lucide-react'
 import { lazy, Suspense, useEffect, useState } from 'react'
 import { useTranslation } from 'react-i18next'
@@ -199,12 +199,15 @@ const SessionReviewerContent = ({
     if (loadError) {
       return (
         <div className="flex size-full items-center justify-center px-6 py-8">
-          <ErrorNotice
+          <Alert
+            level="warning"
             role="alert"
             description={t('Could not load review history.')}
-            primaryButton={{
-              label: t('Retry'),
-              onClick: () => void loadReviewsForSession(sessionId, projectId)
+            actions={{
+              primary: {
+                label: t('Retry'),
+                onClick: () => void loadReviewsForSession(sessionId, projectId)
+              }
             }}
           />
         </div>

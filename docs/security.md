@@ -47,6 +47,13 @@ needs a fork you approve, and the import copies no provider, model, API key, or 
 the receiving profile. A password for an SSH compute host is entered at a hidden local prompt and
 is never passed to the agent.
 
+- A review run on OpenCode is confined to four audit tools — reading the turn, querying the
+  execution log, reading an artifact, and submitting findings — and every other tool is denied. On
+  OpenCode 2.x the tool list is filtered before it reaches the model, so the model does not see the
+  rest of the catalog at all. The review session must confirm its mode and the selected model before
+  the first prompt, so a review fails when the selected model is not available to the account. The
+  reviewer reads the audited turn and its artifacts; it does not change them.
+
 ## Code and Notebook execution
 
 Python, R, REPL, Notebook Bash, and package-management processes use the app-owned
@@ -102,6 +109,10 @@ opt-in and uses an HTTPS Remote.It route, a six-digit pairing request, and appro
 an authorized client. Trusted browsers should be reviewed and revoked like account
 sessions.
 
+- The desktop preview grants a fullscreen request only to a frame the trusted workspace document
+  owns, and the check is repeated on every request, so an embedded document cannot take over the
+  screen.
+
 ## Models, Connectors, and external services
 
 Model requests, Web search, Connector calls, OAuth flows, and remote jobs can send the
@@ -119,6 +130,11 @@ receives the message, relevant history, and attachments prepared for the task. S
 use another provider: a fixed title model receives the first message text; a vision model receives
 an image and returns evidence that can then be sent to the main model. Review both the provider name
 and endpoint in Settings when choosing these models.
+
+- The authorized folders and the session working directory are delivered to the agent as part of the
+  session context, so their paths are included in what the selected provider receives. A folder
+  granted in one project stays visible in the other projects of the same app, and the paths are
+  re-sent when either the grant or the working directory changes.
 
 Read-only Connectors still send query terms, identifiers, filters, or other tool arguments to their
 sources. Literature lookup may query several services with DOI/PMID identifiers; a metadata lookup
@@ -149,6 +165,19 @@ published version, while the managed Codex and CodeBuddy installers use pinned v
 installer installs its checked-in lockfile dependencies; pinned and lockfile-managed runtimes
 update only with an app release. The built-in Agent performs no such download.
 
+- A CodeBuddy subscription sign-in installs the managed CodeBuddy runtime the same way and then
+  hands the authorization to the CodeBuddy command line on your machine; the account is not
+  authorized through a page in the app. The sign-in applies to the selected site — CodeBuddy (China)
+  or CodeBuddy (International) — and only the CodeBuddy agent can use that subscription. The two
+  sites are stored as separate subscription entries.
+
+- Two conversations in the same project can share one agent process when their project, permissions,
+  memory, literature context, provider and model all match. Every desktop tool call from a shared
+  process passes a local admission check on the loopback interface: it needs a single-use ticket and
+  has to match the arguments it was sent with, and a ticket cannot be replayed. Credentials stay in
+  the desktop app and are re-selected for each turn, so one conversation does not receive another
+  conversation's credentials.
+
 Generating a research film from the local web app downloads a headless browser component on first
 use and caches it on the machine, in the same way a managed framework runtime is fetched; that
 download carries no session content. The finished film is rendered on the machine, and a paired
@@ -161,9 +190,14 @@ uses.
 Dictation downloads a speech engine and its language model on demand, and both are checked against
 the same size and digest. The engine comes from the project CDN; the language model comes from the
 project CDN first and falls back to its upstream source. Those downloads carry no session content,
-and the recording is transcribed on the machine rather than sent to a service. The downloaded files
-stay in the app's own storage. Dictation is available on macOS and Windows; the Linux desktop
-build has no speech engine, so the microphone control is not shown there.
+and the recording is transcribed on the machine rather than sent to a service. The downloaded
+files stay in the app's own storage. Dictation is available on macOS and Windows; the Linux
+desktop build has no speech engine, so the microphone control is not shown there. In the local
+browser interface the page captures the recording and sends it to the local service on the
+loopback interface for on-device transcription; that request is refused unless it comes from the
+loopback interface with the authenticated local session, so no audio leaves the machine and a page
+on another machine cannot use it. The browser does not start the download itself and directs you
+to Settings instead.
 
 An exported session, and a session uploaded as a team case, can include the web research it
 collected — the searches it ran, the sources it linked, the excerpts its providers returned, and
@@ -176,6 +210,12 @@ package through an import, a re-export, and a fork, so they leave the machine wi
 reach whoever receives it. A pasted `.science` package is imported rather than attached, and a
 clipboard file that has no filesystem path is staged through the managed upload boundary before the
 import reads it.
+
+- A package can also carry a resource folder — a Skill, a Connector or a Specialist — and an
+  attached resource can be installed straight from its preview. Importing a Connector installs a
+  server definition, so the import asks for an explicit trust gesture before it writes anything.
+  Literal credential values in an exported Connector are replaced with placeholders and have to be
+  re-entered after the import.
 
 Enabling Agent tracing for a project exports trace spans for the built-in Agent's turns, model
 requests, and tool executions to an OTLP/HTTP receiver configured in the app's launch settings or

@@ -6,7 +6,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 
 import { PUBLIC_TERMINAL_FIXTURE } from './test/fixtures'
 import { connectToOpenScience, OpenScienceClient } from './index.mjs'
-import type { AgentFramework } from './index'
+import type { AgentFramework, CitationStyle } from './index'
 
 const response = (status: number, payload: unknown): Response =>
   new Response(JSON.stringify(payload), {
@@ -1779,4 +1779,19 @@ it('does not interpret an unknown Run status as completion', async () => {
     fetch: async () => response(200, { data: { id: 'run-1', status: 'preparing' } })
   })
   await expect(client.waitForRun('run-1')).rejects.toMatchObject({ code: 'invalid_response' })
+})
+
+it('types and returns team citation styles from listCitationStyles', async () => {
+  const styles: CitationStyle[] = [
+    { id: 'apa', title: 'APA', source: 'built-in' },
+    { id: 'team:' + 'a'.repeat(64), title: 'Team Numeric', source: 'team' },
+    { id: 'custom:' + 'b'.repeat(64), title: 'Local Custom', source: 'custom' }
+  ]
+  const client = new OpenScienceClient({
+    baseUrl: 'http://fixture.invalid',
+    token: 'test',
+    fetch: async () => response(200, { ok: true, result: { styles } })
+  })
+  const returned: CitationStyle[] = await client.listCitationStyles()
+  expect(returned).toEqual(styles)
 })

@@ -168,3 +168,85 @@ it('selects the first previewable file and ignores a read that finishes after a 
   await act(async () => root.render(null))
   expect(close).toHaveBeenCalledExactlyOnceWith({ requestId })
 })
+
+it('opens only the chosen HTML introduction and reuses the second tab for the current file', async () => {
+  const index = {
+    ...caseAttachmentIndex,
+    introductionFormat: 'html' as const,
+    files: [
+      ...caseAttachmentIndex.files,
+      { ...caseAttachmentFile('introduction.html', 'application/x-ipynb+json'), id: 'att_html' }
+    ]
+  }
+  const open = vi.fn<CaseAttachmentApi['open']>(async () => ({ index }))
+  const read = vi.fn<CaseAttachmentApi['read']>(async ({ attachmentId }) => {
+    const html = attachmentId === 'att_html'
+    const text = html ? '<h1>Field report</h1>' : 'Verified observations'
+    return {
+      content: html ? btoa(text) : text,
+      encoding: html ? 'base64' : 'utf8',
+      size: text.length,
+      truncated: false
+    }
+  })
+  vi.stubGlobal('api', {
+    ...window.api,
+    previewResources: {
+      acquire: vi.fn().mockResolvedValue({ id: 'frame', url: 'about:blank' }),
+      release: vi.fn().mockResolvedValue(undefined)
+    },
+    caseAttachments: { open, read, close: async () => undefined, progress: async () => null }
+  })
+  const dialog = await openCaseDetails()
+  await act(async () =>
+    fireEvent.click(dialog.getByRole('button', { name: 'Science package attachments' }))
+  )
+  await act(async () => vi.dynamicImportSettled())
+
+  const introduction = await dialog.findByRole('tab', { name: 'introduction.html' })
+  expect(introduction.getAttribute('aria-selected')).toBe('true')
+  expect(dialog.queryByRole('button', { name: 'introduction.md' })).toBeNull()
+  expect(read).not.toHaveBeenCalledWith(
+    expect.objectContaining({ attachmentId: 'att_introduction' })
+  )
+  const frame = dialog.getByTitle('Preview of introduction.html')
+  await act(async () => fireEvent.click(dialog.getByRole('button', { name: 'data.txt' })))
+  expect(dialog.getByRole('tab', { name: 'data.txt' }).getAttribute('aria-selected')).toBe('true')
+  expect(dialog.getByText('Verified observations')).toBeTruthy()
+  await act(async () => fireEvent.mouseDown(introduction, { button: 0, ctrlKey: false }))
+  expect(introduction.getAttribute('aria-selected')).toBe('true')
+  await act(async () => fireEvent.click(dialog.getByRole('button', { name: 'archive.zip' })))
+  expect(dialog.getAllByRole('tab')).toHaveLength(2)
+  expect(dialog.getByRole('tab', { name: 'archive.zip' }).getAttribute('aria-selected')).toBe(
+    'true'
+  )
+  expect(dialog.queryByRole('tab', { name: 'data.txt' })).toBeNull()
+  expect(dialog.getByTitle('Preview of introduction.html')).toBe(frame)
+  expect(read.mock.calls.filter(([arg]) => arg.attachmentId === 'att_html')).toHaveLength(1)
+})
+
+it('does not read the inactive introduction even when the chosen format is absent', async () => {
+  const index = { ...caseAttachmentIndex, introductionFormat: 'html' as const }
+  const open = vi.fn<CaseAttachmentApi['open']>(async () => ({ index }))
+  const read = vi.fn<CaseAttachmentApi['read']>(async () => ({
+    content: 'Verified observations',
+    encoding: 'utf8',
+    size: 21,
+    truncated: false
+  }))
+  vi.stubGlobal('api', {
+    ...window.api,
+    caseAttachments: { open, read, close: async () => undefined, progress: async () => null }
+  })
+  const dialog = await openCaseDetails()
+  await act(async () =>
+    fireEvent.click(dialog.getByRole('button', { name: 'Science package attachments' }))
+  )
+  await act(async () => vi.dynamicImportSettled())
+  expect(dialog.queryByRole('tablist')).toBeNull()
+  expect(dialog.queryByRole('button', { name: 'introduction.md' })).toBeNull()
+  expect(dialog.getByText('Verified observations')).toBeTruthy()
+  expect(read).toHaveBeenCalledExactlyOnceWith(
+    expect.objectContaining({ attachmentId: 'att_data' })
+  )
+})

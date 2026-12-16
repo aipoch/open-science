@@ -51,6 +51,19 @@ export function isAllowedTeamCaseDownloadUrl(rawUrl: string): boolean {
   }
 }
 
+export function isAllowedTeamDownloadUrlForServer(
+  rawUrl: string,
+  serverUrl?: string | null
+): boolean {
+  if (!isAllowedTeamCaseDownloadUrl(rawUrl)) return false
+  if (new URL(rawUrl).protocol !== 'http:') return true
+  return (
+    Boolean(serverUrl) &&
+    isAllowedTeamCaseDownloadUrl(serverUrl!) &&
+    new URL(serverUrl!).protocol === 'http:'
+  )
+}
+
 /**
  * Computes an identity key representing the active Team connection/session context so both main and
  * renderer can discard stale Team case searches and cancel in-flight downloads when the user signs

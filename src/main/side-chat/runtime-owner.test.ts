@@ -4061,14 +4061,14 @@ describe('Side chat profile cleanup barriers', () => {
 })
 
 describe('shared restricted Side chats', () => {
-  const frameworks = [
+  const pooledFrameworks = [
     'opencode',
     'open-science-agent',
     'pi',
     'codex',
     'codex-subscription'
   ] as const
-  type Framework = (typeof frameworks)[number]
+  type Framework = (typeof pooledFrameworks)[number]
   const bridge = (): NonNullable<ResolvedAgentBackend['responsesTransportLease']> => ({
     selectSkills: vi.fn(async () => []),
     registerReviewerSession: vi.fn(),
@@ -4078,7 +4078,7 @@ describe('shared restricted Side chats', () => {
     release: vi.fn(async () => undefined)
   })
   class SharedChatFixture {
-    constructor(readonly variant: Framework | 'claude-code') {}
+    constructor(public variant: Framework | 'claude-code') {}
     get frameworkId(): Exclude<Framework, 'codex-subscription'> | 'claude-code' {
       return this.variant === 'codex-subscription' ? 'codex' : this.variant
     }
@@ -4284,14 +4284,6 @@ describe('shared restricted Side chats', () => {
     })
 
     const idleMs = 10 * 60_000
-    const pooledFrameworks = [
-      'open-science-agent',
-      'pi',
-      'codex',
-      'codex-subscription',
-      'opencode'
-    ] as const
-
     it.each([...pooledFrameworks, 'claude-code'] as const)(
       '%s resets the ten-minute idle timer on a completed turn and queues a follow-up during teardown',
       async (framework) => {
@@ -4511,7 +4503,7 @@ describe('shared restricted Side chats', () => {
     })
 
     it.each(pooledFrameworks)(
-      '%s does not drop a long transcript to suspend',
+      '%s keeps a long transcript live when the context window is unknown',
       async (framework) => {
         const { owner, start, processAt } = await fixture(framework)
         vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
@@ -4523,7 +4515,6 @@ describe('shared restricted Side chats', () => {
       }
     )
 
-    const longHistoryFrameworks = ['opencode', 'codex', 'codex-subscription'] as const
     it.each(['pi', 'open-science-agent', 'claude-code'] as const)(
       '%s reserves the next message before suspending even below the legacy character cap',
       async (framework) => {
@@ -4577,7 +4568,7 @@ describe('shared restricted Side chats', () => {
       await f.owner.shutdown()
     })
 
-    it.each(longHistoryFrameworks)(
+    it.each(pooledFrameworks)(
       '%s rejects repeated overflows before dispatch, leaving both chats usable',
       async (framework) => {
         const f = await fixture(framework)
@@ -4637,26 +4628,27 @@ describe('shared restricted Side chats', () => {
       await f.owner.shutdown()
     })
 
-    describe.each(longHistoryFrameworks)('%s long history', (framework) => {
+    const longTurn = '研究数据'.repeat(1600)
+    const longTranscript = [
+      'Side chat transcript before this follow-up:\nUser: question-a',
+      'Assistant: Answer question-a',
+      'User: ' + longTurn,
+      'Assistant: Answer ' + longTurn
+    ].join('\n\n')
+
+    describe.each(pooledFrameworks)('%s long history', (framework) => {
       const sideSessionId = 'side-chat-a'
-      const text = '研究数据'.repeat(1600)
-      const transcript = [
-        'Side chat transcript before this follow-up:\nUser: question-a',
-        'Assistant: Answer question-a',
-        'User: ' + text,
-        'Assistant: Answer ' + text
-      ].join('\n\n')
 
       it('replays every turn at the exact byte limit and keeps the latest Main context', async () => {
         const { owner, start, processAt, modelWindows } = await fixture(framework)
         vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
         const main = 'main'.repeat(30)
         const capacity = Buffer.byteLength(
-          'Main conversation snapshot:\n' + main + '\n\n' + transcript
+          'Main conversation snapshot:\n' + main + '\n\n' + longTranscript
         )
         modelWindows.set('model-a', capacity * 2)
         await start('a')
-        await owner.send({ sideSessionId, text, historyPreamble: main })
+        await owner.send({ sideSessionId, text: longTurn, historyPreamble: main })
         expect(processAt().sendPrompt).toHaveBeenCalledTimes(2)
         expect(processAt().sendPrompt.mock.lastCall?.[0].historyPreamble).toBe(main)
         expect(processAt().createSession).toHaveBeenCalledOnce()
@@ -4671,7 +4663,7 @@ describe('shared restricted Side chats', () => {
           historyPreamble: '文'.repeat(300) + 'latest'
         })
         const replay = processAt(1).sendPrompt.mock.lastCall?.[0].historyPreamble ?? ''
-        expect(replay).toContain('latest\n\n' + transcript)
+        expect(replay).toContain('latest\n\n' + longTranscript)
         expect(replay).not.toContain('\uFFFD')
         expect(Buffer.byteLength(replay) + 'continue'.length).toBeLessThanOrEqual(
           Math.floor(capacity * 1.5)
@@ -4683,13 +4675,13 @@ describe('shared restricted Side chats', () => {
         const f = await fixture(framework)
         const { owner, start, send, processAt, modelWindows, createRuntime } = f
         vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
-        const tooSmall = 2 * (Buffer.byteLength(transcript) - 1)
+        const tooSmall = 2 * (Buffer.byteLength(longTranscript) - 1)
         modelWindows
           .set('model-a', tooSmall)
-          .set('small', Math.floor((Buffer.byteLength(transcript) * 4) / 3))
+          .set('small', Math.floor((Buffer.byteLength(longTranscript) * 4) / 3))
           .set('large', 131_072)
         await start('a')
-        await owner.send({ sideSessionId, text })
+        await owner.send({ sideSessionId, text: longTurn })
         await vi.advanceTimersByTimeAsync(idleMs)
         const before = owner.list()
         await expect(send('a', 'small')).rejects.toThrow('exceeds the target replay budget')
@@ -4705,7 +4697,7 @@ describe('shared restricted Side chats', () => {
         expect(processAt().sendPrompt).toHaveBeenCalledTimes(3)
         await send('a', 'large')
         expect(processAt(1).sendPrompt.mock.lastCall?.[0].historyPreamble).toBe(
-          transcript + '\n\nUser: next-a\n\nAssistant: Answer next-a'
+          longTranscript + '\n\nUser: next-a\n\nAssistant: Answer next-a'
         )
         await owner.shutdown()
       })
@@ -4716,7 +4708,7 @@ describe('shared restricted Side chats', () => {
         vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
         modelWindows.set('model-a', 131_072).set('small', 8192)
         await start('a')
-        await owner.send({ sideSessionId, text })
+        await owner.send({ sideSessionId, text: longTurn })
         const liveRevision = owner.list().revision
         await vi.advanceTimersByTimeAsync(idleMs)
         expect(processAt().shutdownForQuit).toHaveBeenCalledOnce()
@@ -4727,10 +4719,48 @@ describe('shared restricted Side chats', () => {
         expect(owner.list()).toEqual(before)
         expect(createRuntime).toHaveBeenCalledOnce()
         await send('a')
-        expect(processAt(1).sendPrompt.mock.lastCall?.[0].historyPreamble).toBe(transcript)
+        expect(processAt(1).sendPrompt.mock.lastCall?.[0].historyPreamble).toBe(longTranscript)
         await owner.shutdown()
       })
     })
+
+    it.each([
+      ['open-science-agent', 'pi'],
+      ['pi', 'open-science-agent'],
+      ['opencode', 'open-science-agent'],
+      ['codex', 'pi']
+    ] as const)(
+      'protects full history on a %s to %s reconnect with the same model',
+      async (from, to) => {
+        const f = await fixture(from)
+        const sideSessionId = 'side-chat-a'
+        f.modelWindows.set('model-a', 131_072)
+        await f.start('a')
+        await f.owner.send({ sideSessionId, text: longTurn })
+        f.variant = to
+        await f.owner.requestProviderReconnect()
+        const before = f.owner.list()
+
+        // A framework switch retires the lease even when the model selection is unchanged.
+        f.modelWindows.delete('model-a')
+        await expect(f.send('a')).rejects.toThrow('exceeds the target replay budget')
+        f.modelWindows.set('model-a', 8192)
+        await expect(f.send('a')).rejects.toThrow('exceeds the target replay budget')
+        expect(f.owner.list()).toEqual(before)
+        expect(f.createRuntime).toHaveBeenCalledOnce()
+        expect(f.processAt().deleteSession).not.toHaveBeenCalled()
+
+        f.modelWindows.set('model-a', 131_072)
+        await f.send('a')
+        expect((await f.processAt(1).connected).framework.id).toBe(to)
+        expect(f.processAt(1).sendPrompt.mock.lastCall?.[0].historyPreamble).toBe(longTranscript)
+        expect(f.owner.parentFor(sideSessionId)).toEqual({
+          parentSessionId: 'parent-a',
+          projectId: 'project'
+        })
+        await f.owner.shutdown()
+      }
+    )
 
     it('does not tear down the original chat when a model change is cancelled during preflight', async () => {
       const f = await fixture('codex')
@@ -4755,7 +4785,7 @@ describe('shared restricted Side chats', () => {
       await f.owner.shutdown()
     })
 
-    it.each(longHistoryFrameworks)(
+    it.each(pooledFrameworks)(
       '%s bounds a saved Main snapshot when switching to an unknown window',
       async (framework) => {
         const f = await fixture(framework)
@@ -4804,7 +4834,7 @@ describe('shared restricted Side chats', () => {
       await f.owner.shutdown()
     })
 
-    it.each(['opencode', 'codex'] as const)(
+    it.each(pooledFrameworks)(
       '%s keeps 32k prompts and larger replies intact through idle and model changes',
       async (framework) => {
         const f = await fixture(framework)
@@ -4984,7 +5014,7 @@ describe('shared restricted Side chats', () => {
   })
 
   it('keeps unverified transports, Claude and CodeBuddy dedicated', () => {
-    for (const id of frameworks)
+    for (const id of pooledFrameworks)
       expect(
         canShareSideChat(backend(getAgentFramework(id === 'codex-subscription' ? 'codex' : id)))
       ).toBe(false)
@@ -5006,7 +5036,7 @@ describe('shared restricted Side chats', () => {
     ).toBe(false)
   })
 
-  describe.each(frameworks)('%s', (frameworkId) => {
+  describe.each(pooledFrameworks)('%s', (frameworkId) => {
     it('pins a single launch across concurrent starts, and routes messages and usage by the current binding', async () => {
       const { owner, start, createRuntime, processAt, block, relay, recordUsage } =
         await fixture(frameworkId)

@@ -12,13 +12,8 @@ import {
 import { copyFile, cp, mkdir, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import * as acp from '@agentclientprotocol/sdk'
-import type { SessionModeState } from '@agentclientprotocol/sdk'
 
-import type { PermissionProfileId } from '../../shared/permission-profiles'
-import {
-  resolvePermissionProfileApplication,
-  type PermissionProfileApplication
-} from '../acp/permission-profile-controller'
+import { DEFAULT_MODE_ID, resolveBrokerDefaultProfile } from '../acp/permission-profile-controller'
 import {
   resolveChatCompletionsUrl,
   resolveChatCompletionsBaseUrl
@@ -324,6 +319,8 @@ export const createCodeBuddyFramework = ({
         '--strict-mcp-config',
         '--setting-sources',
         'user',
+        '--permission-mode',
+        DEFAULT_MODE_ID,
         '--tools',
         // Shell execution stays on the app-owned Notebook tool so Python/R requests follow its
         // kernel-routing contract instead of CodeBuddy's prefix-bypassable native Bash rules.
@@ -361,15 +358,7 @@ export const createCodeBuddyFramework = ({
     return { ...(promptPrefix ? { promptPrefix } : {}) }
   },
 
-  mapPermissionProfile(
-    profile: PermissionProfileId,
-    modes: SessionModeState | null | undefined
-  ): PermissionProfileApplication {
-    return resolvePermissionProfileApplication(profile, modes, {
-      brokerEnforcesFullAccess: true,
-      fullAccessModeId: 'fullAccess'
-    })
-  }
+  mapPermissionProfile: resolveBrokerDefaultProfile
 })
 
 export const codeBuddyFramework = createCodeBuddyFramework()

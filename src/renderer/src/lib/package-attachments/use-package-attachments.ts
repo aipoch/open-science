@@ -1,5 +1,8 @@
 import { useCallback, useSyncExternalStore } from 'react'
-import type { PackageAttachmentGroup } from '../../../../shared/package-attachment'
+import {
+  filterInactivePackageIntroduction,
+  type PackageAttachmentGroup
+} from '../../../../shared/package-attachment'
 
 type Result = { groups: PackageAttachmentGroup[]; error?: string }
 type ProjectQuery = {
@@ -27,7 +30,12 @@ function createProjectQuery(projectId: string): ProjectQuery {
     void api
       .list({ projectId })
       .then(
-        (groups) => ({ groups }),
+        (groups) => ({
+          groups: groups.map((group) => ({
+            ...group,
+            index: filterInactivePackageIntroduction(group.index)
+          }))
+        }),
         (error) => ({ groups: result.groups, error: String(error) })
       )
       .then((next) => {
@@ -76,7 +84,9 @@ function createProjectQuery(projectId: string): ProjectQuery {
   }
 }
 
-export function usePackageAttachments(projectId?: string): Result & { refresh: () => void } {
+export function usePackageAttachments(
+  projectId?: string
+): Result & { refresh: () => void; pending: boolean } {
   const subscribe = useCallback(
     (listener: () => void) => {
       if (!projectId) return () => {}
@@ -98,5 +108,5 @@ export function usePackageAttachments(projectId?: string): Result & { refresh: (
     if (projectId) projectQueries.get(projectId)?.refresh()
   }, [projectId])
   const result = useSyncExternalStore(subscribe, getSnapshot)
-  return { ...result, refresh }
+  return { ...result, refresh, pending: Boolean(projectId && result === EMPTY_RESULT) }
 }

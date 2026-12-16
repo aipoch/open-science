@@ -1,5 +1,4 @@
-import { ErrorNotice } from '@/components/error-notice'
-import { InlineNotice } from '@/components/ui/inline-notice'
+import { Alert } from '@/components/ui/alert'
 import { fieldErrorClassName } from '@/components/ui/notice-chrome'
 import {
   ChevronDown,
@@ -480,7 +479,8 @@ export function ComputeHostDetail({
 
       {/* Probe failed banner — shown when the last probe returned ok:false */}
       {status === 'failed' && probed ? (
-        <ErrorNotice
+        <Alert
+          level="warning"
           role="alert"
           className="mt-4"
           title={t('Probe failed')}
@@ -495,28 +495,32 @@ export function ComputeHostDetail({
                     'A connection check failed. Review the recent checks, update the Host configuration, then probe again.'
                   )
           }
-          primaryButton={{
-            label: t('Retry probe'),
-            loading: isProbing,
-            onClick: () => void handleProbe()
-          }}
-          secondaryButton={
-            probed.authenticationCode
+          actions={{
+            primary: {
+              label: t('Retry probe'),
+              loading: isProbing,
+              onClick: () => void handleProbe()
+            },
+            secondary: probed.authenticationCode
               ? {
                   label: computeRuntimeRecoveryAction(probed.authenticationCode, t),
                   onClick: () =>
                     openSettingsToComputeAuthentication(providerId, probed.authenticationCode!)
                 }
               : undefined
-          }
+          }}
         />
       ) : null}
 
       {/* IPC / unexpected probe error banner */}
       {probeError ? (
-        <InlineNotice level="error" role="alert" className="mt-4">
-          {errorText(probeError)}
-        </InlineNotice>
+        <Alert
+          level="error"
+          variant="inline"
+          role="alert"
+          className="mt-4"
+          description={errorText(probeError)}
+        />
       ) : null}
 
       <SettingsSection
@@ -653,7 +657,8 @@ export function ComputeHostDetail({
             tabIndex={-1}
             className="mt-3 outline-none"
           >
-            <ErrorNotice
+            <Alert
+              level="warning"
               role="alert"
               description={computeRuntimeRecoveryCopy(authenticationFocus, t)}
             >
@@ -671,42 +676,58 @@ export function ComputeHostDetail({
                   {t('Test connection')}
                 </Button>
               ) : null}
-            </ErrorNotice>
+            </Alert>
           </div>
         ) : null}
         {host.authentication?.mode === 'password' &&
         host.authentication.credentialStatus === 'missing' ? (
-          <InlineNotice level="error" role="alert" className="mt-3">
-            {t(
+          <Alert
+            level="error"
+            variant="inline"
+            role="alert"
+            className="mt-3"
+            description={t(
               'The saved credential is missing. Password authentication is blocked and does not fall back to SSH configuration.'
             )}
-          </InlineNotice>
+          />
         ) : null}
         {host.authentication?.mode === 'password' &&
         host.authentication.credentialStatus === 'unavailable' ? (
-          <InlineNotice level="error" role="alert" className="mt-3">
-            {t(
+          <Alert
+            level="error"
+            variant="inline"
+            role="alert"
+            className="mt-3"
+            description={t(
               'The encrypted credential cannot be used on this device. Password authentication is blocked and does not fall back to SSH configuration.'
             )}
-          </InlineNotice>
+          />
         ) : null}
         {host.authentication?.mode === 'password' &&
         passwordCapability?.available === false &&
         passwordCapability.reason === 'unsupported_platform' ? (
-          <InlineNotice level="error" role="alert" className="mt-3">
-            {t(
+          <Alert
+            level="error"
+            variant="inline"
+            role="alert"
+            className="mt-3"
+            description={t(
               'Password authentication is disabled because this platform cannot provide secure credential storage and constrained password delivery.'
             )}
-          </InlineNotice>
+          />
         ) : null}
         {host.authentication?.mode === 'password' &&
         passwordCapability?.available === false &&
         passwordCapability.reason !== 'unsupported_platform' ? (
-          <InlineNotice level="error" role="alert" className="mt-3">
-            {t(
+          <Alert
+            level="error"
+            variant="inline"
+            role="alert"
+            className="mt-3"
+            description={t(
               'Secure credential storage is locked or unavailable. Unlock the system credential store and retry.'
             )}
-          </InlineNotice>
+          />
         ) : null}
         {host.authentication?.mode !== 'password' ||
         host.authentication.credentialStatus !== 'unavailable' ||
@@ -820,9 +841,13 @@ export function ComputeHostDetail({
           </div>
         )}
         {executionModeError ? (
-          <InlineNotice level="error" role="alert" className="mt-2">
-            {errorText(executionModeError)}
-          </InlineNotice>
+          <Alert
+            level="error"
+            variant="inline"
+            role="alert"
+            className="mt-2"
+            description={errorText(executionModeError)}
+          />
         ) : null}
       </SettingsSection>
 

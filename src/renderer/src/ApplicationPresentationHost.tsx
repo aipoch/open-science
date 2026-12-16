@@ -12,7 +12,7 @@ import { CloseConfirmModal } from '@/components/CloseConfirmModal'
 import { ActionToast, ActionToastStack, BottomNoticeStack } from '@/components/ActionToast'
 import { ConnectorAuthToast } from '@/components/ConnectorAuthToast'
 import { DataRootMissingDialog } from '@/components/DataRootMissingDialog'
-import { ErrorNotice } from '@/components/error-notice'
+import { Alert, AlertSupportLink } from '@/components/ui/alert'
 import { LegacyDataMoveDialog } from '@/components/LegacyDataMoveDialog'
 import { LifecycleToast } from '@/components/LifecycleToast'
 import { LanguageSaveToast } from '@/components/LanguageControls'
@@ -21,8 +21,8 @@ import { OpenScienceLogoLoader } from '@/components/OpenScienceLogoLoader'
 import { useSettingsUndoPortal } from '@/components/use-settings-undo-portal'
 import { PermissionUndoSnackbar } from '@/components/PermissionUndoSnackbar'
 import { SessionCatalogRecoveryAlert } from '@/components/SessionCatalogRecoveryAlert'
-import { SessionPersistenceAlert } from '@/components/SessionPersistenceAlert'
 import { Button } from '@/components/ui/button'
+import { SessionPersistenceAlert } from '@/components/SessionPersistenceAlert'
 import { ConfirmActionDialog } from '@/components/ui/confirm-action-dialog'
 import { StorageCleanupToast } from '@/components/StorageCleanupToast'
 import { isLocalWebSurface } from '@/lib/session-package-capabilities'
@@ -148,28 +148,32 @@ const ApplicationPresentationContent = ({
   ) {
     if (startup.settings.loadError) {
       return (
-        <main
-          role="alert"
-          className="flex min-h-svh items-center justify-center bg-background p-6 text-foreground"
-        >
-          <ErrorNotice
-            fullPage
+        <main className="flex min-h-svh items-center justify-center bg-background p-6 text-foreground">
+          <Alert
+            role="alert"
+            level="warning"
+            variant="page"
             title={t('Settings could not be loaded')}
             description={t('Open-Science could not load settings. Retry to continue.')}
-            errorCode={
-              startup.settings.loadFailure
+            diagnostics={{
+              mode: 'disclosure',
+              text: startup.settings.loadFailure
                 ? `SETTINGS_${startup.settings.loadFailure.toUpperCase().replaceAll('-', '_')}`
                 : undefined
-            }
-            issueLink={{
-              label: t('Report this error'),
-              tooltip: t('Report this error'),
-              onClick: () => setSettingsIssueOpen(true)
             }}
-            primaryButton={{
-              label: startup.settings.isLoading ? t('Retrying…') : t('Retry'),
-              onClick: () => void startup.settings.retry(),
-              loading: startup.settings.isLoading
+            footer={
+              <AlertSupportLink
+                label={t('Report this error')}
+                tooltip={t('Report this error')}
+                onClick={() => setSettingsIssueOpen(true)}
+              />
+            }
+            actions={{
+              primary: {
+                label: startup.settings.isLoading ? t('Retrying…') : t('Retry'),
+                onClick: () => void startup.settings.retry(),
+                loading: startup.settings.isLoading
+              }
             }}
           />
           {settingsIssueOpen ? (
@@ -293,9 +297,11 @@ const ApplicationPresentationContent = ({
 
   const activePresentation = presentation.active
   const isBasePresentationActive = activePresentation === 'base' || activePresentation === 'preview'
-  const checkingStorage = !sessions.writeError && sessions.isCheckingWrites
+  const globalIssues = sessions.writeIssues.filter((issue) => !issue.sessionId)
+  const hasGlobalWriteIssue = !sessions.writeIssues.length || globalIssues.length > 0
+  const checkingStorage = !sessions.writeError && sessions.isCheckingWrites && hasGlobalWriteIssue
   const writeErrorAlert =
-    sessions.writeError || checkingStorage ? (
+    (sessions.writeError && hasGlobalWriteIssue) || checkingStorage ? (
       <SessionPersistenceAlert
         variant={checkingStorage ? 'info' : 'error'}
         title={
@@ -314,7 +320,9 @@ const ApplicationPresentationContent = ({
         }
         onDismiss={sessions.writeErrorRetryable ? sessions.dismissWriteWarning : undefined}
         onRetry={
-          !checkingStorage && sessions.writeErrorRetryable ? sessions.retryWrites : undefined
+          !checkingStorage && sessions.writeErrorRetryable
+            ? () => void sessions.retryWrites(globalIssues[0]?.target)
+            : undefined
         }
         retrying={sessions.isRetryingWrites}
         onAction={
@@ -327,61 +335,7 @@ const ApplicationPresentationContent = ({
         actionLabel={
           checkingStorage || sessions.writeErrorRetryable ? undefined : t('New conversation')
         }
-      >
-        {sessions.writeIssues?.length > 0 ? (
-          <div
-            className="flex flex-col items-start gap-1"
-            data-testid="session-persistence-targets"
-          >
-            <p className="text-sm font-medium">{t('Affected conversations')}</p>
-            {sessions.writeIssues.map((issue) =>
-              issue.sessionId && issue.projectId ? (
-                <div
-                  key={issue.target}
-                  className="flex w-full min-w-0 flex-wrap items-start gap-x-2 gap-y-1"
-                >
-                  <Button
-                    variant="link"
-                    size="sm"
-                    className="h-auto min-w-0 max-w-full justify-start whitespace-normal px-0 text-left [overflow-wrap:anywhere]"
-                    aria-label={t('Open conversation: {{title}}', {
-                      title: issue.title || issue.sessionId
-                    })}
-                    onClick={() =>
-                      events.navigation.openSession(issue.projectId!, issue.sessionId!)
-                    }
-                  >
-                    {issue.title || issue.sessionId}
-                  </Button>
-                  {issue.canDiscard ? (
-                    <Button
-                      variant="ghost"
-                      size="sm"
-                      className="ml-auto h-auto max-w-full whitespace-normal text-xs"
-                      aria-label={t('Discard retained changes for {{title}}', {
-                        title: issue.title || issue.sessionId
-                      })}
-                      onClick={() => {
-                        setDiscardError(false)
-                        setDiscardTarget({
-                          target: issue.target,
-                          title: issue.title || issue.sessionId!
-                        })
-                      }}
-                    >
-                      {t('Discard retained changes…')}
-                    </Button>
-                  ) : null}
-                </div>
-              ) : (
-                <span key={issue.target} className="text-sm">
-                  {t('Conversation selection')}
-                </span>
-              )
-            )}
-          </div>
-        ) : null}
-      </SessionPersistenceAlert>
+      />
     ) : null
   const quitPersistenceAlert = startup.quitPersistence.notice ? (
     <SessionPersistenceAlert
@@ -393,15 +347,44 @@ const ApplicationPresentationContent = ({
           : t('Some changes have not been saved.')
       }
       onDismiss={startup.quitPersistence.dismissNotice}
+      retrying={sessions.isRetryingWrites}
       onRetry={() => {
-        sessions.retryWrites()
-        if (startup.quitPersistence.notice?.reason === 'conflict') {
-          startup.quitPersistence.dismissNotice()
-          return
-        }
-        void startup.quitPersistence.retryPersistence().catch(() => undefined)
+        void (async () => {
+          await sessions.retryWrites()
+          await startup.quitPersistence.retryPersistence()
+        })().catch(() => undefined)
       }}
-    />
+    >
+      {sessions.writeIssues.length > 0 ? (
+        <div data-testid="session-persistence-targets">
+          <p className="text-sm font-medium">{t('Affected conversations')}</p>
+          <ul className="max-h-48 overflow-auto text-sm">
+            {sessions.writeIssues.map((issue) => (
+              <li key={issue.target}>
+                {issue.projectId && issue.sessionId ? (
+                  <Button
+                    variant="link"
+                    size="sm"
+                    className="h-auto px-0 text-left whitespace-normal"
+                    aria-label={t('Open conversation: {{title}}', {
+                      title: issue.title || issue.sessionId
+                    })}
+                    onClick={() => {
+                      startup.quitPersistence.dismissNotice()
+                      events.navigation.openSession(issue.projectId!, issue.sessionId!)
+                    }}
+                  >
+                    {issue.title || issue.sessionId}
+                  </Button>
+                ) : (
+                  issue.title || issue.sessionId || t('Conversation selection')
+                )}
+              </li>
+            ))}
+          </ul>
+        </div>
+      ) : null}
+    </SessionPersistenceAlert>
   ) : null
 
   return (
@@ -439,7 +422,15 @@ const ApplicationPresentationContent = ({
                     retrySessionLoad={sessions.retrySessionLoad}
                     persistenceBlockedSessionIds={sessions.persistenceBlockedSessionIds}
                     persistenceWriteIssues={sessions.writeIssues}
-                    onReviewPersistence={sessions.reviewWriteIssues}
+                    onRetryPersistence={sessions.retryWrites}
+                    onContinueAfterSizeLimit={sessions.startNewConversationAfterSizeLimit}
+                    onDiscardPersistence={(issue) => {
+                      setDiscardError(false)
+                      setDiscardTarget({
+                        target: issue.target,
+                        title: issue.title || issue.sessionId!
+                      })
+                    }}
                     onSessionSizeLimit={sessions.reportSessionSizeLimit}
                     canDeleteConversations={sessions.canDeleteSessionsAndProjects}
                     isPreviewPresentationActive={isBasePresentationActive}
@@ -547,10 +538,10 @@ const ApplicationPresentationContent = ({
         }}
       >
         {discardError ? (
-          <ErrorNotice
-            inline
+          <Alert
+            level="warning"
+            variant="inline"
             role="alert"
-            tone="amber"
             description={t(
               'Could not reload the saved conversation. Retained changes were kept. Please try again.'
             )}

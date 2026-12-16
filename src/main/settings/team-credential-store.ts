@@ -3,8 +3,15 @@ import { join } from 'node:path'
 
 import { readDurableJsonFile, writeDurableJsonFile } from '@aipoch/durable-files'
 
+import { isRecord } from '../value-guards'
 import { encryptKey, tryDecryptKey } from './crypto'
-import { TEAM_RESOURCE_LIMITS } from './team-resource-limits'
+import {
+  decodeTeamCredentialDocument,
+  TEAM_CREDENTIALS_FILE,
+  teamCredentialDocumentMaxBytes,
+  type TeamCredentialDocument,
+  type TeamPreviousSelection
+} from '../credential-identity/team-credential-document'
 
 // Encrypted-at-rest storage for the optional Team enterprise connection. The document lives next to
 // the existing credentials.json in the app config root. Only the token payload is encrypted (OS
@@ -14,7 +21,11 @@ import { TEAM_RESOURCE_LIMITS } from './team-resource-limits'
 //
 // The plaintext token pair never leaves main: the renderer only receives TeamView.
 
-export const TEAM_CREDENTIALS_FILE = 'team-credentials.json'
+export { TEAM_CREDENTIALS_FILE } from '../credential-identity/team-credential-document'
+export type {
+  TeamCredentialDocument,
+  TeamPreviousSelection
+} from '../credential-identity/team-credential-document'
 
 export type TeamStoredSession = Readonly<{
   accessToken: string
@@ -23,51 +34,7 @@ export type TeamStoredSession = Readonly<{
   sessionExpiresAt?: string
 }>
 
-export type TeamPreviousSelection = Readonly<{ providerId: string; model?: string }>
-
-export type TeamCredentialDocument = Readonly<{
-  version: 1
-  serverUrl?: string
-  installationId?: string
-  previousSelection?: TeamPreviousSelection
-  credentialRef?: string
-  updatedAt: number
-}>
-
 const EMPTY_DOCUMENT: TeamCredentialDocument = { version: 1, updatedAt: 0 }
-
-const isRecord = (value: unknown): value is Record<string, unknown> =>
-  typeof value === 'object' && value !== null && !Array.isArray(value)
-
-const decodeDocument = (contents: string): TeamCredentialDocument => {
-  const value: unknown = JSON.parse(contents)
-  if (!isRecord(value) || value.version !== 1)
-    throw new Error('team credential document is corrupt.')
-  const previous = value.previousSelection
-  return Object.freeze({
-    version: 1,
-    ...(typeof value.serverUrl === 'string' && value.serverUrl
-      ? { serverUrl: value.serverUrl }
-      : {}),
-    ...(typeof value.installationId === 'string' && value.installationId
-      ? { installationId: value.installationId }
-      : {}),
-    ...(isRecord(previous) && typeof previous.providerId === 'string' && previous.providerId
-      ? {
-          previousSelection: Object.freeze({
-            providerId: previous.providerId,
-            ...(typeof previous.model === 'string' && previous.model
-              ? { model: previous.model }
-              : {})
-          })
-        }
-      : {}),
-    ...(typeof value.credentialRef === 'string' && value.credentialRef
-      ? { credentialRef: value.credentialRef }
-      : {}),
-    updatedAt: typeof value.updatedAt === 'number' ? value.updatedAt : 0
-  })
-}
 
 const decodeSession = (plaintext: string): TeamStoredSession | undefined => {
   let value: unknown
@@ -100,9 +67,14 @@ export class TeamCredentialStore {
   }
 
   async readDocument(): Promise<TeamCredentialDocument> {
-    const result = await readDurableJsonFile(this.filePath, decodeDocument, undefined, {
-      maxBytes: TEAM_RESOURCE_LIMITS.documentBytes
-    })
+    const result = await readDurableJsonFile(
+      this.filePath,
+      decodeTeamCredentialDocument,
+      undefined,
+      {
+        maxBytes: teamCredentialDocumentMaxBytes
+      }
+    )
     return result.status === 'found' ? result.value : EMPTY_DOCUMENT
   }
 

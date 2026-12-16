@@ -43,7 +43,7 @@ import {
 import { useTranslation } from 'react-i18next'
 
 import { ActionMenuItems, ActionMenuProvider, ActionMenuTarget } from '@/components/action-menu'
-import { ErrorNotice } from '@/components/error-notice'
+import { Alert } from '@/components/ui/alert'
 import { Button } from '@/components/ui/button'
 import { ConfirmActionDialog } from '@/components/ui/confirm-action-dialog'
 import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from '@/components/ui/tooltip'
@@ -72,7 +72,7 @@ import {
 import { ExtensionPreservingFileName } from './ExtensionPreservingFileName'
 import { FileTypeIcon } from './file-type-icon'
 import {
-  LocalFileActionErrorNotice,
+  LocalFileActionAlert,
   LocalFileHeaderActions,
   type LocalFileActionFailure,
   type SaveAsArtifactState
@@ -97,9 +97,14 @@ import {
   refreshPreviewFileItemFromProjectFile,
   resolveArtifactVersionDescriptor
 } from './preview-file-item'
+import {
+  PackageAttachmentArchivePreview,
+  PackageAttachmentPreviewStatus
+} from './previews/PackageAttachmentArchivePreview'
 import { PreviewFileContent } from './previews/PreviewFileContent'
 import { PreviewLoadingContent } from './previews/PreviewFallback'
 import { PreviewRuntimeBoundary } from './previews/preview-runtime'
+import { usePackageAttachmentPreview } from './previews/use-package-attachment-preview'
 import { getFileExtension, isLocalFilmPreview } from './preview-support'
 import type { PreviewDownloadVersionContext } from './previews/preview-runtime-context'
 import type {
@@ -275,6 +280,7 @@ const PreviewFileHeader = ({
   provenanceEntry = 'menu',
   tooltipClassName,
   managedControls,
+  attachmentStatus,
   managedControlsOnly = false,
   checkingVersion,
   downloadVersionContext,
@@ -296,6 +302,7 @@ const PreviewFileHeader = ({
   onViewInContext?: () => void
   viewInContextDisabled?: boolean
   managedControls?: React.ReactNode
+  attachmentStatus?: React.ReactNode
   checkingVersion: boolean
   managedControlsOnly?: boolean
   downloadVersionContext?: PreviewDownloadVersionContext
@@ -358,7 +365,11 @@ const PreviewFileHeader = ({
       data-testid="preview-card-header"
       className={`flex shrink-0 items-center gap-1 border-b border-border-300/50 px-2 ${
         // The local header carries the file path on a second line, so it grows past one row.
-        item.source === 'local' ? 'min-h-8 py-0.5' : 'h-8'
+        attachmentStatus
+          ? 'flex-wrap pt-1 pb-2'
+          : item.source === 'local'
+            ? 'min-h-8 py-0.5'
+            : 'h-8'
       }`}
     >
       {!managedControlsOnly && onOpenProvenance && provenanceEntry === 'leading' ? (
@@ -653,6 +664,7 @@ const PreviewFileHeader = ({
           </Tooltip>
         </TooltipProvider>
       ) : null}
+      {attachmentStatus}
     </header>
   )
 }
@@ -1095,6 +1107,7 @@ const PreviewFileSurfaceContent = forwardRef<PreviewFileSurfaceHandle, PreviewFi
           : resolvedPreviewItem,
       [managedNavigationInspect, contentVersion, previewItem.selectedVersionId, resolvedPreviewItem]
     )
+    const attachmentPreview = usePackageAttachmentPreview(contentItem, Boolean(workbenchConnected))
     // An editor owns a draft of its confirmed baseline, even when a newer head arrives.
     const actionItem = imageEditorItem ?? resolvedPreviewItem
     const provenanceItem =
@@ -1987,6 +2000,11 @@ const PreviewFileSurfaceContent = forwardRef<PreviewFileSurfaceHandle, PreviewFi
             >
               <PreviewFileHeader
                 item={actionItem}
+                attachmentStatus={
+                  attachmentPreview.preview && (
+                    <PackageAttachmentPreviewStatus preview={attachmentPreview.preview} />
+                  )
+                }
                 onClose={closePreview}
                 onOpenFullScreen={
                   workbenchConnected && contentItem.format === 'video'
@@ -2139,13 +2157,19 @@ const PreviewFileSurfaceContent = forwardRef<PreviewFileSurfaceHandle, PreviewFi
               !managedWorkflow.inspectLoading &&
               managedWorkflow.inspectError ? (
                 <div className="max-h-64 shrink-0 overflow-y-auto border-b border-border-300/50 p-3">
-                  <ErrorNotice
+                  <Alert
+                    level="warning"
                     role="alert"
-                    diagnosticsLabel={t('Diagnostics')}
                     title={t('Version check failed.')}
                     description={managedWorkflow.inspectError.message}
-                    errorCode={managedWorkflow.inspectError.code}
-                    primaryButton={{ label: t('Retry'), onClick: managedWorkflow.refreshInspect }}
+                    diagnostics={{
+                      mode: 'disclosure',
+                      label: t('Diagnostics'),
+                      text: managedWorkflow.inspectError.code
+                    }}
+                    actions={{
+                      primary: { label: t('Retry'), onClick: managedWorkflow.refreshInspect }
+                    }}
                   />
                 </div>
               ) : null}
@@ -2214,21 +2238,20 @@ const PreviewFileSurfaceContent = forwardRef<PreviewFileSurfaceHandle, PreviewFi
               ) : null}
               {localActionFailure ? (
                 <div className="shrink-0 max-h-[40%] overflow-y-auto">
-                  <LocalFileActionErrorNotice
+                  <LocalFileActionAlert
                     failure={localActionFailure}
                     onDismiss={() => setLocalActionFailure(undefined)}
                   />
                 </div>
               ) : null}
               {attachmentActionFailed && (
-                <ErrorNotice
-                  inline
+                <Alert
+                  level="warning"
+                  variant="inline"
                   role="alert"
                   description={t('Could not attach the file. Try again.')}
-                  dismissButton={{
-                    label: t('Dismiss error'),
-                    onClick: () => setAttachmentActionFailed(false)
-                  }}
+                  dismissLabel={t('Dismiss error')}
+                  onDismiss={() => setAttachmentActionFailed(false)}
                 />
               )}
               <PreviewProvenanceSplit
@@ -2432,6 +2455,15 @@ const PreviewFileSurfaceContent = forwardRef<PreviewFileSurfaceHandle, PreviewFi
                     <PreviewRuntimeBoundary item={contentItem}>
                       <PreviewLoadingContent />
                     </PreviewRuntimeBoundary>
+                  ) : renderContent &&
+                    attachmentPreview.preview &&
+                    attachmentPreview.preview.status !== 'file' ? (
+                    <PackageAttachmentArchivePreview
+                      key={previewContentKey}
+                      item={contentItem}
+                      preview={attachmentPreview.preview}
+                      retry={attachmentPreview.retry}
+                    />
                   ) : renderContent ? (
                     <PptxDraftFrame
                       item={previewItem}

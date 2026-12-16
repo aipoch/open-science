@@ -62,12 +62,18 @@ describe('electron renderer contract adapter', () => {
       projectId: 'project-1',
       sessionId: 'session-1',
       id: 'bookmark-1',
+      expectedNote: '',
       note: 'Keep this result'
     }
     await expect(
       createElectronRendererContractAdapter(port).invoke('bookmarks.updateNote', request)
     ).resolves.toEqual(result)
     expect(port.invoke).toHaveBeenCalledWith('bookmarks:update-note', request)
+    const error = { code: 'edit-conflict', message: 'Bookmark note changed.' }
+    port.invoke.mockResolvedValue({ ok: false, error })
+    await expect(
+      createElectronRendererContractAdapter(port).invoke('bookmarks.updateNote', request)
+    ).rejects.toEqual(error)
   })
   it.each([{}, { projectId: 'target' }])(
     'resolves dropped packages through the native File boundary with target %j',

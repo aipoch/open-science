@@ -157,6 +157,7 @@ type AcpRuntimeArtifacts = {
 }
 
 type AcpRuntimeCompositionOptions = AcpRuntimeArtifacts & {
+  readForkAttachments?: AcpRuntimeOptions['readForkAttachments']
   schedules?: import('../schedules/mcp').ScheduleMcp
   appVersion: string
   mcpEntryPath: string
@@ -184,6 +185,7 @@ type AcpRuntimeCompositionOptions = AcpRuntimeArtifacts & {
   grantedRootsRepository?: Pick<GrantedLocalRootsRepository, 'list'> &
     Partial<Pick<GrantedLocalRootsRepository, 'authorizedSnapshot'>>
   permissionGrantRegistry?: PermissionGrantRegistry
+  permissionProfileCeiling?: AcpRuntimeOptions['permissionProfileCeiling']
   permissionGrantContext?: Readonly<{ projectId: string; sessionId: string }>
   initializationBarrier?: Promise<unknown>
   taskNotifications?: TaskNotificationService
@@ -291,6 +293,7 @@ const isPdfAttachmentVersion = (version: { filename: string; contentType: string
 
 // Composes the compatibility façade while the coordinator remains the cross-generation Session owner.
 const createAcpRuntime = ({
+  readForkAttachments,
   schedules,
   appVersion,
   mcpEntryPath,
@@ -311,6 +314,7 @@ const createAcpRuntime = ({
   settingsService,
   grantedRootsRepository,
   permissionGrantRegistry,
+  permissionProfileCeiling,
   permissionGrantContext,
   initializationBarrier,
   taskNotifications,
@@ -729,11 +733,8 @@ const createAcpRuntime = ({
                   context
                 )
               : settingsService.resolveAgentBackend(await selection!, context)))
-          return !delegateMode &&
-            !fixedBackend &&
-            !dedicated &&
-            resolved.framework.id === 'opencode'
-            ? mcpHttpHost.enableDesktopTools(resolved)
+          return !delegateMode && !fixedBackend && resolved.framework.id === 'opencode'
+            ? mcpHttpHost.enableDesktopTools(resolved, dedicated)
             : resolved
         },
         ...(spawnAgent ? { spawnAgent } : {}),
@@ -1268,6 +1269,7 @@ const createAcpRuntime = ({
           : {}),
         callbacks: runtimeCallbacks,
         sideChatRelays,
+        readForkAttachments: delegateMode ? undefined : readForkAttachments,
         prepareSessionReading:
           !delegateMode && sessionPersistenceCoordinator
             ? (request) =>
@@ -1280,6 +1282,7 @@ const createAcpRuntime = ({
         ...(!delegateMode && memory ? { memory } : {}),
         permissionGrantStore,
         permissionGrantRegistry,
+        permissionProfileCeiling,
         permissionGrantContext,
         ...(delegateSessions
           ? {

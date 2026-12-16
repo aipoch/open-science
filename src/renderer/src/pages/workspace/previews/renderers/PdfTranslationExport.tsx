@@ -2,7 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import type { PDFDocumentProxy } from 'pdfjs-dist'
 import { useTranslation } from 'react-i18next'
 import { Button } from '@/components/ui/button'
-import { ErrorNotice } from '@/components/error-notice'
+import { Alert } from '@/components/ui/alert'
 import { Download, Info } from 'lucide-react'
 import { usePdfTranslationExportRegistration } from '../../pdf-annotations/pdf-export-context'
 
@@ -126,8 +126,9 @@ export function PdfTranslationExport({
       )}
       {state === 'saved' ? <p role="status">{t('Translated PDF saved.')}</p> : null}
       {state === 'error' ? (
-        <ErrorNotice
-          inline
+        <Alert
+          level="warning"
+          variant="inline"
           role="alert"
           title={t('Could not export translated PDF')}
           description={t('Try saving the PDF again.')}
