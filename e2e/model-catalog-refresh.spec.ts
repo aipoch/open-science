@@ -317,10 +317,21 @@ test('previews a speech service without enabling it and explicitly selects a TTS
     24000
   )
   const requests: unknown[] = []
+  let failPreview = true
+  let releaseSecondPreview: (() => void) | undefined
+  const secondPreviewGate = new Promise<void>((resolve) => {
+    releaseSecondPreview = resolve
+  })
   const server = createServer(async (req, res) => {
     let body = ''
     for await (const part of req) body += part
-    requests.push({ path: req.url, body: JSON.parse(body) })
+    const payload = JSON.parse(body)
+    requests.push({ path: req.url, body: payload })
+    if (failPreview) {
+      res.writeHead(503).end()
+      return
+    }
+    if (payload.voice === 'second') await secondPreviewGate
     res.writeHead(200, { 'Content-Type': 'audio/wav' })
     res.end(wav)
   })
@@ -350,9 +361,16 @@ test('previews a speech service without enabling it and explicitly selects a TTS
       .fill(`http://127.0.0.1:${address.port}/v1`)
     await settings.getByLabel('Model ID', { exact: true }).fill('english')
     await settings.getByLabel('Voice ID', { exact: true }).fill('sample')
+    const displayName = 'LaboratoryVoice'.repeat(5)
+    await settings.getByLabel('Display name', { exact: true }).fill(displayName)
+    const voiceOption = `Demo voice · ${displayName} · english · sample · Chinese`
     const language = settings.getByRole('combobox', { name: 'Voice language' })
     await expect(language).toContainText('English')
-    if (await page.evaluate(() => matchMedia('(min-width: 64rem)').matches)) {
+    if (
+      await settings
+        .locator('[data-slot="speech-voice-configurations"]')
+        .evaluate((group) => group.clientWidth >= 576)
+    ) {
       const fields = [
         settings.getByLabel('Model ID', { exact: true }),
         settings.getByLabel('Voice ID', { exact: true }),
@@ -369,7 +387,31 @@ test('previews a speech service without enabling it and explicitly selects a TTS
     }
     await language.click()
     await page.getByRole('option', { name: 'Chinese', exact: true }).click()
-    await settings.getByRole('button', { name: 'Test voice' }).click()
+    await settings.getByRole('button', { name: 'Add voice configuration', exact: true }).click()
+    await settings.getByLabel('Model ID', { exact: true }).last().fill('english')
+    await settings.getByLabel('Voice ID', { exact: true }).last().fill('second')
+    await page.evaluate(() => window.api.locale.setPreference({ preference: 'zh-Hans' }))
+    const chineseSettings = page.getByRole('dialog', { name: '设置', exact: true })
+    const testVoice = chineseSettings.getByRole('button', { name: '试听', exact: true }).first()
+    await testVoice.click()
+    const warning = chineseSettings.locator('[data-alert-variant="inline"]').filter({
+      hasText: '语音合成失败'
+    })
+    await expect(warning).toBeVisible()
+    await warning.scrollIntoViewIfNeeded()
+    const warningBox = (await warning.boundingBox())!
+    const buttonBox = (await testVoice.boundingBox())!
+    expect(warningBox.y).toBeGreaterThanOrEqual(buttonBox.y + buttonBox.height)
+    const voiceGroup = chineseSettings.locator('[data-slot="speech-voice-configurations"]')
+    expect(warningBox.width).toBeCloseTo((await voiceGroup.boundingBox())!.width, 0)
+    expect(warningBox.height).toBeLessThan(100)
+    await expect(chineseSettings.getByRole('button', { name: '保存', exact: true })).toBeEnabled()
+    await chineseSettings.screenshot({ path: testInfo.outputPath('speech-error-zh.png') })
+    failPreview = false
+    await page.evaluate(() => window.api.locale.setPreference({ preference: 'en' }))
+    const testButtons = settings.getByRole('button', { name: 'Test voice', exact: true })
+    await testButtons.first().click()
+    await expect(settings.getByText('Speech synthesis failed.', { exact: false })).toHaveCount(0)
     await expect(settings.locator('audio')).toBeVisible()
     await expect
       .poll(() => settings.locator('audio').evaluate((n) => (n as HTMLAudioElement).duration))
@@ -385,6 +427,28 @@ test('previews a speech service without enabling it and explicitly selects a TTS
       )
       .toBe(true)
     await page.screenshot({ path: testInfo.outputPath('speech-preview.png') })
+    const previews = settings.locator('[data-slot="speech-preview"]')
+    const previewPositions = (): Promise<number[][]> =>
+      previews.evaluateAll((rows) => {
+        const origin = rows[0].getBoundingClientRect().top
+        return rows.map((row) => {
+          const { top, height } = row.getBoundingClientRect()
+          return [top - origin, height]
+        })
+      })
+    const positions = await previewPositions()
+    expect(positions).toHaveLength(2)
+    expect(positions[0][1]).toBe(positions[1][1])
+    await testButtons.last().click()
+    await expect(previews.last().getByRole('button', { name: 'Cancel', exact: true })).toBeVisible()
+    await expect(settings.locator('audio')).toHaveCount(0)
+    expect(await previewPositions()).toEqual(positions)
+    releaseSecondPreview?.()
+    await expect(previews.last().locator('audio')).toBeVisible()
+    expect(await previewPositions()).toEqual(positions)
+    await testButtons.first().click()
+    await expect(previews.first().locator('audio')).toBeVisible()
+    expect(await previewPositions()).toEqual(positions)
     await settings.getByRole('button', { name: 'Save', exact: true }).click()
     await expect(settings.getByText('Demo voice', { exact: true })).toBeVisible()
     expect(
@@ -394,30 +458,74 @@ test('previews a speech service without enabling it and explicitly selects a TTS
     await openSettingsPage(page, 'Model')
     if ((await row.getAttribute('aria-expanded')) !== 'true') await row.click()
     await settings.getByRole('combobox', { name: 'Text to speech', exact: true }).click()
-    await page.getByRole('option', { name: 'Demo voice · english · sample · Chinese' }).click()
+    await page.getByRole('option', { name: voiceOption, exact: true }).click()
     await expect(row).toContainText('Demo voice')
     await page.screenshot({ path: testInfo.outputPath('speech-selection.png') })
-    expect(requests).toHaveLength(1)
-    const web = await browser.newPage()
+    expect(requests).toHaveLength(4)
+    const web = await browser.newPage({ viewport: { width: 550, height: 760 } })
     try {
       await web.goto(await app.authenticatedWebUrl())
       const localSettings = await openSettingsPage(web, 'Model')
       const localRow = localSettings.locator('[data-scenario-model="text-to-speech"]')
       await expect(localRow).toContainText('Demo voice')
       await localRow.click()
+      await localSettings.getByRole('combobox', { name: 'Text to speech', exact: true }).click()
+      const option = web.getByRole('option', { name: voiceOption, exact: true })
+      await expect(option).toBeVisible()
+      const optionBox = (await option.boundingBox())!
+      expect(optionBox.x).toBeGreaterThanOrEqual(0)
+      expect(optionBox.x + optionBox.width).toBeLessThanOrEqual(550)
+      expect(await option.evaluate((item) => item.scrollWidth)).toBeLessThanOrEqual(
+        await option.evaluate((item) => item.clientWidth + 1)
+      )
+      await web.keyboard.press('Escape')
+      await expect(option).toBeHidden()
       await localSettings.getByRole('button', { name: 'Speech services', exact: true }).click()
       await localSettings.getByRole('button', { name: 'Edit', exact: true }).click()
-      await expect(localSettings.getByRole('combobox', { name: 'Voice language' })).toContainText(
-        'Chinese'
-      )
-      await localSettings.getByRole('button', { name: 'Test voice' }).click()
+      const voiceLanguage = localSettings.getByRole('combobox', { name: 'Voice language' }).first()
+      await expect(voiceLanguage).toContainText('Chinese')
+      const narrowGroup = localSettings.locator('[data-slot="speech-voice-configurations"]')
+      const modelId = localSettings.getByLabel('Model ID', { exact: true }).first()
+      const voiceId = localSettings.getByLabel('Voice ID', { exact: true }).first()
+      await expect(async () => {
+        const [model, voice, language] = await Promise.all([
+          modelId.boundingBox(),
+          voiceId.boundingBox(),
+          voiceLanguage.boundingBox()
+        ])
+        expect(voice!.y).toBeCloseTo(model!.y, 0)
+        expect(language!.y).toBeGreaterThan(model!.y)
+      }).toPass()
+      for (const width of [550, 360]) {
+        if (width === 360) await web.setViewportSize({ width, height: 760 })
+        await expect(async () => {
+          const [group, model, voice] = await Promise.all([
+            narrowGroup.boundingBox(),
+            modelId.boundingBox(),
+            voiceId.boundingBox()
+          ])
+          expect(group!.x).toBeGreaterThanOrEqual(0)
+          expect(group!.x + group!.width).toBeLessThanOrEqual(width)
+          expect(
+            await narrowGroup.evaluate((el) => el.scrollWidth - el.clientWidth)
+          ).toBeLessThanOrEqual(1)
+          if (width === 360) expect(voice!.y).toBeGreaterThan(model!.y)
+        }).toPass()
+      }
+      const narrowPreview = localSettings.locator('[data-slot="speech-preview"]').first()
+      const idleHeight = (await narrowPreview.boundingBox())!.height
+      await narrowPreview.getByRole('button', { name: 'Test voice' }).click()
       await expect(localSettings.locator('audio')).toBeVisible()
+      expect((await narrowPreview.boundingBox())!.height).toBe(idleHeight)
       await web.screenshot({ path: testInfo.outputPath('web-speech.png') })
     } finally {
       await web.close()
     }
-    expect(requests).toHaveLength(2)
+    expect(requests).toHaveLength(5)
     expect(requests[1]).toEqual(requests[0])
+    expect(requests[2]).toMatchObject({ path: '/v1/audio/speech', body: { voice: 'second' } })
+    expect(requests[3]).toEqual(requests[0])
+    expect(requests[4]).toEqual(requests[0])
     expect(requests.slice(0, 1)).toEqual([
       {
         path: '/v1/audio/speech',
@@ -430,6 +538,7 @@ test('previews a speech service without enabling it and explicitly selects a TTS
       }
     ])
   } finally {
+    releaseSecondPreview?.()
     server.closeAllConnections()
     server.close()
   }

@@ -74,27 +74,30 @@ export function useSpeechPreview(draft: Extract<SpeechMutation, { kind: 'save' }
     const selected = preview?.id === id ? preview : undefined
     const busy = !!preview && !preview.url && !preview.error
     return (
-      <div className="flex flex-wrap items-center gap-2 sm:col-span-full">
-        {selected && busy ? (
-          <Button type="button" size="sm" variant="outline" onClick={clearPreview}>
-            {t('Cancel')}
-          </Button>
-        ) : (
-          <Button
-            type="button"
-            size="sm"
-            variant="outline"
-            disabled={busy || !draft}
-            onClick={() => void test(id)}
-          >
-            {t('Test voice')}
-          </Button>
-        )}
-        {selected?.url && (
-          <SpeechPreviewAudio key={selected.url} audio={audio} url={selected.url} />
-        )}
+      <div data-slot="speech-preview" className="min-w-0 space-y-2">
+        <div className="grid min-h-9 min-w-0 grid-cols-[auto_minmax(0,1fr)] items-center gap-2">
+          {selected && busy ? (
+            <Button type="button" size="sm" variant="outline" onClick={clearPreview}>
+              {t('Cancel')}
+            </Button>
+          ) : (
+            <Button
+              type="button"
+              size="sm"
+              variant="outline"
+              disabled={busy || !draft}
+              onClick={() => void test(id)}
+            >
+              {t('Test voice')}
+            </Button>
+          )}
+          {selected?.url && (
+            <SpeechPreviewAudio key={selected.url} audio={audio} url={selected.url} />
+          )}
+        </div>
         {selected?.error && (
           <Alert
+            className="w-full"
             level="warning"
             variant="inline"
             role="alert"

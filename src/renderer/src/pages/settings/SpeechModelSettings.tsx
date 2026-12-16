@@ -70,19 +70,24 @@ export function SpeechSelector({
               void run({ kind: 'bind', revision: snapshot.revision, binding: option?.binding })
           }}
         >
-          <SelectTrigger className="min-w-0 flex-1" aria-label={t('Text to speech')}>
+          <SelectTrigger className="min-w-0 flex-1 basis-48" aria-label={t('Text to speech')}>
             <SelectValue>{state.label}</SelectValue>
           </SelectTrigger>
-          <SelectContent>
+          <SelectContent className="max-w-[var(--radix-select-content-available-width)]">
             <SelectItem value="local">{t('Local Kokoro · English')}</SelectItem>
             {options.map((o) => (
               <SelectItem key={o.id} disabled={o.disabled} value={o.id}>
-                {o.label}
+                <span className="min-w-0 [overflow-wrap:anywhere]">{o.label}</span>
               </SelectItem>
             ))}
           </SelectContent>
         </Select>
-        <Button variant="outline" disabled={busy} onClick={onManage}>
+        <Button
+          variant="outline"
+          className="h-auto min-h-8 max-w-full whitespace-normal"
+          disabled={busy}
+          onClick={onManage}
+        >
           {t('Speech services')}
         </Button>
       </div>
@@ -142,7 +147,7 @@ export function SpeechServicesPanel({
   return (
     <div className="space-y-4 p-5">
       <TooltipProvider>
-        {notice}
+        {!deleting && notice}
         <SettingsSection
           title={t('Speech services')}
           description={t('Save a service, then select a voice under Scenario models to use it.')}
@@ -193,11 +198,15 @@ export function SpeechServicesPanel({
         onCancel={() => setDeleting(undefined)}
         onConfirm={() => {
           if (deleting)
-            void run({ kind: 'remove', id: deleting.id, revision: snapshot.revision }).then(() =>
-              setDeleting(undefined)
+            void run({ kind: 'remove', id: deleting.id, revision: snapshot.revision }).then(
+              (ok) => {
+                if (ok) setDeleting(undefined)
+              }
             )
         }}
-      />
+      >
+        {deleting && notice}
+      </ConfirmActionDialog>
     </div>
   )
 }
@@ -359,66 +368,67 @@ function SpeechEditor({
           </div>
           <div className="space-y-1.5">
             <span className={fieldLabelClassName}>{t('Models')}</span>
-            <div className="space-y-3">
+            <div data-slot="speech-voice-configurations" className="@container/voices space-y-3">
               {service.choices.map((c) => (
-                <div
-                  key={c.id}
-                  className="grid min-w-0 items-end gap-2 sm:grid-cols-2 lg:grid-cols-[repeat(4,minmax(0,1fr))_auto]"
-                >
-                  {(['modelId', 'voiceId', 'label'] as const).map((field) => (
-                    <div key={field} className="grid min-w-0 gap-1.5">
-                      <Label className={fieldLabelClassName} htmlFor={`${c.id}-${field}`}>
-                        {field === 'modelId'
-                          ? t('Model ID')
-                          : field === 'voiceId'
-                            ? t('Voice ID')
-                            : t('Display name')}
-                      </Label>
-                      <Input
-                        id={`${c.id}-${field}`}
-                        required={field !== 'label'}
-                        placeholder={field === 'label' ? t('Optional display name') : undefined}
-                        maxLength={field === 'label' ? 80 : 128}
-                        value={c[field] ?? ''}
-                        onChange={({ target: { value } }) =>
-                          updateChoice(c.id, {
-                            [field]: field === 'label' && !value ? undefined : value
-                          })
-                        }
-                      />
+                <div key={c.id} className="min-w-0 space-y-2">
+                  <div className="grid grid-cols-[minmax(0,1fr)_auto] items-end gap-2">
+                    <div className="grid min-w-0 items-end gap-2 @min-[24rem]/voices:grid-cols-2 @min-[36rem]/voices:grid-cols-4">
+                      {(['modelId', 'voiceId', 'label'] as const).map((field) => (
+                        <div key={field} className="grid min-w-0 gap-1.5">
+                          <Label className={fieldLabelClassName} htmlFor={`${c.id}-${field}`}>
+                            {field === 'modelId'
+                              ? t('Model ID')
+                              : field === 'voiceId'
+                                ? t('Voice ID')
+                                : t('Display name')}
+                          </Label>
+                          <Input
+                            id={`${c.id}-${field}`}
+                            required={field !== 'label'}
+                            placeholder={field === 'label' ? t('Optional display name') : undefined}
+                            maxLength={field === 'label' ? 80 : 128}
+                            value={c[field] ?? ''}
+                            onChange={({ target: { value } }) =>
+                              updateChoice(c.id, {
+                                [field]: field === 'label' && !value ? undefined : value
+                              })
+                            }
+                          />
+                        </div>
+                      ))}
+                      <div className="grid min-w-0 gap-1.5">
+                        <Label className={fieldLabelClassName} htmlFor={`${c.id}-language`}>
+                          {t('Voice language')}
+                        </Label>
+                        <Select
+                          value={filmLanguageSchema.safeParse(c.language).data ?? ''}
+                          onValueChange={(language) => updateChoice(c.id, { language })}
+                        >
+                          <SelectTrigger className="w-full" id={`${c.id}-language`}>
+                            <SelectValue placeholder={t('Unavailable')} />
+                          </SelectTrigger>
+                          <SelectContent>
+                            {filmLanguages.map((lang) => (
+                              <SelectItem key={lang} value={lang}>
+                                {filmLanguageName(lang, t)}
+                              </SelectItem>
+                            ))}
+                          </SelectContent>
+                        </Select>
+                      </div>
                     </div>
-                  ))}
-                  <div className="grid min-w-0 gap-1.5">
-                    <Label className={fieldLabelClassName} htmlFor={`${c.id}-language`}>
-                      {t('Voice language')}
-                    </Label>
-                    <Select
-                      value={filmLanguageSchema.safeParse(c.language).data ?? ''}
-                      onValueChange={(language) => updateChoice(c.id, { language })}
-                    >
-                      <SelectTrigger className="w-full" id={`${c.id}-language`}>
-                        <SelectValue placeholder={t('Unavailable')} />
-                      </SelectTrigger>
-                      <SelectContent>
-                        {filmLanguages.map((lang) => (
-                          <SelectItem key={lang} value={lang}>
-                            {filmLanguageName(lang, t)}
-                          </SelectItem>
-                        ))}
-                      </SelectContent>
-                    </Select>
+                    <SettingsIconAction
+                      label={t('Remove model')}
+                      icon={Trash2}
+                      disabled={service.choices.length === 1}
+                      onClick={() =>
+                        update({
+                          ...service,
+                          choices: service.choices.filter((item) => item.id !== c.id)
+                        })
+                      }
+                    />
                   </div>
-                  <SettingsIconAction
-                    label={t('Remove model')}
-                    icon={Trash2}
-                    disabled={service.choices.length === 1}
-                    onClick={() =>
-                      update({
-                        ...service,
-                        choices: service.choices.filter((item) => item.id !== c.id)
-                      })
-                    }
-                  />
                   {renderPreview(c.id)}
                 </div>
               ))}

@@ -29,14 +29,14 @@ export function SpeechPreviewAudio({
       <audio
         controls
         ref={audio}
-        className="h-9 max-w-full"
+        className="h-9 w-full min-w-0 max-w-[300px]"
         aria-label={t('Preview')}
         src={url}
         onPlaying={() => setBlocked(false)}
         onError={() => setBlocked(true)}
       />
       {blocked && (
-        <p role="status" className="text-sm text-muted-foreground">
+        <p role="status" className="col-span-full min-w-0 text-sm text-muted-foreground">
           {t('Preview did not start. Press Play or check your audio output.')}
         </p>
       )}

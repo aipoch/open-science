@@ -1,10 +1,12 @@
 // @vitest-environment jsdom
-import { cleanup, render, fireEvent, screen, waitFor } from '@testing-library/react'
+import { cleanup, render, fireEvent, screen, waitFor, within } from '@testing-library/react'
 import { beforeEach, afterEach, it, expect, vi } from 'vitest'
 import { i18next } from '@/i18n'
 import { SpeechServicesPanel } from './SpeechModelSettings'
+import type { SpeechSnapshot } from '../../../../shared/speech-model-settings'
 const test = vi.fn(async () => ({ ok: true, wav: 'AA==' }))
-const save = vi.fn(async () => ({ services: [], revision: 'second' }))
+const save = vi.fn(async (): Promise<SpeechSnapshot> => ({ services: [], revision: 'second' }))
+const load = vi.fn(async (): Promise<SpeechSnapshot> => ({ services: [], revision: 'initial' }))
 const cancel = vi.fn(async () => {})
 const navigate = vi.fn()
 beforeEach(async () => {
@@ -12,7 +14,7 @@ beforeEach(async () => {
   vi.clearAllMocks()
   vi.stubGlobal('api', {
     settings: {
-      getSpeechModels: async () => ({ services: [], revision: 'initial' }),
+      getSpeechModels: load,
       updateSpeechModels: save,
       testSpeechModel: test,
       cancelSpeechTest: cancel
@@ -121,4 +123,28 @@ it('cancels an in-flight sample on edit without saving a draft', async () => {
   fireEvent.change(screen.getByLabelText('Voice ID'), { target: { value: 'changed' } })
   expect(cancel).toHaveBeenCalledOnce()
   expect(save).not.toHaveBeenCalled()
+})
+it('keeps deletion errors inside the confirmation and closes it only after success', async () => {
+  cleanup()
+  const service = {
+    id: 'voice-lab',
+    name: 'Voice lab',
+    baseUrl: 'http://127.0.0.1:8888/v1',
+    configured: true,
+    choices: [{ id: 'voice', modelId: 'demo', voiceId: 'first', language: 'en' }]
+  }
+  load.mockResolvedValueOnce({ services: [service], revision: 'initial' })
+  save.mockRejectedValueOnce(new Error('temporarily unavailable'))
+  render(<SpeechServicesPanel view={{ kind: 'speech-services' }} navigate={navigate} />)
+  fireEvent.click(await screen.findByRole('button', { name: 'Delete' }))
+  const dialog = within(await screen.findByRole('alertdialog', { name: 'Delete speech service?' }))
+  fireEvent.click(dialog.getByRole('button', { name: 'Delete' }))
+  expect((await dialog.findByRole('alert')).textContent).toContain(
+    'Could not update speech settings'
+  )
+  expect(dialog.getByRole('button', { name: 'Cancel' }).matches(':disabled')).toBe(false)
+  fireEvent.click(dialog.getByRole('button', { name: 'Delete' }))
+  await waitFor(() => expect(screen.queryByRole('alertdialog')).toBeNull())
+  expect(screen.queryByText(service.name)).toBeNull()
+  expect(save).toHaveBeenCalledTimes(2)
 })
