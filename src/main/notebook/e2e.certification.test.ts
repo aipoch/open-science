@@ -5,6 +5,7 @@ import { afterEach, describe, expect, it } from 'vitest'
 
 import { NotebookKernelExecutor } from './kernel-executor'
 import { callNotebookRpc, type NotebookMcpEnvironment } from './mcp-server'
+import { NotebookNetworkAudit } from './network-audit'
 import { NotebookLocalRpcServer } from './local-rpc-server'
 import { NotebookRunRepository, getRuntimeRoot } from './repository'
 import { DEFAULT_R_ENV, envPrefix } from '@aipoch/environment'
@@ -48,6 +49,7 @@ const findDisplay = (
 
 type Harness = {
   service: NotebookRuntimeService
+  networkAudit: NotebookNetworkAudit
   rpcServer: NotebookLocalRpcServer
   env: NotebookMcpEnvironment
   connectorCalls: Array<{ server: string; method: string; args: Record<string, unknown> }>
@@ -151,7 +153,8 @@ const makeHarness = async (opts: { idleTimeoutMs?: number } = {}): Promise<Harne
     runtimeId: pyBin as string
   })
 
-  const rpcServer = new NotebookLocalRpcServer(service, { connectorService })
+  const networkAudit = new NotebookNetworkAudit(storageRoot, { schedule: false })
+  const rpcServer = new NotebookLocalRpcServer(service, { connectorService, networkAudit })
   // Same wiring order as main/ipc.ts: the Agent-facing MCP and persistent control REPL receive
   // separate session-bound capabilities, so rotating one cannot invalidate the other.
   service.setMcpRpcConnectionResolver(({ sessionId, projectId }) =>
@@ -180,7 +183,7 @@ const makeHarness = async (opts: { idleTimeoutMs?: number } = {}): Promise<Harne
     await rm(storageRoot, { recursive: true, force: true })
   }
 
-  return { service, rpcServer, env, connectorCalls, storageRoot, cleanup }
+  return { service, rpcServer, env, connectorCalls, storageRoot, cleanup, networkAudit }
 }
 
 let active: Harness | undefined
@@ -276,6 +279,20 @@ gate('notebook capability certification (E2E)', () => {
     // The call actually traversed repl -> loopback RPC mcpCall -> stub connector.
     expect(h.connectorCalls).toEqual([
       { server: 'chemistry', method: 'pubchem_get_properties', args: { cids: [1] } }
+    ])
+    const page = await h.networkAudit.query({
+      source: 'connector',
+      sessionId: SESSION,
+      notebookRunId: result.runId
+    })
+    expect(page.warnings).toEqual([])
+    expect(page.records.map((row) => row.data)).toEqual([
+      expect.objectContaining({
+        connector: 'chemistry',
+        tool: 'pubchem_get_properties',
+        mode: 'relaxed',
+        outcome: 'completed'
+      })
     ])
     evidence('connector received call', h.connectorCalls[0])
   }, 60_000)

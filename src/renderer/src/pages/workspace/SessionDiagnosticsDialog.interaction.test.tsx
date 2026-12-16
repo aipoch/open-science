@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { act } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
-import { fireEvent } from '@testing-library/react'
+import { fireEvent, screen } from '@testing-library/react'
 import { beforeEach, afterEach, expect, it, vi } from 'vitest'
 import { SessionDiagnosticsDialog } from './SessionDiagnosticsDialog'
 
@@ -556,4 +556,29 @@ it.each([
   expect(feedback.querySelector('[role="alert"]')?.textContent).toContain(
     'Could not show the exported file.'
   )
+})
+
+it('keeps network logs unchecked until explicitly selected for this session', async () => {
+  inspectDiagnostics.mockResolvedValue({
+    items: [
+      {
+        id: 'network-logs',
+        name: 'logs/network/notebook.json',
+        kind: 'network-log',
+        available: true
+      }
+    ]
+  })
+  await render()
+  const network = screen.getByRole('checkbox', { name: 'Agent & Notebook network logs' })
+  expect(network.getAttribute('aria-checked')).toBe('false')
+  await act(async () => fireEvent.click(button('Export')))
+  expect(exportDiagnostics.mock.lastCall?.[0].selectedItems).toEqual([])
+  await act(async () => fireEvent.click(network))
+  await act(async () => fireEvent.click(button('Export')))
+  expect(exportDiagnostics.mock.lastCall?.[0]).toMatchObject({
+    projectId: 'p',
+    sessionId: 's',
+    selectedItems: ['network-logs']
+  })
 })

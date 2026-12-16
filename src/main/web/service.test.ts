@@ -270,6 +270,50 @@ describe('durable fetch evidence and bounded results', () => {
     await service.fetch('other-session', { url: 'https://example.org/' })
     expect(transport).toHaveBeenCalledTimes(4)
   })
+  it('audits an Agent network fetch without recording the path, query or a cache hit', async () => {
+    const { store, transport } = await setup()
+    const record = vi.fn()
+    const service = new WebService({ store, transport, networkAudit: { record } })
+    const input = { url: 'https://example.org/private-path?q=private-query' }
+    const context = { auditScope: { projectId: 'project', sessionId: 'session' } }
+    const result = await service.fetch('evidence-scope', input, context)
+    await service.commitSnapshot('evidence-scope', result.document!.snapshot_id)
+    await service.fetch('evidence-scope', input, context)
+    expect(record).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({
+        actor: 'agent',
+        source: 'web',
+        host: 'example.org',
+        port: 443,
+        protocol: 'https',
+        outcome: 'completed',
+        projectId: 'project',
+        sessionId: 'session'
+      })
+    )
+    expect(JSON.stringify(record.mock.calls)).not.toMatch(/private-path|private-query/)
+  })
+  it('isolates a throwing audit writer from success, failure and cancellation', async () => {
+    const { store, transport } = await setup()
+    const record = vi.fn(() => {
+      throw new Error('observer failure')
+    })
+    const service = new WebService({ store, transport, networkAudit: { record } })
+    const input = { url: 'https://example.org/', refresh: true }
+    const context = { auditScope: { projectId: 'project', sessionId: 'session' } }
+    expect((await service.fetch('scope', input, context)).status).toBe('ok')
+    transport.mockRejectedValueOnce(new WebToolError('HTTP_ERROR'))
+    expect((await service.fetch('scope', input, context)).error?.code).toBe('HTTP_ERROR')
+    const controller = new AbortController()
+    transport.mockImplementationOnce(async () => {
+      controller.abort(new Error('caller cancelled'))
+      throw controller.signal.reason
+    })
+    await expect(
+      service.fetch('scope', input, { ...context, signal: controller.signal })
+    ).rejects.toThrow('caller cancelled')
+    expect(record).toHaveBeenCalledTimes(3)
+  })
   it('rejects corrupted persisted evidence without reaching the network', async () => {
     const { root, service, store } = await setup('original')
     const first = await service.fetch('session', { url: 'https://example.org/' })

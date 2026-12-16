@@ -520,10 +520,12 @@ export function NotebookNetworkAccessEditor({
       }}
     >
       <div className="flex flex-wrap items-center justify-between gap-3">
-        <div className="min-w-0">
+        <div className="min-w-0 flex-1 basis-64">
           <h3 className="text-sm font-medium">{t('Network access mode')}</h3>
-          <p className="mt-1 text-xs text-muted-foreground">
-            {t('Applies to Notebooks in all projects.')}
+          <p id={`${id}-mode-scope`} className="mt-1 text-xs leading-relaxed text-muted-foreground">
+            {t(
+              'Relaxed and Strict modes apply only to the Notebook sandbox in all projects. Agent web fetches follow public-web rules, connector calls follow connector permissions, and remote HTTP model endpoints require a trusted address.'
+            )}
           </p>
         </div>
         <div className="flex max-w-full flex-wrap items-center gap-3">
@@ -535,7 +537,7 @@ export function NotebookNetworkAccessEditor({
             className="grid min-h-9 w-48 max-w-full grid-cols-2 rounded-lg bg-bg-10 p-0.5 [@media(pointer:coarse)]:min-h-11"
             role="radiogroup"
             aria-label={t('Select a network mode to confirm')}
-            aria-describedby={pendingMode ? `${id}-mode-status` : undefined}
+            aria-describedby={`${id}-mode-scope${pendingMode ? ` ${id}-mode-status` : ''}`}
           >
             {(['relaxed', 'strict'] as const).map((mode) => (
               <button
@@ -600,13 +602,15 @@ export function NotebookNetworkAccessEditor({
             <p className="font-medium">
               {pendingMode === 'strict'
                 ? t(
-                    'Strict mode uses a whitelist. Connections outside it will be blocked without requesting authorization.'
+                    'Notebook follows the full Strict whitelist. Unlisted destinations are blocked without requesting authorization.'
                   )
                 : t('Network access will expand.')}
             </p>
             <p className="text-muted-foreground">
               {pendingMode === 'strict'
-                ? t('Trusted unsafe networks will no longer allow connections.')
+                ? t(
+                    'For a smoother experience, Agent network access stays relaxed. In Strict mode, only HTTP rules shared with Agents in the whitelist apply to remote Agent HTTP model endpoints.'
+                  )
                 : t(
                     'HTTPS hostnames will be allowed by default. HTTP and direct IP connections can request authorization, and saved trusted addresses will apply again.'
                   )}

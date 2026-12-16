@@ -28,6 +28,8 @@
     "src/main/composition/handoff.ts",
     "src/main/composition/managed-files.ts",
     "src/main/composition/notebook-bridge.ts",
+    "src/main/composition/notebook-network-audit-writer.ts",
+    "src/main/composition/notebook-network-audit-writer.test.ts",
     "src/main/composition/notebook-runtime.ts",
     "src/main/composition/notebook-compute-idle.integration.test.ts",
     "src/main/composition/notebook-surfaces.ts",
@@ -351,6 +353,7 @@
   "testFiles": {
     "owner": [
       "src/main/composition/command-dependencies.test.ts",
+      "src/main/composition/notebook-network-audit-writer.test.ts",
       "src/main/composition/research-catalog.test.ts",
       "src/main/composition/settings-bootstrap.test.ts",
       "src/main/composition/project-lifecycle.test.ts",

@@ -1,5 +1,8 @@
 import { randomUUID } from 'node:crypto'
 import { performance } from 'node:perf_hooks'
+import { createLogger } from '@aipoch/diagnostics/node'
+import type { NotebookNetworkAuditData } from '../../shared/notebook-network-audit'
+import type { NotebookNetworkAudit } from '../notebook/network-audit'
 import {
   fetchInputSchema,
   webResultSchema,
@@ -16,8 +19,14 @@ import { WebSessionSlots } from './limits'
 
 import type { WebSearchContext } from './search-service'
 
-export type WebFetchContext = WebSearchContext
+const log = createLogger('web-fetch')
+type FetchOutcome = Extract<NotebookNetworkAuditData, { source: 'web' }>['outcome']
+
+export type WebFetchContext = WebSearchContext & {
+  auditScope?: { projectId: string; sessionId: string }
+}
 export type WebServiceOptions = {
+  networkAudit?: Pick<NotebookNetworkAudit, 'record'>
   store: WebSnapshotStore
   transport?: WebTransport
   deadlineMs?: number
@@ -115,7 +124,7 @@ export class WebService {
           cacheHit = !!snapshot
         }
         if (!snapshot) {
-          const resource = await this.transport(url!, signal)
+          const resource = await this.fetchResource(url!, signal, timeout, context, invocationId)
           signal.throwIfAborted()
           const extraction = await extractWebResource(resource, signal)
           signal.throwIfAborted()
@@ -224,6 +233,54 @@ export class WebService {
         status: 'error',
         error: { code: failure.code, retryable: failure.retryable }
       })
+    }
+  }
+
+  private async fetchResource(
+    url: string,
+    signal: AbortSignal,
+    timeout: AbortSignal,
+    context: WebFetchContext,
+    requestId: string
+  ): ReturnType<WebTransport> {
+    const { networkAudit } = this.options
+    const { auditScope } = context
+    if (!networkAudit || !auditScope) return this.transport(url, signal)
+
+    let destination = new URL(url)
+    let began = performance.now()
+    const record = (outcome: FetchOutcome, statusCode?: number): void => {
+      try {
+        networkAudit.record({
+          ...auditScope,
+          actor: 'agent',
+          source: 'web',
+          runtime: 'web',
+          requestId,
+          host: destination.hostname,
+          port: Number(destination.port || (destination.protocol === 'https:' ? 443 : 80)),
+          protocol: destination.protocol === 'https:' ? 'https' : 'http',
+          outcome,
+          statusCode,
+          durationMs: performance.now() - began
+        })
+      } catch {
+        log.warn('Could not record web fetch network activity')
+      }
+    }
+
+    let outcome: FetchOutcome = 'completed'
+    try {
+      return await this.transport(url, signal, (nextOrigin, statusCode) => {
+        record('completed', statusCode)
+        destination = new URL(nextOrigin)
+        began = performance.now()
+      })
+    } catch (error) {
+      outcome = context.signal?.aborted ? 'cancelled' : timeout.aborted ? 'timeout' : 'failed'
+      throw error
+    } finally {
+      record(outcome)
     }
   }
 }

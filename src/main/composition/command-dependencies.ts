@@ -13,6 +13,7 @@ import type { composeAgentCompletion } from './agent-completion'
 import { PENDING_UPLOAD_SESSION_ID, type UploadTransferProgress } from '../../shared/uploads'
 import type { LocalePreferenceOwner } from '../locale/owner'
 import { createNetworkCommandOwner } from '../network-ipc'
+import { fillNetworkAuditNames } from './notebook-network-audit-writer'
 import type { SideChatCommandOwner } from '../side-chat/command-owner'
 import { desktopFileInteraction } from '../desktop-interaction'
 import { SessionReadingOwner } from '../session-replay/session-reading'
@@ -577,7 +578,7 @@ export function composeCommandDependencies({
         agentCompletion.completionHandoffLifecycle
       ),
       locale: localeOwner,
-      network: createNetworkCommandOwner(),
+      network: createNetworkCommandOwner(fillNetworkAuditNames),
       backgroundResults: settingsEffects.backgroundResultActivity,
       dictation,
       localModels,

@@ -1,3 +1,4 @@
+import { auditConnectorFetch } from './request-audit'
 import { redactSensitiveText } from '@aipoch/diagnostics'
 import type { McpClientManagerDeps } from '@aipoch/connector-mcp-client'
 import { prepareMcpStdioLaunch } from './mcp-stdio-launch'
@@ -11,7 +12,7 @@ export const mcpHostDependencies: McpClientManagerDeps = {
     'OAuth authentication required. Sign in from Settings > Connectors.',
   oauthCallbackExpiredHtml:
     '<h1>Open-Science authorization expired</h1><p>You can close this window.</p>',
-  fetchImpl: netFetchStandard,
+  fetchImpl: auditConnectorFetch(netFetchStandard),
   redactDiagnosticText: redactSensitiveText,
   prepareStdioLaunch: prepareMcpStdioLaunch,
   logger: createLogger('connectors:mcp-client')

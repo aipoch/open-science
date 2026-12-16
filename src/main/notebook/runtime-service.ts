@@ -1557,7 +1557,8 @@ class NotebookRuntimeService {
       shellProcess: this.shellProcess,
       shellStopProcessId: (identity) => this.processMonitor.idForIdentity(identity),
       shellConcurrencyLimit: options.shellConcurrencyLimit,
-      getGrantedLocalRoots: options.getGrantedLocalRoots
+      getGrantedLocalRoots: options.getGrantedLocalRoots,
+      getNetworkMode: () => options.processSandbox?.getNetworkMode?.() ?? 'relaxed'
     })
     this.idleReclamation = new NotebookIdleReclamation({
       resources: () => {

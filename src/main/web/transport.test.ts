@@ -1,8 +1,11 @@
+import { mkdtemp, rm } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 import { EventEmitter } from 'node:events'
 import type { IncomingMessage, RequestOptions } from 'node:http'
 import { Readable } from 'node:stream'
 import { gzipSync, brotliCompressSync } from 'node:zlib'
-import { describe, expect, it, vi, type Mock } from 'vitest'
+import { describe, expect, it, onTestFinished, vi, type Mock } from 'vitest'
 import {
   createWebTransport,
   isPublicWebAddress,
@@ -11,6 +14,8 @@ import {
   type WebTransportDependencies
 } from './transport'
 import { WebSemaphore } from './limits'
+import { WebService } from './service'
+import { WebSnapshotStore } from './snapshot-store'
 
 const resource = (
   body: Buffer | string,
@@ -134,6 +139,57 @@ describe('public web destination boundary', () => {
     expect(f.lookup).toHaveBeenCalledTimes(1)
     expect(f.calls[0].options.headers).not.toHaveProperty('Cookie')
     expect(f.calls[0].options.headers).not.toHaveProperty('Authorization')
+  })
+  it.each([200, 503])('audits each redirect hop once with final status %i', async (status) => {
+    const root = await mkdtemp(join(tmpdir(), 'web-redirect-audit-'))
+    onTestFinished(() => rm(root, { recursive: true, force: true }))
+    const f = fixture([
+      resource('', { location: 'http://middle.example/private?q=hidden' }, 302),
+      resource('', { location: 'https://destination.example/private' }, 307),
+      resource('evidence', {}, status)
+    ])
+    const record = vi.fn()
+    const service = new WebService({
+      store: new WebSnapshotStore(root),
+      transport: f.transport,
+      networkAudit: { record }
+    })
+    const input = { url: 'https://start.example/private' }
+    const context = { auditScope: { projectId: 'project', sessionId: 'session' } }
+    const result = await service.fetch('scope', input, context)
+    if (status === 200) {
+      expect(result.status).toBe('ok')
+      await service.commitSnapshot('scope', result.document!.snapshot_id)
+      expect((await service.fetch('scope', input, context)).cache?.hit).toBe(true)
+    } else {
+      expect(result.error?.code).toBe('HTTP_ERROR')
+    }
+    expect(f.calls.map(({ url }) => url.hostname)).toEqual([
+      'start.example',
+      'middle.example',
+      'destination.example'
+    ])
+    const entries = record.mock.calls.map(([entry]) => entry)
+    expect(entries).toMatchObject([
+      {
+        host: 'start.example',
+        port: 443,
+        protocol: 'https',
+        outcome: 'completed',
+        statusCode: 302
+      },
+      { host: 'middle.example', port: 80, protocol: 'http', outcome: 'completed', statusCode: 307 },
+      {
+        host: 'destination.example',
+        port: 443,
+        protocol: 'https',
+        outcome: status === 200 ? 'completed' : 'failed'
+      }
+    ])
+    expect(new Set(entries.map((entry) => entry.requestId))).toEqual(
+      new Set([result.invocation_id])
+    )
+    expect(JSON.stringify(entries)).not.toMatch(/private|hidden/)
   })
   it('rejects redirect to private address before the second connection', async () => {
     const f = fixture([resource('', { location: 'http://169.254.169.254/latest' }, 302)])
