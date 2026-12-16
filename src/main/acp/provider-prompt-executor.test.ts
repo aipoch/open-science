@@ -28,6 +28,8 @@ import {
 } from './session-plan-delivery-owner'
 import { composeAcpRuntimePlanWorkflow } from './runtime-plan-composition'
 import { AcpSessionInteractionOwner } from './session-interaction-owner'
+import { collectPromptFailureFacts } from './prompt-error'
+import { classifyFailure } from '../../shared/failure/classify'
 
 type NextUpdate = Awaited<ReturnType<ActiveSession['nextUpdate']>>
 
@@ -246,10 +248,14 @@ describe('AcpProviderPromptExecutor', () => {
         frameworkId: 'codebuddy' as const,
         isUserStopped: () => userStopped
       }
-      await expect(fixture.executor.execute(input)).rejects.toMatchObject({
+      const error = await fixture.executor.execute(input).catch((cause: unknown) => cause)
+      expect(error).toMatchObject({
         message: 'CodeBuddy request failed (HTTP 502).',
         status: 502
       })
+      const failure = classifyFailure(collectPromptFailureFacts(error))
+      expect(failure.reason).toBe('service/unavailable')
+      expect(JSON.stringify(failure)).not.toContain('private vendor detail')
       expect(fixture.captureStop).not.toHaveBeenCalled()
       await expect(fixture.executor.execute(input)).resolves.toMatchObject({
         kind: 'stopped',

@@ -70,11 +70,13 @@ export const codeBuddyTurnAdapter: AcpProviderTurnAdapter = {
       return undefined
     // Vendor details can include request URLs and account information. Retain only the status.
     const match = detail.match(/(?:^|\b(?:error|status(?: code)?|http)[:=]?\s+)([45]\d{2})\b/i)
-    return match
-      ? Object.assign(new Error(`CodeBuddy request failed (HTTP ${match[1]}).`), {
-          status: Number(match[1])
-        })
-      : new Error('CodeBuddy could not complete the request.')
+    const message = match
+      ? `CodeBuddy request failed (HTTP ${match[1]}).`
+      : 'CodeBuddy could not complete the request.'
+    return Object.assign(new Error(message), {
+      data: { errorKind: 'provider-error' },
+      ...(match && { status: Number(match[1]) })
+    })
   },
   begin: ({ providerSessionId }) => {
     // CodeBuddy omits PromptResponse.usage. Its per-model-call usage snapshots arrive as ACP

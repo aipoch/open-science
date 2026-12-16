@@ -4146,7 +4146,11 @@ describe('ConversationPanel composer intake', () => {
     expect(container.textContent).not.toContain('Waiting for a response')
   })
 
-  it.each([NO_ACTIVE_PROVIDER_MESSAGE, EXPLICIT_MODEL_PROVIDER_UNAVAILABLE_MESSAGE])(
+  it.each([
+    NO_ACTIVE_PROVIDER_MESSAGE,
+    EXPLICIT_MODEL_PROVIDER_UNAVAILABLE_MESSAGE,
+    'The selected model "old-model" is not available for this account.'
+  ])(
     'shows the current question recovery even when older questions still appear to be waiting (%s)',
     async (providerError) => {
       const prompts = ['old-wait', 'old-error', 'current']
@@ -10564,6 +10568,7 @@ describe('ConversationPanel unified failure notices', () => {
 
   it.each([
     ['configuration/vision-model', 'open-provider-settings', 'model'],
+    ['configuration/agent-runtime-unavailable', 'open-agent-settings', 'agent'],
     ['configuration/codex-cli', 'open-agent-settings', 'agent'],
     ['configuration/codex-adapter', 'open-agent-settings', 'agent'],
     ['configuration/claude-cli', 'open-agent-settings', 'agent']
@@ -11073,6 +11078,29 @@ describe('ConversationPanel unified failure notices', () => {
       act(() => clearWorkspaceOperationError(activeSession.id))
     }
   )
+
+  it('keeps the draft and directs unavailable account models to the conversation picker', () => {
+    const activeSession = { ...errorSession, status: 'idle' as const, error: undefined }
+    const message =
+      'ApplicationCommandError: The selected model "hy4-preview" is not available for this account.'
+    act(() =>
+      reportWorkspaceOperationError(activeSession.id, message, {
+        providerTarget: { providerId: 'codebuddy', model: 'hy4-preview' }
+      })
+    )
+    renderPanel({
+      view: { activeSession, actionError: message },
+      composer: { view: { doc: docFromText('123') } }
+    })
+    expect(slot()?.textContent).toContain(
+      "Choose an available model in this conversation's model picker, then try again."
+    )
+    expect(action('report')).toBeNull()
+    expect(action('export-diagnostics')).toBeNull()
+    expect(slot()?.querySelector('pre')?.textContent).toContain(message)
+    expect(getComposerEditor().textContent).toBe('123')
+    act(() => clearWorkspaceOperationError(activeSession.id))
+  })
 
   it('directs resume failures for a missing saved provider to the conversation model picker', () => {
     const activeSession = { ...errorSession, status: 'idle' as const, error: undefined }

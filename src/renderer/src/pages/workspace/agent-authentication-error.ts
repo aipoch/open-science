@@ -7,12 +7,9 @@ import {
 } from '../../../../shared/session-persistence'
 import { resolveCurrentTurnOutcomeItem } from './workspace-conversation-timeline'
 import type { ClassifiedFailure } from '../../../../shared/failure/contract'
+import { isAgentAuthenticationRequired } from '../../../../shared/failure/messages'
 
-// Match ACP authentication failures, including the application's session-resume wrapper.
-export const isAgentAuthenticationRequired = (message: string | null | undefined): boolean =>
-  /^(?:(?:ApplicationCommandError|RequestError|Error|Agent session resume failed):\s*)*Authentication required\.?$/i.test(
-    message?.trim() ?? ''
-  )
+export { isAgentAuthenticationRequired }
 
 // Reuse authentication recovery so providers needing no Agent login still expose credential failures.
 const authenticationFailure = (
