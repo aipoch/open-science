@@ -470,7 +470,7 @@ function AttachmentUploadTip({
     'Upload or drop folders to keep up to four folder levels. Files in deeper folders appear directly in the fourth level.'
   )
   const agentTip = t(
-    'For help editing Markdown or HTML, give your agent this prompt with attachment names and links.'
+    'Want your agent to organize the attachments and write introduction.md or introduction.html? Send it this prompt. It explains how to structure the files and link to them.'
   )
   const copyPrompt = async (): Promise<void> => {
     const examples = [
@@ -486,7 +486,7 @@ function AttachmentUploadTip({
       })
     ]
     const instructions = t(
-      'Edit {{filename}} for readers of this Open-Science Session package. Link relevant attachments where you discuss them and embed images with descriptive alt text. Follow these examples for syntax only.',
+      'Prepare {{filename}} for readers of this Open-Science Session package. Start with a brief overview, then group attachments by purpose. Explain how to use each group, link the files where you mention them, and add descriptive alt text to images. The examples below show syntax only.',
       { filename: packageIntroductionFilename(format) }
     )
     const guidance = t(

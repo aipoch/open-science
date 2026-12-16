@@ -1477,6 +1477,9 @@ test('copies attachment links for an agent from the upload tip', async ({ app },
   await page.emulateMedia({ colorScheme: 'light' })
   await expect(page.locator('html')).not.toHaveClass(/\bdark\b/)
   await upload.hover()
+  const tip = page.getByRole('tooltip')
+  await expect(tip).toContainText('整理附件和说明文件')
+  await expect(tip).toContainText('introduction.md 或 introduction.html')
   await expect(copy).toBeVisible()
   await copy.hover()
   await page.screenshot({
@@ -1487,6 +1490,7 @@ test('copies attachment links for an agent from the upload tip', async ({ app },
   await expect(page.getByRole('button', { name: '已复制', exact: true })).toBeVisible()
   const prompt = await app.readClipboardText()
   expect(prompt).toContain('introduction.md')
+  expect(prompt).toContain('按用途')
   expect(prompt).toContain('./sample%20data.csv')
   expect(prompt).not.toContain('A,42')
   await page.screenshot({
