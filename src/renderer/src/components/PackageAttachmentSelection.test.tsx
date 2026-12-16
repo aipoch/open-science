@@ -2,7 +2,7 @@
 import { fireEvent, within } from '@testing-library/dom'
 import { act } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
-import { afterEach, beforeEach, expect, it, vi, type Mock } from 'vitest'
+import { afterEach, beforeEach, expect, it, onTestFinished, vi, type Mock } from 'vitest'
 import {
   PACKAGE_ATTACHMENT_CATEGORY_LIMIT,
   PACKAGE_ATTACHMENT_FILE_LIMIT,
@@ -612,6 +612,189 @@ it('uploads files and folders into the category whose menu was opened', async ()
     fireEvent.change(fileInput, { target: { files: [new File(['root'], 'root.txt')] } })
   )
   expect(updates.at(-1)?.files.at(-1)).toMatchObject({ categoryId: null })
+})
+
+async function startCategoryDrag(): Promise<{
+  updates: PackageAttachmentDraft[]
+  button: HTMLElement
+  move: (x: number, y: number) => Promise<boolean>
+  release: (x: number, y: number) => Promise<boolean>
+  line: () => HTMLElement | null
+  zones: () => HTMLElement | null
+  hint: () => string | null | undefined
+}> {
+  const index = savedIndex(1, 5)
+  index.categories[1].parentId = 'cat_0'
+  index.categories[3].parentId = 'cat_2'
+  index.files[0].categoryId = 'cat_1'
+  const { ui, updates } = await render(index)
+  const button: HTMLElement = ui.getByRole('button', { name: 'Category 0' })
+  const list = button.closest('fieldset')!
+  // jsdom has no layout or pointer capture. Each expanded box includes its descendants.
+  list.getBoundingClientRect = () => new DOMRect(10, 40, 400, 320)
+  list.querySelector('[data-category-icon]')!.getBoundingClientRect = () =>
+    new DOMRect(34, 74, 16, 16)
+  function place(id: number, top: number, height: number, indent = 0): void {
+    const category = list.querySelector(`[data-attachment-category-id="cat_${id}"]`)!
+    category.getBoundingClientRect = () => new DOMRect(10 + indent, top, 400 - indent, height)
+  }
+  place(0, 60, 132)
+  place(1, 104, 88, 32)
+  place(2, 192, 88)
+  place(3, 236, 44, 32)
+  place(4, 280, 44)
+  document.elementFromPoint = (x, y) => (x >= 10 && x < 410 && y >= 40 && y < 360 ? list : null)
+  onTestFinished(() => {
+    Reflect.deleteProperty(document, 'elementFromPoint')
+  })
+  button.setPointerCapture = vi.fn()
+  const pointer = { pointerId: 1, isPrimary: true, button: 0 }
+  await act(async () => fireEvent.pointerDown(button, { ...pointer, clientX: 90, clientY: 82 }))
+  return {
+    updates,
+    button,
+    move: (clientX: number, clientY: number) =>
+      act(async () => fireEvent.pointerMove(button, { ...pointer, clientX, clientY })),
+    release: (clientX: number, clientY: number) =>
+      act(async () => fireEvent.pointerUp(button, { ...pointer, clientX, clientY })),
+    line: () => list.querySelector<HTMLElement>('[data-slot="category-sort-line"]'),
+    zones: () => list.querySelector<HTMLElement>('[data-slot="category-drop-zones"]'),
+    hint: () => document.querySelector('[data-slot="category-drag-preview"]')?.textContent
+  }
+}
+
+it('accelerates toward the edge and stops scrolling on retreat, sideways exit and cancellation', async () => {
+  const drag = await startCategoryDrag()
+  const list = drag.button.closest('fieldset')!
+  Object.defineProperties(list, { scrollHeight: { value: 1600 }, clientHeight: { value: 320 } })
+  list.scrollTop = 400
+  vi.useFakeTimers({ toFake: ['performance', 'requestAnimationFrame', 'cancelAnimationFrame'] })
+  onTestFinished(() => {
+    vi.useRealTimers()
+  })
+  const travel = (): number => {
+    const start = list.scrollTop
+    act(() => vi.advanceTimersByTime(160))
+    return list.scrollTop - start
+  }
+
+  await drag.move(90, 320)
+  const slow = travel()
+  expect(slow).toBeGreaterThan(0)
+  await drag.move(90, 358)
+  expect(travel()).toBeGreaterThan(slow)
+  await drag.move(90, 200)
+  expect(travel()).toBe(0)
+  await drag.move(90, 32)
+  expect(travel()).toBeLessThan(0)
+  expect(drag.line()).toBeNull()
+  expect(drag.zones()).toBeNull()
+  await drag.move(420, 42)
+  expect(travel()).toBe(0)
+  await drag.move(90, 42)
+  expect(travel()).toBeLessThan(0)
+  await act(async () => fireEvent.keyDown(window, { key: 'Escape' }))
+  expect(travel()).toBe(0)
+  expect(drag.updates).toHaveLength(0)
+})
+
+it.each([1, 2])(
+  'aligns the guide on a shared edge and saves the chosen level %i',
+  async (level) => {
+    const drag = await startCategoryDrag()
+    await drag.move(90, 267)
+    expect(drag.line()?.style.left).toBe('32px')
+    expect(drag.line()?.style.top).toBe('240px')
+    expect(drag.hint()).toContain('Release to move before “Category 4”')
+    await drag.move(122, 267)
+    expect(drag.line()?.style.left).toBe('64px')
+    expect(drag.hint()).toContain('Release to move after “Category 3”')
+    if (level === 1) {
+      await drag.move(90, 267)
+      expect(drag.line()?.style.left).toBe('32px')
+    }
+    expect(drag.updates).toHaveLength(0)
+    await drag.release(level === 1 ? 90 : 122, 267)
+    expect(drag.updates).toHaveLength(1)
+    expect(drag.updates[0].categories[2].parentId).toBe(level === 1 ? undefined : 'cat_2')
+    expect(drag.updates[0].categories.map((c) => c.id)).toEqual([
+      'cat_2',
+      'cat_3',
+      'cat_0',
+      'cat_1',
+      'cat_4'
+    ])
+    expect(drag.hint()).toBeUndefined()
+  }
+)
+
+it('cancels a sort if scrolling changes the drop action before the preview updates', async () => {
+  const drag = await startCategoryDrag()
+  await drag.move(90, 293)
+  expect(drag.hint()).toContain('Release to move before “Category 4”')
+  // Layout has moved one frame, but the scroll event has not fired yet.
+  const list = drag.button.closest('fieldset')!
+  list.scrollTop += 6
+  for (const row of list.querySelectorAll('[data-attachment-category-id]')) {
+    const { x, y, width, height } = row.getBoundingClientRect()
+    row.getBoundingClientRect = () => new DOMRect(x, y - 6, width, height)
+  }
+  await drag.release(90, 293)
+  expect(drag.updates).toHaveLength(0)
+  expect(drag.hint()).toBeUndefined()
+})
+
+it.each(['flatten', 'nest'])(
+  'uses the full expanded category to %s the source tree',
+  async (mode) => {
+    const drag = await startCategoryDrag()
+    await drag.move(90, 214)
+    expect(drag.zones()?.style.height).toBe('88px')
+    expect(drag.line()).toBeNull()
+    const x = mode === 'flatten' ? 110 : 310
+    await drag.move(x, 258)
+    expect(drag.zones()?.style.height).toBe('88px')
+    // The visible label is centered exactly on the first child's top edge.
+    await drag.move(x, 236)
+    expect(drag.hint()).toContain(
+      mode === 'flatten'
+        ? 'Release to move all files into “Category 2” and remove all source categories'
+        : 'Release to add as a subcategory of “Category 2”'
+    )
+    await drag.release(x, 236)
+    expect(drag.updates).toHaveLength(1)
+    const { categories, files } = drag.updates[0]
+    if (mode === 'flatten') {
+      expect(categories.map((c) => c.id)).toEqual(['cat_2', 'cat_3', 'cat_4'])
+      expect(files[0].categoryId).toBe('cat_2')
+    } else {
+      expect(categories.find((c) => c.id === 'cat_0')?.parentId).toBe('cat_2')
+      expect(categories.find((c) => c.id === 'cat_1')?.parentId).toBe('cat_0')
+      expect(files[0].categoryId).toBe('cat_1')
+    }
+  }
+)
+
+it('clears invalid drop cues and cancels a drag without saving or toggling the folder', async () => {
+  const drag = await startCategoryDrag()
+  await drag.move(92, 82)
+  expect(drag.hint()).toBeUndefined()
+  await drag.move(90, 214)
+  expect(drag.zones()).not.toBeNull()
+  await drag.move(90, 126)
+  expect(drag.hint()).toContain('Cannot move a category into itself or its descendants')
+  expect(drag.zones()).toBeNull()
+  await drag.move(420, 280)
+  expect(drag.line()).toBeNull()
+  expect(drag.zones()).toBeNull()
+  await drag.move(90, 280)
+  await act(async () => fireEvent.keyDown(window, { key: 'Escape' }))
+  expect(drag.hint()).toBeUndefined()
+  expect(drag.line()).toBeNull()
+  await drag.release(90, 280)
+  await act(async () => fireEvent.click(drag.button, { detail: 1 }))
+  expect(drag.button.getAttribute('aria-expanded')).toBe('true')
+  expect(drag.updates).toHaveLength(0)
 })
 
 it('creates a subcategory inline under a collapsed parent up to the fourth level', async () => {
