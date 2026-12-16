@@ -45,6 +45,9 @@
     "src/main/storage/remote-data-root.ts",
     "src/main/uploads/atomic-no-replace-publisher.test.ts"
   ],
+  "src/renderer/src/components/package-note-references.worker.ts": [
+    "src/renderer/src/components/use-package-note-check.ts"
+  ],
   "src/renderer/src/components/streamdown/markdown-parser.worker.ts": [
     "src/renderer/src/components/streamdown/markdown-parser.ts"
   ],

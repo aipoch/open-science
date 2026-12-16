@@ -18,6 +18,8 @@ import {
 import { Tabs, ToggleGroup } from 'radix-ui'
 import { redactSensitiveText } from '@aipoch/diagnostics'
 import {
+  lazy,
+  Suspense,
   useCallback,
   useEffect,
   useEffectEvent,
@@ -61,7 +63,9 @@ import {
   attachmentItemRowClassName,
   PackageAttachmentRowText
 } from './PackageAttachmentRow'
-import { PackageNoteEditor } from './PackageNoteEditor'
+import { NoteCheckIndicator, PackageNoteStatus } from './PackageNoteStatus'
+import { usePackageNoteCheck } from './use-package-note-check'
+import type { SourceRange } from './source-editor/SourceEditor'
 import {
   decodeIntroduction,
   INTRODUCTION_IMAGE_MAX_BYTES,
@@ -137,6 +141,10 @@ import {
 } from './package-resource-upload-error'
 import { formatPackageBytes, type PackageSelectionSummary } from '../../../shared/session-package'
 import { MAX_UPLOAD_FILE_BYTES, type UploadedAttachment } from '../../../shared/uploads'
+
+const PackageNoteEditor = lazy(async () => ({
+  default: (await import('./PackageNoteEditor')).PackageNoteEditor
+}))
 
 type Selection = NonNullable<PackageSelectionSummary['packageAttachments']>
 type FolderReview = {
@@ -549,6 +557,10 @@ export function PackageAttachmentSelection({
     content?: string
   }>()
   const [category, setCategory] = useState('')
+  const [replacement, setReplacement] = useState(0)
+  const [composing, setComposing] = useState(false)
+  const [jump, setJump] = useState<SourceRange>()
+  const [splitLink, setSplitLink] = useState(false)
   const [preview, setPreview] = useState(false)
   const [missingHtmlLink, setMissingHtmlLink] = useState(false)
   const notePreviewRef = useRef<HTMLDivElement>(null)
@@ -1329,6 +1341,7 @@ export function PackageAttachmentSelection({
         }
         setLoaded(undefined)
         setNoteCapacityRejected(false)
+        setReplacement((n) => n + 1)
         editIntroduction({ introduction: text }, current)
         return
       }
@@ -1638,6 +1651,38 @@ export function PackageAttachmentSelection({
   const fileDestinations = new Map(
     files.map((file) => [file, packageNoteFileDestination(draftNames.get(file)!)] as const)
   )
+  const documentId = JSON.stringify([operationId, format, sourceKey, replacement])
+  const check = usePackageNoteCheck({
+    documentId,
+    operationId,
+    format,
+    composing,
+    enabled:
+      expanded &&
+      !restoreId &&
+      !conflictingPages &&
+      !oversizedHtmlEdit &&
+      !oversizedSavedHtml &&
+      !noteError?.retry,
+    text: large ? '' : noteContent,
+    names: files.map((file) => draftNames.get(file)!),
+    size: large ? storedSize : 0,
+    edits: large ? effectiveSource.introductionPages : undefined,
+    sourceId,
+    pendingId,
+    sha256: storedIntroduction?.sha256
+  })
+  const pageRange = check.pages?.find((p) => p.offset === offset)
+  const warnings = check.checking
+    ? []
+    : check.issues.flatMap((issue) =>
+        issue.locations.flatMap(({ from, to }) => {
+          if (!large) return [{ from, to }]
+          return pageRange && from >= pageRange.from && to <= pageRange.to
+            ? [{ from: from - pageRange.from, to: to - pageRange.from }]
+            : []
+        })
+      )
   const noteCandidates = [
     ...Array.from(fileDestinations, ([file, destination]) => ({
       name: file.originalName,
@@ -2156,6 +2201,7 @@ export function PackageAttachmentSelection({
                     </div>
                   }
                 />
+                <NoteCheckIndicator checking={check.checking} />
               </div>
               <TooltipProvider>
                 <div className="flex shrink-0 items-center gap-1">
@@ -2311,6 +2357,51 @@ export function PackageAttachmentSelection({
                 )}
               </div>
             )}
+            {check.failed && (
+              <Alert
+                variant="inline"
+                level="warning"
+                role="alert"
+                description={t(
+                  'Could not check local links. The introduction may be too large or unavailable.'
+                )}
+                actions={{ primary: { label: t('Retry'), onClick: check.retry } }}
+              />
+            )}
+            {splitLink && large && (
+              <Alert
+                variant="inline"
+                level="warning"
+                role="status"
+                description={t('This link continues on the next page. Edit both parts manually.')}
+                dismissLabel={t('Dismiss')}
+                onDismiss={() => setSplitLink(false)}
+              />
+            )}
+            {check.issues.length > 0 && (
+              <PackageNoteStatus
+                key={documentId}
+                issues={check.issues}
+                checking={check.checking}
+                onJump={({ from, to }) => {
+                  setPreview(false)
+                  setMissingHtmlLink(false)
+                  if (large) {
+                    const pages = check.pages!
+                    const index = pages.findIndex((p) => from >= p.from && from < p.to)
+                    if (index < 0 || !sourceKey) return
+                    const target = pages[index]
+                    setPositions(pages.slice(0, index + 1).map((p) => p.offset))
+                    setLoaded({ sourceKey, page: check.source![index] })
+                    setSplitLink(to > target.to)
+                    setJump({
+                      from: from - target.from,
+                      to: to > target.to ? from - target.from : to - target.from
+                    })
+                  } else setJump({ from, to })
+                }}
+              />
+            )}
             {expanded && oversizedSavedHtml && selection.index && storedIntroduction ? (
               <PackageIntroductionDownloadNotice
                 attachment={introductionAttachment(selection.index, storedIntroduction)}
@@ -2353,53 +2444,63 @@ export function PackageAttachmentSelection({
                 )}
               </div>
             ) : expanded ? (
-              <PackageNoteEditor
-                key={JSON.stringify([operationId, format, sourceKey, offset])}
-                aria-labelledby={noteId}
-                aria-describedby={noteCapacityError || oversizedHtmlEdit ? noteErrorId : undefined}
-                aria-invalid={noteCapacityError || oversizedHtmlEdit || undefined}
-                format={format}
-                value={noteContent}
-                readOnly={
-                  editingDisabled || conflictingPages || ((readMissingSource || large) && !page)
-                }
-                candidates={noteCandidates}
-                onBlur={(event) => {
-                  if (format !== 'html') return
-                  const destination = event.relatedTarget
-                  // The footer submits through flush(). Starting it on blur would disable
-                  // the button in between focus and click.
-                  if (
-                    destination instanceof HTMLElement &&
-                    destination.closest('[data-package-footer]')
-                  )
-                    return
-                  void draftSave.flush()
-                }}
-                onEdit={(value) => {
-                  const current = draftRef.current
-                  if (large && page) {
-                    const pages = (current.introductionPages ?? []).filter(
-                      (p) => p.offset !== offset
-                    )
-                    if (value !== page.text) pages.push({ ...page, text: value })
-                    editIntroduction({ introductionPages: pages })
-                  } else {
-                    if (value && atNoteCapacity) {
-                      setNoteCapacityRejected(true)
-                      return false
-                    }
-                    setNoteCapacityRejected(false)
-                    editIntroduction(
-                      { introduction: value },
-                      current,
-                      format,
-                      format === 'html' ? HTML_DRAFT_SAVE_DELAY_MS : undefined
-                    )
+              <Suspense fallback={<PreviewLoadingContent />}>
+                <PackageNoteEditor
+                  key={documentId + offset}
+                  documentId={documentId + offset}
+                  firstLine={pageRange?.line}
+                  warnings={warnings}
+                  jump={jump}
+                  onJump={() => setJump(undefined)}
+                  onCompositionChange={setComposing}
+                  aria-labelledby={noteId}
+                  aria-describedby={
+                    noteCapacityError || oversizedHtmlEdit ? noteErrorId : undefined
                   }
-                  return true
-                }}
-              />
+                  aria-invalid={noteCapacityError || oversizedHtmlEdit || undefined}
+                  format={format}
+                  value={noteContent}
+                  readOnly={
+                    editingDisabled || conflictingPages || ((readMissingSource || large) && !page)
+                  }
+                  candidates={noteCandidates}
+                  onBlur={(event) => {
+                    if (format !== 'html') return
+                    const destination = event.relatedTarget
+                    // The footer submits through flush(). Starting it on blur would disable
+                    // the button in between focus and click.
+                    if (
+                      destination instanceof HTMLElement &&
+                      destination.closest('[data-package-footer]')
+                    )
+                      return
+                    void draftSave.flush()
+                  }}
+                  onEdit={(value) => {
+                    const current = draftRef.current
+                    if (large && page) {
+                      const pages = (current.introductionPages ?? []).filter(
+                        (p) => p.offset !== offset
+                      )
+                      if (value !== page.text) pages.push({ ...page, text: value })
+                      editIntroduction({ introductionPages: pages })
+                    } else {
+                      if (value && atNoteCapacity) {
+                        setNoteCapacityRejected(true)
+                        return false
+                      }
+                      setNoteCapacityRejected(false)
+                      editIntroduction(
+                        { introduction: value },
+                        current,
+                        format,
+                        format === 'html' ? HTML_DRAFT_SAVE_DELAY_MS : undefined
+                      )
+                    }
+                    return true
+                  }}
+                />
+              </Suspense>
             ) : null}
             {large && (
               <div className="flex shrink-0 flex-wrap items-center gap-2">

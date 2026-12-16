@@ -1,5 +1,11 @@
 {
   "ownerPaths": [
+    "src/renderer/src/components/package-note-check.ts",
+    "src/renderer/src/components/package-note-references.test.ts",
+    "src/renderer/src/components/package-note-references.ts",
+    "src/renderer/src/components/package-note-references.worker.ts",
+    "src/renderer/src/components/PackageNoteStatus.tsx",
+    "src/renderer/src/components/use-package-note-check.ts",
     "src/renderer/src/components/package-category-drag.test.ts",
     "src/renderer/src/components/package-category-drag.ts",
     "src/renderer/src/components/AttachmentCategoryList.tsx",
@@ -40,6 +46,7 @@
   "consumerModules": ["workspace_conversation"],
   "testFiles": {
     "owner": [
+      "src/renderer/src/components/package-note-references.test.ts",
       "src/renderer/src/components/package-category-drag.test.ts",
       "src/renderer/src/components/PackageAttachmentResizeHandle.test.tsx",
       "src/renderer/src/components/PackageAttachmentSelection.test.tsx",

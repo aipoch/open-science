@@ -11,7 +11,11 @@ import {
   formatPackageNoteLink,
   type PackageIntroductionFormat
 } from '../../../shared/package-attachment'
-import { Textarea } from './ui/textarea'
+import {
+  SourceEditor,
+  type SourceEditorHandle,
+  type SourceRange
+} from './source-editor/SourceEditor'
 
 type Candidate = {
   name: string
@@ -21,7 +25,7 @@ type Candidate = {
   image?: boolean
 }
 type CandidateOption = Candidate & { kind: 'link' | 'image' }
-type Mention = { start: number; end: number; query: string; value: string }
+type Mention = { start: number; end: number; query: string; value: string; pathOnly?: boolean }
 
 const PICKER_GAP = 4
 const PICKER_WIDTH = 288
@@ -72,8 +76,8 @@ function isEscaped(value: string, index: number): boolean {
   return (index - start) % 2 === 1
 }
 
-function mentionAtCaret(editor: HTMLTextAreaElement, value: string): Mention | undefined {
-  const { selectionStart, selectionEnd } = editor
+function mentionAtCaret(selection: SourceRange, value: string): Mention | undefined {
+  const { from: selectionStart, to: selectionEnd } = selection
   if (!selectionStart || selectionStart !== selectionEnd) return undefined
   const start = value.lastIndexOf('@', selectionStart - 1)
   if (start < 0 || value.lastIndexOf('\n', selectionStart - 1) > start) return undefined
@@ -98,52 +102,16 @@ function mentionAtCaret(editor: HTMLTextAreaElement, value: string): Mention | u
 }
 
 function positionPicker(
-  field: HTMLTextAreaElement,
-  mirror: HTMLDivElement,
+  field: HTMLDivElement,
+  anchor: NonNullable<ReturnType<SourceEditorHandle['coordsAtPos']>>,
   popup: HTMLDivElement,
-  start: number,
   scrollBody: HTMLElement | null
 ): boolean {
-  const style = getComputedStyle(field)
   const fieldBounds = field.getBoundingClientRect()
   const bodyBounds = scrollBody?.getBoundingClientRect()
-  const width = parseFloat(style.width)
-  const scaleX = fieldBounds.width / width
-  const scaleY = fieldBounds.height / parseFloat(style.height)
-  const text = mirror.lastElementChild?.firstChild
-  if (!text || !scaleX || !scaleY) return false
-
-  // Apply the editor offsets directly because the mirror ends at the anchor's paragraph.
-  const scrollX = field.scrollLeft * scaleX
-  const scrollY = field.scrollTop * scaleY
-  Object.assign(mirror.style, {
-    left: `${field.clientLeft}px`,
-    top: `${field.clientTop}px`,
-    width: `${width + field.clientWidth - field.offsetWidth}px`,
-    height: `${field.clientHeight}px`,
-    padding: style.padding,
-    font: style.font,
-    lineHeight: style.lineHeight,
-    letterSpacing: style.letterSpacing,
-    wordSpacing: style.wordSpacing,
-    textAlign: style.textAlign,
-    textIndent: style.textIndent,
-    direction: style.direction,
-    unicodeBidi: style.unicodeBidi,
-    tabSize: style.tabSize,
-    whiteSpace: style.whiteSpace,
-    wordBreak: style.wordBreak,
-    overflowWrap: style.overflowWrap
-  })
-  const range = document.createRange()
-  range.setStart(text, start)
-  range.setEnd(text, start + 1)
-  const anchor = range.getBoundingClientRect()
-  const anchorLeft = anchor.left - scrollX
-  const lineHeight = parseFloat(style.lineHeight) * scaleY
-  const lineTop = anchor.top - scrollY - (lineHeight - anchor.height) / 2
-  const lineBottom = lineTop + lineHeight
-
+  const scaleX = field.offsetWidth ? fieldBounds.width / field.offsetWidth : 1
+  const scaleY = field.offsetHeight ? fieldBounds.height / field.offsetHeight : 1
+  const { left: anchorLeft, top: lineTop, bottom: lineBottom } = anchor
   // The list stays inside the visible editor area, including when the dialog body scrolls.
   const top = Math.max(fieldBounds.top, bodyBounds?.top ?? 0, 0)
   const bottom = Math.min(fieldBounds.bottom, bodyBounds?.bottom ?? Infinity, window.innerHeight)
@@ -152,7 +120,7 @@ function positionPicker(
   if (
     lineBottom <= top ||
     lineTop >= bottom ||
-    anchor.right - scrollX <= left ||
+    anchor.right < left ||
     anchorLeft >= right ||
     right <= left
   )
@@ -181,25 +149,37 @@ function positionPicker(
 
 export function PackageNoteEditor({
   format = 'md',
-  value,
+  value: rawValue,
+  documentId = 'note',
+  firstLine,
+  warnings = [],
+  jump,
+  onJump,
+  onCompositionChange,
   readOnly,
   candidates,
   onEdit,
   onBlur,
   ...props
-}: Pick<ComponentProps<'textarea'>, 'aria-labelledby' | 'aria-describedby' | 'aria-invalid'> & {
+}: Pick<ComponentProps<'div'>, 'aria-labelledby' | 'aria-describedby' | 'aria-invalid'> & {
   format?: PackageIntroductionFormat
   value: string
   readOnly: boolean
   candidates: Candidate[]
   onEdit: (value: string) => boolean
-  onBlur?: ComponentProps<'textarea'>['onBlur']
+  onBlur?: (event: FocusEvent) => void
+  documentId?: string
+  firstLine?: number
+  warnings?: SourceRange[]
+  jump?: SourceRange
+  onJump?: () => void
+  onCompositionChange?: (composing: boolean) => void
 }): React.JSX.Element {
   const { t } = useTranslation()
-  const editor = useRef<HTMLTextAreaElement>(null)
+  const editor = useRef<SourceEditorHandle>(null)
+  const fieldRef = useRef<HTMLDivElement>(null)
   const composing = useRef(false)
-  const caret = useRef<{ value: string; position: number }>(null)
-  const mirror = useRef<HTMLDivElement>(null)
+  const value = rawValue.replace(/\r\n?/g, '\n')
   const picker = useRef<HTMLDivElement>(null)
   const activeOption = useRef<HTMLDivElement>(null)
   const listId = useId()
@@ -211,7 +191,9 @@ export function PackageNoteEditor({
       ? candidates.flatMap((candidate) => {
           if (!candidate.name.normalize('NFC').toLowerCase().includes(mention.query)) return []
           const link: CandidateOption = { ...candidate, kind: 'link' }
-          return candidate.image ? [link, { ...candidate, kind: 'image' }] : [link]
+          return candidate.image && !mention.pathOnly
+            ? [link, { ...candidate, kind: 'image' }]
+            : [link]
         })
       : []
   const activeIndex = Math.max(
@@ -222,8 +204,6 @@ export function PackageNoteEditor({
   const activeKey = active && candidateKey(active)
   const hasOptions = options.length > 0
   const pickerOpen = Boolean(active && anchorVisible)
-  const lineStart = active && mention ? value.lastIndexOf('\n', mention.start - 1) + 1 : 0
-  const lineEnd = active && mention ? value.indexOf('\n', mention.start) : -1
   const labelCounts = new Map<string, number>()
   for (const option of options) {
     const label = candidateLabel(option)
@@ -231,20 +211,19 @@ export function PackageNoteEditor({
   }
 
   useLayoutEffect(() => {
-    if (caret.current?.value === value) {
-      editor.current?.focus({ preventScroll: true })
-      editor.current?.setSelectionRange(caret.current.position, caret.current.position)
-      caret.current = null
+    if (jump && jump.to <= value.length) {
+      editor.current?.selectRange(jump)
+      onJump?.()
     }
-  }, [value])
+  }, [jump, onJump, value])
 
   const measure = useEffectEvent(() => {
-    const field = editor.current
-    const replica = mirror.current
+    const field = fieldRef.current
     const popup = picker.current
-    if (!field || !replica || !popup || !mention) return
-    const scrollBody = field.closest<HTMLElement>('[data-workflow-body]')
-    const visible = positionPicker(field, replica, popup, mention.start - lineStart, scrollBody)
+    if (!field || !popup || !mention) return
+    const anchor = editor.current?.coordsAtPos(mention.start)
+    const visible =
+      !!anchor && positionPicker(field, anchor, popup, field.closest('[data-workflow-body]'))
     if (visible && activeOption.current) revealOption(popup, activeOption.current)
     setAnchorVisible(visible)
   })
@@ -254,7 +233,7 @@ export function PackageNoteEditor({
   }, [mention, options.length])
 
   useLayoutEffect(() => {
-    const field = editor.current
+    const field = fieldRef.current
     const popup = picker.current
     if (!field || !popup || !hasOptions) return
     let frame: number | undefined
@@ -296,9 +275,9 @@ export function PackageNoteEditor({
       !field ||
       readOnly ||
       composing.current ||
-      field.value !== mention.value ||
-      field.selectionStart !== mention.end ||
-      field.selectionEnd !== mention.end
+      value !== mention.value ||
+      field.getSelection().from !== mention.end ||
+      field.getSelection().to !== mention.end
     )
       return
     let prefix = value.slice(0, mention.start)
@@ -308,74 +287,86 @@ export function PackageNoteEditor({
       prefix = prefix.slice(0, -1) + '\\!'
       start--
     }
-    const link = formatAttachmentInsertion(format, candidate)
-    const next = prefix + link + value.slice(mention.end)
-    const position = prefix.length + link.length
-
-    // Include any changed prefix in the same native undo step as the mention.
-    field.focus({ preventScroll: true })
-    field.setSelectionRange(start, mention.end)
-    const inserted = field.ownerDocument.execCommand?.(
-      'insertText',
-      false,
-      next.slice(start, position)
-    )
+    const link = mention.pathOnly
+      ? candidate.destination
+      : formatAttachmentInsertion(format, candidate)
+    field.focus()
+    field.replaceRange(start, mention.end, prefix.slice(start) + link)
     setMention(undefined)
-    if (inserted) return
-
-    field.setSelectionRange(mention.end, mention.end)
-    if (onEdit(next)) caret.current = { value: next, position }
   }
 
   return (
-    <div className="relative min-h-0 flex-1">
-      <Textarea
-        {...props}
+    <div
+      ref={fieldRef}
+      className="relative min-h-0 min-w-0 flex-1"
+      onKeyDownCapture={(event) => {
+        // The dialog capture handler can already have prevented Escape before CodeMirror sees it.
+        if (event.key === 'Escape' && active && !event.nativeEvent.isComposing) {
+          event.preventDefault()
+          event.stopPropagation()
+          setMention(undefined)
+        }
+      }}
+    >
+      <SourceEditor
         ref={editor}
-        aria-autocomplete="list"
-        aria-controls={pickerOpen ? listId : undefined}
-        aria-activedescendant={pickerOpen ? listId + '-' + activeIndex : undefined}
-        data-attachment-note-picker-open={active ? '' : undefined}
-        className="size-full resize-none border-0 bg-muted/30 font-mono leading-relaxed dark:bg-muted/30"
+        contentAttributes={{
+          ...Object.fromEntries(
+            Object.entries(props)
+              .filter(([, v]) => v !== undefined)
+              .map(([k, v]) => [k, String(v)])
+          ),
+          'aria-autocomplete': 'list',
+          ...(pickerOpen
+            ? { 'aria-controls': listId, 'aria-activedescendant': listId + '-' + activeIndex }
+            : {}),
+          ...(active ? { 'data-attachment-note-picker-open': '' } : {})
+        }}
+        documentId={documentId}
+        firstLine={firstLine}
+        warnings={warnings}
+        language={format === 'md' ? 'markdown' : 'html'}
         value={value}
         readOnly={readOnly}
-        onChange={(event) => {
-          const field = event.currentTarget
-          const value = field.value
-          if (!onEdit(value)) return
-          if (composing.current || (event.nativeEvent as InputEvent).isComposing) return
-          const next = mentionAtCaret(field, value)
+        onChange={(text, selection, previous) => {
+          if (!onEdit(text)) return false
+          if (composing.current) return true
+          const next = mentionAtCaret(selection, text)
+          if (next) {
+            next.pathOnly =
+              next.start === mention?.start
+                ? mention.pathOnly
+                : previous.from === next.start &&
+                  warnings.some((r) => r.from === previous.from && r.to === previous.to)
+          }
           if (next?.start !== mention?.start) setActiveCandidate(undefined)
           setMention(next)
+          return true
         }}
-        onCompositionStart={() => {
-          composing.current = true
-          setMention(undefined)
+        onCompositionChange={(active) => {
+          composing.current = active
+          onCompositionChange?.(active)
           setActiveCandidate(undefined)
-        }}
-        onCompositionEnd={(event) => {
-          composing.current = false
-          setMention(mentionAtCaret(event.currentTarget, event.currentTarget.value))
+          setMention(
+            !active && editor.current
+              ? mentionAtCaret(editor.current.getSelection(), value)
+              : undefined
+          )
         }}
         onBlur={(event) => {
           setMention(undefined)
           onBlur?.(event)
         }}
         onClick={() => setMention(undefined)}
-        onSelect={(event) => {
-          if (
-            mention &&
-            (event.currentTarget.selectionStart !== mention.end ||
-              event.currentTarget.selectionEnd !== mention.end)
-          )
-            setMention(undefined)
+        onSelectionChange={({ from, to }) => {
+          if (mention && (from !== mention.end || to !== mention.end)) setMention(undefined)
         }}
         onKeyDown={(event) => {
           if (
             !active ||
             (!pickerOpen && event.key !== 'Escape') ||
             composing.current ||
-            event.nativeEvent.isComposing ||
+            event.isComposing ||
             event.keyCode === 229
           )
             return
@@ -406,17 +397,6 @@ export function PackageNoteEditor({
           }
         }}
       />
-      {active && (
-        <div
-          ref={mirror}
-          aria-hidden="true"
-          className="pointer-events-none invisible absolute overflow-clip"
-        >
-          {/* Keep the whole anchor paragraph for wrapping and bidi, in a block separate from the prefix. */}
-          <div>{value.slice(0, lineStart)}</div>
-          <div>{value.slice(lineStart, lineEnd < 0 ? undefined : lineEnd + 1)}</div>
-        </div>
-      )}
       {active && (
         <div
           ref={picker}

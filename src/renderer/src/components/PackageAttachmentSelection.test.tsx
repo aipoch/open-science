@@ -1,4 +1,5 @@
 // @vitest-environment jsdom
+import { changeNote, noteText, noteView } from './source-editor/test-helpers'
 import { fireEvent, within } from '@testing-library/dom'
 import { act } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
@@ -59,6 +60,16 @@ const operationResult = {
 
 beforeEach(() => {
   vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
+  vi.stubGlobal(
+    'Worker',
+    class {
+      onmessage?: (event: { data: unknown }) => void
+      postMessage(): void {
+        this.onmessage?.({ data: [] })
+      }
+      terminate = vi.fn()
+    }
+  )
   container = document.createElement('div')
   document.body.append(container)
   root = createRoot(container)
@@ -139,6 +150,9 @@ async function render(
   )
   const ui = within(container)
   if (expand) await act(async () => ui.getByRole('button', { name: 'Attachments' }).click())
+  await act(async () => {
+    await vi.dynamicImportSettled()
+  })
   return { ui, stageLocalFile, updates, packageOperation, flush: () => saveRef.current!.flush() }
 }
 
@@ -181,15 +195,15 @@ it('loads legacy HTML only on manual switch, keeps it in source mode and respect
   await act(async () => ui.getByRole('radio', { name: 'Preview' }).click())
   expect(packageOperation).not.toHaveBeenCalled()
   await chooseFormat(format, 'html')
-  const editor = (): HTMLTextAreaElement =>
-    ui.getByRole('textbox', { name: 'introduction.html' }) as HTMLTextAreaElement
-  expect(editor().value).toBe(bytes.toString())
+  const editor = (): HTMLElement =>
+    ui.getByRole('textbox', { name: 'introduction.html' }) as HTMLElement
+  expect(noteText(editor())).toBe(bytes.toString())
   expect(window.api.previewResources.acquire).not.toHaveBeenCalled()
   for (const value of ['Edited', '']) {
-    await act(async () => fireEvent.change(editor(), { target: { value } }))
+    await act(async () => changeNote(editor(), value))
     await chooseFormat(format, 'md')
     await chooseFormat(format, 'html')
-    expect(editor().value).toBe(value)
+    expect(noteText(editor())).toBe(value)
     expect(updates.at(-1)?.introduction).toBe(value)
   }
   expect(
@@ -225,31 +239,25 @@ it('keeps Markdown on a failed legacy read and ignores a late retry after unmoun
 it('only submits the selected introduction while restoring both drafts during format changes', async () => {
   const { ui, updates } = await render(savedIndex())
   const format = ui.getByRole('combobox', { name: 'Introduction format' })
-  const source = (filename: string): HTMLTextAreaElement =>
-    ui.getByRole('textbox', { name: filename }) as HTMLTextAreaElement
+  const source = (filename: string): HTMLElement =>
+    ui.getByRole('textbox', { name: filename }) as HTMLElement
 
   expect(format.textContent).toBe('md')
-  await act(async () =>
-    fireEvent.change(source('introduction.md'), { target: { value: '# Notes' } })
-  )
+  await act(async () => changeNote(source('introduction.md'), '# Notes'))
   await chooseFormat(format, 'html')
-  expect(source('introduction.html').value).toBe('')
+  expect(noteText(source('introduction.html'))).toBe('')
   expect(ui.getByRole('status').textContent).toContain('without an introduction')
   expect(updates.at(-1)).toMatchObject({ introductionFormat: 'html', introduction: '' })
-  await act(async () =>
-    fireEvent.change(source('introduction.html'), {
-      target: { value: '<h1>HTML notes</h1>' }
-    })
-  )
+  await act(async () => changeNote(source('introduction.html'), '<h1>HTML notes</h1>'))
   await chooseFormat(format, 'md')
   expect(updates.at(-2)).toMatchObject({
     introductionFormat: 'html',
     introduction: '<h1>HTML notes</h1>'
   })
-  expect(source('introduction.md').value).toBe('# Notes')
+  expect(noteText(source('introduction.md'))).toBe('# Notes')
   expect(updates.at(-1)).toMatchObject({ introductionFormat: 'md', introduction: '# Notes' })
   await chooseFormat(format, 'html')
-  expect(source('introduction.html').value).toBe('<h1>HTML notes</h1>')
+  expect(noteText(source('introduction.html'))).toBe('<h1>HTML notes</h1>')
 })
 
 it('opens the stored HTML introduction even when a historical Markdown file is present', async () => {
@@ -257,9 +265,9 @@ it('opens the stored HTML introduction even when a historical Markdown file is p
   index.files[1].name = index.files[1].originalName = 'introduction.md'
   const { ui } = await render(index, undefined, undefined, '<h1>Saved</h1>')
   expect(ui.getByRole('combobox', { name: 'Introduction format' }).textContent).toBe('html')
-  expect(
-    (ui.getByRole('textbox', { name: 'introduction.html' }) as HTMLTextAreaElement).value
-  ).toBe('<h1>Saved</h1>')
+  expect(noteText(ui.getByRole('textbox', { name: 'introduction.html' }) as HTMLElement)).toBe(
+    '<h1>Saved</h1>'
+  )
   const files = within(ui.getByRole('tabpanel', { name: 'Files' }))
   expect(files.queryByText('introduction.md')).toBeNull()
   expect(files.queryByText('introduction.html')).toBeNull()
@@ -302,9 +310,7 @@ it('reads an exact-limit HTML replacement as UTF-8 and keeps it through rejected
   }
   await chooseFormat(format, 'md')
   await chooseFormat(format, 'html')
-  expect(
-    (ui.getByRole('textbox', { name: 'introduction.html' }) as HTMLTextAreaElement).value
-  ).toBe(text)
+  expect(noteText(ui.getByRole('textbox', { name: 'introduction.html' }) as HTMLElement)).toBe(text)
   expect(window.api.previewResources.acquire).not.toHaveBeenCalled()
   expect(stageLocalFile).not.toHaveBeenCalled()
   expect(packageOperation).not.toHaveBeenCalledWith(
@@ -346,9 +352,7 @@ it('loads an existing large HTML introduction once when opening the editor', asy
     encoding: 'base64',
     maxBytes: PACKAGE_INTRODUCTION_HTML_MAX_BYTES
   })
-  expect(
-    (ui.getByRole('textbox', { name: 'introduction.html' }) as HTMLTextAreaElement).value
-  ).toBe(text)
+  expect(noteText(ui.getByRole('textbox', { name: 'introduction.html' }) as HTMLElement)).toBe(text)
   expect(ui.queryByRole('button', { name: 'Next page' })).toBeNull()
   await act(async () => toggle.click())
   await act(async () => toggle.click())
@@ -370,9 +374,7 @@ it('keeps the saved introduction identity when an empty replacement removes its 
   const index = introIndex('html')
   const { ui, updates } = await render(index, undefined, undefined, '<p>Original</p>')
   await pick('input[accept=".html"]', new File([], 'empty.html'))
-  expect(
-    (ui.getByRole('textbox', { name: 'introduction.html' }) as HTMLTextAreaElement).value
-  ).toBe('')
+  expect(noteText(ui.getByRole('textbox', { name: 'introduction.html' }) as HTMLElement)).toBe('')
   expect(ui.getByRole('status').textContent).toContain('without an introduction')
   expect(updates.at(-1)).toMatchObject({
     introductionFormat: 'html',
@@ -438,11 +440,11 @@ it('offers to reload saved Markdown when its edited pages refer to older bytes',
       ]
     }
   )
-  const editor = ui.getByRole('textbox', { name: 'introduction.md' }) as HTMLTextAreaElement
-  expect(editor.readOnly).toBe(true)
-  expect(editor.value).toBe('<p>Fresh</p>')
+  const editor = ui.getByRole('textbox', { name: 'introduction.md' }) as HTMLElement
+  expect(noteView(editor).state.readOnly).toBe(true)
+  expect(noteText(editor)).toBe('<p>Fresh</p>')
   await act(async () => ui.getByRole('button', { name: 'Reload' }).click())
-  expect(editor.readOnly).toBe(false)
+  expect(noteView(editor).state.readOnly).toBe(false)
   expect(updates.at(-1)?.introductionPages).toBeUndefined()
 })
 
@@ -977,12 +979,12 @@ it('uses the error surface when uploading a replacement note fails', async () =>
 it('keeps the existing draft ready to export when a new introduction exceeds capacity', async () => {
   const index = savedIndex(PACKAGE_ATTACHMENT_FILE_LIMIT)
   const { ui, updates, flush } = await render(index)
-  const editor = ui.getByRole('textbox', { name: 'introduction.md' }) as HTMLTextAreaElement
+  const editor = ui.getByRole('textbox', { name: 'introduction.md' }) as HTMLElement
 
-  await act(async () => fireEvent.change(editor, { target: { value: 'New introduction' } }))
+  await act(async () => changeNote(editor, 'New introduction'))
 
   expect(ui.getByRole('alert').textContent).toBe('Remove a file before adding introduction.md.')
-  expect(editor.value).toBe('')
+  expect(noteText(editor)).toBe('')
   expect(updates).toEqual([])
 
   await act(async () => ui.getByRole('button', { name: 'New category' }).click())
@@ -1085,9 +1087,9 @@ it('waits for the last note edit before removing a saved file', async () => {
     return null
   })
   const editor = ui.getByRole('textbox', { name: 'introduction.md' })
-  await act(async () => fireEvent.change(editor, { target: { value: 'First edit' } }))
-  await act(async () => fireEvent.change(editor, { target: { value: 'Intermediate edit' } }))
-  await act(async () => fireEvent.change(editor, { target: { value: 'Final note' } }))
+  await act(async () => changeNote(editor, 'First edit'))
+  await act(async () => changeNote(editor, 'Intermediate edit'))
+  await act(async () => changeNote(editor, 'Final note'))
   await act(async () =>
     ui.getByRole('button', { name: 'Remove attachment original-0.txt' }).click()
   )
@@ -1120,13 +1122,13 @@ it('keeps a failed note save recoverable and out of the visible error summary', 
     }
     return operationResult
   })
-  const editor = ui.getByRole('textbox', { name: 'introduction.md' }) as HTMLTextAreaElement
-  await act(async () => fireEvent.change(editor, { target: { value: 'Edited note' } }))
+  const editor = ui.getByRole('textbox', { name: 'introduction.md' }) as HTMLElement
+  await act(async () => changeNote(editor, 'Edited note'))
   expect(ui.getByRole('alert').textContent).toContain('Could not save changes.')
   expect(ui.getByRole('alert').textContent).not.toContain('private-workspace')
   await act(async () => ui.getByRole('button', { name: 'Retry' }).click())
   expect(updates.map(({ introduction }) => introduction)).toEqual(['Edited note', 'Edited note'])
-  expect(editor.value).toBe('Edited note')
+  expect(noteText(editor)).toBe('Edited note')
 })
 
 it.each([
@@ -1202,4 +1204,40 @@ it('keeps a folder intact when deletion fails and requests a new confirmation', 
   expect(
     within(document.body).queryByRole('dialog', { name: 'Delete folder “Category 0”?' })
   ).toBeNull()
+})
+
+it('keeps checks advisory, rejects stale results and jumps from preview into the exact source range', async () => {
+  const workers: MockWorker[] = []
+  class MockWorker {
+    onmessage?: (event: { data: unknown }) => void
+    postMessage(): void {
+      workers.push(this)
+    }
+    terminate = vi.fn()
+  }
+  vi.stubGlobal('Worker', MockWorker)
+  const { ui, flush } = await render(introIndex('md'), undefined, undefined, '[a](a.txt)')
+  const editor = (): HTMLElement => ui.getByRole('textbox', { name: 'introduction.md' })
+  await act(async () => {
+    await vi.waitFor(() => expect(workers).toHaveLength(1))
+  })
+  await act(async () => changeNote(editor(), 'x\n[b](b.txt)'))
+  await act(async () => {
+    await vi.waitFor(() => expect(workers).toHaveLength(2))
+  })
+  await act(async () => {
+    expect(await flush()).toBe(true)
+  })
+  await act(async () => {
+    workers[1].onmessage?.({ data: [{ path: 'b.txt', from: 6, to: 11, line: 2, column: 5 }] })
+    workers[0].onmessage?.({ data: [{ path: 'a.txt', from: 4, to: 9, line: 1, column: 5 }] })
+  })
+  const warning = ui.getByRole('button', { name: /local resource/i })
+  expect(warning.getAttribute('aria-expanded')).toBe('false')
+  await act(async () => ui.getByRole('radio', { name: 'Preview' }).click())
+  await act(async () => warning.click())
+  const line = within(document.body).getByRole('button', { name: 'Line 2' })
+  await act(async () => line.click())
+  expect(noteView(editor()).state.selection.main).toMatchObject({ from: 6, to: 11 })
+  expect(document.activeElement).toBe(editor())
 })
