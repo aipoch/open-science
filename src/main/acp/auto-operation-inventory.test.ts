@@ -258,7 +258,10 @@ describe('Auto operation completeness against real tool registrations', () => {
         // Reviewed: strict search/fetch inputs reject provider, network and replay options.
         // Bounded attempts, usage and provenance fields grant no permission or execution authority.
         // The saved-envelope reader validates results for evidence and presentation.
-        webTools: 'bf80012978d94e4bc68d2e08ff76f5c422b8f4b6bf67dee0faf5690e5ced2ff1'
+        // Reviewed: web_fetch accepts empty inactive fields and refresh:false for continuation.
+        // URL requests keep public-target checks. Continuation verifies a signed cursor and
+        // committed snapshot ownership before reading locally. The host route still gates access.
+        webTools: 'fb8fc3c59c7b643e1e755a1e14065742475effd45c2bd237ced48593a029f589'
       }
     })
   })
