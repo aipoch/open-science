@@ -1439,35 +1439,34 @@ it.each([
   )
 })
 
-it.each(
-  (['move', 'changed', 'count', 'reordered', 'prime', 'unchanged'] as const).flatMap((kind) =>
-    ['FP32', '0'].map((upper) => ({ kind, upper }))
-  )
-)(
-  'moves or safely retains a complete paired native script stack ($kind, $upper)',
-  async ({ kind, upper }) => {
+it.each(['FP32', '0'])(
+  'moves or safely retains a complete paired native script stack (%s)',
+  async (upper) => {
     const pdf = await PDFDocument.create(),
-      font = await pdf.embedFont(StandardFonts.TimesRoman),
-      page = pdf.addPage([600, 800])
-    page.drawText('Constant ', { font, size: 10, x: 40, y: 700 })
-    page.drawText('c', { font, size: 10, x: 85, y: 700 })
-    page.drawText(upper, { font, size: 7, x: 89.5, y: 703.6 })
-    page.drawText('2', { font, size: 7, x: 89.5, y: 697.45 })
-    page.drawText(' stays stable.', { font, size: 10, x: 107, y: 700 })
-    const source = `Constant c${upper}2 stays stable.`,
-      translated =
-        kind === 'changed'
-          ? `常数c${upper}1保持稳定。`
-          : kind === 'count'
-            ? `常数c${upper}2和c${upper}2保持稳定。`
-            : kind === 'reordered'
-              ? `常数c2${upper}保持稳定。`
-              : kind === 'prime'
-                ? `常数c${upper}2′保持稳定。`
-                : kind === 'unchanged'
-                  ? source
-                  : `原来的量化常数c${upper}2在这里保持稳定。`,
-      retained = kind !== 'move' && kind !== 'unchanged'
+      font = await pdf.embedFont(StandardFonts.TimesRoman)
+    const samples = ['move', 'changed', 'count', 'reordered', 'prime', 'unchanged'].map((kind) => {
+      const page = pdf.addPage([600, 800])
+      page.drawText('Constant ', { font, size: 10, x: 40, y: 700 })
+      page.drawText('c', { font, size: 10, x: 85, y: 700 })
+      page.drawText(upper, { font, size: 7, x: 89.5, y: 703.6 })
+      page.drawText('2', { font, size: 7, x: 89.5, y: 697.45 })
+      page.drawText(' stays stable.', { font, size: 10, x: 107, y: 700 })
+      const source = `Constant c${upper}2 stays stable.`,
+        translated =
+          kind === 'changed'
+            ? `常数c${upper}1保持稳定。`
+            : kind === 'count'
+              ? `常数c${upper}2和c${upper}2保持稳定。`
+              : kind === 'reordered'
+                ? `常数c2${upper}保持稳定。`
+                : kind === 'prime'
+                  ? `常数c${upper}2′保持稳定。`
+                  : kind === 'unchanged'
+                    ? source
+                    : `原来的量化常数c${upper}2在这里保持稳定。`,
+        retained = kind !== 'move' && kind !== 'unchanged'
+      return { kind, source, translated, retained }
+    })
     const bytes = await pdf.save(),
       registry = new TestCallerRegistry(),
       caller = registry.acquire({ leaseId: 'paired-stack', surface: 'electron' }),
@@ -1480,74 +1479,80 @@ it.each(
         {
           id: 'paired-stack',
           data: bytes,
-          pages: [{ width: 600, height: 800 }],
+          pages: pdf.getPages().map((page) => page.getSize()),
           preserveUnsupported: true,
-          units: [
-            {
-              source,
-              translation: translated,
-              fragments: [
-                {
-                  pageNumber: 1,
-                  rect: { x: 39 / 600, y: 85 / 800, width: 340 / 600, height: 40 / 800 }
-                }
-              ]
-            }
-          ]
+          units: samples.map(({ source, translated }, index) => ({
+            source,
+            translation: translated,
+            fragments: [
+              {
+                pageNumber: index + 1,
+                rect: { x: 39 / 600, y: 85 / 800, width: 340 / 600, height: 40 / 800 }
+              }
+            ]
+          }))
         },
         caller.lease
       )
       expect(result!.layoutFailures).toEqual(
-        retained
-          ? [
-              {
-                unitIndex: 0,
-                code: 'unsupported-layout',
-                phase: 'planning',
-                pageNumbers: [1],
-                fragmentCount: 1
-              }
-            ]
-          : []
+        samples.flatMap(({ retained }, index) =>
+          retained
+            ? [
+                {
+                  unitIndex: index,
+                  code: 'unsupported-layout',
+                  phase: 'planning',
+                  pageNumbers: [index + 1],
+                  fragmentCount: 1
+                }
+              ]
+            : []
+        )
       )
       target = getDocument({ data: result!.data, useSystemFonts: true })
-      const before = (
-          await (await (await original.promise).getPage(1)).getTextContent()
-        ).items.filter((i) => 'str' in i),
-        after = (await (await (await target.promise).getPage(1)).getTextContent()).items.filter(
-          (i) => 'str' in i
-        ),
-        select = (items: typeof before): typeof before =>
-          ['c', upper, '2'].map((text) => items.find((i) => i.str.trim() === text)!)
-      const a = select(before),
-        b = select(after)
-      expect(a.every(Boolean) && b.every(Boolean)).toBe(true)
-      for (let i = 0; i < 3; i++) {
-        expect(b[i].transform.slice(0, 4)).toEqual(a[i].transform.slice(0, 4))
-        for (const coordinate of [4, 5])
-          expect(b[i].transform[coordinate] - b[0].transform[coordinate]).toBeCloseTo(
-            a[i].transform[coordinate] - a[0].transform[coordinate],
-            3
-          )
+      for (const [index, { kind, source, translated, retained }] of samples.entries()) {
+        const before = (
+            await (await (await original.promise).getPage(index + 1)).getTextContent()
+          ).items.filter((i) => 'str' in i),
+          after = (
+            await (await (await target.promise).getPage(index + 1)).getTextContent()
+          ).items.filter((i) => 'str' in i),
+          select = (items: typeof before): typeof before =>
+            ['c', upper, '2'].map((text) => items.find((i) => i.str.trim() === text)!)
+        const a = select(before),
+          b = select(after)
+        expect(a.every(Boolean) && b.every(Boolean), kind).toBe(true)
+        for (let i = 0; i < 3; i++) {
+          expect(b[i].transform.slice(0, 4)).toEqual(a[i].transform.slice(0, 4))
+          for (const coordinate of [4, 5])
+            expect(b[i].transform[coordinate] - b[0].transform[coordinate]).toBeCloseTo(
+              a[i].transform[coordinate] - a[0].transform[coordinate],
+              3
+            )
+        }
+        if (kind === 'move') expect(b[0].transform[4]).not.toBe(a[0].transform[4])
+        else {
+          const snapshot = (items: typeof before): Array<{ text: string; transform: number[] }> =>
+            items
+              .filter((i) => i.str.trim())
+              .map((i) => ({
+                text: i.str.trim(),
+                transform: i.transform.map((n) => +n.toFixed(3))
+              }))
+          expect(snapshot(after), kind).toEqual(snapshot(before))
+        }
+        expect(
+          after
+            .map((i) => i.str)
+            .join('')
+            .replace(/\s/gu, '')
+        ).toContain((retained ? source : translated).replace(/\s/gu, ''))
       }
-      if (kind === 'move') expect(b[0].transform[4]).not.toBe(a[0].transform[4])
-      else {
-        const snapshot = (items: typeof before): Array<{ text: string; transform: number[] }> =>
-          items
-            .filter((i) => i.str.trim())
-            .map((i) => ({ text: i.str.trim(), transform: i.transform.map((n) => +n.toFixed(3)) }))
-        expect(snapshot(after)).toEqual(snapshot(before))
-      }
-      expect(
-        after
-          .map((i) => i.str)
-          .join('')
-          .replace(/\s/gu, '')
-      ).toContain((retained ? source : translated).replace(/\s/gu, ''))
     } finally {
       await target?.destroy()
       await original.destroy()
       caller.release()
+      registry.dispose()
     }
   }
 )
@@ -2034,107 +2039,97 @@ it.each(
   expect(resolveOrdinalSuffixIndices(source, markers, 12)).toEqual(expected)
 })
 
-it.each([
-  'extra-occurrence',
-  'changed-punctuation',
-  'grouped-dimension',
-  'raised-matrix-dimension',
-  'variable-before-prose-qualifier',
-  'named-variable',
-  'indexed-expression',
-  'multiple-regions',
-  'explicit-transpose',
-  'parenthesized-coordinate',
-  'standalone-parenthesized-index',
-  'indexed-range',
-  'indicator-predicate',
-  'matrix-indicator'
-] as const)('generates scientific subscripts from actual PDF objects with %s', async (kind) => {
+it('generates scientific subscripts from actual PDF objects', async () => {
   const pdf = await PDFDocument.create(),
-    font = await pdf.embedFont(StandardFonts.Helvetica),
-    page = pdf.addPage([612, 792])
-  const scripted =
-    kind === 'variable-before-prose-qualifier'
-      ? { prefix: 'd', labels: ['model'] }
-      : kind === 'raised-matrix-dimension'
-        ? { prefix: 'R', labels: ['K', '×', 'H'] }
-        : kind === 'matrix-indicator'
-          ? { prefix: 'D', labels: ['1', '[', 'x', '>', '0]'] }
-          : kind === 'standalone-parenthesized-index'
-            ? { prefix: '', labels: ['(', 'q', ')'] }
-            : kind === 'indicator-predicate'
-              ? { prefix: 'x1', labels: ['x>', '0'] }
-              : kind === 'parenthesized-coordinate'
-                ? { prefix: 'x', labels: ['(', 'k', ')'] }
-                : kind === 'indexed-range'
-                  ? { prefix: 'x', labels: ['1', '...', 'N'] }
-                  : kind === 'explicit-transpose'
-                    ? { prefix: 'J', labels: ['T'] }
-                    : kind === 'grouped-dimension'
-                      ? { prefix: 'k', labels: ['2', 'x', '2'] }
-                      : kind === 'named-variable'
-                        ? { prefix: 'rate', labels: ['q'] }
-                        : kind === 'multiple-regions'
-                          ? { prefix: 'H', labels: ['j'] }
-                          : kind === 'indexed-expression'
-                            ? { prefix: 'H', labels: ['j', '-', '2'] }
-                            : undefined
-  const parts = scripted
-    ? [
-        { text: 'At ' + scripted.prefix, small: false },
-        ...scripted.labels.map((text) => ({ text, small: true })),
-        {
-          text: kind === 'variable-before-prose-qualifier' ? '-dimensional keys.' : '.',
-          small: false
-        }
-      ]
-    : [
-        { text: 'At A', small: false },
-        { text: kind === 'changed-punctuation' ? '0,' : '0', small: true },
-        { text: ' and A', small: false },
-        { text: '0', small: true },
-        { text: '.', small: false }
-      ]
-  let x = 40
-  for (const part of parts) {
-    const size = part.small ? 8 : 12
-    page.drawText(part.text, {
-      font,
-      x,
-      y: part.small
-        ? [
-            'raised-matrix-dimension',
-            'explicit-transpose',
-            'parenthesized-coordinate',
-            'standalone-parenthesized-index'
-          ].includes(kind)
-          ? 703
-          : 697
-        : 700,
-      size
-    })
-    x += font.widthOfTextAtSize(part.text, size)
-  }
-  if (kind === 'multiple-regions') {
-    x = 40
+    font = await pdf.embedFont(StandardFonts.Helvetica)
+  const samples = [
+    { kind: 'extra-occurrence' },
+    { kind: 'changed-punctuation' },
+    { kind: 'grouped-dimension', scripted: { prefix: 'k', labels: ['2', 'x', '2'] } },
+    { kind: 'raised-matrix-dimension', scripted: { prefix: 'R', labels: ['K', '×', 'H'] } },
+    { kind: 'variable-before-prose-qualifier', scripted: { prefix: 'd', labels: ['model'] } },
+    { kind: 'named-variable', scripted: { prefix: 'rate', labels: ['q'] } },
+    { kind: 'indexed-expression', scripted: { prefix: 'H', labels: ['j', '-', '2'] } },
+    { kind: 'multiple-regions', scripted: { prefix: 'H', labels: ['j'] } },
+    { kind: 'explicit-transpose', scripted: { prefix: 'J', labels: ['T'] } },
+    { kind: 'parenthesized-coordinate', scripted: { prefix: 'x', labels: ['(', 'k', ')'] } },
+    { kind: 'standalone-parenthesized-index', scripted: { prefix: '', labels: ['(', 'q', ')'] } },
+    { kind: 'indexed-range', scripted: { prefix: 'x', labels: ['1', '...', 'N'] } },
+    { kind: 'indicator-predicate', scripted: { prefix: 'x1', labels: ['x>', '0'] } },
+    { kind: 'matrix-indicator', scripted: { prefix: 'D', labels: ['1', '[', 'x', '>', '0]'] } }
+  ].map(({ kind, scripted }, index) => {
+    const page = pdf.addPage([612, 792]),
+      pageNumber = index + 1
+    const parts = scripted
+      ? [
+          { text: 'At ' + scripted.prefix, small: false },
+          ...scripted.labels.map((text) => ({ text, small: true })),
+          {
+            text: kind === 'variable-before-prose-qualifier' ? '-dimensional keys.' : '.',
+            small: false
+          }
+        ]
+      : [
+          { text: 'At A', small: false },
+          { text: kind === 'changed-punctuation' ? '0,' : '0', small: true },
+          { text: ' and A', small: false },
+          { text: '0', small: true },
+          { text: '.', small: false }
+        ]
+    let x = 40
     for (const part of parts) {
       const size = part.small ? 8 : 12
-      page.drawText(part.text, { font, x, y: part.small ? 647 : 650, size })
+      page.drawText(part.text, {
+        font,
+        x,
+        y: part.small
+          ? [
+              'raised-matrix-dimension',
+              'explicit-transpose',
+              'parenthesized-coordinate',
+              'standalone-parenthesized-index'
+            ].includes(kind)
+            ? 703
+            : 697
+          : 700,
+        size
+      })
       x += font.widthOfTextAtSize(part.text, size)
     }
-  }
-  const translation =
-    kind === 'variable-before-prose-qualifier'
-      ? '采用dmodel维度的键。'
-      : kind === 'explicit-transpose'
-        ? '采用J^T。'
-        : kind === 'multiple-regions'
-          ? '采用Hj，再Hj。'
-          : scripted
-            ? '采用' + scripted.prefix + scripted.labels.join('') + '。'
-            : kind === 'extra-occurrence'
-              ? '先A0，再A0，最后A0。'
-              : '先A0，再A0。'
+    if (kind === 'multiple-regions') {
+      x = 40
+      for (const part of parts) {
+        const size = part.small ? 8 : 12
+        page.drawText(part.text, { font, x, y: part.small ? 647 : 650, size })
+        x += font.widthOfTextAtSize(part.text, size)
+      }
+    }
+    const translation =
+      kind === 'variable-before-prose-qualifier'
+        ? '采用dmodel维度的键。'
+        : kind === 'explicit-transpose'
+          ? '采用J^T。'
+          : kind === 'multiple-regions'
+            ? '采用Hj，再Hj。'
+            : scripted
+              ? '采用' + scripted.prefix + scripted.labels.join('') + '。'
+              : kind === 'extra-occurrence'
+                ? '先A0，再A0，最后A0。'
+                : '先A0，再A0。'
+    const text = parts.map((part) => part.text).join('')
+    return {
+      kind,
+      scripted,
+      unit: {
+        source: kind === 'multiple-regions' ? text + ' ' + text : text,
+        translation,
+        fragments: (kind === 'multiple-regions' ? [75, 125] : [75]).map((top) => ({
+          pageNumber,
+          rect: { x: 40 / 612, y: top / 792, width: 280 / 612, height: 45 / 792 }
+        }))
+      }
+    }
+  })
   const registry = new TestCallerRegistry(),
     caller = registry.acquire({ leaseId: 'script-reader', surface: 'electron' })
   let task: ReturnType<typeof getDocument> | undefined
@@ -2143,70 +2138,59 @@ it.each([
       {
         id: 'scientific-script',
         data: await pdf.save(),
-        pages: [{ width: 612, height: 792 }],
+        pages: pdf.getPages().map((page) => page.getSize()),
         preserveUnsupported: true,
-        units: [
-          {
-            source:
-              parts.map((part) => part.text).join('') +
-              (kind === 'multiple-regions' ? ' ' + parts.map((part) => part.text).join('') : ''),
-            translation,
-            fragments: [
-              {
-                pageNumber: 1,
-                rect: { x: 40 / 612, y: 75 / 792, width: 280 / 612, height: 45 / 792 }
-              },
-              ...(kind === 'multiple-regions'
-                ? [
-                    {
-                      pageNumber: 1,
-                      rect: { x: 40 / 612, y: 125 / 792, width: 280 / 612, height: 45 / 792 }
-                    }
-                  ]
-                : [])
-            ]
-          }
-        ]
+        units: samples.map(({ unit }) => unit)
       },
       caller.lease
     )
     task = getDocument({ data: output!, useSystemFonts: true })
-    const document = await task.promise,
-      content = await (await document.getPage(1)).getTextContent(),
-      items = content.items.filter((item) => 'str' in item)
-    expect(
-      items
-        .map((item) => item.str)
-        .join('')
-        .replace(/\s/gu, '')
-    ).toBe(translation)
-    if (kind === 'explicit-transpose') {
-      expect(items.some((item) => item.str.includes('J^T'))).toBe(true)
-      return
-    }
-    const digits = items.filter((item) => item.str === (scripted?.labels.join('') ?? '0'))
-    expect(digits).toHaveLength(
-      kind === 'multiple-regions' ? 2 : scripted ? 1 : kind === 'extra-occurrence' ? 3 : 2
-    )
-    for (const digit of digits) {
-      const identifier = items.find(
-        (item) =>
-          item.str.endsWith(scripted?.prefix ?? 'A') &&
-          Math.abs(item.transform[4] + item.width - digit.transform[4]) < 1
+    const document = await task.promise
+    for (const [
+      index,
+      {
+        kind,
+        scripted,
+        unit: { translation }
+      }
+    ] of samples.entries()) {
+      const content = await (await document.getPage(index + 1)).getTextContent(),
+        items = content.items.filter((item) => 'str' in item)
+      expect(
+        items
+          .map((item) => item.str)
+          .join('')
+          .replace(/\s/gu, ''),
+        kind
+      ).toBe(translation)
+      if (kind === 'explicit-transpose') {
+        expect(items.some((item) => item.str.includes('J^T'))).toBe(true)
+        continue
+      }
+      const digits = items.filter((item) => item.str === (scripted?.labels.join('') ?? '0'))
+      expect(digits, kind).toHaveLength(
+        kind === 'multiple-regions' ? 2 : scripted ? 1 : kind === 'extra-occurrence' ? 3 : 2
       )
-      expect(identifier).toBeDefined()
-      expect(digit.transform[3]).toBeLessThan(identifier!.transform[3])
-      expect(digit.transform[5]).toBeCloseTo(
-        identifier!.transform[5] +
-          ([
-            'raised-matrix-dimension',
-            'parenthesized-coordinate',
-            'standalone-parenthesized-index'
-          ].includes(kind)
-            ? 3
-            : -3),
-        1
-      )
+      for (const digit of digits) {
+        const identifier = items.find(
+          (item) =>
+            item.str.endsWith(scripted?.prefix ?? 'A') &&
+            Math.abs(item.transform[4] + item.width - digit.transform[4]) < 1
+        )
+        expect(identifier, kind).toBeDefined()
+        expect(digit.transform[3]).toBeLessThan(identifier!.transform[3])
+        expect(digit.transform[5]).toBeCloseTo(
+          identifier!.transform[5] +
+            ([
+              'raised-matrix-dimension',
+              'parenthesized-coordinate',
+              'standalone-parenthesized-index'
+            ].includes(kind)
+              ? 3
+              : -3),
+          1
+        )
+      }
     }
   } finally {
     await task?.destroy()
