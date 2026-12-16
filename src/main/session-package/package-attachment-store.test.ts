@@ -335,7 +335,7 @@ it('prepares a changed format privately and publishes it only after successful d
   await expect(
     store.removeFolder(
       identity,
-      { categoryId: 'cat_data', attachmentIds: new Set() },
+      { categoryIds: new Set(['cat_data']), remainingCategories: [], attachmentIds: new Set() },
       previous.revision
     )
   ).rejects.toThrow(/being exported/)
@@ -1261,6 +1261,45 @@ it('excludes derived files from snapshots and retires them on close', async () =
   expect((await readdir(dir)).filter((name) => name.startsWith('.attachment-preview-'))).toEqual([])
 })
 
+it.each(['cat_old', 'cat_new'])(
+  'deletes only the reviewed branch after moving a child and deleting %s',
+  async (categoryId) => {
+    const { dir, store, index, note } = await fixtureWithIntroduction('sample')
+    const old = { id: 'cat_old', name: 'Old', createdAt: note.addedAt }
+    const destination = { ...old, id: 'cat_new', name: 'New' }
+    const child = { ...old, id: 'cat_child', name: 'Child', parentId: old.id }
+    const file = {
+      ...note,
+      id: 'att_data',
+      name: 'data.csv',
+      originalName: 'data.csv',
+      categoryId: child.id
+    }
+    await writeFile(join(dir, file.name), 'sample')
+    await writeFile(
+      join(dir, 'attachment.json'),
+      JSON.stringify({
+        ...index,
+        categories: [old, child, destination],
+        files: [note, file]
+      })
+    )
+    const moved = { ...child, parentId: destination.id }
+    const movedOut = categoryId === old.id
+    const folder = {
+      categoryIds: new Set(movedOut ? [old.id] : [destination.id, child.id]),
+      remainingCategories: movedOut ? [destination, moved] : [old],
+      attachmentIds: new Set(movedOut ? [] : [file.id])
+    }
+    await store.removeFolder(identity, folder, index.revision)
+    const saved = await store.read(identity)
+    expect(saved?.categories).toEqual(expect.arrayContaining(folder.remainingCategories))
+    expect(saved?.categories).toHaveLength(folder.remainingCategories.length)
+    expect(saved?.files).toEqual(movedOut ? [note, file] : [note])
+    expect(saved?.revision).toBe(index.revision + 1)
+  }
+)
+
 it('deletes one reviewed subtree in one revision, preserving moved files, notes and same-name siblings', async () => {
   const { dir, store, index: initial, note } = await fixtureWithIntroduction('Keep this')
   const categories = [
@@ -1283,7 +1322,8 @@ it('deletes one reviewed subtree in one revision, preserving moved files, notes 
   const hidden = await addLegacyHtml(dir, index, Buffer.from('Keep this'), files[0].categoryId)
   for (const file of files) await writeFile(join(dir, file.name), 'Keep this')
   const folder = {
-    categoryId: 'cat_first',
+    categoryIds: new Set(['cat_first', 'cat_batch']),
+    remainingCategories: [categories[0], categories[1], categories[3]],
     attachmentIds: new Set(['att_0', 'att_1'])
   }
   await expect(store.removeFolder(identity, folder, 0)).rejects.toThrow(/changed/)
