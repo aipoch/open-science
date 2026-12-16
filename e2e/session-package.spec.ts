@@ -1467,7 +1467,10 @@ test('switches introduction formats and saves only the selected HTML draft', asy
   const mdEditor = dialog.getByRole('textbox', { name: 'introduction.md', exact: true })
   const htmlEditor = dialog.getByRole('textbox', { name: 'introduction.html', exact: true })
   await expect(format).toHaveText('md')
-  await dialog.getByRole('button', { name: 'Help for introduction.md' }).focus()
+  const mdHelp = dialog.getByRole('button', { name: 'Help for introduction.md' })
+  // Wait for the expanded pane to settle. Scrolling dismisses the tooltip and resizing closes Select.
+  await mdHelp.click({ trial: true })
+  await mdHelp.focus()
   await expect(page.getByRole('tooltip')).toContainText(
     'Only the selected introduction file (introduction.md) is included in the exported package.'
   )
@@ -1478,6 +1481,7 @@ test('switches introduction formats and saves only the selected HTML draft', asy
   await expect(page.getByRole('option', { name: 'html', exact: true })).toBeFocused()
   await page.keyboard.press('Enter')
   await expect(format).toHaveText('html')
+  await expect(format).toBeFocused()
   await dialog.getByRole('button', { name: 'Help for introduction.html' }).focus()
   await expect(page.getByRole('tooltip')).toContainText(
     'The sandbox supports interactive charts, SVG, CSS, and JavaScript. Keep HTML within 8 MiB and add large assets as attachments.'
