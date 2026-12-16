@@ -4088,8 +4088,37 @@ test('validates local resources and exports selected session resources flat', as
   await page.screenshot({ path: testInfo.outputPath('guide-waterfall-folded.png') })
   await skillsToggle.click()
   await expect.poll(resourceLayout).toBe('below connectors')
-  await page.setViewportSize({ width: 1040, height: 520 })
+  const scrollIntoGroup = async (name: string, offset: number): Promise<void> => {
+    await guideRows
+      .filter({ has: page.getByRole('heading', { name, exact: true }) })
+      .evaluate((row, pixels) => {
+        const viewport = row.closest('[data-slot="scroll-area-viewport"]')!
+        viewport.scrollTop +=
+          row.getBoundingClientRect().top - viewport.getBoundingClientRect().top + pixels
+      }, offset)
+  }
+  const headingOffset = (name: string): Promise<number> =>
+    guide.getByRole('heading', { name, exact: true }).evaluate((heading) => {
+      const viewport = heading.closest('[data-slot="scroll-area-viewport"]')!
+      return Math.round(heading.getBoundingClientRect().top - viewport.getBoundingClientRect().top)
+    })
+  await page.setViewportSize({ width: 1640, height: 440 })
+  await scrollIntoGroup('Skills', 48)
+  expect(await headingOffset('Skills')).toBe(0)
+  expect(await headingOffset('Connectors')).toBe(0)
+  await page.screenshot({ path: testInfo.outputPath('guide-sticky-columns.png') })
+  await page.setViewportSize({ width: 1640, height: 400 })
+  await scrollIntoGroup('Skills', 96)
+  expect(await headingOffset('Skills')).toBe(0)
+  expect(await headingOffset('Connectors')).toBeLessThan(0)
+  await page.setViewportSize({ width: 1040, height: 400 })
   await expect.poll(resourceLayout).toBe('stacked')
+  for (const name of rowOrder) {
+    await scrollIntoGroup(name, 20)
+    expect(await headingOffset(name)).toBe(0)
+  }
+  await scrollport.evaluate((el) => (el.scrollTop = 0))
+  await page.setViewportSize({ width: 1040, height: 520 })
   await expect
     .poll(() => scrollport.evaluate((el) => el.scrollHeight - el.clientHeight))
     .toBeGreaterThan(0)
@@ -4099,6 +4128,13 @@ test('validates local resources and exports selected session resources flat', as
   const top = await guideHeader.boundingBox()
   const bottom = await guideFooter.boundingBox()
   await page.screenshot({ path: testInfo.outputPath('guide-before-scroll.png') })
+  await scrollIntoGroup('Files', 72)
+  expect(await headingOffset('Files')).toBe(0)
+  expect(await headingOffset('Data')).toBeLessThan(0)
+  await page.screenshot({ path: testInfo.outputPath('guide-sticky-files.png') })
+  await scrollIntoGroup('Skills', -30)
+  expect(await headingOffset('Files')).toBeLessThan(0)
+  expect(await headingOffset('Skills')).toBeGreaterThan(0)
   await scrollport.hover()
   await page.mouse.wheel(0, 900)
   await expect.poll(() => scrollport.evaluate((el) => el.scrollTop)).toBeGreaterThan(0)

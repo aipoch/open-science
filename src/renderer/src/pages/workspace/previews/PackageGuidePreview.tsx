@@ -162,7 +162,7 @@ export function PackageGuidePreview({
           onOpen={openFile}
         />
       )}
-      <ScrollArea className="min-h-0 flex-1 [&_[data-slot=scroll-area-viewport]>div]:!block">
+      <ScrollArea className="min-h-0 flex-1 [&_[data-slot=scroll-area-viewport]]:scroll-pt-12 [&_[data-slot=scroll-area-viewport]>div]:!block">
         <div className="space-y-3 px-2.5 pb-4 @md/attachments:px-3.5">
           {error && (
             <Alert

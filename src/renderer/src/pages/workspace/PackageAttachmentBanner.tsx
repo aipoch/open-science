@@ -51,6 +51,7 @@ function AttachmentGroup({
   const [expanded, setExpanded] = useState(true)
   const guide = count !== undefined
   const Heading = layout === 'directory' ? 'h4' : 'h3'
+  const stickyHeading = guide && layout !== 'directory'
   return (
     <li
       className={cn(
@@ -58,12 +59,18 @@ function AttachmentGroup({
         layout === 'directory'
           ? 'col-span-full'
           : guide
-            ? 'rounded-xl bg-bg-200 p-1.5 @md/attachments:p-2'
+            ? 'overflow-clip rounded-xl bg-bg-200 px-1.5 pb-1.5 @md/attachments:px-2 @md/attachments:pb-2'
             : 'rounded-lg bg-primary/8',
         className
       )}
     >
-      <Heading>
+      <Heading
+        className={
+          stickyHeading
+            ? 'sticky top-0 z-10 -mb-1 bg-bg-200 pt-1.5 pb-1 @md/attachments:pt-2'
+            : undefined
+        }
+      >
         <button
           type="button"
           aria-label={guide ? name : undefined}
