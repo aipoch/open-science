@@ -136,6 +136,13 @@ describe('context meter', () => {
     expect(meter.measure(text)).toBe(before)
   })
 
+  it('rechecks the conversation parameter bytes when a summary override is rejected', () => {
+    const meter = createContextMeter(32 * 1024 * 1024)
+    const summary = request('summary', [user('u', 'summarize')])
+    expect(() => meter.summarizing(summary, 100)).not.toThrow()
+    expect(() => meter.summarizing(summary)).toThrow('Summary exceeds the request byte budget')
+  })
+
   it('prices a rejected compaction summary after the main request was reported', () => {
     const meter = createContextMeter()
     meter.admitted(request('r1', [user('u1', 'hello')]))

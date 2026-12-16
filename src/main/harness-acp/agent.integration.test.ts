@@ -188,7 +188,8 @@ it.each([
   'truncated twice',
   'missing finish',
   'rejected parameters',
-  'rejected payload'
+  'rejected payload',
+  'oversized summary parameters'
 ] as const)(
   'keeps the same ACP turn and completed tool effect when automatic compaction is %s',
   async (outcome) => {
@@ -293,7 +294,18 @@ it.each([
       {
         contextWindow: largeWindow ? 65_536 : 16_384,
         parameters,
-        compactionParameters: { thinking: { type: 'disabled' } },
+        compactionParameters:
+          outcome === 'oversized summary parameters'
+            ? {
+                response_format: {
+                  type: 'json_schema',
+                  json_schema: {
+                    name: 'summary',
+                    schema: { type: 'string', description: 'x'.repeat(32 * 1024 * 1024) }
+                  }
+                }
+              }
+            : { thinking: { type: 'disabled' } },
         ...(outcome === 'capped' && { maxOutputTokens: 2048 })
       },
       { images: true }
@@ -313,7 +325,8 @@ it.each([
       'truncated twice': [8192, 16_384],
       'missing finish': [4096, 4096],
       'rejected parameters': [4096, 4096],
-      'rejected payload': [4096]
+      'rejected payload': [4096],
+      'oversized summary parameters': []
     }[outcome]
     const fallbackReason = {
       recovered: undefined,
@@ -321,7 +334,8 @@ it.each([
       'truncated twice': 'length',
       'missing finish': 'missing-finish',
       'rejected parameters': undefined,
-      'rejected payload': 'input-budget'
+      'rejected payload': 'input-budget',
+      'oversized summary parameters': 'input-budget'
     }[outcome]
     const usage = await harnessTurnAdapter.begin({
       providerSessionId: sessionId,

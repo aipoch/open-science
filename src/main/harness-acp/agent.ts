@@ -181,8 +181,8 @@ export type ContextMeter = {
   measureMessages(messages: AgentMessage[]): number | undefined
   /** Records a main request immediately before dispatch. */
   admitted(request: ModelRequest): void
-  /** Records a compaction summary request immediately before dispatch, for overflow pricing only. */
-  summarizing(request: ModelRequest): void
+  /** Checks the effective summary byte budget and records the request for overflow pricing. */
+  summarizing(request: ModelRequest, summaryParameterBytes?: number): void
   /** Applies the provider's report for an admitted request. */
   reported(requestId: string, usage: ModelUsage): void
   /** The last request exceeded the provider context window or the serialized byte limit. */
@@ -231,9 +231,16 @@ export function createContextMeter(parameterBytes = 0): ContextMeter {
       last = request
       pending.set(request.requestId, { snapshot: current, cost: total(request, current) })
     },
-    summarizing(request) {
+    summarizing(request, summaryParameterBytes = parameterBytes) {
       const current = snapshot(request)
-      pending.set(request.requestId, { snapshot: current, cost: total(request, current) })
+      const cost = total(request, current)
+      if (cost.textBytes + cost.imageBytes + summaryParameterBytes > MODEL_REQUEST_BYTE_BUDGET)
+        throw new CompactionSummaryError(
+          'Summary exceeds the request byte budget',
+          'input-budget',
+          request
+        )
+      pending.set(request.requestId, { snapshot: current, cost })
     },
     reported(requestId, usage) {
       const entry = pending.get(requestId)
@@ -868,6 +875,9 @@ export function createHarnessAcpAgent(
       let summaryModel = target.compactionParameters
         ? createSessionModel(`compaction:${adapterId}`, target.compactionParameters)
         : sessionModel
+      const overrideBytes = target.compactionParameters
+        ? Buffer.byteLength(JSON.stringify(target.compactionParameters))
+        : undefined
       const compactionModel: AgentModel = {
         ...summaryModel,
         async *stream(request, signal) {
@@ -886,6 +896,7 @@ export function createHarnessAcpAgent(
                 throw error
               // Keep using the conversation parameters once this endpoint rejects the override.
               summaryModel = sessionModel
+              meter.summarizing(request)
               yield* summaryModel.stream(request, signal)
             }
           } catch (error) {
@@ -937,7 +948,7 @@ export function createHarnessAcpAgent(
                 'input-budget',
                 request
               )
-            meter.summarizing(request)
+            meter.summarizing(request, summaryModel === sessionModel ? undefined : overrideBytes)
             sessionTracing?.markCompaction(request.requestId)
           }
         },
