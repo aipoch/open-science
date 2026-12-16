@@ -1539,9 +1539,9 @@ const performSendWorkspaceMessage = async (
         (message) => message.role === 'user' && message.responseToMessageId === promptId
       )
       if (followUp) {
-        const branch = session.conversationGraph?.frames.find(
-          ({ id }) => id === session?.conversationGraph?.activeFrameId
-        )?.activeBranchId
+        const activeBranch = (graph: ChatSession['conversationGraph']): string | undefined =>
+          graph?.frames.find(({ id }) => id === graph.activeFrameId)?.activeBranchId
+        const branch = activeBranch(session.conversationGraph)
         const settled = Promise.withResolvers<void>()
         const unsubscribe = useSessionStore.subscribe(({ sessions }) => {
           if (sessions.find(({ id }) => id === sessionId)?.activeRun?.promptMessageId !== promptId)
@@ -1570,10 +1570,9 @@ const performSendWorkspaceMessage = async (
         }
         if (lifecycle.isCurrent?.() === false) return undefined
         session = useSessionStore.getState().sessions.find((item) => item.id === sessionId)
-        const graph = session?.conversationGraph
         if (
           !session?.messages.some(({ id }) => id === followUp.id) ||
-          graph?.frames.find(({ id }) => id === graph.activeFrameId)?.activeBranchId !== branch
+          activeBranch(session.conversationGraph) !== branch
         )
           return undefined
       }

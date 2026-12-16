@@ -1709,7 +1709,7 @@ class AcpRuntime {
   }
 
   // Side-band follow-up into the live prompt. Does not open a second prompt interaction.
-  captureBuiltInSteeringTurn(sessionId: string): (() => boolean) | undefined {
+  captureSteeringTurn(sessionId: string): () => boolean {
     const live = this.sessionInteractions.current(sessionId)
     return () =>
       live?.kind === 'prompt' &&

@@ -2354,18 +2354,18 @@ class AcpRuntimeCoordinator {
     this.assertPromptAdmissionOpen()
     const owner = this.findRuntimeForSession(request.sessionId)
     if (!owner) return { injected: false, reason: 'no-live-turn' }
-    const capturedTurn = owner.captureBuiltInSteeringTurn(request.sessionId)
+    const capturedTurn = owner.captureSteeringTurn(request.sessionId)
     await this.waitForInitialization()
     this.assertPromptAdmissionOpen()
     await this.promptAdmissionGuard?.(request.sessionId)
     this.assertPromptAdmissionOpen()
     const dispatch = (): Promise<AcpSteerFollowUpResult> => {
       const runtime = this.findRuntimeForSession(request.sessionId)
-      if (runtime !== owner || (capturedTurn && !capturedTurn()))
+      if (runtime !== owner || !capturedTurn())
         return Promise.resolve({ injected: false, reason: 'no-live-turn' })
       const isCurrent = (): boolean => {
         if (this.findRuntimeForSession(request.sessionId) !== runtime) return false
-        if (capturedTurn && !capturedTurn()) return false
+        if (!capturedTurn()) return false
         const expected = request.agentTarget
         if (!expected) return true
         const actual = this.runtimeTargets.get(runtime)

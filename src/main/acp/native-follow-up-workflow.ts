@@ -153,7 +153,7 @@ type NativeFollowUpWorkflowOptions = Readonly<{
   hasPendingSideChatInteraction?: (appSessionId: string) => boolean
   livePrompt?: (appSessionId: string) => NativeFollowUpLivePrompt | undefined
   sessionCwd: (appSessionId: string) => string | undefined
-  runtimeSessions?: Pick<RuntimeSessionOwner, 'ownsSteeringExecution'>
+  runtimeSessions?: Pick<RuntimeSessionOwner, 'admitSteering' | 'canSteer'>
   publishUserMessage: (input: NativeFollowUpUserMessage) => void
   prepareFollowUp?: (
     request: AcpSteerFollowUpRequest,
@@ -629,6 +629,12 @@ class AcpNativeFollowUpWorkflow {
       }
     }
 
+    if (publishUserMessage && this.options.runtimeSessions) {
+      const eligible = await this.options.runtimeSessions
+        .canSteer(request.sessionId, steeringOrigin.promptMessageId, steeringOrigin.executionId)
+        .catch(() => false)
+      if (!eligible) return refusePrepared('no-live-turn')
+    }
     if (!isCurrent() || !this.sameLivePrompt(request.sessionId, live))
       return refusePrepared('no-live-turn')
     if (uploadReferences && !(notebookTurnInputs && this.options.prepareTurnInputs)) {
@@ -640,9 +646,8 @@ class AcpNativeFollowUpWorkflow {
     // Preparation can await notebook input materialization. Recheck at the last synchronous
     // dispatch point before submitting built-in steering or an advisory to the provider.
     if (
-      (builtIn || !publishUserMessage) &&
-      (this.options.hasPendingPermission(request.sessionId) ||
-        (!publishUserMessage && this.options.hasPendingSideChatInteraction?.(request.sessionId)))
+      this.options.hasPendingPermission(request.sessionId) ||
+      (!publishUserMessage && this.options.hasPendingSideChatInteraction?.(request.sessionId))
     )
       return refusePrepared('prompt-required')
     if (
@@ -781,19 +786,15 @@ class AcpNativeFollowUpWorkflow {
         })
         return refusePrepared('empty-text')
       }
-      let sent = false
-      const accepted = await this.postOpenCodeSteer(
+      const outcome = await this.postOpenCodeSteer(
         openCodeUsageApi,
         providerSessionId,
         parts,
         this.options.sessionCwd(request.sessionId),
-        transportSignal,
-        () => {
-          sent = true
-        }
+        transportSignal
       )
-      if (!accepted) {
-        if (sent) return unconfirmed('transport')
+      if (outcome === 'unconfirmed') return unconfirmed('transport')
+      if (outcome === 'refused') {
         log.info('native follow-up refused', {
           sessionId: request.sessionId,
           reason: 'dispatch-failed',
@@ -830,30 +831,33 @@ class AcpNativeFollowUpWorkflow {
     const messageId =
       builtInMessageId ?? this.options.createMessageId?.() ?? `message-${randomUUID()}`
     if (publishUserMessage && !builtInTurn) {
-      const current = this.options.livePrompt?.(request.sessionId)
-      if (
-        (current && current.turnToken !== steeringOrigin.executionId) ||
-        this.options.runtimeSessions?.ownsSteeringExecution(
-          request.sessionId,
-          steeringOrigin.promptMessageId,
-          steeringOrigin.executionId
-        ) === false
-      ) {
-        closePreparedNow()
-        log.info('native follow-up execution superseded', {
-          sessionId: request.sessionId,
-          messageId
-        })
-        return { injected: false, reason: 'delivery-unconfirmed', source: 'transport' }
-      }
-      this.options.publishUserMessage({
+      const message = {
         sessionId: request.sessionId,
         messageId,
         text,
         steeringOrigin,
         ...(uploads.length > 0 ? { uploads } : {}),
         ...(parts.length > 0 ? { parts } : {})
-      })
+      }
+      const current = this.options.livePrompt?.(request.sessionId)
+      const admission =
+        current && current.turnToken !== steeringOrigin.executionId
+          ? 'unconfirmed'
+          : (this.options.runtimeSessions?.admitSteering({
+              ...nativeFollowUpMessageEvent(message),
+              id: `steering:${messageId}`,
+              timestamp: Date.now(),
+              level: 'info'
+            }) ?? 'live')
+      if (admission === 'live') this.options.publishUserMessage(message)
+      else if ((await admission) === 'unconfirmed') {
+        closePreparedNow()
+        log.info('native follow-up persistence unconfirmed', {
+          sessionId: request.sessionId,
+          messageId
+        })
+        return { injected: false, reason: 'delivery-unconfirmed', source: 'transport' }
+      }
     }
     log.info('native follow-up injected', {
       sessionId: request.sessionId,
@@ -960,10 +964,10 @@ class AcpNativeFollowUpWorkflow {
     providerSessionId: string,
     parts: readonly OpenCodeHttpFollowUpPart[],
     cwd: string | undefined,
-    signal: AbortSignal,
-    commitImageBudget?: () => void
-  ): Promise<boolean> {
+    signal: AbortSignal
+  ): Promise<'injected' | 'refused' | 'unconfirmed'> {
     const fetchImpl = this.options.fetchImpl ?? fetch
+    let sent = false
     try {
       const base = api.baseUrl.endsWith('/') ? api.baseUrl : `${api.baseUrl}/`
       const url = new URL(
@@ -973,7 +977,7 @@ class AcpNativeFollowUpWorkflow {
       if (cwd && api.version !== 2) url.searchParams.set('directory', cwd)
       const body = buildOpenCodeHttpFollowUpBody(parts, api.version)
       const bodyJson = JSON.stringify(body)
-      commitImageBudget?.()
+      sent = true
       const response = await fetchImpl(url, {
         method: 'POST',
         headers: {
@@ -983,21 +987,19 @@ class AcpNativeFollowUpWorkflow {
         body: bodyJson,
         signal
       })
-      if (!response.ok) return false
-      let result: unknown
-      try {
-        result = await response.json()
-      } catch {
-        return false
-      }
+      if ([401, 403, 405].includes(response.status)) return 'refused'
+      if (!response.ok) return 'unconfirmed'
+      const result: unknown = await response.json()
       return parseOpenCodeHttpFollowUp(
         result,
         'text' in body ? body.text : firstOpenCodeFollowUpText(parts),
         api.version,
         providerSessionId
       )
+        ? 'injected'
+        : 'unconfirmed'
     } catch {
-      return false
+      return sent ? 'unconfirmed' : 'refused'
     }
   }
 }

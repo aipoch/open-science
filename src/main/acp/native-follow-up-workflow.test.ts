@@ -195,6 +195,20 @@ describe('AcpNativeFollowUpWorkflow', () => {
     expect(published).toEqual([])
   })
 
+  it.each([401, 403, 405])('keeps OpenCode HTTP %s retryable', async (status) => {
+    const { workflow } = createWorkflow({
+      frameworkId: 'opencode',
+      advertised: false,
+      openCodeHttp: true,
+      fetchImpl: vi.fn<FetchImpl>(async () => new Response('', { status }))
+    })
+    await expect(workflow.steerFollowUp({ sessionId: 'app-1', text: 'steer' })).resolves.toEqual({
+      injected: false,
+      reason: 'dispatch-failed'
+    })
+    expect(published).toEqual([])
+  })
+
   it('steers into the OpenCode 2.x inbox without starting a second runner', async () => {
     const commitImageBudget = vi.fn()
     const fetchImpl = vi.fn<FetchImpl>(async (url, init) => {

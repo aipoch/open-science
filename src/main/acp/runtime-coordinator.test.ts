@@ -114,7 +114,7 @@ const createFakeRuntime = (options: {
   requestProviderReconnect: ReturnType<typeof vi.fn>
   sendPrompt: ReturnType<typeof vi.fn>
   sendAppContinuation: ReturnType<typeof vi.fn>
-  captureBuiltInSteeringTurn: ReturnType<typeof vi.fn>
+  captureSteeringTurn: ReturnType<typeof vi.fn>
   steerFollowUp: ReturnType<typeof vi.fn>
   steerSideChatAdvisory: ReturnType<typeof vi.fn>
   applyReasoningEffortChange: ReturnType<typeof vi.fn>
@@ -275,7 +275,7 @@ const createFakeRuntime = (options: {
     }
   }
   const sendPrompt = vi.fn(runPrompt)
-  const captureBuiltInSteeringTurn = vi.fn<() => (() => boolean) | undefined>()
+  const captureSteeringTurn = vi.fn<() => () => boolean>(() => () => true)
   const steerFollowUp = vi.fn(async () => ({
     injected: true as const,
     transport: 'acp-steering' as const,
@@ -346,7 +346,7 @@ const createFakeRuntime = (options: {
     sendPrompt,
     sendApplicationPrompt,
     sendAppContinuation,
-    captureBuiltInSteeringTurn,
+    captureSteeringTurn,
     steerFollowUp,
     steerSideChatAdvisory,
     withPromptAdmission: vi.fn(async (work: () => Promise<unknown>) => work()),
@@ -403,7 +403,7 @@ const createFakeRuntime = (options: {
     requestProviderReconnect,
     sendPrompt,
     sendAppContinuation,
-    captureBuiltInSteeringTurn,
+    captureSteeringTurn,
     steerFollowUp,
     steerSideChatAdvisory,
     applyReasoningEffortChange,
@@ -5937,7 +5937,7 @@ describe('AcpRuntimeCoordinator', () => {
     const admission = createDeferred<void>()
     const entered = createDeferred<void>()
     let currentTurn = 'original'
-    createdRuntime.captureBuiltInSteeringTurn.mockImplementation(() => {
+    createdRuntime.captureSteeringTurn.mockImplementation(() => {
       const captured = currentTurn
       return () => currentTurn === captured
     })

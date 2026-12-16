@@ -2,7 +2,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import {
   AcpNativeFollowUpWorkflow,
-  nativeFollowUpMessageEvent
+  nativeFollowUpMessageEvent,
+  type NativeFollowUpUserMessage
 } from '../../../../main/acp/native-follow-up-workflow'
 import { CODEBUDDY_STEER_METHOD } from '../../../../main/acp/native-follow-up'
 import { HARNESS_STEERING_RECEIPT } from '../../../../main/harness-acp/config'
@@ -103,6 +104,17 @@ const harness = async (agentFrameworkId: AgentFrameworkId = 'codex', scheduled =
       persistence.recordRuntimeTerminalFailure(event, retry, wait),
     ...(scheduled ? {} : { scheduleFlush: () => () => {} })
   })
+  const projections: Promise<unknown>[] = []
+  const publishUserMessage = (message: NativeFollowUpUserMessage): void => {
+    const event: AcpRuntimeEvent = {
+      ...nativeFollowUpMessageEvent(message),
+      id: `steering:${message.messageId}`,
+      timestamp: Date.now(),
+      level: 'info'
+    }
+    transcript.accept(event)
+    projections.push(applyWorkspaceRuntimeEvent(event))
+  }
   const ordered = createOrderedSessionPersistence({
     saveSession: (session, options) =>
       scheduler.runSession(session.projectId, session.id, () =>
@@ -165,6 +177,8 @@ const harness = async (agentFrameworkId: AgentFrameworkId = 'codex', scheduled =
   }
   return {
     transcript,
+    projections,
+    publishUserMessage,
     scope,
     beforeWrite,
     persistence,
@@ -258,7 +272,7 @@ describe('workspace send while the previous Main terminal projection is queued',
               }
         )
       )
-      const projections: Promise<unknown>[] = []
+      const { projections, publishUserMessage } = test
       const workflow = new AcpNativeFollowUpWorkflow({
         connection: () => ({ agent: { request } }) as never,
         capabilities: () => ({
@@ -287,16 +301,7 @@ describe('workspace send while the previous Main terminal projection is queued',
         sessionCwd: () => '/workspace',
         fetchImpl,
         runtimeSessions: test.transcript,
-        publishUserMessage: (message) => {
-          const event: AcpRuntimeEvent = {
-            ...nativeFollowUpMessageEvent(message),
-            id: 'native',
-            timestamp: Date.now(),
-            level: 'info'
-          }
-          test.transcript.accept(event)
-          projections.push(applyWorkspaceRuntimeEvent(event))
-        }
+        publishUserMessage
       })
       vi.useFakeTimers()
       const result = await workflow.steerFollowUp({ sessionId, text })
@@ -343,7 +348,43 @@ describe('workspace send while the previous Main terminal projection is queued',
     }
   )
 
-  it.each(['stop', 'resume', 'new prompt', 'failed save'] as const)(
+  it('refuses steering if the durable branch changes while files are prepared', async () => {
+    const test = await harness()
+    const { scope } = test
+    const request = vi.fn(async () => ({ outcome: 'injected' }))
+    const workflow = new AcpNativeFollowUpWorkflow({
+      connection: () => ({ agent: { request } }) as never,
+      capabilities: () => ({ close: true, delete: true, resume: true, steering: true }),
+      frameworkId: () => 'codex',
+      openCodeUsageApi: () => undefined,
+      activeProviderSessionId: () => 'provider-1',
+      hasLivePrompt: () => true,
+      hasPendingPermission: () => false,
+      livePrompt: () => ({
+        turnToken: scope.executionId,
+        promptMessageId: scope.promptMessageId,
+        signal: new AbortController().signal
+      }),
+      sessionCwd: () => '/workspace',
+      runtimeSessions: test.transcript,
+      prepareFollowUp: async () => {
+        const graph = test.durable().conversationGraph!
+        graph.branches.push({ ...graph.branches[0], id: 'different-branch' })
+        graph.frames[0].activeBranchId = 'different-branch'
+        return { prompt: [{ type: 'text', text: 'B' }] }
+      },
+      publishUserMessage: vi.fn()
+    })
+    await expect(
+      workflow.steerFollowUp({ sessionId: scope.sessionId, text: 'B' })
+    ).resolves.toEqual({
+      injected: false,
+      reason: 'no-live-turn'
+    })
+    expect(request).not.toHaveBeenCalled()
+  })
+
+  it.each(['stop', 'resume', 'new prompt', 'failed save', 'late save failure'] as const)(
     'reconciles a late injection after %s with the original execution',
     async (transition) => {
       const test = await harness()
@@ -355,7 +396,7 @@ describe('workspace send while the previous Main terminal projection is queued',
         return receipt.promise
       })
       let live: typeof scope | undefined = scope
-      const projections: Promise<unknown>[] = []
+      const { projections, publishUserMessage } = test
       const workflow = new AcpNativeFollowUpWorkflow({
         connection: () => ({ agent: { request } }) as never,
         capabilities: () => ({ close: true, delete: true, resume: true, steering: true }),
@@ -372,16 +413,7 @@ describe('workspace send while the previous Main terminal projection is queued',
           },
         sessionCwd: () => '/workspace',
         runtimeSessions: transcript,
-        publishUserMessage: (message) => {
-          const event: AcpRuntimeEvent = {
-            ...nativeFollowUpMessageEvent(message),
-            id: 'late-receipt',
-            timestamp: Date.now(),
-            level: 'info'
-          }
-          transcript.accept(event)
-          projections.push(applyWorkspaceRuntimeEvent(event))
-        }
+        publishUserMessage
       })
       const followUp = workflow.steerFollowUp({ sessionId: scope.sessionId, text: 'Late B' })
       await sent.promise
@@ -449,7 +481,9 @@ describe('workspace send while the previous Main terminal projection is queued',
       await test.terminal('stop', 'cancelled')
       await test.commitTerminal()
       live = undefined
-      if (transition !== 'stop') {
+      if (transition === 'late save failure') {
+        test.beforeWrite.mockRejectedValue(new Error('disk unavailable'))
+      } else if (transition !== 'stop') {
         if (transition === 'new prompt') await test.send()
         const durable = test.durable()
         const prompt = durable.conversationGraph!.messages.at(-1)!
@@ -466,13 +500,15 @@ describe('workspace send while the previous Main terminal projection is queued',
       receipt.resolve({ outcome: 'injected' })
       const result = await followUp
       await Promise.all(projections)
-      await test.commitTerminal()
       expect(request).toHaveBeenCalledOnce()
       if (transition === 'stop') {
         expect(result.injected).toBe(true)
+        await test.send()
+        expect(test.runtime.sendPrompt).toHaveBeenCalledOnce()
         expect(test.durable().messages).toMatchObject([
           { id: scope.promptMessageId },
-          { content: 'Late B', responseToMessageId: scope.promptMessageId }
+          { content: 'Late B', responseToMessageId: scope.promptMessageId },
+          { content: 'Next question' }
         ])
       } else {
         expect(result).toMatchObject({ injected: false, reason: 'delivery-unconfirmed' })
