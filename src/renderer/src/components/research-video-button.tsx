@@ -228,6 +228,7 @@ function FilmErrorNotice({
 }
 
 type FilmButtonProps = ResearchVideoPresentationRequest & {
+  pollWhenIdle?: boolean
   preferSavedFilm?: boolean
   renderTrigger?: (
     open: (() => void) | undefined,
@@ -375,6 +376,7 @@ function RemoteFilmPlayer({
 }
 
 function ResearchVideoModeButton({
+  pollWhenIdle = true,
   preferSavedFilm = false,
   onDismiss,
   renderTrigger,
@@ -642,8 +644,9 @@ function ResearchVideoModeButton({
     setViewedFilm(target)
     return true
   })
+  const shouldPoll = filmAvailable && (pollWhenIdle || open || watching || pending)
   useEffect(() => {
-    if (!filmAvailable) return
+    if (!shouldPoll) return
     live.current = true
     let subscribed = true
     // Each mode can settle independently. A slow read for one film does not block the other.
@@ -691,7 +694,7 @@ function ResearchVideoModeButton({
       subscribed = false
       stopPolling.forEach((stop) => stop())
     }
-  }, [projectId, sessionId, viewedBranchId, filmAvailable, open, watching, remote])
+  }, [projectId, sessionId, viewedBranchId, shouldPoll, open, watching, remote])
   const checkSelectedReadiness = useEffectEvent(() => {
     let current = true
     const version = ++statusVersion.current[mode]

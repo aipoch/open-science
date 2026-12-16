@@ -6,12 +6,14 @@ export const clickImportedGuideAction = async (
   page: Page,
   name: 'Discuss' | 'View replay' | 'Fork to continue'
 ): Promise<void> => {
-  await page
-    .getByRole('region', { name: 'Imported research history', exact: true })
-    .getByRole('button', { name: 'Session package guide', exact: true })
-    .click()
+  const history = page.getByRole('region', { name: 'Imported research history', exact: true })
+  const source = page.getByTestId('workspace-file-drop-zone').filter({ has: history })
+  const sessionId = await source.getAttribute('data-session-id')
+  expect(sessionId).toBeTruthy()
+  await history.getByRole('button', { name: 'Session package guide', exact: true }).click()
   await page
     .getByRole('region', { name: 'Session package guide', exact: true })
+    .and(page.locator(`[data-session-id="${sessionId}"]`))
     .getByRole('button', { name, exact: true })
     .click()
 }

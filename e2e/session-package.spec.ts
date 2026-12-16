@@ -1,16 +1,20 @@
-import { expect, type Locator, type Page } from '@playwright/test'
+import { expect, type Locator, type Page, type TestInfo } from '@playwright/test'
 import { Client } from '@modelcontextprotocol/sdk/client/index.js'
 import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js'
 import sharp from 'sharp'
 import { createHash } from 'node:crypto'
-import { stat, writeFile, readFile, readdir, mkdir, rename } from 'node:fs/promises'
+import { copyFile, stat, writeFile, readFile, readdir, mkdir, rename } from 'node:fs/promises'
 import { dirname, join, resolve } from 'node:path'
 import { setTimeout as delay } from 'node:timers/promises'
 import { buildDeterministicSpecialistZip } from '@aipoch/specialists/node'
 import type { PackageAttachmentIndex } from '../src/shared/package-attachment'
 import { formatPackageBytes } from '../src/shared/session-package'
 import { test, type ElectronApp } from './fixtures/electron-app'
-import { readPackageArchive, writePackageArchive } from '../src/main/session-package/archive'
+import {
+  packageAttachmentFeatures,
+  readPackageArchive,
+  writePackageArchive
+} from '../src/main/session-package/archive'
 import { findBrowserImportPort } from '../src/main/session-package/test-helpers/browser-import-port'
 import type { Project } from '../src/shared/projects'
 import { createProjectViaUi } from './fixtures/project'
@@ -1592,7 +1596,311 @@ test('switches introduction formats and saves only the selected HTML draft', asy
   await expect(previewFrame.getByRole('button', { name: 'Calculate' })).toBeVisible()
 })
 
-test('opens the imported HTML chart and its indexed CSV in separate workspace tabs', async ({
+// Use the small checked-in archive so reading a guide never depends on installing resources.
+type GuideContents = 'markdown' | 'empty' | 'resources'
+async function guideFixture(
+  app: ElectronApp,
+  testInfo: TestInfo
+): Promise<{
+  page: Page
+  main: Locator
+  right: Locator
+  importStudy: (title: string, kind: GuideContents) => Promise<Locator>
+}> {
+  const page = await app.completeOnboarding()
+  await createProjectViaUi(page, 'Guide study')
+  const project = (): Promise<string | undefined> =>
+    page.evaluate(
+      async () => (await window.api.projects.list()).find((p) => p.name === 'Guide study')?.id
+    )
+  await expect.poll(project).toBeTruthy()
+  const projectId = (await project())!
+  const archive = await app.configureSessionPackageDialogs()
+  const main = page.locator('#main-content')
+  const right = page.locator('#right-panel')
+  const importStudy = async (title: string, kind: GuideContents): Promise<Locator> => {
+    const directory = testInfo.outputPath(title)
+    const manifest = await readPackageArchive(
+      'src/main/session-package/fixtures/session-package-v0.31.1-minimal.science',
+      directory
+    )
+    const sessionPath = join(directory, 'session.json')
+    const document = JSON.parse(await readFile(sessionPath, 'utf8'))
+    document.session.title = title
+    manifest.source.title = title
+    const bytes = Buffer.from(JSON.stringify(document))
+    await writeFile(sessionPath, bytes)
+    const entry = manifest.inventory.find((entry) => entry.path === 'session.json')!
+    entry.checksum = createHash('sha256').update(bytes).digest('hex')
+    entry.sizeBytes = bytes.length
+    if (kind !== 'empty') {
+      const folder = join(directory, 'attachment')
+      await mkdir(folder)
+      const addedAt = '2026-01-01T00:00:00Z'
+      const index: PackageAttachmentIndex = {
+        schemaVersion: 1,
+        revision: 1,
+        projectId: manifest.source.projectId,
+        sessionId: manifest.source.sessionId,
+        categories: [{ id: 'cat_data', name: 'Data', createdAt: addedAt }],
+        files: []
+      }
+      for (const [name, content] of [
+        ['introduction.md', '[Read data](./measurements.txt)'],
+        ['measurements.txt', 'Station measurements'],
+        ['plain.txt', 'Notes'],
+        ['extra.txt', 'More notes']
+      ]) {
+        await writeFile(join(folder, name), content)
+        index.files.push({
+          id: 'att_' + index.files.length,
+          name,
+          originalName: name,
+          addedAt,
+          categoryId: name === 'measurements.txt' ? 'cat_data' : null,
+          size: Buffer.byteLength(content),
+          sha256: createHash('sha256').update(content).digest('hex'),
+          mimeType: name.endsWith('.md') ? 'text/markdown' : 'text/plain'
+        })
+      }
+      if (kind === 'resources')
+        index.resourceReferences = [
+          ...['Extraction', 'Analysis', 'Reporting'].map((name) => ({
+            kind: 'skill' as const,
+            name,
+            id: name
+          })),
+          ...['PubMed', 'Literature'].map((name) => ({
+            kind: 'connector' as const,
+            name,
+            id: name
+          })),
+          { kind: 'specialist', id: 'missing-specialist', name: 'Unavailable specialist' }
+        ]
+      manifest.requiredFeatures = packageAttachmentFeatures(index)
+      await writeFile(join(folder, 'attachment.json'), JSON.stringify(index))
+    }
+    await writeFile(join(directory, 'manifest.json'), JSON.stringify(manifest))
+    const path = testInfo.outputPath(title + '.science')
+    await writePackageArchive(directory, path)
+    await copyFile(path, archive)
+    await page.evaluate(
+      (projectId) => void window.api.sessions.importPackage({ projectId }),
+      projectId
+    )
+    const dialog = page.getByRole('dialog', { name: 'Import Session package', exact: true })
+    await dialog.getByRole('button', { name: 'Import', exact: true }).click()
+    await dialog.getByRole('button', { name: 'Open imported Session', exact: true }).click()
+    const guide = right
+      .getByRole('region', { name: 'Session package guide', exact: true })
+      .filter({ has: page.getByRole('heading', { name: title, exact: true }) })
+    await expect(guide).toBeVisible()
+    return guide
+  }
+  return { page, main, right, importStudy }
+}
+
+test('package guide: first reading and no-introduction fallback', async ({ app }, testInfo) => {
+  const { main, importStudy } = await guideFixture(app, testInfo)
+  const guide = await importStudy('Field report', 'markdown')
+  const title = guide.getByRole('heading', { name: 'Field report' })
+  const messageButton = guide.getByRole('button', { name: 'Open conversation', exact: true })
+  const readOnly = guide.getByText('Read-only Session', { exact: true })
+  expect(await messageButton.evaluate((el) => el.getBoundingClientRect().right)).toBeLessThan(
+    await readOnly.evaluate((el) => el.getBoundingClientRect().left)
+  )
+  expect(
+    await readOnly.evaluate((el) => {
+      const header = el.closest('header')!
+      const right =
+        header.getBoundingClientRect().right - parseFloat(getComputedStyle(header).paddingRight)
+      return Math.abs(right - el.getBoundingClientRect().right)
+    })
+  ).toBeLessThan(1)
+  expect(
+    await messageButton.evaluate((el) => el.getBoundingClientRect().top)
+  ).toBeGreaterThanOrEqual(await title.evaluate((el) => el.getBoundingClientRect().bottom))
+
+  await expect(main.getByRole('tab', { name: 'introduction.md', exact: true })).toHaveAttribute(
+    'aria-selected',
+    'true'
+  )
+  await main.getByRole('link', { name: 'Read data' }).click()
+  await expect(main.getByRole('tab', { name: 'measurements.txt', exact: true })).toHaveAttribute(
+    'aria-selected',
+    'true'
+  )
+  const empty = await importStudy('No introduction', 'empty')
+  await expect(empty.getByText('No attachments to display')).toBeVisible()
+  await expect(main.getByRole('region', { name: 'Imported research history' })).toBeVisible()
+  await expect(main.getByRole('tab', { name: 'No introduction', exact: true })).toHaveAttribute(
+    'aria-selected',
+    'true'
+  )
+})
+
+test('package guide: source actions stay bound across two imports', async ({ app }, testInfo) => {
+  const { page, main, right, importStudy } = await guideFixture(app, testInfo)
+  const first = await importStudy('First study', 'empty')
+  const second = await importStudy('Second study', 'empty')
+  await right.getByRole('tab', { name: /Session package guide · First study/ }).click()
+  await expect(main.getByRole('tab', { name: 'Second study', exact: true })).toHaveAttribute(
+    'aria-selected',
+    'true'
+  )
+  await first.getByRole('button', { name: 'Open conversation' }).click()
+  await expect(main.getByRole('tab', { name: 'First study', exact: true })).toHaveAttribute(
+    'aria-selected',
+    'true'
+  )
+  await right.getByRole('tab', { name: /Session package guide · Second study/ }).click()
+  await expect(second).toBeVisible()
+  await clickImportedGuideAction(page, 'View replay')
+  await expect(page.getByTestId('replay-information-trigger')).toContainText('First study')
+  if (process.env.OPEN_SCIENCE_E2E_ATTACHMENT_SCREENSHOTS === '1')
+    await page.screenshot({ path: testInfo.outputPath('guide-sources.png') })
+})
+
+test('package guide: waterfall, pinned headings and a visible last-row warning', async ({
+  app
+}, testInfo) => {
+  const { page, importStudy } = await guideFixture(app, testInfo)
+  const guide = await importStudy('Package resources', 'resources')
+  const guideRows = guide.getByRole('list').first().locator(':scope > li')
+  const rowOrder = ['Files', 'Skills', 'Connectors', 'Specialists']
+  await expect(guideRows).toHaveCount(rowOrder.length)
+  const files = guideRows.first()
+  const toggle = files.getByRole('button', { name: 'Files', exact: true })
+  const file = files.getByRole('button', { name: 'plain.txt' })
+  await expect(file).toBeVisible()
+  await toggle.click()
+  await expect(file).toBeHidden()
+  await toggle.click()
+  await expect(file).toBeVisible()
+  const guideFooter = guide.locator('footer')
+  const guideHeader = guide.locator('header')
+  const scrollport = guide.locator('[data-slot="scroll-area-viewport"]')
+  await page.setViewportSize({ width: 1640, height: 980 })
+  const resourceLayout = (): Promise<string> =>
+    guideRows.evaluateAll((rows) => {
+      const [skills, connectors, specialists] = rows
+        .slice(1)
+        .map((row) => row.getBoundingClientRect())
+      if (skills.left === connectors.left && skills.left === specialists.left) return 'stacked'
+      const shorter = skills.height < connectors.height ? skills : connectors
+      if (
+        skills.top !== connectors.top ||
+        Math.abs(specialists.left - shorter.left) > 1 ||
+        Math.abs(specialists.top - shorter.bottom - 12) > 1
+      )
+        return 'unsettled'
+      return shorter === skills ? 'below skills' : 'below connectors'
+    })
+  await expect.poll(resourceLayout).toBe('below connectors')
+  const skillsToggle = guide.getByRole('button', { name: 'Skills', exact: true })
+  await skillsToggle.click()
+  await expect.poll(resourceLayout).toBe('below skills')
+  await skillsToggle.click()
+  await expect.poll(resourceLayout).toBe('below connectors')
+  const scrollIntoGroup = async (name: string, offset: number): Promise<void> => {
+    await guideRows
+      .filter({ has: page.getByRole('heading', { name, exact: true }) })
+      .evaluate((row, pixels) => {
+        const viewport = row.closest('[data-slot="scroll-area-viewport"]')!
+        viewport.scrollTop +=
+          row.getBoundingClientRect().top - viewport.getBoundingClientRect().top + pixels
+      }, offset)
+  }
+  const headingOffset = (name: string): Promise<number> =>
+    guide.getByRole('heading', { name, exact: true }).evaluate((heading) => {
+      const viewport = heading.closest('[data-slot="scroll-area-viewport"]')!
+      return Math.round(heading.getBoundingClientRect().top - viewport.getBoundingClientRect().top)
+    })
+  const checkStickyCorners = async (file: string, names: string[]): Promise<void> => {
+    const screenshot = await page.screenshot({
+      path: testInfo.outputPath(file),
+      animations: 'disabled',
+      scale: 'css'
+    })
+    const { data, info } = await sharp(screenshot)
+      .removeAlpha()
+      .raw()
+      .toBuffer({ resolveWithObject: true })
+    const y = Math.round((await scrollport.boundingBox())!.y) + 2
+    const pixel = (x: number): Buffer => {
+      const start = (y * info.width + Math.round(x)) * info.channels
+      return data.subarray(start, start + info.channels)
+    }
+    for (const name of names) {
+      const row = guideRows.filter({ has: page.getByRole('heading', { name, exact: true }) })
+      const { x, width } = (await row.boundingBox())!
+      const gutter = pixel(x - 4)
+      expect(pixel(x + 16), name).not.toEqual(gutter)
+      expect(pixel(Math.floor(x)), name).toEqual(gutter)
+      expect(pixel(Math.ceil(x + width) - 1), name).toEqual(gutter)
+    }
+  }
+  await page.setViewportSize({ width: 1640, height: 440 })
+  await scrollIntoGroup('Skills', 48)
+  expect(await headingOffset('Skills')).toBe(0)
+  expect(await headingOffset('Connectors')).toBe(0)
+  await checkStickyCorners('guide-sticky-columns.png', ['Skills', 'Connectors'])
+  await page.setViewportSize({ width: 1640, height: 400 })
+  await scrollIntoGroup('Skills', 96)
+  expect(await headingOffset('Skills')).toBe(0)
+  expect(await headingOffset('Connectors')).toBeLessThan(0)
+  await page.setViewportSize({ width: 1040, height: 400 })
+  await expect.poll(resourceLayout).toBe('stacked')
+  for (const name of rowOrder) {
+    await scrollIntoGroup(name, 20)
+    expect(await headingOffset(name)).toBe(0)
+  }
+  await scrollport.evaluate((el) => (el.scrollTop = 0))
+  await page.setViewportSize({ width: 1040, height: 520 })
+  await expect
+    .poll(() => scrollport.evaluate((el) => el.scrollHeight - el.clientHeight))
+    .toBeGreaterThan(0)
+  const introduction = guide.getByRole('button', { name: 'introduction.md', exact: true })
+  await expect(introduction).toBeVisible()
+  const introBounds = await introduction.boundingBox()
+  const top = await guideHeader.boundingBox()
+  const bottom = await guideFooter.boundingBox()
+  await scrollIntoGroup('Files', 72)
+  expect(await headingOffset('Files')).toBe(0)
+  expect(await headingOffset('Data')).toBeLessThan(0)
+  await checkStickyCorners('guide-sticky-files.png', ['Files'])
+  await page.emulateMedia({ colorScheme: 'dark' })
+  await expect(page.locator('html')).toHaveClass(/\bdark\b/)
+  await checkStickyCorners('guide-sticky-files-dark.png', ['Files'])
+  await page.emulateMedia({ colorScheme: 'light' })
+  await expect(page.locator('html')).not.toHaveClass(/\bdark\b/)
+  await scrollIntoGroup('Skills', -30)
+  expect(await headingOffset('Files')).toBeLessThan(0)
+  expect(await headingOffset('Skills')).toBeGreaterThan(0)
+  await scrollport.hover()
+  await page.mouse.wheel(0, 900)
+  await expect.poll(() => scrollport.evaluate((el) => el.scrollTop)).toBeGreaterThan(0)
+  await expect
+    .poll(() => scrollport.evaluate((el) => el.scrollHeight - el.scrollTop - el.clientHeight))
+    .toBeLessThanOrEqual(1)
+  await expect(guideFooter).toBeInViewport({ ratio: 0.99 })
+  expect(await introduction.boundingBox()).toEqual(introBounds)
+  await expect(introduction).toBeInViewport({ ratio: 0.99 })
+  expect(await guideHeader.boundingBox()).toEqual(top)
+  expect(await guideFooter.boundingBox()).toEqual(bottom)
+  const missing = guide.getByRole('button', { name: 'Unavailable specialist' })
+  await missing.click()
+  const warning = guide.getByText('Unavailable', { exact: true })
+  await expect(warning).toBeInViewport({ ratio: 1 })
+  await expect(guide.getByRole('button', { name: 'Retry' })).toBeInViewport({ ratio: 0.99 })
+  await expect(guide.getByRole('heading', { name: 'Files', exact: true })).not.toBeInViewport()
+  if (process.env.OPEN_SCIENCE_E2E_ATTACHMENT_SCREENSHOTS === '1')
+    await page.screenshot({ path: testInfo.outputPath('guide-warning.png') })
+  await guide.getByRole('button', { name: 'Dismiss error' }).click()
+  await expect(warning).toHaveCount(0)
+})
+
+test('package guide: opens the imported HTML chart, reuses moved tabs and reopens closed files', async ({
   app
 }, testInfo) => {
   const reportTitle = '研究肝囊肿生成和消散的影响因素与变化趋势'
@@ -1610,7 +1918,6 @@ test('opens the imported HTML chart and its indexed CSV in separate workspace ta
   await page.getByRole('option', { name: 'html', exact: true }).click()
   await expect(editor.getByRole('textbox', { name: 'introduction.html' })).toHaveValue(html)
   await expect(editor.locator('iframe')).toHaveCount(0)
-  await editor.screenshot({ path: testInfo.outputPath('legacy-html-source.png') })
   const png = testInfo.outputPath('figure.png')
   await sharp(
     Buffer.from(
@@ -1650,22 +1957,6 @@ test('opens the imported HTML chart and its indexed CSV in separate workspace ta
       (el) => el.scrollWidth <= el.clientWidth && el.scrollHeight <= el.clientHeight
     )
   ).toBe(true)
-  const messageButton = guide.getByRole('button', { name: 'Open conversation', exact: true })
-  const readOnly = guide.getByText('Read-only Session', { exact: true })
-  expect(await messageButton.evaluate((el) => el.getBoundingClientRect().right)).toBeLessThan(
-    await readOnly.evaluate((el) => el.getBoundingClientRect().left)
-  )
-  expect(
-    await readOnly.evaluate((el) => {
-      const header = el.closest('header')!
-      const right =
-        header.getBoundingClientRect().right - parseFloat(getComputedStyle(header).paddingRight)
-      return Math.abs(right - el.getBoundingClientRect().right)
-    })
-  ).toBeLessThan(1)
-  expect(
-    await messageButton.evaluate((el) => el.getBoundingClientRect().top)
-  ).toBeGreaterThanOrEqual(await title.evaluate((el) => el.getBoundingClientRect().bottom))
   const cardStyle = (card: Locator): Promise<Record<string, string | number>> =>
     card.evaluate((element) => {
       const { backgroundColor, borderRadius, boxShadow } = getComputedStyle(element)
@@ -1696,7 +1987,6 @@ test('opens the imported HTML chart and its indexed CSV in separate workspace ta
   const figure = frame.locator('img[alt="Seedling height trend"][role="link"]')
   await expect(figure).toHaveJSProperty('naturalWidth', 80)
   await figure.evaluate((image: HTMLImageElement) => image.click())
-  await page.screenshot({ path: testInfo.outputPath('workspace-introduction.png') })
   await expect(note).toHaveAttribute('aria-selected', 'true')
   await frame.locator('img[alt="View data"]').click()
   const imageTab = panel.getByRole('tab', { name: 'figure.png', exact: true })
@@ -1709,7 +1999,6 @@ test('opens the imported HTML chart and its indexed CSV in separate workspace ta
   await expect(table.getByText('5.6', { exact: true })).toBeVisible()
   await expect(table.getByText('3.8', { exact: true })).toBeVisible()
   await expect(imageTab).toHaveCount(0)
-  await page.screenshot({ path: testInfo.outputPath('linked-csv.png') })
   await note.click()
   // A newly shown cross-origin frame can have layout before it receives pointer events.
   await expect
@@ -1724,13 +2013,11 @@ test('opens the imported HTML chart and its indexed CSV in separate workspace ta
     'naturalWidth',
     80
   )
-  await page.screenshot({ path: testInfo.outputPath('workspace-image.png') })
   await note.click()
   await expect(note).toHaveAttribute('aria-selected', 'true')
   await expect(frame.getByRole('heading', { name: 'Seedling growth over six days' })).toBeVisible()
   await expect(frame.getByRole('button', { name: 'Millimeters' })).toBeVisible()
   await expect(guide).not.toContainText(/Center pane|Right pane/)
-  await page.screenshot({ path: testInfo.outputPath('guide-card.png') })
   const csv = { name: 'example_data.csv', exact: true }
   await guide.getByRole('button', csv).click()
   await panel.getByRole('tab', csv).dragTo(right.getByTestId('preview-tab-strip'))
@@ -1747,11 +2034,11 @@ test('opens the imported HTML chart and its indexed CSV in separate workspace ta
   await expect(moved).toHaveAttribute('aria-selected', 'true')
   await expect(note).toHaveAttribute('aria-selected', 'true')
   await expect(page.getByRole('tab', csv)).toHaveCount(1)
-  await page.screenshot({ path: testInfo.outputPath('moved-attachment.png') })
+  if (process.env.OPEN_SCIENCE_E2E_ATTACHMENT_SCREENSHOTS === '1')
+    await page.screenshot({ path: testInfo.outputPath('moved-attachment.png') })
   await guideTab.click()
   await guide.getByRole('button', { name: 'Open conversation', exact: true }).click()
   await expect(panel.getByRole('region', { name: 'Imported research history' })).toBeVisible()
-  await page.screenshot({ path: testInfo.outputPath('guide-conversation.png') })
 
   // Moving the source or the guide must not change where a target belongs.
   await right.getByRole('button', { name: 'Close preview of example_data.csv' }).click()
@@ -1781,7 +2068,6 @@ test('opens the imported HTML chart and its indexed CSV in separate workspace ta
   expect(await cardStyle(panel.getByRole('tabpanel', { name: 'Session package guide' }))).toEqual(
     introductionStyle
   )
-  await page.screenshot({ path: testInfo.outputPath('guide-moved-center.png') })
 })
 
 test('commits supplemental files and Markdown only after confirming the package selection', async ({
@@ -4062,161 +4348,6 @@ test('validates local resources and exports selected session resources flat', as
   await importing.getByRole('button', { name: 'Import', exact: true }).click()
   await importing.getByRole('button', { name: 'Open imported Session', exact: true }).click()
   const guide = page.getByRole('region', { name: 'Session package guide', exact: true })
-  const guideRows = guide.getByRole('list').first().locator(':scope > li')
-  const rowOrder = ['Files', 'Skills', 'Connectors', 'Specialists']
-  await expect(guideRows).toHaveCount(rowOrder.length)
-  const guideFooter = guide.locator('footer')
-  const guideHeader = guide.locator('header')
-  const scrollport = guide.locator('[data-slot="scroll-area-viewport"]')
-  await expect(guideFooter.getByRole('button', { name: 'Fork to continue' })).toBeVisible()
-  await expect(guideFooter.getByRole('button', { name: 'Discuss' })).toBeVisible()
-  await expect(guideFooter.getByRole('button', { name: 'Session package guide' })).toHaveCount(0)
-  const originalSize = await page.evaluate(() => ({ width: innerWidth, height: innerHeight }))
-  await page.setViewportSize({ width: 1640, height: 980 })
-  const resourceLayout = (): Promise<string> =>
-    guideRows.evaluateAll((rows) => {
-      const [skills, connectors, specialists] = rows
-        .slice(1)
-        .map((row) => row.getBoundingClientRect())
-      if (skills.left === connectors.left && skills.left === specialists.left) return 'stacked'
-      const shorter = skills.height < connectors.height ? skills : connectors
-      if (
-        skills.top !== connectors.top ||
-        Math.abs(specialists.left - shorter.left) > 1 ||
-        Math.abs(specialists.top - shorter.bottom - 12) > 1
-      )
-        return 'unsettled'
-      return shorter === skills ? 'below skills' : 'below connectors'
-    })
-  await expect.poll(resourceLayout).toBe('below connectors')
-  await page.screenshot({ path: testInfo.outputPath('guide-waterfall.png') })
-  const skillsToggle = guide.getByRole('button', { name: 'Skills', exact: true })
-  await skillsToggle.click()
-  await expect.poll(resourceLayout).toBe('below skills')
-  await page.screenshot({ path: testInfo.outputPath('guide-waterfall-folded.png') })
-  await skillsToggle.click()
-  await expect.poll(resourceLayout).toBe('below connectors')
-  const scrollIntoGroup = async (name: string, offset: number): Promise<void> => {
-    await guideRows
-      .filter({ has: page.getByRole('heading', { name, exact: true }) })
-      .evaluate((row, pixels) => {
-        const viewport = row.closest('[data-slot="scroll-area-viewport"]')!
-        viewport.scrollTop +=
-          row.getBoundingClientRect().top - viewport.getBoundingClientRect().top + pixels
-      }, offset)
-  }
-  const headingOffset = (name: string): Promise<number> =>
-    guide.getByRole('heading', { name, exact: true }).evaluate((heading) => {
-      const viewport = heading.closest('[data-slot="scroll-area-viewport"]')!
-      return Math.round(heading.getBoundingClientRect().top - viewport.getBoundingClientRect().top)
-    })
-  const checkStickyCorners = async (file: string, names: string[]): Promise<void> => {
-    const screenshot = await page.screenshot({
-      path: testInfo.outputPath(file),
-      animations: 'disabled',
-      scale: 'css'
-    })
-    const { data, info } = await sharp(screenshot)
-      .removeAlpha()
-      .raw()
-      .toBuffer({ resolveWithObject: true })
-    const y = Math.round((await scrollport.boundingBox())!.y) + 2
-    const pixel = (x: number): Buffer => {
-      const start = (y * info.width + Math.round(x)) * info.channels
-      return data.subarray(start, start + info.channels)
-    }
-    for (const name of names) {
-      const row = guideRows.filter({ has: page.getByRole('heading', { name, exact: true }) })
-      const { x, width } = (await row.boundingBox())!
-      const gutter = pixel(x - 4)
-      expect(pixel(x + 16), name).not.toEqual(gutter)
-      expect(pixel(Math.floor(x)), name).toEqual(gutter)
-      expect(pixel(Math.ceil(x + width) - 1), name).toEqual(gutter)
-    }
-  }
-  await page.setViewportSize({ width: 1640, height: 440 })
-  await scrollIntoGroup('Skills', 48)
-  expect(await headingOffset('Skills')).toBe(0)
-  expect(await headingOffset('Connectors')).toBe(0)
-  await checkStickyCorners('guide-sticky-columns.png', ['Skills', 'Connectors'])
-  await page.setViewportSize({ width: 1640, height: 400 })
-  await scrollIntoGroup('Skills', 96)
-  expect(await headingOffset('Skills')).toBe(0)
-  expect(await headingOffset('Connectors')).toBeLessThan(0)
-  await page.setViewportSize({ width: 1040, height: 400 })
-  await expect.poll(resourceLayout).toBe('stacked')
-  for (const name of rowOrder) {
-    await scrollIntoGroup(name, 20)
-    expect(await headingOffset(name)).toBe(0)
-  }
-  await scrollport.evaluate((el) => (el.scrollTop = 0))
-  await page.setViewportSize({ width: 1040, height: 520 })
-  await expect
-    .poll(() => scrollport.evaluate((el) => el.scrollHeight - el.clientHeight))
-    .toBeGreaterThan(0)
-  const introduction = guide.getByRole('button', { name: 'introduction.md', exact: true })
-  await expect(introduction).toBeVisible()
-  const introBounds = await introduction.boundingBox()
-  const top = await guideHeader.boundingBox()
-  const bottom = await guideFooter.boundingBox()
-  await page.screenshot({ path: testInfo.outputPath('guide-before-scroll.png') })
-  await scrollIntoGroup('Files', 72)
-  expect(await headingOffset('Files')).toBe(0)
-  expect(await headingOffset('Data')).toBeLessThan(0)
-  await checkStickyCorners('guide-sticky-files.png', ['Files'])
-  await page.emulateMedia({ colorScheme: 'dark' })
-  await expect(page.locator('html')).toHaveClass(/\bdark\b/)
-  await checkStickyCorners('guide-sticky-files-dark.png', ['Files'])
-  await page.emulateMedia({ colorScheme: 'light' })
-  await expect(page.locator('html')).not.toHaveClass(/\bdark\b/)
-  await scrollIntoGroup('Skills', -30)
-  expect(await headingOffset('Files')).toBeLessThan(0)
-  expect(await headingOffset('Skills')).toBeGreaterThan(0)
-  await scrollport.hover()
-  await page.mouse.wheel(0, 900)
-  await expect.poll(() => scrollport.evaluate((el) => el.scrollTop)).toBeGreaterThan(0)
-  await expect
-    .poll(() => scrollport.evaluate((el) => el.scrollHeight - el.scrollTop - el.clientHeight))
-    .toBeLessThanOrEqual(1)
-  await expect(guideFooter).toBeInViewport({ ratio: 0.99 })
-  expect(await introduction.boundingBox()).toEqual(introBounds)
-  await expect(introduction).toBeInViewport({ ratio: 0.99 })
-  expect(await guideHeader.boundingBox()).toEqual(top)
-  expect(await guideFooter.boundingBox()).toEqual(bottom)
-  await page.screenshot({ path: testInfo.outputPath('guide-scrolled.png') })
-  await scrollport.evaluate((el) => (el.scrollTop = 0))
-  await page.setViewportSize(originalSize)
-  if (process.env.OPEN_SCIENCE_E2E_ATTACHMENT_SCREENSHOTS === '1') {
-    await page.evaluate(() => window.api.locale.setPreference({ preference: 'zh-Hans' }))
-    await expect(
-      page
-        .getByRole('region', { name: '会话包导览' })
-        .getByRole('button', { name: '打开对话', exact: true })
-    ).toBeVisible()
-    await page.screenshot({ path: testInfo.outputPath('guide-resources.png') })
-    await page.evaluate(() => window.api.locale.setPreference({ preference: 'en' }))
-  }
-  for (const [i, name] of rowOrder.entries()) {
-    await expect(guideRows.nth(i).getByRole('button', { name, exact: true })).toBeAttached({
-      timeout: 5000
-    })
-  }
-  const filesGroup = guideRows.first()
-  const filesToggle = filesGroup.getByRole('button', { name: 'Files', exact: true })
-  const dataHeading = filesGroup.getByRole('heading', { name: 'Data', exact: true })
-  const plainFile = filesGroup.getByRole('button', { name: 'plain.txt', exact: true })
-  await expect(dataHeading).toBeAttached()
-  await expect(plainFile).toBeAttached()
-  await filesToggle.click()
-  await expect(filesToggle).toHaveAttribute('aria-expanded', 'false')
-  await expect(dataHeading).toBeHidden()
-  await expect(plainFile).toBeHidden()
-  await expect(guide.getByRole('heading', { name: 'Skills', exact: true })).toBeAttached()
-  await filesToggle.click()
-  await expect(plainFile).toBeVisible()
-  for (const name of ['Skills', 'Connectors', 'Specialists']) {
-    await expect(guide.getByRole('heading', { name, exact: true })).toBeAttached()
-  }
   for (const name of ['package-methods', uploadedConnectorName, 'Package UI fixture']) {
     await expect(guide.getByRole('button', { name, exact: true })).toBeAttached()
   }

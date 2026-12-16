@@ -1,6 +1,8 @@
 import {
   openPackageAttachment,
-  openPackageGuide
+  openPackageGuide,
+  packageGuideId,
+  revealPackageGuide
 } from '@/lib/package-attachments/package-attachment-actions'
 import {
   getPackageIntroduction,
@@ -77,9 +79,8 @@ import { useNavigationStore } from '@/stores/navigation-store'
 import { useProjectStore } from '@/stores/project-store'
 import { useSessionStore } from '@/stores/session-store'
 import { useSettingsStore } from '@/stores/settings-store'
-import { usePreviewWorkbenchStore } from '@/stores/preview-workbench-store'
 import { useTeamCaseStore } from '@/stores/team-cases-store'
-import { sessionTab, useWorkspaceTabs } from '@/stores/workspace-tabs-store'
+import { previewTab, sessionTab, useWorkspaceTabs } from '@/stores/workspace-tabs-store'
 import { drainWorkspaceRuntimeEventsForPersistence } from '@/lib/acp/useWorkspaceAgentRuntime'
 import { forkSession } from '@/lib/session-fork'
 import { flushSessionPersistence } from '@/lib/session-persistence/session-persistence'
@@ -114,6 +115,7 @@ const openPackageSession = (operation: PackageOperationSnapshot): boolean => {
         source &&
         layout?.conversation === source &&
         source.active === sessionTab(sessionId) &&
+        layout.preview.active === previewTab(packageGuideId(projectId, sessionId)) &&
         !layout.conversationCollapsed &&
         useNavigationStore.getState().explicitNavigationRevision === revision &&
         useSessionStore.getState().selectedSessionId === sessionId
@@ -1100,19 +1102,9 @@ export const SessionPackageOperation = ({
         imported &&
         useNavigationStore.getState().view === 'workspace' &&
         useNavigationStore.getState().activeProjectId === imported.projectId &&
-        useSessionStore.getState().selectedSessionId === imported.sessionId &&
-        usePreviewWorkbenchStore
-          .getState()
-          .items.some(
-            (item) =>
-              item.type === 'tool' &&
-              item.toolKind === 'package-guide' &&
-              item.sessionId === imported.sessionId
-          )
-      ) {
-        dismiss()
+        revealPackageGuide(imported.projectId, imported.sessionId, dismiss)
+      )
         return
-      }
       if (openPackageSession(operation)) dismiss()
     } catch (caught) {
       setError({

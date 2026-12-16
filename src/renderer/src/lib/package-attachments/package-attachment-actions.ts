@@ -18,21 +18,60 @@ import type { ResourceCenterIntent } from '@/stores/navigation-store'
 import { usePreviewWorkbenchStore } from '@/stores/preview-workbench-store'
 import { useSpecialistStore } from '@/stores/specialist-store'
 import { createPreviewFileItem } from '@/pages/workspace/preview-file-item'
+import { invalidateImportedAttachments } from './use-package-attachments'
+
+export const packageGuideId = (projectId: string, sessionId: string): string =>
+  JSON.stringify(['packageGuide', projectId, sessionId])
 
 export function openPackageGuide(
   projectId: string,
   sessionId: string,
   onPackageGuideReady?: (group?: PackageAttachmentGroup) => void
 ): void {
+  if (onPackageGuideReady) invalidateImportedAttachments(projectId)
   usePreviewWorkbenchStore.getState().upsertAndActivateItem({
     type: 'tool',
     toolKind: 'package-guide',
-    id: JSON.stringify(['packageGuide', projectId, sessionId]),
+    id: packageGuideId(projectId, sessionId),
     projectId,
     sessionId,
     title: 'Session package guide',
     onPackageGuideReady
   })
+}
+
+function activateInPlace(id: string, pane: WorkspacePane, onVisible?: () => void): void {
+  const workbench = usePreviewWorkbenchStore.getState()
+  workbench.activateItem(id, undefined, () => {
+    if (pane === 'preview' && usePreviewWorkbenchStore.getState().panelState === 'collapsed')
+      workbench.openPanel()
+    onVisible?.()
+  })
+}
+
+// A success receipt can outlive the initial navigation. Reveal the existing
+// guide without re-opening the source or replacing the reader's chosen file.
+export function revealPackageGuide(
+  projectId: string,
+  sessionId: string,
+  onVisible: () => void
+): boolean {
+  const workbench = usePreviewWorkbenchStore.getState()
+  const layout = useWorkspaceTabs.getState().projects[projectId]
+  const id = packageGuideId(projectId, sessionId)
+  const key = previewTab(id)
+  const pane = layout && tabPane(layout, key)
+  if (
+    !pane ||
+    workbench.activeProjectId !== projectId ||
+    !workbench.items.some((item) => item.id === id)
+  )
+    return false
+  const visible =
+    pane === 'preview' ? workbench.panelState === 'open' : !layout.conversationCollapsed
+  if (visible && layout[pane].active === key) onVisible()
+  else activateInPlace(id, pane, onVisible)
+  return true
 }
 
 type AttachmentFile = PackageAttachmentGroup['index']['files'][number]
@@ -53,10 +92,7 @@ export function openPackageItem(
   const layout = useWorkspaceTabs.getState().projects[projectId]
   const existing = layout && tabPane(layout, previewTab(item.id))
   if (existing && item.type === 'file' && workbench.items.some((entry) => entry.id === item.id)) {
-    workbench.activateItem(item.id, undefined, () => {
-      if (existing === 'preview' && usePreviewWorkbenchStore.getState().panelState === 'collapsed')
-        workbench.openPanel()
-    })
+    activateInPlace(item.id, existing)
     return
   }
   workbench.upsertAndActivateItem(item, undefined, existing ? undefined : defaultPane)

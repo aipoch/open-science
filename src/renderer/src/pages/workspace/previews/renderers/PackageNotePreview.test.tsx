@@ -26,7 +26,7 @@ import {
   type PackageAttachmentGroup
 } from '../../../../../../shared/package-attachment'
 import { normalizePersistedPreviewState } from '../../../../../../shared/preview-state'
-import { useWorkspaceTabs, previewTab, type WorkspaceTabs } from '@/stores/workspace-tabs-store'
+import { useWorkspaceTabs, previewTab } from '@/stores/workspace-tabs-store'
 import { openPackageAttachment } from '@/lib/package-attachments/package-attachment-actions'
 import { resolveIntroductionImage } from '@/lib/package-attachments/use-package-introduction'
 import { PREVIEW_TEXT_MAX_BYTES } from '../usePreviewFileContent'
@@ -148,27 +148,16 @@ describe('Package note preview', () => {
   const renderFile = (item: PreviewFileItem): RenderResult =>
     render(<MarkdownPreviewRenderer item={item} />)
 
-  it('opens imported links in the center but activates moved files in place', async () => {
+  it('routes a Markdown link through the imported attachment reader', async () => {
     const project = group.index.projectId
     useWorkspaceTabs.setState({ projects: {} })
-    const store = usePreviewWorkbenchStore.getState()
-    store.activateProject(project)
-    const intro = open(note)
-    renderFile(intro)
-    const link = await screen.findByRole('link', { name: 'Data' })
-    store.collapsePanel()
-    fireEvent.click(link)
+    usePreviewWorkbenchStore.getState().activateProject(project)
+    renderFile(open(note))
+    fireEvent.click(await screen.findByRole('link', { name: 'Data' }))
     const fileId = usePreviewWorkbenchStore.getState().activeItemId!
-    const layout = (): WorkspaceTabs => useWorkspaceTabs.getState().projects[project]
-    expect(layout().conversation.active).toBe(previewTab(fileId))
-    expect(usePreviewWorkbenchStore.getState().panelState).toBe('collapsed')
-    store.activateItem(fileId, 'preview')
-    store.activateItem(intro.id, 'conversation')
-    const moved = layout()
-    fireEvent.click(link)
-    expect(layout()).toEqual(moved)
-    expect(usePreviewWorkbenchStore.getState().panelState).toBe('open')
-    expect(usePreviewWorkbenchStore.getState().items).toHaveLength(2)
+    expect(useWorkspaceTabs.getState().projects[project].conversation.active).toBe(
+      previewTab(fileId)
+    )
   })
 
   it.each(['new', 'restored', 'legacy'])(

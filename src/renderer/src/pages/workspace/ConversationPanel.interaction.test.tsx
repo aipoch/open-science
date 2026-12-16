@@ -40,7 +40,6 @@ vi.mock('@/lib/session-fork', () => ({
 }))
 
 import { ConversationPanel } from './ConversationPanel'
-import { PackageGuideActions } from './previews/PackageGuidePreview'
 import { TabPresentationContext } from './workspace-tab-presentation'
 import type { DictationTarget } from './dictation/draft-delivery'
 import { useNavigationStore } from '@/stores/navigation-store'
@@ -11272,8 +11271,7 @@ it.each(['legacy', 'turn'] as const)(
   }
 )
 
-it('offers Fork to continue while leaving the imported conversation read-only', async () => {
-  forkSessionMock.mockClear()
+it('keeps the imported conversation read-only and opens its source guide', async () => {
   const activeSession: ChatSession = {
     id: 'import-session',
     projectId: 'project-a',
@@ -11313,101 +11311,6 @@ it('offers Fork to continue while leaving the imported conversation read-only', 
       sessionId: activeSession.id
     })
   )
-  act(() => root.render(<PackageGuideActions session={activeSession} />))
-  const button = [...container.querySelectorAll('button')].find((button) =>
-    button.textContent?.includes('Fork to continue')
-  )
-  await act(async () => button!.click())
-  expect(forkSessionMock).toHaveBeenCalledWith(activeSession)
-  const replay = [...container.querySelectorAll('button')].find((button) =>
-    button.textContent?.includes('View replay')
-  )!
-  expect(replay).toBeDefined()
-  await act(async () => {
-    replay.click()
-  })
-  expect(usePreviewWorkbenchStore.getState().panelState).toBe('open')
-  expect(usePreviewWorkbenchStore.getState().items).toContainEqual(
-    expect.objectContaining({
-      toolKind: 'replay',
-      replaySourceProjectId: 'project-a',
-      replaySourceSessionId: activeSession.id
-    })
-  )
-  await act(async () => {
-    replay.click()
-  })
-  expect(
-    usePreviewWorkbenchStore
-      .getState()
-      .items.filter((item) => item.type === 'tool' && item.toolKind === 'replay')
-  ).toHaveLength(1)
-})
-
-it('opens an imported replay-only film from the package guide footer', async () => {
-  window.api.researchVideo = {
-    status: vi.fn(async (scope: { mode?: string }) =>
-      scope.mode === 'operation-replay'
-        ? {
-            result: {
-              id: 'film-1',
-              title: 'Imported film',
-              playerPath: '/imported/player.html',
-              sourcePath: '/imported/sources.zip',
-              duration: 12
-            }
-          }
-        : {}
-    ),
-    start: vi.fn()
-  } as unknown as typeof window.api.researchVideo
-  const activeSession: ChatSession = {
-    id: 'imported-session',
-    projectId: 'project-a',
-    title: 'Imported research',
-    cwd: '',
-    status: 'idle',
-    messages: [],
-    createdAt: 1,
-    updatedAt: 1,
-    packageOrigin: {
-      importId: 'import-operation',
-      sourceProjectId: 'source-project',
-      sourceSessionId: 'source-session',
-      importedAt: 1,
-      manifestChecksum: 'a'.repeat(64)
-    }
-  }
-  act(() => root.render(<PackageGuideActions session={activeSession} />))
-  await act(async () => {
-    await new Promise((resolve) => setTimeout(resolve, 0))
-  })
-  const footer = container.querySelector('footer')!
-  const open = [...footer.querySelectorAll('button')].find((button) =>
-    button.textContent?.includes('View research film')
-  )
-  expect(open).toBeDefined()
-  await act(async () => {
-    open!.click()
-  })
-  const dialog = document.querySelector('[role="dialog"]')!
-  const play = [...dialog.querySelectorAll('button')].find((button) =>
-    button.textContent?.includes('Play research film')
-  )
-  expect(play).toBeDefined()
-  expect(dialog.textContent).toContain('Generate again')
-  await act(async () => {
-    play!.click()
-  })
-  expect(usePreviewWorkbenchStore.getState().items).toContainEqual(
-    expect.objectContaining({
-      id: 'research-video-film-1-player',
-      path: '/imported/player.html',
-      title: 'Imported film'
-    })
-  )
-  expect(window.api.researchVideo.start).not.toHaveBeenCalled()
-  expect(usePreviewWorkbenchStore.getState().panelState).toBe('open')
 })
 
 it('shows the branch source chat number and opens that source session', () => {

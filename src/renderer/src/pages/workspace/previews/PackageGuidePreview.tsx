@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react'
+import { memo, useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
 import {
   BookOpen,
   GitBranch,
@@ -29,14 +29,10 @@ import { usePackageAttachments } from '@/lib/package-attachments/use-package-att
 import { useNavigationStore } from '@/stores/navigation-store'
 import {
   createProjectMarketplacePreviewItem,
+  PROJECT_MARKETPLACE_PREVIEW_ID,
   usePreviewWorkbenchStore
 } from '@/stores/preview-workbench-store'
-import {
-  previewTab,
-  tabPane,
-  useWorkspaceTabs,
-  type WorkspaceTabs
-} from '@/stores/workspace-tabs-store'
+import { previewTab, tabPane, useWorkspaceTabs } from '@/stores/workspace-tabs-store'
 import {
   getPackageIntroduction,
   packageResourceKey,
@@ -53,7 +49,7 @@ type AttachmentFile = PackageAttachmentGroup['index']['files'][number]
 const rowClass =
   'flex w-full min-w-0 min-h-9 cursor-pointer items-center gap-2 rounded-lg px-2.5 py-1.5 text-start text-xs @md/attachments:text-[13px] hover:bg-foreground/5 focus-visible:keyboard-focus focus-visible:-outline-offset-2 [@media(pointer:coarse)]:min-h-11'
 
-export function PackageGuidePreview({
+export const PackageGuidePreview = memo(function PackageGuidePreview({
   projectId,
   sessionId,
   isActive,
@@ -67,63 +63,91 @@ export function PackageGuidePreview({
   isActive: boolean
 }): React.JSX.Element {
   const { t } = useTranslation()
-  const { groups, pending, error, refresh } = usePackageAttachments(projectId)
+  const { groups, pending, awaitingImport, error, refresh } = usePackageAttachments(
+    projectId,
+    isActive
+  )
   const group = groups.find(
     (g) => g.readOnly && g.index.sessionId === sessionId && g.index.projectId === projectId
   )
   const title = source?.title || group?.title || t('Session package guide')
-  // Another tab may have subscribed before this import was committed. Wait for
-  // a fresh index in that case instead of treating the cached miss as an empty package.
-  const [refreshing, setRefreshing] = useState(!pending && !group && Boolean(onReady))
-  const stale = useRef(refreshing ? groups : undefined)
+  const loading = pending || awaitingImport
   useEffect(() => {
-    if (!refreshing) return
-    if (stale.current === groups && !error) refresh()
-    else {
-      stale.current = undefined
-      setRefreshing(false)
-    }
-  }, [refreshing, groups, error, refresh])
-  // A late result after a tab change or a retry must not take the reader away.
-  useEffect(() => {
-    if (!isActive || error) onReady?.()
-    else if (!pending && !refreshing) onReady?.(group)
-  }, [group, isActive, onReady, pending, refreshing, error])
-  const layout = useWorkspaceTabs((s) => s.projects[projectId])
-  const rightOpen = usePreviewWorkbenchStore((s) => s.panelState === 'open')
+    if (!isActive) onReady?.()
+    else if (!loading && !error) onReady?.(group)
+  }, [group, isActive, onReady, loading, error])
+
+  const center = useWorkspaceTabs((s) => {
+    const layout = isActive && s.projects[projectId]
+    return layout && !layout.conversationCollapsed && layout.conversation.active
+  })
+  const rightOpen = usePreviewWorkbenchStore((s) => isActive && s.panelState === 'open')
+  const right = useWorkspaceTabs((s) => rightOpen && s.projects[projectId]?.preview.active)
+  const reading = (file: AttachmentFile): boolean => {
+    if (!group) return false
+    const key = previewTab(packagePreviewId(group.index, file))
+    return key === center || key === right
+  }
+  const warning = useRef<HTMLDivElement>(null)
   const [unavailable, setUnavailable] = useState<string>()
+  useLayoutEffect(() => {
+    if (isActive && unavailable) warning.current?.scrollIntoView?.({ block: 'nearest' })
+  }, [isActive, unavailable])
   const request = useRef(0)
-  useEffect(
+  useLayoutEffect(
     () => () => {
       request.current++
     },
     [isActive, projectId, sessionId]
   )
-  const beginRequest = (): number => {
+  const beginRequest = useCallback((): number => {
     setUnavailable(undefined)
     return ++request.current
-  }
+  }, [])
   const openReference = async (resource: PackageResource): Promise<void> => {
     const id = beginRequest()
+    const navigation = useNavigationStore.getState()
+    const layout = useWorkspaceTabs.getState().projects[projectId]
+    const key = previewTab(PROJECT_MARKETPLACE_PREVIEW_ID)
+    const existing = layout && tabPane(layout, key)
+    const target = existing ?? 'conversation'
+    const panel = usePreviewWorkbenchStore.getState().panelState
     const intent = await resolvePackageResourceIntent(resource)
-    if (id !== request.current) return
+    const current = useNavigationStore.getState()
+    const next = useWorkspaceTabs.getState().projects[projectId]
+    // The guide can stay visible while the reader changes the destination pane.
+    if (
+      id !== request.current ||
+      current.explicitNavigationRevision !== navigation.explicitNavigationRevision ||
+      current.activeProjectId !== navigation.activeProjectId ||
+      current.view !== navigation.view ||
+      (next && tabPane(next, key)) !== existing ||
+      next?.[target] !== layout?.[target] ||
+      (target === 'preview'
+        ? usePreviewWorkbenchStore.getState().panelState !== panel
+        : next?.conversationCollapsed !== layout?.conversationCollapsed)
+    )
+      return
     if (!intent) {
-      setUnavailable(resource.name)
+      setUnavailable(packageResourceKey(resource))
       return
     }
     openPackageItem(projectId, createProjectMarketplacePreviewItem(intent), 'conversation')
   }
 
   const introduction = getPackageIntroduction(group?.index)
-  const openFile = (file: AttachmentFile): void => {
-    if (!group) return
-    beginRequest()
-    openPackageAttachment(group, file, 'conversation')
-  }
-  const placement = { layout, rightOpen }
+  const openFile = useCallback(
+    (file: AttachmentFile): void => {
+      if (!group) return
+      beginRequest()
+      openPackageAttachment(group, file, 'conversation')
+    },
+    [group, beginRequest]
+  )
 
   return (
     <section
+      data-session-id={sessionId}
       aria-label={t('Session package guide')}
       className="@container/attachments flex h-full min-h-0 flex-col text-text-000"
     >
@@ -155,10 +179,9 @@ export function PackageGuidePreview({
       </header>
       {group && introduction && (
         <GuideFileRow
-          group={group}
           file={introduction}
           introduction
-          placement={placement}
+          current={reading(introduction)}
           onOpen={openFile}
         />
       )}
@@ -172,19 +195,9 @@ export function PackageGuidePreview({
               actions={{ primary: { label: t('Retry'), onClick: refresh } }}
             />
           )}
-          {unavailable && (
-            <Alert
-              variant="inline"
-              level="warning"
-              title={t('Unavailable')}
-              description={unavailable}
-              dismissLabel={t('Dismiss error')}
-              onDismiss={() => setUnavailable(undefined)}
-            />
-          )}
           {!group && !error && (
             <p className="rounded-xl bg-bg-200 px-3 py-10 text-center text-sm text-muted-foreground">
-              {pending || refreshing ? t('Loading…') : t('No attachments to display')}
+              {loading ? t('Loading…') : t('No attachments to display')}
             </p>
           )}
           {group && (
@@ -194,9 +207,8 @@ export function PackageGuidePreview({
                 renderFile: (file) => (
                   <GuideFileRow
                     key={file.id}
-                    group={group}
                     file={file}
-                    placement={placement}
+                    current={reading(file)}
                     onOpen={openFile}
                   />
                 ),
@@ -213,6 +225,24 @@ export function PackageGuidePreview({
                       <span className="min-w-0 flex-1 truncate">{resource.name}</span>
                       <span className="text-xs text-muted-foreground">{t('Reference only')}</span>
                     </button>
+                    {unavailable === packageResourceKey(resource) && (
+                      <div ref={warning} className="scroll-mb-3">
+                        <Alert
+                          variant="inline"
+                          level="warning"
+                          title={t('Unavailable')}
+                          description={resource.name}
+                          dismissLabel={t('Dismiss error')}
+                          onDismiss={() => setUnavailable(undefined)}
+                          actions={{
+                            primary: {
+                              label: t('Retry'),
+                              onClick: () => void openReference(resource)
+                            }
+                          }}
+                        />
+                      </div>
+                    )}
                   </li>
                 )
               }}
@@ -220,13 +250,21 @@ export function PackageGuidePreview({
           )}
         </div>
       </ScrollArea>
-      {source?.packageOrigin && <PackageGuideActions session={source} />}
+      {source?.packageOrigin && (
+        <PackageGuideActions key={sessionId} session={source} isActive={isActive} />
+      )}
     </section>
   )
-}
+})
 
 // Actions always belong to this guide's import, even when another Session is selected.
-export function PackageGuideActions({ session }: { session: ChatSession }): React.JSX.Element {
+function PackageGuideActions({
+  session,
+  isActive
+}: {
+  session: ChatSession
+  isActive: boolean
+}): React.JSX.Element {
   const { t } = useTranslation()
   const operation = usePackageOperationStore((state) => state.operation)
   const { projectId, id: sessionId, conversationGraph } = session
@@ -246,7 +284,7 @@ export function PackageGuideActions({ session }: { session: ChatSession }): Reac
         </p>
       ) : (
         <div className="grid grid-cols-2 gap-1.5 rounded-xl bg-bg-200 p-1.5 @min-[560px]/attachments:flex @min-[560px]/attachments:items-center [&_button]:h-auto [&_button]:min-h-9 [&_button]:min-w-0 [&_button]:rounded-lg [&_button]:border-0 [&_button]:px-2 [&_button]:text-xs [&_button]:whitespace-normal [&_button]:shadow-none [&_button]:[overflow-wrap:anywhere] [&_button[data-variant=outline]]:bg-transparent [&_button[data-variant=outline]:hover]:bg-foreground/5">
-          <SessionDiscussionButton projectId={projectId} sessionId={sessionId} />
+          {isActive && <SessionDiscussionButton projectId={projectId} sessionId={sessionId} />}
           <Button
             variant="outline"
             size="sm"
@@ -260,6 +298,7 @@ export function PackageGuideActions({ session }: { session: ChatSession }): Reac
             {t('View replay')}
           </Button>
           <ResearchVideoButton
+            pollWhenIdle={isActive}
             preferSavedFilm
             projectId={projectId}
             sessionId={sessionId}
@@ -281,28 +320,19 @@ export function PackageGuideActions({ session }: { session: ChatSession }): Reac
   )
 }
 
-function GuideFileRow({
-  group,
+const GuideFileRow = memo(function GuideFileRow({
   file,
   introduction,
   onOpen,
-  placement
+  current
 }: {
-  placement: { layout?: WorkspaceTabs; rightOpen: boolean }
-  group: PackageAttachmentGroup
+  current: boolean
   file: AttachmentFile
   introduction?: boolean
   onOpen: (file: AttachmentFile) => void
 }): React.JSX.Element {
   const { t } = useTranslation()
-  const { layout, rightOpen } = placement
   const name = introduction ? file.name : (file.resource?.name ?? file.originalName)
-  const key = previewTab(packagePreviewId(group.index, file))
-  const pane = layout && tabPane(layout, key)
-  const current =
-    pane &&
-    layout[pane].active === key &&
-    (pane === 'conversation' ? !layout.conversationCollapsed : rightOpen)
   const size = formatPackageBytes(file.size)
   const Row = introduction ? 'div' : 'li'
   return (
@@ -374,4 +404,4 @@ function GuideFileRow({
       </button>
     </Row>
   )
-}
+})

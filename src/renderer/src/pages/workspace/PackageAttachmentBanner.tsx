@@ -1,5 +1,5 @@
 import { PackageAttachmentResizeHandle } from '@/components/PackageAttachmentResizeHandle'
-import { useId, useLayoutEffect, useRef, useState } from 'react'
+import { useMemo, useId, useLayoutEffect, useRef, useState } from 'react'
 import { ChevronDown, Files, Folder, Link2, Paperclip, Plug, ScrollText, Users } from 'lucide-react'
 import { useTranslation } from 'react-i18next'
 
@@ -208,21 +208,31 @@ export function PackageAttachmentContents({
     }
 )): React.JSX.Element {
   const { t } = useTranslation()
-  const files = index.files.filter((file) => !file.resource)
-  const note = getPackageIntroduction(index)
-  const resourceFiles = index.files.filter((file) => file.resource)
-  const references = index.resourceReferences ?? []
-
-  const uncategorized = files.filter((file) => file !== note && file.categoryId === null)
-  const resourceGroups = [
-    { kind: 'skill', name: t('Skills'), icon: ScrollText },
-    { kind: 'connector', name: t('Connectors'), icon: Plug },
-    { kind: 'specialist', name: t('Specialists'), icon: Users }
-  ]
+  const { note, files, folders, byCategory, resources, references } = useMemo(() => {
+    const note = getPackageIntroduction(index)
+    const resources = Map.groupBy(index.files, (file) => file.resource?.kind)
+    const files = (resources.get(undefined) ?? []).filter((file) => file !== note)
+    return {
+      note,
+      files,
+      resources,
+      byCategory: Map.groupBy(files, (file) => file.categoryId),
+      folders: Map.groupBy(index.categories ?? [], (folder) => folder.parentId),
+      references: Map.groupBy(index.resourceReferences ?? [], (resource) => resource.kind)
+    }
+  }, [index])
+  const uncategorized = byCategory.get(null) ?? []
+  const resourceGroups = (
+    [
+      { kind: 'skill', name: t('Skills'), icon: ScrollText },
+      { kind: 'connector', name: t('Connectors'), icon: Plug },
+      { kind: 'specialist', name: t('Specialists'), icon: Users }
+    ] as const
+  )
     .map((group) => ({
       ...group,
-      packaged: resourceFiles.filter((file) => file.resource?.kind === group.kind),
-      linked: references.filter((resource) => resource.kind === group.kind)
+      packaged: resources.get(group.kind) ?? [],
+      linked: references.get(group.kind) ?? []
     }))
     .filter(({ packaged, linked }) => packaged.length || linked.length)
 
@@ -246,10 +256,9 @@ export function PackageAttachmentContents({
       />
     )
   const renderDirectories = (parentId?: string): React.JSX.Element[] =>
-    (index.categories ?? []).flatMap((category) => {
-      if (category.parentId !== parentId) return []
+    (folders.get(parentId) ?? []).flatMap((category) => {
       const children = renderDirectories(category.id)
-      const categoryFiles = files.filter((file) => file !== note && file.categoryId === category.id)
+      const categoryFiles = byCategory.get(category.id) ?? []
       if (!children.length && !categoryFiles.length) return []
       return [
         <AttachmentGroup
@@ -276,14 +285,14 @@ export function PackageAttachmentContents({
       className={guide ? 'flow-root space-y-2.5 @min-[500px]/attachments:space-y-3' : 'space-y-2'}
     >
       {inline && note && renderFile(note)}
-      {files.some((file) => file !== note) && (
+      {files.length > 0 && (
         <AttachmentGroup
           name={t('Files')}
           icon={
             <Files className={cn('size-4 shrink-0', guide && 'text-primary')} aria-hidden="true" />
           }
           layout="files"
-          count={guide ? files.length - Number(Boolean(note)) : undefined}
+          count={guide ? files.length : undefined}
           onToggle={inline?.syncClippedHeight}
         >
           {renderDirectories()}
