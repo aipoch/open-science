@@ -86,6 +86,7 @@ describe('ACP Task Agent port', () => {
         taskInput: true as const
       }))
       const versionId = upload.versionId!
+      const figureVersionId = figure.versionId!
       const managedFileVersions = new ManagedFileVersionService({ storageRoot: root, getClient })
       const identity = { source: 'upload', projectId, fileId: upload.id } as const
       const update = await managedFileVersions.saveTextEdit({
@@ -99,8 +100,8 @@ describe('ACP Task Agent port', () => {
       const imageUpdate = await managedFileVersions.saveBinaryEdit({
         ...identity,
         fileId: figure.id,
-        basedOnVersionId: figure.versionId!,
-        expectedHeadVersionId: figure.versionId!,
+        basedOnVersionId: figureVersionId,
+        expectedHeadVersionId: figureVersionId,
         operationId: 'edit-image-for-historical-input',
         content: newImage,
         actor: 'user',
@@ -120,7 +121,8 @@ describe('ACP Task Agent port', () => {
       const preparedForProvider = vi.fn()
       const preparePrompt = (
         request: AcpPromptRequest,
-        requestProjectId = projectId
+        requestProjectId = projectId,
+        taskImageReferencesOnly = false
       ): Promise<PreparedAcpPromptContent> =>
         owner.prepare({
           appSessionId: request.sessionId,
@@ -131,7 +133,8 @@ describe('ACP Task Agent port', () => {
           currentUploads: request.attachments ?? [],
           references: request.referencedArtifacts ?? [],
           codexSkillInputs: [],
-          skillImportEnabled: false
+          skillImportEnabled: false,
+          taskImageReferencesOnly
         })
       const sendPrompt = vi.fn(async (request: AcpPromptRequest, requestProjectId = projectId) => {
         const prepared = await preparePrompt(request, requestProjectId)
@@ -191,6 +194,23 @@ describe('ACP Task Agent port', () => {
         uploadInputs: { projectId, uploads: uploadInputs }
       })
       expect(sendPrompt).toHaveBeenCalledOnce()
+
+      const textOnly = await preparePrompt(sendPrompt.mock.calls[0][0], projectId, true)
+      try {
+        expect(textOnly.content).toContainEqual({
+          type: 'text',
+          text: expect.stringContaining(figureVersionId)
+        })
+        expect(textOnly.content).not.toContainEqual(expect.objectContaining({ type: 'image' }))
+        expect(textOnly.content).not.toContainEqual(
+          expect.objectContaining({ type: 'resource_link', mimeType: 'image/png' })
+        )
+        expect(textOnly.turnInputs?.references).toContainEqual(
+          expect.objectContaining({ sourceFileId: figure.id, versionId: figureVersionId })
+        )
+      } finally {
+        textOnly.close()
+      }
 
       const openSessions = (): SessionRepository =>
         new SessionRepository(root, {}, new SessionProjectionRepository(getClient))
@@ -346,44 +366,60 @@ describe('ACP Task Agent port', () => {
         updatedAt: 4
       })
       const persisted = await reopened.loadSession(projectId, sessionId)
-      const startContinuation = vi.fn(async (request: AcpPromptRequest) => {
-        expect(request.text).toBe(followUpText)
-        expect(request.historyAttachments?.map((input) => input.versionId)).toEqual(
-          uploadInputs.map((input) => input.versionId)
-        )
-        const prepared = await preparePrompt(request)
-        try {
-          const blocks = typeof prepared.content === 'string' ? [] : prepared.content
-          expect(blocks.map((block) => block.type)).toEqual(['text', 'image'])
-          expect(prepared.historyImageCount).toBe(1)
-          expect(prepared.turnInputs?.uploads.map((input) => input.versionId)).toEqual([
-            figure.versionId
-          ])
-        } finally {
-          prepared.close()
-        }
-      })
-      await continueInterruptedTurn(
-        {
-          runtime: {
-            getState: () => ({ promptInFlightSessionIds: [] }) as unknown as AcpRuntimeState,
-            getLatestUserPrompt: () => undefined,
-            startContinuation
-          },
-          loadSession: (projectId, sessionId) => reopened.loadSession(projectId, sessionId)
-        },
-        {
-          projectId,
-          sessionId,
-          promptMessageId: followUpId,
-          contextReset: {
-            runtimeSegmentId: persisted!.conversationGraph!.runtimeSegments.at(-1)!.id,
-            historyReplayTarget: 'claude-code',
-            supportsImageInput: true
+      for (const supportsImageInput of [true, false]) {
+        const startContinuation = vi.fn(async (request: AcpPromptRequest) => {
+          expect(request.text).toBe(followUpText)
+          expect(request.historyAttachments?.map((input) => input.versionId)).toEqual(
+            uploadInputs.map((input) => input.versionId)
+          )
+          const prepared = await preparePrompt(request, projectId, !supportsImageInput)
+          try {
+            const blocks = typeof prepared.content === 'string' ? [] : prepared.content
+            expect(blocks.map((block) => block.type)).toEqual([
+              'text',
+              supportsImageInput ? 'image' : 'text'
+            ])
+            if (!supportsImageInput) {
+              expect(blocks[1]).toMatchObject({ text: expect.stringContaining(figureVersionId) })
+            }
+            expect(prepared.historyImageCount).toBe(supportsImageInput ? 1 : 0)
+            expect(prepared.turnInputs?.uploads.map((input) => input.versionId)).toEqual([
+              figureVersionId
+            ])
+            const [staged] = await inputRegistry.registerTurn({
+              projectId,
+              appSessionId: sessionId,
+              promptMessageId: followUpId,
+              ...prepared.turnInputs!
+            })
+            const notebookRoot = getNotebookDataRoot(root, projectId, sessionId)
+            expect(await readFile(join(notebookRoot, staged.notebookPath))).toEqual(oldImage)
+          } finally {
+            prepared.close()
           }
-        }
-      )
-      expect(startContinuation).toHaveBeenCalledOnce()
+        })
+        await continueInterruptedTurn(
+          {
+            runtime: {
+              getState: () => ({ promptInFlightSessionIds: [] }) as unknown as AcpRuntimeState,
+              getLatestUserPrompt: () => undefined,
+              startContinuation
+            },
+            loadSession: (projectId, sessionId) => reopened.loadSession(projectId, sessionId)
+          },
+          {
+            projectId,
+            sessionId,
+            promptMessageId: followUpId,
+            contextReset: {
+              runtimeSegmentId: persisted!.conversationGraph!.runtimeSegments.at(-1)!.id,
+              historyReplayTarget: 'claude-code',
+              supportsImageInput
+            }
+          }
+        )
+        expect(startContinuation).toHaveBeenCalledOnce()
+      }
     } finally {
       await db.$disconnect()
       await rm(root, { recursive: true, force: true })

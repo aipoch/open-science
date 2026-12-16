@@ -15119,6 +15119,15 @@ describe('sendWorkspaceMessage replay image filtering', () => {
                 ...createMessage('user-1', 'user', 'first prompt', baseTime),
                 uploads: [
                   createAttachment({ id: 'photo', name: 'photo.png', mimeType: 'image/png' }),
+                  createAttachment({
+                    id: 'task-photo',
+                    versionId: 'task-photo-v1',
+                    versionNumber: 1,
+                    sessionId: 'source-session',
+                    name: 'task-photo.png',
+                    mimeType: 'image/png',
+                    taskInput: true
+                  }),
                   createAttachment({ id: 'notes', name: 'notes.txt', mimeType: 'text/plain' })
                 ]
               },
@@ -15153,6 +15162,7 @@ describe('sendWorkspaceMessage replay image filtering', () => {
       expect(runtime.sendPrompt.mock.calls[0]?.[5]).toContain('first prompt')
       expect(runtime.sendPrompt.mock.calls[0]?.[6]).toEqual([
         ...(keepsImages ? [expect.objectContaining({ id: 'photo', name: 'photo.png' })] : []),
+        expect.objectContaining({ id: 'task-photo', versionId: 'task-photo-v1', taskInput: true }),
         expect.objectContaining({ id: 'notes', name: 'notes.txt' })
       ])
       expect(runtime.sendPrompt.mock.calls[0]?.[7]).toBeUndefined()

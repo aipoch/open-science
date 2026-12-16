@@ -1479,6 +1479,52 @@ describe('AcpPromptPreparationOwner', () => {
     }
   )
 
+  it.each([
+    { source: 'current Task', hasRelay: false, referencesOnly: true },
+    { source: 'earlier Task', hasRelay: false, referencesOnly: true },
+    { source: 'current Task', hasRelay: true, referencesOnly: false }
+  ] as const)(
+    'prepares text-only input from a $source with Vision relay $hasRelay',
+    async ({ source, hasRelay, referencesOnly }) => {
+      const upload = {
+        id: 'figure',
+        versionId: 'figure-v1',
+        sessionId: 'source-session',
+        name: 'figure.png',
+        originalName: 'figure.png',
+        mimeType: 'image/png',
+        path: '',
+        size: 10,
+        taskInput: true as const
+      }
+      const relay = { prepare: vi.fn(async () => 'relayed evidence') }
+      const fixture = setup(hasRelay ? relay : undefined)
+      const handle = await fixture.prepare({
+        request: request(
+          source === 'earlier Task'
+            ? { historyAttachments: [upload] }
+            : { referencedArtifacts: [taskUploadReference('project-1', upload)] }
+        ),
+        backend: {
+          framework: claudeCodeFramework,
+          session: { modelRequired: false },
+          prompt: { systemPromptAppends: [] },
+          context: { supportsImageInput: false },
+          adapter: { nativeMcpEnabled: true, bridgeMcpAliasesEnabled: false }
+        },
+        tooling: { artifacts: true, notebook: true, images: false }
+      })
+
+      expect(handle.status).toBe('ready')
+      expect(Boolean(fixture.promptContent.prepare.mock.calls[0][0].taskImageReferencesOnly)).toBe(
+        referencesOnly
+      )
+      expect(fixture.promptContent.prepare.mock.calls[0][0].imageReferencesOnly).toBeUndefined()
+      expect(relay.prepare).toHaveBeenCalledTimes(hasRelay ? 1 : 0)
+      handle.close()
+    }
+  )
+
   it('relays prepared image content only for a text-only active backend', async () => {
     const imageInputCompatibility = {
       prepare: vi.fn(async () => 'validated visual evidence')

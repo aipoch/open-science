@@ -60,7 +60,11 @@ import {
   MAX_EMBEDDED_TEXT_UPLOAD_BYTES,
   mimeEssence
 } from './attachment-content'
-import type { FileReferenceResolver, TrustedFileReferenceLease } from './file-reference-resolver'
+import {
+  exactUploadVersion,
+  type FileReferenceResolver,
+  type TrustedFileReferenceLease
+} from './file-reference-resolver'
 import { TurnResourceSnapshotStore } from './turn-resource-snapshot-store'
 import type { VisionEvidenceSource } from './vision-evidence-repository'
 
@@ -96,6 +100,7 @@ type PrepareAcpPromptContentInput = {
   skillImportEnabled: boolean
   imageCompatibilityRelay?: boolean
   imageReferencesOnly?: boolean
+  taskImageReferencesOnly?: boolean
   uploadReferencesOnly?: boolean
   nativeCurrentUploadImages?: boolean
   reserveNativeUploadImageBudget?: AbortSignal
@@ -188,6 +193,21 @@ const sanitizePdfReadingPosition = (value: unknown): PdfReadingPosition | undefi
 const isImageBlock = (block: ContentBlock): boolean =>
   block.type === 'image' ||
   (block.type === 'resource_link' && block.mimeType?.startsWith('image/') === true)
+
+const taskImageReferenceBlock = (
+  name: string,
+  sourceFileId: string,
+  versionId: string
+): ContentBlock => ({
+  type: 'text',
+  text: [
+    'A Task selected this exact image Version. This prompt includes its file identity. Use its registered Notebook input if available.',
+    JSON.stringify({
+      name,
+      source: { sourceKind: 'upload-version', sourceFileId, inputFileVersionId: versionId }
+    })
+  ].join('\n')
+})
 
 const isUnavailableHistoricalTaskUpload = (error: unknown): boolean =>
   (error instanceof ManagedFileVersionError &&
@@ -766,6 +786,26 @@ class AcpPromptContentOwner {
           createdAt: lease.version.createdAt.toISOString()
         }
         if (
+          input.taskImageReferencesOnly &&
+          attachment.taskInput &&
+          imageAttachmentMimeType(
+            exactAttachment.originalName,
+            exactAttachment.mimeType ?? attachment.mimeType
+          )
+        ) {
+          await lease.close()
+          return {
+            attachment: exactAttachment,
+            blocks: [
+              taskImageReferenceBlock(
+                exactAttachment.originalName,
+                lease.logicalFile.id,
+                lease.version.id
+              )
+            ]
+          }
+        }
+        if (
           nativeImage &&
           !imageAttachmentMimeType(
             exactAttachment.originalName || exactAttachment.name,
@@ -902,13 +942,17 @@ class AcpPromptContentOwner {
     )
 
     const { sourceFileId, versionId, sourceSessionId, name, mimeType } = resolvedReference
+    const taskImageReference =
+      input.taskImageReferencesOnly &&
+      reference.source === 'upload' &&
+      exactUploadVersion in reference
     if (
-      input.imageReferencesOnly &&
+      (taskImageReference ||
+        (input.imageReferencesOnly && sourceSessionId === input.appSessionId)) &&
       (reference.source === 'artifact' || reference.source === 'upload') &&
       reference.versionId === versionId &&
       versionId &&
       sourceFileId &&
-      sourceSessionId === input.appSessionId &&
       resolvedReference.trustedLease &&
       imageAttachmentMimeType(name, mimeType)
     ) {
@@ -919,16 +963,18 @@ class AcpPromptContentOwner {
       }
       await resolvedReference.trustedLease.close()
       return {
-        blocks: [
-          {
-            type: 'text',
-            text: [
-              'The user referenced this exact image Version. Only its identity is available to you.',
-              'For a requested edit, pass source to the edit_image MCP tool if available. For visual inspection, explain that you cannot see this image.',
-              JSON.stringify({ name, source })
-            ].join('\n')
-          }
-        ],
+        blocks: taskImageReference
+          ? [taskImageReferenceBlock(name, sourceFileId, versionId)]
+          : [
+              {
+                type: 'text',
+                text: [
+                  'The user referenced this exact image Version. Only its identity is available to you.',
+                  'For a requested edit, pass source to the edit_image MCP tool if available. For visual inspection, explain that you cannot see this image.',
+                  JSON.stringify({ name, source })
+                ].join('\n')
+              }
+            ],
         reference: {
           ...reference,
           name,

@@ -656,15 +656,19 @@ class AcpPromptPreparationOwner {
           })
         }
       }
-      const imageReferencesOnly =
+      const hasImageReference =
         input.tooling.images === true &&
-        input.backend.context.supportsImageInput === false &&
         references.some(
           (reference) =>
             (reference.source === 'artifact' || reference.source === 'upload') &&
             Boolean(reference.versionId) &&
             Boolean(imageAttachmentMimeType(reference.name, reference.mimeType))
-        ) &&
+        )
+      const hasTaskUploads =
+        taskUploadKeys.size > 0 || historyUploads.some((upload) => upload.taskInput)
+      const textOnlyWithoutVision =
+        input.backend.context.supportsImageInput === false &&
+        (hasImageReference || hasTaskUploads) &&
         !(await this.options.imageInputCompatibility?.isAvailable())
       if (input.signal.aborted || !input.isCurrent()) return cancelPrepared()
       const prepared = await this.options.promptContent.prepare({
@@ -684,7 +688,8 @@ class AcpPromptPreparationOwner {
         references,
         codexSkillInputs,
         skillImportEnabled: input.skillImportEnabled,
-        ...(imageReferencesOnly ? { imageReferencesOnly } : {}),
+        ...(textOnlyWithoutVision && hasImageReference ? { imageReferencesOnly: true } : {}),
+        ...(textOnlyWithoutVision && hasTaskUploads ? { taskImageReferencesOnly: true } : {}),
         imageCompatibilityRelay:
           input.backend.context.supportsImageInput === false &&
           this.options.imageInputCompatibility !== undefined,
