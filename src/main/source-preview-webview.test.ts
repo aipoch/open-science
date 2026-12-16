@@ -184,6 +184,41 @@ describe('source guest security', () => {
       navigationId: 2
     })
   })
+  it('only lets the built-in PDF viewer load its own child stream', () => {
+    const { guest, attach } = setup()
+    attach()
+    const base = 'chrome-extension://mhjfbmdgcfjbbpaeojofohoefgiehjai/'
+    const viewer = { url: base + 'index.html' }
+    const stream = base + 'e3e3c553-2bc1-40f3-80ca-7016ab7c8646'
+    const request = {
+      isMainFrame: false,
+      url: stream,
+      frame: { parent: viewer },
+      initiator: viewer
+    }
+    const preventDefault = vi.fn()
+    guest.emit('will-frame-navigate', { ...request, preventDefault })
+    expect(preventDefault).not.toHaveBeenCalled()
+
+    const site = { url: 'https://example.com/paper' }
+    for (const change of [
+      { initiator: site, frame: { parent: site } },
+      { initiator: null },
+      { frame: { parent: site } },
+      { url: base + 'index.html' },
+      {
+        url: stream.replace('mhjfbmdgcfjbbpaeojofohoefgiehjai', 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa')
+      },
+      { isMainFrame: true }
+    ]) {
+      preventDefault.mockClear()
+      guest.emit('will-frame-navigate', { ...request, ...change, preventDefault })
+      expect(preventDefault).toHaveBeenCalledOnce()
+    }
+    preventDefault.mockClear()
+    guest.emit('will-redirect', { ...request, preventDefault }, stream, false, false)
+    expect(preventDefault).toHaveBeenCalledOnce()
+  })
   it('assigns a new navigation id to each consecutive top-level navigation', () => {
     const s = setup()
     s.attach()
