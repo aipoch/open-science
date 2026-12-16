@@ -446,7 +446,7 @@ it('offers to reload saved Markdown when its edited pages refer to older bytes',
   expect(updates.at(-1)?.introductionPages).toBeUndefined()
 })
 
-async function hoverUpload(button: HTMLElement): Promise<HTMLElement> {
+async function hoverIntroductionHelp(button: HTMLElement): Promise<HTMLElement> {
   vi.useFakeTimers()
   try {
     await act(async () => {
@@ -477,7 +477,9 @@ it('copies the introduction prompt with the same destinations as the attachment 
     }
   })
   const { ui, updates } = await render(index, undefined, draft)
-  const copy = await hoverUpload(ui.getByRole('button', { name: 'Upload files' }))
+  const copy = await hoverIntroductionHelp(
+    ui.getByRole('button', { name: 'Help for introduction.md' })
+  )
   await act(async () => copy.click())
   expect(clipboard).toContain('introduction.md')
   expect(clipboard).toContain('results.csv')
@@ -500,9 +502,9 @@ it('allows retrying a failed prompt copy with no attachments', async () => {
     }
   })
   const { ui } = await render(introIndex('html'), undefined, undefined, '<p>Private draft</p>')
-  const options = ui.getByRole('button', { name: 'Upload options' })
-  const copy = await hoverUpload(options)
-  await act(async () => fireEvent.keyDown(options, { key: 'c', ctrlKey: true }))
+  const help = ui.getByRole('button', { name: 'Help for introduction.html' })
+  const copy = await hoverIntroductionHelp(help)
+  await act(async () => fireEvent.keyDown(help, { key: 'c', ctrlKey: true }))
   expect(copy.textContent).toContain('Try again')
   denied = false
   await act(async () => copy.click())

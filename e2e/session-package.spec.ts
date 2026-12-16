@@ -1458,7 +1458,9 @@ async function openIntroductionExport(
   return { page, projectId, dialog, archive, open }
 }
 
-test('copies attachment links for an agent from the upload tip', async ({ app }, testInfo) => {
+test('copies attachment links for an agent from the introduction help', async ({
+  app
+}, testInfo) => {
   const { page, dialog } = await openIntroductionExport(app, '实验数据与分析方法')
   await page.setViewportSize({ width: 1200, height: 800 })
   const picker = page.waitForEvent('filechooser')
@@ -1476,8 +1478,10 @@ test('copies attachment links for an agent from the upload tip', async ({ app },
   const copy = page.getByRole('button', { name: '复制提示词', exact: true })
   await page.emulateMedia({ colorScheme: 'light' })
   await expect(page.locator('html')).not.toHaveClass(/\bdark\b/)
-  await upload.hover()
+  const help = page.getByRole('button', { name: 'introduction.md帮助', exact: true })
+  await help.hover()
   const tip = page.getByRole('tooltip')
+  await expect(tip).toContainText('输入 @')
   await expect(tip).toContainText('整理附件和说明文件')
   await expect(tip).toContainText('introduction.md 或 introduction.html')
   await expect(copy).toBeVisible()
@@ -1491,7 +1495,10 @@ test('copies attachment links for an agent from the upload tip', async ({ app },
   const prompt = await app.readClipboardText()
   expect(prompt).toContain('introduction.md')
   expect(prompt).toContain('按用途')
+  expect(prompt).toContain('[Data](./data.csv)')
+  expect(prompt).toContain('![Figure](./figure.png)')
   expect(prompt).toContain('./sample%20data.csv')
+  expect(prompt.split('\n').at(-1)).toContain('自审')
   expect(prompt).not.toContain('A,42')
   await page.screenshot({
     path: testInfo.outputPath('attachment-prompt-copied.png'),
@@ -1503,13 +1510,29 @@ test('copies attachment links for an agent from the upload tip', async ({ app },
 
   await page.emulateMedia({ colorScheme: 'dark' })
   await expect(page.locator('html')).toHaveClass(/\bdark\b/)
-  const options = page.getByRole('button', { name: '上传选项', exact: true })
-  await options.hover()
+  await page.getByRole('combobox', { name: '说明文件格式' }).click()
+  await page.getByRole('option', { name: 'html', exact: true }).click()
+  await page.getByRole('button', { name: 'introduction.html帮助', exact: true }).hover()
   await expect(copy).toBeVisible()
   await page.screenshot({
     path: testInfo.outputPath('attachment-prompt-dark.png'),
     animations: 'disabled'
   })
+  await copy.click()
+  await expect(page.getByRole('button', { name: '已复制', exact: true })).toBeVisible()
+  const htmlPrompt = await app.readClipboardText()
+  expect(htmlPrompt).toContain('introduction.html')
+  expect(htmlPrompt).toContain('<a href="./data.csv">Data</a>')
+  expect(htmlPrompt).toContain('<img src="./figure.png" alt="Figure">')
+  expect(htmlPrompt.split('\n').at(-1)).toContain('自审')
+  await page.keyboard.press('Escape')
+  await upload.hover()
+  await expect(tip).toContainText('1000')
+  await expect(copy).toBeHidden()
+  const options = page.getByRole('button', { name: '上传选项', exact: true })
+  await options.hover()
+  await expect(tip).toContainText('四级目录')
+  await expect(copy).toBeHidden()
   await options.click()
   await expect(page.getByRole('menuitem', { name: '上传文件夹' })).toBeVisible()
   await expect(copy).toBeHidden()

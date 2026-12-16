@@ -1,5 +1,5 @@
 import { CircleHelp } from 'lucide-react'
-import type { ReactNode } from 'react'
+import type { ComponentProps, ReactNode } from 'react'
 import { useTranslation } from 'react-i18next'
 
 import { Button } from '@/components/ui/button'
@@ -11,6 +11,9 @@ type FieldHelpProps = {
   content: ReactNode
   delayDuration?: number
   contentClassName?: string
+  contentLabel?: string
+  onOpenChange?: (open: boolean) => void
+  triggerProps?: Pick<ComponentProps<typeof Button>, 'aria-keyshortcuts' | 'onKeyDown'>
 }
 
 // Keeps field guidance compact and consistent while callers retain ownership of the help content.
@@ -18,15 +21,19 @@ const FieldHelp = ({
   content,
   label,
   delayDuration = 200,
-  contentClassName
+  contentClassName,
+  contentLabel,
+  onOpenChange,
+  triggerProps
 }: FieldHelpProps): React.JSX.Element => {
   const { t } = useTranslation()
 
   return (
     <TooltipProvider delayDuration={delayDuration}>
-      <Tooltip>
+      <Tooltip onOpenChange={onOpenChange}>
         <TooltipTrigger asChild>
           <Button
+            {...triggerProps}
             type="button"
             variant="ghost"
             size="icon-xs"
@@ -38,6 +45,7 @@ const FieldHelp = ({
           </Button>
         </TooltipTrigger>
         <TooltipContent
+          aria-label={contentLabel}
           side="top"
           sideOffset={6}
           className={cn(
