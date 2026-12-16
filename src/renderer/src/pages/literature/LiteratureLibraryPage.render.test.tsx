@@ -1155,6 +1155,10 @@ describe('LiteratureLibraryPage', () => {
         fireEvent.click(selected)
         await chooseBatchStatus()
         await waitFor(() => expect(transact).toHaveBeenCalledOnce())
+        const rowActions = within(selected.closest('tr')!).getByRole('button', {
+          name: 'More actions'
+        })
+        expect.soft(rowActions).toHaveProperty('disabled', true)
         expect(selected).toHaveProperty('disabled', true)
         expect(screen.getByLabelText('Select all references')).toHaveProperty('disabled', true)
         expect(
@@ -1165,6 +1169,7 @@ describe('LiteratureLibraryPage', () => {
           await gate
         })
         await waitFor(() => expect(selected).toHaveProperty('disabled', false))
+        expect(rowActions).toHaveProperty('disabled', false)
         expect(screen.getByLabelText('Select all references')).toHaveProperty('disabled', false)
         expect(
           screen.getByRole('button', { name: 'Next page' }).closest('fieldset')
@@ -2173,6 +2178,384 @@ describe('LiteratureLibraryPage', () => {
       )
     }
   )
+
+  it('extends selection in either direction in displayed order and forgets cleared anchors', async () => {
+    const entries = Array.from({ length: 16 }, (_, index) => createLibraryItem(index + 1))
+    search.mockImplementation(async ({ scope }) =>
+      scope === 'library' ? { entries, totalCount: entries.length } : { entries: [] }
+    )
+    render(<LiteratureLibraryPage />)
+    fireEvent.click(screen.getByRole('button', { name: 'All references' }))
+    const all = await screen.findByLabelText('Select all references')
+    const rows = screen.getAllByLabelText<HTMLInputElement>(/^Select Reference \d+$/)
+    const selected = (): number[] => rows.flatMap((row, index) => (row.checked ? [index + 1] : []))
+    fireEvent.click(rows[1]!)
+    fireEvent.click(rows[7]!)
+    fireEvent.click(rows[14]!, { shiftKey: true })
+    expect(selected()).toEqual([2, 8, 9, 10, 11, 12, 13, 14, 15])
+    expect(screen.getByText('9 selected')).not.toBeNull()
+    fireEvent.click(all)
+    fireEvent.click(all)
+    fireEvent.click(rows[5]!, { shiftKey: true })
+    expect(selected()).toEqual([6])
+    fireEvent.click(rows[2]!, { shiftKey: true })
+    expect(selected()).toEqual([3, 4, 5, 6])
+  })
+
+  it('excludes and restores ranges without dropping off-page matches', async () => {
+    const entries = Array.from({ length: 25 }, (_, index) => createLibraryItem(index))
+    search.mockImplementation(async ({ scope }) =>
+      scope === 'library' ? { entries, totalCount: 26, nextOffset: 25 } : { entries: [] }
+    )
+    render(<LiteratureLibraryPage />)
+    fireEvent.click(screen.getByRole('button', { name: 'All references' }))
+    fireEvent.click(await screen.findByLabelText('Select all references'))
+    fireEvent.click(screen.getByRole('button', { name: 'Select all matching references 26' }))
+    const rows = screen.getAllByLabelText<HTMLInputElement>(/^Select Reference \d+$/)
+    fireEvent.click(rows[1]!)
+    fireEvent.click(rows[4]!, { shiftKey: true })
+    expect(screen.getByText('22 selected')).not.toBeNull()
+    expect(rows.filter((row) => !row.checked)).toEqual(rows.slice(1, 5))
+    fireEvent.click(rows[1]!, { shiftKey: true })
+    expect(screen.getByText('26 selected')).not.toBeNull()
+    expect(rows.every((row) => row.checked)).toBe(true)
+  })
+
+  it('keeps the selected count when trashing an excluded row across pages', async () => {
+    let entries = Array.from({ length: 27 }, (_, index) => createLibraryItem(index))
+    const pending = Promise.withResolvers<void>()
+    search.mockImplementation(async ({ scope, offset = 0, allItemIds }) => {
+      if (scope !== 'library') return { entries: [] }
+      if (allItemIds) return { entries: [], itemIds: entries.map((entry) => entry.id) }
+      return {
+        entries: entries.slice(offset, offset + 25),
+        totalCount: entries.length,
+        nextOffset: offset + 25 < entries.length ? offset + 25 : undefined
+      }
+    })
+    transact.mockImplementationOnce(async (command) => {
+      await pending.promise
+      entries = entries.filter(({ id }) => !command.itemIds.includes(id))
+      return { kind: 'item', id: 'item-1', state: 'deleted' }
+    })
+    render(<LiteratureLibraryPage />)
+    fireEvent.click(screen.getByRole('button', { name: 'All references' }))
+    fireEvent.click(await screen.findByLabelText('Select all references'))
+    fireEvent.click(screen.getByRole('button', { name: 'Select all matching references 27' }))
+    const excluded = screen.getByLabelText('Select Reference 1')
+    fireEvent.click(excluded)
+    expect(screen.getByText('26 selected')).not.toBeNull()
+    fireEvent.contextMenu(excluded.closest('tr')!)
+    fireEvent.click(await screen.findByRole('menuitem', { name: 'Move to Trash' }))
+    await waitFor(() =>
+      expect(transact).toHaveBeenCalledExactlyOnceWith({
+        kind: 'set-item-lifecycle',
+        itemIds: ['item-1'],
+        state: 'deleted'
+      })
+    )
+    const pagination = (): HTMLFieldSetElement | null =>
+      screen.getByRole('button', { name: 'Next page' }).closest('fieldset')
+    expect.soft(pagination()).toHaveProperty('disabled', true)
+    await act(async () => pending.resolve())
+    await waitFor(() => expect(screen.queryByLabelText('Select Reference 1')).toBeNull())
+    await waitFor(() => expect(pagination()).toHaveProperty('disabled', false))
+    expect(entries).toHaveLength(26)
+    expect(screen.getByText('26 selected')).not.toBeNull()
+  })
+
+  it('exits cross-page selection when a Trash retry empties the list', async () => {
+    let entries = Array.from({ length: 26 }, (_, index) => createLibraryItem(index))
+    search.mockImplementation(async ({ scope, allItemIds }) => {
+      if (scope !== 'library') return { entries: [] }
+      if (allItemIds) return { entries: [], itemIds: entries.map((entry) => entry.id) }
+      return {
+        entries: entries.slice(0, 25),
+        totalCount: entries.length,
+        nextOffset: entries.length > 25 ? 25 : undefined
+      }
+    })
+    transact
+      .mockRejectedValueOnce(new Error('Unavailable'))
+      .mockImplementationOnce(async (command) => {
+        entries = entries.filter(({ id }) => !command.itemIds.includes(id))
+        return { kind: 'item', id: 'item-0', state: 'deleted' }
+      })
+    render(<LiteratureLibraryPage />)
+    fireEvent.click(screen.getByRole('button', { name: 'All references' }))
+    fireEvent.click(await screen.findByLabelText('Select all references'))
+    fireEvent.click(screen.getByRole('button', { name: 'Select all matching references 26' }))
+    fireEvent.contextMenu(screen.getByLabelText('Select Reference 0').closest('tr')!)
+    fireEvent.click(await screen.findByRole('menuitem', { name: 'Move to Trash' }))
+    await screen.findByText('Updated: 0. Not updated: 26.')
+    await waitFor(() =>
+      expect(screen.getByRole('button', { name: 'Retry' })).toHaveProperty('disabled', false)
+    )
+    fireEvent.click(screen.getByRole('button', { name: 'Select all matching references 26' }))
+    await act(async () => {
+      fireEvent.click(screen.getByRole('button', { name: 'Retry' }))
+    })
+    expect(entries).toHaveLength(0)
+    expect(screen.queryByText('0 selected')).toBeNull()
+    expect(screen.getByRole('button', { name: 'Filters' })).not.toBeNull()
+  })
+
+  describe('row selection and context actions', () => {
+    const displayOrder = [3, 1, 4, 2]
+    let entries: LiteratureItemView[]
+    const checkbox = (id: number): HTMLInputElement =>
+      screen.getByLabelText(`Select Reference ${id}`)
+    const row = (id: number): HTMLTableRowElement => checkbox(id).closest('tr')!
+    const selected = (): number[] =>
+      displayOrder.filter(
+        (id) => screen.queryByLabelText<HTMLInputElement>(`Select Reference ${id}`)?.checked
+      )
+    const openRowMenu = async (id: number): Promise<void> => {
+      await act(async () => {
+        fireEvent.contextMenu(row(id), { clientX: 37, clientY: 51 })
+      })
+      await screen.findByRole('menu')
+    }
+    const copyFromMenu = async (name = 'Copy title'): Promise<void> => {
+      fireEvent.click(screen.getByRole('menuitem', { name: 'Copy' }))
+      const command = await screen.findByRole('menuitem', { name })
+      await act(async () => {
+        fireEvent.click(command)
+      })
+    }
+
+    beforeEach(async () => {
+      entries = displayOrder.map(createLibraryItem)
+      entries[1]!.item.identifiers = []
+      search.mockImplementation(async ({ scope }) =>
+        scope === 'library' ? { entries, totalCount: entries.length } : { entries: [] }
+      )
+      render(<LiteratureLibraryPage />)
+      fireEvent.click(screen.getByRole('button', { name: 'All references' }))
+      await screen.findByLabelText('Select Reference 2')
+    })
+
+    it('extends selection with Shift-click on a row in displayed order', () => {
+      fireEvent.click(checkbox(1))
+      fireEvent.click(row(2), { shiftKey: true })
+      expect(selected()).toEqual([1, 4, 2])
+      expect(screen.getByText('3 selected')).not.toBeNull()
+      expect(screen.queryByRole('dialog')).toBeNull()
+    })
+
+    it.each(['ctrlKey', 'metaKey'] as const)(
+      'toggles a row with %s without replacing the other selected rows',
+      (modifier) => {
+        fireEvent.click(checkbox(3))
+        fireEvent.click(row(2), { [modifier]: true })
+        expect(selected()).toEqual([3, 2])
+        fireEvent.click(row(3), { [modifier]: true })
+        expect(selected()).toEqual([2])
+        expect(screen.getByText('1 selected')).not.toBeNull()
+        expect(screen.queryByRole('dialog')).toBeNull()
+      }
+    )
+
+    it('copies selected row titles one per line in displayed order from the context Copy submenu', async () => {
+      fireEvent.click(checkbox(2))
+      fireEvent.click(checkbox(4))
+      fireEvent.click(checkbox(3))
+      await openRowMenu(4)
+      expect(selected()).toEqual([3, 4, 2])
+      await copyFromMenu()
+      await waitFor(() =>
+        expect(navigator.clipboard.writeText).toHaveBeenCalledExactlyOnceWith(
+          'Reference 3\nReference 4\nReference 2'
+        )
+      )
+      expect(selected()).toEqual([3, 4, 2])
+      expect(screen.getByText('3 selected')).not.toBeNull()
+    })
+
+    it('copies only an unselected context row title and preserves the existing multi-selection', async () => {
+      fireEvent.click(checkbox(2))
+      fireEvent.click(checkbox(3))
+      await openRowMenu(1)
+      expect(selected()).toEqual([3, 2])
+      await copyFromMenu()
+      await waitFor(() =>
+        expect(navigator.clipboard.writeText).toHaveBeenCalledExactlyOnceWith('Reference 1')
+      )
+      expect(selected()).toEqual([3, 2])
+      expect(screen.getByText('2 selected')).not.toBeNull()
+    })
+
+    it('copies only available DOIs and leaves the clipboard alone when none exist', async () => {
+      await openRowMenu(1)
+      await copyFromMenu('Copy DOI')
+      expect(await screen.findByText('No DOI available.')).not.toBeNull()
+      expect(navigator.clipboard.writeText).not.toHaveBeenCalled()
+      fireEvent.click(checkbox(1))
+      fireEvent.click(checkbox(4))
+      await openRowMenu(1)
+      await copyFromMenu('Copy DOI')
+      expect(navigator.clipboard.writeText).toHaveBeenCalledExactlyOnceWith('10.0000/example')
+    })
+
+    it('orders formatted references by the table even if the formatter returns them reversed', async () => {
+      formatReferences.mockResolvedValueOnce({
+        references: [
+          { itemId: 'item-2', reference: 'Second' },
+          { itemId: 'item-3', reference: 'First' }
+        ]
+      })
+      fireEvent.click(checkbox(2))
+      fireEvent.click(checkbox(3))
+      await openRowMenu(2)
+      await copyFromMenu('Copy reference')
+      expect(formatReferences).toHaveBeenCalledWith({
+        itemIds: ['item-3', 'item-2'],
+        styleId: 'apa',
+        locale: 'en-US'
+      })
+      expect(navigator.clipboard.writeText).toHaveBeenCalledExactlyOnceWith('First\nSecond')
+    })
+
+    it('discards a pending reference copy after leaving the list', async () => {
+      const pending = Promise.withResolvers<{
+        references: { itemId: string; reference: string }[]
+      }>()
+      formatReferences.mockReturnValueOnce(pending.promise)
+      await openRowMenu(2)
+      await copyFromMenu('Copy reference')
+      expect(formatReferences).toHaveBeenCalledTimes(1)
+      fireEvent.click(screen.getByRole('button', { name: 'Inbox' }))
+      await screen.findByRole('heading', { name: 'Inbox' })
+      await act(async () => {
+        pending.resolve({ references: [{ itemId: 'item-2', reference: 'Old citation' }] })
+      })
+      expect(navigator.clipboard.writeText).not.toHaveBeenCalled()
+    })
+
+    it('applies a context reading status to every selected row and no others', async () => {
+      fireEvent.click(checkbox(3))
+      fireEvent.click(checkbox(2))
+      await openRowMenu(2)
+      expect(screen.queryByRole('menuitem', { name: 'Edit' })).toBeNull()
+      fireEvent.click(screen.getByRole('menuitem', { name: 'Set reading status' }))
+      fireEvent.click(await screen.findByRole('menuitem', { name: 'Read' }))
+      await waitFor(() =>
+        expect(transact).toHaveBeenCalledWith({
+          kind: 'set-reading-status',
+          itemIds: ['item-3', 'item-2'],
+          readingStatus: 'read'
+        })
+      )
+    })
+
+    it('dismisses the row context menu on the first Escape and clears selection on the second', async () => {
+      fireEvent.click(checkbox(3))
+      fireEvent.click(checkbox(2))
+      await openRowMenu(3)
+      await act(async () => {
+        fireEvent.keyDown(screen.getByRole('menu'), { key: 'Escape' })
+      })
+      expect(screen.queryByRole('menu')).toBeNull()
+      expect(selected()).toEqual([3, 2])
+      expect(screen.getByText('2 selected')).not.toBeNull()
+      fireEvent.keyDown(document.body, { key: 'Escape' })
+      expect(selected()).toEqual([])
+      expect(screen.queryByText('2 selected')).toBeNull()
+    })
+
+    it('keeps a new Shift selection through a failed and successful context Trash retry', async () => {
+      transact
+        .mockRejectedValueOnce(new Error('Unavailable'))
+        .mockRejectedValueOnce(new Error('Unavailable'))
+        .mockImplementationOnce(async (command) => {
+          entries = entries.filter(({ id }) => !command.itemIds.includes(id))
+          return { kind: 'item', id: 'item-3', state: 'deleted' }
+        })
+      fireEvent.click(checkbox(3))
+      fireEvent.click(checkbox(1))
+      await openRowMenu(1)
+      fireEvent.click(screen.getByRole('menuitem', { name: 'Move to Trash' }))
+      const retry = async (): Promise<void> => {
+        const button = await screen.findByRole('button', { name: 'Retry' })
+        await waitFor(() => expect(button).toHaveProperty('disabled', false))
+        await act(async () => {
+          fireEvent.click(button)
+        })
+      }
+      await screen.findByText('Updated: 0. Not updated: 2.')
+      await waitFor(() => expect(checkbox(3).disabled).toBe(false))
+      fireEvent.click(screen.getByRole('button', { name: 'Clear selection' }))
+      fireEvent.click(checkbox(1))
+      fireEvent.click(checkbox(2), { shiftKey: true })
+      expect(selected()).toEqual([1, 4, 2])
+      await retry()
+      expect.soft(selected()).toEqual([1, 4, 2])
+      await retry()
+      await waitFor(() => expect(screen.queryByLabelText('Select Reference 1')).toBeNull())
+      expect(selected()).toEqual([4, 2])
+      expect(transact.mock.calls.map(([command]) => command.itemIds)).toEqual(
+        Array(3).fill(['item-3', 'item-1'])
+      )
+    })
+
+    it('locks row gestures and checkboxes while a context Trash write is pending', async () => {
+      const pending = Promise.withResolvers<LiteratureCatalogReceipt>()
+      transact.mockReturnValueOnce(pending.promise)
+      fireEvent.click(checkbox(3))
+      fireEvent.click(checkbox(1))
+      await openRowMenu(1)
+      fireEvent.click(screen.getByRole('menuitem', { name: 'Move to Trash' }))
+      await waitFor(() =>
+        expect(transact).toHaveBeenCalledExactlyOnceWith({
+          kind: 'set-item-lifecycle',
+          itemIds: ['item-3', 'item-1'],
+          state: 'deleted'
+        })
+      )
+      fireEvent.click(screen.getByRole('button', { name: 'Reference 2' }), { shiftKey: true })
+      expect.soft(screen.queryByRole('dialog')).toBeNull()
+      expect.soft(selected()).toEqual([3, 1])
+      expect.soft(checkbox(2).disabled).toBe(true)
+      expect
+        .soft(within(row(2)).getByRole('button', { name: 'More actions' }))
+        .toHaveProperty('disabled', true)
+      expect.soft(screen.getByLabelText('Select all references')).toHaveProperty('disabled', true)
+      await act(async () => {
+        entries = entries.filter(({ id }) => id !== 'item-3' && id !== 'item-1')
+        pending.resolve({ kind: 'item', id: 'item-3', state: 'deleted' })
+      })
+      await waitFor(() => expect(checkbox(2).disabled).toBe(false))
+      expect(within(row(2)).getByRole('button', { name: 'More actions' })).toHaveProperty(
+        'disabled',
+        false
+      )
+      fireEvent.click(row(2), { shiftKey: true })
+      expect(selected()).toEqual([2])
+    })
+
+    it('moves only an unselected context row to Trash and preserves the existing multi-selection', async () => {
+      transact.mockImplementationOnce(async (command) => {
+        entries = entries.filter(({ id }) => !command.itemIds.includes(id))
+        return { kind: 'item', id: 'item-1', state: 'deleted' }
+      })
+      fireEvent.click(checkbox(3))
+      fireEvent.click(checkbox(2))
+      await openRowMenu(1)
+      expect(selected()).toEqual([3, 2])
+      await act(async () => {
+        fireEvent.click(screen.getByRole('menuitem', { name: 'Move to Trash' }))
+      })
+      await waitFor(() => expect(screen.queryByLabelText('Select Reference 1')).toBeNull())
+      expect(transact).toHaveBeenCalledExactlyOnceWith({
+        kind: 'set-item-lifecycle',
+        itemIds: ['item-1'],
+        state: 'deleted'
+      })
+      expect(selected()).toEqual([3, 2])
+      expect(checkbox(4).checked).toBe(false)
+      expect(screen.getByText('2 selected')).not.toBeNull()
+    })
+  })
 
   it('TB-04 exposes mixed selection for the visible page', async () => {
     search.mockImplementation(async ({ scope }) =>
@@ -9729,6 +10112,110 @@ describe('LiteratureLibraryPage', () => {
     expect(screen.getByRole('button', { name: /^Filters/ }).textContent).toBe('Filters1')
   })
 
+  it('adds smart results to a manual collection from the row menu and toolbar', async () => {
+    const entries = [createLibraryItem(1), createLibraryItem(2)]
+    const collections = [
+      { id: 'screen', name: 'Screening', smart: true, itemCount: 2 },
+      { id: 'target', name: 'Saved', itemCount: 0 }
+    ]
+    search.mockImplementation(async ({ scope }) => {
+      if (scope === 'collections') return { entries: collections }
+      if (scope === 'library') return { entries, totalCount: entries.length }
+      return { entries: [] }
+    })
+    transact.mockImplementation(async (command) => {
+      if (command.kind === 'smart-collection')
+        return {
+          kind: 'collection',
+          id: 'screen',
+          smart: {
+            configured: true,
+            sourceAvailable: true,
+            scope: { kind: 'library' },
+            counts: { match: 2, review: 0, 'no-match': 0, pending: 0 },
+            matches: 2,
+            pending: 0,
+            total: 2,
+            overrides: 0,
+            rows: []
+          }
+        }
+      return { kind: 'item', id: 'item-1', state: 'linked' }
+    })
+    useNavigationStore.setState({ pendingLiteratureCollectionId: 'screen' })
+    render(<LiteratureLibraryPage />)
+    const first = await screen.findByLabelText<HTMLInputElement>('Select Reference 1')
+    fireEvent.click(first)
+    fireEvent.contextMenu(screen.getByLabelText('Select Reference 2').closest('tr')!)
+    fireEvent.click(await screen.findByRole('menuitem', { name: 'Add to collection' }))
+    fireEvent.click(await screen.findByRole('menuitem', { name: 'Saved' }))
+    const add = { kind: 'move-collection-items', targetCollectionId: 'target' }
+    await waitFor(() => expect(transact).toHaveBeenCalledWith({ ...add, itemIds: ['item-2'] }))
+    await waitFor(() =>
+      expect(screen.getByLabelText('Select Reference 1')).toHaveProperty('disabled', false)
+    )
+    expect(screen.getByLabelText('Select Reference 1')).toHaveProperty('checked', true)
+    fireEvent.click(await selectionButton('Add to collection'))
+    const menu = within(
+      document.querySelector<HTMLElement>('[data-slot="literature-batch-collection-popover"]')!
+    )
+    fireEvent.click(await menu.findByRole('button', { name: /Saved/ }))
+    await waitFor(() => expect(transact).toHaveBeenCalledWith({ ...add, itemIds: ['item-1'] }))
+  })
+
+  it('selects Trash ranges by title and stops reading when the restore selection is complete', async () => {
+    const entries = Array.from({ length: 250 }, (_, index) => ({
+      ...createLibraryItem(index),
+      deletedAt: 2,
+      ...(index === 2 ? { mergedIntoItemId: 'survivor' } : {})
+    }))
+    const offsets: number[] = []
+    search.mockImplementation(async ({ scope, lifecycle, offset = 0, limit = 25 }) => {
+      if (scope !== 'library' || lifecycle !== 'deleted') return { entries: [] }
+      offsets.push(offset)
+      return {
+        entries: entries.slice(offset, offset + limit),
+        totalCount: entries.length,
+        nextOffset: offset + limit < entries.length ? offset + limit : undefined
+      }
+    })
+    render(<LiteratureLibraryPage />)
+    fireEvent.click(screen.getByRole('button', { name: 'Trash' }))
+    const first = await screen.findByLabelText('Select Reference 1')
+    fireEvent.click(first)
+    const title = screen.getByText('Reference 3')
+    expect(title.closest('button')).toBeNull()
+    fireEvent.click(title, { shiftKey: true })
+    expect(screen.getByText('3 selected')).toBeTruthy()
+    expect(screen.queryByRole('dialog')).toBeNull()
+    offsets.length = 0
+    fireEvent.contextMenu(first.closest('tr')!)
+    fireEvent.click(await screen.findByRole('menuitem', { name: 'Restore' }))
+    expect(await screen.findByText('Can restore: 2. Merged duplicates skipped: 1.')).toBeTruthy()
+    expect(offsets).toEqual([0])
+    expect(transact).not.toHaveBeenCalled()
+  })
+
+  it('disables context restoration when all selected rows are merged aliases', async () => {
+    const entries = [1, 2].map((id) => ({
+      ...createLibraryItem(id),
+      mergedIntoItemId: 'survivor',
+      deletedAt: 2
+    }))
+    search.mockImplementation(async ({ scope, lifecycle }) =>
+      scope === 'library' && lifecycle === 'deleted' ? { entries, totalCount: 2 } : { entries: [] }
+    )
+    render(<LiteratureLibraryPage />)
+    fireEvent.click(screen.getByRole('button', { name: 'Trash' }))
+    const first = await screen.findByLabelText('Select Reference 1')
+    fireEvent.click(first)
+    fireEvent.click(screen.getByLabelText('Select Reference 2'))
+    fireEvent.contextMenu(first.closest('tr')!)
+    expect(
+      (await screen.findByRole('menuitem', { name: 'Restore' })).getAttribute('aria-disabled')
+    ).toBe('true')
+  })
+
   it.each(['single', 'batch'] as const)(
     'does not offer enabled %s restoration for merged aliases',
     async (surface) => {
@@ -10559,6 +11046,21 @@ describe('LiteratureLibraryPage', () => {
     expect(search).toHaveBeenCalledWith(
       expect.objectContaining({ scope: 'library', offset: 25, limit: 25 })
     )
+    const previous = screen.getByLabelText<HTMLInputElement>('Select Reference 0')
+    fireEvent.click(previous.closest('tr')!, { shiftKey: true })
+    expect.soft(previous.checked).toBe(false)
+    expect.soft(previous.disabled).toBe(true)
+    expect
+      .soft(within(previous.closest('tr')!).getByRole('button', { name: 'More actions' }))
+      .toHaveProperty('disabled', true)
+    expect.soft(screen.getByLabelText('Select all references')).toHaveProperty('disabled', true)
+    const next = await screen.findByLabelText<HTMLInputElement>('Select Reference 25')
+    expect(next.disabled).toBe(false)
+    expect(
+      within(next.closest('tr')!).getByRole('button', { name: 'More actions' })
+    ).toHaveProperty('disabled', false)
+    fireEvent.click(next, { shiftKey: true })
+    expect(screen.getByText('1 selected')).not.toBeNull()
   })
 
   it('opens the detail from the full title cell', async () => {
@@ -10835,6 +11337,7 @@ describe('LiteratureLibraryPage', () => {
     })
     fireEvent.click(screen.getByRole('button', { name: 'Retry' }))
     await screen.findByText('Updated: 201. Not updated: 0. Unavailable: 2.')
+    expect(screen.queryByText(/^\d+ selected$/)).toBeNull()
     expect(screen.queryByRole('button', { name: 'Retry' })).toBeNull()
     expect(await within(target).findByText('201')).toBeTruthy()
     const move = {
@@ -11520,6 +12023,11 @@ describe('LiteratureLibraryPage', () => {
             }) as HTMLInputElement
           ).readOnly
         ).toBe(true)
+      } else if (action === 'detail') {
+        expect(within(row).queryByRole('button', { name: entry.item.title })).toBeNull()
+        fireEvent.click(within(row).getByText(entry.item.title))
+        expect(screen.queryByRole('dialog')).toBeNull()
+        expect(within(row).getByRole('checkbox')).toHaveProperty('checked', false)
       } else {
         const target =
           action === 'preview'
@@ -11528,9 +12036,7 @@ describe('LiteratureLibraryPage', () => {
               ? within(row).getByRole('combobox', { name: `Reference type: ${entry.item.title}` })
               : action === 'rating'
                 ? within(row).getByRole('button', { name: 'Set rating to 1' })
-                : action === 'tags'
-                  ? within(row).getByRole('button', { name: 'Manage Tags' })
-                  : within(row).getByRole('button', { name: entry.item.title })
+                : within(row).getByRole('button', { name: 'Manage Tags' })
         expect((target as HTMLButtonElement).disabled).toBe(true)
         fireEvent.click(target)
         expect(screen.queryByTestId('literature-pdf-preview')).toBeNull()
@@ -11593,6 +12099,59 @@ describe('LiteratureLibraryPage', () => {
         ).toBeNull()
       )
       expect(transact).toHaveBeenCalledTimes(1)
+    }
+  )
+
+  it.each(['unfiltered', 'before receipt', 'after receipt'] as const)(
+    'keeps only surviving Trash selections after permanent deletion with tag refresh %s',
+    async (timing) => {
+      const survivor = createLibraryItem(2)
+      const alias = { ...createLibraryItem(1), mergedIntoItemId: survivor.id }
+      const other = createLibraryItem(3)
+      let entries = [alias, survivor, other]
+      search.mockImplementation(async ({ scope, lifecycle }) =>
+        scope === 'library' && lifecycle === 'deleted'
+          ? { entries, totalCount: entries.length }
+          : { entries: [] }
+      )
+      const refreshTags = (): void => {
+        useTagStore.setState({ revision: 2 })
+      }
+      transact.mockImplementationOnce(async () => {
+        entries = [other]
+        if (timing === 'before receipt') refreshTags()
+        return { kind: 'item', id: survivor.id, state: 'deleted-permanently' }
+      })
+      render(<LiteratureLibraryPage />)
+      fireEvent.click(screen.getByRole('button', { name: 'Trash' }))
+      await screen.findByLabelText('Select Reference 1')
+      if (timing !== 'unfiltered') {
+        fireEvent.click(screen.getByRole('button', { name: 'Filters' }))
+        fireEvent.click(screen.getByLabelText('Filter by Tag'))
+        fireEvent.click(screen.getByRole('option', { name: 'Favorites' }))
+        fireEvent.keyDown(document.body, { key: 'Escape' })
+        await waitFor(() =>
+          expect(search).toHaveBeenCalledWith(
+            expect.objectContaining({ lifecycle: 'deleted', tagId: 'tag-favorite' })
+          )
+        )
+      }
+      fireEvent.click(await screen.findByLabelText('Select Reference 1'))
+      fireEvent.click(screen.getByLabelText('Select Reference 3'))
+      expect(screen.getByText('2 selected')).not.toBeNull()
+      fireEvent.contextMenu(screen.getByLabelText('Select Reference 2').closest('tr')!)
+      fireEvent.click(await screen.findByRole('menuitem', { name: 'Delete permanently' }))
+      fireEvent.click(
+        within(screen.getByRole('alertdialog')).getByRole('button', { name: 'Delete permanently' })
+      )
+      await waitFor(() => expect(screen.queryByLabelText('Select Reference 1')).toBeNull())
+      if (timing === 'after receipt') await act(async () => refreshTags())
+      expect(transact).toHaveBeenCalledExactlyOnceWith({
+        kind: 'delete-items-permanently',
+        itemIds: [survivor.id]
+      })
+      expect(screen.getByLabelText<HTMLInputElement>('Select Reference 3').checked).toBe(true)
+      expect(screen.queryByText('1 selected')).not.toBeNull()
     }
   )
 
