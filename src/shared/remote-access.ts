@@ -108,6 +108,10 @@ export type SelectLanAddressRequest = { address: string }
 export type SetPinggyTokenRequest = { token: string | null }
 export type SetPinggyRegionRequest = { region: 'auto' | 'ap' | 'us' | 'eu' }
 
+export const pinggyTokenSchema = z
+  .string()
+  .regex(/^(?!-)[A-Za-z0-9._+:=-]+$/, 'Invalid Pinggy token.')
+
 export const remoteAccessModeSchema: z.ZodType<RemoteAccessMode> = z.enum([
   'off',
   'remoteit',
@@ -273,7 +277,7 @@ export const remoteAccessApplicationCommandContracts = Object.freeze({
     remoteAccessSnapshotResult
   ),
   setPinggyToken: defineApplicationCommandContract(
-    validationCodec(z.tuple([z.object({ token: z.string().min(1).nullable() }).strict()])),
+    validationCodec(z.tuple([z.object({ token: pinggyTokenSchema.nullable() }).strict()])),
     remoteAccessSnapshotResult
   ),
   setPinggyRegion: defineApplicationCommandContract(
