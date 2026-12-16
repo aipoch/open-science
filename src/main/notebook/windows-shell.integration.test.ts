@@ -325,26 +325,16 @@ print(os.getpid(), access)`,
         resolvedInterpreter: { command: executable }
       })
     ])
-    let during: Awaited<typeof results> | undefined
-    void results.then((value) => {
-      during = value
-    })
-    await vi.waitFor(
-      () =>
-        expect(
-          during,
-          'Kernels must return output before the original Shell cleanup resumes'
-        ).toMatchObject([
-          { status: 'completed', stdout: '42\n' },
-          { status: 'completed', stdout: '43\n' },
-          {
-            status: 'completed',
-            stdout: expect.stringMatching(protectedMode ? /^\d+ DENIED\n$/ : /^\d+ HOST_ACCESS\n$/)
-          }
-        ]),
-      { timeout: 15_000 }
-    )
-    const crossProjectPid = during![2].stdout.trim().split(' ')[0]
+    const during = await vi.waitUntil(() => results, { timeout: 15_000 })
+    expect(during, during.map((result) => result.stderr).join('\n')).toMatchObject([
+      { status: 'completed', stdout: '42\n' },
+      { status: 'completed', stdout: '43\n' },
+      {
+        status: 'completed',
+        stdout: expect.stringMatching(protectedMode ? /^\d+ DENIED\n$/ : /^\d+ HOST_ACCESS\n$/)
+      }
+    ])
+    const crossProjectPid = during[2].stdout.trim().split(' ')[0]
     expect(registry.hasReceipts()).toBe(true)
     expect(kernelProxies).toHaveLength(3)
     expect(launches).toEqual(Array<string>(4).fill(launcher))
@@ -396,7 +386,8 @@ print(os.getpid(), access)`,
     const shutdown = await shell.shutdown()
     const kernels = await Promise.all([executor.shutdown(), elsewhere.shutdown()])
     try {
-      await owner.dispose()
+      // Report disposal failures alongside the original launch or execution failure.
+      await expect.soft(owner.dispose()).resolves.toBeUndefined()
     } finally {
       vi.unstubAllEnvs()
       if (shutdown.reaped && kernels.every((kernel) => kernel.reaped)) {
