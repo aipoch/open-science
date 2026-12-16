@@ -447,11 +447,15 @@ describe('diagnostic session projection', () => {
         messages: [
           {
             id: 'msg-1',
+            role: 'user',
+            turnIntent: 'create-skill',
             content: 'PRIVATE',
             uploads: [{ path: 'PRIVATE' }],
             structuredOutputEvidence: { schema: 'PRIVATE' },
             attribution: { deliveryKey: 'delivery-1', jobIds: ['job-1'] }
-          }
+          },
+          { id: 'msg-2', role: 'user', turnIntent: 'resume-skill' },
+          { id: 'msg-3', role: 'user', turnIntent: 'PRIVATE' }
         ],
         activities: [
           {
@@ -471,6 +475,9 @@ describe('diagnostic session projection', () => {
     })
     expect(projected).toHaveProperty('session.error.message', 'disk failed')
     expect(projected).toHaveProperty('session.resumeRecovery.promptMessageId', 'msg-1')
+    expect(projected).toHaveProperty('session.messages.0.turnIntent', 'create-skill')
+    expect(projected).toHaveProperty('session.messages.1.turnIntent', 'resume-skill')
+    expect(projected).not.toHaveProperty('session.messages.2.turnIntent')
     expect(projected).toHaveProperty('session.messages.0.attribution.deliveryKey', 'delivery-1')
     expect(projected).toHaveProperty('session.messages.0.attribution.jobIds', ['job-1'])
     expect(projected).toHaveProperty('session.activities.0.toolDisposition', 'cancelled')

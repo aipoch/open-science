@@ -88,7 +88,7 @@ const states: Record<string, readonly string[]> = {
   reasoningEffort: ['none', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max', 'ultra'],
   runtimeTranscriptOwner: ['main'],
   delegationPolicy: ['allow', 'deny'],
-  turnIntent: ['plan-first', 'save-as-skill'],
+  turnIntent: ['plan-first', 'save-as-skill', 'create-skill', 'resume-skill'],
   feature: ['reviewer', 'compute', 'background-results'],
   purpose: ['correction', 'job-completion-analysis', 'agent-result-delivery'],
   direction: ['to-main', 'to_child', 'to_parent'],
