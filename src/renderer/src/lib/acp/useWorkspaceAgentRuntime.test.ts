@@ -3506,9 +3506,23 @@ describe('workspace agent message sending', () => {
     })
   })
 
-  it.each(['plan-first', undefined] as const)(
-    'inherits the source turn intent on edit resend: %s',
-    async (turnIntent) => {
+  it.each([
+    ['plan-first', [], 'plan-first'],
+    [undefined, ['customize'], undefined],
+    ['create-skill', ['customize'], 'create-skill'],
+    ['resume-skill', ['customize'], 'resume-skill'],
+    ['create-skill', [], undefined],
+    ['resume-skill', ['other'], undefined],
+    ['create-skill', ['customize', 'other'], undefined]
+  ] as const)(
+    'checks the source intent %s and edited selection %j on resend',
+    async (turnIntent, ids, expected) => {
+      const selection = (
+        names: readonly string[]
+      ): Pick<Parameters<typeof sendWorkspaceMessage>[1], 'forcedSkillIds' | 'parts'> => ({
+        forcedSkillIds: [...names],
+        parts: names.map((id) => ({ type: 'skill' as const, id, name: id }))
+      })
       const runtime = {
         state: createSnapshot(['transport-session-1']),
         createSession: vi.fn(),
@@ -3521,6 +3535,7 @@ describe('workspace agent message sending', () => {
         text: 'analyze this dataset',
         cwd: '/workspace/project',
         projectId: 'project-1',
+        ...selection(turnIntent === 'plan-first' ? [] : ['customize']),
         turnIntent
       })
       await flushRuntimeTasks()
@@ -3534,6 +3549,7 @@ describe('workspace agent message sending', () => {
         resendEditedWorkspaceMessage(runtime, {
           sessionId: 'transport-session-1',
           messageId: source.id,
+          ...selection(ids),
           text: 'analyze the revised dataset'
         })
       ).resolves.toBe(true)
@@ -3542,8 +3558,8 @@ describe('workspace agent message sending', () => {
       const revised = useSessionStore.getState().sessions[0].messages.at(-1)
       expect(revised?.content).toBe('analyze the revised dataset')
       expect(runtime.sendPrompt).toHaveBeenCalledOnce()
-      expect.soft(revised?.turnIntent).toBe(turnIntent)
-      expect.soft(runtime.sendPrompt.mock.calls[0]?.[11]).toBe(turnIntent)
+      expect.soft(revised?.turnIntent).toBe(expected)
+      expect.soft(runtime.sendPrompt.mock.calls[0]?.[11]).toBe(expected)
     }
   )
 

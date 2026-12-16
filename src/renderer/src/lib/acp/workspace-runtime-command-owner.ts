@@ -2461,6 +2461,11 @@ const deleteWorkspaceSession = async (
   }
 }
 
+const hasOnlyCustomize = (parts: MessagePart[] | undefined): boolean => {
+  const skills = parts?.filter((part) => part.type === 'skill')
+  return skills?.length === 1 && skills[0].id === 'customize'
+}
+
 const resendEditedWorkspaceMessage = async (
   runtime: WorkspaceCommandRuntime,
   input: ResendEditedMessageInput & { sessionId: string; messageId: string },
@@ -2490,6 +2495,15 @@ const resendEditedWorkspaceMessage = async (
     reportWorkspaceOperationError(input.sessionId, errorMessage(error))
     return false
   }
+  // A revision can retain the creator entry, but adding a chip cannot originate one.
+  const intent = sourceMessage.turnIntent
+  const keepCreator =
+    sourceMessage.role === 'user' &&
+    (intent === 'create-skill' || intent === 'resume-skill') &&
+    hasOnlyCustomize(sourceMessage.parts) &&
+    hasOnlyCustomize(input.parts) &&
+    input.forcedSkillIds?.length === 1 &&
+    input.forcedSkillIds[0] === 'customize'
   return Boolean(
     await sendWorkspaceMessage(
       runtime,
@@ -2505,8 +2519,7 @@ const resendEditedWorkspaceMessage = async (
         forcedSkillIds: input.forcedSkillIds,
         referencedArtifacts: input.referencedArtifacts,
         pdfContext: sourceMessage.pdfContext,
-        turnIntent:
-          sourceMessage.turnIntent === 'plan-first' ? sourceMessage.turnIntent : undefined,
+        turnIntent: intent === 'plan-first' || keepCreator ? intent : undefined,
         agentFrameworkId: options.agentFrameworkId,
         agentBackendId: options.agentBackendId,
         agentModel: options.agentModel,
