@@ -18,6 +18,7 @@ export function assertResearchVideoPlayerSize(bytes: number): void {
 }
 
 export type ResearchVideoSessionSource = {
+  languagePlan?: import('./narration-language.js').FilmLanguagePlan
   researchEvidence?: Array<{ messageId: string; title: string; text: string }>
   materials?: Array<{ name: string; version?: number; text?: string }>
   sessionNumber?: number

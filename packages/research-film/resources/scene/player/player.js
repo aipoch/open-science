@@ -622,6 +622,7 @@ function typeClosingLine(track, node, text, keys, age) {
 function updateCaptions(time) {
   const phrase =
     assets.captions.find((line) => {
+      if (line.text) return line.start <= time && time < line.end
       const words = Array.isArray(line) ? line : line.words
       return words[0]?.[1] <= time && time < words.at(-1)?.[2]
     }) ?? null
@@ -632,15 +633,20 @@ function updateCaptions(time) {
     captions.hidden = !phrase
     if (phrase) {
       const words = Array.isArray(phrase) ? phrase : phrase.words
-      if (!Array.isArray(phrase) && phrase.textZh) {
+      const translation = phrase.auxCaption ?? phrase.textZh
+      if (translation) {
         const chinese = document.createElement('div')
         chinese.className = 'caption-zh'
-        chinese.textContent = phrase.textZh
+        chinese.textContent = translation
         captions.append(chinese)
       }
       const english = document.createElement('div')
       english.className = 'caption-en'
       captions.append(english)
+      if (phrase.text) {
+        english.textContent = phrase.text
+        return
+      }
       for (const [i, [text]] of words.entries()) {
         const word = document.createElement('span')
         word.textContent = text
@@ -649,7 +655,7 @@ function updateCaptions(time) {
       }
     }
   }
-  if (!phrase) return
+  if (!phrase || phrase.text) return
   const words = Array.isArray(phrase) ? phrase : phrase.words
   const index = words.findIndex(([, from, to]) => from <= time && time < to)
   const word = captions.querySelector('.caption-en')?.children[index] ?? null

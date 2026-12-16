@@ -57,6 +57,7 @@ type ProvidersPanelProps = {
   recoveryModel?: string
   // Navigation callbacks into the page-level history: the add/edit provider form is a breadcrumb
   // sub-view owned by SettingsPage, not by this panel.
+  onManageSpeech?: () => void
   onManageImages?: () => void
   onCreateProvider: () => void
   onEditProvider: (provider: ProviderView) => void
@@ -119,6 +120,7 @@ const providerErrorCopy = (error: ProviderPanelError, t: TFunction): string => {
 const ProvidersPanel = ({
   recoveryProviderId,
   recoveryModel,
+  onManageSpeech,
   onManageImages,
   onCreateProvider,
   onEditProvider,
@@ -658,7 +660,7 @@ const ProvidersPanel = ({
       </SettingsSection>
 
       {/* Subagent / Reviewer / Vision routing collapsed into a single accordion card. */}
-      <ScenarioModelList onManageImages={onManageImages} />
+      <ScenarioModelList onManageSpeech={onManageSpeech} onManageImages={onManageImages} />
 
       <SettingsSection
         title={t('Providers')}

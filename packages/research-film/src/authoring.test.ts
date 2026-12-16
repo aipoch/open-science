@@ -15,6 +15,9 @@ import type { ResearchVideoStep } from './progress.js'
 import { RESEARCH_FILM_ENGLISH_NARRATION_REQUIRED } from './narration-language.js'
 import {
   needsChineseFilmCaptions,
+  narrationUnits,
+  resolveFilmLanguagePlan,
+  validateFilmLine,
   RESEARCH_FILM_CHINESE_CAPTION_REQUIRED
 } from './narration-language.js'
 
@@ -72,6 +75,261 @@ const spec = {
     }
   ]
 }
+it.each([
+  ['请 compare the water level 结果', 'en', 'zh'],
+  ['水位上升了。', 'zh', undefined],
+  ['The water level rises.', 'zh', 'en'],
+  ['Le niveau de l’eau augmente.', 'ja', 'fr'],
+  ['¿Qué muestran los resultados del estudio?', 'en', 'es'],
+  ['El nivel del agua subió cinco centímetros.', 'es', undefined],
+  ['La temperatura de la muestra aumenta.', 'fr', 'es'],
+  ['La curva se mantiene estable.', 'en', 'es'],
+  ['No se detectan diferencias.', 'en', 'es'],
+  ['La medida de la altura.', 'en', 'es'],
+  ['No significant differences.', 'es', 'en'],
+  ['La courbe reste stable.', 'es', 'fr'],
+  ['La valeur de la mesure augmente.', 'es', 'fr'],
+  ['Resume the study by García et al.', 'es', 'en'],
+  ['123', 'zh', undefined],
+  ['123', 'es', undefined],
+  ['Der Wasserstand ist um fünf Zentimeter gestiegen.', 'de', undefined],
+  ['Bitte fasse die Ergebnisse zusammen.', 'en', 'de'],
+  ['Es ist kalt.', 'de', undefined],
+  ['Es importante.', 'de', 'es'],
+  ['Cells die.', 'de', 'en'],
+  ['Cells die in the sample.', 'de', 'en'],
+  ['수위가 5 cm 상승했습니다.', 'en', 'ko'],
+  ['Уровень воды вырос на 5 см.', 'ko', 'ru'],
+  ['123', 'en', undefined],
+  ['123', 'ru', undefined],
+  ['`결과.csv` https://example.test/данные', 'de', undefined],
+  ['水位が上がります。', 'fr', 'ja'],
+  ['研究結果', 'ja', undefined],
+  ['研究目的。実験終了。', 'ja', undefined],
+  ['研究結果。水位が上がりました。', 'ja', undefined],
+  ['研究結果。请说明水位变化。', 'ja', 'zh'],
+  ['「研究結果」2026', 'ja', undefined],
+  ['研究結果', 'en', undefined],
+  ['実験終了', 'en', undefined],
+  ['研究目的。温度測定。実験終了。', 'en', undefined],
+  ['研究目的。温度測定。水位が上がりました。', 'en', 'ja'],
+  ['水温上升五度。', 'en', 'zh'],
+  ['水位上升五厘米。', 'en', 'zh'],
+  ['帮我分析一下数据。', 'en', 'zh'],
+  ['你好，帮我分析一下。', 'en', 'zh'],
+  ['你好，今天的天气怎么样？', 'en', 'zh'],
+  ['幫我分析一下數據。', 'de', 'zh'],
+  ['水位上升五公分。', 'zh', undefined],
+  ['水位上升了五厘米。', 'ja', 'zh'],
+  ['请总结研究结果。', 'ja', 'zh'],
+  ['`结果.csv` 123', 'ja', undefined],
+  ['123', 'ja', undefined],
+  ['hello.hola!', 'ja', undefined],
+  ['Hello. Hallo.', 'ja', undefined],
+  ['$\\text{the water}$', 'ja', undefined],
+  ['| 数据 | the water |', 'de', undefined],
+  ['Open reports/结果.csv and compare it with 数据.json.', 'en', undefined]
+] as const)(
+  'resolves spoken and auxiliary tracks before prompt clipping: %s',
+  (md, spoken, auxiliary) => {
+    expect(
+      resolveFilmLanguagePlan(
+        { ...source, messages: [{ ...source.messages[0], role: 'user', md }] },
+        spoken
+      )
+    ).toEqual({ spoken, auxiliary })
+  }
+)
+it('uses clear conversation prose to disambiguate an all-kanji heading', () => {
+  const messages = [
+    { ...source.messages[0], role: 'user', md: '研究結果' },
+    { ...source.messages[0], md: '水位上升了五厘米。' }
+  ]
+  expect(resolveFilmLanguagePlan({ ...source, messages }, 'ja')).toEqual({
+    spoken: 'ja',
+    auxiliary: 'zh'
+  })
+})
+
+it('prefers a Chinese request over an English reply when selecting subtitles', () => {
+  const messages = [
+    { ...source.messages[0], role: 'user', md: '帮我分析一下数据。' },
+    ...source.messages
+  ]
+  expect(resolveFilmLanguagePlan({ ...source, messages }, 'en')).toEqual({
+    spoken: 'en',
+    auxiliary: 'zh'
+  })
+})
+
+it.each(['en', 'zh', 'ja', 'ko', 'ru', 'es', 'fr', 'de'] as const)(
+  'trusts external %s voices and does not classify each subtitle',
+  (spoken) => {
+    const auxiliary = spoken === 'en' ? 'de' : 'en'
+    for (const text of [
+      '実験終了',
+      'RNA 분석 results',
+      'Es ist kalt.',
+      'مرحبا',
+      'Це український текст.',
+      'ΔT = 5 °C',
+      '20%',
+      '水位上升。'
+    ]) {
+      expect(() => validateFilmLine(text, '研究結果', { spoken, auxiliary }, 'body')).not.toThrow()
+    }
+  }
+)
+
+it('guards local Kokoro only against incompatible scripts, not translations or Latin prose', () => {
+  const local = { localKokoro: true }
+  for (const text of ['水位上升。', 'これは', 'данные', '한국어', 'مرحبا'])
+    expect(() => validateFilmLine(text, undefined, { spoken: 'en' }, 'body', local)).toThrow(
+      /selected language/
+    )
+  expect(() =>
+    validateFilmLine('Es ist kalt.', '水位上升。', { spoken: 'en', auxiliary: 'zh' }, 'body', local)
+  ).not.toThrow()
+  expect(narrationUnits('연구결과')).toBe(2)
+  expect(narrationUnits('연구 결과')).toBe(2)
+})
+
+it.each(['', '  ', undefined])('requires a nonblank translation and narration: %s', (aux) => {
+  expect(() => validateFilmLine('test', aux, { spoken: 'de', auxiliary: 'zh' }, 'body')).toThrow(
+    /language/
+  )
+  expect(() => validateFilmLine(aux ?? '', undefined, { spoken: 'en' }, 'body')).toThrow(/language/)
+})
+
+it.each(['', '  '])('uses only an exactly empty say override as a fallback: %j', async (say) => {
+  const directory = await mkdtemp(join(tmpdir(), 'say-override-'))
+  try {
+    const draft = structuredClone(spec)
+    Object.assign(draft.scenes[0].lines[0], { say, caption: '研究結果' })
+    const writeScreenplay = vi.fn().mockResolvedValue(JSON.stringify(draft))
+    const result = authorResearchFilmSource({
+      directory,
+      source: { ...source, languagePlan: { spoken: 'en' } },
+      speech: {
+        kind: 'remote-http',
+        style: 'audio-speech',
+        model: 'test',
+        endpoint: 'https://example.test/v1/audio/speech'
+      },
+      signal: new AbortController().signal,
+      author: { writeScreenplay, writeAnimation: async () => '// draw' }
+    })
+    if (say) await expect(result).rejects.toThrow(/language|narration|empty/i)
+    else {
+      expect((await result).spec?.scenes[0].lines[0].caption).toBe('研究結果')
+      expect(writeScreenplay).toHaveBeenCalledOnce()
+    }
+  } finally {
+    await rm(directory, { recursive: true, force: true })
+  }
+})
+
+it.each([
+  ['es', 'Spanish'],
+  ['de', 'German'],
+  ['ko', 'Korean'],
+  ['ru', 'Russian']
+] as const)(
+  'passes the %s narration and subtitle targets to all three authors',
+  async (spoken, name) => {
+    const infer = vi.fn().mockResolvedValue('{}')
+    const author = createResearchFilmAuthor(infer)
+    const input = { ...source, languagePlan: { spoken, auxiliary: 'zh' } as const }
+    const signal = new AbortController().signal
+    await author.writeScreenplay(input, signal)
+    await author.writeReplay!(input, signal)
+    await author.writeSceneTour!(input, signal)
+    expect(infer).toHaveBeenCalledTimes(3)
+    for (const [, prompt] of infer.mock.calls) {
+      expect(prompt).toContain(`matching caption in ${name}`)
+      expect(prompt).toContain('faithfully into Mandarin Chinese')
+    }
+  }
+)
+
+it.each([false, true])(
+  'distinguishes external English from local Kokoro (external: %s)',
+  async (external) => {
+    const directory = await mkdtemp(join(tmpdir(), 'film-english-voice-'))
+    try {
+      const draft = structuredClone(spec)
+      Object.assign(draft.scenes[0].lines[0], { say: 'Compare 水温 and temperature.' })
+      const writeScreenplay = vi
+        .fn()
+        .mockResolvedValueOnce(JSON.stringify(draft))
+        .mockResolvedValue(JSON.stringify(spec))
+      await authorResearchFilmSource({
+        source: { ...source, languagePlan: { spoken: 'en' } },
+        directory,
+        author: { writeScreenplay, writeAnimation: async () => '// draw' },
+        speech: external
+          ? {
+              kind: 'remote-http',
+              style: 'audio-speech',
+              model: 'test',
+              language: 'en',
+              endpoint: 'https://example.test/v1/audio/speech'
+            }
+          : undefined,
+        signal: new AbortController().signal
+      })
+      expect(writeScreenplay).toHaveBeenCalledTimes(external ? 1 : 2)
+      if (!external) expect(writeScreenplay.mock.calls[1][2].error).toContain('language en')
+    } finally {
+      await rm(directory, { recursive: true, force: true })
+    }
+  }
+)
+
+it('drops all auxiliary lines after one incomplete replacement and reuses that checkpoint', async () => {
+  const directory = await mkdtemp(join(tmpdir(), 'film-translation-'))
+  try {
+    const draft = structuredClone(spec)
+    Object.assign(draft.scenes[0].lines[0], { auxCaption: '研究結果' })
+    Object.assign(draft.scenes[0].lines[1], { auxCaption: '  ' })
+    const writeScreenplay = vi.fn().mockResolvedValue(JSON.stringify(draft))
+    const cache = new Map<string, string>()
+    const generate = vi.fn().mockResolvedValue({
+      playerPath: 'player.html',
+      sourcePath: 'sources.zip',
+      duration: 4,
+      preparationMs: 1
+    })
+    const input = { ...source, languagePlan: { spoken: 'en', auxiliary: 'zh' } as const }
+    for (const part of ['first', 'retry']) {
+      const dir = join(directory, part)
+      await mkdir(dir)
+      const result = await generateResearchFilm({
+        directory: dir,
+        source: input,
+        modelDirectory: 'model',
+        modelRevision: 'v',
+        engineDirectory: 'engine',
+        generate,
+        signal: new AbortController().signal,
+        author: { writeScreenplay, writeAnimation: async () => '// draw' },
+        checkpoint: {
+          read: async (key) => cache.get(key),
+          save: async (key, value) => {
+            cache.set(key, value)
+          }
+        }
+      })
+      expect(result.subtitleFallback).toBe(true)
+      expect(generate.mock.lastCall?.[0].languagePlan).toEqual({ spoken: 'en' })
+      expect(await readFile(join(dir, 'video.json'), 'utf8')).not.toMatch(/auxCaption|captionZh/)
+    }
+    expect(input.languagePlan.auxiliary).toBe('zh')
+    expect(writeScreenplay).toHaveBeenCalledTimes(2)
+  } finally {
+    await rm(directory, { recursive: true, force: true })
+  }
+})
 
 it.each([
   ['水位從二十公分升至二十五公分。', true],

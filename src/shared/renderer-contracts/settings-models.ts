@@ -1,3 +1,9 @@
+import type {
+  SpeechSnapshot,
+  SpeechMutation,
+  SpeechTest,
+  SpeechTestResult
+} from '../speech-model-settings'
 import type { CodeBuddyAccountRequest } from '../codebuddy-subscription'
 import type {
   ImageModelCatalogRequest,
@@ -239,6 +245,25 @@ export const settingsUpsertProviderContracts = {
   >()('settings', ['settings:validate-provider']),
   'settings.waitXaiOAuthLogin': callable<() => Promise<XaiOAuthLoginResult>>()('settings', [
     'settings:wait-xai-oauth-login',
+    LOCAL
+  ])
+} as const
+
+export const settingsSpeechModelsContracts = {
+  'settings.getSpeechModels': callable<() => Promise<SpeechSnapshot>>()('settings', [
+    'settings:get-speech-models',
+    LOCAL
+  ]),
+  'settings.updateSpeechModels': callable<(request: SpeechMutation) => Promise<SpeechSnapshot>>()(
+    'settings',
+    ['settings:update-speech-models', LOCAL]
+  ),
+  'settings.testSpeechModel': callable<(request: SpeechTest) => Promise<SpeechTestResult>>()(
+    'settings',
+    ['settings:test-speech-model', LOCAL]
+  ),
+  'settings.cancelSpeechTest': callable<(requestId: string) => Promise<void>>()('settings', [
+    'settings:cancel-speech-test',
     LOCAL
   ])
 } as const

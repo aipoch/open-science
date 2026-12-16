@@ -1,4 +1,6 @@
 import { writeDurableJsonFile } from '@aipoch/durable-files'
+import { randomUUID } from 'node:crypto'
+import { remoteSpeechIdentity } from '@aipoch/research-film'
 import {
   parseResearchVideoScreenplay,
   ResearchFilmOutputLimitError,
@@ -32,6 +34,7 @@ import {
 import {
   digestFilmInput,
   filmAuthoringCheckpoint,
+  filmConversationDigest,
   PENDING_FILM_OWNER,
   REPAIR_CANDIDATE_DIRECTORY,
   pendingFilmSchema,
@@ -602,66 +605,260 @@ it.each([undefined, 'scene-video'] as const)(
   }
 )
 
-it.each(['research-explanation', 'operation-replay', 'scene-video'] as const)(
-  'publishes %s for an ordinary session without package services',
-  async (mode) => {
+const speech = {
+  kind: 'remote-http',
+  style: 'audio-speech',
+  endpoint: 'https://example.test/v1/audio/speech',
+  model: 'tts-example',
+  voice: 'a',
+  apiKey: 'private-speech-key'
+} as const
+const revision = randomUUID()
+const speechModels = {
+  selection: async () => ({
+    kind: 'external' as const,
+    label: 'Test voice',
+    revision,
+    identity: remoteSpeechIdentity(speech)
+  }),
+  resolve: async () => ({ kind: 'external' as const, label: 'Test voice', revision, speech })
+}
+it.each(
+  [false, true].flatMap((external) =>
+    (['research-explanation', 'operation-replay', 'scene-video'] as const).map((mode) => ({
+      external,
+      mode
+    }))
+  )
+)('publishes $mode without package services (external: $external)', async ({ mode, external }) => {
+  const { options } = await fixture()
+  const directory = join(options.dataRoot(), 'artifacts', 'project', 'session')
+  await mkdir(directory, { recursive: true })
+  const path = join(directory, 'lab.html')
+  await writeFile(path, '<meta name="open-science-film" content="scene-v1"><canvas></canvas>')
+  options.loadSession = async () => ({
+    ...session,
+    packageOrigin: undefined,
+    artifacts: [{ id: 'lab', name: 'lab.html', kind: 'managed-file', path }],
+    messages: [session.messages[0], { ...session.messages[1], artifactIds: ['lab'] }]
+  })
+  options.loadReplayRecords = async () => ({ reviews: [], jobs: [] })
+  options.writeReplay = async () =>
+    JSON.stringify({
+      schemaVersion: 1,
+      title: 'Lab',
+      scenes: [{ id: 's1', evidenceIds: ['message:result'], narration: 'The trend was uncertain.' }]
+    })
+  const camera = { eye: [5, 4, 6], aim: [0, 0, 0], fov: 42 }
+  options.writeSceneTour = async () =>
+    JSON.stringify({
+      title: 'Lab',
+      titleLines: ['Lab'],
+      series: '3D Studio',
+      duration: 12,
+      shots: [
+        { at: 0, title: 'Lab', treatment: 'open', start: camera, finish: camera },
+        { at: 4, title: 'End', treatment: 'close', start: camera, finish: camera }
+      ],
+      narration: [
+        { at: 0.3, text: 'Explore the lab.' },
+        { at: 5, role: 'signoff', text: 'Science, Open to All' }
+      ]
+    })
+  const loadImportedFilm = vi.fn(async () => {
+    throw new Error('Ordinary sessions must not read an imported film.')
+  })
+  const owner = createResearchVideoPresentationOwner({ ...options, loadImportedFilm, speechModels })
+  const scope = { ...request, mode }
+  try {
+    if (external) {
+      const preflight = await owner.status({ ...scope, checkReadiness: true }, true)
+      expect(preflight.narration).toMatchObject({ kind: 'external', revision })
+      expect(JSON.stringify(preflight)).not.toContain(speech.apiKey)
+      await owner.start({ ...scope, expectedNarrationRevision: revision }, 'electron', true)
+    } else await owner.start(scope)
+    await vi.waitFor(async () => {
+      const status = await owner.status(scope)
+      expect(status.error).toBeUndefined()
+      expect(status.result).toBeDefined()
+      expect(owner.activeSessions()).toEqual([])
+    })
+    expect(options.generate).toHaveBeenCalledOnce()
+    const input = options.generate.mock.calls[0][0]
+    if (external) {
+      expect(options.models.acquireUse).not.toHaveBeenCalled()
+      expect(options.models.getSnapshot).not.toHaveBeenCalled()
+      expect(input).toMatchObject({ speech, speechConcurrency: 1 })
+      expect(input.modelDirectory).toBeUndefined()
+    } else expect(input.speech).toBeUndefined()
+    expect((await owner.remove(scope)).result).toBeUndefined()
+    expect(loadImportedFilm).not.toHaveBeenCalled()
+  } finally {
+    await owner.close()
+  }
+})
+
+it('refuses stale or unauthorized speech selections before writing or installing', async () => {
+  for (const [authorized, expected] of [
+    [false, revision],
+    [true, randomUUID()],
+    [true, undefined]
+  ] as const) {
     const { options } = await fixture()
-    const directory = join(options.dataRoot(), 'artifacts', 'project', 'session')
-    await mkdir(directory, { recursive: true })
-    const path = join(directory, 'lab.html')
-    await writeFile(path, '<meta name="open-science-film" content="scene-v1"><canvas></canvas>')
-    options.loadSession = async () => ({
-      ...session,
-      packageOrigin: undefined,
-      artifacts: [{ id: 'lab', name: 'lab.html', kind: 'managed-file', path }],
-      messages: [session.messages[0], { ...session.messages[1], artifactIds: ['lab'] }]
-    })
-    options.loadReplayRecords = async () => ({ reviews: [], jobs: [] })
-    options.writeReplay = async () =>
-      JSON.stringify({
-        schemaVersion: 1,
-        title: 'Lab',
-        scenes: [
-          { id: 's1', evidenceIds: ['message:result'], narration: 'The trend was uncertain.' }
-        ]
-      })
-    const camera = { eye: [5, 4, 6], aim: [0, 0, 0], fov: 42 }
-    options.writeSceneTour = async () =>
-      JSON.stringify({
-        title: 'Lab',
-        titleLines: ['Lab'],
-        series: '3D Studio',
-        duration: 12,
-        shots: [
-          { at: 0, title: 'Lab', treatment: 'open', start: camera, finish: camera },
-          { at: 4, title: 'End', treatment: 'close', start: camera, finish: camera }
-        ],
-        narration: [
-          { at: 0.3, text: 'Explore the lab.' },
-          { at: 5, role: 'signoff', text: 'Science, Open to All' }
-        ]
-      })
-    const loadImportedFilm = vi.fn(async () => {
-      throw new Error('Ordinary sessions must not read an imported film.')
-    })
-    const owner = createResearchVideoPresentationOwner({ ...options, loadImportedFilm })
-    const scope = { ...request, mode }
+    const owner = createResearchVideoPresentationOwner({ ...options, speechModels })
     try {
-      await owner.start(scope)
-      await vi.waitFor(async () => {
-        const status = await owner.status(scope)
-        expect(status.error).toBeUndefined()
-        expect(status.result).toBeDefined()
-        expect(owner.activeSessions()).toEqual([])
-      })
-      expect(options.generate).toHaveBeenCalledOnce()
-      expect((await owner.remove(scope)).result).toBeUndefined()
-      expect(loadImportedFilm).not.toHaveBeenCalled()
+      const result = await owner.start(
+        { ...request, expectedNarrationRevision: expected },
+        'web',
+        authorized
+      )
+      expect(result.preflightError).toMatch(/settings changed/)
+      expect(options.generate).not.toHaveBeenCalled()
+      expect(options.writeScreenplay).not.toHaveBeenCalled()
     } finally {
       await owner.close()
     }
   }
+})
+
+it.each([false, true])(
+  'keeps the actual subtitle tracks after switching voices (fallback: %s)',
+  async (fallback) => {
+    const { options } = await fixture()
+    const plan = { spoken: 'zh', auxiliary: 'en' }
+    const actual = fallback ? { spoken: 'zh' } : plan
+    const target = { ...speech, language: 'zh' as const }
+    const draft = JSON.parse(script)
+    draft.scenes[0].lines = [
+      {
+        caption: '降雨趋势尚不确定。',
+        auxCaption: fallback ? undefined : 'The trend remains uncertain.'
+      }
+    ]
+    options.writeScreenplay.mockResolvedValue(JSON.stringify(draft))
+    const first = createResearchVideoPresentationOwner({
+      ...options,
+      speechModels: {
+        selection: async () => ({
+          ...(await speechModels.selection()),
+          language: 'zh' as const,
+          identity: remoteSpeechIdentity(target)
+        }),
+        resolve: async () => ({ ...(await speechModels.resolve()), speech: target })
+      }
+    })
+    try {
+      expect((await first.status(request, true)).languagePlan).toEqual(plan)
+      await first.start({ ...request, expectedNarrationRevision: revision }, 'electron', true)
+      await vi.waitFor(async () =>
+        expect((await first.status(request, true)).result?.languagePlan).toEqual(actual)
+      )
+      expect(options.writeScreenplay.mock.calls[0][0].languagePlan).toEqual(plan)
+      expect(options.generate.mock.calls[0][0]).toMatchObject({
+        speech: target,
+        languagePlan: actual
+      })
+      expect(options.writeScreenplay).toHaveBeenCalledTimes(fallback ? 2 : 1)
+    } finally {
+      await first.close()
+    }
+    const next = createResearchVideoPresentationOwner({ ...options, speechModels })
+    try {
+      expect(await next.status(request, true)).toMatchObject({
+        languagePlan: { spoken: 'en' },
+        result: { languagePlan: actual, ...(fallback && { subtitleFallback: true }) }
+      })
+      expect(options.generate).toHaveBeenCalledOnce()
+    } finally {
+      await next.close()
+    }
+  }
 )
+
+it('never resumes a failed narration with a different service or local voice', async () => {
+  const { options } = await fixture()
+  options.generate.mockRejectedValueOnce(new Error('Interrupted build'))
+  const first = createResearchVideoPresentationOwner({ ...options, speechModels })
+  try {
+    await first.start({ ...request, expectedNarrationRevision: revision }, 'electron', true)
+    await vi.waitFor(async () => expect((await first.status(request, true)).canResume).toBe(true))
+    expect((await first.status(request)).canResume).toBe(false)
+  } finally {
+    await first.close()
+  }
+  const moved = { ...speech, endpoint: 'https://new.example.test/v1/audio/speech' }
+  const next = createResearchVideoPresentationOwner({
+    ...options,
+    speechModels: {
+      selection: async () => ({
+        ...(await speechModels.selection()),
+        identity: remoteSpeechIdentity(moved)
+      }),
+      resolve: async () => ({ ...(await speechModels.resolve()), speech: moved })
+    }
+  })
+  try {
+    expect(await next.status(request, true)).toMatchObject({
+      canResume: false,
+      narrationChanged: true
+    })
+    const result = await next.start(
+      { ...request, resume: true, expectedNarrationRevision: revision },
+      'electron',
+      true
+    )
+    expect(result.preflightError).toMatch(/settings changed/)
+    expect(options.generate).toHaveBeenCalledOnce()
+    expect(options.models.acquireUse).not.toHaveBeenCalled()
+  } finally {
+    await next.close()
+  }
+})
+
+it('keeps the frozen subtitle plan separate from the plan for a fresh generation', async () => {
+  const { options } = await fixture()
+  const date = Date.now()
+  const base = join(
+    options.dataRoot(),
+    'research-video-presentations',
+    researchFilmScopeKey(request)
+  )
+  await mkdir(join(base, 'pending'), { recursive: true })
+  const originalPlan = { spoken: 'en', auxiliary: 'zh' }
+  await writeFile(
+    join(base, 'pending.json'),
+    JSON.stringify({
+      version: 2,
+      id: randomUUID(),
+      mode: 'research-explanation',
+      source: digestFilmInput('source'),
+      conversation: filmConversationDigest(researchVideoSessionSource(session, request)),
+      languagePlan: originalPlan,
+      attempt: 1,
+      step: 2,
+      startedAt: date,
+      updatedAt: date
+    })
+  )
+  const owner = createResearchVideoPresentationOwner({
+    ...options,
+    speechModels: {
+      selection: async () => ({ kind: 'local' }),
+      resolve: async () => ({ kind: 'local' })
+    }
+  })
+  try {
+    expect(await owner.status(request, true)).toMatchObject({
+      canResume: true,
+      languagePlan: { spoken: 'en' },
+      resumeLanguagePlan: originalPlan
+    })
+    expect((await owner.status(request)).resumeLanguagePlan).toBeUndefined()
+    expect(options.generate).not.toHaveBeenCalled()
+  } finally {
+    await owner.close()
+  }
+})
 
 it('retains a v1 scene checkpoint without extra evidence and restarts when a review is added', async () => {
   const { options } = await fixture()
@@ -1478,10 +1675,20 @@ it('cancels a stalled prepublication session read without discarding the built F
     pending.built.scriptScore = 0
     await writeFile(pointer, JSON.stringify(pending))
     const reviewScript = vi.fn()
-    owner = createResearchVideoPresentationOwner({ ...f.options, reviewScript })
+    const resolve = vi.fn(speechModels.resolve)
+    owner = createResearchVideoPresentationOwner({
+      ...f.options,
+      reviewScript,
+      speechModels: { ...speechModels, resolve }
+    })
     stall = false
-    await owner.start({ ...request, resume: true })
+    expect(await owner.status(request, true)).toMatchObject({
+      canResume: true,
+      publishOriginal: true
+    })
+    await owner.start({ ...request, resume: true }, 'electron', true)
     await vi.waitFor(async () => expect((await owner.status(request)).result).toBeDefined())
+    expect(resolve).not.toHaveBeenCalled()
     expect(reviewScript).not.toHaveBeenCalled()
     expect(f.options.generate).toHaveBeenCalledOnce()
   } finally {

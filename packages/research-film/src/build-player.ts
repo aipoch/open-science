@@ -10,6 +10,7 @@ import { Script } from 'node:vm'
 import { createFilmTableReader, projectFilmChart, type FilmTable } from './csv.js'
 import { zipSync } from 'fflate'
 import { buildVideoTimeline, type VideoSpec, type VoiceTiming } from './timeline.js'
+import { filmLanguageMarker } from './narration-language.js'
 
 type SourceSpec = VideoSpec & {
   title: string
@@ -72,6 +73,7 @@ export async function readFilmVoiceTimings(
 }
 
 export async function buildResearchVideoPlayer(options: {
+  languagePlan?: VideoSpec['languagePlan']
   specPath: string
   provenance?: Record<string, unknown>
   voiceDirectory: string
@@ -103,7 +105,7 @@ export async function buildResearchVideoPlayer(options: {
   const session: SessionSnapshot = JSON.parse((await source(spec.session)).toString())
   if (!Array.isArray(session.messages)) throw new Error('Invalid session snapshot')
   const voices = await readFilmVoiceTimings(options.voiceDirectory, spec)
-  const timeline = buildVideoTimeline(spec, voices)
+  const timeline = buildVideoTimeline({ ...spec, languagePlan: options.languagePlan }, voices)
   for (const name of [
     'timings.json',
     'word-times.json',
@@ -345,7 +347,7 @@ export async function buildResearchVideoPlayer(options: {
       : ''
   const card =
     score !== undefined || app ? `<!--open-science-film-card:${score ?? ''}:${app}-->` : ''
-  const inner = `<!doctype html>${card}<html lang="en"><meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data:; font-src data:; media-src data:; connect-src 'none'; base-uri 'none'; form-action 'none'"><meta name="open-science-research-video" content="1"><title>${attr(spec.title)}</title><!-- Third-party licenses: ${notices.join('\n\n').replace(/--/g, '—')} --><style>${css}</style><div id="root"></div><div id="controls"></div><script>${scripts.replace(/<\/script/gi, '<\\/script')}</script></html>`
+  const inner = `<!doctype html>${card}${filmLanguageMarker(options.languagePlan)}<html lang="${options.languagePlan?.spoken ?? 'en'}"><meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data:; font-src data:; media-src data:; connect-src 'none'; base-uri 'none'; form-action 'none'"><meta name="open-science-research-video" content="1"><title>${attr(spec.title)}</title><!-- Third-party licenses: ${notices.join('\n\n').replace(/--/g, '—')} --><style>${css}</style><div id="root"></div><div id="controls"></div><script>${scripts.replace(/<\/script/gi, '<\\/script')}</script></html>`
   const html = inner
 
   const manifest = {

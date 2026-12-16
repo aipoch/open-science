@@ -304,3 +304,133 @@ test('accepts OpenCode Go catalog with a real vendor key', async ({ app }, testI
   await settings.screenshot({ path: `${evidence}/opencode-go-real-refresh.png` })
   await app.captureMainLog('opencode-go-real-acceptance.log')
 })
+
+// Real renderer, bridge, network policy and persisted selection, without external credentials.
+test('previews a speech service without enabling it and explicitly selects a TTS voice', async ({
+  app,
+  browser
+}, testInfo) => {
+  const { createServer } = await import('node:http')
+  const { encodeVideoWav } = await import('@aipoch/research-film')
+  const wav = encodeVideoWav(
+    Float32Array.from({ length: 12000 }, (_, i) => 0.2 * Math.sin(i * 0.1)),
+    24000
+  )
+  const requests: unknown[] = []
+  const server = createServer(async (req, res) => {
+    let body = ''
+    for await (const part of req) body += part
+    requests.push({ path: req.url, body: JSON.parse(body) })
+    res.writeHead(200, { 'Content-Type': 'audio/wav' })
+    res.end(wav)
+  })
+  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve))
+  try {
+    const address = server.address()
+    if (!address || typeof address === 'string') throw Error('Missing test port')
+    const page = await app.completeOnboarding()
+    await page.evaluate(() => window.api.locale.setPreference({ preference: 'en' }))
+    await page.reload({ waitUntil: 'domcontentloaded' })
+    const settings = await openSettingsPage(page, 'Model')
+    const row = settings.locator('[data-scenario-model="text-to-speech"]')
+    await expect(row.getByText('Text to speech', { exact: true })).toBeVisible()
+    await expect(row).toContainText('Local Kokoro · English')
+    await row.click()
+    await expect(
+      settings.getByRole('combobox', { name: 'Text to speech', exact: true })
+    ).toContainText('Local Kokoro · English')
+    await expect(
+      settings.getByText(/External services receive the text to be read aloud/)
+    ).toBeVisible()
+    await settings.getByRole('button', { name: 'Speech services', exact: true }).click()
+    await settings.getByRole('button', { name: 'Add speech service' }).click()
+    await settings.getByLabel('Service name', { exact: true }).fill('Demo voice')
+    await settings
+      .getByLabel('Base URL', { exact: true })
+      .fill(`http://127.0.0.1:${address.port}/v1`)
+    await settings.getByLabel('Model ID', { exact: true }).fill('english')
+    await settings.getByLabel('Voice ID', { exact: true }).fill('sample')
+    const language = settings.getByRole('combobox', { name: 'Voice language' })
+    await expect(language).toContainText('English')
+    if (await page.evaluate(() => matchMedia('(min-width: 64rem)').matches)) {
+      const fields = [
+        settings.getByLabel('Model ID', { exact: true }),
+        settings.getByLabel('Voice ID', { exact: true }),
+        settings.getByLabel('Display name', { exact: true }),
+        language
+      ]
+      await expect(async () => {
+        const rects = await Promise.all(fields.map((field) => field.boundingBox()))
+        for (const rect of rects) {
+          expect(rect?.y).toBeCloseTo(rects[0]!.y, 0)
+          expect(rect?.height).toBeCloseTo(rects[0]!.height, 0)
+        }
+      }).toPass({ timeout: 5000 })
+    }
+    await language.click()
+    await page.getByRole('option', { name: 'Chinese', exact: true }).click()
+    await settings.getByRole('button', { name: 'Test voice' }).click()
+    await expect(settings.locator('audio')).toBeVisible()
+    await expect
+      .poll(() => settings.locator('audio').evaluate((n) => (n as HTMLAudioElement).duration))
+      .toBeCloseTo(0.5)
+    await expect
+      .poll(() =>
+        settings
+          .locator('audio')
+          .evaluate(
+            (player: HTMLAudioElement) =>
+              !player.muted && player.volume > 0 && player.currentTime > 0
+          )
+      )
+      .toBe(true)
+    await page.screenshot({ path: testInfo.outputPath('speech-preview.png') })
+    await settings.getByRole('button', { name: 'Save', exact: true }).click()
+    await expect(settings.getByText('Demo voice', { exact: true })).toBeVisible()
+    expect(
+      (await page.evaluate(() => window.api.settings.getSpeechModels())).binding
+    ).toBeUndefined()
+    await settings.getByRole('button', { name: 'Close settings' }).click()
+    await openSettingsPage(page, 'Model')
+    if ((await row.getAttribute('aria-expanded')) !== 'true') await row.click()
+    await settings.getByRole('combobox', { name: 'Text to speech', exact: true }).click()
+    await page.getByRole('option', { name: 'Demo voice · english · sample · Chinese' }).click()
+    await expect(row).toContainText('Demo voice')
+    await page.screenshot({ path: testInfo.outputPath('speech-selection.png') })
+    expect(requests).toHaveLength(1)
+    const web = await browser.newPage()
+    try {
+      await web.goto(await app.authenticatedWebUrl())
+      const localSettings = await openSettingsPage(web, 'Model')
+      const localRow = localSettings.locator('[data-scenario-model="text-to-speech"]')
+      await expect(localRow).toContainText('Demo voice')
+      await localRow.click()
+      await localSettings.getByRole('button', { name: 'Speech services', exact: true }).click()
+      await localSettings.getByRole('button', { name: 'Edit', exact: true }).click()
+      await expect(localSettings.getByRole('combobox', { name: 'Voice language' })).toContainText(
+        'Chinese'
+      )
+      await localSettings.getByRole('button', { name: 'Test voice' }).click()
+      await expect(localSettings.locator('audio')).toBeVisible()
+      await web.screenshot({ path: testInfo.outputPath('web-speech.png') })
+    } finally {
+      await web.close()
+    }
+    expect(requests).toHaveLength(2)
+    expect(requests[1]).toEqual(requests[0])
+    expect(requests.slice(0, 1)).toEqual([
+      {
+        path: '/v1/audio/speech',
+        body: {
+          model: 'english',
+          voice: 'sample',
+          input: '你好，这是语音合成的中文试听示例。',
+          response_format: 'wav'
+        }
+      }
+    ])
+  } finally {
+    server.closeAllConnections()
+    server.close()
+  }
+})

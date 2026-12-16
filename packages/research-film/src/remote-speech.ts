@@ -14,6 +14,7 @@ export type RemoteSpeechStyle = 'audio-speech' | 'chat-completions'
 
 export type RemoteSpeechConfig = {
   kind: 'remote-http'
+  language?: import('./narration-language.js').FilmLanguage
   style: RemoteSpeechStyle
   /**
    * Full request URL. Credentials must travel in headers, never in the URL: endpoints with
@@ -113,7 +114,16 @@ export const remoteSpeechIdentity = (config: RemoteSpeechConfig): string => {
   // JSON.stringify over a string array is injective: element boundaries stay explicit, so
   // distinct tuples can never render to the same preimage.
   const fingerprint = createHash('sha256')
-    .update(JSON.stringify([config.style, endpoint, config.model, config.voice ?? '']))
+    .update(
+      JSON.stringify([
+        config.style,
+        endpoint,
+        config.model,
+        config.voice ?? '',
+        // Keep existing English checkpoints valid.
+        ...(config.language && config.language !== 'en' ? [config.language] : [])
+      ])
+    )
     .digest('hex')
   return `remote-http/${config.style}/${fingerprint}`
 }
@@ -233,12 +243,12 @@ const buildRequest = (
 }
 
 /** Read a response body with a hard byte cap so a faulty endpoint cannot exhaust memory. */
-const readBounded = async (response: Response): Promise<Uint8Array> => {
+const readBounded = async (response: Response, limit: number): Promise<Uint8Array> => {
   const abandon = async (): Promise<void> => {
     await response.body?.cancel().catch(() => undefined)
   }
   const declared = response.headers.get('content-length')
-  if (declared !== null && Number(declared) > MAX_WAV_BYTES) {
+  if (declared !== null && Number(declared) > limit) {
     await abandon()
     throw new Error('Remote speech response is too large')
   }
@@ -251,7 +261,7 @@ const readBounded = async (response: Response): Promise<Uint8Array> => {
       const { done, value } = await reader.read()
       if (done) break
       total += value.byteLength
-      if (total > MAX_WAV_BYTES) throw new Error('Remote speech response is too large')
+      if (total > limit) throw new Error('Remote speech response is too large')
       chunks.push(value)
     }
     const bytes = new Uint8Array(total)
@@ -277,7 +287,7 @@ const readBounded = async (response: Response): Promise<Uint8Array> => {
  */
 export const createRemoteSpeechSynthesizer = (
   config: RemoteSpeechConfig,
-  deps?: { fetch?: typeof fetch; signal?: AbortSignal }
+  deps?: { fetch?: typeof fetch; signal?: AbortSignal; maxResponseBytes?: number }
 ): SpeechSynthesizer => {
   // Validate eagerly (scheme, userinfo, credential-bearing query) so a malformed or
   // credential-bearing endpoint fails before any narration work starts.
@@ -301,7 +311,7 @@ export const createRemoteSpeechSynthesizer = (
       const name = (error as Error).name
       if (name === 'TimeoutError' || name === 'AbortError')
         throw new Error('Remote speech request timed out')
-      throw new Error(`Remote speech request failed: ${(error as Error).message}`)
+      throw new Error('Remote speech request failed')
     }
     if (!response.ok) {
       await response.body?.cancel().catch(() => undefined)
@@ -309,12 +319,19 @@ export const createRemoteSpeechSynthesizer = (
     }
     let bytes: Uint8Array
     try {
-      bytes = await readBounded(response)
+      bytes = await readBounded(
+        response,
+        Math.min(MAX_WAV_BYTES, deps?.maxResponseBytes ?? MAX_WAV_BYTES)
+      )
     } catch (error) {
       // Aborting mid-stream surfaces as an AbortError; keep the cancellation semantics.
       if (deps?.signal?.aborted)
         throw new Error('Remote speech request cancelled by generation shutdown')
-      throw error
+      if (error instanceof Error && error.message === 'Remote speech response is too large')
+        throw error
+      throw new Error(
+        init.signal?.aborted ? 'Remote speech request timed out' : 'Remote speech request failed'
+      )
     }
     if (config.style === 'chat-completions') {
       let payload: { choices?: { message?: { audio?: { data?: unknown } } }[] } | undefined
@@ -326,9 +343,17 @@ export const createRemoteSpeechSynthesizer = (
       const data = payload?.choices?.[0]?.message?.audio?.data
       if (typeof data !== 'string' || data.length < 1)
         throw new Error('Remote speech response is missing synthesized audio')
-      return decodeWav(Buffer.from(data, 'base64'))
+      bytes = Buffer.from(data, 'base64')
     }
-    return decodeWav(bytes)
+    const audio = decodeWav(bytes)
+    if (
+      audio.sampleRate < 8000 ||
+      audio.sampleRate > 192000 ||
+      !audio.samples.every(Number.isFinite) ||
+      !audio.samples.some((sample) => Math.abs(sample) > 0.00001)
+    )
+      throw new Error('Remote speech returned invalid or silent audio')
+    return audio
   }
 
   return {

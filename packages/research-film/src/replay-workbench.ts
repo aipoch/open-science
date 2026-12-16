@@ -204,7 +204,7 @@ export function replayWorkbench(
     scenes,
     captions: timeline.captions['16x9'].map((caption) => ({
       ...caption,
-      start: caption.words[0][1]
+      start: caption.start ?? caption.words[0][1]
     })),
     omissions: source.replay!.omissions,
     audio: 'mix.wav'

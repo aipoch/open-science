@@ -167,6 +167,32 @@ it('opens the published Film by scope for paired Web and releases its resource a
   }
 })
 
+it.each([true, false])(
+  'only explains a missing translation on a downgraded film: %s',
+  async (fallback) => {
+    status = {
+      languagePlan: { spoken: 'de', auxiliary: 'zh' },
+      result: {
+        id: 'film',
+        title: 'Water',
+        duration: 12,
+        playerPath: '/film.html',
+        sourcePath: '/film.zip',
+        languagePlan: { spoken: 'de' },
+        ...(fallback && { subtitleFallback: true as const })
+      }
+    }
+    await click('Generate research film')
+    const ready = document.querySelector('[aria-label="Research film ready"]')!
+    expect(ready.textContent).toContain('Narration: German')
+    expect(ready.textContent?.includes('The translation was incomplete.')).toBe(fallback)
+    const footer = document.querySelector('[role="dialog"] footer')!
+    expect(footer.textContent).not.toContain('Bilingual subtitles')
+    await click('Generate again')
+    expect(footer.textContent).toContain('Bilingual subtitles: Chinese / German')
+  }
+)
+
 it('warns about remaining layout issues while keeping the published Film playable', async () => {
   status = {
     result: {
@@ -227,6 +253,144 @@ it.each(['branch', 'other-branch'])(
     expect(api.researchVideo.cancel).toHaveBeenCalledExactlyOnceWith(replay)
   }
 )
+
+it('shows the selected voice before generation and skips local installation', async () => {
+  status = {
+    narration: {
+      kind: 'external',
+      revision: 'voice-config',
+      identity: 'hash',
+      label: 'Test provider · voice A'
+    }
+  }
+  snapshot = { ...snapshot, availability: 'notInstalled' }
+  await click('Generate research film')
+  expect(document.body.textContent).toContain('Test provider · voice A')
+  await click('Start generation')
+  expect(api.researchVideo.start).toHaveBeenCalledExactlyOnceWith({
+    ...request,
+    expectedNarrationRevision: 'voice-config'
+  })
+  expect(api.localModels.getSnapshot).not.toHaveBeenCalled()
+})
+
+it.each([
+  [{ spoken: 'en' }, undefined],
+  [{ spoken: 'zh' }, 'Narration: Chinese'],
+  [{ spoken: 'es' }, 'Narration: Spanish'],
+  [{ spoken: 'de' }, 'Narration: German'],
+  [{ spoken: 'ko', auxiliary: 'ru' }, 'Narration: Korean · Bilingual subtitles: Russian / Korean'],
+  [{ spoken: 'ru', auxiliary: 'de' }, 'Narration: Russian · Bilingual subtitles: German / Russian'],
+  [
+    { spoken: 'es', auxiliary: 'zh' },
+    'Narration: Spanish · Bilingual subtitles: Chinese / Spanish'
+  ],
+  [
+    { spoken: 'en', auxiliary: 'es' },
+    'Narration: English · Bilingual subtitles: Spanish / English'
+  ],
+  [
+    { spoken: 'zh', auxiliary: 'en' },
+    'Narration: Chinese · Bilingual subtitles: English / Chinese'
+  ],
+  [{ spoken: 'en', auxiliary: 'zh' }, 'Narration: English · Bilingual subtitles: Chinese / English']
+] as const)('only shows a generation hint when useful (%j)', async (languagePlan, hint) => {
+  status = {
+    languagePlan,
+    narration: {
+      kind: 'external',
+      revision: 'voice-config',
+      identity: 'hash',
+      label: 'Speech service A'
+    }
+  }
+  await click('Generate research film')
+  const footer = document.querySelector('[role="dialog"] footer')!
+  const start = [...footer.querySelectorAll('button')].find(
+    (button) => button.textContent === 'Start generation'
+  )!
+  const description = start.getAttribute('aria-describedby')
+  if (hint) {
+    expect(document.getElementById(description!)?.textContent).toBe(hint)
+    expect(footer.textContent).toContain(hint)
+  } else {
+    expect(description).toBeNull()
+    expect(footer.textContent).not.toContain('Narration:')
+  }
+  expect(document.body.textContent).toContain(
+    'Narration will be sent to Speech service A. Charges may apply.'
+  )
+  expect(api.researchVideo.start).not.toHaveBeenCalled()
+})
+
+it('uses different language hints for resuming and regenerating without changing the saved film label', async () => {
+  status = {
+    languagePlan: { spoken: 'zh' },
+    resumeLanguagePlan: { spoken: 'zh', auxiliary: 'en' },
+    canResume: true,
+    result: {
+      id: 'saved-film',
+      title: 'Saved film',
+      duration: 2,
+      playerPath: '/saved.html',
+      sourcePath: '/saved.zip',
+      languagePlan: { spoken: 'fr' }
+    }
+  }
+  await click('Generate research film')
+  const dialog = document.querySelector('[role="dialog"]')!
+  expect(dialog.querySelector('[aria-label="Research film ready"]')?.textContent).toContain(
+    'Narration: French'
+  )
+  expect(dialog.querySelector('footer')?.textContent).toContain(
+    'Narration: Chinese · Bilingual subtitles: English / Chinese'
+  )
+  await click('Generate again')
+  const confirm = dialog.querySelector('[role="group"][aria-label="Generate again?"]')!
+  expect(confirm.textContent).toContain('Narration: Chinese')
+  expect(confirm.textContent).not.toContain('Bilingual subtitles')
+  expect(api.researchVideo.start).not.toHaveBeenCalled()
+})
+
+it('does not describe publishing an existing checkpoint as selecting a new voice', async () => {
+  status = {
+    canResume: true,
+    publishOriginal: true,
+    languagePlan: { spoken: 'ja' },
+    resumeLanguagePlan: { spoken: 'fr' }
+  }
+  await click('Generate research film')
+  expect(document.querySelector('[role="dialog"] footer')?.textContent).not.toContain('Narration:')
+  expect(document.body.textContent).toContain('Resuming publishes the original audio.')
+  await click('Generate again')
+  expect(document.querySelector('[role="dialog"] footer')?.textContent).toContain(
+    'Narration: Japanese'
+  )
+})
+
+it('shows the bilingual hint in the narration download and generation notice', async () => {
+  await act(async () => {
+    await i18next.changeLanguage('zh-Hans')
+  })
+  status = { languagePlan: { spoken: 'en', auxiliary: 'zh' } }
+  snapshot = { ...snapshot, availability: 'notInstalled' }
+  await click('生成研究短片')
+  await click('开始生成')
+  expect(document.querySelector('[data-alert-level="info"]')?.textContent).toContain(
+    '配音：英语 · 双语字幕：中文 / 英语'
+  )
+  expect(api.researchVideo.start).not.toHaveBeenCalled()
+})
+
+it('does not send narration to a provider changed after displaying the selection', async () => {
+  await click('Generate research film')
+  status = {
+    narration: { kind: 'external', revision: 'changed', identity: 'hash', label: 'Test provider' }
+  }
+  await click('Start generation')
+  expect(api.researchVideo.start).not.toHaveBeenCalled()
+  expect(document.body.textContent).toContain('Narration settings changed')
+})
 
 it('continues a checkpoint without waiting for the narration model', async () => {
   status = { canResume: true, preflightError: 'Runtime unavailable' }

@@ -99,6 +99,7 @@ export type TagsView =
 
 export type ModelView =
   | ClassificationView
+  | SpeechServicesView
   | ImageServicesView
   | { kind: 'list'; recoveryProviderId?: string; recoveryModel?: string }
   | { kind: 'local-models' }
@@ -126,6 +127,11 @@ export type SpecialistMarketplaceView =
       /** One-shot card action; ordinary details navigation never starts installation. */
       installRequested?: boolean
     }
+
+export type SpeechServicesView =
+  | { kind: 'speech-services' }
+  | { kind: 'speech-service-create' }
+  | { kind: 'speech-service-edit'; serviceId: string }
 
 export type ImageServicesView =
   | { kind: 'image-services' }

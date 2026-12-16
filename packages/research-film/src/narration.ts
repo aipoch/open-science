@@ -9,7 +9,18 @@ import {
   type VideoSpec,
   type VoiceTiming
 } from './timeline.js'
-import { assertEnglishVideoSpec } from './narration-language.js'
+import { assertEnglishVideoSpec, usesPackagedSignoff } from './narration-language.js'
+import { decodeWav } from './remote-speech.js'
+import { researchFilmResources } from './resources.js'
+
+export async function packagedAudio(
+  name: 'closing-voice' | 'production-credit' | 'Umbra' | 'Phase Relay',
+  signal?: AbortSignal
+): Promise<ReturnType<typeof decodeWav>> {
+  return decodeWav(
+    await readFile(join(researchFilmResources().sceneDirectory, 'audio', name + '.wav'), { signal })
+  )
+}
 
 export type SpeechSynthesizer = {
   identity: string
@@ -138,26 +149,33 @@ export async function prepareVideoNarration(options: {
   outputDirectory: string
   signal: AbortSignal
   onProgress?: (progress: ResearchVideoStep) => void
+  localKokoro?: boolean
 }): Promise<{ voices: Record<string, VoiceTiming>; mix: Buffer }> {
   // Validate all identities and lengths before constructing filenames or allocating long audio.
   buildVideoTimeline(options.spec, {}, true)
-  assertEnglishVideoSpec(options.spec)
+  assertEnglishVideoSpec(options.spec, options.spec.languagePlan, options)
+  const staticText = !!options.spec.languagePlan && options.spec.languagePlan.spoken !== 'en'
   const voices: Record<string, VoiceTiming> = {}
   const says: Record<string, string> = {}
-  const jobs = options.spec.scenes.flatMap((scene) =>
+  const jobs = options.spec.scenes.flatMap((scene, i) =>
     scene.lines.map((line, n) => ({
       key: `${scene.id}_${n}`,
       line,
-      chunks: narrationChunks(line.say || line.caption),
-      groups: captionWordGroups(
-        line.caption.trim().split(/\s+/u),
-        (line.say || line.caption).trim().split(/\s+/u)
-      )
+      packagedSignoff: usesPackagedSignoff(options.spec, i, n),
+      chunks: staticText ? [line.say || line.caption] : narrationChunks(line.say || line.caption),
+      groups: staticText
+        ? []
+        : captionWordGroups(
+            line.caption.trim().split(/\s+/u),
+            (line.say || line.caption).trim().split(/\s+/u)
+          )
     }))
   )
   const total = jobs.reduce(
     (sum, { chunks }) =>
-      sum + chunks.reduce((count, chunk) => count + 2 * chunk.split(' ').length - 1, 0),
+      staticText
+        ? sum + 1
+        : sum + chunks.reduce((count, chunk) => count + 2 * chunk.split(' ').length - 1, 0),
     0
   )
   type Chunk = { samples: Float32Array; sampleRate: number; words: VoiceTiming['words'] }
@@ -248,15 +266,20 @@ export async function prepareVideoNarration(options: {
     for (let task = queue[next++]; task && !failure; task = queue[next++]) {
       options.signal.throwIfAborted()
       const { text, lineIndex, chunkIndex } = task
-      const audio = await synthesize(text)
+      const audio = jobs[lineIndex].packagedSignoff
+        ? await packagedAudio('closing-voice', options.signal)
+        : await synthesize(text)
+      if (jobs[lineIndex].packagedSignoff) completed++
       const duration = durationOf(audio)
       if (!Number.isFinite(duration) || duration > 300)
         throw new Error('Narration exceeds five minutes per line')
       const words = text.split(' ')
-      const timings = synthesizer.proportionalTiming
-        ? estimateWordTimings(words, duration)
-        : await probeWordTimings(text, words, duration)
-      if (synthesizer.proportionalTiming) completed += 2 * (words.length - 1)
+      const timings = staticText
+        ? []
+        : synthesizer.proportionalTiming
+          ? estimateWordTimings(words, duration)
+          : await probeWordTimings(text, words, duration)
+      if (!staticText && synthesizer.proportionalTiming) completed += 2 * (words.length - 1)
       chunksByLine[lineIndex][chunkIndex] = { ...audio, words: timings }
       if (--remaining[lineIndex] === 0) completedLines++
       report()

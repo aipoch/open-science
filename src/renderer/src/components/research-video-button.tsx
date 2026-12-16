@@ -1,4 +1,8 @@
-import { RESEARCH_VIDEO_PLAYER_SIZE_ERROR } from '@aipoch/research-film/contracts'
+import {
+  FILM_LANGUAGE_ERROR,
+  RESEARCH_VIDEO_PLAYER_SIZE_ERROR
+} from '@aipoch/research-film/contracts'
+import { filmLanguageName } from '@/lib/film-language'
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -6,6 +10,10 @@ import {
   DropdownMenuTrigger
 } from './ui/dropdown-menu'
 import {
+  SPEECH_CHANGED,
+  SPEECH_UNAVAILABLE,
+  SPEECH_FAILURE,
+  SPEECH_FORMAT,
   RESEARCH_VIDEO_STATUS_TIMEOUT_MS,
   RESEARCH_VIDEO_STATUS_TIMEOUT_MESSAGE,
   RESEARCH_FILM_BUSY_MESSAGE,
@@ -421,10 +429,15 @@ function ResearchVideoModeButton({
     wasDeleting.current = confirmDeletion
   }, [confirmDeletion])
   const confirmationDescriptionId = useId()
+  const languageHintId = useId()
   const modeDescriptionId = useId()
   const status = statuses[mode] ?? {}
   const statusLoaded = statuses[mode] !== undefined
-  const [model, setModel] = useState<LocalModelSnapshot>()
+  const [localModel, setModel] = useState<LocalModelSnapshot>()
+  const model = status.narration && status.narration.kind !== 'local' ? undefined : localModel
+  const speechRevision =
+    status.narration?.kind === 'external' ? status.narration.revision : undefined
+
   const [pending, setPending] = useState(false)
   const installing = Boolean(status.narrationDownload)
   const [errors, setErrors] = useState<Partial<Record<ResearchFilmMode, string>>>({})
@@ -473,6 +486,8 @@ function ResearchVideoModeButton({
     busy: t('Wait for the current response to finish before generating.')
   }
   const preflightMessages: Record<string, string> = {
+    [SPEECH_UNAVAILABLE]: t('Check the speech service and API key in Settings.'),
+    [SPEECH_CHANGED]: t('Narration settings changed. Check your selection and start again.'),
     [RESEARCH_FILM_SCENE_REQUIRED]: t('This branch needs a film-ready 3D scene.'),
     [RESEARCH_FILM_BUSY_MESSAGE]: t('Another film is being generated. Wait for it to finish.'),
     [missingModel]: t('Select a model in Settings before generating a research film.'),
@@ -497,6 +512,15 @@ function ResearchVideoModeButton({
     )
   }
   const filmErrors: Record<string, string> = {
+    [FILM_LANGUAGE_ERROR]: t(
+      'The narration or subtitles do not match the selected language. Try again.'
+    ),
+    [SPEECH_UNAVAILABLE]: preflightMessages[SPEECH_UNAVAILABLE],
+    [SPEECH_CHANGED]: preflightMessages[SPEECH_CHANGED],
+    [SPEECH_FORMAT]: t('The speech service did not return usable WAV audio.'),
+    [SPEECH_FAILURE]: t(
+      'Speech synthesis failed. Check the service before retrying. Retries may incur charges.'
+    ),
     [RESEARCH_FILM_CHINESE_CAPTION_REQUIRED]: t(
       'The draft is missing Chinese subtitles. Try generating the film again.'
     ),
@@ -538,7 +562,9 @@ function ResearchVideoModeButton({
   }
   const failure = status.sourceChanged ? undefined : errors[mode] || status.error
   const statusReadFailure = !failure && readErrors[mode]
-  const preflight = status.preflightError
+  const preflight =
+    status.preflightError ??
+    (status.narration?.kind === 'unavailable' ? SPEECH_UNAVAILABLE : undefined)
   const knownPreflight = preflight && Object.hasOwn(preflightMessages, preflight)
   const ownRunningFilm =
     status.blockingSession?.projectId === projectId &&
@@ -583,12 +609,38 @@ function ResearchVideoModeButton({
     .filter(Boolean)
     .join('\n')
   const needsScene = !status.generationBlock && preflight === RESEARCH_FILM_SCENE_REQUIRED
+  const showGenerationAction =
+    !needsScene &&
+    (Boolean(status.result || status.canResume) || (!blocked && (!model || narrationReady(model))))
+  const formatLanguageHint = (
+    plan: ResearchVideoPresentationStatus['languagePlan']
+  ): string | undefined => {
+    if (!plan || (plan.spoken === 'en' && !plan.auxiliary)) return undefined
+    const language = filmLanguageName(plan.spoken, t)
+    return plan.auxiliary
+      ? t('Narration: {{language}} · Bilingual subtitles: {{captions}}', {
+          language,
+          captions: `${filmLanguageName(plan.auxiliary, t)} / ${language}`
+        })
+      : t('Narration: {{language}}', { language })
+  }
+  const generationLanguageHint = blocked ? undefined : formatLanguageHint(status.languagePlan)
+  const resumeLanguageHint =
+    status.canResume && !status.generationBlock && !status.publishOriginal
+      ? formatLanguageHint(status.resumeLanguagePlan)
+      : undefined
+  // Regeneration has a separate confirmation. Its plan may differ from the playable film.
+  const actionLanguageHint = status.canResume
+    ? resumeLanguageHint
+    : status.result
+      ? undefined
+      : generationLanguageHint
   const modelSettingsAvailable =
     !needsScene &&
     !status.generationBlock &&
-    status.preflightError &&
-    status.preflightError !== missingRuntime &&
-    status.preflightError !== RESEARCH_FILM_BUSY_MESSAGE &&
+    preflight &&
+    preflight !== missingRuntime &&
+    preflight !== RESEARCH_FILM_BUSY_MESSAGE &&
     knownPreflight
   const blockingSession =
     !status.generationBlock && !ownRunningFilm && preflight === RESEARCH_FILM_BUSY_MESSAGE
@@ -659,7 +711,11 @@ function ResearchVideoModeButton({
           failures = 0
           delay = pollingDelay(next)
           const refreshedModel =
-            subscribed && !remote && wasInstalling(target) && !next.narrationDownload
+            subscribed &&
+            !remote &&
+            (!next.narration || next.narration.kind === 'local') &&
+            wasInstalling(target) &&
+            !next.narrationDownload
               ? await window.api.localModels.getSnapshot('research-narration')
               : undefined
           if (subscribed && version === statusVersion.current[target] && !followRunningFilm(next)) {
@@ -760,15 +816,23 @@ function ResearchVideoModeButton({
         !['completed', 'failed', 'cancelled'].includes(current.progress.phase)
       )
         return
+      const revision =
+        current.narration?.kind === 'external' ? current.narration.revision : undefined
+      if (revision !== speechRevision) {
+        setError(SPEECH_CHANGED)
+        return
+      }
+      const startRequest = revision ? { ...request, expectedNarrationRevision: revision } : request
       // The owner can publish a complete checkpoint without loading the narration model.
       if (resume) {
         if (current.canResume)
-          setStatus(await window.api.researchVideo.start({ ...request, resume: true }))
+          setStatus(await window.api.researchVideo.start({ ...startRequest, resume: true }))
         return
       }
-      if (remote) {
+      if (current.narration?.kind === 'unavailable') return
+      if (remote || revision) {
         if (!current.canResume || regenerate)
-          setStatus(await window.api.researchVideo.start(request))
+          setStatus(await window.api.researchVideo.start(startRequest))
         return
       }
       const snapshot = await window.api.localModels.getSnapshot('research-narration')
@@ -988,6 +1052,14 @@ function ResearchVideoModeButton({
                     >
                       {t('Generating a new film may take several minutes. Continue?')}
                     </p>
+                    {generationLanguageHint && (
+                      <p
+                        id={languageHintId}
+                        className="text-xs text-muted-foreground [overflow-wrap:anywhere]"
+                      >
+                        {generationLanguageHint}
+                      </p>
+                    )}
                     <div className="flex flex-wrap justify-end gap-2">
                       <Button
                         ref={cancelRegenerationRef}
@@ -997,6 +1069,7 @@ function ResearchVideoModeButton({
                         {t('Cancel')}
                       </Button>
                       <Button
+                        aria-describedby={generationLanguageHint ? languageHintId : undefined}
                         disabled={pending || checkingReadiness || Boolean(blocked)}
                         onClick={() => {
                           setConfirmRegeneration(false)
@@ -1009,6 +1082,14 @@ function ResearchVideoModeButton({
                   </div>
                 ) : (
                   <>
+                    {showGenerationAction && actionLanguageHint && (
+                      <p
+                        id={languageHintId}
+                        className="basis-full text-right text-xs text-muted-foreground [overflow-wrap:anywhere]"
+                      >
+                        {actionLanguageHint}
+                      </p>
+                    )}
                     {needsScene && (
                       <Button
                         className="ml-auto"
@@ -1022,40 +1103,41 @@ function ResearchVideoModeButton({
                         {t('Go to conversation')}
                       </Button>
                     )}
-                    {!needsScene &&
-                      (status.result ||
-                        status.canResume ||
-                        (!blocked && (!model || narrationReady(model)))) && (
-                        <Button
-                          ref={regenerateRef}
-                          variant={status.canResume || status.result ? 'ghost' : 'default'}
-                          size="sm"
-                          disabled={pending || checkingReadiness || Boolean(blocked)}
-                          title={blocked}
-                          className="ml-auto"
-                          onClick={() =>
-                            status.canResume || status.result
-                              ? setConfirmRegeneration(true)
-                              : void generate()
-                          }
-                        >
-                          {pending || checkingReadiness ? (
-                            <Loader2 className="animate-spin" aria-hidden="true" />
-                          ) : (
-                            <RotateCcw aria-hidden="true" />
-                          )}
-                          {status.canResume || status.result
-                            ? t('Generate again')
-                            : failure ||
-                                status.progress?.phase === 'failed' ||
-                                status.progress?.phase === 'cancelled'
-                              ? t('Retry', { context: 'step' })
-                              : t('Start generation')}
-                        </Button>
-                      )}
+                    {showGenerationAction && (
+                      <Button
+                        ref={regenerateRef}
+                        aria-describedby={
+                          !status.canResume && actionLanguageHint ? languageHintId : undefined
+                        }
+                        variant={status.canResume || status.result ? 'ghost' : 'default'}
+                        size="sm"
+                        disabled={pending || checkingReadiness || Boolean(blocked)}
+                        title={blocked}
+                        className="ml-auto"
+                        onClick={() =>
+                          status.canResume || status.result
+                            ? setConfirmRegeneration(true)
+                            : void generate()
+                        }
+                      >
+                        {pending || checkingReadiness ? (
+                          <Loader2 className="animate-spin" aria-hidden="true" />
+                        ) : (
+                          <RotateCcw aria-hidden="true" />
+                        )}
+                        {status.canResume || status.result
+                          ? t('Generate again')
+                          : failure ||
+                              status.progress?.phase === 'failed' ||
+                              status.progress?.phase === 'cancelled'
+                            ? t('Retry', { context: 'step' })
+                            : t('Start generation')}
+                      </Button>
+                    )}
                     {!needsScene && status.canResume && (
                       <Button
                         size="sm"
+                        aria-describedby={resumeLanguageHint ? languageHintId : undefined}
                         disabled={pending || Boolean(status.generationBlock)}
                         onClick={() => void generate(false, true)}
                       >
@@ -1145,6 +1227,23 @@ function ResearchVideoModeButton({
                   'Generating a film uses your token quota, and its quality depends on the model you select.'
                 )}
               </p>
+              {status.narration?.kind === 'external' && (
+                <p className="text-xs text-muted-foreground break-words">
+                  {t('Narration will be sent to {{service}}. Charges may apply.', {
+                    service: status.narration.label
+                  })}
+                </p>
+              )}
+              {status.narrationChanged && (
+                <p role="status" className="text-sm text-muted-foreground">
+                  {preflightMessages[SPEECH_CHANGED]}
+                </p>
+              )}
+              {status.publishOriginal && (
+                <p role="status" className="text-sm text-muted-foreground">
+                  {t('Resuming publishes the original audio. Generate again to change the voice.')}
+                </p>
+              )}
               {blocked && !busy && !diagnostic && (
                 <Alert
                   level="warning"
@@ -1196,7 +1295,11 @@ function ResearchVideoModeButton({
                   }
                 />
               )}
-              {(providerFailure?.modelUnavailable ||
+              {((!remote &&
+                (failure === SPEECH_FAILURE ||
+                  failure === SPEECH_FORMAT ||
+                  failure === SPEECH_UNAVAILABLE)) ||
+                providerFailure?.modelUnavailable ||
                 diagnostic === RESEARCH_FILM_OUTPUT_LIMIT_MESSAGE) &&
                 renderSettingsButton(t('Open model settings'))}
               {status.sourceChanged && (
@@ -1217,7 +1320,11 @@ function ResearchVideoModeButton({
                       </span>
                       <span className="inline-flex items-center gap-1.5">
                         <AudioLines className="size-3.5" aria-hidden="true" />
-                        {t('English narration')}
+                        {playableResult.languagePlan
+                          ? t('Narration: {{language}}', {
+                              language: filmLanguageName(playableResult.languagePlan.spoken, t)
+                            })
+                          : t('English narration')}
                       </span>
                       {playableResult.scriptScore !== undefined && (
                         <span>
@@ -1225,6 +1332,13 @@ function ResearchVideoModeButton({
                         </span>
                       )}
                     </div>
+                    {playableResult.subtitleFallback && (
+                      <p role="status" className="text-xs text-muted-foreground">
+                        {t(
+                          'The translation was incomplete. Subtitles are available only in the narration language.'
+                        )}
+                      </p>
+                    )}
                     {playableResult.visualIssueCount !== undefined && (
                       <Alert
                         variant="inline"
@@ -1282,7 +1396,11 @@ function ResearchVideoModeButton({
                       loading: pending
                     }
                   }}
-                />
+                >
+                  {!status.canResume && generationLanguageHint && (
+                    <p className="text-xs text-muted-foreground">{generationLanguageHint}</p>
+                  )}
+                </Alert>
               )}
             </div>
           </div>

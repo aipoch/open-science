@@ -4,8 +4,63 @@ import { join } from 'node:path'
 import { describe, expect, it, vi } from 'vitest'
 import { encodeVideoWav, mixFilmNarration, prepareVideoNarration } from './narration.js'
 import { RESEARCH_FILM_ENGLISH_NARRATION_REQUIRED } from './narration-language.js'
+import { decodeWav } from './remote-speech.js'
+import { researchFilmResources } from './resources.js'
+import { FILM_CLOSING_LINE } from './script-review.js'
+import { buildVideoTimeline, type VideoSpec } from './timeline.js'
 
 describe('research video narration', () => {
+  it.each([{ caption: 'Made with Open-Science.' }, FILM_CLOSING_LINE])(
+    'mixes the packaged signoff for $caption without sending it to the localized voice',
+    async (closing) => {
+      const root = await mkdtemp(join(tmpdir(), 'film-static-'))
+      const synthesize = vi.fn(async () => ({
+        samples: new Float32Array(16000).fill(0.1),
+        sampleRate: 16000
+      }))
+      const measureDuration = vi.fn()
+      try {
+        const spec: VideoSpec = {
+          languagePlan: { spoken: 'zh', auxiliary: 'en' },
+          scenes: [
+            {
+              id: 's',
+              msg: 0,
+              role: 'outro',
+              lines: [{ caption: '水位上升。', say: '', auxCaption: 'The water rises.' }, closing],
+              panels: []
+            }
+          ]
+        }
+        const result = await prepareVideoNarration({
+          spec,
+          synthesizer: { identity: 'fixture', synthesize, measureDuration },
+          outputDirectory: join(root, 'voice'),
+          signal: new AbortController().signal
+        })
+        expect(synthesize).toHaveBeenCalledExactlyOnceWith('水位上升。')
+        expect(measureDuration).not.toHaveBeenCalled()
+        expect(result.voices.s_0).toEqual({ duration: 1, words: [] })
+        const clip = decodeWav(
+          await readFile(join(researchFilmResources().sceneDirectory, 'audio', 'closing-voice.wav'))
+        )
+        const duration = clip.samples.length / clip.sampleRate
+        expect(result.voices.s_1).toEqual({ duration, words: [] })
+        const timeline = buildVideoTimeline(spec, result.voices)
+        const start = timeline.scenes[0].lines[1].t0
+        const mix = decodeWav(result.mix)
+        expect(mix.samples.length / mix.sampleRate).toBeGreaterThanOrEqual(start + duration)
+        const signoff = mix.samples.subarray(
+          Math.round(start * mix.sampleRate),
+          Math.round((start + duration) * mix.sampleRate)
+        )
+        expect(signoff.some((value) => Math.abs(value) > 0.01)).toBe(true)
+        expect(timeline.captions['16x9']).toHaveLength(1)
+      } finally {
+        await rm(root, { recursive: true, force: true })
+      }
+    }
+  )
   it('uses the English caption for synthesis and saved timing when say is empty', async () => {
     const root = await mkdtemp(join(tmpdir(), 'research-video-empty-say-'))
     const caption = 'The water rises.'

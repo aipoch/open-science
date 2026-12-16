@@ -235,7 +235,7 @@ describe('createRemoteSpeechSynthesizer', () => {
   })
 
   it('estimates probe durations as a pure function of the probe text', async () => {
-    const payload = wav(new Array(48000).fill(0)) // two seconds at 24 kHz
+    const payload = wav(new Array(48000).fill(0.1)) // two seconds at 24 kHz
     const { url, requests } = await listen((_request, response) => {
       response.writeHead(200, { 'content-type': 'audio/wav' })
       response.end(payload)
@@ -255,6 +255,49 @@ describe('createRemoteSpeechSynthesizer', () => {
     expect(second).toBeCloseTo('completely different probe text'.length / 15, 6)
     expect(requests).toHaveLength(1)
     expect(await synthesizer.measureDuration?.('abcde')).toBe(first)
+  })
+
+  describe.each(['audio-speech', 'chat-completions'] as const)('%s WAV validation', (style) => {
+    const request = (bytes: Buffer): Promise<ReturnType<typeof decodeWav>> => {
+      const payload =
+        style === 'chat-completions'
+          ? JSON.stringify({
+              choices: [{ message: { audio: { data: bytes.toString('base64') } } }]
+            })
+          : new Uint8Array(bytes)
+      return createRemoteSpeechSynthesizer(
+        { kind: 'remote-http', style, endpoint: 'https://example.test/v1/speech', model: 'test' },
+        { fetch: async () => new Response(payload) }
+      ).synthesize('test')
+    }
+
+    it.each([
+      ['silence', wav([0, 0])],
+      ['a silent stereo downmix', wav([1, -1], 24000, 2)],
+      ['a low sample rate', wav([0.5], 7999)],
+      ['a high sample rate', wav([0.5], 192001)],
+      ['NaN', wav([0.5, NaN], 24000, 1, 32)],
+      ['Infinity', wav([0.5, Infinity], 24000, 1, 32)]
+    ] as const)('rejects %s', async (_, bytes) => {
+      await expect(request(bytes)).rejects.toThrow('invalid or silent audio')
+    })
+
+    it.each([8000, 192000])('accepts a valid signal at %i Hz', async (sampleRate) => {
+      await expect(request(wav([0, 0.25], sampleRate))).resolves.toMatchObject({ sampleRate })
+    })
+  })
+
+  it('enforces a smaller preview cap', async () => {
+    const config = {
+      kind: 'remote-http',
+      style: 'audio-speech',
+      endpoint: 'https://example.test/v1/audio/speech',
+      model: 'test'
+    } as const
+    const fetch = async (): Promise<Response> => new Response(new Uint8Array(wav([0, 0.25])))
+    await expect(
+      createRemoteSpeechSynthesizer(config, { fetch, maxResponseBytes: 32 }).synthesize('test')
+    ).rejects.toThrow('too large')
   })
 
   it('answers duration probes without any HTTP request', async () => {

@@ -40,7 +40,8 @@ describe('settings record codec', () => {
       'sanitizeCustomMcpServer',
       'sanitizeImageSettings',
       'sanitizePackageMirror',
-      'sanitizeProvider'
+      'sanitizeProvider',
+      'sanitizeSpeechSettings'
     ])
   })
 

@@ -1,4 +1,5 @@
 import { localModelErrorDescription } from '@/lib/local-model-error'
+import { SpeechServicesPanel } from './SpeechModelSettings'
 import { ImageServicesPanel } from './ImageModelSettings'
 import { LocalNarrationControl } from '@/components/local-narration-control'
 import { LocalOcrControl } from '@/components/local-ocr-control'
@@ -278,6 +279,14 @@ export const ModelPanel = ({
   )
   const tabClass =
     'relative flex min-w-0 flex-1 items-center justify-center gap-2 whitespace-nowrap border-b-2 sm:flex-none sm:justify-start border-transparent px-1 py-3 text-xs text-muted-foreground data-[state=active]:font-semibold data-[state=active]:text-primary focus-visible:outline-ring'
+  if (
+    view &&
+    navigate &&
+    (view.kind === 'speech-services' ||
+      view.kind === 'speech-service-create' ||
+      view.kind === 'speech-service-edit')
+  )
+    return <SpeechServicesPanel view={view} navigate={navigate} />
   if (
     view &&
     navigate &&

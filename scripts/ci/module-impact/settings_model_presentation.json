@@ -37,9 +37,15 @@
     "src/renderer/src/pages/settings/ClassificationPanel.render.test.tsx",
     "src/renderer/src/pages/settings/CodeBuddySubscriptionRow.tsx",
     "src/renderer/src/pages/settings/ImageModelSettings.render.test.tsx",
+    "src/renderer/src/pages/settings/ModelServiceFields.tsx",
     "src/renderer/src/pages/settings/ImageModelSettings.tsx",
     "src/renderer/src/pages/settings/use-image-model-settings.ts",
-    "src/renderer/src/pages/settings/ImageServiceTest.tsx"
+    "src/renderer/src/pages/settings/ImageServiceTest.tsx",
+    "src/renderer/src/pages/settings/use-speech-models.tsx",
+    "src/renderer/src/pages/settings/SpeechModelSettings.tsx",
+    "src/renderer/src/pages/settings/SpeechServiceTest.tsx",
+    "src/renderer/src/pages/settings/SpeechPreviewAudio.tsx",
+    "src/renderer/src/pages/settings/SpeechModelSettings.render.test.tsx"
   ],
   "interfacePaths": [
     "src/renderer/src/pages/settings/AgentHomeImportView.tsx",
@@ -54,7 +60,10 @@
     "src/renderer/src/pages/settings/provider-icons.tsx",
     "src/renderer/src/pages/settings/skill-marketplace-model.ts",
     "src/renderer/src/pages/settings/ImageModelSettings.tsx",
-    "src/renderer/src/pages/settings/use-image-model-settings.ts"
+    "src/renderer/src/pages/settings/use-image-model-settings.ts",
+    "src/renderer/src/pages/settings/use-speech-models.tsx",
+    "src/renderer/src/pages/settings/SpeechModelSettings.tsx",
+    "src/renderer/src/pages/settings/SpeechServiceTest.tsx"
   ],
   "consumerModules": [],
   "testFiles": {
@@ -77,7 +86,8 @@
       "src/renderer/src/pages/settings/model-panel-i18n.render.test.tsx",
       "src/renderer/src/pages/settings/provider-picker-catalog.test.ts",
       "src/renderer/src/pages/settings/ClassificationPanel.render.test.tsx",
-      "src/renderer/src/pages/settings/ImageModelSettings.render.test.tsx"
+      "src/renderer/src/pages/settings/ImageModelSettings.render.test.tsx",
+      "src/renderer/src/pages/settings/SpeechModelSettings.render.test.tsx"
     ],
     "contract": ["src/main/host-layer-dependencies.architecture.test.ts"],
     "consumer": [

@@ -51,6 +51,10 @@ const expectedChannels = [
   'settings:detect-opencode',
   'settings:get-connector-detail',
   'settings:get-classification',
+  'settings:get-speech-models',
+  'settings:update-speech-models',
+  'settings:test-speech-model',
+  'settings:cancel-speech-test',
   'settings:test-image-model',
   'settings:refresh-image-model-catalog',
   'settings:get-image-models',
@@ -586,6 +590,32 @@ describe('Settings core application commands', () => {
     const { appearance, dependencies, serviceMethod } = createDependencies()
     const router = createApplicationCommandRouter()
     registerCoreSettingsApplicationCommands(router.registrar, dependencies)
+    for (const [command, args] of [
+      [settingsCoreApplicationCommands.getSpeechModels, []],
+      [settingsCoreApplicationCommands.cancelSpeechTest, ['preview']],
+      [settingsCoreApplicationCommands.updateSpeechModels, [{ kind: 'bind', revision: 'initial' }]],
+      [
+        settingsCoreApplicationCommands.testSpeechModel,
+        [
+          {
+            revision: 'initial',
+            requestId: crypto.randomUUID(),
+            choiceId: crypto.randomUUID(),
+            service: {
+              id: crypto.randomUUID(),
+              name: 'Voice',
+              baseUrl: 'https://example.test/v1',
+              choices: []
+            },
+            key: 'clear'
+          } satisfies import('../../shared/speech-model-settings').SpeechTest
+        ]
+      ]
+    ] as const) {
+      await expect(router.dispatcher.invoke(command, invocation(args, 'remote'))).rejects.toThrow(
+        'local human caller'
+      )
+    }
 
     const attempts = [
       [settingsCoreApplicationCommands.cancelClaudeLogin, []],

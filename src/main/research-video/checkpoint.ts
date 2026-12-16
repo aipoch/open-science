@@ -7,6 +7,7 @@ import {
   writeDurableJsonFile
 } from '@aipoch/durable-files'
 import { z } from 'zod'
+import { filmLanguagePlanSchema } from '@aipoch/research-film/contracts'
 import {
   parseResearchVideoScreenplay,
   type FilmAuthoringCheckpoint,
@@ -51,6 +52,8 @@ export const pendingFilmSchema = z.discriminatedUnion('version', [
       ...pendingFilmFields,
       version: z.literal(2),
       mode: researchFilmModeSchema,
+      narrationIdentity: z.string().max(128).optional(),
+      languagePlan: filmLanguagePlanSchema.optional(),
       terminalPhase: z.literal('cancelled').optional(),
       outputLimit: z.literal(true).optional(),
       providerFailure: researchFilmProviderFailureSchema.optional(),
