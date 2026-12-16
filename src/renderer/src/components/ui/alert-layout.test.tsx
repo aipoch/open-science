@@ -5,6 +5,21 @@ import { Alert, type AlertLevel } from '@/components/ui/alert'
 
 afterEach(cleanup)
 
+it('adds a subtle shadow only to filled cards and allows opting out', () => {
+  const { container } = render(
+    <>
+      <Alert title="Default card" />
+      <Alert variant="card" shadow={false} title="Flat card" />
+      <Alert variant="inline" shadow title="Inline guidance" />
+      <Alert variant="page" shadow title="Startup issue" />
+    </>
+  )
+  const raised = container.querySelectorAll('section.shadow-xs')
+  expect(raised).toHaveLength(1)
+  expect(raised[0].textContent).toBe('Default card')
+  expect(screen.getByText('Flat card').closest('.alert-card')).toBeTruthy()
+})
+
 it.each<AlertLevel>(['info', 'success', 'warning', 'error'])(
   'supports %s without making passive guidance a live alert',
   (level) => {

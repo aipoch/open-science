@@ -66,7 +66,7 @@ const ActionToast = ({
       }}
       className={cn(
         'pointer-events-auto fixed inset-x-3 top-[calc(var(--windows-titlebar-height,0px)+0.75rem)] mx-auto z-toast flex w-[min(24rem,calc(100vw-1.5rem))] max-h-[calc(100svh-var(--windows-titlebar-height,0px)-1.5rem)] flex-wrap items-start gap-3 overflow-y-auto',
-        detail ? 'rounded-2xl' : noticeSurfaceClassName,
+        detail ? 'rounded-2xl shadow-xs' : noticeSurfaceClassName,
         !detail && [
           noticeCapsuleClassName,
           'shadow-notice w-fit max-w-[min(24rem,calc(100vw-1.5rem))]'
@@ -76,6 +76,7 @@ const ActionToast = ({
     >
       {detail ? (
         <Alert
+          shadow={false}
           role="status"
           level={level}
           title={title}

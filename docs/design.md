@@ -424,7 +424,7 @@ inside `SplitButton`. Labels arrive translated from the caller.
 
 ### Information notice chrome
 
-- The shared Alert accepts `inline`, `card`, or `page`. Inline guidance sits inside its owning region. Cards use a 16px radius and padding, a semantic fill, and a neutral 14px text hierarchy. Embedded and floating Alert cards have zero border and shadow.
+- The shared Alert accepts `inline`, `card`, or `page`. Inline guidance sits inside its owning region. Cards use a 16px radius and padding, a semantic fill, and a neutral 14px text hierarchy. Embedded and floating Alert cards are borderless and use `shadow-xs` by default.
 - Keep related reasons in one summary and render recovery actions outside its live region. See the [Alert API](#alert-api) for ordering and technical details.
 - Warning text, badges and confirmation icons use the status-warning token family in both themes. Unrelated amber chart series and favorite stars retain their own palette.
 - Title-only ActionToast feedback and Undo snackbars share noticeCapsuleClassName and reuse the shared surface colors and controls with a compact 24px-radius capsule, 8px vertical padding and vertically centered content. Short ActionToast and Undo text stays on one line with an ellipsis when it overflows. Keep the full text in the DOM and native hover title. Existing business action buttons remain visible; messages without a business action do not gain one. Do not add an expand/collapse row to a capsule. Title-only ActionToast capsules fit their content up to 24rem or the viewport minus 24px; the shared stack centers them horizontally without stretching them. The viewport-wide stack reserves space below the cards for a natural shadow fade; nested Undo wrappers do not clip shadows.
@@ -1324,6 +1324,9 @@ alert region excludes the diagnostic payload so opening it does not announce the
 ### Alert API
 
 Use `components/ui/alert.tsx`. New alerts default to `variant="card"` and `level="info"`.
+Only filled cards receive a shadow. Set `shadow={false}` to keep the fill without the shadow.
+For detailed `ActionToast` messages, apply `shadow-xs` to the scroll container and pass
+`shadow={false}` to the nested Alert so the shadow remains visible outside the scroll area.
 Use a medium gray icon and neutral gray fill for info, green for success, amber for
 warning, and rose for error. The shared Alert tokens in `main.css` keep OKLCH lightness
 at 94.5% in light mode and 30% in dark mode for all four cards. Info has zero chroma.

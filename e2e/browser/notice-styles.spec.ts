@@ -144,7 +144,7 @@ for (const width of [320, 1000]) {
     const storage = page.getByTestId('session-persistence-alert')
     const stack = page.locator('[data-bottom-notice-stack]')
     await expect(environment).toHaveCSS('box-shadow', 'none')
-    await expect(storage.locator('[data-alert-variant="card"]')).toHaveCSS('box-shadow', 'none')
+    await expect(storage.locator('[data-alert-variant="card"]')).not.toHaveCSS('box-shadow', 'none')
     expect(
       await stack.evaluate((el) => {
         const style = getComputedStyle(el)
@@ -207,6 +207,7 @@ for (const dark of [false, true]) {
       new Set(styles.map((style) => style.level)).size
     )
     const info = page.getByTestId('info-notice-example')
+    await expect(info).not.toHaveCSS('box-shadow', 'none')
     await expect(info).toHaveCSS('background-color', `oklch(${dark ? '0.3' : '0.945'} 0 0)`)
     await expect(info.locator('svg')).toHaveCSS(
       'color',
@@ -215,6 +216,7 @@ for (const dark of [false, true]) {
     const hues = { success: 158, warning: 78, error: 15 }
     for (const [level, hue] of Object.entries(hues)) {
       const card = surfaces.and(page.locator(`[data-alert-level="${level}"]`)).first()
+      await expect(card).not.toHaveCSS('box-shadow', 'none')
       await expect(card).toHaveCSS(
         'background-color',
         `oklch(${dark ? '0.3 0.036' : '0.945 0.023'} ${hue})`
@@ -222,9 +224,9 @@ for (const dark of [false, true]) {
     }
     for (const card of await surfaces.all()) {
       await expect(card).toHaveCSS('border-top-width', '0px')
-      await expect(card).toHaveCSS('box-shadow', 'none')
     }
     for (const inline of await page.locator('[data-alert-variant="inline"]').all()) {
+      await expect(inline).toHaveCSS('box-shadow', 'none')
       expect(
         await inline.evaluate((node) => {
           const style = getComputedStyle(node)
@@ -478,6 +480,9 @@ for (const stacked of [false, true]) {
     await page.setViewportSize({ width: 1000, height: 600 })
     await page.goto(`/notice-styles.html?locale=zh-Hans&toastPosition${stacked ? '&stacked' : ''}`)
     const toast = page.getByTestId('update-outcome-toast')
+    // The scroll container clips the card, so it must own the only shadow.
+    await expect(toast).not.toHaveCSS('box-shadow', 'none')
+    await expect(toast.locator('[data-alert-variant="card"]')).toHaveCSS('box-shadow', 'none')
     for (const titlebar of ['', 'fullscreen', null]) {
       await page.evaluate((value) => {
         if (value === null) document.documentElement.removeAttribute('data-windows-titlebar')

@@ -50,6 +50,7 @@ type AlertDiagnosticsProps = { text: string | undefined } & (
 type AlertProps = Omit<HTMLAttributes<HTMLElement>, 'title' | 'role' | 'children' | 'content'> & {
   className?: string
   variant?: 'inline' | 'card' | 'page'
+  shadow?: boolean
   // Announce the summary without reading technical diagnostics or recovery controls.
   role?: 'alert' | 'status' | 'note'
   children?: ReactNode
@@ -192,6 +193,7 @@ const AlertSupportLink = (issueLink: {
 const Alert = ({
   className,
   variant = 'card',
+  shadow = true,
   role,
   children,
   icon,
@@ -257,6 +259,7 @@ const Alert = ({
           : compact
             ? 'alert-card w-full gap-3 rounded-2xl p-4 text-sm text-foreground'
             : 'w-full max-w-md gap-4',
+        variant === 'card' && shadow && 'shadow-xs',
         className
       )}
     >
