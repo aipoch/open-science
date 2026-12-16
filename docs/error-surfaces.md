@@ -6,6 +6,12 @@ synthetic failures; they do not simulate every Electron service failure.
 
 ## Selection rules
 
+For persistent resource import status, use [ExpandableBanner](components.md#expandablebanner).
+Announce only the changing summary with `announce="polite"`. A failed status query offers
+rechecking in the details. A failed import keeps an inline Alert in the banner's `feedback` slot
+even when the details close. Dismissing the error leaves retry available. Keep query results,
+confirmation, conflict recovery and in-flight guards with the import owner.
+
 Restriction follows the failure's actual scope. A failed preview or conversation restricts only that
 region; unrelated navigation and features remain usable. Reserve application-wide startup gates for
 failures that prevent safe application operation, such as an unavailable or incompatible database.

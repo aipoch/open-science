@@ -29,8 +29,7 @@
     "src/renderer/src/pages/workspace/import-attached-connectors.test.ts",
     "src/renderer/src/pages/workspace/import-attached-resources.test.ts",
     "src/renderer/src/pages/workspace/import-package-attachment.test.ts",
-    "src/renderer/src/pages/workspace/PackageResourceImportStatus.tsx",
-    "src/renderer/src/pages/workspace/package-resource-import-status.css"
+    "src/renderer/src/pages/workspace/PackageResourceImportStatus.tsx"
   ],
   "interfacePaths": [
     "src/renderer/src/pages/workspace/FilePreviewDialog.tsx",

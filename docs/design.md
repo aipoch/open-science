@@ -1321,6 +1321,21 @@ and appears only while expanded. Keep diagnostics selectable, keyboard-scrollabl
 height. Report copy success inline and copy failures next to the diagnostic text. The error summary's
 alert region excludes the diagnostic payload so opening it does not announce the entire JSON blob.
 
+### ExpandableBanner
+
+Use a borderless 40px summary row with a 16px semantic icon, 12px text, horizontal padding of
+12px and an end chevron. Reuse the [Alert](#alert-api) fill and icon colors for `info`, `success`,
+`warning` and `error`. The open panel preserves the hue at 45% of the summary chroma and uses
+98% OKLCH lightness in light mode or 35% in dark mode. Separate groups with spacing. A single
+menu shadow surrounds the entire open surface, including any feedback. Keep the closed row flat.
+
+The full row toggles by pointer, Enter or Space except for the independent action. Preserve visible
+keyboard focus and horizontal scrolling for long translations. The non-modal PopoverPanel opens
+flush below the anchor at the same width, overlaying the preview without reflow. Bound the body to
+the lesser of 16rem and the available height. Animate opening over 120ms and closing over 100ms,
+disabling motion when requested. Escape returns focus to the trigger. Outside interactions retain
+their target. Use `onCloseAutoFocus` when an action transfers focus to another surface.
+
 ### Alert API
 
 Use `components/ui/alert.tsx`. New alerts default to `variant="card"` and `level="info"`.

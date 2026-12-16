@@ -4208,6 +4208,22 @@ test('validates local resources and exports selected session resources flat', as
   await expect(status).toHaveAttribute('aria-expanded', 'true')
   const importDetails = page.getByRole('dialog', { name: 'Import details', exact: true })
   await expect(importDetails.getByText('Not imported', { exact: false })).toBeVisible()
+  const bannerHeader = island.locator('[data-alert-level="warning"]')
+  await expect(bannerHeader).toHaveCSS('border-width', '0px')
+  await expect(importDetails).toHaveAttribute('data-alert-level', 'warning')
+  await expect(importDetails).toHaveCSS('border-width', '0px')
+  for (const colorScheme of ['dark', 'light'] as const) {
+    await page.emulateMedia({ colorScheme })
+    const dark = colorScheme === 'dark'
+    await expect(bannerHeader).toHaveCSS(
+      'background-color',
+      dark ? 'oklch(0.3 0.036 78)' : 'oklch(0.945 0.023 78)'
+    )
+    await expect(importDetails).toHaveCSS(
+      'background-color',
+      dark ? 'oklch(0.35 0.0162 78)' : 'oklch(0.98 0.01035 78)'
+    )
+  }
   const islandBox = await status.locator('..').boundingBox()
   expect(islandBox!.x).toBeCloseTo(before!.x)
   expect(islandBox!.width).toBeCloseTo(before!.width)
@@ -4270,15 +4286,26 @@ test('validates local resources and exports selected session resources flat', as
         )
       })
       const expanded = (await details.boundingBox())!
+      const clip = {
+        x: panel.x,
+        y: panel.y,
+        width: panel.width,
+        height: expanded.y + expanded.height - panel.y + 48
+      }
       await page.screenshot({
         path: testInfo.outputPath(name.replace('.png', '-expanded.png')),
-        clip: {
-          x: panel.x,
-          y: panel.y,
-          width: panel.width,
-          height: expanded.y + expanded.height - panel.y + 48
-        }
+        clip
       })
+      if (name.startsWith('resource-')) {
+        await page.emulateMedia({ colorScheme: 'dark' })
+        await expect(page.locator('html')).toHaveClass(/\bdark\b/)
+        await page.screenshot({
+          path: testInfo.outputPath(name.replace('.png', '-expanded-dark.png')),
+          clip
+        })
+        await page.emulateMedia({ colorScheme: 'light' })
+        await expect(page.locator('html')).not.toHaveClass(/\bdark\b/)
+      }
       await titleText.click()
       await expect(details).toHaveCount(0)
       await captureIsland(name)
@@ -4349,6 +4376,10 @@ test('validates local resources and exports selected session resources flat', as
     await page.evaluate(() => document.dispatchEvent(new Event('release-skill-attachment-read')))
   }
   await expect(title).toHaveText('该技能已导入')
+  await expect(island.locator('[data-alert-level="success"]')).toHaveCSS(
+    'background-color',
+    'oklch(0.945 0.023 158)'
+  )
   // The title remains the only button so users can still open import details.
   await expect(island.getByRole('button')).toHaveCount(1)
   await page.evaluate(() => window.api.locale.setPreference({ preference: 'en' }))

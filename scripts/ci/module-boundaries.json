@@ -5261,7 +5261,9 @@
         "src/renderer/src/lib/utils.ts",
         "src/renderer/src/pages/literature/imports/LiteratureImportDialogFrame.tsx",
         "src/renderer/src/components/ui/workflow-dialog-frame.tsx",
-        "src/renderer/src/components/ui/split-button.tsx"
+        "src/renderer/src/components/ui/split-button.tsx",
+        "src/renderer/src/components/ui/expandable-banner.tsx",
+        "src/renderer/src/components/ui/use-horizontal-scroll-fade.ts"
       ],
       "layer": "presentation-runtime",
       "sourceLayers": {
@@ -5295,7 +5297,9 @@
         "src/renderer/src/lib/utils.ts": "presentation-model",
         "src/renderer/src/pages/literature/imports/LiteratureImportDialogFrame.tsx": "presentation-adapter",
         "src/renderer/src/components/ui/workflow-dialog-frame.tsx": "presentation-adapter",
-        "src/renderer/src/components/ui/split-button.tsx": "presentation-adapter"
+        "src/renderer/src/components/ui/split-button.tsx": "presentation-adapter",
+        "src/renderer/src/components/ui/expandable-banner.tsx": "presentation-adapter",
+        "src/renderer/src/components/ui/use-horizontal-scroll-fade.ts": "presentation-adapter"
       },
       "consumerModules": [],
       "requiredTests": [
@@ -5308,7 +5312,8 @@
         "src/renderer/src/components/ui/resizable.test.tsx",
         "src/renderer/src/components/ui/use-retained-dialog-value.test.tsx",
         "src/main/host-layer-dependencies.architecture.test.ts",
-        "src/renderer/src/components/ui/split-button.test.tsx"
+        "src/renderer/src/components/ui/split-button.test.tsx",
+        "src/renderer/src/components/ui/expandable-banner.test.tsx"
       ],
       "externalImports": [
         "@shadcn/react/message-scroller",
@@ -5324,9 +5329,18 @@
       "pureExternalImports": {
         "src/renderer/src/lib/utils.ts": ["clsx", "tailwind-merge"]
       },
-      "resourcePaths": ["src/renderer/src/components/ui/split-button.css"],
-      "resourceImports": ["src/renderer/src/components/ui/split-button.css"],
-      "resourceTests": ["src/renderer/src/components/ui/split-button.test.tsx"]
+      "resourcePaths": [
+        "src/renderer/src/components/ui/split-button.css",
+        "src/renderer/src/components/ui/expandable-banner.css"
+      ],
+      "resourceImports": [
+        "src/renderer/src/components/ui/split-button.css",
+        "src/renderer/src/components/ui/expandable-banner.css"
+      ],
+      "resourceTests": [
+        "src/renderer/src/components/ui/split-button.test.tsx",
+        "src/renderer/src/components/ui/expandable-banner.test.tsx"
+      ]
     },
     "renderer_utilities": {
       "sources": [
