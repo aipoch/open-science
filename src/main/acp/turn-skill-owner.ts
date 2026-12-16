@@ -51,6 +51,7 @@ type AcpTurnSkillHooks = Readonly<{
 type TurnSkillOutcome = 'completed' | 'failed' | 'cancelled' | 'reload-restored'
 type ProviderPreparationInput = Readonly<{
   frameworkId: AgentFrameworkId
+  draftCommand?: boolean
   selectionText: string
   promptText: string
   omitMainScopeGuidance?: () => boolean
@@ -456,7 +457,11 @@ class AcpTurnSkillOwner {
       return [...explicitNames]
     }
     const codebuddy = input.codebuddy
-    if (!codebuddy?.selectorAvailable || !this.options.skills?.catalogForCodeBuddyRoot) {
+    if (
+      !codebuddy ||
+      (!codebuddy.selectorAvailable && !input.draftCommand) ||
+      !this.options.skills?.catalogForCodeBuddyRoot
+    ) {
       return []
     }
     let catalog: ResponsesSkillCandidate[]
@@ -473,6 +478,9 @@ class AcpTurnSkillOwner {
       catalog = catalog.filter((skill) => allowed.has(skill.name))
     }
     if (catalog.length === 0) return []
+    if (input.draftCommand && state.scope?.kind === 'main') {
+      return catalog.some(({ name }) => name === 'customize') ? ['customize'] : []
+    }
     try {
       let selected = await codebuddy.selectSkills(
         input.selectionText,

@@ -175,6 +175,12 @@ export async function composeNotebookBridge({
     catalog: hostSkillsCatalog,
     refresh: requestSkillCatalogRefresh
   })
+  // Dispose after the Notebook RPC server has drained its handlers.
+  await modules.add(codeBuddyAuthoring, (service) => ({
+    name: 'codebuddy-skill-authoring',
+    capability: service,
+    dispose: () => service.shutdown()
+  }))
   const hostLlmLog = createLogger('notebook:host-llm')
   const visionInferenceRunner = new RestrictedInferenceRunner({
     appVersion: runtimeMetadata().version,

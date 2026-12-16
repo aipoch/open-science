@@ -255,6 +255,8 @@ class AcpSessionRegistry {
         const wasActive = Boolean(matches && wasActiveAtStart)
         if (matches && record) {
           if (record.attachment) this.deleteAlias(record.attachment)
+          for (const draft of record.aggregate.skillDrafts.values()) void draft.dispose?.()
+          record.aggregate.skillDrafts.clear()
           this.records.delete(appSessionId)
           if (wasActive && this.currentSessionIdValue === appSessionId) {
             this.currentSessionIdValue = this.entries(true)[0]?.appSessionId

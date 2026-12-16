@@ -319,6 +319,20 @@ const buildContinuationRequest = (
     caller.assertCurrent()
     markHumanContinuation(continuationRequest)
   }
+  // Only Main's active-branch replay can restore the persisted creator entry.
+  if (
+    !caller?.task &&
+    session.agentFrameworkId === 'codebuddy' &&
+    prompt.role === 'user' &&
+    (prompt.turnIntent === 'create-skill' || prompt.turnIntent === 'resume-skill') &&
+    skillIds?.length === 1 &&
+    skillIds[0] === 'customize' &&
+    continuationRequest.forcedSkillIds?.length === 1 &&
+    continuationRequest.forcedSkillIds[0] === 'customize'
+  ) {
+    continuationRequest.turnIntent = 'resume-skill'
+    markHumanContinuation(continuationRequest)
+  }
   const operation = resendOriginal ? caller : undefined
   return operation
     ? withNotebookUserOperation(continuationRequest, {

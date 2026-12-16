@@ -1,6 +1,7 @@
 import type { ActiveSession, SessionConfigOption } from '@agentclientprotocol/sdk'
 
 import type { SessionPermissionProfileState } from '../../shared/permission-profiles'
+import type { SkillDraft } from '../skills/codebuddy-skill-authoring'
 import type { AgentFrameworkId } from '../../shared/settings'
 
 type AcpSessionAggregateAttachInput = {
@@ -51,6 +52,8 @@ const deepFreeze = <Value>(value: Value): Value => {
 }
 
 class AcpSessionAggregate {
+  readonly skillDrafts = new Map<string, SkillDraft>()
+
   private session: ActiveSession | undefined
   private providerContext: { sessionId: string } | undefined
   private freshMainProviderSessionId: string | undefined

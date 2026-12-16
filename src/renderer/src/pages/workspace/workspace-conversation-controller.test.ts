@@ -317,6 +317,7 @@ afterEach(() => {
 describe('workspace conversation controller', () => {
   it.each([
     ['codebuddy', ['customize'], ['customize'], 'create-skill'],
+    ['codebuddy', ['customize'], ['customize'], 'resume-skill'],
     ['codebuddy', ['customize'], [], undefined],
     ['codebuddy', ['customize', 'other'], [], 'create-skill'],
     ['codebuddy', [], [], 'create-skill'],
@@ -370,6 +371,12 @@ describe('workspace conversation controller', () => {
           projectId: recovered.projectId,
           text: 'Continue the current task.',
           forcedSkillIds: expected,
+          ...(expected.length
+            ? {
+                turnIntent: 'resume-skill',
+                parts: [{ type: 'skill', id: 'customize', name: 'customize' }]
+              }
+            : {}),
           requireExistingSession: true
         })
       )

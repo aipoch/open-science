@@ -1,5 +1,5 @@
 import { configureTestRuntimeMetadata } from '../../../test/runtime-metadata'
-import { mkdtemp, rm } from 'node:fs/promises'
+import { mkdtemp, readdir, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
@@ -257,6 +257,12 @@ describe('notebook RPC skillsCall route', () => {
         result: { content }
       })
       expect(refresh).toHaveBeenCalledOnce()
+      const abandoned = authoring.bind({ draft: {}, publish: false }, () => true)
+      await abandoned.dispatch({ op: 'edit', params: { name, path: 'SKILL.md', content } })
+      await authoring.shutdown()
+      expect(await readdir(join(storageRoot!, 'skill-authoring'))).toEqual([])
+      expect(await users.list()).toHaveLength(1)
+      await expect(abandoned.dispatch({ op: 'list', params: {} })).rejects.toThrow('expired')
       next()
     } finally {
       connection.release()

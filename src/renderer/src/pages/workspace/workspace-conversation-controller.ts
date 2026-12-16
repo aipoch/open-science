@@ -1081,7 +1081,9 @@ const useWorkspaceConversationController = (
               const selected = source.messages
                 .find(
                   ({ id, role, turnIntent }) =>
-                    id === promptMessageId && role === 'user' && turnIntent === 'create-skill'
+                    id === promptMessageId &&
+                    role === 'user' &&
+                    (turnIntent === 'create-skill' || turnIntent === 'resume-skill')
                 )
                 ?.parts?.filter((part) => part.type === 'skill')
               const resumeCustomize =
@@ -1095,7 +1097,9 @@ const useWorkspaceConversationController = (
                   projectId: target.projectId,
                   text: i18next.t('Continue the current task.'),
                   forcedSkillIds: resumeCustomize ? ['customize'] : [],
-                  ...(resumeCustomize ? { turnIntent: 'resume-skill' as const } : {}),
+                  ...(resumeCustomize
+                    ? { turnIntent: 'resume-skill' as const, parts: selected }
+                    : {}),
                   notebookSubmission,
                   requireExistingSession: true
                 })

@@ -10,6 +10,7 @@ import {
 import { SessionSpecialistReconfiguration } from '../specialist/session-reconfiguration'
 import { createClaudeCodeCompletionGateRuntime } from '../agents/claude-code-handoff'
 import { AcpRuntimeCoordinator } from './runtime-coordinator'
+import { markHumanContinuation } from './prompt-intent-admission'
 import { continueInterruptedTurn } from './interrupted-turn-continuation'
 import { applySessionConversationCommands } from '../../shared/session-conversation-command'
 import { applyRuntimeSessionEvents } from '../../shared/runtime-session-projection'
@@ -14279,7 +14280,7 @@ describe('ACP runtime session management', () => {
       )
     }
     const approvals: string[] = []
-    const catalog = ['skill-creator', 'self-awareness', 'other'].map((name) => ({
+    const catalog = ['skill-creator', 'self-awareness', 'other', 'customize'].map((name) => ({
       name,
       description: name,
       path: join(root, '.claude', 'skills', name, 'SKILL.md')
@@ -14403,13 +14404,41 @@ describe('ACP runtime session management', () => {
     route = [catalog[0]]
     expect((await reply('Do not publish retained-draft'))?.publish).toBe(false)
     expect((await reply('Publish other'))?.publish).toBe(false)
+    route = []
+    expect(await reply('Calculate 7 times 55')).toBeUndefined()
+    expect((await reply('Edit retained-draft'))?.draft).toBe(draft)
     const confirmation = await reply('Publish retained-draft')
     expect(confirmation?.draft).toBe(draft)
     expect(confirmation?.publish).toBe(true)
+    route = [catalog[0]]
     expect((await reply('Keep editing'))?.publish).toBe(false)
     draft.publishedId = 'personal-retained-draft'
     expect(await run('follow-up')).toBeUndefined()
     expect(approvals).toEqual([])
+
+    const cold: AcpPromptRequest = {
+      sessionId,
+      text: 'Continue',
+      suppressUserMessage: true,
+      forcedSkillIds: ['customize'],
+      turnIntent: 'resume-skill',
+      provenanceContext: { promptMessageId: 'restored', messageBranchId: 'cold' }
+    }
+    for (const trusted of [false, true]) {
+      if (trusted) markHumanContinuation(cold)
+      const count = agent.prompts.length + 1
+      release = createDeferred()
+      const replay = runtime.sendAppContinuation(cold)
+      try {
+        await vi.waitFor(() => expect(agent.prompts).toHaveLength(count))
+        const restored = runtime.skillAuthoringScope(sessionId, 'restored')
+        if (trusted) expect(restored).toMatchObject({ draft: {}, publish: false })
+        else expect(restored).toBeUndefined()
+      } finally {
+        release.resolve()
+        await replay
+      }
+    }
   })
 
   it('preloads a routed CodeBuddy PubMed Skill before Notebook execution', async () => {

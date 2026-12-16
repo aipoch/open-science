@@ -365,7 +365,6 @@ class AcpPromptTurnWorkflow {
   // A send outlives the provider generation replaced by a forced Skill reload.
   private readonly requests = new Map<string, AcpPromptRequestState>()
   // A branch can retain a private draft without granting any RPC access.
-  private readonly draftsBySession = new WeakMap<object, Map<string, SkillDraft>>()
   private readonly draftPrompts = new WeakMap<SkillDraft, string>()
   private readonly authoringTurns = new Map<
     string,
@@ -419,7 +418,14 @@ class AcpPromptTurnWorkflow {
     )
       return false
     const owner = this.options.registry.lookup(request.sessionId)?.aggregate
-    const draft = owner && this.draftsBySession.get(owner)?.get(provenance.messageBranchId)
+    const draft = owner?.skillDrafts.get(provenance.messageBranchId)
+    if (
+      !draft &&
+      request.turnIntent === 'resume-skill' &&
+      request.forcedSkillIds?.length === 1 &&
+      request.forcedSkillIds[0] === 'customize'
+    )
+      return true
     return Boolean(
       draft && !draft.publishedId && this.draftPrompts.get(draft) === provenance.promptMessageId
     )
@@ -866,6 +872,24 @@ class AcpPromptTurnWorkflow {
             snapshot?.cwd ?? this.options.currentCwd()
           )
         : undefined
+      const provenance = request.provenanceContext
+      const user = notebookUserOperation(request)
+      const direct = visibleUserPrompt && user && !user.task
+      const previous = provenance?.messageBranchId
+        ? aggregate?.skillDrafts.get(provenance.messageBranchId)
+        : undefined
+      const command = request.text?.trim().toLowerCase()
+      // An unrelated turn must not inherit draft access just because routing returned nothing.
+      const draftCommand =
+        backend.framework.id === 'codebuddy' &&
+        direct &&
+        !request.permissionPrompts &&
+        !request.turnIntent &&
+        !request.forcedSkillIds?.length &&
+        provenance?.promptMessageId &&
+        previous?.name &&
+        !previous.publishedId &&
+        (command === `publish ${previous.name}` || command === `edit ${previous.name}`)
       prepared = await preparation.prepare({
         request: preparationRequest,
         classificationEnabled: visibleUserPrompt,
@@ -881,7 +905,11 @@ class AcpPromptTurnWorkflow {
         bridgeSkillsAvailable: env.bridgeSkillsAvailable(),
         skillImportEnabled: env.skillImportEnabled(),
         skillImportTurnToken: turnToken,
-        turnSkill: skill,
+        turnSkill: draftCommand
+          ? {
+              prepareProvider: (input) => skill.prepareProvider({ ...input, draftCommand: true })
+            }
+          : skill,
         omitMainScopeGuidance: () =>
           aggregate?.activeSession() === session && aggregate.isFreshMainContext(),
         selectedComputeHostIds: env.resolveComputeExecutionTargetIds?.(sessionId) ?? [],
@@ -946,19 +974,8 @@ class AcpPromptTurnWorkflow {
       promptBackend = env.backend()
       const framework = promptBackend.framework
       const cwd = promptSnapshot?.cwd ?? this.options.currentCwd()
-      const provenance = request.provenanceContext
       if (framework.id === 'codebuddy' && aggregate) {
-        const user = notebookUserOperation(request)
         const continuingDraft = this.isDraftContinuation(request, turn.mode)
-        const direct =
-          turn.mode.kind === 'user' &&
-          turn.mode.runtimeReviewOwner !== 'task' &&
-          !request.suppressUserMessage &&
-          user &&
-          !user.task
-        const drafts = this.draftsBySession.get(aggregate)
-        const branchId = provenance?.messageBranchId
-        const previous = branchId ? drafts?.get(branchId) : undefined
         if (
           (direct || continuingDraft) &&
           !request.permissionPrompts &&
@@ -979,7 +996,9 @@ class AcpPromptTurnWorkflow {
           const pending = previous?.publishedId ? undefined : previous
           let key: SkillDraft | undefined
           if (continuingDraft) {
-            key = pending
+            key =
+              pending ??
+              (explicitCustomize && request.turnIntent === 'resume-skill' ? {} : undefined)
           } else if (explicitCustomize && request.turnIntent === 'create-skill') {
             key = {}
           } else if (explicitCustomize && request.turnIntent === 'resume-skill') {
@@ -988,8 +1007,8 @@ class AcpPromptTurnWorkflow {
             key = pending
           }
           if (key && !interaction.signal.aborted && this.isCurrent(turn)) {
-            const byBranch = drafts ?? new Map<string, SkillDraft>()
-            if (!drafts) this.draftsBySession.set(aggregate, byBranch)
+            const byBranch = aggregate.skillDrafts
+            if (previous && previous !== key) void previous.dispose?.()
             byBranch.set(branch, key)
             this.draftPrompts.set(key, provenance.promptMessageId)
             authoring = { drafts: byBranch, branch, key }
@@ -998,10 +1017,7 @@ class AcpPromptTurnWorkflow {
             const scope: SkillAuthoringScope = {
               draft: key,
               publish: Boolean(
-                direct &&
-                key.name &&
-                !request.turnIntent &&
-                request.text?.trim().toLowerCase() === `publish ${key.name}`
+                direct && key.name && !request.turnIntent && command === `publish ${key.name}`
               )
             }
             this.authoringTurns.set(sessionId, (promptId) =>
@@ -1346,6 +1362,7 @@ class AcpPromptTurnWorkflow {
     // cancellation or failed tool call ends only the per-turn grant.
     if (authoring?.key.publishedId && authoring.drafts.get(authoring.branch) === authoring.key) {
       authoring.drafts.delete(authoring.branch)
+      await authoring.key.dispose?.()
     }
     if (!notebookProviderDispatched) notebookExecutionIntent(request)?.abandonUserExecution()
     if (sideChatRelay && !sideChatRelaySettled) {

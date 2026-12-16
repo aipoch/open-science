@@ -208,6 +208,8 @@ describe('ACP session registry', () => {
     staleStartup.release()
 
     const activeTarget = registry.lookup('app-b')!
+    const dispose = vi.fn(async () => {})
+    activeTarget.aggregate.skillDrafts.set('branch', { dispose })
     const activeDeletion = registry.beginDelete('app-b')
     expect(registry.detach(activeTarget.attachment!, 'provider')).toBe(true)
     expect(activeDeletion.finish(activeTarget)).toMatchObject({
@@ -215,6 +217,7 @@ describe('ACP session registry', () => {
       wasActive: true,
       currentSessionId: 'app-a'
     })
+    expect(dispose).toHaveBeenCalledOnce()
     expect(registry.lookup('app-b')).toBeUndefined()
     expect(registry.resolveAppSessionId('provider-b')).toBe('provider-b')
 

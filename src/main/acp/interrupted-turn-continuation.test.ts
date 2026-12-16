@@ -6,6 +6,7 @@ import {
 } from '../../shared/conversation-graph'
 import type { AcpPromptRequest, AcpStateSnapshot } from '../../shared/acp'
 import type { PersistedChatMessage, PersistedChatSession } from '../../shared/session-persistence'
+import { isHumanContinuation } from './prompt-intent-admission'
 import { continueInterruptedTurn } from './interrupted-turn-continuation'
 
 const snapshot = (promptInFlightSessionIds: string[] = []): AcpStateSnapshot => ({
@@ -63,6 +64,34 @@ const session = (messages: PersistedChatMessage[]): PersistedChatSession => ({
 })
 
 describe('continueInterruptedTurn', () => {
+  it.each(['create-skill', 'resume-skill'] as const)(
+    'restores a persisted CodeBuddy %s without a live Notebook operation',
+    async (turnIntent) => {
+      const durable = session([
+        message('prompt-1', 'user', 'Continue', {
+          turnIntent,
+          parts: [{ type: 'skill', id: 'customize', name: 'Customize' }]
+        })
+      ])
+      durable.agentFrameworkId = 'codebuddy'
+      const startContinuation = vi.fn<(request: AcpPromptRequest) => Promise<void>>(async () => {})
+      await continueInterruptedTurn(
+        {
+          runtime: {
+            getState: () => snapshot(),
+            getLatestUserPrompt: () => undefined,
+            startContinuation
+          },
+          loadSession: async () => durable
+        },
+        { sessionId: durable.id, projectId: durable.projectId, promptMessageId: 'prompt-1' }
+      )
+      const request = startContinuation.mock.calls[0][0]
+      expect(request).toMatchObject({ turnIntent: 'resume-skill', forcedSkillIds: ['customize'] })
+      expect(isHumanContinuation(request)).toBe(true)
+    }
+  )
+
   it('retries in the previously admitted Runtime Segment without replaying history again', async () => {
     const durable = session([
       message('prompt-1', 'user', 'Compare cohorts', {
