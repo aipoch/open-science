@@ -184,8 +184,10 @@ export const buildCodeBuddySteerParams = (
 ): CodeBuddySteerParams =>
   Object.freeze({ sessionId, contentBlocks: Object.freeze([...contentBlocks]) })
 
-export const parseCodeBuddySteer = (result: unknown): boolean =>
-  recordValue(result)?.steered === true
+export const parseCodeBuddySteer = (result: unknown): boolean | undefined => {
+  const steered = recordValue(result)?.steered
+  return typeof steered === 'boolean' ? steered : undefined
+}
 
 const dataUrl = (mimeType: string, data: string): string => `data:${mimeType};base64,${data}`
 

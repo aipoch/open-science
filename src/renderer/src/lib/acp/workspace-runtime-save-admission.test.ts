@@ -9,7 +9,11 @@ import { HARNESS_STEERING_RECEIPT } from '../../../../main/harness-acp/config'
 import { SessionPersistenceOperationScheduler } from '../../../../main/session-persistence/operation-scheduler'
 import { RuntimeSessionOwner } from '../../../../main/session-persistence/runtime-session-owner'
 import { SessionPersistenceStateOwner } from '../../../../main/session-persistence/state-owner'
-import type { AcpRuntimeEvent, AcpStateSnapshot } from '../../../../shared/acp'
+import type {
+  AcpRuntimeEvent,
+  AcpStateSnapshot,
+  AcpSteerFollowUpRequest
+} from '../../../../shared/acp'
 import type { AgentFrameworkId } from '../../../../shared/settings'
 import {
   createSessionFile,
@@ -641,6 +645,135 @@ describe('workspace send while the previous Main terminal projection is queued',
       expect(h.durable().messages.at(-1)?.content).toBe('Next question')
     }
   )
+
+  it('keeps distinct follow-ups through receipts, echoes, natural completion, next send and reload', async () => {
+    const test = await harness()
+    const sessionId = test.durable().id
+    const request = vi.fn(async () => ({ outcome: 'injected' }))
+    const projections: Promise<unknown>[] = []
+    const workflow = new AcpNativeFollowUpWorkflow({
+      connection: () => ({ agent: { request } }) as never,
+      capabilities: () => ({ close: true, delete: true, resume: true, steering: true }),
+      frameworkId: () => 'codex',
+      openCodeUsageApi: () => undefined,
+      activeProviderSessionId: () => 'provider-1',
+      hasLivePrompt: () => true,
+      hasPendingPermission: () => false,
+      livePrompt: () => ({
+        turnToken: 'first-execution',
+        promptMessageId: test.promptMessageId,
+        signal: new AbortController().signal
+      }),
+      sessionCwd: () => '/workspace',
+      prepareFollowUp: async ({ text, attachments }) => ({
+        prompt:
+          attachments?.[0]?.mimeType === 'image/png'
+            ? [{ type: 'image', data: 'aW1hZ2U=', mimeType: 'image/png' }]
+            : [{ type: 'text', text: text || 'Prepared reference, skill or file' }],
+        uploads: attachments
+      }),
+      publishUserMessage: (message) => {
+        const event: AcpRuntimeEvent = {
+          ...nativeFollowUpMessageEvent(message),
+          id: `receipt-${message.messageId}`,
+          timestamp: Date.now(),
+          level: 'info'
+        }
+        for (const receipt of [event, { ...event, id: `repeat-${message.messageId}` }]) {
+          test.transcript.accept(receipt)
+          projections.push(applyWorkspaceRuntimeEvent(receipt))
+        }
+      }
+    })
+    const skill = { type: 'skill' as const, id: 'research', name: 'Research' }
+    const reference = {
+      type: 'artifact' as const,
+      source: 'artifact' as const,
+      id: 'file',
+      name: 'notes.md',
+      path: '/workspace/notes.md',
+      versionId: 'notes-v1'
+    }
+    const file = {
+      sessionId,
+      id: 'upload',
+      versionId: 'upload-v1',
+      name: 'data.csv',
+      originalName: 'data.csv',
+      size: 42,
+      path: '/managed/data.csv'
+    }
+    const image = {
+      ...file,
+      id: 'image',
+      versionId: 'image-v1',
+      name: 'plot.png',
+      originalName: 'plot.png',
+      path: '/managed/plot.png',
+      mimeType: 'image/png'
+    }
+    const followUps: Omit<AcpSteerFollowUpRequest, 'sessionId'>[] = [
+      { text: 'Again' },
+      { text: 'Again' },
+      { text: '', forcedSkillIds: ['research'], parts: [skill] },
+      { text: '', referencedArtifacts: [reference], parts: [reference] },
+      {
+        text: '',
+        forcedSkillIds: ['research'],
+        referencedArtifacts: [reference],
+        parts: [skill, reference]
+      },
+      { text: '', attachments: [image] },
+      { text: '', attachments: [file] },
+      { text: 'Compare', attachments: [{ ...file, versionId: 'upload-v2' }] }
+    ]
+    const ids: string[] = []
+    for (const followUp of followUps) {
+      const result = await workflow.steerFollowUp({ sessionId, ...followUp })
+      if (!result.injected) throw new Error(result.reason)
+      ids.push(result.messageId)
+    }
+    await Promise.all(projections)
+    const echo: AcpRuntimeEvent = {
+      kind: 'message',
+      role: 'user',
+      text: 'Again',
+      sessionId,
+      messageId: ids[0],
+      id: 'provider-echo',
+      timestamp: Date.now(),
+      level: 'info'
+    }
+    test.transcript.accept(echo)
+    await applyWorkspaceRuntimeEvent(echo)
+    expect(request).toHaveBeenCalledTimes(followUps.length)
+    expect(new Set(ids).size).toBe(followUps.length)
+    const expected = followUps.map(({ text, parts, attachments }, index) => ({
+      id: ids[index],
+      content: text,
+      responseToMessageId: test.promptMessageId,
+      ...(parts ? { parts } : {}),
+      ...(attachments
+        ? { uploads: attachments.map(({ id, versionId, name }) => ({ id, versionId, name })) }
+        : {})
+    }))
+    expect(useSessionStore.getState().sessions[0].messages.slice(1)).toMatchObject(expected)
+    await test.terminal('stop')
+    await test.commitTerminal()
+    expect(test.durable().messages.slice(1)).toMatchObject(expected)
+    await test.send()
+    const loaded = decodeSessionFile(JSON.parse(JSON.stringify(createSessionFile(test.durable()))))
+    if (loaded.status !== 'ok') throw new Error(loaded.status)
+    expect(loaded.session.messages.slice(1)).toMatchObject([
+      ...expected,
+      { content: 'Next question' }
+    ])
+    expect(loaded.session.conversationGraph?.messages).toMatchObject([
+      { id: test.promptMessageId },
+      ...ids.map((id, index) => ({ id, parentMessageId: ids[index - 1] ?? test.promptMessageId })),
+      { id: loaded.session.messages.at(-1)!.id, parentMessageId: ids.at(-1) }
+    ])
+  })
 
   it('admits a new prompt when the error projection has already committed', async () => {
     const h = await harness()
