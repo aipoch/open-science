@@ -1,6 +1,6 @@
 import { useState } from 'react'
 import { useTranslation } from 'react-i18next'
-import { ErrorNotice } from '@/components/error-notice'
+import { Alert } from '@/components/ui/alert'
 import type { NotebookRunRecord } from '../../../../shared/notebook'
 import { useNotebookNetworkStatus } from '../settings/use-notebook-network-status'
 import { GrantFolderAccessDialog } from './GrantFolderAccessDialog'
@@ -14,23 +14,29 @@ const FolderAccessAction = ({ path }: { path: string }): React.JSX.Element | nul
   if (status.kind !== 'ready') return null
   return (
     <div className="mt-2" data-testid="notebook-folder-access-notice">
-      <ErrorNotice
-        inline
-        tone={granted ? 'teal' : 'amber'}
+      <Alert
+        level={granted ? 'info' : 'warning'}
+        variant="inline"
         description={
-          granted
-            ? t('Folder access was updated. Run the command again when you are ready.')
-            : t('File access failed. System permissions or Notebook protection may be responsible.')
+          <>
+            <div>
+              {granted
+                ? t('Folder access was updated. Run the command again when you are ready.')
+                : t(
+                    'File access failed. System permissions or Notebook protection may be responsible.'
+                  )}
+            </div>
+            {<p className="break-all font-mono text-xs">{path}</p>}
+          </>
         }
-        primaryButton={
-          granted
+        actions={{
+          primary: granted
             ? undefined
             : {
                 label: t('Grant folder access'),
                 onClick: () => setOpen(true)
               }
-        }
-        content={<p className="break-all font-mono text-xs">{path}</p>}
+        }}
       />
       <GrantFolderAccessDialog
         open={open}

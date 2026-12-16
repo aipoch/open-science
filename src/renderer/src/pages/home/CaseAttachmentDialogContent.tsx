@@ -11,7 +11,7 @@ import {
 import { LoaderCircle } from 'lucide-react'
 import { Tabs } from 'radix-ui'
 import { useTranslation } from 'react-i18next'
-import { ErrorNotice } from '@/components/error-notice'
+import { Alert } from '@/components/ui/alert'
 import * as Dialog from '@/components/ui/dialog'
 import { dialogPanelClassName } from '@/components/ui/dialog-chrome'
 import { ResizablePanel, ResizablePanelGroup } from '@/components/ui/resizable'
@@ -388,14 +388,17 @@ export function CaseAttachmentDialogContent({
                   </div>
                 ) : load?.status === 'error' ? (
                   <div className="p-4">
-                    <ErrorNotice
-                      inline
+                    <Alert
+                      level="warning"
+                      variant="inline"
                       description={t('Could not load case attachments.')}
-                      primaryButton={{
-                        label: t('Try again'),
-                        onClick: () => {
-                          previewRef.current?.focus({ preventScroll: true })
-                          start()
+                      actions={{
+                        primary: {
+                          label: t('Try again'),
+                          onClick: () => {
+                            previewRef.current?.focus({ preventScroll: true })
+                            start()
+                          }
                         }
                       }}
                     />

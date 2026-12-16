@@ -1,7 +1,7 @@
 import { Bot, ChevronRight, SlidersHorizontal } from 'lucide-react'
 import { useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
-import { ErrorNotice } from '@/components/error-notice'
+import { Alert } from '@/components/ui/alert'
 import { Button } from '@/components/ui/button'
 import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from '@/components/ui/tooltip'
 import { Popover, PopoverPanel, PopoverTrigger } from '@/components/ui/popover'
@@ -232,22 +232,23 @@ export const ResourceAssignmentControls = ({
           </div>
         </div>
         {(error && !onErrorChange) || loadError || integrity.status !== 'ok' ? (
-          <ErrorNotice
-            inline
+          <Alert
+            level="warning"
+            variant="inline"
             role="alert"
-            tone="amber"
             description={t('Could not update resource access. Refresh and try again.')}
-            primaryButton={
-              loadError || integrity.status !== 'ok'
-                ? {
-                    label: t('Retry'),
-                    onClick: () =>
-                      void run(() => useSpecialistStore.getState().load({ force: true })),
-                    loading: busy,
-                    disabled: busy
-                  }
-                : undefined
-            }
+            actions={{
+              primary:
+                loadError || integrity.status !== 'ok'
+                  ? {
+                      label: t('Retry'),
+                      onClick: () =>
+                        void run(() => useSpecialistStore.getState().load({ force: true })),
+                      loading: busy,
+                      disabled: busy
+                    }
+                  : undefined
+            }}
           />
         ) : null}
       </PopoverPanel>

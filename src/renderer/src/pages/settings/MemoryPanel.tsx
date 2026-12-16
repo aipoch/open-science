@@ -1,6 +1,6 @@
 import type { MemoryView } from '../../lib/settings-navigation'
 import { useRetainedDialogValue } from '@/components/ui/use-retained-dialog-value'
-import { ErrorNotice } from '@/components/error-notice'
+import { Alert } from '@/components/ui/alert'
 import * as AlertDialog from '@/components/ui/alert-dialog'
 import {
   ArrowUpRight,
@@ -106,7 +106,7 @@ const translateMemoryError = (t: Translate, error: unknown): string => {
 }
 
 const MemoryErrorBanner = ({ message }: { message: string }): React.JSX.Element => (
-  <ErrorNotice inline role="alert" tone="amber" description={message} />
+  <Alert level="warning" variant="inline" role="alert" description={message} />
 )
 
 const confirmButtonClassName =

@@ -28,8 +28,7 @@ import {
   SelectTrigger,
   SelectValue
 } from '@/components/ui/select'
-import { InlineNotice } from '@/components/ui/inline-notice'
-import { ErrorNotice } from '@/components/error-notice'
+import { Alert } from '@/components/ui/alert'
 import {
   SettingsSection,
   SettingsIconAction,
@@ -165,16 +164,16 @@ export const ClassificationPanel = ({
   return (
     <div className={editing ? 'flex h-full min-h-0 flex-col' : 'space-y-5 p-5'}>
       {failed && (
-        <ErrorNotice
-          inline
+        <Alert
+          level="warning"
+          variant="inline"
           role="alert"
-          tone="amber"
           description={
             failed === 'load'
               ? t('Could not load model services. Reload to try again.')
               : t('Could not save changes. Reload settings and try again.')
           }
-          primaryButton={{ label: t('Reload'), onClick: () => void load(), disabled: busy }}
+          actions={{ primary: { label: t('Reload'), onClick: () => void load(), disabled: busy } }}
         />
       )}
       {!snapshot ? (
@@ -183,7 +182,11 @@ export const ClassificationPanel = ({
         </p>
       ) : editing ? (
         view.kind === 'classification-edit' && !existing ? (
-          <ErrorNotice inline description={t('This model service has been removed.')} />
+          <Alert
+            level="warning"
+            variant="inline"
+            description={t('This model service has been removed.')}
+          />
         ) : (
           <ClassificationEditor
             key={`${existing?.id ?? 'new'}:${snapshot.revision}`}
@@ -320,9 +323,14 @@ export const ClassificationPanel = ({
                         </div>
                       </div>
                       {probe[service.id] === false && (
-                        <InlineNotice role="alert" level="error">
-                          {t('Check the API key and network connection, then try again.')}
-                        </InlineNotice>
+                        <Alert
+                          level="error"
+                          variant="inline"
+                          role="alert"
+                          description={t(
+                            'Check the API key and network connection, then try again.'
+                          )}
+                        />
                       )}
                     </li>
                   ))}
@@ -651,20 +659,27 @@ const ClassificationEditor = ({
         )}
         {adapter === 'custom' && (
           <>
-            <InlineNotice role="status" level="info">
-              <>
-                <p>
-                  {t(
-                    'Custom services use the TypeSafe classification request and response format.'
-                  )}
-                </p>
-                <p className="mt-1">
-                  {t(
-                    'This is not a Chat Completions endpoint. Services using another API format need an adaptor.'
-                  )}
-                </p>
-              </>
-            </InlineNotice>
+            <Alert
+              level="info"
+              variant="inline"
+              role="status"
+              description={
+                <>
+                  <>
+                    <p>
+                      {t(
+                        'Custom services use the TypeSafe classification request and response format.'
+                      )}
+                    </p>
+                    <p className="mt-1">
+                      {t(
+                        'This is not a Chat Completions endpoint. Services using another API format need an adaptor.'
+                      )}
+                    </p>
+                  </>
+                </>
+              }
+            />
             <div className="space-y-1.5">
               <label
                 className="text-xs font-medium text-muted-foreground"
@@ -797,15 +812,20 @@ const ClassificationEditor = ({
           <div className="border-t border-border pt-4">
             {confirmRemove ? (
               <div className="space-y-3">
-                <InlineNotice role="alert" level="warning">
-                  {service?.providerId
-                    ? t(
-                        'Removing this service keeps the shared account and key. Capability selection returns to the default method.'
-                      )
-                    : t(
-                        'Removing this service also removes its saved key. Features using this service return to the default method.'
-                      )}
-                </InlineNotice>
+                <Alert
+                  level="warning"
+                  variant="inline"
+                  role="alert"
+                  description={
+                    service?.providerId
+                      ? t(
+                          'Removing this service keeps the shared account and key. Capability selection returns to the default method.'
+                        )
+                      : t(
+                          'Removing this service also removes its saved key. Features using this service return to the default method.'
+                        )
+                  }
+                />
                 <div className="flex flex-wrap gap-2">
                   <Button
                     type="button"

@@ -1549,7 +1549,7 @@ test('switches introduction formats and saves only the selected HTML draft', asy
   await expect(inlineImage).toHaveJSProperty('naturalWidth', 1)
   const missing = previewFrame.getByRole('link', { name: 'Missing attachment' })
   const message = 'The linked attachment could not be found in this package.'
-  const warning = dialog.locator('[data-notice-level="warning"]').filter({ hasText: message })
+  const warning = dialog.locator('[data-alert-level="warning"]').filter({ hasText: message })
   const preview = dialog.getByRole('region', { name: 'Preview' })
   await missing.click()
   await expect(warning.getByRole('alert')).toHaveText(message)
@@ -1867,7 +1867,7 @@ test('commits supplemental files and Markdown only after confirming the package 
       buffer: Buffer.from('Replacement text')
     })
     const uploadFailure = dialog
-      .locator('[data-notice-level="error"]')
+      .locator('[data-alert-level="error"]')
       .filter({ hasText: 'Check the selected files and try again.' })
     await expectAlertSurface(page, uploadFailure, 'failure')
     await uploadFailure.scrollIntoViewIfNeeded()
@@ -2111,7 +2111,7 @@ test('commits supplemental files and Markdown only after confirming the package 
     'Attachments total 11.0 MiB. Large packages may be harder to share.',
     { timeout: 5000 }
   )
-  const warning = header.locator('[data-notice-level="warning"]').filter({
+  const warning = header.locator('[data-alert-level="warning"]').filter({
     hasText: 'Attachments total 11.0 MiB'
   })
   await expect(warning).toHaveCSS('border-top-width', '0px')
@@ -2261,7 +2261,7 @@ test('commits supplemental files and Markdown only after confirming the package 
     { name: 'notes.txt', mimeType: 'text/plain', buffer: Buffer.from('second copy') }
   ])
   const fileNotice = dialog.locator('[data-slot="attachment-upload-error"]')
-  const fileWarning = fileNotice.locator('[data-notice-level="warning"]')
+  const fileWarning = fileNotice.locator('[data-alert-level="warning"]')
   const duplicateAlert = fileWarning.getByRole('alert')
   await expect(duplicateAlert).toContainText('Skipped files already attached')
   for (const name of ['measurements.csv', 'notes.txt', 'renamed.csv'])
@@ -2644,7 +2644,7 @@ test('permanently removes a saved attachment as soon as removal is confirmed', a
       element.scrollTop = element.scrollHeight
     })
     await save.click()
-    const submissionCard = body.locator('[data-notice-level="warning"]').filter({
+    const submissionCard = body.locator('[data-alert-level="warning"]').filter({
       hasText: 'The package operation is no longer active.'
     })
     await expectAlertSurface(page, submissionCard, 'warning')
@@ -3384,7 +3384,7 @@ test('packages selected Skill, Connector and Specialist folders as resource ZIPs
     await (await chooser).setFiles(root)
     const feedback = panel.locator('[data-slot="attachment-upload-error"]')
     await expect(feedback.getByRole('status')).toHaveText(`Folder packaged as ${folder}.zip.`)
-    await expect(feedback.locator('[data-notice-level="success"]')).toBeVisible()
+    await expect(feedback.locator('[data-alert-level="success"]')).toBeInViewport({ ratio: 1 })
     if (tab === 'Skills' && process.env.OPEN_SCIENCE_E2E_ATTACHMENT_SCREENSHOTS === '1')
       await panel.screenshot({ path: testInfo.outputPath('folder-packaged.png') })
     await feedback.getByRole('button', { name: 'Dismiss', exact: true }).click()
@@ -3526,7 +3526,7 @@ test('validates local resources and exports selected session resources flat', as
     await expect(alert).toContainText(`Skipped ${name} because it is already attached.`, {
       timeout: 5000
     })
-    await expect(feedback.locator('[data-notice-level="warning"]')).toBeVisible()
+    await expect(feedback.locator('[data-alert-level="warning"]')).toBeVisible()
     await expect(panel.getByRole('checkbox', { name, exact: true })).toHaveCount(1)
     await feedback.getByRole('button', { name: 'Dismiss error', exact: true }).click()
     await expect(alert).toBeHidden()

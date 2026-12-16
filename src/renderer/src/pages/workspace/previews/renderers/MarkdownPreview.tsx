@@ -4,7 +4,7 @@ import { useTranslation } from 'react-i18next'
 import remarkParse from 'remark-parse'
 import { unified } from 'unified'
 
-import { ErrorNotice } from '@/components/error-notice'
+import { Alert } from '@/components/ui/alert'
 import { PackageNoteMarkdown } from '../PackageNoteMarkdown'
 import { AgentMarkdown } from '@/components/streamdown/AgentMarkdown'
 import {
@@ -100,7 +100,7 @@ export const MarkdownPreviewRenderer = (props: PreviewFileRendererProps): React.
   const introduction = usePackageIntroduction(props.item, props.caseIntroduction)
   if (introduction === 'loading') return <PreviewLoadingContent />
   if (introduction === 'unavailable')
-    return <ErrorNotice inline description={t('Preview unavailable.')} />
+    return <Alert variant="inline" level="warning" description={t('Preview unavailable.')} />
   return <MarkdownFile {...props} introduction={introduction} />
 }
 

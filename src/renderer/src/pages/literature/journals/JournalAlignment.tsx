@@ -13,7 +13,7 @@ import {
   SelectValue
 } from '@/components/ui/select'
 import { CollectionOptionHelp } from '../collections/CollectionOptionHelp'
-import { LiteratureErrorNotice } from '../LiteratureErrorNotice'
+import { LiteratureAlert } from '../LiteratureAlert'
 import { LiteraturePagination } from '../list/LiteraturePagination'
 import { LiteratureTextTooltip } from '../LiteratureTable'
 import { useJournalStore } from './journal-attribute-store'
@@ -336,7 +336,7 @@ export function JournalAlignment({
                 </Button>
               </div>
             ) : null}
-            {error ? <LiteratureErrorNotice tone="amber" title={error} /> : null}
+            {error ? <LiteratureAlert level="warning" title={error} /> : null}
             {stale && report ? (
               <p role="status" className="text-sm text-muted-foreground">
                 {t(

@@ -11,7 +11,7 @@ import { useTranslation } from 'react-i18next'
 import type { PdfNativeAnnotationImportProgress } from '../../../../../shared/pdf-annotations'
 import type { UploadTransferProgress, UploadedAttachment } from '../../../../../shared/uploads'
 import { stageUploadFile as stageComposerFile } from '@/lib/upload-transfer'
-import { LiteratureErrorNotice } from '../LiteratureErrorNotice'
+import { LiteratureAlert } from '../LiteratureAlert'
 import { LiteratureDuplicatePolicyField } from './LiteratureDuplicatePolicyField'
 import { LiteratureImportDialogFrame } from './LiteratureImportDialogFrame'
 
@@ -488,7 +488,7 @@ export function LiteraturePdfBatchImportDialog({
                   {row.metadataNotice}
                 </p>
               ) : null}
-              {row.error ? <LiteratureErrorNotice title={row.error} /> : null}
+              {row.error ? <LiteratureAlert title={row.error} /> : null}
             </li>
           ))}
         </ul>

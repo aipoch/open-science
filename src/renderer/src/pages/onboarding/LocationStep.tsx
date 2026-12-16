@@ -3,7 +3,7 @@ import { isLocalWebSurface, isRemoteWebSurface } from '@/lib/session-package-cap
 import { storageErrorMessage } from '@/lib/storage-error'
 import { X } from 'lucide-react'
 import * as AlertDialog from '@/components/ui/alert-dialog'
-import { ErrorNotice } from '@/components/error-notice'
+import { Alert } from '@/components/ui/alert'
 import { useRef, useState } from 'react'
 import { Trans, useTranslation } from 'react-i18next'
 
@@ -197,23 +197,25 @@ const LocationStep = ({
           className="space-y-5"
         >
           {defaultLocationError ? (
-            <ErrorNotice
+            <Alert
+              level="warning"
               role="alert"
-              tone="amber"
               title={t('Could not load the default data location:')}
               description={defaultLocationError}
-              primaryButton={{
-                label: t('Retry'),
-                onClick: onRetryDataRootInfo,
-                disabled: requestInFlight
+              actions={{
+                primary: {
+                  label: t('Retry'),
+                  onClick: onRetryDataRootInfo,
+                  disabled: requestInFlight
+                }
               }}
             />
           ) : null}
 
           {relaunchError ? (
-            <ErrorNotice
+            <Alert
+              level="warning"
               role="alert"
-              tone="amber"
               title={t('Could not finish setting up storage:')}
               description={`${t(relaunchError)} ${t('You can retry or keep the default location.')}`}
             />

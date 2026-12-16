@@ -2,8 +2,8 @@ import { useEffect, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { Button } from '@/components/ui/button'
 import { ConfirmActionDialog } from '@/components/ui/confirm-action-dialog'
-import { InlineNotice } from '@/components/ui/inline-notice'
-import { ImageErrorNotice } from '@/components/image-error-notice'
+import { Alert } from '@/components/ui/alert'
+import { ImageAlert } from '@/components/image-alert'
 import type {
   ImageModelTestRequest,
   ImageModelTestResult
@@ -66,11 +66,14 @@ export function ImageServiceTest({
         {testing ? t('Testing…') : t('Test generation')}
       </Button>
       {result?.ok && (
-        <InlineNotice level="success" role="status">
-          {t('Image generation test passed.')}
-        </InlineNotice>
+        <Alert
+          level="success"
+          variant="inline"
+          role="status"
+          description={t('Image generation test passed.')}
+        />
       )}
-      {result && !result.ok && <ImageErrorNotice error={result.error} />}
+      {result && !result.ok && <ImageAlert error={result.error} />}
       <ConfirmActionDialog
         open={confirm}
         title={t('Test image generation?')}

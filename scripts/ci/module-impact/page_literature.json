@@ -23,7 +23,7 @@
     "src/renderer/src/pages/literature/imports/LiteratureDuplicatePolicyField.tsx",
     "src/renderer/src/pages/literature/duplicates/LiteratureDuplicatesView.test.tsx",
     "src/renderer/src/pages/literature/duplicates/LiteratureDuplicatesView.tsx",
-    "src/renderer/src/pages/literature/LiteratureErrorNotice.tsx",
+    "src/renderer/src/pages/literature/LiteratureAlert.tsx",
     "src/renderer/src/pages/literature/detail/LiteratureFullTextLookup.render.test.tsx",
     "src/renderer/src/pages/literature/detail/LiteratureFullTextLookup.tsx",
     "src/renderer/src/pages/literature/imports/LiteratureImportIdentity.render.test.tsx",

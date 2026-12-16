@@ -240,10 +240,9 @@ describe('EnvStatusBanner', () => {
     )
     const banner = container.querySelector('[data-testid="env-status-banner"]') as HTMLElement
     expect(banner).not.toBeNull()
-    // Shared notice chrome: rounded card, card surface, floating shadow.
-    expect(banner.className).toContain('rounded-2xl')
-    expect(banner.className).toContain('bg-card')
-    expect(banner.className).toContain('shadow-notice')
+    // The positioned host delegates the surface to the recovery card.
+    expect(banner.querySelector('section')?.dataset.alertVariant).toBe('card')
+    expect(banner.className).not.toContain('shadow-notice')
     // The reason is bounded (max-h) and scrollable (overflow-y-auto) rather than line-clamped, so the
     // banner cannot fill the screen yet the full excerpt remains reachable — no line-clamp truncation.
     const details = banner.querySelector('details')!

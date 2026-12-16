@@ -15,7 +15,7 @@ import { usePackageAttachments } from '@/lib/package-attachments/use-package-att
 import type { PreviewFileItem } from '@/stores/preview-workbench-contract'
 
 import { unwrapIpcErrorDetail } from '../../../../shared/failure/messages'
-import { ErrorNotice } from '@/components/error-notice'
+import { Alert } from '@/components/ui/alert'
 import { useNavigationStore } from '@/stores/navigation-store'
 import { AttachmentImportConflict } from './attachment-import-conflict'
 
@@ -243,21 +243,19 @@ function ResourceStatusIsland({
               </div>
             </div>
             {importError && !importError.dismissed && (
-              <ErrorNotice
-                inline
-                tone="red"
+              <Alert
+                variant="inline"
+                level="error"
                 role="alert"
                 className="mx-3 max-h-40 overflow-y-auto pb-2"
                 description={
                   unwrapIpcErrorDetail(importError.error.message) ||
                   t('Unable to read the selected content file.')
                 }
-                dismissButton={{
-                  label: t('Dismiss error'),
-                  onClick: () => setAction({ ...importError, dismissed: true })
-                }}
-                secondaryButton={
-                  recovery
+                dismissLabel={t('Dismiss error')}
+                onDismiss={() => setAction({ ...importError, dismissed: true })}
+                actions={{
+                  secondary: recovery
                     ? {
                         label:
                           recovery.resource === 'connectors' && recovery.view?.kind === 'add'
@@ -267,7 +265,7 @@ function ResourceStatusIsland({
                           useNavigationStore.getState().openResourceCenter('user', recovery)
                       }
                     : undefined
-                }
+                }}
               />
             )}
           </div>

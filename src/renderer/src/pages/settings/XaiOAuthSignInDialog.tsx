@@ -1,5 +1,5 @@
 import { useRetainedDialogValue } from '@/components/ui/use-retained-dialog-value'
-import { InlineNotice } from '@/components/ui/inline-notice'
+import { Alert } from '@/components/ui/alert'
 /* Hallmark · component: device authorization · genre: modern-minimal · theme: project Settings tokens */
 /* Hallmark · pre-emit critique: P5 H5 E5 S5 R5 V4 · contrast: pass (40–41) · slop: pass */
 import * as AlertDialog from '@/components/ui/alert-dialog'
@@ -100,9 +100,13 @@ export const XaiOAuthSignInDialog = ({
               </div>
             ) : null}
             {error ? (
-              <InlineNotice level="error" className="mt-3" role="alert">
-                {error}
-              </InlineNotice>
+              <Alert
+                level="error"
+                variant="inline"
+                className="mt-3"
+                role="alert"
+                description={error}
+              />
             ) : null}
           </div>
           <div className={dialogFooterClassName}>

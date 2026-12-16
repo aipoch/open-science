@@ -2,7 +2,7 @@ import { useState, type ReactNode } from 'react'
 import { useTranslation } from 'react-i18next'
 
 import { cn } from '@/lib/utils'
-import { ErrorNotice } from '@/components/error-notice'
+import { Alert, type AlertProps } from '@/components/ui/alert'
 
 type SessionPersistenceAlertProps = {
   title: string
@@ -11,7 +11,7 @@ type SessionPersistenceAlertProps = {
   children?: ReactNode
   inline?: boolean
   className?: string
-  onDismiss?: () => void
+  onDismiss?: AlertProps['onDismiss']
   dismissLabel?: string
   onRetry?: () => void
   retrying?: boolean
@@ -55,40 +55,32 @@ const SessionPersistenceAlertContent = ({
         className
       )}
     >
-      <ErrorNotice
+      <Alert
+        level={variant}
         role={variant === 'info' ? 'status' : 'alert'}
-        level={variant === 'info' ? 'info' : undefined}
-        tone={variant === 'info' ? 'teal' : variant === 'warning' ? 'amber' : 'red'}
         title={title}
         description={message}
-        className={!inline ? 'shadow-notice' : undefined}
-        dismissButton={
-          dismiss
-            ? {
-                label: dismissLabel ?? t('Dismiss storage warning'),
-                onClick: dismiss,
-                testId: 'session-persistence-dismiss'
-              }
-            : undefined
-        }
-        primaryButton={
-          onRetry
+
+        dismissLabel={dismissLabel ?? t('Dismiss storage warning')}
+        onDismiss={dismiss}
+        dismissTestId={'session-persistence-dismiss'}
+        actions={{
+          primary: onRetry
             ? {
                 label: retryLabel ?? t('Retry'),
                 onClick: onRetry,
                 loading: retrying,
                 testId: 'session-persistence-retry'
               }
-            : undefined
-        }
-        secondaryButton={
-          onAction && actionLabel
-            ? { label: actionLabel, onClick: onAction, testId: 'session-persistence-action' }
-            : undefined
-        }
+            : undefined,
+          secondary:
+            onAction && actionLabel
+              ? { label: actionLabel, onClick: onAction, testId: 'session-persistence-action' }
+              : undefined
+        }}
       >
         {children}
-      </ErrorNotice>
+      </Alert>
     </div>
   )
 }
