@@ -1481,9 +1481,14 @@ test('copies attachment links for an agent from the introduction help', async ({
   const help = page.getByRole('button', { name: 'introduction.md帮助', exact: true })
   await help.hover()
   const tip = page.getByRole('tooltip')
-  await expect(tip).toContainText('输入 @')
-  await expect(tip).toContainText('整理附件和说明文件')
-  await expect(tip).toContainText('introduction.md 或 introduction.html')
+  await expect(tip).toHaveText('introduction.md帮助')
+  await expect(copy).toBeHidden()
+  await help.click()
+  const panel = page.getByRole('dialog', { name: 'introduction.md帮助', exact: true })
+  await expect(panel).toContainText('输入 @')
+  await expect(panel).toContainText('整理附件和说明文件')
+  await expect(panel).toContainText('introduction.md 或 introduction.html')
+  await page.mouse.move(10, 10)
   await expect(copy).toBeVisible()
   await copy.hover()
   await page.screenshot({
@@ -1505,27 +1510,30 @@ test('copies attachment links for an agent from the introduction help', async ({
     animations: 'disabled'
   })
   await page.keyboard.press('Escape')
-  await expect(page.getByRole('tooltip')).toBeHidden()
+  await expect(panel).toBeHidden()
+  await expect(help).toBeFocused()
   await expect(upload).toBeVisible()
 
   await page.emulateMedia({ colorScheme: 'dark' })
   await expect(page.locator('html')).toHaveClass(/\bdark\b/)
   await page.getByRole('combobox', { name: '说明文件格式' }).click()
   await page.getByRole('option', { name: 'html', exact: true }).click()
-  await page.getByRole('button', { name: 'introduction.html帮助', exact: true }).hover()
-  await expect(copy).toBeVisible()
+  const htmlHelp = page.getByRole('button', { name: 'introduction.html帮助', exact: true })
+  await htmlHelp.press('Enter')
+  await expect(copy).toBeFocused()
   await page.screenshot({
     path: testInfo.outputPath('attachment-prompt-dark.png'),
     animations: 'disabled'
   })
-  await copy.click()
+  await page.keyboard.press('Enter')
   await expect(page.getByRole('button', { name: '已复制', exact: true })).toBeVisible()
   const htmlPrompt = await app.readClipboardText()
   expect(htmlPrompt).toContain('introduction.html')
   expect(htmlPrompt).toContain('<a href="./data.csv">Data</a>')
   expect(htmlPrompt).toContain('<img src="./figure.png" alt="Figure">')
   expect(htmlPrompt.split('\n').at(-1)).toContain('自审')
-  await page.keyboard.press('Escape')
+  await htmlHelp.click()
+  await expect(htmlHelp).toHaveAttribute('aria-expanded', 'false')
   await upload.hover()
   await expect(tip).toContainText('1000')
   await expect(copy).toBeHidden()
@@ -1547,19 +1555,20 @@ test('switches introduction formats and saves only the selected HTML draft', asy
   const mdEditor = dialog.getByRole('textbox', { name: 'introduction.md', exact: true })
   const htmlEditor = dialog.getByRole('textbox', { name: 'introduction.html', exact: true })
   await expect(format).toHaveText('md')
-  await dialog.getByRole('button', { name: 'Help for introduction.md' }).focus()
-  await expect(page.getByRole('tooltip')).toContainText(
+  await dialog.getByRole('button', { name: 'Help for introduction.md' }).click()
+  await expect(page.getByRole('dialog', { name: 'Help for introduction.md' })).toContainText(
     'Only the selected introduction file (introduction.md) is included in the exported package.'
   )
   await mdEditor.fill('# Methods draft')
+  await expect(page.getByRole('dialog', { name: 'Help for introduction.md' })).toBeHidden()
   await format.press('Enter')
   await expect(page.getByRole('option', { name: 'md', exact: true })).toBeFocused()
   await page.keyboard.press('End')
   await expect(page.getByRole('option', { name: 'html', exact: true })).toBeFocused()
   await page.keyboard.press('Enter')
   await expect(format).toHaveText('html')
-  await dialog.getByRole('button', { name: 'Help for introduction.html' }).focus()
-  await expect(page.getByRole('tooltip')).toContainText(
+  await dialog.getByRole('button', { name: 'Help for introduction.html' }).click()
+  await expect(page.getByRole('dialog', { name: 'Help for introduction.html' })).toContainText(
     'The sandbox supports interactive charts, SVG, CSS, and JavaScript. Keep HTML within 8 MiB and add large assets as attachments.'
   )
   await page.screenshot({ path: testInfo.outputPath('html-help.png') })
@@ -1951,13 +1960,16 @@ test('commits supplemental files and Markdown only after confirming the package 
     await dialog.screenshot({ path: testInfo.outputPath('note-editor-upload-failure.png') })
     await uploadFailure.getByRole('button', { name: 'Dismiss', exact: true }).click()
   }
-  await dialog.getByRole('button', { name: 'Help for introduction.md' }).hover()
-  await expect(page.getByRole('tooltip')).toContainText(
+  await dialog.getByRole('button', { name: 'Help for introduction.md' }).click()
+  const introductionHelp = page.getByRole('dialog', { name: 'Help for introduction.md' })
+  await expect(introductionHelp).toContainText(
     'It opens automatically in the preview sidebar when readers open the imported conversation.'
   )
-  await expect(page.getByRole('tooltip')).toContainText(
+  await expect(introductionHelp).toContainText(
     'For images or resources outside the package, use a full HTTPS URL that readers can access.'
   )
+  await page.keyboard.press('Escape')
+  await expect(introductionHelp).toBeHidden()
   await attachmentsHelp.hover()
   await expect(page.getByRole('tooltip')).toHaveText(attachmentsWithNote)
   await preview.click()

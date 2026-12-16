@@ -446,17 +446,14 @@ it('offers to reload saved Markdown when its edited pages refer to older bytes',
   expect(updates.at(-1)?.introductionPages).toBeUndefined()
 })
 
-async function hoverIntroductionHelp(button: HTMLElement): Promise<HTMLElement> {
-  vi.useFakeTimers()
-  try {
-    await act(async () => {
-      fireEvent.pointerMove(button, { pointerType: 'mouse' })
-      await vi.advanceTimersByTimeAsync(250)
-    })
-  } finally {
-    vi.useRealTimers()
-  }
-  return within(document.body).getByRole('button', { name: 'Copy prompt' })
+async function openIntroductionHelp(button: HTMLElement): Promise<HTMLElement> {
+  expect(button.getAttribute('aria-expanded')).toBe('false')
+  await act(async () => button.click())
+  expect(button.getAttribute('aria-expanded')).toBe('true')
+  const panel = within(document.body).getByRole('dialog', {
+    name: button.getAttribute('aria-label')!
+  })
+  return within(panel).getByRole('button', { name: 'Copy prompt' })
 }
 
 it('copies the introduction prompt with the same destinations as the attachment picker', async () => {
@@ -477,7 +474,7 @@ it('copies the introduction prompt with the same destinations as the attachment 
     }
   })
   const { ui, updates } = await render(index, undefined, draft)
-  const copy = await hoverIntroductionHelp(
+  const copy = await openIntroductionHelp(
     ui.getByRole('button', { name: 'Help for introduction.md' })
   )
   await act(async () => copy.click())
@@ -503,8 +500,8 @@ it('allows retrying a failed prompt copy with no attachments', async () => {
   })
   const { ui } = await render(introIndex('html'), undefined, undefined, '<p>Private draft</p>')
   const help = ui.getByRole('button', { name: 'Help for introduction.html' })
-  const copy = await hoverIntroductionHelp(help)
-  await act(async () => fireEvent.keyDown(help, { key: 'c', ctrlKey: true }))
+  const copy = await openIntroductionHelp(help)
+  await act(async () => fireEvent.keyDown(copy, { key: 'c', ctrlKey: true }))
   expect(copy.textContent).toContain('Try again')
   denied = false
   await act(async () => copy.click())

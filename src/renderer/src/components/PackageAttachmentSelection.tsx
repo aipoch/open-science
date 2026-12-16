@@ -526,61 +526,80 @@ function IntroductionHelp({
     }
   }
 
+  const label = t('Help for {{field}}', { field: filename })
   return (
-    <FieldHelp
-      label={filename}
-      onOpenChange={() => setStatus('idle')}
-      triggerProps={{
-        'aria-keyshortcuts': 'Control+C Meta+C',
-        onKeyDown: (event) => {
-          if (
-            (event.metaKey || event.ctrlKey) &&
-            !event.altKey &&
-            !event.shiftKey &&
-            event.key.toLowerCase() === 'c' &&
-            !window.getSelection()?.toString() &&
-            event.currentTarget.hasAttribute('aria-describedby')
-          ) {
-            event.preventDefault()
-            void copyPrompt()
-          }
-        }
-      }}
-      contentLabel={[agentTip, t('Copy prompt'), ...details].join(' ')}
-      contentClassName="max-h-(--radix-tooltip-content-available-height) w-96 max-w-[min(24rem,calc(100vw-1rem))] space-y-2 overflow-y-auto rounded-lg border border-border bg-popover text-popover-foreground"
-      content={
-        <>
-          <div className="border-b border-border pb-1.5">
-            <p>{agentTip}</p>
-            <Button
-              type="button"
-              variant="link"
-              size="xs"
-              className="mt-0.5 px-0"
-              onMouseDown={(event) => event.preventDefault()}
-              onClick={copyPrompt}
-              aria-live="polite"
-            >
-              <span className="button-feedback" key={status}>
-                {status === 'copied'
-                  ? t('Copied')
-                  : status === 'failed'
-                    ? t('Copy failed. Try again')
-                    : t('Copy prompt')}
-                {status === 'copied' ? (
-                  <Check aria-hidden="true" />
-                ) : (
-                  <ArrowRight aria-hidden="true" />
-                )}
-              </span>
-            </Button>
-          </div>
-          {details.map((detail) => (
-            <p key={detail}>{detail}</p>
-          ))}
-        </>
-      }
-    />
+    <Popover onOpenChange={() => setStatus('idle')}>
+      <TooltipProvider>
+        <Tooltip>
+          <TooltipTrigger
+            asChild
+            onFocus={(event) => {
+              if (!event.currentTarget.matches(':focus-visible')) event.preventDefault()
+            }}
+          >
+            <PopoverTrigger asChild>
+              <Button
+                type="button"
+                variant="ghost"
+                size="icon-xs"
+                aria-label={label}
+                className="rounded-full text-muted-foreground hover:text-foreground focus-visible:bg-muted focus-visible:text-foreground"
+              >
+                <CircleHelp aria-hidden="true" />
+              </Button>
+            </PopoverTrigger>
+          </TooltipTrigger>
+          <TooltipContent>{label}</TooltipContent>
+        </Tooltip>
+      </TooltipProvider>
+      <PopoverPanel
+        aria-label={label}
+        align="center"
+        className="w-96"
+        bodyClassName="space-y-2 leading-5"
+      >
+        <div className="border-b border-border pb-1.5">
+          <p>{agentTip}</p>
+          <Button
+            type="button"
+            variant="link"
+            size="xs"
+            className="mt-0.5 px-0"
+            aria-keyshortcuts="Control+C Meta+C"
+            onKeyDown={(event) => {
+              if (
+                (event.metaKey || event.ctrlKey) &&
+                !event.altKey &&
+                !event.shiftKey &&
+                event.key.toLowerCase() === 'c' &&
+                !window.getSelection()?.toString()
+              ) {
+                event.preventDefault()
+                void copyPrompt()
+              }
+            }}
+            onClick={copyPrompt}
+            aria-live="polite"
+          >
+            <span className="button-feedback" key={status}>
+              {status === 'copied'
+                ? t('Copied')
+                : status === 'failed'
+                  ? t('Copy failed. Try again')
+                  : t('Copy prompt')}
+              {status === 'copied' ? (
+                <Check aria-hidden="true" />
+              ) : (
+                <ArrowRight aria-hidden="true" />
+              )}
+            </span>
+          </Button>
+        </div>
+        {details.map((detail) => (
+          <p key={detail}>{detail}</p>
+        ))}
+      </PopoverPanel>
+    </Popover>
   )
 }
 
