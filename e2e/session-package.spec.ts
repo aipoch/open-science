@@ -3809,7 +3809,7 @@ test('validates local resources and exports selected session resources flat', as
   await importing.getByRole('button', { name: 'Open imported Session', exact: true }).click()
   const guide = page.getByRole('region', { name: 'Session package guide', exact: true })
   const guideRows = guide.getByRole('list').first().locator(':scope > li')
-  const rowOrder = ['introduction.md', 'Files', 'Skills', 'Connectors', 'Specialists']
+  const rowOrder = ['Files', 'Skills', 'Connectors', 'Specialists']
   await expect(guideRows).toHaveCount(rowOrder.length)
   const guideFooter = guide.locator('footer')
   const guideHeader = guide.locator('header')
@@ -3822,7 +3822,7 @@ test('validates local resources and exports selected session resources flat', as
   const resourceLayout = (): Promise<string> =>
     guideRows.evaluateAll((rows) => {
       const [skills, connectors, specialists] = rows
-        .slice(2)
+        .slice(1)
         .map((row) => row.getBoundingClientRect())
       if (skills.left === connectors.left && skills.left === specialists.left) return 'stacked'
       const shorter = skills.height < connectors.height ? skills : connectors
@@ -3847,8 +3847,12 @@ test('validates local resources and exports selected session resources flat', as
   await expect
     .poll(() => scrollport.evaluate((el) => el.scrollHeight - el.clientHeight))
     .toBeGreaterThan(0)
+  const introduction = guide.getByRole('button', { name: 'introduction.md', exact: true })
+  await expect(introduction).toBeVisible()
+  const introBounds = await introduction.boundingBox()
   const top = await guideHeader.boundingBox()
   const bottom = await guideFooter.boundingBox()
+  await page.screenshot({ path: testInfo.outputPath('guide-before-scroll.png') })
   await scrollport.hover()
   await page.mouse.wheel(0, 900)
   await expect.poll(() => scrollport.evaluate((el) => el.scrollTop)).toBeGreaterThan(0)
@@ -3856,6 +3860,8 @@ test('validates local resources and exports selected session resources flat', as
     .poll(() => scrollport.evaluate((el) => el.scrollHeight - el.scrollTop - el.clientHeight))
     .toBeLessThanOrEqual(1)
   await expect(guideFooter).toBeInViewport({ ratio: 0.99 })
+  expect(await introduction.boundingBox()).toEqual(introBounds)
+  await expect(introduction).toBeInViewport({ ratio: 0.99 })
   expect(await guideHeader.boundingBox()).toEqual(top)
   expect(await guideFooter.boundingBox()).toEqual(bottom)
   await page.screenshot({ path: testInfo.outputPath('guide-scrolled.png') })
@@ -3876,7 +3882,7 @@ test('validates local resources and exports selected session resources flat', as
       timeout: 5000
     })
   }
-  const filesGroup = guideRows.nth(1)
+  const filesGroup = guideRows.first()
   const filesToggle = filesGroup.getByRole('button', { name: 'Files', exact: true })
   const dataHeading = filesGroup.getByRole('heading', { name: 'Data', exact: true })
   const plainFile = filesGroup.getByRole('button', { name: 'plain.txt', exact: true })

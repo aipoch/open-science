@@ -83,6 +83,9 @@ it('keeps the source guide and moved files in their panes and opens closed files
   render(<PackageGuidePreview {...props} onReady={ready} />)
   await screen.findByText('Study')
   expect(ready).toHaveBeenCalledWith(group)
+  const viewport = '[data-slot="scroll-area-viewport"]'
+  expect(button('introduction.md').closest(viewport)).toBeNull()
+  expect(button('data.csv').closest(viewport)).not.toBeNull()
   expect(layout().preview.tabs).toEqual([guide])
   const csv = previewTab(packagePreviewId(group.index, data))
   fireEvent.click(button('Measurements'))

@@ -38,6 +38,7 @@ import {
   type WorkspaceTabs
 } from '@/stores/workspace-tabs-store'
 import {
+  getPackageIntroduction,
   packageResourceKey,
   type PackageAttachmentGroup,
   type PackageResource
@@ -46,6 +47,8 @@ import { formatPackageBytes } from '../../../../../shared/session-package'
 import { PackageAttachmentContents } from '../PackageAttachmentBanner'
 import { ExtensionPreservingFileName } from '../ExtensionPreservingFileName'
 import { FileTypeIcon } from '../file-type-icon'
+
+type AttachmentFile = PackageAttachmentGroup['index']['files'][number]
 
 const rowClass =
   'flex w-full min-w-0 min-h-9 cursor-pointer items-center gap-2 rounded-lg px-2.5 py-1.5 text-start text-xs @md/attachments:text-[13px] hover:bg-foreground/5 focus-visible:keyboard-focus focus-visible:-outline-offset-2 [@media(pointer:coarse)]:min-h-11'
@@ -111,6 +114,14 @@ export function PackageGuidePreview({
     openPackageItem(projectId, createProjectMarketplacePreviewItem(intent), 'conversation')
   }
 
+  const introduction = getPackageIntroduction(group?.index)
+  const openFile = (file: AttachmentFile): void => {
+    if (!group) return
+    beginRequest()
+    openPackageAttachment(group, file, 'conversation')
+  }
+  const placement = { layout, rightOpen }
+
   return (
     <section
       aria-label={t('Session package guide')}
@@ -142,6 +153,15 @@ export function PackageGuidePreview({
           {t('Read-only Session')}
         </div>
       </header>
+      {group && introduction && (
+        <GuideFileRow
+          group={group}
+          file={introduction}
+          introduction
+          placement={placement}
+          onOpen={openFile}
+        />
+      )}
       <ScrollArea className="min-h-0 flex-1 [&_[data-slot=scroll-area-viewport]>div]:!block">
         <div className="space-y-3 px-2.5 pb-4 @md/attachments:px-3.5">
           {error && (
@@ -171,17 +191,13 @@ export function PackageGuidePreview({
             <PackageAttachmentContents
               index={group.index}
               guide={{
-                renderFile: (file, introduction) => (
+                renderFile: (file) => (
                   <GuideFileRow
-                    placement={{ layout, rightOpen }}
                     key={file.id}
                     group={group}
                     file={file}
-                    introduction={introduction}
-                    onOpen={() => {
-                      beginRequest()
-                      openPackageAttachment(group, file, 'conversation')
-                    }}
+                    placement={placement}
+                    onOpen={openFile}
                   />
                 ),
                 renderReference: (resource) => (
@@ -274,9 +290,9 @@ function GuideFileRow({
 }: {
   placement: { layout?: WorkspaceTabs; rightOpen: boolean }
   group: PackageAttachmentGroup
-  file: PackageAttachmentGroup['index']['files'][number]
-  introduction: boolean
-  onOpen: () => void
+  file: AttachmentFile
+  introduction?: boolean
+  onOpen: (file: AttachmentFile) => void
 }): React.JSX.Element {
   const { t } = useTranslation()
   const { layout, rightOpen } = placement
@@ -288,8 +304,15 @@ function GuideFileRow({
     layout[pane].active === key &&
     (pane === 'conversation' ? !layout.conversationCollapsed : rightOpen)
   const size = formatPackageBytes(file.size)
+  const Row = introduction ? 'div' : 'li'
   return (
-    <li className="min-w-0">
+    <Row
+      className={
+        introduction
+          ? 'shrink-0 px-2.5 pb-2.5 @md/attachments:px-3.5 @min-[500px]/attachments:pb-3'
+          : 'min-w-0'
+      }
+    >
       <button
         type="button"
         title={name}
@@ -301,7 +324,7 @@ function GuideFileRow({
           introduction && 'min-h-16 gap-3 rounded-xl bg-bg-200 px-3 py-2.5 @md/attachments:px-4',
           current && 'bg-primary/10 font-medium text-primary hover:bg-primary/15 dark:bg-primary/15'
         )}
-        onClick={onOpen}
+        onClick={() => onOpen(file)}
       >
         {introduction ? (
           <>
@@ -349,6 +372,6 @@ function GuideFileRow({
           </span>
         )}
       </button>
-    </li>
+    </Row>
   )
 }

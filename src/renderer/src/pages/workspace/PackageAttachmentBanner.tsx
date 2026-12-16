@@ -191,7 +191,7 @@ export function PackageAttachmentContents({
   | {
       inline?: never
       guide: {
-        renderFile: (file: AttachmentFile, isIntroduction: boolean) => React.JSX.Element
+        renderFile: (file: AttachmentFile) => React.JSX.Element
         renderReference: (resource: PackageResource) => React.JSX.Element
       }
     }
@@ -217,7 +217,7 @@ export function PackageAttachmentContents({
 
   const renderFile = (file: PackageAttachmentIndex['files'][number]): React.JSX.Element =>
     guide ? (
-      guide.renderFile(file, file === note)
+      guide.renderFile(file)
     ) : (
       <AttachmentRow
         key={file.id}
@@ -264,7 +264,7 @@ export function PackageAttachmentContents({
     <ul
       className={guide ? 'flow-root space-y-2.5 @min-[500px]/attachments:space-y-3' : 'space-y-2'}
     >
-      {note && renderFile(note)}
+      {inline && note && renderFile(note)}
       {files.some((file) => file !== note) && (
         <AttachmentGroup
           name={t('Files')}
