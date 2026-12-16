@@ -1,3 +1,4 @@
+import { isRemoteWebSurface } from '@/lib/session-package-capabilities'
 import {
   useLiteratureHost,
   type LiteratureRendererHost,
@@ -140,7 +141,7 @@ export function useTeamIdentifierLookup(
     const current = generation.current
     // eslint-disable-next-line react-hooks/set-state-in-effect -- Clear stale matches when identifiers change.
     setMatches(new Map())
-    if (!isAuthenticated || typeof teamCommand !== 'function') return
+    if (!isAuthenticated || typeof teamCommand !== 'function' || isRemoteWebSurface()) return
     const entries = JSON.parse(key) as Array<[string, TeamIdentifier]>
     if (entries.length === 0) return
     const timer = setTimeout(() => {

@@ -1,3 +1,4 @@
+import { isRemoteWebSurface } from '@/lib/session-package-capabilities'
 import { useLiteratureHost, type LiteratureTeamView } from '../renderer-host'
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
@@ -77,10 +78,13 @@ export function useTeamConnection(): Pick<
   | 'summaryLoading'
   | 'summaryError'
 > {
-  const { useSettingsStore } = useLiteratureHost()
+  const { useSettingsStore, api } = useLiteratureHost()
   const team = useSettingsStore((state) => state.team)
   const connectionKey = buildTeamConnectionKey(team)
-  const isAuthenticated = team?.state === 'authenticated'
+  const isAuthenticated =
+    team?.state === 'authenticated' &&
+    typeof api.literature.team === 'function' &&
+    !isRemoteWebSurface()
   const cached = useTeamSummary((state) =>
     isAuthenticated && state.connectionKey === connectionKey ? state : undefined
   )

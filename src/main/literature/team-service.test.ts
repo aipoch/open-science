@@ -326,7 +326,7 @@ describe('Team literature service', () => {
         ? json({
             ...asset(payload),
             url: 'https://assets.example.test/file?signature=temporary',
-            expires_at: timestamp,
+            expires_at: new Date(Date.now() + 60_000).toISOString(),
             filename: attachment.filename
           })
         : json(remote)
@@ -442,7 +442,7 @@ describe('Team literature service', () => {
         ? json({
             ...asset(pdf),
             url: 'https://assets.example.test/paper.pdf',
-            expires_at: timestamp,
+            expires_at: new Date(Date.now() + 60_000).toISOString(),
             filename: attachment.filename
           })
         : json(remote)
@@ -755,6 +755,33 @@ describe('Team literature service', () => {
     }
   )
 
+  it('rejects expired download tickets before contacting the blob store', async () => {
+    const remote = detail()
+    const payload = 'expired bytes'
+    const attachment = attachmentFor(payload)
+    remote.attachments = [attachment]
+    const download = vi.fn<typeof globalThis.fetch>(async () => new Response(payload))
+    const { service } = await fixture(
+      async (url) =>
+        new URL(String(url)).pathname.endsWith('/downloads')
+          ? json({
+              ...asset(payload),
+              url: 'https://assets.example.test/file',
+              expires_at: new Date(Date.now() - 1000).toISOString(),
+              filename: attachment.filename
+            })
+          : json(remote),
+      download
+    )
+    const result = await service.execute({
+      action: 'ensureAttachmentCached',
+      itemId,
+      attachmentId: attachment.id
+    })
+    expect(download).not.toHaveBeenCalled()
+    expect(result).toEqual({ ok: false, error: 'timeout' })
+  })
+
   it('rejects corrupt downloads without publishing a cache file and reuses only verified bytes', async () => {
     const remote = detail()
     const payload = 'Good bytes'
@@ -770,7 +797,7 @@ describe('Team literature service', () => {
         ? json({
             ...asset(payload),
             url: 'https://assets.example.test/file',
-            expires_at: timestamp,
+            expires_at: new Date(Date.now() + 60_000).toISOString(),
             filename: attachment.filename
           })
         : json(remote)
@@ -815,7 +842,7 @@ describe('Team literature service', () => {
         return json({
           ...asset(payload),
           url: 'http://127.0.0.1:19000/blob?signature=local',
-          expires_at: timestamp,
+          expires_at: new Date(Date.now() + 60_000).toISOString(),
           filename: 'paper.pdf'
         })
       }
@@ -1031,7 +1058,7 @@ describe('Team literature service', () => {
       return json({
         ...asset(bundle),
         url: 'https://assets.example.test/bundle',
-        expires_at: timestamp,
+        expires_at: new Date(Date.now() + 60_000).toISOString(),
         filename: 'data.json.gz'
       })
     })
@@ -1204,7 +1231,7 @@ describe('Team literature service', () => {
         return json({
           ...asset(bytes),
           url: `https://storage.invalid/${id}`,
-          expires_at: timestamp,
+          expires_at: new Date(Date.now() + 60_000).toISOString(),
           filename: `${id}.pdf`
         })
       }
@@ -1342,6 +1369,60 @@ describe('Team literature service', () => {
       }
     })
     expect(link?.syncedMetadataRevision).toBe(2)
+  })
+
+  it('omits credential-bearing URLs from shared references and keeps public links intact', async () => {
+    const remote = detail()
+    const publicUrl = 'https://publisher.example.test/article?id=42#abstract'
+    const signed = 'https://example.test/paper?X-Amz-Signature=private-signature'
+    const requests: string[] = []
+    const { catalog, service } = await fixture(async (_url, init) => {
+      requests.push(String(init?.body))
+      return json({ ...remote, reused: false })
+    })
+    const { itemIds } = await catalog.importLinkedItem(
+      literatureItemInputSchema.parse({
+        title: 'Sample',
+        itemType: 'book',
+        url: 'https://user:private-password@example.test/article',
+        typeFields: { link: signed }
+      }),
+      [
+        {
+          provider: 'archive',
+          sourceUrl: signed,
+          rawMetadata: { links: [publicUrl, 'https://example.test/?access_token=private-token'] }
+        },
+        {
+          provider: 'index',
+          sourceUrl: publicUrl,
+          rawMetadata: { url: 'https://example.test/#access_token=private-fragment' }
+        }
+      ],
+      async () => {}
+    )
+    expect(
+      await service.execute({
+        action: 'shareFromLocal',
+        localItemIds: itemIds,
+        includeAttachments: false
+      })
+    ).toMatchObject({ ok: true })
+    expect(requests).toHaveLength(1)
+    expect(requests[0]).not.toContain('private-')
+    const { item, sources } = JSON.parse(requests[0])
+    expect(item).not.toHaveProperty('url')
+    expect(
+      sources.find((source: { provider: string }) => source.provider === 'archive')
+    ).not.toHaveProperty('sourceUrl')
+    expect(sources).toContainEqual(expect.objectContaining({ sourceUrl: publicUrl }))
+    expect((await catalog.get(itemIds[0]))?.item.url).toContain('private-password')
+    expect(
+      toSharedLiteratureItem(
+        literatureItemInputSchema.parse({ title: 'Public', itemType: 'book', url: publicUrl }),
+        undefined
+      ).url
+    ).toBe(publicUrl)
   })
 
   it('strips private PDF downloadUrl metadata when sharing without attachments and keeps reused items marked for sync', async () => {

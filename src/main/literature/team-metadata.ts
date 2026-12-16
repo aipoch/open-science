@@ -1,4 +1,5 @@
 import { z } from 'zod'
+import { isSensitiveUrlQueryKey } from '@aipoch/diagnostics'
 import {
   LITERATURE_IDENTIFIER_SCHEMES,
   literatureCreatorInputSchema
@@ -43,13 +44,29 @@ const privateFields = new Set([
   'authorization'
 ])
 
-// Strip private reading data and annotations from nested source metadata and type fields.
+// Omit the entire link: removing just the signature can leave an unusable private URL.
+function isPrivateUrl(value: unknown): boolean {
+  if (typeof value !== 'string' || !/[?@#]/u.test(value)) return false
+  const url = URL.parse(value, 'https://example.invalid')
+  if (!url) return false
+  if (url.username || url.password || [...url.searchParams.keys()].some(isSensitiveUrlQueryKey))
+    return true
+  if (!url.hash) return false
+  const fragment = url.hash.slice(1)
+  const params = new URLSearchParams(fragment.slice(fragment.indexOf('?') + 1))
+  return [...params.keys()].some(isSensitiveUrlQueryKey)
+}
+
 function stripPrivateFields(value: unknown): unknown {
-  if (Array.isArray(value)) return value.map(stripPrivateFields)
+  if (Array.isArray(value))
+    return value.filter((child) => !isPrivateUrl(child)).map(stripPrivateFields)
   if (typeof value !== 'object' || value === null) return value
   return Object.fromEntries(
     Object.entries(value)
-      .filter(([key]) => !privateFields.has(key.replaceAll(/[^a-z]/giu, '').toLowerCase()))
+      .filter(
+        ([key, child]) =>
+          !privateFields.has(key.replaceAll(/[^a-z]/giu, '').toLowerCase()) && !isPrivateUrl(child)
+      )
       .map(([key, child]) => [key, stripPrivateFields(child)])
   )
 }
@@ -92,7 +109,7 @@ export function toSharedLiteratureItem(
     short_title: item.shortTitle,
     language: item.language,
     rights: item.rights,
-    url: item.url,
+    ...(!isPrivateUrl(item.url) ? { url: item.url } : {}),
     accessed_at: item.accessedAt === undefined ? null : new Date(item.accessedAt).toISOString(),
     citation_key: item.citationKey,
     extra: item.extra,

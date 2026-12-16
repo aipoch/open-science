@@ -4,6 +4,8 @@ import { TooltipProvider } from '@/components/ui/tooltip'
 import { act, cleanup, fireEvent, screen, waitFor, within } from '@testing-library/react'
 import { afterEach, beforeAll, expect, it, vi } from 'vitest'
 import { create } from 'zustand'
+import { WEB_EVENT_SURFACE_ATTRIBUTE } from '../../../../../shared/web-event-connection'
+import { WEB_CALLER_LOCATION_ATTRIBUTE } from '../../../../../shared/web-caller-location'
 import {
   teamLiteratureSummarySchema,
   type TeamLiteratureResponse,
@@ -278,6 +280,30 @@ it('does not publish a team overview as if it were generated locally', async () 
     await screen.findByText('Generate an AI overview for the local reference first.')
   ).toBeTruthy()
   expect(execute).not.toHaveBeenCalledWith(expect.objectContaining({ action: 'patch' }))
+})
+
+it('enables authenticated team commands on local Web only', () => {
+  const root = document.documentElement
+  const previous = [WEB_EVENT_SURFACE_ATTRIBUTE, WEB_CALLER_LOCATION_ATTRIBUTE].map(
+    (key) => [key, root.getAttribute(key)] as const
+  )
+  try {
+    root.setAttribute(WEB_EVENT_SURFACE_ATTRIBUTE, 'true')
+    root.setAttribute(WEB_CALLER_LOCATION_ATTRIBUTE, 'remote')
+    teamCommand.mockClear().mockResolvedValue({ ok: false, error: 'unavailable' })
+    const remote = renderHook(() => useTeamLiterature())
+    expect(remote.result.current.isAuthenticated).toBe(false)
+    expect(teamCommand).not.toHaveBeenCalled()
+    remote.unmount()
+    root.setAttribute(WEB_CALLER_LOCATION_ATTRIBUTE, 'local')
+    const local = renderHook(() => useTeamConnection())
+    expect(local.result.current.isAuthenticated).toBe(true)
+  } finally {
+    for (const [key, value] of previous) {
+      if (value === null) root.removeAttribute(key)
+      else root.setAttribute(key, value)
+    }
+  }
 })
 
 it.each(['org_admin', 'member'] as const)(

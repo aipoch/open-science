@@ -148,6 +148,8 @@ export async function cacheTeamBlob(
   )
     throw new TeamLiteratureFailure('invalid-download')
 
+  if (Date.parse(ticket.expires_at) <= Date.now()) throw new TeamLiteratureFailure('timeout')
+
   const timeout = AbortSignal.timeout(downloadTimeoutMs)
   const transfer = AbortSignal.any([signal, timeout])
   try {
