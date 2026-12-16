@@ -498,6 +498,7 @@ describe('codebuddy framework', () => {
     expect(setup.mcpServers).toBeUndefined()
     expect(setup.promptPrefix).toContain('pre-routes and loads required Skill documents')
     expect(setup.promptPrefix).toContain('do not call `mcp__skills__load_skill`')
+    expect(setup.promptPrefix).toContain('use Notebook `host.skills` for Skill routing')
   })
 
   it('does not let an empty Skill route fall back to native or shell web access', () => {
