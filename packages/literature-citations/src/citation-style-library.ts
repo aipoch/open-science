@@ -1,5 +1,5 @@
 import { createHash, randomUUID } from 'node:crypto'
-import { mkdir, readFile, readdir, rename, rm, unlink, writeFile } from 'node:fs/promises'
+import { mkdir, readFile, readdir, rename, rm, stat, unlink, writeFile } from 'node:fs/promises'
 import { createRequire } from 'node:module'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -19,7 +19,8 @@ const CSL_NAMESPACE = 'http://purl.org/net/xbiblio/csl'
 const CUSTOM_STYLE_ID = /^custom:([a-f0-9]{64})$/u
 const require = createRequire(import.meta.url)
 
-type CitationStyleSource = LiteratureCitationStyleView & Readonly<{ content: string }>
+type CitationStyleSource = LiteratureCitationStyleView &
+  Readonly<{ content: string; canonicalId: string }>
 
 const citationResourceDirectory = (): string =>
   fileURLToPath(new URL('../resources/', import.meta.url))
@@ -160,6 +161,7 @@ const parseCitationStyle = (
     id,
     title,
     source,
+    canonicalId,
     ...(normalizeXmlText(captured.summary) ? { summary: normalizeXmlText(captured.summary) } : {}),
     ...(normalizeXmlText(captured.rights) ? { rights: normalizeXmlText(captured.rights) } : {}),
     content
@@ -170,12 +172,29 @@ class LiteratureCitationStyleLibrary {
   private builtInSourcesPromise: Promise<CitationStyleSource[]> | undefined
 
   private currentRevision = 0
+  private teamDirectory: string | null = null
 
   get revision(): number {
+    const directory = this.getTeamStylesDir()
+    if (directory !== this.teamDirectory) {
+      this.teamDirectory = directory
+      this.invalidateTeamStyles()
+    }
     return this.currentRevision
   }
 
-  constructor(private readonly customDirectory: string) {}
+  constructor(
+    private readonly customDirectory: string,
+    { getTeamStylesDir = () => null }: { getTeamStylesDir?: () => string | null } = {}
+  ) {
+    this.getTeamStylesDir = getTeamStylesDir
+  }
+
+  private readonly getTeamStylesDir: () => string | null
+
+  invalidateTeamStyles(): void {
+    this.currentRevision += 1
+  }
 
   private customPath(styleId: string): string {
     const digest = CUSTOM_STYLE_ID.exec(styleId)?.[1]
@@ -200,33 +219,52 @@ class LiteratureCitationStyleLibrary {
     return this.builtInSourcesPromise
   }
 
-  private async customSources(): Promise<CitationStyleSource[]> {
-    const entries = await readdir(this.customDirectory, { withFileTypes: true }).catch(
+  private async directorySources(
+    directory: string,
+    source: 'custom' | 'team'
+  ): Promise<CitationStyleSource[]> {
+    const entries = await readdir(directory, { withFileTypes: true }).catch(
       (error: NodeJS.ErrnoException) => {
-        if (error.code === 'ENOENT') return []
+        if (error.code === 'ENOENT' || source === 'team') return []
         throw error
       }
     )
     const styles = await Promise.all(
       entries
-        .filter((entry) => entry.isFile() && /^[a-f0-9]{64}\.csl$/u.test(entry.name))
+        .filter((entry) => entry.isFile() && entry.name.endsWith('.csl'))
         .map(async (entry) => {
-          const digest = entry.name.slice(0, -4)
+          const namedDigest = /^[a-f0-9]{64}(?=\.csl$)/u.exec(entry.name)?.[0]
+          if (source === 'custom' && !namedDigest) return undefined
           try {
-            const content = await readFile(join(this.customDirectory, entry.name))
-            if (createHash('sha256').update(content).digest('hex') !== digest) return undefined
-            return parseCitationStyle(content.toString('utf8'), `custom:${digest}`, 'custom')
+            const path = join(directory, entry.name)
+            if ((await stat(path)).size > LITERATURE_CSL_MAX_BYTES) return undefined
+            const content = await readFile(path)
+            const digest = createHash('sha256').update(content).digest('hex')
+            if (namedDigest && namedDigest !== digest) return undefined
+            return parseCitationStyle(
+              new TextDecoder('utf-8', { fatal: true }).decode(content),
+              `${source}:${digest}`,
+              source
+            )
           } catch {
             return undefined
           }
         })
     )
-    return styles.filter((style): style is CitationStyleSource => style !== undefined)
+    const unique = new Map(styles.flatMap((style) => (style ? [[style.id, style]] : [])))
+    return [...unique.values()].sort(
+      (a, b) => a.title.localeCompare(b.title) || a.id.localeCompare(b.id)
+    )
   }
 
   async sources(): Promise<CitationStyleSource[]> {
-    const [builtIn, custom] = await Promise.all([this.builtInSources(), this.customSources()])
-    return [...builtIn, ...custom.sort((a, b) => a.title.localeCompare(b.title))]
+    const directory = this.getTeamStylesDir()
+    const [builtIn, team, custom] = await Promise.all([
+      this.builtInSources(),
+      directory ? this.directorySources(directory, 'team') : [],
+      this.directorySources(this.customDirectory, 'custom')
+    ])
+    return [...builtIn, ...(directory === this.getTeamStylesDir() ? team : []), ...custom]
   }
 
   async list(): Promise<LiteratureCitationStyleView[]> {
@@ -240,9 +278,27 @@ class LiteratureCitationStyleLibrary {
   }
 
   async import(content: string): Promise<string> {
+    return this.save(content)
+  }
+
+  async importTeamCopy(content: string, signal: AbortSignal): Promise<string> {
+    return this.save(content, signal)
+  }
+
+  private async save(content: string, teamCopySignal?: AbortSignal): Promise<string> {
+    teamCopySignal?.throwIfAborted()
     const digest = createHash('sha256').update(content).digest('hex')
     const styleId = `custom:${digest}`
-    parseCitationStyle(content, styleId, 'custom')
+    const { canonicalId } = parseCitationStyle(content, styleId, 'custom')
+    const directory = this.getTeamStylesDir()
+    if (directory && !teamCopySignal) {
+      const teamStyles = await this.directorySources(directory, 'team')
+      if (
+        directory === this.getTeamStylesDir() &&
+        teamStyles.some((style) => style.canonicalId === canonicalId)
+      )
+        throw new Error('This CSL style is managed by the team.')
+    }
     const engine = await createEngine(
       await readFile(require.resolve('citeme-engine-wasm/pkg/citeme_engine_wasm_bg.wasm'))
     )
@@ -259,6 +315,7 @@ class LiteratureCitationStyleLibrary {
       if (error.code !== 'ENOENT') throw error
       return undefined
     })
+    teamCopySignal?.throwIfAborted()
     if (existing?.equals(Buffer.from(content, 'utf8'))) {
       this.currentRevision += 1
       return styleId
@@ -267,6 +324,7 @@ class LiteratureCitationStyleLibrary {
     const temporaryPath = `${path}.${randomUUID()}.tmp`
     try {
       await writeFile(temporaryPath, content, { encoding: 'utf8', flag: 'wx', mode: 0o600 })
+      teamCopySignal?.throwIfAborted()
       await rename(temporaryPath, path)
     } finally {
       await rm(temporaryPath, { force: true })

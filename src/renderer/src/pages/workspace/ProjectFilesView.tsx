@@ -1,6 +1,6 @@
 import { PackageAttachmentList } from './PackageAttachmentList'
 import { FOCUS_COMPOSER_EVENT } from './composer-focus-events'
-import { ErrorNotice } from '@/components/error-notice'
+import { Alert } from '@/components/ui/alert'
 // Hallmark · pre-emit critique: P5 H5 E4 S5 R5 V4
 import type { TFunction } from 'i18next'
 import { ChevronDown, LayoutGrid, List, Maximize2, Minimize2, Search, X } from 'lucide-react'
@@ -56,7 +56,7 @@ type GrantedRootMutationKind = 'change' | 'remove'
 type GrantedRootMutationError = {
   kind: GrantedRootMutationKind
   detail?: string
-  retry: () => Promise<unknown>
+  retry: () => Promise<void>
 }
 
 // Keeps manual pagination recognizable without the outline competing with the surrounding file tiles.
@@ -133,10 +133,11 @@ const PageLoadError = ({
   const { t } = useTranslation()
   return message ? (
     <div className="px-4 py-3">
-      <ErrorNotice
+      <Alert
+        level="warning"
         role="alert"
         description={message}
-        primaryButton={{ label: t('Retry'), onClick: onRetry }}
+        actions={{ primary: { label: t('Retry'), onClick: onRetry } }}
       />
     </div>
   ) : null
@@ -351,21 +352,20 @@ const ProjectFilesViewContent = ({
   const [grantedRootMutationError, setGrantedRootMutationError] =
     useState<GrantedRootMutationError>()
 
-  const runGrantedRootMutation = (
+  const runGrantedRootMutation = async (
     kind: GrantedRootMutationKind,
     mutation: () => Promise<unknown>
   ): Promise<void> => {
     setGrantedRootMutationError(undefined)
-    return mutation().then(
-      () => undefined,
-      (error: unknown) => {
-        setGrantedRootMutationError({
-          kind,
-          detail: errorDetail(error),
-          retry: mutation
-        })
-      }
-    )
+    try {
+      await mutation()
+    } catch (error) {
+      setGrantedRootMutationError({
+        kind,
+        detail: errorDetail(error),
+        retry: () => runGrantedRootMutation(kind, mutation)
+      })
+    }
   }
 
   // Load the granted folders once so the filter menu can list them; localFs is absent outside
@@ -519,11 +519,6 @@ const ProjectFilesViewContent = ({
     : undefined
   const warning = indexWarning(catalogIndex, t)
   const filesExpansionLabel = isFilesExpanded ? t('Exit full screen files') : t('Expand files')
-  const grantedRootMutationErrorTitle = grantedRootMutationError
-    ? grantedRootMutationError.kind === 'change'
-      ? t('Could not change folder access.')
-      : t('Could not remove folder access.')
-    : undefined
 
   return (
     <div data-testid="files-view" className="flex h-full min-h-0 w-full flex-col bg-bg-10">
@@ -532,22 +527,17 @@ const ProjectFilesViewContent = ({
           className="m-2 shrink-0 max-h-[40%] overflow-y-auto"
           data-testid="granted-root-error-toast"
         >
-          <ErrorNotice
+          <Alert
+            level="warning"
             role="alert"
-            title={grantedRootMutationErrorTitle!}
+            title={
+              grantedRootMutationError.kind === 'change'
+                ? t('Could not change folder access.')
+                : t('Could not remove folder access.')
+            }
             description={grantedRootMutationError.detail}
-            primaryButton={{
-              label: t('Retry'),
-              onClick: () =>
-                void runGrantedRootMutation(
-                  grantedRootMutationError.kind,
-                  grantedRootMutationError.retry
-                )
-            }}
-            dismissButton={{
-              label: t('Close'),
-              onClick: () => setGrantedRootMutationError(undefined)
-            }}
+            actions={{ primary: { label: t('Retry'), onClick: grantedRootMutationError.retry } }}
+            onDismiss={() => setGrantedRootMutationError(undefined)}
           />
         </div>
       ) : null}

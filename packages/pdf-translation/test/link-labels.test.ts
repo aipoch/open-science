@@ -523,74 +523,36 @@ it.each(['uri', 'internal'] as const)(
   }
 )
 
+// Label variants are covered by the mapping tests. Exercise both failure policies
+// on a split URI and a merged internal link, and round-trip each layout fixture once.
 it.each([
-  { label: 'Table 2', target: '表2', action: 'uri', merged: false, repeated: false },
   {
-    label: 'Supplementary Table 2',
-    target: '补充表 2',
+    label: 'Table 2',
+    target: '表2',
     action: 'uri',
-    merged: true,
-    repeated: false
+    merged: false,
+    repeated: false,
+    invalidTranslation: '参见（表3）获取详情。'
   },
-  ...(['uri', 'internal'] as const).map((action) => ({
-    label: 'S2 Fig.',
-    target: 'S2 图',
-    action,
+  {
+    label: 'Appendix B',
+    target: '附录B',
+    action: 'internal',
     merged: true,
-    repeated: false
-  })),
-  ...(['uri', 'internal'] as const).map((action) => ({
+    repeated: false,
+    invalidTranslation: '参见正文获取详情。'
+  },
+  { label: 'Section 6.1.2', target: '第6.1.2節', action: 'uri', merged: true, repeated: true },
+  {
     label: '2003)',
     target: '2003）',
-    action,
+    action: 'internal',
     merged: false,
     repeated: false,
     sourcePrefix: 'Standard Net (Kern et al., ',
     sourceSuffix: '',
     translationOverride: '标准网络（Kern et al., 2003）'
-  })),
-  ...(['uri', 'internal'] as const).map((action) => ({
-    label: 'and De Meulder',
-    target: '和 De Meulder',
-    action,
-    merged: false,
-    repeated: false,
-    sourcePrefix: 'See (Tjong Kim Sang ',
-    sourceSuffix: ', 2003).',
-    translationOverride: '参见（Tjong Kim Sang 和 De Meulder，2003）。'
-  })),
-  {
-    label: 'online supplemental file 5',
-    target: '在线补充文件 5',
-    action: 'uri',
-    merged: true,
-    repeated: false
   },
-  {
-    label: 'Vale and Lang (2015',
-    target: 'Vale和Lang（2015',
-    action: 'uri',
-    merged: true,
-    repeated: false
-  },
-  {
-    label: 'Arden et al., 2014',
-    target: 'Arden等人，2014',
-    action: 'internal',
-    merged: true,
-    repeated: false
-  },
-  {
-    label: 'Suppl. Appendix',
-    target: '补充附录',
-    action: 'internal',
-    merged: false,
-    repeated: false
-  },
-  { label: 'Appendix B', target: '附录B', action: 'internal', merged: true, repeated: false },
-  { label: 'Appendix B', target: '附錄B', action: 'uri', merged: true, repeated: true },
-  { label: 'Sec. 6.1', target: '第6.1节', action: 'internal', merged: true, repeated: false },
-  { label: 'Section 6.1.2', target: '第6.1.2節', action: 'uri', merged: true, repeated: true },
   ...readPdfTranslationCases<{
     name: string
     label: string
@@ -721,7 +683,8 @@ it.each([
         expect(link.dest.slice(1)).toEqual([{ name: 'XYZ' }, 0, 700, null])
         expect(await doc.getPageIndex(link.dest[0])).toBe(1)
       }
-      const invalid = action === 'uri' ? '参见（表3）获取详情。' : '参见正文获取详情。'
+      if (!('invalidTranslation' in details)) return
+      const invalid = details.invalidTranslation
       await expect(
         writer.generate(
           {

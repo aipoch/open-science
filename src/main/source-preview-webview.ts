@@ -6,6 +6,7 @@ import {
   type WebContents,
   type WebPreferences
 } from 'electron'
+import { z } from 'zod'
 import { isAllowedSourceDescendantNavigation } from './navigation-policy'
 import {
   parseHttpsSourceUrl,
@@ -125,6 +126,18 @@ const configureSourcePreviewSession = (sourceSession: Electron.Session): void =>
   )
 }
 
+// Chromium's built-in PDF viewer loads the document in a child frame at a per-stream UUID.
+// Only the viewer itself may initiate this navigation. Redirects keep the normal HTTPS policy.
+const PDF_VIEWER_BASE = 'chrome-extension://mhjfbmdgcfjbbpaeojofohoefgiehjai/'
+const isPdfViewerStreamNavigation = (
+  event: Electron.WebContentsWillFrameNavigateEventParams
+): boolean =>
+  !event.isMainFrame &&
+  event.url.startsWith(PDF_VIEWER_BASE) &&
+  z.regexes.uuid4.test(event.url.slice(PDF_VIEWER_BASE.length)) &&
+  event.initiator?.url === PDF_VIEWER_BASE + 'index.html' &&
+  event.frame?.parent === event.initiator
+
 // The DOM owns guest lifetime. Main owns security and the focused source used by page find.
 export const installSourcePreviewWebviews = (window: BrowserWindow): void => {
   const host = window.webContents
@@ -195,6 +208,7 @@ export const installSourcePreviewWebviews = (window: BrowserWindow): void => {
     const navigate = (
       event: Electron.Event<Electron.WebContentsWillFrameNavigateEventParams>
     ): void => {
+      if (isPdfViewerStreamNavigation(event)) return
       if (
         !(event.isMainFrame
           ? parseHttpsSourceUrl(event.url)

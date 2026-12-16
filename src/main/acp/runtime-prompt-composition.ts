@@ -228,6 +228,7 @@ const composeAcpRuntimePromptOwners = (
       [],
     authorizeReferencedUploads: options.skillImport?.authorizeReferencedUploads,
     memory: options.memory,
+    readForkAttachments: options.readForkAttachments,
     prepareSessionReading: options.prepareSessionReading,
     isMemoryEnabledForSession: (sessionId) =>
       session.sessionRegistry.lookup(sessionId)?.aggregate.snapshot().memoryEnabled ?? false,

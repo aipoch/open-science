@@ -203,6 +203,26 @@ const createLibraryItemWithPdf = (): LiteratureItemView => ({
   ]
 })
 
+// Keep the real page sizes and batch boundaries without mounting unrelated editors in every row.
+const renderLibraryWithColumn = (column: 'year' | 'readingStatus'): void => {
+  localStorage.setItem(
+    'open-science:literature-table-preferences',
+    JSON.stringify({ order: ['readingStatus', 'year'], visible: [column] })
+  )
+  render(<LiteratureLibraryPage />)
+}
+
+const getSelectionToolbar = (): ReturnType<typeof within> =>
+  within(document.querySelector<HTMLElement>('[data-slot="literature-selection-toolbar"]')!)
+
+const allMatchingButton = (count?: number): HTMLElement => {
+  const name =
+    count === undefined
+      ? /^Select all matching references/
+      : `Select all matching references ${count}`
+  return getSelectionToolbar().getByRole('button', { name })
+}
+
 const openMenu = async (trigger: Element): Promise<void> => {
   act(() => {
     if (
@@ -219,19 +239,19 @@ const openMenu = async (trigger: Element): Promise<void> => {
     trigger.closest('[data-slot="literature-selection-toolbar"]') &&
     trigger.textContent?.includes('More actions')
   ) {
-    const actions = screen.queryByRole('button', { name: 'Actions' })
+    const panel = screen.getByRole('dialog', { name: 'More actions' })
+    const actions = within(panel).queryByRole('button', { name: 'Actions' })
     if (actions) await openMenu(actions)
   }
 }
 
 const selectionButton = async (name: string | RegExp): Promise<HTMLElement> => {
-  const visible = screen.queryByRole('button', { name })
-  if (visible) return visible
-  const toolbar = document.querySelector(
-    '[data-slot="literature-selection-toolbar"]'
-  ) as HTMLElement
-  fireEvent.click(within(toolbar).getByRole('button', { name: 'More actions' }))
-  return screen.findByRole('button', { name })
+  let panel = screen.queryByRole('dialog', { name: 'More actions' })
+  if (!panel) {
+    fireEvent.click(getSelectionToolbar().getByRole('button', { name: 'More actions' }))
+    panel = await screen.findByRole('dialog', { name: 'More actions' })
+  }
+  return within(panel).findByRole('button', { name })
 }
 
 const exportMenuItem = async (name: string): Promise<HTMLElement> => {
@@ -442,6 +462,7 @@ describe('LiteratureLibraryPage', () => {
         platform: 'darwin',
         saveBlobFile,
         literature: {
+          team: async () => ({ ok: false, error: 'unavailable' }),
           searchSource: vi.fn(),
           overviewBatch: vi.fn().mockResolvedValue(null),
           studySnapshot: vi.fn(async (request: { expectedSourceKey: string }) => ({
@@ -1055,7 +1076,7 @@ describe('LiteratureLibraryPage', () => {
         readingStatus: index < 5 ? ('read' as const) : ('unread' as const)
       }))
       mockReadingLibrary(records)
-      render(<LiteratureLibraryPage />)
+      renderLibraryWithColumn('readingStatus')
       fireEvent.click(screen.getByRole('button', { name: 'All references' }))
       fireEvent.click(await screen.findByRole('button', { name: 'Next page' }))
       await screen.findByText('Reference 29')
@@ -1072,12 +1093,12 @@ describe('LiteratureLibraryPage', () => {
     it('snapshots all filtered targets before batching and preserves excluded references', async () => {
       const records = Array.from({ length: 225 }, (_, index) => createLibraryItem(index))
       mockReadingLibrary(records)
-      render(<LiteratureLibraryPage />)
+      renderLibraryWithColumn('readingStatus')
       fireEvent.click(screen.getByRole('button', { name: 'All references' }))
       await screen.findByText('Reference 0')
       await filterUnread()
       fireEvent.click(await screen.findByLabelText('Select all references'))
-      fireEvent.click(screen.getByRole('button', { name: 'Select all matching references 225' }))
+      fireEvent.click(allMatchingButton(225))
       fireEvent.click(screen.getByRole('checkbox', { name: 'Select Reference 0' }))
       await chooseBatchStatus()
       await waitFor(() => expect(screen.queryByText('224 selected')).toBeNull())
@@ -1114,12 +1135,12 @@ describe('LiteratureLibraryPage', () => {
         }
         return write(command)
       })
-      render(<LiteratureLibraryPage />)
+      renderLibraryWithColumn('readingStatus')
       fireEvent.click(screen.getByRole('button', { name: 'All references' }))
       await screen.findByText('Reference 0')
       await filterUnread()
       fireEvent.click(await screen.findByLabelText('Select all references'))
-      fireEvent.click(screen.getByRole('button', { name: 'Select all matching references 225' }))
+      fireEvent.click(allMatchingButton(225))
       await chooseBatchStatus()
       await screen.findByText('25 selected')
       await screen.findByText('Literature could not be updated.')
@@ -1149,7 +1170,7 @@ describe('LiteratureLibraryPage', () => {
           }
           return write(command)
         })
-        render(<LiteratureLibraryPage />)
+        renderLibraryWithColumn('readingStatus')
         fireEvent.click(screen.getByRole('button', { name: 'All references' }))
         const selected = await screen.findByLabelText('Select Reference 0')
         fireEvent.click(selected)
@@ -1203,10 +1224,10 @@ describe('LiteratureLibraryPage', () => {
           if (phase === 'first write' && command.kind === 'set-reading-status') await gate
           return write(command)
         })
-        render(<LiteratureLibraryPage />)
+        renderLibraryWithColumn('readingStatus')
         fireEvent.click(screen.getByRole('button', { name: 'All references' }))
         fireEvent.click(await screen.findByLabelText('Select all references'))
-        fireEvent.click(screen.getByRole('button', { name: 'Select all matching references 225' }))
+        fireEvent.click(allMatchingButton(225))
         await chooseBatchStatus()
         if (phase === 'first write') await waitFor(() => expect(transact).toHaveBeenCalledTimes(1))
         fireEvent.click(screen.getByRole('button', { name: 'Retrieval research' }))
@@ -1673,15 +1694,12 @@ describe('LiteratureLibraryPage', () => {
         recordWrite(operation)
         return operation
       })
-      render(<LiteratureLibraryPage />)
+      renderLibraryWithColumn('year')
       fireEvent.click(screen.getByRole('button', { name: 'All references' }))
       fireEvent.click(await screen.findByLabelText('Select all references'))
-      fireEvent.click(screen.getByRole('button', { name: 'Select all matching references 26' }))
+      fireEvent.click(allMatchingButton(26))
       resolving = true
-      const toolbar = document.querySelector<HTMLElement>(
-        '[data-slot="literature-selection-toolbar"]'
-      )!
-      await openMenu(within(toolbar).getByRole('button', { name: 'More actions' }))
+      await openMenu(getSelectionToolbar().getByRole('button', { name: 'More actions' }))
       fireEvent.click(screen.getByRole('menuitem', { name: 'Move to Trash' }))
       await written
       await waitFor(() => expect(screen.queryByText('26 selected')).toBeNull())
@@ -2035,7 +2053,7 @@ describe('LiteratureLibraryPage', () => {
               })
       )
       useNavigationStore.setState({ pendingLiteratureCollectionId: collection.id })
-      render(<LiteratureLibraryPage />)
+      renderLibraryWithColumn('year')
       // Scope role queries to the relevant row instead of computing names for 100 rows.
       const first = (await screen.findByText('Smart trial 0')).closest('tr')!
       await act(async () => {})
@@ -2598,16 +2616,11 @@ describe('LiteratureLibraryPage', () => {
         literatureJobRequestSchema.parse(request)
         return { jobs: [], summaries: [] }
       })
-      render(<LiteratureLibraryPage />)
+      renderLibraryWithColumn('year')
       fireEvent.click(screen.getByRole('button', { name: 'All references' }))
       fireEvent.click(await screen.findByLabelText('Select all references'))
-      fireEvent.click(
-        screen.getByRole('button', { name: new RegExp('^Select all matching references') })
-      )
-      const toolbar = document.querySelector<HTMLElement>(
-        '[data-slot="literature-selection-toolbar"]'
-      )!
-      await openMenu(within(toolbar).getByRole('button', { name: 'More actions' }))
+      fireEvent.click(allMatchingButton())
+      await openMenu(getSelectionToolbar().getByRole('button', { name: 'More actions' }))
       fireEvent.click(screen.getByRole('menuitem', { name: action }))
       await act(async () => {})
       if (count > 1000) {
@@ -2945,7 +2958,7 @@ describe('LiteratureLibraryPage', () => {
       entries: request.scope === 'library' ? entries : [],
       totalCount: request.scope === 'library' ? entries.length : 0
     }))
-    render(<LiteratureLibraryPage />)
+    renderLibraryWithColumn('year')
     fireEvent.click(screen.getByRole('button', { name: 'All references' }))
     const row = await screen.findByLabelText('Select Reference 0')
     const libraryRequests = search.mock.calls.filter(
@@ -5757,10 +5770,10 @@ describe('LiteratureLibraryPage', () => {
       sources: [{ sourceKind: 'literature-attachment-version', sourceVersionId: 'version-1' }],
       pendingAttachmentIds: []
     })
-    render(<LiteratureLibraryPage />)
+    renderLibraryWithColumn('year')
     fireEvent.click(screen.getByRole('button', { name: 'All references' }))
     fireEvent.click(await screen.findByLabelText('Select all references'))
-    fireEvent.click(screen.getByRole('button', { name: /^Select all matching references/ }))
+    fireEvent.click(allMatchingButton())
     fireEvent.click(await selectionButton('Read with agent'))
     await screen.findByLabelText('Read Last paper')
     fireEvent.click(screen.getByRole('button', { name: 'Continue' }))
@@ -10287,11 +10300,11 @@ describe('LiteratureLibraryPage', () => {
         nextOffset: offset + limit < entries.length ? offset + limit : undefined
       })
     })
-    render(<LiteratureLibraryPage />)
+    renderLibraryWithColumn('year')
     fireEvent.click(screen.getByRole('button', { name: 'Trash' }))
     await screen.findByText('Reference 0')
     fireEvent.click(screen.getByLabelText('Select all references'))
-    fireEvent.click(screen.getByRole('button', { name: 'Select all matching references 26' }))
+    fireEvent.click(allMatchingButton(26))
     fireEvent.click(await selectionButton('Restore'))
     const dialog = await screen.findByRole('alertdialog')
     expect(
@@ -10510,11 +10523,11 @@ describe('LiteratureLibraryPage', () => {
           ris: itemIds.map((id) => `TY  - JOUR\nTI  - ${id}\nER  -`).join('\n')
         }
       }))
-      render(<LiteratureLibraryPage />)
+      renderLibraryWithColumn('year')
       fireEvent.click(screen.getByRole('button', { name: 'All references' }))
       await screen.findByText('Reference 1')
       fireEvent.click(screen.getByLabelText('Select all references'))
-      fireEvent.click(screen.getByRole('button', { name: 'Select all matching references 26' }))
+      fireEvent.click(allMatchingButton(26))
       await openMenu(await selectionButton('Export'))
       fireEvent.click(await exportMenuItem(format))
       await screen.findAllByText('References could not be exported.')
@@ -10871,7 +10884,7 @@ describe('LiteratureLibraryPage', () => {
         }
       )
 
-      render(<LiteratureLibraryPage />)
+      renderLibraryWithColumn('year')
       fireEvent.click(screen.getByRole('button', { name: 'All references' }))
       fireEvent.click(await screen.findByRole('button', { name: 'Filters' }))
       fireEvent.change(screen.getByLabelText('From year'), { target: { value: '2020' } })
@@ -11034,7 +11047,7 @@ describe('LiteratureLibraryPage', () => {
       })
     })
 
-    render(<LiteratureLibraryPage />)
+    renderLibraryWithColumn('year')
     fireEvent.click(screen.getByRole('button', { name: 'All references' }))
     await screen.findByText('Reference 0')
     search.mockClear()
@@ -11312,10 +11325,10 @@ describe('LiteratureLibraryPage', () => {
       return { kind: 'item', id: command.itemIds[0], state: 'linked' }
     })
     useNavigationStore.setState({ pendingLiteratureCollectionId: 'source' })
-    render(<LiteratureLibraryPage />)
+    renderLibraryWithColumn('year')
     await screen.findByText('Reference 0')
     fireEvent.click(screen.getByLabelText('Select all references'))
-    fireEvent.click(screen.getByRole('button', { name: 'Select all matching references 203' }))
+    fireEvent.click(allMatchingButton(203))
     fireEvent.click(await selectionButton('Move to collection'))
     const menu = within(
       document.querySelector<HTMLElement>('[data-slot="literature-batch-collection-popover"]')!
@@ -11627,14 +11640,11 @@ describe('LiteratureLibraryPage', () => {
             })
         )
       useNavigationStore.setState({ pendingLiteratureCollectionId: 'source' })
-      render(<LiteratureLibraryPage />)
+      renderLibraryWithColumn('year')
       await screen.findByText('Reference 0')
       fireEvent.click(screen.getByLabelText('Select all references'))
-      fireEvent.click(screen.getByRole('button', { name: 'Select all matching references 201' }))
-      const toolbar = document.querySelector<HTMLElement>(
-        '[data-slot="literature-selection-toolbar"]'
-      )!
-      await openMenu(within(toolbar).getByRole('button', { name: 'More actions' }))
+      fireEvent.click(allMatchingButton(201))
+      await openMenu(getSelectionToolbar().getByRole('button', { name: 'More actions' }))
       fireEvent.click(screen.getByRole('menuitem', { name: 'Move to Trash' }))
       await waitFor(() => expect(transact).toHaveBeenCalledTimes(2))
       expect(sourceItems).toHaveLength(1)
@@ -11688,15 +11698,12 @@ describe('LiteratureLibraryPage', () => {
         return { kind: 'item', id: command.itemIds[0], state: 'deleted' }
       })
       .mockRejectedValueOnce(new Error('One or more Literature Items are unavailable.'))
-    render(<LiteratureLibraryPage />)
+    renderLibraryWithColumn('year')
     fireEvent.click(screen.getByRole('button', { name: 'All references' }))
     await screen.findByText('Reference 0')
     fireEvent.click(screen.getByLabelText('Select all references'))
-    fireEvent.click(screen.getByRole('button', { name: 'Select all matching references 201' }))
-    const toolbar = document.querySelector<HTMLElement>(
-      '[data-slot="literature-selection-toolbar"]'
-    )!
-    await openMenu(within(toolbar).getByRole('button', { name: 'More actions' }))
+    fireEvent.click(allMatchingButton(201))
+    await openMenu(getSelectionToolbar().getByRole('button', { name: 'More actions' }))
     fireEvent.click(screen.getByRole('menuitem', { name: 'Move to Trash' }))
     await act(async () => {})
     expect(items).toHaveLength(1)
@@ -11820,23 +11827,16 @@ describe('LiteratureLibraryPage', () => {
       })
     })
 
-    render(<LiteratureLibraryPage />)
+    renderLibraryWithColumn('year')
     fireEvent.click(screen.getByRole('button', { name: 'All references' }))
     await screen.findByText('Reference 0')
     fireEvent.click(screen.getByLabelText('Select all references'))
-    const selectAllMatching = screen.getByRole('button', {
-      name: 'Select all matching references 201'
-    })
+    const selectAllMatching = allMatchingButton(201)
     expect(selectAllMatching.textContent).toBe('Select all201')
     fireEvent.click(selectAllMatching)
     expect(screen.getByText('201 selected')).not.toBeNull()
 
-    const selectionToolbar = document.querySelector<HTMLElement>(
-      '[data-slot="literature-selection-toolbar"]'
-    )
-    await openMenu(
-      within(selectionToolbar as HTMLElement).getByRole('button', { name: 'More actions' })
-    )
+    await openMenu(getSelectionToolbar().getByRole('button', { name: 'More actions' }))
     fireEvent.click(screen.getByRole('menuitem', { name: 'Move to Trash' }))
 
     await waitFor(() => {
@@ -11875,11 +11875,11 @@ describe('LiteratureLibraryPage', () => {
       })
     })
 
-    render(<LiteratureLibraryPage />)
+    renderLibraryWithColumn('year')
     fireEvent.click(screen.getByRole('button', { name: 'All references' }))
     await screen.findByText('Reference 0')
     fireEvent.click(screen.getByLabelText('Select all references'))
-    fireEvent.click(screen.getByRole('button', { name: 'Select all matching references 201' }))
+    fireEvent.click(allMatchingButton(201))
     fireEvent.click(await selectionButton('Add to collection'))
 
     expect(screen.getByText('No collections')).not.toBeNull()
@@ -11951,11 +11951,11 @@ describe('LiteratureLibraryPage', () => {
       })
     })
 
-    render(<LiteratureLibraryPage />)
+    renderLibraryWithColumn('year')
     fireEvent.click(screen.getByRole('button', { name: 'All references' }))
     await screen.findByText('Reference 0')
     fireEvent.click(screen.getByLabelText('Select all references'))
-    fireEvent.click(screen.getByRole('button', { name: 'Select all matching references 201' }))
+    fireEvent.click(allMatchingButton(201))
     fireEvent.click(await selectionButton('Add to project'))
 
     const searchProjects = screen.getByLabelText('Search projects')
@@ -12961,7 +12961,7 @@ describe('LiteratureLibraryPage', () => {
         }
       })
       useNavigationStore.setState({ pendingLiteratureProjectId: 'project-1' })
-      render(<LiteratureLibraryPage />)
+      renderLibraryWithColumn('year')
       await screen.findByRole('heading', { name: 'Retrieval research' })
       // Menu capabilities are captured when opened; wait for the actual page first.
       await screen.findAllByRole('checkbox', { name: /^Select Paper / })

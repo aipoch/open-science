@@ -4,7 +4,7 @@ import { Collapsible } from 'radix-ui'
 import { Check, ChevronRight, Info } from 'lucide-react'
 import { useTranslation } from 'react-i18next'
 import { Button } from '@/components/ui/button'
-import { ErrorNotice } from '@/components/error-notice'
+import { Alert } from '@/components/ui/alert'
 import { Select, SelectContent, SelectItem, SelectTrigger } from '@/components/ui/select'
 import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from '@/components/ui/tooltip'
 import type { PdfPreparationState } from './use-pdf-translation-preparation'
@@ -74,9 +74,9 @@ export function PdfTranslationPreparation({
       data-pdf-preparation
     >
       {unreliableText || unreliableGlyphs ? (
-        <ErrorNotice
-          inline
+        <Alert
           level="warning"
+          variant="inline"
           description={
             unreliableGlyphs
               ? t(
@@ -89,9 +89,9 @@ export function PdfTranslationPreparation({
         />
       ) : null}
       {unreliableTables ? (
-        <ErrorNotice
-          inline
+        <Alert
           level="warning"
+          variant="inline"
           description={t(
             'Some table structures are unreliable. Original images and text are retained without cell assignments.'
           )}
@@ -149,14 +149,15 @@ export function PdfTranslationPreparation({
         </Collapsible.Root>
       ) : null}
       {state.status === 'error' ? (
-        <ErrorNotice
-          inline
+        <Alert
+          level="warning"
+          variant="inline"
           role="alert"
           title={t('Could not prepare full text')}
           description={t(
             'The document could not be fully read. You can retry while continuing to read the original.'
           )}
-          primaryButton={{ label: t('Retry'), onClick: onStart }}
+          actions={{ primary: { label: t('Retry'), onClick: onStart } }}
         />
       ) : state.status === 'running' ? (
         <div className="overflow-hidden rounded-lg border border-border/70 bg-muted/20">

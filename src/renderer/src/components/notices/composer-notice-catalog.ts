@@ -91,6 +91,23 @@ export const noticeCatalog = {
   }
 } as const satisfies Record<FailureCategory, NoticePresentation>
 
+const sessionModelUnavailable: NoticePresentation = {
+  level: 'warning',
+  titleKey: 'Session model unavailable',
+  descriptionKey: "Choose an available model in this conversation's model picker, then try again.",
+  secondaryActions: [],
+  feedback: 'none'
+}
+
+const agentRuntimeUnavailable: NoticePresentation = {
+  level: 'warning',
+  titleKey: 'Agent runtime unavailable',
+  descriptionKey: 'Install, update or re-detect the selected agent in Agent settings.',
+  primaryAction: 'open-agent-settings',
+  secondaryActions: ['retry'],
+  feedback: 'none'
+}
+
 // Unknown reasons retain category copy.
 export const reasonCatalog: Partial<Record<FailureReason, NoticePresentation>> = {
   'session/send-storage-timeout': {
@@ -109,11 +126,22 @@ export const reasonCatalog: Partial<Record<FailureReason, NoticePresentation>> =
     secondaryActions: [],
     feedback: 'none'
   },
-  'configuration/selected-provider-unavailable': {
+  'configuration/selected-provider-unavailable': sessionModelUnavailable,
+  'configuration/selected-model-unavailable': sessionModelUnavailable,
+  'configuration/agent-runtime-unavailable': agentRuntimeUnavailable,
+  'configuration/resume-unsupported': {
     level: 'warning',
-    titleKey: 'Session model unavailable',
-    descriptionKey:
-      "Choose an available model in this conversation's model picker, then try again.",
+    titleKey: 'Could not resume the session.',
+    descriptionKey: 'This version of the agent cannot resume sessions. Start a new conversation.',
+    primaryAction: 'new-session',
+    secondaryActions: [],
+    feedback: 'none'
+  },
+  'environment/workspace-missing': {
+    level: 'warning',
+    titleKey: 'Could not resume the session.',
+    descriptionKey: 'The session workspace is missing. Start a new conversation.',
+    primaryAction: 'new-session',
     secondaryActions: [],
     feedback: 'none'
   },
@@ -327,18 +355,9 @@ export const reasonCatalog: Partial<Record<FailureReason, NoticePresentation>> =
     primaryAction: 'check-send',
     secondaryActions: ['review-storage']
   },
-  'configuration/claude-cli': {
-    ...noticeCatalog.configuration,
-    primaryAction: 'open-agent-settings'
-  },
-  'configuration/codex-cli': {
-    ...noticeCatalog.configuration,
-    primaryAction: 'open-agent-settings'
-  },
-  'configuration/codex-adapter': {
-    ...noticeCatalog.configuration,
-    primaryAction: 'open-agent-settings'
-  },
+  'configuration/claude-cli': agentRuntimeUnavailable,
+  'configuration/codex-cli': agentRuntimeUnavailable,
+  'configuration/codex-adapter': agentRuntimeUnavailable,
   'internal/model-request-stack-overflow': {
     ...noticeCatalog.internal,
     titleKey: 'Call stack limit reached during a model request',
@@ -465,7 +484,9 @@ const hasModelAttribution = ({
     category === 'session' ||
     category === 'environment' ||
     reason === 'configuration/model-http-destination-not-allowed' ||
-    reason === 'configuration/selected-provider-unavailable'
+    reason === 'configuration/selected-provider-unavailable' ||
+    reason === 'configuration/selected-model-unavailable' ||
+    reason === 'configuration/agent-runtime-unavailable'
   )
     return false
 

@@ -1300,6 +1300,9 @@ describe('build verification throughput', () => {
     expect(step(tests, 'Test complete suite shard').run).toContain(
       '--shard=${{ matrix.shard }}/${{ matrix.total }}'
     )
+    expect(step(tests, 'Test complete suite shard').run).toContain(
+      "${{ matrix.scope == 'host' && '--config=scripts/ci/vitest.ubuntu-host.config.ts' || '' }}"
+    )
     expect(step(tests, 'Test complete suite shard').run).toContain('--coverage')
     expect(step(tests, 'Test complete suite shard').run).toContain('--reporter=blob')
     expect(step(tests, 'Test complete suite shard').run).toContain('--reporter=github-actions')

@@ -1917,6 +1917,330 @@ describe('AcpRuntimeCoordinator', () => {
     }
   )
 
+  it.each(['codebuddy', 'codex'] as const)(
+    'cancels an in-flight %s Reviewer startup without shutting down the main runtime',
+    async (frameworkId) => {
+      const entered = createDeferred()
+      const release = createDeferred()
+      const controller = new AbortController()
+      const runtimes: AcpRuntime[] = []
+      const coordinator = new AcpRuntimeCoordinator((callbacks, _grants, target) => {
+        const { runtime } = createFakeRuntime({
+          frameworkId,
+          callbacks,
+          sessionIds: ['main'],
+          beforeReviewerSession: async () => {
+            entered.resolve()
+            await release.promise
+          }
+        })
+        if (target) runtimes.push(runtime)
+        return runtime
+      })
+      const agentTarget = {
+        frameworkId,
+        providerId: 'provider',
+        model: 'test',
+        reasoningEffort: 'default'
+      } as const
+      const activity = coordinator.withActivity(
+        { session: { sessionId: 'main', cwd: '/workspace', agentTarget } },
+        (scoped) =>
+          scoped.buildReviewerSession({
+            cwd: '/workspace',
+            mcpServers: [],
+            signal: controller.signal
+          })
+      )
+      await entered.promise
+      controller.abort()
+      release.resolve()
+      await expect(activity).rejects.toMatchObject({ name: 'AbortError' })
+      expect(runtimes[0].shutdownForQuit).not.toHaveBeenCalled()
+      expect(runtimes).toHaveLength(frameworkId === 'codebuddy' ? 2 : 1)
+      expect(runtimes.at(-1)!.buildReviewerSession).toHaveBeenCalledWith(
+        expect.objectContaining({ signal: controller.signal })
+      )
+      expect(runtimes.at(-1)!.disposeReviewerSession).toHaveBeenCalledOnce()
+    }
+  )
+
+  it.each(['skills', 'framework'] as const)(
+    'removes only the CodeBuddy Reviewer profile when %s retirement finishes after review',
+    async (change) => {
+      const remove = vi.fn(async () => undefined)
+      let reviewer!: ReturnType<typeof createFakeRuntime>
+      let privateId: string | undefined
+      let reaped = false
+      const coordinator = new AcpRuntimeCoordinator(
+        (callbacks, _grants, _target, profile, dedicated) => {
+          const fake = createFakeRuntime({ frameworkId: 'codebuddy', callbacks, sessionIds: [] })
+          if (dedicated) {
+            reviewer = fake
+            privateId = profile?.sessionId
+            vi.spyOn(fake.runtime, 'cleanupConfirmed', 'get').mockImplementation(() => reaped)
+          }
+          return fake.runtime
+        },
+        {},
+        '',
+        undefined,
+        undefined,
+        undefined,
+        { removeUnpublishedCodeBuddyProfile: remove }
+      )
+      const agentTarget = {
+        frameworkId: 'codebuddy',
+        providerId: 'provider',
+        model: 'test',
+        reasoningEffort: 'default'
+      } as const
+      await coordinator.withActivity(
+        { session: { sessionId: 'main', cwd: '/workspace', projectId: 'project', agentTarget } },
+        async (scoped) => {
+          const built = await scoped.buildReviewerSession({ cwd: '/workspace', mcpServers: [] })
+          if (change === 'skills') await coordinator.requestSkillsReload()
+          else await coordinator.requestAgentFrameworkSwitch()
+          scoped.disposeReviewerSession(built.session)
+        }
+      )
+      expect(reviewer.requestRetirement).toHaveBeenCalledOnce()
+      expect(remove).not.toHaveBeenCalled()
+      reaped = true
+      reviewer.emitRetired()
+      expect(remove).toHaveBeenCalledWith({ projectId: 'project', sessionId: privateId })
+      await coordinator.shutdownForUpdateGate()
+      await coordinator.shutdownForQuit()
+      expect(remove).toHaveBeenCalledOnce()
+    }
+  )
+
+  it('retries a locked CodeBuddy Reviewer directory at update and quit even after retirement', async () => {
+    const remove = vi.fn(async () => undefined)
+    const failure = Object.assign(new Error('locked'), { code: 'EPERM' })
+    remove.mockRejectedValue(failure)
+    const coordinator = new AcpRuntimeCoordinator(
+      (callbacks, _grants, _target, _profile, dedicated) => {
+        const fake = createFakeRuntime({
+          frameworkId: 'codebuddy',
+          callbacks,
+          sessionIds: ['main']
+        })
+        if (dedicated) fake.requestRetirement.mockImplementation(async () => fake.emitRetired())
+        return fake.runtime
+      },
+      {},
+      '',
+      undefined,
+      undefined,
+      undefined,
+      { removeUnpublishedCodeBuddyProfile: remove }
+    )
+    const agentTarget = {
+      frameworkId: 'codebuddy',
+      providerId: 'provider',
+      model: 'test',
+      reasoningEffort: 'default'
+    } as const
+    vi.useFakeTimers()
+    try {
+      const activity = coordinator.withActivity(
+        { session: { sessionId: 'main', cwd: '/workspace', agentTarget } },
+        async (scoped) => {
+          const built = await scoped.buildReviewerSession({ cwd: '/workspace', mcpServers: [] })
+          scoped.disposeReviewerSession(built.session)
+        }
+      )
+      await vi.runAllTimersAsync()
+      await activity
+      expect(remove).toHaveBeenCalledTimes(5)
+      const gate = coordinator.shutdownForUpdateGate()
+      await vi.runAllTimersAsync()
+      await gate
+      expect(remove).toHaveBeenCalledTimes(10)
+      remove.mockResolvedValue(undefined)
+      await coordinator.shutdownForQuit()
+      await coordinator.shutdownForQuit()
+      expect(remove).toHaveBeenCalledTimes(11)
+      expect(remove.mock.calls.at(-1)).toEqual(remove.mock.calls[0])
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it.each([
+    'queued',
+    'starting',
+    'running',
+    'startup failure',
+    'default target',
+    'review first',
+    'cold',
+    'cold default',
+    'file lock',
+    'delayed reap'
+  ] as const)(
+    'isolates a CodeBuddy Reviewer and releases only its private profile (%s)',
+    async (phase) => {
+      const entered = createDeferred()
+      const release = createDeferred()
+      const reviewing = createDeferred()
+      const finishReview = createDeferred()
+      const removed = vi
+        .fn<(profile: { projectId: string; sessionId: string }) => Promise<void>>()
+        .mockResolvedValue(undefined)
+      if (phase === 'file lock')
+        removed.mockRejectedValueOnce(Object.assign(new Error('locked'), { code: 'EPERM' }))
+      const profiles: string[] = []
+      const target = {
+        frameworkId: 'codebuddy',
+        providerId: 'provider',
+        model: 'model',
+        reasoningEffort: 'default'
+      } as const
+      const created: ReturnType<typeof createFakeRuntime>[] = []
+      const coordinator = new AcpRuntimeCoordinator(
+        (callbacks, _grants, selection, profile, dedicated) => {
+          if (!selection && !profile) {
+            const initial = createFakeRuntime({
+              frameworkId: 'codebuddy',
+              sessionIds: [],
+              callbacks
+            })
+            initial.setStateSilently({ status: 'idle' })
+            return initial.runtime
+          }
+          if (dedicated) {
+            expect(profile).toEqual({ projectId: 'project', sessionId: expect.any(String) })
+            profiles.push(profile!.sessionId)
+            if (phase === 'cold default') expect(selection).toBeUndefined()
+            else
+              expect(selection).toEqual(
+                phase === 'default target'
+                  ? { ...target, model: 'live', reasoningEffort: 'model:high' }
+                  : target
+              )
+          }
+          const fake = createFakeRuntime({
+            frameworkId: 'codebuddy',
+            sessionIds: [profile?.sessionId ?? 'isolated'],
+            callbacks,
+            beforePromptStart: async () => {
+              if (phase === 'starting') {
+                entered.resolve()
+                await release.promise
+              }
+            },
+            prompt: async () => {
+              entered.resolve()
+              await release.promise
+              return { stopReason: 'end_turn' }
+            },
+            beforeReviewerSession: async () => {
+              if (phase === 'review first') {
+                reviewing.resolve()
+                await finishReview.promise
+              }
+              if (dedicated && phase === 'startup failure' && profiles.length === 1)
+                throw new Error('reviewer failed')
+            }
+          })
+          if (dedicated && phase === 'delayed reap') {
+            vi.spyOn(fake.runtime, 'cleanupConfirmed', 'get').mockReturnValue(false)
+          }
+          fake.captureSessionModel.mockReturnValue({
+            backend: { providerId: 'provider', session: { effort: 'high' } },
+            appliedModel: 'live'
+          })
+          created.push(fake)
+          return fake.runtime
+        },
+        {},
+        '',
+        undefined,
+        undefined,
+        undefined,
+        { removeUnpublishedCodeBuddyProfile: removed },
+        undefined,
+        undefined,
+        async () => 'codebuddy'
+      )
+      const agentTarget =
+        phase === 'default target' || phase === 'cold default' ? undefined : target
+      const { sessionId } = await coordinator.createSession({
+        projectId: 'project',
+        agentTarget,
+        cwd: '/workspace'
+      })
+      if (phase === 'queued') {
+        coordinator.setPromptDispatchAdmissionGuard(async (_sessionId, dispatch) => {
+          entered.resolve()
+          await release.promise
+          return dispatch()
+        })
+      }
+      const review = (): Promise<void> =>
+        coordinator.withActivity(
+          { session: { sessionId, projectId: 'project', agentTarget, cwd: '/workspace' } },
+          async (scoped) => {
+            const built = await scoped.buildReviewerSession({ cwd: '/workspace', mcpServers: [] })
+            scoped.captureBackend?.()
+            await scoped.beginProviderTurnObservation?.({
+              providerSessionId: built.session.sessionId,
+              cwd: built.cwd
+            })
+            scoped.disposeReviewerSession(built.session)
+          }
+        )
+      if (phase === 'cold' || phase === 'cold default') {
+        vi.spyOn(created[0].runtime, 'getSessionFramework').mockReturnValue(undefined)
+        created[0].setStateSilently({ status: 'idle' })
+      }
+      const pending = phase === 'review first' ? review() : undefined
+      if (pending) await reviewing.promise
+      const main = coordinator.sendPrompt({ sessionId, text: 'busy' })
+      await entered.promise
+      try {
+        if (pending) {
+          release.resolve()
+          await main
+          expect(removed).not.toHaveBeenCalled()
+          finishReview.resolve()
+        }
+        if (phase === 'startup failure') await expect(review()).rejects.toThrow('reviewer failed')
+        else await (pending ?? review())
+        expect(created).toHaveLength(2)
+        expect(created[0].runtime.buildReviewerSession).not.toHaveBeenCalled()
+        expect(created[1].runtime.buildReviewerSession).toHaveBeenCalledOnce()
+        expect(created[1].requestRetirement).toHaveBeenCalledOnce()
+        if (phase !== 'startup failure') {
+          expect(created[1].runtime.disposeReviewerSession).toHaveBeenCalledOnce()
+          expect(created[1].beginProviderTurnObservation).toHaveBeenCalledOnce()
+        }
+      } finally {
+        release.resolve()
+        await main
+      }
+      await review()
+      expect(created).toHaveLength(3)
+      expect(created[0].runtime.buildReviewerSession).not.toHaveBeenCalled()
+      expect(created[0].requestRetirement).not.toHaveBeenCalled()
+      expect(created[2].requestRetirement).toHaveBeenCalledOnce()
+      expect(new Set([sessionId, ...profiles]).size).toBe(3)
+      if (phase === 'delayed reap') {
+        expect(removed).not.toHaveBeenCalled()
+        vi.mocked(created[1].runtime.shutdownForUpdateGate).mockResolvedValueOnce({ reaped: false })
+        await expect(coordinator.shutdownForUpdateGate()).resolves.toEqual({ reaped: false })
+        expect(removed.mock.calls.map(([profile]) => profile.sessionId)).toEqual([profiles[1]])
+        await expect(coordinator.shutdownForQuit()).resolves.toEqual({ reaped: true })
+      }
+      const expected = phase === 'file lock' ? [profiles[0], ...profiles] : profiles
+      expect(removed.mock.calls.map(([profile]) => profile.sessionId).sort()).toEqual(
+        [...expected].sort()
+      )
+    }
+  )
+
   it.each(['default', 'explicit'] as const)(
     'gives sibling CodeBuddy Sessions separate approval processes (%s target)',
     async (selection) => {

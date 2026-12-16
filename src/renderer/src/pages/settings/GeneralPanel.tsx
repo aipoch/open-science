@@ -1,5 +1,4 @@
-import { Notice } from '@/components/notice'
-import { InlineNotice } from '@/components/ui/inline-notice'
+import { Alert } from '@/components/ui/alert'
 import { ExternalLink, FolderOpen, Globe, Terminal } from 'lucide-react'
 import type { TFunction } from 'i18next'
 import { useCallback, useEffect, useRef, useState } from 'react'
@@ -382,41 +381,51 @@ const GeneralPanel = (): React.JSX.Element => {
         ) : null}
 
         {logStatusError !== undefined ? (
-          <Notice
-            inline
+          <Alert
             level="error"
+            variant="inline"
             role="alert"
             className="mt-2"
             description={t('Could not check the log file.')}
-            primaryButton={{
-              label: isCheckingLog ? t('Loading…') : t('Check again'),
-              disabled: isCheckingLog,
-              onClick: () => void refreshLogStatus()
+            actions={{
+              primary: {
+                label: isCheckingLog ? t('Loading…') : t('Check again'),
+                disabled: isCheckingLog,
+                onClick: () => void refreshLogStatus()
+              }
             }}
           >
             <DiagnosticDetails detail={logStatusError} />
-          </Notice>
+          </Alert>
         ) : null}
 
         {logStatus && (logStatus.lastWriteSucceeded === false || logStatus.lastFailureCategory) ? (
-          <InlineNotice level="error" className="mt-2" role="status">
-            {logStatus.lastWriteSucceeded === false
-              ? t('The app could not write to the log file during its most recent attempt.')
-              : null}{' '}
-            {logFailureCopy(logStatus.lastFailureCategory, t)}
-          </InlineNotice>
+          <Alert
+            level="error"
+            variant="inline"
+            className="mt-2"
+            role="status"
+            description={
+              <>
+                {logStatus.lastWriteSucceeded === false
+                  ? t('The app could not write to the log file during its most recent attempt.')
+                  : null}{' '}
+                {logFailureCopy(logStatus.lastFailureCategory, t)}
+              </>
+            }
+          />
         ) : null}
 
         {message ? (
-          <Notice
-            inline
+          <Alert
             level="error"
+            variant="inline"
             role="alert"
             className="mt-2"
             description={generalActionErrorCopy(message, t)}
           >
             <DiagnosticDetails detail={message.detail} />
-          </Notice>
+          </Alert>
         ) : null}
 
         <div className="mt-3 text-xs">
@@ -465,24 +474,25 @@ const GeneralPanel = (): React.JSX.Element => {
         ) : null}
 
         {cliError ? (
-          <Notice
-            inline
+          <Alert
             level="error"
+            variant="inline"
             role="alert"
             className="mt-2"
             description={generalActionErrorCopy(cliError, t)}
-            primaryButton={
-              cliError.action === 'cli-status'
-                ? {
-                    label: isUpdatingCli ? t('Checking…') : t('Check again'),
-                    disabled: isUpdatingCli,
-                    onClick: () => void checkCliStatus()
-                  }
-                : undefined
-            }
+            actions={{
+              primary:
+                cliError.action === 'cli-status'
+                  ? {
+                      label: isUpdatingCli ? t('Checking…') : t('Check again'),
+                      disabled: isUpdatingCli,
+                      onClick: () => void checkCliStatus()
+                    }
+                  : undefined
+            }}
           >
             <DiagnosticDetails detail={cliError.detail} />
-          </Notice>
+          </Alert>
         ) : null}
 
         <p className="mt-3 text-xs text-muted-foreground">

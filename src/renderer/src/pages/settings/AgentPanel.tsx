@@ -1,4 +1,4 @@
-import { InlineNotice } from '@/components/ui/inline-notice'
+import { Alert } from '@/components/ui/alert'
 import { inlineNoticeClassName } from '@/components/ui/notice-chrome'
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { RefreshCw, TriangleAlert } from 'lucide-react'
@@ -773,9 +773,12 @@ const AgentPanel = ({
       >
         <div className="space-y-5">
           {frameworkDetectionError || installActionError || environmentCheckError ? (
-            <InlineNotice level="error" role="alert">
-              {installActionError || environmentCheckError || frameworkDetectionError}
-            </InlineNotice>
+            <Alert
+              level="error"
+              variant="inline"
+              role="alert"
+              description={installActionError || environmentCheckError || frameworkDetectionError}
+            />
           ) : null}
           {!isOnboarding && agentCheckFailures.length > 0 ? (
             <div

@@ -108,3 +108,14 @@ export const unwrapIpcErrorDetail = (message: string): string =>
     .replace(/^Error invoking remote method '[^']*':\s*/i, '')
     .replace(/^(?:ApplicationCommandError|Error)(?::\s*|$)/i, '')
     .trim()
+
+export const unwrapAgentErrorDetail = (message: string): string =>
+  unwrapIpcErrorDetail(message.trim()).replace(
+    /^(?:(?:Agent session resume failed|ApplicationCommandError|Error):\s*)+/i,
+    ''
+  )
+
+export const isAgentAuthenticationRequired = (message: string | null | undefined): boolean =>
+  /^(?:(?:ApplicationCommandError|RequestError|Error|Agent session resume failed):\s*)*Authentication required\.?$/i.test(
+    unwrapIpcErrorDetail(message?.trim() ?? '')
+  )

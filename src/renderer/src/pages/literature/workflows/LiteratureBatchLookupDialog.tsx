@@ -1,6 +1,6 @@
 import { useLiteratureHost } from '../renderer-host'
 import { ExternalTextLink } from '@/components/ExternalTextLink'
-import { NoticeDiagnostics } from '@/components/notice'
+import { AlertDiagnostics } from '@/components/ui/alert'
 import { Button } from '@/components/ui/button'
 import * as Dialog from '@/components/ui/dialog'
 import {
@@ -34,7 +34,7 @@ import { useTranslation } from 'react-i18next'
 import { formatBytes } from '../../../../../shared/update'
 import { LiteratureOversizedNotice } from '../list/LiteratureOversizedNotice'
 import { useLiteratureClient } from '../literature-read-pages'
-import { LiteratureErrorNotice } from '../LiteratureErrorNotice'
+import { LiteratureAlert } from '../LiteratureAlert'
 
 type BatchLookupMode = 'metadata' | 'full-text'
 const progressClassName =
@@ -220,9 +220,10 @@ function BatchLookupRow({
   const reference = row.item?.item.title || row.id
   const hasPdf = mode === 'full-text' && row.status === 'ready' && Boolean(candidate)
   const diagnostics = row.failures?.length ? (
-    <NoticeDiagnostics
-      diagnosticsLabel={hasPdf ? t('Unavailable sources') : t('Technical details')}
-      errorCode={row.failures
+    <AlertDiagnostics
+      mode="disclosure"
+      label={hasPdf ? t('Unavailable sources') : t('Technical details')}
+      text={row.failures
         .map(({ source, code, phase }) => `${source} / ${code} / ${phase}`)
         .join('\n')}
     >
@@ -233,7 +234,7 @@ function BatchLookupRow({
             </p>
           ))
         : null}
-    </NoticeDiagnostics>
+    </AlertDiagnostics>
   ) : null
   return (
     <li className="grid grid-cols-[1.5rem_minmax(0,1fr)] gap-2 py-3">
@@ -723,20 +724,22 @@ export const LiteratureBatchLookupDialog = ({
               ) : null}
               {oversizedItemId ? <LiteratureOversizedNotice itemId={oversizedItemId} /> : null}
               {error && !oversizedItemId ? (
-                <LiteratureErrorNotice
+                <LiteratureAlert
                   title={t('Background task could not be updated. Try again.')}
-                  primaryButton={{
-                    label: t('Retry'),
-                    disabled: sending,
-                    onClick: () => {
-                      if (failedCommand.current) {
-                        void sendCommand(failedCommand.current)
-                        return
+                  actions={{
+                    primary: {
+                      label: t('Retry'),
+                      disabled: sending,
+                      onClick: () => {
+                        if (failedCommand.current) {
+                          void sendCommand(failedCommand.current)
+                          return
+                        }
+                        void saveDrafts().then(
+                          () => window.dispatchEvent(new Event('literature-job-refresh')),
+                          () => setError(true)
+                        )
                       }
-                      void saveDrafts().then(
-                        () => window.dispatchEvent(new Event('literature-job-refresh')),
-                        () => setError(true)
-                      )
                     }
                   }}
                 />

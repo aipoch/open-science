@@ -1,3 +1,4 @@
+import { deepStrictEqual } from 'node:assert/strict'
 import { resolve } from './paths'
 import { readFileSync } from 'node:fs'
 import { pathToFileURL } from 'node:url'
@@ -120,7 +121,7 @@ it.each([
       f.rules
     )
   ).toBeUndefined()
-  expect(f).toEqual(before)
+  deepStrictEqual(f, before)
 })
 
 it.each([
@@ -176,7 +177,7 @@ it.each([
       f.rules
     )
   ).toBeUndefined()
-  expect(f).toEqual(before)
+  deepStrictEqual(f, before)
 })
 const fixture = (name: string): ReturnType<typeof JSON.parse> =>
   readPdfFixture(resolve('test/fixtures/source-grids', name + '.jsonl'))
@@ -258,7 +259,7 @@ it('keeps an independent correct header font box that overhangs the old body mod
           c.row === original.row && c.column === original.column
       )
     ).toEqual(original)
-  expect(f).toEqual(before)
+  deepStrictEqual(f, before)
 })
 
 it('rejects a complete ordinary body font box that overhangs that same model cut', () => {
@@ -283,7 +284,7 @@ it('rejects a complete ordinary body font box that overhangs that same model cut
   run.rect = [...item.rect]
   const before = structuredClone(f)
   expect(pairedLiteralCiProof(f)).toBeUndefined()
-  expect(f).toEqual(before)
+  deepStrictEqual(f, before)
 })
 
 it.each([
@@ -316,7 +317,7 @@ it.each([
         ? recoverNativePairedLiteralRowBands(f.table, f.items, f.captions, f.rules)
         : pairedLiteralCiProof(f)
     ).toBeUndefined()
-    expect(f).toEqual(before)
+    deepStrictEqual(f, before)
   }
 )
 
@@ -333,7 +334,7 @@ it('proves only the faulty one-line native fenced stub and returns original owne
   expect(replacement.donors).toEqual(f.initialFaultyStubCells)
   const owner = f.table.cells.find((c: { text: string }) => c.text === group.label.text)
   expect(replacement.sourceTokens).toBe(owner.sourceTokens)
-  expect(f).toEqual(before)
+  deepStrictEqual(f, before)
 })
 
 it.each([
@@ -408,7 +409,7 @@ it.each([
   if (change === 'native-vertical-face') f.rules.push([400, 350, 400, 380])
   const before = structuredClone(f)
   expect(singleLineFencedProof(f)).toBeUndefined()
-  expect(f).toEqual(before)
+  deepStrictEqual(f, before)
 })
 
 it('derives one-line group ownership with fewer physical groups and equivalent native paint', () => {
@@ -459,7 +460,7 @@ it('preserves native one-line stub proof under translated and reversed physical 
     proof = singleLineFencedProof(f)
   expect(proof.replacements).toHaveLength(1)
   expect(proof.replacements[0].rect).toEqual(shift(f.groups[0].rect))
-  expect(f).toEqual(before)
+  deepStrictEqual(f, before)
 })
 
 const fencedPairOwners = (): ReturnType<typeof JSON.parse> => {
@@ -516,7 +517,7 @@ it('proves paired record splits at native empty font gaps and keeps original min
   expect(
     proof.records.filter((_: unknown, n: number) => n % 2).every((r: unknown[][]) => !r[0].length)
   ).toBe(true)
-  expect(f).toEqual(before)
+  deepStrictEqual(f, before)
 })
 
 it('calibrates from the first correct pair when the last pair is merged', () => {
@@ -571,7 +572,7 @@ it('calibrates from the first correct pair when the last pair is merged', () => 
   expect(proof?.projections.map((p: { indices: number[] }) => p.indices.length)).toEqual([
     1, 1, 2, 2
   ])
-  expect(f).toEqual(before)
+  deepStrictEqual(f, before)
 })
 
 it.each([
@@ -664,7 +665,7 @@ it.each([
   if (control === 'source-rectangle-mismatch') donor.sourceRects[0][0] -= 1
   const before = structuredClone(f)
   expect(fencedPairProof(f)).toBeUndefined()
-  expect(f).toEqual(before)
+  deepStrictEqual(f, before)
 })
 
 it('proves only the three incorrect native-fenced multiline stub partitions', () => {
@@ -678,7 +679,7 @@ it('proves only the three incorrect native-fenced multiline stub partitions', ()
     [13, 6],
     [25, 6]
   ])
-  expect(f).toEqual(before)
+  deepStrictEqual(f, before)
 })
 
 it('derives ownership from fenced records when correct and incorrect group positions change', () => {
@@ -715,7 +716,7 @@ it('derives ownership from fenced records when correct and incorrect group posit
   expect(
     proof.replacements.every((p: { donors: unknown[] }) => !p.donors.includes(newCorrect))
   ).toBe(true)
-  expect(f).toEqual(before)
+  deepStrictEqual(f, before)
 })
 
 it('uses a smaller fully fenced source without depending on original row or glyph counts', () => {
@@ -732,7 +733,7 @@ it('uses a smaller fully fenced source without depending on original row or glyp
     proof?.replacements.map((p: { row: number; rowSpan: number }) => [p.row, p.rowSpan])
   ).toEqual([[7, 6]])
   expect(proof.scriptParents.size).toBe(2)
-  expect(f).toEqual(before)
+  deepStrictEqual(f, before)
 })
 
 it.each([
@@ -783,7 +784,7 @@ it.each([
   if (control === 'duplicate-source-rectangle') owner.sourceRects[1] = [...owner.sourceRects[0]]
   const before = structuredClone(f)
   expect(fencedStubProof(f)).toBeUndefined()
-  expect(f).toEqual(before)
+  deepStrictEqual(f, before)
 })
 
 it('requires a bijection of predecessor parent donors without replacing the correct parent or blanks', () => {
@@ -793,7 +794,7 @@ it('requires a bijection of predecessor parent donors without replacing the corr
   expect(
     proof?.replacements.map((p: { donors: { column: number }[] }) => p.donors[0].column)
   ).toEqual([2, 6])
-  expect(f).toEqual(before)
+  deepStrictEqual(f, before)
 })
 
 it.each([
@@ -841,7 +842,7 @@ it.each([
       control === 'missing-observed-runs' ? undefined : f.runs
     )
   ).toBeUndefined()
-  expect(f).toEqual(before)
+  deepStrictEqual(f, before)
 })
 
 it('recovers the missing paired metric leaf and consumes every printed glyph exactly once', () => {
@@ -857,7 +858,7 @@ it('recovers the missing paired metric leaf and consumes every printed glyph exa
   expect(glyphs(r.cells.map((c: { text: string }) => c.text))).toEqual(
     glyphs(f.tokens.map((i: { text: string }) => i.text))
   )
-  expect(f).toEqual(original)
+  deepStrictEqual(f, original)
 })
 
 it.each(['opening', 'divider', 'footer', 'leaf', 'record', 'gutter', 'glyph-run'])(
@@ -1027,7 +1028,7 @@ it('splits only a witnessed joint header gutter backed by complete descriptive p
   expect(p.groups.slice(1).flat()).toEqual(f.tokens.slice(2))
   expect(p.groups[0][0].sourceToken).toBe(f.tokens[0])
   expect(p.groups[0][1].sourceToken).toBe(f.tokens[0])
-  expect(f).toEqual(original)
+  deepStrictEqual(f, original)
 })
 
 it('requires exact native title width and distinct centers for two-peer wrapped headers', () => {
@@ -1039,7 +1040,7 @@ it('requires exact native title width and distinct centers for two-peer wrapped 
   expect(p.groups.flat()).toHaveLength(f.tokens.length)
   expect(new Set(p.groups.flat()).size).toBe(f.tokens.length)
   expect(p.cropRect[2]).toBe(160.5)
-  expect(f).toEqual(original)
+  deepStrictEqual(f, original)
 })
 
 it('retains equivalent native repeated strokes without treating them as a competing frame', () => {
@@ -1170,7 +1171,7 @@ it('proves only two existing descriptive owners from a joint run without filling
   expect(p.parts.map((i: { text: string }) => i.text)).toEqual(['KeyDD', 'SourceDDD'])
   expect([p.target.row, p.target.column, p.donor.column]).toEqual([4, 0, 1])
   expect(p.cut).toBe(65)
-  expect(f).toEqual(original)
+  deepStrictEqual(f, original)
 })
 it.each([
   'title',
@@ -1258,7 +1259,7 @@ it('uses drawn header faces to merge paired labels while leaving body records un
     'C'
   ])
   expect(p?.columnOwnershipProved).toBe(true)
-  expect(f).toEqual(original)
+  deepStrictEqual(f, original)
 })
 it.each(['crossed-ink', 'missing-token', 'duplicate-token', 'duplicate-slot', 'body-span'])(
   'keeps a column-conflict warning unless native body ownership is independently complete: %s',
@@ -1346,7 +1347,7 @@ it('restores a separately printed indexed leading leaf without rewriting the wra
   expect(p?.mode).toBe('leading-index')
   expect(p?.header.map((i: { text: string }) => i.text)).toEqual(['Fig.', '1', '2', '3', '4'])
   expect(p?.cuts).toEqual([0, 40, 100, 200, 300])
-  expect(f).toEqual(before)
+  deepStrictEqual(f, before)
 })
 it.each(['sequence', 'gutter', 'header', 'footer'])(
   'refuses an indexed leaf without complete independent printed evidence: %s',
@@ -1567,7 +1568,7 @@ it('restores only a wholly unowned first physical record and preserves printed b
   const first = r.cells.filter((c: { row: number }) => c.row === 2)
   expect(first.flatMap((c: { sourceRects: number[][] }) => c.sourceRects)).toHaveLength(21)
   expect(r.repairs).toContain('native-unowned-first-record-recovered')
-  expect(f).toEqual(original)
+  deepStrictEqual(f, original)
 })
 it.each([
   'open-frame',
@@ -1688,7 +1689,7 @@ it.each([
     expect(glyphs(r.cells.map((c: { text: string }) => c.text))).toEqual(
       glyphs(f.tokens.map((i: { text: string }) => i.text))
     )
-    expect(f).toEqual(original)
+    deepStrictEqual(f, original)
   }
 )
 
@@ -1775,7 +1776,7 @@ it('isolates only the native closed multiline header from the first narrative re
     glyphs(['Spatial range']),
     glyphs(['Observation context'])
   ])
-  expect(f).toEqual(original)
+  deepStrictEqual(f, original)
 })
 it.each(['wall', 'divider', 'prefix', 'foreign', 'crossed-face', 'spanning-body'])(
   'does not detach a narrative header without complete closed-face ownership: %s',
@@ -2549,7 +2550,7 @@ it('moves only an already owned ordinary closing stub glyph across a proved nati
   ).toBe(true)
   expect(p.cuts[1]).toBeGreaterThan(115)
   expect(p.cuts[1]).toBeLessThan(160)
-  expect(f).toEqual(before)
+  deepStrictEqual(f, before)
 })
 it('retains exact native origins across the indexed leading leaf projection', () => {
   const f = indexedDirectory()
@@ -2602,7 +2603,7 @@ it('retains exact native origins across the indexed leading leaf projection', ()
   const withoutOrigins = (value: ReturnType<typeof JSON.parse>): ReturnType<typeof JSON.parse> =>
     JSON.parse(JSON.stringify(value, (key, data) => (key === 'sourceItems' ? undefined : data)))
   expect(withoutOrigins(result)).toEqual(withoutOrigins(baseline))
-  expect(f).toEqual(before)
+  deepStrictEqual(f, before)
 })
 
 it.each(['complete', 'conflicting', 'duplicate', 'opaque'])(
@@ -2640,7 +2641,7 @@ it.each(['complete', 'conflicting', 'duplicate', 'opaque'])(
     )
     if (kind === 'complete') expect(result?.moves).toHaveLength(4)
     else expect(result).toBeUndefined()
-    expect(f).toEqual(before)
+    deepStrictEqual(f, before)
   }
 )
 
@@ -3248,7 +3249,7 @@ it('replaces only unprinted detector gaps with complete native faces while retai
       c.sourceRects.every((rect: number[]) => rect[0] >= c.rect[0] && rect[2] <= c.rect[2])
     ).toBe(true)
   }
-  expect(f).toEqual(original)
+  deepStrictEqual(f, original)
 })
 
 it.each(['no-mark', 'reversed-source', 'translated', 'redundant-paint'])(
@@ -3360,7 +3361,7 @@ it.each([
     const original = structuredClone(f),
       r = refine(f)
     expect(r.repairs).not.toContain('native-unprinted-separator-faces-recovered')
-    expect(f).toEqual(original)
+    deepStrictEqual(f, original)
     if (change === 'native-wall') expect(r.grid[0]).toHaveLength(5)
   }
 )
@@ -3458,7 +3459,7 @@ it.each([
   }
   const original = structuredClone(f)
   expect(proveNativeUnprintedSeparatorFaces(f.table, f.tokens, f.captions, f.rules)).toBeUndefined()
-  expect(f).toEqual(original)
+  deepStrictEqual(f, original)
 })
 
 it('keeps an already correct blank-stub three-column partition exact', () => {
@@ -3520,7 +3521,7 @@ it('calibrates literal TJ boundaries without rewriting independent original owne
   expect(glyphs(source.map((t: { text: string }) => t.text))).toEqual(
     glyphs(f.items.map((i: { text: string }) => i.text))
   )
-  expect(f).toEqual(original)
+  deepStrictEqual(f, original)
 })
 
 it('derives calibrated TJ topology from a shorter complete body with a real independent peer', () => {
@@ -3547,7 +3548,7 @@ it('derives calibrated TJ topology from a shorter complete body with a real inde
   expect(proof.rowRects).toEqual(
     f.expectedInternalRows.slice(0, 4).map((r: { rect: number[] }) => r.rect)
   )
-  expect(f).toEqual(original)
+  deepStrictEqual(f, original)
 })
 
 it.each([
@@ -3610,14 +3611,14 @@ it.each([
   if (change === 'row-span-owner') cell.rowSpan = 2
   const original = structuredClone(f)
   expect(calibratedTjProof(f)).toBeUndefined()
-  expect(f).toEqual(original)
+  deepStrictEqual(f, original)
 })
 
 it('requires observed native programs instead of inferring TJ boundaries from text alone', () => {
   const f = calibratedTjOwners(),
     original = structuredClone(f)
   expect(proveNativeTjAnchorLiteralLeaves(f.table, f.items, f.captions, f.rules)).toBeUndefined()
-  expect(f).toEqual(original)
+  deepStrictEqual(f, original)
 })
 
 it.each(['baseline', 'height'])(
@@ -3629,7 +3630,7 @@ it.each(['baseline', 'height'])(
     f.runs.push(duplicate)
     const original = structuredClone(f)
     expect(calibratedTjProof(f)).toBeUndefined()
-    expect(f).toEqual(original)
+    deepStrictEqual(f, original)
   }
 )
 const compositeStubOwners = (): ReturnType<typeof JSON.parse> => {
@@ -3669,7 +3670,7 @@ it('projects only the incorrect same-baseline native small-caps label donor part
   }).toEqual(
     f.expectedCells.find((c: { row: number; column: number }) => c.row === 1 && c.column === 0)
   )
-  expect(f).toEqual(before)
+  deepStrictEqual(f, before)
 })
 
 it.each(['wrong-calibration-literal', 'unproven-calibration-rich-position'])(
@@ -3684,7 +3685,7 @@ it.each(['wrong-calibration-literal', 'unproven-calibration-rich-position'])(
       calibration.textRuns = [{ text: calibration.text, position: 'superscript' }]
     const before = structuredClone(f)
     expect(compositeStubProof(f)).toBeUndefined()
-    expect(f).toEqual(before)
+    deepStrictEqual(f, before)
   }
 )
 
@@ -3765,7 +3766,7 @@ it.each([
   }
   const before = structuredClone(f)
   expect(compositeStubProof(f)).toBeUndefined()
-  expect(f).toEqual(before)
+  deepStrictEqual(f, before)
 })
 function literalNativeSignatureForComposite(i: ReturnType<typeof JSON.parse>): string {
   return JSON.stringify([i.text, i.rect, i.baseline, i.height])

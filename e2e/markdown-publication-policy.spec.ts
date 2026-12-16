@@ -153,7 +153,7 @@ test('new Markdown publications replace the head while edits, restoration and dr
       await preview.getByRole('button', { name: `Open Provenance for ${name}` }).click()
       const panel = page.getByTestId('artifact-provenance')
       await expect(
-        panel.locator(`[data-notice-level="${reason === 'missing' ? 'warning' : 'error'}"]`)
+        panel.locator(`[data-alert-level="${reason === 'missing' ? 'warning' : 'error'}"]`)
       ).toContainText('Artifact content is unavailable for v1')
       await expect(panel).not.toContainText('Record validation failed')
       await expect(panel).not.toContainText('Do not use its records')
@@ -190,7 +190,7 @@ test('new Markdown publications replace the head while edits, restoration and dr
     await writeFile(executionPath, 'invalid execution record')
     await preview.getByRole('button', { name: `Open Provenance for ${name}` }).click()
     const invalid = page.getByTestId('artifact-provenance')
-    await expect(invalid.locator('[data-notice-level="error"]')).toHaveAttribute(
+    await expect(invalid.locator('[data-alert-level="error"]')).toHaveAttribute(
       'aria-label',
       'Record validation failed for v1'
     )
@@ -214,7 +214,7 @@ test('new Markdown publications replace the head while edits, restoration and dr
   await expect(editor).toBeHidden()
   const second = await inspect()
   expect(second.selectedVersion?.versionNumber).toBe(2)
-  await expect(provenance.locator('[data-notice-level="info"]')).toContainText(
+  await expect(provenance.locator('[data-alert-level="info"]')).toContainText(
     'v2 contains manual edits'
   )
   await expect(provenance).toHaveAttribute('data-continuously-open', 'true')
@@ -223,7 +223,7 @@ test('new Markdown publications replace the head while edits, restoration and dr
   expect(third.artifactId).toBe(first.artifactId)
   await openFile()
   await preview.getByRole('button', { name: `Open Provenance for ${name}` }).click()
-  await expect(provenance.locator('[data-notice-level="warning"]')).toHaveAttribute(
+  await expect(provenance.locator('[data-alert-level="warning"]')).toHaveAttribute(
     'aria-label',
     'Execution evidence is incomplete for v3'
   )
@@ -242,7 +242,7 @@ test('new Markdown publications replace the head while edits, restoration and dr
   await expect(preview.getByText('Original result.', { exact: true })).toBeVisible()
   await preview.getByRole('button', { name: `Open Provenance for ${name}` }).click()
   await provenance.evaluate((element) => element.setAttribute('data-continuously-open', 'true'))
-  let warning = provenance.locator('[data-notice-level="warning"]')
+  let warning = provenance.locator('[data-alert-level="warning"]')
   await expect(warning).toHaveAttribute('aria-label', 'Execution evidence is incomplete for v3')
   let tooltip = page.locator('[data-slot="tooltip-content"]')
   await expect(tooltip).toBeHidden()
@@ -260,7 +260,7 @@ test('new Markdown publications replace the head while edits, restoration and dr
   await capture('version-v3-warning')
   await preview.getByRole('button', { name: 'Previous file version' }).click()
   await expect(preview.getByText('Manually corrected result.', { exact: true })).toBeVisible()
-  await expect(provenance.locator('[data-notice-level="info"]')).toContainText(
+  await expect(provenance.locator('[data-alert-level="info"]')).toContainText(
     'v2 contains manual edits'
   )
   await expect(provenance.getByRole('button', { name: 'Generate script' })).toHaveCount(0)
@@ -279,7 +279,7 @@ test('new Markdown publications replace the head while edits, restoration and dr
   await preview.getByRole('button', { name: 'Save changes' }).click()
   await expect(editor).toBeHidden()
   expect(await inspect()).toMatchObject({ text: edited, selectedVersion: { versionNumber: 4 } })
-  await expect(provenance.locator('[data-notice-level="info"]')).toContainText(
+  await expect(provenance.locator('[data-alert-level="info"]')).toContainText(
     'v4 contains manual edits'
   )
   await expect(provenance).toHaveAttribute('data-continuously-open', 'true')
@@ -289,7 +289,7 @@ test('new Markdown publications replace the head while edits, restoration and dr
   page = await app.restart()
   await app.setMainWindowSize(wideViewport.width, wideViewport.height)
   provenance = page.getByTestId('artifact-provenance')
-  warning = provenance.locator('[data-notice-level="warning"]')
+  warning = provenance.locator('[data-alert-level="warning"]')
   tooltip = page.locator('[data-slot="tooltip-content"]')
   await openRecentSession(page, 'Create a provenance artifact.')
   expect(await inspect()).toMatchObject({ text: edited, selectedVersion: { versionNumber: 4 } })
@@ -297,11 +297,11 @@ test('new Markdown publications replace the head while edits, restoration and dr
   preview = page.getByRole('dialog', { name: `Preview ${name}` })
   await preview.getByRole('button', { name: `Open Provenance for ${name}` }).click()
   await expect(preview.getByRole('separator', { name: 'Resize provenance panel' })).toBeVisible()
-  await expect(provenance.locator('[data-notice-level="info"]')).toContainText(
+  await expect(provenance.locator('[data-alert-level="info"]')).toContainText(
     'v4 contains manual edits'
   )
   await preview.getByRole('button', { name: `Edit ${name}`, exact: true }).click()
-  await expect(provenance.locator('[data-notice-level="info"]')).toContainText(
+  await expect(provenance.locator('[data-alert-level="info"]')).toContainText(
     'v4 contains manual edits'
   )
   editor = preview.getByRole('textbox', { name: `Edit ${name} source` })
@@ -326,7 +326,7 @@ test('new Markdown publications replace the head while edits, restoration and dr
   await preview.getByRole('button', { name: 'Save changes' }).click()
   await expect(preview.getByText('This file has a newer version.', { exact: true })).toBeVisible()
   await expect(editor).toHaveValue(edited + '\nUnsaved draft.\n')
-  await expect(provenance.locator('[data-notice-level="info"]')).toContainText(
+  await expect(provenance.locator('[data-alert-level="info"]')).toContainText(
     'v4 contains manual edits'
   )
   await provenance.getByRole('button', { name: 'Previous Artifact version' }).click()
@@ -334,7 +334,7 @@ test('new Markdown publications replace the head while edits, restoration and dr
   await expect(discard).toBeVisible()
   await discard.getByRole('button', { name: 'Cancel', exact: true }).click()
   await expect(editor).toHaveValue(edited + '\nUnsaved draft.\n')
-  await expect(provenance.locator('[data-notice-level="info"]')).toContainText(
+  await expect(provenance.locator('[data-alert-level="info"]')).toContainText(
     'v4 contains manual edits'
   )
   await capture('draft-conflict')
@@ -428,7 +428,7 @@ test('legacy Markdown v3 opens from an old message card as current after restart
       .toBe(third.versionId)
     await preview.getByRole('button', { name: `Open Provenance for ${name}` }).click()
     await expect(
-      page.getByTestId('artifact-provenance').locator('[data-notice-level="warning"]')
+      page.getByTestId('artifact-provenance').locator('[data-alert-level="warning"]')
     ).toHaveAttribute('aria-label', 'Execution evidence is incomplete for v3')
     await expect
       .poll(async () => {

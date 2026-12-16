@@ -20,6 +20,7 @@ import {
   BookOpenText,
   ChevronDown,
   ChevronRight,
+  CloudUpload,
   Download,
   Merge,
   MoreHorizontal,
@@ -76,7 +77,8 @@ export function LiteratureSelectionToolbar({
   requestBatchLookup,
   openMerge,
   runLifecycleAction,
-  requestPermanentDeletion
+  requestPermanentDeletion,
+  shareToTeam
 }: {
   overviewActions?: React.ReactNode
   overviewMenuAction?: React.ReactNode
@@ -119,6 +121,7 @@ export function LiteratureSelectionToolbar({
   openMerge: () => void
   runLifecycleAction: (state: 'active' | 'deleted') => Promise<void>
   requestPermanentDeletion: (itemIds: string[]) => void
+  shareToTeam?: () => void
 }): React.JSX.Element {
   const { t } = useTranslation()
   return (
@@ -263,6 +266,19 @@ export function LiteratureSelectionToolbar({
                   >
                     <BookOpenText className="size-3.5" aria-hidden="true" />
                     {t('Read with agent')}
+                  </Button>
+                ) : null}
+                {section === 'library' && shareToTeam ? (
+                  <Button
+                    type="button"
+                    variant="outline"
+                    size="sm"
+                    className="shrink-0 whitespace-nowrap"
+                    disabled={isBatching}
+                    onClick={shareToTeam}
+                  >
+                    <CloudUpload className="size-3.5" aria-hidden="true" />
+                    {t('Share to team library')}
                   </Button>
                 ) : null}
                 {section === 'library' && <hr className="my-1 border-border" />}

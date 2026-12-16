@@ -1,21 +1,32 @@
 import { mkdtemp, readFile, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import sharp from 'sharp'
 import { describe, expect, expectTypeOf, it, vi } from 'vitest'
 
-import type { AcpPromptRequest, AgentTurnProvenanceContext } from '../../shared/acp'
-import { createUploadVersionReference } from '../../shared/uploads'
+import type {
+  AcpPromptRequest,
+  AcpRuntimeState,
+  AgentTurnProvenanceContext
+} from '../../shared/acp'
+import { buildSessionHistoryReplay } from '../../shared/session-history-replay'
+import type { PersistedChatSession } from '../../shared/session-persistence'
+import { toPersistedUploadedAttachment } from '../../shared/uploads'
 import { ImmutableInputAuthority } from '../immutable-input-authority'
 import { ManagedFileVersionService } from '../managed-file-versions/service'
 import { NotebookExecutionIntent, withNotebookExecutionIntent } from '../notebook/execution-intent'
 import { NotebookInputRegistry } from '../notebook/input-registry'
 import { getNotebookDataRoot } from '../notebook/repository'
 import { createProjectDbClient, migrateApplicationDatabase } from '../projects/prisma-client'
+import { SessionProjectionRepository } from '../session-persistence/projection'
+import { SessionRepository } from '../session-persistence/repository'
+import { initDataRoot } from '../storage-root'
 import type { TaskAgentPort } from '../tasks/task-runner'
 import { UploadRepository } from '../uploads/repository'
 import { stageUploadFixtures } from '../uploads/repository.test-utils'
 import { createManagedFileReferenceResolver } from './file-reference-resolver'
-import { AcpPromptContentOwner } from './prompt-content-owner'
+import { continueInterruptedTurn } from './interrupted-turn-continuation'
+import { AcpPromptContentOwner, type PreparedAcpPromptContent } from './prompt-content-owner'
 import {
   materializeSessionAgentConfiguration,
   toAcpSessionAgentTarget,
@@ -35,10 +46,11 @@ const taskProvenanceContext = (promptMessageId: string): AgentTurnProvenanceCont
 })
 
 describe('ACP Task Agent port', () => {
-  it('keeps the requested historical Upload bytes in the prompt and Notebook inputs', async () => {
+  it('keeps Task image and text Upload Versions across edits, Session reload, history and Retry', async () => {
     const root = await mkdtemp(join(tmpdir(), 'osci-task-upload-version-'))
     const db = createProjectDbClient(root)
     try {
+      initDataRoot(root)
       await migrateApplicationDatabase(db)
       const projectId = 'project-1'
       const sessionId = 'session-1'
@@ -47,17 +59,34 @@ describe('ACP Task Agent port', () => {
       const uploads = new UploadRepository(root, { getClient })
       const oldText = 'row,value\n1,17\n'
       const newText = 'row,value\n1,103\n'
-      const [pending] = await stageUploadFixtures(uploads, {
+      const image = (background: string): Promise<Buffer> =>
+        sharp({ create: { width: 2, height: 2, channels: 3, background } })
+          .png()
+          .toBuffer()
+      const oldImage = await image('red')
+      const newImage = await image('blue')
+      const pending = await stageUploadFixtures(uploads, {
         files: [
           {
             name: 'study.txt',
             mimeType: 'text/plain',
             content: Buffer.from(oldText).toString('base64')
-          }
+          },
+          { name: 'study.png', mimeType: 'image/png', content: oldImage.toString('base64') }
         ]
       })
-      const [upload] = await uploads.finalizePendingSessionUploads(sessionId, [pending], projectId)
+      const [upload, figure] = await uploads.finalizePendingSessionUploads(
+        'source-session',
+        pending,
+        projectId
+      )
+      const uploadInputs = [upload, figure].map((attachment) => ({
+        ...toPersistedUploadedAttachment(attachment),
+        versionId: attachment.versionId!,
+        taskInput: true as const
+      }))
       const versionId = upload.versionId!
+      const figureVersionId = figure.versionId!
       const managedFileVersions = new ManagedFileVersionService({ storageRoot: root, getClient })
       const identity = { source: 'upload', projectId, fileId: upload.id } as const
       const update = await managedFileVersions.saveTextEdit({
@@ -67,52 +96,79 @@ describe('ACP Task Agent port', () => {
         operationId: 'edit-for-historical-input',
         content: newText
       })
-      expect(update.kind).toBe('created')
-      const head = await managedFileVersions.openLatest(identity)
-      try {
-        expect(Buffer.from(await head.readRange(0, head.size)).toString()).toBe(newText)
-      } finally {
-        await head.close()
-      }
+      if (update.kind !== 'created') throw new Error('Expected a new text Upload Version')
+      const imageUpdate = await managedFileVersions.saveBinaryEdit({
+        ...identity,
+        fileId: figure.id,
+        basedOnVersionId: figureVersionId,
+        expectedHeadVersionId: figureVersionId,
+        operationId: 'edit-image-for-historical-input',
+        content: newImage,
+        actor: 'user',
+        summary: 'Changed to blue',
+        opCount: 1
+      })
+      expect(imageUpdate.kind).toBe('created')
       const owner = new AcpPromptContentOwner({
+        uploadRepository: uploads,
+        managedFileVersions,
         fileReferenceResolver: createManagedFileReferenceResolver({ managedFileVersions })
       })
       const inputRegistry = new NotebookInputRegistry({
         storageRoot: root,
         inputAuthority: new ImmutableInputAuthority({ storageRoot: root, managedFileVersions })
       })
-      const sendPrompt = vi.fn(async (request: AcpPromptRequest) => {
-        const prepared = await owner.prepare({
+      const preparedForProvider = vi.fn()
+      const preparePrompt = (
+        request: AcpPromptRequest,
+        requestProjectId = projectId,
+        taskImageReferencesOnly = false
+      ): Promise<PreparedAcpPromptContent> =>
+        owner.prepare({
           appSessionId: request.sessionId,
-          projectId,
+          projectId: requestProjectId,
           text: request.text,
           historyImages: [],
-          historyUploads: [],
-          currentUploads: [],
+          historyUploads: request.historyAttachments ?? [],
+          currentUploads: request.attachments ?? [],
           references: request.referencedArtifacts ?? [],
           codexSkillInputs: [],
-          skillImportEnabled: false
+          skillImportEnabled: false,
+          taskImageReferencesOnly
         })
+      const sendPrompt = vi.fn(async (request: AcpPromptRequest, requestProjectId = projectId) => {
+        const prepared = await preparePrompt(request, requestProjectId)
         try {
-          expect(prepared.content).toContainEqual({
-            type: 'resource',
-            resource: expect.objectContaining({ text: oldText })
-          })
+          const blocks = typeof prepared.content === 'string' ? [] : prepared.content
+          if (request.historyAttachments?.length) {
+            const link = blocks.find((block) => block.type === 'resource_link')
+            expect(link?.type).toBe('resource_link')
+            expect(await readFile(new URL(link!.uri), 'utf8')).toBe(oldText)
+          } else {
+            expect(blocks).toContainEqual({
+              type: 'resource',
+              resource: expect.objectContaining({ text: oldText })
+            })
+          }
+          const images = blocks.flatMap((block) => (block.type === 'image' ? [block.data] : []))
+          expect(images).toHaveLength(1)
+          expect(await sharp(Buffer.from(images[0], 'base64')).raw().toBuffer()).toEqual(
+            await sharp(oldImage).raw().toBuffer()
+          )
           const turnInputs = prepared.turnInputs!
-          expect(turnInputs.references).toEqual([
-            expect.objectContaining({ versionId, checksum: upload.checksum })
-          ])
-          const [input] = await inputRegistry.registerTurn({
+          const staged = await inputRegistry.registerTurn({
             projectId,
             appSessionId: request.sessionId,
             promptMessageId: request.provenanceContext!.promptMessageId,
             ...turnInputs
           })
-          const stagedPath = join(
-            getNotebookDataRoot(root, projectId, sessionId),
-            input.notebookPath
+          expect(staged.map((input) => input.inputFileVersionId)).toEqual(
+            uploadInputs.map((input) => input.versionId)
           )
-          expect(await readFile(stagedPath, 'utf8')).toBe(oldText)
+          const notebookRoot = getNotebookDataRoot(root, projectId, sessionId)
+          expect(await readFile(join(notebookRoot, staged[0].notebookPath), 'utf8')).toBe(oldText)
+          expect(await readFile(join(notebookRoot, staged[1].notebookPath))).toEqual(oldImage)
+          preparedForProvider()
         } finally {
           prepared.close()
         }
@@ -135,23 +191,235 @@ describe('ACP Task Agent port', () => {
         text: 'Analyze the selected upload.',
         promptMessageId: 'prompt-1',
         provenanceContext: taskProvenanceContext('prompt-1'),
-        uploadReferences: [
-          {
-            id: `upload:${upload.id}`,
-            source: 'upload',
-            sourceFileId: upload.id,
-            versionId,
-            name: upload.name,
-            mimeType: upload.mimeType,
-            path: createUploadVersionReference(versionId, {
-              projectId,
-              sessionId,
-              fileId: upload.id
-            })
-          }
-        ]
+        uploadInputs: { projectId, uploads: uploadInputs }
       })
       expect(sendPrompt).toHaveBeenCalledOnce()
+
+      const textOnly = await preparePrompt(sendPrompt.mock.calls[0][0], projectId, true)
+      try {
+        expect(textOnly.content).toContainEqual({
+          type: 'text',
+          text: expect.stringContaining(figureVersionId)
+        })
+        expect(textOnly.content).not.toContainEqual(expect.objectContaining({ type: 'image' }))
+        expect(textOnly.content).not.toContainEqual(
+          expect.objectContaining({ type: 'resource_link', mimeType: 'image/png' })
+        )
+        expect(textOnly.turnInputs?.references).toContainEqual(
+          expect.objectContaining({ sourceFileId: figure.id, versionId: figureVersionId })
+        )
+      } finally {
+        textOnly.close()
+      }
+
+      const openSessions = (): SessionRepository =>
+        new SessionRepository(root, {}, new SessionProjectionRepository(getClient))
+      const content = 'Analyze the selected upload.'
+      const session: PersistedChatSession = {
+        id: sessionId,
+        projectId,
+        title: 'Study',
+        cwd: root,
+        status: 'error',
+        agentFrameworkId: 'claude-code',
+        messages: [
+          {
+            id: 'prompt-1',
+            role: 'user',
+            content,
+            status: 'complete',
+            eventIds: [],
+            uploads: uploadInputs,
+            createdAt: 1,
+            updatedAt: 2,
+            turnOutcome: { kind: 'failed', execution: 'not-started', settledAt: 2 }
+          }
+        ],
+        createdAt: 1,
+        updatedAt: 2
+      }
+      const editedUpload = {
+        ...uploadInputs[0],
+        versionId: update.version.id,
+        versionNumber: update.version.versionNumber,
+        sha256: update.version.checksum,
+        size: Buffer.byteLength(newText)
+      }
+      const [originalPrompt] = session.messages
+      const upgraded = await uploads.upgradeLegacySessionUploads(
+        {
+          ...session,
+          messages: [
+            originalPrompt,
+            { ...originalPrompt, id: 'later-prompt', uploads: [editedUpload] }
+          ]
+        },
+        { mode: 'live-save' }
+      )
+      expect(upgraded.messages.map((message) => message.uploads)).toEqual([
+        uploadInputs,
+        [editedUpload]
+      ])
+      const saved = await openSessions().saveSession({
+        ...upgraded,
+        messages: [upgraded.messages[0]]
+      })
+      const reopened = openSessions()
+      const page = await reopened.loadSessionHistoryPage({ projectId, sessionId })
+      expect(page?.session.messages[0].uploads).toEqual(uploadInputs)
+      expect(JSON.stringify(page)).not.toContain(oldImage.toString('base64'))
+
+      const restart = async (
+        fromLive: boolean,
+        retryProjectId = projectId,
+        retrySessionId = sessionId
+      ): Promise<void> => {
+        await continueInterruptedTurn(
+          {
+            runtime: {
+              getState: () => ({ promptInFlightSessionIds: [] }) as unknown as AcpRuntimeState,
+              getLatestUserPrompt: () => (fromLive ? sendPrompt.mock.calls[0][0] : undefined),
+              startContinuation: (request) => sendPrompt(request, retryProjectId)
+            },
+            loadSession: (projectId, sessionId) => reopened.loadSession(projectId, sessionId)
+          },
+          { projectId: retryProjectId, sessionId: retrySessionId, promptMessageId: 'prompt-1' }
+        )
+      }
+      await restart(true)
+      await restart(false)
+      expect(preparedForProvider).toHaveBeenCalledTimes(3)
+      for (const [request] of sendPrompt.mock.calls.slice(1)) {
+        expect(request.attachments).toBeUndefined()
+        expect(
+          request.referencedArtifacts?.map(
+            (reference) => reference.source === 'upload' && reference.versionId
+          )
+        ).toEqual(uploadInputs.map((input) => input.versionId))
+      }
+
+      const history = buildSessionHistoryReplay(
+        page!.session.messages,
+        { target: 'claude-code' },
+        projectId,
+        true
+      )
+      expect(history?.historyAttachments).toHaveLength(2)
+      await sendPrompt({
+        sessionId,
+        text: 'Follow up',
+        historyAttachments: history?.historyAttachments,
+        provenanceContext: taskProvenanceContext('prompt-2')
+      })
+
+      const foreignProject = 'foreign-project'
+      const foreignSession = 'foreign-session'
+      await db.project.create({ data: { id: foreignProject, name: 'Other' } })
+      await openSessions().saveSession({
+        ...saved,
+        id: foreignSession,
+        projectId: foreignProject,
+        number: undefined,
+        revision: undefined,
+        conversationGraph: undefined
+      })
+      await expect(restart(false, foreignProject, foreignSession)).rejects.toThrow(/not found/i)
+
+      const sourceOrigin = { projectId_sessionId: { projectId, sessionId: upload.sessionId } }
+      await db.fileOriginSession.update({
+        where: sourceOrigin,
+        data: {
+          state: 'deleting',
+          deletionOperationId: 'delete-source',
+          retainedReviewIdsJson: '[]'
+        }
+      })
+      await expect(restart(false)).rejects.toThrow(/deleted/i)
+      await db.fileOriginSession.update({
+        where: sourceOrigin,
+        data: { state: 'active', deletionOperationId: null, retainedReviewIdsJson: null }
+      })
+
+      const lease = await managedFileVersions.openVersion(identity, versionId)
+      const oldPath = lease.path
+      await lease.close()
+      await rm(oldPath)
+      await expect(restart(false)).rejects.toThrow(/unavailable/i)
+      expect(preparedForProvider).toHaveBeenCalledTimes(4)
+
+      const followUpId = 'prompt-after-task'
+      const followUpText = 'Summarize the study.'
+      await reopened.saveSession({
+        ...saved,
+        messages: [
+          ...saved.messages,
+          {
+            ...originalPrompt,
+            id: followUpId,
+            content: followUpText,
+            uploads: undefined,
+            createdAt: 3,
+            updatedAt: 4,
+            turnOutcome: { kind: 'failed', execution: 'not-started', settledAt: 4 }
+          }
+        ],
+        updatedAt: 4
+      })
+      const persisted = await reopened.loadSession(projectId, sessionId)
+      for (const supportsImageInput of [true, false]) {
+        const startContinuation = vi.fn(async (request: AcpPromptRequest) => {
+          expect(request.text).toBe(followUpText)
+          expect(request.historyAttachments?.map((input) => input.versionId)).toEqual(
+            uploadInputs.map((input) => input.versionId)
+          )
+          const prepared = await preparePrompt(request, projectId, !supportsImageInput)
+          try {
+            const blocks = typeof prepared.content === 'string' ? [] : prepared.content
+            expect(blocks.map((block) => block.type)).toEqual([
+              'text',
+              supportsImageInput ? 'image' : 'text'
+            ])
+            if (!supportsImageInput) {
+              expect(blocks[1]).toMatchObject({ text: expect.stringContaining(figureVersionId) })
+            }
+            expect(prepared.historyImageCount).toBe(supportsImageInput ? 1 : 0)
+            expect(prepared.turnInputs?.uploads.map((input) => input.versionId)).toEqual([
+              figureVersionId
+            ])
+            const [staged] = await inputRegistry.registerTurn({
+              projectId,
+              appSessionId: sessionId,
+              promptMessageId: followUpId,
+              ...prepared.turnInputs!
+            })
+            const notebookRoot = getNotebookDataRoot(root, projectId, sessionId)
+            expect(await readFile(join(notebookRoot, staged.notebookPath))).toEqual(oldImage)
+          } finally {
+            prepared.close()
+          }
+        })
+        await continueInterruptedTurn(
+          {
+            runtime: {
+              getState: () => ({ promptInFlightSessionIds: [] }) as unknown as AcpRuntimeState,
+              getLatestUserPrompt: () => undefined,
+              startContinuation
+            },
+            loadSession: (projectId, sessionId) => reopened.loadSession(projectId, sessionId)
+          },
+          {
+            projectId,
+            sessionId,
+            promptMessageId: followUpId,
+            contextReset: {
+              runtimeSegmentId: persisted!.conversationGraph!.runtimeSegments.at(-1)!.id,
+              historyReplayTarget: 'claude-code',
+              supportsImageInput
+            }
+          }
+        )
+        expect(startContinuation).toHaveBeenCalledOnce()
+      }
     } finally {
       await db.$disconnect()
       await rm(root, { recursive: true, force: true })

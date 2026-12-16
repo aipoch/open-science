@@ -139,6 +139,7 @@ export function useJournalEditing({
 
   const persistFields = useCallback(
     async (fields: JournalField[]): Promise<string | undefined> => {
+      if (dataset?.scope === 'team') return t('Read-only')
       if (!dataset || remoteDatasets) return t('Journal data changed. Reload the dataset.')
       cancelledRef.current = false
       setBusy(true)
@@ -215,7 +216,7 @@ export function useJournalEditing({
     }
   }
   const saveEntry = useCallback(async (): Promise<void> => {
-    if (!dataset || !entryDraft || remoteDatasets) return
+    if (!dataset || dataset.scope === 'team' || !entryDraft || remoteDatasets) return
     cancelledRef.current = false
     setBusy(true)
     setError('')

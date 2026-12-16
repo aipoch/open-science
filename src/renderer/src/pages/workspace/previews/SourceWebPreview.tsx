@@ -18,7 +18,7 @@ import {
   type SourcePreviewLoadState
 } from '../../../../../shared/source-preview'
 import { Button } from '@/components/ui/button'
-import { ErrorNotice } from '@/components/error-notice'
+import { Alert } from '@/components/ui/alert'
 import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from '@/components/ui/tooltip'
 import { cn } from '@/lib/utils'
 import type { PreviewSourceItem } from '@/stores/preview-workbench-contract'
@@ -31,9 +31,6 @@ const COMPLETION_DELAY_MS = 250
 const getFailureCode = (
   state: Extract<SourcePreviewLoadState, { phase: 'failed' }>
 ): string | undefined => {
-  if (state.failure === 'http' && state.httpStatusCode !== undefined) {
-    return `HTTP ${state.httpStatusCode}`
-  }
   if (state.errorDescription && /^ERR_[A-Z0-9_]{1,80}$/u.test(state.errorDescription)) {
     return `${state.errorDescription}${state.errorCode === undefined ? '' : ` (${state.errorCode})`}`
   }
@@ -53,24 +50,6 @@ const getFailureDescription = (
       return t('A security policy blocked this page in the sidebar.')
     case 'certificate':
       return t('A secure connection to this source could not be established.')
-    case 'http':
-      switch (state.httpStatusCode) {
-        case 401:
-          return t('Sign in to the site in your browser to view this page.')
-        case 403:
-          return t('The site denied access to this page.')
-        case 404:
-        case 410:
-          return t('This page was not found. Check the link.')
-        case 429:
-          return t('This source is limiting requests. Wait before retrying.')
-        default:
-          return state.httpStatusCode !== undefined &&
-            state.httpStatusCode >= 500 &&
-            state.httpStatusCode < 600
-            ? t('The site returned a server error. Try again later.')
-            : t('The source returned an HTTP error.')
-      }
     case 'network':
       switch (state.errorCode) {
         case -7:
@@ -345,19 +324,24 @@ const SourceWebPreviewContent = ({
                 data-source-preview-error-content=""
                 className="absolute left-1/2 top-[40%] flex w-full -translate-x-1/2 -translate-y-[40%] justify-center px-5"
               >
-                <ErrorNotice
+                <Alert
+                  level="warning"
                   icon={Globe2}
-                  tone="amber"
                   role="alert"
-                  diagnosticsLabel={t('Diagnostics')}
                   title={t('Could not load this source')}
                   description={getFailureDescription(loadState, t)}
-                  errorCode={getFailureCode(loadState)}
-                  secondaryButton={{
-                    label: t('Open source in browser'),
-                    onClick: () => window.open(displayedUrl, '_blank', 'noreferrer')
+                  diagnostics={{
+                    mode: 'disclosure',
+                    label: t('Diagnostics'),
+                    text: getFailureCode(loadState)
                   }}
-                  primaryButton={{ label: t('Try again'), onClick: retry }}
+                  actions={{
+                    primary: { label: t('Try again'), onClick: retry },
+                    secondary: {
+                      label: t('Open source in browser'),
+                      onClick: () => window.open(displayedUrl, '_blank', 'noreferrer')
+                    }
+                  }}
                 />
               </div>
             </div>

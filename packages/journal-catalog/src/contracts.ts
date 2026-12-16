@@ -55,7 +55,7 @@ export const journalAttributeFilterSchema = z
   })
 // Omitted sources follow the latest imported year; null hides a source.
 export const journalSourceYearsSchema = z.record(
-  z.string().min(1).max(100),
+  z.string().min(1).max(114),
   z.number().int().min(1800).max(9999).nullable()
 )
 export type JournalSourceYears = z.infer<typeof journalSourceYearsSchema>
@@ -94,19 +94,23 @@ export const journalDatasetSchema = z
   .object({
     id,
     name: z.string().trim().min(1).max(100).nullish(),
-    source: z.string().trim().min(1).max(100),
+    source: z.string().trim().min(1).max(114),
     year: z.number().int().min(1800).max(9999),
     revision: z.number().int().positive(),
     fields: z.array(journalFieldSchema).max(64),
     count: z.number().int().nonnegative(),
-    importedAt: z.number().finite()
+    importedAt: z.number().finite(),
+    scope: z.enum(['local', 'team']).optional(),
+    displaySource: z.string().optional()
   })
   .strict()
 const definition = journalDatasetSchema.omit({
   id: true,
   revision: true,
   count: true,
-  importedAt: true
+  importedAt: true,
+  scope: true,
+  displaySource: true
 })
 // Portable datasets carry presentation, never local database or reference identities.
 export const journalBundleSchema = z
@@ -115,6 +119,7 @@ export const journalBundleSchema = z
     version: z.literal(1),
     dataset: definition
       .extend({
+        source: z.string().trim().min(1).max(100),
         fields: z
           .array(journalFieldSchema.omit({ columnKey: true }))
           .min(1)
@@ -312,6 +317,7 @@ export const journalAttributeSchema = z
     kind: z.enum(JOURNAL_FIELD_KINDS),
     value: text,
     source: z.string(),
+    displaySource: z.string().optional(),
     year: z.number(),
     colors: z.record(z.string(), tagColorKeySchema)
   })
@@ -386,10 +392,10 @@ export type JournalField = z.infer<typeof journalFieldSchema>
 export type JournalDataset = z.infer<typeof journalDatasetSchema>
 
 export const journalDatasetLabel = (
-  dataset: Pick<JournalDataset, 'name' | 'source'> & { year?: number }
+  dataset: Pick<JournalDataset, 'name' | 'source' | 'displaySource'> & { year?: number }
 ): string => {
   if (dataset.name) return dataset.name
-  const source = dataset.source.trim()
+  const source = (dataset.displaySource ?? dataset.source).trim()
   return dataset.year === undefined || source.endsWith(String(dataset.year))
     ? source
     : `${source} ${dataset.year}`

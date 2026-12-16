@@ -17,7 +17,7 @@ import {
 } from 'lucide-react'
 
 import { Button } from '@/components/ui/button'
-import { ErrorNotice } from '@/components/error-notice'
+import { Alert } from '@/components/ui/alert'
 import { Input } from '@/components/ui/input'
 import { Switch } from '@/components/ui/switch'
 import { Textarea } from '@/components/ui/textarea'
@@ -1489,19 +1489,21 @@ const WorkspaceElicitationRecovery = ({
     }
   }
   const detail = error?.detail ?? elicitation.continuationRecovery?.error
-  const providerUnavailable =
+  const reason = detail && classifyFailure({ origin: 'operation', text: detail }).reason
+  const modelUnavailable =
     !error?.ending &&
     detail !== undefined &&
-    (classifyFailure({ origin: 'operation', text: detail }).reason ===
-      'configuration/selected-provider-unavailable' ||
+    (reason === 'configuration/selected-provider-unavailable' ||
+      reason === 'configuration/selected-model-unavailable' ||
       (hasModelConfiguration && unwrapIpcErrorDetail(detail) === NO_ACTIVE_PROVIDER_MESSAGE))
   return (
     <div data-testid="elicitation-recovery" className="rounded-2xl bg-bg-000 p-4 shadow-sm">
-      <ErrorNotice
+      <Alert
+        level="warning"
         title={
           error?.ending
             ? t('Could not end this wait.')
-            : providerUnavailable
+            : modelUnavailable
               ? t('Session model unavailable')
               : t('Could not continue the task')
         }
@@ -1510,22 +1512,23 @@ const WorkspaceElicitationRecovery = ({
             ? t('Your response was saved.')
             : undefined
         }
-        primaryButton={{
-          label: t('End this wait'),
-          onClick: () => void respond(false),
-          loading: busy
+        actions={{
+          primary: {
+            label: t('End this wait'),
+            onClick: () => void respond(false),
+            loading: busy
+          },
+          secondary:
+            elicitation.continuationRecovery?.retryable && !retryAttempted
+              ? {
+                  label: t('Retry continuation'),
+                  onClick: () => void respond(true),
+                  disabled: busy
+                }
+              : undefined
         }}
-        secondaryButton={
-          elicitation.continuationRecovery?.retryable && !retryAttempted
-            ? {
-                label: t('Retry continuation'),
-                onClick: () => void respond(true),
-                disabled: busy
-              }
-            : undefined
-        }
       >
-        {providerUnavailable ? (
+        {modelUnavailable ? (
           <p className="text-sm">
             {t('Select “End this wait”, then choose an available model in the message composer.')}
           </p>
@@ -1534,7 +1537,7 @@ const WorkspaceElicitationRecovery = ({
           <summary>{t('Error details')}</summary>
           {detail}
         </details>
-      </ErrorNotice>
+      </Alert>
     </div>
   )
 }

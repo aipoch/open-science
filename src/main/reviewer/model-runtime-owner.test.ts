@@ -39,10 +39,12 @@ describe('ReviewerModelRuntimeOwner', () => {
       appVersion: 'test',
       captureModel: async () => ({ model: 'fixed', fixedTarget: this.target }),
       resolveTarget: async (_, context: AgentBackendResolutionContext) => {
-        const profile = context.opencodeProfile
-        if (profile && profile !== 'deferred') {
-          this.profiles.push(profile.root)
-          await writeFile(join(profile.root, 'config.json'), '{}')
+        const profile =
+          context.codeBuddyReviewerProfile ??
+          (typeof context.opencodeProfile === 'object' ? context.opencodeProfile.root : undefined)
+        if (profile) {
+          this.profiles.push(profile)
+          await writeFile(join(profile, 'config.json'), '{}')
         }
         return {
           framework: { id: this.target.frameworkId },
@@ -53,7 +55,9 @@ describe('ReviewerModelRuntimeOwner', () => {
       createRuntime: this.createRuntime
     })
 
-    constructor(id: 'open-science-agent' | 'pi' | 'opencode' | 'codex' = 'open-science-agent') {
+    constructor(
+      id: 'open-science-agent' | 'pi' | 'opencode' | 'codex' | 'codebuddy' = 'open-science-agent'
+    ) {
       this.target = {
         frameworkId: id,
         reasoningEffort: 'default',
@@ -61,6 +65,7 @@ describe('ReviewerModelRuntimeOwner', () => {
         model: { kind: 'required', id: 'fixed' }
       }
       if (id === 'pi') Object.assign(this.config, { modelRoute: 'pi' })
+      if (id === 'codebuddy') Object.assign(this.config, { modelRoute: 'codebuddy-openai' })
       if (id === 'opencode')
         Object.assign(this.config, {
           modelRoute: 'opencode-openai',
@@ -149,6 +154,26 @@ describe('ReviewerModelRuntimeOwner', () => {
     await Promise.all([owner.admit(), owner.admit()])
     expect(createRuntime).toHaveBeenCalledTimes(2)
     await owner.shutdown()
+  })
+
+  it('isolates concurrent fixed CodeBuddy Reviewers and waits for each reap before deleting its profile', async () => {
+    const { owner, profiles, shutdownForQuit } = new FixedFixture('codebuddy')
+    try {
+      const [a, b] = await Promise.all([owner.admit(), owner.admit()])
+      expect(a.reviewerAcpRuntime).not.toBe(b.reviewerAcpRuntime)
+      expect(new Set(profiles).size).toBe(2)
+      shutdownForQuit.mockResolvedValueOnce({ reaped: false })
+      await a.release()
+      await Promise.all(profiles.map((profile) => access(profile)))
+      await b.release()
+      const files = await Promise.allSettled(profiles.map((profile) => access(profile)))
+      expect(files.filter((file) => file.status === 'fulfilled')).toHaveLength(1)
+      await expect(owner.shutdownForUpdateGate()).resolves.toEqual({ reaped: true })
+      for (const profile of profiles)
+        await expect(access(profile)).rejects.toMatchObject({ code: 'ENOENT' })
+    } finally {
+      await owner.shutdown()
+    }
   })
 
   it('discards redundant OpenCode profiles and retains each live profile until its own reap', async () => {

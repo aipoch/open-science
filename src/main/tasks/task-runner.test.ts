@@ -1,4 +1,4 @@
-import { TaskRunTracingError } from './task-control-ports'
+import { TaskRunTracingError, type TaskUploadInput } from './task-control-ports'
 import { classifyFailure } from '../../shared/failure/classify'
 import { configureTestElectronHost } from '../../../test/runtime-host'
 import {
@@ -20,6 +20,7 @@ import type { UpdateProjectArchiveRequest } from '../../shared/projects'
 import { resolveProviderEffectiveModel } from '../../shared/provider-reasoning-effort'
 import type { SettingsSnapshot } from '../../shared/settings'
 import {
+  createSessionFile,
   materializeSessionConversationGraph,
   normalizeSessionFile,
   SessionConfigurationBusyError,
@@ -372,43 +373,125 @@ const createRunner = (overrides: TaskRunnerOverrides = {}): TaskRunner => {
   })
 }
 
-it('validates exact upload versions before starting and passes only the resolved Project reference to the turn', async () => {
-  const reference = {
-    id: 'upload:file-1',
-    source: 'upload' as const,
-    sourceFileId: 'file-1',
-    versionId: 'version-old',
-    name: 'observations.csv',
-    path: 'upload-version:version-old'
-  }
-  const prompt = vi.fn<TaskAgentPort['prompt']>(async () => undefined)
-  const runner = createRunner({
-    resolveUploadReference: async (projectId, versionId) =>
-      projectId === project.id && versionId === reference.versionId ? reference : undefined,
-    agent: { prompt }
-  })
-  const request = { project: project.id, prompt: 'Analyze my CSV.' }
-  try {
-    for (const uploadVersionIds of [
-      ['foreign-version'],
-      ['version-old', 'version-old'],
-      ['/tmp/observations.csv']
-    ]) {
-      await expect(runner.startRun({ ...request, uploadVersionIds })).rejects.toMatchObject({
-        code: 'invalid_request'
-      })
-    }
-    expect(prompt).not.toHaveBeenCalled()
-    const run = await runner.startRun({ ...request, uploadVersionIds: ['version-old'] })
-    await expect(runner.waitForRun(run.id)).resolves.toMatchObject({ status: 'completed' })
-    expect(prompt).toHaveBeenCalledWith(
-      expect.objectContaining({ uploadReferences: [reference] }),
-      expect.anything()
+it.each([
+  { status: 'completed', route: 'new' },
+  { status: 'failed', route: 'new' },
+  { status: 'completed', route: 'existing' }
+])(
+  'persists exact upload versions for a $status Turn in a $route Session',
+  async ({ status, route }) => {
+    const uploads: TaskUploadInput[] = [
+      {
+        id: 'csv-file',
+        versionId: 'csv-version-1',
+        versionNumber: 1,
+        sessionId: 'source-session',
+        name: 'observations.csv',
+        originalName: 'observations.csv',
+        mimeType: 'text/csv',
+        size: 24,
+        sha256: 'a'.repeat(64),
+        createdAt: '2026-01-01T00:00:00.000Z',
+        taskInput: true
+      },
+      {
+        id: 'image-file',
+        versionId: 'image-version-1',
+        versionNumber: 1,
+        sessionId: 'source-session',
+        name: 'figure.png',
+        originalName: 'figure.png',
+        mimeType: 'image/png',
+        size: 72,
+        sha256: 'b'.repeat(64),
+        createdAt: '2026-01-01T00:00:00.000Z',
+        taskInput: true
+      }
+    ]
+    const uploadVersionIds = uploads.map(({ versionId }) => versionId)
+    const existing = route === 'existing'
+    const saved = vi.fn(async (value: PersistedChatSession) => value)
+    let savedAtDispatch: PersistedChatSession | undefined
+    const prompt = vi.fn<TaskAgentPort['prompt']>(async (_request, observer) => {
+      await observer?.onPromptAdmitted?.()
+      savedAtDispatch = saved.mock.lastCall?.[0]
+      if (status === 'failed') throw new Error('Provider rejected the prompt')
+    })
+    const resolveUploadInput = vi.fn(async (projectId: string, versionId: string) =>
+      projectId === project.id
+        ? uploads.find((upload) => upload.versionId === versionId)
+        : undefined
     )
-  } finally {
-    runner.dispose()
+    const runner = createRunner({
+      createId: randomUUID,
+      resolveUploadInput,
+      sessions: {
+        list: async () => {
+          const current = saved.mock.lastCall?.[0] ?? (existing ? session : undefined)
+          return current ? [current] : []
+        },
+        save: saved
+      },
+      agent: { prompt }
+    })
+    const request = {
+      project: project.id,
+      prompt: 'Analyze my CSV and image.',
+      ...(existing ? { sessionId: session.id } : {})
+    }
+    try {
+      for (const invalid of [
+        ['foreign-version'],
+        [uploadVersionIds[0], uploadVersionIds[0]],
+        ['/tmp/observations.csv']
+      ]) {
+        await expect(
+          runner.startRun({ ...request, uploadVersionIds: invalid })
+        ).rejects.toMatchObject({
+          code: 'invalid_request'
+        })
+      }
+      expect(saved).not.toHaveBeenCalled()
+      expect(prompt).not.toHaveBeenCalled()
+      resolveUploadInput.mockClear()
+
+      const run = await runner.startRun({ ...request, uploadVersionIds })
+      const settled = await runner.waitForRun(run.id)
+
+      expect(settled.status).toBe(status)
+      expect(resolveUploadInput.mock.calls).toEqual(
+        uploadVersionIds.map((versionId) => [project.id, versionId])
+      )
+      const promptMessageId = savedAtDispatch?.activeRun?.promptMessageId
+      expect(promptMessageId).toEqual(expect.any(String))
+      expect(prompt).toHaveBeenCalledExactlyOnceWith(
+        expect.objectContaining({
+          promptMessageId,
+          uploadInputs: { projectId: project.id, uploads }
+        }),
+        expect.anything()
+      )
+      const promptMessage = (snapshot?: PersistedChatSession): PersistedChatMessage | undefined =>
+        snapshot?.messages.find((message) => message.id === promptMessageId)
+      expect(promptMessage(savedAtDispatch)).toMatchObject({
+        role: 'user',
+        content: request.prompt
+      })
+      expect(promptMessage(savedAtDispatch)?.uploads).toEqual(uploads)
+
+      const terminalSnapshot = saved.mock.lastCall?.[0]
+      expect(terminalSnapshot).toMatchObject({
+        status: status === 'failed' ? 'error' : 'idle',
+        taskRunCommitId: run.id
+      })
+      const document = createSessionFile(terminalSnapshot!)
+      const reloaded = normalizeSessionFile(JSON.parse(JSON.stringify(document)))
+      expect(promptMessage(reloaded)?.uploads).toEqual(uploads)
+    } finally {
+      await runner.dispose()
+    }
   }
-})
+)
 
 describe('TaskRunner', () => {
   it.each(['new', 'resumed', 'attached'])(

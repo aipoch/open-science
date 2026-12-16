@@ -292,13 +292,14 @@ export const createPreviewFileItemFromUpload = (
   return createPreviewFileItem({
     id: `upload:${attachment.id}`,
     projectId,
-    sessionId,
+    sessionId: attachment.taskInput ? attachment.sessionId : sessionId,
     source: 'upload',
     managedFileId: attachment.id,
     path: getUploadedAttachmentPath(attachment, projectId),
     name: attachmentName,
     mimeType: attachment.mimeType,
     size: attachment.size,
+    selectedVersionId: attachment.taskInput ? attachment.versionId : undefined,
     versionNumber: attachment.versionNumber
   })
 }

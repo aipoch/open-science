@@ -98,12 +98,18 @@ type ReviewerModelRuntimeOwnerOptions = Readonly<{
     target: ExplicitAgentBackendTarget,
     context: AgentBackendResolutionContext
   ) => Promise<ResolvedAgentBackend>
-  createRuntime?: (options: AcpRuntimeOptions) => OwnedReviewerAcpRuntime
+  createRuntime?: (
+    options: AcpRuntimeOptions,
+    dedicatedRole?: 'codebuddy-reviewer'
+  ) => OwnedReviewerAcpRuntime
 }>
 
-const createRuntime = (options: AcpRuntimeOptions): OwnedReviewerAcpRuntime => {
+const createRuntime: NonNullable<ReviewerModelRuntimeOwnerOptions['createRuntime']> = (
+  options,
+  dedicatedRole
+) => {
   const base = composeAcpRuntimeBaseOwners(options)
-  return new AcpRuntime(options, base, composeAcpRuntimeSessionOwners(options, base))
+  return new AcpRuntime(options, base, composeAcpRuntimeSessionOwners(options, base), dedicatedRole)
 }
 
 const unavailableRuntime = (error: unknown): ReviewerAcpRuntime => {
@@ -202,13 +208,18 @@ class ReviewerModelRuntimeOwner {
     let backend: ResolvedAgentBackend
     let profile: string | undefined
     try {
-      // Resolution writes opencode.json before ACP startup. Isolate even concurrent
-      // misses, including their SQLite data, before we know whether a lease can join.
-      if (target.frameworkId === 'opencode') {
+      // Resolution writes opencode.json or CodeBuddy's models.json before ACP
+      // startup. Allocate private paths before concurrent resolutions can collide.
+      if (target.frameworkId === 'opencode' || target.frameworkId === 'codebuddy') {
         profile = await createTemporaryReviewerProfile()
       }
       backend = await this.options.resolveTarget(target, {
-        ...(profile ? { opencodeProfile: { root: profile } } : {}),
+        ...(profile && target.frameworkId === 'opencode'
+          ? { opencodeProfile: { root: profile } }
+          : {}),
+        ...(profile && target.frameworkId === 'codebuddy'
+          ? { codeBuddyReviewerProfile: profile }
+          : {}),
         forcedSkillIds: [],
         systemPromptAppends: [],
         includeSkillAndConnectorContext: false
@@ -251,22 +262,25 @@ class ReviewerModelRuntimeOwner {
     let claimed = false
     let runtime: OwnedReviewerAcpRuntime
     try {
-      runtime = this.runtimeFactory({
-        appVersion: this.options.appVersion,
-        defaultCwd: homedir(),
-        callbacks: {
-          onStateChanged: ({ status }) => {
-            if (status === 'error' || status === 'closed') shareKey = undefined
+      runtime = this.runtimeFactory(
+        {
+          appVersion: this.options.appVersion,
+          defaultCwd: homedir(),
+          callbacks: {
+            onStateChanged: ({ status }) => {
+              if (status === 'error' || status === 'closed') shareKey = undefined
+            }
+          },
+          resolveBackend: () => {
+            if (claimed) {
+              throw new Error('The admitted Reviewer backend connection is no longer available.')
+            }
+            claimed = true
+            return backend
           }
         },
-        resolveBackend: () => {
-          if (claimed) {
-            throw new Error('The admitted Reviewer backend connection is no longer available.')
-          }
-          claimed = true
-          return backend
-        }
-      })
+        target.frameworkId === 'codebuddy' ? 'codebuddy-reviewer' : undefined
+      )
     } catch (error) {
       await discard()
       throw error
