@@ -59,15 +59,19 @@ function AttachmentGroup({
         layout === 'directory'
           ? 'col-span-full'
           : guide
-            ? 'overflow-clip rounded-xl bg-bg-200 px-1.5 pb-1.5 @md/attachments:px-2 @md/attachments:pb-2'
+            ? 'rounded-xl bg-bg-200 pb-1.5 *:px-1.5 @md/attachments:pb-2 @md/attachments:*:px-2'
             : 'rounded-lg bg-primary/8',
         className
       )}
     >
+      {/* Mask the scrolling card behind the rounded corners of its pinned heading. */}
       <Heading
         className={
           stickyHeading
-            ? 'sticky top-0 z-10 -mb-1 bg-bg-200 pt-1.5 pb-1 @md/attachments:pt-2'
+            ? cn(
+                'sticky top-0 z-10 -mb-1 bg-bg-000 pt-1.5 pb-1 in-[[aria-modal=true]]:bg-card @md/attachments:pt-2',
+                'before:absolute before:inset-0 before:-z-10 before:rounded-t-xl before:bg-bg-200'
+              )
             : undefined
         }
       >
@@ -302,11 +306,12 @@ export function PackageAttachmentContents({
             className={
               columns
                 ? cn(
-                    '@min-[500px]/attachments:w-[calc(50%-0.375rem)]',
+                    // Let the gutter absorb odd pixels to avoid seams around pinned corners.
+                    '@min-[500px]/attachments:[--column:round(down,50%_-_0.375rem,1px)] @min-[500px]/attachments:w-(--column)',
                     position === 1
                       ? '@min-[500px]/attachments:float-end'
                       : '@min-[500px]/attachments:float-start',
-                    position === 0 && '@min-[500px]/attachments:me-3'
+                    position === 0 && '@min-[500px]/attachments:me-[calc(100%-2*var(--column))]'
                   )
                 : undefined
             }

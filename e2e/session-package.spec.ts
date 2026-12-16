@@ -4102,11 +4102,35 @@ test('validates local resources and exports selected session resources flat', as
       const viewport = heading.closest('[data-slot="scroll-area-viewport"]')!
       return Math.round(heading.getBoundingClientRect().top - viewport.getBoundingClientRect().top)
     })
+  const checkStickyCorners = async (file: string, names: string[]): Promise<void> => {
+    const screenshot = await page.screenshot({
+      path: testInfo.outputPath(file),
+      animations: 'disabled',
+      scale: 'css'
+    })
+    const { data, info } = await sharp(screenshot)
+      .removeAlpha()
+      .raw()
+      .toBuffer({ resolveWithObject: true })
+    const y = Math.round((await scrollport.boundingBox())!.y) + 2
+    const pixel = (x: number): Buffer => {
+      const start = (y * info.width + Math.round(x)) * info.channels
+      return data.subarray(start, start + info.channels)
+    }
+    for (const name of names) {
+      const row = guideRows.filter({ has: page.getByRole('heading', { name, exact: true }) })
+      const { x, width } = (await row.boundingBox())!
+      const gutter = pixel(x - 4)
+      expect(pixel(x + 16), name).not.toEqual(gutter)
+      expect(pixel(Math.floor(x)), name).toEqual(gutter)
+      expect(pixel(Math.ceil(x + width) - 1), name).toEqual(gutter)
+    }
+  }
   await page.setViewportSize({ width: 1640, height: 440 })
   await scrollIntoGroup('Skills', 48)
   expect(await headingOffset('Skills')).toBe(0)
   expect(await headingOffset('Connectors')).toBe(0)
-  await page.screenshot({ path: testInfo.outputPath('guide-sticky-columns.png') })
+  await checkStickyCorners('guide-sticky-columns.png', ['Skills', 'Connectors'])
   await page.setViewportSize({ width: 1640, height: 400 })
   await scrollIntoGroup('Skills', 96)
   expect(await headingOffset('Skills')).toBe(0)
@@ -4131,7 +4155,12 @@ test('validates local resources and exports selected session resources flat', as
   await scrollIntoGroup('Files', 72)
   expect(await headingOffset('Files')).toBe(0)
   expect(await headingOffset('Data')).toBeLessThan(0)
-  await page.screenshot({ path: testInfo.outputPath('guide-sticky-files.png') })
+  await checkStickyCorners('guide-sticky-files.png', ['Files'])
+  await page.emulateMedia({ colorScheme: 'dark' })
+  await expect(page.locator('html')).toHaveClass(/\bdark\b/)
+  await checkStickyCorners('guide-sticky-files-dark.png', ['Files'])
+  await page.emulateMedia({ colorScheme: 'light' })
+  await expect(page.locator('html')).not.toHaveClass(/\bdark\b/)
   await scrollIntoGroup('Skills', -30)
   expect(await headingOffset('Files')).toBeLessThan(0)
   expect(await headingOffset('Skills')).toBeGreaterThan(0)
