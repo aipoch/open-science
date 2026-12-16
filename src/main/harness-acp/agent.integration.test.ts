@@ -21,7 +21,8 @@ import { Server } from '@modelcontextprotocol/sdk/server/index.js'
 import { StreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/streamableHttp.js'
 import { CallToolRequestSchema, ListToolsRequestSchema } from '@modelcontextprotocol/sdk/types.js'
 import { afterEach, expect, it, vi } from 'vitest'
-import { createJournalAgentStore } from '@aipoch/agent-harness'
+import { createJournalAgentStore, type AgentMessage } from '@aipoch/agent-harness'
+import sharp from 'sharp'
 import { createHarnessAcpAgent } from './agent'
 import { contextOwnerIndexPath } from './context-owner-index'
 import { createHarnessTracing, type HarnessTracing } from './tracing'
@@ -67,6 +68,9 @@ import {
   retainInitializeCapabilities
 } from '../acp/native-follow-up'
 import { AcpNativeFollowUpWorkflow } from '../acp/native-follow-up-workflow'
+
+const onePixelPng =
+  'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII='
 
 const cleanup: (() => Promise<unknown>)[] = []
 afterEach(async () => {
@@ -190,7 +194,8 @@ it.each([
     const managed = await mcpServer()
     const reasoning = 'prior-provider-thinking'
     const largeWindow = outcome === 'recovered' || outcome === 'truncated twice'
-    const image = Buffer.from('historical-compaction-image').toString('base64')
+    // Use a 1x1 PNG so the tool result triggers compaction.
+    const image = onePixelPng
     let seeded = false
     let summaries = 0
     const streamDelta = (response: ServerResponse, delta: object): void => {
@@ -2932,6 +2937,202 @@ it.each([
     expect(
       state!.messages.filter((message) => JSON.stringify(message.content).includes('OVERFLOW_TURN'))
     ).toHaveLength(1)
+  }
+)
+
+it.each([
+  { calls: 8, receiptLength: 1000, cleared: 2 },
+  { calls: 7, receiptLength: 688, cleared: 0 }
+])(
+  'compacts an overflowing image request with $cleared cleared tool results',
+  async ({ calls, receiptLength, cleared }) => {
+    const managed = await mcpServer(false, undefined, false, 'receipt '.repeat(receiptLength))
+    const image = onePixelPng
+    let rejected: WireRequest | undefined
+    const model = await modelServer((body, response) => {
+      const last = JSON.stringify(body.messages.at(-1))
+      if (last.includes('Create a compact continuation checkpoint')) {
+        finish(
+          response,
+          '## Goal\nCompare the image.\n## Progress\nReceipts gathered.\n## Evidence\nRetained.\n## Next\nCompare.'
+        )
+      } else if (
+        last.includes(image) &&
+        body.messages.filter(({ role }) => role === 'tool').length === calls
+      ) {
+        rejected ??= body
+        response.writeHead(400, { 'content-type': 'application/json' })
+        response.end(JSON.stringify({ error: { code: 'context_length_exceeded' } }))
+      } else if (managed.calls.length < calls) {
+        const tool = body.tools!.find(({ function: offered }) => offered.name.endsWith('__append'))!
+        finish(response, '', tool.function.name, { value: 1 }, `call-${managed.calls.length}`)
+      } else {
+        finish(response, 'answer')
+      }
+    })
+    const f = await fixture(model.endpoint, undefined, true, 32_768, { images: true })
+    const { sessionId } = await f.connection.agent.request(acp.methods.agent.session.new, {
+      cwd: f.directory,
+      mcpServers: [managed.config]
+    })
+    expect((await prompt(f.connection, sessionId, 'Gather the receipts.')).stopReason).toBe(
+      'end_turn'
+    )
+    const start = model.requests.length
+    const result = await f.connection.agent.request(acp.methods.agent.session.prompt, {
+      sessionId,
+      prompt: [
+        { type: 'text', text: 'Compare the attached image.' },
+        { type: 'image', mimeType: 'image/png', data: image }
+      ]
+    })
+
+    expect(
+      rejected?.messages.filter(({ content }) =>
+        String(content).includes('Earlier tool result cleared')
+      )
+    ).toHaveLength(cleared)
+    expect(result.stopReason).toBe('end_turn')
+    expect(model.requests.slice(start)).toHaveLength(3)
+    expect(JSON.stringify(model.requests.at(-1)?.messages.at(-1))).toContain(image)
+    expect(managed.calls).toHaveLength(calls)
+  }
+)
+
+it('keeps the provider overflow when the first image prompt cannot be compacted', async () => {
+  const model = await modelServer((_body, response) => {
+    response.writeHead(400, { 'content-type': 'application/json' })
+    response.end(
+      JSON.stringify({
+        error: { code: 'context_length_exceeded', message: 'Maximum context length exceeded' }
+      })
+    )
+  })
+  const f = await fixture(model.endpoint, undefined, true, 32_768, { images: true })
+  const { sessionId } = await f.connection.agent.request(acp.methods.agent.session.new, {
+    cwd: f.directory,
+    mcpServers: []
+  })
+  const error = await f.connection.agent
+    .request(acp.methods.agent.session.prompt, {
+      sessionId,
+      prompt: [{ type: 'image', mimeType: 'image/png', data: onePixelPng }]
+    })
+    .catch((error: unknown) => error)
+
+  expect(model.requests).toHaveLength(1)
+  expect(error).toMatchObject({
+    code: -32603,
+    data: { code: 'context_length_exceeded', status: 400 }
+  })
+  expect(
+    classifyFailure(collectPromptFailureFacts(error, { model: 'test', providerName: 'Fixture' }))
+  ).toMatchObject({ reason: 'input/context-overflow', contextOverflowSource: 'provider' })
+})
+
+it.each([
+  { images: 26, schemaBytes: 0, argumentSize: 0 },
+  { images: 25, schemaBytes: 300_000, argumentSize: 0 },
+  { images: 25, schemaBytes: 0, argumentSize: 50_000 }
+])(
+  'compacts $images historical images with $schemaBytes schema bytes and $argumentSize escaped characters',
+  async ({ images, schemaBytes, argumentSize }) => {
+    const model = await modelServer((body, response) => {
+      const last = String(body.messages.at(-1)?.content)
+      finish(
+        response,
+        last.startsWith('Create a compact continuation checkpoint')
+          ? '## Goal\nContinue.\n## Progress\nImages collected.\n## Evidence\nRetained.\n## Next\nAnswer.'
+          : 'answer'
+      )
+    })
+    // This context window gives the built-in Agent a 650,000-token input budget.
+    const parameters = schemaBytes
+      ? {
+          response_format: {
+            type: 'json_schema',
+            json_schema: {
+              name: 'answer',
+              schema: { type: 'string', description: 'x'.repeat(schemaBytes) }
+            }
+          }
+        }
+      : {}
+    const f = await fixture(
+      model.endpoint,
+      undefined,
+      true,
+      { contextWindow: 726_774, parameters },
+      { images: true }
+    )
+    const { sessionId } = await f.connection.agent.request(acp.methods.agent.session.new, {
+      cwd: f.directory,
+      mcpServers: []
+    })
+    await f.connection.agent.request(acp.methods.agent.session.close, { sessionId })
+    const png = await sharp({
+      create: { width: 577, height: 577, channels: 3, background: '#fff' }
+    })
+      .png({ compressionLevel: 0 })
+      .toBuffer()
+    const source = `data:image/png;base64,${png.toString('base64')}`
+    const imageBytes = Buffer.byteLength(source) * images
+    if (schemaBytes) expect(imageBytes).toBeLessThan(32 * 1024 * 1024 - 64 * 1024)
+    // Chat Completions encodes the tool argument as an escaped JSON string inside the request JSON.
+    expect(imageBytes + schemaBytes + argumentSize * 4).toBeGreaterThan(32 * 1024 * 1024)
+    const history: AgentMessage[] = [
+      { id: 'request', role: 'user', content: [{ type: 'text', text: 'Gather images.' }] },
+      ...Array.from({ length: images }, (_, index): AgentMessage[] => [
+        {
+          id: `assistant-${index}`,
+          role: 'assistant',
+          content: [],
+          calls: [
+            {
+              id: `call-${index}`,
+              name: 'mcp__managed__get_image',
+              arguments: index === 0 && argumentSize ? { label: '"'.repeat(argumentSize) } : {}
+            }
+          ]
+        },
+        {
+          id: `tool-${index}`,
+          role: 'tool',
+          invocationId: `assistant-${index}/call-${index}`,
+          content: [{ type: 'image', mimeType: 'image/png', source }]
+        }
+      ]).flat()
+    ]
+    const store = createJournalAgentStore({ directory: join(f.directory, 'checkpoints') })
+    const checkpoint = (await store.load(sessionId))!
+    expect(
+      await store.commit(sessionId, checkpoint.revision, {
+        ...checkpoint,
+        revision: checkpoint.revision + 1,
+        messages: history
+      })
+    ).toBe(true)
+    await f.connection.agent.request(acp.methods.agent.session.resume, {
+      sessionId,
+      cwd: f.directory,
+      mcpServers: []
+    })
+
+    await expect(
+      prompt(f.connection, sessionId, 'Finish using the gathered evidence.')
+    ).resolves.toMatchObject({
+      stopReason: 'end_turn'
+    })
+    expect(model.requests).toHaveLength(2)
+    expect(JSON.stringify(model.requests[0].messages)).toContain('[Historical image omitted]')
+    expect(model.requests[1].messages.at(-1)?.content).toBe('Finish using the gathered evidence.')
+    expect(Buffer.byteLength(model.rawRequests[1])).toBeLessThan(32 * 1024 * 1024)
+    const state = await store.load(sessionId)
+    expect(state?.messages[2]).toEqual(history[2])
+    expect(state?.compactions).toHaveLength(1)
+    expect(state?.requests.map(({ status }) => status)).toEqual(
+      argumentSize ? ['failed', 'completed', 'completed'] : ['completed', 'completed']
+    )
   }
 )
 

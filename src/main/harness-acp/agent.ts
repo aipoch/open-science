@@ -1,3 +1,4 @@
+import { isPixelLimitedRasterMimeType, readRasterImageDimensions } from '../raster-image-safety'
 import { z } from 'zod'
 import {
   normalizeProviderError,
@@ -17,6 +18,7 @@ import { mkdir, readFile, writeFile, rename } from 'node:fs/promises'
 import { isAbsolute, join, resolve } from 'node:path'
 import {
   CompactionSummaryError,
+  ModelRequestByteLimitError,
   createJournalAgentStore,
   createMemoryAgentStore,
   openAgentSession,
@@ -66,11 +68,12 @@ import { classifyFailure } from '../../shared/failure/classify'
 // meter only predicts the next request before dispatch:
 // - after a reported request, reuse its exact token count for the unchanged prefix and estimate only
 //   the appended messages, conservatively (DELTA_SAFETY);
-// - otherwise estimate the whole request from the session's observed bytes-per-token ratio;
-// - a provider context-overflow rejection lowers that ratio so the retried request compacts.
+// - otherwise price text by bytes and inline images by dimensions;
+// - a provider context-overflow rejection forces compaction on retry.
 
-type Snapshot = { fixed: string; hashes: string[]; bytes: number[] }
-type Anchor = Snapshot & { tokens: number }
+type Cost = { textBytes: number; imageBytes: number; imageTokens: number }
+type Snapshot = { fixed: string; hashes: string[]; costs: Cost[] }
+type Anchor = Snapshot & { tokens: number; rejected?: true }
 
 // UTF-8 bytes per token before any provider report. English/JSON prompts measure ~4.9 (cl100k);
 // CJK text measures lower, so the first report replaces this value.
@@ -82,6 +85,9 @@ const MAX_BYTES_PER_TOKEN = 8
 // Appended content is estimated with a 25% smaller ratio, i.e. a larger token count.
 const DELTA_SAFETY = 0.8
 const ENVELOPE_TOKENS = 64
+const MAX_MODEL_REQUEST_BYTES = 32 * 1024 * 1024
+// The adapter checks the exact wire body. Reserve room for protocol-specific fields here.
+const MODEL_REQUEST_BYTE_BUDGET = MAX_MODEL_REQUEST_BYTES - 64 * 1024
 
 const hash = (text: string): string => createHash('sha256').update(text).digest('base64')
 
@@ -98,14 +104,59 @@ const formatResourceLink = (name: string | undefined, uri: string): string => {
   return displayName ? `[@${displayName}](${uri})` : uri
 }
 
+// Visual cost is approximate. Inspect only the header, even for multi-MB attachments.
+const imageTokens = (source: string, mimeType: string): number => {
+  if (isPixelLimitedRasterMimeType(mimeType)) {
+    const start = source.indexOf(',') + 1
+    const header = Buffer.from(source.slice(start, start + 65_536), 'base64')
+    const size = readRasterImageDimensions(header, mimeType)
+    if (size?.width && size.height) return Math.ceil(size.width / 32) * Math.ceil(size.height / 32)
+  }
+  return 2400
+}
+
+const messageCost = (message: AgentMessage, serialized: string): Cost => {
+  let imageBytes = 0
+  let imageCost = 0
+  for (const block of message.content) {
+    if (
+      block.type !== 'image' ||
+      typeof block.source !== 'string' ||
+      !block.source.startsWith('data:')
+    )
+      continue
+    // Base64 is ASCII and is not escaped by JSON.stringify.
+    imageBytes += block.source.length
+    imageCost += imageTokens(block.source, block.mimeType)
+  }
+  return {
+    textBytes: Buffer.byteLength(serialized) - imageBytes,
+    imageBytes,
+    imageTokens: imageCost
+  }
+}
+
 const snapshot = (request: Pick<ModelRequest, 'instructions' | 'tools' | 'messages'>): Snapshot => {
   const texts = request.messages.map((message) => JSON.stringify(message))
   return {
     fixed: hash(JSON.stringify([request.instructions, request.tools])),
     hashes: texts.map(hash),
-    bytes: texts.map((text) => Buffer.byteLength(text, 'utf8'))
+    costs: texts.map((text, index) => messageCost(request.messages[index], text))
   }
 }
+
+const sumCosts = (costs: Cost[], textBytes = 0): Cost =>
+  costs.reduce(
+    (sum, cost) => ({
+      textBytes: sum.textBytes + cost.textBytes,
+      imageBytes: sum.imageBytes + cost.imageBytes,
+      imageTokens: sum.imageTokens + cost.imageTokens
+    }),
+    { textBytes, imageBytes: 0, imageTokens: 0 }
+  )
+
+const price = (cost: Cost, ratio: number): number =>
+  Math.ceil(cost.textBytes / ratio) + cost.imageTokens
 
 const fixedBytes = (request: Pick<ModelRequest, 'instructions' | 'tools'>): number =>
   Buffer.byteLength(JSON.stringify([request.instructions, request.tools]), 'utf8')
@@ -113,6 +164,8 @@ const fixedBytes = (request: Pick<ModelRequest, 'instructions' | 'tools'>): numb
 export type ContextMeter = {
   /** Estimated input tokens for a complete request. */
   measure(request: ModelRequest): number
+  /** History compaction must fit both the input tokens and the serialized request. */
+  measureForCompaction(request: ModelRequest, inputBudget: number): number
   /** Estimated input tokens for messages with the last admitted instructions and tools. */
   measureMessages(messages: AgentMessage[]): number | undefined
   /** Records a main request immediately before dispatch. */
@@ -121,69 +174,90 @@ export type ContextMeter = {
   summarizing(request: ModelRequest): void
   /** Applies the provider's report for an admitted request. */
   reported(requestId: string, usage: ModelUsage): void
-  /** The provider rejected the last dispatched request as too large for its context window. */
-  overflowed(contextWindow: number): void
+  /** The last request exceeded the provider context window or the serialized byte limit. */
+  overflowed(contextWindow: number, source?: 'provider-context' | 'request-bytes'): void
   /** Estimated tokens for one message, using the current ratio. */
   messageTokens(message: AgentMessage): number
 }
 
-export function createContextMeter(): ContextMeter {
+export function createContextMeter(parameterBytes = 0): ContextMeter {
   let ratio = DEFAULT_BYTES_PER_TOKEN
   let anchor: Anchor | undefined
   let last: ModelRequest | undefined
-  const pending = new Map<string, { snapshot: Snapshot; bytes: number }>()
-  const total = (request: ModelRequest, current: Snapshot): number =>
-    fixedBytes(request) + current.bytes.reduce((sum, bytes) => sum + bytes, 0)
-  const measure = (request: ModelRequest): number => {
+  const pending = new Map<string, { snapshot: Snapshot; cost: Cost }>()
+  const total = (request: ModelRequest, current: Snapshot): Cost =>
+    sumCosts(current.costs, fixedBytes(request))
+  const measure = (
+    request: ModelRequest,
+    prefix: Anchor | undefined,
+    inputBudget?: number
+  ): number => {
     const current = snapshot(request)
-    const prefix =
-      anchor &&
-      anchor.fixed === current.fixed &&
-      anchor.hashes.length <= current.hashes.length &&
-      anchor.hashes.every((value, index) => current.hashes[index] === value)
-    if (prefix) {
-      const appended = current.bytes
-        .slice(anchor!.hashes.length)
-        .reduce((sum, bytes) => sum + bytes, 0)
-      return anchor!.tokens + Math.ceil(appended / (ratio * DELTA_SAFETY))
-    }
-    return Math.ceil(total(request, current) / ratio) + ENVELOPE_TOKENS
+    const cost = total(request, current)
+    const tokens =
+      prefix &&
+      prefix.fixed === current.fixed &&
+      prefix.hashes.length <= current.hashes.length &&
+      prefix.hashes.every((value, index) => current.hashes[index] === value)
+        ? prefix.tokens +
+          price(sumCosts(current.costs.slice(prefix.hashes.length)), ratio * DELTA_SAFETY)
+        : price(cost, ratio) + ENVELOPE_TOKENS
+    if (inputBudget === undefined) return tokens
+
+    // Express the independent byte limit on the compactor's scale so it can choose a recent tail
+    // even when the images use few model tokens.
+    const bytes = cost.textBytes + cost.imageBytes + parameterBytes
+    return Math.max(tokens, Math.ceil((bytes / MODEL_REQUEST_BYTE_BUDGET) * inputBudget))
   }
   return {
-    measure,
-    measureMessages: (messages) => (last ? measure({ ...last, messages }) : undefined),
+    measure: (request) => measure(request, anchor),
+    measureForCompaction: (request, inputBudget) => measure(request, anchor, inputBudget),
+    // Force compaction on the rejected projection without letting the synthetic cost change it.
+    measureMessages: (messages) =>
+      last ? measure({ ...last, messages }, anchor?.rejected ? undefined : anchor) : undefined,
     admitted(request) {
       const current = snapshot(request)
       last = request
-      pending.set(request.requestId, { snapshot: current, bytes: total(request, current) })
+      pending.set(request.requestId, { snapshot: current, cost: total(request, current) })
     },
     summarizing(request) {
       const current = snapshot(request)
-      pending.set(request.requestId, { snapshot: current, bytes: total(request, current) })
+      pending.set(request.requestId, { snapshot: current, cost: total(request, current) })
     },
     reported(requestId, usage) {
       const entry = pending.get(requestId)
       pending.clear()
       if (!entry || !Number.isSafeInteger(usage.inputTokens) || usage.inputTokens < 1) return
-      const observed = entry.bytes / usage.inputTokens
-      if (observed < MIN_BYTES_PER_TOKEN || observed > MAX_BYTES_PER_TOKEN) return
+      const observed = entry.cost.textBytes / usage.inputTokens
+      if (observed > MAX_BYTES_PER_TOKEN) return
+      // Mixed usage cannot isolate the text ratio, but still prices the exact prefix.
+      if (entry.cost.imageTokens) {
+        anchor = { ...entry.snapshot, tokens: usage.inputTokens }
+        return
+      }
+      if (observed < MIN_BYTES_PER_TOKEN) return
       ratio = observed
       anchor = { ...entry.snapshot, tokens: usage.inputTokens }
     },
-    overflowed(contextWindow) {
+    overflowed(contextWindow, source = 'provider-context') {
       const rejected = [...pending.values()].at(-1)
       pending.clear()
       anchor = undefined
+      if (rejected && (rejected.cost.imageTokens || source === 'request-bytes')) {
+        // Force compaction of this prefix without changing the price of unrelated text.
+        anchor = { ...rejected.snapshot, tokens: contextWindow + 1, rejected: true }
+        return
+      }
       // The rejected request needed more than contextWindow tokens. Price it just above the window:
       // the retry must compact, and compacting it by the 10% safety margin can fit again.
       if (rejected)
         ratio = Math.max(
           MIN_BYTES_PER_TOKEN,
-          Math.min(ratio, rejected.bytes / (contextWindow + 1 - ENVELOPE_TOKENS))
+          Math.min(ratio, rejected.cost.textBytes / (contextWindow + 1 - ENVELOPE_TOKENS))
         )
     },
     messageTokens(message) {
-      return Math.ceil(Buffer.byteLength(JSON.stringify(message), 'utf8') / ratio)
+      return price(messageCost(message, JSON.stringify(message)), ratio)
     }
   }
 }
@@ -265,7 +339,7 @@ type Entry = {
   session: AgentSession
   teamUsageRecordRefs?: Map<string, string>
   tracing?: HarnessSessionTracing
-  /** True once per provider context-overflow rejection observed since the last call. */
+  /** True once per request rejected by a context or byte limit since the last call. */
   takeOverflow(): boolean
   takeOutputTruncation(): boolean
   close(): Promise<void>
@@ -357,6 +431,8 @@ const externalProviderFailures = new Set([
 ])
 
 function summaryFailure(error: unknown, request: ModelRequest, summaryOverflow: boolean): unknown {
+  if (error instanceof ModelRequestByteLimitError)
+    return new CompactionSummaryError(error.message, 'input-budget', request)
   if (!isModelAdapterError(error) || error.code === 'network') return error
   const { reason, phase } = error.diagnostics ?? {}
   if (reason && externalProviderFailures.has(reason)) return error
@@ -536,7 +612,7 @@ export function createHarnessAcpAgent(
       const pendingWebTools = new Map<string, string>()
       const announced = new Set<string>(),
         completed = new Set<string>()
-      const meter = createContextMeter()
+      const meter = createContextMeter(Buffer.byteLength(JSON.stringify(config.parameters)))
       // Reserve room for generation independently of the limit sent to the provider.
       const answerLimit =
         config.maxOutputTokens ?? (config.protocol === 'messages' ? 16_384 : undefined)
@@ -739,26 +815,36 @@ export function createHarnessAcpAgent(
             return response
           },
           inputCapabilities: target.inputCapabilities,
+          maxRequestBytes: MAX_MODEL_REQUEST_BYTES,
           ...(target.promptCachePlacement && { promptCachePlacement: target.promptCachePlacement }),
           parameters: parameters as Record<string, Json>
         })
         const tracedModel = sessionTracing?.wrapModel(model) ?? model
         return {
           ...model,
-          stream(request, signal) {
+          async *stream(request, signal) {
             if (teamRequestIds) {
               // The protocol adapters pass this per-call signal to fetch. A turn may reuse its
               // original signal for several calls, so key the response against a fresh signal.
               signal = AbortSignal.any([signal])
               teamRequestIds.set(signal, request.requestId)
             }
-            if (summarizing || request.useProviderOutputDefault)
-              return tracedModel.stream(request, signal)
-            const available = target.contextWindow - meter.measure(request)
-            return tracedModel.stream(
-              { ...request, maxOutputTokens: Math.min(request.maxOutputTokens, available) },
-              signal
-            )
+            if (!summarizing && !request.useProviderOutputDefault) {
+              const available = target.contextWindow - meter.measure(request)
+              request = {
+                ...request,
+                maxOutputTokens: Math.min(request.maxOutputTokens, available)
+              }
+            }
+            try {
+              yield* tracedModel.stream(request, signal)
+            } catch (error) {
+              if (!summarizing && error instanceof ModelRequestByteLimitError) {
+                overflow = true
+                meter.overflowed(target.contextWindow, 'request-bytes')
+              }
+              throw error
+            }
           }
         }
       }
@@ -832,7 +918,7 @@ export function createHarnessAcpAgent(
           availableOutputTokens: (request) => target.contextWindow - meter.measure(request),
           model: compactionModel,
           retryMaxOutputTokens: summaryCeiling,
-          measure: meter.measure,
+          measure: (request) => meter.measureForCompaction(request, inputBudget),
           admit: (request) => {
             if (meter.measure(request) + request.maxOutputTokens > target.contextWindow)
               throw new CompactionSummaryError(
@@ -1087,8 +1173,8 @@ export function createHarnessAcpAgent(
               if (pending.status === 'unknown') await entry.session.defer(pending.invocationId)
             entry.takeOverflow()
             entry.takeOutputTruncation()
-            // A provider context overflow already lowered the meter's estimate. Continue the same turn
-            // once so the next request compacts first; the rejected request executed no tool.
+            // Continue once after a context or byte overflow so the next request compacts first.
+            // The rejected request executed no tool.
             const status = await entry.session
               .prompt(blocks)
               .catch(async (error: unknown) => {
@@ -1096,7 +1182,16 @@ export function createHarnessAcpAgent(
                 entry.steeringTurn = undefined
                 const checkpoint = await entry.session.inspect()
                 if (checkpoint.pending.length) throw error
-                return entry.session.continue()
+                const resumed = await entry.session.continue()
+                if (resumed === 'budget') {
+                  const { requests } = await entry.session.inspect({
+                    requestsFrom: checkpoint.requestCount
+                  })
+                  // If only compaction was attempted, no new main request could fit.
+                  if (!entry.cancelled && requests.every(({ purpose }) => purpose === 'compaction'))
+                    throw error
+                }
+                return resumed
               })
               .catch(async (error: unknown) => {
                 await entry.flush()

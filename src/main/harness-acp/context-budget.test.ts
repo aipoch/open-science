@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import type { AgentMessage, ModelRequest } from '@aipoch/agent-harness'
+import type { AgentMessage, ContentBlock, ModelRequest } from '@aipoch/agent-harness'
 
 import { createContextMeter, createToolResultClearing } from './agent'
 
@@ -30,7 +30,47 @@ const exchange = (index: number, size: number): AgentMessage[] => [
   }
 ]
 
+const png = (width: number, height: number, bytes = 33): ContentBlock => {
+  const data = Buffer.alloc(bytes)
+  data.write('89504e470d0a1a0a0000000d49484452', 'hex')
+  data.writeUInt32BE(width, 16)
+  data.writeUInt32BE(height, 20)
+  return {
+    type: 'image',
+    mimeType: 'image/png',
+    source: 'data:image/png;base64,' + data.toString('base64')
+  }
+}
+
 describe('context meter', () => {
+  it('admits eight inline images under the 650K first-turn budget regardless of encoded size', () => {
+    const meter = createContextMeter()
+    const prompt = user('u1', 'compare all images')
+    prompt.content.push(...Array(8).fill(png(1024, 1024, 460_800)))
+    const first = request('r1', [prompt])
+    expect(meter.measure(first)).toBeLessThan(650_000)
+    const small = { ...prompt, content: [prompt.content[0], ...Array(8).fill(png(1024, 1024))] }
+    expect(meter.measure(first)).toBe(meter.measure(request('r2', [small])))
+    expect(meter.messageTokens(prompt)).toBe(meter.messageTokens(small))
+  })
+
+  it('reuses mixed usage only for an identical prefix and keeps text pricing independent', () => {
+    const meter = createContextMeter()
+    const first = request('r1', [{ ...user('u', ''), content: [png(512, 512)] }])
+    const text = request('text', [user('t', 'hello')])
+    const before = meter.measure(text)
+    meter.admitted(first)
+    meter.reported('r1', { inputTokens: 20_000, outputTokens: 10 })
+    expect(meter.measure(first)).toBe(20_000)
+    expect(meter.measure(text)).toBe(before)
+    const edited = { ...first.messages[0], content: [png(512, 512, 34)] }
+    expect(meter.measure(request('edited', [edited]))).toBeLessThan(11_000)
+    const appended = (image: ContentBlock): number =>
+      meter.measure(request('next', [...first.messages, { ...user('v', ''), content: [image] }]))
+    expect(appended(png(1025, 1024)) - appended(png(512, 512))).toBe(800)
+    expect(appended(png(0, 0)) - appended(png(512, 512))).toBe(2144)
+  })
+
   it('reuses the reported prefix and estimates only appended messages conservatively', () => {
     const meter = createContextMeter()
     const first = request('r1', [user('u1', 'hello')])
@@ -59,6 +99,17 @@ describe('context meter', () => {
     meter.overflowed(16_000)
     expect(meter.measure(rejected)).toBeGreaterThan(16_000)
     expect(meter.measure(request('r2', [user('u1', 'short')]))).toBeLessThan(16_000 * 0.9)
+  })
+
+  it('remembers a mixed overflow without inflating unrelated text', () => {
+    const meter = createContextMeter()
+    const text = request('text', [user('t', 'hello')])
+    const before = meter.measure(text)
+    const rejected = request('r1', [{ ...user('u', ''), content: [png(512, 512)] }])
+    meter.admitted(rejected)
+    meter.overflowed(100_000)
+    expect(meter.measure(rejected)).toBeGreaterThan(100_000)
+    expect(meter.measure(text)).toBe(before)
   })
 
   it('prices a rejected compaction summary after the main request was reported', () => {
