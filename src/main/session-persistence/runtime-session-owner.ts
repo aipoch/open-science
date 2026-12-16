@@ -1087,6 +1087,20 @@ export class RuntimeSessionOwner {
     return this.flush(sessionId, promptMessageId)
   }
 
+  ownsSteeringExecution(sessionId: string, promptMessageId: string, executionId: string): boolean {
+    const turn = this.turns.get(turnKey(sessionId, promptMessageId))
+    if (turn?.scope.executionId !== executionId || this.now() < turn.runStartedAt) return false
+    for (const other of this.turns.values()) {
+      if (
+        other !== turn &&
+        other.scope.sessionId === sessionId &&
+        other.runStartedAt >= turn.runStartedAt
+      )
+        return false
+    }
+    return true
+  }
+
   accept(event: AcpRuntimeEvent): void {
     if (!event.sessionId || !event.promptMessageId || event.publicationOwner === 'main') return
     // Thought chunks are private reasoning and are intentionally excluded from the durable

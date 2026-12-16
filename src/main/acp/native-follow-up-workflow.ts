@@ -31,6 +31,7 @@ import {
   type UploadedAttachment
 } from '../../shared/uploads'
 import type { AcpOpenCodeUsageApi } from './backend-generation-owner'
+import type { RuntimeSessionOwner } from '../session-persistence/runtime-session-owner'
 import type { AcpConnectionCapabilities } from './connection-resource-owner'
 import type { ImageInputCompatibilityPort } from './image-input-compatibility-port'
 import {
@@ -151,6 +152,7 @@ type NativeFollowUpWorkflowOptions = Readonly<{
   hasPendingSideChatInteraction?: (appSessionId: string) => boolean
   livePrompt?: (appSessionId: string) => NativeFollowUpLivePrompt | undefined
   sessionCwd: (appSessionId: string) => string | undefined
+  runtimeSessions?: Pick<RuntimeSessionOwner, 'ownsSteeringExecution'>
   publishUserMessage: (input: NativeFollowUpUserMessage) => void
   prepareFollowUp?: (
     request: AcpSteerFollowUpRequest,
@@ -832,6 +834,22 @@ class AcpNativeFollowUpWorkflow {
     )
     const parts = request.parts ?? []
     if (publishUserMessage && !builtInTurn) {
+      const current = this.options.livePrompt?.(request.sessionId)
+      if (
+        (current && current.turnToken !== steeringOrigin.executionId) ||
+        this.options.runtimeSessions?.ownsSteeringExecution(
+          request.sessionId,
+          steeringOrigin.promptMessageId,
+          steeringOrigin.executionId
+        ) === false
+      ) {
+        closePreparedNow()
+        log.info('native follow-up execution superseded', {
+          sessionId: request.sessionId,
+          messageId
+        })
+        return { injected: false, reason: 'delivery-unconfirmed', source: 'transport' }
+      }
       this.options.publishUserMessage({
         sessionId: request.sessionId,
         messageId,

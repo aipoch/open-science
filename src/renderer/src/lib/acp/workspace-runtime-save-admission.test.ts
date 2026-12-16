@@ -6,6 +6,7 @@ import {
 } from '../../../../main/acp/native-follow-up-workflow'
 import { CODEBUDDY_STEER_METHOD } from '../../../../main/acp/native-follow-up'
 import { HARNESS_STEERING_RECEIPT } from '../../../../main/harness-acp/config'
+import { SessionPersistenceOperationScheduler } from '../../../../main/session-persistence/operation-scheduler'
 import { RuntimeSessionOwner } from '../../../../main/session-persistence/runtime-session-owner'
 import { SessionPersistenceStateOwner } from '../../../../main/session-persistence/state-owner'
 import type { AcpRuntimeEvent, AcpStateSnapshot } from '../../../../shared/acp'
@@ -38,7 +39,9 @@ import { applyWorkspaceRuntimeEvent } from './workspace-events'
 // Join the public renderer send/intent boundary to Main's actual save and runtime writers.
 // Only storage I/O, provider dispatch, and the existing runtime flush scheduler are controlled.
 // eslint-disable-next-line @typescript-eslint/explicit-function-return-type
-const harness = async (agentFrameworkId: AgentFrameworkId = 'codex') => {
+const harness = async (agentFrameworkId: AgentFrameworkId = 'codex', scheduled = false) => {
+  const scheduler = new SessionPersistenceOperationScheduler()
+  const beforeWrite = vi.fn(async () => {})
   const appended = useSessionStore.getState().appendUserMessage({
     sessionId: 'session-1',
     projectId: 'project-1',
@@ -57,6 +60,7 @@ const harness = async (agentFrameworkId: AgentFrameworkId = 'codex') => {
         session: structuredClone(durable)
       }),
       saveSession: async (candidate, expected) => {
+        await beforeWrite()
         expect(expected ?? candidate.revision).toBe(durable.revision)
         durable = structuredClone({ ...candidate, revision: (durable.revision ?? 0) + 1 })
         return structuredClone(durable)
@@ -86,18 +90,26 @@ const harness = async (agentFrameworkId: AgentFrameworkId = 'codex') => {
   })
   const transcript = new RuntimeSessionOwner({
     loadSession: async () => structuredClone(durable),
-    mutateSession: (scope, mutate) => persistence.mutateRuntimeSession(scope, mutate),
+    mutateSession: (scope, mutate, options) =>
+      scheduler.runSession(scope.projectId, scope.sessionId, () =>
+        persistence.mutateRuntimeSession(scope, mutate, options)
+      ),
     finalizeArtifacts: vi.fn(async () => []),
-    scheduleFlush: () => () => {}
+    onTerminalCommitExhausted: (_scope, event, retry, wait) =>
+      persistence.recordRuntimeTerminalFailure(event, retry, wait),
+    ...(scheduled ? {} : { scheduleFlush: () => () => {} })
   })
   const ordered = createOrderedSessionPersistence({
-    saveSession: (session, options) => persistence.saveSession(session, options),
+    saveSession: (session, options) =>
+      scheduler.runSession(session.projectId, session.id, () =>
+        persistence.saveSession(session, options)
+      ),
     saveManifest: vi.fn(async () => {})
   })
   const graph = durable.conversationGraph!
   const frame = graph.frames.find(({ id }) => id === graph.activeFrameId)!
   const prompt = graph.messages.find(({ id }) => id === appended.messageId)!
-  await transcript.begin({
+  const scope = {
     projectId: durable.projectId,
     sessionId: durable.id,
     promptMessageId: appended.messageId,
@@ -105,7 +117,8 @@ const harness = async (agentFrameworkId: AgentFrameworkId = 'codex') => {
     messageBranchId: frame.activeBranchId,
     runtimeSegmentId: prompt.runtimeSegmentId!,
     executionId: 'first-execution'
-  })
+  }
+  await transcript.begin(scope)
   useSessionStore.getState().hydrateSessions([durable])
   const state: AcpStateSnapshot = {
     status: 'connected',
@@ -148,6 +161,9 @@ const harness = async (agentFrameworkId: AgentFrameworkId = 'codex') => {
   }
   return {
     transcript,
+    scope,
+    beforeWrite,
+    persistence,
     promptMessageId: appended.messageId,
     runtime,
     saveErrors,
@@ -184,6 +200,7 @@ describe('workspace send while the previous Main terminal projection is queued',
     useSessionStore.setState(createInitialSessionState())
   })
   afterEach(() => {
+    vi.useRealTimers()
     vi.restoreAllMocks()
     vi.unstubAllGlobals()
   })
@@ -199,9 +216,9 @@ describe('workspace send while the previous Main terminal projection is queued',
     ['opencode', 'acp-steering', ''],
     ['open-science-agent', 'acp-steering', '']
   ] as const)(
-    'persists %s %s%s follow-up through cancellation, next send and reload',
+    'persists %s %s%s follow-up through delayed terminal commit, next send and reload',
     async (frameworkId, transport, version) => {
-      const test = await harness(frameworkId)
+      const test = await harness(frameworkId, true)
       const sessionId = test.durable().id
       const providerSessionId = 'provider-1'
       const text = 'Change request'
@@ -265,6 +282,7 @@ describe('workspace send while the previous Main terminal projection is queued',
         }),
         sessionCwd: () => '/workspace',
         fetchImpl,
+        runtimeSessions: test.transcript,
         publishUserMessage: (message) => {
           const event: AcpRuntimeEvent = {
             ...nativeFollowUpMessageEvent(message),
@@ -276,6 +294,7 @@ describe('workspace send while the previous Main terminal projection is queued',
           projections.push(applyWorkspaceRuntimeEvent(event))
         }
       })
+      vi.useFakeTimers()
       const result = await workflow.steerFollowUp({ sessionId, text })
       expect(result).toMatchObject({ injected: true, transport })
       if (!result.injected) throw new Error(result.reason)
@@ -283,9 +302,24 @@ describe('workspace send while the previous Main terminal projection is queued',
       expect(projections).toHaveLength(1)
       expect(request.mock.calls.length + fetchImpl.mock.calls.length).toBe(1)
       expect(useSessionStore.getState().sessions[0].messages.at(-1)?.id).toBe(result.messageId)
-      await test.terminal('stop', 'cancelled')
-      await test.commitTerminal()
-      await test.send()
+      const writing = Promise.withResolvers<void>()
+      const release = Promise.withResolvers<void>()
+      test.beforeWrite.mockImplementationOnce(() => {
+        writing.resolve()
+        return release.promise
+      })
+      await test.terminal('stop', frameworkId === 'pi' ? 'end_turn' : 'cancelled')
+      await vi.advanceTimersToNextTimerAsync()
+      await writing.promise
+      const sending = test.send()
+      try {
+        await vi.advanceTimersByTimeAsync(0)
+        expect(test.durable().messages).toHaveLength(1)
+        expect(test.runtime.sendPrompt).not.toHaveBeenCalled()
+      } finally {
+        release.resolve()
+        await sending
+      }
       expect(test.saveErrors).toEqual([])
       expect(test.runtime.sendPrompt).toHaveBeenCalledOnce()
       const loaded = decodeSessionFile(
@@ -302,6 +336,145 @@ describe('workspace send while the previous Main terminal projection is queued',
         { id: result.messageId, parentMessageId: test.promptMessageId },
         { id: loaded.session.messages[2].id, parentMessageId: result.messageId }
       ])
+    }
+  )
+
+  it.each(['stop', 'resume', 'new prompt', 'failed save'] as const)(
+    'reconciles a late injection after %s with the original execution',
+    async (transition) => {
+      const test = await harness()
+      const { scope, transcript } = test
+      const sent = Promise.withResolvers<void>()
+      const receipt = Promise.withResolvers<{ outcome: string }>()
+      const request = vi.fn(() => {
+        sent.resolve()
+        return receipt.promise
+      })
+      let live: typeof scope | undefined = scope
+      const projections: Promise<unknown>[] = []
+      const workflow = new AcpNativeFollowUpWorkflow({
+        connection: () => ({ agent: { request } }) as never,
+        capabilities: () => ({ close: true, delete: true, resume: true, steering: true }),
+        frameworkId: () => 'codex',
+        openCodeUsageApi: () => undefined,
+        activeProviderSessionId: () => 'provider-1',
+        hasLivePrompt: () => !!live,
+        hasPendingPermission: () => false,
+        livePrompt: () =>
+          live && {
+            turnToken: live.executionId,
+            promptMessageId: live.promptMessageId,
+            signal: new AbortController().signal
+          },
+        sessionCwd: () => '/workspace',
+        runtimeSessions: transcript,
+        publishUserMessage: (message) => {
+          const event: AcpRuntimeEvent = {
+            ...nativeFollowUpMessageEvent(message),
+            id: 'late-receipt',
+            timestamp: Date.now(),
+            level: 'info'
+          }
+          transcript.accept(event)
+          projections.push(applyWorkspaceRuntimeEvent(event))
+        }
+      })
+      const followUp = workflow.steerFollowUp({ sessionId: scope.sessionId, text: 'Late B' })
+      await sent.promise
+      if (transition === 'failed save') {
+        receipt.resolve({ outcome: 'injected' })
+        expect((await followUp).injected).toBe(true)
+        await Promise.all(projections)
+        vi.useFakeTimers()
+        test.beforeWrite.mockRejectedValue(new Error('disk unavailable'))
+        await transcript.commitTerminal(
+          {
+            id: 'failed-terminal',
+            kind: 'stop',
+            level: 'info',
+            timestamp: Date.now(),
+            sessionId: scope.sessionId,
+            promptMessageId: scope.promptMessageId,
+            text: 'cancelled'
+          },
+          vi.fn()
+        )
+        transcript.retryTerminalCommits(scope.sessionId)
+        await vi.advanceTimersByTimeAsync(0)
+        expect(test.persistence.listRuntimeTerminalFailures()).toMatchObject([
+          { terminalCommitFailure: 'storage', terminalCommitError: 'disk unavailable' }
+        ])
+        const draft = {
+          draftKey: scope.sessionId,
+          version: 1,
+          doc: { nodes: [{ type: 'text' as const, text: 'Next question' }] },
+          annotations: [],
+          attachments: []
+        }
+        const persisted = vi.fn()
+        const sending = sendWorkspaceMessage(
+          test.runtime as never,
+          {
+            sessionId: scope.sessionId,
+            projectId: scope.projectId,
+            text: 'Next question',
+            composerSnapshot: draft,
+            onMessagePersisted: persisted
+          },
+          { flushPersistence: test.flush }
+        )
+        await vi.advanceTimersByTimeAsync(0)
+        expect(readWorkspaceSendPreview(scope.projectId, scope.sessionId)?.snapshot).toBe(draft)
+        await vi.advanceTimersByTimeAsync(15_001)
+        await expect(sending).resolves.toBeUndefined()
+        expect(persisted).not.toHaveBeenCalled()
+        expect(test.runtime.sendPrompt).not.toHaveBeenCalled()
+        expect(useSessionStore.getState().sessions[0].messages.at(-1)?.content).toBe('Late B')
+        test.beforeWrite.mockResolvedValue(undefined)
+        await test.persistence.retryRuntimeTerminalCommit(scope)
+        await test.send()
+        expect(request).toHaveBeenCalledOnce()
+        expect(test.runtime.sendPrompt).toHaveBeenCalledOnce()
+        expect(test.durable().messages.map(({ content }) => content)).toEqual([
+          'First question',
+          'Late B',
+          'Next question'
+        ])
+        return
+      }
+      await test.terminal('stop', 'cancelled')
+      await test.commitTerminal()
+      live = undefined
+      if (transition !== 'stop') {
+        if (transition === 'new prompt') await test.send()
+        const durable = test.durable()
+        const prompt = durable.conversationGraph!.messages.at(-1)!
+        durable.status = 'running'
+        durable.activeRun = { promptMessageId: prompt.id, startedAt: Date.now() + 1 }
+        live = {
+          ...scope,
+          executionId: 'next-execution',
+          promptMessageId: prompt.id,
+          runtimeSegmentId: prompt.runtimeSegmentId!
+        }
+        await transcript.begin(live)
+      }
+      receipt.resolve({ outcome: 'injected' })
+      const result = await followUp
+      await Promise.all(projections)
+      await test.commitTerminal()
+      expect(request).toHaveBeenCalledOnce()
+      if (transition === 'stop') {
+        expect(result.injected).toBe(true)
+        expect(test.durable().messages).toMatchObject([
+          { id: scope.promptMessageId },
+          { content: 'Late B', responseToMessageId: scope.promptMessageId }
+        ])
+      } else {
+        expect(result).toMatchObject({ injected: false, reason: 'delivery-unconfirmed' })
+        expect(projections).toHaveLength(0)
+        expect(test.durable().messages.map(({ content }) => content)).not.toContain('Late B')
+      }
     }
   )
 

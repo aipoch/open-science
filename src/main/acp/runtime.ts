@@ -535,6 +535,7 @@ class AcpRuntime {
     this.promptTurnWorkflow = prompt.promptTurnWorkflow
     this.promptContent = base.promptContentOwner
     this.nativeFollowUp = new AcpNativeFollowUpWorkflow({
+      runtimeSessions: options.runtimeSessions,
       connection: () => this.connection,
       capabilities: () => this.connectionResources.capabilities,
       frameworkId: () => this.framework.id,

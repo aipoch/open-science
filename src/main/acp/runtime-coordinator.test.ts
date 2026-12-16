@@ -5904,6 +5904,25 @@ describe('AcpRuntimeCoordinator', () => {
     expect(createdRuntime.steerFollowUp).not.toHaveBeenCalled()
   })
 
+  it('does not steer a Session acquired only during guarded admission', async () => {
+    let createdRuntime!: ReturnType<typeof createFakeRuntime>
+    const coordinator = new AcpRuntimeCoordinator((callbacks) => {
+      createdRuntime = createFakeRuntime({
+        frameworkId: 'codebuddy',
+        sessionIds: ['session-1'],
+        callbacks
+      })
+      return createdRuntime.runtime
+    })
+    const admission = createDeferred<void>()
+    coordinator.setPromptAdmissionGuard(async () => admission.promise)
+    const followUp = coordinator.steerFollowUp({ sessionId: 'session-1', text: 'focus' })
+    await coordinator.createSession({ cwd: '/workspace' })
+    admission.resolve()
+    await expect(followUp).resolves.toEqual({ injected: false, reason: 'no-live-turn' })
+    expect(createdRuntime.steerFollowUp).not.toHaveBeenCalled()
+  })
+
   it('refuses built-in steering when the captured turn ends during guarded admission', async () => {
     let createdRuntime!: ReturnType<typeof createFakeRuntime>
     const coordinator = new AcpRuntimeCoordinator((callbacks) => {
