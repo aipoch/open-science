@@ -42,23 +42,25 @@ async function startFixtureExport(page: Page, projectId: string, sessionId: stri
 async function expectAlertSurface(
   page: Page,
   notice: Locator,
-  tone: 'warning' | 'failure'
+  level: 'warning' | 'error'
 ): Promise<void> {
+  await expect(notice).toHaveAttribute('data-alert-level', level)
   const root = page.locator('html')
   for (const colorScheme of ['dark', 'light'] as const) {
     await page.emulateMedia({ colorScheme })
     if (colorScheme === 'dark') await expect(root).toHaveClass(/\bdark\b/)
     else await expect(root).not.toHaveClass(/\bdark\b/)
-    const palette = tone === 'warning' ? 'amber' : 'rose'
-    const token = `--color-${palette}-${colorScheme === 'dark' ? '950' : '100'}`
-    const expectedColor = await root.evaluate((element, property) => {
-      const sample = document.createElement('span')
-      sample.style.backgroundColor = `var(${property})`
-      element.append(sample)
-      const color = getComputedStyle(sample).backgroundColor
-      sample.remove()
-      return color
-    }, token)
+    const expectedColor = await root.evaluate(
+      (element, hue) => {
+        const sample = document.createElement('span')
+        sample.style.backgroundColor = `oklch(var(--alert-fill-lightness) var(--alert-fill-chroma) ${hue})`
+        element.append(sample)
+        const color = getComputedStyle(sample).backgroundColor
+        sample.remove()
+        return color
+      },
+      level === 'warning' ? 78 : 15
+    )
     expect(expectedColor).not.toBe('rgba(0, 0, 0, 0)')
     await expect(notice).toHaveCSS('background-color', expectedColor)
   }
@@ -1962,7 +1964,7 @@ test('commits supplemental files and Markdown only after confirming the package 
     const uploadFailure = dialog
       .locator('[data-alert-level="error"]')
       .filter({ hasText: 'Check the selected files and try again.' })
-    await expectAlertSurface(page, uploadFailure, 'failure')
+    await expectAlertSurface(page, uploadFailure, 'error')
     await uploadFailure.scrollIntoViewIfNeeded()
     await expect(editor).toHaveValue('Supplemental methods')
     await dialog.screenshot({ path: testInfo.outputPath('note-editor-upload-failure.png') })
@@ -2359,7 +2361,7 @@ test('commits supplemental files and Markdown only after confirming the package 
   await expect(duplicateAlert).toContainText('Skipped files already attached')
   for (const name of ['measurements.csv', 'notes.txt', 'renamed.csv'])
     await expect(duplicateAlert).toContainText(name)
-  await expect(fileWarning).toHaveClass(/\bbg-status-warning-surface\b/)
+  await expectAlertSurface(page, fileWarning, 'warning')
   await expect(page.getByRole('dialog', { name: 'These files already exist' })).toHaveCount(0)
   await expect(fileName).toHaveCount(1)
   await expect(dialog.getByTitle('notes.txt', { exact: true })).toHaveCount(1)
