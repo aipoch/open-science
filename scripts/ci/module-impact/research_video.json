@@ -37,6 +37,7 @@
     "src/renderer/src/components/research-video-button.tsx",
     "src/renderer/src/components/research-video-menu.tsx",
     "src/renderer/src/components/research-video-progress.tsx",
+    "src/renderer/src/hooks/useVoiceModelSnapshot.ts",
     "src/renderer/src/lib/film-language.ts",
     "src/shared/research-video-presentation.test.ts",
     "src/shared/research-video-presentation.ts",
@@ -44,6 +45,7 @@
   ],
   "interfacePaths": [
     "src/renderer/src/components/research-video-button.tsx",
+    "src/renderer/src/hooks/useVoiceModelSnapshot.ts",
     "src/renderer/src/lib/film-language.ts",
     "src/main/research-video/export-control.ts",
     "src/main/research-video/export-electron.ts",
