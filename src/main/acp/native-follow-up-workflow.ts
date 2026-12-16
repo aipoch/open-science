@@ -484,14 +484,6 @@ class AcpNativeFollowUpWorkflow {
     }
     // A failed or timed-out dispatch may still have reached the provider, and the message names the
     // prepared inputs/ paths. Keep the working copies; session deletion reclaims them.
-    const refuseAfterUncertainDispatch = (
-      reason: AcpSteerFollowUpRefuseReason
-    ): AcpSteerFollowUpResult => {
-      preparedTurnInputs = undefined
-      commitImageBudget?.()
-      closePreparedNow()
-      return refused(reason)
-    }
     const unconfirmed = (source: 'model' | 'transport'): AcpSteerFollowUpResult => {
       commitImageBudget?.()
       closePreparedNow()
@@ -501,6 +493,13 @@ class AcpNativeFollowUpWorkflow {
         source
       })
       return Object.freeze({ injected: false, reason: 'delivery-unconfirmed', source })
+    }
+    const rpcFailure = (error: unknown): AcpSteerFollowUpResult => {
+      if (error instanceof RequestError) {
+        if (error.code === -32601) return refusePrepared('not-advertised')
+        if (error.code === -32602) return refusePrepared('dispatch-failed')
+      }
+      return unconfirmed('transport')
     }
     try {
       if (this.options.prepareFollowUp) {
@@ -721,15 +720,11 @@ class AcpNativeFollowUpWorkflow {
           }),
           this.rejectWhenAborted(transportSignal)
         ])
-      } catch {
-        log.info('native follow-up refused', {
-          sessionId: request.sessionId,
-          reason: 'dispatch-failed',
-          transport: route.transport
-        })
-        return refuseAfterUncertainDispatch('dispatch-failed')
+      } catch (error) {
+        return rpcFailure(error)
       }
       const outcome = parseSteerOutcome(result)
+      if (outcome.kind === 'rejected') return unconfirmed('transport')
       if (outcome.kind === 'started-new-turn' && publishUserMessage) {
         log.info('native follow-up consumed by detached turn', { sessionId: request.sessionId })
         return unconfirmed('transport')
@@ -741,9 +736,7 @@ class AcpNativeFollowUpWorkflow {
           reason: dispatched.reason,
           transport: route.transport
         })
-        return outcome.kind === 'prompt-required'
-          ? refusePrepared(dispatched.reason)
-          : refuseAfterUncertainDispatch(dispatched.reason)
+        return refusePrepared(dispatched.reason)
       }
     } else if (route.transport === 'codebuddy-acp-steer') {
       try {
@@ -755,7 +748,9 @@ class AcpNativeFollowUpWorkflow {
           ),
           this.rejectWhenAborted(transportSignal)
         ])
-        if (!parseCodeBuddySteer(result)) {
+        const steered = parseCodeBuddySteer(result)
+        if (steered === undefined) return unconfirmed('transport')
+        if (!steered) {
           log.info('native follow-up refused', {
             sessionId: request.sessionId,
             reason: 'prompt-required',
@@ -763,13 +758,8 @@ class AcpNativeFollowUpWorkflow {
           })
           return refusePrepared('prompt-required')
         }
-      } catch {
-        log.info('native follow-up refused', {
-          sessionId: request.sessionId,
-          reason: 'dispatch-failed',
-          transport: route.transport
-        })
-        return refuseAfterUncertainDispatch('dispatch-failed')
+      } catch (error) {
+        return rpcFailure(error)
       }
     } else {
       if (!openCodeUsageApi) {
@@ -801,15 +791,14 @@ class AcpNativeFollowUpWorkflow {
         }
       )
       if (!accepted) {
+        if (sent) return unconfirmed('transport')
         log.info('native follow-up refused', {
           sessionId: request.sessionId,
           reason: 'dispatch-failed',
           transport: route.transport,
           providerSessionId
         })
-        return sent
-          ? refuseAfterUncertainDispatch('dispatch-failed')
-          : refusePrepared('dispatch-failed')
+        return refusePrepared('dispatch-failed')
       }
     }
 
