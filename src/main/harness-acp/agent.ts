@@ -1184,6 +1184,7 @@ export function createHarnessAcpAgent(
               if (pending.status === 'unknown') await entry.session.defer(pending.invocationId)
             entry.takeOverflow()
             entry.takeOutputTruncation()
+            let requestByteLimitExceeded = false
             // Continue once after a context or byte overflow so the next request compacts first.
             // The rejected request executed no tool.
             const status = await entry.session
@@ -1205,6 +1206,10 @@ export function createHarnessAcpAgent(
                 return resumed
               })
               .catch(async (error: unknown) => {
+                if (error instanceof ModelRequestByteLimitError) {
+                  requestByteLimitExceeded = true
+                  return 'budget' as const
+                }
                 await entry.flush()
                 if (!entry.cancelled) assertKnown(await entry.session.inspect())
                 if (error instanceof CompactionSummaryError)
@@ -1257,7 +1262,7 @@ export function createHarnessAcpAgent(
                 ? 'end_turn'
                 : status === 'cancelled'
                   ? 'cancelled'
-                  : entry.takeOutputTruncation()
+                  : !requestByteLimitExceeded && entry.takeOutputTruncation()
                     ? 'max_tokens'
                     : 'max_turn_requests'
             traceOutcome = stopReason
@@ -1275,11 +1280,13 @@ export function createHarnessAcpAgent(
                     ...(teamUsageRecordRef ? { teamUsageRecordRef } : {})
                   }
                 }),
-                // A budget stop with no request receipt means the input was too large to dispatch.
-                // Send only the session's route and token limits to the host logger.
+                // Unlike preflight stops, a local byte rejection creates a failed request receipt.
+                // Keep it for accounting and use the same local budget diagnostics for both.
                 ...(!entry.cancelled &&
                   status === 'budget' &&
-                  requests.length === 0 && { [HARNESS_CONTEXT_BUDGET]: entry.contextBudget })
+                  (requestByteLimitExceeded || requests.length === 0) && {
+                    [HARNESS_CONTEXT_BUDGET]: entry.contextBudget
+                  })
               }
             }
           } finally {

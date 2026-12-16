@@ -22,6 +22,7 @@ import { StreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/
 import { CallToolRequestSchema, ListToolsRequestSchema } from '@modelcontextprotocol/sdk/types.js'
 import { afterEach, expect, it, vi } from 'vitest'
 import { createJournalAgentStore, type AgentMessage } from '@aipoch/agent-harness'
+import * as chatCompletions from '@aipoch/agent-harness/chat-completions'
 import sharp from 'sharp'
 import { createHarnessAcpAgent } from './agent'
 import { contextOwnerIndexPath } from './context-owner-index'
@@ -2998,6 +2999,33 @@ it.each([
     expect(managed.calls).toHaveLength(calls)
   }
 )
+
+it('classifies an uncompactable main request byte limit as a local input overflow', async () => {
+  // Lower only the wire limit so the first prompt reaches the real serializer.
+  const create = chatCompletions.createChatCompletionsModel
+  const adapter = vi
+    .spyOn(chatCompletions, 'createChatCompletionsModel')
+    .mockImplementation((options) => create({ ...options, maxRequestBytes: 1 }))
+  cleanup.push(async () => adapter.mockRestore())
+  const model = await modelServer()
+  const f = await fixture(model.endpoint)
+  const { sessionId } = await f.connection.agent.request(acp.methods.agent.session.new, {
+    cwd: f.directory,
+    mcpServers: []
+  })
+  const response = await prompt(f.connection, sessionId, 'A single uncompactable prompt')
+  expect(model.requests).toHaveLength(0)
+  expect(response.stopReason).toBe('max_turn_requests')
+  expect(response._meta?.['open-science-agent/requests']).toMatchObject([{ status: 'failed' }])
+  const error = harnessTurnAdapter.getPromptError?.(response, sessionId)
+  expect(
+    classifyFailure(collectPromptFailureFacts(error, { model: 'test', providerName: 'Fixture' }))
+  ).toMatchObject({
+    reason: 'input/context-overflow',
+    contextOverflowSource: 'local',
+    diagnostics: { code: 'context_length_exceeded', protocol: 'chat-completions', model: 'test' }
+  })
+})
 
 it('keeps the provider overflow when the first image prompt cannot be compacted', async () => {
   const model = await modelServer((_body, response) => {
