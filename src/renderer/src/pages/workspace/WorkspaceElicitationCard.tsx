@@ -1489,11 +1489,12 @@ const WorkspaceElicitationRecovery = ({
     }
   }
   const detail = error?.detail ?? elicitation.continuationRecovery?.error
-  const providerUnavailable =
+  const reason = detail && classifyFailure({ origin: 'operation', text: detail }).reason
+  const modelUnavailable =
     !error?.ending &&
     detail !== undefined &&
-    (classifyFailure({ origin: 'operation', text: detail }).reason ===
-      'configuration/selected-provider-unavailable' ||
+    (reason === 'configuration/selected-provider-unavailable' ||
+      reason === 'configuration/selected-model-unavailable' ||
       (hasModelConfiguration && unwrapIpcErrorDetail(detail) === NO_ACTIVE_PROVIDER_MESSAGE))
   return (
     <div data-testid="elicitation-recovery" className="rounded-2xl bg-bg-000 p-4 shadow-sm">
@@ -1502,7 +1503,7 @@ const WorkspaceElicitationRecovery = ({
         title={
           error?.ending
             ? t('Could not end this wait.')
-            : providerUnavailable
+            : modelUnavailable
               ? t('Session model unavailable')
               : t('Could not continue the task')
         }
@@ -1527,7 +1528,7 @@ const WorkspaceElicitationRecovery = ({
               : undefined
         }}
       >
-        {providerUnavailable ? (
+        {modelUnavailable ? (
           <p className="text-sm">
             {t('Select “End this wait”, then choose an available model in the message composer.')}
           </p>
