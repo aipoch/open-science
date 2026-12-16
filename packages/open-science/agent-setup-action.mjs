@@ -11,6 +11,68 @@ import {
 
 const cliPath = fileURLToPath(new URL('./cli.mjs', import.meta.url))
 
+export const prepareBuiltinBrowser = async (client, target, options) => {
+  const origin = URL.parse(client.baseUrl)
+  if (
+    !client.configRoot ||
+    origin?.protocol !== 'http:' ||
+    origin.hostname !== '127.0.0.1' ||
+    origin.username ||
+    origin.password
+  ) {
+    throw new OpenScienceApiError(
+      'Opening a built-in browser requires a local Profile connection.',
+      {
+        code: 'browser_unavailable'
+      }
+    )
+  }
+  const health = await client.health(options)
+  try {
+    await verifyServiceConfigRoot(client.configRoot, health.configRoot)
+  } catch {
+    throw new OpenScienceApiError('The running service could not confirm this Profile.', {
+      code: 'service_identity_unverified'
+    })
+  }
+  let handoff
+  try {
+    handoff = await client.request('/api/v1/builtin-browser', {
+      ...options,
+      method: 'POST',
+      body: target
+    })
+  } catch (error) {
+    if (error?.status === 404 && (!error.code || error.code === 'not_found')) {
+      throw new OpenScienceApiError(
+        'The running service does not support built-in browser opening.',
+        {
+          code: 'unsupported_capability'
+        }
+      )
+    }
+    throw error
+  }
+  const url = typeof handoff?.url === 'string' ? URL.parse(handoff.url) : null
+  if (
+    !url ||
+    url.origin !== origin.origin ||
+    url.username ||
+    url.password ||
+    url.hash ||
+    url.pathname !== '/browser-login' ||
+    url.searchParams.size !== 1 ||
+    !/^[A-Za-z0-9_-]{43}$/.test(url.searchParams.get('ticket') ?? '') ||
+    typeof handoff.expiresAt !== 'string' ||
+    !Number.isFinite(Date.parse(handoff.expiresAt))
+  ) {
+    throw new OpenScienceApiError('The service returned an invalid browser handoff.', {
+      code: 'browser_unavailable'
+    })
+  }
+  return { status: 'host_open_required', url: url.href, expiresAt: handoff.expiresAt }
+}
+
 export const authenticatedSessionUrl = async (client, request, options) => {
   const url = new URL('/', client.baseUrl)
   if (

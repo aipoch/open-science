@@ -8,7 +8,7 @@ import type {
 import { Copy, LoaderCircle, RotateCcw } from 'lucide-react'
 import { forwardRef, useEffect, useImperativeHandle, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
-import { LiteratureErrorNotice } from '../LiteratureErrorNotice'
+import { LiteratureAlert } from '../LiteratureAlert'
 import { LiteratureDuplicateBatch } from './LiteratureDuplicateBatch'
 import { LiteratureDuplicateMembers } from './LiteratureDuplicateMembers'
 
@@ -186,10 +186,12 @@ export const LiteratureDuplicatesView = ({
       </div>
       <div className="mt-6 flex min-h-0 flex-1 flex-col gap-2">
         {error && !pending ? (
-          <LiteratureErrorNotice
-            tone="amber"
+          <LiteratureAlert
+            level="warning"
             title={t('Literature could not be loaded.')}
-            primaryButton={{ label: t('Retry'), onClick: () => setRefresh((value) => value + 1) }}
+            actions={{
+              primary: { label: t('Retry'), onClick: () => setRefresh((value) => value + 1) }
+            }}
           />
         ) : null}
         {!pending && !error && groups.length > 0 ? (

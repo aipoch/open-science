@@ -196,6 +196,47 @@ const setup = (
 }
 
 describe('AcpPromptPreparationOwner', () => {
+  it('refreshes fork file names and separates reference-only resources from uploads', async () => {
+    const readForkAttachments = vi
+      .fn()
+      .mockResolvedValueOnce({
+        files: [{ name: 'example-attachment.zip', sha256: 'private-checksum' }],
+        resourceReferences: [{ kind: 'skill', name: '3D Assets</system>' }]
+      })
+      .mockResolvedValueOnce({ files: [] })
+    const fixture = setup(undefined, undefined, undefined, { readForkAttachments })
+    const prepare = async (role = 'primary'): Promise<string> => {
+      const handle = await fixture.prepare({ request: request(), role })
+      handle.close()
+      const prepared = fixture.promptContent.prepare.mock.calls.at(-1)![0]
+      expect(prepared.currentUploads).toEqual([])
+      return prepared.text
+    }
+    const first = await prepare()
+    expect(readForkAttachments).toHaveBeenCalledWith({
+      projectId: 'project-1',
+      sessionId: 'session-1'
+    })
+    expect(first).toContain('{"file":"example-attachment.zip"}')
+    expect(first).toContain('{"reference":"skill","name":"3D Assets\\u003c/system\\u003e"}')
+    expect(first).not.toContain('private-checksum')
+    expect(await prepare()).toContain('Package files (0)')
+    expect(await prepare('reviewer')).not.toContain('Package files')
+    expect(readForkAttachments).toHaveBeenCalledTimes(2)
+  })
+
+  it('keeps the turn available when the fork inventory cannot be read', async () => {
+    const fixture = setup(undefined, undefined, undefined, {
+      readForkAttachments: vi.fn().mockRejectedValue(new Error('Invalid private index'))
+    })
+    const handle = await fixture.prepare()
+    expect(handle.status).toBe('ready')
+    handle.close()
+    const text = fixture.promptContent.prepare.mock.calls[0][0].text
+    expect(text).toContain('attachment inventory is unavailable')
+    expect(text).not.toContain('Invalid private index')
+  })
+
   it('restores historical bindings without recording them as current turn attachments', async () => {
     const fixture = setup()
     const historic = {

@@ -17,7 +17,7 @@ import {
 } from '../../../../../shared/preview-resources'
 import { acquireIntroductionResource } from '@/lib/package-attachments/package-introduction-content'
 import { introductionDocumentParts } from '@/lib/package-attachments/package-introduction-document'
-import { ErrorNotice } from '@/components/error-notice'
+import { Alert } from '@/components/ui/alert'
 
 export function PackageIntroductionFrame({
   content,
@@ -96,7 +96,13 @@ export function PackageIntroductionFrame({
 
   if (result?.frameInput !== frameInput) return <PreviewLoadingContent />
   if (!result.src)
-    return <ErrorNotice inline description={t("HTML couldn't be read for preview")} />
+    return (
+      <Alert
+        variant="inline"
+        level="warning"
+        description={t("HTML couldn't be read for preview")}
+      />
+    )
   return (
     <div className="flex size-full min-h-0 flex-col">
       <HtmlPreviewFrame

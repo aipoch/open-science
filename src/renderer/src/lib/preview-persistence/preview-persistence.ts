@@ -1,4 +1,5 @@
 import {
+  addMissingPreviewTabs,
   panes,
   tabId,
   removeWorkspaceTab,
@@ -572,10 +573,40 @@ const toRestoredSlice = (
 
 const suppressedConflictRestoreSaves = new Set<string>()
 
-const applyPreviewRestore = (projectId: string, apply: () => boolean): boolean => {
+const applyPreviewRestore = (
+  projectId: string,
+  apply: () => boolean,
+  savedPanelState?: PersistedPreviewState['panelState']
+): boolean => {
   suppressedConflictRestoreSaves.add(projectId)
   try {
-    return apply()
+    if (!apply()) return false
+    const live = usePreviewWorkbenchStore.getState()
+    if (live.activeProjectId !== projectId) return false
+    const ids = new Set(live.items.map((item) => item.id))
+    useWorkspaceTabs.getState().update(projectId, (layout) => {
+      let next = layout
+      for (const pane of panes)
+        for (const key of layout[pane].tabs) {
+          if (key.startsWith('preview:') && !ids.has(tabId(key)))
+            next = removeWorkspaceTab(next, key)
+        }
+      return addMissingPreviewTabs(next, live.items, live.activeItemId)
+    })
+    const layout = useWorkspaceTabs.getState().projects[projectId]
+    // The persisted panel flag covers the entire workbench, including files moved
+    // left. Only a populated right pane should reserve width on automatic restore.
+    if (!layout.preview.active && live.panelState === 'open') {
+      live.syncPanelState('collapsed')
+    } else if (
+      layout.preview.active &&
+      !layout.preview.active.startsWith('preview:') &&
+      (layout.conversationCollapsed || savedPanelState === 'open') &&
+      live.panelState !== 'open'
+    ) {
+      live.syncPanelState('open')
+    }
+    return true
   } finally {
     suppressedConflictRestoreSaves.delete(projectId)
   }
@@ -593,7 +624,7 @@ const restorePreviewConflict = (projectId: string, snapshot: PreviewStateSnapsho
     projectId,
     snapshot ? toRestoredSlice(snapshot.state, projectSessions) : { items: [] },
     false,
-    (apply) => applyPreviewRestore(projectId, apply)
+    (apply) => applyPreviewRestore(projectId, apply, snapshot?.state.panelState)
   )
 }
 
@@ -666,36 +697,15 @@ export const usePreviewPersistence = (
         .getState()
         .sessions.filter((session) => session.projectId === activeProjectId)
 
-      usePreviewWorkbenchStore.getState().activateProject(
-        activeProjectId,
-        snapshot ? toRestoredSlice(snapshot.state, projectSessions) : undefined,
-        false,
-        (apply) =>
-          !cancelled &&
-          applyPreviewRestore(activeProjectId, () => {
-            if (!apply()) return false
-            const live = usePreviewWorkbenchStore.getState()
-            if (live.activeProjectId !== activeProjectId) return false
-            const ids = new Set(live.items.map((item) => item.id))
-            useWorkspaceTabs.getState().update(activeProjectId, (layout) => {
-              let next = layout
-              for (const pane of panes)
-                for (const key of layout[pane].tabs) {
-                  if (key.startsWith('preview:') && !ids.has(tabId(key)))
-                    next = removeWorkspaceTab(next, key)
-                }
-              return next
-            })
-            const layout = useWorkspaceTabs.getState().projects[activeProjectId]
-            if (
-              layout.preview.active &&
-              !layout.preview.active.startsWith('preview:') &&
-              (layout.conversationCollapsed || snapshot?.state.panelState === 'open')
-            )
-              live.openPanel()
-            return true
-          })
-      )
+      usePreviewWorkbenchStore
+        .getState()
+        .activateProject(
+          activeProjectId,
+          snapshot ? toRestoredSlice(snapshot.state, projectSessions) : undefined,
+          false,
+          (apply) =>
+            !cancelled && applyPreviewRestore(activeProjectId, apply, snapshot?.state.panelState)
+        )
     }
 
     void loadLatest().catch(reportPersistenceError)

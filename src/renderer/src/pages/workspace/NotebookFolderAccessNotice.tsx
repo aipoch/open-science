@@ -1,6 +1,6 @@
 import { useContext, useState } from 'react'
 import { useTranslation } from 'react-i18next'
-import { ErrorNotice } from '@/components/error-notice'
+import { Alert } from '@/components/ui/alert'
 import { useGrantedFoldersStore } from '@/stores/granted-folders-store'
 import { effectiveLocalRoot, localDirectoryContains } from '../../../../shared/local-fs'
 import { NotebookFolderContext } from './notebook-folder-context'
@@ -63,19 +63,23 @@ const FolderAccessAction = ({
   }
   return (
     <div className="mt-2" data-testid="notebook-folder-access-notice">
-      <ErrorNotice
-        inline
-        tone={updated && writable ? 'teal' : 'amber'}
-        description={message}
-        primaryButton={
-          writable
+      <Alert
+        variant="inline"
+        level={updated && writable ? 'success' : 'warning'}
+        description={
+          <>
+            <div>{message}</div>
+            <p className="break-all font-mono text-xs">{path}</p>
+          </>
+        }
+        actions={{
+          primary: writable
             ? undefined
             : {
                 label: t('Grant folder access'),
                 onClick: () => setOpen(true)
               }
-        }
-        content={<p className="break-all font-mono text-xs">{path}</p>}
+        }}
       />
       <GrantFolderAccessDialog
         open={open}

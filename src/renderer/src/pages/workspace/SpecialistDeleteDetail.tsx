@@ -1,4 +1,4 @@
-import { ErrorNotice } from '@/components/error-notice'
+import { Alert } from '@/components/ui/alert'
 import { AlertTriangle } from 'lucide-react'
 import { useEffect } from 'react'
 import { Trans, useTranslation } from 'react-i18next'
@@ -54,12 +54,13 @@ const SpecialistDeleteDetail = ({
   // Approval will fail main-side name validation; surface that before the user decides.
   if (!profile || profile.kind !== 'custom') {
     return (
-      <ErrorNotice
+      <Alert
+        level="warning"
         title={name}
         description={t(
           'This Specialist can no longer be resolved by name — it was renamed or removed since the request started. Approving will be rejected.'
         )}
-      ></ErrorNotice>
+      ></Alert>
     )
   }
 

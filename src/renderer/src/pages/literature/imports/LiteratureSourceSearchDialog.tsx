@@ -42,7 +42,7 @@ import {
   SelectValue
 } from '@/components/ui/select'
 import { dialogFooterClassName } from '@/components/ui/dialog-chrome'
-import { LiteratureErrorNotice } from '../LiteratureErrorNotice'
+import { LiteratureAlert } from '../LiteratureAlert'
 import {
   fullCreatorLabel,
   recordImportWarningLabel,
@@ -675,10 +675,10 @@ export function LiteratureSourceSearchDialog({
         tabIndex={-1}
         className="rounded-sm outline-none focus-visible:ring-2 focus-visible:ring-ring"
       >
-        <LiteratureErrorNotice
+        <LiteratureAlert
           title={searchFailure.message}
-          primaryButton={
-            searchFailure.retryable
+          actions={{
+            primary: searchFailure.retryable
               ? {
                   label: t('Retry'),
                   disabled: linkingBusy,
@@ -691,7 +691,7 @@ export function LiteratureSourceSearchDialog({
                     )
                 }
               : undefined
-          }
+          }}
         />
       </div>
     ) : null
@@ -1018,7 +1018,7 @@ export function LiteratureSourceSearchDialog({
             tabIndex={-1}
             className="rounded-sm outline-none focus-visible:ring-2 focus-visible:ring-ring"
           >
-            <LiteratureErrorNotice title={error.message}>
+            <LiteratureAlert title={error.message}>
               {error.additionalRemoved?.length ? (
                 <details className="group/removed min-w-0">
                   <summary
@@ -1047,7 +1047,7 @@ export function LiteratureSourceSearchDialog({
                   </div>
                 </details>
               ) : null}
-            </LiteratureErrorNotice>
+            </LiteratureAlert>
           </div>
         ) : searchFailure?.location !== 'pagination' ? (
           searchFailureNotice
@@ -1111,7 +1111,7 @@ export function LiteratureSourceSearchDialog({
               </p>
             ) : null}
             {page.unmatchedTerms?.length ? (
-              <LiteratureErrorNotice
+              <LiteratureAlert
                 level="warning"
                 role="status"
                 title={t('PubMed did not apply these terms as entered: {{terms}}', {
@@ -1125,7 +1125,7 @@ export function LiteratureSourceSearchDialog({
               </p>
             ) : null}
             {page.omittedPmids.some((pmid) => !page.unsupportedBookPmids?.includes(pmid)) ? (
-              <LiteratureErrorNotice
+              <LiteratureAlert
                 level="warning"
                 role="status"
                 title={t(
@@ -1142,14 +1142,16 @@ export function LiteratureSourceSearchDialog({
               </p>
             ) : null}
             {collectionTarget && membership?.page === page && membership.failed ? (
-              <LiteratureErrorNotice
-                inline
+              <LiteratureAlert
+                variant="inline"
                 title={t('Collection membership could not be checked. Please try again.')}
-                primaryButton={{
-                  label: t('Retry'),
-                  onClick: () => {
-                    setMembership(undefined)
-                    setMembershipRetry((current) => current + 1)
+                actions={{
+                  primary: {
+                    label: t('Retry'),
+                    onClick: () => {
+                      setMembership(undefined)
+                      setMembershipRetry((current) => current + 1)
+                    }
                   }
                 }}
               />
@@ -1245,8 +1247,8 @@ export function LiteratureSourceSearchDialog({
                             item={row.item}
                             error={
                               addFailed ? (
-                                <LiteratureErrorNotice
-                                  inline
+                                <LiteratureAlert
+                                  variant="inline"
                                   title={t('Collection link could not be updated.')}
                                 />
                               ) : undefined

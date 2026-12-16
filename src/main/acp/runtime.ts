@@ -1,6 +1,7 @@
 import { usesUploadReferences } from '../../shared/uploads'
 import { assertTaskRunTracingReady } from './task-run-tracing'
 import type { NetworkApprovalRecordStatus } from '../../shared/sandbox-network-approval'
+import type { PermissionProfileId } from '../../shared/permission-profiles'
 import { withTaskPromptOwner } from '../../shared/task-continuation'
 import {
   registerResourceObservation,
@@ -56,9 +57,6 @@ import type {
 import type { AgentFrameworkId } from '../../shared/settings'
 import { isCodexSubscriptionProviderId } from '../../shared/settings-runtime'
 import { renderAppMcpToolReferences } from '../agent-framework/app-mcp-names'
-import { codeBuddyStorageDir } from '../agent-framework/codebuddy'
-import { codexStorageDir, codexSubscriptionStorageDir } from '../agent-framework/codex'
-import { opencodeStorageDir } from '../agent-framework/opencode'
 import type {
   AgentFramework,
   AgentModelChangeTarget,
@@ -68,7 +66,6 @@ import type { ApprovedSwitchReadBack, ClaudeCodeReplayInput } from '../agents/cl
 import { LITERATURE_MCP_SERVER_NAME } from '../literature/mcp-contract'
 import { NOTEBOOK_MCP_SERVER_NAME } from '../notebook/mcp-server'
 import type { PlanResponseResult } from '../session-plan/plan-service'
-import { getAppClaudeConfigDir } from '../settings/provider-env'
 import { withDataRootWrite } from '../storage/migration-state'
 import {
   AcpAgentConnectionAdapter,
@@ -126,11 +123,7 @@ import type {
 } from './reviewer-session-owner'
 import type { AcpRuntimeActivity, AcpRuntimeActivityOptions } from './runtime-activity'
 import type { AcpRuntimeBaseOwners } from './runtime-base-composition'
-import type {
-  AcpRuntimeArtifactOptions,
-  AcpRuntimeOptions,
-  RuntimeCancelPromptRequest
-} from './runtime-contract'
+import type { AcpRuntimeOptions, RuntimeCancelPromptRequest } from './runtime-contract'
 import { composeAcpRuntimeContinuations } from './runtime-continuation-composition'
 import {
   PERMISSION_DENIED_CONTINUATION_TEXT,
@@ -147,7 +140,10 @@ import {
 import { composeAcpRuntimePromptOwners } from './runtime-prompt-composition'
 import { composeAcpRuntimeProviderSessionOwners } from './runtime-provider-session-composition'
 import type { AcpRuntimePublicationOwner } from './runtime-publication-owner'
-import type { AcpRuntimeSessionOwners } from './runtime-session-composition'
+import {
+  runtimeProtectedReadRoots,
+  type AcpRuntimeSessionOwners
+} from './runtime-session-composition'
 import type { AcpRuntimeSnapshotOwner } from './runtime-snapshot-owner'
 import type { AcpSessionCapabilityOwner } from './session-capability-owner'
 import type { AcpSessionConfigurator } from './session-configurator'
@@ -296,7 +292,6 @@ class AcpRuntime {
   private readonly sessionCapabilities: AcpSessionCapabilityOwner
   private readonly sessionUpdateProjector: AcpSessionUpdateProjector
   private readonly providerPromptExecutor: AcpProviderPromptExecutor
-  private readonly artifactOptions: AcpRuntimeArtifactOptions | undefined
   private readonly artifactTurns: ArtifactTurnOwner | undefined
   private readonly sessionPlanWorkflow: AcpRuntimePlanWorkflow
   private readonly contextCompactionWorkflow: AcpContextCompactionWorkflow
@@ -328,7 +323,6 @@ class AcpRuntime {
   ) {
     this.spawnAgent = options.spawnAgent
     this.resourceRuntimeId = base.resourceRuntimeId
-    this.artifactOptions = options.artifacts
     this.snapshotOwner = base.snapshotOwner
     this.connectionAdapter = base.connectionAdapter
     this.connectionResources = base.connectionResources
@@ -1327,6 +1321,10 @@ class AcpRuntime {
     return this.withOperationLease(() => this.contextCompactionWorkflow.compact(request))
   }
 
+  permissionProfileForApproval(sessionId: string): PermissionProfileId | undefined {
+    return this.permissionContext.permissionProfileForApproval(sessionId)
+  }
+
   hasFullAccess(sessionId: string): boolean {
     return this.permissionContext.hasFullAccess(sessionId)
   }
@@ -1426,8 +1424,7 @@ class AcpRuntime {
     if (request.profile === 'ask') {
       this.options.web?.cancelSession?.(request.sessionId)
     }
-    // Make the requested posture authoritative before the provider mode request can yield. A
-    // downgrade from Full must affect broker decisions immediately, even while setMode is in flight.
+    // Restrict new decisions before setMode yields. Only a confirmed mode may expand access.
     this.permissionContext.beginPermissionProfileTransition(
       request.sessionId,
       requestedPermissionProfile,
@@ -1635,7 +1632,7 @@ class AcpRuntime {
       observeClaudeSdkMessage: (params) => this.observeClaudeSdkMessage(params),
       filesystem: {
         resolveSessionCwd: (sessionId) => this.resolveSessionCwd(sessionId),
-        protectedReadRoots: () => this.protectedReadRoots(),
+        protectedReadRoots: () => runtimeProtectedReadRoots(this.options),
         listGrantedRoots: () => this.options.grantedRoots?.list?.() ?? Promise.resolve([])
       },
       onBackendResolved: (framework) => {
@@ -2544,24 +2541,6 @@ class AcpRuntime {
     }
 
     return sessionCwd
-  }
-
-  // App-owned directories the agent's Read tool must never read: framework config dirs hold
-  // materialized skills plus provider/auth configuration whose contents must not be surfaced.
-  private protectedReadRoots(): string[] {
-    const additional = this.options.additionalProtectedReadRoots ?? []
-    if (!this.artifactOptions) return [...additional]
-
-    const root = this.artifactOptions.configRoot
-
-    return [
-      ...additional,
-      getAppClaudeConfigDir(root),
-      opencodeStorageDir(root),
-      codexStorageDir(root),
-      codexSubscriptionStorageDir(root),
-      codeBuddyStorageDir(root)
-    ]
   }
 
   // Resolves the artifact/notebook storage project for a session, defaulting to the runtime constant.

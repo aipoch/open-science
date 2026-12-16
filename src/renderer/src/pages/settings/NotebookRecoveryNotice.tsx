@@ -1,5 +1,5 @@
 import { useTranslation } from 'react-i18next'
-import { ErrorNotice } from '@/components/error-notice'
+import { Alert } from '@/components/ui/alert'
 import { useDateTimeFormat } from '@/hooks/useDateTimeFormat'
 import type { NotebookRecoveryStatus } from '@aipoch/environment/contracts'
 
@@ -32,8 +32,8 @@ export const NotebookRecoveryNotice = ({
     }
   }
   return (
-    <ErrorNotice
-      tone="amber"
+    <Alert
+      level="warning"
       title={t('Runtime recovery blocked')}
       description={t(
         'Use Recheck to retry safe recovery. Only confirmed stopped operations can be reconciled; permissions and repair requirements remain in force.'
@@ -64,6 +64,6 @@ export const NotebookRecoveryNotice = ({
           ) : null}
         </div>
       ))}
-    </ErrorNotice>
+    </Alert>
   )
 }

@@ -460,7 +460,9 @@ test('collapses an emptied pane and accepts tabs in its empty state after reopen
   await expect(rightEmpty).toHaveCount(0)
 })
 
-test('shows the empty preview after restarting with a temporary right tab', async ({ app }) => {
+test('reclaims the empty preview after restarting with a temporary right tab', async ({
+  app
+}, info) => {
   await app.completeOnboarding()
   let page = await app.configureFakeAgent()
   await app.setMainWindowSize(1400, 900)
@@ -476,7 +478,15 @@ test('shows the empty preview after restarting with a temporary right tab', asyn
   const restoredLeft = page.locator('#main-content')
   const empty = page.locator('#right-panel-resizable').getByTestId('workspace-pane-empty')
   await expect(restoredLeft.getByRole('tab', { name: activeCsv, exact: true })).toBeVisible()
-  await expect(page.getByRole('button', { name: 'Collapse preview panel' })).toBeVisible()
+  await expect(page.locator('#right-panel-resizable')).toHaveJSProperty('clientWidth', 0)
+  await expect
+    .poll(() =>
+      restoredLeft.evaluate((node) => Math.abs(node.getBoundingClientRect().right - innerWidth))
+    )
+    .toBeLessThanOrEqual(2)
+  await expect(empty).toHaveCount(0)
+  await capture(page, info, 'restored-full-width')
+  await page.getByRole('button', { name: 'Expand preview panel' }).click()
   await expect(empty.getByRole('heading', { name: 'Empty pane' })).toBeVisible()
   await restoredLeft
     .getByRole('tab', { name: first, exact: true, selected: true })
@@ -485,6 +495,117 @@ test('shows the empty preview after restarting with a temporary right tab', asyn
     page.locator('#right-panel-resizable').getByText(first, { exact: true }).last()
   ).toBeVisible()
   await expect(restoredLeft.getByRole('tab', { name: activeCsv, exact: true })).toBeVisible()
+})
+
+const closeModifier = process.platform === 'darwin' ? 'meta' : 'control'
+
+test('restores a saved file and respects a manual collapse when closing the last conversation', async ({
+  app
+}, info) => {
+  await app.completeOnboarding()
+  let page = await app.configureFakeAgent()
+  await app.setMainWindowSize(1400, 900)
+  const name = 'Restore file'
+  const file = 'study.csv'
+  await createProjectViaUi(page, name)
+  await upload(page, [file])
+  await submitPromptViaUi(page, first)
+  await expect(page.getByText(reply, { exact: true })).toBeVisible()
+  await page.getByRole('button', { name: 'Preview uploaded attachment ' + file }).click()
+  const cell = (): Locator =>
+    page.locator('#right-panel-resizable').getByRole('cell', { name: '42', exact: true })
+  const restart = async (): Promise<void> => {
+    page = await app.restart()
+    await page.emulateMedia({ reducedMotion: 'no-preference' })
+    await page.getByRole('region', { name: 'Projects' }).getByText(name, { exact: true }).click()
+    await expect(
+      page.locator('#main-content').getByRole('region', { name: 'Conversation' })
+    ).toContainText(first)
+  }
+  await expect(cell()).toBeInViewport()
+  await restart()
+  await expect(cell()).toBeInViewport()
+  await capture(page, info, 'restored-file')
+  await page.getByRole('button', { name: 'Collapse preview panel' }).click()
+  await expect(page.locator('#right-panel-resizable')).toHaveJSProperty('clientWidth', 0)
+  await restart()
+  const right = page.locator('#right-panel-resizable')
+  const expand = page.getByRole('button', { name: 'Expand preview panel' })
+  await expect(expand).toBeVisible()
+  await expect(right).toHaveJSProperty('clientWidth', 0)
+  const left = page.locator('#main-content')
+  await left.getByText(reply, { exact: true }).click()
+  await app.pressMainWindowShortcut('W', [closeModifier])
+  await expect(left.getByRole('region', { name: 'Conversation' })).toHaveCount(0)
+  await expect(editor(left)).toBeVisible()
+  await expect(right).toHaveJSProperty('clientWidth', 0)
+  await expand.click()
+  await expect(cell()).toBeInViewport()
+  await editor(left).click()
+  await app.pressMainWindowShortcut('W', [closeModifier])
+  await expect(left).toHaveJSProperty('clientWidth', 0)
+  await expect(cell()).toBeInViewport()
+  await capture(page, info, 'last-tab-closed')
+})
+
+test('closes the active conversation from the composer without touching the preview', async ({
+  app
+}, info) => {
+  await app.completeOnboarding()
+  const page = await app.configureFakeAgent()
+  await app.setMainWindowSize(1400, 900)
+  await createProjectViaUi(page, 'Close tabs')
+  const left = page.locator('#main-content')
+  const right = page.locator('#right-panel-resizable')
+  for (const prompt of [first, second]) {
+    if (prompt === second) await page.getByRole('button', { name: 'New', exact: true }).click()
+    await submitPromptViaUi(page, prompt)
+    await expect(left.getByText(reply, { exact: true })).toBeVisible()
+  }
+  await page.getByRole('button', { name: 'Files', exact: true }).click()
+  const files = right.getByRole('tab', { name: 'Files', exact: true })
+  await expect(files).toBeVisible()
+  await editor(left).fill('Keep my draft')
+  await capture(page, info, 'composer-before-close')
+  await app.pressMainWindowShortcut('W', [closeModifier])
+  await expect(left.getByRole('region', { name: 'Conversation' })).toContainText(first)
+  await expect(left.getByRole('tablist')).toHaveCount(0)
+  await expect(files).toBeVisible()
+  await capture(page, info, 'composer-after-close')
+  await page.locator('#left-panel').getByText(second, { exact: true }).click()
+  await expect(editor(left)).toHaveText('Keep my draft')
+  await files.click()
+  await app.pressMainWindowShortcut('W', [closeModifier])
+  await expect(right).toHaveJSProperty('clientWidth', 0)
+  await expect(editor(left)).toHaveText('Keep my draft')
+  await editor(left).click()
+  await app.pressMainWindowShortcut('W', [closeModifier])
+  await expect(left.getByRole('region', { name: 'Conversation' })).toContainText(first)
+  await app.pressMainWindowShortcut('W', [closeModifier])
+  await expect(left.getByText(first, { exact: true })).toHaveCount(0)
+  await expect(editor(left)).toBeVisible()
+  await editor(left).fill('Unsent')
+  await app.pressMainWindowShortcut('W', [closeModifier])
+  await expect(editor(left)).toHaveText('Unsent')
+})
+
+test('routes close to a conversation moved to the right and a preview moved to the left', async ({
+  app
+}, info) => {
+  await app.completeOnboarding()
+  const page = await app.configureFakeAgent()
+  await app.setMainWindowSize(1400, 900)
+  const { left, right, activeCsv } = await openCsvPair(page)
+  await editor(right).click()
+  await app.pressMainWindowShortcut('W', [closeModifier])
+  await expect(right.getByTestId('files-view')).toBeVisible()
+  const csv = left.getByRole('tab', { name: activeCsv, exact: true })
+  await csv.click()
+  await app.pressMainWindowShortcut('W', [closeModifier])
+  await expect(csv).toHaveCount(0)
+  await expect(left.getByRole('cell', { name: '42', exact: true })).toBeVisible()
+  await expect(right.getByTestId('files-view')).toBeVisible()
+  await capture(page, info, 'moved-tabs-after-close')
 })
 
 test('keeps the preview tabs and file header fixed at Markdown scroll boundaries', async ({
@@ -715,6 +836,10 @@ test('protects a dirty file in the other pane during a preview revision conflict
   const text = left.getByRole('textbox', { name: `Edit ${evidenceFile} source` })
   const draft = '# Unpublished findings\n\nKeep these edits.'
   await text.fill(draft)
+  await app.pressMainWindowShortcut('W', [closeModifier])
+  const confirm = page.getByTestId('discard-preview-changes-confirmation')
+  await confirm.getByRole('button', { name: 'Cancel', exact: true }).click()
+  await expect(text).toHaveValue(draft)
   await right.getByRole('tab', { name: peer }).click()
   const projectId = await page.evaluate(
     async () => (await window.api.sessions.loadAll()).sessions[0].projectId
@@ -755,7 +880,6 @@ test('protects a dirty file in the other pane during a preview revision conflict
     )
     .toBe(true)
   await page.getByTestId('workspace-preview-toggle').click()
-  const confirm = page.getByTestId('discard-preview-changes-confirmation')
   await expect(confirm).toBeVisible()
   await capture(page, info, '01-dirty-preview')
   await confirm.getByRole('button', { name: 'Cancel', exact: true }).click()

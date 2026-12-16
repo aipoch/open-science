@@ -14,8 +14,7 @@ import { dismissSettingsManualUpdateGuide } from './settings-manual-update-guide
 import { createBookmarkPreviewItem } from '../workspace/annotations/annotation-reveal'
 import type { PdfAnnotation } from '../../../../shared/pdf-annotations'
 import type { PreviewFileItem } from '@/stores/preview-workbench-contract'
-import { Notice } from '@/components/notice'
-import { ErrorNotice } from '@/components/error-notice'
+import { Alert } from '@/components/ui/alert'
 /* Hallmark · pre-emit critique: P5 H5 E5 S5 R5 V4 */
 /* Hallmark · component: settings side rail · genre: modern-minimal · theme: existing Open-Science tokens · slop: pass */
 import {
@@ -1826,25 +1825,27 @@ const SettingsPage = forwardRef<SettingsPageHandle, SettingsPageProps>(function 
                 </div>
 
                 {preflightFailed ? (
-                  <Notice
-                    inline
+                  <Alert
                     level="error"
+                    variant="inline"
                     role="alert"
                     className="mx-3 mt-3"
                     description={t(
                       'Could not refresh environment readiness. Saved settings are unchanged.'
                     )}
-                    primaryButton={{
-                      label: t('Retry preflight'),
-                      onClick: () => void refreshPreflight().catch(() => undefined)
+                    actions={{
+                      primary: {
+                        label: t('Retry preflight'),
+                        onClick: () => void refreshPreflight().catch(() => undefined)
+                      }
                     }}
                   />
                 ) : null}
 
                 {settingsWriteError ? (
                   <div data-slot="settings-write-error" className="mx-3 mt-3">
-                    <ErrorNotice
-                      tone="amber"
+                    <Alert
+                      level="warning"
                       role="alert"
                       icon={AlertTriangle}
                       title={t('Settings could not be saved')}
@@ -1855,10 +1856,8 @@ const SettingsPage = forwardRef<SettingsPageHandle, SettingsPageProps>(function 
                           return copyKey ? t(copyKey) : code
                         })
                         .join(' ')}
-                      dismissButton={{
-                        label: t('Dismiss settings error'),
-                        onClick: clearSettingsWriteError
-                      }}
+                      dismissLabel={t('Dismiss settings error')}
+                      onDismiss={clearSettingsWriteError}
                     />
                   </div>
                 ) : null}
@@ -1916,7 +1915,7 @@ const SettingsPage = forwardRef<SettingsPageHandle, SettingsPageProps>(function 
                           </div>
                         ) : null}
                         {tagAnnotationError ? (
-                          <ErrorNotice tone="amber" description={tagAnnotationError} />
+                          <Alert level="warning" description={tagAnnotationError} />
                         ) : null}
                         <TagsPanel
                           key={`tags-${resourceDraftGeneration}`}
@@ -2089,10 +2088,10 @@ const SettingsPage = forwardRef<SettingsPageHandle, SettingsPageProps>(function 
                       <div className="p-5">
                         {/* Secret writes fail closed when the OS keychain is unavailable. */}
                         {!encryptionAvailable && formValue.type !== 'codebuddy-subscription' ? (
-                          <ErrorNotice
-                            inline
+                          <Alert
+                            level="warning"
+                            variant="inline"
                             role="alert"
-                            tone="amber"
                             className="mb-4"
                             description={t(
                               'Secure key storage is unavailable. API keys cannot be saved until the system keychain is unlocked or authorized.'
@@ -2100,10 +2099,10 @@ const SettingsPage = forwardRef<SettingsPageHandle, SettingsPageProps>(function 
                           />
                         ) : null}
                         {providerEditTargetMissing ? (
-                          <ErrorNotice
-                            inline
+                          <Alert
+                            level="warning"
+                            variant="inline"
                             role="alert"
-                            tone="amber"
                             className="mb-4"
                             description={t(
                               'This Provider no longer exists. Your draft has not been saved.'
@@ -2111,7 +2110,8 @@ const SettingsPage = forwardRef<SettingsPageHandle, SettingsPageProps>(function 
                           />
                         ) : null}
                         {providerConflict ? (
-                          <ErrorNotice
+                          <Alert
+                            level="warning"
                             role="alert"
                             className="mb-4"
                             description={t(
@@ -2176,25 +2176,27 @@ const SettingsPage = forwardRef<SettingsPageHandle, SettingsPageProps>(function 
                             >
                               {t('Reapply my changes to the latest configuration')}
                             </Button>
-                          </ErrorNotice>
+                          </Alert>
                         ) : null}
                         {visibleCatalogPreview?.refreshFailed ? (
-                          <ErrorNotice
-                            inline
+                          <Alert
+                            level="warning"
+                            variant="inline"
                             role="alert"
-                            tone="amber"
                             description={t(
                               'Model list saved. The latest settings could not be loaded.'
                             )}
-                            primaryButton={{
-                              label: t('Retry'),
-                              onClick: async () => {
-                                const generation = catalogOperationGeneration.current
-                                if (
-                                  (await load()) &&
-                                  generation === catalogOperationGeneration.current
-                                )
-                                  setCatalogPreview(undefined)
+                            actions={{
+                              primary: {
+                                label: t('Retry'),
+                                onClick: async () => {
+                                  const generation = catalogOperationGeneration.current
+                                  if (
+                                    (await load()) &&
+                                    generation === catalogOperationGeneration.current
+                                  )
+                                    setCatalogPreview(undefined)
+                                }
                               }
                             }}
                           />
@@ -2259,18 +2261,19 @@ const SettingsPage = forwardRef<SettingsPageHandle, SettingsPageProps>(function 
                         }
                       >
                         {postSaveValidationFailed ? (
-                          <ErrorNotice
-                            inline
+                          <Alert
+                            level="warning"
+                            variant="inline"
                             role="alert"
                             className="mx-5 mt-5"
                             description={t('Could not test the provider connection.')}
                           />
                         ) : null}
                         {savedProviderWarning ? (
-                          <ErrorNotice
-                            inline
+                          <Alert
+                            level="warning"
+                            variant="inline"
                             role="alert"
-                            tone="amber"
                             className="mx-5 mt-5"
                             description={
                               savedProviderWarning === 'reconnect'
@@ -2315,10 +2318,10 @@ const SettingsPage = forwardRef<SettingsPageHandle, SettingsPageProps>(function 
                   {connectionResult ? (
                     <ProviderTestResultCard result={connectionResult} />
                   ) : statusMessage ? (
-                    <ErrorNotice
-                      inline
-                      role={statusOk ? 'status' : 'alert'}
+                    <Alert
                       level={statusOk ? 'success' : 'error'}
+                      variant="inline"
+                      role={statusOk ? 'status' : 'alert'}
                       description={statusMessage}
                     />
                   ) : null}

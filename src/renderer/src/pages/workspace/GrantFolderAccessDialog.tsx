@@ -2,7 +2,7 @@
 // browses any folder on any mounted drive via a breadcrumb + folder-only listing, picks an access
 // level, and grants the current folder. The breadcrumb bar doubles as a path field (click its
 // empty area to type a path), and its leading drive crumb opens a drive/volume switcher.
-import { ErrorNotice } from '@/components/error-notice'
+import { Alert } from '@/components/ui/alert'
 import { ChevronDown, Folder, Home, Info, X } from 'lucide-react'
 import { RadioGroup } from 'radix-ui'
 import * as Dialog from '@/components/ui/dialog'
@@ -68,9 +68,9 @@ export const FolderGrantFeedback = ({
   if (action === 'selected' || current?.access !== root.access) return null
   const access = root.access === 'ro' ? t('Read-only') : t('Read & write')
   return (
-    <ErrorNotice
-      inline
-      tone="teal"
+    <Alert
+      variant="inline"
+      level="success"
       role="status"
       title={
         action === 'added'
@@ -86,7 +86,7 @@ export const FolderGrantFeedback = ({
                 'Running Notebook processes may still use previous permissions. A new Session uses the latest permissions.'
               )
       }
-      dismissButton={{ label: t('Close'), onClick: onDismiss }}
+      onDismiss={onDismiss}
     />
   )
 }
@@ -634,14 +634,16 @@ const GrantFolderAccessDialogContent = ({
         {/* Subfolder listing */}
         <div className="flex h-[320px] min-h-0 flex-col overflow-y-auto px-5 pb-3 pt-2">
           {initializationError ? (
-            <ErrorNotice
+            <Alert
+              level="warning"
               description={initializationError}
-              tone="amber"
-              primaryButton={{
-                label: t('Retry'),
-                onClick: () => {
-                  setInitializationError(undefined)
-                  setInitializeNonce((n) => n + 1)
+              actions={{
+                primary: {
+                  label: t('Retry'),
+                  onClick: () => {
+                    setInitializationError(undefined)
+                    setInitializeNonce((n) => n + 1)
+                  }
                 }
               }}
             />
@@ -704,9 +706,10 @@ const GrantFolderAccessDialogContent = ({
           ) : null}
           {/* This notice has no responsive actions; inline-size containment inflates the flex footer. */}
           {grantError !== null ? (
-            <ErrorNotice
+            <Alert
+              level="warning"
+              variant="inline"
               data-testid="grant-access-error"
-              inline
               role="alert"
               className="max-h-[min(180px,30svh)] overflow-y-auto [container-type:normal]"
               title={
@@ -716,12 +719,14 @@ const GrantFolderAccessDialogContent = ({
                     ? t('Could not confirm the latest folder permissions.')
                     : t('Folder access could not be updated.')
               }
-              diagnosticsLabel={t('Technical details')}
-              errorCode={
-                grantError === FOLDER_ACCESS_CHANGED || grantError === FOLDER_ACCESS_UNKNOWN
-                  ? undefined
-                  : grantError || undefined
-              }
+              diagnostics={{
+                mode: 'disclosure',
+                label: t('Technical details'),
+                text:
+                  grantError === FOLDER_ACCESS_CHANGED || grantError === FOLDER_ACCESS_UNKNOWN
+                    ? undefined
+                    : grantError || undefined
+              }}
             />
           ) : null}
           <div className="flex flex-wrap items-center justify-end gap-2.5">

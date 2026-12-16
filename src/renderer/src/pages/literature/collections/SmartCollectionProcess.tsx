@@ -13,7 +13,7 @@ import {
   type LucideIcon
 } from 'lucide-react'
 import { useTranslation } from 'react-i18next'
-import { ErrorNotice } from '@/components/error-notice'
+import { Alert } from '@/components/ui/alert'
 import { useMediaQuery } from '@/hooks/useMediaQuery'
 import {
   WEB_EVENT_CONNECTION_STATE_EVENT,
@@ -519,15 +519,17 @@ function RunProcess({
         </p>
       </div>
       {error && (
-        <ErrorNotice
-          inline
-          tone="amber"
+        <Alert
+          level="warning"
+          variant="inline"
           description={t(
             'Run details could not be refreshed. Displayed results may be out of date.'
           )}
-          primaryButton={{
-            label: t('Retry'),
-            onClick: () => setRevision((value) => value + 1)
+          actions={{
+            primary: {
+              label: t('Retry'),
+              onClick: () => setRevision((value) => value + 1)
+            }
           }}
         />
       )}

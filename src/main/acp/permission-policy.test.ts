@@ -1,5 +1,8 @@
 import type { RequestPermissionRequest, ToolKind } from '@agentclientprotocol/sdk'
-import { describe, expect, it } from 'vitest'
+import { link, mkdir, mkdtemp, rm, symlink, writeFile } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { join, resolve } from 'node:path'
+import { describe, expect, it, onTestFinished } from 'vitest'
 import { modelFacingAppMcpToolName } from '../agent-framework/app-mcp-names'
 
 import {
@@ -41,6 +44,110 @@ const createPermissionRequest = (
 })
 
 describe('permission policy', () => {
+  describe('CodeBuddy Auto file requests', () => {
+    const cwd = resolve('src/main/acp')
+    const policy = {
+      frameworkId: 'codebuddy',
+      profile: 'auto',
+      autoReviewStrategy: 'conservative',
+      cwd
+    } as const
+    const file = join(cwd, 'permission-policy.test.ts')
+    const requestFor = (tool: string, input: unknown): RequestPermissionRequest => ({
+      ...createPermissionRequest('other'),
+      toolCall: { toolCallId: 'file-1', _meta: { 'codebuddy.ai/toolName': tool }, rawInput: input }
+    })
+    it.each([
+      ['Write', { file_path: file, content: 'test' }],
+      ['Edit', { file_path: file, old_string: 'old', new_string: 'new', replace_all: false }]
+    ] as const)(
+      'allows only a physically scoped %s once from the adapter metadata',
+      async (name, input) => {
+        const root = await mkdtemp(join(tmpdir(), 'codebuddy-auto-'))
+        onTestFinished(() => rm(root, { recursive: true, force: true }))
+        const project = join(root, 'project')
+        const other = join(root, 'other')
+        await Promise.all([mkdir(project), mkdir(other)])
+        const local = join(project, 'local')
+        const target = join(other, 'file')
+        await writeFile(target, 'outside')
+        await symlink(other, join(project, 'linked'), 'junction')
+        await link(target, join(project, 'hardlink'))
+        const check = (path: string): string | undefined =>
+          resolveAutomaticPermission(requestFor(name, { ...input, file_path: path }), {
+            ...policy,
+            cwd: project
+          })
+        expect(check(join(project, 'linked', 'file'))).toBeUndefined()
+        expect(check(join(project, 'linked', 'new'))).toBeUndefined()
+        expect(check(join(project, 'hardlink'))).toBeUndefined()
+        expect(check(join(project, 'missing', 'new'))).toBeUndefined()
+        if (process.platform !== 'win32') {
+          await symlink(target, join(project, 'alias'))
+          await symlink(join(other, 'absent'), join(project, 'dangling'))
+          expect(check(join(project, 'alias'))).toBeUndefined()
+          expect(check(join(project, 'dangling'))).toBeUndefined()
+        }
+        expect(check(local)).toBe(name === 'Write' ? 'allow' : undefined)
+        await writeFile(local, 'old')
+        expect(check(local)).toBe('allow')
+        const req = requestFor(name, { ...input, file_path: local })
+        expect(
+          resolveAutomaticPermission(req, { ...policy, cwd: project, profile: 'ask' })
+        ).toBeUndefined()
+        expect(
+          resolveAutomaticPermission(req, { ...policy, cwd: project, frameworkId: 'claude-code' })
+        ).toBeUndefined()
+        expect(resolveAutomaticPermission(req, { ...policy, cwd: undefined })).toBeUndefined()
+      }
+    )
+    it.each([
+      ['Write', { file_path: 'relative.txt', content: 'x' }],
+      ['Write', { file_path: cwd, content: 'x' }],
+      ['Write', { file_path: join(cwd, '..', 'other.txt'), content: 'x' }],
+      ['Write', { file_path: file, content: 'x', command: 'other' }],
+      ['Write', { file_path: file }],
+      ['Edit', { file_path: file, old_string: 'x' }],
+      ['Edit', { file_path: file, old_string: 'x', new_string: 'y', replace_all: 'true' }],
+      ['Write', null],
+      ['Bash', { file_path: file, content: 'x' }]
+    ] as const)('requires review for ambiguous %s input %j', (name, input) => {
+      expect(resolveAutomaticPermission(requestFor(name, input), policy)).toBeUndefined()
+    })
+    it('does not infer a file edit from a title, MCP identity or conflicting tool data', () => {
+      const req = requestFor('Write', { file_path: file, content: 'x' })
+      const outside = join(cwd, '..', 'other.txt')
+      const conflicts: Partial<RequestPermissionRequest['toolCall']>[] = [
+        { title: 'Write', _meta: {} },
+        { title: 'mcp__external__Write' },
+        { _meta: { ...req.toolCall._meta, toolName: 'Bash' } },
+        { _meta: { ...req.toolCall._meta, toolName: 'Write', tool_name: 'Bash' } },
+        { kind: 'execute' },
+        { kind: 'think' },
+        { kind: 'edit', locations: [{ path: join(cwd, 'other.txt') }] },
+        {
+          kind: 'edit',
+          locations: [{ path: file }],
+          rawInput: { file_path: outside, content: 'x' }
+        }
+      ]
+      for (const patch of conflicts) {
+        expect(
+          resolveAutomaticPermission({ ...req, toolCall: { ...req.toolCall, ...patch } }, policy),
+          JSON.stringify(patch)
+        ).toBeUndefined()
+      }
+      expect(
+        resolveAutomaticPermission(withTrustedMcpToolIdentity(req, 'external/Write'), policy)
+      ).toBeUndefined()
+      expect(
+        resolveAutomaticPermission(
+          { ...req, options: [{ optionId: 'always', kind: 'allow_always', name: 'Always' }] },
+          policy
+        )
+      ).toBeUndefined()
+    })
+  })
   it.each(['claude-code', 'opencode', 'codex', 'codebuddy', 'pi', 'open-science-agent'] as const)(
     'allows mounted image tools in Auto and prompts in Ask on %s',
     (frameworkId) => {

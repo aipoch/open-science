@@ -7,7 +7,7 @@ import { Checkbox } from 'radix-ui'
 import type { LocalModelSnapshot } from '../../../shared/local-models'
 import { localModelDownloadProgress } from '../../../shared/local-models'
 import { Button } from './ui/button'
-import { ErrorNotice } from './error-notice'
+import { Alert } from '@/components/ui/alert'
 import { DownloadProgressLine } from './DownloadProgressLine'
 
 const size = (bytes: number): string => `${(bytes / 1024 / 1024).toFixed(1)} MiB`
@@ -234,9 +234,9 @@ export function LocalOcrControl({
         </fieldset>
       ) : null}
       {failed || snapshot?.error ? (
-        <ErrorNotice
-          inline
-          tone="amber"
+        <Alert
+          level="warning"
+          variant="inline"
           description={localModelErrorDescription(t, failed ? undefined : snapshot?.error)}
         />
       ) : null}

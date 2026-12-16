@@ -2,7 +2,7 @@ import { Check, CircleHelp, Ellipsis, Folder, Trash2 } from 'lucide-react'
 import { useState } from 'react'
 import { useTranslation } from 'react-i18next'
 
-import { InlineNotice } from '@/components/ui/inline-notice'
+import { Alert } from '@/components/ui/alert'
 import {
   DropdownMenuItem,
   DropdownMenuLabel,
@@ -52,51 +52,65 @@ export function FolderWriteRestriction({
   if (root.access === 'rw') {
     if (!root.writeRestriction?.pending) return null
     return (
-      <InlineNotice role="status" level="info" className="px-2 py-1 break-words">
-        {guest
-          ? t('Running WSL2 commands may retain their previous access until they exit.')
-          : t(
-              'Running Notebook processes may still use previous permissions. A new Session uses the latest permissions.'
-            )}
+      <Alert
+        variant="inline"
+        role="status"
+        level="info"
+        className="px-2 py-1 break-words"
+        description={
+          guest
+            ? t('Running WSL2 commands may retain their previous access until they exit.')
+            : t(
+                'Running Notebook processes may still use previous permissions. A new Session uses the latest permissions.'
+              )
+        }
+      >
         <details>
           <summary className="cursor-pointer">{t('Affected conversations')}</summary>
           {titles}
         </details>
-      </InlineNotice>
+      </Alert>
     )
   }
   if (!hasRestriction && !remaining) return null
   return (
-    <InlineNotice
+    <Alert
+      variant="inline"
       role="status"
       level={ids?.length ? 'warning' : 'info'}
       className="px-2 py-1 break-words"
+      description={
+        ids?.length ? (
+          <>
+            {!guest &&
+              ((!remaining && retained) ||
+                t(
+                  'Shared access is read-only. Existing Notebooks may still create or modify files.'
+                ))}
+            {(guest || root.wslAccess === 'startup') && (
+              <div>
+                {t(
+                  'Running WSL2 commands may still create, modify or delete files until they exit.'
+                )}
+              </div>
+            )}
+            {remaining && <div>{remaining}</div>}
+          </>
+        ) : (
+          (remaining ??
+          t(
+            'New Notebooks can only read. Files already open for writing may still be written until closed.'
+          ))
+        )
+      }
     >
       {ids?.length ? (
-        <>
-          {!guest &&
-            ((!remaining && retained) ||
-              t(
-                'Shared access is read-only. Existing Notebooks may still create or modify files.'
-              ))}
-          {(guest || root.wslAccess === 'startup') && (
-            <div>
-              {t('Running WSL2 commands may still create, modify or delete files until they exit.')}
-            </div>
-          )}
-          {remaining && <div>{remaining}</div>}
-          <details>
-            <summary className="cursor-pointer">{t('Affected conversations')}</summary>
-            {titles}
-          </details>
-        </>
-      ) : (
-        (remaining ??
-        t(
-          'New Notebooks can only read. Files already open for writing may still be written until closed.'
-        ))
-      )}
-    </InlineNotice>
+        <details>
+          <summary className="cursor-pointer">{t('Affected conversations')}</summary>
+          {titles}
+        </details>
+      ) : null}
+    </Alert>
   )
 }
 

@@ -7096,8 +7096,12 @@ it('exports, imports, forwards and forks package attachment bytes and categories
       )
     ).toBe('实验说明')
   }
-  const index = (await importer.packageAttachments.read(fork))!
+  expect(await exporter.packageAttachments.readForkIndex(identity)).toBeNull()
+  expect(await importer.packageAttachments.readForkIndex(imported)).toBeNull()
+  const index = (await importer.packageAttachments.readForkIndex(fork))!
+  expect(index.files.map((file) => file.name)).toEqual(['introduction.md'])
   await importer.packageAttachments.remove(fork, index.files[0].id)
+  expect((await importer.packageAttachments.readForkIndex(fork))?.files).toEqual([])
   expect((await importer.packageAttachments.read(imported))?.files).toHaveLength(1)
 
   await target.client.session.update({

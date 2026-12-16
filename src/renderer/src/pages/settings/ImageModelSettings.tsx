@@ -5,7 +5,7 @@ import { Button } from '@/components/ui/button'
 import { ConfirmActionDialog } from '@/components/ui/confirm-action-dialog'
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
-import { InlineNotice } from '@/components/ui/inline-notice'
+import { Alert } from '@/components/ui/alert'
 import {
   Select,
   SelectContent,
@@ -16,7 +16,6 @@ import {
   SelectValue
 } from '@/components/ui/select'
 import { TooltipProvider } from '@/components/ui/tooltip'
-import { ErrorNotice } from '@/components/error-notice'
 import { useRetainedDialogValue } from '@/components/ui/use-retained-dialog-value'
 import type { ImageServicesView } from '../../lib/settings-navigation'
 import {
@@ -142,11 +141,16 @@ const ImageSettingsSaved = ({
 }): React.JSX.Element | null => {
   const { t } = useTranslation()
   return saved ? (
-    <InlineNotice level="success" role="status">
-      {saved.appliesNextTurn
-        ? t('Saved. New image settings apply from the next turn.')
-        : t('Saved')}
-    </InlineNotice>
+    <Alert
+      level="success"
+      variant="inline"
+      role="status"
+      description={
+        saved.appliesNextTurn
+          ? t('Saved. New image settings apply from the next turn.')
+          : t('Saved')
+      }
+    />
   ) : null
 }
 
@@ -157,19 +161,21 @@ const ImageSettingsError = ({
 }): React.JSX.Element | null => {
   const { t } = useTranslation()
   return state.failed ? (
-    <ErrorNotice
-      inline
+    <Alert
+      level="warning"
+      variant="inline"
       role="alert"
-      tone="amber"
       description={
         state.failed === 'load'
           ? t('Could not load model services. Reload to try again.')
           : t('Could not save changes. Reload settings and try again.')
       }
-      primaryButton={{
-        label: t('Reload'),
-        onClick: () => void state.reload(),
-        disabled: state.busy
+      actions={{
+        primary: {
+          label: t('Reload'),
+          onClick: () => void state.reload(),
+          disabled: state.busy
+        }
       }}
     />
   ) : null
@@ -246,7 +252,11 @@ export const ImageServicesPanel = ({
       <div className="flex h-full min-h-0 flex-col">
         <ImageSettingsError state={state} />
         {view.kind === 'image-service-edit' && !existing ? (
-          <ErrorNotice inline description={t('This model service has been removed.')} />
+          <Alert
+            level="warning"
+            variant="inline"
+            description={t('This model service has been removed.')}
+          />
         ) : (
           <ImageServiceEditor
             key={view.kind === 'image-service-create' ? view.vendorId : view.serviceId}
@@ -559,8 +569,9 @@ const ImageServiceEditor = ({
         </p>
       )}
       {catalogError && (
-        <ErrorNotice
-          inline
+        <Alert
+          level="warning"
+          variant="inline"
           role="alert"
           title={t('Model refresh failed. The previous list is kept.')}
           description={

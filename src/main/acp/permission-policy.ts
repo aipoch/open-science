@@ -1,5 +1,6 @@
 import type { RequestPermissionRequest } from '@agentclientprotocol/sdk'
-import { isAbsolute, relative, resolve } from 'node:path'
+import { lstatSync, realpathSync } from 'node:fs'
+import { dirname, isAbsolute, relative, resolve } from 'node:path'
 
 import type {
   PermissionAutoReviewStrategy,
@@ -26,6 +27,8 @@ import {
 } from '../agent-framework/app-mcp-names'
 
 type PermissionPolicyContext = {
+  // Classification from the authenticated OpenCode hook, never from ACP arguments.
+  openCodeLocalRead?: boolean
   // Main-only handoff to the Notebook execution owner's per-code gate. Never read from tool input.
   notebookHostAdmission?: boolean
   // Separate main-only handoff to the validated Runtime binding boundary.
@@ -172,17 +175,89 @@ const isMcpTool = (
   )
 }
 
-// Conservative cross-model fallback used only when the Agent does not advertise native auto review.
+// Native writes do not use the ACP filesystem. Recheck on every automatic decision,
+// including when a pending request is reconsidered after a profile change.
+function isPhysicalCodeBuddyTarget(path: string, cwd: string, create: boolean): boolean {
+  if (path.split(/[\\/]/).includes('..')) return false
+  try {
+    const workspace = realpathSync.native(cwd)
+    const parent = realpathSync.native(dirname(path))
+    if (!isWithinWorkspace(parent, workspace)) return false
+    const target = lstatSync(path, { throwIfNoEntry: false })
+    // lstat sees dangling links as links. Only Write may create a new leaf.
+    if (!target) return create
+    return (
+      target.isFile() &&
+      target.nlink === 1 &&
+      isWithinWorkspace(realpathSync.native(path), workspace)
+    )
+  } catch {
+    return false
+  }
+}
+
+// CodeBuddy omits ACP kind and locations for native writes. Use its exact adapter identity
+// and a single unambiguous destination only for Auto.
+const isCodeBuddyWorkspaceEdit = (
+  call: RequestPermissionRequest['toolCall'],
+  name: 'Write' | 'Edit',
+  cwd: string
+): boolean => {
+  if (call.kind != null && call.kind !== 'edit') return false
+  if (
+    call._meta?.claudeCode != null ||
+    [call._meta?.toolName, call._meta?.tool_name, 'name' in call ? call.name : undefined].some(
+      (alias) => alias != null && alias !== name
+    )
+  )
+    return false
+  const raw = call.rawInput
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return false
+  const input = raw as Record<string, unknown>
+  const path = input.file_path
+  if (
+    typeof path !== 'string' ||
+    !isAbsolute(path) ||
+    path.includes('\0') ||
+    !isWithinWorkspace(path, cwd) ||
+    resolve(path) === resolve(cwd) ||
+    call.locations?.some((location) => resolve(cwd, location.path) !== resolve(path))
+  )
+    return false
+  if (name === 'Write')
+    return (
+      typeof input.content === 'string' &&
+      Object.keys(input).length === 2 &&
+      isPhysicalCodeBuddyTarget(path, cwd, true)
+    )
+  return (
+    typeof input.old_string === 'string' &&
+    typeof input.new_string === 'string' &&
+    (input.replace_all === undefined || typeof input.replace_all === 'boolean') &&
+    Object.keys(input).every((key) =>
+      ['file_path', 'old_string', 'new_string', 'replace_all'].includes(key)
+    ) &&
+    isPhysicalCodeBuddyTarget(path, cwd, false)
+  )
+}
+
+// Conservative cross-model fallback used when the host owns Auto review.
 // It never interprets model prose or shell source. Only explicitly located, workspace-contained
 // read/search/edit operations and side-effect-free thinking can pass without user review.
 const canConservativelyAutoApprove = (
   params: RequestPermissionRequest,
   cwd: string | undefined,
-  mcpServerNames: readonly string[] = []
+  mcpServerNames: readonly string[] = [],
+  frameworkId?: AgentFrameworkId
 ): boolean => {
   const { kind, locations } = params.toolCall
 
   if (isMcpTool(params, mcpServerNames)) return false
+  if (frameworkId === 'codebuddy') {
+    const tool = params.toolCall._meta?.['codebuddy.ai/toolName']
+    if (tool === 'Write' || tool === 'Edit')
+      return !!cwd && isCodeBuddyWorkspaceEdit(params.toolCall, tool, cwd)
+  }
   if (kind === 'think') return true
   if (!cwd || !locations || locations.length === 0) return false
   if (kind !== 'read' && kind !== 'search' && kind !== 'edit') return false
@@ -381,6 +456,9 @@ const resolveLegacyAutomaticPermissionReason = (
     return 'full_access'
   }
 
+  if (context?.frameworkId === 'opencode' && context.openCodeLocalRead !== undefined)
+    return context.openCodeLocalRead ? 'opencode_workspace_read' : undefined
+
   if (context?.profile === 'auto' && context.hostWebOperation) return 'host_web_auto'
 
   const libraryIdentity = trustedMcpToolIdentity(params)
@@ -444,7 +522,7 @@ const resolveLegacyAutomaticPermissionReason = (
   if (
     context?.profile !== 'auto' ||
     context.autoReviewStrategy !== 'conservative' ||
-    !canConservativelyAutoApprove(params, context.cwd, context.mcpServerNames)
+    !canConservativelyAutoApprove(params, context.cwd, context.mcpServerNames, context.frameworkId)
   ) {
     return undefined
   }

@@ -284,8 +284,9 @@ describe('LiteratureFullTextLookup', () => {
     render(<LiteratureFullTextLookup {...props} />)
     const alert = await screen.findByRole('alert')
     const surface = within(alert).getByRole('heading').closest('section')!
-    expect(surface.classList.contains('border')).toBe(true)
-    expect(alert.classList.contains('border')).toBe(false)
+    expect(surface.dataset.alertVariant).toBe('card')
+    expect(surface.classList.contains('border')).toBe(false)
+    expect(within(alert).queryByRole('button')).toBeNull()
   })
 
   it('filters completed PDF results locally and toggles selection off', async () => {

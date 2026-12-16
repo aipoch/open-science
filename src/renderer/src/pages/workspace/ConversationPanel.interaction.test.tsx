@@ -1594,12 +1594,13 @@ describe('ConversationPanel composer errors', () => {
     }
   )
 
-  it('uses the shared ErrorNotice with the semantic failure tone', () => {
+  it('renders composer failures in the shared error Alert', () => {
     renderPanel({ composer: { view: { error: 'Annotation payload is too large.' } } })
 
     const alert = container.querySelector('[role="alert"]')
     expect(alert?.textContent).toContain('An unexpected application error occurred')
     const notice = container.querySelector('[data-testid="composer-notice-slot"]')
+    expect(notice?.getAttribute('data-alert-level')).toBe('error')
     expect(notice?.querySelector('pre')?.textContent).toContain('Annotation payload is too large.')
     expect(notice?.querySelector('.text-status-failure-foreground')).not.toBeNull()
     expect(alert?.className).not.toContain('bg-red-50')
@@ -11006,7 +11007,7 @@ describe('ConversationPanel unified failure notices', () => {
     })
     expect(slot()).toBeNull()
     await act(async () => {})
-    expect(slot()?.dataset.noticeLevel).toBe('warning')
+    expect(slot()?.dataset.alertLevel).toBe('warning')
     expect(loadOne).toHaveBeenCalledExactlyOnceWith({
       projectId: check.projectId,
       sessionId: check.sessionId

@@ -150,7 +150,7 @@ test('failed provider attachment exposes original details and exports real diagn
   await expect(error.getByRole('alert')).toContainText('An unexpected application error occurred')
   await expect(error).toHaveClass(/bg-card/)
   await expect(error).toHaveClass(/border-border/)
-  await expect(error).not.toHaveAttribute('data-notice-inline')
+  await expect(error).toHaveAttribute('data-alert-variant', 'card')
   await expect(error.locator('details')).not.toHaveAttribute('open')
   await page.screenshot({ path: info.outputPath('resume-friendly-error.png'), fullPage: true })
   await error.locator('summary').focus()

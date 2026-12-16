@@ -348,6 +348,9 @@ const createAcpDelegateExecution = (options: AcpDelegateExecutionOptions): Deleg
     let activeMessage: QueuedPrompt | undefined
     let activeTurn: QueuedPrompt['turn']
     let providerPromptStarted = false
+    // The delivery handle is published before session/new returns. Coalesce changes during
+    // startup and acknowledge them only once the first prompt can use the latest profile.
+    let startupChange: { profile: PermissionProfileId; applied: Deferred<void> } | undefined
 
     const settleAccepted = (
       evidence: DelegateMessageAcceptanceEvidence = 'provider_prompt_completed',
@@ -666,10 +669,11 @@ const createAcpDelegateExecution = (options: AcpDelegateExecutionOptions): Deleg
 
         runtimeCreationStarted = true
         runtime = options.createRuntime(scope, callbacks)
+        let appliedProfile = startupChange?.profile ?? scope.permissionProfile
         const created = await runtime.createSession({
           cwd: scope.workspace.cwd,
           projectId: input.session.projectId,
-          ...(scope.permissionProfile ? { permissionProfile: scope.permissionProfile } : {}),
+          ...(appliedProfile ? { permissionProfile: appliedProfile } : {}),
           ...(input.profile ? { specialistId: input.profile } : {})
         })
         providerSessionId = created.sessionId
@@ -697,6 +701,14 @@ const createAcpDelegateExecution = (options: AcpDelegateExecutionOptions): Deleg
         let response = ''
         while (!cancelRequested) {
           await activeTurn?.begin?.()
+          while (!cancelRequested && startupChange && startupChange.profile !== appliedProfile) {
+            const profile = startupChange.profile
+            await runtime.setPermissionProfile({ sessionId: providerSessionId, profile })
+            appliedProfile = profile
+          }
+          if (cancelRequested) break
+          startupChange?.applied.resolve()
+          startupChange = undefined
           currentResponse = []
           providerPromptStarted = true
           const outcome = await runtime.sendAppContinuation(promptRequest(nextPrompt))
@@ -754,6 +766,8 @@ const createAcpDelegateExecution = (options: AcpDelegateExecutionOptions): Deleg
           })
         }
       } catch (error) {
+        startupChange?.applied.reject(error)
+        startupChange = undefined
         const acceptanceError =
           providerPromptStarted || error instanceof DelegateMessagePreAcceptanceError
             ? error
@@ -773,6 +787,12 @@ const createAcpDelegateExecution = (options: AcpDelegateExecutionOptions): Deleg
         terminalSettled = true
         terminal.reject(terminalError)
         settleAccepted('provider_prompt_completed', acceptanceError)
+      } finally {
+        if (startupChange) {
+          startupChange.applied.reject(
+            new Error('delegate execution ended before the profile was applied')
+          )
+        }
       }
     })()
 
@@ -797,9 +817,16 @@ const createAcpDelegateExecution = (options: AcpDelegateExecutionOptions): Deleg
         return pending.acceptance.promise
       },
       async setPermissionProfile(profile) {
-        if (!writable || !runtime || !providerSessionId || terminalSettled || cancelRequested) {
+        if (!writable || terminalSettled || cancelRequested) {
           throw new Error('delegate execution is no longer running')
         }
+        if (!providerPromptStarted) {
+          startupChange ??= { profile, applied: deferred<void>() }
+          startupChange.profile = profile
+          return startupChange.applied.promise
+        }
+        if (!runtime || !providerSessionId)
+          throw new Error('delegate execution is no longer running')
         await runtime.setPermissionProfile({ sessionId: providerSessionId, profile })
       },
       async respondToPermission(response: DelegatePermissionResponse, decision) {

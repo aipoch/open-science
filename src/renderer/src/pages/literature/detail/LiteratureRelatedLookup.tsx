@@ -24,7 +24,7 @@ import {
   SelectContent,
   SelectItem
 } from '@/components/ui/select'
-import { ErrorNotice } from '@/components/error-notice'
+import { Alert } from '@/components/ui/alert'
 import { ExternalTextLink } from '@/components/ExternalTextLink'
 import { useLiteratureHost } from '../renderer-host'
 import { LiteratureCitationGraph } from './LiteratureCitationGraph'
@@ -173,8 +173,9 @@ function LiteratureRelatedSession(
         </p>
       ) : null}
       {referenceInvalidated ? (
-        <ErrorNotice
-          inline
+        <Alert
+          level="warning"
+          variant="inline"
           role="alert"
           className="mx-5 mt-3"
           description={t('This reference changed. Reopen its details and try again.')}

@@ -15,8 +15,12 @@ import type {
   PermissionGrantRecord,
   PermissionGrantScope
 } from '../../shared/permission-grants'
-import type { SessionPermissionProfileState } from '../../shared/permission-profiles'
+import type {
+  PermissionProfileId,
+  SessionPermissionProfileState
+} from '../../shared/permission-profiles'
 import type { SessionPermissionRuntimeContext } from '../../shared/session-persistence'
+import { restrictPermissionProfile } from './permission-profile-controller'
 import type { TaskInteractionDecisionSource } from '../../shared/task-interaction'
 import {
   canonicalAppMcpServerName,
@@ -895,7 +899,9 @@ class AcpPermissionBroker {
   private readonly livePermissionProfiles = new Map<
     string,
     {
-      profile: Readonly<SessionPermissionProfileState>
+      profile: Readonly<
+        Pick<SessionPermissionProfileState, 'selectedProfile' | 'autoReviewStrategy'>
+      >
       isCurrent: () => boolean
       providerUpdatesBlocked: boolean
     }
@@ -903,9 +909,17 @@ class AcpPermissionBroker {
 
   private readonly fullAccessListeners = new Map<string, Set<() => void>>()
 
-  hasFullAccess(sessionId: string): boolean {
+  permissionProfileForApproval(sessionId: string): PermissionProfileId | undefined {
     const live = this.livePermissionProfiles.get(sessionId)
-    return live?.profile.selectedProfile === 'full' && live.isCurrent()
+    if (!live) return undefined
+    // Queued changes and uncertain resume outcomes must not fall back to saved privileges.
+    return live.isCurrent()
+      ? restrictPermissionProfile(live.profile.selectedProfile, this.permissionProfileCeiling?.())
+      : 'ask'
+  }
+
+  hasFullAccess(sessionId: string): boolean {
+    return this.permissionProfileForApproval(sessionId) === 'full'
   }
 
   subscribeFullAccess(sessionId: string, listener: (allowed: boolean) => void): () => void {
@@ -929,7 +943,7 @@ class AcpPermissionBroker {
     const live = this.livePermissionProfiles.get(sessionId)
     if (live)
       this.livePermissionProfiles.set(sessionId, {
-        ...live,
+        profile: live.isCurrent() ? live.profile : { selectedProfile: 'ask' },
         isCurrent: () => false,
         providerUpdatesBlocked: true
       })
@@ -950,7 +964,8 @@ class AcpPermissionBroker {
       state: AcpPermissionSettlementState,
       request: AcpPermissionRequest
     ) => void,
-    private readonly permissionWaitHooks?: PermissionWaitHooks
+    private readonly permissionWaitHooks?: PermissionWaitHooks,
+    private readonly permissionProfileCeiling?: () => PermissionProfileId | undefined
   ) {}
 
   // Returns serializable pending requests for runtime snapshots.
@@ -1064,7 +1079,18 @@ class AcpPermissionBroker {
     profile: Readonly<SessionPermissionProfileState>,
     isCurrent: () => boolean
   ): void {
-    this.livePermissionProfiles.set(sessionId, { profile, isCurrent, providerUpdatesBlocked: true })
+    // Use the intersection until the provider confirms. Retain Auto's review strategy
+    // when upgrading from Auto, and use the requested one when leaving Full for Auto.
+    const previous = this.livePermissionProfiles.get(sessionId)?.profile
+    const interim =
+      profile.selectedProfile === 'ask' || previous?.selectedProfile === 'full'
+        ? profile
+        : (previous ?? { selectedProfile: 'ask' as const })
+    this.livePermissionProfiles.set(sessionId, {
+      profile: interim,
+      isCurrent,
+      providerUpdatesBlocked: true
+    })
     this.notifyFullAccess(sessionId)
   }
 
@@ -1076,6 +1102,11 @@ class AcpPermissionBroker {
   ): boolean {
     const live = this.livePermissionProfiles.get(sessionId)
     if (!live || !live.isCurrent() || live.providerUpdatesBlocked) return false
+    if (
+      restrictPermissionProfile(profile.selectedProfile, live.profile.selectedProfile) !==
+      profile.selectedProfile
+    )
+      return false
     this.setLivePermissionProfile(sessionId, profile, live.isCurrent)
     return true
   }
@@ -1099,11 +1130,10 @@ class AcpPermissionBroker {
       if (!isCurrent()) break
       if (pending.request.sessionId !== sessionId || !pending.automaticRequest) continue
 
-      const optionId = resolveAutomaticPermission(pending.automaticRequest, {
-        ...pending.policyContext,
-        profile: profile.selectedProfile,
-        autoReviewStrategy: profile.autoReviewStrategy
-      })
+      const optionId = this.resolveCurrentAutomaticPermission(
+        pending.automaticRequest,
+        pending.policyContext
+      )
       if (!optionId) continue
       if (!isCurrent()) break
 
@@ -1182,7 +1212,7 @@ class AcpPermissionBroker {
       frameworkId: pending.policyContext?.frameworkId,
       modelRoute: pending.policyContext?.modelRoute,
       profile:
-        this.livePermissionProfiles.get(pending.request.sessionId)?.profile.selectedProfile ??
+        this.permissionProfileForApproval(pending.request.sessionId) ??
         pending.policyContext?.profile,
       capability: pending.capability,
       toolKind: pending.request.toolKind,
@@ -1620,7 +1650,7 @@ class AcpPermissionBroker {
       live
         ? {
             ...context,
-            profile: live.profile.selectedProfile,
+            profile: this.permissionProfileForApproval(request.sessionId) ?? 'ask',
             autoReviewStrategy: live.profile.autoReviewStrategy
           }
         : context
@@ -1632,12 +1662,21 @@ class AcpPermissionBroker {
     policyContext?: PermissionPolicyContext
   ): string | undefined {
     const liveProfile = this.livePermissionProfiles.get(request.sessionId)
-    if (!liveProfile) return resolveAutomaticPermission(request, policyContext)
+    if (!liveProfile) {
+      if (!this.permissionProfileCeiling) return resolveAutomaticPermission(request, policyContext)
+      return resolveAutomaticPermission(request, {
+        ...policyContext,
+        profile: restrictPermissionProfile(
+          policyContext?.profile ?? 'ask',
+          this.permissionProfileCeiling()
+        )
+      })
+    }
     if (!liveProfile.isCurrent()) return undefined
 
     return resolveAutomaticPermission(request, {
       ...policyContext,
-      profile: liveProfile.profile.selectedProfile,
+      profile: this.permissionProfileForApproval(request.sessionId) ?? 'ask',
       autoReviewStrategy: liveProfile.profile.autoReviewStrategy
     })
   }
@@ -1955,6 +1994,16 @@ class AcpPermissionBroker {
       }
       const persistence = this.persistLiveSettlement(pending)
       if (persistence) await persistence
+      // The root can downgrade while a delegated approval is being persisted.
+      if (
+        pending.decisionAuthority === 'automatic_policy' &&
+        pending.automaticRequest &&
+        this.resolveCurrentAutomaticPermission(pending.automaticRequest, pending.policyContext) !==
+          providerOptionId
+      ) {
+        this.settlePending(pending, { outcome: { outcome: 'cancelled' } }, 'cancelled')
+        return true
+      }
       if (pending.decisionAuthority === 'registry_grant') {
         const match =
           pending.capability &&

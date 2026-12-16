@@ -13,7 +13,10 @@ import type {
 } from '../../shared/acp'
 import type { AcpPermissionGrant, AcpPermissionRequest } from '../../shared/acp-permission-contract'
 import type { NotebookExecutionRpcMethod, ShellRuntimeBinding } from '../../shared/notebook'
-import type { SessionPermissionProfileState } from '../../shared/permission-profiles'
+import type {
+  PermissionProfileId,
+  SessionPermissionProfileState
+} from '../../shared/permission-profiles'
 import { DEFAULT_PERMISSION_PROFILE } from '../../shared/permission-profiles'
 import type { SessionPermissionRuntimeContext } from '../../shared/session-persistence'
 import type { AgentFrameworkId } from '../../shared/settings'
@@ -103,6 +106,9 @@ type AuthorizedPermissionActionOrigin = Readonly<{
 type AcpPermissionContextOptions = {
   emitPermissionRequest: (request: AcpPermissionRequest) => void
   routing: {
+    protectedReadRoots?: () => readonly string[]
+    openCodeReadGateway?: () =>
+      Pick<import('./opencode-desktop-tools').OpenCodeDesktopTools, 'takeRead'> | undefined
     webToolOperationFor?: (sessionId: string, identity: string) => 'search' | 'fetch' | undefined
     resolveAppSessionId: (providerSessionId: string) => string
     sessionSnapshot: (sessionId: string) =>
@@ -168,6 +174,7 @@ type AcpPermissionContextOptions = {
   }
   conversationGrants?: ConversationPermissionGrantStore
   permissionGrantRegistry?: PermissionGrantRegistry
+  permissionProfileCeiling?: () => PermissionProfileId | undefined
   permissionGrantContext?: Readonly<{ projectId: string; sessionId: string }>
   // Delegated Attempts sharing one runtime resolve their grant scope per Session.
   permissionGrantContextFor?: (
@@ -232,6 +239,9 @@ const MAX_CLAUDE_CODE_MCP_TOOL_INPUTS_PER_SESSION = 32
 const MAX_OPENCODE_MCP_TOOL_INPUTS_PER_SESSION = 32
 const MAX_PERMISSION_CODE_PREVIEW_CHARS = 7_500
 const OPENCODE_PERMISSION_CONTEXT_WAIT_MS = 1_000
+// A shared OpenCode process can queue several Sessions' tool updates behind their
+// permission requests. Notebook receipts and scoped Skill decisions both need a matching update.
+const OPENCODE_MANAGED_CONTEXT_WAIT_MS = 5_000
 
 const notebookExecutionMethod = (
   identity: string | undefined
@@ -465,7 +475,8 @@ class AcpPermissionContext {
           ...(promptMessageId ? [{ promptMessageId }] : [])
         )
       },
-      options.permissionWaitHooks
+      options.permissionWaitHooks,
+      options.permissionProfileCeiling
     )
     this.unsubscribePermissionGrants = options.permissionGrantRegistry?.subscribe(() => {
       void this.broker.releaseGrantedRequests()
@@ -509,8 +520,32 @@ class AcpPermissionContext {
       isCancelled
     }
     let piBound: PiBoundCall | undefined
+    let nativeRead: import('./opencode-desktop-tools').OpenCodeRead | undefined
     let normalizedParams: RequestPermissionRequest | undefined
-    if (String(framework) === 'pi') {
+    const gateway =
+      framework === 'opencode' && !reviewerContext ? routing.openCodeReadGateway?.() : undefined
+    if (gateway && params.toolCall.kind === 'read' && params.toolCall.title === 'read') {
+      const cwd = aggregateSnapshot?.cwd
+      if (!cwd || isCancelled()) return { outcome: { outcome: 'cancelled' } }
+      nativeRead = await gateway.takeRead(
+        params.sessionId,
+        params.toolCall.toolCallId,
+        cwd,
+        routing.protectedReadRoots?.() ?? []
+      )
+      if (!nativeRead || isCancelled()) return { outcome: { outcome: 'cancelled' } }
+      normalizedParams = {
+        ...params,
+        options: params.options.filter(
+          ({ kind }) => kind === 'allow_once' || kind === 'reject_once'
+        ),
+        toolCall: {
+          ...params.toolCall,
+          rawInput: { filePath: nativeRead.path },
+          locations: [{ path: nativeRead.path }]
+        }
+      }
+    } else if (String(framework) === 'pi') {
       // A Reviewer session binds against its own reviewer-only context. An unbound Reviewer call
       // carries no trusted identity, so the Reviewer owner rejects and counts it.
       const piContext = reviewerContext
@@ -631,6 +666,7 @@ class AcpPermissionContext {
       // The authenticated Notebook host reviews finalized code at dispatch. Do not ask for a
       // language-wide grant here, or create a second approval before the host's one-shot decision.
       const response = await this.requestPermission(routedParams, {
+        openCodeLocalRead: nativeRead?.local,
         hostWebOperation:
           frameworkId === 'open-science-agent'
             ? routing.webToolOperationFor?.(
@@ -668,6 +704,12 @@ class AcpPermissionContext {
       const selectedOption = selectedOptionId
         ? routedParams.options.find((option) => option.optionId === selectedOptionId)
         : undefined
+      if (
+        nativeRead &&
+        selectedOption?.kind === 'allow_once' &&
+        (!(await nativeRead.isCurrent()) || isCancelled())
+      )
+        return { outcome: { outcome: 'cancelled' } }
       if (notebookBindingHostAdmission && selectedOption?.kind === 'allow_once') {
         // Register only a positively released provider call, before returning that response. A
         // cancelled/no-one-call request must not leave a receipt blocking another Runtime target.
@@ -768,9 +810,10 @@ class AcpPermissionContext {
       sessionId,
       framework: frameworkId,
       mcpServerNames: reviewerContext?.mcpServerNames ?? routing.mcpServerNamesFor(sessionId),
-      nativeFullAccess: framework
-        ? usesNativeFullAccess(framework, snapshot?.permissionProfile)
-        : false,
+      nativeFullAccess:
+        framework && this.hasFullAccess(sessionId)
+          ? usesNativeFullAccess(framework, snapshot?.permissionProfile)
+          : false,
       promptMessageId: prompt?.promptMessageId
     })
   }
@@ -860,6 +903,10 @@ class AcpPermissionContext {
 
   invalidatePermissionProfile(sessionId: string): void {
     this.broker.invalidatePermissionProfile(sessionId)
+  }
+
+  permissionProfileForApproval(sessionId: string): PermissionProfileId | undefined {
+    return this.broker.permissionProfileForApproval(sessionId)
   }
 
   hasFullAccess(sessionId: string): boolean {
@@ -1266,22 +1313,29 @@ class AcpPermissionContext {
       if (!isMcpRequest && !isNativeSkillCandidate) return restored
       // A binding handoff requires the matching provider observation, even when the permission
       // request already has arguments. Notifications and requests may reach their handlers apart.
-      const isNotebookBindingCandidate =
-        resolveCanonicalMcpToolIdentity(params.toolCall.title ?? '', mcpServerNames) ===
-        'open-science-notebook/notebook_bind_runtime'
+      const candidate = resolveCanonicalMcpToolIdentity(params.toolCall.title ?? '', mcpServerNames)
+      const isNotebookBindingCandidate = candidate === 'open-science-notebook/notebook_bind_runtime'
+      const managed = Boolean(this.options.routing.openCodeReadGateway?.())
+      const managedExecution = managed && Boolean(notebookExecutionMethod(candidate))
       if (
         isMcpRequest &&
         isRecord(restored.toolCall.rawInput) &&
         Object.keys(restored.toolCall.rawInput).length > 0 &&
-        (!isNotebookBindingCandidate || trustedMcpToolIdentity(restored) !== undefined)
+        (!(isNotebookBindingCandidate || managedExecution) ||
+          trustedMcpToolIdentity(restored) !== undefined)
       ) {
         return restored
       }
 
+      const waitMs =
+        managedExecution || (managed && isNativeSkillCandidate)
+          ? OPENCODE_MANAGED_CONTEXT_WAIT_MS
+          : OPENCODE_PERMISSION_CONTEXT_WAIT_MS
       const outcome = await this.waitForOpenCodeMcpToolInput(
         sessionId,
         params.toolCall.toolCallId,
-        context
+        context,
+        waitMs
       )
       logPermissionDiagnostic({
         stage: 'context',
@@ -1290,14 +1344,14 @@ class AcpPermissionContext {
         frameworkId: 'opencode',
         reason: `context_${outcome}`,
         fallback: outcome === 'timeout',
-        waitMs: outcome === 'timeout' ? OPENCODE_PERMISSION_CONTEXT_WAIT_MS : undefined
+        waitMs: outcome === 'timeout' ? waitMs : undefined
       })
       if (outcome === 'cancelled') return undefined
       if (outcome === 'timeout') {
         this.options.onOpenCodeWaitTimeout?.({
           sessionId,
           toolCallId: params.toolCall.toolCallId,
-          waitMs: OPENCODE_PERMISSION_CONTEXT_WAIT_MS
+          waitMs
         })
       }
       const restoredNativeSkill = this.restoreOpenCodeNativeSkillPermission(params, sessionId)
@@ -1548,7 +1602,8 @@ class AcpPermissionContext {
   private waitForOpenCodeMcpToolInput(
     sessionId: string,
     toolCallId: string,
-    context: PermissionRestoreContext
+    context: PermissionRestoreContext,
+    waitMs: number
   ): Promise<OpenCodePermissionContextWaitOutcome> {
     if (this.isOpenCodeRequestCancelled(sessionId, toolCallId, context)) {
       return Promise.resolve('cancelled')
@@ -1578,7 +1633,7 @@ class AcpPermissionContext {
       callWaiters.add(finish)
       sessionWaiters.set(toolCallId, callWaiters)
       this.opencodeMcpToolInputWaiters.set(sessionId, sessionWaiters)
-      timer.handle = this.setTimer(() => finish('timeout'), OPENCODE_PERMISSION_CONTEXT_WAIT_MS)
+      timer.handle = this.setTimer(() => finish('timeout'), waitMs)
 
       if (this.isOpenCodeRequestCancelled(sessionId, toolCallId, context)) {
         finish('cancelled')

@@ -690,6 +690,8 @@ export const createApplicationModules = async (
     publishScheduleChange
   )
   const agentRuntime = await composeAgentRuntime({
+    readForkAttachments: (scope) =>
+      sessionPackages.sessionPackageService.packageAttachments.readForkIndex(scope),
     schedules: new ScheduleMcp(schedules),
     sandboxNetworkApprovalOwner: sessionProjection.sandboxNetworkApprovalOwner,
     ...settingsBootstrap,

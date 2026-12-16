@@ -1,6 +1,6 @@
 import { useContext, useState } from 'react'
 import { useTranslation } from 'react-i18next'
-import { ErrorNotice } from '@/components/error-notice'
+import { Alert } from '@/components/ui/alert'
 import { errorDetail } from '@/lib/error-detail'
 import {
   FOLDER_ACCESS_CHANGED,
@@ -112,7 +112,8 @@ export function useFolderAccessActions(): {
     const unknown = failure.error === FOLDER_ACCESS_UNKNOWN
     return (
       <div key={failure.root.id} data-testid="granted-root-error-toast">
-        <ErrorNotice
+        <Alert
+          level="warning"
           role="alert"
           title={
             changed
@@ -124,10 +125,13 @@ export function useFolderAccessActions(): {
                   : t('Could not change folder access.')
           }
           description={failure.root.path}
-          errorCode={changed || unknown ? undefined : failure.error || undefined}
-          diagnosticsLabel={t('Technical details')}
-          primaryButton={
-            changed
+          diagnostics={{
+            mode: 'disclosure',
+            label: t('Technical details'),
+            text: changed || unknown ? undefined : failure.error || undefined
+          }}
+          actions={{
+            primary: changed
               ? undefined
               : unknown
                 ? {
@@ -140,8 +144,8 @@ export function useFolderAccessActions(): {
                         .catch(() => undefined)
                   }
                 : { label: t('Retry'), onClick: () => void submit(failure) }
-          }
-          dismissButton={{ label: t('Close'), onClick: () => dismiss(failure.root.id) }}
+          }}
+          onDismiss={() => dismiss(failure.root.id)}
         />
       </div>
     )

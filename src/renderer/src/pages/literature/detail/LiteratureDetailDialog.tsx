@@ -11,7 +11,7 @@ import {
 import { LiteratureRelatedLookup } from './LiteratureRelatedLookup'
 import { LiteratureSupplementLookup } from './LiteratureSupplementLookup'
 import type { LiteraturePreviewItem } from '../renderer-host'
-import { ErrorNotice } from '@/components/error-notice'
+import { Alert } from '@/components/ui/alert'
 import { Button } from '@/components/ui/button'
 import * as Dialog from '@/components/ui/dialog'
 import {
@@ -398,11 +398,11 @@ export function LiteratureDetailDialog({
                                 />
                               </div>
                               {readingStatusError?.itemId === selectedItem.id ? (
-                                <ErrorNotice
-                                  inline
+                                <Alert
+                                  level="warning"
+                                  variant="inline"
                                   role="alert"
                                   className="w-full"
-                                  tone="amber"
                                   description={readingStatusError.message}
                                 />
                               ) : null}
@@ -549,10 +549,10 @@ export function LiteratureDetailDialog({
                   ) : metadata.mode === 'edit' ? (
                     <>
                       {metadata.awaitingReload || metadata.externallyUpdated() ? (
-                        <ErrorNotice
+                        <Alert
+                          level="warning"
                           className="mx-5 mt-4 w-auto shrink-0"
                           role="alert"
-                          tone="amber"
                           description={
                             metadata.awaitingReload
                               ? t('The reference was saved, but could not be reloaded.')
@@ -560,8 +560,8 @@ export function LiteratureDetailDialog({
                                   'This reference changed while you were editing. Your draft has been kept.'
                                 )
                           }
-                          primaryButton={
-                            metadata.awaitingReload
+                          actions={{
+                            primary: metadata.awaitingReload
                               ? {
                                   label: t('Retry'),
                                   loading: metadata.saving,
@@ -575,7 +575,7 @@ export function LiteratureDetailDialog({
                                   ),
                                   onClick: metadata.loadLatest
                                 }
-                          }
+                          }}
                         />
                       ) : null}
                       <LiteratureMetadataEditor

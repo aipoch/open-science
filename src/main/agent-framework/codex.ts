@@ -35,7 +35,10 @@ import {
   CODEX_SUBSCRIPTION_PROVIDER_ID,
   isCodexSubscriptionProvider
 } from '../../shared/settings-runtime'
-import { prepareCodexRuntimeHomeAuthentication } from '../settings/codex-auth'
+import {
+  CODEX_PROVIDER_CONFIG_TOML,
+  prepareCodexRuntimeHomeAuthentication
+} from '../settings/codex-auth'
 import { codexStorageDir, codexSubscriptionStorageDir } from '../settings/codex-paths'
 import { CODEX_VERSION, spawnCodexWithInstallAdmission } from '../settings/managed-codex'
 import type { GrantedLocalRoot } from '../../shared/local-fs'
@@ -112,11 +115,7 @@ const CODEX_BUNDLED_MODEL_IDS_BY_VERSION = {
     'codex-auto-review'
   ]
 } satisfies Record<string, readonly string[]>
-const CODEX_MODE_IDS = {
-  ask: 'read-only',
-  auto: 'agent',
-  full: 'agent-full-access'
-} as const satisfies Record<PermissionProfileId, string>
+const CODEX_READ_ONLY_MODE = 'read-only'
 
 // Open-Science owns delegation lifecycle, authority, permission, and evidence. Keep both the stable
 // and preview Codex implementations off in every profile so native children cannot bypass that Host
@@ -459,8 +458,8 @@ const buildSpawnEnvironment = (
   return {
     ...env,
     ...input.env,
-    // Use the host's ACP approval flow until the session applies its selected profile.
-    INITIAL_AGENT_MODE: 'workspace-write',
+    // Keep native edits on the host approval path for new and resumed sessions.
+    INITIAL_AGENT_MODE: CODEX_READ_ONLY_MODE,
     // AIR is negotiated for failure reporting. The host does not request model-generated suggestions.
     CODEX_ACP_PROMPT_SUGGESTIONS: 'false',
     ...nodeRuntimeEnvironment()
@@ -472,48 +471,20 @@ const mapCodexPermissionProfile = (
   modes: SessionModeState | null | undefined
 ): PermissionProfileApplication => {
   const availableModeIds = modes?.availableModes.map((mode) => mode.id) ?? []
-  // In ACP 2.6 'agent' selects a model-based reviewer. 'workspace-write' retains
-  // the host's conservative review policy. Older adapters only advertised 'agent'.
-  const modeId =
-    profile === 'auto' && availableModeIds.includes('workspace-write')
-      ? 'workspace-write'
-      : CODEX_MODE_IDS[profile]
-  const available = availableModeIds.includes(modeId)
-  const conservativeModeId = CODEX_MODE_IDS.ask
-  const conservativeModeAvailable = availableModeIds.includes(conservativeModeId)
-  const fullAccessAvailable = availableModeIds.includes(CODEX_MODE_IDS.full)
-
-  // Ask is the safety baseline: without read-only the selected posture cannot be enforced. Full is
-  // likewise explicit privilege. Auto may still use the app's conservative review fallback.
-  if (
-    ((profile === 'ask' || profile === 'full') && !available) ||
-    (profile === 'auto' && !available && !conservativeModeAvailable)
-  ) {
+  if (!availableModeIds.includes(CODEX_READ_ONLY_MODE)) {
     throw new PermissionProfileUnavailableError(profile)
   }
 
-  const appliedModeId =
-    profile === 'auto' && !available ? conservativeModeId : available ? modeId : undefined
-
   return {
-    modeId: appliedModeId,
+    // Correct an existing attachment once. Profile switches stay in the Permission Broker.
+    ...(modes?.currentModeId !== CODEX_READ_ONLY_MODE ? { modeId: CODEX_READ_ONLY_MODE } : {}),
     state: {
       selectedProfile: profile,
       effectiveProfile: profile,
-      currentModeId: appliedModeId ?? modes?.currentModeId,
+      currentModeId: CODEX_READ_ONLY_MODE,
       availableModeIds,
-      ...(profile === 'auto'
-        ? {
-            autoReviewStrategy:
-              appliedModeId === CODEX_MODE_IDS.auto
-                ? ('native' as const)
-                : ('conservative' as const)
-          }
-        : {}),
-      fullAccessAvailable,
-      ...(!available
-        ? { message: `The Codex runtime does not advertise its ${modeId} permission mode.` }
-        : {})
+      ...(profile === 'auto' ? { autoReviewStrategy: 'conservative' as const } : {}),
+      fullAccessAvailable: true
     }
   }
 }
@@ -729,7 +700,9 @@ export const createCodexFramework = ({
       configFiles: [
         {
           path: join(codexStorageDir(ctx.storageRoot), 'config.toml'),
-          content: 'cli_auth_credentials_store = "ephemeral"\nthread_unload_delay_secs = 0\n',
+          content: CODEX_PROVIDER_CONFIG_TOML,
+          // All providers publish identical startup bytes to this shared path.
+          contentAddressed: true,
           mode: 0o600
         },
         ...(modelCatalogPath && modelCatalogContent

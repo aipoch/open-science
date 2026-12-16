@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
-import { ErrorNotice } from '@/components/error-notice'
+import { Alert } from '@/components/ui/alert'
 import type { PackageIntroductionAttachment } from '@/lib/package-attachments/package-introduction-images'
 import { PACKAGE_HTML_INTRODUCTION_FILENAME } from '../../../../../shared/package-attachment'
 import { acquireIntroductionResource } from '@/lib/package-attachments/package-introduction-content'
@@ -48,16 +48,19 @@ function IntroductionDownload({ attachment, description }: DownloadProps): React
   }
 
   return (
-    <ErrorNotice
-      inline
+    <Alert
+      variant="inline"
+      level="warning"
       description={description ?? t('This HTML introduction is too large to preview.')}
-      primaryButton={{
-        label: t('Download'),
-        onClick: () => void download(),
-        loading: status === 'saving'
+      actions={{
+        primary: {
+          label: t('Download'),
+          onClick: () => void download(),
+          loading: status === 'saving'
+        }
       }}
     >
       {status === 'error' && <p role="alert">{t('Download failed. Try again')}</p>}
-    </ErrorNotice>
+    </Alert>
   )
 }

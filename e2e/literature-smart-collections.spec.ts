@@ -805,7 +805,7 @@ test('reviews classified papers in the library table using a local fixture servi
         .getByRole('button', { name: 'Re-evaluate selected', exact: true })
     ).toBeVisible()
     await page.screenshot({ path: testInfo.outputPath('smart-selection-more.png') })
-    await page.getByRole('button', { name: 'Move to collection', exact: true }).hover()
+    await page.getByRole('button', { name: 'Add to collection', exact: true }).hover()
     const collectionChoices = page.locator('[data-slot="literature-batch-collection-popover"]')
     await expect(collectionChoices).toBeVisible()
     await collectionChoices.getByRole('button', { name: 'Manual collection', exact: true }).hover()

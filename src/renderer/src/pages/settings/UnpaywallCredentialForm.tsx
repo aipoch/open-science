@@ -1,4 +1,4 @@
-import { InlineNotice } from '@/components/ui/inline-notice'
+import { Alert } from '@/components/ui/alert'
 import { useEffect, useId, useLayoutEffect, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { Button } from '@/components/ui/button'
@@ -82,9 +82,12 @@ export const UnpaywallCredentialForm = ({
         )}
       </p>
       {error ? (
-        <InlineNotice level="error" role="alert">
-          {t('Could not save the contact email. Try again.')}
-        </InlineNotice>
+        <Alert
+          level="error"
+          variant="inline"
+          role="alert"
+          description={t('Could not save the contact email. Try again.')}
+        />
       ) : null}
       <div className="flex flex-wrap justify-end gap-2">
         <Button type="button" variant="ghost" size="sm" disabled={busy} onClick={onCancel}>

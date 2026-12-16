@@ -93,6 +93,7 @@ import {
   authenticateRequest,
   persistAuthCookie,
   persistBrowserSession,
+  persistBuiltinBrowserSession,
   hasBrowserSession,
   isLoopbackHost,
   isAllowedOrigin
@@ -103,6 +104,9 @@ import { PublicTaskEventStream } from './public-task-event-stream'
 import { TaskApiError, type HeadlessTaskApi } from './task-api'
 
 const MAX_RPC_BODY_BYTES = 64 * 1024 * 1024
+const BUILTIN_BROWSER_LOGIN_TTL_MS = 60_000
+const MAX_PENDING_BUILTIN_BROWSER_LOGINS = 64
+const MAX_BUILTIN_BROWSER_TARGET_BYTES = 8 * 1024
 // Preserve one maximum-size request per logical client while leaving the same amount of capacity
 // for other authenticated clients. Browser uploads use much smaller 8 MiB chunks in normal use.
 const MAX_CLIENT_IN_FLIGHT_RPC_BODY_BYTES = 64 * 1024 * 1024
@@ -1271,6 +1275,25 @@ const artifactContentResponseOverrides = (
   }
 }
 
+const builtinBrowserTargetSchema = z.union([
+  z.strictObject({}),
+  z.strictObject({ section: z.enum(['model', 'notebook']) }),
+  z.strictObject({ projectId: z.string().min(1).max(512), sessionId: z.string().min(1).max(512) })
+])
+
+const resolveSessionBrowserTarget = async (
+  tasks: NonNullable<WebServerOptions['tasks']>,
+  localOrigin: string,
+  projectId: string,
+  sessionId: string
+): Promise<{ url: URL; sessionId: string }> => {
+  const session = await tasks.getSession(sessionId, projectId)
+  const url = new URL('/', localOrigin)
+  url.searchParams.set('project', projectId)
+  url.searchParams.set('session', session.id)
+  return { url, sessionId: session.id }
+}
+
 const handleTaskApiRequest = async (
   request: IncomingMessage,
   response: ServerResponse,
@@ -1282,6 +1305,8 @@ const handleTaskApiRequest = async (
   requestBodyClientId: string,
   requestBodyBudgetRegistry: RequestBodyBudgetRegistry,
   idempotencyRegistry: TaskIdempotencyRegistry,
+  issueBuiltinBrowserLogin: (target: URL) => { url: string; expiresAt: string } | undefined,
+  isBuiltinBrowserListener: boolean,
   externalAuthorization?: ExternalWebAccessAuthorization,
   waitUntilTasksReady?: () => Promise<void>,
   fetchPreview?: WebServerOptions['fetchPreview'],
@@ -1294,6 +1319,52 @@ const handleTaskApiRequest = async (
     }
     try {
       await waitUntilTasksReady?.()
+      if (url.pathname === '/api/v1/builtin-browser' && request.method === 'POST') {
+        if (!localBearer || !isBuiltinBrowserListener) {
+          reply(403, {
+            error: { code: 'forbidden', message: 'Local browser launcher authorization required.' }
+          })
+          return true
+        }
+        const parsed = builtinBrowserTargetSchema.safeParse(
+          await readJsonBody(
+            request,
+            response,
+            requestBodyBudgetRegistry,
+            requestBodyClientId,
+            MAX_BUILTIN_BROWSER_TARGET_BYTES
+          )
+        )
+        if (!parsed.success)
+          throw new TaskApiError('invalid_request', 'Specify a valid local browser target.')
+        const target = parsed.data
+        const destination =
+          'projectId' in target
+            ? (
+                await resolveSessionBrowserTarget(
+                  tasks,
+                  localOrigin,
+                  target.projectId,
+                  target.sessionId
+                )
+              ).url
+            : new URL('/', localOrigin)
+        if ('section' in target) {
+          destination.searchParams.set(
+            'settings',
+            target.section === 'notebook' ? 'runtimes' : 'model'
+          )
+        }
+        const login = issueBuiltinBrowserLogin(destination)
+        if (!login) {
+          reply(429, {
+            error: { code: 'client_busy', message: 'Too many pending browser logins.' }
+          })
+          return true
+        }
+        reply(200, { data: login })
+        return true
+      }
       const filmMatch =
         /^\/api\/v1\/sessions\/([^/]+)\/film\/(generate|status|cancel|export)$/.exec(url.pathname)
       if (
@@ -2447,21 +2518,18 @@ const handleTaskApiRequest = async (
         return true
       }
       const sessionUrlMatch = url.pathname.match(/^\/api\/v1\/sessions\/([^/]+)\/url$/)
-      if (sessionUrlMatch && request.method === 'GET' && tasks.getSession) {
+      if (sessionUrlMatch && request.method === 'GET' && typeof tasks.getSession === 'function') {
         assertExternalAuthorizationCurrent(externalAuthorization)
         const projectId = url.searchParams.get('projectId')
         if (!projectId)
           throw new TaskApiError('invalid_request', 'Project ID is required for a Session URL.')
         const sessionId = decodeURIComponent(sessionUrlMatch[1])
-        const session = await tasks.getSession(sessionId, projectId)
-        const target = new URL('/', localOrigin)
-        target.searchParams.set('project', projectId)
-        target.searchParams.set('session', session.id)
+        const target = await resolveSessionBrowserTarget(tasks, localOrigin, projectId, sessionId)
         reply(200, {
           data: {
             projectId,
-            sessionId: session.id,
-            url: target.toString(),
+            sessionId: target.sessionId,
+            url: target.url.toString(),
             access: 'local',
             requiresLogin: true
           }
@@ -2611,6 +2679,28 @@ const serveStatic = async (
 const startWebHttpServer = async (options: WebServerOptions): Promise<RunningWebServer> => {
   const browserSession = randomBytes(32).toString('base64url')
   let pendingLogin: { ticket: string; expires: number } | undefined
+  const builtinBrowserLogins = new Map<string, { expires: number; location: string }>()
+  const isBuiltinBrowserListener = (request: IncomingMessage, url: URL): boolean =>
+    request.socket.localPort === port &&
+    request.socket.localAddress === localHost &&
+    (request.socket.remoteAddress === '127.0.0.1' || request.socket.remoteAddress === '::1') &&
+    request.headers.host === localAuthority &&
+    url.origin === localOrigin
+  const issueBuiltinBrowserLogin = (
+    target: URL
+  ): { url: string; expiresAt: string } | undefined => {
+    const now = Date.now()
+    for (const [ticket, login] of builtinBrowserLogins) {
+      if (login.expires <= now) builtinBrowserLogins.delete(ticket)
+    }
+    if (builtinBrowserLogins.size >= MAX_PENDING_BUILTIN_BROWSER_LOGINS) return undefined
+    const ticket = randomBytes(32).toString('base64url')
+    const expires = now + BUILTIN_BROWSER_LOGIN_TTL_MS
+    builtinBrowserLogins.set(ticket, { expires, location: `${target.pathname}${target.search}` })
+    const url = new URL('/browser-login', target.origin)
+    url.searchParams.set('ticket', ticket)
+    return { url: url.toString(), expiresAt: new Date(expires).toISOString() }
+  }
   const openLoginBrowser =
     options.openLoginBrowser ??
     (async (url: string) => {
@@ -2714,6 +2804,7 @@ const startWebHttpServer = async (options: WebServerOptions): Promise<RunningWeb
         }
       }
       const url = new URL(request.url ?? '/', `http://${request.headers.host ?? '127.0.0.1'}`)
+      const builtinBrowserListener = isBuiltinBrowserListener(request, url)
       if (
         request.method === 'GET' &&
         url.pathname === '/browser-login' &&
@@ -2721,6 +2812,40 @@ const startWebHttpServer = async (options: WebServerOptions): Promise<RunningWeb
         isLoopbackHost(request.headers.host) &&
         isAllowedOrigin(request)
       ) {
+        const ticket = url.searchParams.get('ticket') ?? ''
+        const builtinLogin = builtinBrowserLogins.get(ticket)
+        if (builtinLogin) {
+          const {
+            'sec-fetch-mode': mode,
+            'sec-fetch-dest': destination,
+            'sec-fetch-site': site
+          } = request.headers
+          const prefetch = /\b(?:prefetch|prerender)\b/i.test(
+            `${request.headers['sec-purpose'] ?? ''} ${request.headers.purpose ?? ''}`
+          )
+          if (
+            builtinLogin.expires <= Date.now() ||
+            !builtinBrowserListener ||
+            url.searchParams.size !== 1 ||
+            (mode !== undefined && mode !== 'navigate') ||
+            (destination !== undefined && destination !== 'document') ||
+            (site !== undefined &&
+              !['none', 'same-origin', 'same-site'].some((allowed) => site === allowed)) ||
+            prefetch
+          ) {
+            json(response, 403, { error: 'Browser login is unavailable.' })
+            return
+          }
+          builtinBrowserLogins.delete(ticket)
+          persistBuiltinBrowserSession(response, builtinBrowserSession)
+          response.writeHead(302, {
+            location: builtinLogin.location,
+            'cache-control': 'no-store',
+            'referrer-policy': 'no-referrer'
+          })
+          response.end()
+          return
+        }
         if (
           !pendingLogin ||
           pendingLogin.expires <= Date.now() ||
@@ -2741,7 +2866,12 @@ const startWebHttpServer = async (options: WebServerOptions): Promise<RunningWeb
       }
       const auth =
         request.socket.localAddress === options.host
-          ? authenticateRequest(request, url, options.token)
+          ? authenticateRequest(
+              request,
+              url,
+              options.token,
+              builtinBrowserListener ? builtinBrowserSession : undefined
+            )
           : { ok: false, queryToken: false, localBearer: false }
       let authorized = auth.ok
       let externalAuthorization: ExternalWebAccessAuthorization | undefined
@@ -2842,6 +2972,7 @@ const startWebHttpServer = async (options: WebServerOptions): Promise<RunningWeb
               ? [
                   'permission-prompts-none',
                   'task-artifacts',
+                  ...(auth.localBearer && builtinBrowserListener ? ['builtin-browser-login'] : []),
                   ...(auth.localBearer && options.tasks.supportsSessionFilms?.()
                     ? ['session-films']
                     : []),
@@ -3066,6 +3197,8 @@ const startWebHttpServer = async (options: WebServerOptions): Promise<RunningWeb
                 requestBodyClientId,
                 requestBodyBudgetRegistry,
                 taskIdempotencyRegistry,
+                issueBuiltinBrowserLogin,
+                builtinBrowserListener,
                 authorization,
                 options.waitUntilTasksReady,
                 options.fetchPreview,
@@ -3384,7 +3517,12 @@ const startWebHttpServer = async (options: WebServerOptions): Promise<RunningWeb
         const url = new URL(request.url ?? '/', `http://${request.headers.host ?? '127.0.0.1'}`)
         const auth =
           request.socket.localAddress === options.host
-            ? authenticateRequest(request, url, options.token)
+            ? authenticateRequest(
+                request,
+                url,
+                options.token,
+                isBuiltinBrowserListener(request, url) ? builtinBrowserSession : undefined
+              )
             : { ok: false, queryToken: false }
         const externalAuthorization =
           !auth.ok && options.externalAccess
@@ -3637,8 +3775,13 @@ const startWebHttpServer = async (options: WebServerOptions): Promise<RunningWeb
 
   const address = server.address()
   const port = typeof address === 'object' && address ? address.port : options.port
+  const builtinBrowserSession = { port, secret: randomBytes(32).toString('base64url') }
   const localHost = typeof address === 'object' && address ? address.address : options.host
-  const localOrigin = `http://${localHost.includes(':') ? `[${localHost}]` : localHost}:${port}`
+  const localUrl = new URL(
+    `http://${localHost.includes(':') ? `[${localHost}]` : localHost}:${port}`
+  )
+  const localOrigin = localUrl.origin
+  const localAuthority = localUrl.host
   const eventHeartbeatInterval = setInterval(() => {
     const publicHeartbeat = JSON.stringify({
       type: 'connection.heartbeat',

@@ -1046,7 +1046,8 @@ describe('AgentBackendResolver configured and explicit targets', () => {
     try {
       expect((backend.sessionOptions as { settings?: unknown })?.settings).toEqual({
         skipWebFetchPreflight: true,
-        permissions: { ask: ['WebFetch'] }
+        disableBundledSkills: true,
+        permissions: { ask: ['WebFetch'], deny: ['Read(//storage/claude-private/**)'] }
       })
       expect(harness.runtime.provisionClaudeRuntimeConfig).toHaveBeenCalledWith(
         harness.getSettings(),
@@ -1103,25 +1104,9 @@ describe('AgentBackendResolver configured and explicit targets', () => {
     }
   )
 
-  it.each([
-    {
-      providerType: 'claude-shared' as const,
-      expectedSettings: expect.objectContaining({
-        disableBundledSkills: true,
-        permissions: { deny: ['Read(//storage/claude-private/**)'] }
-      })
-    },
-    { providerType: 'claude-isolated' as const, expectedSettings: undefined },
-    {
-      providerType: 'custom' as const,
-      expectedSettings: expect.objectContaining({
-        skipWebFetchPreflight: true,
-        permissions: { ask: ['WebFetch'] }
-      })
-    }
-  ])(
-    'mounts the external canonical Skill projection read-only for $providerType Claude sessions',
-    async ({ providerType, expectedSettings }) => {
+  it.each(['claude-shared', 'claude-isolated', 'custom'] as const)(
+    'isolates native grants and mounts the Skill projection read-only for %s Claude sessions',
+    async (providerType) => {
       const provider: StoredProvider = {
         ...makeStoredProvider('claude-provider'),
         type: providerType
@@ -1134,6 +1119,16 @@ describe('AgentBackendResolver configured and explicit targets', () => {
         })
       })
 
+      const profile = await harness.runtime.provisionClaudeRuntimeConfig()
+      const permissions = {
+        ...profile.privateSettings.permissions,
+        allow: ['Read', 'Write', 'Edit'],
+        ask: ['WebSearch', 'WebFetch']
+      }
+      harness.runtime.provisionClaudeRuntimeConfig.mockResolvedValue({
+        ...profile,
+        privateSettings: { ...profile.privateSettings, permissions }
+      })
       const backend = await harness.resolver.resolveActiveBackend()
       const projectionRoot = '/storage/runtime-support/agent-skills/claude/v1/revision-1'
 
@@ -1147,11 +1142,12 @@ describe('AgentBackendResolver configured and explicit targets', () => {
           }
         }
       })
-      if (expectedSettings === undefined) {
-        expect(backend.sessionOptions).not.toHaveProperty('settings')
-      } else {
-        expect(backend.sessionOptions).toHaveProperty('settings', expectedSettings)
-      }
+      expect(backend.sessionOptions).toHaveProperty('settingSources', [])
+      expect(backend.sessionOptions).toHaveProperty('settings.permissions', {
+        deny: ['Read(//storage/claude-private/**)'],
+        ask: ['WebSearch', 'WebFetch']
+      })
+      expect(permissions.allow).toEqual(['Read', 'Write', 'Edit'])
       expect(backend.sessionOptions).not.toHaveProperty('strictPluginOnlyCustomization')
     }
   )
