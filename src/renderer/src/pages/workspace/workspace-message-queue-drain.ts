@@ -323,7 +323,6 @@ const sendQueuedItemNow = async (
         deferredUntilIdle: false
       })
       owner.emit(MESSAGE_QUEUE_ANNOUNCEMENTS.steering)
-      const steeringFramework = item.agentFrameworkId ?? liveSession?.agentFrameworkId
       let deliveryUnconfirmed: boolean
       try {
         const steered = await current.runtime.steerFollowUp({
@@ -340,7 +339,7 @@ const sendQueuedItemNow = async (
             ? { parts: docToMessageParts(item.snapshot.doc) }
             : {})
         })
-        if (steered.injected) {
+        if (steered.injected === true && steered.messageId?.trim()) {
           const latest = owner.itemsFor(sessionId)
           const remaining = latest.filter((candidate) => candidate.id !== item.id)
           if (remaining.length === 0) owner.queues.delete(sessionId)
@@ -351,10 +350,18 @@ const sendQueuedItemNow = async (
           owner.emit(MESSAGE_QUEUE_ANNOUNCEMENTS.sent)
           return
         }
-        deliveryUnconfirmed = steered.reason === 'delivery-unconfirmed'
+        deliveryUnconfirmed =
+          steered.injected !== false ||
+          ![
+            'not-advertised',
+            'no-live-turn',
+            'empty-text',
+            'attachments',
+            'prompt-required',
+            'dispatch-failed'
+          ].includes(steered.reason)
       } catch {
-        // A renderer transport rejection may follow successful delivery in the built-in run.
-        deliveryUnconfirmed = steeringFramework === 'open-science-agent'
+        deliveryUnconfirmed = true
       }
       if (deliveryUnconfirmed) {
         if (owner.dispatches.get(sessionId) === displacedDispatch)
