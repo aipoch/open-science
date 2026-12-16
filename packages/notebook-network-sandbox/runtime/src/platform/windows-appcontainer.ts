@@ -864,7 +864,8 @@ const createProcessTreeTerminationProof = (
       // The supervisor is the only process allowed to publish started-and-reaped. Ask it to
       // terminate its own Job before falling back to PID/tree teardown. This request is
       // idempotent and token-bound by the launch-specific path.
-      if (!requestSent) {
+      const firstDelivery = !requestSent
+      if (firstDelivery) {
         requestSent = await writeFile(requestPath, token, { encoding: 'utf8' }).then(
           () => true,
           () => false
@@ -878,9 +879,9 @@ const createProcessTreeTerminationProof = (
         if ((await confirmState()) !== 'termination-unknown') return true
       }
       // The persistent Shell's outer Job also contains the only process that can publish
-      // proof. After request delivery, allow the supervisor its separate five-second Job
-      // drain (run_suspended_process_in_job) before the caller kills that writer too.
-      if (persistentShell) {
+      // proof. Only the first successful write starts the extra five-second Job
+      // drain window (run_suspended_process_in_job). Rechecks get the ordinary window.
+      if (persistentShell && firstDelivery) {
         const deadline = performance.now() + 5_000
         do {
           await new Promise((resolve) => setTimeout(resolve, 100))

@@ -522,6 +522,50 @@ describe('Windows AppContainer launch', () => {
     }
   }, 10_000)
 
+  it('grants the Shell proof grace period only on the first successful request write', async () => {
+    const root = mkdtempSync(join(tmpdir(), 'shell-proof-retry-'))
+    const ownershipRoot = join(root, 'initially-missing')
+    const launch = windowsSupervisedLaunch({
+      command: 'unused',
+      cwd: root,
+      hostPath: join(root, 'host.exe'),
+      ownershipRoot,
+      gatewayPort: 49700,
+      gatewayCredentials: { username: 'unused', password: 'unused' },
+      env: {},
+      windowsShellControlPipe: 'test-control'
+    })
+    const { requestPath, path, token } = launch.processTreeProof
+    vi.useFakeTimers({ toFake: ['setTimeout', 'performance'] })
+    vi.setTimerTickMode('nextTimerAsync')
+    try {
+      // A failed write must leave both delivery and the grace period available.
+      await expect(launch.requestProcessTreeTermination()).resolves.toBe(false)
+      expect(performance.now()).toBe(0)
+      mkdirSync(ownershipRoot)
+      const first = launch.requestProcessTreeTermination()
+      expect(launch.requestProcessTreeTermination()).toBe(first)
+      await expect(first).resolves.toBe(false)
+      expect(readFileSync(requestPath, 'utf8')).toBe(token)
+      expect(performance.now()).toBe(7000)
+
+      // A repeated request only checks the original proof for the ordinary two seconds.
+      rmSync(requestPath)
+      const start = performance.now()
+      await expect(launch.requestProcessTreeTermination()).resolves.toBe(false)
+      expect(performance.now() - start).toBe(2000)
+      expect(existsSync(requestPath)).toBe(false)
+
+      writeFileSync(path, JSON.stringify({ version: 1, token, processState: 'started-and-reaped' }))
+      await expect(launch.requestProcessTreeTermination()).resolves.toBe(true)
+      expect(performance.now() - start).toBe(2000)
+      expect(existsSync(requestPath)).toBe(false)
+    } finally {
+      vi.useRealTimers()
+      rmSync(root, { recursive: true, force: true })
+    }
+  })
+
   it('retries a termination request after its temporary directory becomes available', async () => {
     const root = mkdtempSync(join(tmpdir(), 'os-proof-retry-'))
     const temporary = join(root, 'initially-missing')
