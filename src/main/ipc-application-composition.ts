@@ -446,6 +446,7 @@ export const createApplicationModules = async (
   })
   const researchFilm = await composeResearchFilm({
     translate,
+    currentLocale: () => localeOwner.snapshot().locale,
     applicationEvents,
     taskNotifications: notifications.taskNotifications,
     previewResources: managedFiles.previewResources,

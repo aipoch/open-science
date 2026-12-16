@@ -613,9 +613,8 @@ function ResearchVideoModeButton({
     !needsScene &&
     (Boolean(status.result || status.canResume) || (!blocked && (!model || narrationReady(model))))
   const formatLanguageHint = (
-    plan: ResearchVideoPresentationStatus['languagePlan']
-  ): string | undefined => {
-    if (!plan || (plan.spoken === 'en' && !plan.auxiliary)) return undefined
+    plan: NonNullable<ResearchVideoPresentationStatus['languagePlan']>
+  ): string => {
     const language = filmLanguageName(plan.spoken, t)
     return plan.auxiliary
       ? t('Narration: {{language}} · Bilingual subtitles: {{captions}}', {
@@ -624,9 +623,15 @@ function ResearchVideoModeButton({
         })
       : t('Narration: {{language}}', { language })
   }
-  const generationLanguageHint = blocked ? undefined : formatLanguageHint(status.languagePlan)
+  const generationLanguageHint =
+    blocked || !status.languagePlan
+      ? undefined
+      : formatLanguageHint({ spoken: status.languagePlan.spoken })
   const resumeLanguageHint =
-    status.canResume && !status.generationBlock && !status.publishOriginal
+    status.canResume &&
+    !status.generationBlock &&
+    !status.publishOriginal &&
+    status.resumeLanguagePlan
       ? formatLanguageHint(status.resumeLanguagePlan)
       : undefined
   // Regeneration has a separate confirmation. Its plan may differ from the playable film.
@@ -1321,9 +1326,7 @@ function ResearchVideoModeButton({
                       <span className="inline-flex items-center gap-1.5">
                         <AudioLines className="size-3.5" aria-hidden="true" />
                         {playableResult.languagePlan
-                          ? t('Narration: {{language}}', {
-                              language: filmLanguageName(playableResult.languagePlan.spoken, t)
-                            })
+                          ? formatLanguageHint(playableResult.languagePlan)
                           : t('English narration')}
                       </span>
                       {playableResult.scriptScore !== undefined && (

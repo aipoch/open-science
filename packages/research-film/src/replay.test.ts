@@ -5,7 +5,6 @@ import { join } from 'node:path'
 import { JSDOM } from 'jsdom'
 import { unzipSync } from 'fflate'
 import { parseReplayCase } from './replay-case.js'
-import { resolveFilmLanguagePlan } from './narration-language.js'
 import { authorResearchFilmSource, createResearchFilmAuthor } from './authoring.js'
 import { buildReplayPlayer, freezeReplaySource } from './replay-player.js'
 import { researchFilmResources } from './resources.js'
@@ -54,17 +53,17 @@ const spec = {
 }
 it('uses human replay evidence and corrects the language once before authoring a bilingual replay', async () => {
   const input = structuredClone(source)
-  input.languagePlan = resolveFilmLanguagePlan(input, 'zh')
-  expect(input.languagePlan).toEqual({ spoken: 'zh', auxiliary: 'en' })
+  input.languagePlan = { spoken: 'zh' }
+  input.subtitleLocale = 'ja'
   const directory = await mkdtemp(join(tmpdir(), 'replay-language-'))
   roots.push(directory)
   const scene = { id: 's1', evidenceIds: ['m1'], narration: '用户询问了降雨情况。' }
   const translated = { ...scene, auxNarration: 'The user asked about rainfall.' }
   const infer = vi
     .fn()
-    .mockResolvedValueOnce(JSON.stringify({ ...spec, scenes: [scene] }))
+    .mockResolvedValueOnce(JSON.stringify({ ...spec, conversationLanguage: 'en', scenes: [scene] }))
     .mockResolvedValueOnce(JSON.stringify({ ...spec, scenes: [translated] }))
-  await authorResearchFilmSource({
+  const result = await authorResearchFilmSource({
     source: input,
     speech: {
       kind: 'remote-http',
@@ -78,6 +77,8 @@ it('uses human replay evidence and corrects the language once before authoring a
     signal: new AbortController().signal
   })
   expect(infer).toHaveBeenCalledTimes(2)
+  expect(result.languagePlan).toEqual({ spoken: 'zh', auxiliary: 'en' })
+  expect(infer.mock.calls[0][1]).toContain('conversationLanguage')
   expect(infer.mock.calls[0][1]).toContain('Mandarin Chinese')
   expect(infer.mock.calls[1][2].correction.error).toContain('translation')
   expect(JSON.parse(await readFile(join(directory, 'video.json'), 'utf8')).scenes).toEqual([

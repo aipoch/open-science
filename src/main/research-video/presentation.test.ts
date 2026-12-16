@@ -729,6 +729,7 @@ it.each([false, true])(
     const actual = fallback ? { spoken: 'zh' } : plan
     const target = { ...speech, language: 'zh' as const }
     const draft = JSON.parse(script)
+    draft.conversationLanguage = 'en'
     draft.scenes[0].lines = [
       {
         caption: '降雨趋势尚不确定。',
@@ -738,6 +739,7 @@ it.each([false, true])(
     options.writeScreenplay.mockResolvedValue(JSON.stringify(draft))
     const first = createResearchVideoPresentationOwner({
       ...options,
+      currentLocale: () => 'ja',
       speechModels: {
         selection: async () => ({
           ...(await speechModels.selection()),
@@ -748,12 +750,13 @@ it.each([false, true])(
       }
     })
     try {
-      expect((await first.status(request, true)).languagePlan).toEqual(plan)
+      expect((await first.status(request, true)).languagePlan).toEqual({ spoken: 'zh' })
       await first.start({ ...request, expectedNarrationRevision: revision }, 'electron', true)
       await vi.waitFor(async () =>
         expect((await first.status(request, true)).result?.languagePlan).toEqual(actual)
       )
-      expect(options.writeScreenplay.mock.calls[0][0].languagePlan).toEqual(plan)
+      expect(options.writeScreenplay.mock.calls[0][0].languagePlan).toEqual({ spoken: 'zh' })
+      expect(options.writeScreenplay.mock.calls[0][0].subtitleLocale).toBe('ja')
       expect(options.generate.mock.calls[0][0]).toMatchObject({
         speech: target,
         languagePlan: actual
@@ -1937,6 +1940,44 @@ it('retains conversation text and Artifact references above the former byte cap'
   })
   expect(Buffer.byteLength(JSON.stringify(source))).toBeGreaterThan(512 * 1024)
 })
+
+it.each(['zh-Hans', 'zh-Hant'])(
+  'keeps the %s subtitle fallback across a failed build and locale change',
+  async (locale) => {
+    const f = await fixture()
+    const draft = JSON.parse(script)
+    draft.conversationLanguage = 'und'
+    draft.scenes[0].lines[0].auxCaption = '降雨趋势尚不确定。'
+    f.options.writeScreenplay.mockResolvedValue(JSON.stringify(draft))
+    f.options.generate.mockRejectedValueOnce(new Error('Worker stopped'))
+    const first = createResearchVideoPresentationOwner({
+      ...f.options,
+      currentLocale: () => locale
+    })
+    try {
+      await first.start(request)
+      await vi.waitFor(() => expect(f.release).toHaveBeenCalledOnce())
+    } finally {
+      await first.close()
+    }
+    const next = createResearchVideoPresentationOwner({ ...f.options, currentLocale: () => 'de' })
+    try {
+      await next.start({ ...request, resume: true })
+      await vi.waitFor(async () =>
+        expect((await next.status(request)).result?.languagePlan).toEqual({
+          spoken: 'en',
+          auxiliary: 'zh'
+        })
+      )
+      expect(f.options.writeScreenplay).toHaveBeenCalledOnce()
+      expect(f.options.generate).toHaveBeenCalledTimes(2)
+      for (const [input] of f.options.generate.mock.calls)
+        expect(input.languagePlan).toEqual({ spoken: 'en', auxiliary: 'zh' })
+    } finally {
+      await next.close()
+    }
+  }
+)
 
 it('reuses a large screenplay checkpoint when resuming after a failed build', async () => {
   const f = await fixture()

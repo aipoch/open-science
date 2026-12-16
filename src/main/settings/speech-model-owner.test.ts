@@ -5,8 +5,10 @@ import { tmpdir } from 'node:os'
 import { afterEach, beforeEach, it, expect, vi } from 'vitest'
 import { encodeVideoWav, remoteSpeechIdentity } from '@aipoch/research-film'
 import { SettingsRepository } from './repository'
-import { SpeechModelOwner } from './speech-model-owner'
+import { fetchSpeech, SpeechModelOwner } from './speech-model-owner'
+import { netFetchStandard } from '../network-fetch'
 import { speechBaseUrl } from '../../shared/speech-model-settings'
+vi.mock('../network-fetch', () => ({ netFetchStandard: vi.fn() }))
 vi.mock('./crypto', async (original) => ({
   ...(await original<typeof import('./crypto')>()),
   encryptKey: (v: string) => 'enc:' + Buffer.from(v).toString('base64'),
@@ -24,6 +26,25 @@ const service = {
   ]
 }
 const binding = { serviceId: service.id, choiceId: service.choices[1].id }
+it('uses the host POST transport and never follows speech redirects or sends ambient credentials', async () => {
+  const send = vi.mocked(netFetchStandard).mockResolvedValueOnce(new Response('ok'))
+  const signal = new AbortController().signal
+  const init = {
+    method: 'POST',
+    body: '{"input":"test"}',
+    headers: { authorization: 'Bearer example' },
+    signal
+  }
+  await expect(fetchSpeech('http://unsafe.invalid/audio/speech', init)).rejects.toThrow()
+  expect(send).not.toHaveBeenCalled()
+  const url = 'https://example.test/v1/audio/speech'
+  await fetchSpeech(url, { ...init, redirect: 'follow', credentials: 'include' })
+  expect(send).toHaveBeenCalledExactlyOnceWith(url, {
+    ...init,
+    redirect: 'error',
+    credentials: 'omit'
+  })
+})
 it.each(['', 'pt-BR'])(
   'preserves an unsupported stored language %j without sending requests',
   async (language) => {

@@ -31,8 +31,7 @@ import type { LocalModelOwner, createLocalModelOwner } from '../local-models/own
 import { researchVideoSessionSource, researchVideoGenerationBlock } from './session-source'
 import {
   remoteSpeechIdentity,
-  effectiveFilmLanguagePlan,
-  resolveFilmLanguagePlan,
+  filmLanguageSchema,
   generateResearchFilm,
   ResearchFilmAnimationSyntaxError,
   ResearchFilmOutputLimitError,
@@ -182,6 +181,7 @@ export type ResearchVideoPresentationOwner = {
 /** User-initiated derived presentations live separately from immutable imported conversation history. */
 export function createResearchVideoPresentationOwner(options: {
   dataRoot(): string
+  currentLocale?: () => string
   withUnusedFilmFiles?: (paths: string[], remove: () => Promise<void>) => Promise<boolean>
   mutate?: <T>(request: ResearchVideoPresentationRequest, work: () => Promise<T>) => Promise<T>
   checkReadiness?: (signal?: AbortSignal) => Promise<void>
@@ -352,12 +352,9 @@ export function createResearchVideoPresentationOwner(options: {
         (activeMatches && active?.narration) ||
         (await options.speechModels.selection().catch(() => ({ kind: 'unavailable' as const })))
       if (!block && state.narration.kind !== 'unavailable')
-        state.languagePlan =
-          (activeMatches && active?.languagePlan) ||
-          resolveFilmLanguagePlan(
-            researchVideoSessionSource(session!, request),
-            state.narration.kind === 'external' ? state.narration.language : 'en'
-          )
+        state.languagePlan = (activeMatches && active?.languagePlan) || {
+          spoken: state.narration.kind === 'external' ? (state.narration.language ?? 'en') : 'en'
+        }
     }
 
     if (active && !activeMatches) {
@@ -583,6 +580,8 @@ export function createResearchVideoPresentationOwner(options: {
     const diskController = new AbortController()
     const signal = AbortSignal.any([callerSignal, diskController.signal])
     const invocationId = randomUUID()
+    const locale =
+      filmLanguageSchema.safeParse(options.currentLocale?.().split('-')[0]).data ?? 'en'
     const reportOutcome = (outcome: 'completed' | 'failed', originId: string): void => {
       options.onOutcome?.({
         originId,
@@ -859,11 +858,20 @@ export function createResearchVideoPresentationOwner(options: {
         }, signal)
         signal.throwIfAborted()
       }
+      const existingBase = await diskStep(() => directory(scopeKey(scope)))
+      const previous = existingBase
+        ? await diskStep(() => readPendingFilm(existingBase))
+        : undefined
+      // Only old checkpoints used a Chinese-prose flag in their source fingerprint.
+      const legacyFingerprint =
+        resume && previous && !(previous.version === 2 && previous.subtitleLocale)
       const fingerprint = digestFilmInput(
         JSON.stringify([
           conversation,
           checksums,
-          ...(needsChineseFilmCaptions(source) ? ['required-chinese-captions-v1'] : []),
+          ...(legacyFingerprint && needsChineseFilmCaptions(source)
+            ? ['required-chinese-captions-v1']
+            : []),
           ...(request.mode === 'operation-replay' ? [REPLAY_RUNTIME_VERSION] : []),
           ...(request.mode === 'scene-video'
             ? [
@@ -878,10 +886,6 @@ export function createResearchVideoPresentationOwner(options: {
             : [])
         ])
       )
-      const existingBase = await diskStep(() => directory(scopeKey(scope)))
-      const previous = existingBase
-        ? await diskStep(() => readPendingFilm(existingBase))
-        : undefined
       let corruptLatest = false
       const published = existingBase
         ? await diskStep(() =>
@@ -951,9 +955,15 @@ export function createResearchVideoPresentationOwner(options: {
           ? resumable.version === 2
             ? resumable.languagePlan
             : undefined
-          : resolveFilmLanguagePlan(source, external?.language ?? 'en')
+          : { spoken: external?.language ?? 'en' }
         if ((plan?.spoken ?? 'en') !== (external?.language ?? 'en')) throw new Error(SPEECH_CHANGED)
         if (plan) source.languagePlan = plan
+        const subtitleLocale = resumable
+          ? resumable.version === 2
+            ? resumable.subtitleLocale
+            : undefined
+          : locale
+        if (subtitleLocale) source.subtitleLocale = subtitleLocale
         if (active?.key === key) active.languagePlan = plan
       }
       // Publishing a verified checkpoint does not start a generator.
@@ -1017,6 +1027,7 @@ export function createResearchVideoPresentationOwner(options: {
           id: randomUUID(),
           source: fingerprint,
           ...(narrationIdentity && { narrationIdentity }),
+          ...(source.subtitleLocale && { subtitleLocale: source.subtitleLocale }),
           ...(source.languagePlan && { languagePlan: source.languagePlan }),
           conversation,
           attempt: 1,
@@ -1323,9 +1334,7 @@ export function createResearchVideoPresentationOwner(options: {
           id,
           title: generated.title,
           duration: generated.duration,
-          ...(source.languagePlan && {
-            languagePlan: effectiveFilmLanguagePlan(source.languagePlan, generated.subtitleFallback)
-          }),
+          ...(generated.languagePlan && { languagePlan: generated.languagePlan }),
           ...(generated.subtitleFallback && { subtitleFallback: true }),
           scriptScore: generated.scriptScore,
           visualIssueCount: generated.visualIssueCount,

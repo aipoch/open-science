@@ -118,12 +118,14 @@ export async function composeResearchFilm({
   previewResources,
   uploadVersions,
   recordAuxiliaryUsage,
+  currentLocale,
   translate = englishNativeTranslator,
   applicationEvents,
   taskNotifications,
   modules
 }: {
   configRoot: string
+  currentLocale?: () => string
   translate?: NativeTranslator
   settingsService: SettingsService
   sessionRepository: ReturnType<typeof createDefaultSessionRepository>
@@ -664,6 +666,7 @@ export async function composeResearchFilm({
     },
     dataRoot: resolveDataRoot,
     models: researchNarrationModels,
+    currentLocale,
     speechModels: settingsService.speechModels,
     checkReadiness: async (signal) => {
       const readiness = await settingsService.getPreflight(signal)

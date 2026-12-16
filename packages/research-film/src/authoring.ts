@@ -53,6 +53,8 @@ import {
 import {
   assertEnglishVideoSpec,
   effectiveFilmLanguagePlan,
+  filmLanguages,
+  resolveFilmLanguagePlan,
   narrationUnits,
   needsChineseFilmCaptions,
   requireChineseFilmCaption
@@ -126,7 +128,11 @@ export function createResearchFilmAuthor(
     signal: AbortSignal
   ) => Promise<string>
 ): ResearchFilmAuthor {
-  const captions = (source: ResearchVideoSessionSource, fields: string): string => {
+  const captions = (
+    source: ResearchVideoSessionSource,
+    fields: string,
+    reviewing = false
+  ): string => {
     const plan = source.languagePlan
     if (plan) {
       const names = {
@@ -144,7 +150,12 @@ export function createResearchFilmAuthor(
         .replaceAll('narrationZh', 'auxNarration')
         .replaceAll('openingZh', 'auxOpening')
         .replaceAll('captionZh', 'auxCaption')
-      return `\nWrite every body narration, spoken override and matching caption in ${names[plan.spoken]}. Preserve verbatim evidence, numbers, units, qualifiers and the exact fixed brand signoff. ${plan.auxiliary ? `Translate each body line faithfully into ${names[plan.auxiliary]} in ${auxFields}.` : 'Omit auxiliary subtitle fields.'} Never use legacy *Zh fields. Keep each cue to one short sentence (up to 32 CJK characters or 80 Latin or Cyrillic characters); split longer passages into separate cues with paired translations. In Chinese, Japanese and Korean count two characters per spoken word for length targets. Use line indices for timing, not word anchors. In exhibit plans include source.scene.interaction as a stop if present and translate its action.`
+      const translation = plan.auxiliary
+        ? `Translate each body line faithfully into ${names[plan.auxiliary]} in ${auxFields}.`
+        : source.subtitleLocale && !reviewing
+          ? `Include a top-level conversationLanguage (${filmLanguages.join(', ')} or "und") in this same JSON. Infer one language from the visible conversation as a whole. Prefer user requests (human-input), then assistant prose. Ignore code, filenames, tools, tables, quotations and hidden messages. For ambiguous or unsupported content use "und". Use the conversation language for subtitles, or ${names[source.subtitleLocale]} (${source.subtitleLocale}) only for "und". If that language differs from ${names[plan.spoken]} (${plan.spoken}), translate every body line into it in ${auxFields}; otherwise omit auxiliary fields. Keep this decision on corrections.`
+          : 'Omit auxiliary subtitle fields.'
+      return `\nWrite every body narration, spoken override and matching caption in ${names[plan.spoken]}. Preserve verbatim evidence, numbers, units, qualifiers and the exact fixed brand signoff. ${translation} Never use legacy *Zh fields. Keep each cue to one short sentence (up to 32 CJK characters or 80 Latin or Cyrillic characters); split longer passages into separate cues with paired translations. In Chinese, Japanese and Korean count two characters per spoken word for length targets. Use line indices for timing, not word anchors. In exhibit plans include source.scene.interaction as a stop if present and translate its action.`
     }
     return needsChineseFilmCaptions(source)
       ? `\nThis conversation requires bilingual captions. Supply a concise Chinese translation in ${fields} for EVERY spoken body line. English remains the spoken track. Preserve verbatim evidence separately.`
@@ -155,7 +166,7 @@ export function createResearchFilmAuthor(
       infer(
         source,
         FILM_SCRIPT_REVIEW_PROMPT +
-          captions(source, 'each line’s captionZh') +
+          captions(source, 'each line’s captionZh', true) +
           '\n\n' +
           (await readScriptStandard()),
         { source, narration, warnings, correction },
@@ -511,6 +522,7 @@ export async function authorResearchFilmSource(options: {
   checkpoint?: FilmAuthoringCheckpoint
   visualIssues?: FilmVisualIssue[]
   reviewedScreenplay?: string
+  reviewedSubtitleLanguage?: ResearchVideoSessionSource['subtitleLocale']
   reviewedScripts?: ReadonlyMap<string, string>
   sceneTimingFeedback?: string
   drawSessionApp?: 'switch' | 'continue'
@@ -534,10 +546,43 @@ export async function authorResearchFilmSource(options: {
   screenplay?: string
   scriptScore?: number
   sceneTour?: SceneVideoTour
+  languagePlan?: VideoSpec['languagePlan']
+  requestedSubtitleLanguage?: ResearchVideoSessionSource['subtitleLocale']
   subtitleFallback?: true
 }> {
   const { source, directory, author, signal } = options
   const bilingual = !source.languagePlan && needsChineseFilmCaptions(source)
+  const automatic =
+    source.languagePlan && !source.languagePlan.auxiliary ? source.subtitleLocale : undefined
+  let languagePlan = source.languagePlan
+  let selected = options.reviewedSubtitleLanguage
+  // This author-only field must never enter a strict screenplay, tour or replay schema.
+  const readLanguage = (draft: unknown, attempt: FilmValidationAttempt): void => {
+    if (
+      !automatic ||
+      !source.languagePlan ||
+      !draft ||
+      typeof draft !== 'object' ||
+      Array.isArray(draft)
+    )
+      return
+    const data = draft as Record<string, unknown>
+    languagePlan = resolveFilmLanguagePlan(
+      source.languagePlan.spoken,
+      selected ?? data.conversationLanguage,
+      automatic
+    )
+    // A rejected checkpoint must not pin the language of the fresh draft that replaces it.
+    if (attempt !== 'checkpoint') selected = languagePlan.auxiliary ?? languagePlan.spoken
+    delete data.conversationLanguage
+  }
+  const requestedLanguage = (): ResearchVideoSessionSource['subtitleLocale'] =>
+    automatic ? (languagePlan?.auxiliary ?? languagePlan?.spoken) : undefined
+  // Store the chosen language atomically with each validated draft, never in the player spec.
+  const checkpointDraft = (draft: string): string =>
+    automatic
+      ? JSON.stringify({ ...JSON.parse(draft), conversationLanguage: requestedLanguage() })
+      : draft
   // Only a final, otherwise valid draft may lose the entire auxiliary track. Reset the
   // decision for each attempt, since an invalid checkpoint can be replaced by a new draft.
   let missing = false
@@ -554,14 +599,33 @@ export async function authorResearchFilmSource(options: {
         : undefined
     }
   }
-  const subtitles = (): { subtitleFallback?: true } => (missing ? { subtitleFallback: true } : {})
+  const subtitles = (): {
+    languagePlan?: VideoSpec['languagePlan']
+    requestedSubtitleLanguage?: ResearchVideoSessionSource['subtitleLocale']
+    subtitleFallback?: true
+  } => ({
+    ...(languagePlan && { languagePlan: effectiveFilmLanguagePlan(languagePlan, missing) }),
+    ...(automatic && { requestedSubtitleLanguage: requestedLanguage() }),
+    ...(missing && { subtitleFallback: true as const })
+  })
   signal.throwIfAborted()
   if (source.provenance.mode === 'operation-replay') {
     if (!author.writeReplay) throw new Error('Operation replay authoring is unavailable.')
     const spec = await writeWithResearchFilmCorrection(
       (correction) => author.writeReplay!(source, signal, correction),
-      (output, _, final) => {
-        const replay = parseReplayCase(output, source, validation(final))
+      (output, attempt, final) => {
+        const raw = JSON.parse(
+          output
+            .trim()
+            .replace(/^```(?:json)?/, '')
+            .replace(/```$/, '')
+        )
+        readLanguage(raw, attempt)
+        const replay = parseReplayCase(
+          JSON.stringify(raw),
+          { ...source, languagePlan },
+          validation(final)
+        )
         if (missing)
           for (const scene of replay.scenes) {
             delete scene.auxNarration
@@ -574,7 +638,9 @@ export async function authorResearchFilmSource(options: {
       },
       signal,
       options.checkpoint,
-      `${REPLAY_RUNTIME_VERSION}:case`
+      `${REPLAY_RUNTIME_VERSION}:case`,
+      undefined,
+      (replay) => checkpointDraft(JSON.stringify(replay))
     )
     const specPath = join(directory, 'video.json')
     await writeFile(specPath, JSON.stringify(spec), { flag: 'wx', mode: 0o600, signal })
@@ -584,15 +650,19 @@ export async function authorResearchFilmSource(options: {
     if (!author.writeSceneTour) throw new Error('Scene video authoring is unavailable.')
     const tour = await writeWithResearchFilmCorrection(
       (correction) => author.writeSceneTour!(source, signal, correction),
-      (output, _, final) => {
+      (output, attempt, final) => {
         const raw = JSON.parse(output.trim().replace(/^```json\s*([\s\S]*?)\s*```$/u, '$1'))
+        readLanguage(raw, attempt)
         const exhibits = source.scene?.exhibits
         const tour = parseSceneVideoTour(
           exhibits?.length
-            ? buildExhibitTour(raw, exhibits, source.scene?.interaction, source)
+            ? buildExhibitTour(raw, exhibits, source.scene?.interaction, {
+                ...source,
+                languagePlan
+              })
             : { ...raw, excerpt: undefined },
           source.scene,
-          source.languagePlan,
+          languagePlan,
           validation(final)
         )
         if (missing)
@@ -645,7 +715,11 @@ export async function authorResearchFilmSource(options: {
       signal,
       options.checkpoint,
       'scene-video-tour-v6',
-      options.sceneTimingFeedback
+      options.sceneTimingFeedback,
+      (_, output) =>
+        automatic
+          ? checkpointDraft(output.trim().replace(/^```json\s*([\s\S]*?)\s*```$/u, '$1'))
+          : output
     )
     if (!source.scene) {
       const writeWorld = author.writeSceneWorld
@@ -738,6 +812,7 @@ export async function authorResearchFilmSource(options: {
     const parse = (raw: string): RepairableScreenplay =>
       parseResearchVideoScreenplayJson(raw) as RepairableScreenplay
     const original = parse(previous)
+    if (automatic) readLanguage(original, 'checkpoint')
     const revised = parse(output)
     for (const [i, scene] of original.scenes.entries()) {
       if (!layoutIssues.some((issue) => issue.scene === (scene.id ?? `scene-${i + 1}`))) continue
@@ -812,6 +887,11 @@ export async function authorResearchFilmSource(options: {
           stagedFiles
         ),
       async (output, attempt, final) => {
+        if (automatic) {
+          const draft = parseResearchVideoScreenplayJson(output)
+          readLanguage(draft, attempt)
+          output = JSON.stringify(draft)
+        }
         const merged = patch
           ? mergeSceneCorrection(output, patch.original, patch.ids)
           : mergeRepair(output)
@@ -850,7 +930,7 @@ export async function authorResearchFilmSource(options: {
           applyExplanationStyle(parsed)
           checkFilmScript(parsed)
         }
-        assertEnglishVideoSpec(parsed, source.languagePlan, validation(final))
+        assertEnglishVideoSpec(parsed, languagePlan, validation(final))
         if (missing)
           for (const scene of parsed.scenes)
             for (const line of scene.lines) {
@@ -956,7 +1036,7 @@ export async function authorResearchFilmSource(options: {
       checkpoint,
       options.drawSessionApp ? 'drawn-screenplay' : 'screenplay',
       feedback,
-      (validated) => validated.screenplay
+      (validated) => checkpointDraft(validated.screenplay)
     )
   }
   const layoutFeedback = layoutIssues
@@ -979,7 +1059,7 @@ export async function authorResearchFilmSource(options: {
           {
             messages: source.messages,
             standard: await readScriptStandard(),
-            languagePlan: source.languagePlan
+            languagePlan: effectiveFilmLanguagePlan(languagePlan, missing)
           }
         )
       )?.score
@@ -1021,6 +1101,7 @@ export type ResearchFilmRepairDraft = {
   visualIssues: FilmVisualIssue[]
   visualRepairs: number
   screenplay: string
+  requestedSubtitleLanguage?: ResearchVideoSessionSource['subtitleLocale']
   result: {
     title: string
     duration: number
@@ -1028,6 +1109,7 @@ export type ResearchFilmRepairDraft = {
     scriptScore?: number
     usedSessionApp?: boolean
     visualIssueCount?: number
+    languagePlan?: VideoSpec['languagePlan']
     subtitleFallback?: true
   }
 }
@@ -1060,6 +1142,7 @@ export async function generateResearchFilm(
     scriptScore?: number
     usedSessionApp?: boolean
     visualIssueCount?: number
+    languagePlan?: VideoSpec['languagePlan']
     subtitleFallback?: true
   }
 > {
@@ -1076,6 +1159,7 @@ export async function generateResearchFilm(
   }
   let visualIssues: FilmVisualIssue[] = resumed?.visualIssues ?? []
   let reviewedScreenplay = resumed?.screenplay
+  let reviewedSubtitleLanguage = resumed?.requestedSubtitleLanguage
   let drawSessionApp = Boolean(
     resumed && options.source.sessionApp && !resumed.result.usedSessionApp
   )
@@ -1146,6 +1230,7 @@ export async function generateResearchFilm(
         checkpoint,
         visualIssues,
         reviewedScreenplay,
+        reviewedSubtitleLanguage,
         reviewedScripts,
         sceneTimingFeedback,
         drawSessionApp: drawSessionApp
@@ -1172,15 +1257,13 @@ export async function generateResearchFilm(
         continue
       }
       const { specPath, title, spec, screenplay, scriptScore, sceneTour } = authored
+      reviewedSubtitleLanguage = authored.requestedSubtitleLanguage
       if (pass === 0 && !resumed) options.onProgress?.({ phase: 'loading' })
       const result = await options.generate(
         {
           specPath,
           mode: options.source.provenance.mode,
-          languagePlan: effectiveFilmLanguagePlan(
-            options.source.languagePlan,
-            authored.subtitleFallback
-          ),
+          languagePlan: authored.languagePlan,
           retainNarration: Boolean(options.checkpoint),
           engineDirectory: options.engineDirectory,
           outputDirectory: join(options.directory, 'output'),
@@ -1203,6 +1286,7 @@ export async function generateResearchFilm(
       )
       const candidate: Awaited<ReturnType<typeof generateResearchFilm>> = {
         ...result,
+        ...(authored.languagePlan && { languagePlan: authored.languagePlan }),
         ...(authored.subtitleFallback && { subtitleFallback: true }),
         title,
         scriptScore,
@@ -1290,10 +1374,12 @@ export async function generateResearchFilm(
           visualIssues,
           visualRepairs,
           screenplay,
+          ...(reviewedSubtitleLanguage && { requestedSubtitleLanguage: reviewedSubtitleLanguage }),
           result: {
             title,
             duration: result.duration,
             preparationMs: result.preparationMs,
+            ...(authored.languagePlan && { languagePlan: authored.languagePlan }),
             ...(authored.subtitleFallback && { subtitleFallback: true }),
             scriptScore,
             usedSessionApp

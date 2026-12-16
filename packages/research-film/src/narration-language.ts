@@ -36,93 +36,13 @@ export class ResearchFilmEnglishNarrationError extends Error {
 const HAN = /\p{Script=Han}/u
 const kana = /[\p{Script=Hiragana}\p{Script=Katakana}]/u
 const hangul = /\p{Script=Hangul}/u
-const russian = /[а-яё]{2,}/iu
-const otherCyrillic = /(?![а-яё])\p{Script=Cyrillic}/iu
-// Chinese prose can be entirely Han too. Keep requests, sentence particles and
-// measurements as evidence; a bare heading like 研究結果 is still ambiguous.
-const chineseProse =
-  /[请这们为从发实结变测显说过吗帮样么嗎呢吧]|請問|這個|結果顯示|幫我|你好|一下|怎麼|是否|厘米|公分|毫米|毫升|[升降加少增高低长長](?:了|至|到|[零一二三四五六七八九十百千两兩\d])/u
-function ambiguousKanji(text: string): boolean {
-  return HAN.test(text) && /^[\p{Script=Han}\p{N}\p{P}\s]+$/u.test(text) && !chineseProse.test(text)
-}
-// Shared articles and accents (la, de, un, que, é) cannot distinguish French from Spanish.
-const french =
-  /\b(?:les|le|des|une|dans|pour|avec|est|sont|du|nous|cette|niveau|eau|augmente|résultats|bonjour|voici|sur|aux|par|mesure|hausse|diminue|il|elle|et|ce|ces|ont|pas|plus|sans|reste|montre|données|valeur|testons|recherche|courbe|température|étude|différence|groupe|sous|aussi|qui|mais|très)\b|[àâçèêëîïôùûœ]/giu
-const english =
-  /\b(?:the|an|and|of|with|this|is|are|for|in|to|we|study|show|water|level|compare|results|rose|rises|from|how|what|does|was|were|please|during|these|that|then|it|only|by|on|at|our|has|have|not|data|test|can|you|remains|hello|world|findings|increased|shows|difference|differences|significant|observed|some|between|uncertain|sample|evidence|cells)\b/gi
-
-// Avoid scientific notation (sin, et al.) and English “resume”.
-const spanish =
-  /(?<!\p{L})(?:el|los|las|del|una|unos|unas|es|está|están|fue|hay|este|esta|estos|estas|esto|por|para|con|pero|porque|como|cómo|qué|dónde|cuando|desde|hasta|también|más|muy|hola|mundo|gracias|datos|resultados|estudio|investigación|muestra|nivel|agua|aumenta|sube|disminuye|observamos|vemos|puede|explica|resumen|comparar|cambios?|análisis|español|experimento|conclusión|temperatura|aumento|hipótesis|evidencia|riesgo|prueba|grupos?|valor(?:es)?|observa|imagen|primero|luego|ahora|siguiente|aquí|curva|estable|mantiene|diferencias?|medida|altura|mejora|detectan|encontraron|parece|según|mientras|tiene|hubo|fueron|cada|sus|todavía)(?!\p{L})|[¿¡ñáíóú]/giu
-
-// Avoid ambiguous tokens like “die”, “war” and “MIT” in English scientific prose.
-const german =
-  /(?<!\p{L})(?:der|das|dem|den|ein|eine|einer|einen|einem|eines|ist|sind|waren|wird|wurde|wurden|und|oder|aber|nicht|kein|keine|auf|von|zum|zur|aus|wie|wir|sich|bei|dass|im|durch|nach|auch|um|bitte|dieser|diese|dieses|hallo|welt|ergebnis(?:se)?|forschung|studie|wasserstand|wasser|stieg|steigt|gestiegen|sinkt|zeigt|zeigen|bleibt|untersuchung|daten|wert(?:e)?|anstieg|versuch|zusammenfassung|zentimeter|temperatur|fasse|zusammen|guten|deutsch|messung|unterschiede?|geht|hier|zusammenhang|für|über|gründe|prüfen|zurück)(?!\p{L})|[äöß]/giu
-
-const latinPatterns = [
-  ['en', english],
-  ['fr', french],
-  ['es', spanish],
-  ['de', german]
-] as const
-
-function latinLanguage(text: string): FilmLanguage | undefined {
-  // “Es” is also a pronoun in German, not a Spanish verb before a German verb.
-  const normalized = text
-    .normalize('NFC')
-    .replace(/\bes\s+(?=ist|sind|wird|wurde|geht|bleibt)\b/giu, ' ')
-  let best: FilmLanguage | undefined
-  let highest = 0
-  for (const [language, pattern] of latinPatterns) {
-    const count = normalized.match(pattern)?.length ?? 0
-    if (count > highest) {
-      highest = count
-      best = language
-    } else if (count === highest) best = undefined
-  }
-  return best
-}
-
-function proseLanguage(text: string): FilmLanguage | undefined {
-  if (kana.test(text)) return 'ja'
-  if (hangul.test(text)) return 'ko'
-  if (HAN.test(text)) return 'zh'
-  if (russian.test(text)) return otherCyrillic.test(text) ? undefined : 'ru'
-  return latinLanguage(text)
-}
-
+// The author reports the conversation language, never the voice or endpoint.
 export function resolveFilmLanguagePlan(
-  source: ResearchVideoSessionSource,
-  spoken: FilmLanguage = 'en'
+  spoken: FilmLanguage,
+  conversationLanguage: unknown,
+  fallback: FilmLanguage
 ): FilmLanguagePlan {
-  const dominant = (human: boolean): FilmLanguage | undefined => {
-    const totals = new Map<FilmLanguage, number>()
-    const messages = source.messages
-      .filter(
-        (m) =>
-          m.workspaceVisible !== false &&
-          (human ? m.role === 'user' : ['agent', 'assistant'].includes(m.role))
-      )
-      .map((m) => m.md)
-    // Replay prompts may retain only evidence events. Do not count both representations.
-    const inputs = source.messages.length
-      ? messages
-      : (source.replay?.events
-          .filter((e) => e.kind === (human ? 'human-input' : 'agent-message'))
-          .map((e) => e.text) ?? [])
-    for (const input of inputs) {
-      const prose = visibleProse(input).replace(/^\s*\|.*$|\$\$[^]*?\$\$|\$[^$\n]+\$/gm, ' ')
-      for (const sentence of prose.split(/[.!?。！？\n]/u)) {
-        if (ambiguousKanji(sentence)) continue
-        const lang = proseLanguage(sentence)
-        if (lang) totals.set(lang, (totals.get(lang) ?? 0) + Math.min(160, sentence.trim().length))
-      }
-    }
-    const [first, second] = [...totals].sort((a, b) => b[1] - a[1])
-    if (!first) return undefined
-    return first[1] === second?.[1] ? spoken : first[0]
-  }
-  const primary = dominant(true) ?? dominant(false) ?? spoken
+  const primary = filmLanguageSchema.safeParse(conversationLanguage).data ?? fallback
   return primary === spoken ? { spoken } : { spoken, auxiliary: primary }
 }
 

@@ -189,7 +189,8 @@ it.each([true, false])(
     const footer = document.querySelector('[role="dialog"] footer')!
     expect(footer.textContent).not.toContain('Bilingual subtitles')
     await click('Generate again')
-    expect(footer.textContent).toContain('Bilingual subtitles: Chinese / German')
+    expect(footer.textContent).toContain('Narration: German')
+    expect(footer.textContent).not.toContain('Bilingual subtitles')
   }
 )
 
@@ -275,26 +276,14 @@ it('shows the selected voice before generation and skips local installation', as
 })
 
 it.each([
-  [{ spoken: 'en' }, undefined],
+  [{ spoken: 'en' }, 'Narration: English'],
   [{ spoken: 'zh' }, 'Narration: Chinese'],
   [{ spoken: 'es' }, 'Narration: Spanish'],
   [{ spoken: 'de' }, 'Narration: German'],
-  [{ spoken: 'ko', auxiliary: 'ru' }, 'Narration: Korean · Bilingual subtitles: Russian / Korean'],
-  [{ spoken: 'ru', auxiliary: 'de' }, 'Narration: Russian · Bilingual subtitles: German / Russian'],
-  [
-    { spoken: 'es', auxiliary: 'zh' },
-    'Narration: Spanish · Bilingual subtitles: Chinese / Spanish'
-  ],
-  [
-    { spoken: 'en', auxiliary: 'es' },
-    'Narration: English · Bilingual subtitles: Spanish / English'
-  ],
-  [
-    { spoken: 'zh', auxiliary: 'en' },
-    'Narration: Chinese · Bilingual subtitles: English / Chinese'
-  ],
-  [{ spoken: 'en', auxiliary: 'zh' }, 'Narration: English · Bilingual subtitles: Chinese / English']
-] as const)('only shows a generation hint when useful (%j)', async (languagePlan, hint) => {
+  [{ spoken: 'ko', auxiliary: 'ru' }, 'Narration: Korean'],
+  [{ spoken: 'ru', auxiliary: 'de' }, 'Narration: Russian'],
+  [{ spoken: 'en', auxiliary: 'zh' }, 'Narration: English']
+] as const)('only previews the voice before authoring (%j)', async (languagePlan, hint) => {
   status = {
     languagePlan,
     narration: {
@@ -310,13 +299,8 @@ it.each([
     (button) => button.textContent === 'Start generation'
   )!
   const description = start.getAttribute('aria-describedby')
-  if (hint) {
-    expect(document.getElementById(description!)?.textContent).toBe(hint)
-    expect(footer.textContent).toContain(hint)
-  } else {
-    expect(description).toBeNull()
-    expect(footer.textContent).not.toContain('Narration:')
-  }
+  expect(document.getElementById(description!)?.textContent).toBe(hint)
+  expect(footer.textContent).not.toContain('Bilingual subtitles')
   expect(document.body.textContent).toContain(
     'Narration will be sent to Speech service A. Charges may apply.'
   )
@@ -334,13 +318,13 @@ it('uses different language hints for resuming and regenerating without changing
       duration: 2,
       playerPath: '/saved.html',
       sourcePath: '/saved.zip',
-      languagePlan: { spoken: 'fr' }
+      languagePlan: { spoken: 'fr', auxiliary: 'ja' }
     }
   }
   await click('Generate research film')
   const dialog = document.querySelector('[role="dialog"]')!
   expect(dialog.querySelector('[aria-label="Research film ready"]')?.textContent).toContain(
-    'Narration: French'
+    'Narration: French · Bilingual subtitles: Japanese / French'
   )
   expect(dialog.querySelector('footer')?.textContent).toContain(
     'Narration: Chinese · Bilingual subtitles: English / Chinese'
@@ -368,7 +352,7 @@ it('does not describe publishing an existing checkpoint as selecting a new voice
   )
 })
 
-it('shows the bilingual hint in the narration download and generation notice', async () => {
+it('shows only the voice in the download notice before authoring', async () => {
   await act(async () => {
     await i18next.changeLanguage('zh-Hans')
   })
@@ -376,9 +360,8 @@ it('shows the bilingual hint in the narration download and generation notice', a
   snapshot = { ...snapshot, availability: 'notInstalled' }
   await click('生成研究短片')
   await click('开始生成')
-  expect(document.querySelector('[data-alert-level="info"]')?.textContent).toContain(
-    '配音：英语 · 双语字幕：中文 / 英语'
-  )
+  expect(document.querySelector('[data-alert-level="info"]')?.textContent).toContain('配音：英语')
+  expect(document.querySelector('[data-alert-level="info"]')?.textContent).not.toContain('双语字幕')
   expect(api.researchVideo.start).not.toHaveBeenCalled()
 })
 

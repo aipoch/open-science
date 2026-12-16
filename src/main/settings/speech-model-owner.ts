@@ -17,13 +17,17 @@ import {
   type SpeechTestResult,
   type SpeechMutation
 } from '../../shared/speech-model-settings'
-import { netFetchWithManualRedirect } from '../network-fetch'
+import { netFetchStandard } from '../network-fetch'
 import { encryptKey, hardenKeyMask, maskKey, tryDecryptKey } from './crypto'
 import type { SettingsRepository } from './repository'
 import type { StoredSettings, StoredSpeechService } from './types'
 
-export const fetchSpeech: typeof fetch = (url, init) =>
-  fetchProviderRequest(netFetchWithManualRedirect, url, init)
+// Speech POSTs need no redirect response. Reject redirects at the host transport
+// instead of using Electron's GET-only manual download adapter.
+const postSpeech: typeof fetch = (url, init) =>
+  netFetchStandard(url, { ...init, redirect: 'error', credentials: 'omit' })
+
+export const fetchSpeech: typeof fetch = (url, init) => fetchProviderRequest(postSpeech, url, init)
 
 const previewText: Record<FilmLanguage, string> = {
   en: 'Hello, this is a sample of the selected voice in English.',

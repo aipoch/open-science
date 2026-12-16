@@ -648,6 +648,51 @@ it.each([false, true])(
   }
 )
 
+it('uses the reported conversation language for a scene without a separate language request', async () => {
+  const directory = await mkdtemp(join(tmpdir(), 'scene-auto-'))
+  roots.push(directory)
+  const writeSceneTour = vi.fn().mockResolvedValue(
+    JSON.stringify({
+      ...tour,
+      conversationLanguage: 'fr',
+      narration: [
+        { at: 1, text: 'Start.', auxCaptionLines: ['Début.'] },
+        { at: 11, role: 'signoff' }
+      ]
+    })
+  )
+  const result = await authorResearchFilmSource({
+    directory,
+    source: {
+      sessionTitle: 'Orbit',
+      project: 'p',
+      messages: [],
+      subtitleLocale: 'zh',
+      languagePlan: { spoken: 'en' },
+      provenance: {
+        projectId: 'p',
+        sessionId: 's',
+        mode: 'scene-video',
+        sourceClaimsIndependentlyVerified: false
+      }
+    },
+    signal: new AbortController().signal,
+    author: {
+      writeScreenplay: vi.fn(),
+      writeSceneTour,
+      writeSceneWorld: async () =>
+        JSON.stringify({
+          world: [
+            { kind: 'sphere', center: [0, 0, 0], axis: [0, 1, 0], radius: 1, color: '#428789' }
+          ]
+        })
+    }
+  })
+  expect(result.languagePlan).toEqual({ spoken: 'en', auxiliary: 'fr' })
+  expect(writeSceneTour).toHaveBeenCalledOnce()
+  expect(result.sceneTour).not.toHaveProperty('conversationLanguage')
+})
+
 it('authors scene geometry from Session messages without an input file', async () => {
   const directory = await mkdtemp(join(tmpdir(), 'session-world-'))
   roots.push(directory)
