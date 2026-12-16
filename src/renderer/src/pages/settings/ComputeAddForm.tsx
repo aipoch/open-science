@@ -1,4 +1,4 @@
-import { InlineNotice } from '@/components/ui/inline-notice'
+import { Alert } from '@/components/ui/alert'
 import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 
@@ -198,18 +198,19 @@ export function ComputeAddForm({
             </SelectContent>
           </Select>
           {sshAliasesLoadFailed ? (
-            <InlineNotice level="error" role="alert">
-              <p>{t('Could not read SSH hosts. Retry or type a host alias below.')}</p>
-              <Button
-                type="button"
-                variant="outline"
-                size="sm"
-                disabled={isLoadingSshAliases}
-                onClick={() => void loadSshAliases()}
-              >
-                {t('Retry')}
-              </Button>
-            </InlineNotice>
+            <Alert
+              level="error"
+              variant="inline"
+              role="alert"
+              description={t('Could not read SSH hosts. Retry or type a host alias below.')}
+              actions={{
+                primary: {
+                  label: t('Retry'),
+                  disabled: isLoadingSshAliases,
+                  onClick: () => void loadSshAliases()
+                }
+              }}
+            />
           ) : null}
         </div>
 
@@ -303,11 +304,7 @@ export function ComputeAddForm({
           />
         )}
 
-        {error ? (
-          <InlineNotice level="error" role="alert">
-            {error}
-          </InlineNotice>
-        ) : null}
+        {error ? <Alert level="error" variant="inline" role="alert" description={error} /> : null}
 
         <div className="flex justify-end gap-2">
           <Button type="button" variant="ghost" onClick={onCancel} disabled={isSubmitting}>

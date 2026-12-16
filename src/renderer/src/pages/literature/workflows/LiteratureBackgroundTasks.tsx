@@ -3,7 +3,7 @@ import { useEffect, useEffectEvent, useId, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { useDateTimeFormat } from '@/hooks/useDateTimeFormat'
 import { AlertCircle, ListTodo, LoaderCircle, X } from 'lucide-react'
-import { LiteratureErrorNotice } from '../LiteratureErrorNotice'
+import { LiteratureAlert } from '../LiteratureAlert'
 import { Button } from '@/components/ui/button'
 import * as Dialog from '@/components/ui/dialog'
 import {
@@ -221,11 +221,13 @@ export function LiteratureBackgroundTasks({
               </header>
               <div className="min-h-0 overflow-y-auto px-5 py-3">
                 {error ? (
-                  <LiteratureErrorNotice
+                  <LiteratureAlert
                     title={t('Background task could not be updated. Try again.')}
-                    primaryButton={{
-                      label: t('Retry'),
-                      onClick: () => window.dispatchEvent(new Event('literature-jobs-changed'))
+                    actions={{
+                      primary: {
+                        label: t('Retry'),
+                        onClick: () => window.dispatchEvent(new Event('literature-jobs-changed'))
+                      }
                     }}
                   />
                 ) : null}

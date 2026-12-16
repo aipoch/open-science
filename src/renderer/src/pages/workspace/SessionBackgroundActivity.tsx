@@ -5,7 +5,7 @@ import { Circle, CircleCheck, CircleX, Clock3, Loader2, TriangleAlert } from 'lu
 
 import type { JobSummary } from '../../../../shared/compute'
 import type { NotebookBackgroundTask, NotebookSessionReference } from '../../../../shared/notebook'
-import { ErrorNotice } from '@/components/error-notice'
+import { Alert } from '@/components/ui/alert'
 import { Button } from '@/components/ui/button'
 import { backgroundActivityStatusLabel } from './background-activity-presentation'
 import { isJobActive, isRunActive } from './use-session-background-tasks'
@@ -185,11 +185,11 @@ const SessionBackgroundActivityLedger = ({
           ) : null}
         </span>
         {isActive && cancellationErrors.has(run.runId) ? (
-          <ErrorNotice
-            inline
+          <Alert
+            level="warning"
+            variant="inline"
             className="col-span-full"
             role="alert"
-            tone="amber"
             title={t('Cancellation request failed')}
             description={cancellationErrors.get(run.runId)}
           />
@@ -293,11 +293,11 @@ const SessionBackgroundActivityLedger = ({
         </span>
         {isActive &&
         (cancellationErrors.has(job.job_id) || job.cancellation_status === 'failed') ? (
-          <ErrorNotice
-            inline
+          <Alert
+            level="warning"
+            variant="inline"
             className="col-span-full"
             role="alert"
-            tone="amber"
             title={
               job.cancellation_status === 'failed'
                 ? t('Cancellation failed')

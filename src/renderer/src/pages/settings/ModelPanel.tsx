@@ -11,7 +11,7 @@ import { Tabs } from 'radix-ui'
 import { Brain, Cpu, Download, Table2, Trash2 } from 'lucide-react'
 import { useTranslation } from 'react-i18next'
 import { Button } from '@/components/ui/button'
-import { ErrorNotice } from '@/components/error-notice'
+import { Alert } from '@/components/ui/alert'
 import { ExternalTextLink } from '@/components/ExternalTextLink'
 import { DownloadProgressLine } from '@/components/DownloadProgressLine'
 import {
@@ -156,10 +156,10 @@ const LocalModelsPanel = (): React.JSX.Element => {
       <SettingsSection title={t('Local capabilities')} contentClassName="space-y-3">
         {requestFailed || error ? (
           <div className="mb-4">
-            <ErrorNotice
+            <Alert
+              level={error === 'integrity' || error === 'incompatible' ? 'error' : 'warning'}
               title={t('Local models need attention')}
               description={errorDescription}
-              tone={error === 'integrity' || error === 'incompatible' ? 'red' : 'amber'}
             />
           </div>
         ) : null}

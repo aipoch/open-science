@@ -1,4 +1,4 @@
-import { ErrorNotice } from '@/components/error-notice'
+import { Alert } from '@/components/ui/alert'
 import { Button } from '@/components/ui/button'
 import { ConfirmActionDialog } from '@/components/ui/confirm-action-dialog'
 import * as Dialog from '@/components/ui/dialog'
@@ -605,12 +605,12 @@ export function TeamLiteratureDetailDialog({
     }
     if (error && !detail) {
       return (
-        <ErrorNotice
-          inline
+        <Alert
+          variant="inline"
           role="alert"
-          tone="amber"
+          level="warning"
           description={errorText(error)}
-          primaryButton={{ label: t('Retry'), onClick: refreshDetail }}
+          actions={{ primary: { label: t('Retry'), onClick: refreshDetail } }}
         />
       )
     }
@@ -632,10 +632,10 @@ export function TeamLiteratureDetailDialog({
     return (
       <div className="space-y-6">
         {detail.retracted ? (
-          <ErrorNotice
-            inline
+          <Alert
+            variant="inline"
             role="alert"
-            tone="red"
+            level="error"
             description={
               retractionDetail
                 ? t('This reference is retracted: {{detail}}', { detail: retractionDetail })
@@ -648,7 +648,7 @@ export function TeamLiteratureDetailDialog({
               <AlertTriangle className="size-3.5" aria-hidden="true" />
               {t('Retracted')}
             </p>
-          </ErrorNotice>
+          </Alert>
         ) : null}
 
         <div className="flex flex-wrap items-start justify-between gap-3">
@@ -712,10 +712,10 @@ export function TeamLiteratureDetailDialog({
 
         {syncFeedback?.itemId === detail.item.id &&
           (syncFeedback.error ? (
-            <ErrorNotice
-              inline
+            <Alert
+              variant="inline"
               role="alert"
-              tone="amber"
+              level="warning"
               description={errorText(syncFeedback.error)}
             />
           ) : (
@@ -739,7 +739,7 @@ export function TeamLiteratureDetailDialog({
           {editing && draft ? (
             <div className="space-y-3 rounded-xl border border-border-300/80 bg-bg-200 p-3">
               {metadataError ? (
-                <ErrorNotice inline role="alert" tone="amber" description={metadataError} />
+                <Alert variant="inline" role="alert" level="warning" description={metadataError} />
               ) : null}
               <div className="grid gap-3 sm:grid-cols-2">
                 <div>

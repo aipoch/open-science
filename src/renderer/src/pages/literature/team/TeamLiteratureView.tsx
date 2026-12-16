@@ -1,5 +1,5 @@
 import { ActionToast } from '@/components/ActionToast'
-import { ErrorNotice } from '@/components/error-notice'
+import { Alert } from '@/components/ui/alert'
 import { Button } from '@/components/ui/button'
 import { ConfirmActionDialog } from '@/components/ui/confirm-action-dialog'
 import {
@@ -508,23 +508,23 @@ export function TeamLiteratureView({
       </div>
 
       {controller.summaryError ? (
-        <ErrorNotice
-          inline
+        <Alert
+          variant="inline"
           role="alert"
-          tone={controller.summaryError === 'STORAGE_NOT_CONFIGURED' ? 'amber' : 'red'}
+          level={controller.summaryError === 'STORAGE_NOT_CONFIGURED' ? 'warning' : 'error'}
           className="mt-4"
           description={errorMessage(controller.summaryError)}
-          primaryButton={{ label: t('Retry'), onClick: retrySummary }}
+          actions={{ primary: { label: t('Retry'), onClick: retrySummary } }}
         />
       ) : null}
       {listError ? (
-        <ErrorNotice
-          inline
+        <Alert
+          variant="inline"
           role="alert"
-          tone="amber"
+          level="warning"
           className="mt-4"
           description={errorMessage(listError)}
-          primaryButton={{ label: t('Retry'), onClick: refresh }}
+          actions={{ primary: { label: t('Retry'), onClick: refresh } }}
         />
       ) : null}
 

@@ -46,8 +46,7 @@ import { JournalDatasetActions } from './journals/JournalDatasetActions'
 import { JournalEntriesTable } from './journals/JournalEntriesTable'
 import { JournalImportMapping } from './journals/JournalImportMapping'
 import { JournalImportReview } from './journals/JournalImportReview'
-import { ErrorNotice } from '@/components/error-notice'
-import { LiteratureErrorNotice } from './LiteratureErrorNotice'
+import { LiteratureAlert } from './LiteratureAlert'
 import { LiteratureImportDialogFrame } from './imports/LiteratureImportDialogFrame'
 import { useJournalSourceYears, useJournalStore } from './journals/journal-attribute-store'
 import { downloadJournalTemplate } from './journals/journal-template'
@@ -1012,11 +1011,11 @@ function JournalManagerContent({
         </div>
       ) : null}
       {team && teamRefreshError && teamRefreshError !== 'cancelled' ? (
-        <LiteratureErrorNotice tone="amber" title={team.errorMessage(teamRefreshError)} />
+        <LiteratureAlert title={team.errorMessage(teamRefreshError)} />
       ) : null}
       {remoteDatasets ? (
-        <LiteratureErrorNotice
-          tone="amber"
+        <LiteratureAlert
+          level="warning"
           title={t(
             'Journal data changed in another window. Your draft is preserved. Cancel this draft to load the latest data.'
           )}
@@ -1024,28 +1023,30 @@ function JournalManagerContent({
       ) : null}
       {error ? (
         <div ref={errorNotice} tabIndex={-1} className="shrink-0 outline-none">
-          <LiteratureErrorNotice
-            tone="amber"
+          <LiteratureAlert
+            level="warning"
             title={error}
-            secondaryButton={{
-              label: t('Reload'),
-              disabled: busy,
-              onClick: async () => {
-                cancelled.current = false
-                setBusy(true)
-                try {
-                  const result = await api({ action: 'list' })
-                  if (!mounted.current) return
-                  setDatasets(result.datasets ?? [])
-                  setFieldDraft(undefined)
-                  setEntryDraft(undefined)
-                  setReview(undefined)
-                  discard()
-                  setError('')
-                } catch (error) {
-                  fail(error)
-                } finally {
-                  if (mounted.current) setBusy(false)
+            actions={{
+              secondary: {
+                label: t('Reload'),
+                disabled: busy,
+                onClick: async () => {
+                  cancelled.current = false
+                  setBusy(true)
+                  try {
+                    const result = await api({ action: 'list' })
+                    if (!mounted.current) return
+                    setDatasets(result.datasets ?? [])
+                    setFieldDraft(undefined)
+                    setEntryDraft(undefined)
+                    setReview(undefined)
+                    discard()
+                    setError('')
+                  } catch (error) {
+                    fail(error)
+                  } finally {
+                    if (mounted.current) setBusy(false)
+                  }
                 }
               }
             }}
@@ -1280,13 +1281,7 @@ function JournalManagerContent({
                 ) : null}
               </div>
               {teamActionError ? (
-                <ErrorNotice
-                  inline
-                  role="alert"
-                  tone="amber"
-                  description={teamActionError}
-                  className="mb-2"
-                />
+                <LiteratureAlert variant="inline" description={teamActionError} className="mb-2" />
               ) : null}
               {confirmRemove ? (
                 <div className="space-y-2 rounded border border-border p-3">

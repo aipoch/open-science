@@ -2,7 +2,7 @@ import type { NotebookCellDisclosure } from './notebook-run-height'
 import type { ReactNode } from 'react'
 import { useTranslation } from 'react-i18next'
 import { useSettingsStore } from '@/stores/settings-store'
-import { Notice } from '@/components/notice'
+import { Alert } from '@/components/ui/alert'
 import type { NotebookOutput, NotebookRunRecord } from '../../../../shared/notebook'
 import { resolveNotebookRunFigures } from './notebook-run-figures'
 import { NotebookFolderAccessNotice } from './NotebookFolderAccessNotice'
@@ -378,18 +378,20 @@ const NotebookNetworkRecoveryNotice = (): React.JSX.Element => {
   const openSettingsToPanel = useSettingsStore((state) => state.openSettingsToPanel)
 
   return (
-    <Notice
-      role="alert"
+    <Alert
       level="warning"
+      role="alert"
       data-testid="notebook-network-recovery-notice"
-      className="mt-3 border-status-warning-foreground/30 bg-status-warning-surface/20 dark:border-status-warning-dark-foreground/30 dark:bg-status-warning-dark-surface/20"
+      className="mt-3"
       title={t('Notebook execution was blocked')}
       description={t(
         'This R cell was not run because Notebook network protection is not ready. Open Network settings to finish setup, then run the cell again.'
       )}
-      primaryButton={{
-        label: t('Network settings'),
-        onClick: () => openSettingsToPanel('network')
+      actions={{
+        primary: {
+          label: t('Network settings'),
+          onClick: () => openSettingsToPanel('network')
+        }
       }}
     />
   )

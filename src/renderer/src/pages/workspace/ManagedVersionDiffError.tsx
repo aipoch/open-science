@@ -1,5 +1,5 @@
 import { useTranslation } from 'react-i18next'
-import { ErrorNotice } from '@/components/error-notice'
+import { Alert } from '@/components/ui/alert'
 import type { ManagedFileVersionErrorCode } from '../../../../shared/managed-file-versions'
 
 type Props = {
@@ -41,17 +41,17 @@ export const ManagedVersionDiffError = ({ error, onRetry, onView }: Props): Reac
     ['DIFF_TIMEOUT', 'DIFF_CONCURRENCY_LIMIT', 'STORAGE_UNAVAILABLE'].includes(error.code)
   return (
     <div className="p-4">
-      <ErrorNotice
+      <Alert
+        level="warning"
         role="alert"
-        tone="amber"
         title={t('Diff could not be loaded.')}
         description={description}
-        primaryButton={
-          retryable
+        actions={{
+          primary: retryable
             ? { label: t('Retry'), onClick: onRetry }
-            : { label: t('View version'), onClick: onView }
-        }
-        secondaryButton={retryable ? { label: t('View version'), onClick: onView } : undefined}
+            : { label: t('View version'), onClick: onView },
+          secondary: retryable ? { label: t('View version'), onClick: onView } : undefined
+        }}
       />
     </div>
   )

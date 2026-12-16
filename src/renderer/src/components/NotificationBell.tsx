@@ -28,7 +28,7 @@ import { useNotificationInboxStore } from '@/stores/notification-inbox-store'
 import { useProjectStore } from '@/stores/project-store'
 import { useSessionStore } from '@/stores/session-store'
 import { useSettingsStore } from '@/stores/settings-store'
-import { ErrorNotice } from './error-notice'
+import { Alert } from '@/components/ui/alert'
 import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from './ui/tooltip'
 import { NotificationErrorBoundary } from './NotificationErrorBoundary'
 import { NotificationEventIcon } from './NotificationEventIcon'
@@ -664,26 +664,32 @@ const NotificationBellContent = ({
                   )}
                 >
                   {markAllReadError ? (
-                    <ErrorNotice
+                    <Alert
+                      level="warning"
                       role="alert"
                       title={t('Could not mark messages as read.')}
-                      primaryButton={{
-                        label: t('Retry'),
-                        onClick: () => runNotificationTask(markAllRead),
-                        loading: markAllReadPending
+                      actions={{
+                        primary: {
+                          label: t('Retry'),
+                          onClick: () => runNotificationTask(markAllRead),
+                          loading: markAllReadPending
+                        }
                       }}
                     />
                   ) : null}
                   {status === 'error' ? (
-                    <ErrorNotice
+                    <Alert
+                      level="warning"
                       role="alert"
                       title={t('Messages could not be loaded.')}
                       description={
                         items.length > 0 ? t('Showing previously loaded messages.') : undefined
                       }
-                      primaryButton={{
-                        label: t('Retry'),
-                        onClick: () => runNotificationTask(refresh)
+                      actions={{
+                        primary: {
+                          label: t('Retry'),
+                          onClick: () => runNotificationTask(refresh)
+                        }
                       }}
                     />
                   ) : null}

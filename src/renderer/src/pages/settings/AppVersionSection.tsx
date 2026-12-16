@@ -1,5 +1,5 @@
 import { useManualUpdate } from '@/components/use-manual-update'
-import { InlineNotice } from '@/components/ui/inline-notice'
+import { Alert } from '@/components/ui/alert'
 /* Hallmark · pre-emit critique: P5 H5 E5 S5 R5 V5 */
 /* Hallmark · component: Settings app information · macrostructure: identity + resource list
  * genre: modern-minimal · theme: Open-Science Settings
@@ -310,9 +310,7 @@ const AppVersionSection = ({
               <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-2 px-4 py-3">
                 <div className="min-w-0 flex-1">
                   {status.error || status.state === 'error' ? (
-                    <InlineNotice level="error" role="alert">
-                      {statusLine}
-                    </InlineNotice>
+                    <Alert level="error" variant="inline" role="alert" description={statusLine} />
                   ) : (
                     <p
                       role="status"

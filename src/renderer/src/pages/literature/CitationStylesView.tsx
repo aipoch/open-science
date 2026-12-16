@@ -1,5 +1,5 @@
 import { useLiteratureHost } from './renderer-host'
-import { ErrorNotice } from '@/components/error-notice'
+import { Alert } from '@/components/ui/alert'
 /* Hallmark · pre-emit critique: P5 H5 E5 S5 R5 V5 */
 /* Hallmark · component: citation style manager · genre: modern-minimal · theme: existing Open-Science tokens · enrichment: none */
 import {
@@ -701,22 +701,28 @@ function CitationStylesContent({
         </div>
 
         {error ? (
-          <ErrorNotice
-            inline
+          <Alert
+            level="warning"
+            variant="inline"
             role="alert"
-            tone="amber"
             className="mt-5"
             description={errorMessage()}
           />
         ) : null}
         {teamError ? (
-          <ErrorNotice inline role="alert" tone="amber" className="mt-5" description={teamError} />
+          <Alert
+            variant="inline"
+            role="alert"
+            level="warning"
+            className="mt-5"
+            description={teamError}
+          />
         ) : null}
         {team && teamRefreshError && teamRefreshError !== 'cancelled' ? (
-          <ErrorNotice
-            inline
+          <Alert
+            variant="inline"
             role="alert"
-            tone="amber"
+            level="warning"
             className="mt-5"
             description={team.errorMessage(teamRefreshError)}
           />
@@ -832,10 +838,10 @@ function CitationStylesContent({
                   </div>
                 </div>
                 {unsupportedTeamStyles.length > 0 ? (
-                  <ErrorNotice
-                    inline
+                  <Alert
+                    variant="inline"
                     role="status"
-                    tone="amber"
+                    level="warning"
                     className={teamStyles.length > 0 ? 'mb-3' : undefined}
                     title={t('{{count}} synced team styles cannot be used in Open-Science', {
                       count: unsupportedTeamStyles.length,

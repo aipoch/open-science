@@ -4,7 +4,7 @@ import { useTranslation } from 'react-i18next'
 import type { LiteratureDeletionDiagnostic } from '../../../../shared/literature-deletion'
 import { Button } from '@/components/ui/button'
 
-import { LiteratureErrorNotice } from './LiteratureErrorNotice'
+import { LiteratureAlert } from './LiteratureAlert'
 
 export function LiteratureDeletionNotice({
   diagnostic,
@@ -32,8 +32,8 @@ export function LiteratureDeletionNotice({
     }
   }
   return (
-    <LiteratureErrorNotice
-      tone={referenced ? 'amber' : 'red'}
+    <LiteratureAlert
+      level={referenced ? 'warning' : 'error'}
       title={t('Deletion blocked')}
       description={
         referenced
@@ -44,13 +44,15 @@ export function LiteratureDeletionNotice({
               'Saved conversations could not be checked completely. No attachments were deleted. Review the recovery details before trying again.'
             )
       }
-      primaryButton={{
-        label: expanded
-          ? t('Hide details')
-          : referenced
-            ? t('View affected conversations')
-            : t('View recovery details'),
-        onClick: () => setExpanded(!expanded)
+      actions={{
+        primary: {
+          label: expanded
+            ? t('Hide details')
+            : referenced
+              ? t('View affected conversations')
+              : t('View recovery details'),
+          onClick: () => setExpanded(!expanded)
+        }
       }}
     >
       {expanded ? (
@@ -173,6 +175,6 @@ export function LiteratureDeletionNotice({
           ) : null}
         </div>
       ) : null}
-    </LiteratureErrorNotice>
+    </LiteratureAlert>
   )
 }

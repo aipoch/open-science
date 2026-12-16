@@ -1,4 +1,4 @@
-import { Notice } from '@/components/notice'
+import { Alert } from '@/components/ui/alert'
 import { Check, Plus, Search, Tags, X } from 'lucide-react'
 import { useEffect, useLayoutEffect, useId, useRef, useState, type ReactNode } from 'react'
 import { useTranslation } from 'react-i18next'
@@ -350,10 +350,10 @@ const ResourceTagMenu = ({
               })}
             </div>
             {error ? (
-              <Notice
-                inline
-                id={errorId}
+              <Alert
                 level="error"
+                variant="inline"
+                id={errorId}
                 role="alert"
                 className="mx-1 my-1"
                 description={error}
@@ -606,7 +606,13 @@ const ResourceTagBadges = ({
         ) : null}
       </div>
       {error ? (
-        <Notice inline level="error" role="alert" className="basis-full" description={error} />
+        <Alert
+          level="error"
+          variant="inline"
+          role="alert"
+          className="basis-full"
+          description={error}
+        />
       ) : null}
     </>
   )

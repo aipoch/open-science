@@ -34,14 +34,17 @@ for (const size of [
                 : 'Diagnostic export failed.'
           )
           await expect(feedback).toBeInViewport({ ratio: 1 })
-          await expect(
-            feedback.getByRole('button', { name: 'Copy report', exact: true })
-          ).toBeInViewport({ ratio: 1 })
+          const copyReport = feedback.getByRole('button', { name: 'Copy report', exact: true })
+          await expect(copyReport).toBeInViewport({ ratio: 1 })
+          await expect(copyReport).toHaveAttribute('data-variant', 'outline')
           await expect(exportButton).toBeInViewport({ ratio: 1 })
           if (outcome !== 'failed') {
-            await expect(
-              feedback.getByRole('button', { name: 'Show in folder', exact: true })
-            ).toBeInViewport({ ratio: 1 })
+            const showInFolder = feedback.getByRole('button', {
+              name: 'Show in folder',
+              exact: true
+            })
+            await expect(showInFolder).toBeInViewport({ ratio: 1 })
+            await expect(showInFolder).toHaveAttribute('data-variant', 'outline')
             const path = feedback.locator('code')
             await expect(path).toContainText('diagnostics.tar.gz')
             await path.focus()

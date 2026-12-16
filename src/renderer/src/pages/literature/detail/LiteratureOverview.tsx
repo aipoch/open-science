@@ -11,7 +11,7 @@ import {
   type LiteratureOverviewIssue
 } from '../../../../../shared/literature-overview'
 import { Button } from '@/components/ui/button'
-import { ErrorNotice } from '@/components/error-notice'
+import { Alert } from '@/components/ui/alert'
 import { buildTeamConnectionKey } from '../../../../../shared/team-cases'
 import { useLiteratureHost } from '../renderer-host'
 
@@ -253,10 +253,10 @@ function OverviewContent({
           </p>
         ) : null}
         {failure ? (
-          <ErrorNotice
-            inline
+          <Alert
+            level="warning"
+            variant="inline"
             role="alert"
-            tone="amber"
             description={failureDescriptions[failure]}
           />
         ) : null}
@@ -359,10 +359,10 @@ export function LiteratureOverviewDetails({
             onExport={exportSvg}
           />
           {exportFailed ? (
-            <ErrorNotice
-              inline
+            <Alert
+              level="warning"
+              variant="inline"
               role="alert"
-              tone="amber"
               description={t('Could not export the overview. Please try again.')}
             />
           ) : null}

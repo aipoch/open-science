@@ -1,4 +1,4 @@
-import { ErrorNotice } from '@/components/error-notice'
+import { Alert } from '@/components/ui/alert'
 import { FileWarning, FileX } from 'lucide-react'
 import type { LucideIcon } from 'lucide-react'
 import { useTranslation } from 'react-i18next'
@@ -180,19 +180,20 @@ export const PreviewFallbackCard = ({
       data-preview-status="error"
       className="flex size-full items-center justify-center px-6 py-8"
     >
-      <ErrorNotice
+      <Alert
+        level="warning"
         role="alert"
         className="w-full max-w-md"
         icon={Icon}
         title={cardTitle}
         description={message}
-        primaryButton={
-          retryable && runtime ? { label: t('Retry'), onClick: runtime.retry } : undefined
-        }
+        actions={{
+          primary: retryable && runtime ? { label: t('Retry'), onClick: runtime.retry } : undefined
+        }}
       >
         {action}
         <span className="sr-only">{name}</span>
-      </ErrorNotice>
+      </Alert>
     </div>
   )
 }

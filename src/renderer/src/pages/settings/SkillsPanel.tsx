@@ -16,7 +16,7 @@ import { ScrollText } from 'lucide-react'
 import type { SkillsView } from '../../lib/settings-navigation'
 import type { TFunction } from 'i18next'
 import { useResourceSelection, useStickyResourceFilters } from './use-resource-selection'
-import { ErrorNotice } from '@/components/error-notice'
+import { Alert } from '@/components/ui/alert'
 import {
   ChevronDown,
   Download,
@@ -646,16 +646,22 @@ const SkillsPanel = ({
       ) : null}
 
       {accessError ? (
-        <ErrorNotice
-          inline
+        <Alert
+          level="warning"
+          variant="inline"
           role="alert"
-          tone="amber"
           className="mb-3"
           description={t('Could not update resource access. Refresh and try again.')}
         />
       ) : null}
       {exportError ? (
-        <ErrorNotice inline role="alert" tone="amber" className="mb-3" description={exportError} />
+        <Alert
+          level="warning"
+          variant="inline"
+          role="alert"
+          className="mb-3"
+          description={exportError}
+        />
       ) : null}
 
       {catalogState === 'error' && skills.length > 0 ? (
@@ -1005,10 +1011,10 @@ const SkillsPanel = ({
                               ) : null}
                             </ResourceCardFooter>
                             {deleteError?.id === skill.id ? (
-                              <ErrorNotice
-                                inline
+                              <Alert
+                                level="warning"
+                                variant="inline"
                                 role="alert"
-                                tone="amber"
                                 className="basis-full"
                                 description={deleteError.message}
                               />

@@ -1,4 +1,4 @@
-import { ErrorNotice } from '@/components/error-notice'
+import { Alert } from '@/components/ui/alert'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import * as Dialog from '@/components/ui/dialog'
@@ -148,10 +148,10 @@ export function LiteratureShareToTeamDialog({
           </div>
           <div className={`${dialogBodyClassName} min-h-0 space-y-4 overflow-y-auto`}>
             {error ? (
-              <ErrorNotice
-                inline
+              <Alert
+                variant="inline"
                 role="alert"
-                tone="amber"
+                level="warning"
                 description={controller.errorMessage(error)}
               />
             ) : null}

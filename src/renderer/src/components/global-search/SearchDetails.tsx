@@ -1,4 +1,4 @@
-import { ErrorNotice } from '@/components/error-notice'
+import { Alert } from '@/components/ui/alert'
 import { AgentMarkdown } from '@/components/streamdown/AgentMarkdown'
 import { Button } from '@/components/ui/button'
 import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from '@/components/ui/tooltip'
@@ -685,7 +685,8 @@ export const SearchDetails = ({
           </div>
         )}
         {tab === (result.kind === 'projects' ? 'files' : 'content') && status === 'error' && (
-          <ErrorNotice
+          <Alert
+            level="warning"
             title={
               result.kind === 'messages'
                 ? t('The source message is no longer available.')

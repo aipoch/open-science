@@ -1,4 +1,4 @@
-import { ErrorNotice } from '@/components/error-notice'
+import { Alert } from '@/components/ui/alert'
 import { Button } from '@/components/ui/button'
 import * as Dialog from '@/components/ui/dialog'
 import {
@@ -131,7 +131,7 @@ export function TeamCollectionDialog({
             </div>
             <div className={`${dialogBodyClassName} min-h-0 space-y-4 overflow-y-auto`}>
               {errorText ? (
-                <ErrorNotice inline role="alert" tone="amber" description={errorText} />
+                <Alert variant="inline" role="alert" level="warning" description={errorText} />
               ) : null}
               <div>
                 <label className={dialogFormLabelClassName} htmlFor="team-collection-name">
