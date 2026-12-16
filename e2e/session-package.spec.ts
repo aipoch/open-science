@@ -1596,13 +1596,14 @@ test('switches introduction formats and saves only the selected HTML draft', asy
 test('opens the imported HTML chart and its indexed CSV in separate workspace tabs', async ({
   app
 }, testInfo) => {
+  const reportTitle = '研究肝囊肿生成和消散的影响因素与变化趋势'
   const fixture = resolve('e2e/fixtures/package-introduction')
   const html = await readFile(join(fixture, 'introduction.html'), 'utf8')
   const {
     page,
     projectId,
     dialog: editor
-  } = await openIntroductionExport(app, 'Legacy report', 'legacy-report', html)
+  } = await openIntroductionExport(app, reportTitle, 'legacy-report', html)
   const format = editor.getByRole('combobox', { name: 'Introduction format' })
   await expect(format).toHaveText('md')
   await expect(editor.getByRole('textbox', { name: 'introduction.md' })).toHaveValue('')
@@ -1642,6 +1643,37 @@ test('opens the imported HTML chart and its indexed CSV in separate workspace ta
   await expect(guide).toBeVisible()
   const note = panel.getByRole('tab', { name: 'introduction.html', exact: true })
   await expect(note).toHaveAttribute('aria-selected', 'true')
+  const title = guide.getByRole('heading', { name: reportTitle })
+  await expect(title).toBeVisible()
+  await expect(title).toHaveAttribute('title', reportTitle)
+  expect(
+    await title.evaluate(
+      (el) => el.scrollWidth <= el.clientWidth && el.scrollHeight <= el.clientHeight
+    )
+  ).toBe(true)
+  const messageButton = guide.getByRole('button', { name: 'Open conversation messages' })
+  expect(
+    await messageButton.evaluate((el) => el.getBoundingClientRect().top)
+  ).toBeGreaterThanOrEqual(await title.evaluate((el) => el.getBoundingClientRect().bottom))
+  const cardStyle = (card: Locator): Promise<Record<string, string | number>> =>
+    card.evaluate((element) => {
+      const { backgroundColor, borderRadius, boxShadow } = getComputedStyle(element)
+      const host = element.parentElement!.getBoundingClientRect()
+      const card = element.getBoundingClientRect()
+      return {
+        backgroundColor,
+        borderRadius,
+        boxShadow,
+        left: Math.round(card.left - host.left),
+        right: Math.round(host.right - card.right),
+        bottom: Math.round(host.bottom - card.bottom)
+      }
+    })
+  const introductionStyle = await cardStyle(panel.getByTestId('preview-card'))
+  expect(introductionStyle.bottom).toBeGreaterThanOrEqual(1)
+  expect(await cardStyle(right.getByRole('tabpanel', { name: 'Session package guide' }))).toEqual(
+    introductionStyle
+  )
   const frame = panel
     .frameLocator('iframe[title="Preview of introduction.html"]')
     .frameLocator('iframe[srcdoc]')
@@ -1686,6 +1718,8 @@ test('opens the imported HTML chart and its indexed CSV in separate workspace ta
   await expect(note).toHaveAttribute('aria-selected', 'true')
   await expect(frame.getByRole('heading', { name: 'Seedling growth over six days' })).toBeVisible()
   await expect(frame.getByRole('button', { name: 'Millimeters' })).toBeVisible()
+  await expect(guide).not.toContainText(/Center pane|Right pane/)
+  await page.screenshot({ path: testInfo.outputPath('guide-card.png') })
   const csv = { name: 'example_data.csv', exact: true }
   await guide.getByRole('button', csv).click()
   await panel.getByRole('tab', csv).dragTo(right.getByTestId('preview-tab-strip'))
@@ -1726,13 +1760,16 @@ test('opens the imported HTML chart and its indexed CSV in separate workspace ta
   await expect(rightNote).toHaveAttribute('aria-selected', 'true')
   await centerGuide.getByRole('button', { name: 'Open conversation messages' }).click()
   await panel
-    .getByRole('tab', { name: 'Legacy report', exact: true })
+    .getByRole('tab', { name: reportTitle, exact: true })
     .dragTo(right.getByTestId('preview-tab-strip'))
   await panel.getByRole('tab', { name: 'Session package guide' }).click()
   await rightNote.click()
   await centerGuide.getByRole('button', { name: 'Open conversation messages' }).click()
   await expect(right.getByRole('region', { name: 'Imported research history' })).toBeVisible()
   await expect(centerGuide).toBeVisible()
+  expect(await cardStyle(panel.getByRole('tabpanel', { name: 'Session package guide' }))).toEqual(
+    introductionStyle
+  )
   await page.screenshot({ path: testInfo.outputPath('guide-moved-center.png') })
 })
 
@@ -3771,7 +3808,32 @@ test('validates local resources and exports selected session resources flat', as
   await expect(guideFooter.getByRole('button', { name: 'Discuss' })).toBeVisible()
   await expect(guideFooter.getByRole('button', { name: 'Session package guide' })).toHaveCount(0)
   const originalSize = await page.evaluate(() => ({ width: innerWidth, height: innerHeight }))
+  await page.setViewportSize({ width: 1640, height: 980 })
+  const resourceLayout = (): Promise<string> =>
+    guideRows.evaluateAll((rows) => {
+      const [skills, connectors, specialists] = rows
+        .slice(2)
+        .map((row) => row.getBoundingClientRect())
+      if (skills.left === connectors.left && skills.left === specialists.left) return 'stacked'
+      const shorter = skills.height < connectors.height ? skills : connectors
+      if (
+        skills.top !== connectors.top ||
+        Math.abs(specialists.left - shorter.left) > 1 ||
+        Math.abs(specialists.top - shorter.bottom - 12) > 1
+      )
+        return 'unsettled'
+      return shorter === skills ? 'below skills' : 'below connectors'
+    })
+  await expect.poll(resourceLayout).toBe('below connectors')
+  await page.screenshot({ path: testInfo.outputPath('guide-waterfall.png') })
+  const skillsToggle = guide.getByRole('button', { name: 'Skills', exact: true })
+  await skillsToggle.click()
+  await expect.poll(resourceLayout).toBe('below skills')
+  await page.screenshot({ path: testInfo.outputPath('guide-waterfall-folded.png') })
+  await skillsToggle.click()
+  await expect.poll(resourceLayout).toBe('below connectors')
   await page.setViewportSize({ width: 1040, height: 520 })
+  await expect.poll(resourceLayout).toBe('stacked')
   await expect
     .poll(() => scrollport.evaluate((el) => el.scrollHeight - el.clientHeight))
     .toBeGreaterThan(0)
@@ -3780,6 +3842,9 @@ test('validates local resources and exports selected session resources flat', as
   await scrollport.hover()
   await page.mouse.wheel(0, 900)
   await expect.poll(() => scrollport.evaluate((el) => el.scrollTop)).toBeGreaterThan(0)
+  await expect
+    .poll(() => scrollport.evaluate((el) => el.scrollHeight - el.scrollTop - el.clientHeight))
+    .toBeLessThanOrEqual(1)
   await expect(guideFooter).toBeInViewport({ ratio: 0.99 })
   expect(await guideHeader.boundingBox()).toEqual(top)
   expect(await guideFooter.boundingBox()).toEqual(bottom)

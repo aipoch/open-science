@@ -6,9 +6,7 @@ import {
   Link2,
   LockKeyhole,
   MessageSquare,
-  PackageOpen,
-  PanelLeft,
-  PanelRight
+  PackageOpen
 } from 'lucide-react'
 import { useTranslation } from 'react-i18next'
 import { ResearchVideoButton } from '@/components/research-video-button'
@@ -66,11 +64,11 @@ export function PackageGuidePreview({
   isActive: boolean
 }): React.JSX.Element {
   const { t } = useTranslation()
-  const title = source?.title
   const { groups, pending, error, refresh } = usePackageAttachments(projectId)
   const group = groups.find(
     (g) => g.readOnly && g.index.sessionId === sessionId && g.index.projectId === projectId
   )
+  const title = source?.title || group?.title || t('Session package guide')
   // Another tab may have subscribed before this import was committed. Wait for
   // a fresh index in that case instead of treating the cached miss as an empty package.
   const [refreshing, setRefreshing] = useState(!pending && !group && Boolean(onReady))
@@ -116,26 +114,25 @@ export function PackageGuidePreview({
   return (
     <section
       aria-label={t('Session package guide')}
-      className="@container/attachments flex h-full min-h-0 flex-col rounded-xl bg-[color-mix(in_oklab,var(--primary)_3%,var(--bg-200))] text-text-000 dark:bg-card"
+      className="@container/attachments flex h-full min-h-0 flex-col text-text-000"
     >
-      <header className="flex shrink-0 flex-wrap items-center gap-3 px-3 py-4 @min-[420px]/attachments:px-5">
-        <div className="flex min-w-0 flex-1 basis-full items-center gap-3 @min-[420px]/attachments:basis-0">
-          <span className="grid size-10 shrink-0 place-items-center rounded-xl bg-card text-primary dark:bg-bg-200">
-            <PackageOpen aria-hidden="true" className="size-5" />
-          </span>
-          <div className="min-w-0">
-            <h2 className="truncate text-base font-semibold" title={title}>
-              {title || group?.title || t('Session package guide')}
-            </h2>
-            <div className="mt-0.5 flex items-center gap-1 text-xs text-muted-foreground">
-              <LockKeyhole className="size-3" aria-hidden="true" />
-              {t('Read-only Session')}
-            </div>
-          </div>
+      <header className="flex shrink-0 flex-wrap items-center justify-between gap-x-2 gap-y-1.5 px-3 py-3 @md/attachments:px-4">
+        <div className="flex w-full min-w-0 items-start gap-2">
+          <PackageOpen aria-hidden="true" className="mt-0.5 size-5 shrink-0 text-primary" />
+          <h2
+            className="line-clamp-2 min-w-0 text-base font-semibold [overflow-wrap:anywhere]"
+            title={title}
+          >
+            {title}
+          </h2>
+        </div>
+        <div className="flex items-center gap-1 text-xs text-muted-foreground">
+          <LockKeyhole className="size-3" aria-hidden="true" />
+          {t('Read-only Session')}
         </div>
         <Button
           size="sm"
-          className="h-9 w-full rounded-lg @min-[420px]/attachments:w-auto"
+          className="h-auto min-h-8 max-w-full rounded-lg py-1.5 whitespace-normal [overflow-wrap:anywhere]"
           onClick={() => {
             beginRequest()
             useNavigationStore.getState().openSession(projectId, sessionId, 'user')
@@ -166,7 +163,7 @@ export function PackageGuidePreview({
             />
           )}
           {!group && !error && (
-            <p className="rounded-xl bg-card px-3 py-10 text-center text-sm text-muted-foreground dark:bg-bg-200">
+            <p className="rounded-xl bg-bg-200 px-3 py-10 text-center text-sm text-muted-foreground">
               {pending || refreshing ? t('Loading…') : t('No attachments to display')}
             </p>
           )}
@@ -225,14 +222,14 @@ export function PackageGuideActions({ session }: { session: ChatSession }): Reac
       {sessionExportLocked(operation, session) ? (
         <p
           role="status"
-          className="rounded-xl bg-card px-3 py-3 text-center text-xs text-muted-foreground dark:bg-bg-200"
+          className="rounded-xl bg-bg-200 px-3 py-3 text-center text-xs text-muted-foreground"
         >
           {operation?.kind === 'fork'
             ? t('Temporarily read-only during fork')
             : t('Temporarily read-only during export')}
         </p>
       ) : (
-        <div className="grid grid-cols-2 gap-1.5 rounded-xl bg-card p-1.5 dark:bg-bg-200 @min-[560px]/attachments:flex @min-[560px]/attachments:items-center [&_button]:h-auto [&_button]:min-h-9 [&_button]:min-w-0 [&_button]:rounded-lg [&_button]:border-0 [&_button]:px-2 [&_button]:text-xs [&_button]:whitespace-normal [&_button]:shadow-none [&_button]:[overflow-wrap:anywhere] [&_button[data-variant=outline]]:bg-transparent [&_button[data-variant=outline]:hover]:bg-foreground/5">
+        <div className="grid grid-cols-2 gap-1.5 rounded-xl bg-bg-200 p-1.5 @min-[560px]/attachments:flex @min-[560px]/attachments:items-center [&_button]:h-auto [&_button]:min-h-9 [&_button]:min-w-0 [&_button]:rounded-lg [&_button]:border-0 [&_button]:px-2 [&_button]:text-xs [&_button]:whitespace-normal [&_button]:shadow-none [&_button]:[overflow-wrap:anywhere] [&_button[data-variant=outline]]:bg-transparent [&_button[data-variant=outline]:hover]:bg-foreground/5">
           <SessionDiscussionButton projectId={projectId} sessionId={sessionId} />
           <Button
             variant="outline"
@@ -290,22 +287,18 @@ function GuideFileRow({
     pane &&
     layout[pane].active === key &&
     (pane === 'conversation' ? !layout.conversationCollapsed : rightOpen)
-  const location =
-    pane === 'preview' ? t('Right pane') : pane === 'conversation' ? t('Center pane') : undefined
-  const PaneIcon = pane === 'preview' ? PanelRight : PanelLeft
   const size = formatPackageBytes(file.size)
   return (
-    <li className={cn('min-w-0', introduction && 'col-span-full')}>
+    <li className="min-w-0">
       <button
         type="button"
         title={name}
         aria-label={name}
-        aria-description={[location, size].filter(Boolean).join(' · ')}
+        aria-description={size}
         aria-current={current || undefined}
         className={cn(
           rowClass,
-          introduction &&
-            'min-h-16 gap-3 rounded-xl bg-card px-3 py-2.5 @md/attachments:px-4 dark:bg-bg-200',
+          introduction && 'min-h-16 gap-3 rounded-xl bg-bg-200 px-3 py-2.5 @md/attachments:px-4',
           current && 'bg-primary/10 font-medium text-primary hover:bg-primary/15 dark:bg-primary/15'
         )}
         onClick={onOpen}
@@ -340,7 +333,7 @@ function GuideFileRow({
             </span>
           </>
         )}
-        {current ? (
+        {current && (
           <span className="flex shrink-0 items-center gap-1 text-xs text-primary">
             <span className="size-1.5 rounded-full bg-primary" />
             {introduction && (
@@ -349,16 +342,6 @@ function GuideFileRow({
               </span>
             )}
           </span>
-        ) : (
-          location && (
-            <span
-              title={location}
-              className="flex shrink-0 items-center gap-1 text-xs text-primary"
-            >
-              <PaneIcon className="size-3.5" aria-hidden="true" />
-              <span className="hidden @md/attachments:inline">{location}</span>
-            </span>
-          )
         )}
         {!introduction && (
           <span className="shrink-0 text-[11px] text-muted-foreground tabular-nums @md/attachments:text-xs">

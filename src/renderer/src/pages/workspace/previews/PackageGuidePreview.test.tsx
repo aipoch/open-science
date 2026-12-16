@@ -93,12 +93,14 @@ it('keeps the source guide and moved files in their panes and opens closed files
   expect(button('data.csv').getAttribute('aria-current')).toBe('true')
   fireEvent.click(button('introduction.md'))
   const intro = layout().conversation.active
-  expect(button('data.csv').getAttribute('aria-description')).toContain('Center pane')
+  expect(button('data.csv').getAttribute('aria-description')).toBe('256 B')
+  expect(button('data.csv').textContent).not.toMatch(/Center pane|Right pane/)
   act(() => {
     openWorkspaceTab('p', csv, 'preview')
     openPackageGuide('p', 's')
   })
-  expect(button('data.csv').getAttribute('aria-description')).toContain('Right pane')
+  expect(button('data.csv').getAttribute('aria-description')).toBe('256 B')
+  expect(button('data.csv').textContent).not.toMatch(/Center pane|Right pane/)
   const before = layout().preview.tabs
   fireEvent.click(button('data.csv'))
   expect(layout().preview).toEqual({ tabs: before, active: csv })

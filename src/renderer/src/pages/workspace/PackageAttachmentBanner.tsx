@@ -36,6 +36,7 @@ function AttachmentGroup({
   children,
   onToggle,
   count,
+  className,
   layout = 'grid'
 }: {
   name: string
@@ -43,6 +44,7 @@ function AttachmentGroup({
   children: React.ReactNode
   onToggle?: () => void
   count?: number
+  className?: string
   layout?: keyof typeof attachmentLists
 }): React.JSX.Element {
   const listId = useId()
@@ -56,9 +58,9 @@ function AttachmentGroup({
         layout === 'directory'
           ? 'col-span-full'
           : guide
-            ? 'rounded-xl bg-card p-1.5 @md/attachments:p-2 dark:bg-bg-200'
+            ? 'rounded-xl bg-bg-200 p-1.5 @md/attachments:p-2'
             : 'rounded-lg bg-primary/8',
-        guide && layout === 'files' && 'col-span-full'
+        className
       )}
     >
       <Heading>
@@ -206,6 +208,12 @@ export function PackageAttachmentContents({
     { kind: 'connector', name: t('Connectors'), icon: Plug },
     { kind: 'specialist', name: t('Specialists'), icon: Users }
   ]
+    .map((group) => ({
+      ...group,
+      packaged: resourceFiles.filter((file) => file.resource?.kind === group.kind),
+      linked: references.filter((resource) => resource.kind === group.kind)
+    }))
+    .filter(({ packaged, linked }) => packaged.length || linked.length)
 
   const renderFile = (file: PackageAttachmentIndex['files'][number]): React.JSX.Element =>
     guide ? (
@@ -254,11 +262,7 @@ export function PackageAttachmentContents({
 
   return (
     <ul
-      className={
-        guide
-          ? 'grid grid-cols-1 items-start gap-2.5 @min-[500px]/attachments:grid-cols-2 @min-[500px]/attachments:gap-3'
-          : 'space-y-2'
-      }
+      className={guide ? 'flow-root space-y-2.5 @min-[500px]/attachments:space-y-3' : 'space-y-2'}
     >
       {note && renderFile(note)}
       {files.some((file) => file !== note) && (
@@ -281,13 +285,24 @@ export function PackageAttachmentContents({
           )}
         </AttachmentGroup>
       )}
-      {resourceGroups.map(({ kind, name, icon: Icon }) => {
-        const packaged = resourceFiles.filter((file) => file.resource?.kind === kind)
-        const linked = references.filter((resource) => resource.kind === kind)
-        if (!packaged.length && !linked.length) return null
+      {resourceGroups.map(({ kind, name, icon: Icon, packaged, linked }, position) => {
+        // Opposing floats let the third group follow the shorter column, even during collapse.
+        // Keep the same DOM and keyboard order at every width.
+        const columns = guide && resourceGroups.length > 1
         return (
           <AttachmentGroup
             key={kind}
+            className={
+              columns
+                ? cn(
+                    '@min-[500px]/attachments:w-[calc(50%-0.375rem)]',
+                    position === 1
+                      ? '@min-[500px]/attachments:float-end'
+                      : '@min-[500px]/attachments:float-start',
+                    position === 0 && '@min-[500px]/attachments:me-3'
+                  )
+                : undefined
+            }
             count={guide ? packaged.length + linked.length : undefined}
             name={name}
             icon={

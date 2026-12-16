@@ -130,6 +130,17 @@ const PreviewActiveContent = ({
   return item.type === 'file' ? <PreviewFileContent item={item} {...annotationPort} /> : null
 }
 
+const previewCardClassName =
+  'flex h-full min-h-0 w-full flex-col overflow-hidden rounded-md bg-bg-000 shadow-card'
+
+// Leave room for the card's shadow ring above the resizable pane's clipping edge.
+const previewHostClassName = (item: PreviewItem): string | undefined => {
+  if (item.type === 'tool' && item.toolKind !== 'package-guide') return undefined
+  const packageCard =
+    item.type === 'tool' || (item.type === 'file' && item.source === 'packageAttachment')
+  return packageCard ? 'flex flex-col px-2 pb-0.5' : 'pl-2 pr-1 pb-0.5'
+}
+
 const previewTabClassName =
   'group flex h-8 max-w-[160px] shrink-0 items-center gap-1.5 rounded-md pl-2 pr-1 text-[12px] transition-colors'
 
@@ -753,9 +764,7 @@ const ExpandablePreviewPanel = ({
             ? dialogPanelClassName(
                 'z-[56] box-border flex h-[90vh] w-[90vw] max-h-[calc(100svh-2rem)] max-w-[calc(100vw-2rem)] min-h-0 min-w-0 flex-col overflow-hidden overscroll-contain p-0'
               )
-            : cn(
-                'flex h-full min-h-0 w-full flex-col overflow-hidden rounded-md bg-bg-000 shadow-card'
-              )
+            : previewCardClassName
         }
       >
         {children}
@@ -907,7 +916,9 @@ const PreviewToolPanel = ({
             ? dialogPanelClassName(
                 'z-[56] box-border flex h-[90vh] w-[90vw] max-h-[calc(100svh-2rem)] max-w-[calc(100vw-2rem)] min-h-0 min-w-0 flex-col overflow-hidden overscroll-contain p-0'
               )
-            : 'scrollbar-auto-hide h-full min-h-0 w-full overflow-y-auto'
+            : item.toolKind === 'package-guide'
+              ? previewCardClassName
+              : 'scrollbar-auto-hide h-full min-h-0 w-full overflow-y-auto'
         }
       >
         <PreviewActiveContent
@@ -935,7 +946,7 @@ const PreviewSourcePanel = ({
     aria-labelledby={getPreviewTabId(item.id)}
     tabIndex={-1}
     hidden={!isActive}
-    className="flex h-full min-h-0 w-full flex-col overflow-hidden rounded-md bg-bg-000 shadow-card"
+    className={previewCardClassName}
   >
     <SourceWebPreview item={item} isActive={isActive} onClose={() => onClose(item.id)} />
   </section>
@@ -1289,12 +1300,7 @@ const PreviewPanelSurface = ({
               <PaneContentHost
                 key={item.id}
                 active={isActivePanel}
-                className={cn(
-                  (item.type === 'file' || item.type === 'source') && 'pl-2 pr-1',
-                  item.type === 'file' &&
-                    item.source === 'packageAttachment' &&
-                    'flex flex-col pr-2'
-                )}
+                className={previewHostClassName(item)}
                 target={presentation ? presentation.slots[pane || 'preview'].body : localBody}
               >
                 <PreviewPdfOwnerContext.Provider value={ports.pdfOwner}>
