@@ -25,6 +25,8 @@ import type { LiteratureItemInput } from '@aipoch/literature-library/item'
 import { useLiteratureHost } from '../renderer-host'
 import { LiteratureTable, LiteratureTextTooltip } from '../LiteratureTable'
 import { LiteratureImportDialogFrame } from './LiteratureImportDialogFrame'
+import { TeamLibraryBadge } from '../team/TeamLibraryBadge'
+import { teamMatchForIdentifiers, useTeamIdentifierLookup } from '../team/useTeamIdentifierLookup'
 
 type LookupFailure =
   | { kind: 'invalid-input' | 'no-title' | 'unknown' }
@@ -88,6 +90,7 @@ export function LiteratureLinkImportDialog({
   const [retryingKey, setRetryingKey] = useState<string>()
   const [error, setError] = useState<string>()
   const [results, setResults] = useState<LookupResult[]>([])
+  const teamMatches = useTeamIdentifierLookup(results.flatMap((row) => row.item?.identifiers ?? []))
   const newBatchRef = useRef<HTMLButtonElement>(null)
   const reviewRef = useRef<HTMLButtonElement>(null)
   const cancelRef = useRef<HTMLButtonElement>(null)
@@ -424,14 +427,29 @@ export function LiteratureLinkImportDialog({
                         ) : null}
                       </div>
                     ) : (
-                      <LiteratureTextTooltip text={resultText(row)} overflowOnly>
-                        <span
-                          tabIndex={0}
-                          className={cn('block truncate', !row.item && 'text-muted-foreground')}
-                        >
-                          {resultText(row)}
-                        </span>
-                      </LiteratureTextTooltip>
+                      <>
+                        <LiteratureTextTooltip text={resultText(row)} overflowOnly>
+                          <span
+                            tabIndex={0}
+                            className={cn('block truncate', !row.item && 'text-muted-foreground')}
+                          >
+                            {resultText(row)}
+                          </span>
+                        </LiteratureTextTooltip>
+                        {row.item
+                          ? (() => {
+                              const match = teamMatchForIdentifiers(
+                                teamMatches,
+                                row.item.identifiers
+                              )
+                              return match ? (
+                                <div className="mt-1">
+                                  <TeamLibraryBadge match={match} />
+                                </div>
+                              ) : null
+                            })()
+                          : null}
+                      </>
                     )}
                   </td>
                 </tr>

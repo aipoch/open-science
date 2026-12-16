@@ -133,6 +133,10 @@ const createDependencies = vi.fn(() => ({
   applicationEvents: { publish: vi.fn() },
   settingsService: {
     classification: { classify: vi.fn() },
+    getTeamLiteratureAccount: () => ({
+      getView: () => ({ state: 'signedOut' }),
+      subscribeViewChanged: vi.fn(() => vi.fn())
+    }),
     listSkills: vi.fn().mockResolvedValue([{ id: 'skill' }]),
     listConnectors: vi.fn().mockResolvedValue([{ id: 'connector' }]),
     resolveExplicitAgentBackend: vi.fn().mockResolvedValue({ resolved: true }),
@@ -500,7 +504,8 @@ describe('research catalog composition', () => {
         expect.any(Object)
       )
       expect(mocks.styles).toHaveBeenCalledWith(
-        join(mocks.dataRoot, 'literature', 'citation-styles')
+        join(mocks.dataRoot, 'literature', 'citation-styles'),
+        { getTeamStylesDir: expect.any(Function) }
       )
     } finally {
       await runtime.dispose()

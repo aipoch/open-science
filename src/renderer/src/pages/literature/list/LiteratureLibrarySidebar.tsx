@@ -25,6 +25,8 @@ import {
   type LiteratureDuplicateCountHandle
 } from '../duplicates/LiteratureDuplicatesView'
 import { LiteratureLibraryCount } from './LiteratureLibraryCount'
+import { TeamSidebarSection, type TeamLiteratureTarget } from '../team/TeamSidebarSection'
+import type { TeamLiteratureController } from '../team/useTeamLiterature'
 
 import {
   LiteratureSidebarGroup,
@@ -56,7 +58,11 @@ export function LiteratureLibrarySidebar({
   displayCollections,
   libraryEntryRef,
   returnLabel,
-  openCreateCollection
+  openCreateCollection,
+  team,
+  teamOpen = false,
+  teamTarget,
+  onSelectTeamTarget
 }: {
   navigation: SidebarNavigation
   counts: {
@@ -70,6 +76,10 @@ export function LiteratureLibrarySidebar({
   libraryEntryRef: React.RefObject<HTMLButtonElement | null>
   returnLabel: string
   openCreateCollection: () => void
+  team?: TeamLiteratureController
+  teamOpen?: boolean
+  teamTarget?: TeamLiteratureTarget
+  onSelectTeamTarget?: (target: TeamLiteratureTarget) => void
 }): React.JSX.Element {
   const { useNavigationStore } = useLiteratureHost()
 
@@ -171,15 +181,15 @@ export function LiteratureLibrarySidebar({
                     type="button"
                     className={cn(
                       navButtonClassName,
-                      !citationStylesOpen &&
+                      !teamOpen &&
+                        !citationStylesOpen &&
                         !journalsOpen &&
                         !duplicatesOpen &&
                         section === 'inbox' &&
                         'bg-bg-300 font-medium'
                     )}
                     aria-current={
-                      !citationStylesOpen &&
-                      !journalsOpen &&
+                      !teamOpen &&
                       !citationStylesOpen &&
                       !journalsOpen &&
                       !duplicatesOpen &&
@@ -214,7 +224,8 @@ export function LiteratureLibrarySidebar({
                     type="button"
                     className={cn(
                       navButtonClassName,
-                      !citationStylesOpen &&
+                      !teamOpen &&
+                        !citationStylesOpen &&
                         !journalsOpen &&
                         !duplicatesOpen &&
                         section === 'library' &&
@@ -224,6 +235,7 @@ export function LiteratureLibrarySidebar({
                     )}
                     ref={libraryEntryRef}
                     aria-current={
+                      !teamOpen &&
                       !citationStylesOpen &&
                       !journalsOpen &&
                       !duplicatesOpen &&
@@ -247,9 +259,14 @@ export function LiteratureLibrarySidebar({
                 <LiteratureSidebarHint label={t('Duplicates')} collapsed={sidebarCollapsed}>
                   <button
                     type="button"
-                    className={cn(navButtonClassName, duplicatesOpen && 'bg-bg-300 font-medium')}
+                    className={cn(
+                      navButtonClassName,
+                      !teamOpen && duplicatesOpen && 'bg-bg-300 font-medium'
+                    )}
                     aria-current={
-                      !citationStylesOpen && !journalsOpen && duplicatesOpen ? 'page' : undefined
+                      !teamOpen && !citationStylesOpen && !journalsOpen && duplicatesOpen
+                        ? 'page'
+                        : undefined
                     }
                     aria-label={t('Duplicates')}
                     onClick={openDuplicates}
@@ -264,14 +281,19 @@ export function LiteratureLibrarySidebar({
                     type="button"
                     className={cn(
                       navButtonClassName,
-                      !citationStylesOpen &&
+                      !teamOpen &&
+                        !citationStylesOpen &&
                         !journalsOpen &&
                         !duplicatesOpen &&
                         section === 'trash' &&
                         'bg-bg-300 font-medium'
                     )}
                     aria-current={
-                      !citationStylesOpen && !journalsOpen && !duplicatesOpen && section === 'trash'
+                      !teamOpen &&
+                      !citationStylesOpen &&
+                      !journalsOpen &&
+                      !duplicatesOpen &&
+                      section === 'trash'
                         ? 'page'
                         : undefined
                     }
@@ -317,15 +339,15 @@ export function LiteratureLibrarySidebar({
                         type="button"
                         className={cn(
                           navButtonClassName,
-                          !citationStylesOpen &&
+                          !teamOpen &&
+                            !citationStylesOpen &&
                             !journalsOpen &&
                             !duplicatesOpen &&
                             projectId === project.id &&
                             'bg-bg-300 font-medium'
                         )}
                         aria-current={
-                          !citationStylesOpen &&
-                          !journalsOpen &&
+                          !teamOpen &&
                           !citationStylesOpen &&
                           !journalsOpen &&
                           !duplicatesOpen &&
@@ -397,11 +419,13 @@ export function LiteratureLibrarySidebar({
                         type="button"
                         className={cn(
                           navButtonClassName,
-                          !duplicatesOpen &&
+                          !teamOpen &&
+                            !duplicatesOpen &&
                             collectionId === collection.id &&
                             'bg-bg-300 font-medium'
                         )}
                         aria-current={
+                          !teamOpen &&
                           !citationStylesOpen &&
                           !journalsOpen &&
                           !duplicatesOpen &&
@@ -437,6 +461,15 @@ export function LiteratureLibrarySidebar({
                     </LiteratureSidebarHint>
                   )}
                 />
+                {team && team.isAuthenticated && onSelectTeamTarget ? (
+                  <TeamSidebarSection
+                    controller={team}
+                    selected={teamOpen ? teamTarget : undefined}
+                    collapsed={sidebarCollapsed}
+                    navButtonClassName={navButtonClassName}
+                    onSelect={onSelectTeamTarget}
+                  />
+                ) : null}
               </div>
               <div
                 className={cn(
