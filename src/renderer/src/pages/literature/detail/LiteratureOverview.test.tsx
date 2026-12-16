@@ -2,7 +2,9 @@
 import { act, cleanup, fireEvent, screen, waitFor } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { StrictMode } from 'react'
+import { create } from 'zustand'
 import { useThemeStore } from '@/stores/theme-store'
+import type { TeamView } from '../../../../../shared/team'
 import { literatureItemInputSchema } from '@aipoch/literature-library/item'
 import type { LiteratureItemView } from '@aipoch/literature-library/contracts'
 import {
@@ -15,10 +17,14 @@ import { LiteratureOverview } from './LiteratureOverview'
 const studySnapshot = vi.fn()
 const readOverview = vi.fn()
 const saveBlobFile = vi.fn()
+const useTestSettingsStore = create<{ team?: TeamView }>(() => ({
+  team: { state: 'signedOut' }
+}))
 const { render } = createLiteratureTestRenderer({
   get api() {
     return window.api
-  }
+  },
+  useSettingsStore: useTestSettingsStore as never
 })
 const item: LiteratureItemView = {
   id: 'paper',
@@ -145,6 +151,22 @@ afterEach(() => {
 const clickGenerate = (): void => {
   fireEvent.click(screen.getByRole('button', { name: 'Generate overview' }))
 }
+
+it('requests team copies for display and preserves unstructured team overview text', async () => {
+  readOverview.mockResolvedValueOnce({
+    sourceKey: result.sourceKey,
+    sharedLanguage: 'zh-Hans',
+    sections: { question: null, population: null, methods: null, results: null, limitations: null },
+    sharedSections: [{ text: 'The team overview paragraph.' }]
+  })
+  render(<LiteratureOverview item={item} />)
+  expect(await screen.findByText('The team overview paragraph.')).toBeTruthy()
+  expect(screen.getByText('Shared AI overview')).toBeTruthy()
+  expect(readOverview).toHaveBeenCalledWith(
+    expect.objectContaining({ mode: 'read', includeShared: true })
+  )
+  expect(studySnapshot).not.toHaveBeenCalled()
+})
 
 const mockExportCanvas = (): void => {
   vi.spyOn(HTMLCanvasElement.prototype, 'getContext').mockReturnValue({
@@ -1105,5 +1127,46 @@ describe('Paper overview in reference details', () => {
         coverage === 'full-text' ? 'Based on full text' : 'Based on selected passages'
       )
     ).toBeTruthy()
+  })
+
+  it('clears a displayed shared team overview when switching organizations or signing out', async () => {
+    const previousTeam = useTestSettingsStore.getState().team
+    useTestSettingsStore.setState({
+      team: {
+        state: 'authenticated',
+        serverUrl: 'https://team.example.test',
+        orgId: 'org-a',
+        accountId: 'user-1'
+      }
+    })
+    readOverview.mockResolvedValueOnce({
+      ...result,
+      sharedLanguage: 'zh-Hans',
+      sections: { ...result.sections, results: 'Org A shared finding' }
+    })
+    readOverview.mockResolvedValueOnce({
+      sourceKey: literatureOverviewSource(item).key,
+      issue: 'not-generated'
+    })
+    try {
+      render(<LiteratureOverview item={item} />)
+      expect(await screen.findByText('Org A shared finding')).toBeTruthy()
+      expect(screen.getByText('Shared AI overview')).toBeTruthy()
+
+      act(() => {
+        useTestSettingsStore.setState({
+          team: {
+            state: 'authenticated',
+            serverUrl: 'https://team.example.test',
+            orgId: 'org-b',
+            accountId: 'user-2'
+          }
+        })
+      })
+      await waitFor(() => expect(screen.queryByText('Org A shared finding')).toBeNull())
+      expect(screen.queryByText('Shared AI overview')).toBeNull()
+    } finally {
+      useTestSettingsStore.setState({ team: previousTeam })
+    }
   })
 })

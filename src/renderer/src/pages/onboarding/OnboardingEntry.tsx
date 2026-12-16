@@ -21,7 +21,7 @@ import minimaxUrl from '@/assets/provider-icons/minimax.svg?url&no-inline'
 import stepfunUrl from '@/assets/provider-icons/stepfun.svg?url&no-inline'
 import openrouterUrl from '@/assets/provider-icons/openrouter.svg?url&no-inline'
 import volcengineUrl from '@/assets/provider-icons/volcengine.svg?url&no-inline'
-import { OnboardingErrorNotice, type OnboardingFailure } from './OnboardingErrorNotice'
+import { OnboardingAlert, type OnboardingFailure } from './OnboardingAlert'
 import { onboardingErrorMessage } from './onboarding-error'
 import { Button } from '@/components/ui/button'
 import { useSettingsStore } from '@/stores/settings-store'
@@ -529,9 +529,7 @@ const OnboardingReadyStep = ({ onBack, onStart }: OnboardingReadyStepProps): Rea
         </div>
       </div>
 
-      {error ? (
-        <OnboardingErrorNotice failure={error} onDismiss={() => setError(undefined)} />
-      ) : null}
+      {error ? <OnboardingAlert failure={error} onDismiss={() => setError(undefined)} /> : null}
 
       <div className="onboarding-ready-actions mt-auto flex w-full items-end justify-between gap-4 pt-5">
         <Button type="button" variant="ghost" onClick={onBack} disabled={isStarting}>

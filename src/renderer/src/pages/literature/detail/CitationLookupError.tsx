@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import type { LiteratureRelatedResult } from '@aipoch/literature-discovery/contracts'
-import { ErrorNotice, type ErrorNoticeButton } from '@/components/error-notice'
+import { Alert, type AlertAction } from '@/components/ui/alert'
 
 export function CitationLookupError({
   result,
@@ -19,7 +19,7 @@ export function CitationLookupError({
   loading?: boolean
   onRetry(): void
   className?: string
-  renderRetry?(button: ErrorNoticeButton): React.ReactNode
+  renderRetry?(button: AlertAction): React.ReactNode
   inline?: boolean
 }): React.JSX.Element {
   const { t } = useTranslation()
@@ -56,22 +56,25 @@ export function CitationLookupError({
           disabled: disabled || coolingDown,
           loading,
           onClick: () => {
-            if (!disabled && !loading && (result.retryAt ?? 0) <= Date.now()) onRetry()
+            if (!disabled && !loading && !coolingDown) onRetry()
           }
         }
   return (
     <>
-      <ErrorNotice
-        inline={inline}
+      <Alert
+        level="warning"
+        variant={inline ? 'inline' : 'card'}
         className={className}
         role="alert"
-        description={messages[result.issue ?? 'unavailable']}
-        content={
-          result.issue === 'no-match'
-            ? t('Check the paper identifiers or choose another citation source.')
-            : undefined
+        description={
+          <>
+            <div>{messages[result.issue ?? 'unavailable']}</div>
+            {result.issue === 'no-match'
+              ? t('Check the paper identifiers or choose another citation source.')
+              : undefined}
+          </>
         }
-        primaryButton={renderRetry ? undefined : retry}
+        actions={{ primary: renderRetry ? undefined : retry }}
       />
       {retry && renderRetry?.(retry)}
     </>

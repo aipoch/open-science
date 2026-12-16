@@ -103,7 +103,10 @@ export class LiteratureOverviewBatch {
           wave.map(async (row) => {
             try {
               // Reconcile a saved single-paper result after an interrupted batch checkpoint.
-              let result = await this.overviews.run({ ...row.request, mode: 'read' }, signal)
+              let result = await this.overviews.run(
+                { ...row.request, mode: 'read', includeShared: false },
+                signal
+              )
               if ('issue' in result && result.issue === 'not-generated')
                 result = await this.overviews.run({ ...row.request, mode: 'generate' }, signal)
               signal?.throwIfAborted()

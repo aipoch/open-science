@@ -10,7 +10,7 @@ import {
 } from 'lucide-react'
 import { useTranslation } from 'react-i18next'
 import { Button } from '@/components/ui/button'
-import { ErrorNotice } from '@/components/error-notice'
+import { Alert } from '@/components/ui/alert'
 import * as Dialog from '@/components/ui/dialog'
 import { dialogOverlayClassName } from '@/components/ui/dialog-chrome'
 import { ConfirmActionDialog } from '@/components/ui/confirm-action-dialog'
@@ -574,9 +574,9 @@ export function TeamSkillMarket({
       {failure ? <TeamSkillErrorNotice error={failure} /> : null}
       {installError ? <TeamSkillErrorNotice error={installError} /> : null}
       {refreshWarning ? (
-        <ErrorNotice
+        <Alert
+          level="warning"
           role="status"
-          tone="amber"
           title={t(
             'Skills were installed, but runtime refresh failed. Restart the app to reload them.'
           )}
@@ -997,9 +997,9 @@ function TeamSkillMarketDetail({
                 </div>
               ) : null}
               {refreshWarning ? (
-                <ErrorNotice
+                <Alert
+                  level="warning"
                   role="status"
-                  tone="amber"
                   title={t(
                     'Skills were installed, but runtime refresh failed. Restart the app to reload them.'
                   )}

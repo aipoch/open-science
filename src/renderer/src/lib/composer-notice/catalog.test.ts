@@ -310,9 +310,9 @@ describe('composer notice boundaries', () => {
     expect(panel).not.toMatch(
       /import.*ErrorNotice|<ErrorNotice\b|<SessionInterruptedBanner\b|<TurnOutcomeNotice\b|<EnvStatusBanner\b/
     )
-    expect(
-      read(join(root, 'src/renderer/src/components/notices/ComposerNoticeSlot.tsx'))
-    ).toContain('<Notice')
+    const slot = read(join(root, 'src/renderer/src/components/notices/ComposerNoticeSlot.tsx'))
+    expect(runtimeModuleSpecifiers(slot)).toContain('@/components/ui/alert')
+    expect(slot).toMatch(/<Alert\b/)
   })
 
   it('covers every contract category and recognized reason with translated category fallback', () => {

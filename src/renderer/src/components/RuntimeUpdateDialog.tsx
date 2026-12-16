@@ -5,7 +5,7 @@ import * as Dialog from '@radix-ui/react-dialog'
 import { useEffect, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { AlertTriangle, Check, Download, ExternalLink, LoaderCircle } from 'lucide-react'
-import { ErrorNotice } from '@/components/error-notice'
+import { Alert } from '@/components/ui/alert'
 import { Button } from '@/components/ui/button'
 import {
   dialogBodyClassName,
@@ -370,9 +370,9 @@ export const RuntimeUpdateDialog = ({
               ) : (
                 <>
                   {!standardFlow && !needsDownload && !checkFailed ? (
-                    <ErrorNotice
-                      role={blocked || recovery ? 'alert' : 'status'}
+                    <Alert
                       level={recovery ? 'warning' : blocked ? 'warning' : 'info'}
+                      role={blocked || recovery ? 'alert' : 'status'}
                       icon={busy ? LoaderCircle : AlertTriangle}
                       iconClassName={busy ? 'animate-spin motion-reduce:animate-none' : undefined}
                       title={
@@ -455,13 +455,13 @@ export const RuntimeUpdateDialog = ({
                       {!status.error || knownInstallationBlocker ? (
                         <ManualUpdateFailure manual={manual} status={status} />
                       ) : null}
-                    </ErrorNotice>
+                    </Alert>
                   ) : null}
                   {(status.error || checkFailed) && !knownInstallationBlocker ? (
-                    <ErrorNotice
+                    <Alert
+                      level="warning"
                       className="mt-3"
                       role="alert"
-                      level="warning"
                       title={checkFailed ? t('Update failed') : undefined}
                       description={
                         (needsDownload || checkFailed) && status.error
@@ -470,7 +470,7 @@ export const RuntimeUpdateDialog = ({
                       }
                     >
                       <ManualUpdateFailure manual={manual} status={status} />
-                    </ErrorNotice>
+                    </Alert>
                   ) : null}
                   {recoveryAttempted && recovery && !busy && !status.error ? (
                     <p role="status" className="mt-3 text-sm">

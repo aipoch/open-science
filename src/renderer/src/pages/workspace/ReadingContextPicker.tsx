@@ -5,7 +5,7 @@ import { useTranslation } from 'react-i18next'
 
 import type { ProjectFileItem } from '../../../../shared/project-files'
 import type { SessionPdfContextSource } from '../../../../shared/session-persistence'
-import { ErrorNotice } from '@/components/error-notice'
+import { Alert } from '@/components/ui/alert'
 import { Popover, PopoverPanel, PopoverTrigger } from '@/components/ui/popover'
 
 import { ExtensionPreservingFileName } from './ExtensionPreservingFileName'
@@ -244,15 +244,17 @@ export const ReadingContextPicker = ({
         ) : null}
         {isCurrentProject && result.status === 'loaded' && !!result.unavailableCount ? (
           <div role="alert" className="px-2 py-2">
-            <ErrorNotice
+            <Alert
+              level="warning"
               icon={AlertTriangle}
-              tone="amber"
               title={t('Some PDFs are unavailable. Available PDFs are listed below.')}
-              primaryButton={{
-                label: t('Retry'),
-                onClick: () => {
-                  setResult({ items: [], status: 'loading' })
-                  setLoadRevision((revision) => revision + 1)
+              actions={{
+                primary: {
+                  label: t('Retry'),
+                  onClick: () => {
+                    setResult({ items: [], status: 'loading' })
+                    setLoadRevision((revision) => revision + 1)
+                  }
                 }
               }}
             />
@@ -269,19 +271,21 @@ export const ReadingContextPicker = ({
           </p>
         ) : result.status === 'error' ? (
           <div role="alert" className="px-2 py-2">
-            <ErrorNotice
+            <Alert
+              level="warning"
               icon={AlertTriangle}
-              tone="amber"
               title={
                 source === 'project'
                   ? t('Could not load project files')
                   : t('Literature could not be loaded.')
               }
-              primaryButton={{
-                label: t('Retry'),
-                onClick: () => {
-                  setResult({ items: [], status: 'loading' })
-                  setLoadRevision((revision) => revision + 1)
+              actions={{
+                primary: {
+                  label: t('Retry'),
+                  onClick: () => {
+                    setResult({ items: [], status: 'loading' })
+                    setLoadRevision((revision) => revision + 1)
+                  }
                 }
               }}
             />

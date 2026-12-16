@@ -1095,28 +1095,217 @@ describe('complete terminal figure pages after a bibliography', () => {
       ...(finish ? [endText(), popGraphicsState()] : [])
     )
   }
-  it.each([
+  const require = createRequire(import.meta.url)
+  const assets = path.dirname(require.resolve('pdfjs-dist/package.json')) + '/standard_fonts/'
+
+  async function makeDrawing(fault: string) {
+    const drawingDocument = await PDFDocument.create()
+    drawingDocument.registerFontkit(fontkit)
+    const drawingFont = await drawingDocument.embedFont(
+        await readFile(assets + 'LiberationSans-Regular.ttf')
+      ),
+      drawing = drawingDocument.addPage([480, 300])
+    drawing.drawLine({ start: { x: 20, y: 20 }, end: { x: 440, y: 20 } })
+    drawing.drawLine({ start: { x: 20, y: 20 }, end: { x: 20, y: 280 } })
+    drawing.drawLine({ start: { x: 25, y: 25 }, end: { x: 420, y: 250 } })
+    line(drawing, drawingFont, '0 1 2 3', 40, 5)
+    line(drawing, drawingFont, 'Observed value', 200, 35)
+    if (fault.startsWith('pattern')) {
+      const extra =
+        fault === 'pattern-text'
+          ? ' BT /F1 8 Tf 1 0 0 1 1 1 Tm (Hidden) Tj ET'
+          : fault === 'pattern-resource'
+            ? ' q /GS1 gs Q'
+            : ''
+      const resources =
+        fault === 'pattern-text'
+          ? { Font: { F1: drawingFont.ref } }
+          : fault === 'pattern-resource'
+            ? { ExtGState: { GS1: drawingDocument.context.obj({ Type: 'ExtGState', ca: 0.5 }) } }
+            : {}
+      const pattern = drawingDocument.context.register(
+        drawingDocument.context.flateStream(
+          (fault === 'pattern-transparent'
+            ? '0 0 0 RG 0 0 0 rg 1 w '
+            : '0 0 0 RG 0.5 0.5 0.5 rg 0 0 10 10 re f 0 0 0 rg 1 w ') +
+            '-5 5 m 5 15 l 0 0 m 10 10 l 5 -5 m 15 5 l ' +
+            (fault === 'pattern-cross' ? '-5 5 m 5 -5 l 0 10 m 10 0 l 5 15 m 15 5 l ' : '') +
+            (fault === 'pattern' ? 'S' : 'B') +
+            extra,
+          {
+            Type: 'Pattern',
+            PatternType: 1,
+            PaintType: 1,
+            TilingType: 1,
+            BBox: [0, 0, 10, 10],
+            XStep: 10,
+            YStep: 10,
+            Resources: resources
+          }
+        )
+      )
+      drawing.node
+        .Resources()!
+        .set(PDFName.of('Pattern'), drawingDocument.context.obj({ GeneratedHatch: pattern }))
+      drawing.pushOperators(
+        pushGraphicsState(),
+        PDFOperator.of(PDFOperatorNames.NonStrokingColorspace, [PDFName.of('Pattern')]),
+        PDFOperator.of(PDFOperatorNames.NonStrokingColorN, [PDFName.of('GeneratedHatch')]),
+        rectangle(100, 100, 100, 80),
+        fill(),
+        popGraphicsState()
+      )
+    }
+    return drawingDocument.save()
+  }
+
+  let plainDrawing: Promise<Uint8Array> | undefined
+  async function makeSource(fault: string) {
+    const pdf = await PDFDocument.create()
+    pdf.registerFontkit(fontkit)
+    const font = await pdf.embedFont(await readFile(assets + 'LiberationSans-Regular.ttf'))
+    const bold = await pdf.embedFont(await readFile(assets + 'LiberationSans-Bold.ttf'))
+    if (fault === 'figure-roundtrip') {
+      const page = pdf.addPage([600, 800])
+      line(page, font, 'Generated axis label', 60, 600)
+      line(page, font, 'Figure 1. An independent chart.', 60, 540)
+      line(page, font, '1', 296, 45)
+    }
+    if (fault === 'late-window-replace')
+      line(
+        pdf.addPage([600, 800]),
+        font,
+        'A complete earlier ordinary paragraph precedes the independently numbered bibliography and all following drawings.',
+        60,
+        700
+      )
+    const bookPageNumber = pdf.getPageCount() + 1
+    const bibliography = pdf.addPage([600, 800])
+    line(bibliography, bold, 'References', 60, 740, 14)
+    for (let n = 1; n <= 4; n++) {
+      line(
+        bibliography,
+        font,
+        `[${fault === 'number-gap' && n === 4 ? 5 : n}] A. Writer. A generated independent publication.`,
+        60,
+        690 - n * 40
+      )
+      line(
+        bibliography,
+        font,
+        `Journal of Anonymous Examples 10, 11-20 (200${n})${fault === 'open-record' && n === 4 ? '' : '.'}`,
+        80,
+        676 - n * 40
+      )
+    }
+    line(bibliography, font, String(bookPageNumber), 296, 45)
+    const captions: string[] = []
+    const drawingBytes = fault.startsWith('pattern')
+      ? makeDrawing(fault)
+      : (plainDrawing ??= makeDrawing('complete'))
+    const [form] = await pdf.embedPdf(await drawingBytes)
+    let pairedPage: PDFPage | undefined
+    for (let n = 1; n <= (fault === 'one-figure' ? 1 : 2); n++) {
+      const label = fault.endsWith('marker-oversized') ? '9007199254740992' : String(n)
+      const paired = fault.startsWith('two-form'),
+        page = paired ? (pairedPage ??= pdf.addPage([600, 1200])) : pdf.addPage([600, 800])
+      page.drawPage(form, {
+        x: 60,
+        y: paired ? (n === 1 ? 830 : 400) : 390,
+        width: 480,
+        height: 300
+      })
+      captions.push(
+        `Fig. ${label} Complete generated observations show a stable measured trend across independent samples. The additional explanation preserves complete native context for every independent observation in the drawing.`
+      )
+      let y = paired ? (n === 1 ? 815 : 385) : fault === 'overlap' ? 400 : 375,
+        current = ''
+      const captionLine = (value: string, baseline: number) => {
+        if (
+          fault.startsWith('two-form-') &&
+          fault !== 'two-form-boundary' &&
+          n === 1 &&
+          value.endsWith('drawing.')
+        ) {
+          line(page, font, value, 60, baseline, 10, false)
+          if (fault === 'two-form-shared-end') {
+            const key = page.node.newFontDictionary(bold.name, bold.ref)
+            page.pushOperators(
+              setFontAndSize(key, 10),
+              setTextMatrix(1, 0, 0, 1, 60 + font.widthOfTextAtSize(value, 10) + 6, baseline),
+              PDFOperator.of(PDFOperatorNames.ShowTextAdjusted, [
+                page.doc.context.obj([bold.encodeText('X')])
+              ]),
+              endText(),
+              popGraphicsState()
+            )
+          }
+          return
+        }
+        if (
+          !fault.startsWith('split-marker') ||
+          (n !== 2 && fault !== 'split-marker-oversized') ||
+          !value.startsWith('Fig. ')
+        ) {
+          line(page, font, value, 60, baseline)
+          return
+        }
+        const markerWidth = font.widthOfTextAtSize('Fig.', 10),
+          number = label,
+          numberFont = fault === 'split-marker-font' ? bold : font,
+          numberX = 60 + markerWidth + (fault === 'split-marker-no-space' ? 0 : 6),
+          titleX = numberX + numberFont.widthOfTextAtSize(number, 10) + 6
+        line(page, font, 'Fig.', 60, baseline)
+        line(
+          page,
+          numberFont,
+          number,
+          numberX,
+          baseline + (fault === 'split-marker-baseline' ? 0.05 : 0)
+        )
+        line(page, font, value.slice(('Fig. ' + number + ' ').length), titleX, baseline)
+      }
+      for (const word of captions.at(-1)!.split(' ')) {
+        const next = current ? current + ' ' + word : word
+        if (font.widthOfTextAtSize(next, 10) > 480 && current) {
+          captionLine(current, y)
+          y -= 14
+          current = word
+        } else current = next
+      }
+      if (current) captionLine(current, y)
+      if (fault === 'foreign-prose' && n === 2)
+        line(
+          page,
+          font,
+          'An independent body paragraph follows with a separate original source boundary.',
+          60,
+          100
+        )
+      if (!paired || n === 2) line(page, font, String((paired ? 1 : n) + bookPageNumber), 296, 45)
+    }
+    if (fault === 'later-prose')
+      line(
+        pdf.addPage([600, 800]),
+        font,
+        'A later ordinary section remains outside the figure pages and cannot be silently reclassified.',
+        60,
+        700
+      )
+    return { data: await pdf.save(), captions, bookPageNumber }
+  }
+
+  // These faults change the reader's evidence after loading the same source bytes.
+  // Keep live documents, page objects and font data private to each test.
+  const standard = [
     'complete',
-    'pattern',
-    'pattern-transparent',
-    'pattern-cross',
-    'number-gap',
-    'open-record',
-    'foreign-prose',
-    'overlap',
-    'later-prose',
     'book-source-mismatch',
     'late-font-change',
-    'pattern-text',
-    'pattern-resource',
     'missing-form-clip',
     'missing-path-envelope',
     'unclosed-clip',
-    'pattern-outside',
-    'one-figure',
     'late-evidence-clone',
     'late-suffix-evidence',
-    'late-window-replace',
     'late-page-identity',
     'moved-caption',
     'matrix-overflow',
@@ -1131,11 +1320,30 @@ describe('complete terminal figure pages after a bibliography', () => {
     'constructor-reorder',
     'constructor-reuse',
     'snapshot-depth',
+    'post-layout-stale',
+    'raw-book-edit'
+  ] as const
+  const splitMarker = [
     'split-marker',
     'split-marker-canonical-space',
     'split-marker-space-width',
     'split-marker-space-baseline',
-    'split-marker-space-reference',
+    'split-marker-space-reference'
+  ] as const
+  const distinct = [
+    'pattern',
+    'pattern-transparent',
+    'pattern-cross',
+    'number-gap',
+    'open-record',
+    'foreign-prose',
+    'overlap',
+    'later-prose',
+    'pattern-text',
+    'pattern-resource',
+    'pattern-outside',
+    'one-figure',
+    'late-window-replace',
     'split-marker-baseline',
     'split-marker-font',
     'split-marker-no-space',
@@ -1144,201 +1352,20 @@ describe('complete terminal figure pages after a bibliography', () => {
     'two-form-boundary',
     'two-form-open-end',
     'two-form-shared-end',
-    'figure-roundtrip',
-    'post-layout-stale',
-    'raw-book-edit'
-  ] as const)(
+    'figure-roundtrip'
+  ] as const
+  let standardSource: ReturnType<typeof makeSource> | undefined
+  let splitSource: ReturnType<typeof makeSource> | undefined
+  it.each([
+    ...standard.map((fault) => [fault, () => (standardSource ??= makeSource('complete'))] as const),
+    ...splitMarker.map(
+      (fault) => [fault, () => (splitSource ??= makeSource('split-marker'))] as const
+    ),
+    ...distinct.map((fault) => [fault, () => makeSource(fault)] as const)
+  ])(
     'requires whole native bibliography, float, outside Source and live evidence: %s',
-    async (fault) => {
-      const pdf = await PDFDocument.create()
-      const require = createRequire(import.meta.url),
-        assets = path.dirname(require.resolve('pdfjs-dist/package.json')) + '/standard_fonts/'
-      const fontkit = require('fontkit')
-      pdf.registerFontkit(fontkit)
-      const font = await pdf.embedFont(await readFile(assets + 'LiberationSans-Regular.ttf'))
-      const bold = await pdf.embedFont(await readFile(assets + 'LiberationSans-Bold.ttf'))
-      if (fault === 'figure-roundtrip') {
-        const page = pdf.addPage([600, 800])
-        line(page, font, 'Generated axis label', 60, 600)
-        line(page, font, 'Figure 1. An independent chart.', 60, 540)
-        line(page, font, '1', 296, 45)
-      }
-      if (fault === 'late-window-replace')
-        line(
-          pdf.addPage([600, 800]),
-          font,
-          'A complete earlier ordinary paragraph precedes the independently numbered bibliography and all following drawings.',
-          60,
-          700
-        )
-      const bookPageNumber = pdf.getPageCount() + 1
-      const bibliography = pdf.addPage([600, 800])
-      line(bibliography, bold, 'References', 60, 740, 14)
-      for (let n = 1; n <= 4; n++) {
-        line(
-          bibliography,
-          font,
-          `[${fault === 'number-gap' && n === 4 ? 5 : n}] A. Writer. A generated independent publication.`,
-          60,
-          690 - n * 40
-        )
-        line(
-          bibliography,
-          font,
-          `Journal of Anonymous Examples 10, 11-20 (200${n})${fault === 'open-record' && n === 4 ? '' : '.'}`,
-          80,
-          676 - n * 40
-        )
-      }
-      line(bibliography, font, String(bookPageNumber), 296, 45)
-      const captions: string[] = []
-      const drawingDocument = await PDFDocument.create()
-      drawingDocument.registerFontkit(fontkit)
-      const drawingFont = await drawingDocument.embedFont(
-          await readFile(assets + 'LiberationSans-Regular.ttf')
-        ),
-        drawing = drawingDocument.addPage([480, 300])
-      drawing.drawLine({ start: { x: 20, y: 20 }, end: { x: 440, y: 20 } })
-      drawing.drawLine({ start: { x: 20, y: 20 }, end: { x: 20, y: 280 } })
-      drawing.drawLine({ start: { x: 25, y: 25 }, end: { x: 420, y: 250 } })
-      line(drawing, drawingFont, '0 1 2 3', 40, 5)
-      line(drawing, drawingFont, 'Observed value', 200, 35)
-      if (fault.startsWith('pattern')) {
-        const extra =
-          fault === 'pattern-text'
-            ? ' BT /F1 8 Tf 1 0 0 1 1 1 Tm (Hidden) Tj ET'
-            : fault === 'pattern-resource'
-              ? ' q /GS1 gs Q'
-              : ''
-        const resources =
-          fault === 'pattern-text'
-            ? { Font: { F1: drawingFont.ref } }
-            : fault === 'pattern-resource'
-              ? { ExtGState: { GS1: drawingDocument.context.obj({ Type: 'ExtGState', ca: 0.5 }) } }
-              : {}
-        const pattern = drawingDocument.context.register(
-          drawingDocument.context.flateStream(
-            (fault === 'pattern-transparent'
-              ? '0 0 0 RG 0 0 0 rg 1 w '
-              : '0 0 0 RG 0.5 0.5 0.5 rg 0 0 10 10 re f 0 0 0 rg 1 w ') +
-              '-5 5 m 5 15 l 0 0 m 10 10 l 5 -5 m 15 5 l ' +
-              (fault === 'pattern-cross' ? '-5 5 m 5 -5 l 0 10 m 10 0 l 5 15 m 15 5 l ' : '') +
-              (fault === 'pattern' ? 'S' : 'B') +
-              extra,
-            {
-              Type: 'Pattern',
-              PatternType: 1,
-              PaintType: 1,
-              TilingType: 1,
-              BBox: [0, 0, 10, 10],
-              XStep: 10,
-              YStep: 10,
-              Resources: resources
-            }
-          )
-        )
-        drawing.node
-          .Resources()!
-          .set(PDFName.of('Pattern'), drawingDocument.context.obj({ GeneratedHatch: pattern }))
-        drawing.pushOperators(
-          pushGraphicsState(),
-          PDFOperator.of(PDFOperatorNames.NonStrokingColorspace, [PDFName.of('Pattern')]),
-          PDFOperator.of(PDFOperatorNames.NonStrokingColorN, [PDFName.of('GeneratedHatch')]),
-          rectangle(100, 100, 100, 80),
-          fill(),
-          popGraphicsState()
-        )
-      }
-      const [form] = await pdf.embedPdf(await drawingDocument.save())
-      let pairedPage: PDFPage | undefined
-      for (let n = 1; n <= (fault === 'one-figure' ? 1 : 2); n++) {
-        const label = fault.endsWith('marker-oversized') ? '9007199254740992' : String(n)
-        const paired = fault.startsWith('two-form'),
-          page = paired ? (pairedPage ??= pdf.addPage([600, 1200])) : pdf.addPage([600, 800])
-        page.drawPage(form, {
-          x: 60,
-          y: paired ? (n === 1 ? 830 : 400) : 390,
-          width: 480,
-          height: 300
-        })
-        captions.push(
-          `Fig. ${label} Complete generated observations show a stable measured trend across independent samples. The additional explanation preserves complete native context for every independent observation in the drawing.`
-        )
-        let y = paired ? (n === 1 ? 815 : 385) : fault === 'overlap' ? 400 : 375,
-          current = ''
-        const captionLine = (value: string, baseline: number) => {
-          if (
-            fault.startsWith('two-form-') &&
-            fault !== 'two-form-boundary' &&
-            n === 1 &&
-            value.endsWith('drawing.')
-          ) {
-            line(page, font, value, 60, baseline, 10, false)
-            if (fault === 'two-form-shared-end') {
-              const key = page.node.newFontDictionary(bold.name, bold.ref)
-              page.pushOperators(
-                setFontAndSize(key, 10),
-                setTextMatrix(1, 0, 0, 1, 60 + font.widthOfTextAtSize(value, 10) + 6, baseline),
-                PDFOperator.of(PDFOperatorNames.ShowTextAdjusted, [
-                  page.doc.context.obj([bold.encodeText('X')])
-                ]),
-                endText(),
-                popGraphicsState()
-              )
-            }
-            return
-          }
-          if (
-            !fault.startsWith('split-marker') ||
-            (n !== 2 && fault !== 'split-marker-oversized') ||
-            !value.startsWith('Fig. ')
-          ) {
-            line(page, font, value, 60, baseline)
-            return
-          }
-          const markerWidth = font.widthOfTextAtSize('Fig.', 10),
-            number = label,
-            numberFont = fault === 'split-marker-font' ? bold : font,
-            numberX = 60 + markerWidth + (fault === 'split-marker-no-space' ? 0 : 6),
-            titleX = numberX + numberFont.widthOfTextAtSize(number, 10) + 6
-          line(page, font, 'Fig.', 60, baseline)
-          line(
-            page,
-            numberFont,
-            number,
-            numberX,
-            baseline + (fault === 'split-marker-baseline' ? 0.05 : 0)
-          )
-          line(page, font, value.slice(('Fig. ' + number + ' ').length), titleX, baseline)
-        }
-        for (const word of captions.at(-1)!.split(' ')) {
-          const next = current ? current + ' ' + word : word
-          if (font.widthOfTextAtSize(next, 10) > 480 && current) {
-            captionLine(current, y)
-            y -= 14
-            current = word
-          } else current = next
-        }
-        if (current) captionLine(current, y)
-        if (fault === 'foreign-prose' && n === 2)
-          line(
-            page,
-            font,
-            'An independent body paragraph follows with a separate original source boundary.',
-            60,
-            100
-          )
-        if (!paired || n === 2) line(page, font, String((paired ? 1 : n) + bookPageNumber), 296, 45)
-      }
-      if (fault === 'later-prose')
-        line(
-          pdf.addPage([600, 800]),
-          font,
-          'A later ordinary section remains outside the figure pages and cannot be silently reclassified.',
-          60,
-          700
-        )
-      const data = await pdf.save()
+    async (fault, sourcePdf) => {
+      const { data, captions, bookPageNumber } = await sourcePdf()
       const previousDocument = Object.getOwnPropertyDescriptor(globalThis, 'document'),
         canvas = require('@napi-rs/canvas')
       Object.defineProperty(globalThis, 'document', {

@@ -716,6 +716,9 @@ it('runs complete portable discovery with no package exclusions and defers thres
   })
   const test = portable.steps.find(({ name }) => name === 'Test complete portable shard')!
   expect(test.run).toContain('npm test -- --coverage')
+  expect(test.run).toContain(
+    "${{ matrix.scope == 'host' && '--config=scripts/ci/vitest.ubuntu-host.config.ts' || '' }}"
+  )
   expect(test.run).not.toContain('test:affected')
   expect(portable.steps.some(({ uses }) => uses === './.github/actions/select-package-tests')).toBe(
     false

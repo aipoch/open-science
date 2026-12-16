@@ -1,4 +1,4 @@
-import { ErrorNotice } from '@/components/error-notice'
+import { Alert } from '@/components/ui/alert'
 import {
   AlertCircle,
   Bot,
@@ -603,27 +603,33 @@ const SubagentPreview = ({
           {t('Loading…')}
         </div>
       ) : !detail || !displayedSession ? (
-        <ErrorNotice
+        <Alert
+          level="warning"
           role="alert"
           className="m-auto max-w-sm"
           description={t('This Subagent conversation could not be read.')}
-          primaryButton={{
-            label: t('Retry Subagent preview'),
-            loading: isRetrying,
-            onClick: () => void retryRead()
+          actions={{
+            primary: {
+              label: t('Retry Subagent preview'),
+              loading: isRetrying,
+              onClick: () => void retryRead()
+            }
           }}
         />
       ) : (
         <div className="flex min-h-0 flex-1 flex-col" aria-live="off">
           {readFailed && needsHydration ? (
-            <ErrorNotice
+            <Alert
+              level="warning"
               role="alert"
               className="mx-3 mt-3 shrink-0"
               description={t('This Subagent conversation could not be read.')}
-              primaryButton={{
-                label: t('Retry Subagent preview'),
-                loading: isRetrying,
-                onClick: () => void retryRead()
+              actions={{
+                primary: {
+                  label: t('Retry Subagent preview'),
+                  loading: isRetrying,
+                  onClick: () => void retryRead()
+                }
               }}
             />
           ) : null}

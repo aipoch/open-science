@@ -130,6 +130,14 @@ const createReadyDeps = (): {
 }
 
 describe('RemoteAccessService', () => {
+  it('rejects invalid Pinggy tokens before changing the tier and accepts clearing a token', async () => {
+    const service = await RemoteAccessService.create({ repository: await createRepository() })
+    await expect(service.setPinggyToken('-option')).rejects.toThrow()
+    expect(service.snapshot(true).pinggy?.tier).toBe('free')
+    expect((await service.setPinggyToken('test-token+http')).pinggy?.tier).toBe('pro')
+    expect((await service.setPinggyToken(null)).pinggy?.tier).toBe('free')
+  })
+
   it('repairs the LAN route when refreshing after the Web service stops', async () => {
     const addresses = vi.spyOn(lan, 'lanAddresses').mockReturnValue(['192.168.1.20'])
     const service = await RemoteAccessService.create({

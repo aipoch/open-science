@@ -441,6 +441,9 @@ it.each([
     }
     expect(preservation.pages.flatMap((page) => page.failures)).toEqual([])
     expect(preservation.pages.every((page) => page.pixels!.changedPixels === 0)).toBe(true)
+
+    // Check fallback once per fragment layout: single, same-page pair and cross-page pair.
+    if (kind !== 'styled-name' && kind !== 'caption-column' && kind !== 'floating-page') return
     await expect(
       writer.generateDetailed(
         { ...input, units: [{ ...unit, source: unit.source.replace(/^\S+/u, 'invented') }] },

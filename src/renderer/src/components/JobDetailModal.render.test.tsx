@@ -209,7 +209,7 @@ describe('JobDetailModal — detail view', () => {
     )
     expect(container.querySelector('[data-testid="job-status-badge"]')?.textContent).toBe('Running')
     expect(container.textContent).toContain('Cancellation failed')
-    expect(container.querySelectorAll('[data-notice-level]')).toHaveLength(1)
+    expect(container.querySelectorAll('[data-alert-level]')).toHaveLength(1)
     expect(container.querySelectorAll('details')).toHaveLength(1)
     expect(container.querySelector('details')?.textContent).toContain('Scheduler permission denied')
     expect(
@@ -296,7 +296,7 @@ describe('JobDetailModal — detail view', () => {
       act(() =>
         root.render(<JobDetailModal open sessionId="sess-1" initialJob={job} onClose={vi.fn()} />)
       )
-      const notices = container.querySelectorAll('[data-notice-level]')
+      const notices = container.querySelectorAll('[data-alert-level]')
       expect(notices).toHaveLength(1)
       expect(notices[0].querySelector('h2')?.textContent).toBe('Unable to get job status')
       expect(notices[0].textContent).toContain(label)

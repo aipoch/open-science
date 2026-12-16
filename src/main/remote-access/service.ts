@@ -6,7 +6,7 @@ import type {
   RemoteItInstallation,
   RemotePairingDecision
 } from '../../shared/remote-access'
-import { REMOTE_ACCESS_CHANGED_CHANNEL } from '../../shared/remote-access'
+import { pinggyTokenSchema, REMOTE_ACCESS_CHANGED_CHANNEL } from '../../shared/remote-access'
 import { toErrorMessage } from '../error-message'
 import { broadcastToRenderers } from '../renderer-broadcast'
 import { resolveConfigRoot } from '../storage-root'
@@ -699,7 +699,7 @@ export class RemoteAccessService {
 
   setPinggyToken(token: string | null): Promise<RemoteAccessSnapshot> {
     return this.serialize(async () => {
-      this.pinggyToken = token ?? undefined
+      this.pinggyToken = token === null ? undefined : pinggyTokenSchema.parse(token)
       if (this.activeMode === 'pinggy')
         return this.setModeSerialized('pinggy', { forceReconcile: true })
       return this.snapshot(true)

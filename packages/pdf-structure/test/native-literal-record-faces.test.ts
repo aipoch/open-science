@@ -12,6 +12,19 @@ const fixture = (kind: string): ReturnType<typeof JSON.parse> =>
   structuredClone(examples.find((f) => f.kind === kind))
 const run = (f: ReturnType<typeof fixture>): ReturnType<typeof refineTable> =>
   refineTable(f.table, f.items, f.captions, [], f.rules, f.runs)
+
+// Only the unmodified fixture is shared. Every mutation starts from a fresh copy.
+const originals = new Map<string, ReturnType<typeof run>>()
+function originalTable(kind: string): ReturnType<typeof run> {
+  if (!originals.has(kind)) {
+    const input = fixture(kind)
+    const result = run(input)
+    expect(input).toEqual(fixture(kind))
+    originals.set(kind, result)
+  }
+  return originals.get(kind)!
+}
+
 const characters = (text: string): string => [...text.replace(/\s/gu, '')].sort().join('')
 const sizes: Record<string, [number, number]> = {
   'paired-scalar-lanes': [31, 14],
@@ -26,8 +39,7 @@ const sizes: Record<string, [number, number]> = {
 for (const [kind, [rows, columns]] of Object.entries(sizes)) {
   it(`retains every literal source glyph exactly once in ${kind}`, () => {
     const input = fixture(kind),
-      before = structuredClone(input),
-      result = run(input)
+      result = originalTable(kind)
     expect(result.grid).toHaveLength(rows)
     expect(result.grid.every((r: string[]) => r.length === columns)).toBe(true)
     expect(result.unassigned).toEqual([])
@@ -52,12 +64,11 @@ for (const [kind, [rows, columns]] of Object.entries(sizes)) {
     }
     const selected = result.cells.flatMap((c: { sourceTokens?: unknown[] }) => c.sourceTokens ?? [])
     expect(new Set(selected).size).toBe(selected.length)
-    expect(input).toEqual(before)
   })
 
   it(`preserves ${kind} after changing input enumeration order`, () => {
     const input = fixture(kind),
-      expected = run(input).grid
+      expected = originalTable(kind).grid
     input.items.reverse()
     input.rules.reverse()
     input.runs.reverse()
@@ -67,7 +78,7 @@ for (const [kind, [rows, columns]] of Object.entries(sizes)) {
 
 it('keeps wrapped reference fields when all four printed headings change', () => {
   const input = fixture('wrapped-reference')
-  const original = run(input)
+  const original = originalTable('wrapped-reference')
   const names = ['Group', 'Layers', 'Values', 'Sources']
   original.grid[0].forEach((name: string, column: number) => {
     input.items.find((item: { text: string }) => item.text === name).text = names[column]
@@ -78,7 +89,7 @@ it('keeps wrapped reference fields when all four printed headings change', () =>
 })
 
 it('keeps every E/F pair separate while sharing only printed pair fields', () => {
-  const result = run(fixture('paired-scalar-lanes'))
+  const result = originalTable('paired-scalar-lanes')
   expect(result.repairs).toContain('native-paired-scalar-source-records-recovered')
   for (let row = 1; row < 31; row += 2) {
     expect(result.grid[row][1]).toBe('E')
@@ -94,7 +105,7 @@ it('keeps every E/F pair separate while sharing only printed pair fields', () =>
 })
 
 it('retains all three posterior summaries and complete decimal fields', () => {
-  const result = run(fixture('posterior-section-faces'))
+  const result = originalTable('posterior-section-faces')
   expect(result.repairs).toContain('native-posterior-section-records-recovered')
   for (const row of [7, 14, 21]) {
     const summary = result.cells.find(
@@ -109,7 +120,7 @@ it('retains all three posterior summaries and complete decimal fields', () => {
 })
 
 it('keeps missing continued stubs empty and preserves proved merged physical faces', () => {
-  const result = run(fixture('continued-value-faces'))
+  const result = originalTable('continued-value-faces')
   expect(result.repairs).toContain('native-continued-physical-value-faces-recovered')
   expect(result.grid[0][0]).toBe('')
   expect(
@@ -134,7 +145,7 @@ it('refuses paired source recovery when one printed marker reverses its face', (
 
 it('refuses a physical value face with a partial internal divider', () => {
   const input = fixture('continued-value-faces')
-  const recovered = run(input),
+  const recovered = originalTable('continued-value-faces'),
     merged = recovered.cells.find((c: { colSpan: number }) => c.colSpan === 2)
   const vertical = [
     ...new Set<number>(
@@ -147,7 +158,7 @@ it('refuses a physical value face with a partial internal divider', () => {
 
 it('refuses posterior recovery when a scalar row contains ordinary prose', () => {
   const input = fixture('posterior-section-faces')
-  const cell = run(input).cells.find(
+  const cell = originalTable('posterior-section-faces').cells.find(
     (c: { row: number; column: number }) => c.row === 4 && c.column === 6
   )
   const token = cell.sourceTokens.find((i: { height: number }) => i.height > 12)

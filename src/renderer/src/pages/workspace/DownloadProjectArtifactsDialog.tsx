@@ -5,7 +5,7 @@ import { useTranslation } from 'react-i18next'
 import type { TFunction } from 'i18next'
 
 import { useArtifactSaveProgress } from './use-artifact-save-progress'
-import { ErrorNotice } from '@/components/error-notice'
+import { Alert } from '@/components/ui/alert'
 import { Button } from '@/components/ui/button'
 import {
   dialogCancelButtonClassName,
@@ -381,8 +381,9 @@ const DownloadProjectArtifactsDialog = ({
                 {t('Cancellation takes effect at the next safe stopping point.')}
               </p>
               {transfer.progressUnavailable ? (
-                <ErrorNotice
-                  inline
+                <Alert
+                  level="warning"
+                  variant="inline"
                   role="alert"
                   description={t(
                     'Download progress is temporarily unavailable. The download is still running.'
@@ -390,8 +391,9 @@ const DownloadProjectArtifactsDialog = ({
                 />
               ) : null}
               {transfer.cancelError ? (
-                <ErrorNotice
-                  inline
+                <Alert
+                  level="warning"
+                  variant="inline"
                   role="alert"
                   description={t(
                     'Could not cancel the download. It is still running; try Cancel again.'

@@ -1,5 +1,4 @@
-import { ErrorNotice } from '@/components/error-notice'
-import { Notice } from '@/components/notice'
+import { Alert } from '@/components/ui/alert'
 // Remote file browser modal (compute-file-preview, issue 02 + issue 03).
 // Opened from the ComputePanel host card folder-icon button (and later from the Files panel Remote
 // dropdown, issue 05). Presents a directory listing with navigation, a detail panel for
@@ -297,17 +296,18 @@ function DetailPanel({
           </div>
         )}
         {actionStatus.kind === 'error' && (
-          <ErrorNotice
+          <Alert
+            level="warning"
             role="alert"
             description={actionStatus.message}
-            primaryButton={
-              actionStatus.authenticationCode
+            actions={{
+              primary: actionStatus.authenticationCode
                 ? {
                     label: computeRuntimeRecoveryAction(actionStatus.authenticationCode, t),
                     onClick: () => onManageCredentials(providerId, actionStatus.authenticationCode!)
                   }
                 : undefined
-            }
+            }}
           />
         )}
 
@@ -850,7 +850,7 @@ export function FileBrowserModal({
             {/* File listing */}
             <div className="flex min-h-0 flex-1 flex-col overflow-auto">
               {bookmarksState.kind === 'error' && (
-                <Notice
+                <Alert
                   level="error"
                   role="alert"
                   className="m-2 w-auto"
@@ -858,11 +858,12 @@ export function FileBrowserModal({
                   description={t('Close the file browser and open it again to retry.')}
                 >
                   <DiagnosticDetails detail={bookmarksState.detail} />
-                </Notice>
+                </Alert>
               )}
               {/* Error banner */}
               {browserState.kind === 'error' && (
-                <ErrorNotice
+                <Alert
+                  level="warning"
                   role="alert"
                   className="m-2 w-auto"
                   title={t("Couldn't open this path.")}
@@ -909,7 +910,7 @@ export function FileBrowserModal({
                       </Button>
                     )}
                   </div>
-                </ErrorNotice>
+                </Alert>
               )}
 
               {/* Loading skeleton */}

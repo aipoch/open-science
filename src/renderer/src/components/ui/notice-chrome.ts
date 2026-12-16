@@ -23,15 +23,14 @@ export {
 }
 
 // Shared semantic presentation; these existing tones do not represent business state.
-type NoticeLevel = 'info' | 'success' | 'warning' | 'error'
-type ErrorNoticeTone = 'teal' | 'amber' | 'red'
-const noticeIconClassNames: Record<NoticeLevel, string> = {
-  info: 'text-status-info-foreground dark:text-status-info-dark-foreground',
+type AlertLevel = 'info' | 'success' | 'warning' | 'error'
+const noticeIconClassNames: Record<AlertLevel, string> = {
+  info: 'text-alert-info-foreground',
   success: 'text-status-success-foreground dark:text-status-success-dark-foreground',
   warning: 'text-status-warning-foreground dark:text-status-warning-dark-foreground',
   error: 'text-status-failure-foreground dark:text-status-failure-dark-foreground'
 }
-const noticeToneClassNames: Record<NoticeLevel, string> = {
+const noticeToneClassNames: Record<AlertLevel, string> = {
   info: 'bg-status-info-surface text-status-info-foreground dark:bg-status-info-dark-surface dark:text-status-info-dark-foreground',
   success:
     'bg-status-success-surface text-status-success-foreground dark:bg-status-success-dark-surface dark:text-status-success-dark-foreground',
@@ -42,4 +41,4 @@ const noticeToneClassNames: Record<NoticeLevel, string> = {
 }
 const inlineNoticeClassName = 'min-w-0 text-sm leading-5 text-foreground [overflow-wrap:anywhere]'
 export { inlineNoticeClassName, noticeIconClassNames, noticeToneClassNames }
-export type { ErrorNoticeTone, NoticeLevel }
+export type { AlertLevel }

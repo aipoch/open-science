@@ -4,7 +4,7 @@ import { useTranslation } from 'react-i18next'
 import { Button } from '@/components/ui/button'
 import { Textarea } from '@/components/ui/textarea'
 import { Popover, PopoverPanel, PopoverTrigger } from '@/components/ui/popover'
-import { ErrorNotice } from '@/components/error-notice'
+import { Alert } from '@/components/ui/alert'
 import { bookmarkNoteError, useBookmarks } from './bookmark-context'
 
 export const BookmarkMarker = ({
@@ -121,7 +121,7 @@ export const BookmarkMarker = ({
           disabled={!available || saving}
           onChange={(event) => setDraft(event.target.value)}
         />
-        {error ? <ErrorNotice inline role="alert" description={error} /> : null}
+        {error ? <Alert variant="inline" level="warning" role="alert" description={error} /> : null}
       </PopoverPanel>
     </Popover>
   )

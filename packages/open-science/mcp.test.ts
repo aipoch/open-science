@@ -99,6 +99,57 @@ async function groupedHarness(
   return { server, client }
 }
 
+it('validates the built-in browser target before connecting to the service', async () => {
+  const connect = vi.fn()
+  const { client } = await groupedHarness(connect, 'core')
+  for (const args of [
+    { projectId: 'p-1' },
+    { projectId: 'p-1', sessionId: 's-1', section: 'model' },
+    { handoffId: 'a-provider-handoff' }
+  ]) {
+    const reply = await client.callTool({ name: 'open_in_builtin_browser', arguments: args })
+    expect(reply).toMatchObject({
+      isError: true,
+      structuredContent: { error: { code: 'invalid_request' } }
+    })
+  }
+  expect(connect).not.toHaveBeenCalled()
+})
+
+it('returns only the validated local browser handoff to the host', async () => {
+  const profile = await mkdtemp(join(tmpdir(), 'osci-builtin-handoff-'))
+  cleanup.push(() => rm(profile, { recursive: true, force: true }))
+  const ticket = 'a'.repeat(43)
+  const url = `http://127.0.0.1:44100/browser-login?ticket=${ticket}`
+  const expiresAt = new Date().toISOString()
+  const request = vi
+    .fn()
+    .mockResolvedValueOnce({ url, expiresAt, extra: 'omitted' })
+    .mockResolvedValueOnce({ url: `${url}&token=extra`, expiresAt })
+  const { client } = await groupedHarness(
+    vi.fn(async () => ({
+      configRoot: profile,
+      baseUrl: 'http://127.0.0.1:44100',
+      health: async () => ({ configRoot: profile }),
+      request
+    })),
+    'core'
+  )
+  const call = (): ReturnType<Client['callTool']> =>
+    client.callTool({ name: 'open_in_builtin_browser', arguments: { section: 'model' } })
+  expect((await call()).structuredContent).toEqual({
+    result: { status: 'host_open_required', url, expiresAt }
+  })
+  expect(request).toHaveBeenCalledWith(
+    '/api/v1/builtin-browser',
+    expect.objectContaining({ method: 'POST', body: { section: 'model' } })
+  )
+  expect(await call()).toMatchObject({
+    isError: true,
+    structuredContent: { error: { code: 'browser_unavailable' } }
+  })
+})
+
 it('exposes service lifecycle tools only through Core', async () => {
   const { client: core } = await groupedHarness(vi.fn(), 'core')
   const { client: research } = await groupedHarness(vi.fn(), 'research')

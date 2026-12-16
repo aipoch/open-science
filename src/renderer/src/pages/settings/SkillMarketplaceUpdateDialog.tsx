@@ -3,7 +3,7 @@ import { useTranslation } from 'react-i18next'
 import * as Dialog from '@/components/ui/dialog'
 import { Button } from '@/components/ui/button'
 import { DiffViewer } from '@/components/diff-viewer'
-import { ErrorNotice } from '@/components/error-notice'
+import { Alert } from '@/components/ui/alert'
 import { dialogOverlayClassName, dialogPanelClassName } from '@/components/ui/dialog-chrome'
 import type { SkillMarketplaceUpdatePreview } from '../../../../shared/skill-marketplace'
 import { SkillReplacementSummary } from './SkillImportCandidatePreview'
@@ -109,7 +109,7 @@ export function SkillMarketplaceUpdateDialog({
               ))}
               {error ? (
                 <div className="mt-3">
-                  <ErrorNotice tone="amber" title={error} role="alert" />
+                  <Alert level="warning" title={error} role="alert" />
                 </div>
               ) : null}
             </div>

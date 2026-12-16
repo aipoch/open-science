@@ -42,7 +42,7 @@ describe('ActionToast', () => {
     const action = [...container.querySelectorAll('button')].find(
       (button) => button.textContent === 'Open Connectors'
     )
-    const toast = container.querySelector('[role="status"]')
+    const toast = container.firstElementChild
     act(() => {
       action?.focus()
       toast?.dispatchEvent(new MouseEvent('pointerover', { bubbles: true }))
@@ -58,7 +58,25 @@ describe('ActionToast', () => {
 
     act(() => action?.blur())
     await act(async () => vi.advanceTimersByTime(6000))
+    expect(onDismiss).toHaveBeenCalledWith('timeout')
     expect(onDismiss).toHaveBeenCalledOnce()
+  })
+
+  it('emits a single user dismissal if its timer expires before the owner unmounts', async () => {
+    const onDismiss = vi.fn()
+    await act(async () =>
+      root.render(
+        <ActionToast
+          title="Saved"
+          dismissLabel="Close"
+          onDismiss={onDismiss}
+          autoDismissMs={1000}
+        />
+      )
+    )
+    act(() => container.querySelector('button')!.click())
+    await act(async () => vi.advanceTimersByTime(1000))
+    expect(onDismiss.mock.calls).toEqual([['user']])
   })
 
   it('keeps its dismissal deadline when a parent passes a new callback', async () => {

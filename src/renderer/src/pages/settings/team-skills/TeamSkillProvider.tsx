@@ -3,7 +3,7 @@ import { Check, CheckCircle2, Copy, LoaderCircle, Package, ShieldAlert } from 'l
 import { useTranslation } from 'react-i18next'
 import * as Dialog from '@/components/ui/dialog'
 import { Button } from '@/components/ui/button'
-import { ErrorNotice } from '@/components/error-notice'
+import { Alert } from '@/components/ui/alert'
 import { Input } from '@/components/ui/input'
 import { Select, SelectContent, SelectItem, SelectTrigger } from '@/components/ui/select'
 import { Textarea } from '@/components/ui/textarea'
@@ -100,7 +100,7 @@ export function TeamSkillErrorNotice({
     default:
       title = t('Could not complete the team Skill request.')
   }
-  return <ErrorNotice role="alert" tone="amber" title={title} />
+  return <Alert level="warning" role="alert" title={title} />
 }
 
 export function TeamSkillCopyCode({ code }: { code: string }): React.JSX.Element {
@@ -530,9 +530,9 @@ export function TeamSkillShareDialog({
                   </div>
                 </div>
                 {published.receiptRefreshFailed ? (
-                  <ErrorNotice
+                  <Alert
+                    level="warning"
                     role="alert"
-                    tone="amber"
                     title={t(
                       'Published successfully. The local installation receipt could not be refreshed.'
                     )}
