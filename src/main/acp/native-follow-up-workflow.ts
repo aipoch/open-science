@@ -9,6 +9,7 @@ import { randomUUID } from 'node:crypto'
 import { createLogger } from '@aipoch/diagnostics/node'
 
 import type {
+  AcpRuntimeEventInput,
   AcpSteerFollowUpRefuseReason,
   AcpSteerFollowUpRequest,
   AcpSteerFollowUpResult
@@ -62,10 +63,31 @@ type NativeFollowUpUserMessage = Readonly<{
   sessionId: string
   messageId: string
   text: string
-  steeringOrigin?: Readonly<{ promptMessageId: string; executionId: string }>
+  steeringOrigin: Readonly<{ promptMessageId: string; executionId: string }>
   uploads?: readonly PersistedUploadedAttachment[]
   parts?: readonly MessagePart[]
 }>
+
+export const nativeFollowUpMessageEvent = ({
+  sessionId,
+  messageId,
+  text,
+  steeringOrigin,
+  uploads,
+  parts
+}: NativeFollowUpUserMessage): Extract<AcpRuntimeEventInput, { kind: 'message' }> => ({
+  kind: 'message',
+  level: 'info',
+  sessionId,
+  messageId,
+  role: 'user',
+  text,
+  steering: true,
+  promptMessageId: steeringOrigin.promptMessageId,
+  promptExecutionId: steeringOrigin.executionId,
+  ...(uploads && uploads.length > 0 ? { uploads: [...uploads] } : {}),
+  ...(parts && parts.length > 0 ? { parts: [...parts] } : {})
+})
 
 type BuiltInSteeringReceipt = {
   providerSessionId: string
@@ -410,7 +432,12 @@ class AcpNativeFollowUpWorkflow {
 
     const connection = this.options.connection()
     const providerSessionId = this.options.activeProviderSessionId(request.sessionId)
-    if (!connection || !providerSessionId) {
+    if (
+      !connection ||
+      !providerSessionId ||
+      !initialLive?.promptMessageId ||
+      !initialLive.turnToken
+    ) {
       log.info('native follow-up refused', {
         sessionId: request.sessionId,
         reason: 'no-live-turn',
@@ -419,6 +446,10 @@ class AcpNativeFollowUpWorkflow {
       return refused('no-live-turn')
     }
 
+    const steeringOrigin = {
+      promptMessageId: initialLive.promptMessageId,
+      executionId: initialLive.turnToken
+    }
     let prompt: readonly ContentBlock[]
     let preparedUploads: readonly UploadedAttachment[] | undefined
     let unreadableUploads: NativeFollowUpPreparedContent['unreadableUploads']
@@ -510,14 +541,6 @@ class AcpNativeFollowUpWorkflow {
     const live = initialLive
     if (!isCurrent() || !this.sameLivePrompt(request.sessionId, live))
       return refusePrepared('no-live-turn')
-    if (!this.options.hasLivePrompt(request.sessionId) || (this.options.livePrompt && !live)) {
-      log.info('native follow-up refused', {
-        sessionId: request.sessionId,
-        reason: 'no-live-turn',
-        transport: route.transport
-      })
-      return refusePrepared('no-live-turn')
-    }
     if (expectedTurnToken && live?.turnToken !== expectedTurnToken) {
       log.info('native follow-up refused', {
         sessionId: request.sessionId,
@@ -609,7 +632,11 @@ class AcpNativeFollowUpWorkflow {
         (!publishUserMessage && this.options.hasPendingSideChatInteraction?.(request.sessionId)))
     )
       return refusePrepared('prompt-required')
-    if (live?.signal.aborted) return refusePrepared('no-live-turn')
+    if (
+      live.signal.aborted ||
+      this.options.activeProviderSessionId(request.sessionId) !== providerSessionId
+    )
+      return refusePrepared('no-live-turn')
     const builtInTurn = builtIn ? live : undefined
     let builtInMessageId: string | undefined
     const transportSignal = this.transportTimeout(route.transport)
@@ -624,14 +651,7 @@ class AcpNativeFollowUpWorkflow {
           sessionId: request.sessionId,
           messageId,
           text,
-          ...(builtInTurn.promptMessageId
-            ? {
-                steeringOrigin: {
-                  promptMessageId: builtInTurn.promptMessageId,
-                  executionId: builtInTurn.turnToken
-                }
-              }
-            : {}),
+          steeringOrigin,
           ...(request.parts?.length ? { parts: request.parts } : {})
         },
         published: false,
@@ -698,6 +718,10 @@ class AcpNativeFollowUpWorkflow {
         return refuseAfterUncertainDispatch('dispatch-failed')
       }
       const outcome = parseSteerOutcome(result)
+      if (outcome.kind === 'started-new-turn' && publishUserMessage) {
+        log.info('native follow-up consumed by detached turn', { sessionId: request.sessionId })
+        return unconfirmed('transport')
+      }
       const dispatched = interpretSteerOutcome(outcome)
       if (dispatched.kind !== 'injected') {
         log.info('native follow-up refused', {
@@ -812,11 +836,7 @@ class AcpNativeFollowUpWorkflow {
         sessionId: request.sessionId,
         messageId,
         text,
-        ...(frameworkId === 'opencode' && uploads.length > 0 && live?.promptMessageId
-          ? {
-              steeringOrigin: { promptMessageId: live.promptMessageId, executionId: live.turnToken }
-            }
-          : {}),
+        steeringOrigin,
         ...(uploads.length > 0 ? { uploads } : {}),
         ...(parts.length > 0 ? { parts } : {})
       })
@@ -895,11 +915,10 @@ class AcpNativeFollowUpWorkflow {
     })
   }
 
-  private sameLivePrompt(sessionId: string, live: NativeFollowUpLivePrompt | undefined): boolean {
+  private sameLivePrompt(sessionId: string, live: NativeFollowUpLivePrompt): boolean {
     if (!this.options.hasLivePrompt(sessionId)) return false
-    if (!this.options.livePrompt) return true
-    const current = this.options.livePrompt(sessionId)
-    return Boolean(current && live && current.turnToken === live.turnToken)
+    const current = this.options.livePrompt?.(sessionId)
+    return current?.turnToken === live.turnToken && current.promptMessageId === live.promptMessageId
   }
 
   private transportTimeout(transport: NativeFollowUpTransport): AbortSignal {

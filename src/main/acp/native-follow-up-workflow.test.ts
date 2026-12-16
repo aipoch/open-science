@@ -13,6 +13,7 @@ import { SideChatRelayOwner } from './side-chat-relay-owner'
 import { HARNESS_STEERING_RECEIPT } from '../harness-acp/config'
 
 const published: NativeFollowUpUserMessage[] = []
+const steeringOrigin = { promptMessageId: 'prompt-live', executionId: 'turn-1' }
 
 type FetchImpl = (input: RequestInfo | URL, init?: RequestInit) => Promise<Response>
 
@@ -256,7 +257,11 @@ describe('AcpNativeFollowUpWorkflow', () => {
       advertised: false,
       openCodeHttp: true,
       fetchImpl,
-      livePromptTurn: () => ({ turnToken: 'turn-1', signal: turn.signal }),
+      livePromptTurn: () => ({
+        turnToken: 'turn-1',
+        promptMessageId: 'prompt-live',
+        signal: turn.signal
+      }),
       prepareFollowUp: () =>
         new Promise((resolve) => {
           finishPreparation = resolve
@@ -286,7 +291,11 @@ describe('AcpNativeFollowUpWorkflow', () => {
         })
     )
     const { workflow, request } = createWorkflow({
-      livePromptTurn: () => ({ turnToken: 'turn-1', signal: turn.signal }),
+      livePromptTurn: () => ({
+        turnToken: 'turn-1',
+        promptMessageId: 'prompt-live',
+        signal: turn.signal
+      }),
       prepareTurnInputs,
       prepareFollowUp: async () => ({
         prompt: [{ type: 'text', text: 'see file' }],
@@ -316,7 +325,11 @@ describe('AcpNativeFollowUpWorkflow', () => {
     const turn = new AbortController()
     let fail!: (error: Error) => void
     const { workflow, request } = createWorkflow({
-      livePromptTurn: () => ({ turnToken: 'turn-1', signal: turn.signal }),
+      livePromptTurn: () => ({
+        turnToken: 'turn-1',
+        promptMessageId: 'prompt-live',
+        signal: turn.signal
+      }),
       prepareFollowUp: () =>
         new Promise((_resolve, reject) => {
           fail = reject
@@ -398,7 +411,11 @@ describe('AcpNativeFollowUpWorkflow', () => {
     )
     let token = 'turn-a'
     const { workflow, request } = createWorkflow({
-      livePromptTurn: () => ({ turnToken: token, signal: new AbortController().signal }),
+      livePromptTurn: () => ({
+        turnToken: token,
+        promptMessageId: 'prompt-live',
+        signal: new AbortController().signal
+      }),
       prepareFollowUp: () => pending
     })
     const sending = workflow.steerFollowUp({ sessionId: 'session-1', text: 'queued intent' })
@@ -406,6 +423,18 @@ describe('AcpNativeFollowUpWorkflow', () => {
     finish({ prompt: [{ type: 'text', text: 'queued intent' }] })
     expect(await sending).toMatchObject({ injected: false })
     expect(request).not.toHaveBeenCalled()
+  })
+
+  it('does not dispatch without a reliable prompt identity', async () => {
+    const { workflow, request } = createWorkflow({
+      livePromptTurn: () => ({ turnToken: 'turn-1', signal: new AbortController().signal })
+    })
+    await expect(workflow.steerFollowUp({ sessionId: 'app-1', text: 'queued' })).resolves.toEqual({
+      injected: false,
+      reason: 'no-live-turn'
+    })
+    expect(request).not.toHaveBeenCalled()
+    expect(published).toEqual([])
   })
 
   it('injects advertised ACP steering without opening a second prompt', async () => {
@@ -427,7 +456,7 @@ describe('AcpNativeFollowUpWorkflow', () => {
       expect.objectContaining({ cancellationSignal: expect.any(AbortSignal) })
     )
     expect(published).toEqual([
-      { sessionId: 'app-1', messageId: 'message-steer-1', text: 'focus on tests' }
+      { sessionId: 'app-1', messageId: 'message-steer-1', text: 'focus on tests', steeringOrigin }
     ])
   })
 
@@ -454,7 +483,7 @@ describe('AcpNativeFollowUpWorkflow', () => {
       expect.objectContaining({ cancellationSignal: expect.any(AbortSignal) })
     )
     expect(published).toEqual([
-      { sessionId: 'app-1', messageId: 'message-steer-1', text: 'focus on tests' }
+      { sessionId: 'app-1', messageId: 'message-steer-1', text: 'focus on tests', steeringOrigin }
     ])
   })
 
@@ -579,20 +608,19 @@ describe('AcpNativeFollowUpWorkflow', () => {
     expect(published).toEqual([])
   })
 
-  it('treats startedNewTurn as injected because the adapter consumed the prompt', async () => {
-    const { workflow } = createWorkflow({
+  it('holds a consumed startedNewTurn for reconciliation without publishing on the old turn', async () => {
+    const { workflow, request } = createWorkflow({
       request: vi.fn(async () => ({ outcome: 'startedNewTurn' }))
     })
     await expect(
       workflow.steerFollowUp({ sessionId: 'app-1', text: 'focus on tests' })
     ).resolves.toEqual({
-      injected: true,
-      transport: 'acp-steering',
-      messageId: 'message-steer-1'
+      injected: false,
+      reason: 'delivery-unconfirmed',
+      source: 'transport'
     })
-    expect(published).toEqual([
-      { sessionId: 'app-1', messageId: 'message-steer-1', text: 'focus on tests' }
-    ])
+    expect(request).toHaveBeenCalledOnce()
+    expect(published).toEqual([])
   })
 
   it('injects prepared attachment and skill blocks on advertised steering', async () => {
@@ -796,6 +824,7 @@ describe('AcpNativeFollowUpWorkflow', () => {
     expect(published[0]).toEqual({
       sessionId: 'app-1',
       messageId: 'message-steer-1',
+      steeringOrigin,
       text: 'see file'
     })
   })
@@ -1146,7 +1175,11 @@ describe('AcpNativeFollowUpWorkflow', () => {
       prepareTurnInputs,
       livePromptTurn: () =>
         liveTurnToken
-          ? { turnToken: liveTurnToken, signal: new AbortController().signal }
+          ? {
+              turnToken: liveTurnToken,
+              promptMessageId: 'prompt-live',
+              signal: new AbortController().signal
+            }
           : undefined,
       request: vi.fn(async () => {
         liveTurnToken = ''
@@ -1172,7 +1205,9 @@ describe('AcpNativeFollowUpWorkflow', () => {
     expect(commit).not.toHaveBeenCalled()
     // The accepted message names the prepared inputs, so they stay for the provider's later reads.
     expect(discard).not.toHaveBeenCalled()
-    expect(published).toEqual([{ sessionId: 'app-1', messageId: 'message-steer-1', text: 'late' }])
+    expect(published).toEqual([
+      { sessionId: 'app-1', messageId: 'message-steer-1', text: 'late', steeringOrigin }
+    ])
   })
 
   it('keeps accepted OpenCode upload steering scoped to the original turn after it ends', async () => {
@@ -1237,7 +1272,9 @@ describe('AcpNativeFollowUpWorkflow', () => {
     const { workflow } = createWorkflow({
       request,
       livePromptTurn: () =>
-        controller.signal.aborted ? undefined : { turnToken: 'turn-1', signal: controller.signal }
+        controller.signal.aborted
+          ? undefined
+          : { turnToken: 'turn-1', promptMessageId: 'prompt-live', signal: controller.signal }
     })
     await expect(
       workflow.steerFollowUp({ sessionId: 'app-1', text: 'focus on tests' })
@@ -1248,7 +1285,7 @@ describe('AcpNativeFollowUpWorkflow', () => {
     })
     expect(cancellationSignal?.aborted).toBe(false)
     expect(published).toEqual([
-      { sessionId: 'app-1', messageId: 'message-steer-1', text: 'focus on tests' }
+      { sessionId: 'app-1', messageId: 'message-steer-1', text: 'focus on tests', steeringOrigin }
     ])
   })
 
@@ -1351,7 +1388,11 @@ describe('AcpNativeFollowUpWorkflow', () => {
     const commit = vi.fn()
     const discard = vi.fn()
     const { workflow, request } = createWorkflow({
-      livePromptTurn: () => ({ turnToken: liveTurnToken, signal: new AbortController().signal }),
+      livePromptTurn: () => ({
+        turnToken: liveTurnToken,
+        promptMessageId: 'prompt-live',
+        signal: new AbortController().signal
+      }),
       prepareTurnInputs: async () => {
         liveTurnToken = 'turn-2'
         return { inputs: [], commit, discard }

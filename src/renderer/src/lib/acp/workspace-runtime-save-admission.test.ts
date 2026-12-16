@@ -1,8 +1,19 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
+import {
+  AcpNativeFollowUpWorkflow,
+  nativeFollowUpMessageEvent
+} from '../../../../main/acp/native-follow-up-workflow'
+import { CODEBUDDY_STEER_METHOD } from '../../../../main/acp/native-follow-up'
+import { HARNESS_STEERING_RECEIPT } from '../../../../main/harness-acp/config'
 import { RuntimeSessionOwner } from '../../../../main/session-persistence/runtime-session-owner'
 import { SessionPersistenceStateOwner } from '../../../../main/session-persistence/state-owner'
 import type { AcpRuntimeEvent, AcpStateSnapshot } from '../../../../shared/acp'
+import type { AgentFrameworkId } from '../../../../shared/settings'
+import {
+  createSessionFile,
+  decodeSessionFile
+} from '../../../../shared/session-persistence/file-codec'
 import type {
   PersistedChatSession,
   SaveSessionOptions
@@ -27,13 +38,13 @@ import { applyWorkspaceRuntimeEvent } from './workspace-events'
 // Join the public renderer send/intent boundary to Main's actual save and runtime writers.
 // Only storage I/O, provider dispatch, and the existing runtime flush scheduler are controlled.
 // eslint-disable-next-line @typescript-eslint/explicit-function-return-type
-const harness = async () => {
+const harness = async (agentFrameworkId: AgentFrameworkId = 'codex') => {
   const appended = useSessionStore.getState().appendUserMessage({
     sessionId: 'session-1',
     projectId: 'project-1',
     cwd: '/workspace',
     content: 'First question',
-    agentFrameworkId: 'codex'
+    agentFrameworkId
   })!
   let durable: PersistedChatSession = {
     ...toPersistedSession(useSessionStore.getState().sessions[0]),
@@ -136,12 +147,14 @@ const harness = async () => {
     }
   }
   return {
+    transcript,
+    promptMessageId: appended.messageId,
     runtime,
     saveErrors,
     flushTargets,
     flush,
     durable: () => durable,
-    terminal: async (kind: 'error' | 'stop') => {
+    terminal: async (kind: 'error' | 'stop', reason = 'end_turn') => {
       const event: AcpRuntimeEvent = {
         id: 'terminal-event',
         kind,
@@ -149,7 +162,7 @@ const harness = async () => {
         timestamp: Date.now(),
         sessionId: durable.id,
         promptMessageId: appended.messageId,
-        text: kind === 'error' ? 'Provider connection failed' : 'end_turn'
+        text: kind === 'error' ? 'Provider connection failed' : reason
       }
       transcript.accept(event)
       await applyWorkspaceRuntimeEvent(event)
@@ -174,6 +187,123 @@ describe('workspace send while the previous Main terminal projection is queued',
     vi.restoreAllMocks()
     vi.unstubAllGlobals()
   })
+
+  it.each([
+    ['codebuddy', 'codebuddy-acp-steer', ''],
+    ['codebuddy', 'acp-steering', ''],
+    ['claude-code', 'acp-steering', ''],
+    ['codex', 'acp-steering', ''],
+    ['pi', 'acp-steering', ''],
+    ['opencode', 'opencode-http', 1],
+    ['opencode', 'opencode-http', 2],
+    ['opencode', 'acp-steering', ''],
+    ['open-science-agent', 'acp-steering', '']
+  ] as const)(
+    'persists %s %s%s follow-up through cancellation, next send and reload',
+    async (frameworkId, transport, version) => {
+      const test = await harness(frameworkId)
+      const sessionId = test.durable().id
+      const providerSessionId = 'provider-1'
+      const text = 'Change request'
+      const request = vi.fn(async (method: string, params: { _meta: Record<string, string> }) => {
+        if (frameworkId === 'open-science-agent') {
+          workflow.acceptBuiltInReceipt(sessionId, {
+            sessionId: providerSessionId,
+            update: {
+              sessionUpdate: 'user_message_chunk',
+              messageId: params._meta[HARNESS_STEERING_RECEIPT],
+              content: { type: 'text', text: '' },
+              _meta: { [HARNESS_STEERING_RECEIPT]: true }
+            }
+          })
+        }
+        return method === CODEBUDDY_STEER_METHOD ? { steered: true } : { outcome: 'injected' }
+      })
+      const fetchImpl = vi.fn(async () =>
+        Response.json(
+          version === 2
+            ? {
+                data: {
+                  type: 'user',
+                  id: 'msg_1',
+                  sessionID: providerSessionId,
+                  delivery: 'steer',
+                  payload: { text }
+                }
+              }
+            : {
+                info: { id: 'msg_1', role: 'user', sessionID: providerSessionId },
+                parts: [{ type: 'text', text }]
+              }
+        )
+      )
+      const projections: Promise<unknown>[] = []
+      const workflow = new AcpNativeFollowUpWorkflow({
+        connection: () => ({ agent: { request } }) as never,
+        capabilities: () => ({
+          close: true,
+          delete: true,
+          resume: true,
+          steering: transport === 'acp-steering'
+        }),
+        frameworkId: () => frameworkId,
+        openCodeUsageApi: () =>
+          frameworkId === 'opencode'
+            ? {
+                baseUrl: 'http://127.0.0.1/',
+                authorization: 'test',
+                version: version === 2 ? 2 : undefined
+              }
+            : undefined,
+        activeProviderSessionId: () => providerSessionId,
+        hasLivePrompt: () => true,
+        hasPendingPermission: () => false,
+        livePrompt: () => ({
+          turnToken: 'first-execution',
+          promptMessageId: test.promptMessageId,
+          signal: new AbortController().signal
+        }),
+        sessionCwd: () => '/workspace',
+        fetchImpl,
+        publishUserMessage: (message) => {
+          const event: AcpRuntimeEvent = {
+            ...nativeFollowUpMessageEvent(message),
+            id: 'native',
+            timestamp: Date.now(),
+            level: 'info'
+          }
+          test.transcript.accept(event)
+          projections.push(applyWorkspaceRuntimeEvent(event))
+        }
+      })
+      const result = await workflow.steerFollowUp({ sessionId, text })
+      expect(result).toMatchObject({ injected: true, transport })
+      if (!result.injected) throw new Error(result.reason)
+      await Promise.all(projections)
+      expect(projections).toHaveLength(1)
+      expect(request.mock.calls.length + fetchImpl.mock.calls.length).toBe(1)
+      expect(useSessionStore.getState().sessions[0].messages.at(-1)?.id).toBe(result.messageId)
+      await test.terminal('stop', 'cancelled')
+      await test.commitTerminal()
+      await test.send()
+      expect(test.saveErrors).toEqual([])
+      expect(test.runtime.sendPrompt).toHaveBeenCalledOnce()
+      const loaded = decodeSessionFile(
+        JSON.parse(JSON.stringify(createSessionFile(test.durable())))
+      )
+      if (loaded.status !== 'ok') throw new Error(loaded.status)
+      expect(loaded.session.messages).toMatchObject([
+        { id: test.promptMessageId, content: 'First question' },
+        { id: result.messageId, content: text, responseToMessageId: test.promptMessageId },
+        { content: 'Next question' }
+      ])
+      expect(loaded.session.conversationGraph?.messages).toMatchObject([
+        { id: test.promptMessageId },
+        { id: result.messageId, parentMessageId: test.promptMessageId },
+        { id: loaded.session.messages[2].id, parentMessageId: result.messageId }
+      ])
+    }
+  )
 
   it('exposes the original composer snapshot until the append write is acknowledged', async () => {
     const h = await harness()
