@@ -464,14 +464,63 @@ describe('LocalFsService granted roots', () => {
           return grantService.grantRoot({ path: granted.path, access: 'ro' })
         return grantService.setGrantedRootAccess({ id: granted.id, access: 'ro' })
       }
+      let saved: GrantedLocalRoot[] = []
       restrictWrites.mockImplementationOnce(async () => {
-        expect(store).toEqual([{ ...granted, access: 'ro' }])
+        saved = store
       })
       await expect(change()).resolves.toEqual([{ ...granted, access: 'ro' }])
+      expect(saved).toEqual([{ ...granted, access: 'ro' }])
       await expect(change()).resolves.toEqual([{ ...granted, access: 'ro' }])
       expect(restrictWrites).toHaveBeenCalledExactlyOnceWith(granted.path)
       await grantService.setGrantedRootAccess({ id: granted.id, access: 'rw' })
       expect(restrictWrites).toHaveBeenCalledTimes(1)
+    }
+  )
+
+  it('allows revocations during a slow preflight and rechecks the grant before saving', async () => {
+    await grantService.grantRoot({ path: outside, access: 'rw' })
+    const [x, y] = await grantService.grantRoot({ path: join(home, 'Documents'), access: 'rw' })
+    const gate = Promise.withResolvers<void>()
+    preflightGrantedRoot.mockClear().mockReturnValueOnce(gate.promise)
+    const edit = grantService.setGrantedRootAccess({ id: x.id, access: 'ro', expected: x })
+    await vi.waitFor(() => expect(preflightGrantedRoot).toHaveBeenCalledOnce())
+    await grantService.removeGrantedRoot({ id: y.id })
+    await grantService.removeGrantedRoot({ id: x.id })
+    gate.resolve()
+    await expect(edit).rejects.toThrow('FOLDER_ACCESS_CHANGED')
+    expect(restrictWrites).not.toHaveBeenCalled()
+    expect(store).toEqual([])
+  })
+
+  it.each(['regrant', 'setAccess'])(
+    'returns %s and revokes another grant while old writers are pending',
+    async (operation) => {
+      const service = new LocalFsService(storeStub, restrictWrites, preflightGrantedRoot, () => ({
+        unverifiedSessionIds: ['A']
+      }))
+      await service.grantRoot({ path: outside, access: 'rw' })
+      const [x, y] = await service.grantRoot({ path: join(home, 'Documents'), access: 'rw' })
+      const first = Promise.withResolvers<void>()
+      const second = Promise.withResolvers<void>()
+      restrictWrites.mockReturnValueOnce(first.promise).mockReturnValueOnce(second.promise)
+      const change = (): Promise<GrantedLocalRoot[]> =>
+        operation === 'regrant'
+          ? service.grantRoot({ path: x.path, access: 'ro', expected: x })
+          : service.setGrantedRootAccess({ id: x.id, access: 'ro', expected: x })
+      const [pending] = await change()
+      expect(pending).toMatchObject({
+        access: 'ro',
+        writeRestriction: { pending: true, unverifiedSessionIds: ['A'] }
+      })
+      await expect(service.removeGrantedRoot({ id: y.id })).resolves.toEqual([pending])
+      await service.setGrantedRootAccess({ id: x.id, access: 'rw' })
+      await change()
+      first.resolve()
+      await expect(service.listGrantedRoots()).resolves.toEqual([pending])
+      second.reject(new Error('unconfirmed'))
+      await expect(service.listGrantedRoots()).resolves.toEqual([
+        { ...pending, writeRestriction: { unverifiedSessionIds: ['A'] } }
+      ])
     }
   )
 

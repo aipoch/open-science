@@ -507,6 +507,27 @@ class NotebookNetworkSandboxOwner implements NotebookProcessSandbox {
     if (writers.length) await this.reconcileReadOnlyFolders()
   }
 
+  async describeFolderAccess(roots: GrantedLocalRoot[]): Promise<GrantedLocalRoot[]> {
+    if (!roots.length) return roots
+    const windows = this.platform === 'win32'
+    const [native, restricted] = await Promise.all([
+      windows && roots.some((root) => !wslUncDistro(root.path))
+        ? this.windowsProtectionConfigured().catch(() => undefined)
+        : undefined,
+      (this.options.getFolderRestrictionEnabled?.() ?? Promise.resolve(true)).catch(() => undefined)
+    ])
+    const startup = restricted === undefined ? 'unknown' : restricted ? 'startup' : 'system'
+    return roots.map((root): GrantedLocalRoot => {
+      if (!windows || wslUncDistro(root.path)) return { ...root, notebookAccess: startup }
+      // Windows drives can also be mounted by WSL2, independently of native protection.
+      return {
+        ...root,
+        notebookAccess: native === undefined ? 'unknown' : native ? 'protected' : 'standard',
+        wslAccess: startup
+      }
+    })
+  }
+
   writeRestriction(path: string): GrantedLocalRoot['writeRestriction'] {
     const unverified = new Set<string>()
     let downgraded = false
@@ -523,12 +544,14 @@ class NotebookNetworkSandboxOwner implements NotebookProcessSandbox {
   }
 
   async restrictFolderWrites(path: string): Promise<void> {
-    await this.restrictWriters(path, false)
-    const hasChildWriter = [...this.liveFolderAccess.values()].some((entry) =>
+    // Keep the same set of leases for child reconciliation, even across a revoke/regrant.
+    const writers = new Map(this.liveFolderAccess)
+    await this.restrictWriters(path, false, writers)
+    const hasChildWriter = [...writers.values()].some((entry) =>
       entry.roots.some((root) => root.access === 'rw' && this.isChildFolder(path, root.path))
     )
     if (hasChildWriter) {
-      await this.reconcileReadOnlyFolders(path)
+      await this.reconcileReadOnlyFolders(path, writers)
     }
   }
 
@@ -539,7 +562,10 @@ class NotebookNetworkSandboxOwner implements NotebookProcessSandbox {
     )
   }
 
-  private async reconcileReadOnlyFolders(parent?: string): Promise<void> {
+  private async reconcileReadOnlyFolders(
+    parent?: string,
+    writers = new Map(this.liveFolderAccess)
+  ): Promise<void> {
     const readRevision = this.options.grantedRootsRevision
     for (let attempt = 0; attempt < 3; attempt++) {
       const revision = readRevision?.()
@@ -551,22 +577,30 @@ class NotebookNetworkSandboxOwner implements NotebookProcessSandbox {
       )
       for (const root of readOnly.sort((a, b) => a.path.length - b.path.length)) {
         if (!current()) break
-        await this.restrictWriters(root.path, !parent)
+        await this.restrictWriters(root.path, !parent, writers)
       }
       if (current()) return
     }
   }
 
-  private async restrictWriters(path: string, recoveredOnly: boolean): Promise<void> {
+  private async restrictWriters(
+    path: string,
+    recoveredOnly: boolean,
+    writers: typeof this.liveFolderAccess
+  ): Promise<void> {
     await Promise.all(
-      Array.from(this.liveFolderAccess.values(), async (entry) => {
+      Array.from(writers, async ([id, entry]) => {
+        if (this.liveFolderAccess.get(id) !== entry) return
         if (recoveredOnly && !entry.recovered) return
         const root = entry.roots.find(
           (candidate) =>
             candidate.access === 'rw' && sameLocalDirectory(candidate.path, path, this.platform)
         )
         if (!root || !entry.restricted || !entry.restrict) return
-        if (await entry.restrict(root.path).catch(() => false)) {
+        if (
+          (await entry.restrict(root.path).catch(() => false)) &&
+          this.liveFolderAccess.get(id) === entry
+        ) {
           root.access = 'ro'
           entry.downgraded.add(root.id)
         }
@@ -1296,7 +1330,8 @@ class NotebookNetworkSandboxOwner implements NotebookProcessSandbox {
     if (!wrapped) throw new Error('Notebook network sandbox did not return a process.')
     // Shell and package workers share a session but each owns a separate write lease.
     const epoch =
-      invocation.kernelEpochId ?? (wrapped.restrictFolderWrites ? randomUUID() : undefined)
+      invocation.kernelEpochId ??
+      (wrapped.restrictFolderWrites || target.kind === 'wsl2' ? randomUUID() : undefined)
     const access =
       epoch && includeExecutionRoots
         ? {

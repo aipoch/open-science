@@ -63,7 +63,10 @@ export type GrantedLocalRoot = {
   // The Agent input resolver snapshots files from read-only roots and exposes source paths only for
   // read/write roots.
   access: GrantedLocalRootAccess
-  writeRestriction?: { unverifiedSessionIds: string[] }
+  // Runtime-only projection. A shared grant can be used by both native and WSL2 processes.
+  notebookAccess?: 'protected' | 'startup' | 'standard' | 'system' | 'unknown'
+  wslAccess?: 'startup' | 'system' | 'unknown'
+  writeRestriction?: { unverifiedSessionIds: string[]; pending?: boolean }
 }
 
 export type GrantedLocalRootAccess = 'ro' | 'rw'

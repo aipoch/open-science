@@ -177,6 +177,19 @@ describe('Notebook folder access recovery', () => {
     expect(execute).not.toHaveBeenCalled()
   })
 
+  it('recognizes an explicitly granted ancestor until the grant is replaced', async () => {
+    await open()
+    await click('[data-testid="grant-access-crumb-fixture"]')
+    await click('[role="radio"][value="rw"]')
+    await click('[data-testid="grant-access-grant"]')
+    expect(grantRoot).toHaveBeenCalledWith({ path: '/fixture', access: 'rw', expected: null })
+    expect(container.textContent).toContain('Run the command again when you are ready.')
+    expect(container.textContent).not.toContain('Grant folder access')
+    act(() => useGrantedFoldersStore.setState({ roots: [{ ...roots[0], id: 'replacement' }] }))
+    expect(container.textContent).toContain('Grant folder access')
+    expect(execute).not.toHaveBeenCalled()
+  })
+
   it('preserves an existing read/write grant on reopen', async () => {
     roots = [{ id: 'existing', path: folder, name: 'config', access: 'rw' }]
     await open()

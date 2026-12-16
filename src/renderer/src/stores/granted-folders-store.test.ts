@@ -33,6 +33,24 @@ describe('granted-folders-store', () => {
     expect(useGrantedFoldersStore.getState().loaded).toBe(true)
   })
 
+  it('refreshes pending write restrictions until the owner confirms the result', async () => {
+    vi.useFakeTimers()
+    try {
+      const pending = createRoot({
+        writeRestriction: { unverifiedSessionIds: ['A'], pending: true }
+      })
+      const done = createRoot({ writeRestriction: { unverifiedSessionIds: [] } })
+      const listGrantedRoots = vi.fn().mockResolvedValueOnce([pending]).mockResolvedValue([done])
+      setLocalFsApi({ listGrantedRoots })
+      await useGrantedFoldersStore.getState().refresh()
+      await vi.advanceTimersByTimeAsync(4000)
+      expect(useGrantedFoldersStore.getState().roots).toEqual([done])
+      expect(listGrantedRoots).toHaveBeenCalledTimes(2)
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
   it('handles a revocation broadcast before the first list response arrives', async () => {
     const first = Promise.withResolvers<GrantedLocalRoot[]>()
     const listGrantedRoots = vi.fn().mockReturnValueOnce(first.promise).mockResolvedValue([])

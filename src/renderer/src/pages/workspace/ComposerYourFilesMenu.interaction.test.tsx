@@ -157,6 +157,59 @@ const renderMenu = (onInsertFileReference = vi.fn()): ReturnType<typeof vi.fn> =
 }
 
 describe('ComposerYourFilesMenu', () => {
+  it.each([
+    ['win32', 'standard'],
+    ['darwin', 'system'],
+    ['linux', 'system'],
+    ['win32', 'unknown']
+  ] as const)(
+    'shows system access on %s in %s mode even without an old writer',
+    (platform, notebookAccess) => {
+      Object.assign(window.api, { platform })
+      useGrantedFoldersStore.setState({ roots: [{ ...ROOT, notebookAccess }] })
+      renderMenu()
+      expect(container.textContent).toContain('system account may still allow reading and writing.')
+    }
+  )
+
+  it('distinguishes unrestricted WSL2 and running WSL2 commands from protected Windows writes', () => {
+    Object.assign(window.api, { platform: 'win32' })
+    const native = { ...ROOT, notebookAccess: 'protected' as const }
+    useGrantedFoldersStore.setState({ roots: [{ ...native, wslAccess: 'system' }] })
+    renderMenu()
+    expect(container.textContent).toContain('WSL2 commands may still read and write files')
+    act(() =>
+      useGrantedFoldersStore.setState({
+        roots: [
+          { ...native, wslAccess: 'startup', writeRestriction: { unverifiedSessionIds: ['B'] } }
+        ]
+      })
+    )
+    expect(container.textContent).toContain(
+      'Running WSL2 commands may still create, modify or delete files'
+    )
+    expect(container.textContent).not.toContain('Files already open for writing')
+    act(() =>
+      useGrantedFoldersStore.setState({
+        roots: [{ ...native, writeRestriction: { unverifiedSessionIds: [] } }]
+      })
+    )
+    expect(container.textContent).toContain('Files already open for writing')
+  })
+
+  it('clears a success message permanently when another window changes access', async () => {
+    const writable = { ...ROOT, access: 'rw' as const }
+    vi.mocked(window.api.localFs.setGrantedRootAccess).mockResolvedValue([writable])
+    renderMenu()
+    await click(container.querySelector('[data-testid="granted-root-allow-writes-root-1"]'))
+    const message = 'Shared access to data is now Read & write.'
+    expect(container.textContent).toContain(message)
+    act(() => useGrantedFoldersStore.setState({ roots: [ROOT] }))
+    expect(container.textContent).not.toContain(message)
+    act(() => useGrantedFoldersStore.setState({ roots: [writable] }))
+    expect(container.textContent).not.toContain(message)
+  })
+
   it('only reports workspace writes inside the active Windows Notebook root', () => {
     Object.assign(window.api, { platform: 'win32' })
     useGrantedFoldersStore.setState({ roots: [{ ...ROOT, path: 'D:\\Lab\\Notebook\\data' }] })
@@ -368,6 +421,8 @@ describe('ComposerYourFilesMenu', () => {
     expect(listDir).not.toHaveBeenCalled()
     expect(container.textContent).toContain('Removed shared access to data.')
     expect(container.querySelector('[data-testid="your-files-root-root-1"]')).toBeNull()
+    act(() => useGrantedFoldersStore.setState({ roots: [{ ...ROOT, id: 'replacement' }] }))
+    expect(container.textContent).not.toContain('Removed shared access to data.')
   })
 
   it('keeps another folder’s failure and collapsed details when a later removal succeeds', async () => {

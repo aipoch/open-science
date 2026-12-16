@@ -57,6 +57,7 @@ export const useGrantedFoldersStore = create<GrantedFoldersStore>((set, get) => 
   let mutationRevision = 0
   let refreshSequence = 0
   let mutationQueue: Promise<void> = Promise.resolve()
+  let restrictionRefresh: ReturnType<typeof setTimeout> | undefined
 
   // Only invalidate. Each window reads its own profile and waits for any in-flight reply first.
   const invalidate = (): void => {
@@ -68,6 +69,10 @@ export const useGrantedFoldersStore = create<GrantedFoldersStore>((set, get) => 
   if (typeof window !== 'undefined') window.addEventListener('focus', invalidate)
 
   const apply = (roots: GrantedLocalRoot[]): GrantedLocalRoot[] => {
+    clearTimeout(restrictionRefresh)
+    if (roots.some((root) => root.writeRestriction?.pending)) {
+      restrictionRefresh = setTimeout(invalidate, 1000)
+    }
     set({ roots, loaded: true })
     return roots
   }

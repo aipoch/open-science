@@ -162,7 +162,8 @@ export function composeManagedFiles({
     (path) => notebookNetworkSandbox.restrictFolderWrites(path),
     (path, access, requestedPath) =>
       notebookNetworkSandbox.preflightGrantedRoot(path, access, requestedPath),
-    (path) => notebookNetworkSandbox.writeRestriction(path)
+    (path) => notebookNetworkSandbox.writeRestriction(path),
+    (roots) => notebookNetworkSandbox.describeFolderAccess(roots)
   )
   // One source-neutral resolver keeps previews and user-requested exports on identical trust checks.
   const resolveManagedFilePath = (

@@ -2,11 +2,7 @@ import { useContext, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { ErrorNotice } from '@/components/error-notice'
 import { useGrantedFoldersStore } from '@/stores/granted-folders-store'
-import {
-  effectiveLocalRoot,
-  parentLocalPath,
-  sameLocalDirectory
-} from '../../../../shared/local-fs'
+import { effectiveLocalRoot, localDirectoryContains } from '../../../../shared/local-fs'
 import { NotebookFolderContext } from './notebook-folder-context'
 import type { NotebookRunRecord } from '../../../../shared/notebook'
 import { useNotebookNetworkStatus } from '../settings/use-notebook-network-status'
@@ -23,19 +19,18 @@ const FolderAccessAction = ({
   const { t } = useTranslation()
   const [open, setOpen] = useState(false)
   const [result, setResult] = useState<FolderGrantResult>()
-  const current = useGrantedFoldersStore((state) =>
-    state.roots.find((item) => item.id === result?.root.id)
-  )
+  const roots = useGrantedFoldersStore((state) => state.roots)
   const status = useNotebookNetworkStatus()
   const access = useContext(NotebookFolderContext)
   if (status.kind !== 'ready') return null
   const platform = window.api.platform
+  const current = roots.find((item) => item.id === result?.root.id)
   const granted =
     current &&
     current.access === result?.root.access &&
-    (sameLocalDirectory(current.path, path, platform) ||
-      sameLocalDirectory(current.path, parentLocalPath(path, platform), platform))
-  const alreadyWritable = granted && result.action === 'selected' && current.access === 'rw'
+    localDirectoryContains(current.path, path, platform)
+  const writable = granted && effectiveLocalRoot(path, roots, platform)?.access === 'rw'
+  const alreadyWritable = writable && result.action === 'selected'
   const updated = granted && result.action !== 'selected'
   const actual = access?.restricted
     ? effectiveLocalRoot(path, access.roots, platform)?.access
@@ -48,13 +43,13 @@ const FolderAccessAction = ({
       'This folder already allows reading and writing. Check the Notebook environment, system permissions and file path.'
     )
   } else if (updated) {
-    if (shell || (actual === 'rw' && current.access === 'rw'))
+    if (shell || (actual === 'rw' && writable))
       message = t('Folder access was updated. Run the command again when you are ready.')
-    else if (actual === 'ro' && current.access === 'rw')
+    else if (actual === 'ro' && writable)
       message = t(
         'Shared access now allows reading and writing. This Notebook still has read-only access. Use a new Session or restart this Notebook after computation finishes.'
       )
-    else if (current.access === 'rw' && result.action === 'updated') {
+    else if (writable && result.action === 'updated') {
       message = t(
         'Shared access now allows reading and writing. This Notebook may still have read-only access. Use a new Session or restart this Notebook after computation finishes.'
       )
@@ -71,7 +66,7 @@ const FolderAccessAction = ({
         tone={updated ? 'teal' : 'amber'}
         description={message}
         primaryButton={
-          granted && current.access === 'rw'
+          writable
             ? undefined
             : {
                 label: t('Grant folder access'),

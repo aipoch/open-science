@@ -21,10 +21,13 @@ import {
 } from './use-folder-access-actions'
 import { grantedRootAccessBadgeClassName } from './granted-root-access-badge'
 
-function useRetainedWriteNotice(): string | undefined {
+function useRetainedWriteNotice(root: GrantedLocalRoot): string | undefined {
   const { t } = useTranslation()
   const platform = window.api?.platform
-  if (platform === 'darwin' || platform === 'linux') {
+  if (
+    root.notebookAccess === 'startup' ||
+    (!root.notebookAccess && (platform === 'darwin' || platform === 'linux'))
+  ) {
     return t(
       'This grant gives new Notebooks read-only access. Existing Notebooks may still create, modify or delete files. Restart each affected Notebook when idle to apply the change.'
     )
@@ -39,7 +42,7 @@ export function FolderWriteRestriction({
 }): React.JSX.Element | null {
   const { t } = useTranslation()
   const ids = root.writeRestriction?.unverifiedSessionIds
-  const retained = useRetainedWriteNotice()
+  const retained = useRetainedWriteNotice(root)
   const hasRestriction = ids && (ids.length > 0 || !retained)
   const remaining = useRemainingAccess(root, hasRestriction ? 'all' : 'writable-grants')
   const titles = useSessionStore((state) =>
@@ -54,8 +57,13 @@ export function FolderWriteRestriction({
     >
       {ids?.length ? (
         <>
-          {retained ??
+          {(!remaining && retained) ||
             t('Shared access is read-only. Existing Notebooks may still create or modify files.')}
+          {root.wslAccess === 'startup' && (
+            <div>
+              {t('Running WSL2 commands may still create, modify or delete files until they exit.')}
+            </div>
+          )}
           {remaining && <div>{remaining}</div>}
           <details>
             <summary className="cursor-pointer">{t('Affected conversations')}</summary>
@@ -81,7 +89,13 @@ export function FolderAccessMenu({ root, actions }: MenuProps): React.JSX.Elemen
   const { t } = useTranslation()
   const [help, setHelp] = useState<Action>()
   const remaining = useRemainingAccess(root)
-  const retained = useRetainedWriteNotice()
+  const retained = useRetainedWriteNotice(root)
+  const readOnlyHelp =
+    remaining || root.writeRestriction?.unverifiedSessionIds.length
+      ? t('Running Notebook processes may still be able to create or edit files.')
+      : t(
+          'New Notebooks can only read. Files already open for writing may still be written until closed.'
+        )
   const pending = actions.pending[root.id]
   const item = (
     action: Action,
@@ -158,10 +172,9 @@ export function FolderAccessMenu({ root, actions }: MenuProps): React.JSX.Elemen
           'ro',
           t('Read-only'),
           [
-            retained ??
-              t(
-                'New Notebooks can only read. Files already open for writing may still be written until closed.'
-              ),
+            (!remaining && retained) || readOnlyHelp,
+            root.wslAccess === 'startup' &&
+              t('Running WSL2 commands may still create, modify or delete files until they exit.'),
             remaining
           ]
             .filter(Boolean)

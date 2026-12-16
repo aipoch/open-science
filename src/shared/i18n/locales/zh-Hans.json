@@ -1093,6 +1093,8 @@
     "Shared access to {{name}} is now {{mode}}.": "已将「{{name}}」的共享权限改为{{mode}}。",
     "Shared access is read-only. Existing Notebooks may still create or modify files.": "共享授权已改为只读。已有 Notebook 仍可能新建或修改文件。",
     "This grant gives new Notebooks read-only access. Existing Notebooks may still create, modify or delete files. Restart each affected Notebook when idle to apply the change.": "此授权仅允许新启动的 Notebook 读取文件。已有 Notebook 仍可能新建、修改或删除文件。计算结束后，可逐个重启受影响的 Notebook 以应用新权限。",
+    "WSL2 commands may still read and write files using your system account.": "WSL2 命令仍可能通过系统账户读写文件。",
+    "Running WSL2 commands may still create, modify or delete files until they exit.": "正在运行的 WSL2 命令在结束前仍可能新建、修改或删除文件。",
     "New Notebooks can only read. Files already open for writing may still be written until closed.": "新启动的 Notebook 只能读取。之前已打开的可写文件仍可能继续写入，直到文件关闭。",
     "Allows reading, creating, editing and deleting files. Running Notebooks may need a restart to gain access.": "允许读取、创建、修改和删除文件。已启动的 Notebook 可能需要重启才能获得新增权限。",
     "Removes this grant from all sessions. New Notebooks will not receive it. Files stay on disk.": "所有会话都会移除这份共享授权。新启动的 Notebook 不再获得它。磁盘文件会保留。",

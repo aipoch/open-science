@@ -702,6 +702,37 @@ describe('NotebookNetworkSandboxOwner', () => {
     }
   })
 
+  it('projects native and WSL2 restrictions independently, including failed mode probes', async () => {
+    const owner = new NotebookNetworkSandboxOwner({
+      resourceRoot: '/resources',
+      platform: 'win32',
+      getFolderRestrictionEnabled: vi.fn().mockResolvedValueOnce(false).mockResolvedValue(true),
+      getSettings: async () => DEFAULT_NOTEBOOK_NETWORK_SETTINGS,
+      persistAlwaysAllow: vi.fn(),
+      requestDecision: vi.fn()
+    })
+    const roots: GrantedLocalRoot[] = [
+      { id: 'local', name: 'data', path: 'D:\\data', access: 'ro' },
+      { id: 'guest', name: 'guest', path: '\\\\wsl$\\Debian\\home\\guest', access: 'ro' }
+    ]
+    try {
+      await expect(owner.describeFolderAccess(roots)).resolves.toMatchObject([
+        { notebookAccess: 'protected', wslAccess: 'system' },
+        { notebookAccess: 'system' }
+      ])
+      backend.isWindowsProtectionConfigured
+        .mockResolvedValueOnce(false)
+        .mockRejectedValueOnce(new Error('unavailable'))
+      await expect(owner.describeFolderAccess(roots)).resolves.toMatchObject([
+        { notebookAccess: 'standard', wslAccess: 'startup' },
+        { notebookAccess: 'startup' }
+      ])
+      expect((await owner.describeFolderAccess(roots))[0].notebookAccess).toBe('unknown')
+    } finally {
+      await owner.dispose()
+    }
+  })
+
   it('keeps only matching-distro WSL grants and local roots for WSL execution', async () => {
     const fixtureRoot = await mkdtemp(join(tmpdir(), 'os-wsl-grant-target-'))
     fixtureDirectories.push(fixtureRoot)
@@ -751,6 +782,9 @@ describe('NotebookNetworkSandboxOwner', () => {
         expect.arrayContaining([localRoot, ubuntuRoot, explicitRoot])
       )
       expect(filesystem.readWriteRoots).not.toContain(debianRoot)
+      wrapped.beginSpawn!().started()
+      expect(owner.writeRestriction(localRoot)?.unverifiedSessionIds).toEqual(['session'])
+      expect(owner.writeRestriction(ubuntuRoot)?.unverifiedSessionIds).toEqual(['session'])
     } finally {
       await wrapped?.cleanup('exit', { processesTerminated: true })
       await owner.dispose()
@@ -821,6 +855,43 @@ describe('NotebookNetworkSandboxOwner', () => {
     await expect(owner.preflightGrantedRoot('D:\\spss', 'rw')).rejects.toThrow(failure.message)
 
     await owner.dispose()
+  })
+
+  it('does not apply a late parent restriction to a replacement writer or its child', async () => {
+    const parent: GrantedLocalRoot = { id: 'p', name: 'p', path: 'D:\\data', access: 'ro' }
+    const child: GrantedLocalRoot = { id: 'c', name: 'c', path: 'D:\\data\\child', access: 'ro' }
+    const owner = new NotebookNetworkSandboxOwner({
+      resourceRoot: '/resources',
+      platform: 'win32',
+      getGrantedLocalRoots: async () => [parent, child],
+      getSettings: async () => DEFAULT_NOTEBOOK_NETWORK_SETTINGS,
+      persistAlwaysAllow: vi.fn(),
+      requestDecision: vi.fn()
+    })
+    const gate = Promise.withResolvers<boolean>()
+    const restrict = backend.restrictWindowsFolderWrites
+      .mockReset()
+      .mockReturnValueOnce(gate.promise)
+    const writer = {
+      receiptId: 'A',
+      sessionId: 'old',
+      paths: [parent.path, child.path],
+      proofToken: 'old-proof'
+    }
+    try {
+      owner.trackPriorFolderWriters([writer])
+      const pending = owner.restrictFolderWrites(parent.path)
+      expect(restrict).toHaveBeenCalledWith('old-proof', parent.path)
+      owner.trackPriorFolderWriters([])
+      owner.trackPriorFolderWriters([{ ...writer, sessionId: 'new', proofToken: 'new-proof' }])
+      gate.resolve(true)
+      await pending
+      expect(restrict).toHaveBeenCalledOnce()
+      expect(owner.writeRestriction(parent.path)?.unverifiedSessionIds).toEqual(['new'])
+      expect(owner.writeRestriction(child.path)?.unverifiedSessionIds).toEqual(['new'])
+    } finally {
+      await owner.dispose()
+    }
   })
 
   it('reconciles a child after its parent becomes read-only, even if recovery races an update', async () => {

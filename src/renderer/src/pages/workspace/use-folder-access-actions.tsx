@@ -9,7 +9,7 @@ import {
 } from '@/stores/granted-folders-store'
 import { NotebookSessionRootContext } from './notebook-folder-context'
 import { useSettingsStore } from '@/stores/settings-store'
-import { effectiveLocalRoot } from '../../../../shared/local-fs'
+import { effectiveLocalRoot, sameLocalDirectory } from '../../../../shared/local-fs'
 import type { GrantedLocalRoot, GrantedLocalRootAccess } from '../../../../shared/local-fs'
 
 export type Action = GrantedLocalRootAccess | 'remove'
@@ -33,15 +33,19 @@ export function useRemainingAccess(
   )
   if (workspace && effectiveLocalRoot(root.path, [{ ...root, path: workspace }], platform))
     return t('The current workspace still allows reading and writing.')
-  if (scope === 'writable-grants' && parent?.access !== 'rw') return undefined
-  if (parent)
+  const mode = root.notebookAccess
+  const system = mode === 'system' || mode === 'unknown' || (!mode && restricted === false)
+  const standard = mode === 'standard' || (!mode && platform === 'win32')
+  const wslSystem = root.wslAccess === 'system' || root.wslAccess === 'unknown'
+  if (parent && (parent.access === 'rw' || (scope === 'all' && !system && !standard && !wslSystem)))
     return t('Access through {{name}}: {{mode}}.', {
       name: parent.name,
       mode: parent.access === 'rw' ? t('Read & write') : t('Read-only')
     })
-  if (platform === 'win32')
+  if (standard)
     return t('In standard mode, your system account may still allow reading and writing.')
-  if (restricted === false) return t('Your system account may still allow reading and writing.')
+  if (system) return t('Your system account may still allow reading and writing.')
+  if (wslSystem) return t('WSL2 commands may still read and write files using your system account.')
   return undefined
 }
 
@@ -62,7 +66,24 @@ export function useFolderAccessActions(): {
       return next
     })
   }
-  const remaining = useRemainingAccess(result?.root)
+  const current = useGrantedFoldersStore(
+    (state) =>
+      result &&
+      state.roots.find(
+        (root) =>
+          root.id === result.root.id ||
+          sameLocalDirectory(root.path, result.root.path, window.api?.platform ?? '')
+      )
+  )
+  // Discard the receipt permanently on mismatch, including a same-path replacement.
+  if (
+    result &&
+    (result.action === 'remove'
+      ? current
+      : current?.id !== result.root.id || current.access !== result.action)
+  )
+    setResult(undefined)
+  const remaining = useRemainingAccess(current ?? result?.root)
   const submit = async ({ root, action }: Change): Promise<void> => {
     if (pending[root.id] || action === root.access) return
     setResult(undefined)
@@ -138,7 +159,7 @@ export function useFolderAccessActions(): {
           mode: result.action === 'ro' ? t('Read-only') : t('Read & write')
         })
       )}
-      {result.action !== 'rw' && remaining && <div>{remaining}</div>}
+      {result.action === 'remove' && remaining && <div>{remaining}</div>}
     </div>
   )
   const feedback =

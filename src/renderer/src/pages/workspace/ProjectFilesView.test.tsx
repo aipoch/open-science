@@ -4798,6 +4798,23 @@ describe('ProjectFilesView — granted local folders', () => {
     expect(document.body.textContent).toContain('Shared across all sessions')
   })
 
+  it('explains actual write access in the read-only help without changing the grant', async () => {
+    vi.mocked(window.api.localFs.listGrantedRoots).mockResolvedValue([
+      { ...grantedRoot, notebookAccess: 'standard', wslAccess: 'startup' }
+    ])
+    await renderFilesView()
+    await openFilterMenu()
+    await hoverElement(document.body.querySelector('[data-testid="granted-root-root-1"]'))
+    const selector = '[aria-label="Help for Read-only"]'
+    await vi.waitFor(() => expect(document.body.querySelector(selector)).not.toBeNull())
+    await clickElement(document.body.querySelector(selector))
+    const help = document.body.querySelector('[role="tooltip"]')?.textContent
+    expect(help).toContain('system account may still allow reading and writing.')
+    expect(help).toContain('Running WSL2 commands may still create, modify or delete files')
+    expect(help).not.toContain('New Notebooks can only read')
+    expect(setGrantedRootAccess).not.toHaveBeenCalled()
+  })
+
   it('shows help and keeps the menu open without resubmitting the current permission', async () => {
     await renderFilesView()
     await openFilterMenu()
