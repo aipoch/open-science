@@ -1,6 +1,6 @@
 import { execFileSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
-import { mkdir, mkdtemp, readFile, readdir, rename, rm } from 'node:fs/promises'
+import { mkdir, mkdtemp, readFile, readdir, rename, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { Client } from '@modelcontextprotocol/sdk/client/index.js'
@@ -10,6 +10,8 @@ import { NotebookNetworkSandbox } from '@aipoch/notebook-network-sandbox'
 import { expect, it, vi } from 'vitest'
 import { configureTestRuntimeMetadata } from '../../../test/runtime-metadata'
 import { DEFAULT_NOTEBOOK_NETWORK_SETTINGS } from '../../shared/notebook-network'
+import * as processTree from '../process-tree'
+import { windowsProcessStartTicks } from '../windows-process-query'
 import {
   KernelProcessLifecycleOwner,
   type KernelProcessRecoveryController
@@ -157,7 +159,7 @@ it.skipIf(process.platform === 'win32').each(['execute', 'shutdown'] as const)(
 it
   .runIf(process.platform === 'win32' && process.env.RUN_WINDOWS_NOTEBOOK_STDIO_MCP === '1')
   .each(['standard', 'protected'] as const)(
-  'executes independent kernels over Windows %s stdio MCP while the Shell proof is unavailable',
+  'executes independent kernels over Windows %s stdio MCP while a timed-out Shell is alive',
   async (mode) => {
     const python = execFileSync(
       process.env.OPEN_SCIENCE_TEST_PYTHON ?? 'python',
@@ -229,6 +231,8 @@ it
     const clients: Client[] = []
     const launches: string[] = []
     let revealProof = false
+    let stopOriginal: (() => Promise<boolean>) | undefined
+    const terminate = vi.spyOn(processTree, 'terminateProcessTree')
     const wrap = NotebookNetworkSandbox.prototype.wrap
     const nativeShell = vi
       .spyOn(NotebookNetworkSandbox.prototype, 'wrap')
@@ -236,12 +240,20 @@ it
         const wrapped = await wrap.call(this, request)
         if (!request.windowsShellControlPipe) return wrapped
         launches.push(wrapped.argv[1])
+        if (launches.length > 1) return wrapped
+        stopOriginal = wrapped.requestProcessTreeTermination
+        expect(stopOriginal).toBeTypeOf('function')
         const originalProof = wrapped.confirmProcessTreeTermination
         const originalState = wrapped.confirmProcessState
         expect(originalProof).toBeTypeOf('function')
         expect(originalState).toBeTypeOf('function')
         return {
           ...wrapped,
+          // Fail both stop attempts for this timeout only. Keep the original Job owner for teardown.
+          requestProcessTreeTermination: async () => {
+            terminate.mockResolvedValueOnce({ reaped: false })
+            return false
+          },
           // Withhold the result of the original native Job's proof until explicitly released.
           confirmProcessTreeTermination: () =>
             revealProof ? originalProof!() : Promise.resolve(false),
@@ -344,14 +356,25 @@ it
         'shell.txt'
       )
       const stalled = await call(a, 'bash_execute', {
-        command:
-          "[IO.File]::AppendAllText((Join-Path $env:OPEN_SCIENCE_HANDOFF_DIR 'shell.txt'), 'once'); Write-Output 'shell-started'; Start-Sleep -Seconds 25",
+        command: `$dir = $env:OPEN_SCIENCE_HANDOFF_DIR
+[IO.File]::AppendAllText((Join-Path $dir 'shell.txt'), "$PID;")
+Write-Output 'shell-started'
+for ($i = 0; $i -lt 900; $i++) {
+  if (Test-Path -LiteralPath (Join-Path $dir 'ping')) { break }
+  Start-Sleep -Milliseconds 100
+}
+[IO.File]::WriteAllText((Join-Path $dir 'pong'), [string]$PID)
+Start-Sleep -Seconds 25`,
         timeoutMs: 5_000
       })
       expect(stalled).toMatchObject({ errorCode: 'shell-cleanup-incomplete' })
       expect(stalled.stdout).toContain('shell-started')
       expect(launches).toEqual([mode === 'standard' ? 'supervise' : 'launch'])
-      expect(await readFile(marker, 'utf8')).toBe('once')
+      const once = await readFile(marker, 'utf8')
+      expect(once).toMatch(/^\d+;$/)
+      const pid = Number(once.slice(0, -1))
+      const birth = windowsProcessStartTicks(pid)
+      expect(birth).toBeDefined()
       const shellReceipts = (await readdir(commandRoot)).filter(
         (name) => name.endsWith('.receipt') && !existingCommands.includes(name)
       )
@@ -381,11 +404,18 @@ it
         status: 'completed',
         stdout: '73\n'
       })
+      expect(await runRepl(b, 'globalThis.kept = 91; console.log(kept)')).toMatchObject({
+        status: 'completed',
+        stdout: '91\n'
+      })
       expect(await call(a, 'notebook_restart', { kernel: 'repl' })).toMatchObject({
         status: 'restarted',
         kernel: 'repl'
       })
-      const restartedRepl = await runRepl(a, 'console.log(typeof retained, "fresh-repl")')
+      const restartedRepl = await runRepl(
+        a,
+        'globalThis.fresh = "fresh-repl"; console.log(typeof retained, fresh)'
+      )
       expect.soft(restartedRepl, JSON.stringify(restartedRepl)).toMatchObject({
         status: 'completed',
         stdout: 'undefined fresh-repl\n'
@@ -410,6 +440,27 @@ it
           stdout: 'FALSE'
         })
       }
+      // Authenticate locally without contacting an external destination.
+      const probe = `import os, socket, urllib.parse
+p = urllib.parse.urlsplit(os.environ["HTTPS_PROXY"])
+with socket.create_connection((p.hostname, p.port), timeout=3) as s:
+    s.sendall(bytes([5, 1, 2]))
+    assert s.recv(2) == bytes([5, 2])
+    u, pw = [urllib.parse.unquote(v).encode() for v in (p.username, p.password)]
+    s.sendall(bytes([1, len(u)]) + u + bytes([len(pw)]) + pw)
+    assert s.recv(2) == bytes([1, 0])
+print(fresh)`
+      expect(await runPython(b, probe)).toMatchObject({
+        status: 'completed',
+        stdout: 'restarted-python\n'
+      })
+      // Demand a new response after every kernel has run, excluding stale PID files and PID reuse.
+      await writeFile(join(dirname(marker), 'ping'), '')
+      await expect.poll(() => readFile(join(dirname(marker), 'pong'), 'utf8')).toBe(String(pid))
+      expect(windowsProcessStartTicks(pid)).toBe(birth)
+      expect(await stopOriginal!()).toBe(true)
+      stopOriginal = undefined
+      await expect.poll(() => windowsProcessStartTicks(pid)).not.toBe(birth)
       const blocked = await call(b, 'bash_execute', { command: "Write-Output 'new-shell'" })
       expect(blocked).toMatchObject({
         errorCode: 'shell-cleanup-incomplete',
@@ -421,9 +472,17 @@ it
         exitCode: 0,
         stdout: expect.stringContaining('new-shell')
       })
-      expect(await readFile(marker, 'utf8')).toBe('once')
+      expect(await readFile(marker, 'utf8')).toBe(once)
+      expect(await runRepl(a, 'console.log(fresh)')).toMatchObject({
+        status: 'completed',
+        stdout: 'fresh-repl\n'
+      })
       expect(await readdir(commandRoot)).not.toContain(shellReceipts[0])
-      expect(await runPython(b, 'print(fresh)')).toMatchObject({
+      expect(await runRepl(b, 'console.log(kept)')).toMatchObject({
+        status: 'completed',
+        stdout: '91\n'
+      })
+      expect(await runPython(b, probe)).toMatchObject({
         status: 'completed',
         stdout: 'restarted-python\n'
       })
@@ -439,13 +498,16 @@ it
       })
     } finally {
       revealProof = true
+      terminate.mockRestore()
       let cleanupVerified = false
       try {
+        await stopOriginal?.()
         await Promise.all(clients.map((client) => client.close()))
         await rpc.close()
         await expect(service.shutdownAll()).resolves.toMatchObject({ reaped: true })
         if (shouldRemoveProtection) {
           expect(await owner.removeWindows()).toEqual({ cancelled: false })
+          expect(await owner.windowsProtectionConfigured()).toBe(false)
         }
         cleanupVerified = protectionSetupComplete
       } finally {

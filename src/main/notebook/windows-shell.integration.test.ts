@@ -914,6 +914,107 @@ $raw = & cmd.exe /d /c 'echo sample& echo advisory 1>&2& exit /b 7' 2>$null
       }
     }, 60_000)
 
+    it('cleans up successive PowerShell launches under a directory junction', async () => {
+      const root = await mkdtemp(join(tmpdir(), 'shell-junction-'))
+      const target = join(root, 'target')
+      await mkdir(target)
+      await fsPromises.symlink(target, join(root, 'commands'), 'junction')
+      vi.stubEnv('OPEN_SCIENCE_E2E_STORAGE_ROOT', root)
+      const owner = nativeWindowsTestOwner(root)
+      const shell = new NotebookShellProcessAdapter('win32', owner)
+      try {
+        for (const value of ['first', 'second']) {
+          const result = await shell.execute({
+            ...shellRequest(root),
+            runtimeRoot: join(root, 'runtime'),
+            command: `Write-Output '${value}'; exit 0`
+          })
+          expect.soft(result).toMatchObject({ exitCode: 0, stdout: expect.stringContaining(value) })
+          expect.soft(result.errorCode).toBeUndefined()
+          expect.soft(await readdir(target)).toEqual([])
+        }
+      } finally {
+        try {
+          await shell.shutdown()
+          await owner.dispose()
+        } finally {
+          vi.unstubAllEnvs()
+          await rm(root, { recursive: true, force: true, maxRetries: 5 })
+        }
+      }
+    }, 45_000)
+
+    it('retains Shell ownership across a retargeted directory junction without blocking Python', async () => {
+      const root = await mkdtemp(join(tmpdir(), 'shell-retarget-'))
+      const commands = join(root, 'commands')
+      const original = join(root, 'original')
+      const replacement = join(root, 'replacement')
+      await mkdir(original)
+      await mkdir(replacement)
+      await fsPromises.symlink(original, commands, 'junction')
+      vi.stubEnv('OPEN_SCIENCE_E2E_STORAGE_ROOT', root)
+      const owner = nativeWindowsTestOwner(root)
+      const executor = new NotebookKernelExecutor({ processSandbox: owner })
+      try {
+        const shell = await owner.wrap({
+          executable: 'powershell.exe',
+          args: [],
+          commandText: 'fixture',
+          runtime: 'bash',
+          sessionId: 'session',
+          projectId: 'project',
+          cwd: root,
+          env: {},
+          filesystem: {
+            readOnlyRoots: [],
+            readWriteRoots: [root],
+            deniedReadRoots: [],
+            deniedWriteRoots: []
+          }
+        })
+        // Move the same directory and receipt so only the parent identity changes.
+        const entries = await readdir(original)
+        expect(entries).toHaveLength(2)
+        for (const name of entries) await rename(join(original, name), join(replacement, name))
+        await fsPromises.unlink(commands)
+        await fsPromises.symlink(replacement, commands, 'junction')
+        const outcome = { processesTerminated: true, processState: 'never-started' } as const
+        try {
+          expect(await shell.cleanup('spawn-failed', outcome)).toMatchObject({
+            temporaryResourcesRemoved: false
+          })
+          expect(await readdir(replacement)).toEqual(entries)
+          await expect(
+            executor.execute({
+              cwd: root,
+              notebookSessionRoot: root,
+              dataRoot: root,
+              runtimeRoot: join(root, 'runtime'),
+              sessionId: 'other-session',
+              projectId: 'other-project',
+              language: 'python',
+              resolvedInterpreter: { command: realWindowsPython() },
+              code: 'print(42)',
+              timeoutMs: 10_000
+            })
+          ).resolves.toMatchObject({ status: 'completed', stdout: '42\n' })
+        } finally {
+          await executor.shutdown()
+          await fsPromises.unlink(commands)
+          await fsPromises.symlink(original, commands, 'junction')
+          for (const name of entries) await rename(join(replacement, name), join(original, name))
+        }
+        expect(await shell.cleanup('spawn-failed', outcome)).toMatchObject({
+          temporaryResourcesRemoved: true
+        })
+        expect(await readdir(original)).toEqual([])
+      } finally {
+        vi.unstubAllEnvs()
+        await owner.dispose()
+        await rm(root, { recursive: true, force: true, maxRetries: 5 })
+      }
+    }, 45_000)
+
     it('runs independent kernels during native standard Shell cleanup', async () => {
       await kernelsDuringFirstShellCleanup(false)
     }, 65_000)

@@ -23,6 +23,7 @@ import {
   readdir,
   realpath,
   rm,
+  stat,
   writeFile
 } from 'node:fs/promises'
 import { homedir, tmpdir } from 'node:os'
@@ -2270,6 +2271,12 @@ class NotebookNetworkSandboxOwner implements NotebookProcessSandbox {
     return this.options.temporaryRoot ?? join(tmpdir(), 'open-science-notebook')
   }
 
+  private commandParentIdentityAt(path: string): Promise<Stats> {
+    // A Windows temp parent can be a junction. Pin its destination, while continuing
+    // to inspect the command directory and receipt themselves without following links.
+    return this.platform === 'win32' ? stat(path) : lstat(path)
+  }
+
   private async createCommandTemporaryRoot(
     target: NonNullable<NotebookSandboxInvocation['target']>,
     runtime: NotebookSandboxInvocation['runtime'],
@@ -2296,7 +2303,10 @@ class NotebookNetworkSandboxOwner implements NotebookProcessSandbox {
       // A delayed Shell cleanup must still own the directory and receipt it removes.
       // Record only this launch's identities, without scanning or waiting on other commands.
       await mkdir(ownerRoot, { recursive: true, mode: 0o700 })
-      return this.registerCommandTemporaryRoot(ownerRoot, await lstat(ownerRoot))
+      return this.registerCommandTemporaryRoot(
+        ownerRoot,
+        await this.commandParentIdentityAt(ownerRoot)
+      )
     }
     if (
       this.platform === 'win32' &&
@@ -2406,7 +2416,7 @@ class NotebookNetworkSandboxOwner implements NotebookProcessSandbox {
       }
     }
     const [parent, directory, marker] = await Promise.all([
-      lstat(this.commandTemporaryRoot()),
+      this.commandParentIdentityAt(this.commandTemporaryRoot()),
       statCommandFile(root),
       statCommandFile(receipt)
     ])
@@ -2489,7 +2499,9 @@ class NotebookNetworkSandboxOwner implements NotebookProcessSandbox {
       retained.blocked = true
       throw new Error('SHELL_CLEANUP_INCOMPLETE: Command temporary identity changed.')
     }
-    const parent = await lstat(this.commandTemporaryRoot()).catch(() => undefined)
+    const parent = await this.commandParentIdentityAt(this.commandTemporaryRoot()).catch(
+      () => undefined
+    )
     if (!parent?.isDirectory() || !sameFileIdentity(parent, retained.parent)) fail()
     for (const [path, identity, directory] of [
       [root, retained.root, true],
