@@ -781,19 +781,38 @@ const LiteratureLibraryPage = (): React.JSX.Element => {
     requestMetadataExit(metadataDirtyRef.current, () => changeDetailMode('view'))
   }
 
+  const previousTrashRows = useRef<ReadonlyMap<string, number> | null>(null)
+  useLayoutEffect(() => {
+    const previous = previousTrashRows.current
+    previousTrashRows.current = section === 'trash' ? rowNumbers : null
+    if (section !== 'trash' || !previous) return
+    const { selectedIds } = selectionStore.getSnapshot()
+    if (!selectedIds.size) return
+    const removed: string[] = []
+    for (const id of previous.keys()) {
+      if (selectedIds.has(id) && !rowNumbers.has(id)) removed.push(id)
+    }
+    selectionStore.removeItems(removed)
+  }, [rowNumbers, section, selectionStore])
+
+  useLayoutEffect(() => {
+    if (entriesTotalCount === 0 && selectionStore.getSnapshot().allMatchingSelected)
+      selectionStore.clear()
+  }, [entriesTotalCount, selectionStore])
+
   const appliedTagRevision = useRef(tagRevision)
   useEffect(() => {
     if (appliedTagRevision.current === tagRevision) return
     appliedTagRevision.current = tagRevision
     if (tagId !== 'all') {
-      clearSelection()
+      if (section !== 'trash' || selectionStore.getSnapshot().allMatchingSelected) clearSelection()
       // Keep surviving keyed editors mounted during an authoritative background refresh.
       void reloadEntries(true, true)
     } else {
       // Previously visited filtered scopes must not resurrect old assignment membership.
       void refreshItems([])
     }
-  }, [clearSelection, refreshItems, reloadEntries, tagId, tagRevision])
+  }, [clearSelection, refreshItems, reloadEntries, section, selectionStore, tagId, tagRevision])
 
   const loadEntries = useCallback(
     (force = false, preservePage = false): Promise<boolean | undefined> => {
@@ -843,6 +862,7 @@ const LiteratureLibraryPage = (): React.JSX.Element => {
     setRestorePreview,
     dialogRestorePreview,
     permanentDeleteIds,
+    preservePermanentDeleteSelection,
     setPermanentDeleteIds,
     permanentDeleteFailed,
     permanentDeletionDiagnostic,
@@ -874,15 +894,17 @@ const LiteratureLibraryPage = (): React.JSX.Element => {
     onError: setError
   })
 
+  // Smart membership is computed. Adding its results must not unlink the source.
+  const moveSourceCollectionId = selectedCollection?.smart ? undefined : collectionId
   const {
     linkFailure,
     setLinkFailure,
-    runLinkBatch,
+    retryLinkBatch,
     moveSelectedItems,
     createCollectionForSelection,
     addSelectedItemsToProject
   } = useLiteratureMembership({
-    collectionId,
+    collectionId: moveSourceCollectionId,
     selectionStore,
     detailController,
     entriesKey,
@@ -1543,12 +1565,12 @@ const LiteratureLibraryPage = (): React.JSX.Element => {
     }
   })
 
-  const requestBatchLookup = async (mode: BatchLookupMode): Promise<void> => {
+  const requestBatchLookup = async (mode: BatchLookupMode, singleId?: string): Promise<void> => {
     if (isBatching) return
     setIsBatching(true)
     setError(undefined)
     try {
-      const itemIds = await resolveSelectedItemIds()
+      const itemIds = singleId ? [singleId] : await resolveSelectedItemIds()
       if (itemIds.length > LITERATURE_JOB_MAX_ITEMS) {
         setError(
           t('Select no more than {{limit}} references for this task.', {
@@ -1659,6 +1681,14 @@ const LiteratureLibraryPage = (): React.JSX.Element => {
     loadProjectCounts
   })
 
+  const openMerge = (): void => {
+    const { selectedIds } = selectionStore.getSnapshot()
+    setMergeSurvivorId(items.find((item) => selectedIds.has(item.id))?.id ?? '')
+    setMergeFieldSources({})
+    setMergeError(undefined)
+    setMergeOpen(true)
+  }
+
   const entriesPagination =
     entriesTotalCount > 0 ? (
       <LiteraturePagination
@@ -1671,7 +1701,7 @@ const LiteratureLibraryPage = (): React.JSX.Element => {
           defaultValue_one: '{{count}} reference'
         })}
         pageSizeLabel={t('References per page')}
-        disabled={selectionBlocked}
+        disabled={selectionBlocked || (section !== 'inbox' && isBatching)}
         loading={entriesLoading}
         onOffsetChange={(offset) => {
           clearSelection()
@@ -2352,6 +2382,7 @@ const LiteratureLibraryPage = (): React.JSX.Element => {
                                         startingReadingProjectId={startingReadingProjectId}
                                         requestReadSelection={requestReadSelection}
                                         setReadingStatus={setReadingStatus}
+                                        moveBetweenCollections={Boolean(moveSourceCollectionId)}
                                         batchCollections={batchCollections}
                                         activeProjects={activeProjects}
                                         projectsLoaded={projectsLoaded}
@@ -2363,10 +2394,7 @@ const LiteratureLibraryPage = (): React.JSX.Element => {
                                         previewRestoreSelection={previewRestoreSelection}
                                         exportSelectedItems={exportSelectedItems}
                                         requestBatchLookup={requestBatchLookup}
-                                        setMergeSurvivorId={setMergeSurvivorId}
-                                        setMergeFieldSources={setMergeFieldSources}
-                                        setMergeError={setMergeError}
-                                        setMergeOpen={setMergeOpen}
+                                        openMerge={openMerge}
                                         runLifecycleAction={runLifecycleAction}
                                         requestPermanentDeletion={requestPermanentDeletion}
                                         shareToTeam={
@@ -2454,14 +2482,7 @@ const LiteratureLibraryPage = (): React.JSX.Element => {
                           ? {
                               label: t('Retry'),
                               disabled: isBatching,
-                              onClick: () =>
-                                void runLinkBatch(
-                                  linkFailure.command,
-                                  linkFailure.itemIds,
-                                  linkFailure.completed,
-                                  linkFailure.skipped,
-                                  true
-                                )
+                              onClick: () => void retryLinkBatch(linkFailure)
                             }
                           : undefined
                       }
@@ -2480,7 +2501,11 @@ const LiteratureLibraryPage = (): React.JSX.Element => {
                         label: t('Retry'),
                         disabled: isBatching,
                         onClick: () =>
-                          void setItemsLifecycle(lifecycleFailure.itemIds, lifecycleFailure.state)
+                          void setItemsLifecycle(
+                            lifecycleFailure.itemIds,
+                            lifecycleFailure.state,
+                            lifecycleFailure.selection
+                          )
                       }}
                     />
                   </div>
@@ -2678,6 +2703,26 @@ const LiteratureLibraryPage = (): React.JSX.Element => {
                     )
                   ) : items.length > 0 || entriesPageTransitionLoading ? (
                     <LiteratureResultsTable
+                      menu={{
+                        scope: entriesKey,
+                        total: entriesTotalCount,
+                        style: citationStyleRef,
+                        locale: citationLocale,
+                        resolveSelectedItemIds,
+                        moveBetweenCollections: Boolean(moveSourceCollectionId),
+                        collections: batchCollections,
+                        projects: projectsLoaded ? activeProjects : [],
+                        moveSelectedItems,
+                        addSelectedItemsToProject,
+                        requestReadSelection,
+                        readingPending: Boolean(startingReadingProjectId || batchReading),
+                        requestBatchLookup,
+                        exportSelectedItems,
+                        openMerge,
+                        previewRestoreSelection,
+                        runLifecycleAction,
+                        setError
+                      }}
                       tableScrollRef={tableScrollRef}
                       tableMinWidth={tableMinWidth}
                       selectedCollection={selectedCollection}
@@ -3129,7 +3174,7 @@ const LiteratureLibraryPage = (): React.JSX.Element => {
                         label: t('Refresh'),
                         onClick: () => {
                           setPermanentDeleteIds([])
-                          clearSelection()
+                          if (!preservePermanentDeleteSelection) clearSelection()
                           void loadEntries(true)
                         }
                       }}

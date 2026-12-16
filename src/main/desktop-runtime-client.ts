@@ -31,11 +31,14 @@ import {
   isRuntimePayloadDescriptor,
   type RuntimePayloadOptions
 } from '../shared/runtime-payload-transfer'
+import { PACKAGE_INTRODUCTION_HTML_MAX_BYTES } from '../shared/package-attachment'
 import { desktopDatabaseStartupSchema, desktopStartupEventSchema } from './desktop-startup-contract'
 import type { DatabaseStartupState } from '../shared/database-startup'
 import type { DesktopLifecycleRequest } from './desktop-runtime-lifecycle'
 import type { UploadTransferProgress } from '../shared/uploads'
 import {
+  DESKTOP_HTML_DRAFT_UTF8_CAPABILITY,
+  desktopHtmlDraftArgs,
   desktopNativeRequestSchema,
   desktopNotificationViewSchema,
   desktopDocumentEventSchema,
@@ -62,6 +65,14 @@ import {
 import { connectToDesktopEndpoint, type DesktopEndpoint } from './desktop-connection'
 import { parseRpcJson, stringifyRpcJson } from './rpc-json'
 import { createLogger } from '@aipoch/diagnostics/node'
+
+function encodeHtmlDraft(value: unknown): unknown {
+  // Escaped JSON for larger strings can exceed the 16 MiB frame budget.
+  if (typeof value !== 'string' || value.length <= 2 * 1024 * 1024) return value
+  if (!value.isWellFormed() || Buffer.byteLength(value) > PACKAGE_INTRODUCTION_HTML_MAX_BYTES)
+    throw new ApplicationCommandError('invalid-command-arguments', 'Invalid HTML introduction.')
+  return new TextEncoder().encode(value)
+}
 
 const logger = createLogger('desktop-runtime-client')
 // Includes cancelled handlers from retired attachments until their real resources settle.
@@ -199,6 +210,7 @@ export async function connectDesktopRuntime(options: {
   let activeTransfers = 0
   const dynamicDownloads = new Map<string, string | undefined>()
   let supportsPayload = false
+  let supportsHtmlDraftUtf8 = false
   let supportsResourceActivity = false
   let supportsHostCancel = false
   let lastResourceActivity: { foreground: boolean; suspended: boolean } | undefined
@@ -570,6 +582,8 @@ export async function connectDesktopRuntime(options: {
         startupState = bootstrap.startup ?? { phase: 'ready' }
         runtimePid = bootstrap.pid
         supportsPayload = bootstrap.rpcCapabilities?.includes(RUNTIME_PAYLOAD_CAPABILITY) ?? false
+        supportsHtmlDraftUtf8 =
+          bootstrap.rpcCapabilities?.includes(DESKTOP_HTML_DRAFT_UTF8_CAPABILITY) ?? false
         supportsResourceActivity =
           bootstrap.rpcCapabilities?.includes('resource-activity-v1') ?? false
         // Older runtimes reject unknown frames by closing the connection.
@@ -1083,6 +1097,7 @@ export async function connectDesktopRuntime(options: {
     invoke: async (clientId, channel, args) => {
       if (!channels.includes(channel))
         throw new Error(`Desktop runtime command is unavailable: ${channel}`)
+      if (supportsHtmlDraftUtf8) args = desktopHtmlDraftArgs(channel, args, encodeHtmlDraft)
       const invoke: Parameters<typeof createRuntimePayloadClient>[0]['invoke'] = (
         channel,
         args,

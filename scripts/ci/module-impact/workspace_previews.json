@@ -54,6 +54,7 @@
     "src/renderer/src/pages/workspace/previews/renderers/NotebookFilePreview.tsx",
     "src/renderer/src/pages/workspace/previews/renderers/OfficePreview.test.tsx",
     "src/renderer/src/pages/workspace/previews/renderers/OfficePreview.tsx",
+    "src/renderer/src/pages/workspace/previews/renderers/PackageIntroductionHtmlPreview.test.tsx",
     "src/renderer/src/pages/workspace/previews/renderers/PackageNotePreview.test.tsx",
     "src/renderer/src/pages/workspace/previews/renderers/PdbPreview.tsx",
     "src/renderer/src/pages/workspace/previews/renderers/PdfFiguresView.render.test.tsx",
@@ -320,7 +321,14 @@
     "src/renderer/src/pages/workspace/previews/renderers/pdf-formula-prefix.test.ts",
     "src/renderer/src/pages/workspace/previews/renderers/pdf-formula-prefix.ts",
     "src/renderer/src/pages/workspace/previews/renderers/pdf-printed-url-hit.test.ts",
-    "src/renderer/src/pages/workspace/previews/renderers/pdf-printed-url-hit.ts"
+    "src/renderer/src/pages/workspace/previews/renderers/pdf-printed-url-hit.ts",
+    "src/renderer/src/pages/workspace/previews/renderers/PackageIntroductionHtmlPreview.tsx",
+    "src/renderer/src/pages/workspace/previews/PackageNoteMarkdown.tsx",
+    "src/renderer/src/pages/workspace/previews/HtmlPreviewFrame.tsx",
+    "src/renderer/src/pages/workspace/previews/PackageIntroductionDownloadNotice.tsx",
+    "src/renderer/src/pages/workspace/previews/PackageIntroductionFrame.tsx",
+    "src/renderer/src/lib/package-attachments/package-introduction-document.ts",
+    "src/renderer/src/lib/package-attachments/package-introduction-document.test.ts"
   ],
   "interfacePaths": [
     "src/renderer/src/pages/workspace/previews/PreviewFallback.tsx",
@@ -354,7 +362,11 @@
     "src/renderer/src/pages/workspace/previews/usePreviewResourceGeneration.ts",
     "src/renderer/src/pages/workspace/previews/useUnavailablePreviewProbe.ts",
     "src/renderer/src/pages/workspace/previews/library-reference-actions.ts",
-    "src/renderer/src/pages/workspace/image-edit/image-composer-bridge.tsx"
+    "src/renderer/src/pages/workspace/image-edit/image-composer-bridge.tsx",
+    "src/renderer/src/pages/workspace/previews/PackageNoteMarkdown.tsx",
+    "src/renderer/src/pages/workspace/previews/HtmlPreviewFrame.tsx",
+    "src/renderer/src/pages/workspace/previews/PackageIntroductionDownloadNotice.tsx",
+    "src/renderer/src/pages/workspace/previews/PackageIntroductionFrame.tsx"
   ],
   "consumerModules": [],
   "testFiles": {
@@ -380,6 +392,7 @@
       "src/renderer/src/pages/workspace/previews/renderers/JsonPreview.test.tsx",
       "src/renderer/src/pages/workspace/previews/renderers/MoleculePreview.test.tsx",
       "src/renderer/src/pages/workspace/previews/renderers/OfficePreview.test.tsx",
+      "src/renderer/src/pages/workspace/previews/renderers/PackageIntroductionHtmlPreview.test.tsx",
       "src/renderer/src/pages/workspace/previews/renderers/PackageNotePreview.test.tsx",
       "src/renderer/src/pages/workspace/previews/renderers/PdfFiguresView.render.test.tsx",
       "src/renderer/src/pages/workspace/previews/renderers/PdfNotebookView.test.tsx",
@@ -463,7 +476,8 @@
       "src/renderer/src/pages/workspace/previews/use-pptx-edit-session.test.ts",
       "src/renderer/src/pages/workspace/image-edit/ImageEditor.test.tsx",
       "src/renderer/src/pages/workspace/previews/renderers/pdf-formula-prefix.test.ts",
-      "src/renderer/src/pages/workspace/previews/renderers/pdf-printed-url-hit.test.ts"
+      "src/renderer/src/pages/workspace/previews/renderers/pdf-printed-url-hit.test.ts",
+      "src/renderer/src/lib/package-attachments/package-introduction-document.test.ts"
     ],
     "contract": [
       "src/main/host-layer-dependencies.architecture.test.ts",

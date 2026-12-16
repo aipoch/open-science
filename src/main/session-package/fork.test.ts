@@ -672,7 +672,12 @@ it.each(['local', 'imported'] as const)(
     expect((await bookmarks.list(grandchildId)).items[0].target.source).toMatchObject({
       sessionId: grandchildId.sessionId
     })
-    await bookmarks.updateNote({ ...sourceId, id: 'private-bookmark', note: 'Changed source note' })
+    await bookmarks.updateNote({
+      ...sourceId,
+      id: 'private-bookmark',
+      expectedNote: 'Private research note',
+      note: 'Changed source note'
+    })
     expect((await bookmarks.list(childId)).items[0].note).toBe('Private research note')
     const path = join(fixture.storageRoot, 'private-export.science')
     await service.exportTo(childId, path)

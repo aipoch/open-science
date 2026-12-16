@@ -184,6 +184,7 @@ describe('durable delegated work', () => {
         for (const value of [[], ['Strict', 'Strict'], ['unknown']]) {
           await expect(
             work.updateQuestionDraft(caller.session, {
+              expectedDraft: { draftAnswers: [], draftQuestionIndex: 0 },
               requestId: 'question-request',
               draftAnswers: [{ questionIndex: 0, value }],
               questionIndex: 0
@@ -198,6 +199,7 @@ describe('durable delegated work', () => {
         }
       }
       await work.updateQuestionDraft(caller.session, {
+        expectedDraft: { draftAnswers: [], draftQuestionIndex: 0 },
         requestId: 'question-request',
         draftAnswers: [{ questionIndex: 0, value: answer }],
         questionIndex: 0

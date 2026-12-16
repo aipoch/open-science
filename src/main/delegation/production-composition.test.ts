@@ -2491,6 +2491,25 @@ describe('production delegated-work composition', () => {
         .toBe('pending')
       const question = harness.durable().runtimeContext!.delegatedWork!.questionRequests![0]
 
+      const draft = {
+        projectId: harness.session.projectId,
+        sessionId: harness.session.id,
+        requestId: question.requestId,
+        action: 'draft' as const,
+        answers: [{ questionIndex: 0, value: 'Focused' }],
+        questionIndex: 0
+      }
+      await expect(harness.composition.root.respondQuestion?.(draft)).rejects.toThrow(
+        'Missing delegated question draft baseline.'
+      )
+      await harness.composition.root.respondQuestion?.({
+        ...draft,
+        expectedDraft: { draftAnswers: [], draftQuestionIndex: 0 }
+      })
+      expect(
+        harness.durable().runtimeContext?.delegatedWork?.questionRequests?.[0]?.draftAnswers
+      ).toEqual(draft.answers)
+
       await harness.composition.root.respondQuestion?.({
         projectId: harness.session.projectId,
         sessionId: harness.session.id,

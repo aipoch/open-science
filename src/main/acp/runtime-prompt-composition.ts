@@ -771,9 +771,10 @@ const composeAcpRuntimePromptOwners = (
         const connection = base.connectionResources.connection
         const provider = activeSession(appSessionId)
         if (!connection || provider?.sessionId !== providerSessionId) return () => undefined
-        const releaseDesktop = options.mcpHttpHost?.desktopTools?.bind(
+        const gateway = options.mcpHttpHost?.openCodeReadGateway
+        const releaseDesktop = gateway?.bind(
           providerSessionId,
-          base.sessionCapabilities.mcpServersFor(appSessionId),
+          gateway.readsOnly ? [] : base.sessionCapabilities.mcpServersFor(appSessionId),
           signal
         )
         const promptMessageId = request.provenanceContext?.promptMessageId

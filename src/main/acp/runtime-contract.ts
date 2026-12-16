@@ -106,6 +106,8 @@ export type AcpRuntimeOptions = {
   }>
   permissionGrantStore?: ConversationPermissionGrantStore
   permissionGrantRegistry?: PermissionGrantRegistry
+  permissionProfileCeiling?: () =>
+    import('../../shared/permission-profiles').PermissionProfileId | undefined
   permissionGrantContext?: Readonly<{ projectId: string; sessionId: string }>
   // Set on a runtime that hosts several delegated Attempts. Each Session registers its notebook
   // route, artifact handoff, permission scope and listeners here instead of on the runtime.

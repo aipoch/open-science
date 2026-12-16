@@ -71,6 +71,8 @@ export const APPLICATION_COMMAND_ERROR_CODES = [
   'settings-storage-unavailable',
   'settings-invalid',
   'settings-credential-unavailable',
+  'edit-conflict',
+  'bookmark-not-found',
   'session-details-conflict',
   'session-size-limit',
   'session-package-busy',

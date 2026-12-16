@@ -1,12 +1,7 @@
 import type { ChildProcessWithoutNullStreams } from 'node:child_process'
-import type { SessionModeState } from '@agentclientprotocol/sdk'
 
 import { spawnClaudeAgentAcp } from '../acp/agent-process'
-import {
-  resolvePermissionProfileApplication,
-  type PermissionProfileApplication
-} from '../acp/permission-profile-controller'
-import type { PermissionProfileId } from '../../shared/permission-profiles'
+import { DEFAULT_MODE_ID, resolveBrokerDefaultProfile } from '../acp/permission-profile-controller'
 import { buildProviderEnv, type ResolvedProvider } from '../settings/provider-env'
 import type {
   AgentFramework,
@@ -61,6 +56,23 @@ const recordValue = (value: unknown): Record<string, unknown> =>
 const stringArrayValue = (value: unknown): string[] =>
   Array.isArray(value) ? value.filter((entry): entry is string => typeof entry === 'string') : []
 
+// Claude applies native grants before asking ACP. Keep the private profile intact and
+// pass its restrictions, without its grants, to the SDK.
+export const claudeSessionSettings = (
+  value: unknown,
+  requireWebFetchApproval = false
+): Record<string, unknown> => {
+  const settings = recordValue(value)
+  const permissions = recordValue(settings.permissions)
+  if (!requireWebFetchApproval && !Object.hasOwn(permissions, 'allow')) return settings
+  const restrictions = { ...permissions }
+  delete restrictions.allow
+  if (requireWebFetchApproval) {
+    restrictions.ask = [...new Set([...stringArrayValue(permissions.ask), 'WebFetch'])]
+  }
+  return { ...settings, permissions: restrictions }
+}
+
 // Claude Code adapter. A faithful extraction of behavior currently inline in AcpRuntime /
 // agent-process / provider-env — moving the runtime onto AgentFramework must not change it.
 export const claudeCodeFramework: AgentFramework = {
@@ -102,8 +114,7 @@ export const claudeCodeFramework: AgentFramework = {
   },
 
   buildSessionSetup(ctx: SessionSetupContext): SessionSetup {
-    // settingSources:['user'] excludes workspace settings that could override the active provider.
-    // Shared mode excludes personal sources and supplies app-owned settings through sessionOptions.
+    // The desktop resolver supplies the app-owned snapshot for all login modes.
     const sessionOptions = { ...(ctx.sessionOptions ?? {}) }
     const skillRuntime = recordValue(sessionOptions[OPEN_SCIENCE_SKILL_RUNTIME_SESSION_OPTION])
     delete sessionOptions[OPEN_SCIENCE_SKILL_RUNTIME_SESSION_OPTION]
@@ -157,7 +168,7 @@ export const claudeCodeFramework: AgentFramework = {
         'Claude Code session settings must be resolved before building ACP session metadata.'
       )
     }
-    const settingsValues = recordValue(configuredSettings)
+    const settingsValues = claudeSessionSettings(configuredSettings)
     // Claude applies settings.env after the subprocess env, so enforce the same session-only flag
     // in the programmatic settings tier while preserving app-owned settings and their environment.
     const settings = Object.freeze({
@@ -182,6 +193,7 @@ export const claudeCodeFramework: AgentFramework = {
           tools: CLAUDE_CODE_BUILTIN_TOOLS,
           settingSources: ['user'],
           ...sessionOptions,
+          permissionMode: DEFAULT_MODE_ID,
           ...(mcpServers !== undefined ? { mcpServers } : {}),
           ...(toolAliases !== undefined ? { toolAliases } : {}),
           ...(hooks !== undefined ? { hooks } : {}),
@@ -224,12 +236,7 @@ export const claudeCodeFramework: AgentFramework = {
     }
   },
 
-  mapPermissionProfile(
-    profile: PermissionProfileId,
-    modes: SessionModeState | null | undefined
-  ): PermissionProfileApplication {
-    return resolvePermissionProfileApplication(profile, modes)
-  }
+  mapPermissionProfile: resolveBrokerDefaultProfile
 }
 
 export { CLAUDE_CODE_NATIVE_DELEGATION_TOOLS }

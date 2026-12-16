@@ -12,7 +12,11 @@ import type { AcpPermissionContext } from './permission-context'
 import type { AcpPromptContentOwner } from './prompt-content-owner'
 import type { AcpSessionCapabilityOwner } from './session-capability-owner'
 import type { AcpSessionInteractionOwner } from './session-interaction-owner'
-import type { AcpSessionRegistry, AcpSessionRegistryEntry } from './session-registry'
+import type {
+  AcpSessionAttachment,
+  AcpSessionRegistry,
+  AcpSessionRegistryEntry
+} from './session-registry'
 import type { AcpSessionUpdateProjector } from './session-update-projector'
 
 type SessionDeletedEvent = AcpRuntimeEventInput
@@ -20,6 +24,15 @@ type OperationLease = <Result>(work: () => Promise<Result>) => Promise<Result>
 
 const log = createLogger('acp-session-deletion')
 const DEFAULT_PROVIDER_DELETE_TIMEOUT_MS = 5_000
+const CODEX_ARCHIVE_RETRY_MS = 250
+
+const isMissingCodexArchive = (error: unknown, providerSessionId: string): boolean =>
+  error instanceof acp.RequestError &&
+  error.code === -32603 &&
+  typeof error.data === 'object' &&
+  error.data !== null &&
+  'details' in error.data &&
+  error.data.details === `failed to archive session: thread ${providerSessionId} not found`
 
 type DeletionStage = (stage: string) => void
 
@@ -87,7 +100,7 @@ class AcpSessionDeletionWorkflow {
             await this.requestProviderDeletion(
               connection,
               acp.methods.agent.session.close,
-              providerSessionId
+              attachment
             )
           } else {
             await connection?.agent.notify(acp.methods.agent.session.cancel, {
@@ -174,7 +187,7 @@ class AcpSessionDeletionWorkflow {
     }
     if (attachment) {
       reportStage('provider-request-started')
-      await this.deleteProviderSession(attachment.session.sessionId)
+      await this.deleteProviderSession(attachment)
       reportStage('provider-request-completed')
     }
 
@@ -222,24 +235,16 @@ class AcpSessionDeletionWorkflow {
     return this.deps.getSnapshot()
   }
 
-  private async deleteProviderSession(providerSessionId: string): Promise<void> {
+  private async deleteProviderSession(attachment: AcpSessionAttachment): Promise<void> {
     const connection = this.deps.currentConnection()
     const generation = this.deps.currentGeneration()
     if (connection && this.deps.supportsSessionDelete()) {
-      await this.requestProviderDeletion(
-        connection,
-        acp.methods.agent.session.delete,
-        providerSessionId
-      )
+      await this.requestProviderDeletion(connection, acp.methods.agent.session.delete, attachment)
     } else if (connection && this.deps.supportsSessionClose()) {
-      await this.requestProviderDeletion(
-        connection,
-        acp.methods.agent.session.close,
-        providerSessionId
-      )
+      await this.requestProviderDeletion(connection, acp.methods.agent.session.close, attachment)
     } else {
       await connection?.agent.notify(acp.methods.agent.session.cancel, {
-        sessionId: providerSessionId
+        sessionId: attachment.providerSessionId
       })
     }
     if (
@@ -253,9 +258,17 @@ class AcpSessionDeletionWorkflow {
   private async requestProviderDeletion(
     connection: ClientConnection,
     method: typeof acp.methods.agent.session.delete | typeof acp.methods.agent.session.close,
-    providerSessionId: string
+    attachment: AcpSessionAttachment
   ): Promise<void> {
+    const { appSessionId, providerSessionId } = attachment
     const cancellation = new AbortController()
+    const generation = this.deps.currentGeneration()
+    const send = (): Promise<unknown> =>
+      connection.agent.request(
+        method,
+        { sessionId: providerSessionId },
+        { cancellationSignal: cancellation.signal }
+      )
     let timer: ReturnType<typeof setTimeout> | undefined
     const timeout = new Promise<never>((_resolve, reject) => {
       timer = setTimeout(() => {
@@ -266,11 +279,26 @@ class AcpSessionDeletionWorkflow {
     })
     try {
       await Promise.race([
-        connection.agent.request(
-          method,
-          { sessionId: providerSessionId },
-          { cancellationSignal: cancellation.signal }
-        ),
+        send().catch(async (error: unknown) => {
+          // Codex closes the thread before archiving it. Immediate unload can make that
+          // first archive miss a persisted thread. Keep both attempts under one deadline.
+          if (
+            method !== acp.methods.agent.session.delete ||
+            !isMissingCodexArchive(error, providerSessionId) ||
+            this.deps.registry.lookup(appSessionId)?.aggregate.snapshot().frameworkId !== 'codex' ||
+            cancellation.signal.aborted
+          )
+            throw error
+          await new Promise((resolve) => setTimeout(resolve, CODEX_ARCHIVE_RETRY_MS))
+          if (
+            cancellation.signal.aborted ||
+            this.deps.currentGeneration() !== generation ||
+            this.deps.currentConnection() !== connection ||
+            this.deps.registry.lookup(appSessionId)?.attachment !== attachment
+          )
+            throw error
+          return send()
+        }),
         timeout
       ])
     } finally {

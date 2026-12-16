@@ -17,6 +17,7 @@ import {
 import codexNativeModelInstructions from './codex-native-model-instructions.md?raw'
 import { terminateProcessTree } from '../process-tree'
 import { CODEX_VERSION } from '../settings/managed-codex'
+import { writeAgentConfigFiles } from '../settings/agent-config-files'
 import { CODEX_SUBSCRIPTION_PROVIDER_ID } from '../../shared/settings-runtime'
 
 const fakeChild = new EventEmitter() as ChildProcessWithoutNullStreams
@@ -222,6 +223,8 @@ describe('codexFramework', () => {
       expect(await readFile(join(runtimeHome, 'auth.json'), 'utf8')).toContain('secret')
       const configToml = await readFile(join(runtimeHome, 'config.toml'), 'utf8')
       expect(configToml).toContain('cli_auth_credentials_store = "file"')
+      expect(configToml).toContain('features.plugins = false')
+      expect(configToml).toContain('features.remote_plugin = false')
       expect(configToml).toContain('model_provider = "subscription-route"')
       expect(configToml).not.toContain('mcp_servers')
       expect(configToml).not.toContain('unsafe-tool')
@@ -316,7 +319,7 @@ describe('codexFramework', () => {
       expect(prepared.env.CODEX_HOME).toBe(runtimeHome)
       expect(existsSync(join(runtimeHome, 'auth.json'))).toBe(false)
       expect(await readFile(join(runtimeHome, 'config.toml'), 'utf8')).toBe(
-        'cli_auth_credentials_store = "ephemeral"\n'
+        'features.plugins = false\nfeatures.remote_plugin = false\ncli_auth_credentials_store = "ephemeral"\n'
       )
     } finally {
       await rm(root, { recursive: true, force: true })
@@ -432,6 +435,43 @@ describe('codexFramework', () => {
     expect(createCodexFramework({ platform }).commandShellDialect).toBe(shellDialect)
   })
 
+  it('publishes a complete startup config while concurrent providers prepare the same home', async () => {
+    const storageRoot = await mkdtemp(join(tmpdir(), 'codex-startup-'))
+    try {
+      const framework = createCodexFramework()
+      const files = Array.from(
+        { length: 8 },
+        (_, index) =>
+          framework.prepareModelConfig(
+            {
+              type: 'custom',
+              apiEndpoints: ['responses'],
+              baseUrl: 'https://gateway.example/v1/responses',
+              model: 'gpt-coding',
+              key: 'test-' + index
+            },
+            { storageRoot, executablePath: '/runtime/codex-acp', nativeVersion: CODEX_VERSION }
+          ).configFiles![0]
+      )
+      const { path, content } = files[0]
+      expect(content).toContain('features.plugins = false\nfeatures.remote_plugin = false\n')
+      expect(content).toContain('thread_unload_delay_secs = 0')
+      await mkdir(join(storageRoot, 'codex'), { recursive: true })
+      const previous = 'cli_auth_credentials_store = "ephemeral"\n'
+      await writeFile(path, previous)
+      await Promise.all(
+        files.map(async (file) => {
+          expect(file).toEqual(files[0])
+          expect([previous, content]).toContain(await readFile(path, 'utf8'))
+          await writeAgentConfigFiles([file])
+          expect(await readFile(path, 'utf8')).toBe(content)
+        })
+      )
+    } finally {
+      await rm(storageRoot, { recursive: true, force: true })
+    }
+  })
+
   it('configures an isolated Responses provider without serializing its key', () => {
     const framework = createCodexFramework()
     const config = framework.prepareModelConfig(
@@ -462,7 +502,9 @@ describe('codexFramework', () => {
     })
     expect(config.configFiles?.[0]).toEqual({
       path: join('/data', 'codex', 'config.toml'),
-      content: 'cli_auth_credentials_store = "ephemeral"\nthread_unload_delay_secs = 0\n',
+      content:
+        'features.plugins = false\nfeatures.remote_plugin = false\ncli_auth_credentials_store = "ephemeral"\nthread_unload_delay_secs = 0\n',
+      contentAddressed: true,
       mode: 0o600
     })
     const modelCatalogFile = config.configFiles?.[1]
@@ -512,7 +554,9 @@ describe('codexFramework', () => {
       expect(config.configFiles).toEqual([
         {
           path: join('/data', 'codex', 'config.toml'),
-          content: 'cli_auth_credentials_store = "ephemeral"\nthread_unload_delay_secs = 0\n',
+          content:
+            'features.plugins = false\nfeatures.remote_plugin = false\ncli_auth_credentials_store = "ephemeral"\nthread_unload_delay_secs = 0\n',
+          contentAddressed: true,
           mode: 0o600
         }
       ])
@@ -606,7 +650,9 @@ describe('codexFramework', () => {
     expect(config.configFiles).toEqual([
       {
         path: join('/data', 'codex', 'config.toml'),
-        content: 'cli_auth_credentials_store = "ephemeral"\nthread_unload_delay_secs = 0\n',
+        content:
+          'features.plugins = false\nfeatures.remote_plugin = false\ncli_auth_credentials_store = "ephemeral"\nthread_unload_delay_secs = 0\n',
+        contentAddressed: true,
         mode: 0o600
       }
     ])
@@ -725,7 +771,7 @@ describe('codexFramework', () => {
     // The bridge aliases its app-owned namespaced notebook tools, so no Codex tool-deferral override
     // belongs in config.toml.
     expect(config.configFiles?.[0]?.content).toBe(
-      'cli_auth_credentials_store = "ephemeral"\nthread_unload_delay_secs = 0\n'
+      'features.plugins = false\nfeatures.remote_plugin = false\ncli_auth_credentials_store = "ephemeral"\nthread_unload_delay_secs = 0\n'
     )
     expect(config.authentication).toBeUndefined()
     expect(config.sessionModel).toBe(CODEX_BRIDGE_MODEL)
@@ -1271,56 +1317,65 @@ describe('codexFramework', () => {
     })
   })
 
-  it.each([
-    ['ask', 'read-only'],
-    ['auto', 'workspace-write'],
-    ['full', 'agent-full-access']
-  ] as const)('maps the %s profile to Codex mode %s', (profile, modeId) => {
-    const framework = createCodexFramework()
-    const modes = {
-      currentModeId: 'agent',
-      availableModes: ['read-only', 'workspace-write', 'agent', 'agent-full-access'].map((id) => ({
-        id,
-        name: id
-      }))
-    }
-
-    expect(framework.mapPermissionProfile(profile, modes)).toMatchObject({
-      modeId,
-      state: {
-        selectedProfile: profile,
-        effectiveProfile: profile,
-        currentModeId: modeId,
-        fullAccessAvailable: true
+  it.each(['ask', 'auto', 'full'] as const)(
+    'keeps the %s profile on native read-only',
+    (profile) => {
+      const framework = createCodexFramework()
+      const modes = {
+        currentModeId: 'read-only',
+        availableModes: ['read-only', 'workspace-write', 'agent', 'agent-full-access'].map(
+          (id) => ({
+            id,
+            name: id
+          })
+        )
       }
-    })
-  })
 
-  it('fails closed when Codex does not advertise the read-only mode required by Ask', () => {
-    const framework = createCodexFramework()
-
-    expect(() =>
-      framework.mapPermissionProfile('ask', {
-        currentModeId: 'agent',
-        availableModes: [{ id: 'agent', name: 'Agent' }]
+      const mapped = framework.mapPermissionProfile(profile, modes)
+      expect(mapped.modeId).toBeUndefined()
+      expect(mapped).toMatchObject({
+        state: {
+          selectedProfile: profile,
+          effectiveProfile: profile,
+          currentModeId: 'read-only',
+          fullAccessAvailable: true
+        }
       })
-    ).toThrow(/not available: ask/i)
-  })
-
-  it.each([
-    [['read-only', 'workspace-write', 'agent'], 'workspace-write', 'conservative'],
-    [['read-only', 'agent'], 'agent', 'native'],
-    [['read-only', 'agent-full-access'], 'read-only', 'conservative']
-  ] as const)('selects the Auto reviewer for advertised modes %j', (ids, modeId, strategy) => {
-    const modes = {
-      currentModeId: 'read-only',
-      availableModes: ids.map((id) => ({ id, name: id }))
+      if (profile === 'auto') expect(mapped.state.autoReviewStrategy).toBe('conservative')
     }
-    expect(createCodexFramework().mapPermissionProfile('auto', modes)).toMatchObject({
-      modeId,
-      state: { effectiveProfile: 'auto', currentModeId: modeId, autoReviewStrategy: strategy }
-    })
-  })
+  )
+
+  it.each(['ask', 'auto', 'full'] as const)(
+    'fails closed for %s without native read-only',
+    (profile) => {
+      const framework = createCodexFramework()
+
+      expect(() =>
+        framework.mapPermissionProfile(profile, {
+          currentModeId: 'agent',
+          availableModes: ['agent', 'workspace-write', 'agent-full-access'].map((id) => ({
+            id,
+            name: id
+          }))
+        })
+      ).toThrow(/not available/i)
+      expect(() => framework.mapPermissionProfile(profile, undefined)).toThrow(/not available/i)
+    }
+  )
+
+  it.each(['agent', 'workspace-write', 'agent-full-access'])(
+    'corrects a resumed %s session before use',
+    (currentModeId) => {
+      const modes = {
+        currentModeId,
+        availableModes: ['read-only', currentModeId].map((id) => ({ id, name: id }))
+      }
+      expect(createCodexFramework().mapPermissionProfile('full', modes)).toMatchObject({
+        modeId: 'read-only',
+        state: { effectiveProfile: 'full', currentModeId: 'read-only', fullAccessAvailable: true }
+      })
+    }
+  )
 
   it('runs an app-managed JavaScript adapter with Electron as Node', () => {
     const spawnProcess = vi.fn().mockReturnValue(fakeChild)
@@ -1374,6 +1429,7 @@ describe('codexFramework', () => {
         OPENAI_API_KEY: 'inherited-openai-key',
         CODEX_API_KEY: 'inherited-codex-key',
         CODEX_PATH: '/untrusted/codex',
+        INITIAL_AGENT_MODE: 'agent-full-access',
         CODEX_CONFIG: '{"untrusted":true}'
       },
       spawnProcess
@@ -1383,6 +1439,7 @@ describe('codexFramework', () => {
       executablePath: '/usr/local/bin/codex-acp',
       env: {
         CODEX_HOME: '/data/codex',
+        INITIAL_AGENT_MODE: 'workspace-write',
         CODEX_API_KEY: 'app-key',
         CODEX_CONFIG: '{"app":true}'
       },
@@ -1391,7 +1448,7 @@ describe('codexFramework', () => {
 
     const env = spawnProcess.mock.calls[0][2].env as NodeJS.ProcessEnv
     expect(env).toMatchObject({
-      INITIAL_AGENT_MODE: 'workspace-write',
+      INITIAL_AGENT_MODE: 'read-only',
       CODEX_ACP_PROMPT_SUGGESTIONS: 'false',
       PATH: expect.stringContaining('/isolated-parent-bin'),
       CODEX_HOME: '/data/codex',

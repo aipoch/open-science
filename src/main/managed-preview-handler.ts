@@ -13,6 +13,7 @@ const HTML_PREVIEW_CSP = [
   'media-src data: blob:',
   'worker-src blob:',
   "connect-src 'none'",
+  "frame-src 'none'",
   "object-src 'none'",
   "base-uri 'none'",
   "form-action 'none'"
@@ -198,6 +199,8 @@ const createManagedPreviewProtocolHandler = (
       // Preserve the streaming body and byte-range status while enforcing app-owned headers.
       headers.delete(scenePreviewHeader)
       headers.set('content-type', resource.mimeType)
+      if ('introductionDownload' in resource && resource.introductionDownload)
+        headers.set('content-disposition', 'attachment; filename="introduction.html"')
       headers.set('cache-control', 'no-store')
       headers.set('x-content-type-options', 'nosniff')
       headers.set('access-control-allow-origin', '*')

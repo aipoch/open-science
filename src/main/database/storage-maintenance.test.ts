@@ -63,28 +63,33 @@ describe('application database storage maintenance', () => {
     })
   }
 
-  it('opens a fresh production database in incremental auto_vacuum mode with the default journal', async () => {
-    root = await mkdtemp(join(tmpdir(), 'open-science-storage-maintenance-fresh-'))
-    const onStorageMaintenance = vi.fn<(report: DatabaseStorageMaintenanceReport) => void>()
+  it(
+    'opens a fresh production database in incremental auto_vacuum mode with the default journal',
+    async () => {
+      root = await mkdtemp(join(tmpdir(), 'open-science-storage-maintenance-fresh-'))
+      const onStorageMaintenance = vi.fn<(report: DatabaseStorageMaintenanceReport) => void>()
 
-    const opened = await getProjectDbClient(root, { onStorageMaintenance })
+      const opened = await getProjectDbClient(root, { onStorageMaintenance })
 
-    expect(await readPragma(opened, 'auto_vacuum')).toBe(2)
-    // Prisma leaves SQLite on its rollback journal; this change does not alter the journal mode.
-    expect(String(await readPragma(opened, 'journal_mode')).toLowerCase()).toBe('delete')
-    expect(onStorageMaintenance).toHaveBeenCalledWith(
-      expect.objectContaining({ conversion: expect.objectContaining({ status: 'converted' }) })
-    )
-    expect(await readPragma(opened, 'integrity_check')).toBe('ok')
+      expect(await readPragma(opened, 'auto_vacuum')).toBe(2)
+      // Prisma leaves SQLite on its rollback journal; this change does not alter the journal mode.
+      expect(String(await readPragma(opened, 'journal_mode')).toLowerCase()).toBe('delete')
+      expect(onStorageMaintenance).toHaveBeenCalledWith(
+        expect.objectContaining({ conversion: expect.objectContaining({ status: 'converted' }) })
+      )
+      expect(await readPragma(opened, 'integrity_check')).toBe('ok')
 
-    // The next startup has nothing to convert.
-    await disconnectProjectDbClient()
-    const reopened = await getProjectDbClient(root, { onStorageMaintenance })
-    expect(onStorageMaintenance).toHaveBeenLastCalledWith(
-      expect.objectContaining({ conversion: { status: 'not-needed' } })
-    )
-    expect(await readPragma(reopened, 'auto_vacuum')).toBe(2)
-  })
+      // The next startup has nothing to convert.
+      await disconnectProjectDbClient()
+      const reopened = await getProjectDbClient(root, { onStorageMaintenance })
+      expect(onStorageMaintenance).toHaveBeenLastCalledWith(
+        expect.objectContaining({ conversion: { status: 'not-needed' } })
+      )
+      expect(await readPragma(reopened, 'auto_vacuum')).toBe(2)
+    },
+    // Allow for the full migration chain on a cold Windows runner.
+    process.platform === 'win32' ? 60_000 : undefined
+  )
 
   it('converts an existing non-incremental database when the volume has room', async () => {
     const { client: legacy, databasePath } = await createLegacyModeDatabase()

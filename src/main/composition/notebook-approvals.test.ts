@@ -4,22 +4,31 @@ import type {
   NotebookExecutionApproval,
   NotebookRuntimeBindingApproval
 } from '../notebook/runtime-service'
-import type { AcpRuntimeCoordinator } from '../acp/runtime-coordinator'
+import { AcpPermissionBroker } from '../acp/permission-broker'
 import type {
   PermissionProfileId,
   SessionPermissionProfileState
 } from '../../shared/permission-profiles'
 
+function profile(selectedProfile: PermissionProfileId): SessionPermissionProfileState {
+  return {
+    selectedProfile,
+    effectiveProfile: selectedProfile,
+    availableModeIds: [],
+    fullAccessAvailable: true
+  }
+}
+
 function harness(saved: () => Promise<PermissionProfileId | undefined>): {
   execute: NotebookExecutionApproval
   bind: NotebookRuntimeBindingApproval
-  profiles: Record<string, SessionPermissionProfileState>
+  broker: AcpPermissionBroker
   read: ReturnType<typeof vi.fn<typeof saved>>
   requestAppApproval: ReturnType<typeof vi.fn<() => Promise<boolean>>>
 } {
   let execute!: NotebookExecutionApproval
   let bind!: NotebookRuntimeBindingApproval
-  const profiles: Record<string, SessionPermissionProfileState> = {}
+  const broker = new AcpPermissionBroker(vi.fn())
   const requestAppApproval = vi.fn(async () => true)
   const read = vi.fn(saved)
   bindNotebookApprovals(
@@ -31,21 +40,17 @@ function harness(saved: () => Promise<PermissionProfileId | undefined>): {
         bind = handler
       }
     },
-    () =>
-      ({
-        getState: () => ({ permissionProfiles: profiles }),
-        requestAppApproval,
-        pendingNotebookReviews: () => []
-      }) as unknown as Pick<
-        AcpRuntimeCoordinator,
-        'getState' | 'requestAppApproval' | 'pendingNotebookReviews'
-      >,
+    () => ({
+      permissionProfileForApproval: (sessionId) => broker.permissionProfileForApproval(sessionId),
+      requestAppApproval,
+      pendingNotebookReviews: () => []
+    }),
     read
   )
   return {
     execute: (request: Parameters<NotebookExecutionApproval>[0]) => execute(request),
     bind: (request: Parameters<NotebookRuntimeBindingApproval>[0]) => bind(request),
-    profiles,
+    broker,
     read,
     requestAppApproval
   }
@@ -76,18 +81,41 @@ it('honors a live permission change and cancellation while loading saved permiss
   const pending = Promise.withResolvers<PermissionProfileId>()
   const h = harness(() => pending.promise)
   const decision = h.execute(request)
-  h.profiles.session = {
-    selectedProfile: 'ask',
-    effectiveProfile: 'ask',
-    availableModeIds: [],
-    fullAccessAvailable: true
-  }
+  h.broker.setLivePermissionProfile('session', profile('ask'))
   pending.resolve('full')
   expect(await decision).toBe(false)
-  delete h.profiles.session
+  h.broker.clearLivePermissionProfile('session')
   const controller = new AbortController()
   const cancelled = h.execute({ ...request, signal: controller.signal })
   controller.abort()
   await expect(cancelled).rejects.toThrow()
   expect(h.requestAppApproval).not.toHaveBeenCalled()
 })
+
+it.each([
+  ['full', 'ask', false],
+  ['full', 'auto', true],
+  ['auto', 'ask', false],
+  ['auto', 'full', true],
+  ['ask', 'full', false],
+  ['ask', 'auto', false]
+] as const)(
+  'uses live authority for code and runtime binding during %s → %s',
+  async (from, to, allowDefault) => {
+    const h = harness(async () => 'full')
+    h.broker.setLivePermissionProfile('other', profile('full'))
+    h.broker.setLivePermissionProfile('session', profile(from))
+    h.broker.invalidatePermissionProfile('session')
+    expect(await h.execute(request)).toBe(false)
+    h.broker.beginPermissionProfileTransition('session', profile(to), () => true)
+    expect(await h.execute(request)).toBe(false)
+    expect(await h.bind({ ...request, defaultManagedFirstBinding: true })).toBe(allowDefault)
+    expect(await h.bind({ ...request, defaultManagedFirstBinding: false })).toBe(false)
+    expect(await h.execute({ ...request, sessionId: 'other' })).toBe(true)
+    h.broker.setLivePermissionProfile('session', profile(from))
+    expect(await h.execute(request)).toBe(from === 'full')
+    expect(await h.bind({ ...request, defaultManagedFirstBinding: true })).toBe(from !== 'ask')
+    expect(h.read).not.toHaveBeenCalled()
+    expect(h.requestAppApproval).not.toHaveBeenCalled()
+  }
+)
