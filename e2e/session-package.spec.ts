@@ -1656,6 +1656,14 @@ test('opens the imported HTML chart and its indexed CSV in separate workspace ta
     await readOnly.evaluate((el) => el.getBoundingClientRect().left)
   )
   expect(
+    await readOnly.evaluate((el) => {
+      const header = el.closest('header')!
+      const right =
+        header.getBoundingClientRect().right - parseFloat(getComputedStyle(header).paddingRight)
+      return Math.abs(right - el.getBoundingClientRect().right)
+    })
+  ).toBeLessThan(1)
+  expect(
     await messageButton.evaluate((el) => el.getBoundingClientRect().top)
   ).toBeGreaterThanOrEqual(await title.evaluate((el) => el.getBoundingClientRect().bottom))
   const cardStyle = (card: Locator): Promise<Record<string, string | number>> =>

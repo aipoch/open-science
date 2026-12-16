@@ -148,7 +148,7 @@ export function PackageGuidePreview({
           <MessageSquare className="size-4" aria-hidden="true" />
           {t('Open conversation')}
         </Button>
-        <div className="flex items-center gap-1 text-xs text-muted-foreground">
+        <div className="ms-auto flex items-center gap-1 text-xs text-muted-foreground">
           <LockKeyhole className="size-3" aria-hidden="true" />
           {t('Read-only Session')}
         </div>
