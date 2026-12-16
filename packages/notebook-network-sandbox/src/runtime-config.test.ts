@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { tmpdir } from 'node:os'
+import { stat } from 'node:fs/promises'
 import { join } from 'node:path'
 
 const gateway = vi.hoisted(() => ({
@@ -695,6 +696,35 @@ describe('R admission launch protection', () => {
       }
     }
   )
+
+  it('keeps the protected Shell trust file until the original Job is reaped', async () => {
+    const shell = await NotebookNetworkRuntime.wrap({
+      ...request(true),
+      executable: 'powershell.exe',
+      commandId: 'shell',
+      windowsProcessKind: 'shell'
+    })
+    const path = shell.env.SSL_CERT_FILE!
+    expect((await stat(path)).isFile()).toBe(true)
+    try {
+      const result = await NotebookNetworkRuntime.cleanupAfterCommand('shell', 'timeout', {
+        processesTerminated: false,
+        processState: 'termination-unknown'
+      })
+      expect(result).toMatchObject({
+        processesTerminated: false,
+        networkClosed: true,
+        temporaryResourcesRemoved: false
+      })
+      expect((await stat(path)).isFile()).toBe(true)
+    } finally {
+      await NotebookNetworkRuntime.cleanupAfterCommand('shell', 'timeout', {
+        processesTerminated: true,
+        processState: 'started-and-reaped'
+      })
+    }
+    await expect(stat(path)).rejects.toMatchObject({ code: 'ENOENT' })
+  })
 
   it('keeps the authenticated gateway for admitted standard R despite stale protected initialization', async () => {
     vi.mocked(isWindowsProtectionConfigured).mockResolvedValue(false)

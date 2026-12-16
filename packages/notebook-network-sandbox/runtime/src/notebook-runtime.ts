@@ -133,6 +133,7 @@ type NetworkWrapRequest = Readonly<{
 
 type RuntimeContext = {
   windowsShell?: boolean
+  appContainerTrustFile?: boolean
   filesystem: FilesystemLayout
   gateway?: CommandGateway
   releasePlatform?: (reason: SandboxCleanupReason) => Promise<boolean | void | SandboxCleanupResult>
@@ -589,6 +590,7 @@ const wrap = async (
         installationId: config.installationId,
         ownershipRoot: config.windowsOwnershipRoot
       })
+      context.appContainerTrustFile = Boolean(trustBundle)
       context.releaseProcessTreeProof = launch.releaseProcessTreeProof
       return {
         ...launch,
@@ -621,10 +623,16 @@ const closeContext = async (
   context.executionActive = false
   context.epoch += 1
   context.certificateAuthority?.dispose()
+  // The native owner rebuilds ACLs for every active lease on each launch. Removing a
+  // live Shell's read-only trust file would break that rebuild for unrelated kernels.
+  const retainTrustFile =
+    context.windowsShell &&
+    context.appContainerTrustFile &&
+    processStateForOutcome(processOutcome) === 'termination-unknown'
   const [network, temporaryResources, trustBundle] = await Promise.allSettled([
     context.gateway?.close(),
     context.releasePlatform?.(reason),
-    context.trustBundle?.cleanup()
+    retainTrustFile ? undefined : context.trustBundle?.cleanup()
   ])
   const platformResult =
     temporaryResources.status === 'fulfilled' ? temporaryResources.value : false
@@ -656,6 +664,7 @@ const closeContext = async (
     ...(processState !== undefined ? { processState } : {}),
     networkClosed: network.status === 'fulfilled' && platformCleanup.networkClosed,
     temporaryResourcesRemoved:
+      !retainTrustFile &&
       platformCleanup.temporaryResourcesRemoved &&
       trustBundle.status === 'fulfilled' &&
       processTreeProof.status === 'fulfilled',
