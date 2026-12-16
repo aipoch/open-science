@@ -1,19 +1,25 @@
+import { execFileSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
-import { mkdtemp, readFile, readdir, rename, rm } from 'node:fs/promises'
+import { mkdir, mkdtemp, readFile, readdir, rename, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { Client } from '@modelcontextprotocol/sdk/client/index.js'
+import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js'
 import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js'
+import { NotebookNetworkSandbox } from '@aipoch/notebook-network-sandbox'
 import { expect, it, vi } from 'vitest'
 import { configureTestRuntimeMetadata } from '../../../test/runtime-metadata'
+import { DEFAULT_NOTEBOOK_NETWORK_SETTINGS } from '../../shared/notebook-network'
 import {
   KernelProcessLifecycleOwner,
   type KernelProcessRecoveryController
 } from './kernel-process-lifecycle.windows-posix'
 import { createRootNotebookLane, notebookLaneKey } from './lane-identity'
 import { NotebookLocalRpcServer } from './local-rpc-server'
-import { createNotebookMcpServer } from './mcp-server'
+import { createNotebookMcpServer, createNotebookMcpServerConfig } from './mcp-server'
 import { healthyNotebookMemoryPolicy } from './memory-policy.test-support'
+import { NotebookNetworkSandboxOwner } from './network-sandbox-owner'
+import { getNotebookSessionRoot } from './repository'
 import { NotebookRuntimeService } from './runtime-service'
 
 const resetRuntimeOwnership = configureTestRuntimeMetadata()
@@ -144,4 +150,317 @@ it.skipIf(process.platform === 'win32').each(['execute', 'shutdown'] as const)(
     }
   },
   20_000
+)
+
+// Requires npm run build:backend and a local CPython (OPEN_SCIENCE_TEST_PYTHON or python on PATH).
+// Set OPEN_SCIENCE_TEST_RSCRIPT to include a local R with jsonlite. Protected mode needs Windows elevation.
+it
+  .runIf(process.platform === 'win32' && process.env.RUN_WINDOWS_NOTEBOOK_STDIO_MCP === '1')
+  .each(['standard', 'protected'] as const)(
+  'executes independent kernels over Windows %s stdio MCP while the Shell proof is unavailable',
+  async (mode) => {
+    const python = execFileSync(
+      process.env.OPEN_SCIENCE_TEST_PYTHON ?? 'python',
+      ['-c', 'import sys; print(sys.executable)'],
+      { encoding: 'utf8', windowsHide: true, timeout: 10_000 }
+    ).trim()
+    const rscript = process.env.OPEN_SCIENCE_TEST_RSCRIPT
+    const interpreters = { python, r: rscript }
+    const root = await mkdtemp(join(tmpdir(), 'notebook-stdio-windows-'))
+    vi.stubEnv('OPEN_SCIENCE_E2E_STORAGE_ROOT', root)
+    vi.stubEnv('OPEN_SCIENCE_INSTALLATION_STATE_ROOT', join(root, 'installations'))
+    vi.stubEnv('OPEN_SCIENCE_INSTALLATION_OWNER', undefined)
+    if (mode === 'protected') {
+      const system32 = join(process.env.SystemRoot!, 'System32')
+      // The AppContainer journals only the system family and fixture runtimes for these calls.
+      vi.stubEnv('PATH', [system32, join(system32, 'Wbem')].join(';'))
+    }
+    const commandRoot = join(root, 'commands')
+    const shellRuntime = { kind: 'powershell', version: '5.1' } as const
+    const owner = new NotebookNetworkSandboxOwner({
+      resourceRoot: join(process.cwd(), 'packages/notebook-network-sandbox/vendor'),
+      temporaryRoot: commandRoot,
+      getSettings: async () => DEFAULT_NOTEBOOK_NETWORK_SETTINGS,
+      persistAlwaysAllow: async () => DEFAULT_NOTEBOOK_NETWORK_SETTINGS,
+      requestDecision: async () => 'deny'
+    })
+    const service = new NotebookRuntimeService({
+      configRoot: root,
+      dataRoot: root,
+      projectId: 'stdio-project',
+      // Model an active Agent turn. Four idle data kernels would trigger capacity reclamation.
+      isSessionBusy: (_projectId, sessionId) => sessionId === 'session-a',
+      memoryPolicy: healthyNotebookMemoryPolicy(),
+      processSandbox: owner,
+      shellRuntimeBinding: shellRuntime,
+      discoverRuntimes: async (language) => {
+        const interpreter = interpreters[language]
+        return interpreter
+          ? [
+              {
+                language,
+                provenance: 'user-own',
+                envId: interpreter,
+                interpreterPath: interpreter,
+                label: `Local ${language}`,
+                version: 'local',
+                runnable: true
+              }
+            ]
+          : []
+      },
+      notebookRuntimeSettings: {
+        getSnapshot: async (language) => ({
+          language,
+          runtimeEnablement: {
+            enabled: Object.fromEntries(
+              Object.values(interpreters)
+                .filter(Boolean)
+                .map((path) => [path, true])
+            ),
+            installAuthorized: {}
+          },
+          manualInterpreters: [],
+          packageMirror: {}
+        })
+      }
+    })
+    const rpc = new NotebookLocalRpcServer(service)
+    const clients: Client[] = []
+    const launches: string[] = []
+    let revealProof = false
+    const wrap = NotebookNetworkSandbox.prototype.wrap
+    const nativeShell = vi
+      .spyOn(NotebookNetworkSandbox.prototype, 'wrap')
+      .mockImplementation(async function (this: NotebookNetworkSandbox, request) {
+        const wrapped = await wrap.call(this, request)
+        if (!request.windowsShellControlPipe) return wrapped
+        launches.push(wrapped.argv[1])
+        const originalProof = wrapped.confirmProcessTreeTermination
+        const originalState = wrapped.confirmProcessState
+        expect(originalProof).toBeTypeOf('function')
+        expect(originalState).toBeTypeOf('function')
+        return {
+          ...wrapped,
+          // Withhold the result of the original native Job's proof until explicitly released.
+          confirmProcessTreeTermination: () =>
+            revealProof ? originalProof!() : Promise.resolve(false),
+          confirmProcessState: () =>
+            revealProof ? originalState!() : Promise.resolve('termination-unknown' as const)
+        }
+      })
+    const open = async (sessionId: string): Promise<Client> => {
+      const scope = { projectId: 'stdio-project', sessionId, workspaceCwd: join(root, sessionId) }
+      await mkdir(scope.workspaceCwd)
+      await service.bindRuntime({ ...scope, language: 'python', runtimeId: python })
+      if (rscript) await service.bindRuntime({ ...scope, language: 'r', runtimeId: rscript })
+      const rpcConnection = await rpc.issueSessionConnection(
+        sessionId,
+        scope.projectId,
+        `root-frame-${sessionId}`,
+        false,
+        service.createExecutionIntent(scope)
+      )
+      expect(rpcConnection.socketPath).toMatch(/^\\\\\.\\pipe\\/u)
+      const config = createNotebookMcpServerConfig({
+        ...scope,
+        ...rpcConnection,
+        command: process.execPath,
+        entryPath: join(process.cwd(), 'out/backend/index.cjs'),
+        memoryTools: false,
+        shellRuntime
+      })
+      const client = new Client({ name: 'windows-stdio-kernel-recovery', version: '1.0.0' })
+      clients.push(client)
+      const transport = new StdioClientTransport({
+        command: config.command,
+        args: config.args,
+        env: Object.fromEntries([
+          ...config.env.map(({ name, value }) => [name, value]),
+          ['OPEN_SCIENCE_E2E_STORAGE_ROOT', root]
+        ]),
+        stderr: 'pipe'
+      })
+      const diagnostics: string[] = []
+      transport.stderr?.on('data', (chunk: Buffer) => diagnostics.push(chunk.toString('utf8')))
+      client.onerror = (error) => diagnostics.push(error.message)
+      try {
+        await client.connect(transport, { timeout: 20_000 })
+      } catch (cause) {
+        throw new Error(`Notebook stdio initialization failed. ${diagnostics.join('\n')}`, {
+          cause
+        })
+      }
+      return client
+    }
+    const call = async (
+      client: Client,
+      name: string,
+      args: Record<string, unknown>
+    ): Promise<Record<string, unknown>> => {
+      const reply = await client.callTool({ name, arguments: args })
+      const content = reply.content as Array<{ type: string; text?: string }>
+      const raw = content.find((item) => item.type === 'text')?.text ?? ''
+      const result = JSON.parse(raw)
+      expect(Boolean(reply.isError), raw).toBe(result.status === 'failed')
+      return result
+    }
+    const runPython = (client: Client, code: string): Promise<Record<string, unknown>> =>
+      call(client, 'notebook_execute', { language: 'python', code })
+    const runR = (client: Client, code: string): Promise<Record<string, unknown>> =>
+      call(client, 'notebook_execute', { language: 'r', code })
+    const runRepl = (client: Client, code: string): Promise<Record<string, unknown>> =>
+      call(client, 'repl_execute', { code })
+    let protectionSetupComplete = mode === 'standard'
+    let shouldRemoveProtection = false
+    try {
+      if (mode === 'protected') {
+        expect(await owner.windowsProtectionConfigured()).toBe(false)
+        const setup = await owner.installWindows()
+        protectionSetupComplete = true
+        shouldRemoveProtection = !setup.cancelled
+        expect(setup).toEqual({ cancelled: false })
+      }
+      const a = await open('session-a')
+      const b = await open('session-b')
+      expect(await runPython(a, 'retained = 42; print(retained)')).toMatchObject({
+        status: 'completed',
+        stdout: '42\n'
+      })
+      expect(await runRepl(a, 'globalThis.retained = 73; console.log(retained)')).toMatchObject({
+        status: 'completed',
+        stdout: '73\n'
+      })
+      if (rscript) {
+        expect(await runR(a, 'retained <- 86; cat(retained, "\\n", sep="")')).toMatchObject({
+          status: 'completed',
+          stdout: '86'
+        })
+      }
+      const existingCommands = await readdir(commandRoot)
+      const marker = join(
+        getNotebookSessionRoot(root, 'stdio-project', 'session-a'),
+        'handoff',
+        'shell.txt'
+      )
+      const stalled = await call(a, 'bash_execute', {
+        command:
+          "[IO.File]::AppendAllText((Join-Path $env:OPEN_SCIENCE_HANDOFF_DIR 'shell.txt'), 'once'); Write-Output 'shell-started'; Start-Sleep -Seconds 25",
+        timeoutMs: 5_000
+      })
+      expect(stalled).toMatchObject({ errorCode: 'shell-cleanup-incomplete' })
+      expect(stalled.stdout).toContain('shell-started')
+      expect(launches).toEqual([mode === 'standard' ? 'supervise' : 'launch'])
+      expect(await readFile(marker, 'utf8')).toBe('once')
+      const shellReceipts = (await readdir(commandRoot)).filter(
+        (name) => name.endsWith('.receipt') && !existingCommands.includes(name)
+      )
+      expect(shellReceipts).toHaveLength(1)
+
+      expect(await runPython(a, 'print(retained)')).toMatchObject({
+        status: 'completed',
+        stdout: '42\n'
+      })
+      const coldPython = await runPython(b, 'fresh = "fresh-python"; print(fresh)')
+      expect.soft(coldPython, JSON.stringify(coldPython)).toMatchObject({
+        status: 'completed',
+        stdout: 'fresh-python\n'
+      })
+      if (rscript) {
+        expect(await runR(a, 'cat(retained, "\\n", sep="")')).toMatchObject({
+          status: 'completed',
+          stdout: '86'
+        })
+        const coldR = await runR(b, 'fresh <- "fresh-r"; cat(fresh)')
+        expect.soft(coldR, JSON.stringify(coldR)).toMatchObject({
+          status: 'completed',
+          stdout: 'fresh-r'
+        })
+      }
+      expect(await runRepl(a, 'console.log(retained)')).toMatchObject({
+        status: 'completed',
+        stdout: '73\n'
+      })
+      expect(await call(a, 'notebook_restart', { kernel: 'repl' })).toMatchObject({
+        status: 'restarted',
+        kernel: 'repl'
+      })
+      const restartedRepl = await runRepl(a, 'console.log(typeof retained, "fresh-repl")')
+      expect.soft(restartedRepl, JSON.stringify(restartedRepl)).toMatchObject({
+        status: 'completed',
+        stdout: 'undefined fresh-repl\n'
+      })
+      const afterRestart = await runPython(a, 'print(retained)')
+      expect(afterRestart, JSON.stringify(afterRestart)).toMatchObject({
+        status: 'completed',
+        stdout: '42\n'
+      })
+      expect(
+        await call(b, 'notebook_restart', { language: 'python', environment: 'default-python' })
+      ).toMatchObject({ status: 'restarted', language: 'python' })
+      expect(
+        await runPython(b, 'print("fresh" in globals()); fresh = "restarted-python"')
+      ).toMatchObject({ status: 'completed', stdout: 'False\n' })
+      if (rscript) {
+        expect(
+          await call(b, 'notebook_restart', { language: 'r', environment: 'default-r' })
+        ).toMatchObject({ status: 'restarted', language: 'r' })
+        expect(await runR(b, 'cat(exists("fresh")); fresh <- "restarted-r"')).toMatchObject({
+          status: 'completed',
+          stdout: 'FALSE'
+        })
+      }
+      const blocked = await call(b, 'bash_execute', { command: "Write-Output 'new-shell'" })
+      expect(blocked).toMatchObject({
+        errorCode: 'shell-cleanup-incomplete',
+        recovery: { execution: 'not-started', retryAfter: 'cleanup-verified' }
+      })
+      expect(await readdir(commandRoot)).toEqual(expect.arrayContaining(shellReceipts))
+      revealProof = true
+      expect(await call(b, 'bash_execute', { command: "Write-Output 'new-shell'" })).toMatchObject({
+        exitCode: 0,
+        stdout: expect.stringContaining('new-shell')
+      })
+      expect(await readFile(marker, 'utf8')).toBe('once')
+      expect(await readdir(commandRoot)).not.toContain(shellReceipts[0])
+      expect(await runPython(b, 'print(fresh)')).toMatchObject({
+        status: 'completed',
+        stdout: 'restarted-python\n'
+      })
+      if (rscript) {
+        expect(await runR(b, 'cat(fresh)')).toMatchObject({
+          status: 'completed',
+          stdout: 'restarted-r'
+        })
+      }
+      expect(await runPython(a, 'print(retained)')).toMatchObject({
+        status: 'completed',
+        stdout: '42\n'
+      })
+    } finally {
+      revealProof = true
+      let cleanupVerified = false
+      try {
+        await Promise.all(clients.map((client) => client.close()))
+        await rpc.close()
+        await expect(service.shutdownAll()).resolves.toMatchObject({ reaped: true })
+        if (shouldRemoveProtection) {
+          expect(await owner.removeWindows()).toEqual({ cancelled: false })
+        }
+        cleanupVerified = protectionSetupComplete
+      } finally {
+        try {
+          await service.dispose()
+          await owner.dispose()
+          await resetRuntimeOwnership()
+          if (cleanupVerified)
+            await rm(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 })
+        } finally {
+          nativeShell.mockRestore()
+          vi.unstubAllEnvs()
+        }
+      }
+    }
+  },
+  180_000
 )

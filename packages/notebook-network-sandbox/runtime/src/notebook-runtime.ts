@@ -110,6 +110,7 @@ const cleanupComplete = (result: SandboxCleanupResult): boolean =>
 
 type NetworkWrapRequest = Readonly<{
   target?: NotebookSandboxTarget
+  windowsProcessKind?: 'shell' | 'kernel'
   command: string
   executable?: string
   args?: readonly string[]
@@ -131,6 +132,7 @@ type NetworkWrapRequest = Readonly<{
 }>
 
 type RuntimeContext = {
+  windowsShell?: boolean
   filesystem: FilesystemLayout
   gateway?: CommandGateway
   releasePlatform?: (reason: SandboxCleanupReason) => Promise<boolean | void | SandboxCleanupResult>
@@ -148,7 +150,7 @@ let approval: NetworkAskCallback | undefined
 let destinationPolicy: DestinationPolicy | undefined
 let windowsProtectedGatewayPort: number | undefined
 const commandContexts = new Map<string, RuntimeContext>()
-const finishing = new Set<Promise<unknown>>()
+const finishing = new Map<Promise<unknown>, RuntimeContext>()
 const violations = new ViolationLog()
 // Settings mutations and the final spawn check run in this owner process. A revision change
 // invalidates prepared R launches, including a cancelled/failed mutation (the state may have changed).
@@ -308,7 +310,13 @@ const wrap = async (
   beginSpawn?: () => Readonly<{ started: () => void; notStarted: () => void }>
   memoryProbe?: import('./platform/wsl2-isolation.js').Wsl2Launch['memoryProbe']
 }> => {
-  if (finishing.size > 0) await Promise.allSettled([...finishing])
+  if (finishing.size > 0) {
+    // Windows Jobs and gateway credentials belong to one command, even on a shared listener.
+    const pending = [...finishing]
+      .filter(([, context]) => !(request.windowsProcessKind === 'kernel' && context.windowsShell))
+      .map(([task]) => task)
+    await Promise.allSettled(pending)
+  }
   const config = runtimeConfig
   if (!config) throw new Error('Notebook process runtime is not initialized.')
   const target = request.target ?? { kind: 'native' }
@@ -404,6 +412,7 @@ const wrap = async (
   const env = { ...request.env, ...(trustBundle ? clientTrustEnvironment(trustBundle.path) : {}) }
   let gateway: CommandGateway | undefined
   const context: RuntimeContext = {
+    windowsShell: request.windowsProcessKind === 'shell',
     filesystem,
     executionActive: false,
     epoch: 0,
@@ -684,7 +693,7 @@ const cleanupAfterCommand = async (
       return result
     })
     .finally(() => finishing.delete(task))
-  finishing.add(task)
+  finishing.set(task, context)
   return task
 }
 
@@ -710,7 +719,7 @@ const updateConfig = (config: NetworkRuntimeConfig): void => {
 const reset = async (): Promise<void> => {
   const active = [...commandContexts.entries()]
   await Promise.all([
-    ...finishing,
+    ...finishing.keys(),
     ...active.map(([id, context]) =>
       closeContext(context, 'cancel', { processesTerminated: false }).then((result) => {
         const complete = context.platformOwnsProcesses

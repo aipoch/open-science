@@ -707,13 +707,17 @@ class CommandGateway {
     if (this.#sharedIngress) {
       const state = this.#sharedIngress
       this.#sharedIngress = undefined
+      let drained: Promise<void> | undefined
       await withSharedIngressLock(async () => {
         state.gateways.delete(this)
         if (state.gateways.size > 0 || sharedIngress !== state) return
         sharedIngress = undefined
         for (const socket of state.pendingConnections) socket.destroy()
-        await new Promise<void>((resolve) => state.ingress.close(() => resolve()))
+        // Stop accepting under the lock. Draining the detached listener belongs to its
+        // last command and must not hold up a new authenticated listener on the same port.
+        drained = new Promise<void>((resolve) => state.ingress.close(() => resolve()))
       })
+      await drained
       return
     }
     await new Promise<void>((resolve) => this.#ingress.close(() => resolve()))

@@ -4,7 +4,11 @@ import {
   destinationGrantAllows,
   type NetworkBlockEvidence
 } from '../../shared/network-destination-grants'
-import { NotebookNetworkSandbox, wslUncDistro } from '@aipoch/notebook-network-sandbox'
+import {
+  NotebookNetworkSandbox,
+  type NotebookSandboxCommand,
+  wslUncDistro
+} from '@aipoch/notebook-network-sandbox'
 import { readDurableJsonFile, writeDurableJsonFile } from '@aipoch/durable-files'
 import { execFile } from 'node:child_process'
 import { promisify } from 'node:util'
@@ -112,6 +116,7 @@ type NotebookNetworkDecisionRequest = Readonly<{
 
 type PendingCommandCleanup = Readonly<{
   target: NotebookSandboxTarget
+  windowsProcessKind?: NotebookSandboxCommand['windowsProcessKind']
   kernelEpochId?: string
   retry: () => Promise<NotebookSandboxCleanupResult>
 }>
@@ -593,12 +598,13 @@ class NotebookNetworkSandboxOwner implements NotebookProcessSandbox {
   }
 
   async wrap(invocation: NotebookSandboxInvocation): Promise<NotebookSandboxedSpawn> {
-    return this.wrapInvocation(invocation, true)
+    return this.wrapInvocation(invocation, true, this.windowsProcessKind(invocation))
   }
 
   private async wrapInvocation(
     invocation: NotebookSandboxInvocation,
-    includeExecutionRoots: boolean
+    includeExecutionRoots: boolean,
+    windowsProcessKind?: NotebookSandboxCommand['windowsProcessKind']
   ): Promise<NotebookSandboxedSpawn> {
     if (
       this.platform === 'win32' &&
@@ -627,7 +633,7 @@ class NotebookNetworkSandboxOwner implements NotebookProcessSandbox {
       }
     }
     try {
-      return await this.prepare(invocation, includeExecutionRoots)
+      return await this.prepare(invocation, includeExecutionRoots, windowsProcessKind)
     } catch (error) {
       if (
         error instanceof Error &&
@@ -636,18 +642,16 @@ class NotebookNetworkSandboxOwner implements NotebookProcessSandbox {
           error.message ===
             'SHELL_CLEANUP_INCOMPLETE: Previous shell cleanup could not be reconciled.')
       ) {
-        const target = invocation.target ?? { kind: 'native' as const }
         // Retain only the original cleanup capabilities. Admission of another command is not
         // proof that these resources were reaped (notably on macOS).
-        const pending = [...this.pendingCommandCleanups].filter(
-          (cleanup) => !cleanup.kernelEpochId && sameCleanupDomain(cleanup.target, target)
-        )
+        const target = invocation.target ?? { kind: 'native' }
+        const pending = this.pendingCleanupsFor(target, windowsProcessKind)
         if (pending.length > 0) {
           Object.assign(error, {
             retryCleanup: async (): Promise<boolean> => {
               const results = await Promise.all(pending.map((cleanup) => cleanup.retry()))
               if (!results.every(cleanupComplete)) return false
-              await this.reconcilePendingCommandCleanups(target)
+              await this.reconcilePendingCommandCleanups(target, windowsProcessKind)
               return true
             }
           })
@@ -659,7 +663,8 @@ class NotebookNetworkSandboxOwner implements NotebookProcessSandbox {
 
   private async prepare(
     invocation: NotebookSandboxInvocation,
-    includeExecutionRoots: boolean
+    includeExecutionRoots: boolean,
+    windowsProcessKind?: NotebookSandboxCommand['windowsProcessKind']
   ): Promise<NotebookSandboxedSpawn> {
     const preparationStartedAt = performance.now()
     const nativeWindows = this.platform === 'win32' && invocation.target?.kind !== 'wsl2'
@@ -683,7 +688,7 @@ class NotebookNetworkSandboxOwner implements NotebookProcessSandbox {
     const runtimeAccessRevision = this.runtimeAccessRevision
     await this.initialize()
     const target = invocation.target ?? { kind: 'native' as const }
-    await this.reconcilePendingCommandCleanups(target)
+    await this.reconcilePendingCommandCleanups(target, windowsProcessKind)
     await this.updateTrustBundle()
     const grantedRoots = includeExecutionRoots
       ? ((await this.options.getGrantedLocalRoots?.()) ?? [])
@@ -722,7 +727,8 @@ class NotebookNetworkSandboxOwner implements NotebookProcessSandbox {
         : []
     const { commandTempRoot, receipt, retained } = await this.createCommandTemporaryRoot(
       target,
-      invocation.runtime
+      invocation.runtime,
+      windowsProcessKind
     )
     this.pendingTemporaryRoots.set(commandTempRoot, receipt)
     const env = {
@@ -765,6 +771,7 @@ class NotebookNetworkSandboxOwner implements NotebookProcessSandbox {
     try {
       wrapped = await this.sandbox!.wrap({
         target,
+        windowsProcessKind,
         ...(invocation.kernelEpochId ? { kernelEpochId: invocation.kernelEpochId } : {}),
         command: commandLine(
           invocation,
@@ -1110,6 +1117,7 @@ class NotebookNetworkSandboxOwner implements NotebookProcessSandbox {
         let retryPromise: Promise<NotebookSandboxCleanupResult> | undefined
         const pendingCleanup: PendingCommandCleanup = {
           target,
+          windowsProcessKind,
           retry: () => {
             retryPromise ??= (async () => {
               const result = await retryCleanup()
@@ -1163,6 +1171,7 @@ class NotebookNetworkSandboxOwner implements NotebookProcessSandbox {
     let cleanupOutcome: NotebookSandboxProcessOutcome | undefined
     const pendingCleanup: PendingCommandCleanup = {
       target,
+      windowsProcessKind,
       get kernelEpochId() {
         return cleanupOutcome && cleanupOutcome.processState !== 'never-started'
           ? invocation.kernelEpochId
@@ -1212,7 +1221,9 @@ class NotebookNetworkSandboxOwner implements NotebookProcessSandbox {
           invocation.runtime === 'bash' &&
           cleanupReason === 'cancel' &&
           this.options.configRoot
-            ? await this.captureShellFileCleanup(commandTempRoot, receipt).catch(() => undefined)
+            ? await this.captureShellFileCleanup(commandTempRoot, receipt, retained).catch(
+                () => undefined
+              )
             : undefined
         const temporaryCleanup = backendComplete
           ? await this.removeCommandTemporaryRoot(commandTempRoot, receipt, retained).then(
@@ -1759,7 +1770,8 @@ class NotebookNetworkSandboxOwner implements NotebookProcessSandbox {
             request.executable,
             true,
             undefined,
-            operationId
+            operationId,
+            'kernel'
           )
         } catch (error) {
           // The preflight itself may need the same ACL that the interactive repair grants. Let the
@@ -1789,7 +1801,8 @@ class NotebookNetworkSandboxOwner implements NotebookProcessSandbox {
             request.executable,
             true,
             request.signal,
-            operationId
+            operationId,
+            'kernel'
           )),
           windowsRuntimeAccessRequired: true
         }
@@ -1890,11 +1903,18 @@ class NotebookNetworkSandboxOwner implements NotebookProcessSandbox {
     executable: string,
     authorized: boolean,
     signal?: AbortSignal,
-    parentOperationId?: string
+    parentOperationId?: string,
+    source: 'kernel' | 'settings' = 'settings'
   ): Promise<{ cancelled: boolean }> {
     if (!authorized) return this.getOrCreateSandbox().setWindowsRuntimeAccess(executable, false)
     try {
-      await this.verifyWindowsRuntimeAccess(executable, false, { signal }, parentOperationId)
+      await this.verifyWindowsRuntimeAccess(
+        executable,
+        false,
+        { signal },
+        parentOperationId,
+        source
+      )
       return { cancelled: false }
     } catch (error) {
       if (error instanceof NotebookRuntimeAccessCancelledError) return { cancelled: true }
@@ -1906,7 +1926,8 @@ class NotebookNetworkSandboxOwner implements NotebookProcessSandbox {
     executable: string,
     pathsOnly = false,
     authorization?: { signal?: AbortSignal },
-    parentOperationId?: string
+    parentOperationId?: string,
+    source: 'kernel' | 'settings' = 'settings'
   ): Promise<boolean> {
     const operationId = randomUUID()
     const fields = {
@@ -1976,7 +1997,9 @@ class NotebookNetworkSandboxOwner implements NotebookProcessSandbox {
               deniedWriteRoots: []
             }
           },
-          false
+          // A startup probe shares the kernel's cleanup dependencies, never its execution grants.
+          false,
+          source === 'kernel' ? 'kernel' : undefined
         )
         endExecution = invocation.beginExecution?.()
         phase = authorization ? 'authorize' : 'path-probe'
@@ -2183,10 +2206,32 @@ class NotebookNetworkSandboxOwner implements NotebookProcessSandbox {
     return status
   }
 
-  private async reconcilePendingCommandCleanups(target: NotebookSandboxTarget): Promise<void> {
-    const pending = [...this.pendingCommandCleanups].filter(
-      (cleanup) => !cleanup.kernelEpochId && sameCleanupDomain(cleanup.target, target)
+  private windowsProcessKind(
+    invocation: NotebookSandboxInvocation
+  ): PendingCommandCleanup['windowsProcessKind'] {
+    if (this.platform !== 'win32' || invocation.target?.kind === 'wsl2') return undefined
+    if (invocation.runtime === 'bash') return 'shell'
+    return invocation.kernelEpochId ? 'kernel' : undefined
+  }
+
+  private pendingCleanupsFor(
+    target: NotebookSandboxTarget,
+    windowsProcessKind: NotebookSandboxCommand['windowsProcessKind']
+  ): PendingCommandCleanup[] {
+    // A kernel never takes over the Shell's cleanup, including through a preparation retry.
+    return [...this.pendingCommandCleanups].filter(
+      (cleanup) =>
+        !cleanup.kernelEpochId &&
+        !(windowsProcessKind === 'kernel' && cleanup.windowsProcessKind === 'shell') &&
+        sameCleanupDomain(cleanup.target, target)
     )
+  }
+
+  private async reconcilePendingCommandCleanups(
+    target: NotebookSandboxTarget,
+    windowsProcessKind: NotebookSandboxCommand['windowsProcessKind']
+  ): Promise<void> {
+    const pending = this.pendingCleanupsFor(target, windowsProcessKind)
     const results = await Promise.all(pending.map((cleanup) => cleanup.retry()))
     if (this.platform === 'darwin' && target.kind === 'native') {
       for (const [root, retained] of this.retainedCommandRoots) {
@@ -2227,7 +2272,8 @@ class NotebookNetworkSandboxOwner implements NotebookProcessSandbox {
 
   private async createCommandTemporaryRoot(
     target: NonNullable<NotebookSandboxInvocation['target']>,
-    runtime: NotebookSandboxInvocation['runtime']
+    runtime: NotebookSandboxInvocation['runtime'],
+    windowsProcessKind: NotebookSandboxCommand['windowsProcessKind']
   ): Promise<{
     commandTempRoot: string
     receipt: string
@@ -2246,6 +2292,12 @@ class NotebookNetworkSandboxOwner implements NotebookProcessSandbox {
       return creation
     }
     const ownerRoot = this.commandTemporaryRoot()
+    if (windowsProcessKind === 'shell') {
+      // A delayed Shell cleanup must still own the directory and receipt it removes.
+      // Record only this launch's identities, without scanning or waiting on other commands.
+      await mkdir(ownerRoot, { recursive: true, mode: 0o700 })
+      return this.registerCommandTemporaryRoot(ownerRoot, await lstat(ownerRoot))
+    }
     if (
       this.platform === 'win32' &&
       target.kind === 'native' &&
@@ -2341,8 +2393,18 @@ class NotebookNetworkSandboxOwner implements NotebookProcessSandbox {
 
   private async captureShellFileCleanup(
     root: string,
-    receipt: string
+    receipt: string,
+    retained?: RetainedCommandRoot
   ): Promise<ConfirmedShellFileCleanup | undefined> {
+    if (this.platform === 'win32' && retained) {
+      // Never adopt a replacement path as the original Shell's durable cleanup evidence.
+      return {
+        parent: commandFileIdentity(retained.parent),
+        root: retained.root && commandFileIdentity(retained.root),
+        receipt: retained.receipt && commandFileIdentity(retained.receipt),
+        content: retained.content
+      }
+    }
     const [parent, directory, marker] = await Promise.all([
       lstat(this.commandTemporaryRoot()),
       statCommandFile(root),
@@ -2537,6 +2599,13 @@ class NotebookNetworkSandboxOwner implements NotebookProcessSandbox {
     // Receipt count does not establish process liveness or resource pressure. Admission depends
     // on cleanup's independent-command permission and the identity checks above, never a global
     // count that lets one failed session exhaust every other session's ability to execute.
+    return this.registerCommandTemporaryRoot(ownerRoot, parent)
+  }
+
+  private async registerCommandTemporaryRoot(
+    ownerRoot: string,
+    parent: Stats
+  ): Promise<{ commandTempRoot: string; receipt: string; retained: RetainedCommandRoot }> {
     const id = randomUUID()
     const commandTempRoot = join(ownerRoot, `command-${id}`)
     const receipt = `${commandTempRoot}.receipt`

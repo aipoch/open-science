@@ -662,6 +662,40 @@ describe('R admission launch protection', () => {
     await NotebookNetworkRuntime.initialize(config(['example.com']), async () => false)
   })
 
+  it.each([false, true])(
+    'starts a kernel with its own gateway credentials during Windows Shell cleanup (protected: %s)',
+    async (protectedMode) => {
+      vi.mocked(isWindowsProtectionConfigured).mockResolvedValue(protectedMode)
+      const launch = { ...request(protectedMode), superviseProcessTree: true }
+      await NotebookNetworkRuntime.wrap({
+        ...launch,
+        executable: 'powershell.exe',
+        commandId: 'shell',
+        windowsProcessKind: 'shell'
+      })
+      const release = Promise.withResolvers<void>()
+      gateway.close.mockReturnValueOnce(release.promise)
+      const cleanup = NotebookNetworkRuntime.cleanupAfterCommand('shell', 'timeout', {
+        processesTerminated: true
+      })
+      try {
+        const kernel = NotebookNetworkRuntime.wrap({ ...launch, windowsProcessKind: 'kernel' })
+        const launcher = protectedMode ? windowsLaunch : windowsSupervisedLaunch
+        await vi.waitFor(() => expect(launcher).toHaveBeenCalledTimes(2))
+        await kernel
+        expect(launcher).toHaveBeenLastCalledWith(
+          expect.objectContaining({
+            executable: 'Rscript.exe',
+            gatewayCredentials: { username: 'notebook-r-admission', password: expect.any(String) }
+          })
+        )
+      } finally {
+        release.resolve()
+        await cleanup
+      }
+    }
+  )
+
   it('keeps the authenticated gateway for admitted standard R despite stale protected initialization', async () => {
     vi.mocked(isWindowsProtectionConfigured).mockResolvedValue(false)
     await NotebookNetworkRuntime.wrap(request(false))
