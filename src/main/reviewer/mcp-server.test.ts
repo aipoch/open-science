@@ -588,6 +588,43 @@ describe('ReviewerMcpServer HTTP transport', () => {
     return { sessionId: sessionId!, headers }
   }
 
+  it('signals tool discovery only for the review that served the authenticated list', async () => {
+    const first = new ReviewerMcpServer(scope, async () => undefined, undefined, 'initial')
+    const other = new ReviewerMcpServer(scope, async () => undefined, undefined, 'initial')
+    const connectReview = async (server: ReviewerMcpServer) => {
+      const { endpoint, token } = await server.start()
+      const { sessionId, headers } = await initialize(endpoint, token)
+      return (id = sessionId, params: Record<string, unknown> = {}) =>
+        fetch(endpoint, {
+          method: 'POST',
+          headers: { ...headers, 'mcp-session-id': id },
+          body: JSON.stringify({ jsonrpc: '2.0', id: 2, method: 'tools/list', params })
+        })
+    }
+    try {
+      const [list, listOther] = await Promise.all([connectReview(first), connectReview(other)])
+      const invalid = await list('unknown')
+      expect(invalid.status).toBe(400)
+      await invalid.text()
+      expect(await Promise.race([first.toolsListed, 'pending'])).toBe('pending')
+
+      const malformed = await list(undefined, { cursor: 42 })
+      expect(malformed.status).toBe(200)
+      expect(parseSse(await malformed.text()).error).toBeDefined()
+      expect(await Promise.race([first.toolsListed, 'pending'])).toBe('pending')
+
+      const response = await list()
+      expect(response.status).toBe(200)
+      expect(await response.text()).toContain('submit_findings')
+      await first.toolsListed
+      expect(await Promise.race([other.toolsListed, 'pending'])).toBe('pending')
+      expect(await (await listOther()).text()).toContain('submit_findings')
+      await other.toolsListed
+    } finally {
+      await Promise.all([first.stop(), other.stop()])
+    }
+  })
+
   const callTool = async (
     endpoint: string,
     sessionId: string,
@@ -2035,6 +2072,7 @@ describe('ReviewerMcpServer HTTP transport', () => {
       )
       expect(retry.result?.isError).not.toBe(true)
       expect(onSubmit).toHaveBeenCalledTimes(2)
+      expect(server.acceptedChecks).toHaveLength(1)
     } finally {
       await server.stop()
     }

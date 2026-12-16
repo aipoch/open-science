@@ -85,6 +85,7 @@ export type AdmittedAgentBackendTarget = ExplicitAgentBackendTarget &
 
 export type AgentBackendResolutionContext = {
   codeBuddySession?: CodeBuddySessionProfile
+  codeBuddyReviewerProfile?: string
   forcedSkillIds?: string[]
   skillWhitelist?: string[]
   systemPromptAppends?: string[]
@@ -852,6 +853,10 @@ export class AgentBackendResolver {
         throw new Error('The Pi model bridge is unavailable.')
       }
       const codeBuddySession = framework.id === 'codebuddy' ? context.codeBuddySession : undefined
+      const codeBuddyReviewerProfile =
+        framework.id === 'codebuddy' && !includeSkillAndConnectorContext && !codeBuddySession
+          ? context.codeBuddyReviewerProfile
+          : undefined
       const opencodeProfile =
         framework.id === 'opencode' && !includeSkillAndConnectorContext
           ? context.opencodeProfile
@@ -861,6 +866,7 @@ export class AgentBackendResolver {
       const modelConfig = framework.prepareModelConfig(provider, {
         storageRoot: configRoot,
         ...(codeBuddySession ? { codeBuddySession } : {}),
+        ...(codeBuddyReviewerProfile ? { codeBuddyReviewerProfile } : {}),
         executablePath,
         ...(skillDiscovery ? { skillDiscovery } : {}),
         ...(context.grantedLocalRoots?.length

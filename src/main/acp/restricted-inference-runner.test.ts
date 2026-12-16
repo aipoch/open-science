@@ -665,12 +665,19 @@ describe('RestrictedInferenceRunner', () => {
     }
   )
 
-  it('keeps OpenCode structured inference out of the forced-summary step', async () => {
-    const { runner } = await makeRunner(backend(opencodeFramework), {
+  it('skips managed OpenCode auto-titles without forcing a summary for structured inference', async () => {
+    const source = backend(opencodeFramework, {
+      opencodeMajorVersion: 1,
+      opencodeDesktopPlugin: '/managed/plugin.js',
+      env: { OPENCODE_CONFIG_CONTENT: '{"agent":{"main":{"mode":"primary"}}}' }
+    })
+    const { runner } = await makeRunner(source, {
       events: [event({ role: 'assistant', text: '{"title":"Research"}' })],
       onCreateSession: async (prepared) => {
         const config = JSON.parse(prepared.env.OPENCODE_CONFIG_CONTENT!)
         const agent = config.agent['open-science-test-inference']
+        expect(config.agent.title).toEqual({ disable: true })
+        expect(config.default_agent).toBe('open-science-test-inference')
         // OpenCode injects its MAX_STEPS summary instruction when step >= agent.steps,
         // including the very first model request when steps is 1.
         expect(agent.steps).toBeUndefined()
@@ -683,7 +690,39 @@ describe('RestrictedInferenceRunner', () => {
       text: '{"title":"Research"}',
       stopReason: 'end_turn'
     })
+    expect(JSON.parse(source.env.OPENCODE_CONFIG_CONTENT!)).toEqual({
+      agent: { main: { mode: 'primary' } }
+    })
   })
+
+  it.each([
+    ['OpenCode v1 without the desktop plugin', 1, undefined, 'connection-validation'],
+    ['OpenCode v2', 2, undefined, 'connection-validation'],
+    ['an explicit title task', 1, '/managed/plugin.js', 'title']
+  ] as const)(
+    'does not disable the primary agent or override titles for %s',
+    async (_, version, plugin, agentName) => {
+      const { runner } = await makeRunner(
+        backend(opencodeFramework, {
+          opencodeMajorVersion: version,
+          opencodeDesktopPlugin: plugin
+        }),
+        {
+          events: [event({ role: 'assistant', text: 'OK' })],
+          onCreateSession: async (prepared) => {
+            const config = JSON.parse(prepared.env.OPENCODE_CONFIG_CONTENT!)
+            expect(config.default_agent).toBe(agentName)
+            expect(Object.keys(config.agent)).toEqual([agentName])
+            expect(config.agent[agentName].mode).toBe('primary')
+            expect(config.agent[agentName].disable).toBeUndefined()
+          }
+        }
+      )
+      await expect(
+        runner.run(runInput({ target: target('opencode'), agentName }))
+      ).resolves.toMatchObject({ text: 'OK' })
+    }
+  )
 
   it('builds a disposable tool-less profile from app-owned Codex subscription auth', async () => {
     temporaryRoot = await mkdtemp(join(tmpdir(), 'open-science-restricted-codex-subscription-'))

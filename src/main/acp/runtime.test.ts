@@ -11,6 +11,7 @@ import { SessionSpecialistReconfiguration } from '../specialist/session-reconfig
 import { createClaudeCodeCompletionGateRuntime } from '../agents/claude-code-handoff'
 import { AcpRuntimeCoordinator } from './runtime-coordinator'
 import { markHumanContinuation } from './prompt-intent-admission'
+import { ReviewerModelRuntimeOwner } from '../reviewer/model-runtime-owner'
 import { continueInterruptedTurn } from './interrupted-turn-continuation'
 import { applySessionConversationCommands } from '../../shared/session-conversation-command'
 import { applyRuntimeSessionEvents } from '../../shared/runtime-session-projection'
@@ -809,6 +810,10 @@ const startPendingPrimaryRace = async (
 let temporaryRoot: string | undefined
 const temporaryDisconnections: Array<() => Promise<void>> = []
 
+// Windows can report ENOTEMPTY briefly while Notebook cache files are being released.
+const removeRuntimeTestRoot = (root: string): Promise<void> =>
+  rm(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 })
+
 const createTemporaryRoot = async (): Promise<string> => {
   temporaryRoot = await mkdtemp(join(tmpdir(), 'open-science-runtime-artifacts-'))
   return temporaryRoot
@@ -1312,7 +1317,7 @@ afterEach(async () => {
   vi.restoreAllMocks()
   await Promise.allSettled(temporaryDisconnections.splice(0).map((disconnect) => disconnect()))
   if (temporaryRoot) {
-    await rm(temporaryRoot, { recursive: true, force: true })
+    await removeRuntimeTestRoot(temporaryRoot)
     temporaryRoot = undefined
   }
 })
@@ -2409,6 +2414,56 @@ describe('ACP runtime migration write-gate', () => {
       )
     } finally {
       disposeSpy.mockRestore()
+    }
+  })
+
+  it('stops only the fixed CodeBuddy process when cancelled during session startup', async () => {
+    const child = new FakeAgentProcess()
+    const entered = createDeferred()
+    const release = createDeferred()
+    startFakeAgent(child, ['private-reviewer'], {
+      onNewSession: async () => {
+        entered.resolve()
+        await release.promise
+      }
+    })
+    const owner = new ReviewerModelRuntimeOwner({
+      appVersion: 'test',
+      captureModel: async () => ({
+        model: 'fixed',
+        fixedTarget: {
+          frameworkId: 'codebuddy',
+          providerId: 'provider',
+          model: { kind: 'required', id: 'fixed' },
+          reasoningEffort: 'default'
+        }
+      }),
+      resolveTarget: async () => ({
+        framework: { ...codeBuddyFramework, spawn: () => asAgentProcess(child) },
+        executablePath: '/codebuddy',
+        env: {},
+        modelRoute: 'codebuddy-openai'
+      })
+    })
+    const admission = await owner.admit()
+    const controller = new AbortController()
+    const startup = admission.reviewerAcpRuntime!.buildReviewerSession({
+      cwd: '/workspace',
+      signal: controller.signal,
+      mcpServers: [
+        { type: 'http', name: 'open-science-reviewer', url: 'http://127.0.0.1:1/mcp', headers: [] }
+      ]
+    })
+    const stopped = expect(startup).rejects.toThrow()
+    try {
+      await entered.promise
+      controller.abort()
+      await vi.waitFor(() => expect(child.killed).toBe(true))
+    } finally {
+      release.resolve()
+      await stopped
+      await admission.release()
+      await owner.shutdown()
     }
   })
 
@@ -35639,7 +35694,7 @@ it.each([
       child.stdin.destroy()
       child.stdout.destroy()
       child.stderr.destroy()
-      await rm(root, { recursive: true, force: true })
+      await removeRuntimeTestRoot(root)
     }
   }
 )
@@ -36053,7 +36108,7 @@ it('pins each trusted Notebook user intent before provider dispatch and keeps re
     child.stdin.destroy()
     child.stdout.destroy()
     child.stderr.destroy()
-    await rm(root, { recursive: true, force: true })
+    await removeRuntimeTestRoot(root)
   }
 })
 
@@ -36281,7 +36336,57 @@ it.each([false, true])(
       child.stdin.destroy()
       child.stdout.destroy()
       child.stderr.destroy()
-      await rm(root, { recursive: true, force: true })
+      await removeRuntimeTestRoot(root)
+    }
+  }
+)
+
+it.each(['timeout', 'cancel'])(
+  'blocks a CodeBuddy prompt on Notebook discovery %s and retries on a fresh route',
+  async (reason) => {
+    const child = new FakeAgentProcess()
+    const agent = startFakeAgent(child, ['codebuddy-main'], { supportsResume: true })
+    const intents = new NotebookExecutionIntentOwner()
+    const host = new AgentMcpHttpHost()
+    const wait = vi.spyOn(host, 'waitForNotebookTools')
+    if (reason === 'timeout')
+      wait.mockRejectedValueOnce(new DOMException('Timed out', 'TimeoutError'))
+    const runtime = new AcpRuntime({
+      appVersion: 'test',
+      defaultCwd: '/workspace',
+      framework: codeBuddyFramework,
+      spawnAgent: () => asAgentProcess(child),
+      mcpHttpHost: host,
+      notebook: {
+        projectId: 'project',
+        mcpEntryPath: '/app/main.js',
+        getRpcConnection: async () => ({ endpoint: 'http://127.0.0.1:1', token: 'nb' }),
+        createExecutionIntent: (scope) => intents.create(scope),
+        currentExecutionIntent: (scope) => intents.current(scope)
+      }
+    })
+    try {
+      const { sessionId } = await runtime.createSession({ cwd: '/workspace', projectId: 'project' })
+      const first = runtime.sendPrompt({ sessionId, text: 'first' })
+      if (reason === 'cancel') {
+        // Preparation aborts before the provider has a prompt to finish.
+        const cancelled = expect(first).rejects.toMatchObject({ name: 'AbortError' })
+        await vi.waitFor(() => expect(wait).toHaveBeenCalledOnce())
+        await runtime.cancelPrompt({ sessionId, userInitiated: true })
+        await cancelled
+        expect(wait.mock.calls[0][1].aborted).toBe(true)
+      } else {
+        await expect(first).rejects.toMatchObject({ code: 'notebook-tools-unavailable' })
+      }
+      expect(agent.prompts).toHaveLength(0)
+      wait.mockResolvedValueOnce(undefined)
+      await runtime.sendPrompt({ sessionId, text: 'retry' })
+      expect(agent.prompts).toHaveLength(1)
+      expect(wait).toHaveBeenCalledTimes(2)
+      expect(wait.mock.calls[1][0]).not.toBe(wait.mock.calls[0][0])
+    } finally {
+      await runtime.shutdownForQuit()
+      await host.close()
     }
   }
 )
@@ -36299,6 +36404,22 @@ it.each(
     // These are the real pre-first-turn wire failures captured in issue #4501.
     const agent = startFakeAgent(child, [nativeId], {
       supportsResume: true,
+      onResume: async () => {
+        if (frameworkId !== 'codebuddy') return
+        const servers = agent.resumedSessions.at(-1)!.mcpServers as acp.McpServer[]
+        const notebook = servers.find((server) => server.name === 'open-science-notebook')
+        if (!notebook || !('url' in notebook)) throw new Error('Expected Notebook HTTP route')
+        const response = await fetch(notebook.url, {
+          method: 'POST',
+          headers: {
+            ...Object.fromEntries(notebook.headers.map(({ name, value }) => [name, value])),
+            'content-type': 'application/json',
+            accept: 'application/json, text/event-stream'
+          },
+          body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/list' })
+        })
+        expect(await response.text()).toContain('notebook_execute')
+      },
       ...(frameworkId === 'codex'
         ? { modes: createModes(['read-only', 'agent', 'agent-full-access'], 'read-only') }
         : {}),
@@ -36411,7 +36532,7 @@ it.each(
       await httpHost.close()
       await rpc.close()
       await service.dispose()
-      await rm(root, { recursive: true, force: true })
+      await removeRuntimeTestRoot(root)
     }
   }
 )
@@ -36524,7 +36645,7 @@ it('dispatches a recovered child answer without granting Notebook execution', as
     await httpHost.close()
     await rpc.close()
     await service.dispose()
-    await rm(root, { recursive: true, force: true })
+    await removeRuntimeTestRoot(root)
   }
 })
 
@@ -37055,7 +37176,7 @@ describe('background result delivery Notebook execution', () => {
         await disconnectProjectDbClient()
         vi.unstubAllEnvs()
         initDataRoot(previousDataRoot)
-        await rm(cwd, { recursive: true, force: true })
+        await removeRuntimeTestRoot(cwd)
       }
     }
   }

@@ -323,6 +323,10 @@ class RestrictedInferenceRunner implements RestrictedInferenceClient {
         agentName: input.agentName,
         description: input.description,
         systemPrompt: input.systemPrompt,
+        // Disposable jobs have no title consumer. Match the managed OpenCode pool
+        // even when this job runs without a pool or cannot acquire a lease.
+        disableOpenCodeAutoTitle:
+          backend.opencodeMajorVersion === 1 && Boolean(backend.opencodeDesktopPlugin),
         // OpenCode's step cap forces a summary on the last step. Deny tools
         // without overriding the requested first-turn output format.
         openCodePermissions: { '*': 'deny' }

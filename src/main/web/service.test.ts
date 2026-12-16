@@ -11,7 +11,7 @@ import { SearchService } from './search-service'
 import { WebSessionSlots } from './limits'
 import { WebSnapshotStore, webTextHash } from './snapshot-store'
 import { extractWebResource } from './extraction'
-import { createWebMcpServer } from './mcp-server'
+import { createWebMcpServer, type WebMcpHandler } from './mcp-server'
 import { WebToolError } from './errors'
 import type { WebResource } from './transport'
 
@@ -95,12 +95,17 @@ it('shares session admission across search and separate branch evidence owners',
 describe('web fetch input contract', () => {
   it.each([
     {},
+    { url: '', snapshot_id: '', cursor: '', refresh: false },
     { url: 'https://example.org', cursor: 'x' },
+    { url: 'https://example.org', snapshot_id: 'snapshot', cursor: '' },
+    { url: '', snapshot_id: 'snapshot', cursor: '', refresh: false },
+    { url: '', snapshot_id: '', cursor: 'x', refresh: false },
     { url: 'https://example.org', headers: {} },
     { url: 'https://example.org', max_chars: 0 },
     { url: 'https://example.org', max_chars: 8001 },
     { url: 'x'.repeat(2049) },
-    { snapshot_id: 'snapshot', cursor: 'x', refresh: false }
+    { snapshot_id: 'snapshot', cursor: 'x', refresh: true },
+    { url: '', snapshot_id: 'snapshot', cursor: 'x', refresh: true }
   ])('rejects %j', (value) => {
     expect(fetchInputSchema.safeParse(value).success).toBe(false)
   })
@@ -376,6 +381,76 @@ describe('durable fetch evidence and bounded results', () => {
 })
 
 describe('web MCP projection', () => {
+  it.each([
+    {
+      label: 'with inactive fields omitted',
+      fetchFields: {},
+      continuationFields: {}
+    },
+    {
+      label: 'with Codex subscription placeholders in both calls',
+      fetchFields: { snapshot_id: '', cursor: '', refresh: false },
+      continuationFields: { url: '', refresh: false }
+    },
+    {
+      label: 'with Codex subscription placeholders in the continuation only',
+      fetchFields: {},
+      continuationFields: { url: '', refresh: false }
+    },
+    {
+      label: 'with refresh disabled and no URL in the continuation',
+      fetchFields: {},
+      continuationFields: { refresh: false }
+    }
+  ])(
+    'fetches and continues the same snapshot $label',
+    async ({ fetchFields, continuationFields }) => {
+      const { service, transport } = await setup('Evidence from a public webpage.\n'.repeat(400))
+      const sessionId = 'session'
+      const fetchPage = vi.fn<WebMcpHandler['fetchPage']>((input, context) =>
+        service.fetch(sessionId, input, context)
+      )
+      const server = createWebMcpServer({ fetchPage })
+      const client = new Client({ name: 'web-test', version: '1' })
+      const [a, b] = InMemoryTransport.createLinkedPair()
+      await Promise.all([server.connect(b), client.connect(a)])
+      try {
+        const url = 'https://www.deepseek.com/news/deepseek-v4-1-flash/'
+        const fetchArgs = { ...fetchFields, url, max_chars: 6000 }
+        const first = await client.callTool({ name: 'web_fetch', arguments: fetchArgs })
+        expect(first.isError, JSON.stringify(first.content)).toBeUndefined()
+        expect(fetchPage.mock.calls[0][0]).toStrictEqual(fetchArgs)
+        const page = webResultSchema.parse(first.structuredContent)
+        expect(page).toMatchObject({ status: 'ok', document: { final_url: url, truncated: true } })
+        const snapshot = page.document
+        if (!snapshot?.next_cursor) throw new Error('Expected a continuation cursor')
+        expect(transport).toHaveBeenCalledOnce()
+        await service.commitSnapshot(sessionId, snapshot.snapshot_id)
+
+        const continuationArgs = {
+          ...continuationFields,
+          snapshot_id: snapshot.snapshot_id,
+          cursor: snapshot.next_cursor,
+          max_chars: 6000
+        }
+        const next = await client.callTool({ name: 'web_fetch', arguments: continuationArgs })
+        expect(next.isError, JSON.stringify(next.content)).toBeUndefined()
+        expect(fetchPage.mock.calls[1][0]).toStrictEqual(continuationArgs)
+        const continued = webResultSchema.parse(next.structuredContent)
+        expect(continued).toMatchObject({
+          status: 'ok',
+          document: { snapshot_id: snapshot.snapshot_id, sha256: snapshot.sha256 },
+          cache: { hit: true }
+        })
+        expect(continued.document?.start_line).toBeGreaterThan(snapshot.start_line)
+        expect(transport).toHaveBeenCalledOnce()
+      } finally {
+        await client.close()
+        await server.close()
+      }
+    }
+  )
+
   it('passes cancellation and invocation identity and supplies exactly one structured envelope', async () => {
     const { service } = await setup()
     const fetchPage = vi.fn((input, context) => service.fetch('session', input, context))

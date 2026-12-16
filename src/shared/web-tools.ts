@@ -18,11 +18,11 @@ const fetchRequestSchema = z
   .strict()
 
 export const fetchInputSchema = fetchRequestSchema.superRefine((input, context) => {
-  const urlMode = input.url !== undefined
+  // Ignore empty placeholders when choosing the mode, while preserving the input for receipts.
   if (
-    urlMode
-      ? input.snapshot_id !== undefined || input.cursor !== undefined
-      : !input.snapshot_id || !input.cursor || input.refresh !== undefined
+    input.url
+      ? input.snapshot_id || input.cursor
+      : !input.snapshot_id || !input.cursor || input.refresh === true
   ) {
     context.addIssue({ code: 'custom', message: 'Use a URL, or a snapshot ID and cursor.' })
   }

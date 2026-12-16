@@ -716,9 +716,17 @@ const createAcpRuntime = ({
           ? { additionalProtectedReadRoots: delegatedProtectedReadRoots }
           : {}),
         resolveBackend: async (runtimeContext) => {
-          const context = codeBuddySession
-            ? { ...runtimeContext, codeBuddySession }
-            : runtimeContext
+          const context =
+            dedicated && codeBuddySession
+              ? {
+                  codeBuddySession,
+                  forcedSkillIds: [],
+                  systemPromptAppends: [],
+                  includeSkillAndConnectorContext: false
+                }
+              : codeBuddySession
+                ? { ...runtimeContext, codeBuddySession }
+                : runtimeContext
           const resolved = await (fixedBackend ??
             (target
               ? settingsService.resolveExplicitAgentBackend(
@@ -1432,7 +1440,8 @@ const createAcpRuntime = ({
       return new AcpRuntime(
         runtimeOptions,
         baseOwners,
-        composeAcpRuntimeSessionOwners(runtimeOptions, baseOwners)
+        composeAcpRuntimeSessionOwners(runtimeOptions, baseOwners),
+        dedicated && codeBuddySession ? 'codebuddy-reviewer' : undefined
       )
     },
     callbacks,

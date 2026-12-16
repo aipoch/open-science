@@ -96,7 +96,7 @@ export class WebService {
       if (this.options.isEnabled && !(await this.options.isEnabled('fetch'))) {
         throw new WebToolError('CAPABILITY_DISABLED')
       }
-      const url = input.url !== undefined ? parseWebUrl(input.url).href : undefined
+      const url = input.url ? parseWebUrl(input.url).href : undefined
       request = url ? { ...input, url } : input
       const release = await this.sessionSlots.acquire(context.sessionSlotKey ?? sessionId, signal)
       try {

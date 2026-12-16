@@ -2,6 +2,8 @@ import { spawn, type ChildProcess } from 'node:child_process'
 import { chmod, mkdir, stat } from 'node:fs/promises'
 import { join } from 'node:path'
 
+import { pinggyTokenSchema } from '../../shared/remote-access'
+
 export type PinggyRegion = 'auto' | 'ap' | 'us' | 'eu'
 
 export const pinggyHost = (region: PinggyRegion, pro: boolean): string =>
@@ -73,6 +75,7 @@ export class PinggyTunnel {
   ) {}
 
   async start(): Promise<void> {
+    if (this.token !== undefined) pinggyTokenSchema.parse(this.token)
     const { key, knownHosts } = await ensurePinggyKey(this.configRoot)
     await this.connect(key, knownHosts)
   }
@@ -102,7 +105,9 @@ export class PinggyTunnel {
       '-i',
       key,
       `-R0:127.0.0.1:${this.port}`,
-      `${this.token ? `${this.token}@` : ''}${host}`,
+      ...(this.token ? ['-l', this.token] : []),
+      '--',
+      host,
       'x:xff'
     ]
     const child = spawn('ssh', args, {

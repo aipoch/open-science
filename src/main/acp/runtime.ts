@@ -66,6 +66,11 @@ import type {
 import type { ApprovedSwitchReadBack, ClaudeCodeReplayInput } from '../agents/claude-code-handoff'
 import { LITERATURE_MCP_SERVER_NAME } from '../literature/mcp-contract'
 import { NOTEBOOK_MCP_SERVER_NAME } from '../notebook/mcp-server'
+import { canonicalAppMcpServerName } from '../agent-framework/app-mcp-names'
+import {
+  NOTEBOOK_TOOLS_UNAVAILABLE_CODE,
+  NOTEBOOK_TOOLS_UNAVAILABLE_MESSAGE
+} from '../../shared/failure/messages'
 import type { PlanResponseResult } from '../session-plan/plan-service'
 import { withDataRootWrite } from '../storage/migration-state'
 import {
@@ -112,6 +117,7 @@ import type { AcpProviderPromptExecutor } from './provider-prompt-executor'
 import type { AcpProviderSessionCreator } from './provider-session-creator'
 import type { DelegateSessionContext } from './delegate-session-context'
 import type {
+  AcpNotebookConnectionVerifier,
   AcpProviderSessionResumer,
   AcpSessionWriterTransfer
 } from './provider-session-resumer'
@@ -320,7 +326,8 @@ class AcpRuntime {
   constructor(
     private readonly options: AcpRuntimeOptions,
     base: AcpRuntimeBaseOwners,
-    session: AcpRuntimeSessionOwners
+    session: AcpRuntimeSessionOwners,
+    private readonly dedicatedRole?: 'codebuddy-reviewer'
   ) {
     this.spawnAgent = options.spawnAgent
     this.resourceRuntimeId = base.resourceRuntimeId
@@ -460,7 +467,7 @@ class AcpRuntime {
       }
     })
     const prompt = composeAcpRuntimePromptOwners(options, base, session, {
-      verifyNotebookConnection: this.openCodeNotebook.verify,
+      verifyNotebookConnection: this.verifyNotebookConnection,
       refreshNotebookConnection: (input) =>
         this.providerSessionResumer.refreshNotebookConnection(input),
       onProviderPromptAccepted: (sessionId) => {
@@ -604,7 +611,7 @@ class AcpRuntime {
       session,
       lifecycle,
       {
-        verifyNotebookConnection: this.openCodeNotebook.verify,
+        verifyNotebookConnection: this.verifyNotebookConnection,
         clearUserChoiceProvenanceForSession: (sessionId) =>
           this.questionContinuations.clearSession(sessionId),
         releasePromptResourcesForSession: (sessionId) =>
@@ -1612,6 +1619,7 @@ class AcpRuntime {
     onFrameworkResolved: (framework: AgentFramework['id']) => void
   ): Promise<AcpAgentConnectionCandidate> {
     const hooks: AcpAgentConnectionHooks = {
+      dedicatedRole: this.dedicatedRole,
       toolLess: this.sessionEnvironment.role() === 'restricted-inference',
       createElicitation: (params) => this.clientInteractions.createElicitation(params),
       requestPermission: (params) => this.clientInteractions.requestPermission(params),
@@ -2512,6 +2520,34 @@ class AcpRuntime {
     this.providerPromptExecutor.observeProviderMessage(params)
   }
 
+  private readonly verifyNotebookConnection: AcpNotebookConnectionVerifier = async (input) => {
+    if (this.framework.id !== 'codebuddy') return this.openCodeNotebook.verify(input)
+    const host = this.options.mcpHttpHost
+    if (!host || this.sessionEnvironment.role() !== 'primary' || !input.mcpServers) return
+    const isNotebook = ({ name }: { name: string }): boolean =>
+      canonicalAppMcpServerName(name) === NOTEBOOK_MCP_SERVER_NAME
+    const notebook = input.mcpServers.find(isNotebook)
+    if (!notebook || !('type' in notebook) || notebook.type !== 'http') return
+    const id = this.sessionRegistry.resolveAppSessionId(input.providerSessionId)
+    const owned = this.sessionCapabilities.mcpServersFor(id).find(isNotebook)
+    try {
+      // The new credential is committed only after verification. Its route must
+      // still belong to the attached Session, even during a provider refresh.
+      if (!owned || !('url' in owned) || owned.url.split('?')[0] !== notebook.url.split('?')[0])
+        throw new Error('Notebook mount does not belong to this CodeBuddy Session.')
+      const timeout = AbortSignal.timeout(10_000)
+      await host.waitForNotebookTools(
+        notebook.url,
+        input.signal ? AbortSignal.any([input.signal, timeout]) : timeout
+      )
+    } catch (error) {
+      input.signal?.throwIfAborted()
+      throw Object.assign(new Error(NOTEBOOK_TOOLS_UNAVAILABLE_MESSAGE, { cause: error }), {
+        code: NOTEBOOK_TOOLS_UNAVAILABLE_CODE
+      })
+    }
+  }
+
   private openCodeNotebookScope(providerSessionId: string): OpenCodeNotebookScope | undefined {
     const api = this.backendGeneration.openCodeUsageApi()
     const connection = this.connection
@@ -2875,6 +2911,29 @@ class AcpRuntime {
   // appear in the snapshot, and callers are responsible for disposing it. This allows background
   // review to run in parallel with the main session without affecting the main state machine.
   async buildReviewerSession(request: ReviewerSessionRequest): Promise<ReviewerSessionResult> {
+    const { signal } = request
+    signal?.throwIfAborted()
+    if (this.dedicatedRole !== 'codebuddy-reviewer' || !signal)
+      return this.startReviewerSession(request)
+
+    // Only a private Reviewer owns its whole connection. Latch shutdown while
+    // resolving the backend so a cancelled startup cannot spawn a late process.
+    let stopping: Promise<unknown> | undefined
+    const stopStartup = (): void => {
+      stopping = this.shutdownForQuit().catch((error) => {
+        safeLogError('Reviewer startup shutdown failed', diagnosticErrorFields(error))
+      })
+    }
+    signal.addEventListener('abort', stopStartup, { once: true })
+    try {
+      return await this.startReviewerSession(request)
+    } finally {
+      signal.removeEventListener('abort', stopStartup)
+      await stopping
+    }
+  }
+
+  private startReviewerSession(request: ReviewerSessionRequest): Promise<ReviewerSessionResult> {
     return this.withOperationLease(() =>
       this.generationActivity.withReviewerStartup(async () => {
         const built = await this.reviewerSessions.create(request, {
