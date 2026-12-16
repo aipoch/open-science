@@ -54,6 +54,30 @@ describe('context meter', () => {
     expect(meter.messageTokens(prompt)).toBe(meter.messageTokens(small))
   })
 
+  it('keeps extreme raster dimensions over budget without invalidating the measurement', () => {
+    const meter = createContextMeter()
+    const webp = Buffer.alloc(30)
+    webp.write('RIFF')
+    webp.write('WEBPVP8X', 8)
+    webp.fill(0xff, 24, 30)
+    const prompt = user('u', 'compare images')
+    prompt.content.push(png(0xffffffff, 0xffffffff), png(0xffffffff, 0xffffffff), {
+      type: 'image',
+      mimeType: 'image/webp',
+      source: 'data:image/webp;base64,' + webp.toString('base64')
+    })
+    const first = request('r1', [prompt])
+    for (const tokens of [
+      meter.messageTokens(prompt),
+      meter.measure(first),
+      meter.measureForCompaction(first, 650_000)
+    ]) {
+      expect(Number.isSafeInteger(tokens)).toBe(true)
+      expect(tokens).toBeGreaterThan(650_000)
+      expect(tokens).toBeLessThan(49_000_000) // Three capped images plus text.
+    }
+  })
+
   it('reuses mixed usage only for an identical prefix and keeps text pricing independent', () => {
     const meter = createContextMeter()
     const first = request('r1', [{ ...user('u', ''), content: [png(512, 512)] }])

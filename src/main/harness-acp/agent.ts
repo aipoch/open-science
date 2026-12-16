@@ -1,4 +1,8 @@
-import { isPixelLimitedRasterMimeType, readRasterImageDimensions } from '../raster-image-safety'
+import {
+  isPixelLimitedRasterMimeType,
+  MAX_DECODED_IMAGE_PIXELS,
+  readRasterImageDimensions
+} from '../raster-image-safety'
 import { z } from 'zod'
 import {
   normalizeProviderError,
@@ -110,7 +114,14 @@ const imageTokens = (source: string, mimeType: string): number => {
     const start = source.indexOf(',') + 1
     const header = Buffer.from(source.slice(start, start + 65_536), 'base64')
     const size = readRasterImageDimensions(header, mimeType)
-    if (size?.width && size.height) return Math.ceil(size.width / 32) * Math.ceil(size.height / 32)
+    if (size?.width && size.height) {
+      const columns = Math.ceil(size.width / 32)
+      const rows = Math.ceil(size.height / 32)
+      // Each patch contains at least one pixel. Bound untrusted headers before multiplying
+      // so even multiple oversized images leave room for the rest of the request.
+      if (columns > Math.floor(MAX_DECODED_IMAGE_PIXELS / rows)) return MAX_DECODED_IMAGE_PIXELS
+      return columns * rows
+    }
   }
   return 2400
 }
