@@ -798,6 +798,50 @@ describe('AcpNativeFollowUpWorkflow', () => {
     expect(close).toHaveBeenCalledOnce()
   })
 
+  it.each([
+    { parts: undefined },
+    { parts: [{ type: 'skill' as const, id: 'research', name: '' }] },
+    { parts: [{ type: 'text' as const, text: '  ' }] }
+  ])('refuses a prepared skill prompt without recoverable content: $parts', async ({ parts }) => {
+    const close = vi.fn()
+    const { request, workflow } = createWorkflow({
+      prepareFollowUp: async () => ({ prompt: [{ type: 'text', text: 'Use Research' }], close })
+    })
+    await expect(
+      workflow.steerFollowUp({ sessionId: 'app-1', text: '', forcedSkillIds: ['research'], parts })
+    ).resolves.toEqual({ injected: false, reason: 'empty-text' })
+    expect(request).not.toHaveBeenCalled()
+    expect(published).toEqual([])
+    expect(close).toHaveBeenCalledOnce()
+  })
+
+  it('refuses an attachment-only prompt if preparation produced no immutable version', async () => {
+    const { request, workflow } = createWorkflow({
+      prepareFollowUp: async () => ({
+        prompt: [{ type: 'text', text: 'See notes.md' }],
+        uploads: []
+      })
+    })
+    await expect(
+      workflow.steerFollowUp({
+        sessionId: 'app-1',
+        text: '',
+        attachments: [
+          {
+            id: 'pending',
+            sessionId: '.pending',
+            name: 'notes.md',
+            originalName: 'notes.md',
+            path: '/tmp/notes.md',
+            size: 12
+          }
+        ]
+      })
+    ).resolves.toEqual({ injected: false, reason: 'empty-text' })
+    expect(request).not.toHaveBeenCalled()
+    expect(published).toEqual([])
+  })
+
   it('does not persist unfinalized attachments that session save cannot recover', async () => {
     const { workflow } = createWorkflow()
     await expect(

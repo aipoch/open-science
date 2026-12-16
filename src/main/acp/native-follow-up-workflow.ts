@@ -17,6 +17,7 @@ import type {
 import type { FileReference } from '../../shared/artifacts'
 import type { NotebookPromptInput } from '../../shared/notebook'
 import type { MessagePart } from '../../shared/session-message-contract'
+import { sanitizeMessageParts } from '../../shared/session-persistence'
 import type { AgentFrameworkId } from '../../shared/settings'
 import {
   HARNESS_STEERING_RECEIPT,
@@ -529,7 +530,18 @@ class AcpNativeFollowUpWorkflow {
       })
       return refusePrepared('dispatch-failed')
     }
-    if (prompt.length === 0 && !uploadReferences?.length) {
+    const uploads = markUnreadableUploads(
+      persistableUploads(preparedUploads ?? attachments),
+      unreadableUploads
+    )
+    const parts = sanitizeMessageParts(request.parts)
+    if (
+      (prompt.length === 0 && !uploadReferences?.length) ||
+      (publishUserMessage &&
+        !text.trim() &&
+        !uploads.length &&
+        !parts.some((part) => part.type !== 'text' || part.text.trim()))
+    ) {
       log.info('native follow-up refused', {
         sessionId: request.sessionId,
         reason: 'empty-text',
@@ -652,7 +664,7 @@ class AcpNativeFollowUpWorkflow {
           messageId,
           text,
           steeringOrigin,
-          ...(request.parts?.length ? { parts: request.parts } : {})
+          ...(parts.length ? { parts } : {})
         },
         published: false,
         settle
@@ -826,11 +838,6 @@ class AcpNativeFollowUpWorkflow {
 
     const messageId =
       builtInMessageId ?? this.options.createMessageId?.() ?? `message-${randomUUID()}`
-    const uploads = markUnreadableUploads(
-      persistableUploads(preparedUploads ?? attachments),
-      unreadableUploads
-    )
-    const parts = request.parts ?? []
     if (publishUserMessage && !builtInTurn) {
       this.options.publishUserMessage({
         sessionId: request.sessionId,

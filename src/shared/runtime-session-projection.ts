@@ -553,7 +553,7 @@ const applyRuntimeSessionEventsWithCollector = (
       if (
         event.promptMessageId !== scope.promptMessageId ||
         !id ||
-        (!content && !event.uploads?.length) ||
+        (!content && !event.uploads?.length && !event.parts?.length) ||
         graph.messages.some((message) => message.id === id)
       )
         continue
