@@ -2,6 +2,7 @@ import type {
   AcquireManagedPreviewRequest,
   ManagedPreviewResource
 } from '../../../../shared/preview-resources'
+import { imageAttachmentMimeType } from '../../../../shared/uploads'
 import type { ArtifactPreviewResult } from '../../../../shared/artifacts'
 import {
   formatPackageNoteLink,
@@ -22,6 +23,17 @@ const rasterMimeTypes = new Set([
   'image/avif'
 ])
 export const isPackageIntroductionRasterMime = (mime: string): boolean => rasterMimeTypes.has(mime)
+
+export function introductionImageMimeType(
+  name: string,
+  size: number,
+  storedMime?: string
+): string | undefined {
+  if (!Number.isSafeInteger(size) || size <= 0 || size > INTRODUCTION_IMAGE_MAX_BYTES)
+    return undefined
+  const mime = imageAttachmentMimeType(name, storedMime)
+  return mime && isPackageIntroductionRasterMime(mime) ? mime : undefined
+}
 
 // Keep the frame or download capability alive for its consumer, including late acquisitions.
 export async function acquireIntroductionResource(

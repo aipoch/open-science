@@ -6,15 +6,11 @@ import {
   resolvePackageNoteLink,
   type PackageAttachmentIndex
 } from '../../../../shared/package-attachment'
-import { imageAttachmentMimeType } from '../../../../shared/uploads'
 import {
   introductionAttachment,
   type ResolvePackageIntroductionImage
 } from './package-introduction-images'
-import {
-  INTRODUCTION_IMAGE_MAX_BYTES,
-  isPackageIntroductionRasterMime
-} from './package-introduction-content'
+import { introductionImageMimeType } from './package-introduction-content'
 import type { PreviewFileItem } from '@/stores/preview-workbench-contract'
 import { usePackageAttachments } from './use-package-attachments'
 import { openPackageAttachment, openPackageResourceReference } from './package-attachment-actions'
@@ -32,9 +28,9 @@ export function resolveIntroductionImage(
       images = new Map()
       for (const file of index.files) {
         const { name, size } = file
-        if (file.resource || !size || size > INTRODUCTION_IMAGE_MAX_BYTES) continue
-        const mimeType = imageAttachmentMimeType(name, file.mimeType)
-        if (!mimeType || !isPackageIntroductionRasterMime(mimeType)) continue
+        if (file.resource) continue
+        const mimeType = introductionImageMimeType(name, size, file.mimeType)
+        if (!mimeType) continue
         images.set(name.normalize('NFC'), {
           ...introductionAttachment(index, file, scope),
           mimeType,

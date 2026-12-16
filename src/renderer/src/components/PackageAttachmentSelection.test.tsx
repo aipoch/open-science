@@ -16,6 +16,7 @@ import {
   type PackageResourceKind
 } from '../../../shared/package-attachment'
 import type { PackageOperationRequest } from '../../../shared/session-package'
+import { usePackageOperationStore } from '../stores/package-operation-store'
 import { PackageAttachmentSelection } from './PackageAttachmentSelection'
 
 // Exercise the last slot without mounting 1000 file rows in jsdom.
@@ -121,6 +122,7 @@ async function render(
     },
     uploads: {
       stageLocalFile,
+      abortTransfer: vi.fn(async () => undefined),
       deleteUpload: vi.fn(async () => undefined)
     }
   })
@@ -455,6 +457,210 @@ async function openIntroductionHelp(button: HTMLElement): Promise<HTMLElement> {
   })
   return within(panel).getByRole('button', { name: 'Copy prompt' })
 }
+
+function mockPromptClipboard(): Mock<(value: string) => Promise<void>> {
+  const writeText = vi.fn<(value: string) => Promise<void>>().mockResolvedValue(undefined)
+  vi.stubGlobal('navigator', { clipboard: { writeText } })
+  return writeText
+}
+
+it.each([false, true])(
+  'waits for a file batch before copying the retained files (cancel=%s)',
+  async (cancel) => {
+    const write = mockPromptClipboard()
+    const { ui, stageLocalFile } = await render(savedIndex())
+    const gate = Promise.withResolvers<void>()
+    const stage = stageLocalFile.getMockImplementation()!
+    stageLocalFile.mockImplementation(async (file: File, request: { name: string }) => {
+      if (file.name === 'two.txt') await gate.promise
+      return stage(file, request)
+    })
+    await pick(
+      '[role="tabpanel"] input[multiple]',
+      new File(['1'], 'one.txt'),
+      new File(['2'], 'two.txt')
+    )
+    expect(stageLocalFile).toHaveBeenCalledTimes(2)
+    expect(ui.getByRole('progressbar')).toBeDefined()
+    const copy = await openIntroductionHelp(
+      ui.getByRole('button', { name: 'Help for introduction.md' })
+    )
+    expect(copy.hasAttribute('disabled')).toBe(true)
+    await act(async () => {
+      copy.click()
+      fireEvent.keyDown(copy, { key: 'c', metaKey: true })
+    })
+    expect(write).not.toHaveBeenCalled()
+    if (cancel) await act(async () => ui.getByRole('button', { name: 'Cancel' }).click())
+    await act(async () => gate.resolve())
+    expect(ui.queryByRole('progressbar')).toBeNull()
+    const ready = within(document.body).getByRole('button', { name: 'Copy prompt' })
+    await act(async () => ready.click())
+    expect(write).toHaveBeenCalledOnce()
+    expect(write.mock.calls[0][0]).toContain('./one.txt')
+    expect(write.mock.calls[0][0].includes('./two.txt')).toBe(!cancel)
+  }
+)
+
+it('keeps help readable while restoring an HTML draft and enables copying after restoration', async () => {
+  const htmlDraftId = crypto.randomUUID()
+  const restore = Promise.withResolvers<OperationResponse>()
+  usePackageOperationStore.setState({ operation: { ...operationResult, htmlDraftId } })
+  try {
+    const { ui } = await render(introIndex('html'), (request) =>
+      request.action === 'read-attachment-html-draft' ? restore.promise : null
+    )
+    const copy = await openIntroductionHelp(
+      ui.getByRole('button', { name: 'Help for introduction.html' })
+    )
+    expect(copy.hasAttribute('disabled')).toBe(true)
+    await act(async () =>
+      restore.resolve({
+        ...operationResult,
+        htmlDraftId,
+        htmlDraftBody: { size: 1, content: 'YQ==' }
+      })
+    )
+    expect(
+      within(document.body).getByRole('button', { name: 'Copy prompt' }).hasAttribute('disabled')
+    ).toBe(false)
+  } finally {
+    await act(async () => usePackageOperationStore.setState({ operation: null }))
+  }
+})
+
+it.each(['md', 'html'] as const)(
+  'explains why a full package cannot add introduction.%s',
+  async (format) => {
+    const write = mockPromptClipboard()
+    const index = savedIndex(PACKAGE_ATTACHMENT_FILE_LIMIT)
+    index.introductionFormat = format
+    const { ui } = await render(index)
+    const copy = await openIntroductionHelp(
+      ui.getByRole('button', { name: 'Help for introduction.' + format })
+    )
+    expect(copy.hasAttribute('disabled')).toBe(true)
+    expect(within(document.body).getByRole('dialog').textContent).toContain(
+      'Remove a file before adding introduction.' + format
+    )
+    await act(async () => fireEvent.keyDown(copy, { key: 'c', ctrlKey: true }))
+    expect(write).not.toHaveBeenCalled()
+  }
+)
+
+it('rechecks hidden slots on a format switch and permits an existing introduction at the limit', async () => {
+  const index = savedIndex(PACKAGE_ATTACHMENT_FILE_LIMIT - 1)
+  const { ui } = await render(index, undefined, undefined, undefined, { reservedFileCount: 1 })
+  const md = ui.getByRole('button', { name: 'Help for introduction.md' })
+  expect((await openIntroductionHelp(md)).hasAttribute('disabled')).toBe(true)
+  await act(async () => md.click())
+  await chooseFormat(ui.getByRole('combobox'), 'html')
+  const html = ui.getByRole('button', { name: 'Help for introduction.html' })
+  expect((await openIntroductionHelp(html)).hasAttribute('disabled')).toBe(false)
+  await act(async () => html.click())
+  await act(async () =>
+    fireEvent.change(ui.getByRole('textbox', { name: 'introduction.html' }), {
+      target: { value: '<p>Methods</p>' }
+    })
+  )
+  expect((await openIntroductionHelp(html)).hasAttribute('disabled')).toBe(false)
+})
+
+it.each([true, false])(
+  'ignores a stale clipboard result after reopening help (success=%s)',
+  async (success) => {
+    const write = mockPromptClipboard()
+    const gate = Promise.withResolvers<void>()
+    write.mockReturnValueOnce(gate.promise)
+    const { ui } = await render(savedIndex())
+    const md = ui.getByRole('button', { name: 'Help for introduction.md' })
+    const first = await openIntroductionHelp(md)
+    await act(async () => {
+      first.click()
+      fireEvent.keyDown(first, { key: 'c', ctrlKey: true })
+    })
+    expect(write).toHaveBeenCalledOnce()
+    await act(async () => md.click())
+    if (success) await chooseFormat(ui.getByRole('combobox'), 'html')
+    const format = success ? 'html' : 'md'
+    const reopened = await openIntroductionHelp(
+      ui.getByRole('button', { name: 'Help for introduction.' + format })
+    )
+    await act(async () => reopened.click())
+    expect(write).toHaveBeenCalledOnce()
+    await act(async () => {
+      if (success) gate.resolve()
+      else gate.reject(new Error('Denied'))
+    })
+    expect(reopened.textContent).toContain('Copy prompt')
+    await act(async () => reopened.click())
+    expect(write).toHaveBeenCalledTimes(2)
+    expect(write.mock.calls[1][0]).toContain('introduction.' + format)
+    expect(reopened.textContent).toContain('Copied')
+  }
+)
+
+it('marks only supported nonempty images within the preview limit and includes selected resources', async () => {
+  const write = mockPromptClipboard()
+  const index = savedIndex(6)
+  const max = 8 * 1024 * 1024
+  const rows = [
+    ['plot #1.png', 'image/png', max],
+    ['plot #1 (2).png', 'image/png', max + 1],
+    ['empty.jpg', 'image/jpeg', 0],
+    ['vector.svg', 'image/svg+xml', 1],
+    ['icon.bmp', 'image/bmp', 10],
+    ['photo.webp', 'image/webp', 1]
+  ] as const
+  rows.forEach(([name, mimeType, size], i) =>
+    Object.assign(index.files[i], {
+      name,
+      originalName: i === 1 ? 'plot #1.png' : name,
+      mimeType,
+      size
+    })
+  )
+  index.resourceReferences = [
+    { kind: 'skill', id: 'kept', name: 'Analysis' },
+    { kind: 'connector', id: 'skipped', name: 'Excluded' }
+  ]
+  const draft = packageAttachmentDraftFromIndex(index)
+  draft.excludedResourceKeys = ['connector:skipped']
+  const { ui } = await render(index, undefined, draft)
+  const copy = await openIntroductionHelp(
+    ui.getByRole('button', { name: 'Help for introduction.md' })
+  )
+  await act(async () => copy.click())
+  const prompt = write.mock.calls[0][0]
+  const items = prompt
+    .split('\n')
+    .filter((line) => line.startsWith('{'))
+    .map((line) => JSON.parse(line))
+  expect(items.map((item) => item.inlineImage)).toEqual([
+    true,
+    false,
+    false,
+    false,
+    false,
+    true,
+    false
+  ])
+  expect(items[0]).toMatchObject({
+    name: 'plot #1.png',
+    destination: './plot%20%231.png',
+    sizeBytes: max
+  })
+  expect(items[1]).toMatchObject({
+    name: 'plot #1.png',
+    destination: './plot%20%231%20%282%29.png'
+  })
+  expect(items.at(-1).name).toBe('Analysis')
+  expect(prompt).not.toContain('Excluded')
+  expect(prompt).toContain('32 distinct images')
+  expect(prompt).toContain('64 MiB')
+  expect(prompt).toContain('8 MiB')
+  expect(prompt.split('\n').at(-1)).toContain('image limits')
+})
 
 it('copies the introduction prompt with the same destinations as the attachment picker', async () => {
   const index = savedIndex(2, 1)
@@ -1161,6 +1367,8 @@ it('waits for the last note edit before removing a saved file', async () => {
   expect(packageOperation.mock.calls.map(([request]) => request.action)).toEqual([
     'update-attachment-draft'
   ])
+  const help = ui.getByRole('button', { name: 'Help for introduction.md' })
+  expect((await openIntroductionHelp(help)).hasAttribute('disabled')).toBe(true)
   await act(async () => first.resolve(operationResult))
   expect(updates.map(({ introduction }) => introduction)).toEqual(['First edit', 'Final note'])
   expect(packageOperation.mock.calls.map(([request]) => request.action)).toEqual([
