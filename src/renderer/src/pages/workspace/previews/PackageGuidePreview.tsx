@@ -116,7 +116,7 @@ export function PackageGuidePreview({
       aria-label={t('Session package guide')}
       className="@container/attachments flex h-full min-h-0 flex-col text-text-000"
     >
-      <header className="flex shrink-0 flex-wrap items-center justify-between gap-x-2 gap-y-1.5 px-3 py-3 @md/attachments:px-4">
+      <header className="flex shrink-0 flex-wrap items-center gap-x-3 gap-y-1.5 px-3 py-3 @md/attachments:px-4">
         <div className="flex w-full min-w-0 items-start gap-2">
           <PackageOpen aria-hidden="true" className="mt-0.5 size-5 shrink-0 text-primary" />
           <h2
@@ -125,10 +125,6 @@ export function PackageGuidePreview({
           >
             {title}
           </h2>
-        </div>
-        <div className="flex items-center gap-1 text-xs text-muted-foreground">
-          <LockKeyhole className="size-3" aria-hidden="true" />
-          {t('Read-only Session')}
         </div>
         <Button
           size="sm"
@@ -139,8 +135,12 @@ export function PackageGuidePreview({
           }}
         >
           <MessageSquare className="size-4" aria-hidden="true" />
-          {t('Open conversation messages')}
+          {t('Open conversation')}
         </Button>
+        <div className="flex items-center gap-1 text-xs text-muted-foreground">
+          <LockKeyhole className="size-3" aria-hidden="true" />
+          {t('Read-only Session')}
+        </div>
       </header>
       <ScrollArea className="min-h-0 flex-1 [&_[data-slot=scroll-area-viewport]>div]:!block">
         <div className="space-y-3 px-2.5 pb-4 @md/attachments:px-3.5">

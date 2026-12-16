@@ -125,7 +125,7 @@ it('never falls back to another Session or a writable draft for an empty import'
   render(<PackageGuidePreview {...props} />)
   await screen.findByText('No attachments to display')
   expect(screen.queryByText('data.csv')).toBeNull()
-  fireEvent.click(button('Open conversation messages'))
+  fireEvent.click(button('Open conversation'))
   expect(open).toHaveBeenCalledExactlyOnceWith('p', 's', 'user')
 })
 

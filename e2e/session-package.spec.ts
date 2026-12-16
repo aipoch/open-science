@@ -1655,7 +1655,11 @@ test('opens the imported HTML chart and its indexed CSV in separate workspace ta
       (el) => el.scrollWidth <= el.clientWidth && el.scrollHeight <= el.clientHeight
     )
   ).toBe(true)
-  const messageButton = guide.getByRole('button', { name: 'Open conversation messages' })
+  const messageButton = guide.getByRole('button', { name: 'Open conversation', exact: true })
+  const readOnly = guide.getByText('Read-only Session', { exact: true })
+  expect(await messageButton.evaluate((el) => el.getBoundingClientRect().right)).toBeLessThan(
+    await readOnly.evaluate((el) => el.getBoundingClientRect().left)
+  )
   expect(
     await messageButton.evaluate((el) => el.getBoundingClientRect().top)
   ).toBeGreaterThanOrEqual(await title.evaluate((el) => el.getBoundingClientRect().bottom))
@@ -1742,7 +1746,7 @@ test('opens the imported HTML chart and its indexed CSV in separate workspace ta
   await expect(page.getByRole('tab', csv)).toHaveCount(1)
   await page.screenshot({ path: testInfo.outputPath('moved-attachment.png') })
   await guideTab.click()
-  await guide.getByRole('button', { name: 'Open conversation messages' }).click()
+  await guide.getByRole('button', { name: 'Open conversation', exact: true }).click()
   await expect(panel.getByRole('region', { name: 'Imported research history' })).toBeVisible()
   await page.screenshot({ path: testInfo.outputPath('guide-conversation.png') })
 
@@ -1762,13 +1766,13 @@ test('opens the imported HTML chart and its indexed CSV in separate workspace ta
   const centerGuide = panel.getByRole('region', { name: 'Session package guide' })
   await centerGuide.getByRole('button', { name: 'introduction.html' }).click()
   await expect(rightNote).toHaveAttribute('aria-selected', 'true')
-  await centerGuide.getByRole('button', { name: 'Open conversation messages' }).click()
+  await centerGuide.getByRole('button', { name: 'Open conversation', exact: true }).click()
   await panel
     .getByRole('tab', { name: reportTitle, exact: true })
     .dragTo(right.getByTestId('preview-tab-strip'))
   await panel.getByRole('tab', { name: 'Session package guide' }).click()
   await rightNote.click()
-  await centerGuide.getByRole('button', { name: 'Open conversation messages' }).click()
+  await centerGuide.getByRole('button', { name: 'Open conversation', exact: true }).click()
   await expect(right.getByRole('region', { name: 'Imported research history' })).toBeVisible()
   await expect(centerGuide).toBeVisible()
   expect(await cardStyle(panel.getByRole('tabpanel', { name: 'Session package guide' }))).toEqual(
@@ -2493,7 +2497,7 @@ test('commits supplemental files and Markdown only after confirming the package 
   await expect(noteFile).not.toHaveAttribute('aria-current', 'true')
   await noteFile.click()
   await expect(center.getByText('Supplemental methods', { exact: true })).toBeVisible()
-  await guide.getByRole('button', { name: 'Open conversation messages' }).click()
+  await guide.getByRole('button', { name: 'Open conversation', exact: true }).click()
   const importedActions = composerDock.getByRole('region', { name: 'Imported research history' })
   await expect(importedActions).toBeVisible()
   await expect(center.getByRole('region', { name: 'Session package guide' })).toHaveCount(0)
@@ -3014,7 +3018,7 @@ test('waits for native folder enumeration and preserves four logical attachment 
   await page.locator(sessionOpenButton(sessionId)).click()
   await expect(guide).toBeVisible()
   await expect(page.getByRole('region', { name: 'Imported research history' })).toHaveCount(0)
-  await guide.getByRole('button', { name: 'Open conversation messages' }).click()
+  await guide.getByRole('button', { name: 'Open conversation', exact: true }).click()
   await expect(page.getByRole('region', { name: 'Imported research history' })).toBeVisible()
   await expect(selectedFolder).toHaveAttribute('aria-expanded', 'false')
 
@@ -3858,7 +3862,9 @@ test('validates local resources and exports selected session resources flat', as
   if (process.env.OPEN_SCIENCE_E2E_ATTACHMENT_SCREENSHOTS === '1') {
     await page.evaluate(() => window.api.locale.setPreference({ preference: 'zh-Hans' }))
     await expect(
-      page.getByRole('region', { name: '会话包导览' }).getByRole('button', { name: '打开对话消息' })
+      page
+        .getByRole('region', { name: '会话包导览' })
+        .getByRole('button', { name: '打开对话', exact: true })
     ).toBeVisible()
     await page.screenshot({ path: testInfo.outputPath('guide-resources.png') })
     await page.evaluate(() => window.api.locale.setPreference({ preference: 'en' }))
