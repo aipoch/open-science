@@ -488,6 +488,30 @@ it('records unreadable uploads without failing the turn when the marker write fa
   expect(harness.executor).toHaveBeenCalledOnce()
 })
 
+it('issues a steering token only for renderer-owned user turns', async () => {
+  const harness = createHarness({
+    backend: { ...backend, framework: getAgentFramework('open-science-agent') },
+    finalize: (handles, outcome) => new AcpPromptOutcomeFinalizer().finalize(handles, outcome)
+  })
+  await harness.workflow.run(request(), { kind: 'user', runtimeReviewOwner: 'task' })
+  await harness.workflow.run(request(), {
+    kind: 'application',
+    attribution: {
+      kind: 'application',
+      feature: 'compute',
+      purpose: 'job-completion-analysis',
+      deliveryKey: 'compute-delivery-1',
+      jobIds: ['job-1']
+    }
+  })
+  await harness.workflow.run(request(), { kind: 'user', runtimeReviewOwner: 'renderer' })
+  expect(harness.executor.mock.calls.map(([input]) => input.harnessSteeringTurnToken)).toEqual([
+    undefined,
+    undefined,
+    expect.any(String)
+  ])
+})
+
 describe('Task Run tracing authority', () => {
   it('uses only the Task-owned turn marker and consults Project settings on the next turn', async () => {
     const query = vi.fn(async () => ({ ready: true }))

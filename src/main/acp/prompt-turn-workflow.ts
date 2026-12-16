@@ -1098,6 +1098,8 @@ class AcpPromptTurnWorkflow {
           signal: interaction.signal,
           cancellationCheckpoint: () => this.checkpoint(interaction),
           ...(frameworkId === 'open-science-agent' &&
+          turn.mode.kind === 'user' &&
+          turn.mode.runtimeReviewOwner !== 'task' &&
           !request.continuation &&
           !request.suppressUserMessage &&
           !accumulatedFacts
