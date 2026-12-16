@@ -2,7 +2,7 @@ import { useEffect, useId, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { Check, ChevronLeft, ChevronRight } from 'lucide-react'
 
-import { ErrorNotice } from '@/components/error-notice'
+import { Alert } from '@/components/ui/alert'
 import { parseApplicationCommandError } from '../../../../shared/application-command-contract'
 import { Button } from '@/components/ui/button'
 import { Textarea } from '@/components/ui/textarea'
@@ -339,8 +339,9 @@ const WorkspaceDelegatedQuestionCard = ({
         ) : null}
       </div>
       {conflict ? (
-        <ErrorNotice
-          inline
+        <Alert
+          variant="inline"
+          level="warning"
           role="alert"
           className="mt-2"
           description={t(

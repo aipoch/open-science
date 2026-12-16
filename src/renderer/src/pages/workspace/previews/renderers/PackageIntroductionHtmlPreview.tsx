@@ -2,7 +2,7 @@ import { useMemo, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { PackageIntroductionFrame } from '../PackageIntroductionFrame'
 import { PackageIntroductionDownloadNotice } from '../PackageIntroductionDownloadNotice'
-import { ErrorNotice } from '@/components/error-notice'
+import { Alert } from '@/components/ui/alert'
 import {
   decodeIntroduction,
   PACKAGE_INTRODUCTION_HTML_MAX_BYTES
@@ -53,11 +53,12 @@ function IntroductionFile({
   return (
     <div className="flex size-full min-h-0 flex-col">
       {missingLink && (
-        <ErrorNotice
+        <Alert
           role="alert"
           level="warning"
           description={t('The linked attachment could not be found in this package.')}
-          dismissButton={{ label: t('Dismiss'), onClick: () => setMissingLink(false) }}
+          dismissLabel={t('Dismiss')}
+          onDismiss={() => setMissingLink(false)}
         />
       )}
       <div className="min-h-0 flex-1">
@@ -80,14 +81,14 @@ export function PackageIntroductionHtmlPreview(props: PreviewFileRendererProps):
   if (introduction === 'loading') return <PreviewLoadingContent />
   if (!introduction) return <HtmlPreviewRenderer {...props} />
   if (introduction === 'unavailable')
-    return <ErrorNotice inline description={t('Preview unavailable.')} />
+    return <Alert variant="inline" level="warning" description={t('Preview unavailable.')} />
 
   const { source, projectId, sessionId, path } = item
   let attachment: PackageIntroductionAttachment
   if (source === 'caseAttachment') attachment = { source, path }
   else if (source === 'packageAttachment' && projectId)
     attachment = { source, projectId, sessionId, path }
-  else return <ErrorNotice inline description={t('Preview unavailable.')} />
+  else return <Alert variant="inline" level="warning" description={t('Preview unavailable.')} />
 
   if ((introduction.size ?? item.size ?? 0) > PACKAGE_INTRODUCTION_HTML_MAX_BYTES)
     return <PackageIntroductionDownloadNotice attachment={attachment} />

@@ -1,10 +1,10 @@
 import type { TFunction } from 'i18next'
 import type { TeamView } from '../../../../shared/team'
 import type { TeamCaseDownloadSnapshot, TeamCaseErrorCode } from '../../../../shared/team-cases'
-import type { NoticeLevel } from '@/components/ui/notice-chrome'
+import type { AlertLevel } from '@/components/ui/notice-chrome'
 
 export type TeamCaseErrorPresentation = {
-  level: NoticeLevel
+  level: AlertLevel
   title: string
   description: string
   canOpenTeamSettings: boolean
@@ -287,7 +287,7 @@ export function describeTeamCaseError(
   }
 }
 
-export function teamCaseErrorNoticeActions(
+export function teamCaseAlertActions(
   presentation: TeamCaseErrorPresentation,
   t: TFunction,
   options: {
@@ -295,8 +295,8 @@ export function teamCaseErrorNoticeActions(
     onRetry?: () => void
   }
 ): {
-  primaryButton?: { label: string; onClick: () => void }
-  secondaryButton?: { label: string; onClick: () => void }
+  primary?: { label: string; onClick: () => void }
+  secondary?: { label: string; onClick: () => void }
 } {
   const settingsButton =
     presentation.canOpenTeamSettings && options.onOpenTeamSettings
@@ -307,8 +307,8 @@ export function teamCaseErrorNoticeActions(
       ? { label: t('Retry'), onClick: options.onRetry }
       : undefined
   return {
-    primaryButton: settingsButton ?? retryButton,
-    secondaryButton: settingsButton && retryButton ? retryButton : undefined
+    primary: settingsButton ?? retryButton,
+    secondary: settingsButton && retryButton ? retryButton : undefined
   }
 }
 

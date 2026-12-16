@@ -44,7 +44,7 @@ import type {
 import { ResourceTagBadges, ResourceTagMenu } from '../../settings/ResourceTagControls'
 import { LiteratureTextTooltip } from '../LiteratureTable'
 import { LiteratureSelectionStore } from './literature-selection'
-import { LiteratureSelectionCheckbox } from './LiteratureSelection'
+import { LiteratureSelectionCheckbox, LiteratureSelectionRow } from './LiteratureSelection'
 
 import { LiteratureTableColumn } from './literature-table-preferences'
 
@@ -94,7 +94,7 @@ export const LiteratureItemRow = memo(function LiteratureItemRow({
   trash,
   smart,
   smartTableBlocked,
-  isBatching,
+  selectionBlocked,
   decisionDisabled,
   updateDisabled,
   completed,
@@ -111,7 +111,7 @@ export const LiteratureItemRow = memo(function LiteratureItemRow({
   trash: boolean
   smart: boolean
   smartTableBlocked: boolean
-  isBatching: boolean
+  selectionBlocked: boolean
   decisionDisabled: boolean
   updateDisabled: boolean
   completed: boolean
@@ -132,11 +132,26 @@ export const LiteratureItemRow = memo(function LiteratureItemRow({
   const hasUnavailableAttachment = entry.attachments.some((attachment) =>
     attachment.versions.some((version) => version.availability === 'unavailable')
   )
+  const title = (
+    <>
+      <span className="min-w-0 line-clamp-2 break-words font-medium text-foreground">
+        {entry.item.title}
+      </span>
+      {entry.mergedIntoItemId ? (
+        <span className="shrink-0 text-xs text-muted-foreground">{t('Merged duplicate')}</span>
+      ) : null}
+    </>
+  )
   return (
-    <tr className="group h-16 bg-bg-000 hover:bg-bg-200 focus-within:bg-bg-200">
+    <LiteratureSelectionRow
+      className="group h-16 bg-bg-000 hover:bg-bg-200 focus-within:bg-bg-200 has-[[data-literature-selection]:checked]:bg-[color-mix(in_oklab,var(--primary)_10%,var(--bg-000))] has-[[data-literature-selection]:checked]:hover:bg-[color-mix(in_oklab,var(--primary)_15%,var(--bg-000))] has-[[data-literature-selection]:checked]:focus-within:bg-[color-mix(in_oklab,var(--primary)_15%,var(--bg-000))]"
+      disabled={selectionBlocked}
+      itemId={entry.id}
+      store={selectionStore}
+    >
       <td className="px-3 py-2 align-middle">
         <LiteratureSelectionCheckbox
-          disabled={smartTableBlocked}
+          disabled={selectionBlocked}
           itemId={entry.id}
           label={t('Select {{title}}', { title: entry.item.title })}
           store={selectionStore}
@@ -146,21 +161,22 @@ export const LiteratureItemRow = memo(function LiteratureItemRow({
       <LiteratureRowNumber itemId={entry.id} />
       <td className="p-0 align-middle">
         <LiteratureTextTooltip text={entry.item.title}>
-          <button
-            type="button"
-            className="flex h-full min-h-16 w-full min-w-0 items-center gap-2 px-2 py-2 text-left outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
-            disabled={trash}
-            onClick={(event) => actions.current.openSelectedItemDetail(entry, event.currentTarget)}
-          >
-            <span className="min-w-0 line-clamp-2 break-words font-medium text-foreground">
-              {entry.item.title}
+          {trash ? (
+            <span className="flex min-h-16 w-full min-w-0 items-center gap-2 px-2 py-2">
+              {title}
             </span>
-            {entry.mergedIntoItemId ? (
-              <span className="shrink-0 text-xs text-muted-foreground">
-                {t('Merged duplicate')}
-              </span>
-            ) : null}
-          </button>
+          ) : (
+            <button
+              type="button"
+              data-literature-selection-title=""
+              className="flex h-full min-h-16 w-full min-w-0 items-center gap-2 px-2 py-2 text-left outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
+              onClick={(event) =>
+                actions.current.openSelectedItemDetail(entry, event.currentTarget)
+              }
+            >
+              {title}
+            </button>
+          )}
         </LiteratureTextTooltip>
       </td>
       {smart && (
@@ -190,7 +206,7 @@ export const LiteratureItemRow = memo(function LiteratureItemRow({
               <td key={column} className="px-2 py-2 align-middle">
                 <Select
                   value={entry.readingStatus ?? 'unread'}
-                  disabled={trash || smartTableBlocked || isBatching}
+                  disabled={trash || selectionBlocked}
                   onValueChange={(value) =>
                     void actions.current.setReadingStatus(value as LiteratureReadingStatus, [
                       entry.id
@@ -392,7 +408,7 @@ export const LiteratureItemRow = memo(function LiteratureItemRow({
                 variant="ghost"
                 size="icon-sm"
                 aria-label={t('More actions')}
-                disabled={smartTableBlocked}
+                disabled={selectionBlocked}
                 className="transition-none"
               >
                 <MoreHorizontal className="size-4" aria-hidden="true" />
@@ -410,7 +426,7 @@ export const LiteratureItemRow = memo(function LiteratureItemRow({
                 <>
                   <DropdownMenuSeparator />
                   <DropdownMenuItem
-                    disabled={isBatching || Boolean(entry.mergedIntoItemId)}
+                    disabled={selectionBlocked || Boolean(entry.mergedIntoItemId)}
                     onSelect={() => void actions.current.setItemsLifecycle([entry.id], 'active')}
                   >
                     <RotateCcw className="mr-2 size-4" aria-hidden="true" />
@@ -434,7 +450,7 @@ export const LiteratureItemRow = memo(function LiteratureItemRow({
                 <>
                   <DropdownMenuSeparator />
                   <DropdownMenuItem
-                    disabled={isBatching}
+                    disabled={selectionBlocked}
                     onSelect={() => void actions.current.setItemsLifecycle([entry.id], 'deleted')}
                   >
                     <Trash2 className="mr-2 size-4" aria-hidden="true" />
@@ -446,7 +462,7 @@ export const LiteratureItemRow = memo(function LiteratureItemRow({
                   <DropdownMenuSeparator />
                   <DropdownMenuItem
                     className="text-danger-000 focus:text-danger-000"
-                    disabled={isBatching}
+                    disabled={selectionBlocked}
                     onSelect={() => actions.current.requestPermanentDeletion([entry.id])}
                   >
                     <Trash2 className="mr-2 size-4" aria-hidden="true" />
@@ -458,6 +474,6 @@ export const LiteratureItemRow = memo(function LiteratureItemRow({
           </DropdownMenu>
         </div>
       </td>
-    </tr>
+    </LiteratureSelectionRow>
   )
 })

@@ -3,7 +3,7 @@ import { Bookmark, Check, FolderGit2, Trash2 } from 'lucide-react'
 import { useTranslation } from 'react-i18next'
 import { parseSavedSkillRepository, type SavedSkillSource } from '../../../../shared/skill-sources'
 import { Button } from '@/components/ui/button'
-import { ErrorNotice } from '@/components/error-notice'
+import { Alert } from '@/components/ui/alert'
 
 export function SavedSkillRepositories({
   scannedRepository,
@@ -116,17 +116,19 @@ export function SavedSkillRepositories({
         ) : null}
       </div>
       {error ? (
-        <ErrorNotice
+        <Alert
+          level="warning"
           title={error}
-          tone="amber"
-          primaryButton={{
-            label: t('Retry'),
-            onClick: () => {
-              setLoading(true)
-              setError(undefined)
-              void load()
-            },
-            disabled: pending || loading
+          actions={{
+            primary: {
+              label: t('Retry'),
+              onClick: () => {
+                setLoading(true)
+                setError(undefined)
+                void load()
+              },
+              disabled: pending || loading
+            }
           }}
         />
       ) : null}

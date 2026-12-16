@@ -1,4 +1,4 @@
-import { InlineNotice } from '@/components/ui/inline-notice'
+import { Alert } from '@/components/ui/alert'
 import { useState } from 'react'
 import { useTranslation } from 'react-i18next'
 
@@ -381,9 +381,7 @@ const AgentFrameworkCard = ({
             ) : null}
 
             {installError ? (
-              <InlineNotice level="error" role="alert">
-                {installError}
-              </InlineNotice>
+              <Alert level="error" variant="inline" role="alert" description={installError} />
             ) : null}
 
             {installLogs.length > 0 ? (

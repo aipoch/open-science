@@ -52,7 +52,7 @@ import {
 } from './ui/split-button'
 import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from './ui/tooltip'
 import { FieldHelp } from './FieldHelp'
-import { ErrorNotice } from './error-notice'
+import { Alert } from '@/components/ui/alert'
 import { AttachmentCategoryList } from './AttachmentCategoryList'
 import { PackageAttachmentResizeHandle } from './PackageAttachmentResizeHandle'
 import { PackageAttachmentResourceTab } from './PackageAttachmentResourceTab'
@@ -87,7 +87,6 @@ import {
   type PackageAttachmentFileSelection
 } from './package-attachment-drop'
 import { PackageNoteMarkdown } from '@/pages/workspace/previews/PackageNoteMarkdown'
-import { noticeToneClassNames } from './ui/notice-chrome'
 import { ProgressBar } from './ui/progress-bar'
 import { packageAttachmentDescription } from '@/lib/package-attachment-description'
 import { stageUploadFile } from '@/lib/upload-transfer'
@@ -1509,16 +1508,16 @@ export function PackageAttachmentSelection({
       )}
     >
       <div
-        className="min-h-0 overflow-hidden"
+        className="min-h-0 overflow-hidden px-2"
         aria-hidden={!showUploadFeedback || undefined}
         inert={!showUploadFeedback}
       >
         {tabIntake && (
-          <ErrorNotice
-            inline
+          <Alert
             level="info"
+            variant="card"
             role="status"
-            className="mx-2 mb-1 rounded-md bg-muted px-3 py-2 text-xs"
+            className="mb-1"
             description={
               tabIntake.folderName
                 ? t('Packaging {{name}}…', { name: tabIntake.folderName })
@@ -1531,26 +1530,29 @@ export function PackageAttachmentSelection({
                 {t('Cancel')}
               </Button>
             </div>
-          </ErrorNotice>
+          </Alert>
         )}
         {activeUploadNotice && (showUploadNotice || !tabIntake) && (
-          <ErrorNotice
-            key={activeUploadNotice.details}
-            inline
-            role={activeUploadNotice.level === 'success' ? 'status' : 'alert'}
+          <Alert
             level={activeUploadNotice.level ?? 'error'}
-            className="mx-2 mb-1 max-h-28 overflow-y-auto rounded-md px-3 py-1 text-xs data-[notice-level=success]:bg-status-success-surface data-[notice-level=warning]:bg-status-warning-surface data-[notice-level=error]:bg-status-failure-surface dark:data-[notice-level=success]:bg-status-success-dark-surface dark:data-[notice-level=warning]:bg-status-warning-dark-surface dark:data-[notice-level=error]:bg-status-failure-dark-surface [&>details]:border-0 [&>details]:pt-0 [&>div]:items-center"
+            variant="card"
+            key={activeUploadNotice.details}
+            role={activeUploadNotice.level === 'success' ? 'status' : 'alert'}
+            className="mb-1 max-h-28 overflow-y-auto rounded-md px-3 py-1 text-xs [&>div]:items-center"
             description={activeUploadNotice.message}
-            errorCode={activeUploadNotice.details}
-            diagnosticsLabel={t('Technical details')}
-            dismissButton={{
-              label: activeUploadNotice.level === 'success' ? t('Dismiss') : t('Dismiss error'),
-              onClick: () => {
-                tabListRef.current
-                  ?.querySelector<HTMLButtonElement>('[aria-selected="true"]')
-                  ?.focus({ preventScroll: true })
-                dismissUploadNotice(tab)
-              }
+            diagnostics={{
+              mode: 'disclosure',
+              label: t('Technical details'),
+              text: activeUploadNotice.details
+            }}
+            dismissLabel={
+              activeUploadNotice.level === 'success' ? t('Dismiss') : t('Dismiss error')
+            }
+            onDismiss={() => {
+              tabListRef.current
+                ?.querySelector<HTMLButtonElement>('[aria-selected="true"]')
+                ?.focus({ preventScroll: true })
+              dismissUploadNotice(tab)
             }}
           />
         )}
@@ -2052,21 +2054,27 @@ export function PackageAttachmentSelection({
       </div>
       {saveError && !saveErrorDismissed && (
         <div className="px-3 pb-3">
-          <ErrorNotice
-            inline
+          <Alert
+            level="warning"
+            variant="inline"
             role="alert"
             description={t('Could not save changes.')}
-            errorCode={saveError.details}
-            diagnosticsLabel={t('Technical details')}
-            primaryButton={{ label: t('Retry'), onClick: () => update(draftRef.current) }}
-            dismissButton={{ label: t('Dismiss'), onClick: () => setSaveErrorDismissed(true) }}
+            diagnostics={{
+              mode: 'disclosure',
+              label: t('Technical details'),
+              text: saveError.details
+            }}
+            actions={{ primary: { label: t('Retry'), onClick: () => update(draftRef.current) } }}
+            dismissLabel={t('Dismiss')}
+            onDismiss={() => setSaveErrorDismissed(true)}
           />
         </div>
       )}
       {oversizedHtmlEdit && (
         <div className="px-3 pb-3">
-          <ErrorNotice
-            inline
+          <Alert
+            level="warning"
+            variant="inline"
             id={noteErrorId}
             role="alert"
             description={t(
@@ -2224,16 +2232,19 @@ export function PackageAttachmentSelection({
               missingHtmlLink) && (
               <div className="max-h-[45%] shrink-0 space-y-2 overflow-y-auto">
                 {noteError && (
-                  <ErrorNotice
-                    inline
-                    role="alert"
+                  <Alert
                     level={noteError.level}
-                    className={cn('rounded-md px-3 py-2.5', noticeToneClassNames[noteError.level])}
+                    variant="card"
+                    role="alert"
+
                     description={noteError.message}
-                    errorCode={noteError.details}
-                    diagnosticsLabel={t('Technical details')}
-                    primaryButton={
-                      noteError.retry
+                    diagnostics={{
+                      mode: 'disclosure',
+                      label: t('Technical details'),
+                      text: noteError.details
+                    }}
+                    actions={{
+                      primary: noteError.retry
                         ? {
                             label: t('Retry'),
                             onClick: () => {
@@ -2242,60 +2253,58 @@ export function PackageAttachmentSelection({
                             }
                           }
                         : undefined
-                    }
-                    dismissButton={{ label: t('Dismiss'), onClick: () => setNoteError(undefined) }}
+                    }}
+                    dismissLabel={t('Dismiss')}
+                    onDismiss={() => setNoteError(undefined)}
                   />
                 )}
                 {missingHtmlLink && (
-                  <ErrorNotice
+                  <Alert
                     role="alert"
                     level="warning"
-                    className={cn('rounded-md px-3 py-2.5', noticeToneClassNames.warning)}
                     description={t('The linked attachment could not be found in this package.')}
-                    dismissButton={{
-                      label: t('Dismiss'),
-                      onClick: () => {
-                        setMissingHtmlLink(false)
-                        notePreviewRef.current?.focus({ preventScroll: true })
-                      }
+                    dismissLabel={t('Dismiss')}
+                    onDismiss={() => {
+                      setMissingHtmlLink(false)
+                      notePreviewRef.current?.focus({ preventScroll: true })
                     }}
                   />
                 )}
                 {noteCapacityError && (
-                  <ErrorNotice
-                    inline
+                  <Alert
+                    variant="card"
                     id={noteErrorId}
                     role="alert"
                     level="warning"
-                    className={cn('rounded-md px-3 py-2.5', noticeToneClassNames.warning)}
                     description={noteCapacityMessage}
                   />
                 )}
                 {warnEmptyIntroduction && (
-                  <ErrorNotice
-                    inline
+                  <Alert
+                    variant="card"
                     role="status"
                     level="warning"
-                    className={cn('rounded-md px-3 py-2.5', noticeToneClassNames.warning)}
                     description={t(
                       'The selected draft is empty. The package will be exported without an introduction.'
                     )}
                   />
                 )}
                 {conflictingPages && (
-                  <ErrorNotice
-                    inline
+                  <Alert
+                    variant="inline"
                     role="alert"
                     level="warning"
                     description={t(
                       'The saved introduction changed. Reload it to discard edits to the previous version.'
                     )}
-                    primaryButton={{
-                      label: t('Reload'),
-                      disabled: editingDisabled,
-                      onClick: () => {
-                        setPositions([0])
-                        editIntroduction({})
+                    actions={{
+                      primary: {
+                        label: t('Reload'),
+                        disabled: editingDisabled,
+                        onClick: () => {
+                          setPositions([0])
+                          editIntroduction({})
+                        }
                       }
                     }}
                   />

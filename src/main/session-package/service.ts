@@ -8,11 +8,7 @@ import {
   type PreparedAttachmentSnapshot
 } from './package-attachment-snapshot'
 import {
-  hasExtendedPackageAttachmentCapacity,
-  hasNestedPackageAttachmentFolders,
-  hasPackageConnectorArchives,
   isPackageConnectorArchive,
-  hasPackageResources,
   packageAttachmentIndexSchema
 } from '../../shared/package-attachment'
 import { legacySpecialistResources, type SessionPackageResources } from './package-resources'
@@ -136,6 +132,7 @@ import {
   readPackageJson,
   readArchivePackageAttachments,
   validatePackageDirectory,
+  packageAttachmentFeatures,
   type ArchiveInput,
   type VerifiedArchive,
   writePackageArchive
@@ -1760,6 +1757,7 @@ export class SessionPackageService {
               feature !== 'attachment' &&
               feature !== 'attachment-resources-v1' &&
               feature !== 'attachment-connector-zip-v1' &&
+              feature !== 'attachment-introduction-html-v1' &&
               feature !== 'attachment-folders-v1' &&
               feature !== 'attachment-capacity-v1'
           )
@@ -1767,14 +1765,7 @@ export class SessionPackageService {
             if (!options.consumeSnapshot)
               await checkAttachmentSnapshot(staging, attachmentIndex, forwardedWeb)
             const features = (forwarded.requiredFeatures ??= [])
-            features.push('attachment')
-            if (hasPackageResources(attachmentIndex)) features.push('attachment-resources-v1')
-            if (hasPackageConnectorArchives(attachmentIndex))
-              features.push('attachment-connector-zip-v1')
-            if (hasNestedPackageAttachmentFolders(attachmentIndex))
-              features.push('attachment-folders-v1')
-            if (hasExtendedPackageAttachmentCapacity(attachmentIndex))
-              features.push('attachment-capacity-v1')
+            features.push(...packageAttachmentFeatures(attachmentIndex))
           }
           if (selection.includeResearchFilms || options.consumeSnapshot)
             await appendFilms(staging, records, forwarded, forwardedFilms, forwardedWeb)
@@ -2392,19 +2383,7 @@ export class SessionPackageService {
         if (attachmentIndex && !options.consumeSnapshot)
           await checkAttachmentSnapshot(directory, attachmentIndex, webProjection)
         const requiredFeatures = [
-          ...(attachmentIndex ? (['attachment'] as const) : []),
-          ...(attachmentIndex && hasPackageResources(attachmentIndex)
-            ? (['attachment-resources-v1'] as const)
-            : []),
-          ...(attachmentIndex && hasPackageConnectorArchives(attachmentIndex)
-            ? (['attachment-connector-zip-v1'] as const)
-            : []),
-          ...(attachmentIndex && hasNestedPackageAttachmentFolders(attachmentIndex)
-            ? (['attachment-folders-v1'] as const)
-            : []),
-          ...(attachmentIndex && hasExtendedPackageAttachmentCapacity(attachmentIndex)
-            ? (['attachment-capacity-v1'] as const)
-            : []),
+          ...packageAttachmentFeatures(attachmentIndex),
           ...(publicRecords.logEvidence ? (['log-evidence'] as const) : []),
           ...(hasComputeLogEvidence(publicRecords.logEvidence)
             ? (['compute-log-evidence'] as const)

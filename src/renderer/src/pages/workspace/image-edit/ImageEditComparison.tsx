@@ -1,7 +1,7 @@
 import { useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { ChevronsLeftRight } from 'lucide-react'
-import { ErrorNotice } from '@/components/error-notice'
+import { Alert } from '@/components/ui/alert'
 import { createArtifactVersionLocator } from '../../../../../shared/artifact-version-locator'
 import { createUploadVersionReference } from '../../../../../shared/uploads'
 import type { ImageEditSnapshot } from '../../../../../shared/image-edit-contract'
@@ -48,7 +48,7 @@ export function ImageEditComparison({
   })
   if (input.status === 'loading') return <PreviewLoadingContent />
   if (input.status !== 'ready' || decodeError)
-    return <ErrorNotice inline title={t('Image could not be loaded.')} />
+    return <Alert level="warning" variant="inline" title={t('Image could not be loaded.')} />
   return (
     <div className="flex size-full min-h-0 min-w-0 flex-col">
       <div

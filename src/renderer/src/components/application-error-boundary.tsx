@@ -2,7 +2,7 @@ import { Component, type ReactNode } from 'react'
 import { useTranslation } from 'react-i18next'
 import { RefreshCw } from 'lucide-react'
 
-import { ErrorNotice } from '@/components/error-notice'
+import { Alert } from '@/components/ui/alert'
 import { projectRendererFailure } from '../renderer-diagnostics'
 
 const ApplicationErrorFallback = (): React.JSX.Element => {
@@ -10,15 +10,17 @@ const ApplicationErrorFallback = (): React.JSX.Element => {
   return (
     <main className="flex min-h-svh items-center justify-center bg-background px-6 text-foreground">
       <div className="w-full max-w-lg">
-        <ErrorNotice
+        <Alert
+          level="warning"
           role="alert"
           icon={RefreshCw}
-          tone="amber"
           title={t("Open-Science couldn't display this page")}
           description={t(
             'Background work may still be running. Reloading may lose unsaved changes on this page.'
           )}
-          primaryButton={{ label: t('Reload page'), onClick: () => window.location.reload() }}
+          actions={{
+            primary: { label: t('Reload page'), onClick: () => window.location.reload() }
+          }}
         />
       </div>
     </main>

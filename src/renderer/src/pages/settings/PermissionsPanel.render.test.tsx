@@ -512,8 +512,7 @@ describe('PermissionsPanel', () => {
     await vi.waitFor(() => {
       const alert = document.body.querySelector<HTMLElement>('[role="alert"]')
       expect(alert?.textContent).toContain('Permission load failed')
-      expect(alert?.closest('section')?.className).toContain('border-border')
-      expect(alert?.closest('section')?.className).toContain('bg-card')
+      expect(alert?.closest('section')?.dataset.alertVariant).toBe('card')
     })
   })
 

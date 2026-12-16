@@ -4,7 +4,7 @@ import type { PackageWebActivityEvidence } from '../../../../shared/session-pack
 import { sanitizeToolDetailText } from '../../../../shared/tool-detail-sanitizer'
 import { PackageWebOmissions } from '@/components/PackageWebOmissions'
 import { ExternalTextLink } from '@/components/ExternalTextLink'
-import { ErrorNotice } from '@/components/error-notice'
+import { Alert } from '@/components/ui/alert'
 import {
   WorkspaceWebActivityDetails,
   WorkspaceWebActivityFact
@@ -69,8 +69,9 @@ export const WorkspacePackageWebActivityRow = ({
       {stopped ? (
         <p role="status">{status}</p>
       ) : phase === 'failed' ? (
-        <ErrorNotice
-          inline
+        <Alert
+          level="warning"
+          variant="inline"
           title={
             evidence.operation === 'fetch'
               ? t('The web page could not be read')

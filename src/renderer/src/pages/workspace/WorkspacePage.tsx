@@ -125,6 +125,7 @@ import { hasCurrentRunningDelegatedAttempt } from '../../../../shared/delegated-
 import {
   appendArtifactMention,
   docArtifactCount,
+  docIsEmpty,
   MAX_COMPOSER_ARTIFACT_MENTIONS
 } from './composer/composer-doc'
 import {
@@ -149,7 +150,7 @@ import { SessionNotebookDialog } from './SessionNotebookDialog'
 import { BookmarksProvider } from './bookmarks/BookmarksProvider'
 import { PdfAnnotationsProvider } from './pdf-annotations/PdfAnnotationsProvider'
 import { JobDetailModal } from '@/components/JobDetailModal'
-import { ErrorNotice } from '@/components/error-notice'
+import { Alert } from '@/components/ui/alert'
 import { useProjectFormDialog } from '@/hooks/useProjectFormDialog'
 import { startWslSetupConversation } from '@/lib/wsl-support-handoff'
 import { ProjectFormDialog } from '../home/ProjectFormDialog'
@@ -2381,7 +2382,8 @@ const WorkspaceConversationOwner = ({
             }}
           />
           {projectSessionCleanups.map((cleanup) => (
-            <ErrorNotice
+            <Alert
+              level="warning"
               key={cleanup.sessionId}
               title={t('Session cleanup needs attention')}
               description={
@@ -2391,17 +2393,22 @@ const WorkspaceConversationOwner = ({
                       'An unsent Session could not be cleaned up. Retry cleanup to finish removing it.'
                     )
               }
-              errorCode={[cleanup.sessionId, cleanup.error].filter(Boolean).join('\n')}
-              diagnosticsLabel={t('Details')}
-              primaryButton={{
-                label: t('Retry cleanup'),
-                onClick: () =>
-                  void runtime.retrySessionCleanup({
-                    projectId: cleanup.projectId,
-                    sessionId: cleanup.sessionId
-                  }),
-                disabled: !canDeleteConversations || !isSessionPersistenceReady,
-                loading: cleanup.retrying
+              diagnostics={{
+                mode: 'disclosure',
+                label: t('Details'),
+                text: [cleanup.sessionId, cleanup.error].filter(Boolean).join('\n')
+              }}
+              actions={{
+                primary: {
+                  label: t('Retry cleanup'),
+                  onClick: () =>
+                    void runtime.retrySessionCleanup({
+                      projectId: cleanup.projectId,
+                      sessionId: cleanup.sessionId
+                    }),
+                  disabled: !canDeleteConversations || !isSessionPersistenceReady,
+                  loading: cleanup.retrying
+                }
               }}
             />
           ))}
@@ -2428,6 +2435,12 @@ const WorkspaceConversationOwner = ({
             <WorkspacePanelLayout
               projectId={scopedProjectId}
               tabs={layoutTabs}
+              hasDraftContent={
+                !!paneTab?.startsWith('draft:') &&
+                (!docIsEmpty(draftDoc) ||
+                  draftAttachments.length > 0 ||
+                  activeAnnotations.length > 0)
+              }
               primaryPane={primaryPane}
               secondaryConversation={secondaryConversation}
               hasPreviewItems={layoutTabs.preview.tabs.length > 0 || previewItems.length > 0}

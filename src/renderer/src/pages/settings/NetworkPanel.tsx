@@ -1,6 +1,6 @@
 import { readWithDeadline } from '@/lib/read-with-deadline'
 import { useDesktopRuntimeRecoveryStore } from '@/stores/desktop-runtime-recovery-store'
-import { InlineNotice } from '@/components/ui/inline-notice'
+import { Alert } from '@/components/ui/alert'
 import { EthernetPort, Network, RefreshCw, Wifi, WifiOff } from 'lucide-react'
 import { useEffect, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
@@ -423,9 +423,12 @@ const NetworkPanel = ({
               </div>
 
               {message ? (
-                <InlineNotice level="error" role="alert">
-                  {t('Could not save the package mirror.')}
-                </InlineNotice>
+                <Alert
+                  level="error"
+                  variant="inline"
+                  role="alert"
+                  description={t('Could not save the package mirror.')}
+                />
               ) : null}
 
               <div className="flex justify-end gap-2">

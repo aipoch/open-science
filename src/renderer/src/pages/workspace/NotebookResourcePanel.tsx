@@ -20,7 +20,7 @@ import type { NotebookProjectBackgroundRunActivity } from '../../../../shared/no
 import * as AlertDialog from '@/components/ui/alert-dialog'
 import * as Dialog from '@/components/ui/dialog'
 import { Button } from '@/components/ui/button'
-import { ErrorNotice } from '@/components/error-notice'
+import { Alert } from '@/components/ui/alert'
 import {
   dialogBodyClassName,
   dialogCancelButtonClassName,
@@ -359,8 +359,9 @@ const NotebookResourcePanel = ({
   return (
     <div hidden={desktop?.hidden} className={desktop ? 'space-y-1' : 'space-y-3'}>
       {readError !== undefined && (
-        <ErrorNotice
-          inline
+        <Alert
+          level="warning"
+          variant="inline"
           role="status"
           title={t('Could not refresh {{source}}', { source: t('Notebook resources') })}
           description={
@@ -368,19 +369,19 @@ const NotebookResourcePanel = ({
               ? t('The last successful sample is shown. Try refreshing again.')
               : undefined
           }
-          errorCode={readError}
-          diagnosticsLabel={t('Details')}
+          diagnostics={{ mode: 'disclosure', label: t('Details'), text: readError }}
         />
       )}
       {error !== undefined ? (
-        <ErrorNotice
+        <Alert
+          level="warning"
           role="alert"
           title={t(
             'Notebook release could not be confirmed. Review the refreshed resources before trying again.'
           )}
-          errorCode={error.message}
-          diagnosticsLabel={t('Details')}
-          dismissButton={{ label: t('Dismiss'), onClick: () => setError(undefined) }}
+          diagnostics={{ mode: 'disclosure', label: t('Details'), text: error.message }}
+          dismissLabel={t('Dismiss')}
+          onDismiss={() => setError(undefined)}
         />
       ) : null}
       {!desktop && (
@@ -499,38 +500,38 @@ const NotebookResourcePanel = ({
           )?.releaseBlockedReason
           const retrying = submission?.retryOperationId === release.operationId
           return (
-            <ErrorNotice
+            <Alert
+              level={failed || needsEnvironmentRecovery ? 'warning' : running ? 'info' : 'success'}
+              variant="inline"
               key={release.operationId}
-              inline
               className={openReleasedSession ? 'px-2 py-2' : 'py-2 ps-1 pe-2'}
               role={failed ? 'alert' : 'status'}
-              level={failed || needsEnvironmentRecovery ? 'warning' : running ? 'info' : 'success'}
-              content={
+              description={
                 <div className="min-w-0">
-                  <div className="flex min-w-0 items-center gap-0.5">
-                    <p
-                      className="min-w-0 truncate text-sm leading-5 font-semibold text-foreground"
-                      title={name}
-                    >
-                      {name}
-                    </p>
-                    {openReleasedSession && (
-                      <ComputeOpenSessionButton
-                        className="-my-0.5 shrink-0"
-                        onClick={() => openReleasedSession(release.sessionId)}
-                      />
-                    )}
-                  </div>
+                  <p
+                    className="min-w-0 truncate text-sm leading-5 font-semibold text-foreground"
+                    title={name}
+                  >
+                    {name}
+                  </p>
                   <p className="mt-0.5 text-xs leading-4">{resourceReleaseStatus(release, t)}</p>
                   {needsEnvironmentRecovery && (
                     <p className="mt-0.5 text-xs leading-4">{environmentRecoveryWarning}</p>
                   )}
                 </div>
               }
-              errorCode={failed ? releaseFailureDetails(release, t) : undefined}
-              diagnosticsLabel={failed ? t('Details') : undefined}
-              primaryButton={
-                failed
+              diagnostics={{
+                mode: 'disclosure',
+                label: failed ? t('Details') : undefined,
+                text: failed ? releaseFailureDetails(release, t) : undefined
+              }}
+              actions={{
+                extra: openReleasedSession && (
+                  <ComputeOpenSessionButton
+                    onClick={() => openReleasedSession(release.sessionId)}
+                  />
+                ),
+                primary: failed
                   ? {
                       label: t('Retry cleanup'),
                       disabled: submitting || Boolean(blockedReason),
@@ -541,11 +542,10 @@ const NotebookResourcePanel = ({
                       onClick: () => void retry(release)
                     }
                   : undefined
-              }
-              dismissButton={
-                running || retrying
-                  ? undefined
-                  : { label: t('Dismiss'), onClick: () => dismissRelease(release.operationId) }
+              }}
+              dismissLabel={t('Dismiss')}
+              onDismiss={
+                running || retrying ? undefined : () => dismissRelease(release.operationId)
               }
             />
           )

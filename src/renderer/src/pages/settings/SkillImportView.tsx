@@ -1,5 +1,5 @@
 import { SavedSkillRepositories } from './SavedSkillRepositories'
-import { ErrorNotice } from '@/components/error-notice'
+import { Alert } from '@/components/ui/alert'
 /* Hallmark · macrostructure: Workbench · tone: utilitarian · palette: existing warm paper + teal */
 /* Hallmark · pre-emit critique: P5 H5 E5 S5 R5 V4 */
 import { useRef, useState } from 'react'
@@ -299,10 +299,10 @@ const SkillImportView = ({
       />
       <div aria-busy={busy}>
         {message?.kind === 'error' ? (
-          <ErrorNotice
-            inline
+          <Alert
+            level="warning"
+            variant="inline"
             role="alert"
-            tone="amber"
             className="mt-2"
             description={message.text}
           />
