@@ -1016,6 +1016,20 @@ const runShellCommand = (
           // Retain the original native owner's one-time proof for late reconciliation. Once
           // verified, receipt removal may retry without consuming that proof or signalling a PID.
           nativeTreeReaped = processesTerminated
+          // The Windows supervisor publishes Job-empty proof before releasing its ACL lease.
+          // Keep the trust file and command directory until that exact host finishes restoring ACLs.
+          const waitForSupervisorExit = async (): Promise<void> => {
+            if (
+              platform === 'win32' &&
+              sandboxed?.processTreeProof &&
+              child.pid !== undefined &&
+              child.exitCode === null &&
+              child.signalCode === null
+            ) {
+              await new Promise<void>((resolve) => child.once('exit', () => resolve()))
+            }
+          }
+          if (nativeTreeReaped) await waitForSupervisorExit()
           const cleanupOutcome: NotebookSandboxProcessOutcome = withNotebookSandboxProcessState(
             {
               processesTerminated,
@@ -1027,7 +1041,10 @@ const runShellCommand = (
                         (await confirmNativeTermination().catch(() => false))
                       )
                         nativeTreeReaped = true
-                      if (nativeTreeReaped) releaseProcessOwnership?.()
+                      if (nativeTreeReaped) {
+                        await waitForSupervisorExit()
+                        releaseProcessOwnership?.()
+                      }
                       return nativeTreeReaped
                     }
                   }

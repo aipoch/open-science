@@ -1,11 +1,12 @@
 import { join } from 'node:path'
-import { mkdir, mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises'
+import { mkdir, mkdtemp, readFile, readdir, rename, rm, writeFile } from 'node:fs/promises'
 import * as fsPromises from 'node:fs/promises'
 import { tmpdir } from 'node:os'
-import { execFile, spawn } from 'node:child_process'
+import { execFile, execFileSync, spawn } from 'node:child_process'
 import { once } from 'node:events'
 import { randomUUID } from 'node:crypto'
 import { promisify } from 'node:util'
+import { connect, Server } from 'node:net'
 import * as processTree from '../process-tree'
 import { build } from 'esbuild'
 
@@ -22,6 +23,8 @@ import { windowsSupervisedLaunch } from '../../../packages/notebook-network-sand
 import type { NotebookProcessSandbox, NotebookSandboxProcessState } from './process-sandbox'
 import { healthyNotebookMemoryPolicy } from './memory-policy.test-support'
 import { NotebookRuntimeService } from './runtime-service'
+import { NotebookKernelExecutor } from './kernel-executor'
+import type { NotebookExecutionRequest } from './execution-contract'
 import { NotebookRunRepository } from './repository'
 import { NotebookNetworkSandboxOwner } from './network-sandbox-owner'
 import { DEFAULT_NOTEBOOK_NETWORK_SETTINGS } from '../../shared/notebook-network'
@@ -115,6 +118,426 @@ const shellRequest = (root: string): NotebookShellProcessRequest => ({
   runtimeBinding: { kind: 'powershell', version: '5.1' },
   timeoutMs: POWERSHELL_PROCESS_TIMEOUT_MS
 })
+
+const hostPath = process.env.PATH
+
+function realWindowsPython(): string {
+  return execFileSync(
+    process.env.OPEN_SCIENCE_TEST_PYTHON ?? 'python',
+    ['-c', 'import sys; print(sys.executable)'],
+    {
+      env: { ...process.env, PATH: hostPath },
+      encoding: 'utf8',
+      windowsHide: true,
+      timeout: 10_000
+    }
+  ).trim()
+}
+
+function nativeWindowsTestOwner(root: string): NotebookNetworkSandboxOwner {
+  return new NotebookNetworkSandboxOwner({
+    resourceRoot: join(process.cwd(), 'packages/notebook-network-sandbox/vendor'),
+    temporaryRoot: join(root, 'commands'),
+    getSettings: async () => DEFAULT_NOTEBOOK_NETWORK_SETTINGS,
+    persistAlwaysAllow: async () => DEFAULT_NOTEBOOK_NETWORK_SETTINGS,
+    requestDecision: async () => 'deny',
+    allowRuntimeAccessPrompt: false
+  })
+}
+
+async function authenticateGateway(proxy: URL): Promise<boolean> {
+  const socket = connect(Number(proxy.port), proxy.hostname)
+  socket.setTimeout(3_000, () => socket.destroy(new Error('Gateway handshake timed out')))
+  try {
+    await once(socket, 'connect')
+    const greeting = once(socket, 'data')
+    socket.write(Buffer.from([5, 1, 2]))
+    expect((await greeting)[0]).toEqual(Buffer.from([5, 2]))
+    const username = Buffer.from(decodeURIComponent(proxy.username))
+    const password = Buffer.from(decodeURIComponent(proxy.password))
+    const authentication = once(socket, 'data')
+    socket.write(
+      Buffer.concat([
+        Buffer.from([1, username.length]),
+        username,
+        Buffer.from([password.length]),
+        password
+      ])
+    )
+    return (await authentication)[0][1] === 0
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ECONNREFUSED') return false
+    throw error
+  } finally {
+    socket.destroy()
+  }
+}
+
+async function kernelsDuringFirstShellCleanup(protectedMode: boolean): Promise<void> {
+  const executable = realWindowsPython()
+  const root = await mkdtemp(join(tmpdir(), 'shell-first-cleanup-'))
+  const workspace = join(root, 'workspace')
+  const runtimeRoot = join(root, 'runtime')
+  const outside = join(root, 'outside')
+  const otherWorkspace = join(root, 'other-project')
+  const outsideFile = join(outside, 'sentinel.txt')
+  await mkdir(workspace)
+  await mkdir(outside)
+  await mkdir(otherWorkspace)
+  await writeFile(outsideFile, 'HOST_ACCESS')
+  if (!protectedMode) vi.stubEnv('OPEN_SCIENCE_E2E_STORAGE_ROOT', root)
+  const owner = nativeWindowsTestOwner(root)
+  const registry = new ShellProcessOwnershipRegistry(root)
+  const shell = new NotebookShellProcessAdapter('win32', owner, registry)
+  const executor = new NotebookKernelExecutor({ processSandbox: owner })
+  const elsewhere = new NotebookKernelExecutor({ processSandbox: owner })
+  const cleanupEntered = Promise.withResolvers<void>()
+  const releaseCleanup = Promise.withResolvers<void>()
+  const marker = join(workspace, 'marker.txt')
+  let shellProof: string | undefined
+  let shellProxy: URL | undefined
+  const kernelProxies: URL[] = []
+  const launcher = protectedMode ? 'launch' : 'supervise'
+  const launches: string[] = []
+  const wrap = NotebookNetworkSandbox.prototype.wrap
+  const wrapping = vi
+    .spyOn(NotebookNetworkSandbox.prototype, 'wrap')
+    .mockImplementation(async function (this: NotebookNetworkSandbox, request) {
+      const wrapped = await wrap.call(this, request)
+      if (wrapped.argv[1] === launcher) {
+        launches.push(wrapped.argv[1])
+        if (request.kernelEpochId) {
+          if (wrapped.env.HTTPS_PROXY) kernelProxies.push(new URL(wrapped.env.HTTPS_PROXY))
+        } else {
+          shellProof = wrapped.processTreeProof?.path
+          if (wrapped.env.HTTPS_PROXY) shellProxy = new URL(wrapped.env.HTTPS_PROXY)
+        }
+      }
+      return wrapped
+    })
+  const remove = fsPromises.rm
+  const cleanup = vi.spyOn(fsPromises, 'rm').mockImplementation(async (...args) => {
+    await remove(...args)
+    if (protectedMode && shellProof && args[0] === shellProof) {
+      // Protected jobs can share a live listener. Pause after native proof removal, once
+      // that command's credentials have already been detached from the shared listener.
+      cleanupEntered.resolve()
+      await releaseCleanup.promise
+    }
+  })
+  const closeListener = Server.prototype.close
+  const gatewayClose = vi.spyOn(Server.prototype, 'close').mockImplementation(function (
+    this: Server,
+    callback
+  ) {
+    const address = this.address()
+    if (
+      !protectedMode &&
+      address &&
+      typeof address !== 'string' &&
+      String(address.port) === shellProxy?.port
+    ) {
+      return closeListener.call(this, (error) => {
+        cleanupEntered.resolve()
+        void releaseCleanup.promise.then(() => callback?.(error))
+      })
+    }
+    return closeListener.call(this, callback)
+  })
+  const request = {
+    cwd: workspace,
+    notebookSessionRoot: workspace,
+    dataRoot: root,
+    runtimeRoot,
+    sessionId: 'session',
+    projectId: 'project',
+    timeoutMs: 10_000
+  }
+  const pending: Array<ReturnType<typeof executor.execute>> = []
+  const execute = (
+    kernel: NotebookKernelExecutor,
+    input: NotebookExecutionRequest
+  ): ReturnType<typeof executor.execute> => {
+    const result = kernel.execute(input)
+    pending.push(result)
+    return result
+  }
+  const workload = shell.execute({
+    ...shellRequest(workspace),
+    runtimeRoot,
+    timeoutMs: 10_000,
+    command: `[IO.File]::AppendAllText((Join-Path $env:OPEN_SCIENCE_HANDOFF_DIR 'marker.txt'), [string]$PID)
+while (!(Test-Path -LiteralPath (Join-Path $env:OPEN_SCIENCE_HANDOFF_DIR 'release-shell'))) { Start-Sleep -Milliseconds 50 }`
+  })
+  try {
+    await vi.waitFor(async () => expect(await readFile(marker, 'utf8')).toMatch(/^\d+$/), {
+      timeout: 10_000
+    })
+    const shellPid = Number(await readFile(marker, 'utf8'))
+    const shellBirth = windowsProcessStartTicks(shellPid)
+    expect(shellBirth).toBeDefined()
+    expect(shellProxy).toBeInstanceOf(URL)
+    expect(await authenticateGateway(shellProxy!)).toBe(true)
+    const original = await execute(executor, {
+      ...request,
+      code: 'import os; kept = 42; print(os.getpid())',
+      resolvedInterpreter: { command: executable }
+    })
+    expect(original, original.stderr).toMatchObject({
+      status: 'completed',
+      stdout: expect.stringMatching(/^\d+\n$/)
+    })
+    expect(windowsProcessStartTicks(shellPid)).toBe(shellBirth)
+
+    await Promise.race([
+      cleanupEntered.promise,
+      workload.then((result) => {
+        throw new Error(`Shell exited without entering native cleanup: ${JSON.stringify(result)}`)
+      })
+    ])
+    expect(registry.hasReceipts()).toBe(true)
+    expect(windowsProcessStartTicks(shellPid)).not.toBe(shellBirth)
+    const results = Promise.all([
+      execute(executor, {
+        ...request,
+        code: 'print(kept)',
+        resolvedInterpreter: { command: executable }
+      }),
+      execute(executor, {
+        ...request,
+        kind: 'repl',
+        code: 'globalThis.kept = 43; console.log(kept)'
+      }),
+      execute(elsewhere, {
+        ...request,
+        cwd: otherWorkspace,
+        notebookSessionRoot: otherWorkspace,
+        sessionId: 'other-session',
+        projectId: 'other-project',
+        code: `import os
+from pathlib import Path
+Path('new-kernel.txt').write_text('new')
+try:
+    access = Path(${JSON.stringify(outsideFile)}).read_text()
+except PermissionError:
+    access = 'DENIED'
+print(os.getpid(), access)`,
+        resolvedInterpreter: { command: executable }
+      })
+    ])
+    const during = await vi.waitUntil(() => results, { timeout: 15_000 })
+    expect(during, during.map((result) => result.stderr).join('\n')).toMatchObject([
+      { status: 'completed', stdout: '42\n' },
+      { status: 'completed', stdout: '43\n' },
+      {
+        status: 'completed',
+        stdout: expect.stringMatching(protectedMode ? /^\d+ DENIED\n$/ : /^\d+ HOST_ACCESS\n$/)
+      }
+    ])
+    const crossProjectPid = during[2].stdout.trim().split(' ')[0]
+    expect(registry.hasReceipts()).toBe(true)
+    expect(kernelProxies).toHaveLength(3)
+    expect(launches).toEqual(Array<string>(4).fill(launcher))
+    expect(await authenticateGateway(shellProxy!)).toBe(false)
+    if (protectedMode)
+      expect(kernelProxies.every((proxy) => proxy.port === shellProxy!.port)).toBe(true)
+    expect(await Promise.all(kernelProxies.map(authenticateGateway))).toEqual([true, true, true])
+    releaseCleanup.resolve()
+    await expect(workload).resolves.toMatchObject({ timedOut: true, exitCode: null })
+    expect(registry.hasReceipts()).toBe(false)
+    expect(await authenticateGateway(shellProxy!)).toBe(false)
+    expect(await Promise.all(kernelProxies.map(authenticateGateway))).toEqual([true, true, true])
+    expect(await readFile(marker, 'utf8')).toBe(String(shellPid))
+    expect(await readFile(join(otherWorkspace, 'new-kernel.txt'), 'utf8')).toBe('new')
+    await expect(
+      execute(executor, {
+        ...request,
+        code: 'print(os.getpid(), kept)',
+        resolvedInterpreter: { command: executable }
+      })
+    ).resolves.toMatchObject({ status: 'completed', stdout: `${original.stdout.trim()} 42\n` })
+    await expect(
+      execute(executor, {
+        ...request,
+        kind: 'repl',
+        code: 'console.log(kept)'
+      })
+    ).resolves.toMatchObject({ status: 'completed', stdout: '43\n' })
+    await expect(
+      execute(elsewhere, {
+        ...request,
+        cwd: otherWorkspace,
+        notebookSessionRoot: otherWorkspace,
+        sessionId: 'other-session',
+        projectId: 'other-project',
+        code: "print(os.getpid(), Path('new-kernel.txt').read_text())",
+        resolvedInterpreter: { command: executable }
+      })
+    ).resolves.toMatchObject({ status: 'completed', stdout: `${crossProjectPid} new\n` })
+  } finally {
+    releaseCleanup.resolve()
+    // Release the real workload even if an assertion fails before its command deadline.
+    await writeFile(join(workspace, 'release-shell'), '')
+    await workload
+    await Promise.allSettled(pending)
+    cleanup.mockRestore()
+    gatewayClose.mockRestore()
+    wrapping.mockRestore()
+    const shutdown = await shell.shutdown()
+    const kernels = await Promise.all([executor.shutdown(), elsewhere.shutdown()])
+    try {
+      // Report disposal failures alongside the original launch or execution failure.
+      await expect.soft(owner.dispose()).resolves.toBeUndefined()
+    } finally {
+      vi.unstubAllEnvs()
+      if (shutdown.reaped && kernels.every((kernel) => kernel.reaped)) {
+        await rm(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 })
+      }
+    }
+  }
+}
+
+const rscript = process.env.OPEN_SCIENCE_TEST_RSCRIPT
+const rCondaPrefix = process.env.OPEN_SCIENCE_TEST_R_CONDA_PREFIX
+
+async function kernelDuringShellCleanupRetry(useR: boolean, protectedMode = false): Promise<void> {
+  const executable = useR ? rscript! : realWindowsPython()
+  const root = await mkdtemp(join(tmpdir(), 'shell-cleanup-retry-'))
+  const marker = join(root, 'shell-marker.txt')
+  if (!protectedMode) vi.stubEnv('OPEN_SCIENCE_E2E_STORAGE_ROOT', root)
+  const owner = nativeWindowsTestOwner(root)
+  const registry = new ShellProcessOwnershipRegistry(root)
+  const shell = new NotebookShellProcessAdapter('win32', owner, registry)
+  const executor = new NotebookKernelExecutor({ processSandbox: owner })
+  const retryEntered = Promise.withResolvers<void>()
+  const releaseRetry = Promise.withResolvers<void>()
+  const stop = new AbortController()
+  let retryExpected = false
+  let confirmRealProof: (() => Promise<boolean>) | undefined
+  const wrap = NotebookNetworkSandbox.prototype.wrap
+  const wrapping = vi
+    .spyOn(NotebookNetworkSandbox.prototype, 'wrap')
+    .mockImplementation(async function (this: NotebookNetworkSandbox, request) {
+      const wrapped = await wrap.call(this, request)
+      if (confirmRealProof || request.kernelEpochId) return wrapped
+      expect(wrapped.argv[1]).toBe(protectedMode ? 'launch' : 'supervise')
+      confirmRealProof = wrapped.confirmProcessTreeTermination
+      expect(confirmRealProof).toBeTypeOf('function')
+      return {
+        ...wrapped,
+        // Admission can only use this launch's original proof. Hide its first read and
+        // hold the retry separately from the real Job termination.
+        confirmProcessState: async () => 'termination-unknown',
+        confirmProcessTreeTermination: async () => {
+          if (!retryExpected) return false
+          retryEntered.resolve()
+          await releaseRetry.promise
+          return wrapped.confirmProcessTreeTermination!()
+        }
+      }
+    })
+  const request = {
+    ...shellRequest(root),
+    runtimeRoot: join(root, 'runtime')
+  }
+  const original = shell.execute({
+    ...request,
+    signal: stop.signal,
+    command:
+      "[IO.File]::AppendAllText((Join-Path $env:OPEN_SCIENCE_HANDOFF_DIR 'shell-marker.txt'), [string]$PID); Start-Sleep -Seconds 30"
+  })
+  let successor: ReturnType<typeof shell.execute> | undefined
+  let kernel: ReturnType<typeof executor.execute> | undefined
+  const kernelRequest = {
+    cwd: root,
+    notebookSessionRoot: root,
+    dataRoot: root,
+    runtimeRoot: request.runtimeRoot,
+    sessionId: 'third-session',
+    projectId: 'project',
+    timeoutMs: 10_000,
+    language: useR ? ('r' as const) : ('python' as const),
+    resolvedInterpreter: {
+      command: executable,
+      ...(useR && rCondaPrefix ? { condaPrefix: rCondaPrefix } : {})
+    }
+  }
+  try {
+    await vi.waitFor(async () => expect(await readFile(marker, 'utf8')).toMatch(/^\d+$/), {
+      timeout: 10_000
+    })
+    const originalPid = await readFile(marker, 'utf8')
+    stop.abort()
+    await expect(original).resolves.toMatchObject({
+      cancelled: true,
+      errorCode: 'shell-cleanup-incomplete',
+      recovery: { execution: 'may-have-run', retryAfter: 'cleanup-verified' }
+    })
+    expect(registry.hasReceipts()).toBe(true)
+    await expect(confirmRealProof!()).resolves.toBe(true)
+    retryExpected = true
+    successor = shell.execute({
+      ...request,
+      sessionId: 'other-session',
+      command: "Write-Output 'SUCCESSOR_SHELL'; exit 0"
+    })
+    await Promise.race([
+      retryEntered.promise,
+      successor.then((result) => {
+        throw new Error(`Shell B did not wait for Shell A's retry: ${JSON.stringify(result)}`)
+      })
+    ])
+    let during: Awaited<ReturnType<typeof executor.execute>> | undefined
+    kernel = executor.execute({
+      ...kernelRequest,
+      code: useR ? 'kept <- 42; cat("PROBE_42\\n")' : 'kept = 42; print("PROBE_42")'
+    })
+    void kernel.then((value) => {
+      during = value
+    })
+    await vi.waitFor(
+      () =>
+        expect(
+          during,
+          'The interpreter must run while another Shell waits for the retry'
+        ).toMatchObject({
+          status: 'completed',
+          stdout: useR ? 'PROBE_42' : 'PROBE_42\n'
+        }),
+      { timeout: 15_000 }
+    )
+    expect(registry.hasReceipts()).toBe(true)
+    releaseRetry.resolve()
+    const result = await successor
+    expect(result, result.stderr).toMatchObject({ exitCode: 0 })
+    expect(result.stdout.trim()).toBe('SUCCESSOR_SHELL')
+    expect(registry.hasReceipts()).toBe(false)
+    expect(await readFile(marker, 'utf8')).toBe(originalPid)
+    await expect(
+      executor.execute({
+        ...kernelRequest,
+        code: useR ? 'cat(paste0("KEEP_", kept, "\\n"))' : 'print(f"KEEP_{kept}")'
+      })
+    ).resolves.toMatchObject({ status: 'completed', stdout: useR ? 'KEEP_42' : 'KEEP_42\n' })
+  } finally {
+    stop.abort()
+    releaseRetry.resolve()
+    await original
+    await successor
+    await kernel
+    wrapping.mockRestore()
+    const shutdown = await shell.shutdown()
+    const kernelShutdown = await executor.shutdown()
+    try {
+      await owner.dispose()
+    } finally {
+      vi.unstubAllEnvs()
+      if (shutdown.reaped && kernelShutdown.reaped) {
+        await rm(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 })
+      }
+    }
+  }
+}
 
 const runPowerShell = (command: string, version?: '7.6'): ReturnType<typeof runShellCommand> =>
   runShellCommand({
@@ -481,6 +904,198 @@ $raw = & cmd.exe /d /c 'echo sample& echo advisory 1>&2& exit /b 7' 2>$null
         await rm(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 })
       }
     }, 60_000)
+
+    it('cleans up successive PowerShell launches under a directory junction', async () => {
+      const root = await mkdtemp(join(tmpdir(), 'shell-junction-'))
+      const target = join(root, 'target')
+      await mkdir(target)
+      await fsPromises.symlink(target, join(root, 'commands'), 'junction')
+      vi.stubEnv('OPEN_SCIENCE_E2E_STORAGE_ROOT', root)
+      const owner = nativeWindowsTestOwner(root)
+      const shell = new NotebookShellProcessAdapter('win32', owner)
+      try {
+        for (const value of ['first', 'second']) {
+          const result = await shell.execute({
+            ...shellRequest(root),
+            runtimeRoot: join(root, 'runtime'),
+            command: `Write-Output '${value}'; exit 0`
+          })
+          expect.soft(result).toMatchObject({ exitCode: 0, stdout: expect.stringContaining(value) })
+          expect.soft(result.errorCode).toBeUndefined()
+          expect.soft(await readdir(target)).toEqual([])
+        }
+      } finally {
+        try {
+          await shell.shutdown()
+          await owner.dispose()
+        } finally {
+          vi.unstubAllEnvs()
+          await rm(root, { recursive: true, force: true, maxRetries: 5 })
+        }
+      }
+    }, 45_000)
+
+    it('retains Shell ownership across a retargeted directory junction without blocking Python', async () => {
+      const root = await mkdtemp(join(tmpdir(), 'shell-retarget-'))
+      const commands = join(root, 'commands')
+      const original = join(root, 'original')
+      const replacement = join(root, 'replacement')
+      await mkdir(original)
+      await mkdir(replacement)
+      await fsPromises.symlink(original, commands, 'junction')
+      vi.stubEnv('OPEN_SCIENCE_E2E_STORAGE_ROOT', root)
+      const owner = nativeWindowsTestOwner(root)
+      const executor = new NotebookKernelExecutor({ processSandbox: owner })
+      try {
+        const shell = await owner.wrap({
+          executable: 'powershell.exe',
+          args: [],
+          commandText: 'fixture',
+          runtime: 'bash',
+          sessionId: 'session',
+          projectId: 'project',
+          cwd: root,
+          env: {},
+          filesystem: {
+            readOnlyRoots: [],
+            readWriteRoots: [root],
+            deniedReadRoots: [],
+            deniedWriteRoots: []
+          }
+        })
+        // Move the same directory and receipt so only the parent identity changes.
+        const entries = await readdir(original)
+        expect(entries).toHaveLength(2)
+        for (const name of entries) await rename(join(original, name), join(replacement, name))
+        await fsPromises.unlink(commands)
+        await fsPromises.symlink(replacement, commands, 'junction')
+        const outcome = { processesTerminated: true, processState: 'never-started' } as const
+        try {
+          expect(await shell.cleanup('spawn-failed', outcome)).toMatchObject({
+            temporaryResourcesRemoved: false
+          })
+          expect(await readdir(replacement)).toEqual(entries)
+          await expect(
+            executor.execute({
+              cwd: root,
+              notebookSessionRoot: root,
+              dataRoot: root,
+              runtimeRoot: join(root, 'runtime'),
+              sessionId: 'other-session',
+              projectId: 'other-project',
+              language: 'python',
+              resolvedInterpreter: { command: realWindowsPython() },
+              code: 'print(42)',
+              timeoutMs: 10_000
+            })
+          ).resolves.toMatchObject({ status: 'completed', stdout: '42\n' })
+        } finally {
+          await executor.shutdown()
+          await fsPromises.unlink(commands)
+          await fsPromises.symlink(original, commands, 'junction')
+          for (const name of entries) await rename(join(replacement, name), join(original, name))
+        }
+        expect(await shell.cleanup('spawn-failed', outcome)).toMatchObject({
+          temporaryResourcesRemoved: true
+        })
+        expect(await readdir(original)).toEqual([])
+      } finally {
+        vi.unstubAllEnvs()
+        await owner.dispose()
+        await rm(root, { recursive: true, force: true, maxRetries: 5 })
+      }
+    }, 45_000)
+
+    it('runs independent kernels during native standard Shell cleanup', async () => {
+      await kernelsDuringFirstShellCleanup(false)
+    }, 65_000)
+
+    it('starts Python during another Session’s native Shell cleanup retry after cancellation', async () => {
+      await kernelDuringShellCleanupRetry(false)
+    }, 55_000)
+
+    it.skipIf(!rscript)(
+      'starts R during another Session’s native Shell cleanup retry after cancellation',
+      async () => {
+        await kernelDuringShellCleanupRetry(true)
+      },
+      55_000
+    )
+
+    it('keeps a replacement directory when late native Shell cleanup resumes', async () => {
+      const root = await mkdtemp(join(tmpdir(), 'shell-replaced-temp-'))
+      vi.stubEnv('OPEN_SCIENCE_E2E_STORAGE_ROOT', root)
+      const owner = nativeWindowsTestOwner(root)
+      const registry = new ShellProcessOwnershipRegistry(root)
+      const shell = new NotebookShellProcessAdapter('win32', owner, registry)
+      const cleanupEntered = Promise.withResolvers<void>()
+      const releaseCleanup = Promise.withResolvers<void>()
+      const wrap = NotebookNetworkSandbox.prototype.wrap
+      let shellProof: string | undefined
+      let shellTemp: string | undefined
+      const originalTemp = join(root, 'original-command-temp')
+      let swapped = false
+      const wrapping = vi
+        .spyOn(NotebookNetworkSandbox.prototype, 'wrap')
+        .mockImplementation(async function (this: NotebookNetworkSandbox, request) {
+          const wrapped = await wrap.call(this, request)
+          expect(wrapped.argv[1]).toBe('supervise')
+          shellProof = wrapped.processTreeProof?.path
+          shellTemp = request.env?.TEMP
+          return wrapped
+        })
+      const remove = fsPromises.rm
+      const cleanup = vi.spyOn(fsPromises, 'rm').mockImplementation(async (...args) => {
+        await remove(...args)
+        if (shellProof && args[0] === shellProof) {
+          cleanupEntered.resolve()
+          await releaseCleanup.promise
+        }
+      })
+      const workload = shell.execute({
+        ...shellRequest(root),
+        runtimeRoot: join(root, 'runtime'),
+        command: 'exit 0'
+      })
+      try {
+        await Promise.race([
+          cleanupEntered.promise,
+          workload.then((result) => {
+            throw new Error(
+              `Shell exited without entering native cleanup: ${JSON.stringify(result)}`
+            )
+          })
+        ])
+        expect(shellTemp).toBeDefined()
+        await rename(shellTemp!, originalTemp)
+        swapped = true
+        await mkdir(shellTemp!)
+        const marker = join(shellTemp!, 'replacement.txt')
+        await writeFile(marker, 'replacement')
+        releaseCleanup.resolve()
+        await workload
+        await expect(readFile(marker, 'utf8')).resolves.toBe('replacement')
+      } finally {
+        releaseCleanup.resolve()
+        await workload
+        cleanup.mockRestore()
+        wrapping.mockRestore()
+        try {
+          if (swapped) {
+            // Put the original test directory back so only its owner can finish recovery.
+            await rename(shellTemp!, join(root, 'replacement-command-temp')).catch((error) => {
+              if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error
+            })
+            await rename(originalTemp, shellTemp!)
+          }
+          await expect(shell.shutdown()).resolves.toEqual({ reaped: true })
+          await owner.dispose()
+          await rm(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 })
+        } finally {
+          vi.unstubAllEnvs()
+        }
+      }
+    }, 45_000)
   }
 )
 
@@ -522,6 +1137,22 @@ describe.runIf(process.platform === 'win32')('Windows notebook shell integration
       else process.env.OPEN_SCIENCE_E2E_STORAGE_ROOT = previousStorageRoot
     }
   }, 180_000)
+
+  it('runs independent kernels during native AppContainer Shell cleanup', async () => {
+    await kernelsDuringFirstShellCleanup(true)
+  }, 65_000)
+
+  it('starts Python during AppContainer Shell cleanup retry', async () => {
+    await kernelDuringShellCleanupRetry(false, true)
+  }, 55_000)
+
+  it.skipIf(!rscript)(
+    'starts R during AppContainer Shell cleanup retry',
+    async () => {
+      await kernelDuringShellCleanupRetry(true, true)
+    },
+    55_000
+  )
 
   it.each(['ro', 'rw'] as const)(
     'keeps Folder %s authority after native Shell cd and relaunch',

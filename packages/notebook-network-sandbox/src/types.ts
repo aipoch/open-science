@@ -95,6 +95,8 @@ export type NotebookNetworkSandboxStatus =
 
 export type NotebookSandboxCommand = Readonly<{
   target?: NotebookSandboxTarget
+  /** Internal launch ownership, set by the native Windows Notebook owner. */
+  windowsProcessKind?: 'shell' | 'kernel'
   /** Launched persistent kernels are reaped by their epoch owner and drained on disposal. */
   kernelEpochId?: string
   command: string

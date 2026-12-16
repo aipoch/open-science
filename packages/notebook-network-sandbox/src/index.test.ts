@@ -138,6 +138,41 @@ describe('NotebookNetworkSandbox', () => {
     }
   })
 
+  it('keeps Windows Shell proof with its owner while admitting only independent kernels', async () => {
+    const platform = Object.getOwnPropertyDescriptor(process, 'platform')!
+    Object.defineProperty(process, 'platform', { configurable: true, value: 'win32' })
+    const sandbox = new NotebookNetworkSandbox(options())
+    vi.spyOn(sandbox, 'status').mockResolvedValue({ kind: 'ready', warnings: [] })
+    backend.wrap.mockResolvedValue({ argv: ['sandboxed'], env: {} })
+    const command = { command: 'fixture', cwd: '/workspace', onNetworkAccessRequest: denyNetwork }
+    const shell = { ...command, windowsProcessKind: 'shell' as const }
+    const kernel = { ...command, windowsProcessKind: 'kernel' as const, kernelEpochId: 'epoch' }
+    const confirmTermination = vi.fn(async () => false)
+    try {
+      await sandbox.initialize()
+      const original = await sandbox.wrap(shell)
+      await original.cleanup('timeout', { processesTerminated: false, confirmTermination })
+      const independent = await sandbox.wrap(kernel)
+      expect(confirmTermination).not.toHaveBeenCalled()
+      await independent.cleanup('exit', { processesTerminated: true })
+      await expect(sandbox.wrap(shell)).rejects.toThrow('SHELL_CLEANUP_INCOMPLETE')
+      await expect(sandbox.wrap(command)).rejects.toThrow('SHELL_CLEANUP_INCOMPLETE')
+      expect(confirmTermination).toHaveBeenCalledTimes(2)
+      confirmTermination.mockResolvedValue(true)
+      const other = await sandbox.wrap(command)
+      await other.cleanup('exit', { processesTerminated: false })
+      await expect(sandbox.wrap(kernel)).rejects.toThrow('SHELL_CLEANUP_INCOMPLETE')
+    } finally {
+      Object.defineProperty(process, 'platform', platform)
+      backend.cleanupAfterCommand.mockResolvedValue({
+        processesTerminated: true,
+        networkClosed: true,
+        temporaryResourcesRemoved: true
+      })
+      await sandbox.dispose()
+    }
+  })
+
   it('shares one termination verification across concurrent admissions', async () => {
     const sandbox = new NotebookNetworkSandbox(options())
     vi.spyOn(sandbox, 'status').mockResolvedValue({ kind: 'ready', warnings: [] })

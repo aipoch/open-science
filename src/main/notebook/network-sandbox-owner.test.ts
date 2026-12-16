@@ -4537,6 +4537,37 @@ describe('R startup authorization admission', () => {
     }
   })
 
+  it('keeps R startup permission checks independent of Shell cleanup without exempting Settings', async () => {
+    const owner = createOwner('win32', false)
+    backend.getWindowsRuntimeAccess.mockResolvedValue({ authorized: false, registered: false })
+    try {
+      const shell = await owner.wrap({
+        ...request,
+        runtime: 'bash',
+        args: [],
+        env: {},
+        cwd: tmpdir(),
+        projectId: 'fixture',
+        commandText: 'fixture',
+        filesystem: {
+          readOnlyRoots: [],
+          readWriteRoots: [],
+          deniedReadRoots: [],
+          deniedWriteRoots: []
+        }
+      })
+      await shell.cleanup('timeout', { processesTerminated: false })
+      // The fixture probe reports missing access. It must run and still deny this launch.
+      await expect(owner.ensureRuntimeAccess(request)).rejects.toThrow('local Open-Science desktop')
+      await expect(owner.setWindowsRuntimeAccess(request.executable, true)).rejects.toThrow(
+        'SHELL_CLEANUP_INCOMPLETE'
+      )
+      expect(backend.setWindowsRuntimeAccess).not.toHaveBeenCalled()
+    } finally {
+      await owner.dispose()
+    }
+  })
+
   it('runs an unregistered R with existing OS access without asking for UAC', async () => {
     const owner = createOwner('win32', false)
     backend.getWindowsRuntimeAccess.mockResolvedValue({ authorized: false, registered: false })
