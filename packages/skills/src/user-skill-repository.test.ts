@@ -27,21 +27,29 @@ import {
 import { parseFrontmatter } from './frontmatter'
 import { mergeSkillCatalog } from './catalog'
 import { SKILL_IMPORT_LIMITS } from './import-limits'
-import * as sharedLimits from './skill-import-limits'
 import type { FetchLike } from './github-import'
 
 const makeStorage = async (): Promise<string> => mkdtemp(join(tmpdir(), 'user-skills-'))
 
 // Exercise serialization and ZIP handling without parsing multi-megabyte YAML in every case.
-function useSmallDocumentLimits(): typeof SKILL_IMPORT_LIMITS {
-  const limits = {
-    ...SKILL_IMPORT_LIMITS,
-    maxFileBytes: 64 * 1024,
-    maxPreviewContentBytes: 4 * 1024
-  }
-  const spy = vi.spyOn(sharedLimits, 'SKILL_IMPORT_LIMITS', 'get').mockReturnValue(limits)
-  onTestFinished(() => spy.mockRestore())
-  return limits
+const smallDocumentLimits = {
+  ...SKILL_IMPORT_LIMITS,
+  maxFileBytes: 64 * 1024,
+  maxPreviewContentBytes: 4 * 1024
+}
+
+async function createRepoWithSmallDocumentLimits(): Promise<UserSkillRepository> {
+  vi.resetModules()
+  vi.doMock('./skill-import-limits', async (importOriginal) => ({
+    ...(await importOriginal<typeof import('./skill-import-limits')>()),
+    SKILL_IMPORT_LIMITS: smallDocumentLimits
+  }))
+  onTestFinished(() => {
+    vi.doUnmock('./skill-import-limits')
+    vi.resetModules()
+  })
+  const { UserSkillRepository } = await import('./user-skill-repository')
+  return new UserSkillRepository(await makeStorage())
 }
 
 // Fake GitHub fetch returning one skill dir (SKILL.md + run.py) with controllable contents.
@@ -399,9 +407,8 @@ describe('UserSkillRepository', () => {
   })
 
   it('enforces the canonical SKILL.md body and persisted metadata budget', async () => {
-    const storage = await makeStorage()
-    const repo = new UserSkillRepository(storage)
-    const oversizedText = 'x'.repeat(useSmallDocumentLimits().maxFileBytes)
+    const repo = await createRepoWithSmallDocumentLimits()
+    const oversizedText = 'x'.repeat(smallDocumentLimits.maxFileBytes)
 
     await expect(
       repo.createPersonal({
@@ -992,8 +999,8 @@ describe('UserSkillRepository', () => {
   })
 
   it('bounds cumulative preview content without making later bundle skills unimportable', async () => {
-    const repo = new UserSkillRepository(await makeStorage())
-    const { maxPreviewContentBytes } = useSmallDocumentLimits()
+    const repo = await createRepoWithSmallDocumentLimits()
+    const { maxPreviewContentBytes } = smallDocumentLimits
     const largeBody = Buffer.alloc((maxPreviewContentBytes * 3) / 4, 0x61)
     const skillMd = (name: string): Buffer =>
       Buffer.concat([
@@ -1027,8 +1034,8 @@ describe('UserSkillRepository', () => {
   })
 
   it('omits oversized frontmatter fields from a still-importable bundle preview', async () => {
-    const repo = new UserSkillRepository(await makeStorage())
-    const oversizedDescription = 'x'.repeat(useSmallDocumentLimits().maxPreviewContentBytes)
+    const repo = await createRepoWithSmallDocumentLimits()
+    const oversizedDescription = 'x'.repeat(smallDocumentLimits.maxPreviewContentBytes)
     const zip = buildZip([
       {
         path: 'large-frontmatter/SKILL.md',
