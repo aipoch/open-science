@@ -513,7 +513,9 @@ describe('LocalFsService granted roots', () => {
         writeRestriction: { pending: true, unverifiedSessionIds: ['A'] }
       })
       await expect(service.removeGrantedRoot({ id: y.id })).resolves.toEqual([pending])
-      await service.setGrantedRootAccess({ id: x.id, access: 'rw' })
+      await expect(service.setGrantedRootAccess({ id: x.id, access: 'rw' })).resolves.toEqual([
+        { ...pending, access: 'rw' }
+      ])
       await change()
       first.resolve()
       await expect(service.listGrantedRoots()).resolves.toEqual([pending])

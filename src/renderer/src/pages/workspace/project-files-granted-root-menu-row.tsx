@@ -48,7 +48,21 @@ export function FolderWriteRestriction({
   const titles = useSessionStore((state) =>
     ids?.map((id) => state.sessions.find((session) => session.id === id)?.title || id).join(', ')
   )
-  if (root.access !== 'ro' || (!hasRestriction && !remaining)) return null
+  if (root.access === 'rw') {
+    if (!root.writeRestriction?.pending) return null
+    return (
+      <InlineNotice role="status" level="info" className="px-2 py-1 break-words">
+        {t(
+          'Running Notebook processes may still use previous permissions. A new Session uses the latest permissions.'
+        )}
+        <details>
+          <summary className="cursor-pointer">{t('Affected conversations')}</summary>
+          {titles}
+        </details>
+      </InlineNotice>
+    )
+  }
+  if (!hasRestriction && !remaining) return null
   return (
     <InlineNotice
       role="status"

@@ -197,6 +197,22 @@ describe('ComposerYourFilesMenu', () => {
     expect(container.textContent).toContain('Files already open for writing')
   })
 
+  it('keeps pending older instances visible after restoring shared write access', () => {
+    const writable = { ...ROOT, access: 'rw' as const }
+    useGrantedFoldersStore.setState({
+      roots: [
+        { ...writable, writeRestriction: { unverifiedSessionIds: ['old-session'], pending: true } }
+      ]
+    })
+    renderMenu()
+    expect(container.textContent).toContain(
+      'Running Notebook processes may still use previous permissions.'
+    )
+    expect(container.textContent).toContain('old-session')
+    act(() => useGrantedFoldersStore.setState({ roots: [writable] }))
+    expect(container.textContent).not.toContain('old-session')
+  })
+
   it('clears a success message permanently when another window changes access', async () => {
     const writable = { ...ROOT, access: 'rw' as const }
     vi.mocked(window.api.localFs.setGrantedRootAccess).mockResolvedValue([writable])
