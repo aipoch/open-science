@@ -30,6 +30,9 @@ const harness = vi.hoisted(() => ({
   inMutation: false,
   submission: undefined as NewCheck[] | undefined,
   pendingSubmission: undefined as Promise<void> | undefined,
+  toolsListed: Promise.withResolvers<void>(),
+  canAcceptSubmission: undefined as (() => boolean) | undefined,
+  cancelReviewerPrompt: undefined as (() => Promise<void>) | undefined,
   submissionFeedback: undefined as string | undefined,
   submit: undefined as ((checks: NewCheck[]) => Promise<void>) | undefined,
   promptError: undefined as Error | undefined,
@@ -37,7 +40,7 @@ const harness = vi.hoisted(() => ({
     | (() => Promise<{
         kind: string
         stopReason?: string
-        response?: { stopReason: 'end_turn' }
+        response?: { stopReason: 'end_turn' | 'cancelled' }
         notification?: {
           sessionId: string
           update: { sessionUpdate: string; [key: string]: unknown }
@@ -113,8 +116,10 @@ vi.mock('./mcp-server', () => ({
       submit: (checks: NewCheck[]) => Promise<void>,
       _host: unknown,
       _mode: 'initial' | 'tracked',
-      trackedIds: string[]
+      trackedIds: string[],
+      options: { canAcceptSubmission: () => boolean }
     ) {
+      harness.canAcceptSubmission = options.canAcceptSubmission
       outsideMutation(`mcp:create:${trackedIds.join(',')}`)
       harness.submit = (checks) => {
         this.acceptedChecks ??= checks
@@ -132,6 +137,11 @@ vi.mock('./mcp-server', () => ({
     }
 
     closeSubmissions = vi.fn()
+
+    get toolsListed(): Promise<void> {
+      outsideMutation('mcp:discovery')
+      return harness.toolsListed.promise
+    }
 
     get pendingSubmission(): Promise<void> | undefined {
       return harness.pendingSubmission
@@ -285,6 +295,7 @@ const runtime = (
       outsideMutation('acp:build')
       return {
         cwd: '/tmp/reviewer-session',
+        cancelReviewerPrompt: harness.cancelReviewerPrompt,
         session: {
           sessionId: 'reviewer-session',
           prompt: (blocks: Array<{ text: string }>) => {
@@ -303,6 +314,13 @@ const runtime = (
       return { rejectedToolCalls: 0, reviewerBridgeScoped: harness.bridgeScoped }
     }
   }) as unknown as AcpRuntime
+
+const codeBuddyRuntime = (): AcpRuntime => {
+  const acpRuntime = runtime('reviewer-model')
+  const backend = acpRuntime.captureBackend()
+  acpRuntime.captureBackend = () => ({ ...backend, framework: getAgentFramework('codebuddy') })
+  return acpRuntime
+}
 
 const mutationRunner = async <Result>(mutation: () => Promise<Result>): Promise<Result> => {
   harness.events.push('mutation:start')
@@ -339,6 +357,9 @@ describe('review assessment owner', () => {
     harness.inMutation = false
     harness.submission = [{ status: 'pass', claim: 'Pass', evidence: 'Verified' }]
     harness.pendingSubmission = undefined
+    harness.toolsListed = Promise.withResolvers<void>()
+    harness.canAcceptSubmission = undefined
+    harness.cancelReviewerPrompt = undefined
     harness.submissionFeedback = undefined
     harness.submit = undefined
     harness.promptError = undefined
@@ -1071,6 +1092,113 @@ describe('review assessment owner', () => {
     })
   })
 
+  it('keeps the final CodeBuddy message after submission without cancelling the turn', async () => {
+    const repository = makeRepository()
+    const cancel = vi.fn(async () => undefined)
+    harness.cancelReviewerPrompt = cancel
+    harness.toolsListed.resolve()
+    const updates = [
+      {
+        kind: 'session_update',
+        update: {
+          sessionUpdate: 'agent_message_chunk',
+          content: { type: 'text', text: 'Review complete.' }
+        }
+      },
+      { kind: 'stop', stopReason: 'end_turn' }
+    ]
+    harness.nextUpdate = async () => updates.shift()!
+    const result = await runReviewAssessment({
+      ...commonOptions(repository),
+      acpRuntime: codeBuddyRuntime(),
+      mode: 'initial'
+    })
+    expect(result.review.lifecycle).toBe('complete')
+    expect(repository.commitScopedSubmission).toHaveBeenCalledOnce()
+    expect(repository.commitScopedSubmission).toHaveBeenCalledWith(
+      expect.objectContaining({
+        reviewerLog: expect.arrayContaining([
+          expect.objectContaining({ kind: 'message', text: 'Review complete.' })
+        ])
+      })
+    )
+    expect(cancel).not.toHaveBeenCalled()
+  })
+
+  it('keeps terminal usage but discards an accepted submission if the provider cancels', async () => {
+    const repository = makeRepository()
+    const acpRuntime = runtime('reviewer-model')
+    const probe = {
+      finalize: vi.fn(async () => ({
+        turnUsage: { inputTokens: 13, cacheTokens: 0, outputTokens: 5 }
+      })),
+      cancel: vi.fn()
+    }
+    acpRuntime.beginProviderTurnObservation = async () => probe
+    const recordUsage = vi.fn(async () => undefined)
+    harness.nextUpdate = async () => ({
+      kind: 'stop',
+      stopReason: 'cancelled',
+      response: { stopReason: 'cancelled' as const }
+    })
+    const result = await runReviewAssessment({
+      ...commonOptions(repository),
+      mode: 'initial',
+      acpRuntime,
+      recordUsage
+    })
+    expect(result.review.lifecycle).toBe('error')
+    expect(repository.commitScopedSubmission).not.toHaveBeenCalled()
+    expect(probe.cancel).not.toHaveBeenCalled()
+    expect(recordUsage).toHaveBeenCalledOnce()
+  })
+
+  it('drains a cancelled CodeBuddy prompt before disposing the reviewer handle', async () => {
+    const controller = new AbortController()
+    const stopped = Promise.withResolvers<{ kind: string; stopReason: string }>()
+    const prompt = Promise.withResolvers<void>()
+    const cancelling = Promise.withResolvers<void>()
+    harness.toolsListed.resolve()
+    harness.submission = undefined
+    harness.nextUpdate = async () => {
+      controller.abort()
+      return stopped.promise
+    }
+    harness.cancelReviewerPrompt = async () => {
+      outsideMutation('acp:cancel')
+      stopped.resolve({ kind: 'stop', stopReason: 'cancelled' })
+      cancelling.resolve()
+    }
+    const acpRuntime = codeBuddyRuntime()
+    const build = acpRuntime.buildReviewerSession
+    acpRuntime.buildReviewerSession = async (request) => {
+      const built = await build(request)
+      vi.spyOn(built.session, 'prompt').mockImplementation(() => {
+        outsideMutation('acp:prompt')
+        return prompt.promise.then(() => ({ stopReason: 'cancelled' as const }))
+      })
+      return built
+    }
+    const assessment = runReviewAssessment({
+      ...commonOptions(makeRepository()),
+      acpRuntime,
+      mode: 'initial',
+      abortSignal: controller.signal
+    })
+    await cancelling.promise
+    await new Promise<void>((resolve) => setImmediate(resolve))
+    expect(harness.events).not.toContain('acp:dispose')
+    prompt.resolve()
+    const result = await assessment
+    expect(result.review.lifecycle).toBe('error')
+    expect(harness.events.filter((event) => event.startsWith('acp:'))).toEqual([
+      'acp:build',
+      'acp:prompt',
+      'acp:cancel',
+      'acp:dispose'
+    ])
+  })
+
   it('does not retry a cancelled reviewer turn', async () => {
     harness.submission = undefined
     harness.nextUpdate = async () => ({ kind: 'stop', stopReason: 'cancelled' })
@@ -1107,6 +1235,178 @@ describe('review assessment owner', () => {
     expect(harness.events).toContain('acp:dispose')
   })
 
+  it('holds the first CodeBuddy prompt until this review serves its tools', async () => {
+    vi.useFakeTimers()
+    try {
+      const assessment = runReviewAssessment({
+        ...commonOptions(makeRepository()),
+        mode: 'initial',
+        acpRuntime: codeBuddyRuntime()
+      })
+      await vi.advanceTimersByTimeAsync(50)
+      expect(harness.events).toContain('acp:build')
+      expect(harness.prompts).toHaveLength(0)
+      expect(harness.canAcceptSubmission?.()).toBe(false)
+      harness.toolsListed.resolve()
+      await expect(assessment).resolves.toMatchObject({ review: { lifecycle: 'complete' } })
+      expect(harness.prompts).toHaveLength(1)
+      expect(vi.getTimerCount()).toBe(0)
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('counts CodeBuddy discovery against the assessment deadline without opening submission early', async () => {
+    vi.useFakeTimers()
+    try {
+      harness.submission = undefined
+      harness.nextUpdate = () => new Promise(() => {})
+      const assessment = runReviewAssessment({
+        ...commonOptions(makeRepository()),
+        mode: 'initial',
+        acpRuntime: codeBuddyRuntime(),
+        reviewerTimeoutMs: 100
+      })
+      await vi.advanceTimersByTimeAsync(20)
+      expect(harness.canAcceptSubmission?.()).toBe(false)
+      harness.toolsListed.resolve()
+      await vi.advanceTimersByTimeAsync(79)
+      expect(harness.prompts).toHaveLength(1)
+      expect(harness.canAcceptSubmission?.()).toBe(true)
+      await vi.advanceTimersByTimeAsync(1)
+      expect(harness.canAcceptSubmission?.()).toBe(false)
+      await expect(assessment).resolves.toMatchObject({
+        review: { lifecycle: 'error', errorMessage: 'reviewer session timed out before stopping' }
+      })
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('skips discovery delays for other agents and already discovered CodeBuddy tools', async () => {
+    vi.useFakeTimers()
+    try {
+      const run = (acpRuntime: AcpRuntime): ReturnType<typeof runReviewAssessment> =>
+        runReviewAssessment({ ...commonOptions(makeRepository()), mode: 'initial', acpRuntime })
+      await run(runtime('reviewer-model'))
+      expect(harness.events).not.toContain('mcp:discovery')
+      harness.toolsListed.resolve()
+      await run(codeBuddyRuntime())
+      expect(harness.prompts).toHaveLength(2)
+      expect(vi.getTimerCount()).toBe(0)
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('waits for delayed CodeBuddy re-review tools without consuming the recovery turn', async () => {
+    vi.useFakeTimers()
+    try {
+      harness.submission = undefined
+      harness.nextUpdate = async () => {
+        if (harness.prompts.length === 2) {
+          await harness.submit?.([
+            {
+              status: 'pass',
+              claim: 'Fixed',
+              evidence: 'Verified',
+              sourceFindingId: trackedCheck.id
+            }
+          ])
+        }
+        return { kind: 'stop', stopReason: 'end_turn' }
+      }
+      const assessment = runReviewAssessment({
+        ...commonOptions(makeRepository()),
+        mode: 'tracked',
+        trackedChecks: [trackedCheck],
+        acpRuntime: codeBuddyRuntime(),
+        reviewerTimeoutMs: 20_000
+      })
+      await vi.advanceTimersByTimeAsync(2_200)
+      expect(harness.prompts).toHaveLength(0)
+      expect(harness.canAcceptSubmission?.()).toBe(false)
+      harness.toolsListed.resolve()
+      await expect(assessment).resolves.toMatchObject({ review: { lifecycle: 'complete' } })
+      expect(harness.prompts).toHaveLength(2)
+      expect(harness.prompts[1]).toContain(
+        'The previous turn ended without an accepted review submission'
+      )
+      expect(vi.getTimerCount()).toBe(0)
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it.each([
+    [100, 100],
+    [30_000, 10_000]
+  ])(
+    'times out missing CodeBuddy tools without dispatching with a %i ms budget',
+    async (reviewerTimeoutMs, waitMs) => {
+      vi.useFakeTimers()
+      try {
+        const assessment = runReviewAssessment({
+          ...commonOptions(makeRepository()),
+          mode: 'initial',
+          acpRuntime: codeBuddyRuntime(),
+          reviewerTimeoutMs
+        })
+        await vi.advanceTimersByTimeAsync(waitMs - 1)
+        expect(harness.prompts).toHaveLength(0)
+        await vi.advanceTimersByTimeAsync(1)
+        await expect(assessment).resolves.toMatchObject({
+          review: { lifecycle: 'error', errorMessage: 'reviewer session timed out before stopping' }
+        })
+        harness.toolsListed.resolve()
+        await vi.advanceTimersByTimeAsync(0)
+        expect(harness.prompts).toHaveLength(0)
+        expect(harness.events).toContain('acp:dispose')
+        expect(harness.events).toContain('mcp:stop')
+        expect(vi.getTimerCount()).toBe(0)
+      } finally {
+        vi.useRealTimers()
+      }
+    }
+  )
+
+  it('cancels CodeBuddy discovery without dispatching or retaining a timer', async () => {
+    vi.useFakeTimers()
+    try {
+      const controller = new AbortController()
+      const assessment = runReviewAssessment({
+        ...commonOptions(makeRepository()),
+        mode: 'initial',
+        acpRuntime: codeBuddyRuntime(),
+        abortSignal: controller.signal
+      })
+      await vi.advanceTimersByTimeAsync(1)
+      expect(harness.events).toContain('mcp:discovery')
+      controller.abort()
+      const result = await assessment
+      expect(result.review.errorMessage).toBe('reviewer session was aborted before stopping')
+      harness.toolsListed.resolve()
+      await vi.advanceTimersByTimeAsync(0)
+      expect(harness.prompts).toHaveLength(0)
+      expect(harness.events).toContain('acp:dispose')
+      expect(harness.events).toContain('mcp:stop')
+      expect(vi.getTimerCount()).toBe(0)
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('does not start a Reviewer when cancellation precedes admission', async () => {
+    const result = await runReviewAssessment({
+      ...commonOptions(makeRepository()),
+      mode: 'initial',
+      abortSignal: AbortSignal.abort()
+    })
+    expect(result.review.errorMessage).toBe('reviewer session was aborted before stopping')
+    expect(harness.events).not.toContain('acp:build')
+    expect(harness.events).not.toContain('acp:prompt')
+  })
+
   it('does not prompt after cancellation while required MCP startup is pending', async () => {
     harness.submission = undefined
     const controller = new AbortController()
@@ -1124,6 +1424,9 @@ describe('review assessment owner', () => {
       abortSignal: controller.signal
     })
     await vi.waitFor(() => expect(acpRuntime.buildReviewerSession).toHaveBeenCalledOnce())
+    expect(acpRuntime.buildReviewerSession).toHaveBeenCalledWith(
+      expect.objectContaining({ signal: controller.signal })
+    )
     controller.abort()
     startup.resolve()
     const result = await assessment

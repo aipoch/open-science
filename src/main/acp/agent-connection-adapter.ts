@@ -21,7 +21,7 @@ import type {
   SessionNotification
 } from '@agentclientprotocol/sdk'
 import type { ChildProcessWithoutNullStreams } from 'node:child_process'
-import { Readable, Writable } from 'node:stream'
+import { finished, Readable, Writable } from 'node:stream'
 import { StringDecoder } from 'node:string_decoder'
 
 import type { AgentFramework, AgentProcessSpawner, ResolvedAgentBackend } from '../agent-framework'
@@ -70,6 +70,7 @@ type AcpAgentConnectionHooks = Readonly<{
   observeSessionUpdate: (notification: SessionNotification) => void
   observeClaudeSdkMessage: (message: Record<string, unknown>) => void
   toolLess?: boolean
+  dedicatedRole?: 'codebuddy-reviewer'
   filesystem: Readonly<{
     resolveSessionCwd: (sessionId: string) => string
     protectedReadRoots: () => readonly string[]
@@ -451,6 +452,12 @@ class AcpAgentConnectionAdapter {
               )
             )
     ).connect(stream)
+    if (hooks.dedicatedRole === 'codebuddy-reviewer' && backend.framework.id === 'codebuddy') {
+      // CodeBuddy can keep stdout open after losing stdin. End this private
+      // connection so pending Reviewer requests settle and normal teardown runs.
+      const unwatch = finished(process.stdin, { readable: false }, () => connection.close())
+      void connection.closed.then(unwatch)
+    }
     void connection.closed.then(() => abort.abort())
     return connection
   }

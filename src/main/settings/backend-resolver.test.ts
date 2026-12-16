@@ -1907,6 +1907,39 @@ describe('AgentBackendResolver configured and explicit targets', () => {
 })
 
 describe('AgentBackendResolver runtime delegation', () => {
+  it('writes each CodeBuddy Reviewer model and settings directly into its own profile', async () => {
+    const harness = makeHarness()
+    const roots = [join(tmpdir(), 'review-a'), join(tmpdir(), 'review-b')]
+    const resolved = await Promise.all(
+      roots.map((root) =>
+        harness.resolver.resolveExplicitTarget(
+          {
+            frameworkId: 'codebuddy',
+            providerId: 'provider-a',
+            model: { kind: 'provider-default' },
+            reasoningEffort: 'default'
+          },
+          { includeSkillAndConnectorContext: false, codeBuddyReviewerProfile: root }
+        )
+      )
+    )
+    try {
+      const files = harness.runtime.materializeAgentConfigFiles.mock.calls.flatMap(([batch]) =>
+        (batch ?? []).map((file) => file.path)
+      )
+      expect(files.sort()).toEqual(
+        roots.flatMap((root) => [join(root, 'models.json'), join(root, 'settings.json')]).sort()
+      )
+      resolved.forEach((backend, i) => {
+        expect(backend.env.CODEBUDDY_CONFIG_DIR).toBe(roots[i])
+        expect(backend.env.CODEBUDDY_DISABLE_PRODUCT_CACHE).toBe('1')
+        expect(backend.sessionOptions).toBeUndefined()
+      })
+    } finally {
+      await Promise.all(resolved.map(releaseResolvedAgentBackendLeases))
+    }
+  })
+
   it('isolates concurrent Reviewer files without changing the OpenCode launch fingerprint', async () => {
     const harness = makeHarness()
     harness.runtime.probeOpencodeVersion.mockResolvedValue('1.19.5')
@@ -2220,6 +2253,26 @@ describe('AgentBackendResolver bridge predicates', () => {
       env: { CODEBUDDY_INTERNET_ENVIRONMENT: 'internal' }
     })
     expect(backend.env).not.toHaveProperty('CODEBUDDY_BASE_URL')
+    const root = join(tmpdir(), 'review-internal')
+    const reviewer = await harness.resolver.resolveExplicitTarget(
+      {
+        frameworkId: 'codebuddy',
+        providerId: codeBuddyAccounts.internal.id,
+        model: { kind: 'required', id: 'shared-model' },
+        reasoningEffort: 'default'
+      },
+      { includeSkillAndConnectorContext: false, codeBuddyReviewerProfile: root }
+    )
+    expect(reviewer.env).toMatchObject({
+      HOME: backend.env.HOME,
+      USERPROFILE: backend.env.USERPROFILE,
+      CODEBUDDY_INTERNET_ENVIRONMENT: 'internal',
+      CODEBUDDY_CONFIG_DIR: root
+    })
+    expect(reviewer.env).not.toHaveProperty('CODEBUDDY_API_KEY')
+    expect(
+      harness.runtime.materializeAgentConfigFiles.mock.calls.at(-1)?.[0]?.map((file) => file.path)
+    ).toEqual([join(root, 'settings.json')])
   })
 
   it('provisions an isolated Connector Skill runtime for CodeBuddy', async () => {

@@ -46,6 +46,8 @@ describe('codebuddy framework', () => {
       const dest = join(codeBuddyProfileDir(root, session.projectId, session.sessionId), 'internal')
       expect(config.env).toMatchObject({
         CODEBUDDY_CONFIG_DIR: dest,
+        CODEBUDDY_CODE_DISABLE_TERMINAL_TITLE: '1',
+        CODEBUDDY_CODE_DISABLE_SESSION_SUMMARY: '1',
         HOME: join(root, 'codebuddy-cn')
       })
       await writeAgentConfigFiles(config.configFiles)
@@ -232,6 +234,8 @@ describe('codebuddy framework', () => {
     )[2].env
     expect(spawnedEnv?.HTTPS_PROXY).toBe('http://inherited-proxy.example.test:3128')
     expect(spawnedEnv?.NO_PROXY).toBe('inherited-bypass.example.test')
+    expect(spawnedEnv?.CODEBUDDY_CODE_DISABLE_TERMINAL_TITLE).toBe('1')
+    expect(spawnedEnv?.CODEBUDDY_CODE_DISABLE_SESSION_SUMMARY).toBe('1')
     expect(spawnedEnv?.DISABLE_TELEMETRY).toBe('1')
     expect(spawnedEnv?.DISABLE_ERROR_REPORTING).toBe('1')
   })
