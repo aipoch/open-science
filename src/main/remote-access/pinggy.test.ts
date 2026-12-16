@@ -25,7 +25,18 @@ afterEach(async () => {
 })
 
 describe('PinggyTunnel', () => {
-  it('keeps a ready tunnel alive after the startup timeout', async () => {
+  it('rejects an invalid login before starting a subprocess', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'open-science-pinggy-'))
+    roots.push(root)
+    const tunnel = new PinggyTunnel(root, 4180, 'auto', '-option', vi.fn(), vi.fn())
+    await expect(tunnel.start()).rejects.toThrow('Invalid Pinggy token')
+    expect(spawnMock).not.toHaveBeenCalled()
+  })
+
+  it.each([
+    [undefined, 'free.pinggy.io', 'https://example.pinggy-free.link'],
+    ['test-token+http', 'pro.pinggy.io', 'https://example.pinggy.link']
+  ])('keeps a ready tunnel alive for %s on %s', async (token, host, url) => {
     const root = await mkdtemp(join(tmpdir(), 'open-science-pinggy-'))
     roots.push(root)
     await mkdir(join(root, 'remote-access'))
@@ -40,10 +51,14 @@ describe('PinggyTunnel', () => {
     const onDisconnect = vi.fn()
     vi.useFakeTimers()
 
-    const tunnel = new PinggyTunnel(root, 4180, 'auto', undefined, onUrl, onDisconnect)
+    const tunnel = new PinggyTunnel(root, 4180, 'auto', token, onUrl, onDisconnect)
     await tunnel.start()
-    stdout.emit('data', Buffer.from('https://example.pinggy-free.link'))
-    expect(onUrl).toHaveBeenCalledWith('https://example.pinggy-free.link')
+    const args = spawnMock.mock.calls[0][1]
+    expect(args.slice(-3)).toEqual(['--', host, 'x:xff'])
+    if (token) expect(args.slice(-5, -3)).toEqual(['-l', token])
+    else expect(args).not.toContain('-l')
+    stdout.emit('data', Buffer.from(url))
+    expect(onUrl).toHaveBeenCalledWith(url)
 
     await vi.advanceTimersByTimeAsync(31_000)
     expect(kill).not.toHaveBeenCalled()
