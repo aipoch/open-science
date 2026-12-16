@@ -2314,8 +2314,12 @@ const SettingsPage = forwardRef<SettingsPageHandle, SettingsPageProps>(function 
                           recoveryModel={
                             modelView.kind === 'list' ? modelView.recoveryModel : undefined
                           }
-                          onManageSpeech={() =>
-                            navigate({ panel: 'model', view: { kind: 'speech-services' } })
+                          onManageSpeech={(target) =>
+                            navigateModel(
+                              target === 'local'
+                                ? { kind: 'local-models', focus: 'research-narration' }
+                                : { kind: 'speech-services' }
+                            )
                           }
                           onManageImages={() =>
                             navigate({ panel: 'model', view: { kind: 'image-services' } })

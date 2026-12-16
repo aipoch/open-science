@@ -315,7 +315,7 @@ const ScenarioModelList = ({
   onManageSpeech,
   onManageImages
 }: {
-  onManageSpeech?: () => void
+  onManageSpeech?: (target: 'local' | 'services') => void
   onManageImages?: () => void
 }): React.JSX.Element => {
   const speech = useSpeechModels()

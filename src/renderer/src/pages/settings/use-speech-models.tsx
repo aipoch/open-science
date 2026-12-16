@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
+import { filmLanguageSchema } from '@aipoch/research-film/contracts'
 import { filmLanguageName } from '@/lib/film-language'
 import { speechSettingsAvailable } from '@/lib/session-package-capabilities'
 import { Alert } from '@/components/ui/alert'
@@ -11,6 +12,7 @@ import {
 
 export function useSpeechModels(refresh = true): {
   available: boolean
+  externalAvailable: boolean
   snapshot?: SpeechSnapshot
   notice: React.JSX.Element | null
   busy: boolean
@@ -69,13 +71,15 @@ export function useSpeechModels(refresh = true): {
   const binding = snapshot?.binding
   const selected = snapshot?.services.find((s) => s.id === binding?.serviceId)
   const choice = selected?.choices.find((c) => c.id === binding?.choiceId)
+  const externalAvailable =
+    !!selected?.configured && !!choice && filmLanguageSchema.safeParse(choice.language).success
   const label = !snapshot
     ? error
       ? t('Unavailable')
       : t('Loading…')
     : !binding
       ? t('Local Kokoro · English')
-      : selected?.configured && choice
+      : externalAvailable
         ? choiceLabel(selected, choice)
         : t('Unavailable')
   const notice = error ? (
@@ -86,5 +90,5 @@ export function useSpeechModels(refresh = true): {
       description={t('Could not update speech settings. Reopen the page and check the service.')}
     />
   ) : null
-  return { available, snapshot, notice, busy, run, label, choiceLabel }
+  return { available, externalAvailable, snapshot, notice, busy, run, label, choiceLabel }
 }

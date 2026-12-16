@@ -304,6 +304,8 @@ it.each([
   expect(document.body.textContent).toContain(
     'Narration will be sent to Speech service A. Charges may apply.'
   )
+  expect(document.body.textContent).not.toContain('Install and generate')
+  expect(api.localModels.getSnapshot).not.toHaveBeenCalled()
   expect(api.researchVideo.start).not.toHaveBeenCalled()
 })
 
@@ -847,6 +849,7 @@ it('checks for an existing player before generating, even before the next status
   expect(api.localModels.getSnapshot).toHaveBeenCalledExactlyOnceWith('research-narration')
   expect(api.researchVideo.start).not.toHaveBeenCalled()
   expect(document.body.textContent).toContain('Install and generate')
+  expect(document.body.textContent).toContain('Install the local Kokoro model')
 })
 
 it('requires confirmation and permits cancellation before starting a replacement', async () => {

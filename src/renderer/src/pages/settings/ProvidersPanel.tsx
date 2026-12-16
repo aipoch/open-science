@@ -57,7 +57,7 @@ type ProvidersPanelProps = {
   recoveryModel?: string
   // Navigation callbacks into the page-level history: the add/edit provider form is a breadcrumb
   // sub-view owned by SettingsPage, not by this panel.
-  onManageSpeech?: () => void
+  onManageSpeech?: (target: 'local' | 'services') => void
   onManageImages?: () => void
   onCreateProvider: () => void
   onEditProvider: (provider: ProviderView) => void

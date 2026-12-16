@@ -14,11 +14,11 @@ if (!Element.prototype.hasPointerCapture) {
 }
 if (!Element.prototype.scrollIntoView) Element.prototype.scrollIntoView = (): void => undefined
 
-const renderList = (): Root => {
+const renderList = (onManageSpeech?: (target: 'local' | 'services') => void): Root => {
   const container = document.createElement('div')
   document.body.append(container)
   const root = createRoot(container)
-  act(() => root.render(<ScenarioModelList />))
+  act(() => root.render(<ScenarioModelList onManageSpeech={onManageSpeech} />))
   return root
 }
 
@@ -53,6 +53,65 @@ describe('ScenarioModelList', () => {
   afterEach(() => {
     document.body.innerHTML = ''
     vi.unstubAllGlobals()
+  })
+
+  it.each([
+    [{ availability: 'notInstalled' }, 'Not installed'],
+    [{ availability: 'installing' }, 'Downloading…'],
+    [{ availability: 'ready' }, 'Installed'],
+    [{ availability: 'ready', updateAvailable: true }, 'Update available'],
+    [{ availability: 'error', error: 'download' }, 'Download failed'],
+    [{ availability: 'notInstalled', recommendedRevision: '' }, 'Unavailable'],
+    [null, 'Unavailable']
+  ] as const)('only checks local voice status on expansion (%j)', async (model, label) => {
+    const getSnapshot = vi.fn(async () => {
+      if (!model) throw Error('offline')
+      return { recommendedRevision: 'current', ...model }
+    })
+    const install = vi.fn()
+    const manage = vi.fn()
+    vi.stubGlobal('api', {
+      settings: { ...window.api.settings, getSpeechModels: async () => ({ services: [] }) },
+      localModels: { getSnapshot, install }
+    })
+    const root = renderList(manage)
+    await act(async () => {})
+    expect(getSnapshot).not.toHaveBeenCalled()
+    await act(async () => rowButton('Text to speech')!.click())
+    expect(getSnapshot).toHaveBeenCalledExactlyOnceWith('research-narration')
+    expect(
+      document.querySelector('[aria-label="Text to speech"] [role="status"]')?.textContent
+    ).toBe(label)
+    expect(document.body.textContent?.includes('Install before first use.')).toBe(
+      label === 'Not installed'
+    )
+    const link = [...document.querySelectorAll('button')].find((b) =>
+      b.textContent?.includes('Manage local model')
+    )
+    link!.click()
+    expect(manage).toHaveBeenCalledWith('local')
+    expect(install).not.toHaveBeenCalled()
+    act(() => root.unmount())
+  })
+
+  it('does not fall back to Kokoro when an external binding is missing', async () => {
+    const getSnapshot = vi.fn()
+    vi.stubGlobal('api', {
+      settings: {
+        ...window.api.settings,
+        getSpeechModels: async () => ({
+          services: [],
+          binding: { serviceId: 'missing', choiceId: 'voice' }
+        })
+      },
+      localModels: { getSnapshot }
+    })
+    const root = renderList(vi.fn())
+    await act(async () => rowButton('Text to speech')!.click())
+    expect(document.body.textContent).toContain('Check the speech service and API key')
+    expect(document.body.textContent).not.toContain('Manage local model')
+    expect(getSnapshot).not.toHaveBeenCalled()
+    act(() => root.unmount())
   })
 
   it('summarizes inherited, follow-active, and unconfigured scenarios without badges', () => {

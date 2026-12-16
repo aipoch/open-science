@@ -1389,7 +1389,7 @@ function ResearchVideoModeButton({
                   level="info"
                   variant="inline"
                   description={t(
-                    'Install narration resources ({{size}} MiB) to generate. They will be reused for future explanations.',
+                    'Install the local Kokoro model ({{size}} MiB) to generate this film. It can be reused for future films.',
                     { size: (model.downloadBytes / 1024 / 1024).toFixed(1) }
                   )}
                   actions={{

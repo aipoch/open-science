@@ -31,7 +31,7 @@ import { SettingsSection } from './SettingsLayout'
 
 const size = (bytes: number): string => `${(bytes / 1024 / 1024).toFixed(1)} MiB`
 
-const LocalModelsPanel = (): React.JSX.Element => {
+const LocalModelsPanel = ({ focusNarration }: { focusNarration: boolean }): React.JSX.Element => {
   const { t } = useTranslation()
   const [snapshot, setSnapshot] = useState<LocalModelSnapshot>()
   const [requestFailed, setRequestFailed] = useState(false)
@@ -240,7 +240,7 @@ const LocalModelsPanel = (): React.JSX.Element => {
           </div>
         )}
         <LocalOcrControl />
-        <LocalNarrationControl />
+        <LocalNarrationControl focusOnOpen={focusNarration} />
         {window.api.localModels?.transcribe && (
           <LocalNarrationControl capability="speech-recognition" />
         )}
@@ -339,7 +339,9 @@ export const ModelPanel = ({
         {navigate && <ClassificationPanel view={{ kind: 'classification' }} navigate={navigate} />}
       </Tabs.Content>
       <Tabs.Content value="local" tabIndex={-1}>
-        <LocalModelsPanel />
+        <LocalModelsPanel
+          focusNarration={view?.kind === 'local-models' && view.focus === 'research-narration'}
+        />
       </Tabs.Content>
     </Tabs.Root>
   )

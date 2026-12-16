@@ -1,6 +1,8 @@
 import { useState } from 'react'
 import { useTranslation } from 'react-i18next'
-import { Pencil, Trash2 } from 'lucide-react'
+import { ArrowRight, Pencil, Trash2 } from 'lucide-react'
+import { narrationStatus, useVoiceModelSnapshot } from '@/hooks/useVoiceModelSnapshot'
+import { cn } from '@/lib/utils'
 import { Button } from '@/components/ui/button'
 import { ConfirmActionDialog } from '@/components/ui/confirm-action-dialog'
 import { Input } from '@/components/ui/input'
@@ -41,7 +43,7 @@ export function SpeechSelector({
   onManage
 }: {
   state: State
-  onManage: () => void
+  onManage: (target: 'local' | 'services') => void
 }): React.JSX.Element {
   const { t } = useTranslation()
   const { snapshot, run, busy, notice, choiceLabel } = state
@@ -57,6 +59,9 @@ export function SpeechSelector({
   const value = snapshot?.binding
     ? `${snapshot.binding.serviceId}:${snapshot.binding.choiceId}`
     : 'local'
+  const local = !!snapshot && !snapshot.binding
+  const model = useVoiceModelSnapshot(local ? 'research-narration' : undefined)
+  const status = narrationStatus(t, model.snapshot, model.failed)
   return (
     <div className="space-y-3 py-3">
       {notice}
@@ -66,12 +71,25 @@ export function SpeechSelector({
           value={value}
           onValueChange={(id) => {
             const option = options.find((o) => o.id === id)
-            if (snapshot && (id === 'local' || option))
+            if (snapshot && (id === 'local' || (option && !option.disabled)))
               void run({ kind: 'bind', revision: snapshot.revision, binding: option?.binding })
           }}
         >
           <SelectTrigger className="min-w-0 flex-1 basis-48" aria-label={t('Text to speech')}>
             <SelectValue>{state.label}</SelectValue>
+            {local && (
+              <span
+                role="status"
+                className={cn(
+                  'ml-auto max-w-[50%] shrink-0 rounded px-2 py-0.5 text-xs',
+                  status.needsInstall
+                    ? 'bg-status-warning-surface text-status-warning-foreground dark:bg-status-warning-dark-surface dark:text-status-warning-dark-foreground'
+                    : 'bg-muted text-muted-foreground'
+                )}
+              >
+                {status.label}
+              </span>
+            )}
           </SelectTrigger>
           <SelectContent className="max-w-[var(--radix-select-content-available-width)]">
             <SelectItem value="local">{t('Local Kokoro · English')}</SelectItem>
@@ -86,16 +104,39 @@ export function SpeechSelector({
           variant="outline"
           className="h-auto min-h-8 max-w-full whitespace-normal"
           disabled={busy}
-          onClick={onManage}
+          onClick={() => onManage('services')}
         >
           {t('Speech services')}
         </Button>
       </div>
-      <p className="text-xs text-muted-foreground">
-        {t(
-          'External services receive the text to be read aloud and may charge for it. Changes apply to new speech synthesis tasks.'
-        )}
-      </p>
+      {local ? (
+        <div className="flex flex-wrap items-center gap-x-1 text-xs text-muted-foreground">
+          {status.needsInstall && <span>{t('Install before first use.')}</span>}
+          <Button
+            variant="link"
+            size="xs"
+            className="h-auto max-w-full whitespace-normal px-0"
+            disabled={busy}
+            onClick={() => onManage('local')}
+          >
+            {t('Manage local model')} <ArrowRight aria-hidden="true" />
+          </Button>
+        </div>
+      ) : snapshot && !notice ? (
+        state.externalAvailable ? (
+          <p className="text-xs text-muted-foreground">
+            {t(
+              'External voices do not require a local model. The service receives the text to read aloud and may charge for it.'
+            )}
+          </p>
+        ) : (
+          <Alert
+            level="warning"
+            variant="inline"
+            description={t('Check the speech service and API key in Settings.')}
+          />
+        )
+      ) : null}
     </div>
   )
 }

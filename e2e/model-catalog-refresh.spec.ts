@@ -350,9 +350,17 @@ test('previews a speech service without enabling it and explicitly selects a TTS
     await expect(
       settings.getByRole('combobox', { name: 'Text to speech', exact: true })
     ).toContainText('Local Kokoro · English')
-    await expect(
-      settings.getByText(/External services receive the text to be read aloud/)
-    ).toBeVisible()
+    await expect(settings.getByText('Install before first use.')).toBeVisible()
+    await settings.getByRole('button', { name: 'Manage local model' }).click()
+    const kokoro = settings
+      .locator('[data-slot="local-model-card"]')
+      .filter({ hasText: 'Local speech model (Kokoro)' })
+    await expect(kokoro).toBeFocused()
+    await expect(kokoro).toBeInViewport({ ratio: 0.9 })
+    await expect(kokoro.getByRole('button', { name: 'Install', exact: true })).toBeEnabled()
+    await settings.getByRole('button', { name: 'Back', exact: true }).click()
+    await expect(row).toBeVisible()
+    if ((await row.getAttribute('aria-expanded')) !== 'true') await row.click()
     await settings.getByRole('button', { name: 'Speech services', exact: true }).click()
     await settings.getByRole('button', { name: 'Add speech service' }).click()
     await settings.getByLabel('Service name', { exact: true }).fill('Demo voice')
@@ -460,6 +468,10 @@ test('previews a speech service without enabling it and explicitly selects a TTS
     await settings.getByRole('combobox', { name: 'Text to speech', exact: true }).click()
     await page.getByRole('option', { name: voiceOption, exact: true }).click()
     await expect(row).toContainText('Demo voice')
+    await expect(
+      settings.getByText(/External voices do not require a local model.*may charge/)
+    ).toBeVisible()
+    await expect(settings.getByRole('button', { name: 'Manage local model' })).toHaveCount(0)
     await page.screenshot({ path: testInfo.outputPath('speech-selection.png') })
     expect(requests).toHaveLength(4)
     const web = await browser.newPage({ viewport: { width: 550, height: 760 } })
