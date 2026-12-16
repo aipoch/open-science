@@ -238,6 +238,13 @@ export class PackageAttachmentStore {
     const dir = this.directory(identity)
     return this.serial(dir, () => this.readCurrentIndex(identity, dir))
   }
+  async readForkIndex(identity: SessionPackageRequest): Promise<PackageAttachmentIndex | null> {
+    // An ordinary Session may have a private export draft. Only forks publish a fork receipt.
+    const { projectId, sessionId } = sessionPackageRequestSchema.parse(identity)
+    const receipt = ['artifacts', projectId, sessionId, '.session-fork', 'receipt.json'].join('/')
+    const published = await optional(assertRegularStoragePath(this.root, receipt).then(() => true))
+    return published ? this.read(identity) : null
+  }
   async removeSession(identity: SessionPackageRequest): Promise<void> {
     const dir = this.directory(identity)
     const key = `uploads/attachment/${identity.projectId}/${identity.sessionId}`

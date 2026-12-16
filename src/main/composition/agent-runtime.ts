@@ -1,4 +1,5 @@
 import type { PdfAnnotationAgentTools } from '../pdf-annotations/agent-tools'
+import type { ReadForkAttachments } from '../acp/session-reference-prompt'
 import type { SandboxNetworkApprovalOwner } from '../acp/sandbox-network-approval-owner'
 import { runtimeMetadata } from '../runtime-metadata'
 import { ImageInputCompatibilityOwner } from '../acp/image-input-compatibility-owner'
@@ -44,6 +45,7 @@ import { WslSetupSessionOwner } from '../wsl/wsl-setup-session-owner'
 
 export async function composeAgentRuntime({
   schedules,
+  readForkAttachments,
   wslSetupSessions,
   getAvailableShellRuntimeBinding,
   settingsService,
@@ -87,6 +89,7 @@ export async function composeAgentRuntime({
   mainEntryPath,
   modules
 }: {
+  readForkAttachments: ReadForkAttachments
   wslSetupSessions: WslSetupSessionOwner
   getAvailableShellRuntimeBinding: () => Promise<
     Awaited<ReturnType<typeof resolveAvailableShellRuntimeBinding>>
@@ -214,6 +217,7 @@ export async function composeAgentRuntime({
         computeIpcModule.handlers.approvalFinishSessionDeletion(sessionId, retained),
       initializationBarrier: initialConnectorSkillsReady,
       schedules,
+      readForkAttachments,
       specialistService,
       sessionPersistenceCoordinator,
       sandboxNetworkApprovalOwner,
