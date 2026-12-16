@@ -62,18 +62,9 @@ export const SourceWebview = ({
     }
     const navigate = (event: DidFrameNavigateEvent): void => {
       if (!event.isMainFrame) return
-      const base = {
-        sourceUrl,
-        currentUrl: event.url,
-        navigationId,
-        httpStatusCode: event.httpResponseCode,
-        httpStatusText: event.httpStatusText
-      }
-      publish(
-        event.httpResponseCode >= 400
-          ? { ...base, phase: 'failed', failure: 'http' }
-          : { ...base, phase: 'loaded' }
-      )
+      // A committed 4xx or 5xx document can be interactive, e.g. a verification page.
+      // Keep it visible and let did-fail-load report actual navigation failures.
+      publish({ sourceUrl, currentUrl: event.url, navigationId, phase: 'loaded' })
     }
     const inPage = (event: DidNavigateInPageEvent): void => {
       if (event.isMainFrame) publish({ ...lastState, currentUrl: event.url })
