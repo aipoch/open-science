@@ -1631,9 +1631,9 @@ test('opens the imported HTML chart and its indexed CSV in separate workspace ta
     .toBe('')
   await format.click()
   await page.getByRole('option', { name: 'html', exact: true }).click()
-  await expect
-    .poll(() => visibleSource(editor.getByRole('textbox', { name: 'introduction.html' })))
-    .toBe(html)
+  const source = editor.getByRole('textbox', { name: 'introduction.html' })
+  await expect.poll(() => pageSource(source)).toBe(html)
+  await source.press('ControlOrMeta+Home')
   await expect(editor.locator('iframe')).toHaveCount(0)
   await editor.screenshot({ path: testInfo.outputPath('legacy-html-source.png') })
   const png = testInfo.outputPath('figure.png')
