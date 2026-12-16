@@ -14494,6 +14494,22 @@ describe('ACP runtime session management', () => {
         await replay
       }
     }
+    const expired = {
+      assertCurrent: () => {
+        throw new Error('Expired draft caller')
+      }
+    }
+    const ordinary = {
+      sessionId,
+      text: 'Continue',
+      suppressUserMessage: true,
+      provenanceContext: { promptMessageId: 'unrelated', messageBranchId: 'cold' }
+    }
+    markHumanContinuation(ordinary, expired)
+    await runtime.sendAppContinuation(ordinary)
+    markHumanContinuation(cold, expired)
+    await expect(runtime.sendAppContinuation(cold)).rejects.toThrow('Expired draft caller')
+    expect(runtime.skillAuthoringScope(sessionId, 'restored')).toBeUndefined()
   })
 
   it('preloads a routed CodeBuddy PubMed Skill before Notebook execution', async () => {

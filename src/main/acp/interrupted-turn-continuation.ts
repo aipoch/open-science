@@ -315,10 +315,6 @@ const buildContinuationRequest = (
     ...(contextReset ? { contextReset: true } : {})
   }
   const caller = notebookUserOperation(request)
-  if (caller && !caller.task) {
-    caller.assertCurrent()
-    markHumanContinuation(continuationRequest)
-  }
   // Only Main's active-branch replay can restore the persisted creator entry.
   if (
     !caller?.task &&
@@ -331,7 +327,10 @@ const buildContinuationRequest = (
     continuationRequest.forcedSkillIds[0] === 'customize'
   ) {
     continuationRequest.turnIntent = 'resume-skill'
-    markHumanContinuation(continuationRequest)
+    markHumanContinuation(continuationRequest, caller)
+  } else if (session.agentFrameworkId === 'codebuddy' && caller && !caller.task) {
+    // A follow-up edit can belong to a live draft without repeating the creator chip.
+    markHumanContinuation(continuationRequest, caller)
   }
   const operation = resendOriginal ? caller : undefined
   return operation

@@ -6,7 +6,8 @@ import {
 } from '../../shared/conversation-graph'
 import type { AcpPromptRequest, AcpStateSnapshot } from '../../shared/acp'
 import type { PersistedChatMessage, PersistedChatSession } from '../../shared/session-persistence'
-import { isHumanContinuation } from './prompt-intent-admission'
+import { admitDraftContinuation } from './prompt-intent-admission'
+import { withNotebookUserOperation } from '../notebook/execution-intent'
 import { continueInterruptedTurn } from './interrupted-turn-continuation'
 
 const snapshot = (promptInFlightSessionIds: string[] = []): AcpStateSnapshot => ({
@@ -64,6 +65,32 @@ const session = (messages: PersistedChatMessage[]): PersistedChatSession => ({
 })
 
 describe('continueInterruptedTurn', () => {
+  it.each(['opencode', 'claude-code', 'codebuddy'] as const)(
+    'does not apply a draft authorization check to ordinary %s recovery',
+    async (agentFrameworkId) => {
+      const durable = session([message('prompt-1', 'user', 'Compare cohorts')])
+      durable.agentFrameworkId = agentFrameworkId
+      const assertCurrent = vi.fn()
+      const startContinuation = vi.fn(async () => {})
+      await continueInterruptedTurn(
+        {
+          runtime: {
+            getState: () => snapshot(),
+            getLatestUserPrompt: () => undefined,
+            startContinuation
+          },
+          loadSession: async () => durable
+        },
+        withNotebookUserOperation(
+          { sessionId: durable.id, projectId: durable.projectId, promptMessageId: 'prompt-1' },
+          { assertCurrent }
+        )
+      )
+      expect(startContinuation).toHaveBeenCalledOnce()
+      expect(assertCurrent).not.toHaveBeenCalled()
+    }
+  )
+
   it.each(['create-skill', 'resume-skill'] as const)(
     'restores a persisted CodeBuddy %s without a live Notebook operation',
     async (turnIntent) => {
@@ -88,7 +115,7 @@ describe('continueInterruptedTurn', () => {
       )
       const request = startContinuation.mock.calls[0][0]
       expect(request).toMatchObject({ turnIntent: 'resume-skill', forcedSkillIds: ['customize'] })
-      expect(isHumanContinuation(request)).toBe(true)
+      expect(admitDraftContinuation(request)).toBe(true)
     }
   )
 

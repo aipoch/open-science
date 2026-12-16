@@ -13,11 +13,19 @@ export function admitPromptIntent(
 }
 
 // Survives Main's request copies, but cannot be supplied via IPC or provider text.
-// This only identifies a human continuation. The original draft owner must still match.
+// Keep the original caller until the workflow has matched a CodeBuddy draft.
 const humanContinuation = Symbol('humanContinuation')
-export const markHumanContinuation = (request: AcpPromptRequest): void => {
-  Object.assign(request, { [humanContinuation]: true })
+type ContinuationCaller = { assertCurrent(): void }
+export const markHumanContinuation = (
+  request: AcpPromptRequest,
+  caller?: ContinuationCaller
+): void => {
+  Object.assign(request, { [humanContinuation]: caller ?? true })
 }
 
-export const isHumanContinuation = (request: AcpPromptRequest): boolean =>
-  (request as { [humanContinuation]?: boolean })[humanContinuation] === true
+export const admitDraftContinuation = (request: AcpPromptRequest): boolean => {
+  const caller = (request as { [humanContinuation]?: true | ContinuationCaller })[humanContinuation]
+  if (!caller) return false
+  if (caller !== true) caller.assertCurrent()
+  return true
+}

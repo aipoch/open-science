@@ -1,4 +1,4 @@
-import { isHumanContinuation } from './prompt-intent-admission'
+import { admitDraftContinuation } from './prompt-intent-admission'
 import type { SkillAuthoringScope, SkillDraft } from '../skills/codebuddy-skill-authoring'
 import { currentSendAttempt, writeSendAttempt } from '../send-attempt-diagnostics'
 import { assertTaskRunTracingReady, requiresTaskRunTracing } from './task-run-tracing'
@@ -411,7 +411,6 @@ class AcpPromptTurnWorkflow {
     const provenance = request.provenanceContext
     if (
       mode.kind !== 'app-continuation' ||
-      !isHumanContinuation(request) ||
       !provenance?.promptMessageId ||
       !provenance.messageBranchId ||
       taskPromptOwnerOf(request)
@@ -425,9 +424,12 @@ class AcpPromptTurnWorkflow {
       request.forcedSkillIds?.length === 1 &&
       request.forcedSkillIds[0] === 'customize'
     )
-      return true
+      return admitDraftContinuation(request)
     return Boolean(
-      draft && !draft.publishedId && this.draftPrompts.get(draft) === provenance.promptMessageId
+      draft &&
+      !draft.publishedId &&
+      this.draftPrompts.get(draft) === provenance.promptMessageId &&
+      admitDraftContinuation(request)
     )
   }
 
