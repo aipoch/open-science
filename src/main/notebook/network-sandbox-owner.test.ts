@@ -1009,6 +1009,50 @@ describe('NotebookNetworkSandboxOwner', () => {
     }
   })
 
+  it.each(['darwin', 'linux'] as const)(
+    'tracks live Shell writers until cleanup on %s',
+    async (platform) => {
+      const root = await mkdtemp(join(tmpdir(), 'os-shell-folder-'))
+      fixtureDirectories.push(root)
+      const folder: GrantedLocalRoot = { id: 'x', name: 'x', path: '/data', access: 'rw' }
+      const owner = new NotebookNetworkSandboxOwner({
+        resourceRoot: root,
+        temporaryRoot: join(root, 'commands'),
+        platform,
+        grantedRootsRevision: () => 1,
+        getGrantedLocalRoots: async () => [folder],
+        getSettings: async () => DEFAULT_NOTEBOOK_NETWORK_SETTINGS,
+        persistAlwaysAllow: vi.fn(),
+        requestDecision: vi.fn()
+      })
+      try {
+        const shell = await owner.wrap({
+          executable: '/bin/bash',
+          args: [],
+          env: {},
+          cwd: root,
+          commandText: 'pwd',
+          sessionId: 'A',
+          projectId: 'project',
+          runtime: 'bash',
+          filesystem: {
+            readOnlyRoots: [],
+            readWriteRoots: [],
+            deniedReadRoots: [],
+            deniedWriteRoots: []
+          }
+        })
+        shell.beginSpawn!().started()
+        await owner.restrictFolderWrites(folder.path)
+        expect(owner.writeRestriction(folder.path)).toEqual({ unverifiedSessionIds: ['A'] })
+        await shell.cleanup('exit', { processesTerminated: true })
+        expect(owner.writeRestriction(folder.path)).toBeUndefined()
+      } finally {
+        await owner.dispose()
+      }
+    }
+  )
+
   it('tracks separate protected Shell and package writers in one session without kernel epochs', async () => {
     const fixtureRoot = await mkdtemp(join(tmpdir(), 'os-worker-folder-'))
     fixtureDirectories.push(fixtureRoot)

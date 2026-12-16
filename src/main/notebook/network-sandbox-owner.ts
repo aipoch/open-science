@@ -1330,9 +1330,13 @@ class NotebookNetworkSandboxOwner implements NotebookProcessSandbox {
     }
     if (!wrapped) throw new Error('Notebook network sandbox did not return a process.')
     // Shell and package workers share a session but each owns a separate write lease.
+    const shellWriter =
+      invocation.runtime === 'bash' && applicableGrantedRoots.some((root) => root.access === 'rw')
     const epoch =
       invocation.kernelEpochId ??
-      (wrapped.restrictFolderWrites || target.kind === 'wsl2' ? randomUUID() : undefined)
+      (wrapped.restrictFolderWrites || target.kind === 'wsl2' || shellWriter
+        ? randomUUID()
+        : undefined)
     const access =
       epoch && includeExecutionRoots
         ? {
