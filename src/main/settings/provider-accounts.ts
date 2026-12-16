@@ -1560,7 +1560,9 @@ class ProviderAccountsModule {
             ? (outcome.models ?? existing?.fetchedModels)
             : undefined,
           modelReasoningEfforts: outcome.authenticated
-            ? (outcome.modelReasoningEfforts ?? existing?.modelReasoningEfforts)
+            ? outcome.models?.length
+              ? outcome.modelReasoningEfforts
+              : existing?.modelReasoningEfforts
             : undefined
         }
         await this.repository.upsertProvider({

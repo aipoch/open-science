@@ -1,4 +1,4 @@
-import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises'
+import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { expect, it, vi } from 'vitest'
@@ -22,6 +22,7 @@ vi.mock('node:child_process', async (original) => {
           `
           const fs = require('node:fs')
           const marker = 'local-test-session'
+          const signedInAtStartup = fs.existsSync(marker)
           const send = (message) => process.stdout.write(JSON.stringify(message) + '\\n')
           const lines = require('node:readline').createInterface({ input: process.stdin })
           lines.on('line', (line) => {
@@ -52,6 +53,18 @@ vi.mock('node:child_process', async (original) => {
               case 'session/new':
                 if (fs.existsSync('catalog-mode')) {
                   const mode = fs.readFileSync('catalog-mode', 'utf8')
+                  if (mode === 'pending') {
+                    fs.writeFileSync('pending', signedInAtStartup ? 'refresh' : 'login')
+                    return
+                  }
+                  if (mode === 'cached') {
+                    const fresh = signedInAtStartup && process.env.CODEBUDDY_DISABLE_PRODUCT_CACHE === '1'
+                    const id = fresh ? 'hy4std' : 'hy4-preview'
+                    result = { sessionId: 'fixture', configOptions: [
+                      { id: 'model', type: 'select', currentValue: id, options: [{ value: id, name: id }] }
+                    ] }
+                    break
+                  }
                   if (mode === 'error') {
                     send({ jsonrpc: '2.0', id: request.id, error: { code: -32603, message: 'unavailable' } })
                     return
@@ -120,6 +133,52 @@ it('keeps a login in its site profile, reuses it on restart and clears it on log
     })
     await run('logout')
     expect(await run('status')).toEqual({ authenticated: false })
+  } finally {
+    await rm(root, { recursive: true, force: true })
+  }
+})
+
+it('reads the signed-in catalog in a fresh CLI and bypasses the pre-login cache on refresh', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'os-codebuddy-catalog-'))
+  const profile = join(root, 'codebuddy-cn')
+  const run = (action: 'login' | 'refresh'): ReturnType<typeof runCodeBuddyAuth> =>
+    runCodeBuddyAuth('codebuddy-auth-fixture', root, 'internal', action)
+  try {
+    await mkdir(profile)
+    await writeFile(join(profile, 'catalog-mode'), 'cached')
+    const expected = { authenticated: true, model: 'hy4std', models: ['hy4std'] }
+    expect(await run('login')).toEqual(expected)
+    expect(await run('refresh')).toEqual(expected)
+    expect(await run('login')).toEqual(expected)
+  } finally {
+    await rm(root, { recursive: true, force: true })
+  }
+})
+
+it('propagates cancellation while the post-login catalog is pending', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'os-codebuddy-cancel-'))
+  const profile = join(root, 'codebuddy-cn')
+  const controller = new AbortController()
+  try {
+    await mkdir(profile)
+    await writeFile(join(profile, 'catalog-mode'), 'pending')
+    const login = runCodeBuddyAuth(
+      'codebuddy-auth-fixture',
+      root,
+      'internal',
+      'login',
+      controller.signal
+    )
+    const cancelled = expect(login).rejects.toMatchObject({ name: 'AbortError' })
+    try {
+      await vi.waitFor(
+        async () => expect(await readFile(join(profile, 'pending'), 'utf8')).toBe('refresh'),
+        { timeout: 5000 }
+      )
+    } finally {
+      controller.abort()
+      await cancelled
+    }
   } finally {
     await rm(root, { recursive: true, force: true })
   }

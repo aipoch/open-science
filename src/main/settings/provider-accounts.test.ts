@@ -1900,6 +1900,39 @@ describe('ProviderAccountsModule', () => {
     }
   })
 
+  it('refreshes stale CodeBuddy models and efforts without changing the selected model', async () => {
+    const auth = vi.spyOn(codeBuddyAuth, 'runCodeBuddyAuth')
+    const id = codeBuddyAccounts.internal.id
+    try {
+      auth.mockResolvedValue({
+        authenticated: true,
+        model: 'hy4-preview',
+        models: ['hy4-preview', 'other'],
+        modelReasoningEfforts: { 'hy4-preview': ['high'] }
+      })
+      await module.codeBuddyAccount({ site: 'internal', action: 'login' })
+      await repository.setCodeBuddyInfo('/runtime/codebuddy', '2.185.0')
+      await module.codeBuddyAccount({ site: 'internal', action: 'activate' })
+      await module.setActiveProvider(id, 'other')
+      auth.mockResolvedValue({ authenticated: true, model: 'hy4std', models: ['hy4std', 'other'] })
+      expect(await module.codeBuddyAccount({ site: 'internal', action: 'refresh' })).toMatchObject({
+        ok: true
+      })
+      const settings = await repository.getSettings()
+      const provider = settings.providers.find((p) => p.id === id)
+      expect(provider?.fetchedModels).toEqual(['hy4std', 'other'])
+      expect(provider?.modelReasoningEfforts).toBeUndefined()
+      expect(settings.activeModel).toBe('other')
+      auth.mockResolvedValue({ authenticated: true })
+      expect(await module.codeBuddyAccount({ site: 'internal', action: 'refresh' })).toMatchObject({
+        ok: false
+      })
+      expect(await repository.getSettings()).toEqual(settings)
+    } finally {
+      auth.mockRestore()
+    }
+  })
+
   it('replaces only the refreshed CodeBuddy catalog, keeps it on failure, and clears it on logout', async () => {
     const auth = vi.spyOn(codeBuddyAuth, 'runCodeBuddyAuth')
     try {
