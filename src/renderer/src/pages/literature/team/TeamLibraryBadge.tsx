@@ -5,7 +5,7 @@ import { Cloud, ExternalLink } from 'lucide-react'
 import { useTranslation } from 'react-i18next'
 import type { TeamLiteratureLookupMatch } from '../../../../../shared/team-literature'
 
-// 跨库去重徽标：上传者通过工具提示补充，避免在窄表格中挤占标题空间。
+// Show the uploader in a tooltip to leave room for titles in narrow tables.
 export function TeamLibraryBadge({
   match,
   onView

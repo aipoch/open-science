@@ -25,7 +25,7 @@ export type TeamLiteratureTarget =
 
 type CollectionNode = Readonly<{ collection: TeamLiteratureCollection; depth: number }>
 
-/** 团队集合按父子关系展开为可缩进的扁平列表，父级始终排在子级之前。 */
+/** Flatten the collection tree in parent-first order and retain indentation. */
 function flattenCollections(collections: readonly TeamLiteratureCollection[]): CollectionNode[] {
   const byId = new Map(collections.map((collection) => [collection.id, collection]))
   const children = new Map<string | null, TeamLiteratureCollection[]>()
@@ -47,7 +47,7 @@ function flattenCollections(collections: readonly TeamLiteratureCollection[]): C
     }
   }
   append(null, 0)
-  // 防御异常循环父子关系：避免孤立环上的合集被丢弃或触发无限递归。
+  // Include disconnected cycles without revisiting collections.
   for (const collection of collections) {
     if (visited.has(collection.id)) continue
     visited.add(collection.id)
@@ -58,8 +58,8 @@ function flattenCollections(collections: readonly TeamLiteratureCollection[]): C
 }
 
 /**
- * Sidebar 团队入口：集合树、同步状态和新建合集。
- * 未登录团队时调用方不渲染该组件，个人库保持原样。
+ * Show team collections, sync status and the create action in the sidebar.
+ * The caller hides this section when signed out.
  */
 export function TeamSidebarSection({
   controller,

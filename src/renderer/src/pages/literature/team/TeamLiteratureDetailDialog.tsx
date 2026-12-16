@@ -92,7 +92,7 @@ type MetadataPatch = {
 }
 
 /**
- * 仅构造用户实际修改过的书目字段补丁，避免覆盖未编辑的附加 DOI、文本型出版日期或并发修改。
+ * Patch only edited fields to preserve additional DOIs, free-form dates and concurrent changes.
  */
 const draftItem = (
   draft: MetadataDraft,
@@ -142,7 +142,7 @@ const draftItem = (
   return patch
 }
 
-// 团队元数据编辑器内的冲突字段比较。只展示用户可理解的字段。
+// Compare only the fields shown in the metadata editor.
 const conflictRows = (
   draft: MetadataDraft,
   latest: TeamLiteratureItemDetail,
@@ -161,7 +161,7 @@ const conflictRows = (
   ).filter((row) => row.mine !== row.latest)
 }
 
-/** 团队文献详情：元数据、共享概览、附件与仅自己可见的阅读状态。 */
+/** Show shared metadata, overviews and attachments alongside private reading state. */
 export function TeamLiteratureDetailDialog({
   itemId,
   controller,
@@ -243,8 +243,8 @@ export function TeamLiteratureDetailDialog({
 
   useEffect(() => {
     activeTarget.current = { connectionKey: controller.connectionKey, itemId }
-    // 切换条目、切换组织或关闭弹窗时立即清空旧条目的详情与草稿状态，防止误操作旧记录。
-    // eslint-disable-next-line react-hooks/set-state-in-effect -- 目标切换时同步清理瞬态 UI 状态。
+    // Clear stale details and drafts when the target changes or the dialog closes.
+    // eslint-disable-next-line react-hooks/set-state-in-effect -- Clear transient state when the target changes.
     setLoadedDetail((current) =>
       itemId && current?.itemId === itemId && current.connectionKey === controller.connectionKey
         ? current
@@ -264,7 +264,7 @@ export function TeamLiteratureDetailDialog({
 
   useEffect(() => {
     if (!itemId) {
-      // eslint-disable-next-line react-hooks/set-state-in-effect -- 关闭详情时停止加载状态。
+      // eslint-disable-next-line react-hooks/set-state-in-effect -- Stop loading when the dialog closes.
       setLoading(false)
       return
     }
@@ -284,13 +284,13 @@ export function TeamLiteratureDetailDialog({
     return () => {
       active = false
     }
-    // controller 对象随每次渲染重建，改用稳定成员避免重复读取。
+    // Depend on stable controller members to avoid refetching on every render.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [controller.connectionKey, controller.execute, itemId, revision, setDetail])
 
   useEffect(() => {
     if (!detail) return
-    // eslint-disable-next-line react-hooks/set-state-in-effect -- 新条目或新修订到达时重置本地草稿。
+    // eslint-disable-next-line react-hooks/set-state-in-effect -- Reset the draft when a new item or revision arrives.
     setEditing(false)
     setDraft(undefined)
     setConflict(undefined)
@@ -298,7 +298,7 @@ export function TeamLiteratureDetailDialog({
     setRating(detail.user_state.rating)
     setNote(detail.user_state.personal_note)
     setPrivateStatus(undefined)
-    // 只在新条目或服务器返回新数据时重置本地草稿。
+    // Keep unsaved edits until the item or server data changes.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [detail?.item.id, detail?.item.metadata_revision])
 

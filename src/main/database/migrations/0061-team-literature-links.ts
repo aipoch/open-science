@@ -1,4 +1,4 @@
-// 团队关联独立存储，现有文献和期刊表无需改列。
+// Keep team links in separate tables so existing literature and journal tables stay unchanged.
 const teamLiteratureLinksMigration = {
   id: '0061_team_literature_links',
   statements: [

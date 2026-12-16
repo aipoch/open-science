@@ -12,7 +12,7 @@ import type {
   TeamLiteratureSummary
 } from '../../../../../shared/team-literature'
 
-// 去掉连接标识，调用方只描述业务动作；连接切换由该 Hook 统一注入。
+// The hook attaches the current connection key to each action.
 type WithoutConnectionKey<Request> = Request extends unknown
   ? Omit<Request, 'connectionKey'>
   : never
@@ -20,7 +20,7 @@ export type TeamLiteratureRequestInput = WithoutConnectionKey<TeamLiteratureRequ
 
 type TeamResourcesSynced = TeamLiteratureResponse['syncTeamResources']
 
-// 同一连接共享当前资源清单的同步请求。
+// Share one sync request per connection for the current resource manifest.
 const resourceSyncs = new Map<
   string,
   {
@@ -37,7 +37,7 @@ const useTeamSummary = create<{
 }>(() => ({}))
 let connectionReaders = 0
 
-/** 测试在切换夹具连接时重置摘要与资源同步记忆。 */
+/** Clear cached summaries and sync state between test connections. */
 export function resetTeamLiteratureSyncMemory(): void {
   resourceSyncs.clear()
   useTeamSummary.setState(({ connectionKey }) => ({ connectionKey }), true)
@@ -90,7 +90,7 @@ export function useTeamConnection(): Pick<
     connectionReaders += 1
     return () => {
       connectionReaders -= 1
-      // 页面关闭期间可能重新登录同一账号，离开最后一个页面后丢弃旧摘要。
+      // Drop the summary when the last view closes because the same account may sign in again.
       if (connectionReaders === 0) useTeamSummary.setState({}, true)
     }
   }, [])
@@ -197,7 +197,7 @@ export function useTeamLiterature(options?: {
 
   useLayoutEffect(() => {
     generation.current += 1
-    // eslint-disable-next-line react-hooks/set-state-in-effect -- 切换连接时清空资源同步状态。
+    // eslint-disable-next-line react-hooks/set-state-in-effect -- Clear resource sync state on connection change.
     setSyncedResources(undefined)
     setSyncing(false)
     setResourceError(undefined)
@@ -232,7 +232,7 @@ export function useTeamLiterature(options?: {
     const request = execute({ action: 'summary' })
     useTeamSummary.setState({ request })
     const result = await request
-    // 请求已被刷新、切换连接或重置取代时，旧响应不再写入摘要。
+    // Ignore responses superseded by a refresh, connection change or reset.
     if (useTeamSummary.getState().request !== request) return undefined
     if (!result.ok) {
       useTeamSummary.setState({ request: undefined, summaryError: result.error })
@@ -260,7 +260,7 @@ export function useTeamLiterature(options?: {
     if (sync.finished) return
     resourceSyncs.set(connectionKey, sync)
     let current = true
-    // eslint-disable-next-line react-hooks/set-state-in-effect -- 资源同步开始时显示状态指示。
+    // eslint-disable-next-line react-hooks/set-state-in-effect -- Show progress as soon as resource sync starts.
     setSyncing(true)
     setResourceError(undefined)
     void sync.request.then((result) => {

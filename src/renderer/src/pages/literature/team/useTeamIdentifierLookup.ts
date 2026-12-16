@@ -19,7 +19,7 @@ const digitsPattern = /^[0-9]+$/u
 const arxivPattern = /^(?:[0-9]{4}\.[0-9]{4,5}|[a-z][a-z.-]*\/[0-9]{7})(?:v[0-9]+)?$/u
 const lookupBatchSize = 200
 
-// 与服务端 normalizeIdentifierKey 保持一致，过滤不支持或格式非法的标识，避免整批 lookup 失败。
+// Match the server's normalizeIdentifierKey so one invalid identifier cannot fail the batch.
 function normalizeLookupKey(rawScheme: string, rawValue: string): string {
   const scheme = rawScheme.trim().toLowerCase()
   let value = rawValue.trim().toLowerCase()
@@ -56,7 +56,7 @@ function normalizeLookupKey(rawScheme: string, rawValue: string): string {
           .replace(/\.pdf$/u, '')
       }
     } catch {
-      /* URL 解析失败时继续按纯文本规则校验。 */
+      /* Fall back to plain text validation if URL parsing fails. */
     }
   }
   if (scheme === 'doi') {
@@ -89,7 +89,7 @@ function normalizeLookupKey(rawScheme: string, rawValue: string): string {
 const identifierKey = (identifier: TeamIdentifier): string =>
   normalizeLookupKey(identifier.scheme, identifier.value)
 
-// 导入预览可能单独渲染，团队能力缺失时按未登录处理，绝不影响个人导入。
+// Standalone import previews may have no team host. Treat them as signed out.
 function useOptionalLiteratureHost(): LiteratureRendererHost | undefined {
   try {
     return useLiteratureHost()
@@ -98,7 +98,7 @@ function useOptionalLiteratureHost(): LiteratureRendererHost | undefined {
   }
 }
 
-// 团队去重只做提示，任何未登录、离线或存储未配置的情况都静默跳过，绝不阻塞个人导入。
+// Team matches are advisory. Personal imports can proceed without a team connection or storage.
 export function useTeamIdentifierLookup(
   identifiers: readonly TeamIdentifier[]
 ): ReadonlyMap<string, TeamLiteratureLookupMatch> {
@@ -109,7 +109,7 @@ export function useTeamIdentifierLookup(
       const candidate = host.useSettingsStore
       if (typeof candidate === 'function') teamStore = candidate as TeamSelectorStore
     } catch {
-      // 测试或嵌入渲染器可能只提供部分 host 能力。
+      // Tests and embedded views may provide a partial host.
     }
   }
   const team = teamStore((state) => state.team)
@@ -138,7 +138,7 @@ export function useTeamIdentifierLookup(
   useEffect(() => {
     generation.current += 1
     const current = generation.current
-    // eslint-disable-next-line react-hooks/set-state-in-effect -- 输入标识变化时先撤销旧匹配。
+    // eslint-disable-next-line react-hooks/set-state-in-effect -- Clear stale matches when identifiers change.
     setMatches(new Map())
     if (!isAuthenticated || typeof teamCommand !== 'function') return
     const entries = JSON.parse(key) as Array<[string, TeamIdentifier]>
@@ -165,7 +165,7 @@ export function useTeamIdentifierLookup(
         }
         if (current === generation.current) setMatches(next)
       })().catch(() => {
-        /* 团队离线时保留个人导入流程。 */
+        /* Keep personal imports available while the team is offline. */
       })
     }, 250)
     return () => {

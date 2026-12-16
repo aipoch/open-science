@@ -13,7 +13,7 @@ import { useEffect, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { cn } from '@/lib/utils'
 
-// 团队文献关联到本地项目：只提交项目 ID，具体物化由团队 IPC 完成。
+// Pass only the project ID. The team IPC handler saves the reference locally.
 export function TeamProjectDialog({
   open,
   projects,
@@ -37,8 +37,8 @@ export function TeamProjectDialog({
   const [selected, setSelected] = useState<string>()
 
   useEffect(() => {
-    // 弹窗打开、关闭或目标文献变化时重置已选项目，避免跨条目误关联。
-    // eslint-disable-next-line react-hooks/set-state-in-effect -- 按弹窗打开周期与目标重置局部选择态。
+    // Clear the previous project to avoid linking a different reference to it.
+    // eslint-disable-next-line react-hooks/set-state-in-effect -- Reset the selection when the dialog or target changes.
     setSelected(undefined)
   }, [open, resetKey])
 

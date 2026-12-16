@@ -43,7 +43,7 @@ const privateFields = new Set([
   'authorization'
 ])
 
-// 来源证据和类型字段允许嵌套 JSON。逐层移除私有阅读状态和批注。
+// Strip private reading data and annotations from nested source metadata and type fields.
 function stripPrivateFields(value: unknown): unknown {
   if (Array.isArray(value)) return value.map(stripPrivateFields)
   if (typeof value !== 'object' || value === null) return value
@@ -72,7 +72,7 @@ export function toSharedLiteratureItem(
   item: LiteratureItemInput,
   collections: string[] | undefined
 ): ShareRequest['item'] {
-  // 本地 review 和 standard 在服务器没有同名类型，发送通用类型并通过 type_fields 保留原始本地类型以便往返还原。
+  // The server lacks review and standard types. Preserve the local type in type_fields for import.
   const typeFields = sharedLiteratureObject(item.typeFields)
   delete typeFields[LOCAL_ITEM_TYPE_FIELD]
   const sharedItemType =

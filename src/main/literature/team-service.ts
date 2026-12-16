@@ -160,7 +160,7 @@ export class TeamLiteratureService {
     try {
       this.deps.onChanged?.(kind)
     } catch {
-      log.warn('团队文献库变更通知失败')
+      log.warn('Failed to notify listeners of a team library change')
     }
   }
 
@@ -228,7 +228,7 @@ export class TeamLiteratureService {
       const failed = run.signal.aborted
         ? ({ ok: false, error: 'cancelled' } as const)
         : failure(error)
-      log.warn('团队文献库操作失败', {
+      log.warn('Team library operation failed', {
         orgId: run.orgId,
         kind: request.action,
         code: failed.error,
@@ -241,7 +241,7 @@ export class TeamLiteratureService {
     }
   }
 
-  // 同作用域的本地写入串行执行。切换账号后，旧任务先退出再释放锁。
+  // Serialize writes per scope and wait for cancelled work to finish after an account switch.
   private async locked<T>(run: Run, key: string, operation: () => Promise<T>): Promise<T> {
     const lockKey = run.teamScopeKey + ':' + key
     const previous = this.locks.get(lockKey)
@@ -456,7 +456,7 @@ export class TeamLiteratureService {
       const sources = toSharedLiteratureSources(
         localSources.filter(({ provider }) => provider !== 'team-literature')
       )
-      // 在向服务端创建文献之前预检本地附件存在性、校验和及体积限制，避免半途失败留下孤立条目。
+      // Check attachment availability, size and digest before creating the remote item to avoid orphaned records.
       const preparedAttachments: Array<{
         attachment: (typeof local.attachments)[number]
         version: (typeof local.attachments)[number]['versions'][number]
@@ -494,7 +494,7 @@ export class TeamLiteratureService {
           action: 'create',
           item: toSharedLiteratureItem(local.item, request.collectionIds),
           sources,
-          // 每次共享使用独立幂等键，避免回收站恢复或后续同步修改被历史请求键短路。
+          // Give each share its own key so an earlier request cannot suppress a restore or a later update.
           clientRequestId: 'share-' + randomUUID(),
           duplicatePolicy: request.duplicatePolicy
         },
@@ -504,7 +504,7 @@ export class TeamLiteratureService {
       const publicationCheck = literaturePublicationCheckSnapshotSchema.safeParse(
         localSources.find(({ provider }) => provider === 'crossref-publication-check')?.rawMetadata
       )
-      // 仅共享个人本地或当前团队作用域的期刊绑定，防止把其他团队的私有期刊名带入当前团队。
+      // Only share local or current-team bindings to keep other teams' journal names private.
       const binding = remote.journal_binding
         ? undefined
         : await db.journalItemBinding.findFirst({
@@ -610,7 +610,7 @@ export class TeamLiteratureService {
             },
             select: { localItemId: true, syncedMetadataRevision: true }
           })
-          // 复用已有团队条目且未覆盖远端元数据时，不伪造已同步版本：保留既有同步版本或标 0 以便后续触发同步。
+          // Reuse without a metadata update keeps the previous revision. Zero marks a new link as unsynced.
           syncedRevision =
             existingLink?.localItemId === local.id ? existingLink.syncedMetadataRevision : 0
         }
@@ -687,7 +687,7 @@ export class TeamLiteratureService {
     }
     if (result.attachment.sha256 !== fields.sha256 || result.attachment.size_bytes !== sizeBytes)
       throw new TeamLiteratureFailure('invalid-response')
-    log.info('团队文献附件上传完成', {
+    log.info('Team literature attachment upload completed', {
       orgId: run.orgId,
       itemId: fields.item_id,
       attachmentId: result.attachment.id,
@@ -729,7 +729,7 @@ export class TeamLiteratureService {
     })
   }
 
-  // 删除附件、永久删除条目或移除期刊包后，对照远端全部仍被引用的资源清理孤立的本地 blob 缓存。
+  // After deletion, keep cached blobs that are still referenced by other remote resources.
   private async pruneUnreferencedBlobs(run: Run): Promise<void> {
     const directory = join(run.root, 'blobs')
     const entries = await readdir(directory, { withFileTypes: true }).catch(
@@ -761,7 +761,7 @@ export class TeamLiteratureService {
           seen += result.items.length
           if (seen >= result.total) break
           if (result.items.length === 0 || pageNumber === maxPagesPerStatus) {
-            // 远端列表未能完整遍历时保守跳过清理，避免误删其他条目仍引用的缓存。
+            // An incomplete listing cannot establish which cached blobs are safe to delete.
             return
           }
         }
@@ -899,7 +899,7 @@ export class TeamLiteratureService {
             overviews
           )
         } else {
-          // 远端共享概览结构不兼容时跳过覆盖，避免本地已落库条目被整次报错回滚。
+          // Keep the saved item and its cached overview if the remote overview format is incompatible.
           log.warn('Skipped incompatible shared literature overviews during materialize', {
             remoteItemId: remote.item.id,
             localItemId
@@ -907,7 +907,7 @@ export class TeamLiteratureService {
         }
       }
     } else if (remote.has_overview === false) {
-      // 远端明确无共享概览时清空该远端来源的本地共享缓存，避免继续展示已删除的旧概览。
+      // Clear this source's cache only when the server explicitly reports no shared overview.
       await this.deps.overviews.replaceShared(localItemId, run.teamScopeKey, remote.item.id, [])
     }
     return { localItemId, created: !local, synced, syncedMetadataRevision }
@@ -937,7 +937,7 @@ export class TeamLiteratureService {
       } catch (error) {
         if (run.signal.aborted) throw error
         failedJournalIds.push(dataset.id)
-        // 单个期刊数据包格式不兼容或拉取失败时记录日志并跳过，避免阻塞其余期刊及引文样式同步。
+        // Skip a failed dataset so other journals and citation styles can still sync.
         log.warn('Skipped incompatible or unavailable team journal dataset during sync', {
           datasetId: dataset.id,
           source: dataset.source,

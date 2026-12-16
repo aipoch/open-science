@@ -86,8 +86,8 @@ const defaultReplaceCacheFileOps: ReplaceCacheFileOps = {
 }
 
 /**
- * 将已校验完成的临时文件持久化替换到目标缓存路径。
- * 当覆盖已有损坏缓存触发 EEXIST/EPERM/EACCES 或瞬时占用时先清理旧目标并按退避策略重试。
+ * Replace the cache entry with the verified temporary file.
+ * If the target blocks replacement, remove the stale file and retry with backoff.
  */
 export async function replaceTeamCacheFile(
   temporaryPath: string,
@@ -126,7 +126,7 @@ async function publishTeamFile(
   try {
     await write(temporaryPath)
     signal.throwIfAborted()
-    // 只发布已验证的完整文件。取消或校验失败时清理临时副本。
+    // Publish only verified files. Discard the temporary copy on cancellation or verification failure.
     await replaceTeamCacheFile(temporaryPath, path)
   } finally {
     await rm(temporaryPath, { force: true })

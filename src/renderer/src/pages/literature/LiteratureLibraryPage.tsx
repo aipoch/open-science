@@ -433,7 +433,7 @@ const LiteratureLibraryPage = (): React.JSX.Element => {
     }
   })
 
-  // 团队登录状态或组织切换时，立即关闭未确认的共享弹窗、团队预览并重置团队视图和引文样式。
+  // Clear pending shares, team previews, navigation and styles when the team connection changes.
   const previousTeamConnectionRef = useRef(team.connectionKey)
   useEffect(() => {
     if (previousTeamConnectionRef.current === team.connectionKey) return
@@ -821,7 +821,7 @@ const LiteratureLibraryPage = (): React.JSX.Element => {
         if (ids.length > 0) openShareToTeam(ids)
       })
       .catch(() => {
-        /* 无法解析选中条目时保持当前界面。 */
+        /* Keep the current view if the selection cannot be resolved. */
       })
   }
 

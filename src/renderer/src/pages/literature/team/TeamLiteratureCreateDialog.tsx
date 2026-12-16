@@ -61,7 +61,7 @@ const ITEM_TYPES: readonly TeamItemType[] = [
   'document'
 ]
 
-/** 手动添加团队文献：只收集建立条目所需的最小元数据。 */
+/** Collect the minimum metadata needed to create a team reference. */
 export function TeamLiteratureCreateDialog({
   open,
   controller,

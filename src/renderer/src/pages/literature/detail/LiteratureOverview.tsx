@@ -68,7 +68,7 @@ function OverviewContent({
     const teamChanged = previousTeamConnection.current !== teamConnectionKey
     previousTeamConnection.current = teamConnectionKey
     if (teamChanged) {
-      // 切换组织或退出团队时立即清除已展示的团队共享概览，保留本地自生成结果。
+      // Clear shared overviews on sign-out or organization change. Keep locally generated results.
       setResult((currentResult) =>
         currentResult && 'sharedLanguage' in currentResult ? undefined : currentResult
       )

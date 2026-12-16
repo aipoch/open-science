@@ -8,7 +8,7 @@ export const TEAM_LITERATURE_FILE_LIMITS = {
   style: LITERATURE_CSL_MAX_BYTES
 } as const
 
-// 服务端响应沿用 wire 字段名，桌面操作参数使用 camelCase。
+// Keep server field names in responses and use camelCase for desktop requests.
 const id = z.string().regex(/^[A-Za-z0-9_-]{3,96}$/u)
 const localId = z.string().min(1).max(200)
 const time = z.iso.datetime({ offset: true })
@@ -221,7 +221,7 @@ export const teamLiteratureLocalLinkStateSchema = z.strictObject({
   hasRemoteUpdate: z.boolean()
 })
 
-// 保持 IPC 响应条目为严格对象，避免 teamLiteratureResponses 联合体中 get 吞掉 create 的 reused 字段。
+// Strict IPC objects prevent the get schema from stripping reused from create responses.
 const itemWithLocalState = z.strictObject({
   ...teamLiteratureItemDetailSchema.shape,
   localLink: teamLiteratureLocalLinkStateSchema.optional(),

@@ -36,7 +36,7 @@ export type TeamCollectionDraft = Readonly<{
   parentId: string | null
 }>
 
-// 新建团队合集时，顶层合集的父级为 null。
+// Top-level collections have no parent.
 export function TeamCollectionDialog({
   open,
   collections,
@@ -60,7 +60,7 @@ export function TeamCollectionDialog({
 
   useEffect(() => {
     if (!open) return
-    // eslint-disable-next-line react-hooks/set-state-in-effect -- 每次打开对话框都重置本地草稿。
+    // eslint-disable-next-line react-hooks/set-state-in-effect -- Reset the draft each time the dialog opens.
     setName('')
     setDescription('')
     setParentId('root')

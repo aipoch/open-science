@@ -34,7 +34,7 @@ import type { TeamLiteratureController } from '../team/useTeamLiterature'
 
 type ShareResult = TeamLiteratureResponse['shareFromLocal']
 
-/** 个人文献共享到团队：默认携带附件，并明确排除私人阅读数据。 */
+/** Share attachments by default and exclude private reading data. */
 export function LiteratureShareToTeamDialog({
   open,
   controller,
@@ -63,7 +63,7 @@ export function LiteratureShareToTeamDialog({
 
   useEffect(() => {
     if (!open) return
-    // eslint-disable-next-line react-hooks/set-state-in-effect -- 每次打开或切换团队连接都重置共享选项。
+    // eslint-disable-next-line react-hooks/set-state-in-effect -- Reset sharing options on open or connection change.
     setCollectionIds([])
     setDuplicatePolicy('update-existing')
     setIncludeAttachments(true)

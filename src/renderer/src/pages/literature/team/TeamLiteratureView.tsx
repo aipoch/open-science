@@ -67,7 +67,7 @@ type PendingProjectAction = Readonly<{ action: 'link' | 'read'; itemIds: readonl
 const sortOrder = (sort: TeamSort): 'asc' | 'desc' =>
   sort === 'title' || sort === 'year' ? 'asc' : 'desc'
 
-/** 团队文献主视图：配额、筛选、结果表、批量操作与共享详情入口。 */
+/** Browse, filter and manage team references and view storage usage. */
 export function TeamLiteratureView({
   controller,
   target,
@@ -129,7 +129,7 @@ export function TeamLiteratureView({
     if (previousConnectionKey.current === controller.connectionKey) return
     previousConnectionKey.current = controller.connectionKey
     refreshGeneration.current += 1
-    // 切换账号或组织时立即清空旧团队数据与待执行操作，防止跨组织串显或误提交。
+    // Discard the previous team's rows and pending actions on account or organization changes.
     setRows([])
     setTotal(0)
     setListError(undefined)
@@ -146,14 +146,14 @@ export function TeamLiteratureView({
   }, [controller.connectionKey])
 
   useEffect(() => {
-    // eslint-disable-next-line react-hooks/set-state-in-effect -- 筛选或范围变化时回到第一页并清空选择。
+    // eslint-disable-next-line react-hooks/set-state-in-effect -- Reset pagination and selection when filters or scope change.
     setPage(1)
     setSelected(new Set())
   }, [appliedQuery, collectionId, readingStatus, sort, target.kind])
 
   useEffect(() => {
     if (!controller.isAuthenticated) {
-      // eslint-disable-next-line react-hooks/set-state-in-effect -- 退出团队后清空团队列表。
+      // eslint-disable-next-line react-hooks/set-state-in-effect -- Clear the list on sign-out.
       setRows([])
       setTotal(0)
       setLoading(false)
@@ -186,7 +186,7 @@ export function TeamLiteratureView({
         setRows(result.data.items)
         setTotal(result.data.total)
       })
-    // controller 对象随每次渲染重建，改用稳定成员避免重复读取。
+    // Depend on stable controller members to avoid refetching on every render.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [
     appliedQuery,
@@ -204,7 +204,7 @@ export function TeamLiteratureView({
 
   useEffect(() => {
     if (controller.isAuthenticated) return
-    // eslint-disable-next-line react-hooks/set-state-in-effect -- 退出团队后立即关闭团队详情和弹窗。
+    // eslint-disable-next-line react-hooks/set-state-in-effect -- Close team details and dialogs on sign-out.
     setDetailId(undefined)
     setCreateOpen(false)
     setPendingProject(undefined)
@@ -314,7 +314,7 @@ export function TeamLiteratureView({
         const document = local ? literatureReadingDocument(local) : undefined
         if (document) reading.push(document)
       } catch {
-        /* 单篇本地读取失败不阻塞其余文献。 */
+        /* Continue with the remaining references if one local read fails. */
       }
     }
     markBusy(ids, false)

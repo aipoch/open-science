@@ -344,7 +344,7 @@ export class JournalAttributes extends Catalog {
           select: { datasetId: true }
         })
         const previousId = previous?.datasetId
-        // 同一事务替换条目和远程关联，保留本地数据集 ID 及筛选引用。
+        // Replace entries and the remote link atomically. Keep the dataset ID stable for saved filters.
         const store = adaptStore(tx, () => link.teamScopeKey, { excludeDataset: previousId })
         const database: JournalDatabase = {
           ...store,

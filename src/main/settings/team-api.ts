@@ -122,7 +122,7 @@ export type TeamLiteratureApiRequest =
   | { action: 'downloadStyle'; id: string }
   | { action: 'deleteAsset'; kind: LiteratureAssetKind; id: string }
 
-// 对象存储请求独立于 Team Bearer 请求，且禁止重定向；仅在团队服务器本身为 HTTP 本地地址时允许 HTTP 回环下载。
+// Fetch blobs without team credentials or redirects. Allow HTTP loopback only for a local HTTP team server.
 export function fetchTeamLiteratureBlob(
   url: string,
   signal: AbortSignal,
@@ -174,7 +174,7 @@ function literatureMultipart(
         hash?.update(chunk)
         yield chunk
       }
-      // 文件在秒传检查之后被替换时，不发送 multipart 结束标记。
+      // Omit the closing multipart boundary if the file changed after the digest check.
       if (hash && hash.digest('hex') !== expectedDigest)
         throw new TeamApiError('invalid-response', 'The upload file changed.')
     } else {
@@ -207,7 +207,7 @@ type LiteratureHttpRequest = {
   upload?: boolean
 }
 
-// 仅传服务端声明的字段，避免把桌面的连接信息发到服务器。
+// Send only API fields to keep desktop connection details local.
 function literatureHttpRequest(input: TeamLiteratureApiRequest): LiteratureHttpRequest {
   const json = (path: string, method: string, body?: object): LiteratureHttpRequest => ({
     path,

@@ -130,7 +130,7 @@ type SelectorStore<State> = {
 
 export type LiteratureTeamView = TeamView &
   Readonly<{
-    // 团队角色与组织名称由团队服务在可用时透传；缺失时按普通成员处理，权限从严。
+    // Treat a missing team role as a regular member.
     role?: 'org_admin' | 'member'
     orgName?: string
   }>
