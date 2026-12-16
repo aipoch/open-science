@@ -38,7 +38,9 @@ const FolderAccessAction = ({
   let message = t(
     'File access failed. System permissions or Notebook protection may be responsible.'
   )
-  if (alreadyWritable) {
+  if (granted && !writable) {
+    message = t('Shared access to this folder is read-only. To write files, choose Read & write.')
+  } else if (alreadyWritable) {
     message = t(
       'This folder already allows reading and writing. Check the Notebook environment, system permissions and file path.'
     )
@@ -63,7 +65,7 @@ const FolderAccessAction = ({
     <div className="mt-2" data-testid="notebook-folder-access-notice">
       <ErrorNotice
         inline
-        tone={updated ? 'teal' : 'amber'}
+        tone={updated && writable ? 'teal' : 'amber'}
         description={message}
         primaryButton={
           writable

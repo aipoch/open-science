@@ -151,7 +151,9 @@ export function useFolderAccessActions(): {
       {result.action === 'remove' ? (
         <>
           <div>{t('Removed shared access to {{name}}.', { name: result.root.name })}</div>
-          {t('Running Notebooks may retain their previous access until they exit.')}
+          {result.root.notebookAccess === 'wsl'
+            ? t('Running WSL2 commands may retain their previous access until they exit.')
+            : t('Running Notebooks may retain their previous access until they exit.')}
         </>
       ) : (
         t('Shared access to {{name}} is now {{mode}}.', {

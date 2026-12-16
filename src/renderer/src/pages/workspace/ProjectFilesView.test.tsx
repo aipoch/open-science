@@ -4798,6 +4798,30 @@ describe('ProjectFilesView — granted local folders', () => {
     expect(document.body.textContent).toContain('Shared across all sessions')
   })
 
+  it('points WSL guest folder warnings and help to running commands', async () => {
+    vi.mocked(window.api.localFs.listGrantedRoots).mockResolvedValue([
+      {
+        ...grantedRoot,
+        path: String.raw`\\wsl$\Debian\home\data`,
+        notebookAccess: 'wsl',
+        wslAccess: 'startup',
+        writeRestriction: { unverifiedSessionIds: ['guest-session'] }
+      }
+    ])
+    await renderFilesView()
+    await openFilterMenu()
+    expect(document.body.textContent).toContain('Running WSL2 commands may still create')
+    expect(document.body.textContent).toContain('guest-session')
+    expect(document.body.textContent).not.toContain('Restart each affected Notebook')
+    await hoverElement(document.body.querySelector('[data-testid="granted-root-root-1"]'))
+    const selector = '[aria-label="Help for Read-only"]'
+    await vi.waitFor(() => expect(document.body.querySelector(selector)).not.toBeNull())
+    await clickElement(document.body.querySelector(selector))
+    const help = document.body.querySelector('[role="tooltip"]')?.textContent
+    expect(help).toContain('New WSL2 commands receive read-only access')
+    expect(help).not.toContain('Notebook')
+  })
+
   it('explains actual write access in the read-only help without changing the grant', async () => {
     vi.mocked(window.api.localFs.listGrantedRoots).mockResolvedValue([
       { ...grantedRoot, notebookAccess: 'standard', wslAccess: 'startup' }

@@ -152,7 +152,8 @@ describe('Notebook folder access recovery', () => {
       access: 'ro',
       expected: null
     })
-    expect(document.body.textContent).toContain('Run the command again when you are ready.')
+    expect(container.textContent).toContain('To write files, choose Read & write.')
+    expect(container.textContent).not.toContain('Run the command again')
     expect(execute).not.toHaveBeenCalled()
     expect(record.text.stdout).toBe('{"error":"access failed"}')
   })
@@ -164,6 +165,20 @@ describe('Notebook folder access recovery', () => {
     expect(grantRoot).not.toHaveBeenCalled()
     expect(execute).not.toHaveBeenCalled()
   })
+
+  it.each(['python', 'r', 'repl'] as const)(
+    'keeps the read-only explanation after reselecting the same folder in %s',
+    async (kernelKind) => {
+      await open({ ...record, kernelKind })
+      await click('[data-testid="grant-access-grant"]')
+      expect(container.textContent).toContain('To write files, choose Read & write.')
+      await click('[data-testid="notebook-folder-access-notice"] button')
+      await click('[data-testid="grant-access-grant"]')
+      expect(container.textContent).toContain('To write files, choose Read & write.')
+      expect(grantRoot).toHaveBeenCalledOnce()
+      expect(execute).not.toHaveBeenCalled()
+    }
+  )
 
   it('grants read/write only after the user selects it', async () => {
     await open()

@@ -718,16 +718,21 @@ describe('NotebookNetworkSandboxOwner', () => {
     try {
       await expect(owner.describeFolderAccess(roots)).resolves.toMatchObject([
         { notebookAccess: 'protected', wslAccess: 'system' },
-        { notebookAccess: 'system' }
+        { notebookAccess: 'wsl', wslAccess: 'system' }
       ])
       backend.isWindowsProtectionConfigured
         .mockResolvedValueOnce(false)
         .mockRejectedValueOnce(new Error('unavailable'))
       await expect(owner.describeFolderAccess(roots)).resolves.toMatchObject([
         { notebookAccess: 'standard', wslAccess: 'startup' },
-        { notebookAccess: 'startup' }
+        { notebookAccess: 'wsl', wslAccess: 'startup' }
       ])
       expect((await owner.describeFolderAccess(roots))[0].notebookAccess).toBe('unknown')
+      await expect(
+        owner.describeFolderAccess([
+          { ...roots[1], path: String.raw`\\wsl.localhost\Ubuntu\home\guest` }
+        ])
+      ).resolves.toMatchObject([{ notebookAccess: 'wsl', wslAccess: 'startup' }])
     } finally {
       await owner.dispose()
     }

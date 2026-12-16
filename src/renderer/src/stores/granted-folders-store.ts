@@ -58,10 +58,19 @@ export const useGrantedFoldersStore = create<GrantedFoldersStore>((set, get) => 
   let refreshSequence = 0
   let mutationQueue: Promise<void> = Promise.resolve()
   let restrictionRefresh: ReturnType<typeof setTimeout> | undefined
+  let refreshDelay = 1000
+
+  const scheduleRefresh = (roots: GrantedLocalRoot[]): void => {
+    clearTimeout(restrictionRefresh)
+    if (roots.some((root) => root.writeRestriction?.pending)) {
+      restrictionRefresh = setTimeout(invalidate, refreshDelay)
+    }
+  }
 
   // Only invalidate. Each window reads its own profile and waits for any in-flight reply first.
   const invalidate = (): void => {
     if (!get().loaded && refreshSequence === 0) return
+    clearTimeout(restrictionRefresh)
     refreshSequence += 1
     void mutationQueue.then(() => get().refresh()).catch(() => undefined)
   }
@@ -69,10 +78,8 @@ export const useGrantedFoldersStore = create<GrantedFoldersStore>((set, get) => 
   if (typeof window !== 'undefined') window.addEventListener('focus', invalidate)
 
   const apply = (roots: GrantedLocalRoot[]): GrantedLocalRoot[] => {
-    clearTimeout(restrictionRefresh)
-    if (roots.some((root) => root.writeRestriction?.pending)) {
-      restrictionRefresh = setTimeout(invalidate, 1000)
-    }
+    refreshDelay = 1000
+    scheduleRefresh(roots)
     set({ roots, loaded: true })
     return roots
   }
@@ -137,10 +144,18 @@ export const useGrantedFoldersStore = create<GrantedFoldersStore>((set, get) => 
     refresh: async () => {
       const sequence = ++refreshSequence
       const startedAtRevision = mutationRevision
-      const roots = await window.api.localFs.listGrantedRoots()
-      return sequence === refreshSequence && startedAtRevision === mutationRevision
-        ? apply(roots)
-        : get().roots
+      const current = (): boolean =>
+        sequence === refreshSequence && startedAtRevision === mutationRevision
+      try {
+        const roots = await window.api.localFs.listGrantedRoots()
+        return current() ? apply(roots) : get().roots
+      } catch (error) {
+        if (current()) {
+          refreshDelay = Math.min(refreshDelay * 2, 30000)
+          scheduleRefresh(get().roots)
+        }
+        throw error
+      }
     },
 
     grant: (path, access, expected) =>

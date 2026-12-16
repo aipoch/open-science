@@ -518,7 +518,8 @@ class NotebookNetworkSandboxOwner implements NotebookProcessSandbox {
     ])
     const startup = restricted === undefined ? 'unknown' : restricted ? 'startup' : 'system'
     return roots.map((root): GrantedLocalRoot => {
-      if (!windows || wslUncDistro(root.path)) return { ...root, notebookAccess: startup }
+      if (!windows) return { ...root, notebookAccess: startup }
+      if (wslUncDistro(root.path)) return { ...root, notebookAccess: 'wsl', wslAccess: startup }
       // Windows drives can also be mounted by WSL2, independently of native protection.
       return {
         ...root,

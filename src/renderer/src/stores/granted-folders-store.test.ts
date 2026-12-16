@@ -51,6 +51,37 @@ describe('granted-folders-store', () => {
     }
   })
 
+  it('backs off after a failed poll and immediately refreshes on focus', async () => {
+    vi.useFakeTimers()
+    const pending = createRoot({ writeRestriction: { unverifiedSessionIds: ['A'], pending: true } })
+    const listGrantedRoots = vi
+      .fn()
+      .mockResolvedValueOnce([pending])
+      .mockRejectedValueOnce(new Error('offline'))
+      .mockRejectedValueOnce(new Error('offline'))
+      .mockResolvedValue([])
+    const target = new EventTarget()
+    vi.stubGlobal('window', Object.assign(target, { api: { localFs: { listGrantedRoots } } }))
+    try {
+      vi.resetModules()
+      const { useGrantedFoldersStore: store } = await import('./granted-folders-store')
+      await store.getState().refresh()
+      await vi.advanceTimersByTimeAsync(2999)
+      expect(listGrantedRoots).toHaveBeenCalledTimes(2)
+      await vi.advanceTimersByTimeAsync(1)
+      expect(listGrantedRoots).toHaveBeenCalledTimes(3)
+      expect(store.getState().roots).toEqual([pending])
+      target.dispatchEvent(new Event('focus'))
+      await vi.advanceTimersByTimeAsync(0)
+      expect(store.getState().roots).toEqual([])
+      await vi.advanceTimersByTimeAsync(30000)
+      expect(listGrantedRoots).toHaveBeenCalledTimes(4)
+    } finally {
+      vi.useRealTimers()
+      vi.unstubAllGlobals()
+    }
+  })
+
   it('handles a revocation broadcast before the first list response arrives', async () => {
     const first = Promise.withResolvers<GrantedLocalRoot[]>()
     const listGrantedRoots = vi.fn().mockReturnValueOnce(first.promise).mockResolvedValue([])

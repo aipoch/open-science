@@ -78,11 +78,13 @@ export const FolderGrantFeedback = ({
           : t('Updated shared access to {{name}} · {{access}}', { name: root.name, access })
       }
       description={
-        action === 'updated' && root.access === 'ro'
-          ? t('Running Notebook processes may still be able to create or edit files.')
-          : t(
-              'Running Notebook processes may still use previous permissions. A new Session uses the latest permissions.'
-            )
+        current.notebookAccess === 'wsl'
+          ? t('Running WSL2 commands may retain their previous access until they exit.')
+          : action === 'updated' && root.access === 'ro'
+            ? t('Running Notebook processes may still be able to create or edit files.')
+            : t(
+                'Running Notebook processes may still use previous permissions. A new Session uses the latest permissions.'
+              )
       }
       dismissButton={{ label: t('Close'), onClick: onDismiss }}
     />

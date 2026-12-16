@@ -42,8 +42,9 @@ export function FolderWriteRestriction({
 }): React.JSX.Element | null {
   const { t } = useTranslation()
   const ids = root.writeRestriction?.unverifiedSessionIds
+  const guest = root.notebookAccess === 'wsl'
   const retained = useRetainedWriteNotice(root)
-  const hasRestriction = ids && (ids.length > 0 || !retained)
+  const hasRestriction = ids && (ids.length > 0 || (!guest && !retained))
   const remaining = useRemainingAccess(root, hasRestriction ? 'all' : 'writable-grants')
   const titles = useSessionStore((state) =>
     ids?.map((id) => state.sessions.find((session) => session.id === id)?.title || id).join(', ')
@@ -52,9 +53,11 @@ export function FolderWriteRestriction({
     if (!root.writeRestriction?.pending) return null
     return (
       <InlineNotice role="status" level="info" className="px-2 py-1 break-words">
-        {t(
-          'Running Notebook processes may still use previous permissions. A new Session uses the latest permissions.'
-        )}
+        {guest
+          ? t('Running WSL2 commands may retain their previous access until they exit.')
+          : t(
+              'Running Notebook processes may still use previous permissions. A new Session uses the latest permissions.'
+            )}
         <details>
           <summary className="cursor-pointer">{t('Affected conversations')}</summary>
           {titles}
@@ -71,9 +74,12 @@ export function FolderWriteRestriction({
     >
       {ids?.length ? (
         <>
-          {(!remaining && retained) ||
-            t('Shared access is read-only. Existing Notebooks may still create or modify files.')}
-          {root.wslAccess === 'startup' && (
+          {!guest &&
+            ((!remaining && retained) ||
+              t(
+                'Shared access is read-only. Existing Notebooks may still create or modify files.'
+              ))}
+          {(guest || root.wslAccess === 'startup') && (
             <div>
               {t('Running WSL2 commands may still create, modify or delete files until they exit.')}
             </div>
@@ -102,6 +108,7 @@ type MenuProps = {
 export function FolderAccessMenu({ root, actions }: MenuProps): React.JSX.Element {
   const { t } = useTranslation()
   const [help, setHelp] = useState<Action>()
+  const guest = root.notebookAccess === 'wsl'
   const remaining = useRemainingAccess(root)
   const retained = useRetainedWriteNotice(root)
   const readOnlyHelp =
@@ -186,8 +193,10 @@ export function FolderAccessMenu({ root, actions }: MenuProps): React.JSX.Elemen
           'ro',
           t('Read-only'),
           [
-            (!remaining && retained) || readOnlyHelp,
-            root.wslAccess === 'startup' &&
+            guest
+              ? t('New WSL2 commands receive read-only access through this grant.')
+              : (!remaining && retained) || readOnlyHelp,
+            (guest || root.wslAccess === 'startup') &&
               t('Running WSL2 commands may still create, modify or delete files until they exit.'),
             remaining
           ]
@@ -198,20 +207,28 @@ export function FolderAccessMenu({ root, actions }: MenuProps): React.JSX.Elemen
         {item(
           'rw',
           t('Read & write'),
-          t(
-            'Allows reading, creating, editing and deleting files. Running Notebooks may need a restart to gain access.'
-          ),
+          guest
+            ? t('Allows creating, editing, and deleting files.') +
+                ' ' +
+                t('Running WSL2 commands may retain their previous access until they exit.')
+            : t(
+                'Allows reading, creating, editing and deleting files. Running Notebooks may need a restart to gain access.'
+              ),
           'granted-root-allow-writes'
         )}
         <DropdownMenuSeparator />
         {item(
           'remove',
           t('Revoke access'),
-          t(
-            'Removes this grant from all sessions. New Notebooks will not receive it. Files stay on disk.'
-          ) +
-            ' ' +
-            t('Running Notebooks may retain their previous access until they exit.') +
+          (guest
+            ? t('Removes this grant from all sessions. Files stay on disk.') +
+              ' ' +
+              t('Running WSL2 commands may retain their previous access until they exit.')
+            : t(
+                'Removes this grant from all sessions. New Notebooks will not receive it. Files stay on disk.'
+              ) +
+              ' ' +
+              t('Running Notebooks may retain their previous access until they exit.')) +
             (remaining ? ` ${remaining}` : ''),
           'granted-root-remove'
         )}

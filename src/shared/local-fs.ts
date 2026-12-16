@@ -64,7 +64,7 @@ export type GrantedLocalRoot = {
   // read/write roots.
   access: GrantedLocalRootAccess
   // Runtime-only projection. A shared grant can be used by both native and WSL2 processes.
-  notebookAccess?: 'protected' | 'startup' | 'standard' | 'system' | 'unknown'
+  notebookAccess?: 'protected' | 'startup' | 'standard' | 'system' | 'unknown' | 'wsl'
   wslAccess?: 'startup' | 'system' | 'unknown'
   writeRestriction?: { unverifiedSessionIds: string[]; pending?: boolean }
 }
