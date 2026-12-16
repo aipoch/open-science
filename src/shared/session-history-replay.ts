@@ -67,14 +67,15 @@ const buildSessionHistoryReplayMedia = (
     : messages
         .flatMap((message) => message.uploads ?? [])
         .filter((upload) => !upload.versionId || !readingPdfVersionIds.has(upload.versionId))
-  // Uploads are references, not image payloads. Keep every selected reference in
-  // message order, including images for text-only models.
+  // Task images can replay as exact file identities for a text-only model.
   const newestUploads = [...uploads].reverse()
   const imageUploads = newestUploads.filter((upload) =>
     imageAttachmentMimeType(upload.name, upload.mimeType)
   )
   const fileUploads = newestUploads.filter(
-    (upload) => !imageAttachmentMimeType(upload.name, upload.mimeType)
+    (upload) =>
+      (supportsImageInput === false && upload.taskInput) ||
+      !imageAttachmentMimeType(upload.name, upload.mimeType)
   )
   const selected = new Set(
     (supportsImageInput === false ? fileUploads : [...imageUploads, ...fileUploads]).slice(

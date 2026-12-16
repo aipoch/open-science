@@ -269,7 +269,8 @@ const extractSessionFiles = async (
 
     if (message.role !== 'user') continue
     for (const upload of message.uploads ?? []) {
-      if (upload.sessionId === PENDING_UPLOAD_SESSION_ID) continue
+      // A Task input references an existing Project file; the message does not own it.
+      if (upload.taskInput || upload.sessionId === PENDING_UPLOAD_SESSION_ID) continue
       if (upload.versionId) {
         try {
           const client = await getClient()
