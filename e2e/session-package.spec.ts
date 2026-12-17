@@ -1458,6 +1458,254 @@ async function openIntroductionExport(
   return { page, projectId, dialog, archive, open }
 }
 
+test('copies attachment links for an agent from the introduction help', async ({
+  app
+}, testInfo) => {
+  const { page, dialog } = await openIntroductionExport(app, '实验数据与分析方法')
+  await page.setViewportSize({ width: 1200, height: 800 })
+  // Hold the second browser transfer after the first file has entered the draft.
+  await page.evaluate(() => {
+    const slice = File.prototype.slice
+    File.prototype.slice = function (...args: Parameters<File['slice']>) {
+      const blob = slice.apply(this, args)
+      if (this.name !== 'methods.txt') return blob
+      File.prototype.slice = slice
+      const read = blob.arrayBuffer.bind(blob)
+      const released = new Promise<void>((resolve) => {
+        document.addEventListener('release-methods', () => resolve(), { once: true })
+      })
+      blob.arrayBuffer = async () => {
+        await released
+        return read()
+      }
+      return blob
+    }
+  })
+  const picker = page.waitForEvent('filechooser')
+  await dialog.getByRole('button', { name: 'Upload files', exact: true }).click()
+  const batchHelp = dialog.getByRole('button', { name: 'Help for introduction.md' })
+  const batchCopy = page.getByRole('button', { name: 'Copy prompt' })
+  try {
+    await (
+      await picker
+    ).setFiles([
+      { name: 'sample data.csv', mimeType: 'text/csv', buffer: Buffer.from('sample,value\nA,42') },
+      { name: 'methods.txt', mimeType: 'text/plain', buffer: Buffer.from('Methods') }
+    ])
+    await expect(dialog.getByText('sample data.csv', { exact: true })).toBeVisible()
+    await expect(dialog.getByRole('progressbar', { name: 'Upload progress' })).toBeVisible()
+    await batchHelp.click()
+    await expect(batchCopy).toBeDisabled()
+    await expect(
+      page.getByText('Wait for the attachment list to finish updating before copying the prompt.')
+    ).toBeVisible()
+    await page.screenshot({
+      path: testInfo.outputPath('attachment-prompt-updating.png'),
+      animations: 'disabled'
+    })
+  } finally {
+    await page.evaluate(() => document.dispatchEvent(new Event('release-methods')))
+  }
+  await expect(dialog.getByText('methods.txt', { exact: true })).toBeVisible()
+  await expect(batchCopy).toBeEnabled()
+  await batchCopy.click()
+  await expect(page.getByRole('button', { name: 'Copied', exact: true })).toBeVisible()
+  const batch = await app.readClipboardText()
+  expect(batch).toContain('./sample%20data.csv')
+  expect(batch).toContain('./methods.txt')
+  await page.keyboard.press('Escape')
+  await page.evaluate(() => window.api.locale.setPreference({ preference: 'zh-Hans' }))
+  const upload = page.getByRole('button', { name: '上传文件', exact: true })
+  const copy = page.getByRole('button', { name: '复制提示词', exact: true })
+  await page.emulateMedia({ colorScheme: 'light' })
+  await expect(page.locator('html')).not.toHaveClass(/\bdark\b/)
+  const help = page.getByRole('button', { name: 'introduction.md帮助', exact: true })
+  const editor = page.getByRole('textbox', { name: 'introduction.md', exact: true })
+  await editor.focus()
+  const tip = page.getByRole('tooltip')
+  const panel = page.getByRole('dialog', { name: 'introduction.md帮助', exact: true })
+  await help.hover()
+  await expect(panel).toBeVisible()
+  await expect(editor).toBeFocused()
+  await expect(tip).toBeHidden()
+  await page.mouse.move(10, 10)
+  await expect(panel).toBeHidden()
+  await expect(editor).toBeFocused()
+  await help.hover()
+  await expect(panel).toContainText('输入 @')
+  await expect(panel).toContainText('整理附件和说明文件')
+  await expect(panel).toContainText('introduction.md 或 introduction.html')
+  await copy.hover()
+  await expect(copy).toBeVisible()
+  await page.screenshot({
+    path: testInfo.outputPath('attachment-prompt-light.png'),
+    animations: 'disabled'
+  })
+  await copy.click()
+  await expect(page.getByRole('button', { name: '已复制', exact: true })).toBeVisible()
+  await expect(editor).toBeFocused()
+  const prompt = await app.readClipboardText()
+  expect(prompt).toContain('introduction.md')
+  expect(prompt).toContain('按用途')
+  expect(prompt.split('\n').slice(1, 3)).toEqual(['[Data](./data.csv)', '![Figure](./figure.png)'])
+  expect(prompt).toContain('./sample%20data.csv')
+  expect(prompt).toContain('./methods.txt')
+  expect(prompt).toContain('32 张不同的图片')
+  expect(prompt).toContain('64 MiB')
+  expect(prompt.split('\n').at(-1)).toContain('自审')
+  expect(prompt).not.toContain('A,42')
+  await page.screenshot({
+    path: testInfo.outputPath('attachment-prompt-copied.png'),
+    animations: 'disabled'
+  })
+  await page.mouse.move(10, 10)
+  await expect(panel).toBeHidden()
+  await expect(editor).toBeFocused()
+  await help.hover()
+  await expect(panel).toBeVisible()
+  await help.click()
+  await page.mouse.move(10, 10)
+  await expect(copy).toBeFocused()
+  await page.keyboard.press('Escape')
+  await expect(panel).toBeHidden()
+  await expect(help).toBeFocused()
+  await expect(upload).toBeVisible()
+
+  await page.emulateMedia({ colorScheme: 'dark' })
+  await expect(page.locator('html')).toHaveClass(/\bdark\b/)
+  await page.getByRole('combobox', { name: '说明文件格式' }).click()
+  await page.getByRole('option', { name: 'html', exact: true }).click()
+  const htmlHelp = page.getByRole('button', { name: 'introduction.html帮助', exact: true })
+  await htmlHelp.press('Enter')
+  await expect(copy).toBeFocused()
+  await page.screenshot({
+    path: testInfo.outputPath('attachment-prompt-dark.png'),
+    animations: 'disabled'
+  })
+  await page.keyboard.press('Enter')
+  await expect(page.getByRole('button', { name: '已复制', exact: true })).toBeVisible()
+  const htmlPrompt = await app.readClipboardText()
+  expect(htmlPrompt).toContain('introduction.html')
+  expect(htmlPrompt.split('\n').slice(1, 3)).toEqual([
+    '<a href="./data.csv">Data</a>',
+    '<img src="./figure.png" alt="Figure">'
+  ])
+  expect(htmlPrompt.split('\n').at(-1)).toContain('自审')
+  await htmlHelp.click()
+  await expect(htmlHelp).toHaveAttribute('aria-expanded', 'false')
+  await upload.hover()
+  await expect(tip).toContainText('1000')
+  await expect(copy).toBeHidden()
+  const options = page.getByRole('button', { name: '上传选项', exact: true })
+  await options.hover()
+  await expect(tip).toContainText('四级目录')
+  await expect(copy).toBeHidden()
+  await options.click()
+  await expect(page.getByRole('menuitem', { name: '上传文件夹' })).toBeVisible()
+  await expect(copy).toBeHidden()
+})
+
+test('opens duplicate image names and a large linked image from the copied prompt after import', async ({
+  app
+}, testInfo) => {
+  const { page, projectId, dialog } = await openIntroductionExport(app, 'Image links')
+  await page.setViewportSize({ width: 1200, height: 800 })
+  const root = testInfo.outputPath('Figures')
+  const widths = new Map<number, number>()
+  for (const [folder, width, background] of [
+    ['A', 120, 'teal'],
+    ['B', 180, 'orange'],
+    ['C', 2200, 'navy']
+  ] as const) {
+    await mkdir(join(root, folder), { recursive: true })
+    const large = folder === 'C'
+    const { size } = await sharp({
+      create: { width, height: large ? 1400 : 64, channels: 3, background }
+    })
+      .png({ compressionLevel: 0 })
+      .toFile(join(root, folder, large ? 'large.png' : 'plot #1.png'))
+    if (large) expect(size).toBeGreaterThan(8 * 1024 * 1024)
+    else widths.set(size, width)
+  }
+  await dialog.getByRole('combobox', { name: 'Introduction format' }).click()
+  await page.getByRole('option', { name: 'html', exact: true }).click()
+  await dialog
+    .getByRole('tabpanel', { name: 'Files' })
+    .locator('input[webkitdirectory]')
+    .setInputFiles(root)
+  await expect(dialog.getByTitle('large.png')).toBeVisible()
+  await dialog.getByRole('button', { name: 'Help for introduction.html' }).click()
+  await page.getByRole('button', { name: 'Copy prompt', exact: true }).click()
+  await expect(page.getByRole('button', { name: 'Copied', exact: true })).toBeVisible()
+  const entries = (await app.readClipboardText())
+    .split('\n')
+    .filter((line) => line.startsWith('{'))
+    .map(
+      (line) =>
+        JSON.parse(line) as {
+          name: string
+          destination: string
+          inlineImage: boolean
+          sizeBytes: number
+        }
+    )
+  const images = entries.filter((entry) => entry.inlineImage)
+  expect(images.map((entry) => entry.name)).toEqual(['plot #1.png', 'plot #1.png'])
+  expect(new Set(images.map((entry) => entry.destination)).size).toBe(2)
+  expect(entries.filter((entry) => !entry.inlineImage)).toEqual([
+    { name: 'large.png', destination: './large.png', inlineImage: false }
+  ])
+  // Use only the clipboard metadata to author the introduction, as an external agent would.
+  const html = entries
+    .map(({ inlineImage, destination }, i) =>
+      inlineImage
+        ? '<img alt="Plot ' + i + '" src="' + destination + '">'
+        : '<a href="' + destination + '">Full resolution</a>'
+    )
+    .join('<br>')
+  await page.keyboard.press('Escape')
+  await dialog.getByRole('textbox', { name: 'introduction.html' }).fill(html)
+  await dialog.getByRole('button', { name: 'Choose save location…' }).click()
+  await expect(dialog.getByText('Session package exported', { exact: true })).toBeVisible()
+  await dialog.getByRole('button', { name: 'Close', exact: true }).click()
+  await page.evaluate(
+    (projectId) => void window.api.sessions.importPackage({ projectId }),
+    projectId
+  )
+  const importing = page.getByRole('dialog', { name: 'Import Session package', exact: true })
+  await importing.getByRole('button', { name: 'Import', exact: true }).click()
+  await importing.getByRole('button', { name: 'Open imported Session', exact: true }).click()
+  const panel = page.locator('#main-content')
+  const note = panel.getByRole('tab', { name: 'introduction.html', exact: true })
+  const frame = panel
+    .frameLocator('iframe[title="Preview of introduction.html"]')
+    .frameLocator('iframe[srcdoc]')
+  await expect(note).toHaveAttribute('aria-selected', 'true')
+  await expect(frame.locator('img')).toHaveCount(2)
+  for (const image of images) {
+    const figure = frame.locator('img[alt="Plot ' + entries.indexOf(image) + '"]')
+    const width = widths.get(image.sizeBytes)
+    expect(width).toBeDefined()
+    await expect(figure).toHaveJSProperty('naturalWidth', width)
+    await figure.click()
+    await expect(
+      panel.getByRole('tabpanel').getByRole('img', { name: /plot #1/ })
+    ).toHaveJSProperty('naturalWidth', width)
+    await note.click()
+  }
+  const link = frame.getByText('Full resolution', { exact: true })
+  await expect(link).toBeVisible()
+  await page.screenshot({
+    path: testInfo.outputPath('attachment-prompt-import.png'),
+    animations: 'disabled'
+  })
+  await link.click()
+  await expect(panel.getByRole('img', { name: 'large.png', exact: true })).toHaveJSProperty(
+    'naturalWidth',
+    2200
+  )
+})
+
 test('switches introduction formats and saves only the selected HTML draft', async ({
   app
 }, testInfo) => {
@@ -1468,13 +1716,13 @@ test('switches introduction formats and saves only the selected HTML draft', asy
   const htmlEditor = dialog.getByRole('textbox', { name: 'introduction.html', exact: true })
   await expect(format).toHaveText('md')
   const mdHelp = dialog.getByRole('button', { name: 'Help for introduction.md' })
-  // Wait for the expanded pane to settle. Scrolling dismisses the tooltip and resizing closes Select.
-  await mdHelp.click({ trial: true })
-  await mdHelp.focus()
-  await expect(page.getByRole('tooltip')).toContainText(
+  // Clicking waits for the expanded pane to settle before opening the popover.
+  await mdHelp.click()
+  await expect(page.getByRole('dialog', { name: 'Help for introduction.md' })).toContainText(
     'Only the selected introduction file (introduction.md) is included in the exported package.'
   )
   await mdEditor.fill('# Methods draft')
+  await expect(page.getByRole('dialog', { name: 'Help for introduction.md' })).toBeHidden()
   await format.press('Enter')
   await expect(page.getByRole('option', { name: 'md', exact: true })).toBeFocused()
   await page.keyboard.press('End')
@@ -1482,8 +1730,8 @@ test('switches introduction formats and saves only the selected HTML draft', asy
   await page.keyboard.press('Enter')
   await expect(format).toHaveText('html')
   await expect(format).toBeFocused()
-  await dialog.getByRole('button', { name: 'Help for introduction.html' }).focus()
-  await expect(page.getByRole('tooltip')).toContainText(
+  await dialog.getByRole('button', { name: 'Help for introduction.html' }).click()
+  await expect(page.getByRole('dialog', { name: 'Help for introduction.html' })).toContainText(
     'The sandbox supports interactive charts, SVG, CSS, and JavaScript. Keep HTML within 8 MiB and add large assets as attachments.'
   )
   await page.screenshot({ path: testInfo.outputPath('html-help.png') })
@@ -2257,13 +2505,16 @@ test('commits supplemental files and Markdown only after confirming the package 
     await dialog.screenshot({ path: testInfo.outputPath('note-editor-upload-failure.png') })
     await uploadFailure.getByRole('button', { name: 'Dismiss', exact: true }).click()
   }
-  await dialog.getByRole('button', { name: 'Help for introduction.md' }).hover()
-  await expect(page.getByRole('tooltip')).toContainText(
-    'It opens automatically in the preview sidebar when readers open the imported conversation.'
+  await dialog.getByRole('button', { name: 'Help for introduction.md' }).click()
+  const introductionHelp = page.getByRole('dialog', { name: 'Help for introduction.md' })
+  await expect(introductionHelp).toContainText(
+    'It opens automatically when readers open the imported conversation.'
   )
-  await expect(page.getByRole('tooltip')).toContainText(
+  await expect(introductionHelp).toContainText(
     'For images or resources outside the package, use a full HTTPS URL that readers can access.'
   )
+  await page.keyboard.press('Escape')
+  await expect(introductionHelp).toBeHidden()
   await attachmentsHelp.hover()
   await expect(page.getByRole('tooltip')).toHaveText(attachmentsWithNote)
   await preview.click()
