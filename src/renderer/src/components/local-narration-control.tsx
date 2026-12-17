@@ -41,12 +41,28 @@ export function LocalNarrationControl({
   const card = useRef<HTMLDivElement>(null)
   const loaded = !!snapshot || failed
   useEffect(() => {
-    if (!focusOnOpen || !loaded) return
-    const frame = requestAnimationFrame(() => {
-      card.current?.focus({ preventScroll: true })
-      card.current?.scrollIntoView({ block: 'center' })
+    const target = card.current
+    if (!focusOnOpen || !loaded || !target?.parentElement) return
+    // PDF and OCR cards above this one can expand after the initial scroll.
+    // Keep the focused card visible only until the user takes over navigation.
+    const observer = new ResizeObserver(() => {
+      if (document.activeElement === target) target.scrollIntoView({ block: 'nearest' })
     })
-    return () => cancelAnimationFrame(frame)
+    const events = new AbortController()
+    const frame = requestAnimationFrame(() => {
+      target.focus({ preventScroll: true })
+      target.scrollIntoView({ block: 'center' })
+      if (target.parentElement) observer.observe(target.parentElement)
+    })
+    const stop = (): void => {
+      cancelAnimationFrame(frame)
+      observer.disconnect()
+      events.abort()
+    }
+    target.addEventListener('blur', stop, { signal: events.signal })
+    for (const type of ['wheel', 'pointerdown', 'keydown'])
+      document.addEventListener(type, stop, { capture: true, passive: true, signal: events.signal })
+    return stop
   }, [focusOnOpen, loaded])
   const chooseInstallLanguage =
     extension &&

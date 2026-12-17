@@ -201,6 +201,7 @@
     "@aipoch/literature-reading": "file:packages/literature-reading",
     "@aipoch/providers": "file:packages/providers",
     "@aipoch/research-film": "file:packages/research-film",
+    "@aipoch/speech": "file:packages/speech",
     "@aipoch/agent-harness": "file:packages/agent-harness"
   },
   "overrides": {

@@ -1,11 +1,11 @@
 import { createServer, type Server } from 'node:http'
-import { afterEach, describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import {
   createRemoteSpeechSynthesizer,
-  decodeWav,
   remoteSpeechIdentity,
   type RemoteSpeechConfig
 } from './remote-speech.js'
+import { decodeWav } from './wav.js'
 
 const wav = (samples: number[], sampleRate = 24000, channels = 1, bits = 16): Buffer => {
   const bytesPerSample = bits / 8
@@ -186,6 +186,26 @@ const listen = async (
 }
 
 describe('createRemoteSpeechSynthesizer', () => {
+  it('does not send another segment or publish late audio after cancellation', async () => {
+    const controller = new AbortController()
+    const transport = vi.fn<typeof fetch>(async () => {
+      controller.abort()
+      return new Response(new Uint8Array(wav([0.5])))
+    })
+    const synth = createRemoteSpeechSynthesizer(
+      {
+        kind: 'remote-http',
+        style: 'audio-speech',
+        endpoint: 'https://example.test/v1/audio/speech',
+        model: 'test'
+      },
+      { fetch: transport, signal: controller.signal }
+    )
+    await expect(synth.synthesize('First')).rejects.toThrow(/cancelled/)
+    await expect(synth.synthesize('Second')).rejects.toThrow(/cancelled/)
+    expect(transport).toHaveBeenCalledOnce()
+  })
+
   it('posts an audio-speech request and returns decoded WAV audio', async () => {
     const payload = wav([0, 0.4, -0.4])
     const { url, requests } = await listen((_request, response) => {

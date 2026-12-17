@@ -1,5 +1,5 @@
 import { z } from 'zod'
-import { filmLanguageSchema } from '@aipoch/research-film/contracts'
+import { speechLanguageSchema } from '@aipoch/speech/contracts'
 import { getCustomProviderBaseUrlError } from './provider-url-policy'
 
 const token = z
@@ -48,7 +48,9 @@ export const speechServiceRecordSchema = z
   )
 export const speechServiceSchema = speechServiceRecordSchema.safeExtend({
   choices: z
-    .array(speechServiceRecordSchema.shape.choices.element.extend({ language: filmLanguageSchema }))
+    .array(
+      speechServiceRecordSchema.shape.choices.element.extend({ language: speechLanguageSchema })
+    )
     .min(1)
     .max(32)
 })

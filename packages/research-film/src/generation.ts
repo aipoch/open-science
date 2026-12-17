@@ -8,7 +8,7 @@ import { Worker, type WorkerOptions } from 'node:worker_threads'
 import { availableParallelism, totalmem } from 'node:os'
 import type { VideoSpec } from './timeline.js'
 import { assertEnglishVideoSpec, usesPackagedSignoff } from './narration-language.js'
-import type { SpeechSynthesizer } from './narration.js'
+import type { SpeechSynthesizer } from '@aipoch/speech'
 import type { RemoteSpeechConfig } from './remote-speech.js'
 import {
   SCENE_VIDEO_ALIGNMENT_ENGINE,

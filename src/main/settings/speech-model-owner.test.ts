@@ -3,7 +3,7 @@ import { mkdtemp, rm, readFile, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { tmpdir } from 'node:os'
 import { afterEach, beforeEach, it, expect, vi } from 'vitest'
-import { encodeVideoWav, remoteSpeechIdentity } from '@aipoch/research-film'
+import { encodeWav, remoteSpeechIdentity } from '@aipoch/speech'
 import { SettingsRepository } from './repository'
 import { fetchSpeech, SpeechModelOwner } from './speech-model-owner'
 import { netFetchStandard } from '../network-fetch'
@@ -157,8 +157,7 @@ it('requires explicit binding and isolates revisions, destinations and credentia
 })
 it('probes one fixed sentence, without saving or disclosing the key to another endpoint', async () => {
   const fetch = vi.fn(
-    async () =>
-      new Response(new Uint8Array(encodeVideoWav(new Float32Array(2400).fill(0.1), 24000)))
+    async () => new Response(new Uint8Array(encodeWav(new Float32Array(2400).fill(0.1), 24000)))
   )
   const owner = new SpeechModelOwner(repo, fetch)
   const request = {
@@ -205,8 +204,7 @@ it.each([
   'previews and persists %s without automatically enabling the voice',
   async (language, input) => {
     const transport = vi.fn<typeof fetch>(
-      async () =>
-        new Response(new Uint8Array(encodeVideoWav(new Float32Array(2400).fill(0.1), 24000)))
+      async () => new Response(new Uint8Array(encodeWav(new Float32Array(2400).fill(0.1), 24000)))
     )
     const owner = new SpeechModelOwner(repo, transport)
     const choice = { ...service.choices[1], language }

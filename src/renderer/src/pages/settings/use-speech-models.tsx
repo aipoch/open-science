@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
-import { filmLanguageSchema } from '@aipoch/research-film/contracts'
+import { speechLanguageSchema } from '@aipoch/speech/contracts'
 import { filmLanguageName } from '@/lib/film-language'
 import { speechSettingsAvailable } from '@/lib/session-package-capabilities'
 import { Alert } from '@/components/ui/alert'
@@ -72,7 +72,7 @@ export function useSpeechModels(refresh = true): {
   const selected = snapshot?.services.find((s) => s.id === binding?.serviceId)
   const choice = selected?.choices.find((c) => c.id === binding?.choiceId)
   const externalAvailable =
-    !!selected?.configured && !!choice && filmLanguageSchema.safeParse(choice.language).success
+    !!selected?.configured && !!choice && speechLanguageSchema.safeParse(choice.language).success
   const label = !snapshot
     ? error
       ? t('Unavailable')

@@ -10,7 +10,12 @@ import {
   type VoiceTiming
 } from './timeline.js'
 import { assertEnglishVideoSpec, usesPackagedSignoff } from './narration-language.js'
-import { decodeWav } from './remote-speech.js'
+import {
+  decodeWav,
+  encodeWav as encodeVideoWav,
+  pcm16WavBytes,
+  type SpeechSynthesizer
+} from '@aipoch/speech'
 import { researchFilmResources } from './resources.js'
 
 export async function packagedAudio(
@@ -22,44 +27,7 @@ export async function packagedAudio(
   )
 }
 
-export type SpeechSynthesizer = {
-  identity: string
-  proportionalTiming?: boolean
-  measureDuration?(text: string): Promise<number>
-  synthesize(
-    text: string
-  ): Promise<{ samples: Float32Array; sampleRate: number; wordEdges?: number[] }>
-}
-
-const pcm16WavBytes = (sampleCount: number): number => 44 + sampleCount * 2
-
-export function encodeVideoWav(samples: Float32Array, sampleRate: number, channels = 1): Buffer {
-  if (
-    !Number.isInteger(sampleRate) ||
-    sampleRate <= 0 ||
-    ![1, 2].includes(channels) ||
-    samples.length % channels
-  )
-    throw new Error('Invalid PCM format')
-  const buffer = Buffer.alloc(pcm16WavBytes(samples.length))
-  buffer.write('RIFF')
-  buffer.writeUInt32LE(buffer.length - 8, 4)
-  buffer.write('WAVEfmt ', 8)
-  buffer.writeUInt32LE(16, 16)
-  buffer.writeUInt16LE(1, 20)
-  buffer.writeUInt16LE(channels, 22)
-  buffer.writeUInt32LE(sampleRate, 24)
-  buffer.writeUInt32LE(sampleRate * channels * 2, 28)
-  buffer.writeUInt16LE(channels * 2, 32)
-  buffer.writeUInt16LE(16, 34)
-  buffer.write('data', 36)
-  buffer.writeUInt32LE(samples.length * 2, 40)
-  samples.forEach((value, i) => {
-    if (!Number.isFinite(value)) throw new Error('Nonfinite audio sample')
-    buffer.writeInt16LE(Math.round(Math.max(-1, Math.min(1, value)) * 32767), 44 + i * 2)
-  })
-  return buffer
-}
+export { encodeVideoWav, type SpeechSynthesizer }
 
 // Keep logical line IDs intact: panel cues still refer to the original narration lines.
 function narrationChunks(text: string): string[] {

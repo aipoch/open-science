@@ -4,10 +4,16 @@ import { join } from 'node:path'
 import { describe, expect, it, vi } from 'vitest'
 import { encodeVideoWav, mixFilmNarration, prepareVideoNarration } from './narration.js'
 import { RESEARCH_FILM_ENGLISH_NARRATION_REQUIRED } from './narration-language.js'
-import { decodeWav } from './remote-speech.js'
+import { decodeWav, remoteSpeechIdentity } from './remote-speech.js'
+import { encodeWav, remoteSpeechIdentity as sharedIdentity } from '@aipoch/speech'
 import { researchFilmResources } from './resources.js'
 import { FILM_CLOSING_LINE } from './script-review.js'
 import { buildVideoTimeline, type VideoSpec } from './timeline.js'
+
+it('keeps the film WAV and speech identity exports backed by the shared implementations', () => {
+  expect(encodeVideoWav).toBe(encodeWav)
+  expect(remoteSpeechIdentity).toBe(sharedIdentity)
+})
 
 describe('research video narration', () => {
   it.each([{ caption: 'Made with Open-Science.' }, FILM_CLOSING_LINE])(

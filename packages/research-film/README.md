@@ -44,6 +44,10 @@ Stage the approved `session.json` and `files/` into a fresh job directory before
 
 ## Remote speech backends
 
+The film API re-exports the existing speech identity, synthesis and WAV helpers for compatibility.
+Non-film consumers should use `@aipoch/speech` directly. The film generator still owns worker
+lifetimes, narration timing, mixing and subtitles; the shared package has no dependency on film.
+
 Local desktop and local Web users can add a service under **Settings → Model → Scenario models → Text to speech → Speech services**, or search Settings for `TTS`. Enter the API base URL (including the version prefix, without `/audio/speech`), key, model ID and voice ID. Choose English (default), Mandarin Chinese, Japanese, French, Spanish, German, Korean or Russian for each voice. The provider and voice must support the selected language. **Test voice** plays a fixed sample in that language. Saving does not enable the service: select a voice in Scenario models to opt in. The service receives spoken text and may charge per request. Select **Local Kokoro · English** to switch back to local synthesis. Remote Web and non-interactive callers continue to use local narration.
 
 The host freezes the voice and interface language when generation starts. The spoken language must match `speech.language`. The same authoring request returns `conversationLanguage` with the draft, based on the visible conversation, prioritizing user requests. An unknown or unsupported language falls back to the captured interface language. A language different from the voice appears above the spoken line. No separate language inference request is made. If translations remain incomplete after one correction, the film uses the narration track alone and reports that choice. Preflight shows the voice; the completed film shows the actual tracks. Resuming preserves the draft’s choice. Older films play their embedded audio and captions.
