@@ -1,5 +1,5 @@
 import { createHash, randomUUID } from 'node:crypto'
-import { realpath } from 'node:fs/promises'
+import { realpath, stat } from 'node:fs/promises'
 import { dirname, isAbsolute, relative, resolve, sep } from 'node:path'
 import { isPathInsideWorkspace } from './workspace-path'
 import {
@@ -54,7 +54,7 @@ async function permittedReadPath(
   requested: string,
   protectedRoots: readonly string[],
   skills: ResolvedAgentBackend['opencodeSkillReads']
-): Promise<string | undefined> {
+): Promise<{ path: string; revision?: string } | undefined> {
   try {
     const path = await realpath(requested)
     let skippedSkillStorage = false
@@ -77,7 +77,10 @@ async function permittedReadPath(
       })
       if (physicalRoot && containsReadTarget(physicalRoot, path)) return undefined
     }
-    return path
+    if (!skippedSkillStorage) return { path }
+    // A Skill refresh can replace a resource at the same path while approval is pending.
+    const { dev, ino, ctimeNs } = await stat(path, { bigint: true })
+    return { path, revision: `${dev}:${ino}:${ctimeNs}` }
   } catch {
     return undefined
   }
@@ -322,18 +325,24 @@ export class OpenCodeDesktopTools {
     const skillReads = file.split(sep === '\\' ? /[\\/]/ : '/').includes('..')
       ? undefined
       : this.skillReads
-    const [root, path] = await Promise.all([
+    const [root, target] = await Promise.all([
       realpath(cwd).catch(() => undefined),
       permittedReadPath(requested, protectedRoots, skillReads)
     ])
-    if (!root || !path || turn.lifetime.signal.aborted) return undefined
+    if (!root || !target || turn.lifetime.signal.aborted) return undefined
+    const { path } = target
     return {
       path,
       local: isPathInsideWorkspace(cwd, requested) && isPathInsideWorkspace(root, path),
       // Re-resolve both sides at the final allow-once response to the native read.
-      isCurrent: async () =>
-        (await permittedReadPath(requested, protectedRoots, skillReads)) === path &&
-        !turn.lifetime.signal.aborted
+      isCurrent: async () => {
+        const current = await permittedReadPath(requested, protectedRoots, skillReads)
+        return (
+          current?.path === path &&
+          current.revision === target.revision &&
+          !turn.lifetime.signal.aborted
+        )
+      }
     }
   }
 

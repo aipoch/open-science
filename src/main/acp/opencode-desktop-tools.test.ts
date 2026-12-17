@@ -331,6 +331,14 @@ it('allows only each OpenCode process to read its admitted managed Skill package
     expect(await read(shared, join(assets, 'a.svg'), [storage, assets])).toBeUndefined()
     expect(await read(shared, sharedDocument, [storage, storage])).toBeUndefined()
 
+    const reference = join(sharedSkill, 'references', 'doc.md')
+    const beforeRefresh = await read(shared, reference)
+    expect(await beforeRefresh?.isCurrent()).toBe(true)
+    await rename(reference, join(sharedSkill, 'old.md'))
+    await writeFile(reference, 'new projection')
+    expect(await beforeRefresh?.isCurrent()).toBe(false)
+    expect(await (await read(shared, reference))?.isCurrent()).toBe(true)
+
     const pending = await read(shared, sharedDocument)
     expect(await pending?.isCurrent()).toBe(true)
     const originalSkill = join(skills, 'original')
