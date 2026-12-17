@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { useDesktopRuntimeRecoveryStore } from '@/stores/desktop-runtime-recovery-store'
-import { act, Component, type ReactNode } from 'react'
+import { act, Component, type ComponentProps, type ReactNode } from 'react'
 import { fireEvent, screen, waitFor, within } from '@testing-library/react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
@@ -1028,7 +1028,8 @@ describe('PdfPreviewContent', () => {
         expect(JSON.stringify(first)).toBe(originalCheckpoint)
         return
       }
-      await act(async () => screen.getByRole('button', { name: 'View translation' }).click())
+      const viewTranslation = await screen.findByRole('button', { name: 'View translation' })
+      await act(async () => viewTranslation.click())
       const selector = await screen.findByRole<HTMLButtonElement>('combobox', {
         name: 'Saved translations'
       })
@@ -1886,6 +1887,7 @@ describe('PdfPreviewContent', () => {
         root.render(
           <PdfPreviewContent
             {...props}
+            translation={results}
             translationExecutor={{
               targets: [{ id: 'local', label: 'Local', mode: 'local' }],
               translate
@@ -1894,7 +1896,8 @@ describe('PdfPreviewContent', () => {
         )
         await flush()
       })
-      await act(async () => screen.getByRole('button', { name: 'View translation' }).click())
+      const viewTranslation = await screen.findByRole('button', { name: 'View translation' })
+      await act(async () => viewTranslation.click())
       const toggle = screen.getByRole('button', { name: /^Translation\s*\d+/ })
       if (toggle.getAttribute('aria-pressed') !== 'true') await act(async () => toggle.click())
       await act(async () =>
@@ -3347,6 +3350,7 @@ describe('PdfPreviewContent', () => {
     expect(navigation.textContent).not.toContain('Translation')
     expect(panel.getAttribute('aria-hidden')).toBe('true')
     await act(async () => entry.click())
+    await screen.findByLabelText('Target language')
     expect(panel.getAttribute('aria-hidden')).toBe('false')
     expect(panel.dataset.state).toBe('open')
     expect(panel.className).toContain('transition-[opacity,transform]')
@@ -6002,14 +6006,15 @@ describe('PdfPreviewContent', () => {
     })
     const renderSearchDocument = async (
       searchGetPage: ReturnType<typeof vi.fn>,
-      path = '/workspace/search-coverage.pdf'
+      path = '/workspace/search-coverage.pdf',
+      extraProps?: Partial<ComponentProps<typeof PdfPreviewContent>>
     ): Promise<void> => {
       vi.mocked(createManagedPdfLoadingTask).mockReturnValue({
         promise: Promise.resolve({ numPages: 3, getPage: searchGetPage, destroy: destroyDocument }),
         destroy: vi.fn().mockResolvedValue(undefined)
       } as never)
       await act(async () => {
-        root.render(<PdfPreviewContent path={path} name="search.pdf" />)
+        root.render(<PdfPreviewContent path={path} name="search.pdf" {...extraProps} />)
         await flush()
       })
     }
@@ -6203,6 +6208,7 @@ describe('PdfPreviewContent', () => {
     })
 
     it('clears incomplete coverage when a fallback search succeeds on retry', async () => {
+      await import('./PdfTranslationRuntime')
       let pageTwoReads = 0
       const originalLoad = vi.fn(async (number: number) => {
         if (number === 2 && ++pageTwoReads === 1) throw new Error('Transient fallback failure')
@@ -6231,7 +6237,22 @@ describe('PdfPreviewContent', () => {
             registerDisposer: () => () => {}
           }) as never
       )
-      await renderSearchDocument(originalLoad)
+      const searchTranslationProps = {
+        translationSource: createPdfTranslationSource({
+          resourceRequestKey: `${createPreviewResourceKey({
+            path: '/workspace/search-coverage.pdf',
+            source: 'local'
+          })}:0`,
+          fingerprint: 'fp',
+          pages: [],
+          units: []
+        })
+      }
+      await renderSearchDocument(
+        originalLoad,
+        '/workspace/search-coverage.pdf',
+        searchTranslationProps
+      )
       const input = await openSearch('')
       await act(async () => screen.getByRole('button', { name: 'Search in Original' }).click())
       await changeQuery(input, 'needle')
@@ -6239,7 +6260,11 @@ describe('PdfPreviewContent', () => {
       expect(input.parentElement?.textContent).toContain('1/3')
       expect(screen.queryByText(incompleteMessage)).toBeNull()
       translationReady = false
-      await renderSearchDocument(originalLoad)
+      await renderSearchDocument(
+        originalLoad,
+        '/workspace/search-coverage.pdf',
+        searchTranslationProps
+      )
       await act(async () => vi.advanceTimersByTimeAsync(180))
       expect(input.parentElement?.textContent).toContain('1/2')
       expect(screen.getByText(incompleteMessage)).toBeTruthy()
@@ -8980,4 +9005,51 @@ describe('PdfPreviewContent', () => {
       expect(nextEscape.defaultPrevented).toBe(false)
     }
   )
+
+  it('defers mounting the translation runtime until translation is opened for a plain PDF', async () => {
+    observe()
+    vi.mocked(createManagedPdfLoadingTask).mockReturnValue({
+      promise: Promise.resolve({
+        numPages: 2,
+        fingerprints: ['fp-lazy'],
+        getPage: readerGetPage,
+        destroy: destroyDocument
+      }),
+      destroy: vi.fn()
+    } as never)
+    Object.assign(window.api, {
+      pdfTranslation: {
+        readCheckpoint: vi.fn().mockResolvedValue(null),
+        listEditions: vi.fn().mockResolvedValue([])
+      }
+    })
+    const jobSpy = vi.spyOn(translationJobs, 'usePdfTranslationJob')
+    const documentSpy = vi.spyOn(translationDocuments, 'usePdfTranslationDocument')
+    const binderSpy = vi.spyOn(pdfTranslations, 'createPdfTranslationBinder')
+    const executor = {
+      targets: [{ id: 'agent', label: 'Agent', mode: 'agent' as const }],
+      translate: vi.fn()
+    }
+    await act(async () => {
+      root.render(
+        <PdfPreviewContent
+          path="literature-attachment-version:version-lazy"
+          name="paper.pdf"
+          source="literature"
+          translationExecutor={executor}
+        />
+      )
+      await flush()
+    })
+    const entry = screen.getByRole('button', { name: 'Full-text translation' })
+    expect(jobSpy).not.toHaveBeenCalled()
+    expect(documentSpy).not.toHaveBeenCalled()
+    expect(binderSpy).not.toHaveBeenCalled()
+
+    await act(async () => entry.click())
+    await screen.findByLabelText('Target language')
+    expect(jobSpy).toHaveBeenCalled()
+    expect(documentSpy).toHaveBeenCalled()
+    expect(binderSpy).toHaveBeenCalled()
+  })
 })
