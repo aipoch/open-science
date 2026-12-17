@@ -53,17 +53,17 @@
 
 > Este documento es una traducción del `README.md` en inglés. En caso de discrepancia, prevalece la [versión en inglés](../../README.md).
 
-### 💡 AIPOCH Open-Science v1.4.4 — Novedades
+### 💡 AIPOCH Open-Science v1.4.5 — Novedades
 
-_14 de diciembre de 2026_
+_17 de diciembre de 2026_
 
-- **Dictado también en el navegador**: Open-Science abierto en un navegador del mismo equipo coloca ahora un micrófono junto a «Enviar ahora», y la grabación se reconoce en su propio equipo: el audio nunca sale de ese equipo.
-- **Pestañas para conversaciones y vistas previas**: arrastre una conversación o una vista previa de un panel al otro, mantenga varias abiertas a la vez y repliegue cualquiera de ellos. La disposición se recuerda por proyecto.
-- **Un paquete puede llevar una carpeta**: al compartir una conversación como paquete ahora se puede elegir una carpeta de habilidad, conector o especialista, y un adjunto importado se instala directamente desde su vista previa.
-- **Inicio de sesión de CodeBuddy y GPT-6.3 Astra**: la pantalla de bienvenida ofrece una tarjeta **CodeBuddy** para los sitios de China e internacional, y GPT-6.3 Astra se une a la lista de modelos de OpenAI con un contexto de 1.050.000 tokens.
-- **Una película que muestra toda la conversación**: una película de investigación toma ahora su escena de la conversación visible, empieza por el primer mensaje y deja espacio para leer el panel de evidencias.
+- **Una biblioteca de literatura compartida por el equipo**: comparta referencias, PDF y descripciones generales con IA con su equipo, sincronice conjuntos de datos de revistas y estilos de cita CSL, y guarde elementos del equipo en su biblioteca personal.
+- **Introducciones más ricas para paquetes `.science`**: añada una introducción HTML interactiva, arrastre las categorías de archivos adjuntos para reordenarlas y abra los paquetes importados en una pestaña dedicada de guía del espacio de trabajo.
+- **Narración multilingüe para películas de investigación**: conecte un servicio externo de síntesis de voz para narrar películas en inglés, chino, japonés, francés, español, alemán, coreano o ruso.
+- **Apertura en el navegador integrado para agentes**: los agentes externos pueden abrir Open-Science directamente en el navegador integrado de un host con un enlace de un solo uso y corta duración.
+- **Flujos de trabajo de literatura y sesiones más rápidos**: haga clic con Mayús para seleccionar un rango de referencias, reintente por separado los elementos fallidos de las búsquedas por lotes y conserve las versiones exactas de las subidas al reintentar y editar.
 
-[Notas completas v1.4.4](https://github.com/aipoch/open-science/releases/tag/v1.4.4)
+[Notas completas v1.4.5](https://github.com/aipoch/open-science/releases/tag/v1.4.5)
 
 <a id="share-your-research"></a>
 
@@ -71,7 +71,7 @@ _14 de diciembre de 2026_
 
 Entregue un [paquete `.science`](https://aipoch.com/docs/guides/research-packages/) con las ramas de conversación, versiones de archivos, registros del Notebook y comprobaciones que desee compartir. También puede adjuntar archivos complementarios. Quien lo reciba podrá importarlo en su proyecto y consultar el registro de solo lectura para rastrear una figura o tabla hasta sus datos de entrada. Las verificaciones corresponden a quien envía el paquete. En la aplicación de escritorio, una bifurcación crea una copia editable.
 
-Presente el trabajo en un [vídeo de investigación](https://aipoch.com/docs/guides/research-films/). En la aplicación de escritorio, genere el vídeo a partir de una rama de conversación finalizada. El modelo configurado prepara la presentación a partir del registro y el vídeo incluye narración en inglés. Revise el vídeo y descargue el reproductor HTML o exporte un MP4. El paquete `.science` también puede incluir el reproductor de un vídeo ya generado en una de sus ramas.
+Presente el trabajo en un [vídeo de investigación](https://aipoch.com/docs/guides/research-films/). En la aplicación de escritorio, genere el vídeo a partir de una rama de conversación finalizada. El modelo configurado prepara la presentación a partir del registro, con narración local en inglés de forma predeterminada u otros idiomas mediante un servicio de voz configurado. Revise el vídeo y descargue el reproductor HTML o exporte un MP4. El paquete `.science` también puede incluir el reproductor de un vídeo ya generado en una de sus ramas.
 
 ## 🚀 Inicio rápido
 

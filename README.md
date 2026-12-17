@@ -51,17 +51,17 @@
   <a href="./docs/es/README.md"><img alt="Español README" src="https://img.shields.io/badge/Español-d9d9d9"></a>
 </p>
 
-### 💡 AIPOCH Open-Science v1.4.4 updates
+### 💡 AIPOCH Open-Science v1.4.5 updates
 
-_December 14, 2026_
+_December 17, 2026_
 
-- **Dictate in the browser too**: Open-Science in a browser on the same computer now puts a microphone next to **Send**, and the recording is transcribed on your own machine — the audio never leaves your computer.
-- **Tabs for conversations and previews**: drag a conversation or a preview from one pane to the other, keep several open at once, and collapse either pane. The layout is remembered per project.
-- **A package can carry a folder**: sharing a conversation as a package now accepts a Skill, Connector or Specialist folder, and an imported attachment can be installed straight from its preview.
-- **CodeBuddy sign-in and GPT-6.3 Astra**: the welcome screen offers a **CodeBuddy** card for the China and International sites, and GPT-6.3 Astra joins the OpenAI model list with a 1,050,000-token context.
-- **A film that shows the whole conversation**: a research film now takes its scene from the visible conversation, opens at the first message, and gives the evidence panel room to be read.
+- **A shared team literature library**: share references, PDFs, and AI overviews with your team, sync journal datasets and CSL citation styles, and save team items to your personal library.
+- **Richer `.science` package introductions**: add an interactive HTML introduction, drag attachment categories to reorder them, and open imported packages in a dedicated workspace guide tab.
+- **Multilingual research film narration**: connect an external text-to-speech service to narrate films in English, Chinese, Japanese, French, Spanish, German, Korean, or Russian.
+- **Built-in browser handoff for agents**: external agents can open Open-Science directly in a host's built-in browser with a short-lived, single-use link.
+- **Faster literature and session workflows**: Shift-click to select a range of references, retry failed batch lookups on their own, and keep exact upload versions across retries and edits.
 
-[View the full v1.4.4 release notes](https://github.com/aipoch/open-science/releases/tag/v1.4.4)
+[View the full v1.4.5 release notes](https://github.com/aipoch/open-science/releases/tag/v1.4.5)
 
 <a id="share-your-research"></a>
 
@@ -69,7 +69,7 @@ _December 14, 2026_
 
 **Hand off a result with a [`.science` package](https://aipoch.com/docs/guides/research-packages/).** Export the conversation branches, file versions, Notebook records, and verification evidence you want to share. You can also include supplemental files. Recipients can import the package into their own projects, open the read-only record, and trace a figure or table back to its inputs. Verification records describe the sender’s checks. In the desktop app, **Fork to continue** creates a writable copy.
 
-**Present the same work as a [Research Film](https://aipoch.com/docs/guides/research-films/).** In the desktop app, choose **Generate research film** on a completed conversation branch. Your configured model prepares the presentation from the recorded session, and the film includes English narration. Review the film, then download the HTML player or export an MP4. A `.science` package can also carry the player for a film already generated on an included branch.
+**Present the same work as a [Research Film](https://aipoch.com/docs/guides/research-films/).** In the desktop app, choose **Generate research film** on a completed conversation branch. Your configured model prepares the presentation from the recorded session, with local English narration by default or other languages through a configured speech service. Review the film, then download the HTML player or export an MP4. A `.science` package can also carry the player for a film already generated on an included branch.
 
 ## 🚀 Quick Start
 
