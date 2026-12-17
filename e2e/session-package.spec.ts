@@ -1458,6 +1458,60 @@ async function openIntroductionExport(
   return { page, projectId, dialog, archive, open }
 }
 
+test('imports introductions from dropped folders and exports only the chosen format', async ({
+  app
+}, testInfo) => {
+  const { page, dialog, archive } = await openIntroductionExport(app)
+  await page.setViewportSize({ width: 1200, height: 800 })
+  const files = dialog.getByRole('tabpanel', { name: 'Files', exact: true })
+  const format = dialog.getByRole('combobox', { name: 'Introduction format' })
+  const md = dialog.getByRole('textbox', { name: 'introduction.md', exact: true })
+  const html = dialog.getByRole('textbox', { name: 'introduction.html', exact: true })
+  await md.fill('# Previous draft')
+  const cdp = await page.context().newCDPSession(page)
+  const dropFolder = async (name: string, contents: Record<string, string>): Promise<void> => {
+    const folder = testInfo.outputPath(name)
+    await mkdir(folder)
+    for (const [file, text] of Object.entries(contents)) await writeFile(join(folder, file), text)
+    await files.hover()
+    const box = (await files.boundingBox())!
+    const point = { x: box.x + box.width / 2, y: box.y + box.height / 2 }
+    const data = { items: [], files: [folder], dragOperationsMask: 1 }
+    for (const type of ['dragEnter', 'dragOver', 'drop'] as const)
+      await cdp.send('Input.dispatchDragEvent', { type, ...point, data })
+  }
+  try {
+    await dropFolder('Report', { 'introduction.html': '<h1>Results</h1>' })
+    await expect(html).toHaveValue('<h1>Results</h1>')
+    await expect(format).toHaveText('html')
+    await dialog.screenshot({ path: testInfo.outputPath('folder-html.png') })
+    await dropFolder('Notes', { 'introduction.md': '# Notes' })
+    await expect(md).toHaveValue('# Notes')
+    await expect(format).toHaveText('md')
+    await dropFolder('Measurements', {
+      'introduction.html': '<h1>Skipped</h1>',
+      'introduction.md': '# Measurements',
+      'data.csv': 'sample,value\nA,12'
+    })
+    await expect(md).toHaveValue('# Measurements')
+    await expect(files.getByRole('alert')).toHaveText(
+      'Used introduction.md and skipped introduction.html.'
+    )
+    await expect(files.getByTitle('data.csv', { exact: true })).toBeVisible()
+    await dialog.screenshot({ path: testInfo.outputPath('folder-both.png') })
+  } finally {
+    await cdp.detach()
+  }
+  await dialog.getByRole('button', { name: 'Choose save location…', exact: true }).click()
+  await expect(dialog.getByText('Session package exported', { exact: true })).toBeVisible()
+  const unpacked = testInfo.outputPath('folder-export')
+  await readPackageArchive(archive, unpacked)
+  const root = join(unpacked, 'attachment')
+  expect((await readdir(root)).sort()).toEqual(['attachment.json', 'data.csv', 'introduction.md'])
+  expect(await readFile(join(root, 'introduction.md'), 'utf8')).toBe('# Measurements')
+  expect(await readFile(join(root, 'data.csv'), 'utf8')).toBe('sample,value\nA,12')
+})
+
 test('switches introduction formats and saves only the selected HTML draft', async ({
   app
 }, testInfo) => {
