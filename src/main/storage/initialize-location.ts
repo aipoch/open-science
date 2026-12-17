@@ -9,7 +9,7 @@ import { SettingsDocumentStore } from '../settings/document-store'
 import { SettingsRepository } from '../settings/repository'
 
 // A saved root is authoritative. Completed installs without one retain historical routing;
-// incomplete onboarding only offers the new default and never saves a root.
+// incomplete onboarding can reuse existing uploads without saving a root.
 export const initializeDataLocation = async (
   repository: SettingsRepository,
   expectedDataRoot?: string

@@ -1106,7 +1106,7 @@ describe('upload repository', () => {
     const externalEmptyDir = join(root, 'external-empty')
     await mkdir(dirname(versionsRoot), { recursive: true })
     await mkdir(externalEmptyDir)
-    await symlink(externalEmptyDir, versionsRoot)
+    await symlink(externalEmptyDir, versionsRoot, process.platform === 'win32' ? 'junction' : 'dir')
     await expect(
       repository.upgradeLegacySessionUploads(session, { mode: 'orphan-recovery' })
     ).rejects.toThrow(/legacy Upload authority is unavailable/i)

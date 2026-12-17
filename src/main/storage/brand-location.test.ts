@@ -398,6 +398,45 @@ it.each([null, '', '   '])(
   }
 )
 
+it('reopens unsaved Windows CLI uploads and refuses conflicting desktop data', async () => {
+  const configRoot = resolveConfigRoot()
+  const cli = join(configRoot, 'Open-Science')
+  const desktop = join(fixture, 'Open-Science')
+  const upload = getSessionUploadDir(cli, 'historical-session')
+  const attachment = join(upload, 'notes.txt')
+  await mkdir(upload, { recursive: true })
+  await writeFile(attachment, 'historical attachment')
+  const settings = join(configRoot, 'settings.json')
+  const json = '{"version":2,"providers":[]}'
+  await writeFile(settings, json)
+  const platform = process.platform
+  try {
+    Object.defineProperty(process, 'platform', { value: 'win32' })
+    await prepareApplicationLocations(configRoot)
+    expect(resolveDataRoot()).toBe(cli)
+    const resolved = await new ManagedUploadResolver(resolveDataRoot()).resolveSessionUploadPath(
+      'historical-session',
+      { path: attachment }
+    )
+    expect(await readFile(resolved, 'utf8')).toBe('historical attachment')
+    expect(existsSync(desktop)).toBe(false)
+
+    await seed(desktop)
+    await expect(prepareApplicationLocations(configRoot)).rejects.toThrow('Multiple data locations')
+    vi.stubEnv('OPEN_SCIENCE_CONFIG_ROOT', configRoot)
+    await expect(prepareApplicationLocations(configRoot)).rejects.toThrow('Multiple data locations')
+    expect(await readFile(settings, 'utf8')).toBe(json)
+    expect(await readFile(attachment, 'utf8')).toBe('historical attachment')
+    initDataRoot(desktop)
+    expect(resolveDataRoot()).toBe(desktop)
+    vi.stubEnv('OPEN_SCIENCE_E2E_STORAGE_ROOT', configRoot)
+    initDataRoot(undefined)
+    expect(resolveDataRoot()).toBe(cli)
+  } finally {
+    Object.defineProperty(process, 'platform', { value: platform })
+  }
+})
+
 it('reports a missing completed legacy root without creating another root', async () => {
   const configRoot = resolveConfigRoot()
   await mkdir(configRoot, { recursive: true })
