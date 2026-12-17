@@ -5,7 +5,7 @@ import { importCodeBuddyHistory, type CodeBuddySessionProfile } from './codebudd
 import { ProviderRuntimeProjectionOwner } from './provider-runtime-projection'
 import type { StoredProvider } from './types'
 import { createHash, randomUUID } from 'node:crypto'
-import { join } from 'node:path'
+import { basename, dirname, join, resolve } from 'node:path'
 
 import type { GrantedLocalRoot } from '../../shared/local-fs'
 import type { ReasoningEffort } from '../../shared/model-preference-contract'
@@ -37,7 +37,7 @@ import { claudeSessionSettings } from '../agent-framework/claude-code'
 import { codeBuddyStorageDir } from '../agent-framework/codebuddy'
 import { codexStorageDir, codexSubscriptionStorageDir } from '../agent-framework/codex'
 import { desktopPluginFile } from '../agent-framework/opencode-desktop-plugin'
-import { opencodeConfigDir } from '../agent-framework/opencode'
+import { opencodeConfigDir, opencodeStorageDir } from '../agent-framework/opencode'
 import { renderConnectorInstructions } from '../connectors/skill-document-renderer'
 import { harnessEntryPath } from '../harness-acp/config'
 import { OPEN_SCIENCE_SKILL_RUNTIME_SESSION_OPTION } from '../skills/runtime-mcp-constants'
@@ -99,6 +99,20 @@ export type AgentBackendResolutionContext = {
   useResolvedModelOutputLimit?: boolean
   emptyOutputRecovery?: MessagesBridgeTarget['emptyOutputRecovery']
   maxOutputTokens?: number
+}
+
+function managedOpenCodeSkillReads(
+  storageRoot: string,
+  allowedPaths: readonly string[]
+): NonNullable<ResolvedAgentBackend['opencodeSkillReads']> {
+  const skillsRoot = resolve(opencodeConfigDir(storageRoot), 'skills')
+  return {
+    protectedRoot: opencodeStorageDir(storageRoot),
+    packageRoots: allowedPaths
+      .filter((path) => basename(path) === 'SKILL.md')
+      .map((path) => dirname(resolve(path)))
+      .filter((dir) => dirname(dir) === skillsRoot)
+  }
 }
 
 // Compare upstream configuration before local bridges substitute per-launch URLs and tokens.
@@ -997,6 +1011,10 @@ export class AgentBackendResolver {
               opencodeMajorVersion,
               ...(opencodeVersion === '1.19.5'
                 ? {
+                    opencodeSkillReads: managedOpenCodeSkillReads(
+                      this.storageRoot,
+                      skillDiscovery.allowedPaths
+                    ),
                     opencodeDesktopPlugin: join(
                       opencodeConfigDir(configRoot),
                       'open-science-managed',

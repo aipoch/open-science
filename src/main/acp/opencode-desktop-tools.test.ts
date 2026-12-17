@@ -1,14 +1,18 @@
 /* eslint-disable @typescript-eslint/explicit-function-return-type */
 import { createHash } from 'node:crypto'
-import { mkdir, mkdtemp, realpath, rm, symlink, unlink, writeFile } from 'node:fs/promises'
+import { mkdir, mkdtemp, realpath, rename, rm, symlink, unlink, writeFile } from 'node:fs/promises'
 import { createServer } from 'node:http'
 import type { AddressInfo } from 'node:net'
-import { join } from 'node:path'
+import { join, sep } from 'node:path'
 import { tmpdir } from 'node:os'
 import { Client } from '@modelcontextprotocol/sdk/client/index.js'
 import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js'
 import { expect, it, vi } from 'vitest'
-import { createOpencodeFramework } from '../agent-framework/opencode'
+import {
+  createOpencodeFramework,
+  opencodeConfigDir,
+  opencodeStorageDir
+} from '../agent-framework/opencode'
 import {
   desktopTicketField,
   OpenCodeCatalogMismatch
@@ -210,6 +214,139 @@ it.each([false, true])('binds native reads to one live turn, dedicated=%s', asyn
     expect(await gateway.takeRead('A', 'later', cwd, [])).toBeUndefined()
   } finally {
     await host.close()
+    await rm(root, { recursive: true, force: true })
+  }
+})
+
+it('allows only each OpenCode process to read its admitted managed Skill packages', async () => {
+  const sharedHost = new AgentMcpHttpHost()
+  const dedicatedHost = new AgentMcpHttpHost()
+  const root = await mkdtemp(join(tmpdir(), 'desktop-skill-read-'))
+  try {
+    const cwd = join(root, 'workspace')
+    const configRoot = join(root, 'config-root')
+    await Promise.all([mkdir(cwd), mkdir(join(root, 'physical-config-root'))])
+    await symlink(join(root, 'physical-config-root'), configRoot, 'junction')
+    const storage = opencodeStorageDir(configRoot)
+    const config = opencodeConfigDir(configRoot)
+    const skills = join(config, 'skills')
+    const sharedSkill = join(skills, 'os-enabled')
+    const dedicatedSkill = join(skills, 'os-enabled-other')
+    const launch = {
+      framework: createOpencodeFramework(),
+      executablePath: 'fixture',
+      env: { OPENCODE_CONFIG_CONTENT: '{}' },
+      opencodeDesktopPlugin: join(root, 'desktop.mjs'),
+      opencodeUsageApi: { baseUrl: 'http://localhost', authorization: 'fixture' }
+    }
+    await sharedHost.enableDesktopTools({
+      ...launch,
+      opencodeSkillReads: { protectedRoot: storage, packageRoots: [sharedSkill] }
+    })
+    await dedicatedHost.enableDesktopTools(
+      {
+        ...launch,
+        opencodeSkillReads: { protectedRoot: storage, packageRoots: [dedicatedSkill] }
+      },
+      true
+    )
+    const shared = sharedHost.openCodeReadGateway!
+    const dedicated = dedicatedHost.openCodeReadGateway!
+    for (const gateway of [shared, dedicated]) {
+      gateway.bind('same-native-session', [], new AbortController().signal)
+    }
+    let callNumber = 0
+    const read = async (gateway: OpenCodeDesktopTools, filePath: string, roots = [storage]) => {
+      const callID = String(++callNumber)
+      const sessionID = 'same-native-session'
+      const response = await fetch(gateway.endpoint + '/prepare', {
+        method: 'POST',
+        headers: { authorization: 'Bearer ' + gateway.token, 'content-type': 'application/json' },
+        body: JSON.stringify({ tool: 'read', sessionID, callID, filePath })
+      })
+      expect(response.status).toBe(204)
+      return gateway.takeRead(sessionID, callID, cwd, roots)
+    }
+
+    for (const name of ['references', 'scripts', 'assets', 'templates', 'custom/nested']) {
+      await mkdir(join(sharedSkill, name), { recursive: true })
+    }
+    for (const name of [
+      'SKILL.md',
+      'root-resource.txt',
+      'references/doc.md',
+      'scripts/run.py',
+      'assets/a.svg',
+      'templates/template.txt',
+      'custom/nested/file'
+    ]) {
+      const file = join(sharedSkill, name)
+      await writeFile(file, 'fixture')
+      const resource = await read(shared, file)
+      expect(resource).toMatchObject({ local: false, path: await realpath(file) })
+      expect(await resource?.isCurrent()).toBe(true)
+    }
+    const sharedDocument = join(sharedSkill, 'SKILL.md')
+    if (process.platform === 'win32') {
+      const differentCase = join(skills, 'OS-ENABLED', 'skill.md')
+      expect(await read(shared, differentCase)).toMatchObject({
+        local: false,
+        path: await realpath(sharedDocument)
+      })
+    }
+    const dedicatedDocument = join(dedicatedSkill, 'SKILL.md')
+    await mkdir(dedicatedSkill)
+    await writeFile(dedicatedDocument, 'dedicated')
+    expect(await read(dedicated, dedicatedDocument)).toMatchObject({
+      local: false,
+      path: await realpath(dedicatedDocument)
+    })
+    expect(await read(dedicated, sharedDocument)).toBeUndefined()
+
+    const credentials = join(storage, 'data', 'opencode', 'auth.json')
+    const configFile = join(config, 'opencode.json')
+    await mkdir(join(storage, 'data', 'opencode'), { recursive: true })
+    await Promise.all([
+      writeFile(credentials, '{}'),
+      writeFile(configFile, '{}'),
+      writeFile(join(cwd, 'external'), 'external'),
+      symlink(dedicatedSkill, join(sharedSkill, 'escape'), 'junction'),
+      symlink(cwd, join(sharedSkill, 'outside'), 'junction'),
+      symlink(sharedSkill, join(cwd, 'alias'), 'junction')
+    ])
+    for (const file of [
+      skills,
+      dedicatedDocument,
+      configFile,
+      credentials,
+      join(sharedSkill, 'escape', 'SKILL.md'),
+      join(sharedSkill, 'outside', 'external'),
+      join(cwd, 'alias', 'SKILL.md'),
+      [sharedSkill, '..', 'os-enabled-other', 'SKILL.md'].join(sep),
+      [sharedSkill, 'references', '..', 'SKILL.md'].join(sep)
+    ]) {
+      expect(await read(shared, file)).toBeUndefined()
+    }
+    const assets = join(sharedSkill, 'assets')
+    expect(await read(shared, join(assets, 'a.svg'), [storage, assets])).toBeUndefined()
+    expect(await read(shared, sharedDocument, [storage, storage])).toBeUndefined()
+
+    const pending = await read(shared, sharedDocument)
+    expect(await pending?.isCurrent()).toBe(true)
+    const originalSkill = join(skills, 'original')
+    await rename(sharedSkill, originalSkill)
+    await symlink(dedicatedSkill, sharedSkill, 'junction')
+    expect(await pending?.isCurrent()).toBe(false)
+    expect(await read(shared, sharedDocument)).toBeUndefined()
+    await unlink(sharedSkill)
+    await rename(originalSkill, sharedSkill)
+
+    const redirectedStorage = join(root, 'redirected-storage')
+    await rename(storage, redirectedStorage)
+    await symlink(redirectedStorage, storage, 'junction')
+    expect(await read(shared, sharedDocument)).toBeUndefined()
+  } finally {
+    await Promise.all([sharedHost.close(), dedicatedHost.close()])
     await rm(root, { recursive: true, force: true })
   }
 })
