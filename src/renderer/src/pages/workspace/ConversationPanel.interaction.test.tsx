@@ -11263,9 +11263,28 @@ describe('ConversationPanel unified failure notices', () => {
   )
 })
 
+function mockImportedAttachments(session: ChatSession): void {
+  vi.stubGlobal('api', {
+    ...window.api,
+    packageAttachments: {
+      list: async () => [
+        {
+          readOnly: true,
+          index: {
+            projectId: session.projectId,
+            sessionId: session.id,
+            files: [],
+            resourceReferences: [{ kind: 'skill', id: 'analysis', name: 'Analysis' }]
+          }
+        }
+      ]
+    }
+  })
+}
+
 it.each(['legacy', 'turn'] as const)(
   'keeps an imported %s failure out of the live error area',
-  (surface) => {
+  async (surface) => {
     const response =
       'stream disconnected before completion: Transport error: network error: error decoding response body'
     const error = 'Internal error: ' + response
@@ -11302,7 +11321,8 @@ it.each(['legacy', 'turn'] as const)(
       }
     }
     const original = structuredClone(activeSession)
-    renderPanel({ view: { activeSession } })
+    mockImportedAttachments(activeSession)
+    await act(async () => renderPanel({ view: { activeSession } }))
     const liveAlerts = (): Element[] =>
       [...container.querySelectorAll('[data-testid="composer-notice-slot"]')].filter(
         (alert) => !alert.closest('[data-slot="historical-turn-outcome"]')
@@ -11363,7 +11383,8 @@ it('keeps the imported conversation read-only and opens its source guide', async
   expect(
     container.querySelector('[data-testid="conversation-composer-dock"]')?.childElementCount
   ).toBe(0)
-  renderPanel({ view: { activeSession } })
+  mockImportedAttachments(activeSession)
+  await act(async () => renderPanel({ view: { activeSession } }))
   const history = container.querySelector('[aria-label="Imported research history"]')!
   expect(history.textContent).not.toContain('Fork to continue')
   expect(history.textContent).not.toContain('View replay')
@@ -11430,6 +11451,7 @@ it.each(['question', 'delegated question', 'plan', 'permission', 'delegated perm
         manifestChecksum: 'a'.repeat(64)
       }
     }
+    mockImportedAttachments(activeSession)
     if (kind === 'question') {
       activeSession.activities = [
         {

@@ -18,7 +18,6 @@ import type { ResourceCenterIntent } from '@/stores/navigation-store'
 import { usePreviewWorkbenchStore } from '@/stores/preview-workbench-store'
 import { useSpecialistStore } from '@/stores/specialist-store'
 import { createPreviewFileItem } from '@/pages/workspace/preview-file-item'
-import { invalidateImportedAttachments } from './use-package-attachments'
 
 export const packageGuideId = (projectId: string, sessionId: string): string =>
   JSON.stringify(['packageGuide', projectId, sessionId])
@@ -28,7 +27,6 @@ export function openPackageGuide(
   sessionId: string,
   onPackageGuideReady?: (group?: PackageAttachmentGroup) => void
 ): void {
-  if (onPackageGuideReady) invalidateImportedAttachments(projectId)
   usePreviewWorkbenchStore.getState().upsertAndActivateItem({
     type: 'tool',
     toolKind: 'package-guide',

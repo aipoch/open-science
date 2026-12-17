@@ -110,7 +110,7 @@ test('an incomplete review can be rerun from the original conversation or an imp
     exact: true
   })
   await page
-    .getByRole('region', { name: 'Session package guide' })
+    .getByRole('region', { name: 'Imported research history' })
     .getByRole('button', { name: 'View replay', exact: true })
     .click()
   await returnFromIncompleteReplay()

@@ -1,20 +1,7 @@
 import { memo, useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
-import {
-  BookOpen,
-  GitBranch,
-  Play,
-  Link2,
-  LockKeyhole,
-  MessageSquare,
-  PackageOpen
-} from 'lucide-react'
+import { BookOpen, Link2, LockKeyhole, MessageSquare, PackageOpen } from 'lucide-react'
 import { useTranslation } from 'react-i18next'
-import { ResearchVideoButton } from '@/components/research-video-button'
-import { sessionForkAvailable, forkSession } from '@/lib/session-fork'
-import { sessionExportLocked, usePackageOperationStore } from '@/stores/package-operation-store'
 import type { ChatSession } from '@/stores/session-store-contract'
-import { SessionDiscussionButton } from '../SessionDiscussionButton'
-import { createSessionReplayItem } from '../workspace-session-actions'
 import { Alert } from '@/components/ui/alert'
 import { Button } from '@/components/ui/button'
 import { ScrollArea } from '@/components/ui/scroll-area'
@@ -25,7 +12,11 @@ import {
   packagePreviewId,
   resolvePackageResourceIntent
 } from '@/lib/package-attachments/package-attachment-actions'
-import { usePackageAttachments } from '@/lib/package-attachments/use-package-attachments'
+import { ImportedSessionActions } from '../ImportedSessionActions'
+import {
+  importedAttachmentGroup,
+  usePackageAttachments
+} from '@/lib/package-attachments/use-package-attachments'
 import { useNavigationStore } from '@/stores/navigation-store'
 import {
   createProjectMarketplacePreviewItem,
@@ -67,9 +58,7 @@ export const PackageGuidePreview = memo(function PackageGuidePreview({
     projectId,
     isActive
   )
-  const group = groups.find(
-    (g) => g.readOnly && g.index.sessionId === sessionId && g.index.projectId === projectId
-  )
+  const group = importedAttachmentGroup(groups, projectId, sessionId)
   const title = source?.title || group?.title || t('Session package guide')
   const loading = pending || awaitingImport
   useEffect(() => {
@@ -251,74 +240,13 @@ export const PackageGuidePreview = memo(function PackageGuidePreview({
         </div>
       </ScrollArea>
       {source?.packageOrigin && (
-        <PackageGuideActions key={sessionId} session={source} isActive={isActive} />
+        <footer className="shrink-0 px-2.5 pb-2.5 pt-2 @md/attachments:px-3.5 @md/attachments:pb-3.5">
+          <ImportedSessionActions key={sessionId} session={source} isActive={isActive} />
+        </footer>
       )}
     </section>
   )
 })
-
-// Actions always belong to this guide's import, even when another Session is selected.
-function PackageGuideActions({
-  session,
-  isActive
-}: {
-  session: ChatSession
-  isActive: boolean
-}): React.JSX.Element {
-  const { t } = useTranslation()
-  const operation = usePackageOperationStore((state) => state.operation)
-  const { projectId, id: sessionId, conversationGraph } = session
-  const branchId = conversationGraph?.frames.find(
-    (frame) => frame.id === conversationGraph.rootFrameId
-  )?.activeBranchId
-  return (
-    <footer className="shrink-0 px-2.5 pb-2.5 pt-2 @md/attachments:px-3.5 @md/attachments:pb-3.5">
-      {sessionExportLocked(operation, session) ? (
-        <p
-          role="status"
-          className="rounded-xl bg-bg-200 px-3 py-3 text-center text-xs text-muted-foreground"
-        >
-          {operation?.kind === 'fork'
-            ? t('Temporarily read-only during fork')
-            : t('Temporarily read-only during export')}
-        </p>
-      ) : (
-        <div className="grid grid-cols-2 gap-1.5 rounded-xl bg-bg-200 p-1.5 @min-[560px]/attachments:flex @min-[560px]/attachments:items-center [&_button]:h-auto [&_button]:min-h-9 [&_button]:min-w-0 [&_button]:rounded-lg [&_button]:border-0 [&_button]:px-2 [&_button]:text-xs [&_button]:whitespace-normal [&_button]:shadow-none [&_button]:[overflow-wrap:anywhere] [&_button[data-variant=outline]]:bg-transparent [&_button[data-variant=outline]:hover]:bg-foreground/5">
-          {isActive && <SessionDiscussionButton projectId={projectId} sessionId={sessionId} />}
-          <Button
-            variant="outline"
-            size="sm"
-            onClick={() =>
-              usePreviewWorkbenchStore
-                .getState()
-                .upsertAndActivateItem(createSessionReplayItem(projectId, sessionId, session.title))
-            }
-          >
-            <Play className="size-4" aria-hidden="true" />
-            {t('View replay')}
-          </Button>
-          <ResearchVideoButton
-            pollWhenIdle={isActive}
-            preferSavedFilm
-            projectId={projectId}
-            sessionId={sessionId}
-            branchId={branchId}
-          />
-          {sessionForkAvailable() && (
-            <Button
-              size="sm"
-              className="font-semibold @min-[560px]/attachments:ms-auto"
-              onClick={() => void forkSession(session)}
-            >
-              <GitBranch className="size-4" aria-hidden="true" />
-              {t('Fork to continue')}
-            </Button>
-          )}
-        </div>
-      )}
-    </footer>
-  )
-}
 
 const GuideFileRow = memo(function GuideFileRow({
   file,

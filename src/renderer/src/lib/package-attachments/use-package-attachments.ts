@@ -6,10 +6,9 @@ import {
 
 type Result = { groups: PackageAttachmentGroup[]; error?: string; awaitingImport?: boolean }
 type ProjectQuery = {
-  invalidateImport: () => void
   refresh: () => void
   getSnapshot: () => Result
-  subscribe: (listener: () => void) => () => void
+  subscribe: (listener: () => void, afterImport?: boolean) => () => void
 }
 const EMPTY_RESULT: Result = { groups: [] }
 const projectQueries = new Map<string, ProjectQuery>()
@@ -53,16 +52,16 @@ function createProjectQuery(projectId: string): ProjectQuery {
   }
   return {
     refresh,
-    invalidateImport() {
-      // A list already in flight may predate the import. Keep existing readers
-      // mounted, but do not let that response settle the new guide.
-      result = { groups: result.groups, awaitingImport: true }
-      refresh()
-      for (const listener of listeners) listener()
-    },
     getSnapshot: () => result,
-    subscribe(listener: () => void): () => void {
+    subscribe(listener, afterImport = false) {
+      if (afterImport) {
+        // A list already in flight may predate the import. Keep existing readers
+        // mounted, but do not let that response settle the new guide.
+        result = { groups: result.groups, awaitingImport: true }
+        for (const notify of listeners) notify()
+      }
       listeners.add(listener)
+      const first = !detach
       if (!detach) {
         window.addEventListener('focus', refresh)
         const unsubscribeFiles = window.api?.projectFiles?.onChanged?.((event) => {
@@ -74,8 +73,8 @@ function createProjectQuery(projectId: string): ProjectQuery {
           unsubscribeFiles?.()
           unsubscribeCatalog?.()
         }
-        refresh()
       }
+      if (first || afterImport) refresh()
       return () => {
         listeners.delete(listener)
         if (!listeners.size) {
@@ -92,8 +91,35 @@ function createProjectQuery(projectId: string): ProjectQuery {
   }
 }
 
-export function invalidateImportedAttachments(projectId: string): void {
-  projectQueries.get(projectId)?.invalidateImport()
+export function importedAttachmentGroup(
+  groups: PackageAttachmentGroup[],
+  projectId: string,
+  sessionId: string
+): PackageAttachmentGroup | undefined {
+  return groups.find(
+    (g) => g.readOnly && g.index.sessionId === sessionId && g.index.projectId === projectId
+  )
+}
+
+function projectQuery(projectId: string): ProjectQuery {
+  let query = projectQueries.get(projectId)
+  if (!query) {
+    query = createProjectQuery(projectId)
+    projectQueries.set(projectId, query)
+  }
+  return query
+}
+
+// Join the same fresh list as the composer before creating a preview tab.
+// A rejected request still needs the guide's retry surface.
+export function afterImportAttachments(projectId: string, ready: (result: Result) => void): void {
+  const query = projectQuery(projectId)
+  const unsubscribe = query.subscribe(() => {
+    const result = query.getSnapshot()
+    if (result.awaitingImport) return
+    unsubscribe()
+    ready(result)
+  }, true)
 }
 
 export function usePackageAttachments(
@@ -103,11 +129,7 @@ export function usePackageAttachments(
   const subscribe = useCallback(
     (listener: () => void) => {
       if (!projectId) return () => {}
-      let query = projectQueries.get(projectId)
-      if (!query) {
-        query = createProjectQuery(projectId)
-        projectQueries.set(projectId, query)
-      }
+      const query = projectQuery(projectId)
       // Retain the query across tab switches. Recheck its snapshot on activation
       // instead of rendering hidden file trees on every catalog update.
       return query.subscribe(active ? listener : () => {})

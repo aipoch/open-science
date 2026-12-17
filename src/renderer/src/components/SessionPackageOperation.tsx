@@ -1,4 +1,9 @@
 import {
+  afterImportAttachments,
+  importedAttachmentGroup
+} from '@/lib/package-attachments/use-package-attachments'
+import { usePreviewWorkbenchStore } from '@/stores/preview-workbench-store'
+import {
   openPackageAttachment,
   openPackageGuide,
   packageGuideId,
@@ -100,28 +105,44 @@ const openPackageSession = (operation: PackageOperationSnapshot): boolean => {
     return useNavigationStore.getState().openSession(projectId, sessionId, 'user')
   return useNavigationStore.getState().openSession(projectId, sessionId, 'user', () => {
     const revision = useNavigationStore.getState().explicitNavigationRevision
-    // Wait for the guide to mount and share its index query. The workspace first
-    // synchronizes the selected Session into its tab strip during layout.
-    const source = useWorkspaceTabs.getState().projects[projectId]?.conversation
-    let consumed = false
-    openPackageGuide(projectId, sessionId, (group?: PackageAttachmentGroup) => {
-      if (consumed) return
-      consumed = true
-      if (!group) return
-      const note = getPackageIntroduction(group.index)
-      const layout = useWorkspaceTabs.getState().projects[projectId]
+    const initial = useWorkspaceTabs.getState().projects[projectId]
+    const panel = usePreviewWorkbenchStore.getState().panelState
+    afterImportAttachments(projectId, ({ groups, error }) => {
+      if (!error && !importedAttachmentGroup(groups, projectId, sessionId)) return
+      const navigation = useNavigationStore.getState()
+      const current = useWorkspaceTabs.getState().projects[projectId]
       if (
-        note &&
-        source &&
-        layout?.conversation === source &&
-        source.active === sessionTab(sessionId) &&
-        layout.preview.active === previewTab(packageGuideId(projectId, sessionId)) &&
-        !layout.conversationCollapsed &&
-        useNavigationStore.getState().explicitNavigationRevision === revision &&
-        useSessionStore.getState().selectedSessionId === sessionId
-      ) {
-        openPackageAttachment(group, note, 'conversation')
-      }
+        !initial ||
+        current?.conversation !== initial.conversation ||
+        current.preview !== initial.preview ||
+        current.conversationCollapsed ||
+        usePreviewWorkbenchStore.getState().panelState !== panel ||
+        navigation.explicitNavigationRevision !== revision ||
+        navigation.view !== 'workspace' ||
+        navigation.activeProjectId !== projectId ||
+        useSessionStore.getState().selectedSessionId !== sessionId
+      )
+        return
+      const source = initial.conversation
+      let consumed = false
+      openPackageGuide(projectId, sessionId, (group?: PackageAttachmentGroup) => {
+        if (consumed) return
+        consumed = true
+        if (!group) return
+        const note = getPackageIntroduction(group.index)
+        const layout = useWorkspaceTabs.getState().projects[projectId]
+        if (
+          note &&
+          layout?.conversation === source &&
+          source.active === sessionTab(sessionId) &&
+          layout.preview.active === previewTab(packageGuideId(projectId, sessionId)) &&
+          !layout.conversationCollapsed &&
+          useNavigationStore.getState().explicitNavigationRevision === revision &&
+          useSessionStore.getState().selectedSessionId === sessionId
+        ) {
+          openPackageAttachment(group, note, 'conversation')
+        }
+      })
     })
   })
 }

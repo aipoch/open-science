@@ -1,16 +1,20 @@
 import { expect } from '@playwright/test'
 import type { Locator, Page } from 'playwright'
 
-// Reopen the guide for the visible imported Session, even if a peer guide belongs to another one.
+// Only use the active import's own controls, even when another guide is visible.
 export const clickImportedGuideAction = async (
   page: Page,
   name: 'Discuss' | 'View replay' | 'Fork to continue'
 ): Promise<void> => {
   const history = page.getByRole('region', { name: 'Imported research history', exact: true })
+  const guideButton = history.getByRole('button', { name: 'Session package guide', exact: true })
+  const inline = history.getByRole('button', { name, exact: true })
+  await expect(guideButton.or(inline)).toBeVisible()
+  if (await inline.isVisible()) return inline.click()
   const source = page.getByTestId('workspace-file-drop-zone').filter({ has: history })
   const sessionId = await source.getAttribute('data-session-id')
   expect(sessionId).toBeTruthy()
-  await history.getByRole('button', { name: 'Session package guide', exact: true }).click()
+  await guideButton.click()
   await page
     .getByRole('region', { name: 'Session package guide', exact: true })
     .and(page.locator(`[data-session-id="${sessionId}"]`))
