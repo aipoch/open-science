@@ -609,7 +609,8 @@ describe('SettingsPage layout', () => {
       'openai',
       'minimax',
       'volcengine',
-      'bailian'
+      'bailian',
+      'tencent'
     ])
     await act(async () => cards[1].click())
     expect(document.querySelector('[aria-label="Provider type"]')?.textContent).toContain('OpenAI')

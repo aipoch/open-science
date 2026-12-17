@@ -1791,6 +1791,8 @@ describe('image provider capability', () => {
 
 it.each([
   ['openai', undefined, 'https://api.openai.com/v1', 'gpt-image-2.6-sunburst'],
+  ['tencent', 'china', 'https://tokenhub.tencentmaas.com/v1', 'hy-image-v3.5'],
+  ['tencent', 'international', 'https://tokenhub-intl.tencentcloudmaas.com/v1', 'hy-image-v3.5'],
   ['bailian', 'china', 'https://dashscope.aliyuncs.com/compatible-mode/v1', 'qwen-image-3.0-pro'],
   [
     'volcengine',

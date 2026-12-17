@@ -960,6 +960,13 @@ const definitions: readonly OfficialVendor[] = [
   {
     id: 'tencent',
     label: 'Tencent TokenHub',
+    imageGeneration: {
+      regions: [
+        { id: 'international', baseUrl: 'https://tokenhub-intl.tencentcloudmaas.com/v1' },
+        { id: 'china', baseUrl: 'https://tokenhub.tencentmaas.com/v1' }
+      ],
+      models: [{ id: 'hy-image-v3.5', label: 'Hy-Image-3.5' }]
+    },
     reasoningEffort: { supported: false },
     // TokenHub exposes Anthropic Messages, OpenAI Chat Completions, and Responses from regional
     // hosts. China and International are separate account sites with distinct consoles, API keys,

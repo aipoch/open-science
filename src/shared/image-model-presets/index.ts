@@ -22,6 +22,7 @@ export type ImageOptionSpec = {
       minPixels: number
       maxPixels: number
       maxRatio?: number
+      minEdge?: number
       maxEdge?: number
       edgeMultiple?: number
       namedSizes?: readonly string[]
@@ -120,6 +121,18 @@ const qwenOptions: ImageOperationSpec['options'] = {
   enable_thinking: { kind: 'boolean', default: true },
   watermark: { kind: 'boolean', default: false }
 }
+// Hy-Image-3.5 (stable), https://cloud.tencent.com/document/product/1823/135745
+const hunyuanOptions: ImageOperationSpec['options'] = {
+  size: {
+    kind: 'size',
+    auto: false,
+    minEdge: 256,
+    maxEdge: 8192,
+    minPixels: 256 * 256,
+    maxPixels: 2048 * 2048
+  },
+  seed: { kind: 'integer', min: 0, max: Number.MAX_SAFE_INTEGER }
+}
 const seedreamOptions: ImageOperationSpec['options'] = {
   size: {
     kind: 'size',
@@ -210,6 +223,14 @@ export const IMAGE_MODEL_PRESETS: Readonly<Record<ImageModelPresetId, ImageModel
       }
     }
   },
+  'hunyuan-image/3.5': {
+    id: 'hunyuan-image/3.5',
+    adapter: 'hunyuan-image',
+    operations: {
+      generate: { ...noInput, options: hunyuanOptions },
+      edit: { ...editInput, maxInputBytes: 20 * 1024 * 1024, options: hunyuanOptions }
+    }
+  },
   'openai-images/generic': {
     id: 'openai-images/generic',
     adapter: IMAGE_MODEL_PRESET_ADAPTERS['openai-images/generic'],
@@ -296,6 +317,7 @@ function validOption(spec: ImageOptionSpec, value: unknown): value is ImageOptio
         Number.isSafeInteger(pixels) &&
         pixels >= spec.minPixels &&
         pixels <= spec.maxPixels &&
+        (spec.minEdge === undefined || Math.min(width, height) >= spec.minEdge) &&
         (spec.maxEdge === undefined || Math.max(width, height) <= spec.maxEdge) &&
         (spec.edgeMultiple === undefined ||
           (width % spec.edgeMultiple === 0 && height % spec.edgeMultiple === 0)) &&

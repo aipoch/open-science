@@ -53,14 +53,16 @@ const adapterLabels: Record<ImageAdapterKind, string> = {
   minimax: 'MiniMax',
   'openai-images': 'OpenAI Images',
   'qwen-images': 'Qwen Images',
-  seedream: 'Seedream'
+  seedream: 'Seedream',
+  'hunyuan-image': 'Hy-Image'
 }
 
 const defaultPresets: Record<ImageAdapterKind, ImageModelPresetId> = {
   minimax: 'minimax-h3/official',
   'openai-images': 'openai-images/generic',
   'qwen-images': 'qwen/image-3.0',
-  seedream: 'seedream/5.5'
+  seedream: 'seedream/5.5',
+  'hunyuan-image': 'hunyuan-image/3.5'
 }
 
 const presetLabels: Record<ImageModelPresetId, string> = {
@@ -69,7 +71,8 @@ const presetLabels: Record<ImageModelPresetId, string> = {
   'openai-images/generic': 'OpenAI Images',
   'openai/gpt-image-2.6': 'GPT Image 2.6',
   'qwen/image-3.0': 'Qwen Image 3.0',
-  'seedream/5.5': 'Seedream 5.5'
+  'seedream/5.5': 'Seedream 5.5',
+  'hunyuan-image/3.5': 'Hy-Image-3.5'
 }
 
 const imageServiceVendorId = (
