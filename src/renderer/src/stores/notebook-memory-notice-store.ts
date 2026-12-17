@@ -106,6 +106,9 @@ export const observeNotebookMemoryPolicy = (event: NotebookMemoryPolicyChangedEv
       ? state.dismissedPressureScopes.filter((entry) => entry !== scope)
       : state.dismissedPressureScopes
   if (state.rejection) recordNotebookMemoryCheck(state.rejection, event.memory)
+  // Keep the first sample as the toast identity while a preview leave guard is pending.
+  // Rejection details above still receive every reading.
+  const sameScope = state.pressure?.memory.executionScope === scope
   useNotebookMemoryNoticeStore.setState({
     dismissedPressureScopes,
     pressure:
@@ -113,8 +116,10 @@ export const observeNotebookMemoryPolicy = (event: NotebookMemoryPolicyChangedEv
       event.memory.status === 'pressured' &&
       event.memory.pressureLevel !== 'normal' &&
       !dismissedPressureScopes.includes(scope)
-        ? event
-        : state.pressure?.memory.executionScope === scope
+        ? sameScope
+          ? state.pressure
+          : event
+        : sameScope
           ? undefined
           : state.pressure
   })

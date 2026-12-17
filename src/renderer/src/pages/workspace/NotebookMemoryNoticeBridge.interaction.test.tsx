@@ -255,6 +255,48 @@ it('shows macOS pressure and the remaining recovery window in separate readings'
   expect(screen.getByRole('row', { name: /Recovery time remaining.*15/ })).toBeTruthy()
 })
 
+it.each([false, true])(
+  'dismisses only the pressure episode that requested Compute (recovered: %s)',
+  async (recovered) => {
+    let opened: (() => void) | undefined
+    await act(async () =>
+      root.render(
+        <>
+          <NotebookMemoryNoticeBridge
+            onManage={(_, done) => {
+              opened = done
+            }}
+          />
+          <NotebookMemoryPressureNotice />
+        </>
+      )
+    )
+    const memory = {
+      status: 'pressured',
+      reason: 'mac-memory-warning',
+      source: 'darwin-sysctl-dispatch',
+      executionScope: 'darwin:host',
+      checkedAt: 1,
+      pressureLevel: 'warning'
+    } as const
+    await act(async () => changed({ hasLiveResources: true, memory }))
+    await act(async () => fireEvent.click(screen.getByRole('button', { name: 'Open Compute' })))
+    expect(screen.getByRole('status')).toBeTruthy()
+    await act(async () => {
+      if (recovered) {
+        changed({
+          hasLiveResources: true,
+          memory: { ...memory, status: 'healthy', pressureLevel: 'normal', checkedAt: 2 }
+        })
+      }
+      changed({ hasLiveResources: true, memory: { ...memory, checkedAt: 3 } })
+    })
+    expect(opened).toBeDefined()
+    await act(async () => opened?.())
+    expect(Boolean(screen.queryByRole('status'))).toBe(recovered)
+  }
+)
+
 it.each(['warning', 'critical'] as const)(
   'dismisses background %s pressure outside the workspace without repeated notices',
   async (pressureLevel) => {
