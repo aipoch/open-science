@@ -1,5 +1,5 @@
-import { realpathSync } from 'node:fs'
-import { join } from 'node:path'
+import { existsSync, realpathSync } from 'node:fs'
+import { join, relative } from 'node:path'
 import {
   acquireCredentialBootstrapLease,
   acquireRuntimeDirectorySync,
@@ -44,33 +44,51 @@ const mayTryLegacyKey = (error: unknown): boolean =>
         (error.diagnostic?.code === 'profile-read-failed' &&
           error.diagnostic.systemCode === 'ENOENT'))))
 
-// Node-only, read-only candidate selection. The caller already owns configRoot. Candidate leases
-// are temporary: final ownership, fresh inventory validation, key initialization and the sole
-// global credential-access installation stay in node-entry, after this function returns.
 export function selectDefaultCliCredentialProfile(
   options: DefaultCliProfileOptions
+): DefaultCliProfileSelection {
+  return selectProfile(options, false)
+}
+
+// Before Electron binds userData, a running CLI may already own the directory. Never
+// acquire its runtime lease or create a new key here. The desktop revalidates under its
+// final bootstrap lease before yielding to Chromium.
+export function selectWindowsDesktopProfile(
+  options: DefaultCliProfileOptions
+): DefaultCliProfileSelection {
+  return selectProfile(options, true)
+}
+
+function selectProfile(
+  options: DefaultCliProfileOptions,
+  desktop: boolean
 ): DefaultCliProfileSelection {
   const unchanged = { profilePath: options.profilePath }
   const env = options.env ?? process.env
   const platform = options.platform ?? process.platform
+  const defaultRoot = resolveBootstrapConfigRoot(options.home, options.packaged, {})
+  const override = env.OPEN_SCIENCE_CONFIG_ROOT?.trim()
   if (
     platform !== 'win32' ||
     options.credentialStore !== 'os' ||
-    (options.argv ?? process.argv).includes('--desktop') ||
+    (!desktop && (options.argv ?? process.argv).includes('--desktop')) ||
+    (desktop && !options.packaged) ||
+    (override && (!options.packaged || relative(defaultRoot, override) !== '')) ||
     options.startupAttemptId ||
     [
       'OPEN_SCIENCE_USER_DATA',
-      'OPEN_SCIENCE_CONFIG_ROOT',
       'OPEN_SCIENCE_STORAGE_ROOT',
       'OPEN_SCIENCE_E2E_STORAGE_ROOT',
       'OPEN_SCIENCE_STARTUP_ATTEMPT',
       'OPEN_SCIENCE_CREDENTIAL_INVENTORY_PATH',
       'OPEN_SCIENCE_CREDENTIAL_INVENTORY_SHA256'
     ].some((key) => env[key]?.trim()) ||
-    options.configRoot !== resolveBootstrapConfigRoot(options.home, options.packaged, {})
+    relative(defaultRoot, options.configRoot) !== ''
   )
     return unchanged
 
+  const legacy = join(options.configRoot, 'electron-profile')
+  if (desktop && !existsSync(legacy)) return unchanged
   const configurationCiphertexts = readConfigurationCredentialCiphertexts(options.configRoot)
   // A stale CLI directory or unrelated browser cookies cannot establish a shared key binding.
   if (!configurationCiphertexts.length) return unchanged
@@ -91,10 +109,15 @@ export function selectDefaultCliCredentialProfile(
     try {
       // A profile symlink may point at the config root that the caller already owns.
       if (
+        !desktop &&
         realpathSync(profilePath).toLowerCase() !== realpathSync(options.configRoot).toLowerCase()
       )
         runtimeLease = acquireRuntimeDirectorySync(profilePath)
-      const inventory = readCredentialCiphertexts({ configRoot: options.configRoot, profilePath })
+      // Failure of an unrelated browser cookie alone must never redirect Desktop.
+      const inventory =
+        desktop && !required
+          ? configurationCiphertexts
+          : readCredentialCiphertexts({ configRoot: options.configRoot, profilePath })
       const ciphertexts = required ? [...required, ...inventory] : inventory
       validateWindowsProfileKey({ profilePath, hasCiphertexts: ciphertexts.length > 0 })
       if (ciphertexts.length) {
@@ -122,10 +145,9 @@ export function selectDefaultCliCredentialProfile(
     return unchanged
   } catch (error) {
     if (!mayTryLegacyKey(error)) throw error
-    const profilePath = join(options.configRoot, 'electron-profile')
     return {
-      profilePath,
-      validationCiphertexts: validateCandidate(profilePath, configurationCiphertexts)
+      profilePath: legacy,
+      validationCiphertexts: validateCandidate(legacy, configurationCiphertexts)
     }
   }
 }

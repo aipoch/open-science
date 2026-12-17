@@ -41,6 +41,7 @@ vi.mock('./node-cipher', async (original) => {
 
 import {
   selectDefaultCliCredentialProfile,
+  selectWindowsDesktopProfile,
   type DefaultCliProfileOptions
 } from './legacy-cli-profile'
 import { validateWindowsProfileKey } from './windows-profile-key'
@@ -139,6 +140,36 @@ function cookies(profile: string, key: Buffer): void {
 function selected(): ReturnType<typeof selectDefaultCliCredentialProfile> {
   return selectDefaultCliCredentialProfile(options)
 }
+
+it('verifies a running historical CLI profile for Desktop and retains its evidence', () => {
+  keyAt(options.profilePath, desktopKey)
+  keyAt(legacy, legacyKey)
+  settings(legacyKey)
+  cookies(options.profilePath, desktopKey)
+  cookies(legacy, legacyKey)
+  leases.push(acquireRuntimeDirectorySync(legacy))
+  const result = selectWindowsDesktopProfile(options)
+  expect(result.profilePath).toBe(legacy)
+  expect(result.validationCiphertexts).toHaveLength(3)
+  expect(
+    selectWindowsDesktopProfile({
+      ...options,
+      env: { OPEN_SCIENCE_USER_DATA: options.profilePath }
+    })
+  ).toEqual({ profilePath: options.profilePath })
+})
+
+it('never redirects Desktop for mixed settings or for a cookie failure alone', () => {
+  keyAt(options.profilePath, desktopKey)
+  keyAt(legacy, legacyKey)
+  settings(desktopKey, legacyKey)
+  expect(() => selectWindowsDesktopProfile(options)).toThrow(
+    expect.objectContaining({ reason: 'decryption-failed' })
+  )
+  settings(desktopKey)
+  cookies(options.profilePath, legacyKey)
+  expect(selectWindowsDesktopProfile(options)).toEqual({ profilePath: options.profilePath })
+})
 function assertReleased(profile: string): void {
   const bootstrap = acquireCredentialBootstrapLease({
     home: options.home,

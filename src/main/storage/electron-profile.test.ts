@@ -75,6 +75,25 @@ it('uses new names for fresh packaged and development profiles', () => {
     join(fixture, 'Open-Science (DEV)')
   )
 })
+it('keeps an explicit packaged Windows default on the desktop profile without relocating data', async () => {
+  const configRoot = join(fixture, '.open-science')
+  const desktop = await profile('Open Science')
+  const env = { OPEN_SCIENCE_CONFIG_ROOT: configRoot }
+  const input = { ...options, configRoot, home: fixture, platform: 'win32' as const, env }
+  expect(resolveElectronProfile(input)).toBe(desktop)
+  expect(env.OPEN_SCIENCE_CONFIG_ROOT).toBe(configRoot)
+  expect(
+    resolveElectronProfile({ ...input, env: { OPEN_SCIENCE_E2E_STORAGE_ROOT: configRoot } })
+  ).toBe(join(configRoot, 'electron-profile'))
+  const custom = join(fixture, 'portable')
+  expect(
+    resolveElectronProfile({
+      ...input,
+      configRoot: custom,
+      env: { OPEN_SCIENCE_CONFIG_ROOT: custom }
+    })
+  ).toBe(join(custom, 'electron-profile'))
+})
 it('keeps Electron profile defaults independent of existing settings', async () => {
   await mkdir(options.configRoot)
   await writeFile(join(options.configRoot, 'settings.json'), '{"version":2,"providers":[]}')
