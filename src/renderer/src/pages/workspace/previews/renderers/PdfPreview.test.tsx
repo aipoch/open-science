@@ -1580,6 +1580,25 @@ describe('PdfPreviewContent', () => {
     })
     expect(onReadingPositionChange).toHaveBeenLastCalledWith({ pageNumber: 1000, pageCount: 1000 })
     expect(reads).toBeLessThanOrEqual(12)
+
+    // Same-page scrolling should only measure the current page.
+    reads = 0
+    act(() => {
+      for (let step = 0; step < 4; step++) {
+        scroll.scrollTop += 32
+        fireEvent.scroll(scroll)
+      }
+    })
+    expect(reads).toBeLessThanOrEqual(4)
+
+    // Moving back into the gap selects the preceding page until the next page starts.
+    const boundary = 999 * 812 - 300
+    scroll.scrollTop = boundary - 6
+    act(() => fireEvent.scroll(scroll))
+    expect(screen.getByRole('button', { name: 'Page 999 of 1000' })).toBeTruthy()
+    scroll.scrollTop = boundary
+    act(() => fireEvent.scroll(scroll))
+    expect(screen.getByRole('button', { name: 'Page 1000 of 1000' })).toBeTruthy()
     expect(getPage).not.toHaveBeenCalled()
   })
 
@@ -1618,8 +1637,7 @@ describe('PdfPreviewContent', () => {
     }
   )
 
-  it('sidebar expands its visible range when its container grows', async () => {
-    observe()
+  const observeResizes = (): Array<{ callback: ResizeObserverCallback; targets: Element[] }> => {
     const observers: Array<{ callback: ResizeObserverCallback; targets: Element[] }> = []
     vi.stubGlobal(
       'ResizeObserver',
@@ -1636,6 +1654,12 @@ describe('PdfPreviewContent', () => {
         disconnect = vi.fn()
       }
     )
+    return observers
+  }
+
+  it('sidebar expands its visible range when its container grows', async () => {
+    observe()
+    const observers = observeResizes()
     let height = 224
     vi.spyOn(HTMLElement.prototype, 'clientHeight', 'get').mockImplementation(() => height)
     const sidebar = (pageCount = 100, currentPage = 1): React.JSX.Element => (
@@ -6829,7 +6853,7 @@ describe('PdfPreviewContent', () => {
     ).not.toContain('pdf-text-layer-whitespace')
   })
 
-  it('coalesces scroll signals into 100ms page updates and skips unchanged pages', async () => {
+  it('updates the page control immediately and coalesces reading progress over 100ms', async () => {
     vi.useFakeTimers()
     const onReadingPositionChange = vi.fn()
     vi.mocked(createManagedPdfLoadingTask).mockReturnValue({
@@ -6886,6 +6910,7 @@ describe('PdfPreviewContent', () => {
       scroll.dispatchEvent(new Event('scroll'))
     })
 
+    expect(screen.getByRole('button', { name: 'Page 2 of 3' })).toBeTruthy()
     expect(onReadingPositionChange).not.toHaveBeenCalled()
     await act(async () => vi.advanceTimersByTimeAsync(99))
     expect(onReadingPositionChange).not.toHaveBeenCalled()
@@ -6900,9 +6925,47 @@ describe('PdfPreviewContent', () => {
 
     scrollOffset = 1_110
     act(() => scroll.dispatchEvent(new Event('scroll')))
+    expect(screen.getByRole('button', { name: 'Page 3 of 3' })).toBeTruthy()
+    expect(onReadingPositionChange).toHaveBeenCalledOnce()
     await act(async () => vi.advanceTimersByTimeAsync(100))
     expect(onReadingPositionChange).toHaveBeenCalledTimes(2)
     expect(onReadingPositionChange).toHaveBeenLastCalledWith({ pageNumber: 3, pageCount: 3 })
+  })
+
+  it('updates the page when a shorter page loads without a scroll or viewport resize', async () => {
+    observe()
+    const observers = observeResizes()
+    await act(async () => {
+      root.render(<PdfPreviewContent path="/audit/mixed.pdf" name="mixed.pdf" />)
+      await flush()
+    })
+    const scroll = container.querySelector<HTMLElement>('[role="region"]')!
+    const [first, second] = container.querySelectorAll<HTMLElement>('[data-page-number]')
+    scroll.getBoundingClientRect = () => new DOMRect(0, 0, 600, 600)
+    let height = 800
+    first.getBoundingClientRect = () => new DOMRect(0, -200, 600, height)
+    second.getBoundingClientRect = () => new DOMRect(0, height - 200 + 12, 600, 800)
+    act(() => fireEvent.scroll(scroll))
+    expect(screen.getByRole('button', { name: 'Page 1 of 2' })).toBeTruthy()
+
+    height = 300
+    const stack = first.parentElement!
+    act(() => {
+      for (const { callback, targets } of observers) {
+        if (targets.includes(stack)) {
+          const contentRect = new DOMRect(0, 0, 600, height + 12 + 800)
+          const entry: ResizeObserverEntry = {
+            target: stack,
+            contentRect,
+            borderBoxSize: [],
+            contentBoxSize: [],
+            devicePixelContentBoxSize: []
+          }
+          callback([entry], {} as ResizeObserver)
+        }
+      }
+    })
+    expect(screen.getByRole('button', { name: 'Page 2 of 2' })).toBeTruthy()
   })
 
   it('uses each PDF page aspect ratio instead of stretching it into a fixed frame', async () => {
