@@ -157,7 +157,7 @@ export class OpenCodeDesktopTools {
     )
       throw new Error('Invalid managed Notebook mount.')
 
-    // OpenCode 1.19.5 reports plugin-defined tools here without installing an MCP client.
+    // The probed runtime reports plugin-defined tools here without installing an MCP client.
     const url = new URL('/experimental/tool/ids', this.api.baseUrl)
     url.searchParams.set('directory', cwd)
     const response = await fetch(url, {

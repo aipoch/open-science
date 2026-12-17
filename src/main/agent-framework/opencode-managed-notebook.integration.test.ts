@@ -30,7 +30,7 @@ const releaseOwnership = configureTestRuntimeMetadata(() => ({
   applicationPath: process.cwd()
 }))
 
-// Supply the pinned executable and its installed plugin dependencies; the model endpoint is local.
+// Supply the executable and its installed plugin dependencies; the model endpoint is local.
 it
   .runIf(
     process.platform === 'win32' &&
@@ -194,7 +194,7 @@ it
         apiEndpoints: ['chat-completions'],
         baseUrl: 'http://127.0.0.1:' + (model.address() as AddressInfo).port + '/v1'
       },
-      { storageRoot: root, executablePath: exe, nativeVersion: '1.19.5' }
+      { storageRoot: root, executablePath: exe, openCodeDesktopTools: Boolean(processRoute) }
     )
     for (const f of config.configFiles ?? []) {
       await mkdir(dirname(f.path), { recursive: true })

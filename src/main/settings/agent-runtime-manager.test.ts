@@ -14,6 +14,7 @@ import type { ClaudeDetectDeps } from './claude-detect'
 import { CODEBUDDY_VERSION } from './codebuddy-install'
 import type { CodexDetectDeps } from './codex-detect'
 import type { OpencodeDetectDeps } from './opencode-detect'
+import * as desktopProbe from '../agent-framework/opencode-desktop-probe'
 import type { ProviderPreflightAccess } from './agent-runtime-manager'
 import type { SkillCatalogModule } from '../skills/catalog'
 
@@ -481,6 +482,71 @@ describe('AgentRuntimeManager', () => {
     expect(await manager.isNpmAvailable()).toBe(false)
     expect(await manager.isNpmAvailable()).toBe(true)
     expect(probe).toHaveBeenCalledTimes(3)
+  })
+
+  it.runIf(process.env.OPENCODE_DESKTOP_TEST_PATH)(
+    'verifies installed desktop routing through a real ACP turn',
+    async () => {
+      const executable = process.env.OPENCODE_DESKTOP_TEST_PATH!
+      const runtime = createManager({ allocateOpenCodeUsagePort: undefined })
+      const version = execFileSync(executable, ['--version'], {
+        encoding: 'utf8',
+        timeout: 5000
+      }).trim()
+      expect(await runtime.supportsOpenCodeDesktop(executable, version)).toBe(true)
+    },
+    20000
+  )
+
+  it('coalesces desktop probes and invalidates results on replacement or a shim target change', async () => {
+    const executable = join(storageRoot, 'opencode')
+    await writeFile(executable, 'first')
+    const probe = vi.spyOn(desktopProbe, 'probeOpenCodeDesktop').mockResolvedValue(true)
+    const check = (): Promise<boolean> => manager.supportsOpenCodeDesktop(executable, 'first')
+    expect(await Promise.all([check(), check()])).toEqual([true, true])
+    expect(probe).toHaveBeenCalledTimes(1)
+    await writeFile(executable, 'replacement')
+    probe.mockResolvedValueOnce(false)
+    expect(await check()).toBe(false)
+    expect(await manager.supportsOpenCodeDesktop(executable, 'next')).toBe(true)
+    expect(probe).toHaveBeenCalledTimes(3)
+  })
+
+  it('cancels and awaits a desktop probe when the runtime shuts down', async () => {
+    const executable = join(storageRoot, 'opencode')
+    await writeFile(executable, 'first')
+    const entered = Promise.withResolvers<AbortSignal>()
+    const drain = Promise.withResolvers<boolean>()
+    vi.spyOn(desktopProbe, 'probeOpenCodeDesktop').mockImplementation((_path, _port, signal) => {
+      entered.resolve(signal)
+      return drain.promise
+    })
+    const pending = manager.supportsOpenCodeDesktop(executable, 'first')
+    const signal = await entered.promise
+    const stopped = vi.fn()
+    const shutdown = manager.dispose().then(stopped)
+    await new Promise<void>((resolve) => setImmediate(resolve))
+    expect(signal.aborted).toBe(true)
+    expect(stopped).not.toHaveBeenCalled()
+    drain.resolve(false)
+    await shutdown
+    expect(await pending).toBe(false)
+  })
+
+  it('falls back on a desktop probe error and retries after the cooldown', async () => {
+    const executable = join(storageRoot, 'opencode')
+    await writeFile(executable, 'first')
+    const probe = vi
+      .spyOn(desktopProbe, 'probeOpenCodeDesktop')
+      .mockRejectedValueOnce(new Error('timeout'))
+      .mockResolvedValue(true)
+    const clock = vi.spyOn(performance, 'now').mockReturnValue(0)
+    const check = (): Promise<boolean> => manager.supportsOpenCodeDesktop(executable, 'first')
+    expect(await check()).toBe(false)
+    expect(await check()).toBe(false)
+    expect(probe).toHaveBeenCalledOnce()
+    clock.mockReturnValue(60001)
+    expect(await check()).toBe(true)
   })
 
   it('reuses a recent OpenCode launch probe until the executable changes or the window expires', async () => {

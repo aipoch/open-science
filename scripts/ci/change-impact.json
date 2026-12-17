@@ -246,6 +246,7 @@
         "src/main/acp/filesystem.ts",
         "src/main/agent-framework/codebuddy.ts",
         "src/main/agent-framework/codex.ts",
+        "src/main/agent-framework/opencode-desktop-probe.ts",
         "src/main/agent-framework/opencode.ts",
         "src/main/agent-framework/pi-runtime.ts",
         "src/main/agent-framework/reviewer-mcp-transport.ts",

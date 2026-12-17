@@ -695,8 +695,9 @@ export const createOpencodeFramework = ({
     const dataHome = opencodeDataHome(ctx.storageRoot)
     const opencodeDir = join(configHome, 'opencode')
     const configPath = join(opencodeDir, 'opencode.json')
-    if (notebookRoute && ctx.nativeVersion !== '1.19.5') {
-      throw new Error('Managed Notebook routing requires OpenCode 1.19.5.')
+    const desktopTools = ctx.openCodeDesktopTools && !ctx.nativeVersion?.startsWith('2.')
+    if (notebookRoute && !desktopTools) {
+      throw new Error('Managed Notebook routing requires verified OpenCode desktop tools.')
     }
     const notebookPlugin = join(opencodeDir, 'open-science-managed', 'notebook.mjs')
     const v2PluginDir = ctx.nativeVersion?.startsWith('2.')
@@ -729,7 +730,7 @@ export const createOpencodeFramework = ({
       }
     ]
 
-    if (ctx.nativeVersion === '1.19.5')
+    if (desktopTools)
       configFiles.push({
         path: join(opencodeDir, 'open-science-managed', desktopPluginFile),
         content: desktopToolsPlugin(),
