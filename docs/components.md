@@ -22,21 +22,4 @@ When a [`TooltipTrigger`](../src/renderer/src/components/ui/tooltip.tsx) shares 
 
 ## Alert
 
-Use [Alert](../src/renderer/src/components/ui/alert.tsx) for contextual messages, recoverable regions,
-startup blockers and persistent status. Choose `variant` for layout and `level` for severity.
-The owner handles translation, recovery and dismissal. [Alert API](design.md#alert-api)
-
-Use `inline`, `card` (default) or `page` for standard messages with descriptions, actions or
-diagnostics. Use `StandardAlertProps` when wrapping just these variants.
-
-### Banner
-
-Use `<Alert variant="banner">` above a preview or editor when the status stays visible and
-users can inspect or edit details without moving the content below. Supply translated `title`,
-optional `summary`, a `detailsLabel` naming the popup and the detail content as `children`.
-Use `action` for an independent header control and `feedback` for persistent recovery.
-Choose `bodyLayout="custom"` for an unpadded layout that manages its own scrolling.
-Keep draft state in the caller across closes. Use `open` with `onOpenChange` to coordinate
-with a workflow, or `defaultOpen` for an initial preference. Use `BannerAlertProps` for
-banner wrappers and `AlertProps` for the union of all variants.
-[Appearance and interaction](design.md#alert-banner) · [Recovery](error-surfaces.md#selection-rules)
+Use [Alert](../src/renderer/src/components/ui/alert.tsx) for contextual messages (`inline`), recoverable regions (`card`) or startup blockers (`page`). For persistent status with expandable details, use `banner` with `title`, `detailsLabel` and custom `children`. Set `level` for severity. [Surface selection](error-surfaces.md#selection-rules) · [Alert API](design.md#alert-api)

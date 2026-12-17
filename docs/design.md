@@ -1324,9 +1324,7 @@ alert region excludes the diagnostic payload so opening it does not announce the
 ### Alert API
 
 Use `components/ui/alert.tsx`. New alerts default to `variant="card"` and `level="info"`.
-Choose `inline`, `card` or `page` for a standard message, or [`banner`](#alert-banner) for a persistent
-summary with editable details. The `shadow` prop applies only to cards. Set `shadow={false}` to
-keep the fill without the shadow.
+Set `shadow={false}` to remove the card shadow.
 For detailed `ActionToast` messages, apply `shadow-xs` to the scroll container and pass
 `shadow={false}` to the nested Alert so the shadow remains visible outside the scroll area.
 Use a medium gray icon and neutral gray fill for info, green for success, amber for
@@ -1345,20 +1343,9 @@ the actions and a neutral gray panel below. Use `mode: 'visible'` for always-vis
 Provide `onDismiss` to show Close. An explicit dismissal sends `'user'`, while timed
 Toast hosts send `'timeout'`. The owner retains control of visibility, recovery and timers.
 
-#### Alert banner
-
-Use `variant="banner"` for a borderless 40px summary row with a 16px semantic icon, 12px text, horizontal padding of
-12px and an end chevron. Reuse the [Alert](#alert-api) fill and icon colors for `info`, `success`,
-`warning` and `error`. The open panel preserves the hue at 45% of the summary chroma and uses
-98% OKLCH lightness in light mode or 35% in dark mode. Separate groups with spacing. A single
-menu shadow surrounds the entire open surface, including any feedback. Keep the closed row flat.
-
-The full row toggles by pointer, Enter or Space except for the independent action. Preserve visible
-keyboard focus and horizontal scrolling for long translations. The non-modal PopoverPanel opens
-flush below the anchor at the same width, overlaying the preview without reflow. Bound the body to
-the lesser of 16rem and the available height. Animate opening over 120ms and closing over 100ms,
-disabling motion when requested. Escape returns focus to the trigger. Outside interactions retain
-their target. Use `onCloseAutoFocus` when an action transfers focus to another surface.
+With `variant="banner"`, the borderless summary toggles a lighter, same-width panel over the
+preview. One shadow surrounds both while open. Keep `action` independent of the toggle.
+Use `bodyLayout="custom"` when children manage padding and scrolling.
 
 ### Startup issue drafts
 

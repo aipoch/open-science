@@ -6,12 +6,6 @@ synthetic failures; they do not simulate every Electron service failure.
 
 ## Selection rules
 
-For persistent resource import status, use [`<Alert variant="banner">`](components.md#banner).
-Announce only the changing summary with `announce="polite"`. A failed status query offers
-rechecking in the details. A failed import keeps an inline Alert in the banner's `feedback` slot
-even when the details close. Dismissing the error leaves retry available. Keep query results,
-confirmation, conflict recovery and in-flight guards with the import owner.
-
 Restriction follows the failure's actual scope. A failed preview or conversation restricts only that
 region; unrelated navigation and features remain usable. Reserve application-wide startup gates for
 failures that prevent safe application operation, such as an unavailable or incompatible database.
@@ -48,6 +42,7 @@ the notice keeps the affected conversation blocked and offers a new conversation
 | ----------------------------------------------------------------- | --------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------- |
 | Invalid input field                                               | Small inline text beside the control; link with `aria-describedby` where the field owns the error   | Until corrected or retried; no modal, timer or brand mark                                           |
 | A section cannot load, a save fails, or a retry needs explanation | `Alert` in the owning region; level-tinted card, semantic icon, multiline text and adjacent actions | Until resolved or explicitly dismissed; keep usable content and drafts                              |
+| Session package resource import                                   | `Alert variant="banner"` above the preview                                                          | Retry status checks in details. Keep import errors in `feedback` when collapsed.                    |
 | An unavailable preview replaces its content                       | Bounded `Alert` inside the preview                                                                  | Retry/open action when supported; other panes remain usable                                         |
 | Database or initial Settings prevents startup                     | `Alert variant="page"`, centered brand flask and recovery column                                    | Blocking until its existing recovery owner succeeds                                                 |
 | Irreversible deletion, discard, overwrite, privilege expansion    | `ConfirmActionDialog` or domain dialog using shared dialog chrome                                   | Explicit decision; safe Cancel focus, action-specific verb, original guards and pending state       |
@@ -139,8 +134,8 @@ binary generic prompt.
 - No new business state or enum value. AlertLevel (`info`, `success`, `warning`, `error`) and optional component props are presentation-only. Archive pausedAt and pointer/focus pauses are transient renderer state.
 - No historical-data conversion or compatibility shim is required.
 - Existing rebase additions, including Skill replacement impact summaries, are preserved.
-- Alert owns the inline, card, page and banner layouts. Callers retain translation, retries, consent, disabled state and
-  diagnostics. ActionToastStack owns geometry only, not a notification queue or event subscription.
+- Alert owns layout. Callers handle translation, retries, consent, disabled state and diagnostics.
+  ActionToastStack owns geometry only, not a notification queue or event subscription.
 
 ## References and verification
 
