@@ -1247,13 +1247,12 @@ const definitions: readonly OfficialVendor[] = [
     apiKeyUrl: 'https://opencode.ai/zen',
     // Online discovery uses the protocols advertised for each Zen model.
     // For the bundled defaults, exclude Google-native, deprecated, and explicitly
-    // product-excluded models while preserving the existing Kimi default. Legacy lower-tier
-    // models are not backfilled, and the transient limited-time free entries stay out (the
-    // two grandfathered free models at the tail predate that policy).
+    // product-excluded models. Legacy lower-tier models are not backfilled, and the transient
+    // limited-time free entries stay out (the two grandfathered free models at the tail predate
+    // that policy).
     // New entries verified against Zen docs/live models and models.dev (opencode), 2026-10-03.
     // Sonnet 5.5 uses the Anthropic SDK in models.dev while the Zen endpoint table catches up.
     models: [
-      { id: 'kimi-k2.7-code', contextWindow: 262_144 },
       // https://opencode.ai/inference/v1/models
       {
         id: 'gpt-6.3-astra',
@@ -1262,6 +1261,7 @@ const definitions: readonly OfficialVendor[] = [
         apiEndpoint: 'responses',
         reasoningEffort: { supported: true, values: ['low', 'medium', 'high', 'xhigh', 'max'] }
       },
+      { id: 'kimi-k2.7-code', contextWindow: 262_144 },
       {
         id: 'gpt-6-astra',
         contextWindow: 1_050_000,
@@ -1643,6 +1643,13 @@ const definitions: readonly OfficialVendor[] = [
     chatCompletionsBaseUrl: 'https://openrouter.ai/api/v1',
     apiKeyUrl: 'https://openrouter.ai/workspaces/default/keys',
     models: [
+      // https://openrouter.ai/api/v1/models (2026-12-17)
+      {
+        id: 'openai/gpt-6.3-astra',
+        contextWindow: 1_050_000,
+        maxOutputTokens: 128_000,
+        reasoningEffort: { supported: true, values: ['low', 'medium', 'high', 'xhigh', 'max'] }
+      },
       // Anthropic
       {
         id: 'anthropic/claude-opus-5',
@@ -1690,13 +1697,6 @@ const definitions: readonly OfficialVendor[] = [
       // Effort choices come from OpenRouter reasoning metadata, not upstream defaults.
       // GPT-6 Luna spans none through max within the existing five-choice UI; Qwen omits minimal.
       // Current tool-capable chat models from the public catalog (2026-10-04).
-      // https://openrouter.ai/api/v1/models (2026-12-17)
-      {
-        id: 'openai/gpt-6.3-astra',
-        contextWindow: 1_050_000,
-        maxOutputTokens: 128_000,
-        reasoningEffort: { supported: true, values: ['low', 'medium', 'high', 'xhigh', 'max'] }
-      },
       {
         id: 'openai/gpt-6.1-sol',
         contextWindow: 1_050_000,
@@ -1971,6 +1971,13 @@ const definitions: readonly OfficialVendor[] = [
     apiKeyUrl: 'https://app.requesty.ai/api-keys',
     // Ids, context windows, and vision from https://router.requesty.ai/v1/models (2026-10-04).
     models: [
+      // https://router.requesty.ai/v1/models (2026-12-17)
+      {
+        id: 'openai/gpt-6.3-astra',
+        contextWindow: 1_050_000,
+        maxOutputTokens: 128_000,
+        reasoningEffort: { supported: true, values: ['low', 'medium', 'high', 'xhigh', 'max'] }
+      },
       {
         id: 'anthropic/claude-sonnet-5',
         contextWindow: 1_000_000,
@@ -1991,13 +1998,6 @@ const definitions: readonly OfficialVendor[] = [
         contextWindow: 1_000_000,
         maxOutputTokens: 128_000,
         reasoningEffort: { supported: true, values: ['low', 'medium', 'high', 'max'] }
-      },
-      // https://router.requesty.ai/v1/models (2026-12-17)
-      {
-        id: 'openai/gpt-6.3-astra',
-        contextWindow: 1_050_000,
-        maxOutputTokens: 128_000,
-        reasoningEffort: { supported: true, values: ['low', 'medium', 'high', 'xhigh', 'max'] }
       },
       {
         id: 'openai/gpt-6.1-sol',

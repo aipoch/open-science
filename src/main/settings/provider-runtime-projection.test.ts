@@ -406,7 +406,7 @@ describe('ProviderRuntimeProjectionOwner', () => {
         ).toBe('openai/gpt-5.5')
         expect(
           owner.resolveRuntimeTarget(provider, { kind: 'configured' }, framework).effectiveModel
-        ).toBe(vendorId === 'openrouter' ? 'anthropic/claude-opus-5' : 'anthropic/claude-sonnet-5')
+        ).toBe('openai/gpt-6.3-astra')
         expect(provider).toEqual(before)
       }
     }

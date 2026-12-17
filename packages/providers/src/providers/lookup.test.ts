@@ -229,8 +229,8 @@ describe('provider registry', () => {
       'hy3'
     ])
     expect(zenModels).toEqual([
-      'kimi-k2.7-code',
       'gpt-6.3-astra',
+      'kimi-k2.7-code',
       'gpt-6-astra',
       'gpt-6.1-sol',
       'gpt-6-sol',
@@ -852,14 +852,14 @@ describe('provider registry', () => {
     })
   })
 
-  it('offers GPT-6.3 Astra on the two OpenAI-compatible Vectrust protocols', () => {
+  it('defaults to GPT-6.3 Astra on both OpenAI-compatible Vectrust protocols', () => {
     const model = 'gpt-6.3-astra'
     const location = 'api.openai-next.com'
     const presets = (protocol: ModelProtocol): readonly string[] =>
       manualProviderPresetModels('vectrust', { location, protocol })
 
-    expect(presets('chat-completions')).toContain(model)
-    expect(presets('responses')).toContain(model)
+    expect(presets('chat-completions')[0]).toBe(model)
+    expect(presets('responses')[0]).toBe(model)
     expect(presets('messages')).not.toContain(model)
     expect(manualProviderDefaultContextWindow('vectrust', model)).toBe(1_050_000)
   })

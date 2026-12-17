@@ -90,8 +90,8 @@ const definitions: Partial<Record<OfficialVendorId, ManualProviderDefinition>> =
         'claude-haiku-4-5'
       ],
       'chat-completions': [
-        'gpt-6.2-sol',
         'gpt-6.3-astra',
+        'gpt-6.2-sol',
         'gpt-6.2-astra',
         'gpt-6.1-sol',
         'gpt-6.1-terra',
@@ -120,8 +120,8 @@ const definitions: Partial<Record<OfficialVendorId, ManualProviderDefinition>> =
         'MiniMax-M3.1-Flash'
       ],
       responses: [
-        'gpt-6.2-sol',
         'gpt-6.3-astra',
+        'gpt-6.2-sol',
         'gpt-6.1-sol',
         'gpt-6.2-astra',
         'gpt-6-sol',
