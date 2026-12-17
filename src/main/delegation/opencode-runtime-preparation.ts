@@ -131,7 +131,7 @@ const prepareOpenCodeRuntime = async (
     config.instructions = config.instructions.map(remapInstruction)
   if (env.OPENCODE_CONFIG_CONTENT) {
     const overlay = parseConfig(env.OPENCODE_CONFIG_CONTENT)
-    // Only the managed 1.19.5 adapter advertises the desktop plugin. An Attempt
+    // Only the verified adapter advertises the desktop plugin. An Attempt
     // has no consumer for the native title. Keep the parent snapshot untouched.
     if (admitted.opencodeDesktopPlugin && admitted.opencodeMajorVersion === 1) {
       const agents = overlay.agent

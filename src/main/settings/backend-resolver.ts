@@ -142,6 +142,7 @@ export type AgentBackendRuntimePort = Pick<
   | 'resolveClaudeExecutable'
   | 'resolveOpencodeExecutable'
   | 'probeOpencodeVersion'
+  | 'supportsOpenCodeDesktop'
   | 'resolveCodeBuddyExecutable'
   | 'resolveCodexExecutable'
   | 'probeCodexNativeVersion'
@@ -707,6 +708,11 @@ export class AgentBackendResolver {
         'Could not identify a supported OpenCode CLI version. Re-detect OpenCode in Settings.'
       )
     }
+    const desktopTools = Boolean(
+      opencodeVersion &&
+      opencodeMajorVersion === 1 &&
+      (await this.runtime.supportsOpenCodeDesktop(executablePath, opencodeVersion))
+    )
     if (
       framework.id === 'claude-code' &&
       target.providerType === 'claude-shared' &&
@@ -886,6 +892,7 @@ export class AgentBackendResolver {
         ...(context.grantedLocalRoots?.length
           ? { grantedLocalRoots: context.grantedLocalRoots }
           : {}),
+        ...(desktopTools ? { openCodeDesktopTools: true } : {}),
         ...(codexNativeVersion || opencodeVersion
           ? { nativeVersion: codexNativeVersion ?? opencodeVersion }
           : {}),
@@ -903,7 +910,7 @@ export class AgentBackendResolver {
       // consumer. Deferred Side chats replace the entire agent map later.
       if (
         typeof opencodeProfile === 'object' &&
-        opencodeVersion === '1.19.5' &&
+        desktopTools &&
         modelConfig.env?.OPENCODE_CONFIG_CONTENT
       ) {
         const config = JSON.parse(modelConfig.env.OPENCODE_CONFIG_CONTENT)
@@ -971,9 +978,7 @@ export class AgentBackendResolver {
             }
           : {}),
         ...(!includeSkillAndConnectorContext &&
-        ((framework.id === 'opencode' &&
-          opencodeVersion === '1.19.5' &&
-          transport.providerTransportLease) ||
+        ((framework.id === 'opencode' && desktopTools && transport.providerTransportLease) ||
           framework.id === 'pi' ||
           restrictedSubscription ||
           (framework.id === 'codex' && responsesConnection && !usesCodexSystemProxy))
@@ -1009,7 +1014,7 @@ export class AgentBackendResolver {
         ...(framework.id === 'opencode'
           ? {
               opencodeMajorVersion,
-              ...(opencodeVersion === '1.19.5'
+              ...(desktopTools
                 ? {
                     opencodeSkillReads: managedOpenCodeSkillReads(
                       this.storageRoot,

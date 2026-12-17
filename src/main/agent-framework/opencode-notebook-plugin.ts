@@ -32,7 +32,7 @@ const managedNotebookApprovalTools = new Set([
   'wsl_setup_open_terminal'
 ])
 
-// Loaded explicitly for the managed 1.19.5 process. Only the authenticated host has the
+// Loaded explicitly for the verified managed process. Only the authenticated host has the
 // session-specific MCP client and the approved code. Neither appears in this plugin file.
 export function buildOpenCodeNotebookPlugin(description: string): string {
   const tools = managedNotebookTools.map((tool) => ({
