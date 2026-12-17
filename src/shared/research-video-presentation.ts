@@ -2,6 +2,7 @@ import type { LocalModelSnapshot } from './local-models'
 import { z } from 'zod'
 import { sanitizeExportFilename } from './conversation-export'
 import type { ResearchVideoProgress } from '@aipoch/research-film/contracts'
+import type { FilmLanguage, FilmLanguagePlan } from '@aipoch/research-film/contracts'
 import type { FilmAnimationSyntaxFailure } from '@aipoch/research-film'
 import { providerPromptFailureCategories } from './provider-prompt-failure'
 
@@ -34,6 +35,7 @@ export type ResearchVideoPresentationRequest = z.infer<
 >
 export const researchVideoStartRequestSchema = researchVideoPresentationRequestSchema.extend({
   resume: z.boolean().optional(),
+  expectedNarrationRevision: z.uuid().optional(),
   installNarration: z.boolean().optional()
 })
 export type ResearchVideoStartRequest = z.infer<typeof researchVideoStartRequestSchema>
@@ -42,6 +44,7 @@ export const researchVideoStatusRequestSchema = researchVideoPresentationRequest
 })
 export type ResearchVideoStatusRequest = z.infer<typeof researchVideoStatusRequestSchema>
 export type ResearchVideoPresentation = {
+  languagePlan?: FilmLanguagePlan
   id: string
   title: string
   playerPath: string
@@ -50,6 +53,7 @@ export type ResearchVideoPresentation = {
   scriptScore?: number
   sessionAppMode?: 'live' | 'drawn'
   visualIssueCount?: number
+  subtitleFallback?: true
 }
 export const researchFilmProviderFailureSchema = z.strictObject({
   phase: z.enum(['screenplay', 'script-review', 'animation', 'replay', 'scene-video']),
@@ -67,7 +71,21 @@ export const researchFilmAnimationFailureSchema = z.strictObject({
   category: z.enum(['markup', 'syntax']),
   syntaxMessage: z.string().max(400)
 })
+export type NarrationSelection =
+  | { kind: 'local' }
+  | { kind: 'unavailable' }
+  | { kind: 'external'; label: string; revision: string; identity: string; language?: FilmLanguage }
+export const SPEECH_UNAVAILABLE = 'Check the speech service and API key in Settings.'
+export const SPEECH_CHANGED = 'Narration settings changed. Check your selection and start again.'
+export const SPEECH_FORMAT = 'The speech service did not return usable WAV audio.'
+export const SPEECH_FAILURE =
+  'Speech synthesis failed. Check the service before retrying. Retries may incur charges.'
 export type ResearchVideoPresentationStatus = {
+  languagePlan?: FilmLanguagePlan
+  resumeLanguagePlan?: FilmLanguagePlan
+  narration?: NarrationSelection
+  narrationChanged?: boolean
+  publishOriginal?: boolean
   canResume?: boolean
   sourceChanged?: true
   filmStep?: number

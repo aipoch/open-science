@@ -475,7 +475,7 @@ it('serves remote speech in-process through the injected transport without forki
     model: 'tts-1',
     apiKey: 'secret'
   }
-  // Minimal mono 16-bit 24 kHz WAV with one silent frame.
+  // Minimal mono 16-bit 24 kHz WAV with one non-silent frame.
   const wav = Buffer.alloc(46)
   wav.write('RIFF', 0)
   wav.writeUInt32LE(38, 4)
@@ -489,13 +489,16 @@ it('serves remote speech in-process through the injected transport without forki
   wav.writeUInt16LE(16, 34)
   wav.write('data', 36)
   wav.writeUInt32LE(2, 40)
+  wav.writeInt16LE(500, 44)
   const remoteFetch = vi.fn(async () => new Response(new Uint8Array(wav)))
   try {
     const generate = createResearchVideoGenerator({
       temporaryRoot: root,
       createSpeechProcess,
       remoteFetch: remoteFetch as unknown as typeof fetch,
-      createWorker: () => {
+      createWorker: ({ workerData }) => {
+        expect(workerData.speechIdentity).toMatch(/^remote-http\/audio-speech\//)
+        expect(JSON.stringify(workerData)).not.toMatch(/secret|api\.example|tts-1/)
         queueMicrotask(() => worker.emit('message', { kind: 'synthesize', lane: 0, text: 'one' }))
         return worker as unknown as Worker
       }
@@ -504,7 +507,6 @@ it('serves remote speech in-process through the injected transport without forki
       {
         speechConcurrency: 1,
         specPath: 'unused',
-        modelDirectory: 'unused',
         engineDirectory: 'unused',
         outputDirectory: join(root, 'output'),
         speech
@@ -622,6 +624,49 @@ it('cancels in-flight remote synthesis when the generation aborts', async () => 
     expect(await readdir(root)).toEqual([])
   } finally {
     controller.abort()
+    await rm(root, { recursive: true, force: true })
+  }
+})
+
+it('checks the current translation even when a valid recording can be reused', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'film-caption-cache-'))
+  try {
+    const specPath = join(root, 'video.json')
+    const synthesize = vi.fn(async () => ({ samples: new Float32Array(2400), sampleRate: 24000 }))
+    await writeFile(
+      join(root, 'session.json'),
+      JSON.stringify({ messages: [{ md: 'Study rainfall.' }] })
+    )
+    const render = async (auxCaption: string): Promise<void> => {
+      const temporaryDirectory = await mkdtemp(join(root, 'attempt-'))
+      await writeFile(
+        specPath,
+        JSON.stringify({
+          title: 'Rainfall',
+          session: 'session.json',
+          scenes: [{ id: 's', msg: 0, lines: [{ caption: '降雨增多。', auxCaption }], panels: [] }]
+        })
+      )
+      await generateResearchVideoInWorker(
+        {
+          specPath,
+          temporaryDirectory,
+          retainNarration: true,
+          languagePlan: { spoken: 'zh', auxiliary: 'en' },
+          speechIdentity: 'remote-http/fixture',
+          engineDirectory: researchFilmResources().stageDirectory,
+          outputDirectory: join(temporaryDirectory, 'output')
+        },
+        vi.fn(),
+        [{ identity: 'fixture', synthesize }]
+      )
+    }
+    await render('Rainfall increased.')
+    await expect(render('   ')).rejects.toThrow(/selected language/)
+    await render('降雨增多。')
+    await render('The rainfall increased.')
+    expect(synthesize).toHaveBeenCalledExactlyOnceWith('降雨增多。')
+  } finally {
     await rm(root, { recursive: true, force: true })
   }
 })

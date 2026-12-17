@@ -44,7 +44,7 @@ If you can't write the answer and the catch, you don't understand the research y
   - Weak: "Ablating the self-augmentation component yields the following deltas."
 - **Short lines hit; long lines explain.** Mix them. A 2–4 word line after a long one lands the point: "Barely." "Twenty fits." "Really?"
 - **Name the agent the same way:** "An Open-Science agent" the first time, then "the agent" or "it". When the research is _about_ an AI (a benchmark, a model's choices), "the AI" is the subject, and the agent stays "the agent".
-- **The caption is what is said.** `say` only spells out numbers, units and symbols for the voice; it doesn't add or drop words.
+- **The caption is what is said.** `say` only spells out numbers, units and symbols for the voice; it doesn't add or drop words. Follow the requested spoken language for both. Where requested, `auxCaption` translates that line for display only, preserving quantities, negation and uncertainty. Adapt the English examples to the spoken language; do not translate the fixed brand signoff.
 
 ## 4 · Never
 

@@ -9,7 +9,8 @@ export async function freezeResearchVideoSource(
   specPath: string,
   destination: string,
   signal: AbortSignal,
-  sessionAppSha256?: string
+  sessionAppSha256?: string,
+  languagePlan?: VideoSpec['languagePlan']
 ): Promise<string> {
   const root = dirname(specPath)
   const specBytes = await readVideoSourceFile(root, basename(specPath))
@@ -71,9 +72,11 @@ export async function freezeResearchVideoSource(
       if (panel.csv) asset(panel.csv)
     }
   }
-  const sessionBytes = await readVideoSourceFile(root, spec.session)
+  let sessionBytes = await readVideoSourceFile(root, spec.session)
   const session = JSON.parse(sessionBytes.toString())
   if (!Array.isArray(session.messages)) throw new Error('Invalid source session')
+  if (languagePlan && session.languagePlan?.auxiliary !== languagePlan.auxiliary)
+    sessionBytes = Buffer.from(JSON.stringify({ ...session, languagePlan }))
   for (const message of session.messages)
     for (const match of String(message.md ?? '').matchAll(/!\[[^\]]*\]\(([^)\s]+)\)/g))
       asset(match[1].replace(/^files\//, ''))

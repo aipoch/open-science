@@ -3,6 +3,7 @@ import {
   researchFilmInputBudget,
   researchFilmTokenCounter
 } from '../research-video/input-context'
+import { fetchSpeech } from '../settings/speech-model-owner'
 import type { LocalModelSnapshot } from '../../shared/local-models'
 import { diagnosticErrorFields } from '@aipoch/diagnostics/node'
 import { filmLog, filmFailureFields, FilmDiagnosticError } from '../research-video/diagnostics'
@@ -117,12 +118,14 @@ export async function composeResearchFilm({
   previewResources,
   uploadVersions,
   recordAuxiliaryUsage,
+  currentLocale,
   translate = englishNativeTranslator,
   applicationEvents,
   taskNotifications,
   modules
 }: {
   configRoot: string
+  currentLocale?: () => string
   translate?: NativeTranslator
   settingsService: SettingsService
   sessionRepository: ReturnType<typeof createDefaultSessionRepository>
@@ -166,7 +169,10 @@ export async function composeResearchFilm({
   const resources = researchFilmResources()
   const researchVideoEngineDirectory = resources.stageDirectory
   const scriptStandard = await readFile(join(resources.authoringDirectory, 'SCRIPT.md'), 'utf8')
-  const researchVideoGenerate = createResearchVideoGenerator({ temporaryRoot: tmpdir() })
+  const researchVideoGenerate = createResearchVideoGenerator({
+    temporaryRoot: tmpdir(),
+    remoteFetch: fetchSpeech
+  })
   const researchVideoInference = new RestrictedInferenceRunner({
     appVersion: runtimeMetadata().version,
     configRoot,
@@ -660,6 +666,8 @@ export async function composeResearchFilm({
     },
     dataRoot: resolveDataRoot,
     models: researchNarrationModels,
+    currentLocale,
+    speechModels: settingsService.speechModels,
     checkReadiness: async (signal) => {
       const readiness = await settingsService.getPreflight(signal)
       signal?.throwIfAborted()
