@@ -2912,17 +2912,17 @@ describe('ProviderAccountsModule', () => {
 
   it('probes an official vendor over its own route under a foreign framework and persists health only', async () => {
     await repository.setAgentFramework('claude-code')
-    // OpenCode Zen speaks only /v1/chat/completions; Claude Code cannot drive it. The vendor's own
-    // route is still probed, the pairing rides along as a flag, and the vendor's default model is
-    // the persisted target.
+    // Zen defaults to Astra on Responses. Probe that route even though Claude Code uses Messages.
     const probedUrls: string[] = []
     vi.stubGlobal(
       'fetch',
       vi.fn(async (input: string | URL | Request) => {
         probedUrls.push(String(input))
-        return new Response(JSON.stringify({ choices: [{ message: { role: 'assistant' } }] }), {
-          status: 200,
-          headers: { 'content-type': 'application/json' }
+        return Response.json({
+          status: 'completed',
+          output: [
+            { type: 'message', role: 'assistant', content: [{ type: 'output_text', text: 'OK' }] }
+          ]
         })
       })
     )
@@ -2937,12 +2937,12 @@ describe('ProviderAccountsModule', () => {
     const result = await module.validateProvider({ providerId })
 
     expect(result).toMatchObject({ ok: true, category: 'ok', frameworkIncompatible: true })
-    expect(probedUrls).toEqual(['https://opencode.ai/zen/v1/chat/completions'])
+    expect(probedUrls).toEqual(['https://opencode.ai/zen/v1/responses'])
     const stored = (await repository.getSettings()).providers[0]
     expect(stored.lastValidatedAt).toBeGreaterThan(0)
     expect(stored.lastValidatedTarget).toEqual({
-      model: 'kimi-k2.7-code',
-      endpoint: 'chat-completions'
+      model: 'gpt-6.3-astra',
+      endpoint: 'responses'
     })
     expect(stored.lastValidationFailure).toBeUndefined()
     vi.unstubAllGlobals()
