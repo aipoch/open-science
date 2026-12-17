@@ -1,7 +1,7 @@
 import { useEffect, useRef } from 'react'
 import { FocusScope } from '@radix-ui/react-focus-scope'
 import { X } from 'lucide-react'
-import { OverlayLayerProvider } from '@/components/ui/overlay-layer'
+import { OverlayLayerProvider, useBlockingOverlaySurface } from '@/components/ui/overlay-layer'
 import { useChildLayerDismissalGuard } from '@/components/ui/use-child-layer-dismissal-guard'
 import { useTranslation } from 'react-i18next'
 
@@ -33,6 +33,7 @@ const MobilePreviewSheet = ({
   const focusComposerAfterClose = useRef(false)
   const modalOpen = isMobile && open
   const { setContentRef, onInteractOutside } = useChildLayerDismissalGuard(surfaceRef)
+  useBlockingOverlaySurface(surfaceRef, modalOpen, { inlineModal: true })
 
   useEffect(() => {
     if (!modalOpen) return

@@ -1,8 +1,11 @@
 import { i18next } from '@/i18n'
-import { observedMutations } from '@/lib/global-observer-skip'
 
 import { highlightMermaidSource, LINE_CLASS } from './mermaid-source-highlight'
-import { getMermaidSource, MERMAID_RENDER_ID_ATTRIBUTE } from './mermaid-source-registry'
+import {
+  getMermaidSource,
+  MERMAID_RENDER_ID_ATTRIBUTE,
+  subscribeStreamdownMutations
+} from './mermaid-source-registry'
 
 const MERMAID_BLOCK_SELECTOR = '[data-streamdown="mermaid-block"]'
 
@@ -169,42 +172,17 @@ const installMermaidViewToggle = (): (() => void) => {
     }
   }
 
-  const blocksForMutations = (mutations: MutationRecord[]): Set<HTMLElement> => {
-    const blocks = new Set<HTMLElement>()
-    const addFromNode = (node: Node): void => {
-      if (!(node instanceof Element)) return
-      const block =
-        node instanceof HTMLElement && node.matches(MERMAID_BLOCK_SELECTOR)
-          ? node
-          : node.closest<HTMLElement>(MERMAID_BLOCK_SELECTOR)
-      if (block) blocks.add(block)
-      for (const descendant of node.querySelectorAll<HTMLElement>(MERMAID_BLOCK_SELECTOR)) {
-        blocks.add(descendant)
-      }
-    }
-
-    for (const mutation of mutations) {
-      mutation.addedNodes.forEach(addFromNode)
-      // Removals and SVG replacements affect their containing block. Do not scan siblings when
-      // unrelated content is appended to a transcript/Markdown root.
-      if (mutation.target instanceof Element) {
-        const block = mutation.target.closest<HTMLElement>(MERMAID_BLOCK_SELECTOR)
-        if (block) blocks.add(block)
-      }
-    }
-    return blocks
-  }
-
   decorate()
-  const observer = new MutationObserver((mutations) => {
-    const blocks = blocksForMutations(observedMutations(mutations))
-    if (blocks.size > 0) decorate(blocks)
+  const unsubscribe = subscribeStreamdownMutations({
+    wantsMermaidTouches: true,
+    onBatch: ({ touchedMermaidBlocks }) => {
+      if (touchedMermaidBlocks.size > 0) decorate(touchedMermaidBlocks)
+    }
   })
-  observer.observe(document.body, { childList: true, subtree: true })
   i18next.on('languageChanged', onLanguageChanged)
 
   return () => {
-    observer.disconnect()
+    unsubscribe()
     i18next.off('languageChanged', onLanguageChanged)
     for (const block of document.querySelectorAll<HTMLElement>(
       `${MERMAID_BLOCK_SELECTOR}[${VIEW_ATTRIBUTE}="source"]`
