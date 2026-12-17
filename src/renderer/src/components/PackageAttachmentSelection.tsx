@@ -535,6 +535,7 @@ function CopyIntroductionPrompt({
         aria-disabled={isWriting || undefined}
         aria-busy={isWriting || undefined}
         aria-keyshortcuts="Control+C Meta+C"
+        onMouseDown={(event) => event.preventDefault()}
         onKeyDown={(event) => {
           if (
             (event.metaKey || event.ctrlKey) &&
@@ -574,6 +575,19 @@ function IntroductionHelp({
   blockedReason
 }: IntroductionHelpProps): React.JSX.Element {
   const { t } = useTranslation()
+  const [open, setOpen] = useState(false)
+  // Radix restores focus after closing, so retain how the panel was opened until the next open.
+  const [pinned, setPinned] = useState(false)
+  const trigger = useRef<HTMLButtonElement>(null)
+  const panel = useRef<HTMLDivElement>(null)
+  const timer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined)
+  const cancelTimer = (): void => clearTimeout(timer.current)
+  useEffect(() => () => clearTimeout(timer.current), [])
+  const leave = (): void => {
+    cancelTimer()
+    // Allow travel across the gap between the trigger and the portaled panel.
+    if (open && !pinned) timer.current = setTimeout(() => setOpen(false), 180)
+  }
   const writing = useRef(false)
   const [isWriting, setWriting] = useState(false)
   const write = async (text: string): Promise<'copied' | 'failed' | undefined> => {
@@ -620,17 +634,45 @@ function IntroductionHelp({
   )
   const label = t('Help for {{field}}', { field: filename })
   return (
-    <Popover>
+    <Popover
+      open={open}
+      onOpenChange={(next) => {
+        cancelTimer()
+        if (next) setPinned(true)
+        setOpen(next)
+      }}
+    >
       <TooltipProvider>
         <Tooltip>
           <TooltipTrigger
             asChild
+            onPointerMove={(event) => event.preventDefault()}
             onFocus={(event) => {
-              if (!event.currentTarget.matches(':focus-visible')) event.preventDefault()
+              if (open || !event.currentTarget.matches(':focus-visible')) event.preventDefault()
             }}
           >
-            <PopoverTrigger asChild>
+            <PopoverTrigger
+              asChild
+              onPointerEnter={(event) => {
+                if (event.pointerType === 'touch') return
+                cancelTimer()
+                if (!open)
+                  timer.current = setTimeout(() => {
+                    setPinned(false)
+                    setOpen(true)
+                  }, 200)
+              }}
+              onPointerLeave={leave}
+              onClick={(event) => {
+                if (!open || pinned) return
+                event.preventDefault()
+                cancelTimer()
+                setPinned(true)
+                panel.current?.querySelector('button')?.focus()
+              }}
+            >
               <Button
+                ref={trigger}
                 type="button"
                 variant="ghost"
                 size="icon-xs"
@@ -641,13 +683,28 @@ function IntroductionHelp({
               </Button>
             </PopoverTrigger>
           </TooltipTrigger>
-          <TooltipContent>{label}</TooltipContent>
+          {!open && <TooltipContent>{label}</TooltipContent>}
         </Tooltip>
       </TooltipProvider>
       <PopoverPanel
+        ref={panel}
         aria-label={label}
         align="center"
-        className="w-96"
+        className="hover-bubble w-96"
+        data-skip-entry-animation={pinned}
+        onPointerEnter={cancelTimer}
+        onPointerLeave={leave}
+        onInteractOutside={(event) => {
+          // Pinning via the trigger is an inside action. Keep Escape focus restoration enabled.
+          if (event.target instanceof Node && trigger.current?.contains(event.target))
+            event.preventDefault()
+        }}
+        onOpenAutoFocus={(event) => {
+          if (!pinned) event.preventDefault()
+        }}
+        onCloseAutoFocus={(event) => {
+          if (!pinned) event.preventDefault()
+        }}
         bodyClassName="space-y-2 leading-5"
       >
         <div className="border-b border-border pb-1.5">

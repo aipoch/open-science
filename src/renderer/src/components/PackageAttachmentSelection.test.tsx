@@ -458,6 +458,61 @@ async function openIntroductionHelp(button: HTMLElement): Promise<HTMLElement> {
   return within(panel).getByRole('button', { name: 'Copy prompt' })
 }
 
+it('opens introduction help on sustained hover, bridges the gap and preserves editor focus', async () => {
+  const { ui } = await render(savedIndex())
+  const help = ui.getByRole('button', { name: 'Help for introduction.md' })
+  const editor = ui.getByRole('textbox', { name: 'introduction.md' })
+  await act(async () => editor.focus())
+  vi.useFakeTimers()
+  const advance = async (ms: number): Promise<void> => {
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(ms)
+    })
+  }
+  try {
+    fireEvent.pointerOver(help, { pointerType: 'touch' })
+    await advance(300)
+    expect(help.getAttribute('aria-expanded')).toBe('false')
+    fireEvent.pointerOut(help)
+    fireEvent.pointerOver(help, { pointerType: 'mouse' })
+    fireEvent.pointerOut(help)
+    await advance(300)
+    expect(help.getAttribute('aria-expanded')).toBe('false')
+    fireEvent.pointerOver(help, { pointerType: 'mouse' })
+    await advance(300)
+    const panel = within(document.body).getByRole('dialog', { name: 'Help for introduction.md' })
+    expect(document.activeElement).toBe(editor)
+    fireEvent.pointerOut(help)
+    await advance(80)
+    fireEvent.pointerOver(panel)
+    await advance(300)
+    expect(help.getAttribute('aria-expanded')).toBe('true')
+    fireEvent.pointerOut(panel)
+    await advance(300)
+    expect(help.getAttribute('aria-expanded')).toBe('false')
+    await advance(1)
+    expect(document.activeElement).toBe(editor)
+
+    fireEvent.pointerOver(help, { pointerType: 'mouse' })
+    await advance(300)
+    await advance(1)
+    await act(async () => {
+      fireEvent.pointerDown(help, { pointerType: 'mouse' })
+      help.focus()
+      help.click()
+    })
+    fireEvent.pointerOut(help)
+    await advance(300)
+    const copy = within(document.body).getByRole('button', { name: 'Copy prompt' })
+    expect(document.activeElement).toBe(copy)
+    await act(async () => fireEvent.keyDown(copy, { key: 'Escape' }))
+    await advance(1)
+    expect(document.activeElement).toBe(help)
+  } finally {
+    vi.useRealTimers()
+  }
+})
+
 function mockPromptClipboard(): Mock<(value: string) => Promise<void>> {
   const writeText = vi.fn<(value: string) => Promise<void>>().mockResolvedValue(undefined)
   vi.stubGlobal('navigator', { clipboard: { writeText } })
