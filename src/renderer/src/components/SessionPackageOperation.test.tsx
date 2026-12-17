@@ -3019,7 +3019,15 @@ it.each([
   }
 )
 
-it.each(['inline', 'other selected', 'visible', 'collapsed', 'covered', 'moved'] as const)(
+it.each([
+  'inline',
+  'other selected',
+  'visible',
+  'collapsed',
+  'covered',
+  'moved',
+  'closed'
+] as const)(
   'reveals the imported session in place from a background import receipt (%s)',
   async (state) => {
     const list = prepareImport()
@@ -3055,6 +3063,11 @@ it.each(['inline', 'other selected', 'visible', 'collapsed', 'covered', 'moved']
       usePreviewWorkbenchStore.setState({ panelState: 'open' })
       useSessionStore.setState({ selectedSessionId: 'other' })
     }
+    if (state === 'closed') {
+      usePreviewWorkbenchStore.getState().removeItem(packageGuideId('target', 'imported'))
+      useWorkspaceTabs.getState().update('target', (layout) => removeWorkspaceTab(layout, guideKey))
+      expect(tabs().preview.tabs).toEqual([])
+    }
     if (state === 'moved') openWorkspaceTab('target', guideKey, pane)
     if (state === 'collapsed') usePreviewWorkbenchStore.setState({ panelState: 'collapsed' })
     if (state === 'covered' || state === 'moved')
@@ -3072,7 +3085,7 @@ it.each(['inline', 'other selected', 'visible', 'collapsed', 'covered', 'moved']
     expect(list).toHaveBeenCalledTimes(calls)
     if (state === 'inline') return
     expect(tabs()[pane].active).toBe(guideKey)
-    expect(tabs()[pane].tabs).toEqual(before[pane].tabs)
+    expect(tabs()[pane].tabs).toEqual(state === 'closed' ? [guideKey] : before[pane].tabs)
     if (pane === 'preview') expect(usePreviewWorkbenchStore.getState().panelState).toBe('open')
     if (state === 'visible') expect(tabs()).toBe(before)
   }

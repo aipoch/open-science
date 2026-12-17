@@ -1,4 +1,7 @@
-import { invalidateImportedAttachments } from '@/lib/package-attachments/use-package-attachments'
+import {
+  hasImportedAttachments,
+  invalidateImportedAttachments
+} from '@/lib/package-attachments/use-package-attachments'
 import { usePreviewWorkbenchStore } from '@/stores/preview-workbench-store'
 import {
   openPackageAttachment,
@@ -1130,8 +1133,12 @@ export const SessionPackageOperation = ({
           layout?.conversation.active === sessionTab(imported.sessionId) &&
           !layout.conversationCollapsed
         ) {
-          dismiss()
-          return
+          const hasAttachments = hasImportedAttachments(imported.projectId, imported.sessionId)
+          if (hasAttachments !== undefined) {
+            if (hasAttachments) openPackageGuide(imported.projectId, imported.sessionId)
+            dismiss()
+            return
+          }
         }
       }
       if (openPackageSession(operation)) dismiss()
