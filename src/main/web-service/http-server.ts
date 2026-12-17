@@ -102,6 +102,7 @@ import { InternalWebEventStream, serializeWebEventPayload } from './internal-web
 import { DICTATION_BUSY, DICTATION_TIMEOUT, isDictationChannel } from '../../shared/local-models'
 import { PublicTaskEventStream } from './public-task-event-stream'
 import { TaskApiError, type HeadlessTaskApi } from './task-api'
+import { isAppOwnedNotebookFolderApproval } from '../../shared/acp-permission-contract'
 
 const MAX_RPC_BODY_BYTES = 64 * 1024 * 1024
 const BUILTIN_BROWSER_LOGIN_TTL_MS = 60_000
@@ -3675,10 +3676,12 @@ const startWebHttpServer = async (options: WebServerOptions): Promise<RunningWeb
       }
       const permissions = !livenessSockets.has(socket)
       const localCredentials = !externalAuthorization && url.searchParams.get('credentials') === '1'
+      const localPermissions = permissions && !externalAuthorization
       if (permissions || localCredentials)
         releaseApprovalPresence = options.permissionApprovalPresence?.acquire(
           permissions,
-          localCredentials
+          localCredentials,
+          localPermissions
         )
     }
     if (socket.readyState === WebSocket.OPEN) sockets.add(socket)
@@ -3695,6 +3698,27 @@ const startWebHttpServer = async (options: WebServerOptions): Promise<RunningWeb
       : undefined
     let remoteProjection =
       projection && remoteEventChannels.has(projection.channel) ? projection : undefined
+    if (
+      remoteProjection &&
+      event.channel === 'acp:permission-request' &&
+      isAppOwnedNotebookFolderApproval(event.payload)
+    ) {
+      remoteProjection = undefined
+    } else if (
+      remoteProjection &&
+      event.channel === 'acp:state' &&
+      event.payload.pendingPermissions.some(isAppOwnedNotebookFolderApproval)
+    ) {
+      remoteProjection = {
+        ...remoteProjection,
+        payload: {
+          ...event.payload,
+          pendingPermissions: event.payload.pendingPermissions.filter(
+            (item) => !isAppOwnedNotebookFolderApproval(item)
+          )
+        }
+      }
+    }
     if (
       remoteProjection &&
       event.channel === 'sessions:package-operation-changed' &&

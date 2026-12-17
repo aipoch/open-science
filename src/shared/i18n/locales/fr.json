@@ -263,6 +263,13 @@
     "Wait for the application handoff to finish before transferring research.": "Attendez la fin du transfert de l’application avant de transférer des travaux de recherche."
   },
   "renderer": {
+    "Folder access required": "Accès au dossier requis",
+    "Grant and retry": "Autoriser et réessayer",
+    "Grant read/write access and retry this command once in a restarted Shell. Earlier side effects may be repeated. Access applies across Sessions until revoked in Files.": "Autoriser la lecture et l’écriture et réexécuter cette commande une fois dans un terminal redémarré. Les effets secondaires précédents peuvent se répéter. L’accès s’applique à toutes les sessions jusqu’à sa révocation dans Fichiers.",
+    "This folder does not exist and will be created.": "Ce dossier n’existe pas et sera créé.",
+    "Create and grant folder": "Créer le dossier et autoriser l’accès",
+    "Create this folder and grant read/write access? The folder and its files remain on this computer after access is revoked.": "Créer ce dossier et autoriser la lecture et l’écriture ? Le dossier et ses fichiers resteront sur cet ordinateur après la révocation de l’accès.",
+    "Select Read & write to allow changes or create a missing folder.": "Sélectionnez «\u00a0Lire et écrire\u00a0» pour autoriser les modifications ou créer un dossier manquant.",
     "This permanently deletes the attachment from this Session.": "La pièce jointe sera définitivement supprimée de cette session.",
     "Session package guide": "Guide du paquet de session",
     "Session package guide · {{title}}": "Guide du paquet de session · {{title}}",

@@ -2,8 +2,8 @@ import { desktopShellInteraction } from '../desktop-interaction'
 import { runtimeMetadata } from '../runtime-metadata'
 import { hostname, userInfo } from 'node:os'
 import { randomUUID } from 'node:crypto'
-import { readdir, realpath, stat } from 'node:fs/promises'
-import { basename, join, posix } from 'node:path'
+import { lstat, mkdir, readdir, realpath, stat } from 'node:fs/promises'
+import { basename, dirname, join, posix, resolve } from 'node:path'
 import { pathToFileURL } from 'node:url'
 
 import type { ArtifactPreviewResult, ReadArtifactPreviewRequest } from '../../shared/artifacts'
@@ -21,6 +21,7 @@ import type {
 } from '../../shared/local-fs'
 import {
   FOLDER_ACCESS_CHANGED,
+  isSameOrInsideLocalDirectory,
   LOCAL_DIR_ENTRY_CAP,
   localDirectoryContains,
   sameLocalDirectory,
@@ -44,11 +45,22 @@ export type GrantedLocalRootsStore = {
   remove: (id: string) => Promise<void>
 }
 
+export type PreflightGrantedLocalRootOptions = {
+  signal?: AbortSignal
+  scope?: 'target' | 'tree'
+}
+
 export type PreflightGrantedLocalRoot = (
   path: string,
   access: GrantedLocalRootAccess,
-  requestedPath?: string
+  requestedPath?: string,
+  options?: PreflightGrantedLocalRootOptions
 ) => Promise<void>
+
+export type ProtectedAppRoots = {
+  configRoot?: string
+  dataRoot?: string
+}
 
 // Builds a user-facing machine name from the OS hostname (stripping a trailing ".local" that macOS
 // appends) with a possessive owner prefix when the login name is available — e.g. "roxi's MacBook".
@@ -95,6 +107,76 @@ const checkFolderGrant = (
   }
 }
 
+// Use the same canonical target for review and persistence. A missing drive or
+// unavailable share may return ENOENT even for its root, which has no parent.
+export async function resolveGrantDirectory(
+  path: string,
+  signal?: AbortSignal
+): Promise<{
+  path: string
+  createDirectory: boolean
+  existingAncestor: string
+  missingSegments: string[]
+}> {
+  assertValidLocalPath(path)
+  signal?.throwIfAborted()
+  if (path.split(/[\\/]/).includes('..')) {
+    try {
+      const canonical = await realpath(path)
+      signal?.throwIfAborted()
+      if (!(await lstat(canonical)).isDirectory()) {
+        throw new Error('Grant path is not a directory.')
+      }
+      return {
+        path: canonical,
+        createDirectory: false,
+        existingAncestor: canonical,
+        missingSegments: []
+      }
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === 'ENOENT') {
+        throw new Error('Folder path cannot contain parent traversal segments.')
+      }
+      throw error
+    }
+  }
+  const missing: string[] = []
+  let ancestor = resolve(path)
+  while (true) {
+    signal?.throwIfAborted()
+    try {
+      const canonical = await realpath(ancestor)
+      signal?.throwIfAborted()
+      if (!(await lstat(canonical)).isDirectory()) {
+        throw new Error(
+          missing.length > 0
+            ? 'Folder path parent is not a directory.'
+            : 'Grant path is not a directory.'
+        )
+      }
+      return {
+        path: join(canonical, ...missing),
+        createDirectory: missing.length > 0,
+        existingAncestor: canonical,
+        missingSegments: missing
+      }
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error
+      try {
+        if ((await lstat(ancestor)).isSymbolicLink()) {
+          throw new Error('Folder path cannot follow a broken symbolic link.')
+        }
+      } catch (lstatError) {
+        if ((lstatError as NodeJS.ErrnoException).code !== 'ENOENT') throw lstatError
+      }
+      const parent = dirname(ancestor)
+      if (parent === ancestor) throw error
+      missing.unshift(basename(ancestor))
+      ancestor = parent
+    }
+  }
+}
+
 // Service for browsing and previewing arbitrary local files. Unlike the artifact/upload readers,
 // this deliberately does NOT confine paths to a storage root: the feature's contract is
 // "Home start, full-disk navigable". Path validation rejects only malformed input; sensitive-file
@@ -110,7 +192,8 @@ export class LocalFsService {
     private readonly restrictFolderWrites: (path: string) => Promise<void> = async () => undefined,
     private readonly preflightGrantedRoot: PreflightGrantedLocalRoot = async () => undefined,
     private readonly writeRestriction?: (path: string) => GrantedLocalRoot['writeRestriction'],
-    private readonly describeAccess?: (roots: GrantedLocalRoot[]) => Promise<GrantedLocalRoot[]>
+    private readonly describeAccess?: (roots: GrantedLocalRoot[]) => Promise<GrantedLocalRoot[]>,
+    private readonly getProtectedAppRoots: () => ProtectedAppRoots = () => ({})
   ) {}
 
   // Keep the existence check and write atomic with respect to other service mutations.
@@ -209,52 +292,189 @@ export class LocalFsService {
     })
   }
 
+  private async assertProtectedAppRootsAllowed(
+    candidate: string,
+    access: GrantedLocalRootAccess,
+    recovery?: boolean
+  ): Promise<void> {
+    const { configRoot, dataRoot } = this.getProtectedAppRoots()
+    const canonicalize = async (raw: string): Promise<string> => {
+      try {
+        return await realpath(raw)
+      } catch {
+        return resolve(raw)
+      }
+    }
+    if (configRoot) {
+      const canonicalConfig = await canonicalize(configRoot)
+      if (isSameOrInsideLocalDirectory(candidate, canonicalConfig, process.platform)) {
+        throw new Error('Application configuration folders cannot be granted.')
+      }
+      if (
+        access === 'rw' &&
+        isSameOrInsideLocalDirectory(canonicalConfig, candidate, process.platform)
+      ) {
+        throw new Error(
+          'A folder containing application configuration cannot be granted read/write access.'
+        )
+      }
+    }
+    if (dataRoot) {
+      const canonicalData = await canonicalize(dataRoot)
+      if (
+        isSameOrInsideLocalDirectory(candidate, canonicalData, process.platform) &&
+        isSameOrInsideLocalDirectory(canonicalData, candidate, process.platform)
+      ) {
+        throw new Error('Application data folders cannot be granted.')
+      }
+      if (
+        (access === 'rw' || recovery) &&
+        (isSameOrInsideLocalDirectory(candidate, canonicalData, process.platform) ||
+          isSameOrInsideLocalDirectory(canonicalData, candidate, process.platform))
+      ) {
+        throw new Error('Application data folders cannot be granted read/write access.')
+      }
+    }
+  }
+
   // Grants a folder (or updates its access when already granted) and returns the updated list.
   // The candidate is canonicalized with realpath before validation and storage, so the recorded
   // path is the same form the linked-folder resolver later confines against.
-  async grantRoot(request: GrantLocalRootRequest): Promise<GrantedLocalRoot[]> {
+  async grantRoot(
+    request: GrantLocalRootRequest,
+    recovery?: { additiveOnly: true; expectedPath: string; signal: AbortSignal }
+  ): Promise<GrantedLocalRoot[]> {
     const store = this.requireGrantedRootsStore()
+    recovery?.signal.throwIfAborted()
+    if (recovery && request.access !== 'rw')
+      throw new Error('Recovery may only add read/write access.')
     assertValidAccess(request.access)
     assertValidLocalPath(request.path)
-    const resolvedPath = await realpath(request.path)
+    if (request.createDirectory !== undefined && typeof request.createDirectory !== 'boolean')
+      throw new Error('createDirectory must be a boolean.')
+    if (request.createDirectory && request.access !== 'rw') {
+      throw new Error('Creating a folder requires read/write access.')
+    }
+
+    const runPreflight = (
+      targetPath: string,
+      access: GrantedLocalRootAccess,
+      requestedPath: string,
+      scope?: 'target' | 'tree'
+    ): Promise<void> => {
+      const options: PreflightGrantedLocalRootOptions = {
+        ...(recovery?.signal ? { signal: recovery.signal } : {}),
+        ...(scope ? { scope } : {})
+      }
+      return recovery?.signal || scope
+        ? this.preflightGrantedRoot(targetPath, access, requestedPath, options)
+        : this.preflightGrantedRoot(targetPath, access, requestedPath)
+    }
+
+    const target = request.createDirectory
+      ? await resolveGrantDirectory(request.path, recovery?.signal)
+      : (() => undefined)()
+
+    const resolvedCandidate = target ? target.path : await realpath(request.path)
+    if (recovery && resolvedCandidate !== recovery.expectedPath)
+      throw new Error('Folder path changed. Review a new authorization request.')
+
     // Home must be canonicalized too: runtimeMetadata().homePath may sit behind a symlink (/var on
     // macOS, /home mounts on some Linux setups), and comparing the realpath'd candidate against
     // the verbatim string would fail the is-home check.
     const resolvedHome = await realpath(this.getRoots().home)
-    const verdict = validateGrantCandidate(resolvedPath, resolvedHome, process.platform)
+    const verdict = validateGrantCandidate(resolvedCandidate, resolvedHome, process.platform)
     if (!verdict.ok) {
+      if (request.createDirectory)
+        throw new Error('A home folder or filesystem root cannot be created and granted.')
       if (verdict.reason === 'is-home')
         throw new Error('The home folder is already browsable; it cannot be granted.')
       if (verdict.reason === 'is-root')
         throw new Error('A filesystem root cannot be granted as a folder.')
       throw new Error('Local path must be absolute.')
     }
-    if (!(await stat(resolvedPath)).isDirectory()) throw new Error('Grant path is not a directory.')
+    await this.assertProtectedAppRootsAllowed(resolvedCandidate, request.access, Boolean(recovery))
+
     const findExisting = async (): Promise<GrantedLocalRoot | undefined> => {
       const roots = await store.list()
       const existing = roots.find((root) =>
-        sameLocalDirectory(root.path, resolvedPath, process.platform)
+        sameLocalDirectory(root.path, resolvedCandidate, process.platform)
       )
       checkFolderGrant(existing, request.expected, request.access)
       return existing
     }
-    if ((await findExisting())?.access === request.access) return this.listGrantedRoots()
-    // Native preflight can also be slow. Revalidate the grant under the lock after it returns.
-    await this.preflightGrantedRoot(resolvedPath, request.access, request.path)
+
+    if (target?.createDirectory) {
+      await findExisting()
+      // Preflight only the existing ancestor target before creating directories so Windows ACL
+      // inspection never walks an entire parent tree (e.g., home), then validate target.path below.
+      await runPreflight(target.existingAncestor, request.access, target.existingAncestor, 'target')
+      recovery?.signal.throwIfAborted()
+      // Preflight may wait on OS policy. Recheck the ancestor before acquiring the mutation lock
+      // in case the path was redirected while approval was pending.
+      if ((await resolveGrantDirectory(request.path, recovery?.signal)).path !== target.path)
+        throw new Error('Folder path changed. Review a new authorization request.')
+    } else {
+      const candidateStat = await lstat(resolvedCandidate)
+      if (candidateStat.isSymbolicLink() || !candidateStat.isDirectory())
+        throw new Error('Grant path is not a directory.')
+      if ((await findExisting())?.access === request.access) return this.listGrantedRoots()
+      await runPreflight(resolvedCandidate, request.access, request.path)
+    }
+
     return this.changeGrantedRoots(async () => {
+      recovery?.signal.throwIfAborted()
+      if (target?.createDirectory) {
+        const rechecked = await resolveGrantDirectory(request.path, recovery?.signal)
+        if (rechecked.path !== target.path)
+          throw new Error('Folder path changed. Review a new authorization request.')
+        await findExisting()
+        recovery?.signal.throwIfAborted()
+        let current = rechecked.existingAncestor
+        for (const segment of rechecked.missingSegments) {
+          recovery?.signal.throwIfAborted()
+          current = join(current, segment)
+          try {
+            await mkdir(current, { mode: 0o700 })
+          } catch (error) {
+            if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error
+          }
+          const segmentStat = await lstat(current)
+          if (segmentStat.isSymbolicLink() || !segmentStat.isDirectory()) {
+            throw new Error('Folder path changed during creation. Review the path and retry.')
+          }
+        }
+        if ((await realpath(request.path)) !== target.path) {
+          throw new Error('Folder path changed during creation. Review the path and retry.')
+        }
+        const createdStat = await lstat(target.path)
+        if (createdStat.isSymbolicLink() || !createdStat.isDirectory()) {
+          throw new Error('Grant path is not a directory.')
+        }
+        await runPreflight(target.path, request.access, request.path)
+      } else {
+        const latestPath = await realpath(request.path)
+        if (latestPath !== resolvedCandidate)
+          throw new Error('Folder path changed. Review a new authorization request.')
+        const latestStat = await lstat(latestPath)
+        if (latestStat.isSymbolicLink() || !latestStat.isDirectory())
+          throw new Error('Grant path is not a directory.')
+        recovery?.signal.throwIfAborted()
+      }
       const existing = await findExisting()
       if (existing?.access === request.access) return this.grantSnapshot()
       if (existing) {
         await store.setAccess(existing.id, request.access)
       } else {
+        // User-created folders and their contents belong to the user, including after revocation.
         await store.upsertByPath({
           id: randomUUID(),
-          path: resolvedPath,
-          name: basename(resolvedPath),
+          path: resolvedCandidate,
+          name: basename(resolvedCandidate),
           access: request.access
         })
       }
-      if (request.access === 'ro') this.startRestriction(resolvedPath)
+      if (request.access === 'ro') this.startRestriction(resolvedCandidate)
       return this.grantSnapshot()
     })
   }

@@ -8,6 +8,8 @@ import type {
   NotebookSessionReference,
   NotebookSessionState
 } from '../../../../shared/notebook'
+import { WEB_CALLER_LOCATION_ATTRIBUTE } from '../../../../shared/web-caller-location'
+import { WEB_EVENT_SURFACE_ATTRIBUTE } from '../../../../shared/web-event-connection'
 import { useNotebookRunsById } from './use-notebook-runs-by-id'
 
 const reference: NotebookSessionReference = {
@@ -68,6 +70,16 @@ describe('useNotebookRunsById', () => {
         })
       }
     } as unknown as Window['api']
+  })
+
+  it('loads fresh local results even when all tool details are collapsed', async () => {
+    window.api = { ...window.api, localFs: {} as Window['api']['localFs'] }
+    const { result, unmount } = renderHook(() => useNotebookRunsById(reference, [], false))
+    await act(async () => changedListener?.({ ...reference, codeAppendOnly: true }))
+    expect(window.api.notebook.state).not.toHaveBeenCalled()
+    await act(async () => changedListener?.(reference))
+    await waitFor(() => expect(result.current.runsById.has('run-1')).toBe(true))
+    unmount()
   })
 
   it('keeps full run data in local renderer state and refreshes only for the same notebook', async () => {
@@ -415,5 +427,59 @@ it('treats cached queued/running historical runs as hydrating until rehydration 
     )
   } finally {
     unmount()
+  }
+})
+
+it('preserves an in-flight state load when loadRecentRuns becomes false and skips live events on remote web', async () => {
+  const resolveState = Promise.withResolvers<NotebookSessionState>()
+  const state = vi.fn(() => resolveState.promise)
+  const onChanged = vi.fn(() => () => undefined)
+  window.api = {
+    localFs: {} as Window['api']['localFs'],
+    notebook: { state, onChanged }
+  } as unknown as Window['api']
+
+  const { result, rerender, unmount } = renderHook(
+    ({ loadRecentRuns }: { loadRecentRuns: boolean }) =>
+      useNotebookRunsById(reference, [], loadRecentRuns),
+    { initialProps: { loadRecentRuns: true } }
+  )
+  try {
+    expect(state).toHaveBeenCalledOnce()
+    rerender({ loadRecentRuns: false })
+    await act(async () => {
+      resolveState.resolve(makeState([makeRun('run-in-flight', 'DATA')]))
+      await Promise.resolve()
+    })
+    await waitFor(() => expect(result.current.runsById.get('run-in-flight')).toBeDefined())
+  } finally {
+    unmount()
+  }
+
+  state.mockClear()
+  let remoteListener: ((event: NotebookChangedEvent) => void) | undefined
+  window.api = {
+    localFs: {} as Window['api']['localFs'],
+    notebook: {
+      state,
+      onChanged: (listener: (event: NotebookChangedEvent) => void) => {
+        remoteListener = listener
+        return () => undefined
+      }
+    }
+  } as unknown as Window['api']
+  document.documentElement.setAttribute(WEB_EVENT_SURFACE_ATTRIBUTE, 'true')
+  document.documentElement.setAttribute(WEB_CALLER_LOCATION_ATTRIBUTE, 'remote')
+  const remoteHook = renderHook(() => useNotebookRunsById(reference, [], false))
+  try {
+    await act(async () => {
+      remoteListener?.(reference)
+      await Promise.resolve()
+    })
+    expect(state).not.toHaveBeenCalled()
+  } finally {
+    remoteHook.unmount()
+    document.documentElement.removeAttribute(WEB_EVENT_SURFACE_ATTRIBUTE)
+    document.documentElement.removeAttribute(WEB_CALLER_LOCATION_ATTRIBUTE)
   }
 })

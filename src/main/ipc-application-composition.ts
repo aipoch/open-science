@@ -637,6 +637,8 @@ export const createApplicationModules = async (
   })
   const notebookBridge = await composeNotebookBridge({
     restrictedInferencePool,
+    canRequestFolderApproval: () =>
+      !headless || permissionApprovalPresence.hasLocalPermissionClient(),
     ...settingsBootstrap,
     managedFileVersionService: uploadStorage.managedFileVersionService,
     runtimeRef,

@@ -264,6 +264,13 @@
     "Wait for the application handoff to finish before transferring research.": "Дождитесь завершения передачи приложения перед переносом данных исследования."
   },
   "renderer": {
+    "Folder access required": "Требуется доступ к папке",
+    "Grant and retry": "Разрешить и повторить",
+    "Grant read/write access and retry this command once in a restarted Shell. Earlier side effects may be repeated. Access applies across Sessions until revoked in Files.": "Разрешить чтение и запись и повторить эту команду один раз в перезапущенной командной строке. Предыдущие побочные эффекты могут повториться. Доступ действует во всех сессиях до его отзыва в разделе «Файлы».",
+    "This folder does not exist and will be created.": "Эта папка не существует и будет создана.",
+    "Create and grant folder": "Создать папку и разрешить доступ",
+    "Create this folder and grant read/write access? The folder and its files remain on this computer after access is revoked.": "Создать эту папку и разрешить чтение и запись? Папка и её файлы останутся на этом компьютере после отзыва доступа.",
+    "Select Read & write to allow changes or create a missing folder.": "Выберите «Чтение и запись», чтобы разрешить изменения или создать отсутствующую папку.",
     "This permanently deletes the attachment from this Session.": "Вложение будет безвозвратно удалено из этого сеанса.",
     "Session package guide": "Путеводитель по пакету сессии",
     "Session package guide · {{title}}": "Путеводитель по пакету сессии · {{title}}",

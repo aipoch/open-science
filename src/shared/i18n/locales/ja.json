@@ -261,6 +261,13 @@
     "Wait for the application handoff to finish before transferring research.": "研究データを転送する前に、アプリケーションの引き継ぎが完了するまでお待ちください。"
   },
   "renderer": {
+    "Folder access required": "フォルダーへのアクセスが必要です",
+    "Grant and retry": "許可して再試行",
+    "Grant read/write access and retry this command once in a restarted Shell. Earlier side effects may be repeated. Access applies across Sessions until revoked in Files.": "読み取りと書き込みを許可し、再起動したシェルでこのコマンドを一度だけ再実行します。前回の副作用が繰り返される場合があります。アクセスは「ファイル」で取り消すまで、すべてのセッションに適用されます。",
+    "This folder does not exist and will be created.": "このフォルダーは存在しないため、作成されます。",
+    "Create and grant folder": "フォルダーを作成してアクセスを許可",
+    "Create this folder and grant read/write access? The folder and its files remain on this computer after access is revoked.": "このフォルダーを作成し、読み取りと書き込みを許可しますか？アクセスを取り消した後も、フォルダーとファイルはこのコンピューターに残ります。",
+    "Select Read & write to allow changes or create a missing folder.": "変更を許可するか存在しないフォルダーを作成するには、「読み取りと書き込み」を選択してください。",
     "This permanently deletes the attachment from this Session.": "このセッションから添付ファイルを完全に削除します。",
     "Session package guide": "セッションパッケージガイド",
     "Session package guide · {{title}}": "セッションパッケージガイド · {{title}}",

@@ -1,6 +1,7 @@
 import type { AcpRuntimeEvent } from '../../shared/acp'
 import {
   isAppOwnedNotebookCodeReview,
+  isAppOwnedNotebookFolderApproval,
   isAppOwnedNotebookRuntimeReview
 } from '../../shared/acp-permission-contract'
 import { WEB_RPC_PROTOCOL_VERSION, isWebRpcEventChannel } from '../../shared/web-rpc-contract'
@@ -61,6 +62,17 @@ const isNotebookRuntimeReviewCard = (value: unknown): boolean =>
     'notebookRuntimeReview' in value &&
     value.notebookRuntimeReview === true)
 
+const isNotebookFolderApprovalCard = (value: unknown): boolean =>
+  isAppOwnedNotebookFolderApproval(value) ||
+  (value !== null &&
+    typeof value === 'object' &&
+    'appOwned' in value &&
+    value.appOwned === true &&
+    'rawInput' in value &&
+    value.rawInput !== null &&
+    typeof value.rawInput === 'object' &&
+    'notebookFolderApproval' in value.rawInput)
+
 const projectPublicTaskEvents = (
   event: ApplicationEvent,
   resolveActiveRun: ResolveActiveTaskRun = () => undefined
@@ -70,8 +82,11 @@ const projectPublicTaskEvents = (
       if (
         isAppOwnedNotebookCodeReview(item) ||
         isAppOwnedNotebookRuntimeReview(item) ||
+        isAppOwnedNotebookFolderApproval(item) ||
         (item.kind === 'permission' &&
-          (isNotebookCodeReviewCard(item.raw) || isNotebookRuntimeReviewCard(item.raw)))
+          (isNotebookCodeReviewCard(item.raw) ||
+            isNotebookRuntimeReviewCard(item.raw) ||
+            isNotebookFolderApprovalCard(item.raw)))
       ) {
         return []
       }
@@ -83,6 +98,7 @@ const projectPublicTaskEvents = (
   }
   if (event.channel === 'acp:permission-request') {
     const { sessionId } = event.payload
+    if (isNotebookFolderApprovalCard(event.payload)) return []
     if (isAppOwnedNotebookRuntimeReview(event.payload)) {
       const { projectId, promptMessageId } = event.payload.rawInput.notebookRuntimeSelection
       if (typeof promptMessageId !== 'string' || !promptMessageId) return []

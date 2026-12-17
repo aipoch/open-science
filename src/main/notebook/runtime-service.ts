@@ -185,7 +185,11 @@ import {
 } from './package-operations'
 import { sandboxedPackageSpawn } from './package-process-sandbox'
 import { parsePowerShellSearchCommands } from './powershell-search-parser'
-import type { NotebookProcessSandbox } from './process-sandbox'
+import type {
+  NotebookProcessSandbox,
+  NotebookFolderAccessDecision,
+  NotebookFolderAccessRequest
+} from './process-sandbox'
 import {
   NotebookRunRepository,
   getNotebookFileEvidenceLocation,
@@ -807,6 +811,15 @@ class NotebookRuntimeService {
       return withNotebookExecutionAdmission(request, admission)
     })
   }
+  private folderAccessApproval:
+    ((request: NotebookFolderAccessRequest) => Promise<NotebookFolderAccessDecision>) | undefined
+
+  setFolderAccessApproval(
+    approve: (request: NotebookFolderAccessRequest) => Promise<NotebookFolderAccessDecision>
+  ): void {
+    this.folderAccessApproval = approve
+  }
+
   private executionApproval: NotebookExecutionApproval | undefined
   private pendingNotebookReviews:
     ((sessionId: string) => readonly PendingNotebookReview[]) | undefined
@@ -1518,6 +1531,8 @@ class NotebookRuntimeService {
         options.configRoot
       )
     this.executionOwner = new NotebookExecutionOwner({
+      requestFolderAccess: (request) =>
+        this.folderAccessApproval?.(request) ?? Promise.resolve('ineligible'),
       reviewCode: (...args) => this.reviewCode(...args),
       prepareRuntimeSelection: (...args) => this.prepareRuntimeSelection(...args),
       configRoot: options.configRoot,

@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 
+import { isRemoteWebSurface } from '../../lib/session-package-capabilities'
 import {
   NOTEBOOK_STATE_TARGET_RUN_LIMIT,
   type NotebookRunRecord,
@@ -106,8 +107,12 @@ const useNotebookRunsById = (
     [retry]
   )
 
+  const loadRecentRunsRef = useRef(loadRecentRuns)
+  const loadRef = useRef<(() => Promise<void>) | undefined>(undefined)
+
   useEffect(() => {
     if (!sessionId || !projectId || workspaceCwd === undefined) {
+      loadRef.current = undefined
       cacheRef.current = {
         recentRunsById: new Map(),
         historicalRunsById: new Map(),
@@ -132,6 +137,7 @@ const useNotebookRunsById = (
     let reloadQueued = false
     let refreshHistorical = false
     const load = async (): Promise<void> => {
+      if (!window.api?.notebook?.state) return
       if (loading) {
         reloadQueued = true
         return
@@ -170,20 +176,36 @@ const useNotebookRunsById = (
       } while (active && reloadQueued)
       loading = false
     }
+    loadRef.current = load
 
-    if (loadRecentRuns) void load()
-    const stopChanged = window.api.notebook.onChanged((event) => {
-      if (event.sessionId === sessionId && loadRecentRuns) {
-        refreshHistorical = true
-        void load()
-      }
-    })
+    const stopChanged =
+      window.api?.notebook?.onChanged?.((event) => {
+        // A background command can finish after its receipt collapsed. Refresh on live
+        // run changes without eagerly loading historical outputs on conversation open.
+        if (
+          event.sessionId === sessionId &&
+          (loadRecentRunsRef.current ||
+            (!event.codeAppendOnly &&
+              !event.codeWriteOnly &&
+              !isRemoteWebSurface() &&
+              Boolean(window.api?.localFs)))
+        ) {
+          refreshHistorical = true
+          void load()
+        }
+      }) ?? (() => undefined)
 
     return () => {
+      if (loadRef.current === load) loadRef.current = undefined
       active = false
       stopChanged()
     }
-  }, [loadRecentRuns, projectId, publish, scopeKey, sessionId, workspaceCwd])
+  }, [projectId, publish, scopeKey, sessionId, workspaceCwd])
+
+  useEffect(() => {
+    loadRecentRunsRef.current = loadRecentRuns
+    if (loadRecentRuns) void loadRef.current?.()
+  }, [loadRecentRuns, scopeKey])
 
   useEffect(() => {
     if (!sessionId || !projectId || workspaceCwd === undefined) return undefined
@@ -204,6 +226,7 @@ const useNotebookRunsById = (
 
     let active = true
     const hydrate = async (): Promise<void> => {
+      if (!window.api?.notebook?.state) return
       for (
         let offset = 0;
         offset < missingRunIds.length;
@@ -251,7 +274,6 @@ const useNotebookRunsById = (
   }, [
     historicalRevision,
     hydrationRequestKey,
-    loadRecentRuns,
     projectId,
     publish,
     referencedRunIdsKey,

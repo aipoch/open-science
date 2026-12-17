@@ -1,3 +1,4 @@
+import { NotebookFolderAccessPrompt } from './NotebookFolderAccessNotice'
 import { ScheduleMessageCards, SessionScheduleBanner } from './schedules/ScheduleMessageCard'
 import { ImageToolPreviewContext } from './image-tool-preview-context'
 import { LiteratureCandidateSessionContext } from './literature-candidate-session-context'
@@ -146,6 +147,7 @@ import { TranscriptEndSync, MessageScrollerFollowIntent } from './use-transcript
 
 type WorkspaceMessageScrollerProps = {
   activeSession: ChatSession | undefined
+  isPresentationActive?: boolean
   autoScroll?: boolean
   onScrollFollowingChange?: (following: boolean) => void
   scrollIntentActive?: boolean
@@ -726,6 +728,7 @@ const EditableWorkspaceMessageItem = (
 // Owns transcript scrolling and session-scoped expansion state for activity groups.
 const WorkspaceMessageScrollerImpl = ({
   activeSession,
+  isPresentationActive = true,
   autoScroll = true,
   onScrollFollowingChange,
   scrollIntentActive = true,
@@ -1200,12 +1203,15 @@ const WorkspaceMessageScrollerImpl = ({
       }),
     [fullConversationItems]
   )
+  const observeNotebookRuns =
+    hasActivityGroup ||
+    Boolean(activeSession && activeSession.contentLoaded !== false && !activeSession.packageOrigin)
   const {
     runsById: notebookRunsById,
     retries: notebookRunRetries,
     isHydratingRequestedRuns
   } = useNotebookRunsById(
-    hasActivityGroup ? notebookReference : undefined,
+    observeNotebookRuns ? notebookReference : undefined,
     requestedNotebookRunIds,
     needsRecentRuns
   )
@@ -2458,6 +2464,13 @@ const WorkspaceMessageScrollerImpl = ({
 
   return (
     <WorkspaceCollapsibleAnimationProvider enabled={!windowFindOpen}>
+      {activeSession && activeSession.contentLoaded !== false && !activeSession.packageOrigin ? (
+        <NotebookFolderAccessPrompt
+          key={`folder-access:${activeSession.id}`}
+          runsById={notebookRunsById}
+          isPresentationActive={isPresentationActive}
+        />
+      ) : null}
       <TooltipProvider
         key={activeSession?.id ?? 'empty-conversation'}
         delayDuration={200}
@@ -3372,6 +3385,7 @@ const areWorkspaceMessageScrollerPropsEqual = (
   next: WorkspaceMessageScrollerProps
 ): boolean =>
   (previous.autoScroll ?? true) === (next.autoScroll ?? true) &&
+  (previous.isPresentationActive ?? true) === (next.isPresentationActive ?? true) &&
   previous.onScrollFollowingChange === next.onScrollFollowingChange &&
   (previous.scrollIntentActive ?? true) === (next.scrollIntentActive ?? true) &&
   previous.onSendEditedMessage === next.onSendEditedMessage &&

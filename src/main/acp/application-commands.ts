@@ -36,8 +36,11 @@ import {
   canAccessSessionPlan,
   canRelayTaskInteraction,
   canSatisfyHumanApproval,
-  requireDesktopCaller
+  requireDesktopCaller,
+  requireLocalHumanCaller,
+  type CallerContext
 } from '../caller-context'
+import { isAppOwnedNotebookFolderApproval } from '../../shared/acp-permission-contract'
 import { withNotebookUserOperation } from '../notebook/execution-intent'
 import { z } from 'zod'
 import type { AcpHandlerWorkflows } from './handler-workflows'
@@ -366,8 +369,39 @@ const withResponseAdmission = <Result>(
     ? archiveAvailability.withSessionAvailableById(sessionId, operation)
     : operation()
 
-const stateCommand = (operation: Promise<AcpStateUpdate>): Promise<AcpStateCommandResponse> =>
-  preserveSessionSizeLimitCode(async () => toAcpStateCommandResponse(await operation))
+const filterRemoteFolderPermissions = <
+  T extends {
+    pendingPermissions: readonly import('../../shared/acp-permission-contract').AcpPermissionRequest[]
+  }
+>(
+  state: T,
+  callerContext: CallerContext
+): T => {
+  if (
+    callerContext.location !== 'remote' ||
+    !state.pendingPermissions.some(isAppOwnedNotebookFolderApproval)
+  ) {
+    return state
+  }
+  return {
+    ...state,
+    pendingPermissions: state.pendingPermissions.filter(
+      (item) => !isAppOwnedNotebookFolderApproval(item)
+    )
+  }
+}
+
+const stateCommand = (
+  operation: Promise<AcpStateUpdate>,
+  callerContext: CallerContext
+): Promise<AcpStateCommandResponse> =>
+  preserveSessionSizeLimitCode(async () => {
+    const response = toAcpStateCommandResponse(await operation)
+    return {
+      ...response,
+      result: filterRemoteFolderPermissions(response.result, callerContext)
+    }
+  })
 
 const registerAcpCommands = (
   registrar: ApplicationCommandRegistrar,
@@ -380,9 +414,12 @@ const registerAcpCommands = (
         requireDesktopCaller(callerContext)
         dependencies.runtime.setForegroundSessions(callerLease.signal, args[0])
       },
-      'acp:get-state': () => dependencies.runtime.getSnapshot(),
-      'acp:connect': (invocation) => stateCommand(dependencies.runtime.connect(invocation.args[0])),
-      'acp:disconnect': () => stateCommand(dependencies.runtime.disconnect()),
+      'acp:get-state': (invocation) =>
+        filterRemoteFolderPermissions(dependencies.runtime.getSnapshot(), invocation.callerContext),
+      'acp:connect': (invocation) =>
+        stateCommand(dependencies.runtime.connect(invocation.args[0]), invocation.callerContext),
+      'acp:disconnect': (invocation) =>
+        stateCommand(dependencies.runtime.disconnect(), invocation.callerContext),
       'acp:create-session': (invocation) =>
         preserveSessionSizeLimitCode(() =>
           withAgentAuthenticationRecovery(() =>
@@ -413,7 +450,8 @@ const registerAcpCommands = (
                   throw new Error('Notebook user operation expired.')
               }
             })
-          )
+          ),
+          invocation.callerContext
         )
       },
       'acp:reset-session-context': (invocation) =>
@@ -437,7 +475,8 @@ const registerAcpCommands = (
                 invocation.args[0].sessionId,
                 () => dependencies.runtime.compactSession(invocation.args[0])
               )
-            : dependencies.runtime.compactSession(invocation.args[0])
+            : dependencies.runtime.compactSession(invocation.args[0]),
+          invocation.callerContext
         ),
       'acp:send-prompt': (invocation) => {
         const request: AcpPromptRequest = {
@@ -467,7 +506,8 @@ const registerAcpCommands = (
                   }
                 )
               : request
-          )
+          ),
+          invocation.callerContext
         )
       },
       'acp:continue-notebook-execution': () => {
@@ -481,29 +521,44 @@ const registerAcpCommands = (
         if (!canSatisfyHumanApproval(invocation.callerContext)) {
           throw new Error('Only a current human caller can save a Session as a Skill.')
         }
-        return stateCommand(dependencies.workflows.saveAsSkill(invocation.args[0]))
+        return stateCommand(
+          dependencies.workflows.saveAsSkill(invocation.args[0]),
+          invocation.callerContext
+        )
       },
       'acp:cancel': (invocation) =>
         stateCommand(
           dependencies.runtime.cancelPrompt({
             ...invocation.args[0],
             userInitiated: canSatisfyHumanApproval(invocation.callerContext)
-          })
+          }),
+          invocation.callerContext
         ),
       'acp:delete-session': (invocation) =>
-        stateCommand(dependencies.runtime.deleteSession(invocation.args[0])),
+        stateCommand(
+          dependencies.runtime.deleteSession(invocation.args[0]),
+          invocation.callerContext
+        ),
       'acp:respond-permission': (invocation) => {
         if (!canSatisfyHumanApproval(invocation.callerContext)) {
           throw new Error('Only a current human caller can respond to permission requests.')
         }
         const response = invocation.args[0]
+        const snapshot = dependencies.runtime.getSnapshot()
+        const pending = snapshot.pendingPermissions.find(
+          (item) => item.requestId === response.requestId
+        )
+        if (pending && isAppOwnedNotebookFolderApproval(pending)) {
+          requireLocalHumanCaller(invocation.callerContext)
+        }
         const sessionId = dependencies.archiveAvailability
-          ? resolvePermissionResponseSessionId(dependencies.runtime.getSnapshot(), response)
+          ? resolvePermissionResponseSessionId(snapshot, response)
           : undefined
         return stateCommand(
           withResponseAdmission(dependencies.archiveAvailability, sessionId, () =>
             dependencies.runtime.respondToPermission(response)
-          )
+          ),
+          invocation.callerContext
         )
       },
       'acp:respond-elicitation': (invocation) => {
@@ -528,7 +583,8 @@ const registerAcpCommands = (
                 .then(() => dependencies.runtime.getState())
             }
             return dependencies.runtime.respondToElicitation(response)
-          })
+          }),
+          invocation.callerContext
         )
       },
       'acp:set-permission-profile': (invocation) =>
@@ -537,7 +593,8 @@ const registerAcpCommands = (
             dependencies.archiveAvailability,
             invocation.args[0].sessionId,
             () => dependencies.runtime.setPermissionProfile(invocation.args[0])
-          )
+          ),
+          invocation.callerContext
         ),
       'acp:revoke-permission-grant': (invocation) =>
         stateCommand(
@@ -545,7 +602,8 @@ const registerAcpCommands = (
             dependencies.archiveAvailability,
             invocation.args[0].sessionId,
             () => dependencies.runtime.revokePermissionGrant(invocation.args[0])
-          )
+          ),
+          invocation.callerContext
         ),
       'acp:get-plan-projection': (invocation) => {
         if (!canAccessSessionPlan(invocation.callerContext)) {

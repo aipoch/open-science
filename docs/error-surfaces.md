@@ -58,6 +58,43 @@ use a medium gray information icon for info, an amber triangle for warning, and 
 Card fills share the same lightness per theme, with a neutral gray fill for info. The flask is reserved
 for startup blockers, not routine inline errors.
 
+## Notebook folder recovery
+
+An interactive native Shell file-access failure with one unambiguous path parks the foreground or
+background run in the same resizable conversation approval panel used for Notebook packages and
+network requests. The review shows the exact
+canonical directory, read/write scope, whether it must be created, and the original command.
+**Grant and retry** explicitly authorizes one replay, including the warning that earlier side effects
+may repeat. Denial, cancellation, unavailable interactive approval, WSL paths, ambiguous diagnostics,
+unattended executions and unverified process cleanup never trigger an automatic replay.
+A pipeline can return zero despite a denied operation. In that case the permission dialog requires
+a sandbox annotation and a matching denial for the same external path in the command output.
+
+After verifying prior process cleanup (`ownedTreeReaped !== false`), the host prompts the user,
+commits the additive directory grant, runs execution preparation, rereads the grant snapshot,
+checks shell admission, disposes the prior shell handle, and rebuilds the sandbox for the single
+replay. The same Run and submission identity remain in force; duplicate responses/submissions
+cannot release another replay. Both attempts' stdout/stderr remain in the tool result and Notebook
+record, bounded on pre-retry excerpts when oversized. The initial output is kept in stderr so the
+retry's stdout remains machine-readable. If retry preparation or admission fails,
+`FOLDER_ACCESS_APPROVED:` records that the retry did not start and preserves `may-have-run`
+recovery; a second execution failure returns without another approval loop. Process restart does
+not replay an interrupted command or reuse an expired in-memory permission request.
+
+When a missing path is an explicit Shell redirection target, review its parent directory.
+Fresh Agent failures with a suggested path but no broker decision open the folder picker
+even when tool details are collapsed. The picker never replays a command. Historical records
+retain the inline action. Native OS permissions can still prevent access after a grant.
+
+This is a local human permission surface using the existing app permission broker. No CLI/MCP
+Agent capability is added for granting filesystem authority. Folder grants persist across Sessions
+until revoked in Files. The internal retry path can only add read/write access; downgrades and
+revocation retain verified shutdown. Created folders and their contents are user-managed data, not
+app runtime components; revocation and uninstall leave them intact. If subsequent validation or
+persistence fails, an explicitly requested directory may remain, but no successful grant or retry is
+reported. Grant failures stay actionable in the permission surface; cancellation cannot release a
+late replay.
+
 ## Notification timing
 
 | Owner                                   | Dismissal                                                                                              |
@@ -106,8 +143,8 @@ placement decision; it is not an unreviewed migration backlog.
 | Conversation: `ConversationPanel`, `ComposerMessageQueue`, `WorkspaceMessageItem`, `SideChatPanel`                                                                                                                               | Shared reconfiguration recovery, all three recovery choices and preserved draft/queue semantics. Stop/send/edit failures stay near their action; longer messages wrap. Transcript execution output remains transcript content.                                                                                                                                                                                                                                                                                                           |
 | Session operations: `DeleteSessionDialog`, `EditSessionDialog`, `EditMessageConfirmDialog`, export/download dialogs                                                                                                              | Domain confirmation retained; shared responsive chrome, local validation/submission errors, complete long error text. Cancellation and export success semantics unchanged.                                                                                                                                                                                                                                                                                                                                                               |
 | Plans / subagents: `SessionPlanSurfaces`, `UnavailablePlanNotice`, `SubagentReleaseSurfaces`, `SessionBackgroundActivity`                                                                                                        | Shared unreadable-plan/frame notices and Retry. Admission rejection remains a local explanation with settings/delegation action; no synthetic new runtime state.                                                                                                                                                                                                                                                                                                                                                                         |
-| Reviews / tools: `WorkspaceMessageScroller`, `PreviewToolContent`, `WorkspaceLiteratureToolCard`                                                                                                                                 | Shared review/remote-job load failures; retry targets current project/session. Tool outputs and progress remain domain presentation.                                                                                                                                                                                                                                                                                                                                                                                                     |
-| Project files: `ProjectFilesView`, `project-files-presentation-owner`, `LocalFileBrowser`, `GrantFolderAccessDialog`                                                                                                             | Shared listing and access failures. Grant-mutation errors moved from viewport toast to the file region; permission decisions and native file chooser behavior retained.                                                                                                                                                                                                                                                                                                                                                                  |
+| Reviews / tools: `WorkspaceMessageScroller`, `PreviewToolContent`, `WorkspaceLiteratureToolCard`, `NotebookFolderAccessNotice`, `NotebookFolderAccessPrompt`, `PermissionApprovalControls` | Shared review/remote-job load failures and local-only folder-access recovery notices/prompts; retry targets current project/session. Tool outputs and progress remain domain presentation. |
+| Project files: `ProjectFilesView`, `project-files-presentation-owner`, `LocalFileBrowser`, `GrantFolderAccessDialog`                                                        | Shared listing, access failures, and explicit folder creation + grant flows. Grant-mutation errors moved from viewport toast to the file region; permission decisions and native file chooser behavior retained. |
 | Preview: `PreviewFileSurface`, `PreviewPanel`, `PreviewFallback`, `LocalFileHeaderActions`, `ManagedVersionDiffError`, renderer previews                                                                                         | Shared unavailable/parse failures; local file action failures use owner-provided recovery. File-version resolution failures in `PreviewFileSurface` and `project-files-presentation-owner` still use dismissible `ActionToast` feedback. Existing diff recovery retained. Loading placeholders and renderer output are not errors.                                                                                                                                                                                                       |
 | Provenance / reproducibility: `ArtifactProvenancePanel`, `ProvenanceLoadNotice`, `ArtifactSourcesPanel`, `ArtifactReproducibilityPanel`, `ReproducibilityOutput*`, `ReproducibilityStartPreview`, `SessionReproducibilityDialog` | Existing shared summaries/diagnostic disclosures retained; long integrity explanations wrap. Immutable evidence and output records remain domain content.                                                                                                                                                                                                                                                                                                                                                                                |
 | Annotations / mentions / elicitation: annotation editors/cards, `ArtifactMentionPopup`, `ReadingContextPicker`, `ComposerYourFilesMenu`, question/permission cards                                                               | Retain point-of-use validation and recoverable controls inside their popover/card. An inline note edit must not summon a global error dialog.                                                                                                                                                                                                                                                                                                                                                                                            |
@@ -130,7 +167,7 @@ binary generic prompt.
 
 ## Compatibility and ownership
 
-- No database, file format, migration, IPC contract or persistence changes.
+- No database, file format, or migration changes; `GrantLocalRootRequest.createDirectory?: boolean` is an optional additive field preserving backward compatibility.
 - No new business state or enum value. AlertLevel (`info`, `success`, `warning`, `error`) and optional component props are presentation-only. Archive pausedAt and pointer/focus pauses are transient renderer state.
 - No historical-data conversion or compatibility shim is required.
 - Existing rebase additions, including Skill replacement impact summaries, are preserved.

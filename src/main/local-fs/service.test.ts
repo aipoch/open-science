@@ -1,7 +1,7 @@
 import type { Dirent } from 'node:fs'
-import { mkdir, mkdtemp, realpath, rm, symlink, writeFile } from 'node:fs/promises'
+import { mkdir, mkdtemp, readFile, realpath, rm, symlink, writeFile } from 'node:fs/promises'
 import { tmpdir, userInfo } from 'node:os'
-import { join } from 'node:path'
+import { join, parse, sep } from 'node:path'
 import { pathToFileURL } from 'node:url'
 
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
@@ -23,13 +23,14 @@ vi.mock('node:fs/promises', async (importOriginal) => {
   return {
     ...actual,
     access: vi.fn(actual.access),
+    lstat: vi.fn(actual.lstat),
     readdir: vi.fn(actual.readdir),
     realpath: vi.fn(actual.realpath),
     stat: vi.fn(actual.stat)
   }
 })
 
-import { access, readdir, stat } from 'node:fs/promises'
+import { access, lstat, readdir, stat } from 'node:fs/promises'
 
 import { app } from 'electron'
 import { shell } from 'electron'
@@ -63,6 +64,7 @@ afterAll(() => {
 describe('LocalFsService.listDir', () => {
   afterEach(() => {
     vi.mocked(readdir).mockImplementation(realFsPromises.readdir as never)
+    vi.mocked(lstat).mockImplementation(realFsPromises.lstat)
     vi.mocked(stat).mockImplementation(realFsPromises.stat)
   })
 
@@ -354,6 +356,170 @@ describe('LocalFsService granted roots', () => {
     await rm(outside, { recursive: true, force: true })
   })
 
+  it('creates only an explicitly confirmed writable directory and persists a real token file', async () => {
+    const folder = join(home, '.config', 'fixture-cli')
+    await expect(grantService.grantRoot({ path: folder, access: 'rw' })).rejects.toThrow()
+    await expect(
+      grantService.grantRoot({ path: folder, access: 'ro', createDirectory: true })
+    ).rejects.toThrow(/read\/write/)
+    expect(store).toEqual([])
+    const [granted] = await grantService.grantRoot({
+      path: folder,
+      access: 'rw',
+      createDirectory: true
+    })
+    expect(granted.path).toBe(folder)
+    expect(granted.access).toBe('rw')
+    const token = join(folder, 'user-access-token.txt')
+    await writeFile(token, 'fixture-token')
+    await grantService.removeGrantedRoot({ id: granted.id })
+    expect(await readFile(token, 'utf8')).toBe('fixture-token')
+  })
+
+  it('recreates a missing writable folder even when a stale rw grant record already exists', async () => {
+    const folder = join(home, 'stale-grant-folder')
+    await mkdir(folder, { recursive: true })
+    const [initial] = await grantService.grantRoot({ path: folder, access: 'rw' })
+    await rm(folder, { recursive: true, force: true })
+
+    const [recreated] = await grantService.grantRoot({
+      path: folder,
+      access: 'rw',
+      createDirectory: true
+    })
+    expect(recreated.id).toBe(initial.id)
+    expect(recreated.access).toBe('rw')
+    expect(await realpath(folder)).toBe(folder)
+  })
+
+  it('does not create a folder when preflight rejects it', async () => {
+    const existingParent = join(home, 'existing-parent')
+    await mkdir(existingParent)
+    const folder = join(existingParent, '.config', 'fixture-cli')
+    preflightGrantedRoot.mockRejectedValueOnce(new Error('blocked'))
+    await expect(
+      grantService.grantRoot({ path: folder, access: 'rw', createDirectory: true })
+    ).rejects.toThrow('blocked')
+    expect(preflightGrantedRoot).toHaveBeenCalledExactlyOnceWith(
+      existingParent,
+      'rw',
+      existingParent,
+      { scope: 'target' }
+    )
+    await expect(realpath(folder)).rejects.toThrow()
+    expect(store).toEqual([])
+  })
+
+  it('rejects missing parent traversal segments and broken symlinks when creating a folder', async () => {
+    const existingParent = join(home, 'existing-parent')
+    await mkdir(existingParent)
+    await expect(
+      grantService.grantRoot({
+        path: `${existingParent}${sep}missing${sep}..${sep}target`,
+        access: 'rw',
+        createDirectory: true
+      })
+    ).rejects.toThrow(/traversal/i)
+
+    const brokenLink = join(home, 'broken-link')
+    await symlink(join(outside, 'does-not-exist'), brokenLink)
+    await expect(
+      grantService.grantRoot({
+        path: join(brokenLink, 'nested'),
+        access: 'rw',
+        createDirectory: true
+      })
+    ).rejects.toThrow(/broken symbolic link/i)
+    expect(store).toEqual([])
+  })
+
+  it('enforces protected application configRoot and dataRoot boundaries', async () => {
+    const configRoot = join(home, '.open-science-config')
+    const dataRoot = join(home, 'OpenScienceData')
+    const dataChild = join(dataRoot, 'session-work')
+    await mkdir(configRoot, { recursive: true })
+    await mkdir(dataChild, { recursive: true })
+    const protectedService = new LocalFsService(
+      storeStub,
+      restrictWrites,
+      preflightGrantedRoot,
+      undefined,
+      undefined,
+      () => ({ configRoot, dataRoot })
+    )
+
+    await expect(protectedService.grantRoot({ path: configRoot, access: 'ro' })).rejects.toThrow(
+      /configuration/i
+    )
+    await expect(
+      protectedService.grantRoot({
+        path: join(configRoot, 'nested'),
+        access: 'rw',
+        createDirectory: true
+      })
+    ).rejects.toThrow(/configuration/i)
+    await expect(protectedService.grantRoot({ path: dataRoot, access: 'ro' })).rejects.toThrow(
+      /application data/i
+    )
+    await expect(protectedService.grantRoot({ path: dataChild, access: 'rw' })).rejects.toThrow(
+      /application data/i
+    )
+    const abort = new AbortController()
+    await expect(
+      protectedService.grantRoot(
+        { path: dataChild, access: 'rw' },
+        { additiveOnly: true, expectedPath: dataChild, signal: abort.signal }
+      )
+    ).rejects.toThrow(/application data/i)
+
+    // Manual read-only grant inside dataRoot remains permitted for session diagnostics.
+    const [manualRo] = await protectedService.grantRoot({ path: dataChild, access: 'ro' })
+    expect(manualRo).toMatchObject({ path: dataChild, access: 'ro' })
+  })
+
+  it('stops when the filesystem root itself is unavailable', async () => {
+    const unavailable = parse(home).root
+    vi.mocked(realpath).mockRejectedValueOnce(
+      Object.assign(new Error('unavailable root'), { code: 'ENOENT' })
+    )
+    await expect(
+      grantService.grantRoot({ path: unavailable, access: 'rw', createDirectory: true })
+    ).rejects.toThrow('unavailable root')
+    expect(preflightGrantedRoot).not.toHaveBeenCalled()
+    expect(store).toEqual([])
+  })
+
+  it('refuses a parent redirected during preflight before creating any directory', async () => {
+    const parent = join(home, 'pending')
+    const path = join(parent, 'credentials')
+    preflightGrantedRoot.mockImplementationOnce(async () => {
+      await symlink(outside, parent, process.platform === 'win32' ? 'junction' : 'dir')
+    })
+    await expect(
+      grantService.grantRoot({ path, access: 'rw', createDirectory: true })
+    ).rejects.toThrow(/path changed/)
+    await expect(realpath(join(outside, 'credentials'))).rejects.toThrow()
+    expect(store).toEqual([])
+  })
+
+  it('keeps recovery grants additive, scoped and cancellable', async () => {
+    const path = join(home, 'Documents')
+    const abort = new AbortController()
+    const recovery = { additiveOnly: true as const, expectedPath: path, signal: abort.signal }
+    await expect(grantService.grantRoot({ path, access: 'ro' }, recovery)).rejects.toThrow(
+      /only add/
+    )
+    await expect(
+      grantService.grantRoot({ path, access: 'rw' }, { ...recovery, expectedPath: outside })
+    ).rejects.toThrow(/path changed/)
+    expect(store).toEqual([])
+    abort.abort(new Error('stopped'))
+    await expect(grantService.grantRoot({ path, access: 'rw' }, recovery)).rejects.toThrow(
+      'stopped'
+    )
+    expect(store).toEqual([])
+  })
+
   it('regression: rejects a regular file before stopping notebooks or persisting a grant', async () => {
     const file = join(outside, 'audit.txt')
     await writeFile(file, 'AUDIT OUTSIDE ROOT')
@@ -605,7 +771,7 @@ describe('LocalFsService granted roots', () => {
       await gate
       return upsert(root)
     })
-    vi.mocked(stat).mockClear()
+    vi.mocked(lstat).mockClear()
     const first = grantService.grantRoot({ path: folder, access: 'rw' })
     await started
     const second = grantService.grantRoot({ path: alias, access: 'ro' }).then(
@@ -614,7 +780,7 @@ describe('LocalFsService granted roots', () => {
     )
     try {
       await vi.waitFor(() =>
-        expect(vi.mocked(stat).mock.calls.filter(([path]) => path === folder)).toHaveLength(2)
+        expect(vi.mocked(lstat).mock.calls.filter(([path]) => path === folder)).toHaveLength(2)
       )
     } finally {
       release()

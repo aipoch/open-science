@@ -1,8 +1,9 @@
 import type {
   NotebookEnvironmentStatus,
-  RequestNotebookNetworkAccessResult
+  NotebookShellCommandLanguage,
+  RequestNotebookNetworkAccessResult,
+  ShellRuntimeBinding
 } from '../../shared/notebook'
-import type { ShellRuntimeBinding } from '../../shared/notebook'
 import type { WindowsNotebookRuntime } from './windows-notebook-runtime'
 
 export const NOTEBOOK_NETWORK_APPROVAL_RETRY_MESSAGE =
@@ -190,3 +191,18 @@ export interface NotebookProcessSandbox {
     request: NotebookNetworkAccessDecisionRequest
   ): Promise<NotebookNetworkAccessDecisionResult>
 }
+
+// Host-owned recovery: the pending tool call remains parked until a human decides.
+export type NotebookFolderAccessDecision = 'approved' | 'denied' | 'review-required' | 'ineligible'
+
+export type NotebookFolderAccessRequest = Readonly<{
+  projectId: string
+  sessionId: string
+  runId: string
+  command: string
+  path: string
+  diagnostics: string
+  language?: NotebookShellCommandLanguage
+  onPrompted?: () => void
+  signal: AbortSignal
+}>

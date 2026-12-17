@@ -35,6 +35,8 @@ export const NOTEBOOK_RUN_CONNECTOR_ATTEMPT_LIMIT = 256
 export const NOTEBOOK_REPL_DEFAULT_TIMEOUT_MS = 30 * 60 * 1_000 + 15_000
 export const NOTEBOOK_SHELL_DEFAULT_TIMEOUT_MS = 300_000
 
+export type NotebookShellCommandLanguage = 'bash' | 'powershell'
+
 export type ShellRuntimeBinding =
   | Readonly<{
       kind: 'powershell'

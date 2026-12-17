@@ -372,6 +372,7 @@ const protectedWriteRoots = (readWriteRoots: readonly string[]): string[] =>
     join(homedir(), '.gitconfig'),
     join(homedir(), '.ssh'),
     join(homedir(), '.aws'),
+    join(homedir(), '.gnupg'),
     join(homedir(), '.config', 'git'),
     ...readWriteRoots.map((root) => join(root, '.git'))
   ].filter(existsSync)
@@ -658,12 +659,17 @@ class NotebookNetworkSandboxOwner implements NotebookProcessSandbox {
   async preflightGrantedRoot(
     path: string,
     access: GrantedLocalRootAccess,
-    requestedPath?: string
+    requestedPath?: string,
+    options?: { signal?: AbortSignal; scope?: 'target' | 'tree' }
   ): Promise<void> {
+    const signal = options?.signal
+    const scope = options?.scope ?? 'tree'
+    signal?.throwIfAborted()
     if (this.platform !== 'win32') return
     // WSL2 grants use guest-side bubblewrap and must not depend on native helper readiness.
     if (wslUncDistro(path)) return
     if (!(await this.windowsProtectionConfigured())) return
+    signal?.throwIfAborted()
     const filesystem = {
       readOnlyRoots: [path],
       readWriteRoots: access === 'rw' ? [path] : [],
@@ -677,9 +683,10 @@ class NotebookNetworkSandboxOwner implements NotebookProcessSandbox {
       ]
     }
     await this.getOrCreateSandbox().preflightGrantedRoot(path, access, requestedPath, {
+      ...(signal ? { signal } : {}),
       filesystem,
       // A grant is persisted once; report protected descendants now rather than on every command.
-      scope: 'tree'
+      scope
     })
   }
 
@@ -888,13 +895,30 @@ class NotebookNetworkSandboxOwner implements NotebookProcessSandbox {
     const authorityRoot = this.options.configRoot
       ? physicalPath(this.options.configRoot)
       : undefined
+    const normalizeAuthorityCompare = (value: string): string =>
+      this.platform === 'win32' || this.platform === 'darwin' ? value.toLowerCase() : value
+    const isSameOrAncestor = (ancestor: string, targetPath: string): boolean => {
+      const a = normalizeAuthorityCompare(ancestor)
+      const t = normalizeAuthorityCompare(targetPath)
+      if (a === t) return true
+      const prefix = a.endsWith(sep) ? a : a + sep
+      return t.startsWith(prefix)
+    }
     const coversAuthority = (path: string): boolean => {
       const root = physicalPath(path)
       return Boolean(
         authorityRoot &&
-        (authorityRoot === root || authorityRoot.startsWith(root.endsWith(sep) ? root : root + sep))
+        (isSameOrAncestor(root, authorityRoot) || isSameOrAncestor(authorityRoot, root))
       )
     }
+    const insideAuthority = (path: string): boolean => {
+      const root = physicalPath(path)
+      return Boolean(authorityRoot && isSameOrAncestor(authorityRoot, root))
+    }
+    const readableGrantedRoots =
+      restrictFolders === true
+        ? applicableGrantedRoots.filter((root) => !insideAuthority(root.path))
+        : applicableGrantedRoots
 
     const skillReadRoots =
       includeExecutionRoots && this.options.configRoot
@@ -981,14 +1005,14 @@ class NotebookNetworkSandboxOwner implements NotebookProcessSandbox {
             ...(invocation.target?.kind === 'wsl2' || this.platform === 'win32'
               ? []
               : environmentPathRoots(env, this.platform)),
-            ...(nativeWindows ? [] : applicableGrantedRoots.map((root) => root.path)),
+            ...(nativeWindows ? [] : readableGrantedRoots.map((root) => root.path)),
             ...(this.trustBundle ? [this.trustBundle.path] : [])
           ],
           ...(nativeWindows
             ? {
                 optionalReadOnlyRoots: [
                   ...(invocation.filesystem.optionalReadOnlyRoots ?? []),
-                  ...applicableGrantedRoots.map((root) => root.path),
+                  ...readableGrantedRoots.map((root) => root.path),
                   ...environmentPathRoots(env, this.platform)
                 ],
                 optionalReadWriteRoots: [
