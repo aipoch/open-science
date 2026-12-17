@@ -855,7 +855,7 @@ describe('provider registry', () => {
   it('offers GPT-6.3 Astra on the two OpenAI-compatible Vectrust protocols', () => {
     const model = 'gpt-6.3-astra'
     const location = 'api.openai-next.com'
-    const presets = (protocol: ModelProtocol) =>
+    const presets = (protocol: ModelProtocol): readonly string[] =>
       manualProviderPresetModels('vectrust', { location, protocol })
 
     expect(presets('chat-completions')).toContain(model)
