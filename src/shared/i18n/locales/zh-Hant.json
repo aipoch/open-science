@@ -262,6 +262,13 @@
   },
   "renderer": {
     "This permanently deletes the attachment from this Session.": "這會從此工作階段永久刪除附件。",
+    "Session package guide": "會話套件導覽",
+    "Session package guide · {{title}}": "會話套件導覽 · {{title}}",
+    "Session package introduction": "會話套件簡介",
+    "Open conversation": "開啟對話",
+    "Read-only Session": "唯讀會話",
+    "Could not load package attachments": "無法載入會話套件的附件",
+    "No attachments to display": "目前沒有可顯示的附件",
     "Science package attachments": "研究套件附件",
     "These supplemental files and resources were shared with the research package to help you review the methods and results.": "研究套件附有這些補充檔案和資源，方便查閱研究方法與結果。",
     "Open introduction.html for notes on what is included and how to use it.": "開啟 introduction.html 可查看隨附的資料及使用方式。",

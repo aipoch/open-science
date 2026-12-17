@@ -45,13 +45,11 @@ import {
   PackageExportProgressButton,
   PackageOperationIndicator
 } from '@/components/SessionPackageOperation'
-import { forkSession, sessionForkAvailable } from '@/lib/session-fork'
 import { useNavigationStore } from '@/stores/navigation-store'
 import { useSessionPendingInteractions } from '@/hooks/useSessionPendingInteractions'
 import { sessionExportLocked, usePackageOperationStore } from '@/stores/package-operation-store'
 import { replayAnnotationTarget } from '../../../../shared/replay-reference'
 import { composerContextRowClassName } from './SessionDiscussionBar'
-import { SessionDiscussionButton } from './SessionDiscussionButton'
 import { discussionDraftAnnotations } from './discussion-send-context'
 import { SessionDiscussionSource } from './SessionDiscussionSource'
 import { SessionHeaderMenu } from './SessionHeaderMenu'
@@ -63,7 +61,8 @@ import { mentionProjectFile } from './project-file-mention'
 import { UnavailablePlanNotice } from './session-plan/UnavailablePlanNotice'
 import { sideChatBlock, sideChatBlockMessage } from './side-chat-availability'
 import { useProjectFileMentionDrop } from './use-project-file-mention-drop'
-import { createSessionReplayItem, DISCUSSION_DRAFT_CONFLICT } from './workspace-session-actions'
+import { openPackageGuide } from '@/lib/package-attachments/package-attachment-actions'
+import { DISCUSSION_DRAFT_CONFLICT } from './workspace-session-actions'
 
 /* Hallmark · pre-emit critique: P5 H5 E5 S5 R5 V4 */
 import { NotificationBell } from '@/components/NotificationBell'
@@ -106,6 +105,7 @@ import {
   ChevronDown,
   ChevronRight,
   CircleHelp,
+  Compass,
   FileText,
   GitBranch,
   ListChecks,
@@ -114,7 +114,6 @@ import {
   Menu,
   MessageCircleMore,
   PanelRight,
-  Play,
   Plus,
   RotateCcw,
   ScanEye,
@@ -2772,63 +2771,20 @@ const ConversationPanel = ({
                       </section>
                     ) : activeSession?.packageOrigin ? (
                       <section
-                        className="relative z-10 rounded-2xl border border-border-200/70 bg-bg-200 p-2.5"
+                        className="relative z-10 flex flex-col items-center py-2"
                         aria-label={t('Imported research history')}
                       >
-                        <div className="flex flex-wrap items-center gap-1.5">
-                          <div className="flex min-w-0 flex-1 flex-wrap items-center gap-1.5">
-                            <SessionDiscussionButton
-                              key={activeSession.id}
-                              projectId={activeSession.projectId}
-                              sessionId={activeSession.id}
-                            />
-                            <Button
-                              variant="outline"
-                              size="sm"
-                              className="px-2 text-xs"
-                              aria-controls="right-panel"
-                              onClick={() => {
-                                usePreviewWorkbenchStore
-                                  .getState()
-                                  .upsertAndActivateItem(
-                                    createSessionReplayItem(
-                                      activeSession.projectId,
-                                      activeSession.id,
-                                      activeSession.title
-                                    )
-                                  )
-                              }}
-                            >
-                              <Play className="size-4" aria-hidden="true" />
-                              {t('View replay')}
-                            </Button>
-                            <ResearchVideoButton
-                              preferSavedFilm
-                              key={`${activeSession.id}:${activeSession.conversationGraph?.frames.find((frame) => frame.id === activeSession.conversationGraph?.rootFrameId)?.activeBranchId ?? ''}`}
-                              projectId={activeSession.projectId}
-                              sessionId={activeSession.id}
-                              branchId={
-                                activeSession.conversationGraph?.frames.find(
-                                  (frame) =>
-                                    frame.id === activeSession.conversationGraph?.rootFrameId
-                                )?.activeBranchId
-                              }
-                            />
-                          </div>
-                          {sessionForkAvailable() ? (
-                            <Button
-                              variant="default"
-                              size="sm"
-                              className="w-full px-3 text-xs font-semibold sm:w-auto"
-                              onClick={() => {
-                                void forkSession(activeSession)
-                              }}
-                            >
-                              <GitBranch className="size-4" aria-hidden="true" />
-                              {t('Fork to continue')}
-                            </Button>
-                          ) : null}
-                        </div>
+                        <Button
+                          variant="secondary"
+                          size="sm"
+                          className="rounded-full px-4 text-xs"
+                          onClick={() =>
+                            openPackageGuide(activeSession.projectId, activeSession.id)
+                          }
+                        >
+                          <Compass className="size-4" aria-hidden="true" />
+                          {t('Session package guide')}
+                        </Button>
                         {activeSession.packageOrigin.excludedFiles?.length ? (
                           <details className="group/exclusions mt-1 text-xs text-muted-foreground">
                             <Button

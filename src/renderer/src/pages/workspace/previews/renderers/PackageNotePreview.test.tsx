@@ -26,6 +26,7 @@ import {
   type PackageAttachmentGroup
 } from '../../../../../../shared/package-attachment'
 import { normalizePersistedPreviewState } from '../../../../../../shared/preview-state'
+import { useWorkspaceTabs, previewTab } from '@/stores/workspace-tabs-store'
 import { openPackageAttachment } from '@/lib/package-attachments/package-attachment-actions'
 import { resolveIntroductionImage } from '@/lib/package-attachments/use-package-introduction'
 import { PREVIEW_TEXT_MAX_BYTES } from '../usePreviewFileContent'
@@ -146,6 +147,18 @@ describe('Package note preview', () => {
 
   const renderFile = (item: PreviewFileItem): RenderResult =>
     render(<MarkdownPreviewRenderer item={item} />)
+
+  it('routes a Markdown link through the imported attachment reader', async () => {
+    const project = group.index.projectId
+    useWorkspaceTabs.setState({ projects: {} })
+    usePreviewWorkbenchStore.getState().activateProject(project)
+    renderFile(open(note))
+    fireEvent.click(await screen.findByRole('link', { name: 'Data' }))
+    const fileId = usePreviewWorkbenchStore.getState().activeItemId!
+    expect(useWorkspaceTabs.getState().projects[project].conversation.active).toBe(
+      previewTab(fileId)
+    )
+  })
 
   it.each(['new', 'restored', 'legacy'])(
     'uses ordinary Markdown for a %s resource named introduction.md',

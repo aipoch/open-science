@@ -89,8 +89,9 @@ export function usePackageIntroduction(
     onOpenLink(destination) {
       const target = resolvePackageNoteLink(group.index, destination)
       if (!target) return false
-      if ('file' in target) openPackageAttachment(group, target.file)
-      else openPackageResourceReference(group, target.resource)
+      const pane = group.readOnly ? 'conversation' : 'preview'
+      if ('file' in target) openPackageAttachment(group, target.file, pane)
+      else openPackageResourceReference(group, target.resource, pane)
       return true
     },
     resolveImage: resolveIntroductionImage(group.index)
