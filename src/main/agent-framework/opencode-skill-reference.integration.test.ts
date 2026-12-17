@@ -104,7 +104,7 @@ it.runIf(executable).each([false, true])(
       {
         storageRoot: root,
         executablePath: executable!,
-        nativeVersion: desktop ? '1.19.5' : undefined
+        openCodeDesktopTools: desktop
       }
     )
     for (const file of config.configFiles ?? []) {

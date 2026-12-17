@@ -2008,15 +2008,21 @@ describe('AgentBackendResolver runtime delegation', () => {
     }
   })
 
-  it.each(['1.19.5', '1.18.27', '2.0.0'])(
-    'limits the OpenCode %s native read exception to discovered managed Skill packages',
-    async (version) => {
+  it.each([
+    ['1.18.3', true],
+    ['1.19.6', true],
+    ['1.19.6', false],
+    ['2.0.0', false]
+  ] as const)(
+    'limits the OpenCode %s native read exception to discovered managed Skill packages (desktop: %s)',
+    async (version, desktop) => {
       const storageRoot = join(tmpdir(), 'opencode-skill-read')
       const harness = makeHarness({
         settings: makeSettings({ agentFrameworkId: 'opencode' }),
         storageRoot
       })
       harness.runtime.probeOpencodeVersion.mockResolvedValue(version)
+      harness.runtime.supportsOpenCodeDesktop.mockResolvedValue(desktop)
       const storage = join(storageRoot, 'opencode')
       const config = join(storage, 'config', 'opencode')
       const skills = join(config, 'skills')
@@ -2035,7 +2041,7 @@ describe('AgentBackendResolver runtime delegation', () => {
       const backend = await harness.resolver.resolveActiveBackend()
       await releaseResolvedAgentBackendLeases(backend)
       expect(backend.opencodeSkillReads).toEqual(
-        version === '1.19.5' ? { protectedRoot: storage, packageRoots: [skill] } : undefined
+        desktop ? { protectedRoot: storage, packageRoots: [skill] } : undefined
       )
     }
   )
