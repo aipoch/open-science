@@ -9,8 +9,10 @@ import type {
 } from '../../../../shared/notebook-memory'
 import { useNotebookMemoryNoticeStore } from '@/stores/notebook-memory-notice-store'
 import type { ComputeResourceTarget } from '@/stores/preview-workbench-contract'
+import { WEB_CALLER_LOCATION_ATTRIBUTE } from '../../../../shared/web-caller-location'
 import { BottomNoticeStack } from '@/components/ActionToast'
 import {
+  HomeComputeBridge,
   NotebookMemoryNoticeBridge,
   NotebookMemoryPressureNotice
 } from './NotebookMemoryNoticeBridge'
@@ -253,6 +255,72 @@ it('shows macOS pressure and the remaining recovery window in separate readings'
     })
   ).toBeTruthy()
   expect(screen.getByRole('row', { name: /Recovery time remaining.*15/ })).toBeTruthy()
+})
+
+it('keeps the Home action unavailable without a local monitor or on remote Web', async () => {
+  await act(async () => root.render(<HomeComputeBridge />))
+  expect(useNotebookMemoryNoticeStore.getState().openCompute).toBeUndefined()
+  await act(async () => root.render(null))
+  document.documentElement.setAttribute(WEB_CALLER_LOCATION_ATTRIBUTE, 'remote')
+  try {
+    window.api.notebook.getProcessMonitor = vi.fn()
+    await act(async () => root.render(<HomeComputeBridge />))
+    expect(useNotebookMemoryNoticeStore.getState().openCompute).toBeUndefined()
+  } finally {
+    document.documentElement.removeAttribute(WEB_CALLER_LOCATION_ATTRIBUTE)
+  }
+})
+
+it('opens live local metrics from Home without a workspace and closes independently of the toast', async () => {
+  const read = vi.fn().mockResolvedValue({
+    sampledAt: Date.now(),
+    processMetricsAvailable: true,
+    host: {
+      hostname: 'home-host',
+      platform: 'darwin',
+      cpuCount: 8,
+      cpuPercent: 25,
+      memoryTotalBytes: 16 * 1024 ** 3,
+      memoryUsedBytes: 8 * 1024 ** 3,
+      uptimeSeconds: 100
+    },
+    instances: []
+  })
+  window.api.notebook.getProcessMonitor = read
+  await act(async () =>
+    root.render(
+      <BottomNoticeStack>
+        <HomeComputeBridge />
+        <NotebookMemoryPressureNotice />
+      </BottomNoticeStack>
+    )
+  )
+  await act(async () =>
+    changed({
+      hasLiveResources: true,
+      memory: {
+        status: 'pressured',
+        reason: 'mac-memory-warning',
+        source: 'darwin-sysctl-dispatch',
+        executionScope: 'darwin:host',
+        checkedAt: 1,
+        pressureLevel: 'warning'
+      }
+    })
+  )
+  expect(read).not.toHaveBeenCalled()
+  await act(async () => {
+    fireEvent.click(screen.getByRole('button', { name: 'Open Compute' }))
+    await import('./ComputeProcessMonitor')
+  })
+  expect(screen.queryByTestId('notebook-memory-pressure-toast')).toBeNull()
+  const panel = screen.getByRole('dialog', { name: 'Compute' })
+  expect(panel.textContent).toContain('home-host')
+  expect(panel.textContent).toContain('8.0 GB / 16.0 GB')
+  await act(async () => fireEvent.click(screen.getByRole('button', { name: 'Close' })))
+  expect(screen.queryByRole('dialog')).toBeNull()
+  await act(async () => root.render(null))
+  expect(useNotebookMemoryNoticeStore.getState().openCompute).toBeUndefined()
 })
 
 it.each([false, true])(

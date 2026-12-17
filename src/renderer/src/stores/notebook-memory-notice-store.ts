@@ -4,6 +4,8 @@ import type {
   NotebookMemoryPolicyChangedEvent
 } from '../../../shared/notebook-memory'
 
+type OpenCompute = (onOpened: () => void) => void
+
 type CurrentNotebookTerminal = Readonly<{
   id: string
   projectId: string
@@ -20,7 +22,7 @@ export const useNotebookMemoryNoticeStore = create<{
   terminal?: CurrentNotebookTerminal
   rejectedTerminalId?: string
   pressure?: NotebookMemoryPolicyChangedEvent
-  openCompute?: (onOpened: () => void) => void
+  openCompute?: OpenCompute
   dismissedPressureScopes: string[]
   dismissedRefusalIds: string[]
 }>(() => ({ dismissedPressureScopes: [], dismissedRefusalIds: [] }))
@@ -49,6 +51,14 @@ export const presentNotebookMemoryRejection = (rejection: NotebookMemoryRejected
         ? terminal.id
         : undefined
   })
+}
+
+export const registerPressureCompute = (openCompute: OpenCompute): (() => void) => {
+  useNotebookMemoryNoticeStore.setState({ openCompute })
+  return () => {
+    if (useNotebookMemoryNoticeStore.getState().openCompute === openCompute)
+      useNotebookMemoryNoticeStore.setState({ openCompute: undefined })
+  }
 }
 
 export const registerNotebookMemoryTerminal = (terminal: CurrentNotebookTerminal): (() => void) => {

@@ -1,5 +1,7 @@
-import { useEffect, useRef, useState } from 'react'
+import { lazy, Suspense, useEffect, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
+import { useNavigationStore } from '@/stores/navigation-store'
+import { useSessionStore } from '@/stores/session-store'
 import { ActionToast } from '@/components/ActionToast'
 import { Alert } from '@/components/ui/alert'
 import { Button } from '@/components/ui/button'
@@ -18,6 +20,7 @@ import {
   observeNotebookMemoryPolicy,
   presentNotebookMemoryRejection,
   recordNotebookMemoryCheck,
+  registerPressureCompute,
   useNotebookMemoryNoticeStore
 } from '@/stores/notebook-memory-notice-store'
 import type { ComputeResourceTarget } from '@/stores/preview-workbench-contract'
@@ -189,12 +192,7 @@ export const NotebookMemoryNoticeBridge = ({
   // The global toast outlives the workspace that owns Compute and its preview leave guards.
   useEffect(() => {
     if (!onManage) return
-    const openCompute = (onOpened: () => void): void => onManage(undefined, onOpened)
-    useNotebookMemoryNoticeStore.setState({ openCompute })
-    return () => {
-      if (useNotebookMemoryNoticeStore.getState().openCompute === openCompute)
-        useNotebookMemoryNoticeStore.setState({ openCompute: undefined })
-    }
+    return registerPressureCompute((onOpened) => onManage(undefined, onOpened))
   }, [onManage])
 
   const memory = latestCheck ?? rejection?.memory
@@ -406,6 +404,66 @@ export const NotebookMemoryNoticeBridge = ({
         </Dialog.Portal>
       </Dialog.Root>
     </>
+  )
+}
+
+const LocalMonitor = lazy(() =>
+  import('./ComputeProcessMonitor').then(({ ComputeProcessMonitor }) => ({
+    default: ComputeProcessMonitor
+  }))
+)
+
+function HomeComputePanel(): React.JSX.Element {
+  const sessions = useSessionStore((state) => state.sessions)
+  const openSession = useNavigationStore((state) => state.openSession)
+  return (
+    <LocalMonitor
+      sessionTitles={new Map(sessions.map(({ id, title }) => [id, title]))}
+      openSession={(projectId, sessionId) => openSession(projectId, sessionId, 'user')}
+    />
+  )
+}
+
+// Home has no project preview. Only mount the local monitor after an explicit request.
+export function HomeComputeBridge(): React.JSX.Element | null {
+  const { t } = useTranslation()
+  const [open, setOpen] = useState(false)
+  useEffect(() => {
+    if (
+      document.documentElement.getAttribute(WEB_CALLER_LOCATION_ATTRIBUTE) === 'remote' ||
+      typeof window.api.notebook?.getProcessMonitor !== 'function'
+    )
+      return
+    return registerPressureCompute((onOpened) => {
+      setOpen(true)
+      onOpened()
+    })
+  }, [])
+  if (!open) return null
+  return (
+    <Dialog.Root open={open} onOpenChange={setOpen}>
+      <Dialog.Portal>
+        <Dialog.Overlay className={dialogOverlayClassName} />
+        <Dialog.Content
+          aria-describedby={undefined}
+          className="fixed inset-y-0 right-0 flex w-full flex-col border-l border-border bg-card pt-[var(--windows-titlebar-height,0px)] text-foreground shadow-dialog outline-none sm:w-[min(46rem,calc(100vw-4rem))]"
+        >
+          <header className={dialogHeaderClassName}>
+            <Dialog.Title className={dialogTitleClassName}>{t('Compute')}</Dialog.Title>
+            <Dialog.Close asChild>
+              <Button variant="ghost" size="sm">
+                {t('Close')}
+              </Button>
+            </Dialog.Close>
+          </header>
+          <div className="@container/compute min-h-0 flex-1 overflow-y-auto p-4">
+            <Suspense fallback={t('Loading…')}>
+              <HomeComputePanel />
+            </Suspense>
+          </div>
+        </Dialog.Content>
+      </Dialog.Portal>
+    </Dialog.Root>
   )
 }
 
