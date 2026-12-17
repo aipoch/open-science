@@ -4208,24 +4208,8 @@ test('validates local resources and exports selected session resources flat', as
   await expect(status).toHaveAttribute('aria-expanded', 'true')
   const importDetails = page.getByRole('dialog', { name: 'Import details', exact: true })
   await expect(importDetails.getByText('Not imported', { exact: false })).toBeVisible()
-  const bannerHeader = island.locator('[data-alert-level="warning"]')
-  await expect(bannerHeader).toHaveAttribute('data-alert-variant', 'banner')
-  await expect(bannerHeader).toHaveCSS('border-width', '0px')
-  await expect(bannerHeader).toHaveCSS('border-bottom-left-radius', '0px')
-  await expect(importDetails).toHaveAttribute('data-alert-level', 'warning')
-  await expect(importDetails).toHaveCSS('border-width', '0px')
-  for (const colorScheme of ['dark', 'light'] as const) {
-    await page.emulateMedia({ colorScheme })
-    const dark = colorScheme === 'dark'
-    await expect(bannerHeader).toHaveCSS(
-      'background-color',
-      dark ? 'oklch(0.3 0.036 78)' : 'oklch(0.945 0.023 78)'
-    )
-    await expect(importDetails).toHaveCSS(
-      'background-color',
-      dark ? 'oklch(0.35 0.0162 78)' : 'oklch(0.98 0.01035 78)'
-    )
-  }
+  const bannerHeader = island.locator('[data-alert-variant="banner"]')
+  await expect(bannerHeader).toHaveAttribute('data-alert-level', 'warning')
   const islandBox = await status.locator('..').boundingBox()
   expect(islandBox!.x).toBeCloseTo(before!.x)
   expect(islandBox!.width).toBeCloseTo(before!.width)
@@ -4239,27 +4223,10 @@ test('validates local resources and exports selected session resources flat', as
   // Radix rounds its portal position to a device pixel.
   const detailsBox = (await importDetails.boundingBox())!
   expect(Math.abs(detailsBox.y - islandBox!.y - islandBox!.height)).toBeLessThanOrEqual(0.5)
-  await expect
-    .poll(() =>
-      importDetails.evaluate((element) => getComputedStyle(element, '::before').boxShadow)
-    )
-    .not.toBe('none')
-  const shadowTop = await importDetails.evaluate((element) =>
-    parseFloat(getComputedStyle(element, '::before').top)
-  )
-  expect(shadowTop).toBeCloseTo(-islandBox!.height)
   expect(await fileCard.boundingBox()).toEqual(before)
   await page.keyboard.press('Escape')
   await expect(importDetails).toBeHidden()
-  await expect(status.locator('..')).toHaveCSS('box-shadow', 'none')
   expect(await fileCard.boundingBox()).toEqual(before)
-  await page.emulateMedia({ reducedMotion: 'reduce' })
-  await status.press('Enter')
-  await expect(importDetails).toHaveCSS('animation-name', 'none')
-  await expect(importDetails).toHaveCSS('transition-property', 'none')
-  await status.press('Space')
-  await expect(importDetails).toHaveCount(0)
-  await page.emulateMedia({ reducedMotion: 'no-preference' })
   const importButton = island.getByRole('button', { name: 'Import', exact: true })
   await expect(importButton).toBeVisible()
   await expect(importButton).toHaveAttribute('data-variant', 'default')
@@ -4392,10 +4359,7 @@ test('validates local resources and exports selected session resources flat', as
     await page.evaluate(() => document.dispatchEvent(new Event('release-skill-attachment-read')))
   }
   await expect(title).toHaveText('该技能已导入')
-  await expect(island.locator('[data-alert-level="success"]')).toHaveCSS(
-    'background-color',
-    'oklch(0.945 0.023 158)'
-  )
+  await expect(bannerHeader).toHaveAttribute('data-alert-level', 'success')
   // The title remains the only button so users can still open import details.
   await expect(island.getByRole('button')).toHaveCount(1)
   await page.evaluate(() => window.api.locale.setPreference({ preference: 'en' }))

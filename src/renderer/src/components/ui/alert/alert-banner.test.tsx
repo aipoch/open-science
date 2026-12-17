@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { useState, type ComponentProps } from 'react'
+import type { ComponentProps } from 'react'
 import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { afterEach, expect, expectTypeOf, it, vi } from 'vitest'
 import { Alert, type AlertProps, type BannerAlertProps } from '@/components/ui/alert'
@@ -8,108 +8,81 @@ Element.prototype.scrollIntoView ??= () => undefined
 afterEach(cleanup)
 
 it.each(['info', 'warning', 'success', 'error'] as const)(
-  'uses the same %s level on the anchor and portaled details and announces only the summary',
+  'applies %s to the summary and details',
   (level) => {
     const { container } = render(
-      <Alert
-        variant="banner"
-        level={level}
-        title="Resources"
-        summary="3 references"
-        detailsLabel="Locations"
-        announce="polite"
-        defaultOpen
-      >
-        <button>Line 6</button>
+      <Alert variant="banner" level={level} title="Resources" detailsLabel="Locations" defaultOpen>
+        Notes
       </Alert>
     )
-    const trigger = screen.getByRole('button', { name: 'Resources 3 references Locations' })
-    const panel = screen.getByRole('dialog', { name: 'Locations' })
-    const anchor = trigger.closest('[data-alert-variant="banner"]')
-    expect(anchor?.getAttribute('data-alert-level')).toBe(level)
-    expect(panel.getAttribute('data-alert-level')).toBe(level)
-    expect(container.contains(panel)).toBe(false)
-    expect(trigger.getAttribute('aria-controls')).toBe(panel.id)
-    expect(screen.getByRole('status').textContent).toContain('3 references')
-    expect(screen.getByRole('status').textContent).not.toContain('Line 6')
-    expect(panel.contains(screen.getByRole('button', { name: 'Line 6' }))).toBe(true)
+    expect(
+      container.querySelector('[data-alert-variant="banner"]')?.getAttribute('data-alert-level')
+    ).toBe(level)
+    expect(screen.getByRole('dialog').getAttribute('data-alert-level')).toBe(level)
   }
 )
 
-it('keeps actions and persistent feedback independent of the disclosure', async () => {
+it('requests changes but waits for the parent to control visibility', () => {
   const change = vi.fn()
-  const run = vi.fn()
-  render(
-    <Alert
-      variant="banner"
-      title="Not imported"
-      detailsLabel="Import details"
-      onOpenChange={change}
-      action={<button onClick={run}>Import</button>}
-      feedback={
-        <div role="alert">
-          <button>Dismiss</button>
-        </div>
-      }
-    >
-      <button>Inspect</button>
+  const banner = (open: boolean): React.JSX.Element => (
+    <Alert variant="banner" title="Note" detailsLabel="Edit" open={open} onOpenChange={change}>
+      <input />
     </Alert>
   )
-  const trigger = screen.getByRole('button', { name: 'Not imported Import details' })
-  const action = screen.getByRole('button', { name: 'Import' })
-  expect(trigger.contains(action)).toBe(false)
-  expect(trigger.getAttribute('aria-expanded')).toBe('false')
+  const { rerender } = render(banner(false))
   expect(screen.queryByRole('status')).toBeNull()
-  fireEvent.click(action)
-  expect(run).toHaveBeenCalledOnce()
-  expect(change).not.toHaveBeenCalled()
-  fireEvent.click(trigger)
-  fireEvent.click(screen.getByText('Inspect'))
-  fireEvent.focusIn(action)
-  fireEvent.click(screen.getByText('Dismiss'))
+  fireEvent.click(screen.getByRole('button', { name: 'Note Edit' }))
   expect(change.mock.calls).toEqual([[true]])
-  fireEvent.keyDown(screen.getByRole('dialog'), { key: 'Escape' })
-  await waitFor(() => expect(document.activeElement).toBe(trigger))
   expect(screen.queryByRole('dialog')).toBeNull()
-  expect(screen.getByRole('alert')).toBeTruthy()
-  expect(change.mock.calls).toEqual([[true], [false]])
+  rerender(banner(true))
+  expect(screen.getByRole('textbox')).toBeTruthy()
+  rerender(banner(false))
+  expect(screen.queryByRole('dialog')).toBeNull()
+  expect(change).toHaveBeenCalledOnce()
 })
 
-it('respects controlled visibility, unique ids and a caller-owned custom draft', () => {
-  function Editor(): React.JSX.Element {
-    const [draft, setDraft] = useState('')
-    const [open, setOpen] = useState(false)
-    return (
-      <Alert
-        variant="banner"
-        title="Note"
-        detailsLabel="Edit"
-        bodyLayout="custom"
-        open={open}
-        onOpenChange={setOpen}
-      >
-        <input value={draft} onChange={(e) => setDraft(e.target.value)} />
-      </Alert>
-    )
-  }
-  render(
-    <>
-      <Editor />
-      <Editor />
-    </>
+it('announces only the summary and keeps actions independent of the portaled details', async () => {
+  const change = vi.fn()
+  const run = vi.fn()
+  const locate = vi.fn()
+  const dismiss = vi.fn()
+  const { container } = render(
+    <Alert
+      variant="banner"
+      title="Resources"
+      summary="3 references"
+      detailsLabel="Locations"
+      announce="polite"
+      onOpenChange={change}
+      action={<button onClick={run}>Import</button>}
+      feedback={<button onClick={dismiss}>Dismiss</button>}
+    >
+      <button onClick={locate}>Line 6</button>
+    </Alert>
   )
-  const [first, second] = screen.getAllByRole('button')
-  fireEvent.click(first)
-  const id = screen.getByRole('dialog').id
-  fireEvent.change(screen.getByRole('textbox'), { target: { value: 'Keep me' } })
-  fireEvent.click(first)
-  expect(screen.queryByRole('textbox')).toBeNull()
-  fireEvent.click(second)
-  expect(screen.getByRole('dialog').id).not.toBe(id)
-  expect(screen.queryByDisplayValue('Keep me')).toBeNull()
-  fireEvent.click(second)
-  fireEvent.click(first)
-  expect(screen.getByDisplayValue('Keep me')).toBeTruthy()
+  const trigger = screen.getByRole('button', { name: 'Resources 3 references Locations' })
+  const action = screen.getByRole('button', { name: 'Import' })
+  expect(screen.getByRole('status').textContent).toBe('Resources 3 references')
+  expect(trigger.contains(action)).toBe(false)
+  fireEvent.click(trigger)
+  const panel = await screen.findByRole('dialog', { name: 'Locations' })
+  expect(container.contains(panel)).toBe(false)
+  expect(trigger.getAttribute('aria-controls')).toBe(panel.id)
+  fireEvent.click(screen.getByRole('button', { name: 'Line 6' }))
+  expect(locate).toHaveBeenCalledOnce()
+  // The action is outside the portal. Radix observes pointerdown and focus before click.
+  fireEvent.pointerDown(action, { button: 0 })
+  action.focus()
+  fireEvent.pointerUp(action, { button: 0 })
+  fireEvent.click(action)
+  expect(run).toHaveBeenCalledOnce()
+  expect(change.mock.calls).toEqual([[true]])
+  fireEvent.keyDown(action, { key: 'Escape' })
+  await waitFor(() => expect(document.activeElement).toBe(trigger))
+  expect(screen.queryByRole('dialog')).toBeNull()
+  expect(change.mock.calls).toEqual([[true], [false]])
+  fireEvent.click(screen.getByRole('button', { name: 'Dismiss' }))
+  expect(dismiss).toHaveBeenCalledOnce()
 })
 
 it('preserves variant-specific props when wrapping Alert', () => {

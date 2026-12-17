@@ -1,4 +1,4 @@
-import { useId, useRef, type ReactNode } from 'react'
+import { useRef, type ReactNode } from 'react'
 import { ChevronDown, type LucideIcon } from 'lucide-react'
 import { cn } from '@/lib/utils'
 import { type AlertLevel, noticeIconClassNames } from '../notice-chrome'
@@ -46,8 +46,6 @@ export function AlertBanner({
   onOpenChange,
   onCloseAutoFocus
 }: BannerAlertProps): React.JSX.Element {
-  const labelId = useId()
-  const detailsId = useId()
   const anchor = useRef<HTMLDivElement>(null)
   const scrollRef = useHorizontalScrollFade<HTMLDivElement>({ wheel: true, observeContent: true })
 
@@ -69,7 +67,7 @@ export function AlertBanner({
                 <button
                   data-slot="banner-trigger"
                   type="button"
-                  aria-labelledby={labelId + ' ' + detailsId}
+                  aria-label={[title, summary, detailsLabel].filter(Boolean).join(' ')}
                   className="group/banner col-span-full row-start-1 grid cursor-pointer grid-cols-subgrid items-center rounded-[inherit] text-start focus-visible:keyboard-focus focus-visible:-outline-offset-2"
                 >
                   <span className="flex items-center gap-2 ps-3">
@@ -78,16 +76,12 @@ export function AlertBanner({
                       aria-hidden="true"
                     />
                     <span
-                      id={labelId}
                       role={announce === 'polite' ? 'status' : undefined}
                       className="flex items-center gap-3 whitespace-nowrap"
                     >
                       <span className="font-semibold">{title}</span>{' '}
                       {summary && <span className="text-muted-foreground">{summary}</span>}
                     </span>
-                  </span>
-                  <span id={detailsId} className="sr-only">
-                    {detailsLabel}
                   </span>
                   <ChevronDown
                     className="col-start-3 me-3 size-3.5 justify-self-end transition-transform duration-100 group-aria-expanded/banner:rotate-180 motion-reduce:transition-none"
