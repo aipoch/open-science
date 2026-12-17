@@ -22,7 +22,7 @@ import { createLogger } from '@aipoch/diagnostics/node'
 
 import {
   materializeNotebookPromptInputFile,
-  notebookPromptInputPath,
+  notebookPromptInputPaths,
   removeNotebookPromptInput,
   type MaterializedNotebookPromptInput
 } from './prompt-input-materialization'
@@ -532,8 +532,7 @@ class NotebookInputRegistry {
     if (input.sourceKind !== 'upload-version') return
     // Older prompts used the content checksum in the path. Identical bytes can belong to
     // different Versions, so only restore aliases with a unique Version identity.
-    for (const fullChecksum of [false, true]) {
-      const path = notebookPromptInputPath(input.filename, input.checksum, fullChecksum)
+    for (const path of notebookPromptInputPaths(input)) {
       const key = promptPathKey(request.projectId, request.appSessionId, path)
       const previous = this.legacyUploadPaths.get(key)
       if (previous === undefined) this.legacyUploadPaths.set(key, input)

@@ -106,6 +106,119 @@ vi.mock('electron', () => ({
 
 const fixtures: Awaited<ReturnType<typeof createProvenanceTestFixture>>[] = []
 
+it('displays legacy Unicode upload names without changing excluded file identities', async () => {
+  const source = await createProvenanceTestFixture()
+  fixtures.push(source)
+  initDataRoot(source.storageRoot)
+  const scope = { projectId: 'project-1', sessionId: 'session-1' }
+  await source.client.project.create({ data: { id: scope.projectId, name: 'Research' } })
+  await new SessionRepository(source.storageRoot).saveSession({
+    id: scope.sessionId,
+    projectId: scope.projectId,
+    title: '随访',
+    cwd: '',
+    status: 'idle',
+    messages: [],
+    createdAt: 1,
+    updatedAt: 2
+  })
+  await source.client.fileOriginSession.create({ data: scope })
+  const storageKey = 'uploads/project-1/session-1/file/versions/version/content'
+  await mkdir(dirname(join(source.storageRoot, storageKey)), { recursive: true })
+  await writeFile(join(source.storageRoot, storageKey), 'sample')
+  const legacy = { filename: '_-2.csv', originalFilename: '转介明细.csv' }
+  await source.client.uploadFile.create({
+    data: {
+      ...scope,
+      ...legacy,
+      id: 'file',
+      versions: {
+        create: {
+          ...legacy,
+          id: 'version',
+          versionNumber: 1,
+          state: 'ready',
+          contentStorageKey: storageKey,
+          sizeBytes: 6n,
+          checksum: sha256('sample')
+        }
+      }
+    }
+  })
+  await source.client.uploadFile.update({
+    where: { id: 'file' },
+    data: { currentVersionId: 'version' }
+  })
+  const service = new SessionPackageService({
+    storageRoot: source.storageRoot,
+    getClient: async () => source.client
+  })
+  const copyKey = 'notebooks/project-1/session-1/data/inputs/_-abc.csv'
+  await mkdir(dirname(join(source.storageRoot, copyKey)), { recursive: true })
+  await writeFile(join(source.storageRoot, copyKey), 'sample')
+  const archive = join(source.storageRoot, '随访.science')
+  try {
+    await service.exportTo(scope, archive, {
+      selectFiles: async (files) => {
+        expect(files.find((file) => file.storageKey === storageKey)?.filename).toBe('转介明细.csv')
+        return [storageKey]
+      }
+    })
+    const expanded = join(source.storageRoot, 'expanded')
+    const manifest = await readPackageArchive(archive, expanded)
+    expect(manifest.excludedFiles).toEqual(
+      [storageKey, copyKey].map((key) => ({ storageKey: key, filename: '_-2.csv', sizeBytes: 6 }))
+    )
+    const records = parseNativeRecords(
+      JSON.parse(await readFile(join(expanded, 'records.json'), 'utf8'))
+    )
+    expect(() =>
+      selection.validateExcludedFiles(records, [
+        { storageKey, filename: '转介明细.csv', sizeBytes: 6 }
+      ])
+    ).toThrow('Invalid package content exclusion')
+    expect(
+      (await service.inspect(archive)).omissions
+        .filter((item) => item.kind === 'excluded' && item.description.endsWith('.csv'))
+        .map((item) => item.description)
+    ).toEqual(['转介明细.csv', '转介明细.csv'])
+    const [row] = records.tables.UploadVersion
+    const otherKey = storageKey + '-other'
+    records.tables.UploadVersion = [
+      row,
+      { ...row, contentStorageKey: otherKey, originalFilename: '南区小结.csv' }
+    ]
+    expect(
+      selection
+        .packageFilesForDisplay(records, [
+          ...manifest.excludedFiles,
+          { ...manifest.excludedFiles[0], storageKey: otherKey }
+        ])
+        .map((file) => file.filename)
+    ).toEqual(['转介明细.csv', '_-2.csv', '南区小结.csv'])
+    for (const originalFilename of [null, '../转介明细.csv', '转介明细.pdf', '另一个文件1.csv']) {
+      records.tables.UploadVersion = [{ ...row, originalFilename }]
+      expect(selection.packageFilesForDisplay(records, manifest.excludedFiles)).toEqual(
+        manifest.excludedFiles
+      )
+    }
+    const imported = await service.importFrom(archive)
+    const session = await new SessionRepository(source.storageRoot).loadSession(
+      imported.projectId,
+      imported.sessionId
+    )
+    expect(session?.packageOrigin?.excludedFiles?.[0]?.filename).toBe('转介明细.csv')
+    const forwarded = join(source.storageRoot, '随访-转发.science')
+    await service.exportTo(imported, forwarded)
+    expect((await service.inspect(forwarded)).omissions).toContainEqual({
+      kind: 'excluded',
+      description: '转介明细.csv'
+    })
+  } finally {
+    await service.close()
+  }
+})
+
 it('exports neutral package guidance with upstream installation links', async () => {
   const source = await createProvenanceTestFixture()
   fixtures.push(source)

@@ -420,6 +420,84 @@ test('presents waiting, measurable work and cleanup through native progress even
   await dialog.getByRole('button', { name: 'Close', exact: true }).click()
 })
 
+test('preserves Unicode filenames when exporting uploads and pasting the package', async ({
+  app
+}, testInfo) => {
+  await app.completeOnboarding()
+  const page = await app.configureFakeAgent()
+  const archive = await app.configureSessionPackageDialogs()
+  await createProjectViaUi(page, '门诊随访')
+  const names = ['转介明细.csv', '南区小结.csv']
+  await page.locator('input[type="file"][multiple]').setInputFiles(
+    names.map((name, index) => ({
+      name,
+      mimeType: 'text/csv',
+      buffer: Buffer.from(`sample,value\nA,${index}\n`)
+    }))
+  )
+  for (const name of names)
+    await expect(page.getByRole('button', { name: `Remove attachment ${name}` })).toBeVisible()
+  const prompt = 'Summarize the deterministic fixture.'
+  await submitPromptViaUi(page, prompt)
+  await expect(page.getByText(`Deterministic reply: ${prompt}`, { exact: true })).toBeVisible({
+    timeout: 60_000
+  })
+  await expect
+    .poll(() =>
+      page.evaluate(async () => (await window.api.acp.getState()).promptInFlightSessionIds)
+    )
+    .toEqual([])
+  await page.getByRole('button', { name: `Open actions for ${prompt}` }).click()
+  await page.getByRole('menuitem', { name: 'Export', exact: true }).press('ArrowRight')
+  await page.getByRole('menuitem', { name: 'Export Session package', exact: true }).click()
+  const exporting = page.getByRole('dialog', { name: 'Export Session package', exact: true })
+  await exporting.getByRole('radio', { name: 'Full export', exact: true }).check()
+  await exporting.getByRole('button', { name: 'Customize contents' }).click()
+  await expect(exporting.getByRole('checkbox')).toHaveCount(2)
+  await exporting.screenshot({ path: testInfo.outputPath('unicode-export.png') })
+  for (const name of names)
+    await expect(exporting.getByRole('checkbox', { name, exact: true })).toBeChecked()
+  await exporting.getByRole('button', { name: 'Choose save location…' }).click()
+  await expect(exporting.getByText('Session package exported', { exact: true })).toBeVisible()
+  await exporting.getByRole('button', { name: 'Close', exact: true }).click()
+  await page.getByRole('button', { name: 'New', exact: true }).click()
+  await page.getByRole('textbox', { name: 'Ask anything' }).evaluate(
+    (editor, base64) => {
+      const clipboardData = new DataTransfer()
+      clipboardData.items.add(
+        new File(
+          [Uint8Array.from(atob(base64), (char) => char.charCodeAt(0))],
+          'QA1216-全量验收.science'
+        )
+      )
+      editor.dispatchEvent(
+        new ClipboardEvent('paste', { clipboardData, bubbles: true, cancelable: true })
+      )
+    },
+    (await readFile(archive)).toString('base64')
+  )
+  const importing = page.getByRole('dialog', { name: 'Import Session package', exact: true })
+  const confirm = importing.getByRole('button', { name: 'Import', exact: true })
+  await expect(confirm).toBeVisible()
+  await importing.screenshot({ path: testInfo.outputPath('unicode-import.png') })
+  await expect(importing.getByText('QA1216-全量验收.science', { exact: true })).toBeVisible()
+  await confirm.click()
+  await expect(
+    importing.getByRole('button', { name: 'Open imported Session', exact: true })
+  ).toBeVisible()
+  const uploaded = await page.evaluate(async () => {
+    const imported = (await window.api.sessions.loadAll()).sessions.find(
+      (session) => session.packageOrigin
+    )!
+    const session = await window.api.sessions.loadOne({
+      projectId: imported.projectId,
+      sessionId: imported.id
+    })
+    return session?.messages.flatMap((message) => message.uploads?.map((file) => file.name) ?? [])
+  })
+  expect(uploaded?.sort()).toEqual(names.sort())
+})
+
 test('shows a recoverable disk-capacity error before copying an import', async ({
   app
 }, testInfo) => {
@@ -1019,7 +1097,7 @@ test('receives a package from cold launch arguments and a subsequent file-open e
 test('lets a local Web upload wait for the user to choose a project and confirm', async ({
   app,
   browser
-}) => {
+}, testInfo) => {
   await app.completeOnboarding()
   const web = await browser.newPage()
   const archive = await readFile(
@@ -1036,7 +1114,10 @@ test('lets a local Web upload wait for the user to choose a project and confirm'
     await home.evaluate((element, base64) => {
       const transfer = new DataTransfer()
       transfer.items.add(
-        new File([Uint8Array.from(atob(base64), (char) => char.charCodeAt(0))], 'web.science')
+        new File(
+          [Uint8Array.from(atob(base64), (char) => char.charCodeAt(0))],
+          'Web-门诊随访.science'
+        )
       )
       element.dispatchEvent(
         new DragEvent('drop', { bubbles: true, cancelable: true, dataTransfer: transfer })
@@ -1046,6 +1127,8 @@ test('lets a local Web upload wait for the user to choose a project and confirm'
     const importing = web.getByRole('dialog', { name: 'Import Session package', exact: true })
     const newProject = importing.getByRole('button', { name: 'New project', exact: true })
     await expect(newProject).toBeVisible()
+    await expect(importing.getByText('Web-门诊随访.science', { exact: true })).toBeVisible()
+    await importing.screenshot({ path: testInfo.outputPath('unicode-web-import.png') })
     await delay(31_000)
     expect(request.failure()).toBeNull()
     await newProject.click()

@@ -2,6 +2,7 @@ import { constants } from 'node:fs'
 import { copyFile, link, rm, stat } from 'node:fs/promises'
 import { basename, extname, isAbsolute, join, relative, resolve, sep } from 'node:path'
 
+import { safePackageAttachmentName } from '../../shared/package-attachment'
 import {
   DEFAULT_UPLOAD_PROJECT_ID,
   PENDING_UPLOAD_SESSION_ID,
@@ -37,8 +38,8 @@ const assertSafeSessionId = (sessionId: string): string => {
   return assertSafePathSegment(sessionId)
 }
 
-// Converts user-provided or clipboard filenames into safe, display-friendly basenames.
-const toSafeUploadFilename = (filename: string): string => {
+// Only for matching pre-Unicode package records and Notebook paths. Never allocate new files this way.
+const legacyUploadFilename = (filename: string): string => {
   const leafName = basename((filename.trim() || 'upload').replace(/\\/g, '/'))
   const safeName = leafName
     .replace(/[^A-Za-z0-9._ -]/gu, '_')
@@ -50,12 +51,43 @@ const toSafeUploadFilename = (filename: string): string => {
   return safeName && safeName !== PENDING_UPLOAD_SESSION_ID ? safeName : 'upload'
 }
 
-// Keeps duplicate upload names stable by suffixing before the original extension.
-const appendFilenameSuffix = (filename: string, suffix: number): string => {
-  const extension = extname(filename)
-  const baseName = basename(filename, extension)
+// Browser uploads may carry a Windows path even on a POSIX host. Strip it before
+// applying the same portable Unicode and device-name rules as package attachments.
+const toSafeUploadFilename = (filename: string): string => {
+  const leaf = basename(filename.replaceAll('\\', '/')).trim().replace(/^\.+/, '').trim()
+  return safePackageAttachmentName(leaf.replace(/[\p{Bidi_Control}\p{Cs}]/gu, '_') || 'upload')
+}
 
-  return `${baseName}-${suffix}${extension}`
+const takeUtf8Bytes = (text: string, limit: number): string => {
+  if (Buffer.byteLength(text) <= limit) return text
+  let result = ''
+  let bytes = 0
+  for (const character of text) {
+    const size = Buffer.byteLength(character)
+    if (bytes + size > limit) break
+    result += character
+    bytes += size
+  }
+  return result
+}
+
+// Reserve space for a collision counter or Notebook digest before shortening the stem.
+const withUploadFilenameSuffix = (
+  filename: string,
+  suffix: string,
+  maxBytes = 255,
+  maxExtensionBytes = maxBytes
+): string => {
+  const extension = extname(filename)
+  const budget = maxBytes - Buffer.byteLength(suffix)
+  const base = basename(filename, extension)
+  const firstBytes = Buffer.byteLength(String.fromCodePoint(base.codePointAt(0)!))
+  const tail = takeUtf8Bytes(extension, Math.min(maxExtensionBytes, budget - firstBytes)).replace(
+    /[. ]+$/,
+    ''
+  )
+  const stem = takeUtf8Bytes(base, budget - Buffer.byteLength(tail))
+  return stem + suffix + tail
 }
 
 // Rejects direct traversal and absolute-path escapes before and after canonicalization.
@@ -105,7 +137,8 @@ const moveToUniqueUploadFile = async (
   const safeFilename = toSafeUploadFilename(filename)
 
   for (let attempt = 0; attempt < 100; attempt += 1) {
-    const candidate = attempt === 0 ? safeFilename : appendFilenameSuffix(safeFilename, attempt + 1)
+    const candidate =
+      attempt === 0 ? safeFilename : withUploadFilenameSuffix(safeFilename, `-${attempt + 1}`)
     const filePath = join(targetDir, candidate)
 
     try {
@@ -151,6 +184,8 @@ export {
   getUploadRoot,
   isFileExistsError,
   isMissingFileError,
+  legacyUploadFilename,
   moveToUniqueUploadFile,
-  toSafeUploadFilename
+  toSafeUploadFilename,
+  withUploadFilenameSuffix
 }

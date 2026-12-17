@@ -525,6 +525,73 @@ describe('NotebookInputRegistry', () => {
     }
   }, 120_000)
 
+  it('resolves a historical ASCII path for a Unicode upload only while unambiguous', async () => {
+    const registry = await setup()
+    const content = 'same bytes'
+    const projectId = 'project-1'
+    const sessionId = 'active'
+    const oldPath = `inputs/_-${checksum(content).slice(0, 12)}.csv`
+    for (const [id, filename] of [
+      ['first', '门诊.csv'],
+      ['second', '随访.csv']
+    ]) {
+      const versionId = `version-${id}`
+      await createUpload({ projectId, sessionId, uploadFileId: id, versionId, filename, content })
+      const [input] = await registry.registerTurn({
+        projectId,
+        appSessionId: sessionId,
+        promptMessageId: id,
+        references: [],
+        materializeOnly: true,
+        optionalHistoricalUploadVersionIds: [versionId],
+        versionDistinctUploadPaths: true,
+        uploads: [
+          {
+            id,
+            versionId,
+            sessionId,
+            name: filename,
+            originalName: filename,
+            path: '',
+            size: content.length
+          }
+        ]
+      })
+      expect(input.notebookPath).toContain(filename.slice(0, 2))
+      if (id === 'first') {
+        const lease = await registry.openRetainedInput(projectId, sessionId, oldPath)
+        expect(lease.input.inputFileVersionId).toBe(versionId)
+        await lease.close()
+      }
+    }
+    await expect(registry.openRetainedInput(projectId, sessionId, oldPath)).rejects.toThrow(
+      /not registered/
+    )
+  })
+
+  it('keeps Unicode input paths byte bounded and recognizes previously recorded aliases', () => {
+    const filename = '测'.repeat(90) + '.csv'
+    const digest = 'a'.repeat(64)
+    const paths = notebookPromptInputPaths({
+      filename,
+      checksum: digest,
+      sourceKind: 'upload-version',
+      inputFileVersionId: 'v1'
+    })
+    const extension = '.' + 'x'.repeat(240)
+    expect(promptMaterialization.notebookPromptInputPath('a' + extension, digest)).toBe(
+      'inputs/a-aaaaaaaaaaaa' + extension
+    )
+    expect(paths[0]).toBe('inputs/' + '测'.repeat(79) + '-aaaaaaaaaaaa.csv')
+    expect(paths[1]).toMatch(/^inputs\/测+-[a-f0-9]{24}\.csv$/)
+    expect(paths).toContain('inputs/_-aaaaaaaaaaaa.csv')
+    expect(promptMaterialization.notebookPromptInputPath(filename, digest, true)).toBe(
+      'inputs/' + '测'.repeat(62) + '-' + digest + '.csv'
+    )
+    for (const path of paths)
+      expect(Buffer.byteLength(path.slice('inputs/'.length))).toBeLessThanOrEqual(255)
+  })
+
   it('bounds versioned locator filenames with long dotted and multibyte names', () => {
     for (const filename of [`a.${'x'.repeat(185)}`, `${'科'.repeat(150)}.csv`]) {
       const paths = notebookPromptInputPaths({
