@@ -85,7 +85,8 @@ export class TeamApiError extends Error {
     message: string,
     readonly status?: number,
     readonly reason?: string,
-    readonly details?: Record<string, unknown>
+    readonly details?: Record<string, unknown>,
+    readonly retryAfterMs?: number
   ) {
     super(message)
     this.name = 'TeamApiError'

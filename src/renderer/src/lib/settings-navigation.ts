@@ -11,9 +11,9 @@ export type NavigationView = 'home' | 'library' | 'marketplace' | 'workspace'
 export type ResourceCenterIntent = {
   settingsOrigin?: { view: NavigationView; route: SettingsRoute }
 } & (
-  | { resource: 'marketplace' }
+  | { resource: 'marketplace'; teamCaseId?: string; teamSource?: boolean }
   | { resource: 'connectors'; view?: ConnectorsView }
-  | { resource: 'skills'; skillId?: string }
+  | { resource: 'skills'; skillId?: string; teamSkillId?: string; teamMarketplace?: boolean }
   | { resource: 'specialists'; specialistId?: string; specialistKind?: 'builtin' | 'edit' }
 )
 

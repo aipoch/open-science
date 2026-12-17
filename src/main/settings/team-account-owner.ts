@@ -557,6 +557,19 @@ export class TeamAccountOwner {
     )
   }
 
+  getConnectionGeneration(): number {
+    return this.refreshGeneration
+  }
+
+  teamNotifications<T>(
+    execute: (api: TeamApi, serverUrl: string, accessToken: string) => Promise<T>,
+    signal?: AbortSignal
+  ): Promise<T> {
+    return this.withAuthorizedCaseRequest(signal, (serverUrl, accessToken) =>
+      execute(this.api, serverUrl, accessToken)
+    )
+  }
+
   teamLiterature<Request extends TeamLiteratureApiRequest>(
     request: Request,
     signal: AbortSignal

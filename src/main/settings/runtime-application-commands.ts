@@ -4,6 +4,11 @@ import type {
   TeamView,
   SetTeamServerRequest
 } from '../../shared/team'
+import type {
+  TeamAnnouncementDetailResult,
+  TeamAnnouncementMarkReadResult,
+  TeamNotificationSnapshot
+} from '../../shared/team-notifications'
 import type { DeleteProviderRequest } from '../../shared/settings'
 import {
   defineApplicationCommand,
@@ -66,6 +71,13 @@ type RuntimeSettingsTeamOwner = Pick<
   | 'cancelTeamLogin'
   | 'refreshTeam'
   | 'logoutTeam'
+  | 'getTeamNotificationsSnapshot'
+  | 'refreshTeamNotifications'
+  | 'loadMoreTeamAnnouncements'
+  | 'getTeamAnnouncementDetail'
+  | 'markTeamAnnouncementRead'
+  | 'acknowledgeTeamSkillChanges'
+  | 'notifyTeamNotificationsOnline'
 >
 
 const settingsRuntimeApplicationCommands = Object.freeze({
@@ -222,7 +234,42 @@ const settingsRuntimeApplicationCommands = Object.freeze({
   ),
   logoutTeam: defineApplicationCommand<'settings:lab-logout', readonly [], TeamView>(
     'settings:lab-logout'
-  )
+  ),
+  teamNotificationsGetSnapshot: defineApplicationCommand<
+    'settings:team-notifications-snapshot',
+    readonly [],
+    TeamNotificationSnapshot
+  >('settings:team-notifications-snapshot'),
+  teamNotificationsRefresh: defineApplicationCommand<
+    'settings:team-notifications-refresh',
+    readonly [],
+    TeamNotificationSnapshot
+  >('settings:team-notifications-refresh'),
+  teamNotificationsLoadMore: defineApplicationCommand<
+    'settings:team-notifications-load-more',
+    readonly [],
+    TeamNotificationSnapshot
+  >('settings:team-notifications-load-more'),
+  teamNotificationsGetDetail: defineApplicationCommand<
+    'settings:team-notifications-detail',
+    readonly [id: string],
+    TeamAnnouncementDetailResult
+  >('settings:team-notifications-detail'),
+  teamNotificationsMarkRead: defineApplicationCommand<
+    'settings:team-notifications-mark-read',
+    readonly [id: string],
+    TeamAnnouncementMarkReadResult
+  >('settings:team-notifications-mark-read'),
+  teamNotificationsAckSkillChanges: defineApplicationCommand<
+    'settings:team-notifications-ack-skills',
+    readonly [keys: readonly string[]],
+    TeamNotificationSnapshot
+  >('settings:team-notifications-ack-skills'),
+  teamNotificationsNotifyOnline: defineApplicationCommand<
+    'settings:team-notifications-online',
+    readonly [],
+    void
+  >('settings:team-notifications-online')
 })
 
 const settingsRuntimeApplicationCommandGroup = defineApplicationCommandGroup('settings-runtime', [
@@ -257,7 +304,14 @@ const settingsRuntimeApplicationCommandGroup = defineApplicationCommandGroup('se
   settingsRuntimeApplicationCommands.waitTeamLogin,
   settingsRuntimeApplicationCommands.cancelTeamLogin,
   settingsRuntimeApplicationCommands.refreshTeam,
-  settingsRuntimeApplicationCommands.logoutTeam
+  settingsRuntimeApplicationCommands.logoutTeam,
+  settingsRuntimeApplicationCommands.teamNotificationsGetSnapshot,
+  settingsRuntimeApplicationCommands.teamNotificationsRefresh,
+  settingsRuntimeApplicationCommands.teamNotificationsLoadMore,
+  settingsRuntimeApplicationCommands.teamNotificationsGetDetail,
+  settingsRuntimeApplicationCommands.teamNotificationsMarkRead,
+  settingsRuntimeApplicationCommands.teamNotificationsAckSkillChanges,
+  settingsRuntimeApplicationCommands.teamNotificationsNotifyOnline
 ] as const)
 
 type RuntimeSettingsApplicationCommandDependencies = Readonly<{
@@ -444,6 +498,43 @@ const registerRuntimeSettingsApplicationCommands = (
       'settings:lab-logout': ({ callerContext }) => {
         requireLocalCaller(callerContext, 'settings:lab-logout')
         return dependencies.snapshotCommits.projectAfter(dependencies.team.logoutTeam())
+      },
+      'settings:team-notifications-snapshot': ({ callerContext }) => {
+        requireLocalCaller(callerContext, 'settings:team-notifications-snapshot')
+        return dependencies.team.getTeamNotificationsSnapshot()
+      },
+      'settings:team-notifications-refresh': ({ callerContext }) => {
+        requireLocalCaller(callerContext, 'settings:team-notifications-refresh')
+        return dependencies.team.refreshTeamNotifications()
+      },
+      'settings:team-notifications-load-more': ({ callerContext }) => {
+        requireLocalCaller(callerContext, 'settings:team-notifications-load-more')
+        return dependencies.team.loadMoreTeamAnnouncements()
+      },
+      'settings:team-notifications-detail': ({ callerContext, args: [id] }) => {
+        requireLocalCaller(callerContext, 'settings:team-notifications-detail')
+        if (typeof id !== 'string' || !id.trim()) {
+          return { ok: false as const, code: 'not-found' as const }
+        }
+        return dependencies.team.getTeamAnnouncementDetail(id)
+      },
+      'settings:team-notifications-mark-read': ({ callerContext, args: [id] }) => {
+        requireLocalCaller(callerContext, 'settings:team-notifications-mark-read')
+        if (typeof id !== 'string' || !id.trim()) {
+          return { ok: false as const, code: 'not-found' as const }
+        }
+        return dependencies.team.markTeamAnnouncementRead(id)
+      },
+      'settings:team-notifications-ack-skills': ({ callerContext, args: [keys] }) => {
+        requireLocalCaller(callerContext, 'settings:team-notifications-ack-skills')
+        const validKeys = Array.isArray(keys)
+          ? keys.filter((entry): entry is string => typeof entry === 'string' && entry.length > 0)
+          : []
+        return dependencies.team.acknowledgeTeamSkillChanges(validKeys)
+      },
+      'settings:team-notifications-online': ({ callerContext }) => {
+        requireLocalCaller(callerContext, 'settings:team-notifications-online')
+        dependencies.team.notifyTeamNotificationsOnline()
       }
     })
     return scope.complete()

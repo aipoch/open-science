@@ -39,6 +39,16 @@ import {
   type TeamLiteratureRequest,
   type TeamLiteratureWireResponse
 } from '../../shared/team-literature'
+import {
+  teamAnnouncementDetailSchema,
+  teamAnnouncementListResponseSchema,
+  teamAnnouncementMarkReadResponseSchema,
+  teamSyncResponseSchema,
+  type TeamAnnouncementDetail,
+  type TeamAnnouncementListResponse,
+  type TeamAnnouncementMarkReadResponse,
+  type TeamSyncResponse
+} from '../../shared/team-notifications'
 import { netFetchStandard } from '../network-fetch'
 import { TEAM_RESOURCE_LIMITS } from './team-resource-limits'
 
@@ -497,6 +507,22 @@ const readTeamProtocols = (model: Record<string, unknown>): string[] => {
         .filter(Boolean)
     )
   ]
+}
+
+const parseRetryAfterMs = (rawHeader: string | null, nowMs: number): number | undefined => {
+  if (!rawHeader) return undefined
+  const value = rawHeader.trim()
+  if (!value) return undefined
+  if (/^[0-9]+$/u.test(value)) {
+    const seconds = Number.parseInt(value, 10)
+    if (Number.isFinite(seconds) && seconds >= 0) {
+      return Math.min(300_000, Math.max(1_000, seconds * 1_000))
+    }
+  }
+  const timestamp = Date.parse(value)
+  if (!Number.isFinite(timestamp)) return undefined
+  const delta = timestamp - nowMs
+  return Math.min(300_000, Math.max(1_000, delta))
 }
 
 const errorCodeFrom = (status: number, body: unknown): { code: TeamErrorCode; reason?: string } => {
@@ -1047,6 +1073,100 @@ export class TeamApi {
     return parsed.data as TeamLiteratureWireResponse[Request['action']]
   }
 
+  async syncTeamNotifications(
+    serverUrl: string,
+    accessToken: string,
+    signal?: AbortSignal
+  ): Promise<TeamSyncResponse> {
+    const body = await this.request(
+      `${serverUrl}/api/me/sync`,
+      {
+        method: 'GET',
+        headers: { authorization: `Bearer ${accessToken}` }
+      },
+      TEAM_RESOURCE_LIMITS.syncTimeoutMs,
+      { signal }
+    )
+    const parsed = teamSyncResponseSchema.safeParse(body)
+    if (!parsed.success) {
+      throw new TeamApiError('invalid-response', 'The team sync response is invalid.')
+    }
+    return parsed.data
+  }
+
+  async listTeamAnnouncements(
+    serverUrl: string,
+    accessToken: string,
+    options: { limit?: number; cursor?: string } = {},
+    signal?: AbortSignal
+  ): Promise<TeamAnnouncementListResponse> {
+    const query = new URLSearchParams()
+    if (options.limit !== undefined) query.set('limit', String(options.limit))
+    if (options.cursor) query.set('cursor', options.cursor)
+    const suffix = query.toString() ? `?${query.toString()}` : ''
+    const body = await this.request(
+      `${serverUrl}/api/me/announcements${suffix}`,
+      {
+        method: 'GET',
+        headers: { authorization: `Bearer ${accessToken}` }
+      },
+      TEAM_RESOURCE_LIMITS.syncTimeoutMs,
+      { signal }
+    )
+    const parsed = teamAnnouncementListResponseSchema.safeParse(body)
+    if (!parsed.success) {
+      throw new TeamApiError('invalid-response', 'The team announcements response is invalid.')
+    }
+    return parsed.data
+  }
+
+  async getTeamAnnouncement(
+    serverUrl: string,
+    accessToken: string,
+    id: string,
+    signal?: AbortSignal
+  ): Promise<TeamAnnouncementDetail> {
+    const body = await this.request(
+      `${serverUrl}/api/me/announcements/${encodeURIComponent(id)}`,
+      {
+        method: 'GET',
+        headers: { authorization: `Bearer ${accessToken}` }
+      },
+      TEAM_RESOURCE_LIMITS.syncTimeoutMs,
+      { signal }
+    )
+    const parsed = teamAnnouncementDetailSchema.safeParse(body)
+    if (!parsed.success) {
+      throw new TeamApiError(
+        'invalid-response',
+        'The team announcement detail response is invalid.'
+      )
+    }
+    return parsed.data
+  }
+
+  async markTeamAnnouncementRead(
+    serverUrl: string,
+    accessToken: string,
+    id: string,
+    signal?: AbortSignal
+  ): Promise<TeamAnnouncementMarkReadResponse> {
+    const body = await this.request(
+      `${serverUrl}/api/me/announcements/${encodeURIComponent(id)}/read`,
+      {
+        method: 'PUT',
+        headers: { authorization: `Bearer ${accessToken}` }
+      },
+      TEAM_RESOURCE_LIMITS.syncTimeoutMs,
+      { signal }
+    )
+    const parsed = teamAnnouncementMarkReadResponseSchema.safeParse(body)
+    if (!parsed.success) {
+      throw new TeamApiError('invalid-response', 'The team announcement read response is invalid.')
+    }
+    return parsed.data
+  }
+
   private async request(
     url: string,
     init: RequestInit,
@@ -1134,7 +1254,18 @@ export class TeamApi {
             const conflict = teamLiteratureConflictDetailSchema.safeParse(parsed.error.details)
             if (conflict.success) details = { ...conflict.data }
           }
-          throw new TeamApiError(code, 'The team request failed.', response.status, reason, details)
+          const retryAfterMs =
+            response.status === 429
+              ? parseRetryAfterMs(response.headers.get('retry-after'), this.now())
+              : undefined
+          throw new TeamApiError(
+            code,
+            'The team request failed.',
+            response.status,
+            reason,
+            details,
+            retryAfterMs
+          )
         }
         if (!text && options.allowEmpty) return {}
         try {

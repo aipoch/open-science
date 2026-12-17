@@ -17,6 +17,7 @@ import { LegacyDataMoveDialog } from '@/components/LegacyDataMoveDialog'
 import { LifecycleToast } from '@/components/LifecycleToast'
 import { LanguageSaveToast } from '@/components/LanguageControls'
 import { NotificationLiveToast } from '@/components/NotificationLiveToast'
+import { TeamNotificationLiveToast } from '@/components/TeamNotificationLiveToast'
 import { OpenScienceLogoLoader } from '@/components/OpenScienceLogoLoader'
 import { useSettingsUndoPortal } from '@/components/use-settings-undo-portal'
 import { PermissionUndoSnackbar } from '@/components/PermissionUndoSnackbar'
@@ -465,6 +466,7 @@ const ApplicationPresentationContent = ({
                 />
                 <ConnectorAuthToast />
                 <StorageCleanupToast />
+                <TeamNotificationLiveToast />
                 {events.notification.unavailableToken !== undefined ? (
                   <ActionToast
                     key={events.notification.unavailableToken}

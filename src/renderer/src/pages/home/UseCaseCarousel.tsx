@@ -27,6 +27,7 @@ import {
   useTeamCaseStore,
   type UseCaseSourceKind
 } from '@/stores/team-cases-store'
+import { buildTeamConnectionKey } from '../../../../shared/team-cases'
 import { TeamCaseDetailsPage } from '../marketplace/TeamCaseDetailsPage'
 import { UseCaseDetailsDialog } from './UseCaseDetailsDialog'
 import { UseCaseGalleryList } from '../marketplace/UseCaseGalleryList'
@@ -39,25 +40,60 @@ export const UseCaseCarousel = ({
   sectionRef,
   variant = 'home',
   compact = false,
-  active = true
+  active = true,
+  teamCaseId,
+  teamSource,
+  onTeamCaseIdConsumed
 }: {
   sectionRef?: (element: HTMLElement | null) => void
   variant?: 'home' | 'marketplace'
   compact?: boolean
   active?: boolean
+  teamCaseId?: string
+  teamSource?: boolean
+  onTeamCaseIdConsumed?: () => void
 }): React.JSX.Element | null => {
   const { t } = useTranslation()
   const headingId = useId()
-  const teamAuthenticated = useSettingsStore((state) => state.team?.state === 'authenticated')
+  const team = useSettingsStore((state) => state.team)
+  const teamAuthenticated = team?.state === 'authenticated'
+  const teamConnectionKey = buildTeamConnectionKey(team)
   const teamCasesEnabled = teamAuthenticated && teamCaseSharingAvailable()
   const canOpenTeamSettings = teamSettingsAvailable()
   const rawSource = useTeamCaseStore((state) => state.source)
   const source = teamCasesEnabled ? rawSource : 'official'
   const teamCaseEpoch = useTeamCaseStore((state) => state.epoch)
+  const storeConnectionKey = useTeamCaseStore((state) => state.connectionKey)
+  const effectiveEpoch =
+    teamCasesEnabled && storeConnectionKey !== teamConnectionKey ? teamCaseEpoch + 1 : teamCaseEpoch
   const [selectedTeamCase, setSelectedTeamCase] = useState<{
     id: string
     epoch: number
   } | null>(null)
+  if (!teamCasesEnabled && selectedTeamCase !== null) {
+    setSelectedTeamCase(null)
+  }
+  const [browser, setBrowser] = useState<{ slug: string; opener: HTMLElement } | null>(null)
+  const pendingIntentToken = teamCaseId
+    ? `case:${teamCaseId}`
+    : teamSource
+      ? 'source:team'
+      : undefined
+  const [consumedIntentToken, setConsumedIntentToken] = useState<string>()
+  if (
+    pendingIntentToken &&
+    active &&
+    teamCasesEnabled &&
+    pendingIntentToken !== consumedIntentToken
+  ) {
+    setConsumedIntentToken(pendingIntentToken)
+    setBrowser(null)
+    if (teamCaseId) {
+      setSelectedTeamCase({ id: teamCaseId, epoch: effectiveEpoch })
+    }
+  } else if (!pendingIntentToken && consumedIntentToken !== undefined) {
+    setConsumedIntentToken(undefined)
+  }
   const selectedTeamCaseId =
     source === 'team' && selectedTeamCase?.epoch === teamCaseEpoch ? selectedTeamCase.id : null
   const projectId = useNavigationStore((state) => state.activeProjectId)
@@ -80,7 +116,6 @@ export const UseCaseCarousel = ({
     setSelectedTeamCase(null)
     useNavigationStore.getState().openMarketplace('user')
   }
-  const [browser, setBrowser] = useState<{ slug: string; opener: HTMLElement } | null>(null)
   const { items, slugs, receive, loadMore, refreshRevision } = useUseCaseGalleryStore()
   const [catalogStatus, setCatalogStatus] = useState<'loading' | 'ready' | 'error'>('loading')
   // Every mounted gallery rechecks its warm renderer cache after the native refresh completes.
@@ -474,6 +509,25 @@ export const UseCaseCarousel = ({
     },
     [loadTeamCaseDetail, setSelectedTeamCase]
   )
+  useEffect(() => {
+    if ((!teamCaseId && !teamSource) || !active || !teamCasesEnabled) return
+    const store = useTeamCaseStore.getState()
+    store.syncTeamConnection(useSettingsStore.getState().team)
+    setSource('team')
+    void useTeamCaseStore.getState().loadCases()
+    if (teamCaseId) {
+      void loadTeamCaseDetail(teamCaseId)
+    }
+    onTeamCaseIdConsumed?.()
+  }, [
+    active,
+    loadTeamCaseDetail,
+    onTeamCaseIdConsumed,
+    setSource,
+    teamCaseId,
+    teamCasesEnabled,
+    teamSource
+  ])
   const handleImportTeamCase = useCallback(
     (caseId: string): void => {
       void importTeamCase(caseId)

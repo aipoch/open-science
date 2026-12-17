@@ -8,6 +8,7 @@ export const TEAM_RESOURCE_LIMITS = Object.freeze({
   loginAttemptTimeoutMs: 8_000,
   tokenTimeoutMs: 8_000,
   bootstrapTimeoutMs: 8_000,
+  syncTimeoutMs: 8_000,
   usageTimeoutMs: 8_000,
   logoutTimeoutMs: 5_000,
   // Package upload and server-side validation/object storage transfer can legitimately take minutes.

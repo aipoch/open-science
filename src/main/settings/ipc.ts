@@ -410,6 +410,32 @@ const registerSettingsIpcHandlers = ({
   )
   ipcMainHandle('settings:lab-refresh', () => snapshotCommits.projectAfter(service.refreshTeam()))
   ipcMainHandle('settings:lab-logout', () => snapshotCommits.projectAfter(service.logoutTeam()))
+  ipcMainHandle('settings:team-notifications-snapshot', () =>
+    service.getTeamNotificationsSnapshot()
+  )
+  ipcMainHandle('settings:team-notifications-refresh', () => service.refreshTeamNotifications())
+  ipcMainHandle('settings:team-notifications-load-more', () => service.loadMoreTeamAnnouncements())
+  ipcMainHandle('settings:team-notifications-detail', (_event, id: unknown) => {
+    if (typeof id !== 'string' || !id.trim()) {
+      return { ok: false as const, code: 'not-found' as const }
+    }
+    return service.getTeamAnnouncementDetail(id)
+  })
+  ipcMainHandle('settings:team-notifications-mark-read', (_event, id: unknown) => {
+    if (typeof id !== 'string' || !id.trim()) {
+      return { ok: false as const, code: 'not-found' as const }
+    }
+    return service.markTeamAnnouncementRead(id)
+  })
+  ipcMainHandle('settings:team-notifications-ack-skills', (_event, keys: unknown) => {
+    const validKeys = Array.isArray(keys)
+      ? keys.filter((entry): entry is string => typeof entry === 'string' && entry.length > 0)
+      : []
+    return service.acknowledgeTeamSkillChanges(validKeys)
+  })
+  ipcMainHandle('settings:team-notifications-online', () => {
+    service.notifyTeamNotificationsOnline()
+  })
   ipcMainHandle(
     'settings:refresh-provider-models',
     (_event, request: RefreshProviderModelsRequest) =>
