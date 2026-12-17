@@ -17,6 +17,7 @@ const diagnosticLines = function* (output: string, failure: RegExp): Generator<s
     // replacing backslashes in ordinary output would corrupt UNC paths and escape sequences.
     // Advance monotonically: an unterminated string must not retry at every escaped quote.
     let index = 0
+    let yieldedMatchingDecoded = false
     while (index < line.length) {
       if (line[index] !== '"') {
         index += 1
@@ -29,19 +30,26 @@ const diagnosticLines = function* (output: string, failure: RegExp): Generator<s
       if (index >= line.length) break
       const literal = line.slice(start, ++index)
       try {
-        yield JSON.parse(literal) as string
+        const decoded = JSON.parse(literal)
+        if (typeof decoded === 'string') {
+          for (const segment of decoded.split(/\r?\n/)) {
+            if (failure.test(segment)) yieldedMatchingDecoded = true
+            yield segment
+          }
+        }
       } catch {
         // Quoted prose is not necessarily JSON; retain the original line below.
       }
     }
-    yield line
+    if (!yieldedMatchingDecoded) yield line
   }
 }
 
 const diagnosticPaths = (text: string): string[] => {
   // Consume whole quoted tokens, including non-path tokens, before looking for bare paths.
   // Spaces are filename bytes: never normalize or truncate a path used for folder recovery.
-  const tokens = /"[^"\r\n]*"|'[^'\r\n]*'|`[^`\r\n]*`|(?:[A-Za-z]:[\\/]|\\\\|\/)[^\s'"`:]+/g
+  const tokens =
+    /"[^"\r\n]*"|(?<![A-Za-z0-9])'[^'\r\n]*'|`[^`\r\n]*`|(?:[A-Za-z]:[\\/]|\\\\|\/)[^\s'"`:]+/g
   const paths: string[] = []
   for (const match of text.matchAll(tokens)) {
     const quoted = /^["'`]/.test(match[0])
@@ -58,21 +66,27 @@ const diagnosticPaths = (text: string): string[] => {
   return paths
 }
 
-const pathNear = (output: string, failure: string): string | undefined => {
+const pathsNear = (output: string, failure: string): string[] => {
   const failurePattern = new RegExp(failure, 'i')
+  const candidates = new Set<string>()
   for (const line of diagnosticLines(output, failurePattern)) {
     const failureMatch = failurePattern.exec(line)
     if (!failureMatch) continue
-    const before = diagnosticPaths(line.slice(0, failureMatch.index)).at(-1)
-    const after = diagnosticPaths(line.slice(failureMatch.index + failureMatch[0].length))[0]
-    const candidate = before ?? after
-    if (candidate) return candidate
+    const before = diagnosticPaths(line.slice(0, failureMatch.index))
+    const after = diagnosticPaths(line.slice(failureMatch.index + failureMatch[0].length))
+    if (before.length > 0) candidates.add(before.at(-1)!)
+    if (before.length === 0 || after.length > 0) {
+      for (const candidate of after) candidates.add(candidate)
+    }
   }
-  return undefined
+  return [...candidates]
 }
 
+const pathNear = (output: string, failure: string): string | undefined =>
+  pathsNear(output, failure)[0]
+
 const permissionFailure = String.raw`(?:permission denied|operation not permitted|access is denied|read-only file system)`
-const deniedPath = (stderr: string): string | undefined => pathNear(stderr, permissionFailure)
+const deniedPaths = (stderr: string): string[] => pathsNear(stderr, permissionFailure)
 const missingPath = (stderr: string): string | undefined =>
   pathNear(stderr, String.raw`no such file or directory`)
 
@@ -94,7 +108,7 @@ class ViolationLog {
     const events = this.#events.get(commandId)
     this.#events.delete(commandId)
     const diagnostics = `${stderr}\n${stdout}`
-    const permissionDenied = new RegExp(permissionFailure, 'i').test(diagnostics)
+    const matchedDenied = deniedPaths(diagnostics)
     const missing = missingPath(diagnostics)
     const hiddenMissingPath = missing && hiddenBySandbox(missing) ? missing : undefined
     const lines = [...(events ?? [])]
@@ -112,13 +126,16 @@ class ViolationLog {
     ) {
       lines.unshift(NETWORK_POLICY_BLOCKED)
     }
-    const path = (permissionDenied ? deniedPath(diagnostics) : undefined) ?? hiddenMissingPath
-    if (path) {
+    const singleDenied = matchedDenied.length === 1 ? matchedDenied[0] : undefined
+    const path = matchedDenied.length > 1 ? undefined : (singleDenied ?? hiddenMissingPath)
+    const hasBlocked = Boolean(path) || matchedDenied.length > 1
+    if (hasBlocked) {
       lines.push(
         `OPEN_SCIENCE_FILESYSTEM_ACCESS_BLOCKED${path ? `: ${path}` : ''} ` +
           'Filesystem access failed; native permissions, read-only mounts, or the sandbox may be responsible. ' +
-          'Check the path and required read/write access. Use a writable project path for output. ' +
-          'If access outside the project is needed, ask the user to grant that specific folder and access mode in the Files view; retry only after access changes. ' +
+          'Check the path and required read/write access. Use a writable project path for ordinary output. ' +
+          'Keep default tool configuration and credential locations. Do not redirect HOME or store credentials in the workspace to work around a denial. ' +
+          'Folder access is handled by the app. Do not direct the user to Files or retry without a grant. If access is still blocked, report the blocked path and stop. ' +
           'request_network_access cannot grant filesystem access. Do not use sudo or disable the sandbox.'
       )
     }

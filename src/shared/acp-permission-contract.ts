@@ -1,4 +1,5 @@
 import type { ToolCallLocation, ToolKind } from '@agentclientprotocol/sdk'
+import type { NotebookShellCommandLanguage } from './notebook'
 import type { NotebookLanguage } from './notebook-language-contract'
 
 export type AcpPermissionScope = 'once' | 'session' | 'project' | 'global'
@@ -101,6 +102,36 @@ export function isAppOwnedNotebookRuntimeReview(value: unknown): value is {
     return false
   return Boolean(
     rawInput.notebookRuntimeSelection && typeof rawInput.notebookRuntimeSelection === 'object'
+  )
+}
+
+export function isAppOwnedNotebookFolderApproval(value: unknown): value is {
+  appOwned: true
+  rawInput: {
+    notebookFolderApproval: {
+      path: string
+      command: string
+      access: 'rw'
+      createDirectory: boolean
+      projectId?: string
+      language?: NotebookShellCommandLanguage
+    }
+  }
+} {
+  if (!value || typeof value !== 'object' || !('appOwned' in value) || value.appOwned !== true)
+    return false
+  const rawInput = 'rawInput' in value ? value.rawInput : undefined
+  if (!rawInput || typeof rawInput !== 'object' || !('notebookFolderApproval' in rawInput))
+    return false
+  const raw = rawInput.notebookFolderApproval
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return false
+  const record = raw as Record<string, unknown>
+  return (
+    typeof record.path === 'string' &&
+    record.path.length > 0 &&
+    typeof record.command === 'string' &&
+    record.access === 'rw' &&
+    typeof record.createDirectory === 'boolean'
   )
 }
 

@@ -1,8 +1,10 @@
+import { notebookFolderAccessPath } from '../../shared/notebook-folder-access'
+import type { NotebookFolderAccessDecision, NotebookFolderAccessRequest } from './process-sandbox'
 import { notebookExecutionIntent, notebookExecutionCredential } from './execution-intent'
 import { createHash } from 'node:crypto'
 import { resourceActivity } from '../resource-diagnostics/activity'
-import { existsSync } from 'node:fs'
-import { join } from 'node:path'
+import { existsSync, realpathSync } from 'node:fs'
+import { basename, dirname, join, resolve } from 'node:path'
 import { isDeepStrictEqual } from 'node:util'
 import { NotebookExecutionStopError } from '../../shared/notebook-execution-error'
 import { directNotebookExecutionScope } from './direct-execution-approval'
@@ -32,7 +34,7 @@ import {
 } from '@aipoch/notebook-analysis'
 import type { NotebookSourceFileAccessContext } from '@aipoch/notebook-analysis/contracts'
 import type { ExecutionFileEvidenceSummary } from '../../shared/execution-file-evidence'
-import type { GrantedLocalRoot } from '../../shared/local-fs'
+import { isSameOrInsideLocalDirectory, type GrantedLocalRoot } from '../../shared/local-fs'
 import { NOTEBOOK_SHELL_DEFAULT_TIMEOUT_MS } from '../../shared/notebook'
 import type {
   ExecuteNotebookControlRequest,
@@ -141,6 +143,9 @@ type McpRpcConnectionResolver = (
 ) => Promise<NotebookSessionMcpRpcConnection>
 
 type NotebookExecutionOwnerOptions = {
+  requestFolderAccess?: (
+    request: NotebookFolderAccessRequest
+  ) => Promise<NotebookFolderAccessDecision>
   configRoot: string
   storageRoot: string
   runTerminalization: NotebookRunTerminalizationOwner
@@ -1848,6 +1853,10 @@ class NotebookExecutionOwner {
           : []
         // Recheck admission after async lookup - shutdown or revocation could have happened
         this.assertShellAdmissionAvailable(session)
+        const interactive =
+          runtimeBinding.kind !== 'wsl2-bash' &&
+          !directNotebookExecutionScope.getStore() &&
+          readTrustedNotebookBindingPermissionPrompts(request) !== 'none'
         const shellProcessRequest = {
           executionAdmission: guardNotebookExecutionAdmission(
             notebookExecutionAdmission(request),
@@ -2014,6 +2023,191 @@ class NotebookExecutionOwner {
                           ...shellProcessRequest,
                           signal: lifecycleSignal
                         }))
+
+                // The OS denial has already ended this attempt. Keep the tool call pending, and
+                // replay at most once only after the user explicitly approves this exact command.
+                // A fresh grantedRoots snapshot makes ShellCellSession rebuild its sandbox.
+                const path =
+                  !blockedMutation &&
+                  interactive &&
+                  !lifecycleSignal.aborted &&
+                  !shellResult.cancelled &&
+                  !shellResult.timedOut &&
+                  shellResult.ownedTreeReaped !== false &&
+                  !shellResult.errorCode &&
+                  shellResult.exitCode !== null
+                    ? notebookFolderAccessPath(
+                        {
+                          ...durableAdmission.run,
+                          status: shellResult.exitCode === 0 ? 'completed' : 'failed',
+                          exitCode: shellResult.exitCode,
+                          outputs: [],
+                          text: {
+                            stdout: shellResult.stdout,
+                            stderr: shellResult.stderr,
+                            traceback: '',
+                            plain: []
+                          }
+                        },
+                        platform
+                      )
+                    : undefined
+                // Probing protected app data (such as Notebook inputs) is not a reason
+                // to request an external folder grant, regardless of exit status.
+                const canonicalizeWithAncestor = (targetPath: string): string => {
+                  let current = resolve(targetPath)
+                  const tail: string[] = []
+                  while (true) {
+                    try {
+                      const canonical = realpathSync(current)
+                      return tail.length ? join(canonical, ...tail) : canonical
+                    } catch {
+                      const parent = dirname(current)
+                      if (parent === current) return resolve(targetPath)
+                      tail.unshift(basename(current))
+                      current = parent
+                    }
+                  }
+                }
+                const isInsideManagedRoot = (candidate: string, root: string): boolean =>
+                  isSameOrInsideLocalDirectory(
+                    canonicalizeWithAncestor(candidate),
+                    canonicalizeWithAncestor(root),
+                    platform
+                  )
+                const managedProbe =
+                  path &&
+                  [
+                    this.options.storageRoot,
+                    this.options.configRoot,
+                    frozenShellContext.runtimeRoot,
+                    frozenShellContext.inputRoot,
+                    frozenShellContext.notebookSessionRoot
+                  ].some((root) => Boolean(root) && isInsideManagedRoot(path, root))
+                // An untrusted diagnostic must not initiate network share access before consent.
+                const remotePath = platform === 'win32' && path && /^[\\/]{2}/.test(path)
+                const boundedRetryExcerpt = (text: string, maxChars = 4_096): string => {
+                  if (!text || text.length <= maxChars) return text
+                  return `${text.slice(0, maxChars)}\n…[truncated]\n`
+                }
+                if (path && !remotePath && !managedProbe && this.options.requestFolderAccess) {
+                  const first = shellResult
+                  let decision: NotebookFolderAccessDecision = 'review-required'
+                  let prompted = false
+                  try {
+                    decision = await this.options.requestFolderAccess({
+                      projectId: session.projectId,
+                      sessionId: session.sessionId,
+                      runId: runId!,
+                      command: shellProcessRequest.command,
+                      path,
+                      diagnostics: first.stderr + '\n' + first.stdout,
+                      language: runtimeBinding.kind === 'powershell' ? 'powershell' : 'bash',
+                      onPrompted: () => {
+                        prompted = true
+                      },
+                      signal: lifecycleSignal
+                    })
+                  } catch (error) {
+                    if (!lifecycleSignal.aborted) throw error
+                  }
+                  if (lifecycleSignal.aborted) {
+                    shellResult = { ...first, exitCode: null, cancelled: true }
+                  } else if (decision === 'approved') {
+                    try {
+                      await prepareNotebookExecution(request, 'dispatch')
+                      const grantedRoots = (await this.options.getGrantedLocalRoots?.()) ?? []
+                      lifecycleSignal.throwIfAborted()
+                      this.assertShellAdmissionAvailable(session)
+                      preparedShell?.dispose()
+                      preparedShell = undefined
+                      const retryRequest = { ...shellProcessRequest, grantedRoots }
+                      preparedShell = await this.shellProcess.prepare?.(retryRequest)
+                      lifecycleSignal.throwIfAborted()
+                      const retried = preparedShell
+                        ? await preparedShell.execute(lifecycleSignal)
+                        : await this.shellProcess.execute({
+                            ...retryRequest,
+                            signal: lifecycleSignal
+                          })
+                      const firstStarted = first.executionStarted !== false
+                      const firstDispatched = first.kernelDispatched !== false
+                      const recovery =
+                        retried.recovery &&
+                        firstStarted &&
+                        retried.recovery.execution === 'not-started'
+                          ? { ...retried.recovery, execution: 'may-have-run' as const }
+                          : retried.recovery
+                      const stdoutPrefix = boundedRetryExcerpt(first.stdout)
+                      const stderrPrefix = boundedRetryExcerpt(first.stderr)
+                      shellResult = {
+                        ...retried,
+                        ...(retried.ownedTreeReaped === false ? { ownedTreeReaped: false } : {}),
+                        ...(firstStarted ? { executionStarted: true } : {}),
+                        ...(firstDispatched ? { kernelDispatched: true } : {}),
+                        ...(recovery ? { recovery } : {}),
+                        // Keep the retry's stdout parseable for JSON-based CLI clients.
+                        stderr:
+                          (stdoutPrefix ? stdoutPrefix + '\n' : '') +
+                          stderrPrefix +
+                          '\nFOLDER_ACCESS_APPROVED: The preceding diagnostics are from the first attempt. The command was retried once with updated folder access.\n' +
+                          retried.stderr,
+                        truncated:
+                          first.truncated ||
+                          retried.truncated ||
+                          stdoutPrefix !== first.stdout ||
+                          stderrPrefix !== first.stderr
+                      }
+                    } catch (error) {
+                      if (lifecycleSignal.aborted) {
+                        shellResult = { ...first, exitCode: null, cancelled: true }
+                      } else if (error instanceof NotebookExecutionStopError) {
+                        throw error
+                      } else {
+                        const message = error instanceof Error ? error.message : String(error)
+                        const stderrPrefix = boundedRetryExcerpt(first.stderr)
+                        const recovery =
+                          error instanceof NotebookExecutionAdmissionError
+                            ? {
+                                ...error.recovery,
+                                execution:
+                                  first.executionStarted === false
+                                    ? error.recovery.execution
+                                    : ('may-have-run' as const)
+                              }
+                            : undefined
+                        shellResult = {
+                          stdout: first.stdout,
+                          stderr:
+                            (stderrPrefix ? stderrPrefix + '\n' : '') +
+                            'FOLDER_ACCESS_APPROVED: Folder access was updated, but the retry did not start: ' +
+                            message +
+                            '\n',
+                          exitCode: 1,
+                          executionStarted: first.executionStarted !== false,
+                          kernelDispatched: first.kernelDispatched !== false,
+                          ...(first.truncated || stderrPrefix !== first.stderr
+                            ? { truncated: true }
+                            : {}),
+                          ...(recovery ? { recovery } : {})
+                        }
+                      }
+                    }
+                  } else if (decision === 'denied' || (decision !== 'ineligible' && prompted)) {
+                    shellResult = {
+                      ...first,
+                      stderr:
+                        first.stderr + '\nFOLDER_ACCESS_DENIED: Do not retry without permission.\n'
+                    }
+                  } else if (decision === 'review-required') {
+                    shellResult = {
+                      ...first,
+                      stderr:
+                        first.stderr +
+                        '\nFOLDER_ACCESS_REVIEW_REQUIRED: Wait for manual folder selection before retrying.\n'
+                    }
+                  }
+                }
               } finally {
                 // An interpreter can exit without a command receipt after writing files.
                 const exitedWithoutReceipt =
@@ -2023,6 +2217,7 @@ class NotebookExecutionOwner {
                 const observation = await workingFileObservation.finish(
                   shellResult === undefined ||
                     signal?.aborted ||
+                    lifecycleSignal.aborted ||
                     shellResult.cancelled ||
                     (shellResult.exitCode === null && !exitedWithoutReceipt)
                     ? AbortSignal.abort()

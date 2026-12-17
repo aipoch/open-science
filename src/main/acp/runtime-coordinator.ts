@@ -2693,6 +2693,14 @@ class AcpRuntimeCoordinator {
   }
 
   async requestAppPermission(input: AppPermissionRequest): Promise<string | undefined> {
+    const isFolderApproval =
+      input.rawInput !== null &&
+      typeof input.rawInput === 'object' &&
+      !Array.isArray(input.rawInput) &&
+      'notebookFolderApproval' in input.rawInput
+    if (isFolderApproval) {
+      return this.findRuntimeForSession(input.sessionId)?.requestAppPermission(input)
+    }
     return this.runtimeForSession(input.sessionId).requestAppPermission(input)
   }
 

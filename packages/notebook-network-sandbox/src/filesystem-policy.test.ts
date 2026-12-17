@@ -328,7 +328,8 @@ describe('Notebook filesystem policy', () => {
     )}\n`
     const result = log.attach('redirected', '', undefined, stdout)
     expect(result).toContain(`OPEN_SCIENCE_FILESYSTEM_ACCESS_BLOCKED: ${path} `)
-    expect(result).toContain('grant that specific folder and access mode in the Files view')
+    expect(result).toContain('Folder access is handled by the app.')
+    expect(result).toContain('Do not redirect HOME or store credentials in the workspace')
     expect(result).not.toContain('"ok"')
     expect(
       log.attach('ordinary-json', '', undefined, '{"message":"socket: Operation not permitted"}')
@@ -611,5 +612,24 @@ describe('Notebook filesystem policy', () => {
     expect(log.attach('command', 'curl: (22) The requested URL returned error: 403')).toContain(
       'OPEN_SCIENCE_NETWORK_DOMAIN_BLOCKED'
     )
+  })
+
+  it('emits ambiguous multi-path denials without guessing one path and decodes unicode JSON escapes', () => {
+    const log = new ViolationLog()
+    log.record('command', 'deny file-write-data /fixture/a')
+    const multi = log.attach(
+      'command',
+      "EACCES: permission denied, rename '/fixture/a' -> '/fixture/b'"
+    )
+    expect(multi).toContain('OPEN_SCIENCE_FILESYSTEM_ACCESS_BLOCKED Filesystem access failed')
+    expect(multi).not.toContain('OPEN_SCIENCE_FILESYSTEM_ACCESS_BLOCKED: /fixture/a')
+    expect(multi).toContain('native permissions, read-only mounts, or the sandbox')
+
+    const logUnicode = new ViolationLog()
+    const encoded = JSON.stringify({
+      message: "can't access: EACCES: permission denied, \\u006fpen '/fixture/secret/token.json'"
+    }).replace('\\\\u006f', '\\u006f')
+    const attached = logUnicode.attach('command', '', undefined, encoded)
+    expect(attached).toContain('OPEN_SCIENCE_FILESYSTEM_ACCESS_BLOCKED: /fixture/secret/token.json')
   })
 })

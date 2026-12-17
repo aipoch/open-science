@@ -5,6 +5,7 @@
     "src/shared/local-fs.test.ts",
     "src/shared/local-fs.ts",
     "src/shared/network-proxy.ts",
+    "src/shared/notebook-folder-access.ts",
     "src/shared/web-caller-location.ts",
     "src/shared/tool-error-recovery.test.ts",
     "src/shared/tool-error-recovery.ts"
@@ -13,6 +14,7 @@
     "src/shared/activity-groups.ts",
     "src/shared/local-fs.ts",
     "src/shared/network-proxy.ts",
+    "src/shared/notebook-folder-access.ts",
     "src/shared/web-caller-location.ts",
     "src/shared/tool-error-recovery.ts"
   ],
@@ -28,7 +30,7 @@
       "src/shared/local-fs.test.ts",
       "src/shared/tool-error-recovery.test.ts"
     ],
-    "contract": [],
+    "contract": ["src/renderer/src/pages/workspace/notebook-folder-access.test.ts"],
     "consumer": [
       "scripts/build-backend.integration.test.ts",
       "src/shared/application-command-contract.test.ts",
