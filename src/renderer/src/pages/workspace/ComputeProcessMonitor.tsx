@@ -23,9 +23,10 @@ import type {
   NotebookSessionResources
 } from '../../../../shared/notebook-resources'
 import { NotebookResourcePanel, ResourceDetails } from './NotebookResourcePanel'
-import { ComputePanel } from './ComputePanel'
+import { ComputeHostUsage, ComputePanel } from './ComputePanel'
 import { ComputeOpenSessionButton, ResourceActionTooltip } from './ComputeResourceActions'
 import {
+  formatComputeBytes,
   formatComputeUptime,
   releaseBlockedLabel,
   totalKernelUptime
@@ -48,7 +49,6 @@ const sessionGroupKey = ({ projectId, sessionId }: ComputeResourceTarget): strin
 const hasVisibleResources = ({ resources }: NotebookSessionResources): boolean =>
   resources.some(({ group }) => group !== 'operation')
 
-const bytes = (value: number): string => `${(value / 1024 ** 3).toFixed(1)} GB`
 const megabytes = (value: number): string => `${(value / 1024 ** 2).toFixed(1)} MB`
 const formatCpuCores = (value: number | undefined): string => {
   if (value === undefined) return '—'
@@ -666,26 +666,14 @@ export function ComputeProcessMonitor({
                 {t('System details')}
               </span>
               <span className="flex flex-wrap gap-x-4 gap-y-1 text-xs text-muted-foreground">
-                <span className="whitespace-nowrap" title={t('CPU usage')}>
-                  {t('CPU usage')}{' '}
-                  <strong className="ml-1 font-medium tabular-nums text-foreground">
-                    {host?.cpuPercent === undefined ? '—' : `${host.cpuPercent.toFixed(1)}%`}
-                  </strong>
-                </span>
-                <span className="whitespace-nowrap" title={t('System memory, excluding caches')}>
-                  {t('Memory usage')}{' '}
-                  <strong className="ml-1 font-medium tabular-nums text-foreground">
-                    {host
-                      ? `${bytes(host.memoryUsedBytes)} / ${bytes(host.memoryTotalBytes)}`
-                      : '—'}
-                  </strong>
-                </span>
+                <ComputeHostUsage host={host} />
                 {host?.memoryCommittedBytes !== undefined &&
                 host.memoryCommitLimitBytes !== undefined ? (
                   <span className="whitespace-nowrap" title={t('Committed / limit')}>
                     {t('Committed / limit')}{' '}
                     <strong className="ml-1 font-medium tabular-nums text-foreground">
-                      {bytes(host.memoryCommittedBytes)} / {bytes(host.memoryCommitLimitBytes)}
+                      {formatComputeBytes(host.memoryCommittedBytes)} /{' '}
+                      {formatComputeBytes(host.memoryCommitLimitBytes)}
                     </strong>
                   </span>
                 ) : null}

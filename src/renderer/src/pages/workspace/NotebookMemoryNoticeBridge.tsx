@@ -24,6 +24,8 @@ import {
   useNotebookMemoryNoticeStore
 } from '@/stores/notebook-memory-notice-store'
 import type { ComputeResourceTarget } from '@/stores/preview-workbench-contract'
+import { ComputeHostUsage } from './ComputePanel'
+import type { NotebookProcessMonitorSnapshot } from '../../../../shared/notebook-process-monitor'
 import type { NotebookMemoryRejectedEvent } from '../../../../shared/notebook-memory'
 import { WEB_CALLER_LOCATION_ATTRIBUTE } from '../../../../shared/web-caller-location'
 
@@ -424,16 +426,45 @@ function HomeComputePanel(): React.JSX.Element {
   )
 }
 
+function canReadLocalMonitor(): boolean {
+  return (
+    document.documentElement.getAttribute(WEB_CALLER_LOCATION_ATTRIBUTE) !== 'remote' &&
+    typeof window.api.notebook?.getProcessMonitor === 'function'
+  )
+}
+
+function PressureUsage(): React.JSX.Element | null {
+  const [host, setHost] = useState<NotebookProcessMonitorSnapshot['host']>()
+  useEffect(() => {
+    if (!canReadLocalMonitor()) return
+    let active = true
+    // The toast needs a single sample. Ongoing refresh belongs to the Compute panel.
+    const sample = async (): Promise<void> => {
+      try {
+        const snapshot = await window.api.notebook.getProcessMonitor({ sourceIds: [] })
+        if (active) setHost(snapshot.host)
+      } catch {
+        // Keep the warning and its actions available when sampling fails.
+      }
+    }
+    void sample()
+    return () => {
+      active = false
+    }
+  }, [])
+  return host ? (
+    <span className="flex flex-wrap gap-x-4 gap-y-1">
+      <ComputeHostUsage host={host} />
+    </span>
+  ) : null
+}
+
 // Home has no project preview. Only mount the local monitor after an explicit request.
 export function HomeComputeBridge(): React.JSX.Element | null {
   const { t } = useTranslation()
   const [open, setOpen] = useState(false)
   useEffect(() => {
-    if (
-      document.documentElement.getAttribute(WEB_CALLER_LOCATION_ATTRIBUTE) === 'remote' ||
-      typeof window.api.notebook?.getProcessMonitor !== 'function'
-    )
-      return
+    if (!canReadLocalMonitor()) return
     return registerPressureCompute((onOpened) => {
       setOpen(true)
       onOpened()
@@ -487,6 +518,7 @@ export const NotebookMemoryPressureNotice = (): React.JSX.Element | null => {
         key={pressure.memory.executionScope}
         title={t('System memory is under pressure')}
         level="warning"
+        compactMeta={<PressureUsage />}
         actionLabel={t('Open Compute')}
         onAction={openCompute ? handleOpenCompute : undefined}
         dismissLabel={t('Close')}

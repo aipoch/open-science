@@ -308,7 +308,10 @@ it('opens live local metrics from Home without a workspace and closes independen
       }
     })
   )
-  expect(read).not.toHaveBeenCalled()
+  expect(read).toHaveBeenCalledOnce()
+  const toast = screen.getByTestId('notebook-memory-pressure-toast')
+  expect(toast.textContent).toContain('25.0%')
+  expect(toast.textContent).toContain('8.0 GB / 16.0 GB')
   await act(async () => {
     fireEvent.click(screen.getByRole('button', { name: 'Open Compute' }))
     await import('./ComputeProcessMonitor')
@@ -321,6 +324,37 @@ it('opens live local metrics from Home without a workspace and closes independen
   expect(screen.queryByRole('dialog')).toBeNull()
   await act(async () => root.render(null))
   expect(useNotebookMemoryNoticeStore.getState().openCompute).toBeUndefined()
+})
+
+it('keeps the action and skips repeated sampling if local metrics fail', async () => {
+  const read = vi.fn().mockRejectedValue(new Error('monitor unavailable'))
+  window.api.notebook.getProcessMonitor = read
+  await act(async () =>
+    root.render(
+      <>
+        <HomeComputeBridge />
+        <NotebookMemoryPressureNotice />
+      </>
+    )
+  )
+  for (const checkedAt of [1, 2]) {
+    await act(async () =>
+      changed({
+        hasLiveResources: true,
+        memory: {
+          status: 'pressured',
+          reason: 'mac-memory-warning',
+          source: 'darwin-sysctl-dispatch',
+          executionScope: 'darwin:host',
+          checkedAt,
+          pressureLevel: 'warning'
+        }
+      })
+    )
+  }
+  expect(read).toHaveBeenCalledOnce()
+  expect(screen.getByRole('button', { name: 'Open Compute' })).toBeTruthy()
+  expect(screen.getByRole('status').textContent).not.toContain('Memory usage')
 })
 
 it.each([false, true])(
