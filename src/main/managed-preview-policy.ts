@@ -26,6 +26,41 @@ const introductionDocument = `<!doctype html><meta charset="utf-8"><script>
         return 'src="' + urls.get(part) + '"';
       }).join('');
       const send = port.postMessage.bind(port);
+      // An out-of-process frame can own the entire native drag. Capture its
+      // browser FileList before authored scripts run, through the private port.
+      // Never accept a path, a synthetic event, or a request from page script.
+      const nativeGetter = (prototype, name) =>
+        Function.call.bind(Object.getOwnPropertyDescriptor(prototype, name).get);
+      const transferOf = nativeGetter(DragEvent.prototype, 'dataTransfer');
+      const filesOf = nativeGetter(DataTransfer.prototype, 'files');
+      const typesOf = nativeGetter(DataTransfer.prototype, 'types');
+      const itemsOf = nativeGetter(DataTransfer.prototype, 'items');
+      const itemCount = nativeGetter(DataTransferItemList.prototype, 'length');
+      const entryOf = DataTransferItem.prototype.webkitGetAsEntry &&
+        Function.call.bind(DataTransferItem.prototype.webkitGetAsEntry);
+      const includes = Function.call.bind(Array.prototype.includes);
+      const stop = Function.call.bind(Event.prototype.stopImmediatePropagation);
+      const prevent = Function.call.bind(Event.prototype.preventDefault);
+      for (const phase of ['dragenter', 'dragover', 'dragleave', 'drop']) {
+        window.addEventListener(phase, event => {
+          if (!event.isTrusted) return;
+          const transfer = transferOf(event);
+          const types = transfer && typesOf(transfer);
+          if (!types || !includes(types, 'Files')) return;
+          stop(event);
+          prevent(event);
+          if (phase !== 'drop') {
+            send({ phase, types });
+            return;
+          }
+          const items = itemsOf(transfer);
+          let folder = false;
+          for (let i = 0; i < itemCount(items); i++) {
+            if (entryOf?.(items[i])?.isDirectory) folder = true;
+          }
+          send({ phase, types, folder, files: filesOf(transfer) });
+        }, true);
+      }
       const imageDestination = image => {
         if (image.tagName !== 'IMG' || !image.naturalWidth || image.closest('a,button,[role="button"]')) return;
         return destinations.get(image.currentSrc);

@@ -1,3 +1,4 @@
+import { WorkspacePackageDropZone } from '@/components/WorkspacePackageDropZone'
 import { PaneContentHost, WorkspacePaneEmpty } from './workspace-tab-layout'
 import {
   hasWorkspaceStrip,
@@ -709,6 +710,8 @@ const useWorkspacePanelLayout = (
 }
 
 type WorkspacePanelLayoutProps = {
+  projectName: string
+  canImport: boolean
   projectId: string
   tabs: WorkspaceTabs
   primaryPane: WorkspacePane
@@ -749,6 +752,8 @@ function paneForTarget(target: EventTarget | null): WorkspacePane | undefined {
 
 // Adapts the controller to the desktop split view and mobile drawer/sheet without owning page data.
 const WorkspacePanelLayout = ({
+  projectName,
+  canImport,
   projectId,
   tabs,
   primaryPane,
@@ -937,7 +942,11 @@ const WorkspacePanelLayout = ({
 
   return (
     <TabPresentationContext.Provider value={isMobile ? null : presentation}>
-      <div className="relative flex h-full min-w-0">
+      <WorkspacePackageDropZone
+        projectId={projectId}
+        projectName={projectName}
+        canImport={canImport}
+      >
         {mobileSidebar.isOpen ? (
           <button
             type="button"
@@ -1095,7 +1104,7 @@ const WorkspacePanelLayout = ({
         {!isMobile && !collapsed && sidebar.state === 'collapsed' && !sidebarToggleInStrip
           ? sidebar.renderToggle(false)
           : null}
-      </div>
+      </WorkspacePackageDropZone>
     </TabPresentationContext.Provider>
   )
 }

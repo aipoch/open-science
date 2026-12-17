@@ -236,6 +236,8 @@ const WorkspaceMarketFixture = (): React.JSX.Element => {
           <main className="grid h-[100dvh] grid-rows-[auto_minmax(0,1fr)] overflow-hidden md:p-[10px]">
             <div />
             <WorkspacePanelLayout
+              projectName="Research project"
+              canImport={false}
               projectId={project}
               tabs={layout}
               primaryPane="conversation"
