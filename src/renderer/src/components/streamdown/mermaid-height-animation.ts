@@ -119,7 +119,11 @@ const installMermaidHeightAnimation = (): (() => void) => {
     wantsMermaidRemovals: true,
     onBatch: ({ addedMermaidBlocks, removedMermaidBlocks }) => {
       addedMermaidBlocks.forEach(trackBlock)
-      removedMermaidBlocks.forEach(releaseBlock)
+      // A move can report both removal and insertion. Keep the measured height while
+      // the block still belongs to Markdown, regardless of observer delivery order.
+      for (const block of removedMermaidBlocks) {
+        if (!block.isConnected || !block.closest(AGENT_MARKDOWN_ROOT_SELECTOR)) releaseBlock(block)
+      }
     },
     onRootRemoved: (root) => {
       if (observedBlocks.size === 0) return

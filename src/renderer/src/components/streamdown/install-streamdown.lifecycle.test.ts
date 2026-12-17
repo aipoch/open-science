@@ -2,6 +2,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { installStreamdown } from './install-streamdown'
+import { installMermaidHeightAnimation } from './mermaid-height-animation'
 import {
   registerAgentMarkdownRoot,
   subscribeStreamdownMutations,
@@ -273,6 +274,40 @@ describe('streamdown-dom-observer', () => {
     await flushMutations()
 
     expect(onBatch).not.toHaveBeenCalled()
+  })
+
+  it('keeps Mermaid height tracking across moves and releases blocks that leave Markdown', async () => {
+    const observe = vi.fn()
+    const unobserve = vi.fn()
+    vi.stubGlobal(
+      'ResizeObserver',
+      class {
+        observe = observe
+        unobserve = unobserve
+        disconnect = vi.fn()
+      }
+    )
+    observerCleanups.push(() => vi.unstubAllGlobals())
+
+    const root = document.createElement('div')
+    root.className = 'agent-markdown-root'
+    const destination = document.createElement('div')
+    const block = document.createElement('div')
+    block.dataset.streamdown = 'mermaid-block'
+    root.append(block, destination)
+    document.body.append(root)
+    observerCleanups.push(installMermaidHeightAnimation())
+    expect(observe).toHaveBeenCalledWith(block)
+
+    destination.append(block)
+    await flushMutations()
+    expect(unobserve).not.toHaveBeenCalled()
+    expect(observe).toHaveBeenCalledTimes(1)
+
+    root.append(block)
+    document.body.append(block)
+    await flushMutations()
+    expect(unobserve).toHaveBeenCalledWith(block)
   })
 
   it('scans portal content after the parent connects it and observes later updates', async () => {
