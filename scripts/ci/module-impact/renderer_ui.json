@@ -55,7 +55,6 @@
     "src/renderer/src/lib/global-observer-skip.ts",
     "src/renderer/src/lib/global-observer-skip.test.ts",
     "src/renderer/src/components/ui/alert-banner.tsx",
-    "src/renderer/src/components/ui/alert-banner.css",
     "src/renderer/src/components/ui/alert-banner.test.tsx",
     "src/renderer/src/components/ui/use-horizontal-scroll-fade.ts"
   ],

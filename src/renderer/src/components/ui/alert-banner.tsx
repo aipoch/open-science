@@ -10,7 +10,6 @@ import {
   type PopoverSurfaceProps
 } from './popover'
 import { useHorizontalScrollFade } from './use-horizontal-scroll-fade'
-import './alert-banner.css'
 
 export type BannerAlertProps = {
   variant: 'banner'
@@ -58,7 +57,7 @@ export function AlertBanner({
           ref={anchor}
           data-alert-variant="banner"
           data-alert-level={level}
-          className="alert-banner-header w-full min-w-0 rounded-md text-xs text-foreground"
+          className="alert-card w-full min-w-0 rounded-md text-xs text-foreground transition-[border-radius] duration-100 ease-out has-[[data-slot=banner-trigger][aria-expanded=true]]:rounded-b-none motion-reduce:transition-none"
         >
           <div
             ref={scrollRef}
@@ -119,7 +118,16 @@ export function AlertBanner({
           if (event.target instanceof Node && anchor.current?.contains(event.target))
             event.preventDefault()
         }}
-        className="alert-banner-details relative grid w-(--radix-popover-trigger-width) max-w-none rounded-t-none rounded-b-md border-0 p-0 text-foreground shadow-none dark:shadow-none"
+        className={cn(
+          'relative grid w-(--radix-popover-trigger-width) max-w-none rounded-t-none rounded-b-md border-0 p-0 text-foreground shadow-none dark:shadow-none',
+          '[--detail-lightness:98%] dark:[--detail-lightness:35%] bg-[oklch(from_oklch(var(--alert-fill-lightness)_var(--alert-tint))_var(--detail-lightness)_calc(c*0.45)_h)]',
+          // Radix waits for an exit animation before unmounting the collapsing grid.
+          'grid-rows-[1fr] starting:grid-rows-[0fr] data-[state=closed]:grid-rows-[0fr] data-[state=closed]:pointer-events-none',
+          'transition-[grid-template-rows] duration-[120ms] ease-out data-[state=closed]:duration-100 data-[state=closed]:ease-in motion-safe:data-[state=closed]:animate-out motion-reduce:transition-none',
+          // Extend the portaled panel's shadow over its anchor.
+          'before:pointer-events-none before:absolute before:inset-x-0 before:-top-(--radix-popover-trigger-height) before:bottom-0 before:rounded-md before:shadow-menu',
+          'before:transition-opacity before:duration-[inherit] before:ease-out starting:before:opacity-0 data-[state=closed]:before:opacity-0 motion-reduce:before:transition-none'
+        )}
       >
         <div className="min-h-0 overflow-hidden rounded-b-[inherit]">
           <div

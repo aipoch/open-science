@@ -4211,6 +4211,7 @@ test('validates local resources and exports selected session resources flat', as
   const bannerHeader = island.locator('[data-alert-level="warning"]')
   await expect(bannerHeader).toHaveAttribute('data-alert-variant', 'banner')
   await expect(bannerHeader).toHaveCSS('border-width', '0px')
+  await expect(bannerHeader).toHaveCSS('border-bottom-left-radius', '0px')
   await expect(importDetails).toHaveAttribute('data-alert-level', 'warning')
   await expect(importDetails).toHaveCSS('border-width', '0px')
   for (const colorScheme of ['dark', 'light'] as const) {
@@ -4243,6 +4244,10 @@ test('validates local resources and exports selected session resources flat', as
       importDetails.evaluate((element) => getComputedStyle(element, '::before').boxShadow)
     )
     .not.toBe('none')
+  const shadowTop = await importDetails.evaluate((element) =>
+    parseFloat(getComputedStyle(element, '::before').top)
+  )
+  expect(shadowTop).toBeCloseTo(-islandBox!.height)
   expect(await fileCard.boundingBox()).toEqual(before)
   await page.keyboard.press('Escape')
   await expect(importDetails).toBeHidden()
@@ -4251,6 +4256,7 @@ test('validates local resources and exports selected session resources flat', as
   await page.emulateMedia({ reducedMotion: 'reduce' })
   await status.press('Enter')
   await expect(importDetails).toHaveCSS('animation-name', 'none')
+  await expect(importDetails).toHaveCSS('transition-property', 'none')
   await status.press('Space')
   await expect(importDetails).toHaveCount(0)
   await page.emulateMedia({ reducedMotion: 'no-preference' })

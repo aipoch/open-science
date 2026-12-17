@@ -5329,18 +5329,9 @@
       "pureExternalImports": {
         "src/renderer/src/lib/utils.ts": ["clsx", "tailwind-merge"]
       },
-      "resourcePaths": [
-        "src/renderer/src/components/ui/split-button.css",
-        "src/renderer/src/components/ui/alert-banner.css"
-      ],
-      "resourceImports": [
-        "src/renderer/src/components/ui/split-button.css",
-        "src/renderer/src/components/ui/alert-banner.css"
-      ],
-      "resourceTests": [
-        "src/renderer/src/components/ui/split-button.test.tsx",
-        "src/renderer/src/components/ui/alert-banner.test.tsx"
-      ]
+      "resourcePaths": ["src/renderer/src/components/ui/split-button.css"],
+      "resourceImports": ["src/renderer/src/components/ui/split-button.css"],
+      "resourceTests": ["src/renderer/src/components/ui/split-button.test.tsx"]
     },
     "renderer_utilities": {
       "sources": [
