@@ -3,6 +3,11 @@ import { describe, expect, it } from 'vitest'
 
 import { getProviderModels, resolveProviderImageBaseUrl } from './definitions'
 import { OFFICIAL_VENDORS } from './data'
+import type { ModelProtocol } from '../protocols/types'
+import {
+  manualProviderDefaultContextWindow,
+  manualProviderPresetModels
+} from './manual-connections'
 import {
   getOfficialVendor,
   getVendorModelIds,
@@ -225,6 +230,7 @@ describe('provider registry', () => {
     ])
     expect(zenModels).toEqual([
       'kimi-k2.7-code',
+      'gpt-6.3-astra',
       'gpt-6-astra',
       'gpt-6.1-sol',
       'gpt-6-sol',
@@ -314,6 +320,7 @@ describe('provider registry', () => {
   })
 
   it.each([
+    ['gpt-6.3-astra', 'responses', 1_050_000, ['low', 'medium', 'high', 'xhigh', 'max']],
     ['gpt-6.1-sol', 'responses', 1_050_000, ['low', 'medium', 'high', 'xhigh', 'max']],
     ['gpt-6-sol', 'responses', 1_050_000, ['none', 'low', 'medium', 'high', 'max']],
     ['gpt-6-luna', 'responses', 1_050_000, ['none', 'low', 'medium', 'high', 'max']],
@@ -845,10 +852,23 @@ describe('provider registry', () => {
     })
   })
 
+  it('offers GPT-6.3 Astra on the two OpenAI-compatible Vectrust protocols', () => {
+    const model = 'gpt-6.3-astra'
+    const location = 'api.openai-next.com'
+    const presets = (protocol: ModelProtocol) =>
+      manualProviderPresetModels('vectrust', { location, protocol })
+
+    expect(presets('chat-completions')).toContain(model)
+    expect(presets('responses')).toContain(model)
+    expect(presets('messages')).not.toContain(model)
+    expect(manualProviderDefaultContextWindow('vectrust', model)).toBe(1_050_000)
+  })
+
   it.each([
     ['openrouter', 'anthropic/claude-opus-5.5', 1_000_000, true],
     ['openrouter', 'anthropic/claude-sonnet-5.5', 1_000_000, true],
     ['openrouter', 'anthropic/claude-fable-5.1', 1_000_000, true],
+    ['openrouter', 'openai/gpt-6.3-astra', 1_050_000, true],
     ['openrouter', 'openai/gpt-6.1-sol', 1_050_000, true],
     ['openrouter', 'openai/gpt-6.1-sol-pro', 1_050_000, true],
     ['openrouter', 'openai/gpt-6-astra', 1_050_000, true],
@@ -865,6 +885,7 @@ describe('provider registry', () => {
     ['openrouter', 'xiaomi/mimo-v2.6-flash', 1_050_000, true],
     ['requesty', 'anthropic/claude-sonnet-5-5', 1_000_000, true],
     ['requesty', 'anthropic/claude-fable-5.1', 1_000_000, true],
+    ['requesty', 'openai/gpt-6.3-astra', 1_050_000, true],
     ['requesty', 'openai/gpt-6.1-sol', 1_050_000, true],
     ['requesty', 'openai/gpt-6-astra', 1_050_000, true],
     ['requesty', 'openai/gpt-6-luna', 1_050_000, true],
@@ -889,6 +910,7 @@ describe('provider registry', () => {
   )
 
   it.each([
+    ['openrouter', 'openai/gpt-6.3-astra', ['low', 'medium', 'high', 'xhigh', 'max']],
     ['openrouter', 'openai/gpt-6.1-sol', ['low', 'medium', 'high', 'xhigh', 'max']],
     ['openrouter', 'openai/gpt-6-luna', ['none', 'low', 'medium', 'high', 'max']],
     ['openrouter', 'x-ai/grok-4.7', ['low', 'medium', 'high', 'xhigh', 'xhigh']],
@@ -896,6 +918,7 @@ describe('provider registry', () => {
     ['openrouter', 'z-ai/glm-5.3', ['low', 'high', 'max', 'max', 'max']],
     ['openrouter', 'qwen/qwen3.8-max-0902', ['low', 'medium', 'high', 'xhigh', 'xhigh']],
     ['openrouter', 'google/gemini-3.5-flash', ['minimal', 'low', 'medium', 'high', 'high']],
+    ['requesty', 'openai/gpt-6.3-astra', ['low', 'medium', 'high', 'xhigh', 'max']],
     ['requesty', 'openai/gpt-6.1-sol', ['low', 'medium', 'high', 'xhigh', 'xhigh']],
     ['requesty', 'openai/gpt-6-astra', ['low', 'medium', 'high', 'xhigh', 'xhigh']],
     ['requesty', 'openai/gpt-6-luna', ['low', 'medium', 'high', 'xhigh', 'xhigh']],

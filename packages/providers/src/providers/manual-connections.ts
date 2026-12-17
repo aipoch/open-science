@@ -91,6 +91,7 @@ const definitions: Partial<Record<OfficialVendorId, ManualProviderDefinition>> =
       ],
       'chat-completions': [
         'gpt-6.2-sol',
+        'gpt-6.3-astra',
         'gpt-6.2-astra',
         'gpt-6.1-sol',
         'gpt-6.1-terra',
@@ -120,6 +121,7 @@ const definitions: Partial<Record<OfficialVendorId, ManualProviderDefinition>> =
       ],
       responses: [
         'gpt-6.2-sol',
+        'gpt-6.3-astra',
         'gpt-6.1-sol',
         'gpt-6.2-astra',
         'gpt-6-sol',
@@ -131,6 +133,7 @@ const definitions: Partial<Record<OfficialVendorId, ManualProviderDefinition>> =
     fallbackContextWindow: 32_768,
     defaultContextWindows: {
       'gpt-6.2-sol': 1_050_000,
+      'gpt-6.3-astra': 1_050_000,
       'gpt-6.2-astra': 1_050_000,
       'gpt-6.1-sol': 1_050_000,
       'gpt-6.1-terra': 1_050_000,
