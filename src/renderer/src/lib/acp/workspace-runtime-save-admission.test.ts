@@ -704,6 +704,7 @@ describe('workspace send while the previous Main terminal projection is queued',
         signal: new AbortController().signal
       }),
       sessionCwd: () => '/workspace',
+      runtimeSessions: test.transcript,
       prepareFollowUp: async ({ text, attachments }) => ({
         prompt:
           attachments?.[0]?.mimeType === 'image/png'
@@ -754,8 +755,35 @@ describe('workspace send while the previous Main terminal projection is queued',
     const followUps: Omit<AcpSteerFollowUpRequest, 'sessionId'>[] = [
       { text: 'Again' },
       { text: 'Again' },
-      { text: '', forcedSkillIds: ['research'], parts: [skill] },
-      { text: '', referencedArtifacts: [reference], parts: [reference] },
+      { text: '', parts: [skill] },
+      { text: '', parts: [reference] },
+      { text: '', parts: [{ type: 'session', sessionId: 'other', title: 'Notes' }] },
+      { text: '', parts: [{ type: 'literature-scope', scope: 'project' }] },
+      {
+        text: '',
+        parts: [
+          {
+            type: 'literature',
+            itemId: 'paper',
+            metadataRevision: 1,
+            item: {
+              itemType: 'journalArticle',
+              title: 'Study',
+              abstract: '',
+              issuedText: '',
+              containerTitle: '',
+              shortTitle: '',
+              language: '',
+              rights: '',
+              url: '',
+              extra: '',
+              typeFields: {},
+              creators: [],
+              identifiers: []
+            }
+          }
+        ]
+      },
       {
         text: '',
         forcedSkillIds: ['research'],

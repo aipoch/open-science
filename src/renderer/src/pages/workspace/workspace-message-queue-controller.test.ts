@@ -2650,6 +2650,29 @@ describe('workspace message queue controller', () => {
 })
 
 describe('Send now with the native follow-up lifecycle', () => {
+  it('steers a session reference without accompanying text', async () => {
+    const steerFollowUp = vi.fn(async () => ({
+      injected: false as const,
+      reason: 'prompt-required' as const
+    }))
+    const hook = renderController(
+      options(session(), {
+        runtime: { sendMessage: vi.fn(), cancelRun: vi.fn(), steerFollowUp }
+      })
+    )
+    mounted.push(hook)
+    const item = admission('')
+    const part = { type: 'session' as const, sessionId: 'session-b', title: 'Notes' }
+    act(() =>
+      hook.result.current.lifecycle.enqueue({
+        ...item,
+        snapshot: { ...item.snapshot, doc: { nodes: [part] } }
+      })
+    )
+    await act(async () => hook.result.current.actions.sendNow(hook.result.current.items[0].id))
+    expect(steerFollowUp).toHaveBeenCalledWith(expect.objectContaining({ parts: [part] }))
+  })
+
   it.each([
     ['not advertised', 'retry'],
     ['method not found', 'retry'],
@@ -2676,6 +2699,7 @@ describe('Send now with the native follow-up lifecycle', () => {
         if (reply === 'publication failure') throw new Error('Local save failed')
       })
       const workflow = new AcpNativeFollowUpWorkflow({
+        runtimeSessions: { canSteer: async () => true, admitSteering: () => 'live' },
         connection: () => ({ agent: { request } }) as never,
         capabilities: () => ({
           close: true,
@@ -2813,6 +2837,7 @@ describe('Send now with the native follow-up lifecycle', () => {
     })
     const publishUserMessage = vi.fn()
     const workflow = new AcpNativeFollowUpWorkflow({
+      runtimeSessions: { canSteer: async () => true, admitSteering: () => 'live' },
       connection: () => ({ agent: { request } }) as never,
       capabilities: () => ({ close: true, delete: true, resume: true, steering: true }),
       frameworkId: () => 'open-science-agent',
@@ -2881,6 +2906,7 @@ describe('Send now with the native follow-up lifecycle', () => {
     const close = vi.fn()
     const request = vi.fn(async () => ({ outcome: 'injected' }))
     const workflow = new AcpNativeFollowUpWorkflow({
+      runtimeSessions: { canSteer: async () => true, admitSteering: () => 'live' },
       connection: () => ({ agent: { request } }) as never,
       capabilities: () => ({ close: true, delete: true, resume: true, steering: true }),
       frameworkId: () => 'claude-code',

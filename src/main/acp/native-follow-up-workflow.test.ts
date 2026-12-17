@@ -20,6 +20,7 @@ type FetchImpl = (input: RequestInfo | URL, init?: RequestInit) => Promise<Respo
 const createWorkflow = (
   overrides: {
     advertised?: boolean
+    missingOwner?: boolean
     livePrompt?: boolean | (() => boolean)
     sideChatInteraction?: () => boolean
     pendingPermission?: boolean | (() => boolean)
@@ -50,6 +51,9 @@ const createWorkflow = (
   return {
     request,
     workflow: new AcpNativeFollowUpWorkflow({
+      runtimeSessions: overrides.missingOwner
+        ? undefined
+        : { canSteer: async () => true, admitSteering: () => 'live' },
       connection: () =>
         ({
           agent: { request }
@@ -195,7 +199,49 @@ describe('AcpNativeFollowUpWorkflow', () => {
     expect(published).toEqual([])
   })
 
-  it.each([401, 403, 405])('keeps OpenCode HTTP %s retryable', async (status) => {
+  it('refuses a user follow-up without Main admission before preparation', async () => {
+    const prepareFollowUp = vi.fn()
+    const { workflow, request } = createWorkflow({ missingOwner: true, prepareFollowUp })
+    await expect(workflow.steerFollowUp({ sessionId: 'app-1', text: 'B' })).resolves.toEqual({
+      injected: false,
+      reason: 'no-live-turn'
+    })
+    expect(prepareFollowUp).not.toHaveBeenCalled()
+    expect(request).not.toHaveBeenCalled()
+    expect(published).toEqual([])
+  })
+
+  it('prepares a skill from parts alone', async () => {
+    const prepareFollowUp = vi.fn(async () => ({
+      prompt: [{ type: 'text' as const, text: 'Use Research' }]
+    }))
+    const { workflow } = createWorkflow({ prepareFollowUp })
+    const parts = [{ type: 'skill' as const, id: 'research', name: 'Research' }]
+    const result = await workflow.steerFollowUp({ sessionId: 'app-1', text: '', parts })
+    expect(result.injected).toBe(true)
+    expect(prepareFollowUp).toHaveBeenCalledWith(
+      expect.objectContaining({ forcedSkillIds: ['research'], parts }),
+      expect.anything()
+    )
+  })
+
+  it.each([408, 500])('holds uncertain OpenCode HTTP %s deliveries', async (status) => {
+    const { workflow } = createWorkflow({
+      frameworkId: 'opencode',
+      advertised: false,
+      openCodeHttp: true,
+      fetchImpl: vi.fn<FetchImpl>(async () => new Response('', { status }))
+    })
+    await expect(
+      workflow.steerFollowUp({ sessionId: 'app-1', text: 'steer' })
+    ).resolves.toMatchObject({
+      injected: false,
+      reason: 'delivery-unconfirmed'
+    })
+    expect(published).toEqual([])
+  })
+
+  it.each([400, 401, 403, 404, 405, 422])('keeps OpenCode HTTP %s retryable', async (status) => {
     const { workflow } = createWorkflow({
       frameworkId: 'opencode',
       advertised: false,

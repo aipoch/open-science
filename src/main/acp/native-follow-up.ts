@@ -133,8 +133,9 @@ export const hasNativeFollowUpPayload = (input: {
   text: string
   hasAttachments?: boolean
   hasForcedSkills?: boolean
+  hasReferences?: boolean
 }): boolean =>
-  Boolean(input.text.trim()) || Boolean(input.hasAttachments) || Boolean(input.hasForcedSkills)
+  Boolean(input.text.trim() || input.hasAttachments || input.hasForcedSkills || input.hasReferences)
 
 export const resolveNativeFollowUpRoute = (input: {
   advertisedSteering: boolean
@@ -144,6 +145,7 @@ export const resolveNativeFollowUpRoute = (input: {
   text: string
   hasAttachments?: boolean
   hasForcedSkills?: boolean
+  hasReferences?: boolean
 }): NativeFollowUpRoute => {
   if (!hasNativeFollowUpPayload(input)) {
     return Object.freeze({ transport: 'unsupported', reason: 'empty-text' })

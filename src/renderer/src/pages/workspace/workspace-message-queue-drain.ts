@@ -1,3 +1,4 @@
+import { isRetryableFollowUpRefusal } from '../../../../shared/acp'
 import type { MessageQueueItem } from './composer-contract'
 import { docToArtifactRefs, docToMessageParts } from './composer/composer-doc'
 import {
@@ -351,15 +352,7 @@ const sendQueuedItemNow = async (
           return
         }
         deliveryUnconfirmed =
-          steered.injected !== false ||
-          ![
-            'not-advertised',
-            'no-live-turn',
-            'empty-text',
-            'attachments',
-            'prompt-required',
-            'dispatch-failed'
-          ].includes(steered.reason)
+          steered.injected !== false || !isRetryableFollowUpRefusal(steered.reason)
       } catch {
         deliveryUnconfirmed = true
       }

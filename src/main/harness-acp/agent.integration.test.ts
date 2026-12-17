@@ -885,6 +885,7 @@ it.each(['received', 'lost', 'only RPC lost', 'no model evidence'] as const)(
             }
           } as never)
     const workflow = new AcpNativeFollowUpWorkflow({
+      runtimeSessions: { canSteer: async () => true, admitSteering: () => 'live' },
       connection: () => connection,
       capabilities: () => retainInitializeCapabilities(f.initialization),
       frameworkId: () => 'open-science-agent',

@@ -153,7 +153,7 @@ type NativeFollowUpWorkflowOptions = Readonly<{
   hasPendingSideChatInteraction?: (appSessionId: string) => boolean
   livePrompt?: (appSessionId: string) => NativeFollowUpLivePrompt | undefined
   sessionCwd: (appSessionId: string) => string | undefined
-  runtimeSessions?: Pick<RuntimeSessionOwner, 'admitSteering' | 'canSteer'>
+  runtimeSessions: Pick<RuntimeSessionOwner, 'admitSteering' | 'canSteer'> | undefined
   publishUserMessage: (input: NativeFollowUpUserMessage) => void
   prepareFollowUp?: (
     request: AcpSteerFollowUpRequest,
@@ -398,9 +398,23 @@ class AcpNativeFollowUpWorkflow {
     if (!isCurrent()) return refused('prompt-required')
     const frameworkId = this.options.frameworkId()
     const builtIn = frameworkId === 'open-science-agent'
-    const text = typeof request.text === 'string' ? request.text : ''
+    const { runtimeSessions } = this.options
+    if (publishUserMessage && !runtimeSessions) return refused('no-live-turn')
+    const parts = sanitizeMessageParts(request.parts)
+    const text =
+      typeof request.text === 'string' && request.text.trim()
+        ? request.text
+        : parts
+            .filter((part) => part.type === 'text')
+            .map((part) => part.text)
+            .join('')
     const attachments = request.attachments ?? []
-    const forcedSkillIds = request.forcedSkillIds ?? []
+    const forcedSkillIds = request.forcedSkillIds?.length
+      ? request.forcedSkillIds
+      : [...new Set(parts.filter((part) => part.type === 'skill').map((part) => part.id))]
+    const referencedArtifacts = request.referencedArtifacts?.length
+      ? request.referencedArtifacts
+      : parts.filter((part) => part.type === 'artifact')
     if (builtIn) {
       if (!publishUserMessage) return refused('not-advertised')
       if (!initialLive || initialLive.signal.aborted) return refused('no-live-turn')
@@ -420,7 +434,11 @@ class AcpNativeFollowUpWorkflow {
       frameworkId,
       hasOpenCodeHttp: Boolean(openCodeUsageApi),
       text,
-      hasAttachments: attachments.length > 0 || (request.referencedArtifacts?.length ?? 0) > 0,
+      hasAttachments: attachments.length > 0 || referencedArtifacts.length > 0,
+      hasReferences: parts.some(
+        (part) =>
+          part.type === 'session' || part.type === 'literature' || part.type === 'literature-scope'
+      ),
       hasForcedSkills: forcedSkillIds.length > 0
     })
     if (route.transport === 'unsupported') {
@@ -506,7 +524,11 @@ class AcpNativeFollowUpWorkflow {
     try {
       if (this.options.prepareFollowUp) {
         const preparation = await this.prepareForLiveTurn(
-          (signal) => this.options.prepareFollowUp!(request, signal),
+          (signal) =>
+            this.options.prepareFollowUp!(
+              { ...request, text, parts, forcedSkillIds, referencedArtifacts },
+              signal
+            ),
           request.sessionId,
           initialLive,
           (late) => late.close?.()
@@ -535,7 +557,6 @@ class AcpNativeFollowUpWorkflow {
       persistableUploads(preparedUploads ?? attachments),
       unreadableUploads
     )
-    const parts = sanitizeMessageParts(request.parts)
     if (
       (prompt.length === 0 && !uploadReferences?.length) ||
       (publishUserMessage &&
@@ -629,8 +650,8 @@ class AcpNativeFollowUpWorkflow {
       }
     }
 
-    if (publishUserMessage && this.options.runtimeSessions) {
-      const eligible = await this.options.runtimeSessions
+    if (publishUserMessage && runtimeSessions) {
+      const eligible = await runtimeSessions
         .canSteer(request.sessionId, steeringOrigin.promptMessageId, steeringOrigin.executionId)
         .catch(() => false)
       if (!eligible) return refusePrepared('no-live-turn')
@@ -830,7 +851,7 @@ class AcpNativeFollowUpWorkflow {
 
     const messageId =
       builtInMessageId ?? this.options.createMessageId?.() ?? `message-${randomUUID()}`
-    if (publishUserMessage && !builtInTurn) {
+    if (publishUserMessage && !builtInTurn && runtimeSessions) {
       const message = {
         sessionId: request.sessionId,
         messageId,
@@ -843,12 +864,12 @@ class AcpNativeFollowUpWorkflow {
       const admission =
         current && current.turnToken !== steeringOrigin.executionId
           ? 'unconfirmed'
-          : (this.options.runtimeSessions?.admitSteering({
+          : runtimeSessions.admitSteering({
               ...nativeFollowUpMessageEvent(message),
               id: `steering:${messageId}`,
               timestamp: Date.now(),
               level: 'info'
-            }) ?? 'live')
+            })
       if (admission === 'live') this.options.publishUserMessage(message)
       else if ((await admission) === 'unconfirmed') {
         closePreparedNow()
@@ -987,7 +1008,7 @@ class AcpNativeFollowUpWorkflow {
         body: bodyJson,
         signal
       })
-      if ([401, 403, 405].includes(response.status)) return 'refused'
+      if ([400, 401, 403, 404, 405, 422].includes(response.status)) return 'refused'
       if (!response.ok) return 'unconfirmed'
       const result: unknown = await response.json()
       return parseOpenCodeHttpFollowUp(
