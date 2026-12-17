@@ -8,6 +8,7 @@ import { useNotificationInboxStore } from '@/stores/notification-inbox-store'
 import { useTeamNotificationsStore } from '@/stores/team-notifications-store'
 import { NotificationBell } from './NotificationBell'
 import { TeamNotificationLiveToast } from './TeamNotificationLiveToast'
+import { TeamAnnouncementDetailDialog } from './TeamNotificationsPanel'
 
 const initialInbox = useNotificationInboxStore.getState()
 const initialTeam = useTeamNotificationsStore.getState()
@@ -570,5 +571,85 @@ describe('NotificationBell Team tab & TeamNotificationLiveToast', () => {
     } finally {
       ;(window as unknown as { api?: unknown }).api = prevApi
     }
+  })
+
+  it('renders announcement body as safe Markdown and blocks raw HTML, unsafe links, and remote images', async () => {
+    const markdownBody = [
+      '## Release Notes',
+      '',
+      '- **Bold update** with `inline-code`',
+      '- [Read guide](https://example.org/docs)',
+      '- [Unsafe link](javascript:alert(1))',
+      '- ![Remote pixel](https://example.org/tracker.png)',
+      '',
+      '<script>window.__xss = true</script><div>Raw HTML</div>'
+    ].join('\n')
+
+    const getDetail = vi.fn().mockResolvedValue({
+      ok: true,
+      announcement: {
+        id: 'ann_md_1',
+        title: 'Sample Markdown Notice',
+        body: markdownBody,
+        priority: 'normal' as const,
+        publisher: 'Workspace Admin',
+        published_at: '2026-12-16T08:00:00Z',
+        expires_at: null,
+        read_at: '2026-12-16T08:05:00Z'
+      }
+    })
+    useTeamNotificationsStore.setState({
+      hydrated: true,
+      snapshot: {
+        ...EMPTY_TEAM_NOTIFICATION_SNAPSHOT,
+        revision: 1,
+        status: 'ready',
+        connectionKey: 'conn_1',
+        announcements: [
+          {
+            id: 'ann_md_1',
+            title: 'Sample Markdown Notice',
+            priority: 'normal',
+            publisher: 'Workspace Admin',
+            published_at: '2026-12-16T08:00:00Z',
+            expires_at: null,
+            read_at: '2026-12-16T08:05:00Z'
+          }
+        ]
+      },
+      getDetail
+    })
+
+    const { container } = render(
+      <TeamAnnouncementDetailDialog
+        announcementId="ann_md_1"
+        connectionKey="conn_1"
+        onClose={vi.fn()}
+      />
+    )
+
+    await waitFor(() => {
+      expect(screen.getByRole('heading', { name: 'Release Notes' })).toBeTruthy()
+    })
+
+    expect(screen.getByText('Bold update').tagName).toBe('STRONG')
+    expect(screen.getByText('inline-code').tagName).toBe('CODE')
+
+    const safeLink = screen.getByRole('link', { name: 'Read guide' }) as HTMLAnchorElement
+    expect(safeLink.href).toBe('https://example.org/docs')
+    expect(safeLink.target).toBe('_blank')
+    expect(safeLink.rel).toBe('noopener noreferrer')
+
+    // Unsafe javascript: links must be rendered as inert text, not clickable links.
+    expect(screen.queryByRole('link', { name: 'Unsafe link' })).toBeNull()
+    expect(screen.getByText('Unsafe link')).toBeTruthy()
+
+    // Remote Markdown images must not emit <img> elements.
+    expect(document.querySelector('img[src*="tracker.png"]')).toBeNull()
+    expect(screen.getByText('[Remote pixel]')).toBeTruthy()
+
+    // Raw HTML tags must be skipped, not injected into DOM.
+    expect(container.querySelector('script')).toBeNull()
+    expect(document.querySelector('script')).toBeNull()
   })
 })

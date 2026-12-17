@@ -8,8 +8,10 @@ import {
   RefreshCw,
   X
 } from 'lucide-react'
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
+import ReactMarkdown, { type Components } from 'react-markdown'
+import remarkGfm from 'remark-gfm'
 
 import type {
   TeamAnnouncementDetail,
@@ -43,6 +45,80 @@ const INFO_CHIP_CLASS = cn(
   'border-status-info-foreground/25 dark:border-status-info-dark-foreground/30',
   noticeToneClassNames.info
 )
+
+const ANNOUNCEMENT_REMARK_PLUGINS = [remarkGfm]
+
+const sanitizeAnnouncementUrl = (url: string, key?: string): string => {
+  if (key === 'src') return ''
+  const trimmed = url.trim()
+  if (!trimmed || trimmed.startsWith('//')) return ''
+  try {
+    const parsed = new URL(trimmed)
+    if (
+      parsed.protocol === 'https:' ||
+      parsed.protocol === 'http:' ||
+      parsed.protocol === 'mailto:'
+    ) {
+      return parsed.href
+    }
+    return ''
+  } catch {
+    return ''
+  }
+}
+
+const TeamAnnouncementMarkdown = memo(function TeamAnnouncementMarkdown({
+  body
+}: {
+  body: string
+}): React.JSX.Element {
+  const { t } = useTranslation()
+  const components = useMemo<Components>(
+    () => ({
+      a: ({ href, children }) => {
+        const safeHref = typeof href === 'string' ? sanitizeAnnouncementUrl(href, 'href') : ''
+        if (!safeHref) return <span>{children}</span>
+        return (
+          <a
+            href={safeHref}
+            target="_blank"
+            rel="noopener noreferrer"
+            className="font-medium text-primary underline underline-offset-2 hover:text-primary/80"
+          >
+            {children}
+          </a>
+        )
+      },
+      img: ({ alt }) => {
+        const label = typeof alt === 'string' && alt.trim() ? alt.trim() : t('Image')
+        return (
+          <span className="inline-flex rounded bg-muted px-1.5 py-0.5 text-xs text-muted-foreground">
+            [{label}]
+          </span>
+        )
+      },
+      table: ({ children }) => (
+        <div className="my-3 max-w-full overflow-x-auto">
+          <table>{children}</table>
+        </div>
+      )
+    }),
+    [t]
+  )
+
+  return (
+    <div className="agent-markdown prose prose-sm max-w-none break-words text-sm leading-relaxed text-foreground dark:prose-invert [&_pre]:overflow-x-auto [&_table]:w-full">
+      <ReactMarkdown
+        remarkPlugins={ANNOUNCEMENT_REMARK_PLUGINS}
+        skipHtml
+        urlTransform={(url, key) => sanitizeAnnouncementUrl(url, key)}
+        components={components}
+      >
+        {body}
+      </ReactMarkdown>
+    </div>
+  )
+})
 
 type TeamNotificationsPanelProps = Readonly<{
   panelId: string
@@ -643,9 +719,7 @@ const TeamAnnouncementDetailDialogBody = ({
                 }}
               />
             ) : null}
-            <div className="whitespace-pre-wrap break-words text-sm leading-relaxed text-foreground">
-              {detail.body}
-            </div>
+            <TeamAnnouncementMarkdown body={detail.body} />
           </div>
         ) : null}
       </div>
