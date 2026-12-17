@@ -7,6 +7,7 @@ import {
   writeDurableJsonFile
 } from '@aipoch/durable-files'
 import { z } from 'zod'
+import { filmLanguagePlanSchema, filmLanguageSchema } from '@aipoch/research-film/contracts'
 import {
   parseResearchVideoScreenplay,
   type FilmAuthoringCheckpoint,
@@ -51,6 +52,9 @@ export const pendingFilmSchema = z.discriminatedUnion('version', [
       ...pendingFilmFields,
       version: z.literal(2),
       mode: researchFilmModeSchema,
+      narrationIdentity: z.string().max(128).optional(),
+      languagePlan: filmLanguagePlanSchema.optional(),
+      subtitleLocale: filmLanguageSchema.optional(),
       terminalPhase: z.literal('cancelled').optional(),
       outputLimit: z.literal(true).optional(),
       providerFailure: researchFilmProviderFailureSchema.optional(),
@@ -159,6 +163,7 @@ const repairManifestSchema = z.strictObject({
       issues.every((issue) => issue.textLayout === true && !issue.renderFailure && !issue.app)
     ),
   visualRepairs: z.number().int().min(1).max(MAX_VISUAL_REPAIR_ROUNDS),
+  requestedSubtitleLanguage: filmLanguageSchema.optional(),
   result: researchFilmReceiptSchema.omit({ id: true, sessionAppMode: true }).extend({
     preparationMs: z.number().finite().nonnegative(),
     usedSessionApp: z.boolean().optional()
@@ -254,6 +259,7 @@ export async function saveFilmRepairCandidate(
       version: 1,
       ...identity,
       draftId,
+      requestedSubtitleLanguage: draft.requestedSubtitleLanguage,
       visualIssues: draft.visualIssues,
       visualRepairs: draft.visualRepairs,
       fingerprints,
@@ -312,6 +318,7 @@ export async function readFilmRepairCandidate(
     return {
       directory,
       screenplay,
+      requestedSubtitleLanguage: manifest.requestedSubtitleLanguage,
       result: manifest.result,
       visualIssues: manifest.visualIssues,
       visualRepairs: manifest.visualRepairs

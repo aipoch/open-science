@@ -43,7 +43,8 @@ import {
   sanitizeConnectors,
   sanitizePackageMirror,
   sanitizeProvider,
-  sanitizeImageSettings
+  sanitizeImageSettings,
+  sanitizeSpeechSettings
 } from './record-codec'
 import {
   createEmptySettings,
@@ -270,6 +271,7 @@ const sanitizeSettings = (value: unknown): StoredSettings => {
     ...(modalRuntime.success ? { modalRuntime: modalRuntime.data } : {}),
     version: SETTINGS_FILE_VERSION,
     providers,
+    ...sanitizeSpeechSettings(value),
     ...sanitizeImageSettings(value, providers),
     ...(classification ? { classification } : {}),
     subagentModel: sanitizeSubagentModel(value.subagentModel),

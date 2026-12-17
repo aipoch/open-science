@@ -8,6 +8,7 @@ import { buildVideoTimeline, type VoiceTiming } from './timeline.js'
 import { assertResearchVideoPlayerSize, type ResearchVideoSessionSource } from './source.js'
 import { researchFilmResources } from './resources.js'
 import { replayWorkbench } from './replay-workbench.js'
+import { filmLanguageMarker } from './narration-language.js'
 
 const json = (value: unknown): string => JSON.stringify(value).replace(/</g, '\\u003c')
 const mime: Record<string, string> = {
@@ -25,11 +26,16 @@ const dataUrl = (name: string, bytes: Uint8Array): string =>
 export async function freezeReplaySource(
   specPath: string,
   destination: string,
-  signal: AbortSignal
+  signal: AbortSignal,
+  languagePlan?: ResearchVideoSessionSource['languagePlan']
 ): Promise<string> {
   const root = dirname(specPath)
-  const sourceBytes = await readVideoSourceFile(root, 'session.json')
+  let sourceBytes = await readVideoSourceFile(root, 'session.json')
   const source = JSON.parse(sourceBytes.toString()) as ResearchVideoSessionSource
+  if (languagePlan) {
+    source.languagePlan = languagePlan
+    sourceBytes = Buffer.from(JSON.stringify(source))
+  }
   const spec = parseReplayCase(
     (await readVideoSourceFile(root, basename(specPath))).toString(),
     source
@@ -99,7 +105,7 @@ export async function buildReplayPlayer(options: {
     voices[key] = { duration: timing.lines[key], words: words[key] }
     await read(options.voiceDirectory, `${key}.wav`, `voice/${key}.wav`)
   }
-  const timeline = buildVideoTimeline(replayNarrationSpec(spec), voices)
+  const timeline = buildVideoTimeline(replayNarrationSpec(spec, source.languagePlan), voices)
   // One speech window can span several pictures. Boundaries are derived from measured speech,
   // never shifted into the next narration window or interpreted as recorded action times.
   const pictures = spec.scenes.flatMap((scene, index) => {
@@ -184,7 +190,7 @@ export async function buildReplayPlayer(options: {
       2
     )
   )
-  const html = `<!doctype html><html lang="en"><meta charset="utf-8"><meta name="open-science-research-video" content="1"><meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data:; font-src data:; media-src data:; connect-src 'none'; base-uri 'none'; form-action 'none'"><title>Operation replay</title><!-- ${notices.join('\n').replace(/--/g, '—')} --><style>${css}</style><body><div id="root"></div><div id="controls"></div><script>${scripts.replace(/<\/script/gi, '<\\/script')}</script></body></html>`
+  const html = `<!doctype html>${filmLanguageMarker(source.languagePlan)}<html lang="${source.languagePlan?.spoken ?? 'en'}"><meta charset="utf-8"><meta name="open-science-research-video" content="1"><meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data:; font-src data:; media-src data:; connect-src 'none'; base-uri 'none'; form-action 'none'"><title>Operation replay</title><!-- ${notices.join('\n').replace(/--/g, '—')} --><style>${css}</style><body><div id="root"></div><div id="controls"></div><script>${scripts.replace(/<\/script/gi, '<\\/script')}</script></body></html>`
   assertResearchVideoPlayerSize(Buffer.byteLength(html))
   await mkdir(options.outputDirectory, { recursive: false })
   try {

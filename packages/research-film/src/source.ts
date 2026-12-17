@@ -18,6 +18,9 @@ export function assertResearchVideoPlayerSize(bytes: number): void {
 }
 
 export type ResearchVideoSessionSource = {
+  /** Frozen interface language for drafts whose author selects the subtitle track. */
+  subtitleLocale?: import('./narration-language.js').FilmLanguage
+  languagePlan?: import('./narration-language.js').FilmLanguagePlan
   researchEvidence?: Array<{ messageId: string; title: string; text: string }>
   materials?: Array<{ name: string; version?: number; text?: string }>
   sessionNumber?: number
