@@ -41,7 +41,9 @@ export function WorkspacePackageDropZone({
     setNotice
   } = usePackageIntake(projectId, canImport)
   const [hover, setHover] = useState<Feedback>()
-  const visible = !!hover || !!feedback
+  const hovering = !!hover
+  const visible = hovering || !!feedback
+  const fade = useRef<Animation | null>(null)
   const labels: Record<Feedback, string> = {
     package: t('Drop to import the Session package'),
     both: t('Drop files to attach or import a .science package'),
@@ -74,6 +76,32 @@ export function WorkspacePackageDropZone({
     observer.observe(host)
     return () => observer.disconnect()
   }, [visible])
+
+  // One timeline keeps the current opacity when a drag changes direction.
+  // Hold the final transparent frame until React commits the removal.
+  useLayoutEffect(() => {
+    const layer = surface.current
+    if (
+      !hovering ||
+      !layer?.animate ||
+      window.matchMedia('(prefers-reduced-motion: reduce)').matches
+    )
+      return
+    const animation = layer.animate(
+      { opacity: [0, 1] },
+      {
+        duration: 140,
+        easing: 'ease-in-out',
+        fill: 'both'
+      }
+    )
+    fade.current = animation
+    return () => {
+      animation.onfinish = null
+      animation.cancel()
+      fade.current = null
+    }
+  }, [hovering])
 
   const over = useEffectEvent((target: Element, transfer?: DataTransfer) => {
     const attach = !!target.closest('[data-attachment-drop="true"]')
@@ -114,13 +142,10 @@ export function WorkspacePackageDropZone({
     const host = root.current!
     let leaveFrame = 0
     let expiry = 0
-    let fade: Animation | undefined
     let destination: string | undefined
     const resetTimers = (): void => {
       cancelAnimationFrame(leaveFrame)
       window.clearTimeout(expiry)
-      fade?.cancel()
-      fade = undefined
     }
     const clear = (): void => {
       resetTimers()
@@ -128,19 +153,29 @@ export function WorkspacePackageDropZone({
       destination = undefined
     }
     const exit = (): void => {
-      if (destination === undefined || fade) return
-      const layer = surface.current
-      if (!layer?.animate || window.matchMedia('(prefers-reduced-motion: reduce)').matches) {
+      const animation = fade.current
+      if (destination === undefined || animation?.onfinish) return
+      // Reversing at time zero would rewind to the fully visible end.
+      if (
+        !animation?.currentTime ||
+        window.matchMedia('(prefers-reduced-motion: reduce)').matches
+      ) {
         clear()
         return
       }
-      fade = layer.animate({ opacity: [1, 0] }, { duration: 110, fill: 'forwards' })
-      fade.onfinish = clear
+      animation.onfinish = clear
+      animation.reverse()
     }
     // External drags have no local dragend. Some Chromium cancellations also
     // omit dragleave. Active drags refresh this fallback on every dragover.
     const track = (): boolean => {
       resetTimers()
+      const animation = fade.current
+      if (animation?.onfinish) {
+        animation.onfinish = null
+        // reverse() would restart from zero if we returned before the first exit frame.
+        animation.playbackRate = 1
+      }
       expiry = window.setTimeout(exit, 2000)
       destination ??= host.dataset.workspaceDrop
       return destination === host.dataset.workspaceDrop

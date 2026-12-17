@@ -1,9 +1,34 @@
 import { readFile, writeFile, unlink } from 'node:fs/promises'
 import { join, dirname } from 'node:path'
-import { expect, type Locator } from '@playwright/test'
+import { expect, type CDPSession, type Locator } from '@playwright/test'
 import { test } from './fixtures/electron-app'
 import { createProjectViaUi } from './fixtures/project'
 import { dragIntoTemporaryTabStrip, submitPromptViaUi } from './fixtures/conversation'
+
+function nativePackageDrag(cdp: CDPSession) {
+  const data = {
+    items: [],
+    files: [
+      join(
+        __dirname,
+        '../src/main/session-package/fixtures/session-package-v0.31.1-minimal.science'
+      )
+    ],
+    dragOperationsMask: 1
+  }
+  return async (
+    target: Locator,
+    type: 'dragEnter' | 'dragOver' | 'drop' | 'dragCancel'
+  ): Promise<void> => {
+    const box = (await target.boundingBox())!
+    await cdp.send('Input.dispatchDragEvent', {
+      type,
+      x: box.x + box.width / 2,
+      y: box.y + box.height / 2,
+      data
+    })
+  }
+}
 
 test('drops native packages into Workspace and Home and restores a child discussion after restart', async ({
   app
@@ -315,28 +340,7 @@ test('imports a native package across mixed tabs with no visible conversation', 
   await expect(right.getByRole('cell', { name: '42', exact: true })).toBeVisible()
   await expect(page.getByTestId('workspace-file-drop-zone')).toBeHidden()
   const cdp = await page.context().newCDPSession(page)
-  const data = {
-    items: [],
-    files: [
-      join(
-        __dirname,
-        '../src/main/session-package/fixtures/session-package-v0.31.1-minimal.science'
-      )
-    ],
-    dragOperationsMask: 1
-  }
-  const drag = async (
-    target: Locator,
-    type: 'dragEnter' | 'dragOver' | 'drop' | 'dragCancel'
-  ): Promise<void> => {
-    const box = (await target.boundingBox())!
-    await cdp.send('Input.dispatchDragEvent', {
-      type,
-      x: box.x + box.width / 2,
-      y: box.y + box.height / 2,
-      data
-    })
-  }
+  const drag = nativePackageDrag(cdp)
   const hint = page.getByTestId('workspace-package-overlay')
   await drag(middle, 'dragEnter')
   await drag(middle, 'dragOver')
@@ -535,4 +539,59 @@ test('pastes a native .science package into the composer and imports it', async 
   await importing.getByRole('button', { name: 'Open imported Session', exact: true }).click()
   await expect(page.getByRole('region', { name: 'Imported research history' })).toBeVisible()
   await page.screenshot({ path: testInfo.outputPath('pasted-package-imported.png') })
+})
+
+test.describe('Workspace drop feedback motion', () => {
+  test.use({ windowMode: 'normal' })
+
+  test('fades out without flashing back before removal', async ({ app }, testInfo) => {
+    const page = await app.completeOnboarding()
+    await page.emulateMedia({ reducedMotion: 'no-preference' })
+    await createProjectViaUi(page, 'Forest Observatory')
+    const cdp = await page.context().newCDPSession(page)
+    const drag = nativePackageDrag(cdp)
+    const main = page.locator('#main-content')
+    const sidebar = page.locator('#left-panel')
+    const hint = page.getByTestId('workspace-package-overlay')
+    await drag(main, 'dragEnter')
+    await drag(main, 'dragOver')
+    await expect(hint).toBeVisible()
+    // Observe the combined opacity of the hint and its positioning layer until
+    // React removes the node. Checking only the final hidden state misses a flash.
+    const samples = await hint.evaluateHandle(async (node) => {
+      const layer = node.parentElement!
+      await Promise.all(
+        layer.getAnimations({ subtree: true }).map((animation) => animation.finished)
+      )
+      const values: number[] = []
+      const sample = (): void => {
+        if (!node.isConnected) return
+        values.push(
+          Number(getComputedStyle(node).opacity) * Number(getComputedStyle(layer).opacity)
+        )
+        requestAnimationFrame(sample)
+      }
+      sample()
+      return values
+    })
+    // Re-enter before the first exit frame, even on a slow CI worker.
+    await cdp.send('Animation.enable')
+    await cdp.send('Animation.setPlaybackRate', { playbackRate: 0 })
+    await drag(sidebar, 'dragOver')
+    await drag(main, 'dragOver')
+    expect(await hint.evaluate((node) => getComputedStyle(node.parentElement!).opacity)).toBe('1')
+    await cdp.send('Animation.setPlaybackRate', { playbackRate: 1 })
+    await drag(sidebar, 'dragOver')
+    await expect(hint).toHaveCount(0)
+    await drag(sidebar, 'dragCancel')
+    await cdp.detach()
+    const opacity = await samples.jsonValue()
+    await samples.dispose()
+    await testInfo.attach('exit-opacity', {
+      body: JSON.stringify(opacity),
+      contentType: 'application/json'
+    })
+    expect(opacity[0]).toBe(1)
+    expect(opacity).toEqual([...opacity].sort((a, b) => b - a))
+  })
 })

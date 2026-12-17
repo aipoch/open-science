@@ -25,10 +25,10 @@ const FileDropOverlay = ({
       <div
         data-testid="workspace-package-overlay"
         role="status"
-        className="pointer-events-none absolute inset-0 grid place-items-center overflow-hidden rounded-xl border-2 border-dashed border-ring/70 bg-bg-10/60 p-4 text-center text-foreground backdrop-blur-[1px] motion-safe:animate-in motion-safe:fade-in motion-safe:duration-150"
+        className="pointer-events-none absolute inset-0 grid place-items-center overflow-hidden rounded-xl border-2 border-dashed border-ring/70 bg-bg-10/60 p-4 text-center text-foreground backdrop-blur-[1px]"
       >
         <div className="absolute inset-0 bg-radial from-bg-10 from-15% via-bg-10/95 via-35% to-primary/5 to-80%" />
-        <div className="relative flex max-w-full min-w-0 flex-col items-center gap-2 motion-safe:animate-in motion-safe:slide-in-from-bottom-1 motion-safe:duration-150">
+        <div className="relative flex max-w-full min-w-0 flex-col items-center gap-2">
           {projectName ? (
             <svg
               aria-hidden="true"
