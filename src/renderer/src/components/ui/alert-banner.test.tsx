@@ -1,8 +1,8 @@
 // @vitest-environment jsdom
-import { useState } from 'react'
+import { useState, type ComponentProps } from 'react'
 import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
-import { afterEach, expect, it, vi } from 'vitest'
-import { ExpandableBanner } from './expandable-banner'
+import { afterEach, expect, expectTypeOf, it, vi } from 'vitest'
+import { Alert, type AlertProps, type BannerAlertProps } from './alert'
 
 Element.prototype.scrollIntoView ??= () => undefined
 afterEach(cleanup)
@@ -11,7 +11,8 @@ it.each(['info', 'warning', 'success', 'error'] as const)(
   'uses the same %s level on the anchor and portaled details and announces only the summary',
   (level) => {
     const { container } = render(
-      <ExpandableBanner
+      <Alert
+        variant="banner"
         level={level}
         title="Resources"
         summary="3 references"
@@ -20,11 +21,12 @@ it.each(['info', 'warning', 'success', 'error'] as const)(
         defaultOpen
       >
         <button>Line 6</button>
-      </ExpandableBanner>
+      </Alert>
     )
     const trigger = screen.getByRole('button', { name: 'Resources 3 references Locations' })
     const panel = screen.getByRole('dialog', { name: 'Locations' })
-    expect(trigger.closest('[data-alert-level]')?.getAttribute('data-alert-level')).toBe(level)
+    const anchor = trigger.closest('[data-alert-variant="banner"]')
+    expect(anchor?.getAttribute('data-alert-level')).toBe(level)
     expect(panel.getAttribute('data-alert-level')).toBe(level)
     expect(container.contains(panel)).toBe(false)
     expect(trigger.getAttribute('aria-controls')).toBe(panel.id)
@@ -38,7 +40,8 @@ it('keeps actions and persistent feedback independent of the disclosure', async 
   const change = vi.fn()
   const run = vi.fn()
   render(
-    <ExpandableBanner
+    <Alert
+      variant="banner"
       title="Not imported"
       detailsLabel="Import details"
       onOpenChange={change}
@@ -50,7 +53,7 @@ it('keeps actions and persistent feedback independent of the disclosure', async 
       }
     >
       <button>Inspect</button>
-    </ExpandableBanner>
+    </Alert>
   )
   const trigger = screen.getByRole('button', { name: 'Not imported Import details' })
   const action = screen.getByRole('button', { name: 'Import' })
@@ -77,7 +80,8 @@ it('respects controlled visibility, unique ids and a caller-owned custom draft',
     const [draft, setDraft] = useState('')
     const [open, setOpen] = useState(false)
     return (
-      <ExpandableBanner
+      <Alert
+        variant="banner"
         title="Note"
         detailsLabel="Edit"
         bodyLayout="custom"
@@ -85,7 +89,7 @@ it('respects controlled visibility, unique ids and a caller-owned custom draft',
         onOpenChange={setOpen}
       >
         <input value={draft} onChange={(e) => setDraft(e.target.value)} />
-      </ExpandableBanner>
+      </Alert>
     )
   }
   render(
@@ -106,4 +110,20 @@ it('respects controlled visibility, unique ids and a caller-owned custom draft',
   fireEvent.click(second)
   fireEvent.click(first)
   expect(screen.getByDisplayValue('Keep me')).toBeTruthy()
+})
+
+it('preserves variant-specific props when wrapping Alert', () => {
+  expectTypeOf<ComponentProps<typeof Alert>>().toEqualTypeOf<AlertProps>()
+  expectTypeOf<Extract<AlertProps, { variant: 'banner' }>>().toEqualTypeOf<BannerAlertProps>()
+  const banner = { variant: 'banner', title: 'Resources', children: 'Details' } as const
+  // @ts-expect-error The portaled panel needs an accessible name.
+  void (<Alert {...banner} />)
+  // @ts-expect-error A controlled banner needs a change handler.
+  void (<Alert {...banner} detailsLabel="Locations" open />)
+  // @ts-expect-error A controlled banner cannot also set an initial open state.
+  void (<Alert {...banner} detailsLabel="Locations" open onOpenChange={vi.fn()} defaultOpen />)
+  // @ts-expect-error The banner has an independent action slot.
+  void (<Alert {...banner} detailsLabel="Locations" actions={{}} />)
+  // @ts-expect-error Cards do not have a disclosure.
+  void (<Alert variant="card" defaultOpen />)
 })

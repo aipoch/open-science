@@ -6,7 +6,7 @@ synthetic failures; they do not simulate every Electron service failure.
 
 ## Selection rules
 
-For persistent resource import status, use [ExpandableBanner](components.md#expandablebanner).
+For persistent resource import status, use [`<Alert variant="banner">`](components.md#banner).
 Announce only the changing summary with `announce="polite"`. A failed status query offers
 rechecking in the details. A failed import keeps an inline Alert in the banner's `feedback` slot
 even when the details close. Dismissing the error leaves retry available. Keep query results,
@@ -139,7 +139,7 @@ binary generic prompt.
 - No new business state or enum value. AlertLevel (`info`, `success`, `warning`, `error`) and optional component props are presentation-only. Archive pausedAt and pointer/focus pauses are transient renderer state.
 - No historical-data conversion or compatibility shim is required.
 - Existing rebase additions, including Skill replacement impact summaries, are preserved.
-- Alert owns the inline, card and page layouts; callers retain translation, retries, consent, disabled state and
+- Alert owns the inline, card, page and banner layouts. Callers retain translation, retries, consent, disabled state and
   diagnostics. ActionToastStack owns geometry only, not a notification queue or event subscription.
 
 ## References and verification

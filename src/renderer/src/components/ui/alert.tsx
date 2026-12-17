@@ -1,4 +1,5 @@
 import {
+  alertIcons,
   noticeTitleClassName,
   noticeDescriptionClassName,
   noticeDismissClassName,
@@ -7,18 +8,9 @@ import {
 } from './notice-chrome'
 import { useTranslation } from 'react-i18next'
 import { useState, useId, type ReactNode, type HTMLAttributes } from 'react'
-import {
-  ChevronRight,
-  CircleAlert,
-  CircleCheck,
-  Info,
-  TriangleAlert,
-  CircleQuestionMark,
-  LoaderCircle,
-  X,
-  type LucideIcon
-} from 'lucide-react'
+import { ChevronRight, CircleQuestionMark, LoaderCircle, X, type LucideIcon } from 'lucide-react'
 
+import { AlertBanner, type BannerAlertProps } from './alert-banner'
 import { cn } from '@/lib/utils'
 
 import { FlaskLogo } from '@/components/flask-logo'
@@ -47,7 +39,10 @@ type AlertDiagnosticsProps = { text: string | undefined } & (
   | { mode: 'disclosure'; label?: string; summary?: ReactNode; children?: ReactNode }
 )
 
-type AlertProps = Omit<HTMLAttributes<HTMLElement>, 'title' | 'role' | 'children' | 'content'> & {
+type StandardAlertProps = Omit<
+  HTMLAttributes<HTMLElement>,
+  'title' | 'role' | 'children' | 'content'
+> & {
   className?: string
   variant?: 'inline' | 'card' | 'page'
   shadow?: boolean
@@ -190,7 +185,17 @@ const AlertSupportLink = (issueLink: {
   </TooltipProvider>
 )
 
-const Alert = ({
+type AlertProps = StandardAlertProps | BannerAlertProps
+
+function Alert(props: StandardAlertProps): React.JSX.Element
+function Alert(props: BannerAlertProps): React.JSX.Element
+// Keep the full union available to wrappers and React.ComponentProps.
+function Alert(props: AlertProps): React.JSX.Element
+function Alert(props: AlertProps): React.JSX.Element {
+  return props.variant === 'banner' ? <AlertBanner {...props} /> : <StandardAlert {...props} />
+}
+
+const StandardAlert = ({
   className,
   variant = 'card',
   shadow = true,
@@ -210,7 +215,7 @@ const Alert = ({
   'aria-label': ariaLabel,
   'aria-labelledby': ariaLabelledBy,
   ...props
-}: AlertProps): React.JSX.Element => {
+}: StandardAlertProps): React.JSX.Element => {
   const { t } = useTranslation()
   const compact = variant !== 'page'
   const unboxed = variant === 'inline'
@@ -220,11 +225,7 @@ const Alert = ({
   const descriptionClassName = unboxed
     ? 'font-normal text-muted-foreground [overflow-wrap:anywhere]'
     : noticeDescriptionClassName
-  const Icon =
-    icon ??
-    (!compact
-      ? undefined
-      : { info: Info, success: CircleCheck, warning: TriangleAlert, error: CircleAlert }[level])
+  const Icon = icon ?? (compact ? alertIcons[level] : undefined)
   const Heading = compact ? 'h2' : 'h1'
   const describedActions = primary?.description || secondary?.description
   const controls = (
@@ -365,4 +366,12 @@ const Alert = ({
 }
 
 export { Alert, AlertDiagnostics, AlertHelp, AlertSupportLink }
-export type { AlertAction, AlertProps, AlertDiagnosticsProps, AlertDismissReason, AlertLevel }
+export type {
+  AlertAction,
+  AlertProps,
+  StandardAlertProps,
+  BannerAlertProps,
+  AlertDiagnosticsProps,
+  AlertDismissReason,
+  AlertLevel
+}

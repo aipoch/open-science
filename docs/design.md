@@ -1321,9 +1321,33 @@ and appears only while expanded. Keep diagnostics selectable, keyboard-scrollabl
 height. Report copy success inline and copy failures next to the diagnostic text. The error summary's
 alert region excludes the diagnostic payload so opening it does not announce the entire JSON blob.
 
-### ExpandableBanner
+### Alert API
 
-Use a borderless 40px summary row with a 16px semantic icon, 12px text, horizontal padding of
+Use `components/ui/alert.tsx`. New alerts default to `variant="card"` and `level="info"`.
+Choose `inline`, `card` or `page` for a standard message, or [`banner`](#alert-banner) for a persistent
+summary with editable details. The `shadow` prop applies only to cards. Set `shadow={false}` to
+keep the fill without the shadow.
+For detailed `ActionToast` messages, apply `shadow-xs` to the scroll container and pass
+`shadow={false}` to the nested Alert so the shadow remains visible outside the scroll area.
+Use a medium gray icon and neutral gray fill for info, green for success, amber for
+warning, and rose for error. The shared Alert tokens in `main.css` keep OKLCH lightness
+at 94.5% in light mode and 30% in dark mode for all four cards. Info has zero chroma.
+The other three levels use 0.023 in light mode and 0.036 in dark mode.
+
+For standard messages, supply translated `title` and/or `description`. Set `role` on the summary when an
+announcement is needed. Put custom content outside the summary in `children`.
+Pass `actions.primary` and `actions.secondary` with a label, callback, and optional
+pending state or consequence. Primary actions default to the solid primary style and
+secondary actions default to `ghost`, even when shown alone. An explicit action
+`variant` overrides either default.
+Use `diagnostics={{ mode: 'disclosure', label, text }}` for a Details control alongside
+the actions and a neutral gray panel below. Use `mode: 'visible'` for always-visible diagnostics.
+Provide `onDismiss` to show Close. An explicit dismissal sends `'user'`, while timed
+Toast hosts send `'timeout'`. The owner retains control of visibility, recovery and timers.
+
+#### Alert banner
+
+Use `variant="banner"` for a borderless 40px summary row with a 16px semantic icon, 12px text, horizontal padding of
 12px and an end chevron. Reuse the [Alert](#alert-api) fill and icon colors for `info`, `success`,
 `warning` and `error`. The open panel preserves the hue at 45% of the summary chroma and uses
 98% OKLCH lightness in light mode or 35% in dark mode. Separate groups with spacing. A single
@@ -1335,28 +1359,6 @@ flush below the anchor at the same width, overlaying the preview without reflow.
 the lesser of 16rem and the available height. Animate opening over 120ms and closing over 100ms,
 disabling motion when requested. Escape returns focus to the trigger. Outside interactions retain
 their target. Use `onCloseAutoFocus` when an action transfers focus to another surface.
-
-### Alert API
-
-Use `components/ui/alert.tsx`. New alerts default to `variant="card"` and `level="info"`.
-Only filled cards receive a shadow. Set `shadow={false}` to keep the fill without the shadow.
-For detailed `ActionToast` messages, apply `shadow-xs` to the scroll container and pass
-`shadow={false}` to the nested Alert so the shadow remains visible outside the scroll area.
-Use a medium gray icon and neutral gray fill for info, green for success, amber for
-warning, and rose for error. The shared Alert tokens in `main.css` keep OKLCH lightness
-at 94.5% in light mode and 30% in dark mode for all four cards. Info has zero chroma.
-The other three levels use 0.023 in light mode and 0.036 in dark mode.
-
-Supply translated `title` and/or `description`. Set `role` on the summary when an
-announcement is needed. Put custom content outside the summary in `children`.
-Pass `actions.primary` and `actions.secondary` with a label, callback, and optional
-pending state or consequence. Primary actions default to the solid primary style and
-secondary actions default to `ghost`, even when shown alone. An explicit action
-`variant` overrides either default.
-Use `diagnostics={{ mode: 'disclosure', label, text }}` for a Details control alongside
-the actions and a neutral gray panel below. Use `mode: 'visible'` for always-visible diagnostics.
-Provide `onDismiss` to show Close. An explicit dismissal sends `'user'`, while timed
-Toast hosts send `'timeout'`. The owner retains control of visibility, recovery and timers.
 
 ### Startup issue drafts
 

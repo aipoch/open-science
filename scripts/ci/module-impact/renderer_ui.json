@@ -54,9 +54,9 @@
     "src/renderer/src/components/notices/composer-notice-catalog.ts",
     "src/renderer/src/lib/global-observer-skip.ts",
     "src/renderer/src/lib/global-observer-skip.test.ts",
-    "src/renderer/src/components/ui/expandable-banner.tsx",
-    "src/renderer/src/components/ui/expandable-banner.css",
-    "src/renderer/src/components/ui/expandable-banner.test.tsx",
+    "src/renderer/src/components/ui/alert-banner.tsx",
+    "src/renderer/src/components/ui/alert-banner.css",
+    "src/renderer/src/components/ui/alert-banner.test.tsx",
     "src/renderer/src/components/ui/use-horizontal-scroll-fade.ts"
   ],
   "interfacePaths": [
@@ -138,7 +138,7 @@
     "src/renderer/src/components/notices/ComposerNoticeSlot.tsx",
     "src/renderer/src/components/notices/composer-notice-catalog.ts",
     "src/renderer/src/lib/global-observer-skip.ts",
-    "src/renderer/src/components/ui/expandable-banner.tsx",
+    "src/renderer/src/components/ui/alert-banner.tsx",
     "src/renderer/src/components/ui/use-horizontal-scroll-fade.ts"
   ],
   "consumerModules": [],
@@ -156,7 +156,7 @@
       "src/renderer/src/components/ui/split-button.test.tsx",
       "src/renderer/src/components/react-bits/ProviderSilkBackground.render.test.tsx",
       "src/renderer/src/lib/global-observer-skip.test.ts",
-      "src/renderer/src/components/ui/expandable-banner.test.tsx"
+      "src/renderer/src/components/ui/alert-banner.test.tsx"
     ],
     "contract": ["src/main/host-layer-dependencies.architecture.test.ts"],
     "consumer": [

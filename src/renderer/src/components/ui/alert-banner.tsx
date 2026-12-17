@@ -1,14 +1,7 @@
 import { useId, useRef, type ReactNode } from 'react'
-import {
-  ChevronDown,
-  CircleAlert,
-  CircleCheck,
-  Info,
-  TriangleAlert,
-  type LucideIcon
-} from 'lucide-react'
+import { ChevronDown, type LucideIcon } from 'lucide-react'
 import { cn } from '@/lib/utils'
-import { type AlertLevel, noticeIconClassNames } from './notice-chrome'
+import { type AlertLevel, alertIcons, noticeIconClassNames } from './notice-chrome'
 import {
   Popover,
   PopoverAnchor,
@@ -17,11 +10,10 @@ import {
   type PopoverSurfaceProps
 } from './popover'
 import { useHorizontalScrollFade } from './use-horizontal-scroll-fade'
-import './expandable-banner.css'
+import './alert-banner.css'
 
-const icons = { info: Info, success: CircleCheck, warning: TriangleAlert, error: CircleAlert }
-
-export type ExpandableBannerProps = {
+export type BannerAlertProps = {
+  variant: 'banner'
   title: string
   detailsLabel: string
   summary?: string
@@ -38,12 +30,12 @@ export type ExpandableBannerProps = {
   | { open?: never; defaultOpen?: boolean; onOpenChange?: (open: boolean) => void }
 )
 
-export function ExpandableBanner({
+export function AlertBanner({
   title,
   detailsLabel,
   summary,
   level = 'info',
-  icon: Icon = icons[level],
+  icon: Icon = alertIcons[level],
   action,
   feedback,
   children,
@@ -53,7 +45,7 @@ export function ExpandableBanner({
   defaultOpen,
   onOpenChange,
   onCloseAutoFocus
-}: ExpandableBannerProps): React.JSX.Element {
+}: BannerAlertProps): React.JSX.Element {
   const labelId = useId()
   const detailsId = useId()
   const anchor = useRef<HTMLDivElement>(null)
@@ -64,8 +56,9 @@ export function ExpandableBanner({
       <PopoverAnchor asChild>
         <div
           ref={anchor}
+          data-alert-variant="banner"
           data-alert-level={level}
-          className="expandable-banner-header w-full min-w-0 rounded-md text-xs text-foreground"
+          className="alert-banner-header w-full min-w-0 rounded-md text-xs text-foreground"
         >
           <div
             ref={scrollRef}
@@ -126,7 +119,7 @@ export function ExpandableBanner({
           if (event.target instanceof Node && anchor.current?.contains(event.target))
             event.preventDefault()
         }}
-        className="expandable-banner-details relative grid w-(--radix-popover-trigger-width) max-w-none rounded-t-none rounded-b-md border-0 p-0 text-foreground shadow-none dark:shadow-none"
+        className="alert-banner-details relative grid w-(--radix-popover-trigger-width) max-w-none rounded-t-none rounded-b-md border-0 p-0 text-foreground shadow-none dark:shadow-none"
       >
         <div className="min-h-0 overflow-hidden rounded-b-[inherit]">
           <div

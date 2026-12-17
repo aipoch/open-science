@@ -11,7 +11,7 @@ import {
   Check,
   LoaderCircle
 } from 'lucide-react'
-import { Alert, type AlertAction, type AlertProps } from '@/components/ui/alert'
+import { Alert, type AlertAction, type StandardAlertProps } from '@/components/ui/alert'
 import { Button } from '@/components/ui/button'
 import { Tooltip, TooltipContent, TooltipTrigger, TooltipProvider } from '@/components/ui/tooltip'
 import { cn } from '@/lib/utils'
@@ -500,8 +500,10 @@ export const ComposerNoticeSlot = ({
   persistence,
   ...props
 }: Parameters<typeof ComposerFailureNoticeSlot>[0] & {
-  draftConflict?: Pick<AlertProps, 'description' | 'dismissLabel' | 'onDismiss'>
-  persistence?: Pick<AlertProps, 'role' | 'level' | 'title' | 'actions'> & { description?: string }
+  draftConflict?: Pick<StandardAlertProps, 'description' | 'dismissLabel' | 'onDismiss'>
+  persistence?: Pick<StandardAlertProps, 'role' | 'level' | 'title' | 'actions'> & {
+    description?: string
+  }
 }): React.JSX.Element => (
   <>
     {draftConflict ? <Alert level="info" variant="inline" {...draftConflict} /> : null}

@@ -8,7 +8,6 @@ import {
   type PackageAttachmentResourceStatus,
   type PackageResourceKind
 } from '../../../../shared/package-attachment'
-import { ExpandableBanner } from '@/components/ui/expandable-banner'
 import { Button } from '@/components/ui/button'
 import { usePackageAttachments } from '@/lib/package-attachments/use-package-attachments'
 import type { PreviewFileItem } from '@/stores/preview-workbench-contract'
@@ -167,7 +166,8 @@ function ResourceStatusIsland({
         : t('Import')
   return (
     <div className="shrink-0 pt-1 pb-2" data-testid="package-resource-import-status">
-      <ExpandableBanner
+      <Alert
+        variant="banner"
         open={open}
         onOpenChange={setOpen}
         title={title}
@@ -263,7 +263,7 @@ function ResourceStatusIsland({
             )}
           </div>
         )}
-      </ExpandableBanner>
+      </Alert>
     </div>
   )
 }

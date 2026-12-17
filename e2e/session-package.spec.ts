@@ -4209,6 +4209,7 @@ test('validates local resources and exports selected session resources flat', as
   const importDetails = page.getByRole('dialog', { name: 'Import details', exact: true })
   await expect(importDetails.getByText('Not imported', { exact: false })).toBeVisible()
   const bannerHeader = island.locator('[data-alert-level="warning"]')
+  await expect(bannerHeader).toHaveAttribute('data-alert-variant', 'banner')
   await expect(bannerHeader).toHaveCSS('border-width', '0px')
   await expect(importDetails).toHaveAttribute('data-alert-level', 'warning')
   await expect(importDetails).toHaveCSS('border-width', '0px')
