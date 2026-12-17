@@ -1,4 +1,4 @@
-import { usePackageAttachments } from '@/lib/package-attachments/use-package-attachments'
+import { ImportedSessionControls } from '@/pages/workspace/ImportedSessionActions'
 import { useSessionStore } from '@/stores/session-store'
 import {
   openWorkspaceTab,
@@ -2800,12 +2800,28 @@ it('shows the Desktop handoff without an approval control in the local Web UI', 
   expect(document.body.textContent).not.toContain('Export anyway')
 })
 
-function AttachmentReader(): null {
-  usePackageAttachments('target')
-  return null
-}
-
 const imported = { projectId: 'target', sessionId: 'imported' }
+const controls = (
+  <ImportedSessionControls
+    session={{
+      projectId: imported.projectId,
+      id: imported.sessionId,
+      title: 'Study',
+      cwd: '',
+      messages: [],
+      status: 'idle',
+      createdAt: 1,
+      updatedAt: 1,
+      packageOrigin: {
+        importId: 'operation',
+        sourceProjectId: 'src',
+        sourceSessionId: 's',
+        importedAt: 1,
+        manifestChecksum: 'a'.repeat(64)
+      }
+    }}
+  />
+)
 const guideKey = previewTab(packageGuideId(imported.projectId, imported.sessionId))
 const introduction = {
   id: 'att_note',
@@ -2867,7 +2883,7 @@ it('opens a fork without scheduling an imported guide', async () => {
 })
 
 it.each([
-  'ready',
+  'cold',
   'cached',
   'in-flight',
   'empty',
@@ -2876,6 +2892,7 @@ it.each([
   'left',
   'switched',
   'preview',
+  'left before introduction',
   'closed'
 ] as const)(
   'consumes the real guide initialization once after the import receipt (%s)',
@@ -2897,22 +2914,25 @@ it.each([
           }}
         />
       ) : null
-    list.mockReturnValueOnce(old.promise)
+    if (previous) list.mockReturnValueOnce(old.promise)
     list.mockReturnValueOnce(fresh.promise)
     usePackageOperationStore.setState({ operation: receipt, open: true })
-    await act(async () =>
+    const renderImport = (conversation?: React.ReactNode, guide?: React.ReactNode): void =>
       root.render(
         <>
           <SessionPackageOperation />
           {previous}
-          {previous ? null : <AttachmentReader />}
+          {conversation}
+          <StrictMode>{guide}</StrictMode>
         </>
       )
-    )
-    if (state !== 'in-flight') await act(async () => old.resolve([]))
+    await act(async () => renderImport())
+    if (state === 'cached') await act(async () => old.resolve([]))
     await act(async () => button('Open imported Session').click())
     expect(usePreviewWorkbenchStore.getState().items).toEqual([])
-    act(() => navigate.mock.calls[0][3]!())
+    await act(async () => navigate.mock.calls[0][3]!())
+    if (state === 'cold') expect(list).not.toHaveBeenCalled()
+    await act(async () => renderImport(controls))
     expect(usePreviewWorkbenchStore.getState().items).toEqual([])
     if (state === 'in-flight') {
       await act(async () => old.resolve([]))
@@ -2920,16 +2940,20 @@ it.each([
     }
     const tabs = (): WorkspaceTabs => useWorkspaceTabs.getState().projects.target
     expect(tabs().conversation.active).toBe(sessionTab('imported'))
+    const leave = (): void =>
+      useNavigationStore.setState((s) => ({
+        explicitNavigationRevision: s.explicitNavigationRevision + 1
+      }))
     act(() => {
-      if (state === 'left')
-        useNavigationStore.setState((s) => ({
-          explicitNavigationRevision: s.explicitNavigationRevision + 1
-        }))
+      if (state === 'left') leave()
       if (state === 'switched') openWorkspaceTab('target', previewTab('another'), 'conversation')
       if (state === 'preview') openWorkspaceTab('target', previewTab('another'), 'preview')
     })
-    if (state === 'retry') await act(async () => fresh.reject(new Error('offline')))
-    else
+    if (state === 'retry') {
+      await act(async () => fresh.reject(new Error('offline')))
+      expect(usePreviewWorkbenchStore.getState().items).toEqual([])
+      await act(async () => button('Retry').click())
+    } else
       await act(async () =>
         fresh.resolve(
           state === 'empty'
@@ -2957,40 +2981,30 @@ it.each([
     const item = usePreviewWorkbenchStore.getState().items[0]
     if (item?.type !== 'tool' || item.toolKind !== 'package-guide')
       throw new Error('Missing imported guide')
+    if (state === 'left before introduction') act(leave)
     if (state === 'closed')
       act(() =>
         useWorkspaceTabs
           .getState()
           .update('target', (layout) => removeWorkspaceTab(layout, guideKey))
       )
-    await act(async () =>
-      root.render(
-        <>
-          <SessionPackageOperation />
-          {previous}
-          {previous ? null : <AttachmentReader />}
-          <StrictMode>
-            <PreviewToolContent item={item} />
-          </StrictMode>
-        </>
-      )
-    )
-    if (state === 'retry') await act(async () => button('Retry').click())
-    const expected = ['ready', 'cached', 'in-flight', 'retry'].includes(state)
+    await act(async () => renderImport(controls, <PreviewToolContent item={item} />))
+    const expected = ['cold', 'cached', 'in-flight', 'retry'].includes(state)
     expect(tabs().conversation.active).toBe(
       expected ? previewTab(packagePreviewId(study.index, introduction)) : sessionTab('imported')
     )
-    expect(list).toHaveBeenCalledTimes(state === 'retry' ? 3 : 2)
+    expect(list).toHaveBeenCalledTimes(previous || state === 'retry' ? 2 : 1)
     const items = usePreviewWorkbenchStore.getState().items
     act(() => item.onPackageGuideReady?.(study))
     expect(usePreviewWorkbenchStore.getState().items).toBe(items)
   }
 )
 
-it.each(['visible', 'collapsed', 'covered', 'moved'] as const)(
-  'reveals the guide in place from a background import receipt (%s)',
+it.each(['inline', 'visible', 'collapsed', 'covered', 'moved'] as const)(
+  'reveals the imported session in place from a background import receipt (%s)',
   async (state) => {
-    prepareImport()
+    const list = prepareImport()
+    if (state === 'inline') list.mockResolvedValue([])
     const navigate = vi
       .spyOn(useNavigationStore.getState(), 'openSession')
       .mockImplementation((_p, _s, _reason, after) => {
@@ -3006,13 +3020,16 @@ it.each(['visible', 'collapsed', 'covered', 'moved'] as const)(
         <>
           <PackageOperationIndicator />
           <SessionPackageOperation />
+          {controls}
         </>
       )
     )
     await act(async () => usePackageOperationStore.getState().receive(receipt))
     const pane = state === 'moved' ? 'conversation' : 'preview'
     const tabs = (): WorkspaceTabs => useWorkspaceTabs.getState().projects.target
-    expect(tabs().preview.active).toBe(guideKey)
+    const calls = list.mock.calls.length
+    if (state !== 'inline') expect(tabs().preview.active).toBe(guideKey)
+    else expect(button('View replay')).toBeDefined()
     if (state === 'moved') openWorkspaceTab('target', guideKey, pane)
     if (state === 'collapsed') usePreviewWorkbenchStore.setState({ panelState: 'collapsed' })
     if (state === 'covered' || state === 'moved')
@@ -3022,6 +3039,8 @@ it.each(['visible', 'collapsed', 'covered', 'moved'] as const)(
     await act(async () => button('Open imported Session').click())
     expect(usePackageOperationStore.getState().open).toBe(false)
     expect(navigate).toHaveBeenCalledTimes(1)
+    expect(list).toHaveBeenCalledTimes(calls)
+    if (state === 'inline') return
     expect(tabs()[pane].active).toBe(guideKey)
     expect(tabs()[pane].tabs).toEqual(before[pane].tabs)
     if (pane === 'preview') expect(usePreviewWorkbenchStore.getState().panelState).toBe('open')

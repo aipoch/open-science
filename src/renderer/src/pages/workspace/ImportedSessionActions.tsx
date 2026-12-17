@@ -1,3 +1,5 @@
+import { useEffect } from 'react'
+import { Alert } from '@/components/ui/alert'
 import { Compass, GitBranch, Play } from 'lucide-react'
 import { useTranslation } from 'react-i18next'
 import { Button } from '@/components/ui/button'
@@ -16,15 +18,43 @@ import { createSessionReplayItem } from './workspace-session-actions'
 
 export function ImportedSessionControls({ session }: { session: ChatSession }): React.JSX.Element {
   const { t } = useTranslation()
-  const { groups, pending, awaitingImport, error } = usePackageAttachments(session.projectId)
-  if (pending || awaitingImport) {
+  const { groups, pending, awaitingImport, error, refresh } = usePackageAttachments(
+    session.projectId
+  )
+  const group = importedAttachmentGroup(groups, session.projectId, session.id)
+  const loading = pending || awaitingImport
+  const guide = usePackageOperationStore((state) => state.pendingGuide)
+  useEffect(() => {
+    if (
+      loading ||
+      error ||
+      !guide ||
+      guide.projectId !== session.projectId ||
+      guide.sessionId !== session.id
+    )
+      return
+    if (usePackageOperationStore.getState().pendingGuide !== guide) return
+    usePackageOperationStore.setState({ pendingGuide: undefined })
+    if (group) guide.open()
+  }, [guide, group, loading, error, session.projectId, session.id])
+  if (loading) {
     return (
       <span role="status" className="py-1 text-xs text-muted-foreground">
         {t('Loading…')}
       </span>
     )
   }
-  if (!error && !importedAttachmentGroup(groups, session.projectId, session.id)) {
+  if (error && !group) {
+    return (
+      <Alert
+        variant="inline"
+        level="warning"
+        title={t('Could not load package attachments')}
+        actions={{ primary: { label: t('Retry'), onClick: refresh } }}
+      />
+    )
+  }
+  if (!group) {
     return (
       <div className="@container/attachments w-full">
         <ImportedSessionActions session={session} isActive />

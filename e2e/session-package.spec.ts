@@ -1185,9 +1185,8 @@ for (const launch of ['cold', 'warm'] as const) {
         )
         .toEqual([])
       await dialog.getByRole('button', { name: 'Open imported Session', exact: true }).click()
-      await expect(
-        page.getByRole('region', { name: 'Imported research history', exact: true })
-      ).toBeVisible()
+      const history = page.getByRole('region', { name: 'Imported research history', exact: true })
+      await expect(history.getByRole('button', { name: 'Fork to continue' })).toBeVisible()
       await expect(page.getByRole('region', { name: 'Session package guide' })).toHaveCount(0)
       await page.getByRole('button', { name: 'All projects', exact: true }).click()
       await expect(page.getByRole('region', { name: 'Projects', exact: true })).toBeVisible()
@@ -1987,11 +1986,9 @@ async function guideFixture(
     await dialog.getByRole('button', { name: 'Import', exact: true }).click()
     await dialog.getByRole('button', { name: 'Open imported Session', exact: true }).click()
     if (kind === 'empty') {
-      const history = main
+      return main
         .getByTestId('conversation-composer-dock')
         .getByRole('region', { name: 'Imported research history' })
-      await expect(history.getByRole('button', { name: 'Fork to continue' })).toBeVisible()
-      return history
     }
     const guide = right
       .getByRole('region', { name: 'Session package guide', exact: true })
@@ -2002,7 +1999,9 @@ async function guideFixture(
   return { page, main, right, importStudy }
 }
 
-test('package guide: first reading and no-introduction fallback', async ({ app }, testInfo) => {
+test('package guide: first reading and inline actions without an attachment index', async ({
+  app
+}, testInfo) => {
   const { main, importStudy } = await guideFixture(app, testInfo)
   const guide = await importStudy('Field report', 'markdown')
   const title = guide.getByRole('heading', { name: 'Field report' })
@@ -2033,13 +2032,12 @@ test('package guide: first reading and no-introduction fallback', async ({ app }
     'true'
   )
   const empty = await importStudy('No introduction', 'empty')
-  await expect(empty.getByRole('button', { name: 'Session package guide' })).toHaveCount(0)
   for (const name of ['Discuss', 'View replay', 'Generate research film', 'Fork to continue']) {
     await expect(empty.getByRole('button', { name, exact: true })).toBeVisible()
   }
+  await expect(empty.getByRole('button', { name: 'Session package guide' })).toHaveCount(0)
   await expect(app.page.getByRole('tab', { name: /Session package guide/ })).toHaveCount(1)
   await expect(guide).toBeVisible()
-  await expect(main.getByRole('region', { name: 'Imported research history' })).toBeVisible()
   await expect(main.getByRole('tab', { name: 'No introduction', exact: true })).toHaveAttribute(
     'aria-selected',
     'true'
@@ -2062,7 +2060,11 @@ test('package guide: source actions stay bound across two imports', async ({ app
   )
   await right.getByRole('tab', { name: /Session package guide · Second study/ }).click()
   await expect(second).toBeVisible()
-  await clickImportedGuideAction(page, 'View replay')
+  await main
+    .getByRole('region', { name: 'Imported research history' })
+    .getByRole('button', { name: 'Session package guide', exact: true })
+    .click()
+  await first.getByRole('button', { name: 'View replay', exact: true }).click()
   await expect(page.getByTestId('replay-information-trigger')).toContainText('First study')
   if (process.env.OPEN_SCIENCE_E2E_ATTACHMENT_SCREENSHOTS === '1')
     await page.screenshot({ path: testInfo.outputPath('guide-sources.png') })

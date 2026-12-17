@@ -134,11 +134,12 @@ it('uses inline actions only after confirming the active import has no attachmen
   expect(screen.queryByText('Fork to continue')).toBeNull()
 })
 
-it('keeps guide recovery available when attachment lookup fails', async () => {
-  list.mockRejectedValueOnce(new Error('offline'))
+it('retries a failed legacy import in place without creating an empty guide', async () => {
+  list.mockRejectedValueOnce(new Error('offline')).mockResolvedValueOnce([])
   render(<ImportedSessionControls session={source('s')} />)
-  await screen.findByRole('button', { name: 'Session package guide' })
-  expect(screen.queryByText('Fork to continue')).toBeNull()
+  fireEvent.click(await screen.findByRole('button', { name: 'Retry' }))
+  await screen.findByRole('button', { name: 'Fork to continue' })
+  expect(usePreviewWorkbenchStore.getState().items).toEqual([])
 })
 
 it('marks only a visible file as reading without exposing its pane', async () => {

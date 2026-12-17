@@ -1,7 +1,4 @@
-import {
-  afterImportAttachments,
-  importedAttachmentGroup
-} from '@/lib/package-attachments/use-package-attachments'
+import { invalidateImportedAttachments } from '@/lib/package-attachments/use-package-attachments'
 import { usePreviewWorkbenchStore } from '@/stores/preview-workbench-store'
 import {
   openPackageAttachment,
@@ -107,8 +104,9 @@ const openPackageSession = (operation: PackageOperationSnapshot): boolean => {
     const revision = useNavigationStore.getState().explicitNavigationRevision
     const initial = useWorkspaceTabs.getState().projects[projectId]
     const panel = usePreviewWorkbenchStore.getState().panelState
-    afterImportAttachments(projectId, ({ groups, error }) => {
-      if (!error && !importedAttachmentGroup(groups, projectId, sessionId)) return
+    // The imported conversation owns the first fresh read, including any retry.
+    invalidateImportedAttachments(projectId)
+    const open = (): void => {
       const navigation = useNavigationStore.getState()
       const current = useWorkspaceTabs.getState().projects[projectId]
       if (
@@ -143,7 +141,8 @@ const openPackageSession = (operation: PackageOperationSnapshot): boolean => {
           openPackageAttachment(group, note, 'conversation')
         }
       })
-    })
+    }
+    usePackageOperationStore.setState({ pendingGuide: { projectId, sessionId, open } })
   })
 }
 
@@ -1122,10 +1121,18 @@ export const SessionPackageOperation = ({
         openedImport.current === operation.id &&
         imported &&
         useNavigationStore.getState().view === 'workspace' &&
-        useNavigationStore.getState().activeProjectId === imported.projectId &&
-        revealPackageGuide(imported.projectId, imported.sessionId, dismiss)
-      )
-        return
+        useNavigationStore.getState().activeProjectId === imported.projectId
+      ) {
+        if (revealPackageGuide(imported.projectId, imported.sessionId, dismiss)) return
+        const layout = useWorkspaceTabs.getState().projects[imported.projectId]
+        if (
+          layout?.conversation.active === sessionTab(imported.sessionId) &&
+          !layout.conversationCollapsed
+        ) {
+          dismiss()
+          return
+        }
+      }
       if (openPackageSession(operation)) dismiss()
     } catch (caught) {
       setError({
