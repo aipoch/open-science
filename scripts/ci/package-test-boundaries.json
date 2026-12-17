@@ -107,8 +107,12 @@
       "dependencies": ["packages/diagnostics"]
     },
     {
-      "root": "packages/research-film",
+      "root": "packages/speech",
       "dependencies": []
+    },
+    {
+      "root": "packages/research-film",
+      "dependencies": ["packages/speech"]
     },
     {
       "root": "packages/agent-harness",

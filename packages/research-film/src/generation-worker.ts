@@ -7,8 +7,8 @@ import {
   type ResearchVideoSpeechDuration,
   type ResearchVideoWorkerMessage
 } from './generation.js'
-import { createKokoroNarrator } from './kokoro.js'
-import type { SpeechSynthesizer } from './narration.js'
+import { createKokoroNarrator, kokoroIdentity } from '@aipoch/speech/kokoro'
+import type { SpeechSynthesizer } from '@aipoch/speech'
 const send = (message: ResearchVideoWorkerMessage): void => {
   if (message.kind === 'speech-result')
     parentPort?.postMessage(message, [message.audio.samples.buffer as ArrayBuffer])
@@ -93,8 +93,7 @@ if ('kind' in input && input.kind === 'speech') {
     (_, lane) => ({
       proportionalTiming: Boolean(generation.speechIdentity),
       identity:
-        generation.speechIdentity ??
-        `kokoro-js-1.2.1/af_heart/q8/speed-${generation.mode === 'scene-video' ? 1.2 : 1}`,
+        generation.speechIdentity ?? kokoroIdentity(generation.mode === 'scene-video' ? 1.2 : 1),
       measureDuration(text) {
         return new Promise((resolve) => {
           pendingDurations.set(lane, resolve)

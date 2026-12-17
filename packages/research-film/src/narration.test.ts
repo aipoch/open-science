@@ -2,12 +2,45 @@ import { mkdtemp, readFile, readdir, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { describe, expect, it, vi } from 'vitest'
-import { encodeVideoWav, mixFilmNarration, prepareVideoNarration } from './narration.js'
+import { mixFilmNarration, prepareVideoNarration } from './narration.js'
 import { RESEARCH_FILM_ENGLISH_NARRATION_REQUIRED } from './narration-language.js'
-import { decodeWav } from './remote-speech.js'
+import { decodeWav, encodeVideoWav, remoteSpeechIdentity } from './index.js'
 import { researchFilmResources } from './resources.js'
 import { FILM_CLOSING_LINE } from './script-review.js'
 import { buildVideoTimeline, type VideoSpec } from './timeline.js'
+
+// Captured before the speech package split. Comparing two re-exports would miss format drift.
+it('preserves pre-split speech identities for existing English and localized checkpoints', () => {
+  const config = {
+    kind: 'remote-http',
+    style: 'audio-speech',
+    endpoint: 'https://example.test/v1/audio/speech',
+    model: 'tts-1',
+    voice: 'demo'
+  } as const
+  const english =
+    'remote-http/audio-speech/21063cbf7de94585ceb5172c40e71b1a15830075d931bc7c3a02ad43fd6d0d5a'
+  expect(remoteSpeechIdentity(config)).toBe(english)
+  expect(remoteSpeechIdentity({ ...config, language: 'en' })).toBe(english)
+  expect(remoteSpeechIdentity({ ...config, language: 'zh' })).toBe(
+    'remote-http/audio-speech/036738b89a89d407fc889b8cc60f7d94a75ad40673ec12510d83411f71f35383'
+  )
+})
+
+it.each([
+  [
+    1,
+    '524946462c00000057415645666d74201000000001000100c05d000080bb0000020010006461746108000000018001c00040ff7f'
+  ],
+  [
+    2,
+    '524946462c00000057415645666d74201000000001000200c05d000000770100040010006461746108000000018001c00040ff7f'
+  ]
+] as const)('preserves pre-split WAV headers and samples for %i channel(s)', (channels, hex) => {
+  expect(encodeVideoWav(Float32Array.of(-1, -0.5, 0.5, 1), 24000, channels).toString('hex')).toBe(
+    hex
+  )
+})
 
 describe('research video narration', () => {
   it.each([{ caption: 'Made with Open-Science.' }, FILM_CLOSING_LINE])(

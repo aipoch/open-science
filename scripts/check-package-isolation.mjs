@@ -35,6 +35,7 @@ const plan = familyVerificationPlan([
   'resilient-download',
   'pdf-structure',
   'pdf-translation',
+  'speech',
   'research-film',
   'research-sources',
   'literature-citations',
@@ -304,7 +305,7 @@ for (const e of entries) {
       'consumer-' + name + '-type-tools'
     )
     const browserEntries =
-      name === 'research-film'
+      name === 'research-film' || name === 'speech'
         ? [e.manifest.name + '/contracts']
         : name === 'pdf-translation'
           ? ['contracts', 'text', 'reader'].map((entry) => e.manifest.name + '/' + entry)

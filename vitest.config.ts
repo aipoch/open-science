@@ -109,7 +109,8 @@ const standalonePackageRoots = [
   'packages/literature-discovery',
   'packages/literature-screening',
   'packages/literature-library',
-  'packages/literature-reading'
+  'packages/literature-reading',
+  'packages/speech'
 ]
 const standalonePackageExcludes = standalonePackageRoots.map((root) => `${root}/**`)
 
