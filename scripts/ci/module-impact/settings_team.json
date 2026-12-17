@@ -11,6 +11,8 @@
     "src/main/settings/team-device-info.ts",
     "src/main/settings/team-fault-isolation.architecture.test.ts",
     "src/main/settings/team-model-routing.test.ts",
+    "src/main/settings/team-notifications-skills.ts",
+    "src/main/settings/team-notifications-stream.ts",
     "src/main/settings/team-notifications.ts",
     "src/main/settings/team-notifications.test.ts",
     "src/main/settings/team-oauth.ts",

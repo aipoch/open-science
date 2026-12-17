@@ -1182,4 +1182,84 @@ describe('TeamNotificationSyncService', () => {
 
     h.service.dispose()
   })
+
+  it('respects SSE 429 Retry-After and preserves sync backoff during server outages', async () => {
+    const h = makeHarness(tempRoot)
+
+    let streamReject: ((reason?: unknown) => void) | undefined
+    const conditionalSync = vi.fn().mockResolvedValueOnce({
+      notModified: false as const,
+      etag: '"v1"',
+      sync: {
+        enabled: true,
+        server_time: '2026-12-16T08:00:00Z',
+        announcement_revision: '1',
+        skills_revision: '1',
+        skills_enabled: false
+      }
+    })
+    const streamNotifications = vi.fn().mockImplementationOnce(async () => {
+      throw new TeamApiError(
+        'rate-limited',
+        'Too many stream requests',
+        429,
+        undefined,
+        undefined,
+        45_000
+      )
+    })
+
+    Object.assign(h.api, {
+      syncTeamNotificationsConditional: conditionalSync,
+      streamTeamNotifications: streamNotifications
+    })
+    h.api.listTeamAnnouncements.mockResolvedValueOnce({
+      announcement_revision: '1',
+      server_time: '2026-12-16T08:00:00Z',
+      unread_count: 0,
+      next_expiry_at: null,
+      next_cursor: null,
+      items: []
+    })
+
+    h.setView(makeAuthenticatedView())
+    await vi.advanceTimersByTimeAsync(1)
+    expect(streamNotifications).toHaveBeenCalledTimes(1)
+
+    // 429 Retry-After (45s + up to 2s jitter; random=0.5 -> 46s) delays stream reconnect beyond 2s default.
+    conditionalSync.mockResolvedValue({ notModified: true as const, etag: '"v1"' })
+    await vi.advanceTimersByTimeAsync(20_000)
+    expect(streamNotifications).toHaveBeenCalledTimes(1)
+
+    streamNotifications.mockImplementationOnce(
+      async (_serverUrl, _token, handlers) =>
+        await new Promise<void>((_resolve, reject) => {
+          streamReject = reject
+          handlers.onReady()
+        })
+    )
+    await vi.advanceTimersByTimeAsync(30_000)
+    expect(streamNotifications).toHaveBeenCalledTimes(2)
+
+    // Now simulate a server 503 outage during refresh, while the stream also drops with 503.
+    const callsBeforeOutage = conditionalSync.mock.calls.length
+    conditionalSync.mockRejectedValueOnce(new TeamApiError('server-error', 'Server down', 503))
+    await h.service.refresh()
+    expect(conditionalSync.mock.calls.length).toBe(callsBeforeOutage + 1)
+    expect(h.service.getSnapshot().syncError).toBe(true)
+
+    // Drop the active SSE stream with 503 while syncError is active; backoff (30s) must NOT be reset to 10s.
+    streamNotifications.mockRejectedValue(new TeamApiError('server-error', 'Stream down', 503))
+    streamReject?.(new TeamApiError('server-error', 'Stream down', 503))
+    await vi.advanceTimersByTimeAsync(15_000)
+    expect(conditionalSync.mock.calls.length).toBe(callsBeforeOutage + 1)
+
+    // At 30s backoff, sync retries once and recovers.
+    conditionalSync.mockResolvedValueOnce({ notModified: true as const, etag: '"v1"' })
+    await vi.advanceTimersByTimeAsync(16_000)
+    expect(conditionalSync.mock.calls.length).toBe(callsBeforeOutage + 2)
+    expect(h.service.getSnapshot().syncError).toBe(false)
+
+    h.service.dispose()
+  })
 })

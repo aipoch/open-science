@@ -573,7 +573,7 @@ describe('NotificationBell Team tab & TeamNotificationLiveToast', () => {
     }
   })
 
-  it('renders announcement body as safe Markdown with HTTP(S) images and blocks raw HTML and unsafe URLs', async () => {
+  it('renders announcement body as safe Markdown with HTTPS-only images and blocks HTTP, raw HTML, and unsafe URLs', async () => {
     const markdownBody = [
       '## Release Notes',
       '',
@@ -581,6 +581,7 @@ describe('NotificationBell Team tab & TeamNotificationLiveToast', () => {
       '- [Read guide](https://example.org/docs)',
       '- [Unsafe link](javascript:alert(1))',
       '- ![Sample chart](https://example.org/chart.png)',
+      '- ![Plain HTTP image](http://example.org/insecure.png)',
       '- ![Unsafe image](data:image/svg+xml,<svg/>)',
       '',
       '<script>window.__xss = true</script><div>Raw HTML</div>'
@@ -645,12 +646,18 @@ describe('NotificationBell Team tab & TeamNotificationLiveToast', () => {
     expect(screen.queryByRole('link', { name: 'Unsafe link' })).toBeNull()
     expect(screen.getByText('Unsafe link')).toBeTruthy()
 
-    // Safe HTTP(S) Markdown images render as lazy no-referrer <img> elements.
+    // Safe HTTPS Markdown images render as lazy no-referrer <img> elements and fall back on load error.
     const safeImg = screen.getByRole('img', { name: 'Sample chart' }) as HTMLImageElement
     expect(safeImg.src).toBe('https://example.org/chart.png')
     expect(safeImg.getAttribute('referrerpolicy')).toBe('no-referrer')
 
-    // Non-HTTP(S) image schemes (such as data: SVG) must remain blocked as inert badges.
+    fireEvent.error(safeImg)
+    expect(screen.queryByRole('img', { name: 'Sample chart' })).toBeNull()
+    expect(screen.getByText('[Sample chart]')).toBeTruthy()
+
+    // Plain HTTP and non-HTTPS image schemes (such as data: SVG) must remain blocked as inert badges.
+    expect(document.querySelector('img[src^="http://"]')).toBeNull()
+    expect(screen.getByText('[Plain HTTP image]')).toBeTruthy()
     expect(document.querySelector('img[src^="data:"]')).toBeNull()
     expect(screen.getByText('[Unsafe image]')).toBeTruthy()
 

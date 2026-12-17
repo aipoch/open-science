@@ -54,7 +54,7 @@ const sanitizeAnnouncementUrl = (url: string, key?: string): string => {
   try {
     const parsed = new URL(trimmed)
     if (key === 'src') {
-      return parsed.protocol === 'https:' || parsed.protocol === 'http:' ? parsed.href : ''
+      return parsed.protocol === 'https:' ? parsed.href : ''
     }
     if (
       parsed.protocol === 'https:' ||
@@ -67,6 +67,34 @@ const sanitizeAnnouncementUrl = (url: string, key?: string): string => {
   } catch {
     return ''
   }
+}
+
+const TeamAnnouncementImage = ({
+  src,
+  label
+}: {
+  src: string
+  label: string
+}): React.JSX.Element => {
+  const [failedSrc, setFailedSrc] = useState<string>()
+  if (!src || failedSrc === src) {
+    return (
+      <span className="inline-flex rounded bg-muted px-1.5 py-0.5 text-xs text-muted-foreground">
+        [{label}]
+      </span>
+    )
+  }
+  return (
+    <img
+      src={src}
+      alt={label}
+      loading="lazy"
+      decoding="async"
+      referrerPolicy="no-referrer"
+      onError={() => setFailedSrc(src)}
+      className="my-2 block max-h-96 max-w-full rounded-md border border-border object-contain"
+    />
+  )
 }
 
 const TeamAnnouncementMarkdown = memo(function TeamAnnouncementMarkdown({
@@ -94,23 +122,7 @@ const TeamAnnouncementMarkdown = memo(function TeamAnnouncementMarkdown({
       img: ({ src, alt }) => {
         const safeSrc = typeof src === 'string' ? sanitizeAnnouncementUrl(src, 'src') : ''
         const label = typeof alt === 'string' && alt.trim() ? alt.trim() : t('Image')
-        if (!safeSrc) {
-          return (
-            <span className="inline-flex rounded bg-muted px-1.5 py-0.5 text-xs text-muted-foreground">
-              [{label}]
-            </span>
-          )
-        }
-        return (
-          <img
-            src={safeSrc}
-            alt={label}
-            loading="lazy"
-            decoding="async"
-            referrerPolicy="no-referrer"
-            className="my-2 block max-h-96 max-w-full rounded-md border border-border object-contain"
-          />
-        )
+        return <TeamAnnouncementImage src={safeSrc} label={label} />
       },
       table: ({ children }) => (
         <div className="my-3 max-w-full overflow-x-auto">
@@ -529,13 +541,8 @@ const TeamAnnouncementDetailDialogBody = ({
     [markRead]
   )
 
-  const loadAnnouncement = useCallback(
-    async (id: string): Promise<void> => {
-      const epoch = ++requestEpochRef.current
-      setLoading(true)
-      setDetail(undefined)
-      setLoadError(undefined)
-      setMarkReadFailed(false)
+  const fetchAnnouncementDetail = useCallback(
+    async (id: string, epoch: number): Promise<void> => {
       const result = await getDetail(id)
       if (requestEpochRef.current !== epoch) return
       setLoading(false)
@@ -557,32 +564,25 @@ const TeamAnnouncementDetailDialogBody = ({
     [getDetail, sendMarkRead]
   )
 
+  const loadAnnouncement = useCallback(
+    async (id: string): Promise<void> => {
+      const epoch = ++requestEpochRef.current
+      setLoading(true)
+      setDetail(undefined)
+      setLoadError(undefined)
+      setMarkReadFailed(false)
+      await fetchAnnouncementDetail(id, epoch)
+    },
+    [fetchAnnouncementDetail]
+  )
+
   useEffect(() => {
-    let active = true
     const epoch = ++requestEpochRef.current
-    void getDetail(announcementId).then((result) => {
-      if (!active || requestEpochRef.current !== epoch) return
-      setLoading(false)
-      if (!result.ok) {
-        if (result.code === 'session-changed') {
-          onCloseRef.current()
-          return
-        }
-        setLoadError(result.code)
-        return
-      }
-      setDetail(result.announcement)
-      verifiedRevisionRef.current =
-        useTeamNotificationsStore.getState().snapshot.announcementRevision
-      if (result.announcement.read_at === null) {
-        void sendMarkRead(announcementId, epoch)
-      }
-    })
+    void fetchAnnouncementDetail(announcementId, epoch)
     return () => {
-      active = false
       requestEpochRef.current += 1
     }
-  }, [announcementId, getDetail, sendMarkRead])
+  }, [announcementId, fetchAnnouncementDetail])
 
   const detailLoaded = detail !== undefined
 
@@ -639,14 +639,21 @@ const TeamAnnouncementDetailDialogBody = ({
     snapshot.status
   ])
 
-  const formattedPublished = (() => {
+  const formattedPublished = useMemo(() => {
     const ms = parseTimestamp(detail?.published_at)
     if (ms === undefined) return ''
-    return new Intl.DateTimeFormat(i18n.language || undefined, {
-      dateStyle: 'medium',
-      timeStyle: 'short'
-    }).format(new Date(ms))
-  })()
+    try {
+      return new Intl.DateTimeFormat(i18n.language || undefined, {
+        dateStyle: 'medium',
+        timeStyle: 'short'
+      }).format(new Date(ms))
+    } catch {
+      return new Intl.DateTimeFormat(undefined, {
+        dateStyle: 'medium',
+        timeStyle: 'short'
+      }).format(new Date(ms))
+    }
+  }, [detail?.published_at, i18n.language])
 
   return (
     <>

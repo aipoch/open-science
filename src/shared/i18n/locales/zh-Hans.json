@@ -9597,7 +9597,7 @@
     "No team updates yet.": "暂无团队动态。",
     "Announcements": "公告",
     "Important": "重要",
-    "Installed Skills": "本机技能",
+    "Installed Skills": "已安装技能",
     "v{{current}}": "v{{current}}",
     "Review changes and confirm update.": "查看差异并确认更新。",
     "Removed from Team. Local files and existing references remain intact.": "团队版已下架，本地文件和现有引用保持不变。",
@@ -9612,7 +9612,7 @@
     "Could not mark this announcement as read.": "无法将该公告标记为已读。",
     "Messages, unread team updates": "消息，有未读的团队动态",
     "New team skill: {{name}}": "新团队技能：{{name}}",
-    "New team case: {{name}}": "新共享案例：{{name}}",
+    "New team case: {{name}}": "新团队案例：{{name}}",
     "New team skill uploaded": "团队上传了新技能",
     "New team case shared": "团队共享了新案例"
   }

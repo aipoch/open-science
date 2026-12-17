@@ -1120,24 +1120,11 @@ export class TeamApi {
         if (options.ifNoneMatch) {
           headers['if-none-match'] = options.ifNoneMatch
         }
-        let response: Response
-        try {
-          response = await fetchProviderRequest(this.fetch, `${serverUrl}/api/me/sync`, {
-            method: 'GET',
-            headers,
-            signal
-          })
-        } catch (error) {
-          if (error instanceof TeamApiError) throw error
-          if (error instanceof Error && error.cause instanceof TeamApiError) throw error.cause
-          if (error instanceof TypeError && /redirect/i.test(error.message)) {
-            throw new TeamApiError(
-              'server-error',
-              'The team server returned an unexpected redirect.'
-            )
-          }
-          throw new TeamApiError('network', 'The team server could not be reached.')
-        }
+        const response = await this.sendTeamRequest(`${serverUrl}/api/me/sync`, {
+          method: 'GET',
+          headers,
+          signal
+        })
         if (response.status === 304) {
           await response.body?.cancel()
           const nextEtag = response.headers.get('etag') ?? options.ifNoneMatch
@@ -1150,41 +1137,15 @@ export class TeamApi {
           await response.body?.cancel()
           throw new TeamApiError('server-error', 'The team server returned an unexpected redirect.')
         }
-        let text: string
-        try {
-          text = await readBoundedResponseText(
-            response,
-            TEAM_RESOURCE_LIMITS.maxResponseBytes,
-            'team response',
-            undefined,
-            signal
-          )
-        } catch {
-          if (signal.aborted) {
-            throw new TeamApiError('timeout', 'The team server did not respond in time.')
-          }
-          throw new TeamApiError('invalid-response', 'team returned an unreadable response.')
-        }
+        const text = await this.readResponseText(
+          response,
+          signal,
+          TEAM_RESOURCE_LIMITS.maxResponseBytes,
+          'The team server did not respond in time.',
+          options.signal
+        )
         if (!response.ok) {
-          let parsedErr: unknown
-          try {
-            parsedErr = text ? JSON.parse(text) : undefined
-          } catch {
-            parsedErr = undefined
-          }
-          const { code, reason } = errorCodeFrom(response.status, parsedErr)
-          const retryAfterMs =
-            response.status === 429
-              ? parseRetryAfterMs(response.headers.get('retry-after'), this.now())
-              : undefined
-          throw new TeamApiError(
-            code,
-            'The team request failed.',
-            response.status,
-            reason,
-            undefined,
-            retryAfterMs
-          )
+          throw this.buildHttpError(response, text, 'The team request failed.')
         }
         let rawJson: unknown
         try {
@@ -1273,27 +1234,15 @@ export class TeamApi {
             streamSignal
           )
         } catch {
+          if (signal.aborted) {
+            throw new TeamApiError('cancelled', 'The team stream was cancelled.')
+          }
+          if (watchdogController.signal.aborted) {
+            throw new TeamApiError('timeout', 'The team sync stream timed out.')
+          }
           text = ''
         }
-        let parsedErr: unknown
-        try {
-          parsedErr = text ? JSON.parse(text) : undefined
-        } catch {
-          parsedErr = undefined
-        }
-        const { code, reason } = errorCodeFrom(response.status, parsedErr)
-        const retryAfterMs =
-          response.status === 429
-            ? parseRetryAfterMs(response.headers.get('retry-after'), this.now())
-            : undefined
-        throw new TeamApiError(
-          code,
-          'The team sync stream failed.',
-          response.status,
-          reason,
-          undefined,
-          retryAfterMs
-        )
+        throw this.buildHttpError(response, text, 'The team sync stream failed.')
       }
 
       const contentType = (response.headers.get('content-type') ?? '').toLowerCase()
@@ -1461,6 +1410,88 @@ export class TeamApi {
     return this.executeRequest(url, () => init, timeoutMs, options)
   }
 
+  private async sendTeamRequest(url: string, init: RequestInit): Promise<Response> {
+    try {
+      return await fetchProviderRequest(this.fetch, url, init)
+    } catch (error) {
+      if (error instanceof TeamApiError) throw error
+      if (error instanceof Error && error.cause instanceof TeamApiError) throw error.cause
+      if (error instanceof TypeError && /redirect/i.test(error.message)) {
+        throw new TeamApiError('server-error', 'The team server returned an unexpected redirect.')
+      }
+      throw new TeamApiError('network', 'The team server could not be reached.')
+    }
+  }
+
+  private async readResponseText(
+    response: Response,
+    signal: AbortSignal,
+    maxResponseBytes: number,
+    timeoutMessage: string,
+    callerSignal?: AbortSignal
+  ): Promise<string> {
+    try {
+      return await readBoundedResponseText(
+        response,
+        maxResponseBytes,
+        'team response',
+        undefined,
+        signal
+      )
+    } catch {
+      if (callerSignal?.aborted) {
+        throw new TeamApiError('cancelled', 'The team request was cancelled.')
+      }
+      if (signal.aborted) {
+        throw new TeamApiError('timeout', timeoutMessage)
+      }
+      throw new TeamApiError('invalid-response', 'team returned an unreadable response.')
+    }
+  }
+
+  private buildHttpError(
+    response: Response,
+    text: string,
+    message: string,
+    includeDetails = false
+  ): TeamApiError {
+    let parsed: unknown
+    try {
+      parsed = text ? JSON.parse(text) : undefined
+    } catch {
+      parsed = undefined
+    }
+    const { code, reason } = errorCodeFrom(response.status, parsed)
+    let details: Record<string, unknown> | undefined
+    if (includeDetails) {
+      if (
+        reason === 'SKILL_NAME_TAKEN' &&
+        isRecord(parsed) &&
+        isRecord(parsed.error) &&
+        isRecord(parsed.error.details)
+      ) {
+        details = {
+          owner_display_name: parsed.error.details.owner_display_name,
+          code: parsed.error.details.code
+        }
+      }
+      if (
+        reason === 'REVISION_CONFLICT' &&
+        response.status === 409 &&
+        isRecord(parsed) &&
+        isRecord(parsed.error)
+      ) {
+        const conflict = teamLiteratureConflictDetailSchema.safeParse(parsed.error.details)
+        if (conflict.success) details = { ...conflict.data }
+      }
+    }
+    const retryAfterMs =
+      response.status === 429
+        ? parseRetryAfterMs(response.headers.get('retry-after'), this.now())
+        : undefined
+    return new TeamApiError(code, message, response.status, reason, details, retryAfterMs)
+  }
+
   private async executeRequest(
     url: string,
     buildInit: (signal: AbortSignal) => RequestInit,
@@ -1477,80 +1508,20 @@ export class TeamApi {
         if (signal.aborted) {
           throw new TeamApiError('cancelled', 'The team request was cancelled.')
         }
-        let response: Response
-        try {
-          response = await fetchProviderRequest(this.fetch, url, { ...buildInit(signal), signal })
-        } catch (error) {
-          if (error instanceof TeamApiError) throw error
-          if (error instanceof Error && error.cause instanceof TeamApiError) throw error.cause
-          if (error instanceof TypeError && /redirect/i.test(error.message)) {
-            throw new TeamApiError(
-              'server-error',
-              'The team server returned an unexpected redirect.'
-            )
-          }
-          throw new TeamApiError('network', 'The team server could not be reached.')
-        }
+        const response = await this.sendTeamRequest(url, { ...buildInit(signal), signal })
         if (response.status >= 300 && response.status < 400) {
           await response.body?.cancel()
           throw new TeamApiError('server-error', 'The team server returned an unexpected redirect.')
         }
-        let text: string
-        try {
-          text = await readBoundedResponseText(
-            response,
-            options.maxResponseBytes ?? TEAM_RESOURCE_LIMITS.maxResponseBytes,
-            'team response',
-            undefined,
-            signal
-          )
-        } catch {
-          if (signal.aborted)
-            throw new TeamApiError(
-              'timeout',
-              options.timeoutMessage ?? 'The team server did not respond in time.'
-            )
-          throw new TeamApiError('invalid-response', 'team returned an unreadable response.')
-        }
+        const text = await this.readResponseText(
+          response,
+          signal,
+          options.maxResponseBytes ?? TEAM_RESOURCE_LIMITS.maxResponseBytes,
+          options.timeoutMessage ?? 'The team server did not respond in time.',
+          options.signal
+        )
         if (!response.ok) {
-          let parsed: unknown
-          try {
-            parsed = text ? JSON.parse(text) : undefined
-          } catch {
-            parsed = undefined
-          }
-          const { code, reason } = errorCodeFrom(response.status, parsed)
-          let details: Record<string, unknown> | undefined =
-            reason === 'SKILL_NAME_TAKEN' &&
-            isRecord(parsed) &&
-            isRecord(parsed.error) &&
-            isRecord(parsed.error.details)
-              ? {
-                  owner_display_name: parsed.error.details.owner_display_name,
-                  code: parsed.error.details.code
-                }
-              : undefined
-          if (
-            reason === 'REVISION_CONFLICT' &&
-            response.status === 409 &&
-            isRecord(parsed) &&
-            isRecord(parsed.error)
-          ) {
-            const conflict = teamLiteratureConflictDetailSchema.safeParse(parsed.error.details)
-            if (conflict.success) details = { ...conflict.data }
-          }
-          const retryAfterMs =
-            response.status === 429
-              ? parseRetryAfterMs(response.headers.get('retry-after'), this.now())
-              : undefined
-          throw new TeamApiError(
-            code,
-            'The team request failed.',
-            response.status,
-            reason,
-            details,
-            retryAfterMs
-          )
+          throw this.buildHttpError(response, text, 'The team request failed.', true)
         }
         if (!text && options.allowEmpty) return {}
         try {

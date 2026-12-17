@@ -1,5 +1,4 @@
-import { isReservedSkillName } from '@aipoch/skills'
-import { TeamApiError, normalizeTeamServerUrl, type TeamView } from '../../shared/team'
+import { TeamApiError, type TeamView } from '../../shared/team'
 import { buildTeamConnectionKey } from '../../shared/team-cases'
 import {
   EMPTY_TEAM_NOTIFICATION_SNAPSHOT,
@@ -12,26 +11,17 @@ import {
   type TeamNotificationStatus,
   type TeamSkillChangeItem
 } from '../../shared/team-notifications'
-import {
-  isNewerTeamSkillVersion,
-  teamSkillReceiptSchema,
-  teamSkillResponses,
-  type TeamSkillLookup,
-  type TeamSkillReceipt
-} from '../../shared/team-skills'
 import type { DesktopActivityState } from '../resource-diagnostics/activity'
 import type { SkillCatalogModule } from '../skills/catalog'
-import { readSkillSource, sameTeamSkillSource } from '../team-skills/package'
-import { lookupTeamSkills } from '../team-skills/service'
 import type { TeamAccountOwner } from './team-account-owner'
+import { readMatchedLocalTeamSkills, resolveTeamSkillChanges } from './team-notifications-skills'
+import { TeamNotificationStreamController } from './team-notifications-stream'
 
 const FOREGROUND_INTERVAL_MS = 10_000
 const BACKGROUND_INTERVAL_MS = 30_000
 const STREAM_CONNECTED_POLL_INTERVAL_MS = 10 * 60_000
 const UNSUPPORTED_PROBE_INTERVAL_MS = 30 * 60_000
 const BACKOFF_SCHEDULE_MS = [30_000, 60_000, 120_000, 300_000] as const
-const STREAM_RECONNECT_SCHEDULE_MS = [2_000, 5_000, 15_000, 30_000, 60_000] as const
-const STREAM_ROTATE_RECONNECT_MS = 1_000
 const COALESCE_DELAY_MS = 150
 const STREAM_COALESCE_DELAY_MS = 80
 const UNREACHABLE_RECOVER_THROTTLE_MS = 15_000
@@ -52,13 +42,6 @@ type SessionIdentity = Readonly<{
   serverUrl: string
   orgId: string
   accountId: string
-}>
-
-type MatchedLocalSkill = Readonly<{
-  localSkillId: string
-  skillName: string
-  displayName: string
-  receipt: TeamSkillReceipt
 }>
 
 export type TeamNotificationSyncOptions = Readonly<{
@@ -107,12 +90,6 @@ const parseIsoMs = (iso: string | null | undefined): number | undefined => {
   const ms = Date.parse(iso)
   return Number.isFinite(ms) ? ms : undefined
 }
-
-const buildSkillDedupeKey = (
-  kind: 'update' | 'removed',
-  skillId: string,
-  latestVersion?: string
-): string => `${kind}:${skillId}:${latestVersion ?? 'removed'}`
 
 export class TeamNotificationSyncService {
   private readonly team: TeamNotificationSyncOptions['team']
@@ -165,16 +142,11 @@ export class TeamNotificationSyncService {
 
   private sessionController: AbortController | undefined
   private activeController: AbortController | undefined
-  private streamController: AbortController | undefined
-  private streamConnected = false
-  private streamUnsupported = false
-  private streamEverReady = false
-  private streamBackoffStep = 0
+  private readonly stream: TeamNotificationStreamController<SessionIdentity>
   private lastUnreachableProbeAt = 0
   private pollTimer: ReturnType<typeof setTimeout> | undefined
   private coalesceTimer: ReturnType<typeof setTimeout> | undefined
   private expiryTimer: ReturnType<typeof setTimeout> | undefined
-  private streamReconnectTimer: ReturnType<typeof setTimeout> | undefined
 
   private snapshot: TeamNotificationSnapshot = EMPTY_TEAM_NOTIFICATION_SNAPSHOT
 
@@ -187,6 +159,37 @@ export class TeamNotificationSyncService {
     this.onRecoverUnreachable = options.onRecoverUnreachable
     this.now = options.now ?? Date.now
     this.random = options.random ?? Math.random
+    this.stream = new TeamNotificationStreamController<SessionIdentity>({
+      team: this.team,
+      random: this.random,
+      canConnect: (session) =>
+        !this.disposed &&
+        this.isSameSession(session) &&
+        this.status === 'ready' &&
+        !this.getDesktopActivity().suspended,
+      getSessionSignal: () => this.sessionController?.signal,
+      onReady: (hadPriorReady) => {
+        if (!this.syncing && !this.syncError) {
+          this.scheduleNextPoll()
+        }
+        if (hadPriorReady) {
+          // Reconcile any state updates that may have occurred while the stream was reconnecting.
+          this.scheduleCoalescedSync(STREAM_COALESCE_DELAY_MS)
+        }
+      },
+      onSync: () => {
+        this.scheduleCoalescedSync(STREAM_COALESCE_DELAY_MS)
+      },
+      onDisconnected: ({ wasConnected }) => {
+        if (!this.syncing && !this.syncError && (wasConnected || this.pollTimer === undefined)) {
+          this.scheduleNextPoll()
+        }
+      },
+      onDisabled: () => {
+        this.enterDisabledState('disabled')
+      },
+      onTerminalAuthError: (error) => this.handleTerminalAuthError(error)
+    })
     this.unsubscribeActivity = options.subscribeDesktopActivity((next, previous) => {
       this.handleDesktopActivityChanged(next, previous)
     })
@@ -483,7 +486,7 @@ export class TeamNotificationSyncService {
   }
 
   private resetForSession(next: SessionIdentity | undefined, emit = true): void {
-    this.stopSyncStream()
+    this.stream.reset()
     this.activeController?.abort()
     this.activeController = undefined
     this.sessionController?.abort()
@@ -502,9 +505,6 @@ export class TeamNotificationSyncService {
     this.knownAnnouncementRevision = undefined
     this.knownSkillsRevision = undefined
     this.knownSyncEtag = undefined
-    this.streamUnsupported = false
-    this.streamEverReady = false
-    this.streamBackoffStep = 0
     this.announcements = []
     this.unreadAnnouncementCount = 0
     this.nextExpiryAt = null
@@ -537,7 +537,7 @@ export class TeamNotificationSyncService {
   ): void {
     if (this.disposed) return
     if (next.suspended) {
-      this.stopSyncStream()
+      this.stream.stop()
       this.clearPollTimer()
       this.clearCoalesceTimer()
       return
@@ -560,13 +560,19 @@ export class TeamNotificationSyncService {
         }
         return
       }
-      if (this.status === 'ready') {
-        this.ensureSyncStream(this.session)
+      if (this.status === 'ready' && !this.syncError) {
+        this.stream.ensureConnected(this.session)
       }
       this.scheduleCoalescedSync(COALESCE_DELAY_MS)
       return
     }
-    if (previous.foreground && !next.foreground && !this.syncing && this.status === 'ready') {
+    if (
+      previous.foreground &&
+      !next.foreground &&
+      !this.syncing &&
+      !this.syncError &&
+      this.status === 'ready'
+    ) {
       this.scheduleNextPoll()
     }
   }
@@ -607,7 +613,7 @@ export class TeamNotificationSyncService {
       overrideDelayMs ??
       (this.status === 'disabled' || this.status === 'unsupported'
         ? jittered(UNSUPPORTED_PROBE_INTERVAL_MS, this.random)
-        : this.status === 'ready' && this.streamConnected
+        : this.status === 'ready' && this.stream.isConnected
           ? jittered(STREAM_CONNECTED_POLL_INTERVAL_MS, this.random)
           : jittered(
               this.getDesktopActivity().foreground
@@ -854,8 +860,8 @@ export class TeamNotificationSyncService {
       }
       if (this.isSameSession(active)) {
         this.syncing = false
-        if (this.status === 'ready' && !this.getDesktopActivity().suspended) {
-          this.ensureSyncStream(active)
+        if (this.status === 'ready' && !this.syncError && !this.getDesktopActivity().suspended) {
+          this.stream.ensureConnected(active)
         }
         this.emitSnapshot()
         if (this.rerunPending && (this.status === 'ready' || this.status === 'idle')) {
@@ -986,7 +992,7 @@ export class TeamNotificationSyncService {
   ): Promise<{ ok: boolean; skipped?: boolean; retryAfterMs?: number; terminal?: boolean }> {
     const startCatalogSeq = this.localCatalogSeq
     try {
-      const matched = await this.readMatchedLocalTeamSkills(active.serverUrl, active.orgId)
+      const matched = await readMatchedLocalTeamSkills(this.skills, active.serverUrl, active.orgId)
       if (!this.isSameSession(active) || signal.aborted) return { ok: false, terminal: true }
       if (this.localCatalogSeq !== startCatalogSeq) {
         this.forceSkillRefresh = true
@@ -994,26 +1000,7 @@ export class TeamNotificationSyncService {
         return { ok: true, skipped: true }
       }
 
-      // No matching local team receipts -> empty result, never call POST /api/skills/lookup.
-      if (matched.length === 0) {
-        this.skillChanges = []
-        this.pruneSeenSkillKeys([])
-        if (targetRevision !== undefined) {
-          this.knownSkillsRevision = targetRevision
-        }
-        this.forceSkillRefresh = false
-        return { ok: true }
-      }
-
-      const ids = matched.map((entry) => entry.receipt.skillId)
-      const remoteMap: Map<string, TeamSkillLookup> = await lookupTeamSkills(ids, async (batch) => {
-        const raw = await this.team.teamSkill({ kind: 'lookup', ids: batch }, signal)
-        const parsed = teamSkillResponses.lookup.safeParse(raw)
-        if (!parsed.success) {
-          throw new TeamApiError('invalid-response', 'The team skill lookup response is invalid.')
-        }
-        return parsed.data.items
-      })
+      const nextChanges = await resolveTeamSkillChanges(this.team, matched, signal)
 
       if (!this.isSameSession(active) || signal.aborted) return { ok: false, terminal: true }
       if (this.localCatalogSeq !== startCatalogSeq) {
@@ -1021,38 +1008,6 @@ export class TeamNotificationSyncService {
         this.forceSkillRefresh = true
         this.rerunPending = true
         return { ok: true, skipped: true }
-      }
-
-      const nextChanges: TeamSkillChangeItem[] = []
-      const seenSkillIds = new Set<string>()
-      for (const entry of matched) {
-        if (seenSkillIds.has(entry.receipt.skillId)) continue
-        seenSkillIds.add(entry.receipt.skillId)
-        const remote = remoteMap.get(entry.receipt.skillId)
-        if (!remote) {
-          nextChanges.push({
-            kind: 'removed',
-            dedupeKey: buildSkillDedupeKey('removed', entry.receipt.skillId),
-            skillId: entry.receipt.skillId,
-            localSkillId: entry.localSkillId,
-            skillName: entry.skillName,
-            displayName: entry.displayName,
-            installedVersion: entry.receipt.version
-          })
-        } else if (isNewerTeamSkillVersion(remote.version, entry.receipt.version)) {
-          nextChanges.push({
-            kind: 'update',
-            dedupeKey: buildSkillDedupeKey('update', entry.receipt.skillId, remote.version),
-            skillId: entry.receipt.skillId,
-            localSkillId: entry.localSkillId,
-            skillName: remote.skill_name || entry.skillName,
-            displayName: remote.display_name || entry.displayName,
-            installedVersion: entry.receipt.version,
-            latestVersion: remote.version,
-            changelog: remote.changelog || undefined,
-            updatedAt: remote.updated_at || undefined
-          })
-        }
       }
 
       this.skillChanges = nextChanges
@@ -1076,50 +1031,6 @@ export class TeamNotificationSyncService {
         retryAfterMs: error instanceof TeamApiError ? error.retryAfterMs : undefined
       }
     }
-  }
-
-  private async readMatchedLocalTeamSkills(
-    serverUrl: string,
-    orgId: string
-  ): Promise<MatchedLocalSkill[]> {
-    const expectedServer = normalizeTeamServerUrl(serverUrl)
-    const entries = await this.skills.organizationLocalSkills()
-    const bySkillId = new Map<string, MatchedLocalSkill>()
-    for (const entry of entries) {
-      if (
-        !entry.available ||
-        entry.skill.source === 'featured' ||
-        isReservedSkillName(entry.skill.name)
-      ) {
-        continue
-      }
-      const marker = await readSkillSource(entry.skill)
-      if (marker.marketplace !== undefined) continue
-      const parsed = teamSkillReceiptSchema.safeParse(marker.lab)
-      if (!parsed.success) continue
-      const receipt = parsed.data
-      if (
-        receipt.id !== entry.skill.name.toLowerCase() ||
-        !sameTeamSkillSource(receipt, {
-          serverUrl: expectedServer,
-          orgId,
-          skillId: receipt.skillId
-        })
-      ) {
-        continue
-      }
-      const candidate: MatchedLocalSkill = {
-        localSkillId: entry.skill.id,
-        skillName: entry.skill.name,
-        displayName: entry.skill.displayName || entry.skill.name,
-        receipt
-      }
-      const existing = bySkillId.get(receipt.skillId)
-      if (!existing || isNewerTeamSkillVersion(receipt.version, existing.receipt.version)) {
-        bySkillId.set(receipt.skillId, candidate)
-      }
-    }
-    return [...bySkillId.values()]
   }
 
   private pruneSeenSkillKeys(current: readonly TeamSkillChangeItem[]): void {
@@ -1246,7 +1157,7 @@ export class TeamNotificationSyncService {
   }
 
   private enterDisabledState(nextStatus: 'disabled' | 'unsupported'): void {
-    this.stopSyncStream()
+    this.stream.stop()
     this.clearExpiryTimer()
     this.status = nextStatus
     this.syncError = false
@@ -1313,149 +1224,6 @@ export class TeamNotificationSyncService {
       clearTimeout(this.expiryTimer)
       this.expiryTimer = undefined
     }
-  }
-
-  private clearStreamReconnectTimer(): void {
-    if (this.streamReconnectTimer !== undefined) {
-      clearTimeout(this.streamReconnectTimer)
-      this.streamReconnectTimer = undefined
-    }
-  }
-
-  private stopSyncStream(): void {
-    this.clearStreamReconnectTimer()
-    this.streamConnected = false
-    if (this.streamController) {
-      this.streamController.abort()
-      this.streamController = undefined
-    }
-  }
-
-  private scheduleStreamReconnect(active: SessionIdentity, delayMs: number): void {
-    this.clearStreamReconnectTimer()
-    if (
-      this.disposed ||
-      !this.isSameSession(active) ||
-      this.status !== 'ready' ||
-      this.streamUnsupported ||
-      this.getDesktopActivity().suspended
-    ) {
-      return
-    }
-    this.streamReconnectTimer = setTimeout(
-      () => {
-        this.streamReconnectTimer = undefined
-        this.ensureSyncStream(active)
-      },
-      jittered(delayMs, this.random)
-    )
-  }
-
-  private ensureSyncStream(active: SessionIdentity): void {
-    if (
-      this.disposed ||
-      !this.isSameSession(active) ||
-      this.status !== 'ready' ||
-      this.streamUnsupported ||
-      this.streamController ||
-      this.streamReconnectTimer !== undefined ||
-      this.getDesktopActivity().suspended
-    ) {
-      return
-    }
-
-    const controller = new AbortController()
-    this.streamController = controller
-    const streamSignal = this.sessionController
-      ? AbortSignal.any([this.sessionController.signal, controller.signal])
-      : controller.signal
-
-    let reachedReady = false
-    const hadPriorReady = this.streamEverReady
-
-    void (async () => {
-      try {
-        await this.team.teamNotifications(async (api, serverUrl, token) => {
-          if (typeof api.streamTeamNotifications !== 'function') {
-            this.streamUnsupported = true
-            return
-          }
-          await api.streamTeamNotifications(
-            serverUrl,
-            token,
-            {
-              onReady: () => {
-                if (!this.isSameSession(active) || this.streamController !== controller) return
-                reachedReady = true
-                this.streamConnected = true
-                this.streamEverReady = true
-                this.streamBackoffStep = 0
-                if (!this.syncing) {
-                  this.scheduleNextPoll()
-                }
-                if (hadPriorReady) {
-                  // Reconcile any state updates that may have occurred while the stream was reconnecting.
-                  this.scheduleCoalescedSync(STREAM_COALESCE_DELAY_MS)
-                }
-              },
-              onSync: () => {
-                if (!this.isSameSession(active) || this.streamController !== controller) return
-                this.scheduleCoalescedSync(STREAM_COALESCE_DELAY_MS)
-              }
-            },
-            streamSignal
-          )
-        }, streamSignal)
-
-        if (!this.isSameSession(active) || this.streamController !== controller) return
-        this.streamController = undefined
-        this.streamConnected = false
-        if (this.streamUnsupported || this.status !== 'ready') return
-        if (!this.syncing) {
-          this.scheduleNextPoll()
-        }
-        const delayMs = reachedReady
-          ? STREAM_ROTATE_RECONNECT_MS
-          : STREAM_RECONNECT_SCHEDULE_MS[
-              Math.min(this.streamBackoffStep, STREAM_RECONNECT_SCHEDULE_MS.length - 1)
-            ]
-        if (!reachedReady) {
-          this.streamBackoffStep = Math.min(
-            this.streamBackoffStep + 1,
-            STREAM_RECONNECT_SCHEDULE_MS.length - 1
-          )
-        }
-        this.scheduleStreamReconnect(active, delayMs)
-      } catch (error) {
-        if (this.streamController === controller) {
-          this.streamController = undefined
-          this.streamConnected = false
-        }
-        if (!this.isSameSession(active) || isAbortOrCancelled(error)) return
-        if (isUnsupportedSyncError(error)) {
-          this.streamUnsupported = true
-          if (!this.syncing) this.scheduleNextPoll()
-          return
-        }
-        if (isNotificationsDisabledError(error)) {
-          this.enterDisabledState('disabled')
-          return
-        }
-        if (this.handleTerminalAuthError(error)) return
-        if (!this.syncing) {
-          this.scheduleNextPoll()
-        }
-        const delayMs =
-          STREAM_RECONNECT_SCHEDULE_MS[
-            Math.min(this.streamBackoffStep, STREAM_RECONNECT_SCHEDULE_MS.length - 1)
-          ]
-        this.streamBackoffStep = Math.min(
-          this.streamBackoffStep + 1,
-          STREAM_RECONNECT_SCHEDULE_MS.length - 1
-        )
-        this.scheduleStreamReconnect(active, delayMs)
-      }
-    })()
   }
 
   private emitSnapshot(): void {

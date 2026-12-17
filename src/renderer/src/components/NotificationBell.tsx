@@ -452,12 +452,17 @@ const NotificationBellContent = ({
     }
 
     const trigger = triggerRef.current
-    const returnFocusTarget =
-      trigger?.isConnected && isVisibleNotificationBell(trigger)
-        ? trigger
-        : Array.from(
-            document.querySelectorAll<HTMLElement>('[data-notification-bell-trigger="true"]')
-          ).find(isVisibleNotificationBell)
+    const triggerStyle = trigger ? window.getComputedStyle(trigger) : undefined
+    const triggerRestorable =
+      Boolean(trigger?.isConnected) &&
+      !trigger?.closest('[inert], [aria-hidden="true"]') &&
+      triggerStyle?.display !== 'none' &&
+      triggerStyle?.visibility !== 'hidden'
+    const returnFocusTarget = triggerRestorable
+      ? trigger
+      : Array.from(
+          document.querySelectorAll<HTMLElement>('[data-notification-bell-trigger="true"]')
+        ).find(isVisibleNotificationBell)
     returnFocusTarget?.focus()
   }, [])
 
