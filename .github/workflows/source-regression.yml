@@ -342,6 +342,7 @@ jobs:
       - name: Test complete portable shard
         run: >-
           npm test -- --coverage --coverage.reporter=text-summary --testTimeout=30000
+          ${{ matrix.scope == 'host' && '--config=scripts/ci/vitest.ubuntu-host.config.ts' || '' }}
           --shard=${{ matrix.shard }}/${{ matrix.total }} --reporter=dot --reporter=blob --reporter=github-actions
           --outputFile=vitest-reports/blob-${{ matrix.scope }}-${{ matrix.shard }}.json
       - name: Upload portable reports

@@ -127,7 +127,10 @@ export async function runCodeBuddyAuth(
   const shell = process.platform === 'win32' && /\.(cmd|bat)$/i.test(executable)
   const ownership = createPosixProcessTreeOwnership({
     ...codeBuddyHostEnvironment(process.env),
-    ...profile
+    ...profile,
+    // A pre-login product cache can outlive authentication and advertise models
+    // that a new subscription Session cannot select.
+    ...(action === 'login' || action === 'refresh' ? { CODEBUDDY_DISABLE_PRODUCT_CACHE: '1' } : {})
   })
   const child = spawn(shell ? `"${executable}"` : executable, args, {
     cwd,
@@ -152,7 +155,7 @@ export async function runCodeBuddyAuth(
   let accountVerified = false
   let catalogTimeout: ReturnType<typeof setTimeout> | undefined
   try {
-    const operate = async (): Promise<AccountSnapshot> => {
+    const operate = async (): Promise<AccountSnapshot | 'signed-in'> => {
       if (logout) {
         const lines = createInterface({ input: child.stdout })
         try {
@@ -209,6 +212,7 @@ export async function runCodeBuddyAuth(
           throw new Error('CodeBuddy login method unavailable.')
         await connection.agent.request(acp.methods.agent.authenticate, { methodId: site })
         if (!(await status())) throw new Error('CodeBuddy sign-in did not complete.')
+        return 'signed-in'
       }
       accountVerified = true
       const session = await Promise.race([
@@ -277,7 +281,8 @@ export async function runCodeBuddyAuth(
         ...(Object.keys(modelReasoningEfforts).length ? { modelReasoningEfforts } : {})
       }
     }
-    return await Promise.race([operate(), stopped])
+    const outcome = await Promise.race([operate(), stopped])
+    if (outcome !== 'signed-in') return outcome
   } catch {
     cancel?.throwIfAborted()
     // A catalog error after verified sign-in must not discard the account or a prior catalog.
@@ -291,5 +296,16 @@ export async function runCodeBuddyAuth(
     close?.()
     child.stdin.end()
     await terminateProcessTree(child)
+  }
+
+  // Only interactive login reaches here. The CLI loaded its catalog before
+  // authentication, so read it in a new process after the login process exits.
+  // Refresh never prompts for login and remains bounded by the original signal.
+  signal.throwIfAborted()
+  try {
+    return await runCodeBuddyAuth(executable, storageRoot, site, 'refresh', signal, mode)
+  } catch {
+    signal.throwIfAborted()
+    return { authenticated: true }
   }
 }

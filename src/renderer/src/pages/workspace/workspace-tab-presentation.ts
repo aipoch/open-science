@@ -10,6 +10,7 @@ import type { RestoredPlanResponder } from './session-plan/SessionPlanSurfaces'
 import type { PreviewPdfOwner } from './use-pdf-context-action'
 import { previewLeaveGuards, workbenchPreviewGuardScope } from '@/stores/preview-leave-guard'
 import {
+  addMissingPreviewTabs,
   draftTab,
   emptyWorkspaceTabs,
   openWorkspaceTab,
@@ -51,24 +52,11 @@ export function useProjectTabLayout(
             next = removeWorkspaceTab(next, key)
         }
       if (previewProject === project) {
-        for (const item of previews) {
-          const key = previewTab(item.id)
-          if (!tabPane(next, key)) {
-            const group = next.preview
-            next = {
-              ...next,
-              previewEmptiedByMove: false,
-              preview: {
-                tabs: [...group.tabs, key],
-                active:
-                  item.id === usePreviewWorkbenchStore.getState().activeItemId &&
-                  (!group.active || group.active.startsWith('preview:'))
-                    ? key
-                    : (group.active ?? key)
-              }
-            }
-          }
-        }
+        return addMissingPreviewTabs(
+          next,
+          previews,
+          usePreviewWorkbenchStore.getState().activeItemId
+        )
       }
       return next
     })
@@ -254,7 +242,9 @@ export function useTabPresentation(
       if (pane === 'preview' && !next.preview.tabs.length && preview.panelState === 'open')
         preview.collapsePanel()
       if (pane && layout[pane].active === key) {
-        const fallback = next[pane].active ?? next[otherPane(pane)].active
+        const peerVisible = pane === 'preview' || preview.panelState === 'open'
+        const fallback =
+          next[pane].active ?? (peerVisible ? next[otherPane(pane)].active : undefined)
         if (
           key.startsWith('session:') &&
           useSessionStore.getState().selectedSessionId === tabId(key) &&

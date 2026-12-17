@@ -1,4 +1,5 @@
-import { useSyncExternalStore, type ReactNode } from 'react'
+import { useContext, useSyncExternalStore, type MouseEvent, type ReactNode } from 'react'
+import { LiteratureRowNumbers } from './literature-row-numbers'
 import {
   isLiteratureItemSelected,
   type LiteratureSelectionSnapshot,
@@ -16,6 +17,54 @@ export const LiteratureSelectionBoundary = ({
   return <>{children(snapshot)}</>
 }
 
+const isRowSelectionGesture = (event: MouseEvent<HTMLTableRowElement>): boolean => {
+  if (
+    event.defaultPrevented ||
+    event.button !== 0 ||
+    !(event.shiftKey || event.ctrlKey || event.metaKey) ||
+    !(event.target instanceof Element) ||
+    !event.currentTarget.contains(event.target)
+  ) {
+    return false
+  }
+  const control = event.target.closest(
+    'button, a, input, textarea, select, label, [role="button"], [role="link"], [role="checkbox"], [role="combobox"], [role="menuitem"], [role="textbox"], [role="switch"], [role="slider"], [role="spinbutton"], [contenteditable]:not([contenteditable="false"])'
+  )
+  return !control || control.hasAttribute('data-literature-selection-title')
+}
+
+export const LiteratureSelectionRow = ({
+  children,
+  className,
+  disabled,
+  itemId,
+  store
+}: Readonly<{
+  children: ReactNode
+  className: string
+  disabled: boolean
+  itemId: string
+  store: LiteratureSelectionStore
+}>): React.JSX.Element => {
+  const rowNumbers = useContext(LiteratureRowNumbers)
+  return (
+    <tr
+      className={className}
+      onMouseDownCapture={(event) => {
+        if (isRowSelectionGesture(event)) event.preventDefault()
+      }}
+      onClickCapture={(event) => {
+        if (!isRowSelectionGesture(event)) return
+        event.preventDefault()
+        event.stopPropagation()
+        if (!disabled) store.toggle(itemId, event.shiftKey ? [...rowNumbers.keys()] : undefined)
+      }}
+    >
+      {children}
+    </tr>
+  )
+}
+
 export const LiteratureSelectionCheckbox = ({
   className,
   disabled,
@@ -29,6 +78,7 @@ export const LiteratureSelectionCheckbox = ({
   label: string
   store: LiteratureSelectionStore
 }>): React.JSX.Element => {
+  const rowNumbers = useContext(LiteratureRowNumbers)
   const selected = useSyncExternalStore(
     store.subscribe,
     () => isLiteratureItemSelected(store.getSnapshot(), itemId),
@@ -37,9 +87,18 @@ export const LiteratureSelectionCheckbox = ({
   return (
     <input
       type="checkbox"
+      data-literature-selection=""
       checked={selected}
       disabled={disabled}
-      onChange={() => store.toggle(itemId)}
+      onMouseDown={(event) => {
+        if (event.button === 0 && (event.shiftKey || event.ctrlKey || event.metaKey)) {
+          event.preventDefault()
+        }
+      }}
+      onChange={({ nativeEvent }) => {
+        const extend = nativeEvent instanceof MouseEvent && nativeEvent.shiftKey
+        store.toggle(itemId, extend ? [...rowNumbers.keys()] : undefined)
+      }}
       aria-label={label}
       className={className}
     />

@@ -157,6 +157,7 @@ type AcpRuntimeArtifacts = {
 }
 
 type AcpRuntimeCompositionOptions = AcpRuntimeArtifacts & {
+  readForkAttachments?: AcpRuntimeOptions['readForkAttachments']
   schedules?: import('../schedules/mcp').ScheduleMcp
   appVersion: string
   mcpEntryPath: string
@@ -184,6 +185,7 @@ type AcpRuntimeCompositionOptions = AcpRuntimeArtifacts & {
   grantedRootsRepository?: Pick<GrantedLocalRootsRepository, 'list'> &
     Partial<Pick<GrantedLocalRootsRepository, 'authorizedSnapshot'>>
   permissionGrantRegistry?: PermissionGrantRegistry
+  permissionProfileCeiling?: AcpRuntimeOptions['permissionProfileCeiling']
   permissionGrantContext?: Readonly<{ projectId: string; sessionId: string }>
   initializationBarrier?: Promise<unknown>
   taskNotifications?: TaskNotificationService
@@ -291,6 +293,7 @@ const isPdfAttachmentVersion = (version: { filename: string; contentType: string
 
 // Composes the compatibility façade while the coordinator remains the cross-generation Session owner.
 const createAcpRuntime = ({
+  readForkAttachments,
   schedules,
   appVersion,
   mcpEntryPath,
@@ -311,6 +314,7 @@ const createAcpRuntime = ({
   settingsService,
   grantedRootsRepository,
   permissionGrantRegistry,
+  permissionProfileCeiling,
   permissionGrantContext,
   initializationBarrier,
   taskNotifications,
@@ -712,9 +716,17 @@ const createAcpRuntime = ({
           ? { additionalProtectedReadRoots: delegatedProtectedReadRoots }
           : {}),
         resolveBackend: async (runtimeContext) => {
-          const context = codeBuddySession
-            ? { ...runtimeContext, codeBuddySession }
-            : runtimeContext
+          const context =
+            dedicated && codeBuddySession
+              ? {
+                  codeBuddySession,
+                  forcedSkillIds: [],
+                  systemPromptAppends: [],
+                  includeSkillAndConnectorContext: false
+                }
+              : codeBuddySession
+                ? { ...runtimeContext, codeBuddySession }
+                : runtimeContext
           const resolved = await (fixedBackend ??
             (target
               ? settingsService.resolveExplicitAgentBackend(
@@ -729,11 +741,8 @@ const createAcpRuntime = ({
                   context
                 )
               : settingsService.resolveAgentBackend(await selection!, context)))
-          return !delegateMode &&
-            !fixedBackend &&
-            !dedicated &&
-            resolved.framework.id === 'opencode'
-            ? mcpHttpHost.enableDesktopTools(resolved)
+          return !delegateMode && !fixedBackend && resolved.framework.id === 'opencode'
+            ? mcpHttpHost.enableDesktopTools(resolved, dedicated)
             : resolved
         },
         ...(spawnAgent ? { spawnAgent } : {}),
@@ -1268,6 +1277,7 @@ const createAcpRuntime = ({
           : {}),
         callbacks: runtimeCallbacks,
         sideChatRelays,
+        readForkAttachments: delegateMode ? undefined : readForkAttachments,
         prepareSessionReading:
           !delegateMode && sessionPersistenceCoordinator
             ? (request) =>
@@ -1280,6 +1290,7 @@ const createAcpRuntime = ({
         ...(!delegateMode && memory ? { memory } : {}),
         permissionGrantStore,
         permissionGrantRegistry,
+        permissionProfileCeiling,
         permissionGrantContext,
         ...(delegateSessions
           ? {
@@ -1429,7 +1440,8 @@ const createAcpRuntime = ({
       return new AcpRuntime(
         runtimeOptions,
         baseOwners,
-        composeAcpRuntimeSessionOwners(runtimeOptions, baseOwners)
+        composeAcpRuntimeSessionOwners(runtimeOptions, baseOwners),
+        dedicated && codeBuddySession ? 'codebuddy-reviewer' : undefined
       )
     },
     callbacks,

@@ -161,16 +161,83 @@ it('rotates a busy process without interrupting a long-running sibling', async (
   await pool.shutdown()
 })
 
+const openCodeBackend = (): ResolvedAgentBackend => ({
+  ...backend(),
+  framework: getAgentFramework('opencode'),
+  opencodeMajorVersion: 1,
+  opencodeDesktopPlugin: 'managed',
+  opencodeUsageApi: { baseUrl: 'http://127.0.0.1:1234', authorization: 'test' }
+})
+
+it('limits the common OpenCode role to compatible, tool-less Session details and host.llm tasks', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'restricted-opencode-roles-'))
+  const { pool, runtimes } = harness(root)
+  const details = {
+    ...profile('metadata only'),
+    agentName: 'Session details',
+    description: 'Generate metadata'
+  }
+  const host = {
+    ...profile('answer only'),
+    agentName: 'open-science-host-llm',
+    description: 'Answer'
+  }
+  const lease = (
+    task: RestrictedRuntimeProfile,
+    change: Partial<ResolvedAgentBackend> = {}
+  ): NonNullable<ReturnType<RestrictedInferencePool['acquire']>> =>
+    pool.acquire({ ...openCodeBackend(), ...change }, {}, task)!
+  try {
+    const a = lease(details)
+    const b = lease(host)
+    await Promise.all([a.createSession({ cwd: 'details' }), b.createSession({ cwd: 'host' })])
+    expect(runtimes).toHaveLength(1)
+    const r = runtimes[0]
+    expect(r.createSession).toHaveBeenCalledWith(
+      { cwd: 'details' },
+      undefined,
+      undefined,
+      details.systemPrompt
+    )
+    expect(r.createSession).toHaveBeenCalledWith(
+      { cwd: 'host' },
+      undefined,
+      undefined,
+      host.systemPrompt
+    )
+    const launch = await r.connection
+    const config = JSON.parse(launch!.env.OPENCODE_CONFIG_CONTENT!)
+    expect(config.default_agent).toBe('open-science-inference')
+    expect(config.agent[config.default_agent].permission).toEqual({ '*': 'deny' })
+    expect(config.permission).toEqual({ '*': 'deny' })
+    expect(config.agent.title).toEqual({ disable: true })
+    expect(launch!.systemPromptAppends).toEqual([])
+    expect(r.options.sessionCapabilityPolicy).toEqual({
+      role: 'restricted-inference',
+      delegation: 'denied'
+    })
+    const separate = [
+      lease(host, { sessionModel: 'model-b' }),
+      lease(host, { sessionEffort: 'low' }),
+      lease(host, { restrictedLaunchKey: 'provider-revision-2' }),
+      lease({ ...host, steps: 2 }),
+      lease({ ...host, taskOnly: true }),
+      lease({ ...host, agentName: 'other' }),
+      lease({ ...host, openCodePermissions: { '*': 'deny', read: 'allow' } }),
+      lease({ ...host, openCodePermissions: { '*': 'allow' } })
+    ]
+    expect(runtimes).toHaveLength(1 + separate.length)
+    await Promise.all([a, b, ...separate].map((item) => item.shutdownForQuit()))
+  } finally {
+    await pool.shutdown()
+    await rm(root, { recursive: true, force: true })
+  }
+})
+
 it('shares only concurrent OpenCode calls with the same restricted agent configuration', async () => {
   const root = await mkdtemp(join(tmpdir(), 'restricted-opencode-'))
   const { pool, runtimes, acquire } = harness(root)
-  const config = (): ResolvedAgentBackend => ({
-    ...backend(),
-    framework: getAgentFramework('opencode'),
-    opencodeMajorVersion: 1,
-    opencodeDesktopPlugin: 'managed',
-    opencodeUsageApi: { baseUrl: 'http://127.0.0.1:1234', authorization: 'test' }
-  })
+  const config = openCodeBackend
   try {
     expect(
       pool.acquire({ ...config(), opencodeDesktopPlugin: undefined }, {}, profile('x'))
@@ -654,70 +721,82 @@ it('skips resolution on early abort and cancels a runaway stream only once', asy
   }
 })
 
-it.each(['open-science-agent', 'pi'] as const)(
-  'runs independent %s consumers without mixing output or cancelling a sibling',
-  async (frameworkId) => {
-    const root = await mkdtemp(join(tmpdir(), 'restricted-pool-'))
-    const { pool, runtimes } = harness(root)
-    if (frameworkId === 'pi') await writeFile(join(root, 'models.json'), '{}')
-    const build = (profileNamespace: string): RestrictedInferenceRunner =>
-      new RestrictedInferenceRunner({
-        appVersion: '1',
-        configRoot: root,
-        profileNamespace,
-        restrictedInferencePool: pool,
-        resolveTarget: async () => ({
-          ...backend(),
-          framework: getAgentFramework(frameworkId),
-          ...(frameworkId === 'pi' ? { args: ['--agent-dir', root] } : {})
-        })
+it.each([
+  ['open-science-agent', 'cancel'],
+  ['pi', 'cancel'],
+  ['opencode', 'cancel'],
+  ['opencode', 'permission']
+] as const)('isolates independent %s consumers on %s', async (frameworkId, interruption) => {
+  const root = await mkdtemp(join(tmpdir(), 'restricted-pool-'))
+  const { pool, runtimes } = harness(root)
+  if (frameworkId === 'pi') await writeFile(join(root, 'models.json'), '{}')
+  const build = (profileNamespace: string): RestrictedInferenceRunner =>
+    new RestrictedInferenceRunner({
+      appVersion: '1',
+      configRoot: root,
+      profileNamespace,
+      restrictedInferencePool: pool,
+      resolveTarget: async () => ({
+        ...(frameworkId === 'opencode' ? openCodeBackend() : backend()),
+        framework: getAgentFramework(frameworkId),
+        ...(frameworkId === 'pi' ? { args: ['--agent-dir', root] } : {})
       })
-    const input = {
-      target: {
-        frameworkId,
-        providerId: 'p',
-        model: { kind: 'required', id: 'model-a' },
-        reasoningEffort: 'default'
-      },
-      prompt: 'test',
-      agentName: 'test',
-      description: 'test',
-      systemPrompt: 'first'
-    } as const
-    const a = build('session-details'),
-      b = build('host-llm')
-    try {
-      const controller = new AbortController()
-      const cancelled = expect(
-        a.run({ ...input, signal: controller.signal })
-      ).rejects.toMatchObject({
-        code: 'cancelled'
+    })
+  const input = {
+    target: {
+      frameworkId,
+      providerId: 'p',
+      model: { kind: 'required', id: 'model-a' },
+      reasoningEffort: 'default'
+    },
+    prompt: 'test',
+    agentName: 'Session details',
+    description: 'Generate metadata',
+    systemPrompt: 'first'
+  } as const
+  const a = build('session-details'),
+    b = build('host-llm')
+  try {
+    const controller = new AbortController()
+    const cancelled = expect(a.run({ ...input, signal: controller.signal })).rejects.toMatchObject({
+      code: interruption === 'cancel' ? 'cancelled' : 'tool-violation'
+    })
+    const sibling = b.run({
+      ...input,
+      agentName: 'open-science-host-llm',
+      description: 'Answer',
+      systemPrompt: 'second'
+    })
+    await vi.waitFor(() => expect(runtimes[0]?.prompts.size).toBe(2))
+    const r = runtimes[0]
+    expect(runtimes).toHaveLength(1)
+    const ids = [...r.prompts.keys()]
+    const first = ids.find((id) => id.includes('session-details'))!
+    const second = ids.find((id) => id.includes('host-llm'))!
+    if (interruption === 'cancel') controller.abort()
+    else {
+      r.options.callbacks?.onPermissionRequest?.({ sessionId: first, requestId: 'denied' } as never)
+      expect(r.respondToPermission).toHaveBeenCalledExactlyOnceWith({
+        requestId: 'denied',
+        cancelled: true
       })
-      const sibling = b.run({ ...input, systemPrompt: 'second' })
-      await vi.waitFor(() => expect(runtimes[0]?.prompts.size).toBe(2))
-      const r = runtimes[0]
-      expect(runtimes).toHaveLength(1)
-      const ids = [...r.prompts.keys()]
-      const first = ids.find((id) => id.includes('session-details'))!
-      const second = ids.find((id) => id.includes('host-llm'))!
-      controller.abort()
-      r.prompts.get(first)!.resolve({ stopReason: 'end_turn' })
-      await cancelled
-      expect(r.cancelPrompt).toHaveBeenCalledExactlyOnceWith({ sessionId: first })
-      expect(r.shutdownForQuit).not.toHaveBeenCalled()
-      for (const sessionId of ids)
-        r.options.callbacks?.onEvent?.({
-          sessionId,
-          kind: 'message',
-          role: 'assistant',
-          text: sessionId
-        } as never)
-      r.prompts.get(second)!.resolve({ stopReason: 'end_turn' })
-      await expect(sibling).resolves.toMatchObject({ text: second })
-    } finally {
-      await pool.shutdown()
-      await Promise.all([a.shutdown(), b.shutdown()])
-      await rm(root, { recursive: true, force: true })
     }
+    r.prompts.get(first)!.resolve({ stopReason: 'end_turn' })
+    await cancelled
+    expect(r.cancelPrompt).toHaveBeenCalledExactlyOnceWith({ sessionId: first })
+    expect(r.shutdownForQuit).not.toHaveBeenCalled()
+    for (const sessionId of ids)
+      r.options.callbacks?.onEvent?.({
+        sessionId,
+        kind: 'message',
+        role: 'assistant',
+        text: sessionId
+      } as never)
+    r.prompts.get(second)!.resolve({ stopReason: 'end_turn' })
+    await expect(sibling).resolves.toMatchObject({ text: second })
+  } finally {
+    await pool.shutdown()
+    await Promise.all([a.shutdown(), b.shutdown()])
+    await rm(root, { recursive: true, force: true })
   }
-)
+})

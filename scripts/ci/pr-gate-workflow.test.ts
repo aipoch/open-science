@@ -1677,6 +1677,7 @@ describe('PR Gate workflow', () => {
       'continue-on-error': true,
       run: [
         'npx vitest run',
+        "${{ matrix.scope == 'host' && '--config=scripts/ci/vitest.ubuntu-host.config.ts' || '' }}",
         '--coverage',
         '--coverage.reporter=text-summary',
         '--testTimeout=30000',

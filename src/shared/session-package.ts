@@ -3,6 +3,7 @@ import {
   PACKAGE_ATTACHMENT_LIMIT,
   packageAttachmentDraftSchema,
   packageAttachmentReferenceSchema,
+  packageIntroductionFormatSchema,
   packageNotePageSchema,
   packageResourceKindSchema,
   packageResourceProblemSchema,
@@ -267,6 +268,8 @@ export type PackageOperationSnapshot = {
   packageResourceInvalidFormat?: true
   packageResourceProblem?: PackageResourceProblem
   packageAttachmentDuplicate?: string
+  htmlDraftId?: string
+  htmlDraftBody?: { size: number; content: string }
   packageAttachmentDraft?: PackageAttachmentDraft
   session?: SessionPackageRequest
   sessionTitle?: string
@@ -324,11 +327,23 @@ export const packageOperationRequestSchema = z
       action: z.literal('read-attachment-note-page'),
       operationId: identity,
       offset: z.number().int().nonnegative(),
+      introductionFormat: z.literal('md').optional(),
       pendingId: z.uuid().optional()
+    }),
+    z.strictObject({
+      action: z.literal('read-legacy-attachment-html'),
+      operationId: identity,
+      baseRevision: z.number().int().nonnegative()
+    }),
+    z.strictObject({
+      action: z.literal('read-attachment-html-draft'),
+      operationId: identity,
+      htmlDraftId: z.uuid()
     }),
     z.strictObject({
       action: z.literal('update-attachment-draft'),
       operationId: identity,
+      reuseHtmlDraftId: z.uuid().optional(),
       draft: packageAttachmentDraftSchema
     }),
     z.strictObject({
@@ -341,10 +356,10 @@ export const packageOperationRequestSchema = z
       action: z.literal('delete-attachment-folder'),
       operationId: identity,
       categoryId: packageAttachmentDraftSchema.shape.categories.element.shape.id,
-      expected: packageAttachmentDraftSchema.pick({
-        baseRevision: true,
-        categories: true,
-        files: true
+      expected: z.strictObject({
+        baseRevision: packageAttachmentDraftSchema.shape.baseRevision,
+        categories: packageAttachmentDraftSchema.shape.categories,
+        files: packageAttachmentDraftSchema.shape.files
       })
     }),
     z.object({ action: z.literal('snapshot') }).strict(),
@@ -472,6 +487,7 @@ const packageFeatureSchema = z.enum([
   'attachment',
   'attachment-resources-v1',
   'attachment-connector-zip-v1',
+  'attachment-introduction-html-v1',
   'attachment-folders-v1',
   'attachment-capacity-v1',
   'literature',
@@ -537,7 +553,8 @@ export const sessionPackagePreviewSchema = z
           .positive()
           .max(PACKAGE_ATTACHMENT_FILE_LIMIT + 2 * PACKAGE_ATTACHMENT_LIMIT),
         size: z.number().int().nonnegative(),
-        hasReadme: z.boolean()
+        hasReadme: z.boolean(),
+        introductionFormat: packageIntroductionFormatSchema.optional()
       })
       .optional(),
     omissions: sessionPackageManifestSchema.shape.omissions,
@@ -597,6 +614,10 @@ const packageOperationSnapshotSchema: z.ZodType<PackageOperationSnapshot> = z
     packageResourceInvalidFormat: z.literal(true).optional(),
     packageResourceProblem: packageResourceProblemSchema.optional(),
     packageAttachmentDuplicate: z.string().min(1).max(512).optional(),
+    htmlDraftId: z.uuid().optional(),
+    htmlDraftBody: z
+      .strictObject({ size: z.number().int().nonnegative(), content: z.string() })
+      .optional(),
     packageAttachmentDraft: packageAttachmentDraftSchema.optional(),
     session: sessionPackageRequestSchema.optional(),
     sessionTitle: z.string().max(1000).optional(),

@@ -2,6 +2,10 @@
   "ownerPaths": [
     "src/main/literature/command-owner.test.ts",
     "src/main/literature/command-owner.ts",
+    "src/main/literature/team-files.ts",
+    "src/main/literature/team-metadata.ts",
+    "src/main/literature/team-service.ts",
+    "src/main/literature/team-service.test.ts",
     "src/main/literature/agent-pdf-acquisition.test.ts",
     "src/main/literature/agent-pdf-acquisition.ts",
     "src/main/literature/application-commands.ts",
@@ -89,6 +93,7 @@
   ],
   "interfacePaths": [
     "src/main/literature/command-owner.ts",
+    "src/main/literature/team-service.ts",
     "src/main/literature/agent-pdf-acquisition.ts",
     "src/main/literature/application-commands.ts",
     "src/main/literature/attachment-authority.ts",
@@ -152,6 +157,7 @@
       "src/main/literature/session-pdf-source-resolver.test.ts",
       "src/main/literature/smart-collections.test.ts",
       "src/main/literature/journal-attributes.test.ts",
+      "src/main/literature/team-service.test.ts",
       "src/main/literature/journal-attributes.scale.test.ts",
       "src/main/literature/pdf-structure/engine-adapter.test.ts",
       "src/main/literature/full-text-index-storage.test.ts",

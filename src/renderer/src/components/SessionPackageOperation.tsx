@@ -1,5 +1,13 @@
-import { openPackageAttachment } from '@/lib/package-attachments/package-attachment-actions'
-import { PACKAGE_NOTE_FILENAME } from '../../../shared/package-attachment'
+import {
+  openPackageAttachment,
+  openPackageGuide,
+  packageGuideId,
+  revealPackageGuide
+} from '@/lib/package-attachments/package-attachment-actions'
+import {
+  getPackageIntroduction,
+  type PackageAttachmentGroup
+} from '../../../shared/package-attachment'
 import { PackageWebOmissions } from './PackageWebOmissions'
 import { importSessionPackage } from '@/lib/session-package-import'
 import {
@@ -38,8 +46,7 @@ import {
   SelectTrigger,
   SelectValue
 } from '@/components/ui/select'
-import { ErrorNotice } from '@/components/error-notice'
-import { noticeToneClassNames } from '@/components/ui/notice-chrome'
+import { Alert } from '@/components/ui/alert'
 import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from '@/components/ui/tooltip'
 import {
   dialogBodyClassName,
@@ -72,9 +79,8 @@ import { useNavigationStore } from '@/stores/navigation-store'
 import { useProjectStore } from '@/stores/project-store'
 import { useSessionStore } from '@/stores/session-store'
 import { useSettingsStore } from '@/stores/settings-store'
-import { usePreviewWorkbenchStore } from '@/stores/preview-workbench-store'
 import { useTeamCaseStore } from '@/stores/team-cases-store'
-import { createSessionReplayItem } from '@/pages/workspace/workspace-session-actions'
+import { previewTab, sessionTab, useWorkspaceTabs } from '@/stores/workspace-tabs-store'
 import { drainWorkspaceRuntimeEventsForPersistence } from '@/lib/acp/useWorkspaceAgentRuntime'
 import { forkSession } from '@/lib/session-fork'
 import { flushSessionPersistence } from '@/lib/session-persistence/session-persistence'
@@ -93,27 +99,30 @@ const openPackageSession = (operation: PackageOperationSnapshot): boolean => {
   if (operation.kind !== 'import')
     return useNavigationStore.getState().openSession(projectId, sessionId, 'user')
   return useNavigationStore.getState().openSession(projectId, sessionId, 'user', () => {
-    const session = useSessionStore.getState().sessions.find((item) => item.id === sessionId)
     const revision = useNavigationStore.getState().explicitNavigationRevision
-    void window.api.packageAttachments
-      ?.list({ projectId })
-      .then((groups) => {
-        const group = groups.find((g) => g.index.sessionId === sessionId)
-        const note = group?.index.files.find((f) => f.name === PACKAGE_NOTE_FILENAME)
-        if (
-          group &&
-          note &&
-          useNavigationStore.getState().explicitNavigationRevision === revision &&
-          useSessionStore.getState().selectedSessionId === sessionId
-        )
-          openPackageAttachment(group, note)
-      })
-      .catch(() => undefined)
-    usePreviewWorkbenchStore
-      .getState()
-      .upsertAndActivateItem(
-        createSessionReplayItem(projectId, sessionId, session?.title ?? sessionId)
-      )
+    // Wait for the guide to mount and share its index query. The workspace first
+    // synchronizes the selected Session into its tab strip during layout.
+    const source = useWorkspaceTabs.getState().projects[projectId]?.conversation
+    let consumed = false
+    openPackageGuide(projectId, sessionId, (group?: PackageAttachmentGroup) => {
+      if (consumed) return
+      consumed = true
+      if (!group) return
+      const note = getPackageIntroduction(group.index)
+      const layout = useWorkspaceTabs.getState().projects[projectId]
+      if (
+        note &&
+        source &&
+        layout?.conversation === source &&
+        source.active === sessionTab(sessionId) &&
+        layout.preview.active === previewTab(packageGuideId(projectId, sessionId)) &&
+        !layout.conversationCollapsed &&
+        useNavigationStore.getState().explicitNavigationRevision === revision &&
+        useSessionStore.getState().selectedSessionId === sessionId
+      ) {
+        openPackageAttachment(group, note, 'conversation')
+      }
+    })
   })
 }
 
@@ -409,20 +418,20 @@ const BrowserTransferRow = ({
         ) : null}
       </div>
       {transfer.state === 'failed' ? (
-        <ErrorNotice
-          inline
+        <Alert
+          level="error"
+          variant="inline"
           role="alert"
-          tone="red"
           description={t(
             'Unable to prepare browser import. Resolve the startup error and try again.'
           )}
         />
       ) : null}
       {transfer.cleanupPending ? (
-        <ErrorNotice
-          inline
+        <Alert
+          level="warning"
+          variant="inline"
           role="alert"
-          tone="amber"
           description={t(
             'Some temporary files could not be removed. Retry cleanup without repeating the transfer.'
           )}
@@ -1085,6 +1094,17 @@ export const SessionPackageOperation = ({
   const openImported = async (): Promise<void> => {
     try {
       await useProjectStore.getState().loadProjects()
+      // The desktop success receipt can still be open after automatic navigation.
+      const imported = operation.result?.imported
+      if (
+        operation.kind === 'import' &&
+        openedImport.current === operation.id &&
+        imported &&
+        useNavigationStore.getState().view === 'workspace' &&
+        useNavigationStore.getState().activeProjectId === imported.projectId &&
+        revealPackageGuide(imported.projectId, imported.sessionId, dismiss)
+      )
+        return
       if (openPackageSession(operation)) dismiss()
     } catch (caught) {
       setError({
@@ -1097,11 +1117,11 @@ export const SessionPackageOperation = ({
     <>
       {operation.importQueueFull ? (
         <div className="flex items-start gap-3">
-          <ErrorNotice
-            inline
+          <Alert
+            level="warning"
+            variant="inline"
             className="min-w-0 flex-1"
             role="alert"
-            tone="amber"
             description={t('Waiting list is full. Open remaining packages later.')}
           />
           <Button
@@ -1132,10 +1152,10 @@ export const SessionPackageOperation = ({
             />
           ))}
           {operation.browserReceiptOnly && error ? (
-            <ErrorNotice
-              inline
+            <Alert
+              level="warning"
+              variant="inline"
               role="alert"
-              tone="amber"
               description={packageErrorText(error, t)}
             />
           ) : null}
@@ -1144,18 +1164,20 @@ export const SessionPackageOperation = ({
       {operation.browserReceiptOnly &&
       sourceOperation?.cleanupPending &&
       !packageOperationActive(sourceOperation) ? (
-        <ErrorNotice
-          inline
+        <Alert
+          level="warning"
+          variant="inline"
           role="status"
-          tone="amber"
           title={sourceOperation.importFilename}
           description={t(
             'Some temporary files could not be removed. Retry cleanup without repeating the transfer.'
           )}
-          primaryButton={{
-            label: t('Retry cleanup'),
-            onClick: () =>
-              void respond({ action: 'retry-cleanup', operationId: sourceOperation.id })
+          actions={{
+            primary: {
+              label: t('Retry cleanup'),
+              onClick: () =>
+                void respond({ action: 'retry-cleanup', operationId: sourceOperation.id })
+            }
           }}
         />
       ) : null}
@@ -1293,12 +1315,12 @@ export const SessionPackageOperation = ({
                       inert={!showAttachmentSizeWarning}
                       aria-hidden={!showAttachmentSizeWarning || undefined}
                     >
-                      <ErrorNotice
-                        inline
+                      <Alert
+                        level="warning"
+                        variant="card"
                         role="alert"
-                        tone="amber"
-                        className="mt-2 rounded-md bg-status-warning-surface px-3 py-1.5 dark:bg-status-warning-dark-surface [&>div]:items-center"
-                        content={
+                        className="mt-2"
+                        description={
                           <p className="text-status-warning-foreground dark:text-status-warning-dark-foreground">
                             {t(
                               'Attachments total {{size}}. Large packages may be harder to share.',
@@ -1306,12 +1328,10 @@ export const SessionPackageOperation = ({
                             )}
                           </p>
                         }
-                        dismissButton={{
-                          label: t('Dismiss attachment size warning'),
-                          onClick: () => {
-                            titleRef.current?.focus({ preventScroll: true })
-                            setAttachmentWarningDismissedFor(operation.id)
-                          }
+                        dismissLabel={t('Dismiss attachment size warning')}
+                        onDismiss={() => {
+                          titleRef.current?.focus({ preventScroll: true })
+                          setAttachmentWarningDismissedFor(operation.id)
                         }}
                       />
                     </div>
@@ -1427,11 +1447,11 @@ export const SessionPackageOperation = ({
                         {transferSettings}
                         {error || operation.error ? (
                           <div className="flex flex-wrap items-start gap-x-3 gap-y-2">
-                            <ErrorNotice
-                              inline
+                            <Alert
+                              level="warning"
+                              variant="inline"
                               className="min-w-0 flex-1 basis-64"
                               role="alert"
-                              tone="amber"
                               description={packageErrorText(error ?? operation.error, t)}
                             />
                             {operation.state === 'failed' && operation.kind !== 'export' ? (
@@ -1511,10 +1531,10 @@ export const SessionPackageOperation = ({
                           </div>
                         ) : null}
                         {operation.cleanupPending && !active ? (
-                          <ErrorNotice
-                            inline
+                          <Alert
+                            level="warning"
+                            variant="inline"
                             role="status"
-                            tone="amber"
                             description={t(
                               'Some temporary files could not be removed. Retry cleanup without repeating the transfer.'
                             )}
@@ -1561,11 +1581,11 @@ export const SessionPackageOperation = ({
                     <>
                       {notices}
                       {error || operation.error ? (
-                        <ErrorNotice
-                          inline
-                          role="alert"
+                        <Alert
                           level="warning"
-                          className={cn('rounded-md px-3 py-2.5', noticeToneClassNames.warning)}
+                          variant="card"
+                          role="alert"
+
                           description={packageErrorText(error ?? operation.error, t)}
                         />
                       ) : null}

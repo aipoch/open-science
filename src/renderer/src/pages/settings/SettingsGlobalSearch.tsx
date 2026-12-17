@@ -2,6 +2,7 @@ import { useEffect, useId, useMemo, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 
 import { cn } from '@/lib/utils'
+import { speechSettingsAvailable } from '@/lib/session-package-capabilities'
 import type { SettingsPanelId } from '@/lib/settings-navigation'
 import { SettingsSearchInput } from './SettingsSearchInput'
 
@@ -13,12 +14,13 @@ type SettingsSearchEntry = {
   // Extra English match terms that are never displayed.
   keywords?: string
   searchLabels?: string[]
+  available?: () => boolean
   // Entries jump to the data-settings-anchor element named by their id. skipAnchor opts out and
   // falls back to the panel's first content block, for targets unmounted at jump time.
   skipAnchor?: boolean
 }
 
-// Cross-panel search index: one to three representative entries per panel, each reusing existing
+// Cross-panel search index: representative entries for each panel, each reusing existing
 // settings copy as its label. Selection deep-links to the panel through the dialog's navigation.
 const SETTINGS_SEARCH_INDEX: ReadonlyArray<SettingsSearchEntry> = [
   {
@@ -33,6 +35,13 @@ const SETTINGS_SEARCH_INDEX: ReadonlyArray<SettingsSearchEntry> = [
     panel: 'model',
     labelKey: 'Scenario models',
     keywords: 'subagent reviewer vision session details'
+  },
+  {
+    id: 'model.text-to-speech',
+    panel: 'model',
+    labelKey: 'Text to speech',
+    keywords: 'tts text-to-speech',
+    available: speechSettingsAvailable
   },
   {
     id: 'agent.framework',
@@ -325,9 +334,10 @@ const SettingsGlobalSearch = ({
 
   const results = useMemo(() => {
     const normalized = query.trim().toLowerCase()
-    if (!normalized) return SETTINGS_SEARCH_INDEX
-    return SETTINGS_SEARCH_INDEX.filter((entry) =>
-      [
+    return SETTINGS_SEARCH_INDEX.filter((entry) => {
+      if (entry.available && !entry.available()) return false
+      if (!normalized) return true
+      return [
         entry.labelKey,
         t(entry.labelKey),
         panelLabelKey(entry.panel),
@@ -335,7 +345,7 @@ const SettingsGlobalSearch = ({
         entry.keywords ?? '',
         ...(entry.searchLabels ?? []).flatMap((label) => [label, t(label)])
       ].some((haystack) => haystack.toLowerCase().includes(normalized))
-    )
+    })
     // panelLabelKey closes over panels, which is covered by the deps below.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [query, t, panels])

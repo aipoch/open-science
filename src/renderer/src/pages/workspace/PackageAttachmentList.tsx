@@ -3,11 +3,11 @@ import { useTranslation } from 'react-i18next'
 import { redactSensitiveText } from '@aipoch/diagnostics'
 import { Eye, MessageSquarePlus, Trash2 } from 'lucide-react'
 import { ActionMenuProvider, ActionMenuTarget } from '@/components/action-menu'
-import { ErrorNotice } from '@/components/error-notice'
+import { Alert } from '@/components/ui/alert'
 import { Button } from '@/components/ui/button'
 import { ConfirmActionDialog } from '@/components/ui/confirm-action-dialog'
 import {
-  PACKAGE_NOTE_FILENAME,
+  getPackageIntroduction,
   packageAttachmentCategoryPath,
   type PackageAttachmentGroup,
   type PackageAttachmentReference
@@ -62,25 +62,25 @@ export function PackageAttachmentList({
     <ActionMenuProvider onActionError={reportFailure}>
       <div className="min-h-0 flex-1 overflow-auto px-4">
         {(failure || error) && (
-          <ErrorNotice
-            inline
+          <Alert
+            level="warning"
+            variant="inline"
             role="alert"
             description={
               failure
                 ? t('Could not attach the file. Try again.')
                 : t('Could not load project files')
             }
-            errorCode={failure ?? (error && redactSensitiveText(error).slice(0, 4096))}
-            diagnosticsLabel={t('Technical details')}
-            primaryButton={error && !failure ? { label: t('Retry'), onClick: refresh } : undefined}
-            dismissButton={
-              failure
-                ? {
-                    label: t('Dismiss'),
-                    onClick: () => setFailure(undefined)
-                  }
-                : undefined
-            }
+            diagnostics={{
+              mode: 'disclosure',
+              label: t('Technical details'),
+              text: failure ?? (error && redactSensitiveText(error).slice(0, 4096))
+            }}
+            actions={{
+              primary: error && !failure ? { label: t('Retry'), onClick: refresh } : undefined
+            }}
+            dismissLabel={t('Dismiss')}
+            onDismiss={failure ? () => setFailure(undefined) : undefined}
           />
         )}
         {!error && !groups.some(({ index }) => index.files.length) && (
@@ -88,13 +88,14 @@ export function PackageAttachmentList({
         )}
         {groups.map((group) => {
           const { projectId, sessionId, files } = group.index
+          const introduction = getPackageIntroduction(group.index)
           if (!files.length) return null
           return (
             <section key={sessionId} className="space-y-2 py-2">
               <h3 className="font-medium">{group.title}</h3>
               {[
                 ...files
-                  .filter((f) => f.name === PACKAGE_NOTE_FILENAME)
+                  .filter((file) => file === introduction)
                   .map((f) => ({ id: f.id, label: '', files: [f] })),
                 ...[...group.index.categories, { id: null }].map((c) => ({
                   id: c.id ?? 'uncategorized',
@@ -103,9 +104,7 @@ export function PackageAttachmentList({
                         .map(({ name }) => name)
                         .join(' / ')
                     : t('Uncategorized'),
-                  files: files.filter(
-                    (f) => f.categoryId === c.id && f.name !== PACKAGE_NOTE_FILENAME
-                  )
+                  files: files.filter((file) => file.categoryId === c.id && file !== introduction)
                 }))
               ]
                 .filter((c) => c.files.length)
@@ -156,7 +155,7 @@ export function PackageAttachmentList({
                             className="flex items-center gap-2 py-1"
                           >
                             <button className="min-w-0 flex-1 truncate text-left" onClick={preview}>
-                              {f.originalName}
+                              {f === introduction ? f.name : f.originalName}
                             </button>
                             <Button
                               size="sm"
@@ -194,12 +193,12 @@ export function PackageAttachmentList({
         onConfirm={() => void remove()}
       >
         {removalError && (
-          <ErrorNotice
-            inline
+          <Alert
+            level="warning"
+            variant="inline"
             role="alert"
             description={t('Could not remove the attachment. Try again.')}
-            errorCode={removalError}
-            diagnosticsLabel={t('Technical details')}
+            diagnostics={{ mode: 'disclosure', label: t('Technical details'), text: removalError }}
           />
         )}
       </ConfirmActionDialog>

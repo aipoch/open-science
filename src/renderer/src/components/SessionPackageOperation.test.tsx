@@ -1,3 +1,18 @@
+import { useSessionStore } from '@/stores/session-store'
+import {
+  openWorkspaceTab,
+  previewTab,
+  removeWorkspaceTab,
+  sessionTab,
+  useWorkspaceTabs,
+  type WorkspaceTabs
+} from '@/stores/workspace-tabs-store'
+import {
+  packageGuideId,
+  packagePreviewId
+} from '@/lib/package-attachments/package-attachment-actions'
+import { PreviewToolContent } from '@/pages/workspace/previews/PreviewToolContent'
+import type { PackageAttachmentGroup } from '../../../shared/package-attachment'
 import { ApplicationStartup } from './ApplicationStartup'
 import { useNavigationStore } from '@/stores/navigation-store'
 import { usePreviewWorkbenchStore } from '@/stores/preview-workbench-store'
@@ -5,19 +20,23 @@ import { WEB_EVENT_SURFACE_ATTRIBUTE } from '../../../shared/web-event-connectio
 import { WEB_CALLER_LOCATION_ATTRIBUTE } from '../../../shared/web-caller-location'
 // @vitest-environment jsdom
 import { fireEvent, getByRole, queryByRole, queryByText, waitFor } from '@testing-library/dom'
-import { act, useState } from 'react'
+import { StrictMode, act, useState } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
-import { afterEach, beforeEach, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, expect, it, vi, type Mock } from 'vitest'
 import {
   SessionPackageOperation,
   PackageExportProgressButton,
   PackageOperationIndicator
 } from './SessionPackageOperation'
 import { PackageNoteEditor } from './PackageNoteEditor'
-import { PackageNoteMarkdown } from './PackageNoteMarkdown'
+import { PackageNoteMarkdown } from '@/pages/workspace/previews/PackageNoteMarkdown'
 import { sessionExportLocked, usePackageOperationStore } from '@/stores/package-operation-store'
 import { useSettingsStore } from '@/stores/settings-store'
 import { useTeamCaseStore } from '@/stores/team-cases-store'
+import {
+  PACKAGE_INTRODUCTION_HTML_MAX_BYTES,
+  PACKAGE_NOTE_INLINE_BYTES
+} from '../../../shared/package-attachment'
 import type {
   PackageOperationRequest,
   PackageOperationSnapshot
@@ -210,6 +229,9 @@ beforeEach(() => {
     excludedStorageKeys: null,
     selectionPreset: 'full',
     threshold: '256',
+    includePdfNotes: false,
+    includeResearchFilms: false,
+    introductionEditor: undefined,
     teamCaseDraft: null,
     retryTeamCaseUpload: false
   })
@@ -481,7 +503,7 @@ it('keeps the attachment editor independent of file customization and preserves 
   expect(packageOperation).toHaveBeenCalledWith({
     action: 'update-attachment-draft',
     operationId: operation.id,
-    draft: expect.objectContaining({ markdown: '**Methods**' })
+    draft: expect.objectContaining({ introductionFormat: 'md', introduction: '**Methods**' })
   })
 })
 
@@ -517,13 +539,222 @@ it('keeps export unavailable until the latest attachment note has been saved', a
   ])
   expect(packageOperation).toHaveBeenLastCalledWith(
     expect.objectContaining({
-      draft: expect.objectContaining({ markdown: 'Final text to export' })
+      draft: expect.objectContaining({
+        introductionFormat: 'md',
+        introduction: 'Final text to export'
+      })
     })
   )
   await act(async () => saving.resolve(operation))
   expect(submit.disabled).toBe(false)
   await act(async () => submit.click())
   expect(packageOperation).toHaveBeenLastCalledWith(expect.objectContaining({ action: 'select' }))
+})
+
+async function setupIntroductionExport(resume?: string): Promise<{
+  operation: PackageOperationSnapshot
+  state: { saved: PackageOperationSnapshot['packageAttachmentDraft'] }
+  packageOperation: import('vitest').Mock<
+    (request: PackageOperationRequest) => Promise<PackageOperationSnapshot>
+  >
+  selectFormat: (name: 'html' | 'md') => Promise<void>
+  editor: (name: string) => HTMLTextAreaElement
+}> {
+  const operation: PackageOperationSnapshot = {
+    ...snapshot,
+    summary: {
+      metadataBytes: 0,
+      retainedFiles: [],
+      pdfNotesAvailable: true,
+      researchFilms: { count: 2, sizeBytes: 4096 },
+      packageAttachments: { index: null, readOnly: false }
+    }
+  }
+  if (resume) {
+    operation.htmlDraftId = crypto.randomUUID()
+    operation.packageAttachmentDraft = {
+      baseRevision: 0,
+      files: [],
+      categories: [],
+      introductionFormat: 'html'
+    }
+  }
+  const state = { saved: operation.packageAttachmentDraft }
+  const packageOperation = vi.fn(async (request: PackageOperationRequest) => {
+    if (
+      request.action === 'read-attachment-html-draft' &&
+      resume &&
+      request.htmlDraftId === operation.htmlDraftId
+    )
+      return { ...operation, htmlDraftBody: { size: resume.length, content: btoa(resume) } }
+    if (request.action === 'update-attachment-draft') state.saved = request.draft
+    return operation
+  })
+  vi.stubGlobal('api', {
+    sessions: { packageOperation, onPackageOperation: () => () => undefined }
+  })
+  usePackageOperationStore.getState().receive(operation)
+  await act(async () => root.render(<SessionPackageOperation />))
+  await act(async () => button('Attachments').click())
+  Element.prototype.scrollIntoView ??= () => undefined
+  const selectFormat = async (name: 'md' | 'html'): Promise<void> => {
+    const trigger = getByRole(document.body, 'combobox', { name: 'Introduction format' })
+    await act(async () => fireEvent.keyDown(trigger, { key: 'ArrowDown' }))
+    const option = getByRole(document.body, 'option', { name })
+    await act(async () => fireEvent.keyDown(option, { key: 'Enter' }))
+  }
+  const editor = (name: string): HTMLTextAreaElement =>
+    getByRole(document.body, 'textbox', { name }) as HTMLTextAreaElement
+  return { operation, state, packageOperation, selectFormat, editor }
+}
+
+it('restores format drafts and export options when the same export returns to selection', async () => {
+  const { operation, state, packageOperation, selectFormat, editor } =
+    await setupIntroductionExport()
+  const pdfNotes = /Include shared PDF notes and annotations/
+  const researchFilms = /Include research films/
+  const html = '<p>' + 'x'.repeat(PACKAGE_NOTE_INLINE_BYTES) + '</p>'
+  await act(async () =>
+    fireEvent.change(editor('introduction.md'), { target: { value: '# Markdown draft' } })
+  )
+  await selectFormat('html')
+  await act(async () => fireEvent.change(editor('introduction.html'), { target: { value: html } }))
+  await act(async () => getByRole(document.body, 'checkbox', { name: pdfNotes }).click())
+  await act(async () => getByRole(document.body, 'checkbox', { name: researchFilms }).click())
+  await act(async () => button('Choose save location…').click())
+  const { saved } = state
+  expect(saved?.introduction).toBe(html)
+  await act(async () =>
+    usePackageOperationStore.getState().receive({
+      ...operation,
+      state: 'running',
+      progress: { phase: 'saving' }
+    })
+  )
+  expect(queryByRole(document.body, 'textbox', { name: 'introduction.html' })).toBeNull()
+  expect(queryByRole(document.body, 'checkbox', { name: pdfNotes })).toBeNull()
+  await act(async () =>
+    usePackageOperationStore.getState().receive({
+      ...operation,
+      packageAttachmentDraft: saved && { ...saved, introduction: undefined },
+      error: 'Export destination unavailable.'
+    })
+  )
+  await act(async () => root.render(<SessionPackageOperation key="remounted-after-save" />))
+  await act(async () => button('Attachments').click())
+  expect(editor('introduction.html').value).toBe(html)
+  await selectFormat('md')
+  expect(editor('introduction.md').value).toBe('# Markdown draft')
+  expect(getByRole(document.body, 'checkbox', { name: pdfNotes, checked: true })).toBeDefined()
+  expect(getByRole(document.body, 'checkbox', { name: researchFilms, checked: true })).toBeDefined()
+
+  await act(async () => root.render(<SessionPackageOperation key="remounted" />))
+  await act(async () => button('Choose save location…').click())
+  expect(packageOperation).toHaveBeenLastCalledWith(
+    expect.objectContaining({
+      action: 'select',
+      operationId: operation.id,
+      includePdfNotes: true,
+      includeResearchFilms: true
+    })
+  )
+
+  const nextOperation = { ...operation, id: 'operation-2' }
+  await act(async () => usePackageOperationStore.getState().receive(nextOperation))
+  expect(getByRole(document.body, 'checkbox', { name: pdfNotes, checked: false })).toBeDefined()
+  expect(
+    getByRole(document.body, 'checkbox', { name: researchFilms, checked: false })
+  ).toBeDefined()
+  await act(async () => button('Choose save location…').click())
+  expect(packageOperation).toHaveBeenLastCalledWith(
+    expect.objectContaining({
+      action: 'select',
+      operationId: nextOperation.id,
+      includePdfNotes: false
+    })
+  )
+  expect(packageOperation.mock.lastCall?.[0]).not.toHaveProperty('includeResearchFilms')
+  await act(async () => button('Attachments').click())
+  await selectFormat('html')
+  expect(editor('introduction.html').value).toBe('')
+})
+
+it('recovers an active HTML draft in a fresh renderer and reuses its version until a failed save', async () => {
+  const introduction = '<h1>New proposal</h1>'
+  const { operation, editor, packageOperation } = await setupIntroductionExport(introduction)
+  expect(editor('introduction.html').value).toBe(introduction)
+  const { queue } = usePackageOperationStore.getState().introductionEditor!
+  const draft = {
+    ...operation.packageAttachmentDraft!,
+    introduction,
+    categories: [{ id: 'cat_a', name: 'A' }]
+  }
+  const save = async (): Promise<boolean> => {
+    queue.enqueue(draft)
+    return queue.flush()
+  }
+  await act(async () => {
+    packageOperation.mockRejectedValueOnce(new Error('No receipt'))
+    expect(await save()).toBe(false)
+    expect(packageOperation.mock.lastCall?.[0]).toMatchObject({
+      reuseHtmlDraftId: operation.htmlDraftId,
+      draft: { introduction: undefined }
+    })
+    expect(await save()).toBe(true)
+    expect(packageOperation.mock.lastCall?.[0]).toMatchObject({ draft: { introduction } })
+    for (let i = 0; i < 99; i++) expect(await save()).toBe(true)
+  })
+  expect(
+    packageOperation.mock.calls.filter(
+      ([r]) => r.action === 'update-attachment-draft' && r.draft.introduction !== undefined
+    )
+  ).toHaveLength(1)
+})
+
+it('blocks an oversized HTML edit and submits the final shortened text', async () => {
+  const { operation, packageOperation, selectFormat, editor } = await setupIntroductionExport()
+  await selectFormat('html')
+  const htmlEditor = (): HTMLTextAreaElement => editor('introduction.html')
+  const oversized = 'é'.repeat(PACKAGE_INTRODUCTION_HTML_MAX_BYTES / 2) + 'x'
+  const calls = packageOperation.mock.calls.length
+  await act(async () => fireEvent.change(htmlEditor(), { target: { value: oversized } }))
+  expect(htmlEditor().value).toBe(oversized)
+  expect(htmlEditor().readOnly).toBe(false)
+  expect(button('Choose save location…').disabled).toBe(true)
+  expect(packageOperation.mock.calls).toHaveLength(calls)
+
+  await act(async () =>
+    usePackageOperationStore.getState().receive({
+      ...operation,
+      packageAttachmentDraft: {
+        baseRevision: 0,
+        files: [],
+        categories: [],
+        introductionFormat: 'html',
+        introduction: ''
+      }
+    })
+  )
+  await act(async () => root.render(<SessionPackageOperation key="resume" />))
+  await act(async () => button('Attachments').click())
+  expect(htmlEditor().value === oversized).toBe(true)
+  expect(button('Choose save location…').disabled).toBe(true)
+  await act(async () => fireEvent.change(htmlEditor(), { target: { value: '<p>Shortened</p>' } }))
+  const submit = button('Choose save location…')
+  await act(async () => fireEvent.focusOut(htmlEditor(), { relatedTarget: submit }))
+  expect(submit.disabled).toBe(false)
+  await act(async () => submit.click())
+  expect(packageOperation.mock.calls.slice(calls).filter(([r]) => r.action !== 'snapshot')).toEqual(
+    [
+      [
+        expect.objectContaining({
+          action: 'update-attachment-draft',
+          draft: expect.objectContaining({ introduction: '<p>Shortened</p>' })
+        })
+      ],
+      [expect.objectContaining({ action: 'select' })]
+    ]
+  )
 })
 
 it('keeps punctuation in clickable note mentions and honors an escaped @', async () => {
@@ -682,7 +913,7 @@ it('inserts selected attachments and resources at the note caret', async () => {
   expect(packageOperation).toHaveBeenCalledWith({
     action: 'update-attachment-draft',
     operationId: operation.id,
-    draft: expect.objectContaining({ markdown: text + ' after.' })
+    draft: expect.objectContaining({ introductionFormat: 'md', introduction: text + ' after.' })
   })
 
   await act(async () =>
@@ -754,7 +985,7 @@ it('follows an existing note link after skipping a duplicate upload of an uncomm
         },
         { pendingId, originalName: 'methods.md', size: 5, categoryId: null }
       ],
-      markdown
+      introduction: markdown
     },
     summary: {
       metadataBytes: 0,
@@ -1767,8 +1998,8 @@ it('does not carry a previous operation action error into a new transfer', async
   await act(async () => button('Choose save location…').click())
   const alert = getByRole(document.body, 'alert')
   expect(alert.textContent).toContain('Selection submission failed')
-  const notice = alert.closest('[data-notice-level="warning"]')
-  expect(notice?.classList).toContain('bg-status-warning-surface')
+  const notice = alert.closest('[data-alert-level="warning"]')
+  expect(notice?.classList).toContain('alert-card')
   currentSnapshot = { ...snapshot, id: 'next-transfer' }
   await act(async () => publish(currentSnapshot))
   expect(document.body.textContent).not.toContain('Selection submission failed')
@@ -2568,55 +2799,207 @@ it('shows the Desktop handoff without an approval control in the local Web UI', 
   expect(document.body.textContent).not.toContain('Export anyway')
 })
 
-it.each(['import', 'fork'] as const)(
-  'opens replay only after navigation to an imported package, not a fork (%s)',
-  async (kind) => {
-    const operation: PackageOperationSnapshot = {
-      id: 'completed-package',
-      kind,
-      state: 'succeeded',
-      progress: { phase: 'importing' },
-      result: { imported: { projectId: 'target', sessionId: 'imported' } }
-    }
+const imported = { projectId: 'target', sessionId: 'imported' }
+const guideKey = previewTab(packageGuideId(imported.projectId, imported.sessionId))
+const introduction = {
+  id: 'att_note',
+  name: 'introduction.md',
+  originalName: 'introduction.md',
+  sha256: 'a'.repeat(64),
+  mimeType: 'text/markdown',
+  categoryId: null,
+  size: 4,
+  addedAt: '2026-01-01T00:00:00Z'
+}
+const study: PackageAttachmentGroup = {
+  title: 'Study',
+  readOnly: true,
+  index: { ...imported, schemaVersion: 1, revision: 1, categories: [], files: [introduction] }
+}
+const receipt: PackageOperationSnapshot = {
+  id: 'completed-package',
+  kind: 'import',
+  state: 'succeeded',
+  progress: { phase: 'importing' },
+  result: { imported }
+}
+
+function prepareImport(): Mock<() => Promise<PackageAttachmentGroup[]>> {
+  vi.clearAllMocks()
+  useNavigationStore.setState({ view: 'workspace', activeProjectId: 'target' })
+  useSessionStore.setState({ selectedSessionId: 'imported' })
+  usePreviewWorkbenchStore.setState({
+    activeProjectId: 'target',
+    items: [],
+    panelState: 'collapsed',
+    activeItemId: undefined
+  })
+  useWorkspaceTabs.setState({ projects: {} })
+  openWorkspaceTab('target', sessionTab('imported'), 'conversation')
+  const list = vi.fn<() => Promise<PackageAttachmentGroup[]>>().mockResolvedValue([study])
+  vi.stubGlobal('api', {
+    sessions: {
+      packageOperation: async () => usePackageOperationStore.getState().operation,
+      onPackageOperation: () => () => undefined
+    },
+    projects: {
+      list: async () => [{ id: 'target', name: 'Imported study', createdAt: 1, updatedAt: 1 }]
+    },
+    packageAttachments: { list }
+  })
+  return list
+}
+
+it('opens a fork without scheduling an imported guide', async () => {
+  prepareImport()
+  const navigate = vi.spyOn(useNavigationStore.getState(), 'openSession').mockReturnValue(true)
+  usePackageOperationStore.setState({ operation: { ...receipt, kind: 'fork' }, open: true })
+  await act(async () => root.render(<SessionPackageOperation />))
+  await act(async () => button('Open forked Session').click())
+  expect(navigate).toHaveBeenCalledExactlyOnceWith('target', 'imported', 'user')
+  expect(usePreviewWorkbenchStore.getState().items).toEqual([])
+})
+
+it.each([
+  'ready',
+  'cached',
+  'in-flight',
+  'empty',
+  'no introduction',
+  'retry',
+  'left',
+  'switched',
+  'closed'
+] as const)(
+  'consumes the real guide initialization once after the import receipt (%s)',
+  async (state) => {
+    const list = prepareImport()
     const navigate = vi.spyOn(useNavigationStore.getState(), 'openSession').mockReturnValue(true)
-    const reveal = vi
-      .spyOn(usePreviewWorkbenchStore.getState(), 'upsertAndActivateItem')
-      .mockImplementation(() => undefined)
-    navigate.mockClear()
-    reveal.mockClear()
-    vi.stubGlobal('api', {
-      sessions: {
-        packageOperation: async () => operation,
-        onPackageOperation: () => () => undefined
-      },
-      projects: {
-        list: async () => [{ id: 'target', name: 'Imported study', createdAt: 1, updatedAt: 1 }]
-      }
-    })
-    usePackageOperationStore.setState({ operation, open: true })
-    await act(async () => root.render(<SessionPackageOperation />))
-    expect(reveal).not.toHaveBeenCalled()
+    const old = Promise.withResolvers<PackageAttachmentGroup[]>()
+    const fresh = Promise.withResolvers<PackageAttachmentGroup[]>()
+    const previous =
+      state === 'cached' || state === 'in-flight' ? (
+        <PreviewToolContent
+          item={{
+            ...imported,
+            sessionId: 'previous',
+            type: 'tool',
+            toolKind: 'package-guide',
+            id: 'previous',
+            title: 'Previous'
+          }}
+        />
+      ) : null
+    if (previous) list.mockReturnValueOnce(old.promise)
+    list.mockReturnValueOnce(fresh.promise)
+    usePackageOperationStore.setState({ operation: receipt, open: true })
     await act(async () =>
-      button(kind === 'import' ? 'Open imported Session' : 'Open forked Session').click()
-    )
-    expect(navigate).toHaveBeenCalledOnce()
-    expect(reveal).not.toHaveBeenCalled()
-    const continuation = navigate.mock.calls[0][3]
-    if (kind === 'import') {
-      expect(continuation).toEqual(expect.any(Function))
-      act(() => continuation!())
-      expect(reveal).toHaveBeenCalledExactlyOnceWith(
-        expect.objectContaining({
-          toolKind: 'replay',
-          projectId: 'target',
-          sessionId: 'imported',
-          replaySourceProjectId: 'target',
-          replaySourceSessionId: 'imported'
-        })
+      root.render(
+        <>
+          <SessionPackageOperation />
+          {previous}
+        </>
       )
-    } else {
-      expect(continuation).toBeUndefined()
-    }
+    )
+    if (state === 'cached') await act(async () => old.resolve([]))
+    await act(async () => button('Open imported Session').click())
+    expect(usePreviewWorkbenchStore.getState().items).toEqual([])
+    act(() => navigate.mock.calls[0][3]!())
+    const item = usePreviewWorkbenchStore.getState().items[0]
+    if (item.type !== 'tool' || item.toolKind !== 'package-guide')
+      throw new Error('Missing imported guide')
+    await act(async () =>
+      root.render(
+        <>
+          <SessionPackageOperation />
+          {previous}
+          <StrictMode>
+            <PreviewToolContent item={item} />
+          </StrictMode>
+        </>
+      )
+    )
+    if (state === 'in-flight') await act(async () => old.resolve([]))
+    const tabs = (): WorkspaceTabs => useWorkspaceTabs.getState().projects.target
+    expect(tabs().conversation.active).toBe(sessionTab('imported'))
+    act(() => {
+      if (state === 'left')
+        useNavigationStore.setState((s) => ({
+          explicitNavigationRevision: s.explicitNavigationRevision + 1
+        }))
+      if (state === 'closed')
+        useWorkspaceTabs
+          .getState()
+          .update('target', (layout) => removeWorkspaceTab(layout, guideKey))
+      if (state === 'switched') openWorkspaceTab('target', previewTab('another'), 'conversation')
+    })
+    if (state === 'retry') {
+      await act(async () => fresh.reject(new Error('offline')))
+      await act(async () => button('Retry').click())
+    } else
+      await act(async () =>
+        fresh.resolve(
+          state === 'empty'
+            ? []
+            : state === 'no introduction'
+              ? [{ ...study, index: { ...study.index, files: [] } }]
+              : [study]
+        )
+      )
+    const expected = ['ready', 'cached', 'in-flight', 'retry'].includes(state)
+    expect(tabs().conversation.active).toBe(
+      expected
+        ? previewTab(packagePreviewId(study.index, introduction))
+        : state === 'switched'
+          ? previewTab('another')
+          : sessionTab('imported')
+    )
+    expect(list).toHaveBeenCalledTimes(previous || state === 'retry' ? 2 : 1)
+    const items = usePreviewWorkbenchStore.getState().items
+    act(() => item.onPackageGuideReady?.(study))
+    expect(usePreviewWorkbenchStore.getState().items).toBe(items)
+  }
+)
+
+it.each(['visible', 'collapsed', 'covered', 'moved'] as const)(
+  'reveals the guide in place from a background import receipt (%s)',
+  async (state) => {
+    prepareImport()
+    const navigate = vi
+      .spyOn(useNavigationStore.getState(), 'openSession')
+      .mockImplementation((_p, _s, _reason, after) => {
+        after?.()
+        return true
+      })
+    usePackageOperationStore.setState({
+      operation: { ...receipt, state: 'running', result: undefined },
+      open: false
+    })
+    await act(async () =>
+      root.render(
+        <>
+          <PackageOperationIndicator />
+          <SessionPackageOperation />
+        </>
+      )
+    )
+    await act(async () => usePackageOperationStore.getState().receive(receipt))
+    const pane = state === 'moved' ? 'conversation' : 'preview'
+    const tabs = (): WorkspaceTabs => useWorkspaceTabs.getState().projects.target
+    expect(tabs().preview.active).toBe(guideKey)
+    if (state === 'moved') openWorkspaceTab('target', guideKey, pane)
+    if (state === 'collapsed') usePreviewWorkbenchStore.setState({ panelState: 'collapsed' })
+    if (state === 'covered' || state === 'moved')
+      openWorkspaceTab('target', previewTab('replay'), pane)
+    const before = tabs()
+    await act(async () => button('View progress').click())
+    await act(async () => button('Open imported Session').click())
+    expect(usePackageOperationStore.getState().open).toBe(false)
+    expect(navigate).toHaveBeenCalledTimes(1)
+    expect(tabs()[pane].active).toBe(guideKey)
+    expect(tabs()[pane].tabs).toEqual(before[pane].tabs)
+    if (pane === 'preview') expect(usePreviewWorkbenchStore.getState().panelState).toBe('open')
+    if (state === 'visible') expect(tabs()).toBe(before)
   }
 )
 

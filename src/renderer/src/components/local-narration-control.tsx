@@ -2,33 +2,33 @@ import { localModelErrorDescription } from '@/lib/local-model-error'
 import { isDesktopRenderer } from '@/lib/interface-scale'
 import { useEffect, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
+import {
+  narrationStatus,
+  useVoiceModelSnapshot,
+  type VoiceCapability
+} from '@/hooks/useVoiceModelSnapshot'
 import { AudioLines, Download, Trash2 } from 'lucide-react'
-import type { DictationLanguage, LocalModelSnapshot } from '../../../shared/local-models'
+import type { DictationLanguage } from '../../../shared/local-models'
 import { localModelDownloadProgress } from '../../../shared/local-models'
 import {
   DictationLanguageSelect,
   InstalledDictationLanguageSelect
 } from './dictation-language-select'
-import {
-  beginDictationInstall,
-  forgetDictationInstall,
-  observeDictationInstall,
-  pendingDictationInstallId,
-  readDictationLanguage,
-  rememberDictationLanguage
-} from '../lib/dictation-language'
+import { readDictationLanguage } from '../lib/dictation-language'
 import { Button } from './ui/button'
-import { ErrorNotice } from './error-notice'
+import { Alert } from '@/components/ui/alert'
 import { DownloadProgressLine } from './DownloadProgressLine'
 
 const size = (bytes: number): string => `${(bytes / 1024 / 1024).toFixed(1)} MiB`
 
 export function LocalNarrationControl({
   capability = 'research-narration',
-  baseReady = false
+  baseReady = false,
+  focusOnOpen = false
 }: {
-  capability?: 'research-narration' | 'speech-recognition' | 'speech-recognition-whisper'
+  capability?: VoiceCapability
   baseReady?: boolean
+  focusOnOpen?: boolean
 } = {}): React.JSX.Element | null {
   const { t } = useTranslation()
   const extension = capability === 'speech-recognition-whisper'
@@ -37,39 +37,17 @@ export function LocalNarrationControl({
     if (!extension) return 'fr'
     return readDictationLanguage() === 'es' ? 'es' : 'fr'
   })
-  const [snapshot, setSnapshot] = useState<LocalModelSnapshot>()
-  const [failed, setFailed] = useState(false)
-  const [pending, setPending] = useState(false)
-  const mutationRevision = useRef(0)
-  const mutationPending = useRef(false)
+  const { snapshot, failed, pending, run } = useVoiceModelSnapshot(capability)
+  const card = useRef<HTMLDivElement>(null)
+  const loaded = !!snapshot || failed
   useEffect(() => {
-    let live = true
-    let timer: ReturnType<typeof setTimeout>
-    const poll = async (): Promise<void> => {
-      let installing = false
-      const revision = mutationRevision.current
-      try {
-        const observedId = extension ? pendingDictationInstallId() : undefined
-        const next = await window.api.localModels.getSnapshot(capability)
-        installing = next.availability === 'installing'
-        if (live && !mutationPending.current && revision === mutationRevision.current) {
-          if (extension) observeDictationInstall(next, observedId)
-          setSnapshot(next)
-          setFailed(false)
-        }
-        if (!next.recommendedRevision && !next.hasFiles && !next.error) return
-      } catch {
-        if (live && !mutationPending.current && revision === mutationRevision.current)
-          setFailed(true)
-      }
-      if (live) timer = setTimeout(() => void poll(), installing ? 750 : 2500)
-    }
-    void poll()
-    return () => {
-      live = false
-      clearTimeout(timer)
-    }
-  }, [capability, extension])
+    if (!focusOnOpen || !loaded) return
+    const frame = requestAnimationFrame(() => {
+      card.current?.focus({ preventScroll: true })
+      card.current?.scrollIntoView({ block: 'center' })
+    })
+    return () => cancelAnimationFrame(frame)
+  }, [focusOnOpen, loaded])
   const chooseInstallLanguage =
     extension &&
     !snapshot?.installedRevision &&
@@ -77,36 +55,11 @@ export function LocalNarrationControl({
       (snapshot?.installAttemptId &&
         snapshot.availability === 'error' &&
         snapshot.error !== 'incompatible'))
-  const run = async (action: 'install' | 'cancel' | 'remove'): Promise<void> => {
-    if (mutationPending.current) return
-    mutationPending.current = true
-    mutationRevision.current += 1
-    setPending(true)
-    let attemptId: string | undefined
-    try {
-      if (action === 'install' && chooseInstallLanguage) attemptId = beginDictationInstall(selected)
-      const observedId = extension ? pendingDictationInstallId() : undefined
-      const next = attemptId
-        ? await window.api.localModels.install(capability, attemptId)
-        : await window.api.localModels[action](capability)
-      if (extension) observeDictationInstall(next, observedId)
-      if (extension && action === 'remove' && !next.hasFiles) rememberDictationLanguage('auto')
-      setSnapshot(next)
-      setFailed(false)
-    } catch {
-      if (attemptId) forgetDictationInstall(attemptId)
-      setFailed(true)
-    } finally {
-      mutationRevision.current += 1
-      mutationPending.current = false
-      setPending(false)
-    }
-  }
   const installed = snapshot?.availability === 'ready'
   const installing = snapshot?.availability === 'installing'
   const uninstallOnly = installed && !snapshot.error && !snapshot.updateAvailable
   if (capability !== 'research-narration' && !snapshot) return null
-  if (snapshot && !snapshot.recommendedRevision) {
+  if (snapshot && !snapshot.recommendedRevision && capability !== 'research-narration') {
     return (
       <>
         {snapshot.hasFiles && (
@@ -123,9 +76,9 @@ export function LocalNarrationControl({
           </div>
         )}
         {(failed || snapshot.error) && (
-          <ErrorNotice
-            inline
-            tone="amber"
+          <Alert
+            level="warning"
+            variant="inline"
             description={localModelErrorDescription(t, failed ? undefined : snapshot.error)}
           />
         )}
@@ -138,6 +91,8 @@ export function LocalNarrationControl({
   if (extension && !baseReady && !snapshot?.hasFiles && !installing) return null
   return (
     <div
+      ref={card}
+      tabIndex={focusOnOpen ? -1 : undefined}
       data-slot={extension ? undefined : 'local-model-card'}
       className={
         extension
@@ -155,7 +110,7 @@ export function LocalNarrationControl({
                 ? installed || installing
                   ? t('French and Spanish')
                   : t('Dictation language')
-                : t('Research narration')}
+                : t('Local speech model (Kokoro)')}
           </span>
           {chooseInstallLanguage && (
             <DictationLanguageSelect value={selected} onChange={setSelected} disabled={pending} />
@@ -165,12 +120,18 @@ export function LocalNarrationControl({
               role="status"
               className="rounded bg-muted px-2 py-0.5 text-xs text-muted-foreground"
             >
-              {installing ? t('Downloading…') : installed ? t('Installed') : t('Not installed')}
+              {capability === 'research-narration'
+                ? narrationStatus(t, snapshot, failed).label
+                : installing
+                  ? t('Downloading…')
+                  : installed
+                    ? t('Installed')
+                    : t('Not installed')}
             </span>
           )}
         </div>
         <div className="ml-auto flex shrink-0 items-center gap-2 text-xs text-muted-foreground">
-          {snapshot &&
+          {snapshot?.recommendedRevision &&
             (capability === 'research-narration' ||
               (installing
                 ? snapshot.downloadBytes > 0
@@ -192,7 +153,18 @@ export function LocalNarrationControl({
                 {installed ? t('Uninstall') : t('Remove')}
               </Button>
             )}
-          {installing ? (
+          {snapshot && !snapshot.recommendedRevision ? (
+            snapshot.hasFiles && (
+              <Button
+                size="sm"
+                variant="outline"
+                disabled={pending || snapshot.inUse || snapshot.error === 'incompatible'}
+                onClick={() => void run('remove')}
+              >
+                {t('Remove')}
+              </Button>
+            )
+          ) : installing ? (
             <Button
               size="sm"
               variant="outline"
@@ -222,7 +194,7 @@ export function LocalNarrationControl({
                 snapshot.error === 'incompatible' ||
                 snapshot.inUse
               }
-              onClick={() => void run('install')}
+              onClick={() => void run('install', chooseInstallLanguage ? selected : undefined)}
             >
               <Download className="size-4" aria-hidden="true" />
               {snapshot?.error
@@ -262,13 +234,15 @@ export function LocalNarrationControl({
       )}
       {capability === 'research-narration' && (
         <p className="border-t border-border pt-4 text-sm text-muted-foreground">
-          {t('English narration. Downloads the speech engine and model only when installed.')}
+          {t(
+            'Only needed for local English narration. Installing it does not change the selected voice.'
+          )}
         </p>
       )}
       {failed || snapshot?.error ? (
-        <ErrorNotice
-          inline
-          tone="amber"
+        <Alert
+          level="warning"
+          variant="inline"
           description={localModelErrorDescription(t, failed ? undefined : snapshot?.error)}
         />
       ) : null}

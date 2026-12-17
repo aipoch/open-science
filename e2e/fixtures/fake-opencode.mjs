@@ -461,6 +461,13 @@ const withMcpClient = async (sessionId, serverName, operation) => {
   }
 }
 
+// CodeBuddy waits for discovery on each published Notebook route before dispatching a prompt.
+const discoverCodeBuddyNotebook = async (sessionId, servers) => {
+  if (!process.argv.includes('--acp')) return
+  if (servers.some((server) => server.name === 'open-science-notebook' && server.type === 'http'))
+    await withMcpClient(sessionId, 'open-science-notebook', (client) => client.listTools())
+}
+
 // Deterministic provider; discovery, binding admission and Python/R execution remain production code.
 const verifyRuntimeApproval = async (context, prompt) =>
   withMcpClient(context.params.sessionId, 'open-science-notebook', async (client) => {
@@ -1763,6 +1770,7 @@ if (process.argv.includes('--version')) {
         createGateClosedFile,
         mcpServers
       })
+      await discoverCodeBuddyNotebook(sessionId, mcpServers)
       const reviewerSession = mcpServers.some(
         (server) => server.name.replaceAll('_', '-') === 'open-science-reviewer'
       )
@@ -1788,6 +1796,7 @@ if (process.argv.includes('--version')) {
         cwd: context.params.cwd,
         mcpServers
       })
+      await discoverCodeBuddyNotebook(context.params.sessionId, mcpServers)
       return {}
     })
     .onRequest(acp.methods.agent.session.prompt, async (context) => {

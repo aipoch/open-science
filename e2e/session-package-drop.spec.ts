@@ -151,6 +151,10 @@ test('drops native packages into Workspace and Home and restores a child discuss
   await expect(selectedImport).toBeVisible()
   const parentId = await selectedImport.getAttribute('data-session-id')
   await page
+    .getByRole('region', { name: 'Session package guide', exact: true })
+    .getByRole('button', { name: 'View replay', exact: true })
+    .click()
+  await page
     .getByTestId('replay-panel')
     .getByRole('button', { name: 'Ask about this step' })
     .click()

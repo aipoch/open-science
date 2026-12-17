@@ -3,7 +3,7 @@ import { useTranslation } from 'react-i18next'
 import { CircleDot, LoaderCircle, Square } from 'lucide-react'
 import { Button } from '@/components/ui/button'
 import { ConfirmActionDialog } from '@/components/ui/confirm-action-dialog'
-import { ErrorNotice } from '@/components/error-notice'
+import { Alert } from '@/components/ui/alert'
 import type { ResourceRecordingState } from '../../../../shared/resource-recording'
 import { SettingsRow } from './SettingsLayout'
 
@@ -109,10 +109,11 @@ export function ResourceRecordingRow(): React.JSX.Element | null {
           {running ? t('Stop recording') : t('Start recording…')}
         </Button>
         {error && (
-          <ErrorNotice
-            inline
+          <Alert
+            level="warning"
+            variant="inline"
             title={t('Could not update resource recording.')}
-            secondaryButton={{ label: t('Retry'), onClick: () => void refresh() }}
+            actions={{ secondary: { label: t('Retry'), onClick: () => void refresh() } }}
           />
         )}
         <ConfirmActionDialog

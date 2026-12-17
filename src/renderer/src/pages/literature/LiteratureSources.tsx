@@ -7,7 +7,7 @@ import { useEffect, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 
 import { ExternalTextLink } from '@/components/ExternalTextLink'
-import { ErrorNotice } from '@/components/error-notice'
+import { Alert } from '@/components/ui/alert'
 import type { LiteratureSourceRecordView } from '@aipoch/literature-library/contracts'
 import { useLiteratureChanges } from './useLiteratureChanges'
 
@@ -201,16 +201,18 @@ const LiteratureSources = ({ itemId }: { itemId: string }): React.JSX.Element =>
         <div className="mt-3">
           {failed ? (
             <div className="mt-3">
-              <ErrorNotice
+              <Alert
+                level="warning"
                 role="alert"
-                tone="amber"
                 title={t('Could not load metadata sources')}
-                primaryButton={{
-                  label: t('Retry'),
-                  onClick: () => {
-                    setSources(undefined)
-                    setFailed(false)
-                    setAttempt((value) => value + 1)
+                actions={{
+                  primary: {
+                    label: t('Retry'),
+                    onClick: () => {
+                      setSources(undefined)
+                      setFailed(false)
+                      setAttempt((value) => value + 1)
+                    }
                   }
                 }}
               />

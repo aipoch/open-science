@@ -2,6 +2,18 @@ import { sessionPackageCommandContracts, sessionPackageManifestSchema } from './
 import { expect, it } from 'vitest'
 import { packageOperationRequestSchema, sessionPackageImportRequestSchema } from './session-package'
 
+it('admits description page requests only for Markdown', () => {
+  const request = { action: 'read-attachment-note-page', operationId: 'op', offset: 64 * 1024 }
+  expect(packageOperationRequestSchema.safeParse(request).success).toBe(true)
+  expect(
+    packageOperationRequestSchema.safeParse({ ...request, introductionFormat: 'md' }).success
+  ).toBe(true)
+  expect(
+    packageOperationRequestSchema.safeParse({ ...request, introductionFormat: 'html', offset: 0 })
+      .success
+  ).toBe(false)
+})
+
 it('accepts one bounded destination and keeps project-name drafts ephemeral', () => {
   expect(sessionPackageImportRequestSchema.parse({ projectName: '  Research  ' })).toEqual({
     projectName: 'Research'

@@ -4,19 +4,13 @@ import { useTranslation } from 'react-i18next'
 import remarkParse from 'remark-parse'
 import { unified } from 'unified'
 
-import { PackageNoteMarkdown } from '@/components/PackageNoteMarkdown'
+import { Alert } from '@/components/ui/alert'
+import { PackageNoteMarkdown } from '../PackageNoteMarkdown'
 import { AgentMarkdown } from '@/components/streamdown/AgentMarkdown'
 import {
-  PACKAGE_NOTE_FILENAME,
-  packageAttachmentPreviewPath,
-  resolvePackageNoteLink
-} from '../../../../../../shared/package-attachment'
-
-import {
-  openPackageAttachment,
-  openPackageResourceReference
-} from '@/lib/package-attachments/package-attachment-actions'
-import { usePackageAttachments } from '@/lib/package-attachments/use-package-attachments'
+  usePackageIntroduction,
+  type PackageIntroductionReader
+} from '@/lib/package-attachments/use-package-introduction'
 import { PreviewErrorCard, PreviewLoadingContent } from '../PreviewFallback'
 import type { PreviewFileRendererProps } from '../preview-types'
 import {
@@ -102,36 +96,21 @@ function getPackageNoteCodeAfter(
 }
 
 export const MarkdownPreviewRenderer = (props: PreviewFileRendererProps): React.JSX.Element => {
+  const { t } = useTranslation()
+  const introduction = usePackageIntroduction(props.item, props.caseIntroduction)
+  if (introduction === 'loading') return <PreviewLoadingContent />
+  if (introduction === 'unavailable')
+    return <Alert variant="inline" level="warning" description={t('Preview unavailable.')} />
+  return <MarkdownFile {...props} introduction={introduction} />
+}
+
+const MarkdownFile = ({
+  introduction,
+  ...props
+}: PreviewFileRendererProps & { introduction?: PackageIntroductionReader }): React.JSX.Element => {
   const { item } = props
   const { t } = useTranslation()
-  // Older tabs persisted only the display name. Check their pinned file against the package index.
-  const noteCandidate =
-    item.source === 'packageAttachment' &&
-    (item.isPackageNote ?? item.name === PACKAGE_NOTE_FILENAME)
-  const { groups } = usePackageAttachments(noteCandidate ? item.projectId : undefined)
-  const noteGroup = groups.find(
-    ({ index }) =>
-      index.projectId === item.projectId &&
-      index.sessionId === item.sessionId &&
-      index.files.some(
-        (file) =>
-          file.name === PACKAGE_NOTE_FILENAME &&
-          packageAttachmentPreviewPath(file.id, file.sha256) === item.path
-      )
-  )
-  const isPackageNote =
-    item.source === 'caseAttachment'
-      ? Boolean(item.isPackageNote)
-      : noteCandidate && (item.isPackageNote ?? Boolean(noteGroup))
-  const openNoteLink =
-    props.onOpenPackageNoteLink ??
-    ((destination: string): boolean => {
-      const target = noteGroup && resolvePackageNoteLink(noteGroup.index, destination)
-      if (!noteGroup || !target) return false
-      if ('file' in target) openPackageAttachment(noteGroup, target.file)
-      else openPackageResourceReference(noteGroup, target.resource)
-      return true
-    })
+  const isPackageNote = Boolean(introduction)
   const state = usePreviewFileContent({ ...item, isPackageNote, getPackageNoteCodeAfter })
 
   if (state.status === 'loading') return <PreviewLoadingContent />
@@ -161,7 +140,7 @@ export const MarkdownPreviewRenderer = (props: PreviewFileRendererProps): React.
           }
           pagination={pagination}
           renderPage={
-            isPackageNote
+            introduction
               ? (content, preceding, endsMidLine) => {
                   const { literal, markdown } = splitPackageNotePage(content, {
                     code: preceding ? getPackageNoteCodeAfter(preceding, boundary) : boundary.code,
@@ -175,9 +154,7 @@ export const MarkdownPreviewRenderer = (props: PreviewFileRendererProps): React.
                           {literal}
                         </pre>
                       )}
-                      {markdown && (
-                        <PackageNoteMarkdown onOpenLink={openNoteLink} content={markdown} />
-                      )}
+                      {markdown && <PackageNoteMarkdown {...introduction} content={markdown} />}
                     </>
                   )
                 }
@@ -207,8 +184,8 @@ export const MarkdownPreviewRenderer = (props: PreviewFileRendererProps): React.
             : 'relative size-full overflow-auto bg-bg-10 p-4'
         }
       >
-        {isPackageNote ? (
-          <PackageNoteMarkdown onOpenLink={openNoteLink} content={state.preview.content} />
+        {introduction ? (
+          <PackageNoteMarkdown {...introduction} content={state.preview.content} />
         ) : (
           <>
             {metadata && (

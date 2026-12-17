@@ -281,8 +281,6 @@ export async function composeNotebookBridge({
       // Keep its privileged Host SDK channel on an explicitly shared local socket instead.
       transport: 'pipe',
       onSessionReleased: (sessionId) => completionGateCoordinator.releaseSession(sessionId),
-      isHostSkillsAvailable: (sessionId) =>
-        runtimeRef.current?.getSessionFramework(sessionId) !== 'codebuddy',
       resolveSpecialistSkillIds: async (specialistId) => {
         const profile = await specialistService.resolveRunnableById(specialistId)
         if (!profile.enabled) return []

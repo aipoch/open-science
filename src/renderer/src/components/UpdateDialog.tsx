@@ -1,7 +1,7 @@
 import { useManualUpdate, type ManualUpdateController } from './use-manual-update'
 import { RuntimeUpdateDialog } from './RuntimeUpdateDialog'
 import { ManualUpdateFailure, ManualUpdateGuide, ManualUpdateLinks } from './ManualUpdate'
-import { ErrorNotice } from '@/components/error-notice'
+import { Alert } from '@/components/ui/alert'
 import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { Download, ExternalLink, RefreshCw, X } from 'lucide-react'
 import * as Dialog from '@/components/ui/dialog'
@@ -201,18 +201,20 @@ const LegacyUpdateDialog = ({
                 <div className={dialogBodyClassName}>
                   {dialogStatus.error ? (
                     <div ref={failureNotice}>
-                      <ErrorNotice
+                      <Alert
+                        level="warning"
                         role="alert"
                         className="mt-3"
-                        primaryButton={
-                          legacyRecovery && isReady
-                            ? {
-                                label: t('Back up records and retry'),
-                                testId: 'legacy-update-recovery',
-                                onClick: recoverUpdate
-                              }
-                            : undefined
-                        }
+                        actions={{
+                          primary:
+                            legacyRecovery && isReady
+                              ? {
+                                  label: t('Back up records and retry'),
+                                  testId: 'legacy-update-recovery',
+                                  onClick: recoverUpdate
+                                }
+                              : undefined
+                        }}
                         description={
                           isInstallationRequired
                             ? t(
@@ -280,7 +282,7 @@ const LegacyUpdateDialog = ({
                             {t('Continue with force update')}
                           </button>
                         ) : null}
-                      </ErrorNotice>
+                      </Alert>
                     </div>
                   ) : null}
                   <UpdateReleaseNotes status={dialogStatus} />

@@ -1240,6 +1240,12 @@ export function allocateWebEvidenceIdentities(
     identities[snapshot.invocationId] ??= createId()
   }
 }
+export class WebEvidenceIdentityError extends Error {
+  constructor(readonly identityKind: 'activity' | 'invocation' | 'source' | 'snapshot') {
+    super('Missing Web package identity mapping')
+  }
+}
+
 export function remapWebEvidence(
   sourceSession: PersistedChatSession,
   mappedSession: PersistedChatSession,
@@ -1250,24 +1256,28 @@ export function remapWebEvidence(
     activity.packageWebEvidence ? projectWebDetails(activity) : activity
   if (!evidence) return { session: projectSessionActivities(mappedSession, stripInline) }
   const verified = validatePackageWebEvidence(evidence)
-  const mapped = (id: string): string => {
-    if (!identities[id]) throw new Error('Missing Web package identity mapping')
+  const mapped = (id: string, kind: WebEvidenceIdentityError['identityKind']): string => {
+    if (!identities[id]) throw new WebEvidenceIdentityError(kind)
     return identities[id]
   }
   const packets = new Map<string, PackageWebActivityEvidence>()
   const activities = verified.activities.map((activity) => {
     const next = clone(activity)
-    next.activityId = mapped(activity.activityId)
-    next.invocationId = mapped(activity.invocationId)
-    next.sources = next.sources.map((source) => ({ ...source, sourceId: mapped(source.sourceId) }))
-    if (next.document?.snapshotId) next.document.snapshotId = mapped(next.document.snapshotId)
+    next.activityId = mapped(activity.activityId, 'activity')
+    next.invocationId = mapped(activity.invocationId, 'invocation')
+    next.sources = next.sources.map((source) => ({
+      ...source,
+      sourceId: mapped(source.sourceId, 'source')
+    }))
+    if (next.document?.snapshotId)
+      next.document.snapshotId = mapped(next.document.snapshotId, 'snapshot')
     packets.set(activity.invocationId, next)
     return next
   })
   const snapshots = verified.snapshots.map((snapshot) => ({
     ...clone(snapshot),
-    snapshotId: mapped(snapshot.snapshotId),
-    invocationId: mapped(snapshot.invocationId)
+    snapshotId: mapped(snapshot.snapshotId, 'snapshot'),
+    invocationId: mapped(snapshot.invocationId, 'invocation')
   }))
   const sourceActivities = [
     ...(sourceSession.conversationGraph?.activities ?? []),

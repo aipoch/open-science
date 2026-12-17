@@ -75,6 +75,7 @@ import type { ProjectHandlers } from './projects/ipc'
 import type { SessionPersistenceHandlers } from './session-persistence/ipc'
 import type { ManagedPreviewOwnerRegistry } from './managed-preview-ipc'
 import {
+  canSatisfyHumanApproval,
   canMutateSessionDelegationPolicy,
   canRelayTaskInteraction,
   hasCallerAuthority
@@ -1133,6 +1134,9 @@ const assertCaseAttachmentCaller = (
     throw new Error('Case attachment preview is unavailable.')
 }
 
+const hostNarration = ({ callerContext }: ApplicationInvocation<readonly unknown[]>): boolean =>
+  callerContext.location === 'local' && canSatisfyHumanApproval(callerContext)
+
 const assertFilmCaller = (invocation: ApplicationInvocation<readonly unknown[]>): void => {
   const { surface, isAuthorizationCurrent } = invocation.callerContext
   if ((surface !== 'electron' && surface !== 'web') || !isAuthorizationCurrent())
@@ -1180,6 +1184,8 @@ async function filmStatusForCaller(
           id: result.id,
           title: result.title,
           duration: result.duration,
+          ...(result.languagePlan && { languagePlan: result.languagePlan }),
+          ...(result.subtitleFallback && { subtitleFallback: true as const }),
           scriptScore: result.scriptScore,
           visualIssueCount: result.visualIssueCount,
           sessionAppMode: result.sessionAppMode
@@ -1361,6 +1367,9 @@ const registerDataContentApplicationCommands = (
         }
       },
       'preview-resources:acquire': (invocation) => {
+        if (invocation.args[0].source === 'html-draft-frame') {
+          assertElectronOrLocalWebCaller(invocation, 'preview-resources:acquire')
+        }
         if (invocation.args[0].source === 'local') {
           assertLocalCaller(invocation, 'preview-resources:acquire')
         }
@@ -1420,7 +1429,8 @@ const registerDataContentApplicationCommands = (
         return filmStatusForCaller(invocation, () =>
           owner.start(
             invocation.args[0],
-            invocation.callerContext.surface === 'web' ? 'web' : 'electron'
+            invocation.callerContext.surface === 'web' ? 'web' : 'electron',
+            hostNarration(invocation)
           )
         )
       },
@@ -1429,7 +1439,9 @@ const registerDataContentApplicationCommands = (
         if (!dependencies.researchVideoPresentation)
           throw new Error('Research explanation service is unavailable.')
         const owner = dependencies.researchVideoPresentation
-        return filmStatusForCaller(invocation, () => owner.status(invocation.args[0]))
+        return filmStatusForCaller(invocation, () =>
+          owner.status(invocation.args[0], hostNarration(invocation))
+        )
       },
       'research-video:remove': (invocation) => {
         assertElectronOrLocalWebCaller(invocation, 'research-video:remove')

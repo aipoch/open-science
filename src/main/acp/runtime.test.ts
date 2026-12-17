@@ -10,6 +10,7 @@ import {
 import { SessionSpecialistReconfiguration } from '../specialist/session-reconfiguration'
 import { createClaudeCodeCompletionGateRuntime } from '../agents/claude-code-handoff'
 import { AcpRuntimeCoordinator } from './runtime-coordinator'
+import { ReviewerModelRuntimeOwner } from '../reviewer/model-runtime-owner'
 import { continueInterruptedTurn } from './interrupted-turn-continuation'
 import { applySessionConversationCommands } from '../../shared/session-conversation-command'
 import { applyRuntimeSessionEvents } from '../../shared/runtime-session-projection'
@@ -58,7 +59,10 @@ import { SessionPlanInteractionOwner } from '../session-plan/session-plan-intera
 import { composeAcpRuntimeBaseOwners } from './runtime-base-composition'
 import type { RuntimeEventInput } from './runtime-snapshot-owner'
 import { AcpPermissionContext } from './permission-context'
-import { PermissionProfileUnavailableError } from './permission-profile-controller'
+import {
+  PermissionProfileUnavailableError,
+  resolvePermissionProfileApplication
+} from './permission-profile-controller'
 import { permissionRequestFingerprint } from './permission-broker'
 import { ACP_STEERING_METHOD } from './native-follow-up'
 import { ContextUsageTracker, type TokenCounter } from './context-usage-tracker'
@@ -199,6 +203,12 @@ vi.mock('../process-tree', async (importOriginal) => ({
     return { reaped: true }
   })
 }))
+
+// Exercise native RPC races independently of the broker-only production adapters.
+const nativeModeFramework = {
+  ...claudeCodeFramework,
+  mapPermissionProfile: resolvePermissionProfileApplication
+}
 
 // Minimal child-process stand-in that exposes the streams the runtime expects.
 class FakeAgentProcess extends EventEmitter {
@@ -799,6 +809,10 @@ const startPendingPrimaryRace = async (
 let temporaryRoot: string | undefined
 const temporaryDisconnections: Array<() => Promise<void>> = []
 
+// Windows can report ENOTEMPTY briefly while Notebook cache files are being released.
+const removeRuntimeTestRoot = (root: string): Promise<void> =>
+  rm(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 })
+
 const createTemporaryRoot = async (): Promise<string> => {
   temporaryRoot = await mkdtemp(join(tmpdir(), 'open-science-runtime-artifacts-'))
   return temporaryRoot
@@ -941,6 +955,7 @@ const startPermissionProbeAgent = (
       kind: 'allow_once' | 'allow_always' | 'reject_once' | 'reject_always'
     }>
     onPermissionResponse?: (response: unknown) => void
+    beforePermissionProbe?: () => Promise<void>
     followingPermission?: {
       toolCall: acp.RequestPermissionRequest['toolCall']
       onResponse: (response: unknown) => Promise<void> | void
@@ -985,6 +1000,7 @@ const startPermissionProbeAgent = (
       return {}
     })
     .onRequest(acp.methods.agent.session.prompt, async (ctx) => {
+      if (options.beforePermissionProbe) await options.beforePermissionProbe()
       if (options.announceToolCall) {
         await ctx.client.notify(acp.methods.client.session.update, {
           sessionId: ctx.params.sessionId,
@@ -1300,7 +1316,7 @@ afterEach(async () => {
   vi.restoreAllMocks()
   await Promise.allSettled(temporaryDisconnections.splice(0).map((disconnect) => disconnect()))
   if (temporaryRoot) {
-    await rm(temporaryRoot, { recursive: true, force: true })
+    await removeRuntimeTestRoot(temporaryRoot)
     temporaryRoot = undefined
   }
 })
@@ -2400,6 +2416,56 @@ describe('ACP runtime migration write-gate', () => {
     }
   })
 
+  it('stops only the fixed CodeBuddy process when cancelled during session startup', async () => {
+    const child = new FakeAgentProcess()
+    const entered = createDeferred()
+    const release = createDeferred()
+    startFakeAgent(child, ['private-reviewer'], {
+      onNewSession: async () => {
+        entered.resolve()
+        await release.promise
+      }
+    })
+    const owner = new ReviewerModelRuntimeOwner({
+      appVersion: 'test',
+      captureModel: async () => ({
+        model: 'fixed',
+        fixedTarget: {
+          frameworkId: 'codebuddy',
+          providerId: 'provider',
+          model: { kind: 'required', id: 'fixed' },
+          reasoningEffort: 'default'
+        }
+      }),
+      resolveTarget: async () => ({
+        framework: { ...codeBuddyFramework, spawn: () => asAgentProcess(child) },
+        executablePath: '/codebuddy',
+        env: {},
+        modelRoute: 'codebuddy-openai'
+      })
+    })
+    const admission = await owner.admit()
+    const controller = new AbortController()
+    const startup = admission.reviewerAcpRuntime!.buildReviewerSession({
+      cwd: '/workspace',
+      signal: controller.signal,
+      mcpServers: [
+        { type: 'http', name: 'open-science-reviewer', url: 'http://127.0.0.1:1/mcp', headers: [] }
+      ]
+    })
+    const stopped = expect(startup).rejects.toThrow()
+    try {
+      await entered.promise
+      controller.abort()
+      await vi.waitFor(() => expect(child.killed).toBe(true))
+    } finally {
+      release.resolve()
+      await stopped
+      await admission.release()
+      await owner.shutdown()
+    }
+  })
+
   it('refuses to start a CodeBuddy subscription reviewer on a different model', async () => {
     const process = new FakeAgentProcess()
     startFakeAgent(process, ['reviewer-session'])
@@ -2988,7 +3054,7 @@ describe('ACP Notebook permission presentation contract', () => {
       false
     ]
   ] as const)(
-    'projects native Full Access %s Notebook calls as executing without a permission request',
+    'authorizes Full Access %s Notebook calls once without prompting the user',
     async (_name, framework, modelRoute, backendId, modes, lateInput) => {
       const process = new FakeAgentProcess()
       const toolCallId = `native-full-${modelRoute}`
@@ -3022,7 +3088,9 @@ describe('ACP Notebook permission presentation contract', () => {
               announcedProviderToolName: 'mcp__open-science-notebook__notebook_execute'
             }),
         modes,
-        skipPermissionRequest: true
+        // Both adapters ask the broker even under Full.
+        sparseCodexMcpApproval: isCodex,
+        providerToolName: isCodex ? undefined : 'mcp__open-science-notebook__notebook_execute'
       })
       const bridgeLease =
         modelRoute === 'codex-bridge' ? createBackendLeaseHarness().lease : undefined
@@ -3084,6 +3152,18 @@ describe('ACP Notebook permission presentation contract', () => {
       {
         announceToolCall: true,
         announcedProviderToolName: 'open_science_notebook_notebook_execute'
+      }
+    ],
+    [
+      'Codex broker Full Access with trusted MCP metadata',
+      codexFramework,
+      createModes(['read-only', 'agent', 'agent-full-access'], 'read-only'),
+      {
+        codexMcpIdentity: {
+          server: 'open-science-notebook',
+          tool: 'notebook_execute',
+          arguments: { language: 'python', code: 'print(1)' }
+        }
       }
     ],
     [
@@ -6715,7 +6795,7 @@ describe('ACP runtime session management', () => {
     }
   })
 
-  it('applies native Full access before the first prompt', async () => {
+  it('applies broker Full access without enabling native bypass before the first prompt', async () => {
     const process = new FakeAgentProcess()
     const fakeAgent = startFakeAgent(process, ['full-session'], {
       modes: createModes(['default', 'bypassPermissions'])
@@ -6731,16 +6811,14 @@ describe('ACP runtime session management', () => {
     expect(runtime.getSnapshot().permissionProfiles[session.sessionId]).toMatchObject({
       selectedProfile: 'full',
       effectiveProfile: 'full',
-      currentModeId: 'bypassPermissions',
+      currentModeId: 'default',
       fullAccessAvailable: true
     })
-    expect(fakeAgent.modeChanges).toEqual([
-      { sessionId: 'full-session', modeId: 'bypassPermissions' }
-    ])
+    expect(fakeAgent.modeChanges).toEqual([])
 
     await runtime.sendPrompt({ sessionId: session.sessionId, text: 'continue' })
 
-    expect(fakeAgent.actions).toEqual(['mode:bypassPermissions', 'prompt:continue'])
+    expect(fakeAgent.actions).toEqual(['prompt:continue'])
   })
 
   const terminalGenerationActions = [
@@ -8023,9 +8101,9 @@ describe('ACP runtime session management', () => {
     })
   })
 
-  it('rejects Full access when native bypass is not advertised', async () => {
+  it('rejects Full access when default mode is not advertised', async () => {
     const process = new FakeAgentProcess()
-    startFakeAgent(process, ['full-session'], { modes: createModes(['default']) })
+    startFakeAgent(process, ['full-session'], { modes: createModes(['auto']) })
     const runtime = new AcpRuntime({
       appVersion: '0.2.0',
       defaultCwd: '/workspace',
@@ -14347,7 +14425,10 @@ describe('ACP runtime session management', () => {
       const dataHome = await mkdtemp(join(tmpdir(), 'acp-user-stop-'))
       const agent = startFakeAgent(process, ['stop-session'], {
         onPrompt: () => release.promise,
-        modes: createModes(['agent', 'read-only', 'agent-full-access']),
+        modes:
+          framework.id === 'claude-code' || framework.id === 'codebuddy'
+            ? createModes(['default'])
+            : createModes(['agent', 'read-only', 'agent-full-access']),
         replyForPrompt: () => 'late assistant reply'
       })
       const events: AcpRuntimeEvent[] = []
@@ -16021,7 +16102,7 @@ describe('ACP runtime session management', () => {
     expect(snapshot.permissionProfiles[session.sessionId]).toMatchObject({
       selectedProfile: 'full',
       effectiveProfile: 'full',
-      currentModeId: 'bypassPermissions'
+      currentModeId: 'default'
     })
   })
 
@@ -16048,6 +16129,7 @@ describe('ACP runtime session management', () => {
       }
     })
     const runtime = new AcpRuntime({
+      framework: nativeModeFramework,
       appVersion: '0.1.0',
       defaultCwd: '/workspace',
       spawnAgent: () => asAgentProcess(process),
@@ -16091,11 +16173,11 @@ describe('ACP runtime session management', () => {
     { framework: codeBuddyFramework, bypass: 'fullAccess', profile: 'ask' as const },
     { framework: codeBuddyFramework, bypass: 'fullAccess', profile: 'auto' as const }
   ])(
-    'A03: preserves $framework.id Full state without publishing an unavailable $profile downgrade',
+    'rejects bypass-only $framework.id sessions before publishing $profile',
     async ({ framework, bypass, profile }) => {
       const process = new FakeAgentProcess()
       const onSetMode = vi.fn()
-      const onStateChanged = vi.fn()
+
       startPermissionProbeAgent(process, {
         newSessionId: 'native-bypass-session',
         toolCallId: 'tool-1',
@@ -16107,30 +16189,60 @@ describe('ACP runtime session management', () => {
         appVersion: '0.1.0',
         defaultCwd: '/workspace',
         spawnAgent: () => asAgentProcess(process),
-        framework,
-        callbacks: { onStateChanged }
+        framework
       })
-      const session = await runtime.createSession({ cwd: '/workspace', permissionProfile: 'full' })
-      const previousProfile = structuredClone(
-        runtime.getSnapshot().permissionProfiles[session.sessionId]
-      )
-      expect(previousProfile).toMatchObject({
-        selectedProfile: 'full',
-        effectiveProfile: 'full',
-        currentModeId: bypass
-      })
-      onSetMode.mockClear()
-      onStateChanged.mockClear()
-
-      await expect
-        .soft(runtime.setPermissionProfile({ sessionId: session.sessionId, profile }))
-        .rejects.toThrow(PermissionProfileUnavailableError)
-
-      expect
-        .soft(runtime.getSnapshot().permissionProfiles[session.sessionId])
-        .toEqual(previousProfile)
-      expect.soft(onStateChanged).not.toHaveBeenCalled()
+      await expect(
+        runtime.createSession({ cwd: '/workspace', permissionProfile: profile })
+      ).rejects.toThrow(PermissionProfileUnavailableError)
+      expect(runtime.getSnapshot().sessionIds).toEqual([])
       expect(onSetMode).not.toHaveBeenCalled()
+    }
+  )
+
+  it.each([true, false])(
+    'withholds Full until the provider confirms the change (success %s)',
+    async (success) => {
+      const process = new FakeAgentProcess()
+      const entered = createDeferred()
+      const release = createDeferred()
+      startPermissionProbeAgent(process, {
+        newSessionId: 'upgrading',
+        toolCallId: 'command',
+        toolTitle: 'Run command',
+        modes: createModes(['default', 'bypassPermissions']),
+        onSetMode: async ({ modeId, notifyCurrentMode }) => {
+          if (modeId !== 'bypassPermissions') return
+          await notifyCurrentMode('bypassPermissions')
+          entered.resolve()
+          await release.promise
+          if (!success) throw new Error('mode rejected')
+        }
+      })
+      const runtime = new AcpRuntime({
+        framework: nativeModeFramework,
+        appVersion: '0.1.0',
+        defaultCwd: '/workspace',
+        spawnAgent: () => asAgentProcess(process)
+      })
+      const { sessionId } = await runtime.createSession({
+        cwd: '/workspace',
+        permissionProfile: 'ask'
+      })
+      const changed = vi.fn()
+      const unsubscribe = runtime.subscribeFullAccess(sessionId, changed)
+      const selecting = runtime.setPermissionProfile({ sessionId, profile: 'full' })
+      await entered.promise
+      try {
+        expect.soft(runtime.hasFullAccess(sessionId)).toBe(false)
+        expect.soft(changed).not.toHaveBeenCalled()
+      } finally {
+        release.resolve()
+      }
+      if (success) await selecting
+      else await expect(selecting).rejects.toMatchObject({ data: { details: 'mode rejected' } })
+      expect(runtime.hasFullAccess(sessionId)).toBe(success)
+      expect(changed.mock.calls).toEqual(success ? [[true]] : [])
+      unsubscribe()
     }
   )
 
@@ -16151,6 +16263,7 @@ describe('ACP runtime session management', () => {
       }
     })
     const runtime = new AcpRuntime({
+      framework: nativeModeFramework,
       appVersion: '0.1.0',
       defaultCwd: '/workspace',
       spawnAgent: () => asAgentProcess(process),
@@ -16277,6 +16390,7 @@ describe('ACP runtime session management', () => {
         }
       })
       const runtime = new AcpRuntime({
+        framework: nativeModeFramework,
         appVersion: '0.1.0',
         defaultCwd: '/workspace',
         spawnAgent: () => asAgentProcess(process),
@@ -16299,7 +16413,7 @@ describe('ACP runtime session management', () => {
         (error: Error) => error
       )
       await fullModeEntered.promise
-      expect(runtime.hasFullAccess(session.sessionId)).toBe(operation === 'profile')
+      expect(runtime.hasFullAccess(session.sessionId)).toBe(false)
       const revoked = vi.fn()
       const unsubscribe = runtime.subscribeFullAccess(session.sessionId, revoked)
       const selectingAsk = runtime.setPermissionProfile({
@@ -16307,7 +16421,7 @@ describe('ACP runtime session management', () => {
         profile: 'ask'
       })
       expect(runtime.hasFullAccess(session.sessionId)).toBe(false)
-      if (operation === 'profile') expect(revoked).toHaveBeenCalledWith(false)
+      expect(revoked).not.toHaveBeenCalled()
       unsubscribe()
       releaseFullMode.resolve()
 
@@ -16326,6 +16440,54 @@ describe('ACP runtime session management', () => {
 
       runtime.respondToPermission({ requestId: permission.requestId, cancelled: true })
       await expect(prompting).resolves.toMatchObject({ stopReason: 'end_turn' })
+    }
+  )
+
+  it.each(['downgrade', 'failed upgrade'])(
+    'ignores a delayed Full notification in the next prompt after a %s',
+    async (scenario) => {
+      const process = new FakeAgentProcess()
+      let notifyFull!: () => Promise<void>
+      const requested = createDeferred<AcpPermissionRequest>()
+      startPermissionProbeAgent(process, {
+        newSessionId: 'late-full',
+        toolCallId: 'command',
+        toolTitle: 'Run command',
+        modes: createModes(['default', 'bypassPermissions']),
+        onSetMode: ({ modeId, notifyCurrentMode }) => {
+          if (modeId !== 'bypassPermissions') return
+          notifyFull = () => notifyCurrentMode(modeId)
+          if (scenario === 'failed upgrade') throw new Error('mode rejected')
+        },
+        beforePermissionProbe: () => notifyFull()
+      })
+      const runtime = new AcpRuntime({
+        framework: nativeModeFramework,
+        appVersion: '0.1.0',
+        defaultCwd: '/workspace',
+        spawnAgent: () => asAgentProcess(process),
+        callbacks: { onPermissionRequest: requested.resolve }
+      })
+      try {
+        const { sessionId } = await runtime.createSession({
+          cwd: '/workspace',
+          permissionProfile: scenario === 'downgrade' ? 'full' : 'ask'
+        })
+        if (scenario === 'downgrade')
+          await runtime.setPermissionProfile({ sessionId, profile: 'ask' })
+        else
+          await expect(
+            runtime.setPermissionProfile({ sessionId, profile: 'full' })
+          ).rejects.toMatchObject({ data: { details: 'mode rejected' } })
+        const prompting = runtime.sendPrompt({ sessionId, text: 'run a command' })
+        const permission = await Promise.race([requested.promise, prompting.then(() => undefined)])
+        expect(runtime.permissionProfileForApproval(sessionId)).toBe('ask')
+        expect(permission).toBeDefined()
+        runtime.respondToPermission({ requestId: permission!.requestId, cancelled: true })
+        await prompting
+      } finally {
+        await runtime.shutdownForQuit()
+      }
     }
   )
 
@@ -16422,6 +16584,7 @@ describe('ACP runtime session management', () => {
       }
     })
     const runtime = new AcpRuntime({
+      framework: nativeModeFramework,
       appVersion: '0.1.0',
       defaultCwd: '/workspace',
       spawnAgent: () => asAgentProcess(process),
@@ -16482,6 +16645,7 @@ describe('ACP runtime session management', () => {
       }
     })
     const runtime = new AcpRuntime({
+      framework: nativeModeFramework,
       appVersion: '0.1.0',
       defaultCwd: '/workspace',
       spawnAgent: () => asAgentProcess(process)
@@ -19568,10 +19732,12 @@ describe('ACP runtime session management', () => {
     const process = new FakeAgentProcess()
     const staleModeStarted = createDeferred()
     const releaseStaleMode = createDeferred()
+    let holdFirstCorrection = true
     const fakeAgent = startFakeAgent(process, ['shared-primary', 'shared-primary'], {
       modes: createModes(['read-only', 'agent', 'agent-full-access'], 'agent'),
       onSetMode: async ({ modeId }) => {
-        if (modeId === 'agent-full-access') {
+        if (modeId === 'read-only' && holdFirstCorrection) {
+          holdFirstCorrection = false
           staleModeStarted.resolve()
           await releaseStaleMode.promise
         }
@@ -20210,10 +20376,12 @@ describe('ACP runtime session management', () => {
         clear: vi.fn(),
         close: vi.fn(async () => undefined)
       } as unknown as AgentMcpHttpHost
+      let holdFirstCorrection = true
       const fakeAgent = startFakeAgent(process, ['stale-provider', 'successor-provider'], {
         modes: createModes(['read-only', 'agent', 'agent-full-access'], 'agent'),
         onSetMode: async ({ modeId }) => {
-          if (modeId === 'agent-full-access') {
+          if (modeId === 'read-only' && holdFirstCorrection) {
+            holdFirstCorrection = false
             staleModeStarted.resolve()
             await releaseStaleMode.promise
           }
@@ -21660,6 +21828,7 @@ describe('ACP runtime session management', () => {
           claudeCode: {
             emitRawSDKMessages: [{ type: 'assistant' }, { type: 'result' }],
             options: {
+              permissionMode: 'default',
               settingSources: ['user'],
               tools: { type: 'preset', preset: 'claude_code' },
               disallowedTools: [
@@ -23712,7 +23881,7 @@ describe('ACP runtime session management', () => {
       toolTitle: 'Run nested input',
       toolKind: 'execute',
       toolRawInput: { command: 'npm test', metadata: { source: 'provider' } },
-      modes: createModes(['read-only', 'agent'], 'agent'),
+      modes: createModes(['default', 'auto']),
       permissionOptions: [
         { optionId: 'allow-once', name: 'Allow once', kind: 'allow_once' },
         { optionId: 'reject', name: 'Reject', kind: 'reject_once' }
@@ -23805,7 +23974,7 @@ describe('ACP runtime session management', () => {
       optionId: 'allow-once',
       name: 'Allow once'
     })
-    expect(retainedSnapshot.permissionProfiles.s1.availableModeIds).toEqual(['read-only', 'agent'])
+    expect(retainedSnapshot.permissionProfiles.s1.availableModeIds).toEqual(['default', 'auto'])
 
     runtime.respondToPermission({
       requestId: retainedSnapshot.pendingPermissions[0].requestId,
@@ -25686,6 +25855,7 @@ describe('ACP runtime session management', () => {
       }
     })
     const runtime = new AcpRuntime({
+      framework: nativeModeFramework,
       appVersion: '0.1.0',
       defaultCwd: '/workspace',
       spawnAgent: () => asAgentProcess(process),
@@ -29509,7 +29679,10 @@ describe('ACP runtime skill force-load + nudge', () => {
               const process = new FakeAgentProcess()
               agents.push(
                 startFakeAgent(process, [sessionId, replacementProviderId], {
-                  modes: createModes(['read-only', 'agent', 'agent-full-access'], 'read-only'),
+                  modes:
+                    framework.id === 'claude-code' || framework.id === 'codebuddy'
+                      ? createModes(['default'])
+                      : createModes(['read-only', 'agent', 'agent-full-access'], 'read-only'),
                   onPrompt: ({ prompt }) => {
                     receivedPrompts.push(prompt)
                   }
@@ -29578,7 +29751,10 @@ describe('ACP runtime skill force-load + nudge', () => {
         let prompts = 0
         agents.push(
           startFakeAgent(process, ['11111111-1111-4111-8111-111111111111'], {
-            modes: createModes(['read-only', 'agent', 'agent-full-access'], 'read-only'),
+            modes:
+              framework.id === 'claude-code' || framework.id === 'codebuddy'
+                ? createModes(['default'])
+                : createModes(['read-only', 'agent', 'agent-full-access'], 'read-only'),
             onPrompt: async () => {
               if (++prompts === 1) {
                 firstPrompt.resolve()
@@ -35339,7 +35515,7 @@ it.each([
       child.stdin.destroy()
       child.stdout.destroy()
       child.stderr.destroy()
-      await rm(root, { recursive: true, force: true })
+      await removeRuntimeTestRoot(root)
     }
   }
 )
@@ -35753,7 +35929,7 @@ it('pins each trusted Notebook user intent before provider dispatch and keeps re
     child.stdin.destroy()
     child.stdout.destroy()
     child.stderr.destroy()
-    await rm(root, { recursive: true, force: true })
+    await removeRuntimeTestRoot(root)
   }
 })
 
@@ -35981,7 +36157,57 @@ it.each([false, true])(
       child.stdin.destroy()
       child.stdout.destroy()
       child.stderr.destroy()
-      await rm(root, { recursive: true, force: true })
+      await removeRuntimeTestRoot(root)
+    }
+  }
+)
+
+it.each(['timeout', 'cancel'])(
+  'blocks a CodeBuddy prompt on Notebook discovery %s and retries on a fresh route',
+  async (reason) => {
+    const child = new FakeAgentProcess()
+    const agent = startFakeAgent(child, ['codebuddy-main'], { supportsResume: true })
+    const intents = new NotebookExecutionIntentOwner()
+    const host = new AgentMcpHttpHost()
+    const wait = vi.spyOn(host, 'waitForNotebookTools')
+    if (reason === 'timeout')
+      wait.mockRejectedValueOnce(new DOMException('Timed out', 'TimeoutError'))
+    const runtime = new AcpRuntime({
+      appVersion: 'test',
+      defaultCwd: '/workspace',
+      framework: codeBuddyFramework,
+      spawnAgent: () => asAgentProcess(child),
+      mcpHttpHost: host,
+      notebook: {
+        projectId: 'project',
+        mcpEntryPath: '/app/main.js',
+        getRpcConnection: async () => ({ endpoint: 'http://127.0.0.1:1', token: 'nb' }),
+        createExecutionIntent: (scope) => intents.create(scope),
+        currentExecutionIntent: (scope) => intents.current(scope)
+      }
+    })
+    try {
+      const { sessionId } = await runtime.createSession({ cwd: '/workspace', projectId: 'project' })
+      const first = runtime.sendPrompt({ sessionId, text: 'first' })
+      if (reason === 'cancel') {
+        // Preparation aborts before the provider has a prompt to finish.
+        const cancelled = expect(first).rejects.toMatchObject({ name: 'AbortError' })
+        await vi.waitFor(() => expect(wait).toHaveBeenCalledOnce())
+        await runtime.cancelPrompt({ sessionId, userInitiated: true })
+        await cancelled
+        expect(wait.mock.calls[0][1].aborted).toBe(true)
+      } else {
+        await expect(first).rejects.toMatchObject({ code: 'notebook-tools-unavailable' })
+      }
+      expect(agent.prompts).toHaveLength(0)
+      wait.mockResolvedValueOnce(undefined)
+      await runtime.sendPrompt({ sessionId, text: 'retry' })
+      expect(agent.prompts).toHaveLength(1)
+      expect(wait).toHaveBeenCalledTimes(2)
+      expect(wait.mock.calls[1][0]).not.toBe(wait.mock.calls[0][0])
+    } finally {
+      await runtime.shutdownForQuit()
+      await host.close()
     }
   }
 )
@@ -35999,6 +36225,22 @@ it.each(
     // These are the real pre-first-turn wire failures captured in issue #4501.
     const agent = startFakeAgent(child, [nativeId], {
       supportsResume: true,
+      onResume: async () => {
+        if (frameworkId !== 'codebuddy') return
+        const servers = agent.resumedSessions.at(-1)!.mcpServers as acp.McpServer[]
+        const notebook = servers.find((server) => server.name === 'open-science-notebook')
+        if (!notebook || !('url' in notebook)) throw new Error('Expected Notebook HTTP route')
+        const response = await fetch(notebook.url, {
+          method: 'POST',
+          headers: {
+            ...Object.fromEntries(notebook.headers.map(({ name, value }) => [name, value])),
+            'content-type': 'application/json',
+            accept: 'application/json, text/event-stream'
+          },
+          body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/list' })
+        })
+        expect(await response.text()).toContain('notebook_execute')
+      },
       ...(frameworkId === 'codex'
         ? { modes: createModes(['read-only', 'agent', 'agent-full-access'], 'read-only') }
         : {}),
@@ -36111,7 +36353,7 @@ it.each(
       await httpHost.close()
       await rpc.close()
       await service.dispose()
-      await rm(root, { recursive: true, force: true })
+      await removeRuntimeTestRoot(root)
     }
   }
 )
@@ -36224,7 +36466,7 @@ it('dispatches a recovered child answer without granting Notebook execution', as
     await httpHost.close()
     await rpc.close()
     await service.dispose()
-    await rm(root, { recursive: true, force: true })
+    await removeRuntimeTestRoot(root)
   }
 })
 
@@ -36755,7 +36997,7 @@ describe('background result delivery Notebook execution', () => {
         await disconnectProjectDbClient()
         vi.unstubAllEnvs()
         initDataRoot(previousDataRoot)
-        await rm(cwd, { recursive: true, force: true })
+        await removeRuntimeTestRoot(cwd)
       }
     }
   }

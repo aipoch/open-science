@@ -33,6 +33,7 @@ import {
   type AgentModelRoute,
   type ResolvedAgentBackend
 } from '../agent-framework'
+import { claudeSessionSettings } from '../agent-framework/claude-code'
 import { codeBuddyStorageDir } from '../agent-framework/codebuddy'
 import { codexStorageDir, codexSubscriptionStorageDir } from '../agent-framework/codex'
 import { desktopPluginFile } from '../agent-framework/opencode-desktop-plugin'
@@ -84,6 +85,7 @@ export type AdmittedAgentBackendTarget = ExplicitAgentBackendTarget &
 
 export type AgentBackendResolutionContext = {
   codeBuddySession?: CodeBuddySessionProfile
+  codeBuddyReviewerProfile?: string
   forcedSkillIds?: string[]
   skillWhitelist?: string[]
   systemPromptAppends?: string[]
@@ -851,6 +853,10 @@ export class AgentBackendResolver {
         throw new Error('The Pi model bridge is unavailable.')
       }
       const codeBuddySession = framework.id === 'codebuddy' ? context.codeBuddySession : undefined
+      const codeBuddyReviewerProfile =
+        framework.id === 'codebuddy' && !includeSkillAndConnectorContext && !codeBuddySession
+          ? context.codeBuddyReviewerProfile
+          : undefined
       const opencodeProfile =
         framework.id === 'opencode' && !includeSkillAndConnectorContext
           ? context.opencodeProfile
@@ -860,6 +866,7 @@ export class AgentBackendResolver {
       const modelConfig = framework.prepareModelConfig(provider, {
         storageRoot: configRoot,
         ...(codeBuddySession ? { codeBuddySession } : {}),
+        ...(codeBuddyReviewerProfile ? { codeBuddyReviewerProfile } : {}),
         executablePath,
         ...(skillDiscovery ? { skillDiscovery } : {}),
         ...(context.grantedLocalRoots?.length
@@ -1142,28 +1149,20 @@ export class AgentBackendResolver {
         mainAllowedNames: runtimeConfig.mainAllowedNames
       }
     }
-    const sessionOptions =
-      target.providerType === 'claude-shared'
-        ? {
-            // The SDK rejects a settings file path combined with a session sandbox. Pass the exact
-            // app-owned settings snapshot instead; settingsPath remains the CLI probe seam.
-            settings: runtimeConfig.privateSettings,
-            // Share login and transcript storage, not personal instructions, tools or permissions.
-            settingSources: [],
-            strictMcpConfig: true,
-            permissionMode: 'default',
-            ...skillProjectionOptions
-          }
-        : usesAppProviderTransport(provider.type)
-          ? {
-              settings: {
-                skipWebFetchPreflight: true,
-                permissions: { ask: ['WebFetch'] },
-                ...(modelConfig ?? {})
-              },
-              ...skillProjectionOptions
-            }
-          : skillProjectionOptions
+    // Loading the login directory as a settings source would restore native grants
+    // before the desktop broker sees a request, even with a sanitized inline snapshot.
+    const appTransport = usesAppProviderTransport(provider.type)
+    const sessionOptions = {
+      settingSources: [],
+      settings: {
+        ...claudeSessionSettings(runtimeConfig.privateSettings, appTransport),
+        ...(appTransport ? { skipWebFetchPreflight: true, ...modelConfig } : {})
+      },
+      ...(target.providerType === 'claude-shared'
+        ? { strictMcpConfig: true, permissionMode: 'default' }
+        : {}),
+      ...skillProjectionOptions
+    }
 
     return {
       envOverrides,

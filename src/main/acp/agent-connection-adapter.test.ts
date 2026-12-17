@@ -1,6 +1,6 @@
 import * as acp from '@agentclientprotocol/sdk'
 import type { ChildProcessWithoutNullStreams } from 'node:child_process'
-import { EventEmitter } from 'node:events'
+import { EventEmitter, once } from 'node:events'
 import { mkdir, mkdtemp, readFile, realpath, rm, symlink, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -9,6 +9,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 
 import {
   claudeCodeFramework,
+  codeBuddyFramework,
   opencodeFramework,
   type ResolvedAgentBackend
 } from '../agent-framework'
@@ -81,16 +82,17 @@ const hooks = (): AcpAgentConnectionHooks => ({
 
 const openConnection = async (
   process: FakeAgentProcess,
-  connectionHooks: AcpAgentConnectionHooks
+  connectionHooks: AcpAgentConnectionHooks,
+  framework = claudeCodeFramework
 ): Promise<{ connection: acp.ClientConnection; close: () => Promise<void> }> => {
   const owner = new AcpConnectionResourceOwner()
-  const backendOwner = new AcpBackendGenerationOwner(claudeCodeFramework)
+  const backendOwner = new AcpBackendGenerationOwner(framework)
   const ready = await owner.connect(async (attempt) => {
     const candidate = await new AcpAgentConnectionAdapter().open(
       {
         epoch: attempt.epoch,
         resolveBackend: async () => ({
-          framework: claudeCodeFramework,
+          framework,
           executablePath: '',
           env: {}
         }),
@@ -738,6 +740,53 @@ describe('AcpAgentConnectionAdapter', () => {
 
     expect(terminateProcessTree).toHaveBeenCalledOnce()
   })
+
+  it.each(['finish', 'close'] as const)(
+    'rejects pending work when a dedicated CodeBuddy Reviewer loses stdin (%s)',
+    async (event) => {
+      const child = new FakeAgentProcess()
+      const callbacks = hooks()
+      const { connection, close } = await openConnection(
+        child,
+        { ...callbacks, dedicatedRole: 'codebuddy-reviewer' },
+        codeBuddyFramework
+      )
+      const sent = once(child.stdin, 'data')
+      const pending = connection.agent.request(acp.methods.agent.initialize, {
+        protocolVersion: acp.PROTOCOL_VERSION,
+        clientCapabilities: {}
+      })
+      const rejected = expect(pending).rejects.toThrow(/connection closed/i)
+      try {
+        await sent
+        if (event === 'finish') child.stdin.end()
+        else child.stdin.destroy()
+        await vi.waitFor(() => expect(callbacks.onConnectionClosed).toHaveBeenCalledOnce())
+        expect(child.killed).toBe(false)
+      } finally {
+        await close()
+        await rejected
+      }
+    }
+  )
+
+  it.each([codeBuddyFramework, claudeCodeFramework])(
+    'keeps the normal $id connection open while stdout is still readable',
+    async (framework) => {
+      const child = new FakeAgentProcess()
+      const callbacks = hooks()
+      const { close } = await openConnection(child, callbacks, framework)
+      try {
+        const finished = once(child.stdin, 'finish')
+        child.stdin.end()
+        await finished
+        await new Promise<void>((resolve) => setImmediate(resolve))
+        expect(callbacks.onConnectionClosed).not.toHaveBeenCalled()
+      } finally {
+        await close()
+      }
+    }
+  )
 
   it('opens an ACP client connection over the child process streams', async () => {
     const process = new FakeAgentProcess()

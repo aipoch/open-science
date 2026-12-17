@@ -1,4 +1,5 @@
-import { ErrorNotice } from '@/components/error-notice'
+import { PackageGuidePreview } from './PackageGuidePreview'
+import { Alert } from '@/components/ui/alert'
 import { LoaderCircle } from 'lucide-react'
 import { lazy, Suspense, useEffect, useState } from 'react'
 import { useTranslation } from 'react-i18next'
@@ -199,12 +200,15 @@ const SessionReviewerContent = ({
     if (loadError) {
       return (
         <div className="flex size-full items-center justify-center px-6 py-8">
-          <ErrorNotice
+          <Alert
+            level="warning"
             role="alert"
             description={t('Could not load review history.')}
-            primaryButton={{
-              label: t('Retry'),
-              onClick: () => void loadReviewsForSession(sessionId, projectId)
+            actions={{
+              primary: {
+                label: t('Retry'),
+                onClick: () => void loadReviewsForSession(sessionId, projectId)
+              }
             }}
           />
         </div>
@@ -329,6 +333,23 @@ export const PreviewToolContent = ({
       useNavigationStore.getState().openSchedule(activeProjectId)
   }, [activeProjectId, isActive, item.id, item.toolKind])
 
+  const guideSource = useSessionStore((state) =>
+    item.toolKind === 'package-guide'
+      ? state.sessions.find(
+          (session) => session.id === item.sessionId && session.projectId === item.projectId
+        )
+      : undefined
+  )
+  if (item.toolKind === 'package-guide' && item.projectId)
+    return (
+      <PackageGuidePreview
+        source={guideSource}
+        onReady={item.onPackageGuideReady}
+        projectId={item.projectId}
+        sessionId={item.sessionId}
+        isActive={isActive}
+      />
+    )
   if (item.toolKind === 'package-resource' && item.packageResource) {
     const { kind, id, name } = item.packageResource
     const kinds = { skill: t('Skill'), connector: t('Connector'), specialist: t('Specialist') }

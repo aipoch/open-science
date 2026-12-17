@@ -368,6 +368,38 @@ it('reuses verified scene speech on retry and rebuilds damaged audio', async () 
   }
 })
 
+it('keeps the language marker and paired static subtitles in the scene player', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'scene-static-subtitles-'))
+  roots.push(root)
+  const tourPath = join(root, 'tour.json'),
+    scenePath = join(root, 'scene.html')
+  await writeFile(scenePath, '<canvas></canvas>')
+  await writeFile(
+    tourPath,
+    JSON.stringify({
+      ...tour,
+      narration: [{ at: 1, text: '水位上升。', auxCaptionLines: ['The water rises.'] }]
+    })
+  )
+  const result = await buildSceneVideoPlayer({
+    tourPath,
+    scenePath,
+    languagePlan: { spoken: 'zh', auxiliary: 'en' },
+    mix: Buffer.alloc(48),
+    captions: [],
+    segments: [{ cue: 0, start: 1, end: 3 }],
+    outputDirectory: join(root, 'output')
+  })
+  const html = await readFile(result.playerPath, 'utf8')
+  expect(html.slice(0, 128)).toMatch(
+    /^<!doctype html><!--open-science-film-language:zh:en-->\s*<html lang="zh">/
+  )
+  const bundle = unzipSync(await readFile(result.sourcePath))
+  expect(JSON.parse(strFromU8(bundle['captions.json']))).toEqual([
+    { start: 1, end: 3, text: '水位上升。', auxCaption: 'The water rises.' }
+  ])
+})
+
 it('associates subtitles only with phrases inside the owning playback window', async () => {
   const root = await mkdtemp(join(tmpdir(), 'scene-cue-subtitles-'))
   roots.push(root)
@@ -405,6 +437,7 @@ it('associates subtitles only with phrases inside the owning playback window', a
   const bundle = unzipSync(await readFile(result.sourcePath))
   expect(JSON.parse(strFromU8(bundle['captions.json']))).toEqual(expected)
   const html = await readFile(result.playerPath, 'utf8')
+  expect(html.slice(0, 128)).toMatch(/^<!doctype html>\s*<html lang="en">/)
   expect(JSON.parse(html.match(/const assets = (\{[^\n]+\});?\n/)![1]!).captions).toEqual(expected)
 })
 
@@ -562,6 +595,102 @@ window.__lab={scene:room,objs:items},requestAnimationFrame(draw),setTimeout(()=>
   const incomplete = await adaptNativeScene(source.replace('ui.openHolo(', 'ui.openFigure('))
   expect(incomplete).toContain('window.attachNativeFilmTour({...window.__lab})')
   expect(incomplete).not.toContain('if (!current) raiseMap(entry)')
+})
+
+it.each([false, true])(
+  'keeps timing validation during scene subtitle fallback (invalid: %s)',
+  async (invalid) => {
+    const directory = await mkdtemp(join(tmpdir(), 'tour-fallback-'))
+    roots.push(directory)
+    const writeSceneTour = vi.fn().mockResolvedValue(
+      JSON.stringify({
+        ...tour,
+        narration: [
+          { at: 1, text: 'Start.', auxCaptionLines: ['开始。'] },
+          { at: invalid ? 1 : 4, text: 'Next.', auxCaptionLines: [] },
+          { at: 11, role: 'signoff' }
+        ]
+      })
+    )
+    const draft = authorResearchFilmSource({
+      directory,
+      source: {
+        sessionTitle: 'Orbit',
+        project: 'p',
+        messages: [],
+        languagePlan: { spoken: 'en', auxiliary: 'zh' },
+        provenance: {
+          projectId: 'p',
+          sessionId: 's',
+          mode: 'scene-video',
+          sourceClaimsIndependentlyVerified: false
+        }
+      },
+      signal: new AbortController().signal,
+      author: {
+        writeScreenplay: vi.fn(),
+        writeSceneTour,
+        writeSceneWorld: async () =>
+          JSON.stringify({
+            world: [
+              { kind: 'sphere', center: [0, 0, 0], axis: [0, 1, 0], radius: 1, color: '#428789' }
+            ]
+          })
+      }
+    })
+    if (invalid) await expect(draft).rejects.toThrow(/narration times/)
+    else {
+      const result = await draft
+      expect(result.subtitleFallback).toBe(true)
+      expect(await readFile(result.specPath, 'utf8')).not.toMatch(/auxCaptionLines|captionLinesZh/)
+    }
+    expect(writeSceneTour).toHaveBeenCalledTimes(2)
+  }
+)
+
+it('uses the reported conversation language for a scene without a separate language request', async () => {
+  const directory = await mkdtemp(join(tmpdir(), 'scene-auto-'))
+  roots.push(directory)
+  const writeSceneTour = vi.fn().mockResolvedValue(
+    JSON.stringify({
+      ...tour,
+      conversationLanguage: 'fr',
+      narration: [
+        { at: 1, text: 'Start.', auxCaptionLines: ['Début.'] },
+        { at: 11, role: 'signoff' }
+      ]
+    })
+  )
+  const result = await authorResearchFilmSource({
+    directory,
+    source: {
+      sessionTitle: 'Orbit',
+      project: 'p',
+      messages: [],
+      subtitleLocale: 'zh',
+      languagePlan: { spoken: 'en' },
+      provenance: {
+        projectId: 'p',
+        sessionId: 's',
+        mode: 'scene-video',
+        sourceClaimsIndependentlyVerified: false
+      }
+    },
+    signal: new AbortController().signal,
+    author: {
+      writeScreenplay: vi.fn(),
+      writeSceneTour,
+      writeSceneWorld: async () =>
+        JSON.stringify({
+          world: [
+            { kind: 'sphere', center: [0, 0, 0], axis: [0, 1, 0], radius: 1, color: '#428789' }
+          ]
+        })
+    }
+  })
+  expect(result.languagePlan).toEqual({ spoken: 'en', auxiliary: 'fr' })
+  expect(writeSceneTour).toHaveBeenCalledOnce()
+  expect(result.sceneTour).not.toHaveProperty('conversationLanguage')
 })
 
 it('authors scene geometry from Session messages without an input file', async () => {

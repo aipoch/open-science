@@ -13,7 +13,7 @@ import {
 import { DownloadProgressLine } from '../../../../components/DownloadProgressLine'
 import { ResearchVideoProgressLine } from '../../../../components/research-video-progress'
 import { Button } from '@/components/ui/button'
-import { ErrorNotice } from '@/components/error-notice'
+import { Alert } from '@/components/ui/alert'
 import {
   DropdownMenu,
   DropdownMenuTrigger,
@@ -28,6 +28,7 @@ import { useTranslation } from 'react-i18next'
 import { cn } from '@/lib/utils'
 import { MANAGED_PREVIEW_LOAD_ERROR } from '../../../../../../shared/preview-resources'
 
+import { HtmlPreviewFrame } from '../HtmlPreviewFrame'
 import { PreviewErrorCard, PreviewLoadingContent } from '../PreviewFallback'
 import { usePreviewResourceKey } from '../usePreviewResourceGeneration'
 import type { PreviewFileRendererProps } from '../preview-types'
@@ -458,9 +459,9 @@ const HtmlPreviewContent = (props: PreviewFileRendererProps): React.JSX.Element 
       {exportStatus}
       {installPrompt}
       {exportError && (
-        <ErrorNotice
-          inline
-          tone="amber"
+        <Alert
+          level="warning"
+          variant="inline"
           description={
             exportError === RESEARCH_VIDEO_PLAYER_SIZE_ERROR
               ? t('The film exceeds 200 MiB. Shorten it or use smaller media.')
@@ -469,7 +470,7 @@ const HtmlPreviewContent = (props: PreviewFileRendererProps): React.JSX.Element 
         />
       )}
       {htmlDownload.status === 'error' && (
-        <ErrorNotice inline tone="amber" description={t('Download failed. Try again')} />
+        <Alert level="warning" variant="inline" description={t('Download failed. Try again')} />
       )}
       {exportedPath && (
         <ResearchVideoExportComplete
@@ -505,14 +506,12 @@ const HtmlPreviewContent = (props: PreviewFileRendererProps): React.JSX.Element 
   return (
     <div className="flex size-full flex-col overflow-hidden bg-bg-10">
       {topContent}
-      <iframe
+      <HtmlPreviewFrame
         ref={iframeRef}
         title={t('Preview of {{name}}', { name: item.name })}
-        sandbox={isolatedDesktopFilm ? 'allow-scripts allow-same-origin' : 'allow-scripts'}
+        isolatedFilm={isolatedDesktopFilm}
         allowFullScreen={sceneFilm}
-        referrerPolicy="no-referrer"
         src={resourceState.resource.url}
-        className="min-h-0 flex-1 border-0 bg-bg-000"
       />
     </div>
   )

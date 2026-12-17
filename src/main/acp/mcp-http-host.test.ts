@@ -16,6 +16,7 @@ import { createArtifactSaveFixture } from '../artifacts/save-test-fixtures'
 
 import { Client } from '@modelcontextprotocol/sdk/client/index.js'
 import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js'
+import { StreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/streamableHttp.js'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { z } from 'zod'
 
@@ -707,6 +708,72 @@ describe('AgentMcpHttpHost', () => {
     }
   )
 
+  it('isolates Notebook discovery by publication, including a late list response and rollback', async () => {
+    host = new AgentMcpHttpHost()
+    const { token } = await host.ensureStarted()
+    const environment = {
+      endpoint: 'http://127.0.0.1:1/notebook',
+      token: 'notebook-token',
+      projectId: 'project',
+      sessionId: 'session',
+      workspaceCwd: '/workspace'
+    }
+    const list = async (url: string, params = {}): Promise<string> => {
+      const response = await fetch(url, {
+        method: 'POST',
+        headers: {
+          authorization: `Bearer ${token}`,
+          'content-type': 'application/json',
+          accept: 'application/json, text/event-stream'
+        },
+        body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/list', params })
+      })
+      return response.text()
+    }
+    const signal = AbortSignal.timeout(5_000)
+    host.registerNotebook('session', environment)
+    const original = host.urlFor('notebook', 'session')
+    const started = Promise.withResolvers<void>()
+    const release = Promise.withResolvers<void>()
+    const handle = StreamableHTTPServerTransport.prototype.handleRequest
+    const spy = vi
+      .spyOn(StreamableHTTPServerTransport.prototype, 'handleRequest')
+      .mockImplementationOnce(async function (this: StreamableHTTPServerTransport, ...args) {
+        started.resolve()
+        await release.promise
+        return handle.call(this, ...args)
+      })
+    try {
+      const pending = host.waitForNotebookTools(original, signal)
+      const late = list(original)
+      await started.promise
+      host.registerNotebook('session', environment)
+      await expect(pending).rejects.toThrow('superseded')
+      const current = host.urlFor('notebook', 'session')
+      const cancel = new AbortController()
+      const discovery = host.waitForNotebookTools(current, cancel.signal)
+      release.resolve()
+      expect(await late).toContain('notebook_execute')
+      await expect(host.waitForNotebookTools(original, signal)).rejects.toThrow('unavailable')
+      host.registerNotebook('other', { ...environment, sessionId: 'other' })
+      expect(await list(host.urlFor('notebook', 'other'))).toContain('notebook_execute')
+      expect(await list(current, { cursor: 42 })).toContain('"error"')
+      cancel.abort()
+      await expect(discovery).rejects.toMatchObject({ name: 'AbortError' })
+      const ready = host.waitForNotebookTools(current, signal)
+      expect(await list(current)).toContain('notebook_execute')
+      await ready
+      const rollback = host.registerNotebook('session', environment)
+      const replacement = host.waitForNotebookTools(host.urlFor('notebook', 'session'), signal)
+      rollback()
+      await expect(replacement).rejects.toThrow('superseded')
+      await host.waitForNotebookTools(current, signal)
+    } finally {
+      release.resolve()
+      spy.mockRestore()
+    }
+  })
+
   it.each(['replacement', 'unregister', 'clear'] as const)(
     'does not restore a Notebook route after %s supersedes its registration',
     async (action) => {
@@ -721,6 +788,10 @@ describe('AgentMcpHttpHost', () => {
       }
       host.registerNotebook('session', environment)
       const rollback = host.registerNotebook('session', environment)
+      const pending = host.waitForNotebookTools(
+        host.urlFor('notebook', 'session'),
+        AbortSignal.timeout(2000)
+      )
       if (action === 'replacement') {
         host.registerNotebook('session', { ...environment, token: 'successor' })
         const successorUrl = host.urlFor('notebook', 'session')
@@ -732,6 +803,7 @@ describe('AgentMcpHttpHost', () => {
         rollback()
         expect(() => host!.urlFor('notebook', 'session')).toThrow('No registered notebook')
       }
+      await expect(pending).rejects.toThrow('superseded')
     }
   )
 

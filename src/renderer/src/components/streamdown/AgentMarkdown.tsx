@@ -1,4 +1,4 @@
-import { ErrorNotice } from '@/components/error-notice'
+import { Alert } from '@/components/ui/alert'
 /* Hallmark · pre-emit critique: P5 H5 E5 S5 R5 V5 */
 import {
   Component,
@@ -60,6 +60,7 @@ type AgentMarkdownExtension = {
   literalTagContent?: string[]
   beforeLinkHardening?: Pluggable
   fallbackLink?: ReadableMarkdownComponents['a']
+  fallbackImage?: ReadableMarkdownComponents['img']
 }
 
 type AgentMarkdownProps = {
@@ -107,6 +108,7 @@ const NETWORK_FETCHING_MEDIA_ELEMENTS = [
 type ReadableMarkdownFallbackProps = {
   content: string
   fallbackLink?: AgentMarkdownExtension['fallbackLink']
+  fallbackImage?: AgentMarkdownExtension['fallbackImage']
 }
 
 type AgentMarkdownErrorBoundaryProps = ReadableMarkdownFallbackProps & {
@@ -136,13 +138,18 @@ const fallbackComponents = {
 // readable if Streamdown or one of its optional renderers fails on a streamed message.
 const ReadableMarkdownFallback = ({
   content,
-  fallbackLink
+  fallbackLink,
+  fallbackImage
 }: ReadableMarkdownFallbackProps): React.JSX.Element => (
   <div data-agent-markdown-fallback="" className="agent-markdown-root max-w-full min-w-0">
     <div className="agent-markdown prose prose-sm prose-p:my-1 prose-ul:my-1 prose-ol:my-1 prose-li:my-0.5 prose-headings:my-2">
       <ReactMarkdown
         remarkPlugins={fallbackRemarkPlugins}
-        components={fallbackLink ? { ...fallbackComponents, a: fallbackLink } : fallbackComponents}
+        components={{
+          ...fallbackComponents,
+          a: fallbackLink ?? fallbackComponents.a,
+          img: fallbackImage ?? fallbackComponents.img
+        }}
       >
         {content}
       </ReactMarkdown>
@@ -194,7 +201,8 @@ const MermaidErrorPanel = ({ chart, error, retry }: MermaidErrorPanelProps): Rea
       error
     )
   return (
-    <ErrorNotice
+    <Alert
+      level="warning"
       className="my-2"
       title={
         mediaBlocked
@@ -202,9 +210,9 @@ const MermaidErrorPanel = ({ chart, error, retry }: MermaidErrorPanelProps): Rea
           : t('Mermaid syntax could not be rendered')
       }
       description={mediaBlocked ? t('Use a separate Markdown image to load it explicitly.') : error}
-      primaryButton={
-        !mediaBlocked && !syntaxError ? { label: t('Retry'), onClick: retry } : undefined
-      }
+      actions={{
+        primary: !mediaBlocked && !syntaxError ? { label: t('Retry'), onClick: retry } : undefined
+      }}
     >
       {!mediaBlocked && (
         <p className="text-xs leading-5 text-muted-foreground">
@@ -227,7 +235,7 @@ const MermaidErrorPanel = ({ chart, error, retry }: MermaidErrorPanelProps): Rea
           {chart}
         </pre>
       </details>
-    </ErrorNotice>
+    </Alert>
   )
 }
 
@@ -318,6 +326,7 @@ class AgentMarkdownErrorBoundary extends Component<
         <ReadableMarkdownFallbackBoundary
           content={this.props.content}
           fallbackLink={this.props.fallbackLink}
+          fallbackImage={this.props.fallbackImage}
         />
       )
     }
@@ -445,6 +454,7 @@ const PresentedAgentMarkdown = memo(
       isAnimating={isAnimating}
       fallback={fallback}
       fallbackLink={extension?.fallbackLink}
+      fallbackImage={extension?.fallbackImage}
     >
       <RichAgentMarkdown
         content={content}

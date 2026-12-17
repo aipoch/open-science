@@ -112,10 +112,14 @@ const isAllowedOrigin = (request: IncomingMessage): boolean => {
   }
 }
 
+type BuiltinBrowserSession = { port: number; secret: string }
+const builtinBrowserCookieName = (port: number): string => `open_science_builtin_browser_${port}`
+
 const authenticateRequest = (
   request: IncomingMessage,
   url: URL,
-  token: string
+  token: string,
+  builtinBrowserSession?: BuiltinBrowserSession
 ): { ok: boolean; queryToken: boolean; localBearer: boolean } => {
   const authorization = request.headers.authorization
   const bearer = authorization?.startsWith('Bearer ') ? authorization.slice(7) : undefined
@@ -123,7 +127,14 @@ const authenticateRequest = (
   const ok =
     isLoopbackHost(request.headers.host) &&
     isAllowedOrigin(request) &&
-    safeEqual(bearer ?? query ?? cookieToken(request), token)
+    (safeEqual(bearer ?? query ?? cookieToken(request), token) ||
+      (bearer === undefined &&
+        query === undefined &&
+        builtinBrowserSession !== undefined &&
+        safeEqual(
+          cookieToken(request, builtinBrowserCookieName(builtinBrowserSession.port)),
+          builtinBrowserSession.secret
+        )))
   return {
     ok,
     queryToken: safeEqual(query, token),
@@ -150,10 +161,21 @@ const persistAuthCookie = (response: ServerResponse, token: string): void => {
   response.setHeader('set-cookie', authCookie(COOKIE_NAME, token))
 }
 
+const persistBuiltinBrowserSession = (
+  response: ServerResponse,
+  session: BuiltinBrowserSession
+): void => {
+  response.setHeader(
+    'set-cookie',
+    authCookie(builtinBrowserCookieName(session.port), session.secret)
+  )
+}
+
 export {
   authenticateRequest,
   hasBrowserSession,
   persistBrowserSession,
+  persistBuiltinBrowserSession,
   isLoopbackHost,
   isAllowedOrigin,
   loadOrCreateWebToken,

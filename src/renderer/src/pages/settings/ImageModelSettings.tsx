@@ -1,11 +1,11 @@
 import { useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
-import { Eye, EyeOff, Pencil, Plus, RefreshCw, Trash2 } from 'lucide-react'
+import { Pencil, Plus, RefreshCw, Trash2 } from 'lucide-react'
 import { Button } from '@/components/ui/button'
 import { ConfirmActionDialog } from '@/components/ui/confirm-action-dialog'
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
-import { InlineNotice } from '@/components/ui/inline-notice'
+import { Alert } from '@/components/ui/alert'
 import {
   Select,
   SelectContent,
@@ -16,7 +16,6 @@ import {
   SelectValue
 } from '@/components/ui/select'
 import { TooltipProvider } from '@/components/ui/tooltip'
-import { ErrorNotice } from '@/components/error-notice'
 import { useRetainedDialogValue } from '@/components/ui/use-retained-dialog-value'
 import type { ImageServicesView } from '../../lib/settings-navigation'
 import {
@@ -48,8 +47,7 @@ import { ProviderPicker, SelectedProviderCard } from './ProviderKindPicker'
 import type { ProviderPickerEntry } from './provider-picker-catalog'
 import { ProviderKindIcon } from './provider-icons'
 import { modelCatalogErrorMessage } from './model-catalog-feedback'
-
-const fieldLabelClassName = 'text-xs font-medium text-muted-foreground'
+import { ModelServiceKey, fieldLabelClassName } from './ModelServiceFields'
 
 const adapterLabels: Record<ImageAdapterKind, string> = {
   minimax: 'MiniMax',
@@ -142,11 +140,16 @@ const ImageSettingsSaved = ({
 }): React.JSX.Element | null => {
   const { t } = useTranslation()
   return saved ? (
-    <InlineNotice level="success" role="status">
-      {saved.appliesNextTurn
-        ? t('Saved. New image settings apply from the next turn.')
-        : t('Saved')}
-    </InlineNotice>
+    <Alert
+      level="success"
+      variant="inline"
+      role="status"
+      description={
+        saved.appliesNextTurn
+          ? t('Saved. New image settings apply from the next turn.')
+          : t('Saved')
+      }
+    />
   ) : null
 }
 
@@ -157,19 +160,21 @@ const ImageSettingsError = ({
 }): React.JSX.Element | null => {
   const { t } = useTranslation()
   return state.failed ? (
-    <ErrorNotice
-      inline
+    <Alert
+      level="warning"
+      variant="inline"
       role="alert"
-      tone="amber"
       description={
         state.failed === 'load'
           ? t('Could not load model services. Reload to try again.')
           : t('Could not save changes. Reload settings and try again.')
       }
-      primaryButton={{
-        label: t('Reload'),
-        onClick: () => void state.reload(),
-        disabled: state.busy
+      actions={{
+        primary: {
+          label: t('Reload'),
+          onClick: () => void state.reload(),
+          disabled: state.busy
+        }
       }}
     />
   ) : null
@@ -246,7 +251,11 @@ export const ImageServicesPanel = ({
       <div className="flex h-full min-h-0 flex-col">
         <ImageSettingsError state={state} />
         {view.kind === 'image-service-edit' && !existing ? (
-          <ErrorNotice inline description={t('This model service has been removed.')} />
+          <Alert
+            level="warning"
+            variant="inline"
+            description={t('This model service has been removed.')}
+          />
         ) : (
           <ImageServiceEditor
             key={view.kind === 'image-service-create' ? view.vendorId : view.serviceId}
@@ -559,8 +568,9 @@ const ImageServiceEditor = ({
         </p>
       )}
       {catalogError && (
-        <ErrorNotice
-          inline
+        <Alert
+          level="warning"
+          variant="inline"
           role="alert"
           title={t('Model refresh failed. The previous list is kept.')}
           description={
@@ -748,49 +758,20 @@ const ImageServiceEditor = ({
           </div>
         )}
         <div className="space-y-1.5">
-          <Label className={fieldLabelClassName} htmlFor="image-service-key">
-            {t('API key')}
-          </Label>
-          <div className="relative">
-            <Input
-              id="image-service-key"
-              type={providerId || keyVisible ? 'text' : 'password'}
-              autoComplete="new-password"
-              value={providerId ? (provider?.maskedKey ?? t('stored key')) : apiKey}
-              readOnly={Boolean(providerId)}
-              maxLength={16384}
-              className="pe-9"
-              placeholder={
-                reuseKey
-                  ? t('{{masked}} — leave blank to keep', {
-                      masked: service?.maskedKey ?? t('stored key')
-                    })
-                  : customProviderRequiresKey(selectedBaseUrl)
-                    ? t('Paste API key')
-                    : t('Leave blank for a local server')
-              }
-              required={keyRequired}
-              onChange={(event) => {
-                resetCatalog()
-                setApiKey(event.target.value)
-              }}
-            />
-            {!providerId && (
-              <button
-                type="button"
-                aria-label={keyVisible ? t('Hide API key') : t('Show API key')}
-                aria-pressed={keyVisible}
-                onClick={() => setKeyVisible((visible) => !visible)}
-                className="absolute inset-y-0 end-0 flex w-9 items-center justify-center rounded-e-lg text-muted-foreground outline-none transition-colors duration-150 hover:text-foreground focus-visible:ring-3 focus-visible:ring-ring/50 disabled:pointer-events-none disabled:opacity-50 motion-reduce:transition-none"
-              >
-                {keyVisible ? (
-                  <EyeOff className="size-4" aria-hidden="true" />
-                ) : (
-                  <Eye className="size-4" aria-hidden="true" />
-                )}
-              </button>
-            )}
-          </div>
+          <ModelServiceKey
+            id="image-service-key"
+            visible={keyVisible}
+            setVisible={setKeyVisible}
+            value={providerId ? (provider?.maskedKey ?? t('stored key')) : apiKey}
+            readOnly={Boolean(providerId)}
+            maxLength={16384}
+            stored={reuseKey ? (service?.maskedKey ?? t('stored key')) : undefined}
+            required={keyRequired}
+            onChange={(value) => {
+              resetCatalog()
+              setApiKey(value)
+            }}
+          />
         </div>
         {officialModels ? (
           <div className="space-y-1.5">

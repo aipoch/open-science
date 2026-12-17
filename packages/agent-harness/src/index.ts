@@ -67,6 +67,7 @@ export type {
 } from './compaction'
 
 export { CompactionSummaryError, openAgentSession } from './session'
+export { ModelRequestByteLimitError } from './media'
 export { createMemoryAgentStore } from './memory-store'
 export { createJsonFileAgentStore } from './file-store'
 export type { JsonFileAgentStoreOptions } from './file-store'

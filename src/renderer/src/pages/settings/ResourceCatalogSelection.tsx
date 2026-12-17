@@ -1,7 +1,7 @@
 import { Bot, ChevronDown, ListChecks, Trash2, Unlink, Users, X } from 'lucide-react'
 import { useLayoutEffect, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
-import { ErrorNotice } from '@/components/error-notice'
+import { Alert } from '@/components/ui/alert'
 import { Button } from '@/components/ui/button'
 import { Popover, PopoverPanel, PopoverTrigger } from '@/components/ui/popover'
 import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from '@/components/ui/tooltip'
@@ -153,10 +153,10 @@ export const ResourceSelectionBar = ({
       className="-mx-5 -mb-3 mt-3 max-h-[40vh] overflow-y-auto border-t border-primary/20 bg-primary/5 px-5 py-3"
     >
       {selection.cleanupTargets.length > 0 ? (
-        <ErrorNotice
-          inline
+        <Alert
+          level="warning"
+          variant="inline"
           role="alert"
-          tone="amber"
           className="mb-2"
           description={t(
             'Deletion or cleanup did not finish for: {{names}}. Retry cleanup; any remaining configurations require a new deletion confirmation.',
@@ -166,34 +166,38 @@ export const ResourceSelectionBar = ({
                 .join(', ')
             }
           )}
-          primaryButton={{
-            label: t('Retry cleanup'),
-            onClick: () => void selection.retryCleanup(),
-            loading: busy,
-            disabled: selection.locked
+          actions={{
+            primary: {
+              label: t('Retry cleanup'),
+              onClick: () => void selection.retryCleanup(),
+              loading: busy,
+              disabled: selection.locked
+            }
           }}
         />
       ) : null}
       {!selection.available ? (
-        <ErrorNotice
-          inline
+        <Alert
+          level="warning"
+          variant="inline"
           role="alert"
-          tone="amber"
           className="mb-2"
           description={t('Could not update resource access. Refresh and try again.')}
-          primaryButton={{
-            label: t('Retry'),
-            onClick: () => void selection.refreshSpecialists(),
-            loading: busy,
-            disabled: selection.locked
+          actions={{
+            primary: {
+              label: t('Retry'),
+              onClick: () => void selection.refreshSpecialists(),
+              loading: busy,
+              disabled: selection.locked
+            }
           }}
         />
       ) : null}
       {selection.error && !selection.cleanupTargets.length ? (
-        <ErrorNotice
-          inline
+        <Alert
+          level="warning"
+          variant="inline"
           role="alert"
-          tone="amber"
           className="mb-2"
           description={t('Some changes could not be saved. Unchanged resources remain selected.')}
         />

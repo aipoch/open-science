@@ -1,5 +1,4 @@
-import { InlineNotice } from '@/components/ui/inline-notice'
-import { ErrorNotice } from '@/components/error-notice'
+import { Alert } from '@/components/ui/alert'
 import { ChartNoAxesCombined, Info, Loader2, RefreshCw } from 'lucide-react'
 import { useEffect, useMemo, useState } from 'react'
 import { useTranslation } from 'react-i18next'
@@ -317,10 +316,11 @@ function TokenUsagePanel({
     return (
       <div data-slot="token-usage-panel" className="min-w-0 overflow-x-clip">
         <div data-slot="token-usage-load-error" className="px-4 py-6 sm:px-5">
-          <ErrorNotice
+          <Alert
+            level="warning"
             role="alert"
             description={t('Could not load token usage.')}
-            primaryButton={{ label: t('Try again'), onClick: refreshUsageProjection }}
+            actions={{ primary: { label: t('Try again'), onClick: refreshUsageProjection } }}
           />
         </div>
       </div>
@@ -480,9 +480,13 @@ function TokenUsagePanel({
           ) : null}
 
           {usageProjectionLoadFailed ? (
-            <InlineNotice level="error" role="alert" className="-mt-2">
-              {t('Could not load token usage.')}
-            </InlineNotice>
+            <Alert
+              level="error"
+              variant="inline"
+              role="alert"
+              className="-mt-2"
+              description={t('Could not load token usage.')}
+            />
           ) : null}
 
           <div data-slot="token-usage-summary" className="py-5">

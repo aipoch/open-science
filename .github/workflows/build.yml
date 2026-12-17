@@ -156,6 +156,7 @@ jobs:
         # Repository-wide architecture scans exceeded 30s under full-suite coverage load.
         run: >-
           npx vitest run
+          ${{ matrix.scope == 'host' && '--config=scripts/ci/vitest.ubuntu-host.config.ts' || '' }}
           --coverage
           --coverage.reporter=text-summary
           --testTimeout=60000

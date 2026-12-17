@@ -1,7 +1,8 @@
 import { cuePattern, cueWord, normalizeVideoCue } from './cues.js'
 import { videoIllustrationSchema } from './illustration.js'
 
-export type VideoLine = { caption: string; captionZh?: string; say?: string }
+import { isBrandLine, narrationUnits, type FilmLanguagePlan } from './narration-language.js'
+export type VideoLine = { caption: string; captionZh?: string; auxCaption?: string; say?: string }
 export type VideoPanel = {
   type: string
   at?: string
@@ -22,12 +23,13 @@ export type VideoScene = {
   panels: VideoPanel[]
   [key: string]: unknown
 }
-export type VideoSpec = { scenes: VideoScene[] }
+export type VideoSpec = { scenes: VideoScene[]; languagePlan?: FilmLanguagePlan }
 export type WordTime = [word: string, start: number, end: number]
 export type ResolvedLine = {
   key: string
   caption: string
   captionZh?: string
+  auxCaption?: string
   t0: number
   t1: number
   voiced: boolean
@@ -141,6 +143,7 @@ export function resolveVideoCue(cue: string, scene: Pick<ResolvedScene, 'dur' | 
   if (!line) throw new Error(`Cue references missing line: ${cue}`)
   if (!tail) return line.t0 + delta
   if (tail === '.end') return line.t1 + delta
+  if (!line.words.length) return line.t0 + delta
   const key = cueWord(word)
   if (!key) throw new Error(`Empty cue word: ${cue}`)
   const found = line.words.find(([text]) => cueWord(text).startsWith(key))
@@ -291,7 +294,15 @@ export type VideoTimeline = {
   duration: number
   frames: number
   scenes: ResolvedScene[]
-  captions: Record<'16x9' | '9x16', Array<{ words: WordTime[]; end: number; captionZh?: string }>>
+  captions: Record<'16x9' | '9x16', CaptionChunk[]>
+}
+type CaptionChunk = {
+  words: WordTime[]
+  end: number
+  captionZh?: string
+  auxCaption?: string
+  start?: number
+  text?: string
 }
 
 export function buildVideoTimeline(
@@ -302,6 +313,7 @@ export function buildVideoTimeline(
   if (!Array.isArray(spec.scenes) || !spec.scenes.length || spec.scenes.length > 100)
     throw new Error('Expected 1–100 scenes')
   const ids = new Set<string>()
+  const staticText = !!spec.languagePlan && spec.languagePlan.spoken !== 'en'
   let totalLines = 0
   let totalCharacters = 0
   const scenes: ResolvedScene[] = []
@@ -371,18 +383,21 @@ export function buildVideoTimeline(
       const voice = voices[key]
       if (!voice && !preview) throw new Error(`Missing narration: ${key}`)
       const duration =
-        voice?.duration ??
-        round((line.say || line.caption).trim().split(/\s+/u).length / 2.6 + 0.35)
+        voice?.duration ?? round(narrationUnits(line.say || line.caption) / 2.6 + 0.35)
       if (!Number.isFinite(duration) || duration <= 0 || duration > 300)
         throw new Error(`Invalid narration duration: ${key}`)
       const result = {
         key,
         caption: line.caption,
-        ...(line.captionZh ? { captionZh: line.captionZh } : {}),
+        ...(line.auxCaption && { auxCaption: line.auxCaption }),
+        ...(line.captionZh && !spec.languagePlan ? { captionZh: line.captionZh } : {}),
+        ...(spec.languagePlan?.auxiliary === 'zh' &&
+          !line.auxCaption &&
+          line.captionZh && { auxCaption: line.captionZh }),
         t0: round(current),
         t1: round(current + duration),
         voiced: !!voice,
-        words: alignWords(line.caption, current, duration, voice)
+        words: staticText ? [] : alignWords(line.caption, current, duration, voice)
       }
       current += duration + 0.3
       return result
@@ -416,9 +431,20 @@ export function buildVideoTimeline(
     start += resolved.dur
   }
   if (start > 3600) throw new Error('Video exceeds one hour')
-  const chunks: Array<{ words: WordTime[]; end: number; captionZh?: string }> = []
-  for (const scene of scenes)
-    for (const line of scene.lines) {
+  const chunks: CaptionChunk[] = []
+  for (const [i, scene] of scenes.entries())
+    for (const [j, line] of scene.lines.entries()) {
+      if (staticText) {
+        if (!isBrandLine(spec, i, j))
+          chunks.push({
+            start: round(scene.start + line.t0),
+            end: round(scene.start + line.t1),
+            text: line.caption,
+            words: [],
+            auxCaption: line.auxCaption
+          })
+        continue
+      }
       const timed = line.words.map<WordTime>(([word, a, b]) => [
         word,
         round(scene.start + a),
@@ -428,18 +454,22 @@ export function buildVideoTimeline(
         chunks.push({
           words,
           end: round(words.at(-1)![2] + 0.35),
+          ...(line.auxCaption && { auxCaption: line.auxCaption }),
           ...(line.captionZh ? { captionZh: line.captionZh } : {})
         })
     }
   chunks.forEach((chunk, i) => {
+    if (staticText) return
     const next = chunks[i + 1]?.words[0][1]
     if (next !== undefined && next - chunk.words.at(-1)![2] < 0.6) chunk.end = next
   })
   const tall = chunks.flatMap((chunk) => {
+    if (staticText) return [chunk]
     const parts = captionPhrases(chunk.words, 4, 22, false)
     return parts.map((words, i) => ({
       words,
       end: parts[i + 1]?.[0][1] ?? chunk.end,
+      ...(chunk.auxCaption && { auxCaption: chunk.auxCaption }),
       ...(chunk.captionZh ? { captionZh: chunk.captionZh } : {})
     }))
   })

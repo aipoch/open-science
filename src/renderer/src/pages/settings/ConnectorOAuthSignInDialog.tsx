@@ -1,4 +1,4 @@
-import { InlineNotice } from '@/components/ui/inline-notice'
+import { Alert } from '@/components/ui/alert'
 /* Hallmark · component: Connector OAuth sign-in · genre: modern-minimal · theme: project Settings tokens */
 /* Hallmark · pre-emit critique: P5 H5 E5 S5 R5 V4 · contrast: project tokens · slop: pass */
 import { useEffect, useEffectEvent, useRef, useState } from 'react'
@@ -109,9 +109,13 @@ const ConnectorOAuthSignInDialog = ({
               )}
             </AlertDialog.Description>
             {error ? (
-              <InlineNotice level="error" className="mt-4" role="alert">
-                {t(error)}
-              </InlineNotice>
+              <Alert
+                level="error"
+                variant="inline"
+                className="mt-4"
+                role="alert"
+                description={t(error)}
+              />
             ) : (
               <div
                 className="mt-4 flex items-center gap-2 text-sm text-muted-foreground"

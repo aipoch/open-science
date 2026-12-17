@@ -6,7 +6,7 @@ import type {
   TeamCaseErrorCode,
   TeamCaseItem
 } from '../../../../shared/team-cases'
-import { ErrorNotice } from '@/components/error-notice'
+import { Alert } from '@/components/ui/alert'
 import { Button } from '@/components/ui/button'
 import * as Dialog from '@/components/ui/dialog'
 import {
@@ -22,7 +22,7 @@ import { cn } from '@/lib/utils'
 import {
   describeTeamCaseError,
   formatTeamCaseDownloadLabel,
-  teamCaseErrorNoticeActions
+  teamCaseAlertActions
 } from './team-case-errors'
 import { TeamCaseDetailsContent } from './TeamCaseDetailsContent'
 import { CaseAttachmentDialogContent } from './CaseAttachmentDialogContent'
@@ -162,12 +162,12 @@ export const TeamCaseDetailsDialog = ({
                 onOpenTeamSettings={onOpenTeamSettings}
               />
             ) : detailErrorPresentation ? (
-              <ErrorNotice
-                inline
+              <Alert
                 level={detailErrorPresentation.level}
+                variant="inline"
                 title={detailErrorPresentation.title}
                 description={detailErrorPresentation.description}
-                {...teamCaseErrorNoticeActions(detailErrorPresentation, t, {
+                actions={teamCaseAlertActions(detailErrorPresentation, t, {
                   onOpenTeamSettings,
                   onRetry: onRetryDetail
                 })}
@@ -180,13 +180,14 @@ export const TeamCaseDetailsDialog = ({
             )}
 
             {downloadErrorPresentation ? (
-              <ErrorNotice
-                inline
+              <Alert
                 level={downloadErrorPresentation.level}
+                variant="inline"
                 title={downloadErrorPresentation.title}
                 description={downloadErrorPresentation.description}
-                dismissButton={{ label: t('Dismiss'), onClick: onDismissDownloadError }}
-                {...teamCaseErrorNoticeActions(downloadErrorPresentation, t, {
+                dismissLabel={t('Dismiss')}
+                onDismiss={onDismissDownloadError}
+                actions={teamCaseAlertActions(downloadErrorPresentation, t, {
                   onOpenTeamSettings,
                   onRetry: !importDisabled && !importBusy ? () => onImport(targetId) : undefined
                 })}

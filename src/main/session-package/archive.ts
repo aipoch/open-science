@@ -1,7 +1,9 @@
 import { MAX_UPLOAD_FILE_BYTES } from '../../shared/uploads'
 import { createHash } from 'node:crypto'
 import {
-  isPackageAttachmentName,
+  filterInactivePackageIntroduction,
+  getPackageIntroduction,
+  isArchivedPackageAttachmentName,
   hasExtendedPackageAttachmentCapacity,
   hasNestedPackageAttachmentFolders,
   hasPackageConnectorArchives,
@@ -102,7 +104,7 @@ export const fileChecksum = async (path: string, signal?: AbortSignal): Promise<
 export const readPackageJson = async (path: string): Promise<unknown> =>
   JSON.parse(await readFileWithinLimit(path, PACKAGE_MAX_JSON_BYTES)) as unknown
 
-export const readArchivePackageAttachments = async (
+const readRawArchivePackageAttachments = async (
   directory: string
 ): Promise<PackageAttachmentIndex> => {
   await assertPackageSourcePath(directory, 'attachment/attachment.json')
@@ -121,6 +123,11 @@ export const readArchivePackageAttachments = async (
   return index
 }
 
+export const readArchivePackageAttachments = async (
+  directory: string
+): Promise<PackageAttachmentIndex> =>
+  filterInactivePackageIntroduction(await readRawArchivePackageAttachments(directory))
+
 export type VerifiedArchive = {
   checksum: string
   files: Map<string, { identity: string; checksum: string }>
@@ -131,6 +138,31 @@ export type ArchiveInput = {
   onChunk: (chunk: Buffer) => void
   finish: () => Promise<void>
 }
+const htmlFeature = 'attachment-introduction-html-v1'
+const hasHtmlIntroduction = (index: PackageAttachmentIndex | null): boolean =>
+  index?.introductionFormat === 'html' && Boolean(getPackageIntroduction(index))
+
+export const packageAttachmentFeatures = (
+  index: PackageAttachmentIndex | null
+): NonNullable<SessionPackageManifest['requiredFeatures']> => {
+  if (!index) return []
+  const features: NonNullable<SessionPackageManifest['requiredFeatures']> = ['attachment']
+  if (hasHtmlIntroduction(index)) features.push(htmlFeature)
+  if (hasPackageResources(index)) features.push('attachment-resources-v1')
+  if (hasPackageConnectorArchives(index)) features.push('attachment-connector-zip-v1')
+  if (hasNestedPackageAttachmentFolders(index)) features.push('attachment-folders-v1')
+  if (hasExtendedPackageAttachmentCapacity(index)) features.push('attachment-capacity-v1')
+  return features
+}
+
+function checkHtmlDeclaration(
+  manifest: SessionPackageManifest,
+  index: PackageAttachmentIndex | null
+): void {
+  if (Boolean(manifest.requiredFeatures?.includes(htmlFeature)) !== hasHtmlIntroduction(index))
+    throw new Error('Session package HTML introduction declaration is invalid.')
+}
+
 export const writePackageArchive = async (
   directory: string,
   path: string,
@@ -175,8 +207,13 @@ export const writePackageArchive = async (
     checksum: await fileChecksum(join(directory, 'manifest.json'), signal)
   })
   for (const entry of manifest.inventory) addEntry(entry)
-  if (manifest.requiredFeatures?.includes('attachment')) {
-    const index = await readArchivePackageAttachments(directory)
+  const index = manifest.requiredFeatures?.includes('attachment')
+    ? await readRawArchivePackageAttachments(directory)
+    : null
+  checkHtmlDeclaration(manifest, index)
+  if (index) {
+    if (filterInactivePackageIntroduction(index) !== index)
+      throw new Error('Session package contains an unselected introduction file.')
     const path = 'attachment/attachment.json'
     addEntry({
       path,
@@ -358,7 +395,7 @@ export const readPackageArchive = async (
         const attachmentFile =
           name === 'attachment/attachment.json' ||
           (name.startsWith('attachment/') &&
-            isPackageAttachmentName(name.slice('attachment/'.length)))
+            isArchivedPackageAttachmentName(name.slice('attachment/'.length)))
         if (
           isDirectory
             ? name !== 'objects/' && name !== 'attachment/'
@@ -501,8 +538,9 @@ export const validatePackageDirectory = async (
   if (Boolean(attachmentDir) !== Boolean(manifest.requiredFeatures?.includes('attachment')))
     throw new Error('Session package attachment declaration is invalid.')
   const extendedCapacity = Boolean(manifest.requiredFeatures?.includes('attachment-capacity-v1'))
-  if (attachmentDir) {
-    const index = await readArchivePackageAttachments(directory)
+  const index = attachmentDir ? await readRawArchivePackageAttachments(directory) : null
+  checkHtmlDeclaration(manifest, index)
+  if (index) {
     if (
       hasPackageConnectorArchives(index) !==
       Boolean(manifest.requiredFeatures?.includes('attachment-connector-zip-v1'))

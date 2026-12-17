@@ -3,8 +3,7 @@ import { Users } from 'lucide-react'
 import type { SpecialistMarketplaceView } from '../../lib/settings-navigation'
 import { useRetainedDialogValue } from '@/components/ui/use-retained-dialog-value'
 import { inlineNoticeClassName } from '@/components/ui/notice-chrome'
-import { InlineNotice } from '@/components/ui/inline-notice'
-import { ErrorNotice } from '@/components/error-notice'
+import { Alert } from '@/components/ui/alert'
 import { TooltipProvider } from '@/components/ui/tooltip'
 import { useCallback, useEffect, useEffectEvent, useMemo, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
@@ -228,11 +227,14 @@ const MarketplaceError = ({
 }): React.JSX.Element => {
   const { t } = useTranslation()
   return (
-    <ErrorNotice
+    <Alert
+      level="warning"
       role="alert"
       description={message}
-      primaryButton={retry ? { label: t('Retry'), onClick: retry } : undefined}
-      secondaryButton={action}
+      actions={{
+        primary: retry ? { label: t('Retry'), onClick: retry } : undefined,
+        secondary: action
+      }}
     />
   )
 }
@@ -1097,10 +1099,10 @@ const SpecialistMarketplace = ({
                     </p>
                   )}
                   {sourceError ? (
-                    <ErrorNotice
-                      inline
+                    <Alert
+                      level="warning"
+                      variant="inline"
                       role="alert"
-                      tone="amber"
                       className="mt-4"
                       description={sourceError}
                     />
@@ -1425,26 +1427,34 @@ const SpecialistMarketplace = ({
                     />
                   </div>
                   {marketplacePreviewBlocked ? (
-                    <InlineNotice level="error" role="alert" className="mt-3">
-                      <ul className="space-y-2">
-                        {installPreview?.package.diagnostics
-                          .filter((item) => item.severity === 'error')
-                          .map((item) => {
-                            const copy = specialistDiagnosticCopy(item)
-                            return (
-                              <li key={`${item.code}-${item.path ?? ''}`}>
-                                <span className="font-medium">{t(copy.title)}</span>
-                                <span className="block text-muted-foreground">{t(copy.body)}</span>
-                                {item.path ? (
-                                  <span className="block font-mono text-[10px] text-muted-foreground">
-                                    {item.path}
+                    <Alert
+                      level="error"
+                      variant="inline"
+                      role="alert"
+                      className="mt-3"
+                      description={
+                        <ul className="space-y-2">
+                          {installPreview?.package.diagnostics
+                            .filter((item) => item.severity === 'error')
+                            .map((item) => {
+                              const copy = specialistDiagnosticCopy(item)
+                              return (
+                                <li key={`${item.code}-${item.path ?? ''}`}>
+                                  <span className="font-medium">{t(copy.title)}</span>
+                                  <span className="block text-muted-foreground">
+                                    {t(copy.body)}
                                   </span>
-                                ) : null}
-                              </li>
-                            )
-                          })}
-                      </ul>
-                    </InlineNotice>
+                                  {item.path ? (
+                                    <span className="block font-mono text-[10px] text-muted-foreground">
+                                      {item.path}
+                                    </span>
+                                  ) : null}
+                                </li>
+                              )
+                            })}
+                        </ul>
+                      }
+                    />
                   ) : null}
                 </div>
               ) : null}
@@ -1614,28 +1624,39 @@ const SpecialistMarketplace = ({
           />
         ) : null}
         {!loading && snapshot && lastRefreshFailed ? (
-          <InlineNotice role="status" className="mb-3">
-            {integrityFailed
-              ? t(
-                  'Marketplace data needs repair. The original {{fileName}} file has been preserved.',
-                  { fileName: 'specialist-marketplace.json' }
-                )
-              : t('Could not refresh Marketplace. Showing the last available data.')}
-          </InlineNotice>
+          <Alert
+            level="warning"
+            variant="inline"
+            role="status"
+            className="mb-3"
+            description={
+              integrityFailed
+                ? t(
+                    'Marketplace data needs repair. The original {{fileName}} file has been preserved.',
+                    { fileName: 'specialist-marketplace.json' }
+                  )
+                : t('Could not refresh Marketplace. Showing the last available data.')
+            }
+          />
         ) : null}
         {!loading
           ? snapshot?.sources
               .filter((source) => source.usingCachedMetadata && source.lastRefreshedAt)
               .map((source) => (
-                <InlineNotice key={`cached-${source.id}`} role="status" className="mb-3">
-                  {t(
+                <Alert
+                  level="warning"
+                  variant="inline"
+                  key={`cached-${source.id}`}
+                  role="status"
+                  className="mb-3"
+                  description={t(
                     'Showing verified cached data from {{time}} for {{source}}. Installation still requires a verified download.',
                     {
                       time: formatDate(source.lastRefreshedAt!, 'dateTime'),
                       source: source.name
                     }
                   )}
-                </InlineNotice>
+                />
               ))
           : null}
         {allSourcesUnavailable ? (

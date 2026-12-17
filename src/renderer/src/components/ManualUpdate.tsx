@@ -7,7 +7,7 @@ import type { ManualUpdateController } from './use-manual-update'
 import { cn } from '@/lib/utils'
 import { Button } from './ui/button'
 import { ExternalTextLink } from './ExternalTextLink'
-import { ErrorNotice } from './error-notice'
+import { Alert } from '@/components/ui/alert'
 import { dialogHeaderClassName, dialogTitleClassName } from './ui/dialog-chrome'
 
 const textLink =
@@ -75,7 +75,13 @@ export const ManualUpdateLinks = ({
         ) : null}
       </div>
       {manual.feedback ? (
-        <ErrorNotice inline role="alert" description={manual.feedback} className="mt-1 text-xs" />
+        <Alert
+          level="warning"
+          variant="inline"
+          role="alert"
+          description={manual.feedback}
+          className="mt-1 text-xs"
+        />
       ) : null}
     </div>
   )
@@ -236,7 +242,13 @@ export const ManualUpdateGuide = ({
       ) : null}
       <div className="min-h-0 overflow-y-auto overscroll-contain p-5 text-[13px] leading-relaxed text-muted-foreground">
         {manual.feedback ? (
-          <ErrorNotice role="alert" inline description={manual.feedback} className="mb-4" />
+          <Alert
+            level="warning"
+            variant="inline"
+            role="alert"
+            description={manual.feedback}
+            className="mb-4"
+          />
         ) : null}
         <ol className="list-decimal space-y-6 pl-5 marker:text-muted-foreground [&>li]:pl-1 [&_h3]:text-sm [&_h3]:font-semibold [&_h3]:text-foreground [&_p]:mt-1.5">
           <li>

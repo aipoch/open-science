@@ -6,10 +6,16 @@ export type InputCapabilities = Partial<
 type MediaBlock = Exclude<ContentBlock, { type: 'text' }>
 type Protocol = 'chat' | 'messages' | 'responses'
 
+export class ModelRequestByteLimitError extends Error {
+  constructor() {
+    super('Model request exceeds byte limit')
+  }
+}
+
 /** Transport bytes, not a provider's expanded media-token or duration budget. */
 export function requestBody(value: unknown, maxBytes: number): string {
   const body = JSON.stringify(value)
-  if (Buffer.byteLength(body) > maxBytes) throw new Error('Model request exceeds byte limit')
+  if (Buffer.byteLength(body) > maxBytes) throw new ModelRequestByteLimitError()
   return body
 }
 const invalid = (): never => {

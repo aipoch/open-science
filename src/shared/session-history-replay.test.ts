@@ -488,6 +488,38 @@ describe('buildSessionHistoryReplay', () => {
     expect(replay?.historyAttachments[0].versionId).toBeUndefined()
   })
 
+  it('keeps exact Task image references in text-only replay alongside other files', () => {
+    const image = { ...upload('task-image', 'task-v1', 'figure.png'), mimeType: 'image/png' }
+    const message: PersistedChatMessage = {
+      id: 'earlier',
+      role: 'user',
+      content: 'Use the figure and table.',
+      status: 'complete',
+      eventIds: [],
+      createdAt: 1,
+      updatedAt: 1,
+      uploads: [
+        { ...image, taskInput: true },
+        { ...image, id: 'ordinary-image', versionId: 'ordinary-v1' },
+        upload('table', 'table-v1', 'table.pdf')
+      ]
+    }
+
+    const result = buildSessionHistoryReplay(
+      [message],
+      { target: 'claude-code' },
+      'project-1',
+      false
+    )
+
+    expect(result?.historyAttachments.map(({ versionId }) => versionId)).toEqual([
+      'task-v1',
+      'table-v1'
+    ])
+    expect(result?.historyAttachments[0].taskInput).toBe(true)
+    expect(result?.historyImages).toEqual([])
+  })
+
   it('does not replay Reading PDFs while preserving ordinary PDF attachments', () => {
     const readingPdf = upload('reading-upload', 'reading-version', 'reading.pdf')
     const ordinaryPdf = upload('ordinary-upload', 'ordinary-version', 'ordinary.pdf')

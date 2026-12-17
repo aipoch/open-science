@@ -343,6 +343,13 @@ describe('portable Web evidence policy and provenance', () => {
     expect(imported.session.activities![0].webInvocation?.retryEligible).toBeUndefined()
     expect(imported.webEvidence!.snapshots[0].projectedSha256).toBe(hash(body))
     expect(JSON.stringify(imported)).not.toContain('private-signed-cursor')
+    delete ids['source-original']
+    expect(() => remapWebEvidence(original, mapped, projected.webEvidence, ids)).toThrow(
+      expect.objectContaining({
+        identityKind: 'source',
+        message: 'Missing Web package identity mapping'
+      })
+    )
   })
   it('preserves legacy external tool activity details', async () => {
     const external = activity(searchResult())

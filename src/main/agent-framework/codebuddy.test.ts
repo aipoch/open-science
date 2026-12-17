@@ -46,6 +46,8 @@ describe('codebuddy framework', () => {
       const dest = join(codeBuddyProfileDir(root, session.projectId, session.sessionId), 'internal')
       expect(config.env).toMatchObject({
         CODEBUDDY_CONFIG_DIR: dest,
+        CODEBUDDY_CODE_DISABLE_TERMINAL_TITLE: '1',
+        CODEBUDDY_CODE_DISABLE_SESSION_SUMMARY: '1',
         HOME: join(root, 'codebuddy-cn')
       })
       await writeAgentConfigFiles(config.configFiles)
@@ -132,6 +134,8 @@ describe('codebuddy framework', () => {
       '--strict-mcp-config',
       '--setting-sources',
       'user',
+      '--permission-mode',
+      'default',
       '--tools',
       expect.not.stringMatching(/Agent|Skill|Workflow|Task|WebFetch|WebSearch|Bash/),
       '--disallowedTools',
@@ -230,6 +234,8 @@ describe('codebuddy framework', () => {
     )[2].env
     expect(spawnedEnv?.HTTPS_PROXY).toBe('http://inherited-proxy.example.test:3128')
     expect(spawnedEnv?.NO_PROXY).toBe('inherited-bypass.example.test')
+    expect(spawnedEnv?.CODEBUDDY_CODE_DISABLE_TERMINAL_TITLE).toBe('1')
+    expect(spawnedEnv?.CODEBUDDY_CODE_DISABLE_SESSION_SUMMARY).toBe('1')
     expect(spawnedEnv?.DISABLE_TELEMETRY).toBe('1')
     expect(spawnedEnv?.DISABLE_ERROR_REPORTING).toBe('1')
   })
@@ -437,7 +443,7 @@ describe('codebuddy framework', () => {
     )
   })
 
-  it('maps full access onto CodeBuddy fullAccess mode', () => {
+  it('keeps Full access in the broker when CodeBuddy advertises fullAccess', () => {
     const framework = createCodeBuddyFramework()
     expect(
       framework.mapPermissionProfile('full', {
@@ -447,7 +453,15 @@ describe('codebuddy framework', () => {
           { id: 'fullAccess', name: 'Full access' }
         ]
       })
-    ).toMatchObject({ modeId: 'fullAccess', state: { fullAccessAvailable: true } })
+    ).toEqual({
+      state: {
+        selectedProfile: 'full',
+        effectiveProfile: 'full',
+        currentModeId: 'default',
+        availableModeIds: ['default', 'fullAccess'],
+        fullAccessAvailable: true
+      }
+    })
   })
 
   it('adapts only CodeBuddy reasoning-effort aliases', () => {
@@ -484,6 +498,7 @@ describe('codebuddy framework', () => {
     expect(setup.mcpServers).toBeUndefined()
     expect(setup.promptPrefix).toContain('pre-routes and loads required Skill documents')
     expect(setup.promptPrefix).toContain('do not call `mcp__skills__load_skill`')
+    expect(setup.promptPrefix).toContain('use Notebook `host.skills` for Skill routing')
   })
 
   it('does not let an empty Skill route fall back to native or shell web access', () => {

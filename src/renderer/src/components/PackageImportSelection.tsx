@@ -5,13 +5,14 @@ import { ArrowLeft, FolderPlus, GalleryVerticalEnd, PackageOpen, Plus } from 'lu
 import { ProjectPicker } from '@/components/ProjectPicker'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
-import { ErrorNotice } from '@/components/error-notice'
+import { Alert } from '@/components/ui/alert'
 import {
   dialogBodyClassName,
   dialogFooterClassName,
   dialogCancelButtonClassName,
   dialogFormInputClassName
 } from '@/components/ui/dialog-chrome'
+import { packageIntroductionFilename } from '../../../shared/package-attachment'
 import { PROJECT_NAME_MAX_LENGTH } from '../../../shared/projects'
 import { useProjectStore } from '@/stores/project-store'
 import {
@@ -140,7 +141,11 @@ export const PackageImportSelection = ({
                     defaultValue_one: '{{count}} attachment, {{size}}'
                   })}
                   {preview.packageAttachments.hasReadme && (
-                    <code className="ml-2">{'introduction.md'}</code>
+                    <code className="ml-2">
+                      {packageIntroductionFilename(
+                        preview.packageAttachments.introductionFormat ?? 'md'
+                      )}
+                    </code>
                   )}
                 </p>
               ) : null}
@@ -245,10 +250,10 @@ export const PackageImportSelection = ({
             </>
           )}
           {error || localError || loadError ? (
-            <ErrorNotice
-              inline
+            <Alert
+              level="warning"
+              variant="inline"
               role="alert"
-              tone="amber"
               description={error ?? localError ?? loadError}
             />
           ) : null}

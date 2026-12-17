@@ -1,4 +1,4 @@
-import { ErrorNotice } from '@/components/error-notice'
+import { Alert } from '@/components/ui/alert'
 /* Hallmark · pre-emit critique: P5 H5 E5 S5 R5 V4 */
 
 import { AlertTriangle, FileJson, Upload } from 'lucide-react'
@@ -174,7 +174,7 @@ export function ConnectorImportView({
           </p>
         ) : null}
 
-        {error ? <ErrorNotice inline role="alert" tone="amber" description={error} /> : null}
+        {error ? <Alert level="warning" variant="inline" role="alert" description={error} /> : null}
 
         {definition ? (
           <div>

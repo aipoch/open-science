@@ -1,6 +1,12 @@
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 
-import { LiteratureReferenceResolver } from '../src/reference-resolver.js'
+// Provider quotas live in the module. Share them across instances in one test only.
+let LiteratureReferenceResolver: typeof import('../src/reference-resolver.js').LiteratureReferenceResolver
+beforeEach(async () => {
+  vi.resetModules()
+  LiteratureReferenceResolver = (await import('../src/reference-resolver.js'))
+    .LiteratureReferenceResolver
+})
 
 const pubmedResponse = `PMID- 35486828
 TI  - A PubMed paper.
@@ -539,11 +545,8 @@ it('rejects a PubMed response above 8 MiB before parsing', async () => {
   expect(parseReferences).not.toHaveBeenCalled()
 })
 
-describe('arXiv reference lookup', () => {
-  let Resolver: typeof LiteratureReferenceResolver
-  beforeEach(async () => {
-    vi.resetModules()
-    vi.useFakeTimers()
+function useProviderClock(): void {
+  beforeAll(() => {
     // Import the resolver with the same abortable promise timer as the fake monotonic clock.
     vi.doMock('node:timers/promises', () => ({
       setTimeout: (ms: number, value: unknown, { signal }: { signal?: AbortSignal }) =>
@@ -560,12 +563,20 @@ describe('arXiv reference lookup', () => {
           signal?.addEventListener('abort', cancel, { once: true })
         })
     }))
-    Resolver = (await import('../src/reference-resolver.js')).LiteratureReferenceResolver
+  })
+  afterAll(() => {
+    vi.doUnmock('node:timers/promises')
+  })
+  beforeEach(() => {
+    vi.useFakeTimers()
   })
   afterEach(() => {
-    vi.doUnmock('node:timers/promises')
     vi.useRealTimers()
   })
+}
+
+describe('arXiv reference lookup', () => {
+  useProviderClock()
   const feed = (
     id = '2401.12345v2',
     title = 'A paper &amp; its findings'
@@ -577,7 +588,7 @@ describe('arXiv reference lookup', () => {
     </entry></feed>`
   it('resolves arXiv metadata with exact identity and provenance, without DOI provider calls', async () => {
     const fetchFn = vi.fn<typeof fetch>().mockResolvedValue(new Response(feed()))
-    const [result] = await new Resolver(fetchFn).resolve(['arxiv:2401.12345'])
+    const [result] = await new LiteratureReferenceResolver(fetchFn).resolve(['arxiv:2401.12345'])
     expect(result.item).toMatchObject({
       itemType: 'preprint',
       title: 'A paper & its findings',
@@ -604,7 +615,9 @@ describe('arXiv reference lookup', () => {
     '<feed>'
   ])('rejects missing, mismatched or invalid metadata', async (xml) => {
     const fetchFn = vi.fn<typeof fetch>().mockResolvedValue(new Response(xml))
-    await expect(new Resolver(fetchFn).resolve(['arxiv:2401.12345'])).rejects.toThrow()
+    await expect(
+      new LiteratureReferenceResolver(fetchFn).resolve(['arxiv:2401.12345'])
+    ).rejects.toThrow()
   })
   it.each([
     [
@@ -629,30 +642,30 @@ describe('arXiv reference lookup', () => {
     ]
   ])('rejects %s before using metadata', async (_case, xml) => {
     await expect(
-      new Resolver(vi.fn<typeof fetch>().mockResolvedValue(new Response(xml))).lookup(
-        'arxiv:2401.12345'
-      )
+      new LiteratureReferenceResolver(
+        vi.fn<typeof fetch>().mockResolvedValue(new Response(xml))
+      ).lookup('arxiv:2401.12345')
     ).rejects.toThrow()
   })
   it('bounds arXiv response bytes before parsing', async () => {
     const xml = feed().replace('</feed>', '<!--' + 'x'.repeat(2 * 1024 * 1024) + '--></feed>')
     await expect(
-      new Resolver(vi.fn<typeof fetch>().mockResolvedValue(new Response(xml))).lookup(
-        'arxiv:2401.12345'
-      )
+      new LiteratureReferenceResolver(
+        vi.fn<typeof fetch>().mockResolvedValue(new Response(xml))
+      ).lookup('arxiv:2401.12345')
     ).rejects.toThrow('Metadata response is too large.')
   })
   it('does not accept an identity hidden by a nested closing element', async () => {
     const xml = feed().replace('2401.12345v2</id>', '2401.12345v2<id/>wrong</id>')
     await expect(
-      new Resolver(vi.fn<typeof fetch>().mockResolvedValue(new Response(xml))).lookup(
-        'arxiv:2401.12345'
-      )
+      new LiteratureReferenceResolver(
+        vi.fn<typeof fetch>().mockResolvedValue(new Response(xml))
+      ).lookup('arxiv:2401.12345')
     ).rejects.toThrow()
   })
   it('preserves the complete title when a nested element reuses the field name', async () => {
     const xml = feed().replace('A paper &amp; its findings', 'A <title>nested</title> title')
-    const result = await new Resolver(
+    const result = await new LiteratureReferenceResolver(
       vi.fn<typeof fetch>().mockResolvedValue(new Response(xml))
     ).lookup('arxiv:2401.12345')
     expect(result.item.title).toBe('A nested title')
@@ -667,7 +680,7 @@ describe('arXiv reference lookup', () => {
       '</entry>',
       `<arxiv:doi xmlns:arxiv="http://arxiv.org/schemas/atom">${rawDoi}</arxiv:doi></entry>`
     )
-    const result = await new Resolver(
+    const result = await new LiteratureReferenceResolver(
       vi.fn<typeof fetch>().mockResolvedValue(new Response(xml))
     ).lookup('arxiv:2401.12345')
     expect(result.item.identifiers).toContainEqual({
@@ -681,7 +694,7 @@ describe('arXiv reference lookup', () => {
       '</entry>',
       '<arxiv:doi xmlns:arxiv="http://arxiv.org/schemas/atom">10.1234/has space</arxiv:doi></entry>'
     )
-    const result = await new Resolver(
+    const result = await new LiteratureReferenceResolver(
       vi.fn<typeof fetch>().mockResolvedValue(new Response(xml))
     ).lookup('arxiv:2401.12345')
     expect(result.item.identifiers).toEqual([
@@ -691,16 +704,20 @@ describe('arXiv reference lookup', () => {
   })
   it('does not fetch malformed identifiers', async () => {
     const fetchFn = vi.fn<typeof fetch>()
-    await expect(new Resolver(fetchFn).resolve(['arxiv:invalid'])).rejects.toThrow('INVALID_ARXIV')
+    await expect(
+      new LiteratureReferenceResolver(fetchFn).resolve(['arxiv:invalid'])
+    ).rejects.toThrow('INVALID_ARXIV')
     expect(fetchFn).not.toHaveBeenCalled()
   })
   it('propagates cancellation and provider errors', async () => {
     const fetchFn = vi.fn<typeof fetch>().mockResolvedValue(new Response('', { status: 429 }))
-    await expect(new Resolver(fetchFn).lookup('arxiv:2401.12345')).rejects.toThrow()
+    await expect(
+      new LiteratureReferenceResolver(fetchFn).lookup('arxiv:2401.12345')
+    ).rejects.toThrow()
     const controller = new AbortController()
     controller.abort()
     await expect(
-      new Resolver(fetchFn).lookup('arxiv:2401.12345', controller.signal)
+      new LiteratureReferenceResolver(fetchFn).lookup('arxiv:2401.12345', controller.signal)
     ).rejects.toThrow()
     expect(fetchFn).toHaveBeenCalledTimes(1)
   })
@@ -710,9 +727,9 @@ describe('arXiv reference lookup', () => {
       starts.push(performance.now())
       return new Response(feed(new URL(String(url)).searchParams.get('id_list')!))
     })
-    await new Resolver(fetchFn).lookup('arxiv:2401.12345')
+    await new LiteratureReferenceResolver(fetchFn).lookup('arxiv:2401.12345')
     vi.setSystemTime(new Date('2000-01-01T00:00:00Z'))
-    const second = new Resolver(fetchFn).lookup('arxiv:2401.12346')
+    const second = new LiteratureReferenceResolver(fetchFn).lookup('arxiv:2401.12346')
     await vi.advanceTimersByTimeAsync(2999)
     expect(fetchFn).toHaveBeenCalledTimes(1)
     await vi.advanceTimersByTimeAsync(1)
@@ -732,9 +749,9 @@ describe('arXiv reference lookup', () => {
       )
     )
     const secondFetch = vi.fn<typeof fetch>().mockResolvedValue(new Response(feed('2401.12346')))
-    const first = new Resolver(firstFetch).lookup('arxiv:2401.12345')
+    const first = new LiteratureReferenceResolver(firstFetch).lookup('arxiv:2401.12345')
     await vi.advanceTimersByTimeAsync(0)
-    const second = new Resolver(secondFetch).lookup('arxiv:2401.12346')
+    const second = new LiteratureReferenceResolver(secondFetch).lookup('arxiv:2401.12346')
     try {
       await vi.advanceTimersByTimeAsync(6000)
       expect(secondFetch).not.toHaveBeenCalled()
@@ -772,7 +789,7 @@ describe('arXiv reference lookup', () => {
         .fn<typeof fetch>()
         .mockResolvedValueOnce(new Response(body))
         .mockResolvedValueOnce(new Response(feed('2401.12346')))
-      const resolver = new Resolver(fetchFn)
+      const resolver = new LiteratureReferenceResolver(fetchFn)
       const first = resolver.lookup('arxiv:2401.12345')
       if (bytes === limit) {
         expect((await first).item.title).toBe('A paper & its findings')
@@ -818,7 +835,7 @@ describe('arXiv reference lookup', () => {
         return new Response(body)
       })
       .mockResolvedValueOnce(new Response(feed('2401.12346')))
-    const resolver = new Resolver(fetchFn)
+    const resolver = new LiteratureReferenceResolver(fetchFn)
     const controller = new AbortController()
     const reason = new Error('Stopped body consumption')
     const first = resolver.lookup('arxiv:2401.12345', controller.signal).catch((error) => error)
@@ -845,7 +862,7 @@ describe('arXiv reference lookup', () => {
       .fn<typeof fetch>()
       .mockResolvedValueOnce(new Response('', { status: 429 }))
       .mockResolvedValueOnce(new Response(feed('2401.12346')))
-    const resolver = new Resolver(fetchFn)
+    const resolver = new LiteratureReferenceResolver(fetchFn)
     await expect(resolver.lookup('arxiv:2401.12345')).rejects.toThrow()
     let outcome: unknown
     void resolver.lookup('arxiv:2401.12346').then(
@@ -876,7 +893,7 @@ describe('arXiv reference lookup', () => {
         )
       return new Response(feed(new URL(String(url)).searchParams.get('id_list')!))
     })
-    const resolver = new Resolver(fetchFn)
+    const resolver = new LiteratureReferenceResolver(fetchFn)
     const first = resolver.lookup('arxiv:2401.12345')
     await vi.advanceTimersByTimeAsync(0)
     const controller = new AbortController()
@@ -914,7 +931,7 @@ describe('arXiv reference lookup', () => {
       starts.push(performance.now())
       return new Response(feed(new URL(String(url)).searchParams.get('id_list')!))
     })
-    const resolver = new Resolver(fetchFn)
+    const resolver = new LiteratureReferenceResolver(fetchFn)
     await resolver.lookup('arxiv:2401.12345')
     const controller = new AbortController()
     const reason = new Error('Cancelled interval wait')
@@ -1018,13 +1035,7 @@ it('uses independently identified fallback metadata after an unidentified Crossr
 })
 
 describe('provider request budgets', () => {
-  let Resolver: typeof LiteratureReferenceResolver
-  beforeEach(async () => {
-    vi.resetModules()
-    vi.useFakeTimers()
-    Resolver = (await import('../src/reference-resolver.js')).LiteratureReferenceResolver
-  })
-  afterEach(() => vi.useRealTimers())
+  useProviderClock()
 
   it('keeps four PubMed starts outside a single second across instances and transports', async () => {
     const starts: number[] = []
@@ -1034,9 +1045,9 @@ describe('provider request budgets', () => {
         return new Response(pubmedResponse)
       })
     )
-    await new Resolver(transports[0]).lookup('pmid:35486828')
+    await new LiteratureReferenceResolver(transports[0]).lookup('pmid:35486828')
     for (let index = 1; index < transports.length; index += 1) {
-      const pending = new Resolver(transports[index]).lookup('pmid:35486828')
+      const pending = new LiteratureReferenceResolver(transports[index]).lookup('pmid:35486828')
       try {
         await vi.advanceTimersByTimeAsync(333)
         expect(starts).toHaveLength(index)
@@ -1057,14 +1068,14 @@ describe('provider request budgets', () => {
     })
     const controller = new AbortController()
     const reason = new Error('Cancelled before admission')
-    const pending = new Resolver(fetchFn)
+    const pending = new LiteratureReferenceResolver(fetchFn)
       .lookup('pmid:35486828', controller.signal)
       .catch((error: unknown) => error)
     controller.abort(reason)
     expect(await pending).toBe(reason)
     await vi.advanceTimersByTimeAsync(0)
     expect(fetchFn).not.toHaveBeenCalled()
-    await new Resolver(fetchFn).lookup('pmid:35486828')
+    await new LiteratureReferenceResolver(fetchFn).lookup('pmid:35486828')
     expect(starts).toEqual([0])
   })
 
@@ -1079,11 +1090,13 @@ describe('provider request budgets', () => {
           : pubmedResponse
       )
     })
-    await new Resolver(fetchFn).lookup('arxiv:2401.12345')
+    await new LiteratureReferenceResolver(fetchFn).lookup('arxiv:2401.12345')
     let result: unknown
-    const pending = new Resolver(fetchFn).lookup('pmid:35486828').then((value) => {
-      result = value
-    })
+    const pending = new LiteratureReferenceResolver(fetchFn)
+      .lookup('pmid:35486828')
+      .then((value) => {
+        result = value
+      })
     try {
       await vi.advanceTimersByTimeAsync(0)
       expect(result).toMatchObject({ item: { title: 'A PubMed paper.' } })

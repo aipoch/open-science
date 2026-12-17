@@ -1,11 +1,12 @@
-import { normalizePermissionProfile } from '../../shared/permission-profiles'
 import { OpenCodeCatalogMismatch } from '../agent-framework/opencode-desktop-plugin'
 import { traceMainSendWait } from '../send-attempt-diagnostics'
 import type { CodeBuddySessionProfile } from '../settings/codebuddy-session-profile'
 import { DEFAULT_ARTIFACT_PROJECT_ID } from '../../shared/artifacts'
 import { requiresTaskRunTracing, requireTracingFramework } from './task-run-tracing'
 import { SessionPromptAdmissionError } from './runtime-activity-port'
+import { freshSessionAttachment } from './session-agent-target'
 import type { NetworkApprovalRecordStatus } from '../../shared/sandbox-network-approval'
+import type { PermissionProfileId } from '../../shared/permission-profiles'
 import {
   trackLifecycleSettlement,
   hasPendingLifecycleSettlement,
@@ -13,6 +14,7 @@ import {
 } from '../lifecycle-settlement'
 import type { ActiveSession } from '@agentclientprotocol/sdk'
 import { randomUUID } from 'node:crypto'
+import { setTimeout as delay } from 'node:timers/promises'
 import { createLogger, diagnosticErrorFields } from '@aipoch/diagnostics/node'
 
 import type {
@@ -245,6 +247,12 @@ class AcpRuntimeCoordinator {
   private readonly reviewerRuntimes = new WeakMap<ActiveSession, AcpRuntime>()
   private readonly runtimeIds = new WeakMap<AcpRuntime, string>()
   private readonly unpublishedCodeBuddyProfiles = new WeakMap<AcpRuntime, CodeBuddySessionProfile>()
+  // Once a Reviewer retires, its runtime no longer participates in update or quit.
+  // Keep only the profile and an in-flight removal, if any, until deletion succeeds.
+  private readonly pendingReviewerRemovals = new Map<
+    CodeBuddySessionProfile,
+    Promise<void> | undefined
+  >()
   private readonly runtimeTargetKeys = new WeakMap<AcpRuntime, string>()
   private readonly runtimeTargets = new WeakMap<AcpRuntime, AcpSessionAgentTarget>()
   private readonly runtimeActivityCounts = new WeakMap<AcpRuntime, number>()
@@ -1076,13 +1084,15 @@ class AcpRuntimeCoordinator {
             'ACP session adoption was superseded before CodeBuddy profile preparation.'
           )
       }
+      const destinationFramework = transfersOwnership
+        ? (target?.frameworkId ?? runtime.captureBackend().framework?.id)
+        : undefined
       if (
-        transfersOwnership &&
-        owner &&
-        owner.isSessionUsingFramework(request.sessionId, 'codex') &&
-        (target?.frameworkId ?? runtime.captureBackend().framework?.id) === 'codex'
+        (destinationFramework === 'codex' || destinationFramework === 'pi') &&
+        owner?.isSessionUsingFramework(request.sessionId, destinationFramework)
       ) {
-        // Adoption fences new starts; drain already-admitted prompts before detaching their writer.
+        // Drain before the new process reads the transcript. Pi caches a live copy
+        // that would otherwise shadow later turns on return to this model.
         await this.waitForSessionInteractionRelease(request.sessionId)
         await this.waitForSessionDrain(owner, request.sessionId)
         if (this.pendingSessionAdoptions.get(request.sessionId) !== pendingAdoption) {
@@ -1098,6 +1108,18 @@ class AcpRuntimeCoordinator {
         }
         if (this.pendingSessionAdoptions.get(request.sessionId) !== pendingAdoption) {
           throw new Error('ACP session adoption was superseded before provider resume')
+        }
+      }
+      if (
+        destinationFramework === 'codex' &&
+        runtime.isSessionUsingFramework(request.sessionId, 'codex')
+      ) {
+        // The detached Codex affinity predates the turns completed in the other Agent.
+        const previous =
+          owner?.getSessionFramework(request.sessionId) ?? request.previousFrameworkId
+        if (previous && previous !== 'codex') {
+          const fresh = { ...request, [freshSessionAttachment]: true }
+          request = fresh
         }
       }
       const writerTransfer = this.sessionWriterTransfers.get(request.sessionId)
@@ -1141,14 +1163,14 @@ class AcpRuntimeCoordinator {
       await this.waitForSessionDrain(owner, request.sessionId)
     }
 
-    if (
-      resumeGeneration !== this.initializationGeneration ||
-      (admissionCurrent && !admissionCurrent()) ||
-      (pendingAdoption &&
-        (this.pendingSessionAdoptions.get(request.sessionId) !== pendingAdoption ||
-          !this.runtimes.has(runtime) ||
-          (this.retiredRuntimes.has(runtime) && !pinnedRuntime)))
-    ) {
+    const adoptionCurrent = (): boolean =>
+      resumeGeneration === this.initializationGeneration &&
+      (!admissionCurrent || admissionCurrent()) &&
+      (!pendingAdoption ||
+        (this.pendingSessionAdoptions.get(request.sessionId) === pendingAdoption &&
+          this.runtimes.has(runtime) &&
+          (!this.retiredRuntimes.has(runtime) || !!pinnedRuntime)))
+    if (!adoptionCurrent()) {
       // Catalog notifications can arrive again while session/new is attaching. Retry only this
       // uncommitted admission after releasing its writer; never retry an admitted prompt or tool.
       const retrySkills =
@@ -1200,9 +1222,28 @@ class AcpRuntimeCoordinator {
     ) {
       try {
         verifyAttachment?.(response)
+        if (
+          transfersOwnership &&
+          owner &&
+          !this.retiredRuntimes.has(owner) &&
+          response.frameworkId &&
+          response.frameworkId !== 'codex' &&
+          owner.isSessionUsingFramework(request.sessionId, 'codex') &&
+          owner.getSnapshot().sessionIds.some((id) => id !== request.sessionId)
+        ) {
+          // After the incoming Agent attaches and the old turn drains, close only this
+          // writer. Otherwise a sibling can republish it when the new Agent goes idle.
+          await owner.releaseSessionForTransfer(request.sessionId)
+          if (
+            !adoptionCurrent() ||
+            this.sessionResumeOperations.get(request.sessionId)?.invalidated
+          ) {
+            throw new Error('ACP session adoption was superseded during Codex writer release.')
+          }
+        }
       } catch (error) {
-        // A prepared prompt cannot adopt fresh context. Release the provisional writer so the
-        // renderer's next preparation can resume explicitly and open its history replay Segment.
+        // An unaccepted attachment cannot own the next prompt. Release the provisional
+        // writer so a retry can resume explicitly and open its history replay Segment.
         pendingAdoption.cleanup = this.captureSessionAdoptionCleanup(
           request.sessionId,
           pendingAdoption,
@@ -2582,6 +2623,10 @@ class AcpRuntimeCoordinator {
     return this.runtimeForSession(input.sessionId).requestAppPermission(input)
   }
 
+  permissionProfileForApproval(sessionId: string): PermissionProfileId | undefined {
+    return this.findRuntimeForSession(sessionId)?.permissionProfileForApproval(sessionId)
+  }
+
   hasFullAccess(sessionId: string): boolean {
     return this.findRuntimeForSession(sessionId)?.hasFullAccess(sessionId) ?? false
   }
@@ -2622,21 +2667,14 @@ class AcpRuntimeCoordinator {
   }
 
   async setPermissionProfile(request: AcpSetPermissionProfileRequest): Promise<AcpRuntimeState> {
-    const owner = this.runtimeForSession(request.sessionId)
-    const previous =
-      this.desktopOpenCode &&
-      owner.getState().permissionProfiles[request.sessionId]?.selectedProfile
-    await owner.setPermissionProfile(request)
+    await this.runtimeForSession(request.sessionId).setPermissionProfile(request)
+    // Superseded requests can resolve without committing. Never forward a stale upgrade.
     if (
-      this.desktopOpenCode &&
-      owner.supportsOpenCodeDesktopSharing() &&
-      previous !== request.profile
+      this.delegatedWork &&
+      this.permissionProfileForApproval(request.sessionId) === request.profile
     ) {
-      // Let admitted turns drain with their own permission state. Later admissions must select
-      // a generation keyed by the newly selected profile.
-      await this.retireRuntimeGenerations([owner], 'permission-profile')
+      await this.delegatedWork.setPermissionProfile(request.sessionId, request.profile)
     }
-    await this.delegatedWork?.setPermissionProfile(request.sessionId, request.profile)
     return this.getState()
   }
 
@@ -2794,7 +2832,11 @@ class AcpRuntimeCoordinator {
       })
     } finally {
       this.runtimeActivityCounts.set(runtime, this.runtimeActivityCounts.get(runtime)! - 1)
-      if (this.isolatedRuntimes.has(runtime)) await this.retireUnusedTargetedRuntime(runtime)
+      try {
+        await scopedRuntime.releaseReviewer()
+      } finally {
+        if (this.isolatedRuntimes.has(runtime)) await this.retireUnusedTargetedRuntime(runtime)
+      }
     }
   }
 
@@ -2816,8 +2858,9 @@ class AcpRuntimeCoordinator {
   private createScopedActivityRuntime(
     runtime: AcpRuntime,
     options: AcpRuntimeActivityOptions
-  ): AcpRuntimeActivity {
+  ): AcpRuntimeActivity & { releaseReviewer(): Promise<void> } {
     let resumeInFlight: Promise<boolean> | undefined
+    let reviewer = runtime
 
     const ensureActivitySession = async (sessionId: string): Promise<boolean> => {
       const session = options.session
@@ -2854,12 +2897,60 @@ class AcpRuntimeCoordinator {
     }
 
     return {
-      captureBackend: () => runtime.captureBackend(),
-      beginProviderTurnObservation: (input) => runtime.beginProviderTurnObservation(input),
-      buildReviewerSession: (request) => this.buildReviewerSessionOnRuntime(runtime, request),
+      captureBackend: () => reviewer.captureBackend(),
+      beginProviderTurnObservation: (input) => reviewer.beginProviderTurnObservation(input),
+      buildReviewerSession: async (request) => {
+        this.assertPromptAdmissionOpen()
+        request.signal?.throwIfAborted()
+        const session = options.session
+        let target = this.runtimeTargets.get(runtime) ?? session?.agentTarget
+        const attached = session && runtime.getSessionFramework(session.sessionId)
+        // A restored Session can be reviewed before its first prompt attaches it.
+        const framework =
+          target?.frameworkId ??
+          attached ??
+          (session && this.isolatedRuntimes.has(runtime)
+            ? runtime.getSnapshot().status === 'connected'
+              ? runtime.captureBackend().framework?.id
+              : await this.configuredFramework?.()
+            : undefined)
+        this.assertPromptAdmissionOpen()
+        request.signal?.throwIfAborted()
+        // A primary prompt can arrive after review starts. CodeBuddy can stall both
+        // turns even when the primary was idle at admission, so never borrow it.
+        if (reviewer === runtime && session && framework === 'codebuddy') {
+          if (!target && attached) {
+            const current = runtime.captureSessionModel(session.sessionId)
+            const backend = current?.backend ?? runtime.captureBackend()
+            if (!backend.providerId) throw new Error('CodeBuddy Reviewer target unavailable.')
+            target = {
+              frameworkId: 'codebuddy',
+              providerId: backend.providerId,
+              model: current?.appliedModel ?? backend.context.model ?? backend.session.model,
+              reasoningEffort: backend.session.effort
+                ? `model:${backend.session.effort}`
+                : 'default'
+            }
+          }
+          const profile = {
+            projectId: session.projectId?.trim() || DEFAULT_ARTIFACT_PROJECT_ID,
+            sessionId: randomUUID()
+          }
+          reviewer = this.addRuntime(target, profile, true)
+          this.unpublishedCodeBuddyProfiles.set(reviewer, profile)
+          this.isolatedRuntimes.add(reviewer)
+        }
+        return this.buildReviewerSessionOnRuntime(reviewer, request)
+      },
+      releaseReviewer: async () => {
+        if (reviewer === runtime) return
+        await this.retireUnusedTargetedRuntime(reviewer)
+        if (reviewer.cleanupConfirmed) await this.removeReviewerProfile(reviewer)
+      },
       disposeReviewerSession: (session) => {
+        const owner = this.reviewerRuntimes.get(session) ?? reviewer
         this.reviewerRuntimes.delete(session)
-        return runtime.disposeReviewerSession(session)
+        return owner.disposeReviewerSession(session)
       },
       sendPrompt: async (request) => {
         return this.linearizeRootAdmission(request.sessionId, async (cancellation) => {
@@ -2933,16 +3024,54 @@ class AcpRuntimeCoordinator {
     }
   }
 
+  private async removeReviewerProfile(runtime: AcpRuntime): Promise<void> {
+    // Primary profiles have a routing key and can be published by a pending create.
+    if (this.runtimeTargetKeys.has(runtime)) return
+    const profile = this.unpublishedCodeBuddyProfiles.get(runtime)
+    if (!profile) return
+    await this.removeRetiredReviewerProfile(profile)
+    this.unpublishedCodeBuddyProfiles.delete(runtime)
+  }
+
+  private removeRetiredReviewerProfile(profile: CodeBuddySessionProfile): Promise<void> {
+    const pending = this.pendingReviewerRemovals.get(profile)
+    if (pending) return pending
+    const removal = this.tryRemoveReviewerProfile(profile).then((removed) => {
+      if (removed) this.pendingReviewerRemovals.delete(profile)
+      else this.pendingReviewerRemovals.set(profile, undefined)
+    })
+    this.pendingReviewerRemovals.set(profile, removal)
+    return removal
+  }
+
+  private async tryRemoveReviewerProfile(profile: CodeBuddySessionProfile): Promise<boolean> {
+    for (let attempt = 0; ; attempt++) {
+      try {
+        await this.teardownCallbacks.removeUnpublishedCodeBuddyProfile?.(profile)
+        return true
+      } catch (error) {
+        const code = (error as NodeJS.ErrnoException)?.code
+        if (attempt >= 4 || (code !== 'EBUSY' && code !== 'EPERM' && code !== 'ENOTEMPTY')) {
+          log.warn('CodeBuddy Reviewer profile cleanup failed', diagnosticErrorFields(error))
+          return false
+        }
+        await delay(100 * (attempt + 1))
+      }
+    }
+  }
+
   private async buildReviewerSessionOnRuntime(
     runtime: AcpRuntime,
     request: Parameters<AcpRuntime['buildReviewerSession']>[0]
   ): ReturnType<AcpRuntime['buildReviewerSession']> {
     this.assertPromptAdmissionOpen()
+    request.signal?.throwIfAborted()
     const built = await runtime.buildReviewerSession(request)
-    if (this.admissionClosedReason()) {
+    if (request.signal?.aborted || this.admissionClosedReason()) {
       try {
         runtime.disposeReviewerSession(built.session)
       } finally {
+        request.signal?.throwIfAborted()
         this.assertPromptAdmissionOpen()
       }
     }
@@ -3188,7 +3317,7 @@ class AcpRuntimeCoordinator {
     cwd?: string,
     session?: Pick<
       AcpResumeSessionRequest,
-      'projectId' | 'providerSessionId' | 'permissionProfile' | 'memoryEnabled' | 'specialistId'
+      'projectId' | 'providerSessionId' | 'memoryEnabled' | 'specialistId'
     > &
       Pick<AcpCreateSessionRequest, 'literatureContext' | 'setupSessionToken'>
   ): Promise<AcpRuntime> {
@@ -3215,9 +3344,10 @@ class AcpRuntimeCoordinator {
     if (defaultRuntime && defaultRuntime !== this.activeRuntime)
       return this.runtimeForTarget(target, sessionId, cwd, session)
     if (this.desktopOpenCode && (target?.frameworkId ?? scopedDefault) === 'opencode' && session) {
+      // Managed OpenCode uses a fixed tool policy. The broker applies each Session's
+      // current permission profile independently, including while a prompt is running.
       const scope = JSON.stringify([
         session.projectId ?? DEFAULT_ARTIFACT_PROJECT_ID,
-        normalizePermissionProfile(session.permissionProfile),
         session.memoryEnabled ?? true,
         session.specialistId ?? null,
         session.literatureContext ?? false,
@@ -3516,6 +3646,9 @@ class AcpRuntimeCoordinator {
   }
 
   private handleRuntimeRetired(runtime: AcpRuntime): void {
+    // A global reload can retire a busy Reviewer after its activity has returned.
+    // Register cleanup before dropping ownership so shutdown can join it.
+    void this.removeReviewerProfile(runtime)
     this.releaseRuntimeOwnership(runtime)
     this.emitState()
   }
@@ -3663,10 +3796,18 @@ class AcpRuntimeCoordinator {
   ): Promise<{ reaped: boolean }> {
     const runtimes = Array.from(this.runtimes)
     const admissions = runtimes.map((runtime) => this.runtimeAdmissions.get(runtime))
+    const removals = Array.from(this.pendingReviewerRemovals.keys(), (profile) =>
+      this.removeRetiredReviewerProfile(profile)
+    )
     const [delegatedOutcome, ...outcomes] = await Promise.allSettled([
       stopDelegatedWork() ?? Promise.resolve(),
-      ...runtimes.map(shutdown)
+      ...runtimes.map(async (runtime) => {
+        const result = await shutdown(runtime)
+        if (result.reaped) await this.removeReviewerProfile(runtime)
+        return result
+      })
     ])
+    await Promise.all(removals)
     const failure =
       outcomes.find((outcome): outcome is PromiseRejectedResult => outcome.status === 'rejected') ??
       (delegatedOutcome.status === 'rejected' ? delegatedOutcome : undefined)

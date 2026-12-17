@@ -828,6 +828,7 @@ body.render {
 .dv-caption .dv-caption-en {
   display: block;
   width: 100%;
+  overflow-wrap: anywhere;
 }
 .dv-caption .dv-caption-zh {
   color: #f5db91;
@@ -839,9 +840,6 @@ body.render {
   justify-content: center;
   flex-wrap: wrap;
   column-gap: 0.28em;
-}
-.dv-caption .dv-caption-zh {
-  overflow-wrap: anywhere;
 }
 .dv-editorial {
   position: absolute;

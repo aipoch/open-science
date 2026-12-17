@@ -1,8 +1,12 @@
 import { useCallback, useSyncExternalStore } from 'react'
-import type { PackageAttachmentGroup } from '../../../../shared/package-attachment'
+import {
+  filterInactivePackageIntroduction,
+  type PackageAttachmentGroup
+} from '../../../../shared/package-attachment'
 
-type Result = { groups: PackageAttachmentGroup[]; error?: string }
+type Result = { groups: PackageAttachmentGroup[]; error?: string; awaitingImport?: boolean }
 type ProjectQuery = {
+  invalidateImport: () => void
   refresh: () => void
   getSnapshot: () => Result
   subscribe: (listener: () => void) => () => void
@@ -27,7 +31,12 @@ function createProjectQuery(projectId: string): ProjectQuery {
     void api
       .list({ projectId })
       .then(
-        (groups) => ({ groups }),
+        (groups) => ({
+          groups: groups.map((group) => ({
+            ...group,
+            index: filterInactivePackageIntroduction(group.index)
+          }))
+        }),
         (error) => ({ groups: result.groups, error: String(error) })
       )
       .then((next) => {
@@ -44,6 +53,13 @@ function createProjectQuery(projectId: string): ProjectQuery {
   }
   return {
     refresh,
+    invalidateImport() {
+      // A list already in flight may predate the import. Keep existing readers
+      // mounted, but do not let that response settle the new guide.
+      result = { groups: result.groups, awaitingImport: true }
+      refresh()
+      for (const listener of listeners) listener()
+    },
     getSnapshot: () => result,
     subscribe(listener: () => void): () => void {
       listeners.add(listener)
@@ -76,7 +92,14 @@ function createProjectQuery(projectId: string): ProjectQuery {
   }
 }
 
-export function usePackageAttachments(projectId?: string): Result & { refresh: () => void } {
+export function invalidateImportedAttachments(projectId: string): void {
+  projectQueries.get(projectId)?.invalidateImport()
+}
+
+export function usePackageAttachments(
+  projectId?: string,
+  active = true
+): Result & { refresh: () => void; pending: boolean } {
   const subscribe = useCallback(
     (listener: () => void) => {
       if (!projectId) return () => {}
@@ -85,9 +108,11 @@ export function usePackageAttachments(projectId?: string): Result & { refresh: (
         query = createProjectQuery(projectId)
         projectQueries.set(projectId, query)
       }
-      return query.subscribe(listener)
+      // Retain the query across tab switches. Recheck its snapshot on activation
+      // instead of rendering hidden file trees on every catalog update.
+      return query.subscribe(active ? listener : () => {})
     },
-    [projectId]
+    [projectId, active]
   )
   const getSnapshot = useCallback(
     () =>
@@ -98,5 +123,5 @@ export function usePackageAttachments(projectId?: string): Result & { refresh: (
     if (projectId) projectQueries.get(projectId)?.refresh()
   }, [projectId])
   const result = useSyncExternalStore(subscribe, getSnapshot)
-  return { ...result, refresh }
+  return { ...result, refresh, pending: Boolean(projectId && result === EMPTY_RESULT) }
 }

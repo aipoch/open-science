@@ -18,7 +18,7 @@ import { Info, LoaderCircle, Trash2 } from 'lucide-react'
 import { useTranslation } from 'react-i18next'
 
 import { Button } from '@/components/ui/button'
-import { ErrorNotice } from '@/components/error-notice'
+import { Alert } from '@/components/ui/alert'
 import { Popover, PopoverPanel, PopoverTrigger } from '@/components/ui/popover'
 import {
   Select,
@@ -288,8 +288,9 @@ export function PdfTranslationEditions({
                 )}
               </AlertDialog.Description>
               {deleteError ? (
-                <ErrorNotice
-                  inline
+                <Alert
+                  level="warning"
+                  variant="inline"
                   role="alert"
                   className="mt-3"
                   title={t('Could not delete the saved translation. Try again.')}

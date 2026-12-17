@@ -161,7 +161,7 @@ function JournalArticleAttributes({
                   <TooltipContent className="max-w-xs space-y-1 break-words">
                     <p className="font-medium">{attribute.label}</p>
                     <p>
-                      {t('Source')}: {attribute.source}
+                      {t('Source')}: {attribute.displaySource ?? attribute.source}
                     </p>
                     <p>
                       {t('Metric year')}: {attribute.year}

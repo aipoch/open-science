@@ -38,7 +38,7 @@ const createApi = async (uploadFile = vi.fn(async () => result), supportsRunInpu
           listFiles: vi.fn(),
           readFile: vi.fn(),
           uploadFile,
-          ...(supportsRunInput ? { resolveUploadReference: vi.fn() } : {})
+          ...(supportsRunInput ? { resolveUploadInput: vi.fn() } : {})
         }
       }
     },

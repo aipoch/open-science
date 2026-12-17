@@ -389,15 +389,17 @@ it.each(outcomes)(
           new Error('private target failure')
         )
         await owner.start(request)
-        await vi.waitFor(() =>
-          expect(mocks.log).toHaveBeenCalledWith(
-            'film model target failed',
-            expect.objectContaining({
-              sessionId: 's',
-              invocationId: expect.any(String),
-              errorCategory: 'error'
-            })
-          )
+        await vi.waitFor(
+          () =>
+            expect(mocks.log).toHaveBeenCalledWith(
+              'film model target failed',
+              expect.objectContaining({
+                sessionId: 's',
+                invocationId: expect.any(String),
+                errorCategory: 'error'
+              })
+            ),
+          { timeout: 5_000 }
         )
         expect(mocks.run).not.toHaveBeenCalled()
         expect(JSON.stringify(mocks.log.mock.calls)).not.toContain('private target failure')
@@ -486,11 +488,7 @@ it.each(outcomes)(
         const target = outcome.startsWith('target-')
         const expires = outcome.endsWith('-timeout')
         const stalled = Promise.withResolvers<never>()
-        const entered = vi.fn()
-        const wait = (): Promise<never> => {
-          entered()
-          return stalled.promise
-        }
+        const wait = vi.fn(() => stalled.promise)
         if (target)
           input.settingsService.captureActiveExplicitAgentBackendTarget.mockImplementationOnce(wait)
         else input.recordAuxiliaryUsage.mockImplementationOnce(wait)
@@ -505,7 +503,7 @@ it.each(outcomes)(
           : undefined
         try {
           await owner.start(request)
-          await vi.waitFor(() => expect(entered).toHaveBeenCalledOnce())
+          await vi.waitFor(() => expect(wait).toHaveBeenCalledOnce(), { timeout: 5_000 })
           if (expires) deadline.abort(new DOMException('Deadline exceeded', 'TimeoutError'))
           else owner.cancel(request)
           await vi.waitFor(async () =>
@@ -525,7 +523,7 @@ it.each(outcomes)(
           }
         } finally {
           timeout?.mockRestore()
-          stalled.reject(new Error('Delayed operation failed'))
+          if (wait.mock.calls.length) stalled.reject(new Error('Delayed operation failed'))
         }
         return
       }

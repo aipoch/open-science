@@ -65,6 +65,11 @@ type StoredClassificationService = {
   keyMask?: string
 }
 type StoredClassificationBinding = ClassificationBinding & { modelId?: string }
+export type StoredSpeechService =
+  import('../../shared/speech-model-settings').SpeechServiceRecord & {
+    keyRef?: string
+    keyMask?: string
+  }
 export type StoredImageService = ImageServiceConfiguration & { keyRef?: string; keyMask?: string }
 export type StoredClassificationSettings = {
   revision: number
@@ -269,6 +274,9 @@ export type StoredSettings = {
   huggingFaceRuntime?: import('../../shared/compute-python-runtime').ComputePythonSelection
   version: typeof SETTINGS_FILE_VERSION
   classification?: StoredClassificationSettings
+  speechServices?: StoredSpeechService[]
+  speechRevision?: string
+  filmSpeech?: import('../../shared/speech-model-settings').SpeechBinding
   imageServices?: StoredImageService[]
   imageModel?: ImageModelBinding
   claude?: ClaudeInfo

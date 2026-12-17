@@ -1,4 +1,10 @@
 import type {
+  SpeechSnapshot,
+  SpeechMutation,
+  SpeechTest,
+  SpeechTestResult
+} from '../../shared/speech-model-settings'
+import type {
   ImageModelCatalogRequest,
   ImageModelCatalogResult,
   ImageModelTestRequest,
@@ -172,6 +178,7 @@ type CoreSettingsCommandStore = Pick<
   | 'setVisionModel'
   | 'validateProvider'
   | 'imageModels'
+  | 'speechModels'
 > & {
   classification: Pick<ClassificationSettingsOwner, 'snapshot' | 'mutate' | 'probe'>
 }
@@ -273,6 +280,26 @@ const settingsCoreApplicationCommands = Object.freeze({
     readonly [id: string],
     StoreResult<'getConnectorDetail'>
   >('settings:get-connector-detail'),
+  getSpeechModels: defineApplicationCommand<
+    'settings:get-speech-models',
+    readonly [],
+    SpeechSnapshot
+  >('settings:get-speech-models'),
+  updateSpeechModels: defineApplicationCommand<
+    'settings:update-speech-models',
+    readonly [request: SpeechMutation],
+    SpeechSnapshot
+  >('settings:update-speech-models'),
+  testSpeechModel: defineApplicationCommand<
+    'settings:test-speech-model',
+    readonly [request: SpeechTest],
+    SpeechTestResult
+  >('settings:test-speech-model'),
+  cancelSpeechTest: defineApplicationCommand<
+    'settings:cancel-speech-test',
+    readonly [requestId: string],
+    void
+  >('settings:cancel-speech-test'),
   testImageModel: defineApplicationCommand<
     'settings:test-image-model',
     readonly [request: ImageModelTestRequest],
@@ -630,6 +657,10 @@ const settingsCoreApplicationCommandGroup = defineApplicationCommandGroup('setti
   settingsCoreApplicationCommands.detectOpencode,
   settingsCoreApplicationCommands.getConnectorDetail,
   settingsCoreApplicationCommands.getClassification,
+  settingsCoreApplicationCommands.getSpeechModels,
+  settingsCoreApplicationCommands.updateSpeechModels,
+  settingsCoreApplicationCommands.testSpeechModel,
+  settingsCoreApplicationCommands.cancelSpeechTest,
   settingsCoreApplicationCommands.testImageModel,
   settingsCoreApplicationCommands.refreshImageModelCatalog,
   settingsCoreApplicationCommands.getImageModels,
@@ -764,6 +795,26 @@ const registerCoreSettingsApplicationCommands = (
         dependencies.snapshotCommits.currentSnapshotAfter(dependencies.service.detectOpencode()),
       'settings:get-connector-detail': ({ args }) =>
         dependencies.service.getConnectorDetail(args[0]),
+      'settings:get-speech-models': ({ callerContext }) => {
+        requireLocalHumanCaller(callerContext)
+        return dependencies.service.speechModels.snapshot()
+      },
+      'settings:update-speech-models': ({ callerContext, args }) => {
+        requireLocalHumanCaller(callerContext)
+        return dependencies.service.speechModels.mutate(args[0])
+      },
+      'settings:test-speech-model': ({ callerContext, args, callerLease }) => {
+        requireLocalHumanCaller(callerContext)
+        return dependencies.service.speechModels.test(
+          callerContext.clientId,
+          args[0],
+          callerLease.signal
+        )
+      },
+      'settings:cancel-speech-test': ({ callerContext, args }) => {
+        requireLocalHumanCaller(callerContext)
+        return dependencies.service.speechModels.cancel(callerContext.clientId, args[0])
+      },
       'settings:test-image-model': ({ args, callerContext }) => {
         requireLocalCaller(callerContext, 'settings:test-image-model')
         return dependencies.service.imageModels.test(args[0])

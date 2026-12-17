@@ -1,8 +1,9 @@
 import type { SessionModeState } from '@agentclientprotocol/sdk'
 
-import type {
-  PermissionProfileId,
-  SessionPermissionProfileState
+import {
+  PERMISSION_PROFILE_IDS,
+  type PermissionProfileId,
+  type SessionPermissionProfileState
 } from '../../shared/permission-profiles'
 
 const DEFAULT_MODE_ID = 'default'
@@ -27,6 +28,29 @@ class PermissionProfileUnavailableError extends Error {
 
 const availableModeIds = (modes: SessionModeState | null | undefined): string[] =>
   modes?.availableModes.map((mode) => mode.id) ?? []
+
+// Claude Code and CodeBuddy ask the host for permission in default mode. A resumed
+// session can still be in a native auto-approval mode, even for an app Full profile.
+export const resolveBrokerDefaultProfile = (
+  profile: PermissionProfileId,
+  modes: SessionModeState | null | undefined
+): PermissionProfileApplication => {
+  const ids = availableModeIds(modes)
+  if (modes && !ids.includes(DEFAULT_MODE_ID)) {
+    throw new PermissionProfileUnavailableError(profile)
+  }
+  return {
+    ...(modes && modes.currentModeId !== DEFAULT_MODE_ID ? { modeId: DEFAULT_MODE_ID } : {}),
+    state: {
+      selectedProfile: profile,
+      effectiveProfile: profile,
+      currentModeId: modes ? DEFAULT_MODE_ID : undefined,
+      availableModeIds: ids,
+      ...(profile === 'auto' ? { autoReviewStrategy: 'conservative' as const } : {}),
+      fullAccessAvailable: true
+    }
+  }
+}
 
 // Maps stable application semantics onto the modes advertised by the active Agent. Auto has a
 // conservative application fallback; Full access is offered only when bypass is genuinely available.
@@ -106,13 +130,25 @@ const resolvePermissionProfileApplication = (
   }
 }
 
-// Keeps effective state truthful if the Agent changes modes autonomously or clamps a model switch.
+export const restrictPermissionProfile = (
+  profile: PermissionProfileId,
+  ceiling?: PermissionProfileId
+): PermissionProfileId =>
+  ceiling && PERMISSION_PROFILE_IDS.indexOf(profile) > PERMISSION_PROFILE_IDS.indexOf(ceiling)
+    ? ceiling
+    : profile
+
+// A mode notification has no user request identity. It may tighten the current selection,
+// but only a confirmed application request can raise it, even after a failed mode change.
 const applyCurrentModeUpdate = (
   state: SessionPermissionProfileState,
   currentModeId: string,
   options: Pick<ResolveOptions, 'fullAccessModeId'> = {}
 ): SessionPermissionProfileState => {
+  // A default-mode echo carries no change to the app's broker-owned profile.
+  if (currentModeId === DEFAULT_MODE_ID && state.currentModeId === DEFAULT_MODE_ID) return state
   if (currentModeId === (options.fullAccessModeId ?? FULL_ACCESS_MODE_ID)) {
+    if (state.selectedProfile !== 'full') return state
     return {
       ...state,
       selectedProfile: 'full',
@@ -124,6 +160,7 @@ const applyCurrentModeUpdate = (
   }
 
   if (currentModeId === AUTO_MODE_ID) {
+    if (state.selectedProfile === 'ask') return state
     return {
       ...state,
       selectedProfile: 'auto',
@@ -134,7 +171,7 @@ const applyCurrentModeUpdate = (
     }
   }
 
-  if (currentModeId === DEFAULT_MODE_ID && state.selectedProfile !== 'auto') {
+  if (currentModeId === DEFAULT_MODE_ID && state.autoReviewStrategy !== 'conservative') {
     return {
       ...state,
       selectedProfile: 'ask',

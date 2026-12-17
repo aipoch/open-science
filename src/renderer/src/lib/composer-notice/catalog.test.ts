@@ -310,9 +310,9 @@ describe('composer notice boundaries', () => {
     expect(panel).not.toMatch(
       /import.*ErrorNotice|<ErrorNotice\b|<SessionInterruptedBanner\b|<TurnOutcomeNotice\b|<EnvStatusBanner\b/
     )
-    expect(
-      read(join(root, 'src/renderer/src/components/notices/ComposerNoticeSlot.tsx'))
-    ).toContain('<Notice')
+    const slot = read(join(root, 'src/renderer/src/components/notices/ComposerNoticeSlot.tsx'))
+    expect(runtimeModuleSpecifiers(slot)).toContain('@/components/ui/alert')
+    expect(slot).toMatch(/<Alert\b/)
   })
 
   it('covers every contract category and recognized reason with translated category fallback', () => {
@@ -380,6 +380,8 @@ it('offers diagnostics and a fresh conversation for unknown effects, never a bli
 
 it.each<[FailureReason, NoticeActionId, readonly NoticeActionId[]]>([
   ['configuration/model-unavailable', 'open-provider-settings', ['retry']],
+  ['configuration/resume-unsupported', 'new-session', []],
+  ['environment/workspace-missing', 'new-session', []],
   ['configuration/endpoint-invalid', 'open-provider-settings', ['retry']],
   ['configuration/auth-failed', 'open-provider-settings', ['retry']],
   ['configuration/billing', 'open-provider-settings', ['retry']],

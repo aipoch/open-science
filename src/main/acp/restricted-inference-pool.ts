@@ -334,7 +334,7 @@ export class RestrictedInferencePool {
   acquire(
     backend: ResolvedAgentBackend,
     callbacks: AcpRuntimeCallbacks,
-    profile: RestrictedRuntimeProfile,
+    task: RestrictedRuntimeProfile,
     generation = this.generation
   ): Lease | undefined {
     // The resolver hashes the complete provider target, configuration revision,
@@ -368,8 +368,24 @@ export class RestrictedInferencePool {
         'cancelled',
         'Restricted inference was superseded by an update.'
       )
-    // OpenCode selects a process-wide agent. Codex task-only mode reads an
-    // instructions file, so different file contents must never share a process.
+    // OpenCode selects a process-wide agent. These two tasks carry their
+    // instructions on session/new and need the same tool-less launch.
+    const sharedRole =
+      id === 'opencode' &&
+      (task.agentName === 'Session details' || task.agentName === 'open-science-host-llm') &&
+      !task.taskOnly &&
+      task.steps === undefined &&
+      task.openCodePermissions['*'] === 'deny' &&
+      Object.keys(task.openCodePermissions).length === 1
+    const profile = sharedRole
+      ? {
+          ...task,
+          agentName: 'open-science-inference',
+          description: 'One-shot inference without tools.'
+        }
+      : task
+    // Codex task-only mode reads an instructions file, so different file
+    // contents must never share a process.
     const fileInstructions = id === 'codex' && profile.taskOnly
     const instructions = fileInstructions ? '' : profile.systemPrompt
     const key = JSON.stringify([
@@ -384,8 +400,8 @@ export class RestrictedInferencePool {
       id === 'opencode'
         ? [
             backend.opencodeDesktopPlugin,
-            profile.agentName,
-            profile.description,
+            sharedRole ? null : profile.agentName,
+            sharedRole ? null : profile.description,
             !!profile.taskOnly,
             profile.openCodePermissions,
             profile.steps

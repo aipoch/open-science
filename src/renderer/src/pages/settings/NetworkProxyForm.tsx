@@ -1,5 +1,5 @@
 import { fieldErrorClassName } from '@/components/ui/notice-chrome'
-import { InlineNotice } from '@/components/ui/inline-notice'
+import { Alert } from '@/components/ui/alert'
 /* Hallmark · pre-emit critique: P5 H5 E5 S5 R5 V4 */
 /* Hallmark · component: settings form · genre: modern-minimal · theme: project system
  * states: default · hover · focus · active · disabled · loading · error · success
@@ -173,17 +173,16 @@ const NetworkProxyForm = ({ onDone }: NetworkProxyFormProps): React.JSX.Element 
         ) : null}
       </SettingsSection>
 
-      <InlineNotice level="info">
-        {t(
+      <Alert
+        level="info"
+        variant="inline"
+        role="note"
+        description={t(
           'Existing agent sessions, notebook kernels, and installers keep their current connection. New requests and processes use the saved setting.'
         )}
-      </InlineNotice>
+      />
 
-      {message ? (
-        <InlineNotice level="error" role="alert">
-          {message}
-        </InlineNotice>
-      ) : null}
+      {message ? <Alert level="error" variant="inline" role="alert" description={message} /> : null}
       {isSuccess ? (
         <p
           className="flex items-center gap-1.5 text-xs text-status-success-foreground dark:text-status-success-dark-foreground"

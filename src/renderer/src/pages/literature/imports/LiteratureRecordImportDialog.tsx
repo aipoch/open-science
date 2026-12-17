@@ -14,10 +14,12 @@ import type { LiteratureItemInput } from '@aipoch/literature-library/item'
 import { Check, Info, LoaderCircle, Upload } from 'lucide-react'
 import { useEffect, useId, useState } from 'react'
 import { useTranslation } from 'react-i18next'
-import { LiteratureErrorNotice } from '../LiteratureErrorNotice'
+import { LiteratureAlert } from '../LiteratureAlert'
 import { recordImportWarningLabel } from '../literature-item-display'
 import { LiteratureDuplicatePolicyField } from './LiteratureDuplicatePolicyField'
 import { LiteratureImportDialogFrame } from './LiteratureImportDialogFrame'
+import { TeamLibraryBadge } from '../team/TeamLibraryBadge'
+import { teamMatchForIdentifiers, useTeamIdentifierLookup } from '../team/useTeamIdentifierLookup'
 
 export type RecordImportDraft = Readonly<{
   reading?: boolean
@@ -135,6 +137,8 @@ export const LiteratureRecordImportDialog = ({
   const allConflictCount =
     recordImport.preview?.entries.filter((entry) => entry.status === 'conflict').length ?? 0
   const selectionLocked = isImportingRecords || Boolean(recordImport.preview?.imported)
+  const teamIdentifierCandidates = entries.flatMap((entry) => entry.item?.identifiers ?? [])
+  const teamMatches = useTeamIdentifierLookup(teamIdentifierCandidates)
   const invalidImportCount =
     recordImport.preview?.entries.filter((entry) => entry.status === 'invalid').length ?? 0
   const truncatedImportCount = recordImport.preview
@@ -232,6 +236,12 @@ export const LiteratureRecordImportDialog = ({
               {excludedIndexes.has(entry.index) ? (
                 <span className="text-xs text-muted-foreground">{t('Excluded')}</span>
               ) : null}
+              {entry.item
+                ? (() => {
+                    const match = teamMatchForIdentifiers(teamMatches, entry.item.identifiers)
+                    return match ? <TeamLibraryBadge match={match} /> : null
+                  })()
+                : null}
               {entry.status !== 'ready' &&
               (entry.status !== 'warning' || entry.warnings.length === 0) ? (
                 <span className="shrink-0 rounded bg-bg-200 px-2 py-0.5 text-[11px] text-muted-foreground">
@@ -461,7 +471,7 @@ export const LiteratureRecordImportDialog = ({
     >
       <div className="relative min-h-0 overflow-y-auto overscroll-contain p-5">
         {recordImport.error && !recordImport.preview ? (
-          <LiteratureErrorNotice title={recordImport.error} />
+          <LiteratureAlert title={recordImport.error} />
         ) : !recordImport.preview ? (
           <p role="status" className="flex items-center gap-2 text-sm text-muted-foreground">
             <LoaderCircle
@@ -472,7 +482,7 @@ export const LiteratureRecordImportDialog = ({
           </p>
         ) : (
           <div className="space-y-3">
-            {recordImport.error ? <LiteratureErrorNotice title={recordImport.error} /> : null}
+            {recordImport.error ? <LiteratureAlert title={recordImport.error} /> : null}
             {hasImportReceipt ? importFeedback : null}
             {importReceipt}
             <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-2">
@@ -559,13 +569,15 @@ export const LiteratureRecordImportDialog = ({
               </p>
             ) : null}
             {selectionFailed ? (
-              <LiteratureErrorNotice
+              <LiteratureAlert
                 title={t('Could not check selected references.')}
-                primaryButton={{
-                  label: t('Retry'),
-                  onClick: () => {
-                    setSelectionResult(undefined)
-                    setRetrySelection((value) => value + 1)
+                actions={{
+                  primary: {
+                    label: t('Retry'),
+                    onClick: () => {
+                      setSelectionResult(undefined)
+                      setRetrySelection((value) => value + 1)
+                    }
                   }
                 }}
               />
@@ -574,7 +586,7 @@ export const LiteratureRecordImportDialog = ({
             !selectionFailed &&
             conflictCount > 0 &&
             !recordImport.preview.imported ? (
-              <LiteratureErrorNotice
+              <LiteratureAlert
                 title={t('Conflicting identifiers')}
                 description={t(
                   'Some identifiers disagree or match different references. Exclude conflicting references, correct the source file, or keep separate copies of the selected references.'

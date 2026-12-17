@@ -1359,6 +1359,27 @@ const RUNTIME_SCHEMA_TABLE_DDLS = [
     "scheduleId" TEXT NOT NULL,
     "inputHash" TEXT NOT NULL,
     "expiresAt" DATETIME NOT NULL
+);`,
+  `CREATE TABLE IF NOT EXISTS "TeamJournalDatasetLink" (
+    "datasetId" TEXT NOT NULL PRIMARY KEY,
+    "teamScopeKey" TEXT NOT NULL,
+    "remoteId" TEXT NOT NULL,
+    "remoteRevision" INTEGER NOT NULL,
+    "remoteSha256" TEXT NOT NULL,
+    "displaySource" TEXT NOT NULL,
+    "ownerDisplayName" TEXT NOT NULL DEFAULT '',
+    "syncedAt" DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    CONSTRAINT "TeamJournalDatasetLink_datasetId_fkey" FOREIGN KEY ("datasetId") REFERENCES "JournalDataset" ("id") ON DELETE CASCADE ON UPDATE CASCADE
+);`,
+  `CREATE TABLE IF NOT EXISTS "TeamLiteratureLocalLink" (
+    "teamScopeKey" TEXT NOT NULL,
+    "remoteItemId" TEXT NOT NULL,
+    "localItemId" TEXT NOT NULL,
+    "syncedMetadataRevision" INTEGER NOT NULL DEFAULT 1,
+    "syncedAt" DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+
+    PRIMARY KEY ("teamScopeKey", "remoteItemId"),
+    CONSTRAINT "TeamLiteratureLocalLink_localItemId_fkey" FOREIGN KEY ("localItemId") REFERENCES "LiteratureItem" ("id") ON DELETE CASCADE ON UPDATE CASCADE
 );`
 ] as const
 
@@ -1537,6 +1558,9 @@ const RUNTIME_SCHEMA_INDEX_DDLS = [
   `CREATE INDEX IF NOT EXISTS "ScheduleOccurrence_phase_nextAttemptAt_idx" ON "ScheduleOccurrence"("phase", "nextAttemptAt");`,
   `CREATE UNIQUE INDEX IF NOT EXISTS "ScheduleOccurrence_scheduleId_scheduledAt_key" ON "ScheduleOccurrence"("scheduleId", "scheduledAt");`,
   `CREATE INDEX IF NOT EXISTS "ScheduleMutationReceipt_expiresAt_idx" ON "ScheduleMutationReceipt"("expiresAt");`,
+  `CREATE INDEX IF NOT EXISTS "TeamJournalDatasetLink_teamScopeKey_idx" ON "TeamJournalDatasetLink"("teamScopeKey");`,
+  `CREATE UNIQUE INDEX IF NOT EXISTS "TeamJournalDatasetLink_teamScopeKey_remoteId_key" ON "TeamJournalDatasetLink"("teamScopeKey", "remoteId");`,
+  `CREATE INDEX IF NOT EXISTS "TeamLiteratureLocalLink_localItemId_idx" ON "TeamLiteratureLocalLink"("localItemId");`,
   `CREATE UNIQUE INDEX IF NOT EXISTS "MemoryEntry_global_contentKey_key" ON "MemoryEntry"("contentKey") WHERE "projectId" IS NULL`,
   `CREATE UNIQUE INDEX IF NOT EXISTS "LiteratureCollection_root_nameKey_key" ON "LiteratureCollection"("nameKey") WHERE "parentId" IS NULL`,
   `CREATE INDEX IF NOT EXISTS "BackgroundResultDelivery_project_visible_idx" ON "BackgroundResultDelivery"("projectId", "updatedAt" DESC, "id") WHERE "state" IN ('waiting-result', 'pending', 'claimed', 'dispatching', 'needs-attention')`,
@@ -1636,7 +1660,9 @@ const RUNTIME_SCHEMA_TABLES = [
   'PdfTranslationBlock',
   'SessionSchedule',
   'ScheduleOccurrence',
-  'ScheduleMutationReceipt'
+  'ScheduleMutationReceipt',
+  'TeamJournalDatasetLink',
+  'TeamLiteratureLocalLink'
 ] as const
 
 export {

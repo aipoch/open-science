@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { ActionToast } from '@/components/ActionToast'
-import { ErrorNotice } from '@/components/error-notice'
+import { Alert } from '@/components/ui/alert'
 import { Button } from '@/components/ui/button'
 import * as Dialog from '@/components/ui/dialog'
 import {
@@ -313,9 +313,9 @@ export const NotebookMemoryNoticeBridge = ({
               </Dialog.Description>
             </div>
             <div className={dialogBodyClassName}>
-              <ErrorNotice
-                inline
-                tone="amber"
+              <Alert
+                level="warning"
+                variant="inline"
                 description={
                   terminalRejection || reproductionRejection
                     ? t(
@@ -329,7 +329,7 @@ export const NotebookMemoryNoticeBridge = ({
                 {rejection && (
                   <MemoryCheckDetails trigger={rejection.memory} latest={latestCheck} />
                 )}
-              </ErrorNotice>
+              </Alert>
               {repairRequired ? (
                 <p className="mt-3 text-sm text-text-200">
                   {t(
@@ -364,7 +364,7 @@ export const NotebookMemoryNoticeBridge = ({
                 </p>
               ) : null}
               {actionError && actionError.owner === noticeOwner ? (
-                <ErrorNotice inline description={actionError.message} />
+                <Alert level="warning" variant="inline" description={actionError.message} />
               ) : null}
             </div>
             <div className={dialogFooterClassName}>

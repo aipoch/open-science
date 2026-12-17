@@ -354,6 +354,7 @@ describe('Settings backend ownership architecture', () => {
       'markPathsNormalized',
       'mutateClassification',
       'mutateImageModels',
+      'mutateSpeechModels',
       'persistLegacyDataRoot',
       'publishBootstrapOpenAlex',
       'publishBootstrapProvider',
@@ -515,7 +516,7 @@ describe('Settings backend ownership architecture', () => {
         detectOpencode deviceCredentialConsumerIds deviceCredentialIdForServer disconnectCustomServer disconnectDeviceCredential dismissLegacyDataMovePrompt executeTeamSkill getActiveInstallId getAgentEnvironmentCreationEnabled getAppIconVariant getClosePreference
         getComputeBookmarks getConnectorDetail getConnectors getConversationSkillImportEnabled getGitHubTokenStatus getGrantedLocalRoots getLocalShellRuntimePreference getManualInterpreters getComputePythonRuntime getNotebookFolderRestrictionEnabled getNotebookNetwork getNotebookNetworkStatus getNotificationsEnabled getPackageMirror
         getPreflight getRuntimeEnablement getSettingsView getShowNotificationContent getSkillDetail getSkillMarketplaceBatch getSkillMarketplaceDetail getWslSetupStatus getWsl2BashPreviewStatus hasActiveInstall holdInstallAdmission quiesceAuthentication
-        getTeamCallPoints getTeamCase getTeamCaseDownload getTeamView getStoredSettings importAgentHomeSkills importSkill importSkillArchiveBatch importSkillZip
+        getTeamCallPoints getTeamCase getTeamCaseDownload getTeamLiteratureAccount getTeamView getStoredSettings importAgentHomeSkills importSkill importSkillArchiveBatch importSkillZip
         cancelNotebookNetworkSetup importSkillZipBatch installClaude installCodeBuddy installCodex installMissingWslDependencies installNotebookNetwork installOpencode installPi installRecommendedWslDistro installSkillMarketplace installWslPlatform isEncryptionAvailable
         isNpmAvailable listAgentHomeSkills listConnectors listDeviceCredentials listHostSkills listTeamCases listSkillMarketplace listSkills listSpecialistSkillCatalog listUserSkills
         dispose codeBuddyAccount initializeCodexAutoFallbackMigration initializeTeam loginClaudeShared loginIsolatedClaude loginIsolatedClaudeBrowser loginIsolatedCodex
@@ -696,6 +697,7 @@ describe('Settings backend ownership architecture', () => {
       'dataRootIsInitialDefault',
       'defaultPermissionProfile',
       'disabledSkillIds',
+      'filmSpeech',
       'githubTokenMask',
       'githubTokenRef',
       'grantedLocalRoots',
@@ -725,6 +727,8 @@ describe('Settings backend ownership architecture', () => {
       'reviewerModel',
       'sessionDetailsModel',
       'showNotificationContent',
+      'speechRevision',
+      'speechServices',
       'subagentModel',
       'version',
       'visionModel',

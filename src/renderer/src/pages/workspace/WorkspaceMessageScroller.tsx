@@ -1,7 +1,7 @@
 import { ScheduleMessageCards, SessionScheduleBanner } from './schedules/ScheduleMessageCard'
 import { ImageToolPreviewContext } from './image-tool-preview-context'
 import { LiteratureCandidateSessionContext } from './literature-candidate-session-context'
-import { ErrorNotice } from '@/components/error-notice'
+import { Alert } from '@/components/ui/alert'
 import { cn } from '@/lib/utils'
 import { flushSync } from 'react-dom'
 /* Hallmark · pre-emit critique: P5 H5 E5 S5 R5 V4 */
@@ -89,7 +89,6 @@ import type { GoToTranscriptIntent, ReviewWithChecks } from '../../../../shared/
 import { isHumanUserMessage } from '../../../../shared/session-persistence'
 import { sessionUsageMessages } from '../../../../shared/session-usage'
 import { EmptyConversationBanner } from './EmptyConversationBanner'
-import { PackageAttachmentBanner } from './PackageAttachmentBanner'
 import { HandoffLifecycleStatus } from './HandoffLifecycleStatus'
 import { HistoricalTurnOutcome, type TurnOutcomeActions } from './TurnOutcomeNotice'
 import { WorkspaceActivityGroup } from './WorkspaceActivityGroup'
@@ -2444,20 +2443,7 @@ const WorkspaceMessageScrollerImpl = ({
             onChange={onScrollFollowingChange}
             onScrollStateChange={handleScrollStateChange}
           />
-          <MessageScroller
-            className={cn(
-              'relative min-h-0 flex-1 bg-bg-10 pt-[var(--package-attachment-heading-space,0px)]',
-              // A focused overlay control must not scroll the shell containing the transcript.
-              activeSession?.packageOrigin && 'overflow-clip'
-            )}
-          >
-            {activeSession?.packageOrigin && (
-              <PackageAttachmentBanner
-                key={JSON.stringify([activeSession.projectId, activeSession.id])}
-                projectId={activeSession.projectId}
-                sessionId={activeSession.id}
-              />
-            )}
+          <MessageScroller className="relative min-h-0 flex-1 bg-bg-10">
             <AnnotationMessageReveal
               target={
                 annotationScrollTarget?.sessionId === currentSessionId
@@ -2489,7 +2475,7 @@ const WorkspaceMessageScrollerImpl = ({
             />
             <div
               aria-hidden="true"
-              className="pointer-events-none absolute inset-x-0 top-[var(--package-attachment-heading-space,0px)] z-10 h-6 bg-gradient-to-b from-bg-10 to-bg-10/0"
+              className="pointer-events-none absolute inset-x-0 top-0 z-10 h-6 bg-gradient-to-b from-bg-10 to-bg-10/0"
             />
             {showEmptyConversationBanner ? (
               <EmptyConversationBanner
@@ -2565,9 +2551,12 @@ const WorkspaceMessageScrollerImpl = ({
                     messageId={`history-error-${currentSessionId}`}
                     className="min-w-0"
                   >
-                    <ErrorNotice
+                    <Alert
+                      level="warning"
                       description={t('Could not load conversation history.')}
-                      primaryButton={{ label: t('Retry'), onClick: () => void ensureFullHistory() }}
+                      actions={{
+                        primary: { label: t('Retry'), onClick: () => void ensureFullHistory() }
+                      }}
                     />
                   </MessageScrollerItem>
                 ) : null}
@@ -2594,15 +2583,18 @@ const WorkspaceMessageScrollerImpl = ({
                     messageId={`review-load-error-${currentSessionId ?? 'unknown'}`}
                     className="min-w-0"
                   >
-                    <ErrorNotice
+                    <Alert
+                      level="warning"
                       role="alert"
                       className="mx-4 mb-2 w-auto md:mx-6"
                       description={t('Could not load review history.')}
-                      primaryButton={{
-                        label: t('Retry'),
-                        onClick: () => {
-                          if (currentSessionId)
-                            void loadReviewsForSession(currentSessionId, currentProjectId)
+                      actions={{
+                        primary: {
+                          label: t('Retry'),
+                          onClick: () => {
+                            if (currentSessionId)
+                              void loadReviewsForSession(currentSessionId, currentProjectId)
+                          }
                         }
                       }}
                     />
@@ -2613,11 +2605,12 @@ const WorkspaceMessageScrollerImpl = ({
                     messageId={`job-load-error-${currentSessionId ?? 'unknown'}`}
                     className="min-w-0"
                   >
-                    <ErrorNotice
+                    <Alert
+                      level="warning"
                       role="alert"
                       className="mx-4 mb-2 w-auto md:mx-6"
                       description={t('Unable to load remote jobs.')}
-                      primaryButton={{ label: t('Retry'), onClick: jobHydration.retry }}
+                      actions={{ primary: { label: t('Retry'), onClick: jobHydration.retry } }}
                     />
                   </MessageScrollerItem>
                 ) : null}

@@ -72,7 +72,7 @@ import {
 } from 'react'
 import { useTranslation } from 'react-i18next'
 
-import { ErrorNotice } from '@/components/error-notice'
+import { Alert } from '@/components/ui/alert'
 import { Button } from '@/components/ui/button'
 import { DropdownMenuItem } from '@/components/ui/dropdown-menu'
 import { Input } from '@/components/ui/input'
@@ -1243,10 +1243,10 @@ const PdfSearchControls = ({
           <TooltipContent className="z-[120]">{t('Close search')}</TooltipContent>
         </Tooltip>
         {incomplete ? (
-          <ErrorNotice
+          <Alert
+            level="warning"
             id={coverageNoticeId}
             role="status"
-            level="warning"
             className="absolute top-full left-0 mt-2"
             description={t('Search incomplete. Some pages could not be read.')}
           />

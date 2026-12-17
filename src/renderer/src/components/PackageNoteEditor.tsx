@@ -7,18 +7,28 @@ import {
   type ComponentProps
 } from 'react'
 import { useTranslation } from 'react-i18next'
-import { formatPackageNoteLink } from '../../../shared/package-attachment'
+import type { PackageIntroductionFormat } from '../../../shared/package-attachment'
+import { formatAttachmentInsertion } from '@/lib/package-attachments/package-introduction-content'
 import { Textarea } from './ui/textarea'
 
-type Candidate = { name: string; detail: string; destination: string; group: string }
+type Candidate = {
+  name: string
+  detail: string
+  destination: string
+  group: string
+  image?: boolean
+}
+type CandidateOption = Candidate & { kind: 'link' | 'image' }
 type Mention = { start: number; end: number; query: string; value: string }
 
 const PICKER_GAP = 4
 const PICKER_WIDTH = 288
 const PICKER_MAX_HEIGHT = 160
 
-const candidateLabel = ({ name, group }: Candidate): string =>
-  JSON.stringify([group, name.normalize('NFC')])
+const candidateLabel = ({ name, group, kind }: CandidateOption): string =>
+  JSON.stringify([group, name.normalize('NFC'), kind])
+const candidateKey = ({ destination, kind }: CandidateOption): string =>
+  JSON.stringify([destination, kind])
 
 function revealOption(popup: HTMLDivElement, option: HTMLDivElement): boolean {
   const top = option.offsetTop
@@ -37,21 +47,27 @@ function isEscaped(value: string, index: number): boolean {
   return (index - start) % 2 === 1
 }
 
-function mentionAtCaret(editor: HTMLTextAreaElement): Mention | undefined {
-  const { value, selectionStart, selectionEnd } = editor
-  if (selectionStart !== selectionEnd) return undefined
-  const line = value.slice(value.lastIndexOf('\n', selectionStart - 1) + 1, selectionStart)
-  const match =
-    /(?:^|[\s\p{P}\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Hangul}])@([^\r\n@]*)$/u.exec(
-      line
+function mentionAtCaret(editor: HTMLTextAreaElement, value: string): Mention | undefined {
+  const { selectionStart, selectionEnd } = editor
+  if (!selectionStart || selectionStart !== selectionEnd) return undefined
+  const start = value.lastIndexOf('@', selectionStart - 1)
+  if (start < 0 || value.lastIndexOf('\n', selectionStart - 1) > start) return undefined
+  if (
+    start > 0 &&
+    !/[\s\p{P}\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Hangul}]$/u.test(
+      value.slice(Math.max(0, start - 2), start)
     )
-  if (!match) return undefined
-  const start = selectionStart - match[1].length - 1
+  )
+    return undefined
   if (isEscaped(value, start)) return undefined
   return {
     start,
     end: selectionStart,
-    query: match[1].trim().normalize('NFC').toLowerCase(),
+    query: value
+      .slice(start + 1, selectionStart)
+      .trim()
+      .normalize('NFC')
+      .toLowerCase(),
     value
   }
 }
@@ -139,16 +155,20 @@ function positionPicker(
 }
 
 export function PackageNoteEditor({
+  format = 'md',
   value,
   readOnly,
   candidates,
   onEdit,
+  onBlur,
   ...props
 }: Pick<ComponentProps<'textarea'>, 'aria-labelledby' | 'aria-describedby' | 'aria-invalid'> & {
+  format?: PackageIntroductionFormat
   value: string
   readOnly: boolean
   candidates: Candidate[]
   onEdit: (value: string) => boolean
+  onBlur?: ComponentProps<'textarea'>['onBlur']
 }): React.JSX.Element {
   const { t } = useTranslation()
   const editor = useRef<HTMLTextAreaElement>(null)
@@ -159,17 +179,22 @@ export function PackageNoteEditor({
   const activeOption = useRef<HTMLDivElement>(null)
   const listId = useId()
   const [mention, setMention] = useState<Mention>()
-  const [activeDestination, setActiveDestination] = useState<string>()
+  const [activeCandidate, setActiveCandidate] = useState<string>()
   const [anchorVisible, setAnchorVisible] = useState(false)
-  const options =
+  const options: CandidateOption[] =
     !readOnly && mention?.value === value
-      ? candidates.filter(({ name }) => name.normalize('NFC').toLowerCase().includes(mention.query))
+      ? candidates.flatMap((candidate) => {
+          if (!candidate.name.normalize('NFC').toLowerCase().includes(mention.query)) return []
+          const link: CandidateOption = { ...candidate, kind: 'link' }
+          return candidate.image ? [link, { ...candidate, kind: 'image' }] : [link]
+        })
       : []
   const activeIndex = Math.max(
     0,
-    options.findIndex(({ destination }) => destination === activeDestination)
+    options.findIndex((option) => candidateKey(option) === activeCandidate)
   )
   const active = options[activeIndex]
+  const activeKey = active && candidateKey(active)
   const hasOptions = options.length > 0
   const pickerOpen = Boolean(active && anchorVisible)
   const lineStart = active && mention ? value.lastIndexOf('\n', mention.start - 1) + 1 : 0
@@ -237,9 +262,9 @@ export function PackageNoteEditor({
     const popup = picker.current
     const option = activeOption.current
     if (pickerOpen && popup && option) revealOption(popup, option)
-  }, [active?.destination, activeIndex, pickerOpen])
+  }, [activeIndex, activeKey, pickerOpen])
 
-  const insert = (candidate: Candidate): void => {
+  const insert = (candidate: CandidateOption): void => {
     const field = editor.current
     if (
       !mention ||
@@ -252,15 +277,15 @@ export function PackageNoteEditor({
     )
       return
     let prefix = value.slice(0, mention.start)
+    let start = mention.start
     // An unescaped ! before the link would turn it into a Markdown image.
-    if (prefix.endsWith('!') && !isEscaped(prefix, prefix.length - 1)) {
+    if (format === 'md' && prefix.endsWith('!') && !isEscaped(prefix, prefix.length - 1)) {
       prefix = prefix.slice(0, -1) + '\\!'
+      start--
     }
-    const link = formatPackageNoteLink(candidate.name, candidate.destination)
+    const link = formatAttachmentInsertion(format, candidate)
     const next = prefix + link + value.slice(mention.end)
     const position = prefix.length + link.length
-    let start = 0
-    while (start < mention.start && value[start] === next[start]) start++
 
     // Include any changed prefix in the same native undo step as the mention.
     field.focus({ preventScroll: true })
@@ -290,22 +315,27 @@ export function PackageNoteEditor({
         value={value}
         readOnly={readOnly}
         onChange={(event) => {
-          if (!onEdit(event.currentTarget.value)) return
+          const field = event.currentTarget
+          const value = field.value
+          if (!onEdit(value)) return
           if (composing.current || (event.nativeEvent as InputEvent).isComposing) return
-          const next = mentionAtCaret(event.currentTarget)
-          if (next?.start !== mention?.start) setActiveDestination(undefined)
+          const next = mentionAtCaret(field, value)
+          if (next?.start !== mention?.start) setActiveCandidate(undefined)
           setMention(next)
         }}
         onCompositionStart={() => {
           composing.current = true
           setMention(undefined)
-          setActiveDestination(undefined)
+          setActiveCandidate(undefined)
         }}
         onCompositionEnd={(event) => {
           composing.current = false
-          setMention(mentionAtCaret(event.currentTarget))
+          setMention(mentionAtCaret(event.currentTarget, event.currentTarget.value))
         }}
-        onBlur={() => setMention(undefined)}
+        onBlur={(event) => {
+          setMention(undefined)
+          onBlur?.(event)
+        }}
         onClick={() => setMention(undefined)}
         onSelect={(event) => {
           if (
@@ -330,7 +360,7 @@ export function PackageNoteEditor({
               event.preventDefault()
               const step = event.key === 'ArrowDown' ? 1 : -1
               const next = (activeIndex + step + options.length) % options.length
-              setActiveDestination(options[next].destination)
+              setActiveCandidate(candidateKey(options[next]))
               break
             }
             case 'Enter':
@@ -376,14 +406,14 @@ export function PackageNoteEditor({
         >
           {options.map((candidate, index) => (
             <div
-              key={candidate.destination}
+              key={candidateKey(candidate)}
               id={listId + '-' + index}
               ref={index === activeIndex ? activeOption : undefined}
               role="option"
               aria-selected={index === activeIndex}
               className="flex min-h-8 cursor-pointer items-center gap-2 rounded-md px-2 text-xs aria-selected:bg-muted"
               onPointerMove={(event) => {
-                if (event.pointerType === 'mouse') setActiveDestination(candidate.destination)
+                if (event.pointerType === 'mouse') setActiveCandidate(candidateKey(candidate))
               }}
               onClick={() => insert(candidate)}
             >
@@ -394,7 +424,7 @@ export function PackageNoteEditor({
                 )}
               </span>
               <span className="max-w-[45%] shrink-0 truncate text-muted-foreground">
-                {candidate.group}
+                {candidate.kind === 'image' ? t('Insert attachment image') : candidate.group}
               </span>
             </div>
           ))}

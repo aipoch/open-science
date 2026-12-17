@@ -1,4 +1,4 @@
-import { TaskRunTracingError } from './task-control-ports'
+import { TaskRunTracingError, type TaskUploadInput } from './task-control-ports'
 import { DEFAULT_AGENT_FRAMEWORK_ID } from '../../shared/agent-framework-id'
 import { constants } from 'node:fs'
 import { access, realpath, stat } from 'node:fs/promises'
@@ -19,7 +19,6 @@ import {
 import type { ArtifactVersionDescriptor } from '../../shared/artifact-provenance'
 import type {
   ArtifactFile,
-  ArtifactReference,
   FinalizeRunArtifactsRequest,
   FinalizeRunArtifactsResult,
   ResolveArtifactVersionDescriptorsRequest
@@ -242,7 +241,7 @@ type TaskAgentPromptRequest = {
   provenanceContext: AgentTurnProvenanceContext
   text: string
   notebookRuntime?: StartTaskRunRequest['notebookRuntime']
-  uploadReferences?: ArtifactReference[]
+  uploadInputs?: { projectId: string; uploads: TaskUploadInput[] }
   notebookContinuation?: NotebookTaskContinuationOperation
   turnIntent?: 'plan-first'
   skillIds?: string[]
@@ -333,10 +332,7 @@ type TaskRunnerDependencies = {
   reviewer: TaskReviewerPort
   computePreferences: TaskComputePreferencePort
   settings: TaskSettingsPort
-  resolveUploadReference?(
-    projectId: string,
-    versionId: string
-  ): Promise<ArtifactReference | undefined>
+  resolveUploadInput?(projectId: string, versionId: string): Promise<TaskUploadInput | undefined>
   isSessionBusy?: (projectId: string, sessionId: string) => boolean
   runWithLifecycleContext<Result>(operation: () => Result): Result
   runJournal?: TaskRunJournal
@@ -603,7 +599,8 @@ const createUserMessage = (
   id: string,
   content: string,
   now: number,
-  turnIntent?: 'plan-first'
+  turnIntent?: 'plan-first',
+  uploads?: TaskUploadInput[]
 ): PersistedChatMessage => ({
   id,
   role: 'user',
@@ -611,6 +608,7 @@ const createUserMessage = (
   status: 'complete',
   eventIds: [],
   ...(turnIntent ? { turnIntent } : {}),
+  ...(uploads?.length ? { uploads } : {}),
   createdAt: now,
   updatedAt: now
 })
@@ -1763,23 +1761,23 @@ class TaskRunner {
         )
       }
     }
-    const uploadReferences =
+    const uploadInputs =
       versions &&
       (await Promise.all(
         versions.map(async (versionId) => {
-          const resolve = this.dependencies.resolveUploadReference
+          const resolve = this.dependencies.resolveUploadInput
           if (!resolve)
             throw new TaskRunnerError(
               'unsupported_capability',
               'Run upload inputs are unavailable.'
             )
-          const reference = await resolve(project.id, versionId)
-          if (!reference)
+          const upload = await resolve(project.id, versionId)
+          if (!upload || upload.versionId !== versionId)
             throw new TaskRunnerError(
               'invalid_request',
               'An uploaded file version is unavailable in the selected Project.'
             )
-          return reference
+          return upload
         })
       ))
     const userMessageId = this.dependencies.createId()
@@ -1791,7 +1789,14 @@ class TaskRunner {
       const prepare = (
         requestForPreparation = normalizedRequest
       ): ReturnType<TaskRunner['prepareSession']> =>
-        this.prepareSession(project, existing, requestForPreparation, prompt, userMessageId)
+        this.prepareSession(
+          project,
+          existing,
+          requestForPreparation,
+          prompt,
+          userMessageId,
+          uploadInputs
+        )
       const acceptPrepared = async (prepared: PreparedSession): Promise<typeof accepted> => {
         this.assertAcceptingRuns()
         let session = prepared.session
@@ -1917,7 +1922,7 @@ class TaskRunner {
       prepared.resumeFallback,
       prepared.persistOnPromptAdmission,
       continuation,
-      uploadReferences
+      uploadInputs
     ).finally(() => {
       this.releaseSession(session.id, runId)
       if (run.status !== 'running') this.publishProgress(run, run.status)
@@ -2425,7 +2430,8 @@ class TaskRunner {
     existing: PersistedChatSession | undefined,
     request: SubmitTaskRunRequest,
     prompt: string,
-    userMessageId: string
+    userMessageId: string,
+    uploadInputs?: TaskUploadInput[]
   ): Promise<{
     session: PersistedChatSession
     persistOnPromptAdmission: boolean
@@ -2597,7 +2603,13 @@ class TaskRunner {
       }
     }
 
-    const userMessage = createUserMessage(userMessageId, prompt, now, request.turnIntent)
+    const userMessage = createUserMessage(
+      userMessageId,
+      prompt,
+      now,
+      request.turnIntent,
+      uploadInputs
+    )
     const session: PersistedChatSession = existing
       ? {
           ...existing,
@@ -2722,7 +2734,7 @@ class TaskRunner {
     resumeFallback?: TaskAgentPromptRequest['resumeFallback'],
     persistOnPromptAdmission = false,
     notebookContinuation?: Omit<NotebookTaskContinuationOperation, 'assertCurrent'>,
-    uploadReferences?: ArtifactReference[]
+    uploadInputs?: TaskUploadInput[]
   ): Promise<void> {
     let promptError: unknown
     let admissionPersistenceError: unknown
@@ -2745,7 +2757,9 @@ class TaskRunner {
           promptMessageId,
           provenanceContext,
           text: prompt,
-          ...(uploadReferences ? { uploadReferences } : {}),
+          ...(uploadInputs
+            ? { uploadInputs: { projectId: session.projectId, uploads: uploadInputs } }
+            : {}),
           ...(request.notebookRuntime ? { notebookRuntime: request.notebookRuntime } : {}),
           ...(notebookContinuation
             ? {

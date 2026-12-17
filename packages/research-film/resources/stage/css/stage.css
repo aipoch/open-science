@@ -272,6 +272,7 @@ b.x,
 .caption .caption-en {
   display: block;
   width: 100%;
+  overflow-wrap: anywhere;
 }
 .caption .caption-zh {
   color: #f5db91;
@@ -283,9 +284,6 @@ b.x,
   justify-content: center;
   flex-wrap: wrap;
   column-gap: 0.28em;
-}
-.caption .caption-zh {
-  overflow-wrap: anywhere;
 }
 .ar-9x16 .caption {
   top: 1450px;

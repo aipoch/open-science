@@ -1594,12 +1594,13 @@ describe('ConversationPanel composer errors', () => {
     }
   )
 
-  it('uses the shared ErrorNotice with the semantic failure tone', () => {
+  it('renders composer failures in the shared error Alert', () => {
     renderPanel({ composer: { view: { error: 'Annotation payload is too large.' } } })
 
     const alert = container.querySelector('[role="alert"]')
     expect(alert?.textContent).toContain('An unexpected application error occurred')
     const notice = container.querySelector('[data-testid="composer-notice-slot"]')
+    expect(notice?.getAttribute('data-alert-level')).toBe('error')
     expect(notice?.querySelector('pre')?.textContent).toContain('Annotation payload is too large.')
     expect(notice?.querySelector('.text-status-failure-foreground')).not.toBeNull()
     expect(alert?.className).not.toContain('bg-red-50')
@@ -4145,7 +4146,11 @@ describe('ConversationPanel composer intake', () => {
     expect(container.textContent).not.toContain('Waiting for a response')
   })
 
-  it.each([NO_ACTIVE_PROVIDER_MESSAGE, EXPLICIT_MODEL_PROVIDER_UNAVAILABLE_MESSAGE])(
+  it.each([
+    NO_ACTIVE_PROVIDER_MESSAGE,
+    EXPLICIT_MODEL_PROVIDER_UNAVAILABLE_MESSAGE,
+    'The selected model "old-model" is not available for this account.'
+  ])(
     'shows the current question recovery even when older questions still appear to be waiting (%s)',
     async (providerError) => {
       const prompts = ['old-wait', 'old-error', 'current']
@@ -10563,6 +10568,7 @@ describe('ConversationPanel unified failure notices', () => {
 
   it.each([
     ['configuration/vision-model', 'open-provider-settings', 'model'],
+    ['configuration/agent-runtime-unavailable', 'open-agent-settings', 'agent'],
     ['configuration/codex-cli', 'open-agent-settings', 'agent'],
     ['configuration/codex-adapter', 'open-agent-settings', 'agent'],
     ['configuration/claude-cli', 'open-agent-settings', 'agent']
@@ -11006,7 +11012,7 @@ describe('ConversationPanel unified failure notices', () => {
     })
     expect(slot()).toBeNull()
     await act(async () => {})
-    expect(slot()?.dataset.noticeLevel).toBe('warning')
+    expect(slot()?.dataset.alertLevel).toBe('warning')
     expect(loadOne).toHaveBeenCalledExactlyOnceWith({
       projectId: check.projectId,
       sessionId: check.sessionId
@@ -11072,6 +11078,29 @@ describe('ConversationPanel unified failure notices', () => {
       act(() => clearWorkspaceOperationError(activeSession.id))
     }
   )
+
+  it('keeps the draft and directs unavailable account models to the conversation picker', () => {
+    const activeSession = { ...errorSession, status: 'idle' as const, error: undefined }
+    const message =
+      'ApplicationCommandError: The selected model "hy4-preview" is not available for this account.'
+    act(() =>
+      reportWorkspaceOperationError(activeSession.id, message, {
+        providerTarget: { providerId: 'codebuddy', model: 'hy4-preview' }
+      })
+    )
+    renderPanel({
+      view: { activeSession, actionError: message },
+      composer: { view: { doc: docFromText('123') } }
+    })
+    expect(slot()?.textContent).toContain(
+      "Choose an available model in this conversation's model picker, then try again."
+    )
+    expect(action('report')).toBeNull()
+    expect(action('export-diagnostics')).toBeNull()
+    expect(slot()?.querySelector('pre')?.textContent).toContain(message)
+    expect(getComposerEditor().textContent).toBe('123')
+    act(() => clearWorkspaceOperationError(activeSession.id))
+  })
 
   it('directs resume failures for a missing saved provider to the conversation model picker', () => {
     const activeSession = { ...errorSession, status: 'idle' as const, error: undefined }
@@ -11253,7 +11282,7 @@ it.each(['legacy', 'turn'] as const)(
       expect(history).toBeNull()
       expect(container.textContent).not.toContain(error)
     }
-    expect(container.textContent).toContain('Fork to continue')
+    expect(container.textContent).toContain('Session package guide')
     expect(activeSession).toEqual(original)
 
     renderPanel({ view: { activeSession, actionError: 'Could not fork session' } })
@@ -11270,8 +11299,7 @@ it.each(['legacy', 'turn'] as const)(
   }
 )
 
-it('offers Fork to continue while leaving the imported conversation read-only', async () => {
-  forkSessionMock.mockClear()
+it('keeps the imported conversation read-only and opens its source guide', async () => {
   const activeSession: ChatSession = {
     id: 'import-session',
     projectId: 'project-a',
@@ -11297,107 +11325,20 @@ it('offers Fork to continue while leaving the imported conversation read-only', 
     container.querySelector('[data-testid="conversation-composer-dock"]')?.childElementCount
   ).toBe(0)
   renderPanel({ view: { activeSession } })
-  const button = [...container.querySelectorAll('button')].find((button) =>
-    button.textContent?.includes('Fork to continue')
-  )
-  expect(button).toBeDefined()
+  const history = container.querySelector('[aria-label="Imported research history"]')!
+  expect(history.textContent).not.toContain('Fork to continue')
+  expect(history.textContent).not.toContain('View replay')
   expect(
     container.querySelector('[data-testid="ordinary-composer-form"]')?.hasAttribute('inert') ?? true
   ).toBe(true)
-  await act(async () => {
-    button!.click()
-  })
-  expect(forkSessionMock).toHaveBeenCalledWith(activeSession)
-  expect(usePreviewWorkbenchStore.getState().items).toEqual([])
-  const replay = [...container.querySelectorAll('button')].find((button) =>
-    button.textContent?.includes('View replay')
-  )!
-  expect(replay).toBeDefined()
-  await act(async () => {
-    replay.click()
-  })
-  expect(usePreviewWorkbenchStore.getState().panelState).toBe('open')
+  await act(async () => history.querySelector('button')!.click())
   expect(usePreviewWorkbenchStore.getState().items).toContainEqual(
     expect.objectContaining({
-      toolKind: 'replay',
-      replaySourceProjectId: 'project-a',
-      replaySourceSessionId: activeSession.id
+      toolKind: 'package-guide',
+      projectId: activeSession.projectId,
+      sessionId: activeSession.id
     })
   )
-  await act(async () => {
-    replay.click()
-  })
-  expect(
-    usePreviewWorkbenchStore
-      .getState()
-      .items.filter((item) => item.type === 'tool' && item.toolKind === 'replay')
-  ).toHaveLength(1)
-})
-
-it('opens an imported replay-only film from the history footer', async () => {
-  window.api.researchVideo = {
-    status: vi.fn(async (scope: { mode?: string }) =>
-      scope.mode === 'operation-replay'
-        ? {
-            result: {
-              id: 'film-1',
-              title: 'Imported film',
-              playerPath: '/imported/player.html',
-              sourcePath: '/imported/sources.zip',
-              duration: 12
-            }
-          }
-        : {}
-    ),
-    start: vi.fn()
-  } as unknown as typeof window.api.researchVideo
-  const activeSession: ChatSession = {
-    id: 'imported-session',
-    projectId: 'project-a',
-    title: 'Imported research',
-    cwd: '',
-    status: 'idle',
-    messages: [],
-    createdAt: 1,
-    updatedAt: 1,
-    packageOrigin: {
-      importId: 'import-operation',
-      sourceProjectId: 'source-project',
-      sourceSessionId: 'source-session',
-      importedAt: 1,
-      manifestChecksum: 'a'.repeat(64)
-    }
-  }
-  renderPanel({ view: { activeSession } })
-  await act(async () => {
-    await new Promise((resolve) => setTimeout(resolve, 0))
-  })
-  const footer = container.querySelector('[aria-label="Imported research history"]')!
-  const open = [...footer.querySelectorAll('button')].find((button) =>
-    button.textContent?.includes('View research film')
-  )
-  expect(open).toBeDefined()
-  await act(async () => {
-    open!.click()
-  })
-  const dialog = document.querySelector('[role="dialog"]')!
-  const play = [...dialog.querySelectorAll('button')].find((button) =>
-    button.textContent?.includes('Play research film')
-  )
-  expect(play).toBeDefined()
-  expect(dialog.textContent).toContain('Generate again')
-  await act(async () => {
-    play!.click()
-  })
-  expect(usePreviewWorkbenchStore.getState().items).toContainEqual(
-    expect.objectContaining({
-      id: 'research-video-film-1-player',
-      path: '/imported/player.html',
-      title: 'Imported film'
-    })
-  )
-  expect(window.api.researchVideo.start).not.toHaveBeenCalled()
-  expect(usePreviewWorkbenchStore.getState().panelState).toBe('open')
 })
 
 it('shows the branch source chat number and opens that source session', () => {
@@ -11508,12 +11449,13 @@ it.each(['question', 'delegated question', 'plan', 'permission', 'delegated perm
     expect(importedHistory?.querySelector('details')).toBeNull()
     expect(importedHistory?.textContent).not.toContain('Package source')
     expect(importedHistory?.textContent).not.toContain('Imported on')
-    expect(importedHistory?.textContent).toContain('View replay')
-    expect(importedHistory?.textContent).toContain('Generate research film')
+    expect(importedHistory?.textContent).toContain('Session package guide')
+    expect(importedHistory?.textContent).not.toContain('View replay')
+    expect(importedHistory?.textContent).not.toContain('Generate research film')
     expect(window.api.researchVideo.start).not.toHaveBeenCalled()
     expect(getConversationHeader().textContent).not.toContain('Generate research film')
     expect(getConversationHeader().querySelector('[aria-label="Play research film"]')).toBeNull()
-    expect(importedHistory?.textContent).toContain('Fork to continue')
+    expect(importedHistory?.textContent).not.toContain('Fork to continue')
     expect(container.querySelector('[data-testid="blocking-composer-overlay"]')).toBeNull()
     expect(container.textContent).not.toContain('Asked by Researcher')
     expect(

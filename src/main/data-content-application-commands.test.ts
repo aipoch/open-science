@@ -747,7 +747,7 @@ describe('Data and content application commands', () => {
     ).result
     expect(started).not.toHaveProperty('animationFailure')
     expect(started).toMatchObject({ error: 'Research film generation failed.' })
-    expect(start).toHaveBeenCalledExactlyOnceWith(scope, 'web')
+    expect(start).toHaveBeenCalledExactlyOnceWith(scope, 'web', false)
     await expect(
       dispatchCommand(
         router,

@@ -49,7 +49,12 @@ describe('application database (integration)', () => {
     const before = await readLedger()
     await expect(migrateApplicationDatabase(client)).resolves.toMatchObject({
       from: '0057_project_optimization_prompt',
-      applied: ['0058_session_schedules', '0059_session_history', '0060_image_models']
+      applied: [
+        '0058_session_schedules',
+        '0059_session_history',
+        '0060_image_models',
+        '0061_team_literature_links'
+      ]
     })
     expect((await readLedger()).slice(0, before.length)).toEqual(before)
     await expect(
@@ -58,6 +63,69 @@ describe('application database (integration)', () => {
     await expect(client.sessionSchedule.count()).resolves.toBe(0)
     await expect(client.scheduleOccurrence.count()).resolves.toBe(0)
     await expect(client.scheduleMutationReceipt.count()).resolves.toBe(0)
+  })
+
+  it('adds scoped Team links after 0060 and cascades them when local owners are deleted', async () => {
+    storageRoot = await mkdtemp(join(tmpdir(), 'open-science-team-literature-upgrade-'))
+    const client = createProjectDbClient(storageRoot)
+    disconnect = () => client.$disconnect()
+    await createDatabaseAtReleasedManifest(
+      client,
+      MIGRATION_MANIFEST.filter(({ id }) => id <= '0060_image_models')
+    )
+    const item = await client.literatureItem.create({
+      data: { title: 'Existing', itemType: 'book' }
+    })
+    const dataset = await client.journalDataset.create({
+      data: { id: 'local-set', source: 'Existing', year: 2031, fieldsJson: '[]' }
+    })
+    const tables = (): Promise<{ name: string; sql: string }[]> => client.$queryRaw<
+      { name: string; sql: string }[]
+    >`
+      SELECT name, sql FROM sqlite_schema
+      WHERE name IN ('LiteratureItem', 'JournalDataset') ORDER BY name
+    `
+    const before = await tables()
+    await expect(migrateApplicationDatabase(client)).resolves.toMatchObject({
+      from: '0060_image_models',
+      to: '0061_team_literature_links',
+      applied: ['0061_team_literature_links']
+    })
+    expect(await tables()).toEqual(before)
+    const remote = { teamScopeKey: 'team-one', remoteItemId: 'remote-paper' }
+    await expect(
+      client.teamLiteratureLocalLink.create({
+        data: { ...remote, localItemId: item.id }
+      })
+    ).resolves.toMatchObject({ syncedMetadataRevision: 1 })
+    await client.teamLiteratureLocalLink.create({
+      data: { ...remote, teamScopeKey: 'team-two', localItemId: item.id }
+    })
+    const journal = {
+      datasetId: dataset.id,
+      teamScopeKey: 'team-one',
+      remoteId: 'remote-dataset',
+      remoteRevision: 1,
+      remoteSha256: 'a'.repeat(64),
+      displaySource: 'Existing'
+    }
+    await expect(client.teamJournalDatasetLink.create({ data: journal })).resolves.toMatchObject({
+      ownerDisplayName: ''
+    })
+    const other = await client.journalDataset.create({
+      data: { id: 'other-set', source: 'Other', year: 2031, fieldsJson: '[]' }
+    })
+    await expect(
+      client.teamJournalDatasetLink.create({
+        data: { ...journal, datasetId: other.id }
+      })
+    ).rejects.toMatchObject({ code: 'P2002' })
+    await client.literatureItem.delete({ where: { id: item.id } })
+    await client.journalDataset.delete({ where: { id: dataset.id } })
+    expect(await client.teamLiteratureLocalLink.count()).toBe(0)
+    expect(await client.teamJournalDatasetLink.count()).toBe(0)
+    expect(await client.journalDataset.findUnique({ where: { id: other.id } })).toEqual(other)
+    await expect(migrateApplicationDatabase(client)).resolves.toMatchObject({ applied: [] })
   })
 
   it('covers every Prisma scalar field in the runtime SQLite schema', async () => {
@@ -190,7 +258,8 @@ describe('application database (integration)', () => {
         '0057_project_optimization_prompt',
         '0058_session_schedules',
         '0059_session_history',
-        '0060_image_models'
+        '0060_image_models',
+        '0061_team_literature_links'
       ]
     })
 
@@ -1225,7 +1294,8 @@ describe('application database (integration)', () => {
         '0057_project_optimization_prompt',
         '0058_session_schedules',
         '0059_session_history',
-        '0060_image_models'
+        '0060_image_models',
+        '0061_team_literature_links'
       ]
     })
 
