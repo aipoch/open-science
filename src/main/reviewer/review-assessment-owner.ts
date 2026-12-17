@@ -93,6 +93,8 @@ const runReviewMutation = <Result>(
 const REVIEWER_ABORTED = 'reviewer session was aborted before stopping'
 const REVIEWER_TIMEOUT = 'reviewer session timed out before stopping'
 const REVIEWER_USAGE_PROBE_TIMEOUT_MS = 250
+const CODEBUDDY_TOOL_DISCOVERY_TIMEOUT_MS = 10_000
+const CODEBUDDY_CANCEL_TIMEOUT_MS = 1_000
 
 const REVIEWER_BRIDGE_SCOPE_ERROR =
   'Reviewer request was not constrained to the reviewer-only tool scope.'
@@ -362,6 +364,7 @@ export const runReviewAssessment = async (
   }
 
   try {
+    abortSignal?.throwIfAborted()
     const evidence = new ReviewerHostServer(
       session,
       enrichedScope,
@@ -393,16 +396,20 @@ export const runReviewAssessment = async (
       }
     )
     await mcpServer.start()
+    abortSignal?.throwIfAborted()
 
     const reviewerPrompt = buildReviewerPrompt(enrichedScope, options.mode, trackedChecks)
     const reviewerCwd = session.cwd || homedir()
     const built = await acpRuntime.buildReviewerSession({
       cwd: reviewerCwd,
+      ...(abortSignal ? { signal: abortSignal } : {}),
       mcpServers: [mcpServer.toAcpMcpServerConfig()],
       systemPromptAppend: REVIEWER_RUBRIC_SYSTEM_PROMPT_APPEND
     })
     reviewerSession = built.session
+    abortSignal?.throwIfAborted()
     const backend = acpRuntime.captureBackend?.()
+    const discovery = backend?.framework.id === 'codebuddy' ? mcpServer.toolsListed : undefined
     requiresBridgeScope = backend?.modelRoute === 'codex-bridge'
     // Codex bridge Sessions intentionally advertise a catalog-only model so
     // Codex enables classic function tools. The bridge rewrites requests to the configured upstream
@@ -531,12 +538,22 @@ export const runReviewAssessment = async (
             ? `${REVIEWER_PROTOCOL_RECOVERY_PROMPT}\n\nSubmission validation feedback:\n${feedback}`
             : REVIEWER_PROTOCOL_RECOVERY_PROMPT
         }
+        // CodeBuddy can finish both prompts before its MCP client discovers submit_findings.
+        // Require this review's catalog before dispatch, within the same assessment budget.
+        const dispatchStart = Date.now()
+        if (phase === 'initial' && discovery) {
+          await waitForAssessmentStep(
+            discovery,
+            dispatchStart + Math.min(CODEBUDDY_TOOL_DISCOVERY_TIMEOUT_MS, reviewerTimeoutMs),
+            abortSignal
+          )
+        }
         if (abortSignal?.aborted) throw new Error(REVIEWER_ABORTED)
         const site =
           backend?.modelRoute === 'codebuddy-subscription' && backend.adapter.codeBuddySharedSite
         if (site && !sharedCodeBuddySiteMatches(site))
           throw new Error('Sign in to the selected site in CodeBuddy CLI.')
-        assessmentDeadline ??= Date.now() + reviewerTimeoutMs
+        assessmentDeadline ??= dispatchStart + reviewerTimeoutMs
         if (Date.now() >= assessmentDeadline) throw new Error(REVIEWER_TIMEOUT)
         if (phase === 'recovery') {
           log.info('reviewer requesting one recovery turn', {
@@ -546,7 +563,7 @@ export const runReviewAssessment = async (
           recoveryRequestDispatched = true
         }
         const promptRequest = built.session.prompt([{ type: 'text', text: prompt }])
-        void Promise.resolve(promptRequest).catch(() => undefined)
+        const promptSettled = Promise.resolve(promptRequest).catch(() => undefined)
         const turnStopReason = await driveReviewerToStop(
           built.session,
           {
@@ -561,17 +578,27 @@ export const runReviewAssessment = async (
               response = value
             }
           }
-        )
-        if (turnStopReason === 'cancelled') {
-          stopReason = turnStopReason
-          throw new Error(REVIEWER_ABORTED)
-        }
+        ).catch(async (error) => {
+          // On abort or driver failure, disposing the local handle alone leaves
+          // CodeBuddy running. Give the interrupted prompt a bounded time to stop.
+          if (built.cancelReviewerPrompt) {
+            await waitForAssessmentStep(
+              Promise.allSettled([built.cancelReviewerPrompt(), promptSettled]),
+              Date.now() + CODEBUDDY_CANCEL_TIMEOUT_MS
+            ).catch(() => undefined)
+          }
+          throw error
+        })
         if (response) {
           if (openCodeProbe) lastOpenCodeResponse = response
           if (probe) {
             captureUsage(probe, response, eventId)
             probe = undefined
           }
+        }
+        if (turnStopReason === 'cancelled') {
+          stopReason = turnStopReason
+          throw new Error(REVIEWER_ABORTED)
         }
         await waitForPendingSubmission()
         log.info(

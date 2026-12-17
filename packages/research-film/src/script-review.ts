@@ -6,6 +6,7 @@ import {
 } from './authoring-correction.js'
 import type { VideoScene, VideoSpec } from './timeline.js'
 import type { ResearchVideoSessionSource } from './source.js'
+import { narrationUnits } from './narration-language.js'
 
 export const FILM_CLOSING_LINE = {
   caption: 'AIPOCH Open-Science — the AI research workbench for reproducible science.',
@@ -92,7 +93,7 @@ function agentIntroductionIssue(narration: FilmNarration): string | undefined {
   }
 }
 
-function scriptWarnings(narration: FilmNarration): string[] {
+function scriptWarnings(narration: FilmNarration, english: boolean): string[] {
   const warnings: string[] = []
   for (const scene of narration)
     for (const [i, line] of scene.lines.entries()) {
@@ -102,8 +103,9 @@ function scriptWarnings(narration: FilmNarration): string[] {
         /\b(in this (session|video)|let['’]?s (take a look|look|dive|explore)|it['’]?s worth noting|interestingly|as we can see|here we see|in conclusion|to summari[sz]e|needless to say|revolutionary|groundbreaking|game[- ]changing|incredible|mind[- ]blowing|stunning|unprecedented|amazing|jaw[- ]dropping)\b/i.exec(
           line.caption
         )
-      if (filler) warnings.push(`${where}: check the phrase "${filler[0]}" for filler or hype.`)
-      if (line.caption.split(/\s+/u).length > 20)
+      if (english && filler)
+        warnings.push(`${where}: check the phrase "${filler[0]}" for filler or hype.`)
+      if (narrationUnits(line.say || line.caption) > 20)
         warnings.push(`${where}: over 20 words. Does the line carry one clear idea?`)
       const numbers = new Set(
         (line.caption.match(/\d(?:[\d.,]*\d)?(?:e\d+)?/gi) ?? []).filter(
@@ -123,9 +125,14 @@ export async function scoreFilmScript(
   write: (narration: FilmNarration, warnings: string[]) => Promise<string>,
   signal: AbortSignal,
   checkpoint?: FilmAuthoringCheckpoint,
-  evidence?: { messages: ResearchVideoSessionSource['messages']; standard: string }
+  evidence?: {
+    messages: ResearchVideoSessionSource['messages']
+    standard: string
+    languagePlan?: VideoSpec['languagePlan']
+  }
 ): Promise<{ score: number; findings: string[] } | undefined> {
   const narration = filmNarration(spec)
+  const english = (evidence?.languagePlan?.spoken ?? 'en') === 'en'
   const key =
     'script-rubric-v2:' +
     createHash('sha256')
@@ -149,7 +156,7 @@ export async function scoreFilmScript(
   if (!report) {
     let raw: string
     try {
-      raw = await write(narration, scriptWarnings(narration))
+      raw = await write(narration, scriptWarnings(narration, english))
     } catch (error) {
       signal.throwIfAborted()
       if (error instanceof ResearchFilmIncompleteError) {
@@ -163,7 +170,7 @@ export async function scoreFilmScript(
     await checkpoint?.save(key, report ? JSON.stringify(report) : 'unscored:invalid-report')
     if (!report) return undefined
   }
-  const introduction = agentIntroductionIssue(narration)
+  const introduction = english && agentIntroductionIssue(narration)
   if (introduction) report.clean = [introduction, report.clean].filter(Boolean).join(' ')
   const findings = criteria.filter((k) => report[k] !== null).map((k) => k + ': ' + report[k])
   return { score: criteria.length - findings.length, findings }

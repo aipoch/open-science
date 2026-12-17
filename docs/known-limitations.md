@@ -8,8 +8,8 @@ for suspected vulnerabilities; do not add undisclosed exploit details here.
 
 ## Review baseline
 
-The register below was reviewed against source and documentation at [`v1.4.3`](https://github.com/aipoch/open-science/tree/v1.4.3)
-(commit `4cd9bfa34`, application version **1.4.3**) on **2026-12-14**. Each entry's scope applies to that
+The register below was reviewed against source and documentation at [`v1.4.4`](https://github.com/aipoch/open-science/tree/v1.4.4)
+(commit `e63ea574d`, application version **1.4.4**) on **2026-12-17**. Each entry's scope applies to that
 baseline unless it records its own; historical affected ranges and later fixes must be established
 separately. Independent packages retain their own versions. This review does not constitute new
 runtime testing, a security certification, or a claim that every release/platform combination has
@@ -21,7 +21,7 @@ entry that covers a feature added after that baseline names the release it was r
 links that release's notes. **Documented boundary** means the limitation remains relevant at this
 baseline, not that a fix is scheduled. **Verification gap** means the stated assurance has not been
 established by this review. Release-specific changes belong in the
-[release notes](../release-notes/1.4.3/en.md).
+[release notes](../release-notes/1.4.4/en.md).
 
 ## Source risk detection is bounded
 
@@ -128,40 +128,48 @@ established by this review. Release-specific changes belong in the
 
 ## Research films present a recorded session
 
-- **Scope / status:** Research film generation, 3D scene videos, web export, paired-browser
-  playback, and film generation started by a script or an external agent, reviewed against the
-  **v1.4.4** sources on **2026-12-14**; documented boundary.
+- **Scope / status:** Research film generation, 3D scene videos, local and external speech services,
+  web export, paired-browser playback, and film generation started by a script or an external agent,
+  reviewed against the **v1.4.5** sources on **2026-12-17**; documented boundary.
 - **Trigger and impact:** A film is prepared from a recorded conversation branch; it does not
   re-execute the work and it adds no new evidence. The scene is taken from the conversation that is
   visible at that moment, so the branch that ends up in the film is the one you were looking at
   rather than one you picked earlier. Producing one needs a scene that is ready to render, a
-  rendering component that the browser build downloads on first use, and the locally configured
-  narration model. A script or an external agent can start a film for a branch and export the
-  finished player or video, so the branch it names and the export it writes matter as much as they
-  do in the desktop app. Playback in a paired browser runs in a sandboxed document, so the film
-  cannot reach the network or navigate to another page, and cannot be enriched while it plays. The
-  desktop preview grants a fullscreen request only to a frame the trusted workspace document owns,
-  and the check is repeated on every request, so an embedded document cannot take over the screen.
+  rendering component that the browser build downloads on first use, and a configured narration
+  voice. The default voice (**Local Kokoro · English**) synthesizes on the machine after a one-time
+  model download. An external Audio Speech-compatible service receives the narration text over
+  HTTPS — or HTTP on the local machine — and rejects redirects; previews send a sample text, and
+  the service may charge. Language detection and bilingual subtitles depend on the writing model.
+  Changing the voice later does not re-narrate existing films. A script or an external agent can
+  start a film for a branch and export the finished player or video, so the branch it names and the
+  export it writes matter as much as they do in the desktop app. Playback in a paired browser runs
+  in a sandboxed document, so the film cannot reach the network or navigate to another page, and
+  cannot be enriched while it plays. The desktop preview grants a fullscreen request only to a frame
+  the trusted workspace document owns, and the check is repeated on every request, so an embedded
+  document cannot take over the screen.
 - **Precautions:** Present a film as a summary of the record and keep the session and its
   verification records with it. Name the branch explicitly when a script or an agent starts a film,
   and check the exported file before sharing it. Prepare the first export on a connected machine, and
-  review the exported player before sharing it.
+  review the exported player before sharing it. Before selecting an external speech service, review
+  its endpoint, account policy, and pricing.
 - **Details:** [Research use](usage-scope.md#research-judgment-and-high-consequence-uses),
   [data recipients](security.md#data-recipients), and the
-  [v1.4.4 release notes](../release-notes/1.4.4/en.md).
+  [v1.4.5 release notes](../release-notes/1.4.5/en.md).
 
 ## An imported session package is material, not authority
 
 - **Scope / status:** Agent-driven `.science` package import, fork and export through the command
   line and MCP, the supplemental attachments a package can carry, the resource folders a package can
-  carry, and a package pasted from the clipboard, reviewed against the **v1.4.4** sources on
-  **2026-12-14**; documented boundary.
+  carry, Markdown or sandboxed HTML introductions, and a package pasted from the clipboard, reviewed
+  against the **v1.4.5** sources on **2026-12-17**; documented boundary.
 - **Trigger and impact:** An agent can now import a package into a profile on your request. The
   package text is research material: receiving it does not authorize installing software, signing
   in, forking, running code, exporting data, or uploading files. The imported session is read-only,
   and continuing the work needs a fork you approve. An import without a preset project now asks for
   a destination project first, so the place a package lands is chosen before anything is written.
-  Treat supplemental files and the Markdown or HTML introduction as research material too.
+  Treat supplemental files and the Markdown or HTML introduction as research material too. An HTML
+  introduction is capped at 8 MiB and runs in an isolated preview; a package that selects an HTML
+  introduction requires a reader that supports it, and older clients prompt for an update.
   Anyone who receives a re-export or fork also receives these files.
   A package can also carry a resource folder — a Skill, a Connector or a Specialist —
   and an attached resource can be installed straight from its preview. Installing a Connector
@@ -180,7 +188,7 @@ established by this review. Release-specific changes belong in the
   any other extension you install, and check the compatibility policy when a package is meant for an
   older installation.
 - **Details:** [Public interfaces](compatibility.md#public-interfaces) and the
-  [v1.4.4 release notes](../release-notes/1.4.4/en.md).
+  [v1.4.5 release notes](../release-notes/1.4.5/en.md).
 
 ## Extensions and remote work retain their granted authority
 
@@ -265,22 +273,25 @@ established by this review. Release-specific changes belong in the
 
 ## The local browser interface reaches local-only workflows
 
-- **Scope / status:** The localhost web interface, paired browsers, and the local-only research,
-  skill, connector, specialist, Team and dictation workflows it now offers, reviewed against the
-  **v1.4.4** sources on **2026-12-14**; documented boundary.
-- **Trigger and impact:** Starting Open-Science in a browser on the same machine now exposes
-  workflows that previously required the desktop app, including skill and specialist packages,
-  connector credentials, Team sign-in and offline dictation. Anything that can reach that local
-  service can attempt them, and a sign-in stays bound to the page that started it. The dictation
-  request is refused unless it arrives from the loopback interface with the authenticated local
-  session, so the recorded audio never reaches another machine. The existing authorization is
-  unchanged: a remote browser still cannot reach local-only workflows.
+- **Scope / status:** The localhost web interface, paired browsers, built-in browser handoff from an
+  external agent, and the local-only research, skill, connector, specialist, Team and dictation
+  workflows it offers, reviewed against the **v1.4.5** sources on **2026-12-17**; documented boundary.
+- **Trigger and impact:** Starting Open-Science in a browser on the same machine exposes workflows
+  that previously required the desktop app, including skill and specialist packages, connector
+  credentials, Team sign-in, and offline dictation. Anything that can reach that local service can
+  attempt them, and a sign-in stays bound to the page that started it. The dictation request is
+  refused unless it arrives from the loopback interface with the authenticated local session, so the
+  recorded audio never reaches another machine. An external agent connected over MCP can ask to open
+  the home page, a Session, or model and Notebook settings in a host's built-in browser: the Core
+  adapter issues a single-use link valid for 60 seconds on the loopback interface, and redeeming it
+  grants Web access scoped to the issuing service instance. The existing authorization is unchanged:
+  a remote browser still cannot reach local-only workflows.
 - **Precautions:** Keep the local service on the loopback interface, and do not expose it to a
   shared network. Review a page that asks for a connector credential or a Team sign-in before you
   enter one, and sign out of Team when the machine is shared.
 - **Details:** [Desktop, previews, and browser access](security.md#desktop-previews-and-browser-access),
   [data recipients](security.md#data-recipients), and the
-  [v1.4.4 release notes](../release-notes/1.4.4/en.md).
+  [v1.4.5 release notes](../release-notes/1.4.5/en.md).
 
 ## Dictation downloads a speech engine and a model
 
@@ -308,24 +319,48 @@ established by this review. Release-specific changes belong in the
 
 ## A shared agent process serves one project
 
-- **Scope / status:** The agent process shared between two conversations of one project, the
-  reviewer workers that are shared, and the side chats that release their process while idle,
-  reviewed against the **v1.4.4** sources on **2026-12-14**; documented boundary.
-- **Trigger and impact:** Two conversations in the same project can now run on one agent process
-  when their project, permission profile, memory and specialist setup, literature context, setup
-  token, provider, model and reasoning configuration all match; otherwise each conversation keeps a
-  process of its own. Every desktop tool call from a shared process passes a local admission check
-  on the loopback interface: it needs a single-use ticket and has to match the arguments it was sent
-  with, and a ticket cannot be replayed. Credentials stay in the desktop app and are re-selected for
-  each turn, so one conversation does not receive another conversation's credentials. A side chat
-  that has been idle for ten minutes releases its process and comes back with its conversation
-  intact.
+- **Scope / status:** The agent process shared between conversations of one project, the OpenCode
+  workers shared across permission profiles, the reviewer workers that are shared, and the side
+  chats that release their process while idle, reviewed against the **v1.4.5** sources on
+  **2026-12-17**; documented boundary.
+- **Trigger and impact:** Conversations in the same project can run on one agent process when their
+  setup matches; compatible OpenCode main sessions can share one worker even when their permission
+  profiles differ. While a permission change is pending, the stricter of the current and requested
+  profiles applies, and a rejected change restores the committed one. Every desktop tool call from a
+  shared process passes a local admission check on the loopback interface with a single-use ticket,
+  and managed OpenCode file reads are bound to the active session, turn, and call ID and rechecked
+  before approval is released. The file open after the final check is not atomic, and not every
+  provider-internal tool call passes through the desktop broker. Credentials stay in the desktop app
+  and are re-selected for each turn, so one conversation does not receive another conversation's
+  credentials. A side chat that has been idle for ten minutes releases its process and comes back
+  with its conversation intact.
 - **Precautions:** Treat the conversations that share a process as one trust boundary: keep them
   in the same project, review that project's permissions, and expect a conversation to report its
   access differently once it moves to a project of its own.
 - **Details:** [Agent actions and permissions](security.md#agent-actions-and-permissions),
   [local data and credentials](security.md#local-data-and-credentials), and the
-  [v1.4.4 release notes](../release-notes/1.4.4/en.md).
+  [v1.4.5 release notes](../release-notes/1.4.5/en.md).
+
+## Sharing with a team uploads to the team server
+
+- **Scope / status:** The desktop team literature library, sharing personal references to the team,
+  saving team references locally, and team journal datasets and CSL citation styles, reviewed
+  against the **v1.4.5** sources on **2026-12-17**; documented boundary.
+- **Trigger and impact:** Sharing a reference with a team uploads its bibliographic metadata,
+  sanitized source links, and — when selected — original PDF and supplemental attachment files
+  unchanged, including any annotations embedded inside a PDF file, plus an optional shared AI
+  overview. Personal reading status, rating, private notes, and Open-Science PDF annotations are
+  excluded. Every member of the team can read and download what is shared, and permanent deletion
+  removes it for everyone. Team administrators can publish, replace, or delete journal datasets and
+  CSL styles for the whole team, and synced styles may be filtered out if Open-Science cannot use
+  them. Team literature sync is available in the desktop app only.
+- **Precautions:** Inspect PDFs for embedded annotations or identifying information before sharing
+  them with a team, check whether the reference already exists in the team library to avoid
+  duplicates, review shared resources before installing or applying them locally, and sign out of
+  Team when the machine is shared.
+- **Details:** [Data recipients](security.md#data-recipients),
+  [sharing precautions](usage-scope.md#sharing-and-reporting), and the
+  [v1.4.5 release notes](../release-notes/1.4.5/en.md).
 
 ## Your granted folders reach the model as context
 

@@ -4510,6 +4510,55 @@ describe('WorkspaceMessageScroller artifact click behavior', () => {
     })
   })
 
+  it('opens the selected Task upload versions from their source Session', async () => {
+    const { WorkspaceMessageScroller } = await import('./WorkspaceMessageScroller')
+    const upload = { ...createUpload(), sessionId: 'source-session', path: undefined }
+    const session = createSession({
+      id: 'task-session',
+      projectId: 'project-1',
+      status: 'idle',
+      messages: [
+        createMessage({
+          uploads: [1, 2].map((versionNumber) => ({
+            ...upload,
+            taskInput: true as const,
+            versionId: `upload-v${versionNumber}`,
+            versionNumber
+          }))
+        })
+      ]
+    })
+
+    root = createRoot(container)
+    await act(async () => {
+      root.render(
+        <WorkspaceMessageScroller activeSession={session} onSendEditedMessage={vi.fn()} />
+      )
+    })
+    const buttons = container.querySelectorAll<HTMLButtonElement>(
+      '[aria-label="Preview uploaded attachment first.png"]'
+    )
+    expect(buttons).toHaveLength(2)
+    for (const button of buttons) {
+      await act(async () => button.click())
+    }
+
+    expect(upsertAndActivateItem).toHaveBeenCalledTimes(2)
+    for (const versionNumber of [1, 2]) {
+      const versionId = `upload-v${versionNumber}`
+      expect(upsertAndActivateItem).toHaveBeenNthCalledWith(
+        versionNumber,
+        expect.objectContaining({
+          managedFileId: 'upload-1',
+          projectId: 'project-1',
+          sessionId: 'source-session',
+          selectedVersionId: versionId,
+          path: `upload-version:project-1/source-session/upload-1/${versionId}`
+        })
+      )
+    }
+  })
+
   it('probes a cross-session upload mention with the source session from its locator', async () => {
     const { WorkspaceMessageScroller } = await import('./WorkspaceMessageScroller')
     const path = createUploadVersionReference('upload-version-1', {

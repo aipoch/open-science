@@ -25,6 +25,7 @@ import {
   type ReceiptQuery
 } from '../harness-acp/tool-receipts'
 import { randomUUID } from 'node:crypto'
+import { EventEmitter, once } from 'node:events'
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http'
 import type { McpServer } from '@agentclientprotocol/sdk'
 import {
@@ -106,7 +107,7 @@ type SessionEntry = {
   artifact?: ArtifactMcpEnvironment
   image?: ImageMcpEnvironment
   notebook?: NotebookMcpEnvironment
-  notebookRouteToken?: string
+  notebookRoute?: { token: string; listed: boolean }
   skillImport?: SkillImportMcpEnvironment
   plan?: PlanMcpEnvironment
   planRouteToken?: string
@@ -214,6 +215,7 @@ class AgentMcpHttpHost {
   private listener: RecoverableLocalRpcListener | undefined
   private endpoint: string | undefined
   private readonly sessions = new Map<string, SessionEntry>()
+  private readonly notebookDiscovery = new EventEmitter()
   // HTTP POSTs are stateless, but cancellation must reach the still-running tool POST.
   // Entries live only until that response closes; request IDs are scoped to the bound route.
   private readonly toolRequests = new Map<
@@ -294,8 +296,7 @@ class AgentMcpHttpHost {
     appSessionId: string,
     promptMessageId: string
   ): (() => void) | undefined {
-    if (!this.processNotebookRoute || !this.sessions.get(routingId)?.notebookRouteToken)
-      return undefined
+    if (!this.processNotebookRoute || !this.sessions.get(routingId)?.notebookRoute) return undefined
     return this.processNotebookRoute.bindHttpTurn(
       providerSessionId,
       appSessionId,
@@ -351,17 +352,33 @@ class AgentMcpHttpHost {
   registerNotebook(routingId: string, environment: NotebookMcpEnvironment): () => void {
     const entry = this.sessions.get(routingId) ?? {}
     const previousEnvironment = entry.notebook
-    const previousRouteToken = entry.notebookRouteToken
-    const routeToken = randomUUID()
+    const previousRoute = entry.notebookRoute
+    const route = { token: randomUUID(), listed: false }
     entry.notebook = environment
-    entry.notebookRouteToken = routeToken
+    entry.notebookRoute = route
     this.sessions.set(routingId, entry)
+    if (previousRoute) this.notebookDiscovery.emit(previousRoute.token)
     return () => {
       const current = this.sessions.get(routingId)
-      if (current?.notebookRouteToken !== routeToken) return
+      if (current?.notebookRoute !== route) return
       current.notebook = previousEnvironment
-      current.notebookRouteToken = previousRouteToken
+      current.notebookRoute = previousRoute
+      this.notebookDiscovery.emit(route.token)
     }
+  }
+
+  // CodeBuddy can resume before its new MCP client has finished listing tools.
+  // Discovery can also precede the resume response, so remember it on this publication.
+  async waitForNotebookTools(url: string, signal: AbortSignal): Promise<void> {
+    signal.throwIfAborted()
+    const routingId = decodeURIComponent(new URL(url).pathname.slice('/mcp/notebook/'.length))
+    const route = this.sessions.get(routingId)?.notebookRoute
+    if (!route || this.urlFor('notebook', routingId) !== url)
+      throw new Error('Notebook route is unavailable.')
+    if (!route.listed) await once(this.notebookDiscovery, route.token, { signal })
+    signal.throwIfAborted()
+    if (!route.listed || this.sessions.get(routingId)?.notebookRoute !== route)
+      throw new Error('Notebook route was superseded.')
   }
 
   registerSkillImport(routingId: string, environment: SkillImportMcpEnvironment): void {
@@ -440,12 +457,18 @@ class AgentMcpHttpHost {
     const environment = entry[key]
     if (!environment) return undefined
     const snapshot: SessionEntry = { [key]: environment }
-    if (kind === 'notebook') snapshot.notebookRouteToken = entry.notebookRouteToken
+    if (kind === 'notebook') snapshot.notebookRoute = entry.notebookRoute
     if (kind === 'plan') snapshot.planRouteToken = entry.planRouteToken
     const callerId = entry.callerIds?.[kind]
     const scope = entry.receiptScopes?.[kind]
     return () => {
       const restored = this.sessions.get(routingId) ?? {}
+      if (
+        kind === 'notebook' &&
+        restored.notebookRoute !== snapshot.notebookRoute &&
+        restored.notebookRoute
+      )
+        this.notebookDiscovery.emit(restored.notebookRoute.token)
       Object.assign(restored, snapshot)
       if (callerId) restored.callerIds = { ...restored.callerIds, [kind]: callerId }
       if (scope) restored.receiptScopes = { ...restored.receiptScopes, [kind]: scope }
@@ -606,7 +629,9 @@ class AgentMcpHttpHost {
 
   // Drops a routing id's registered environments once its session is gone.
   unregister(routingId: string): void {
+    const notebook = this.sessions.get(routingId)?.notebookRoute
     this.sessions.delete(routingId)
+    if (notebook) this.notebookDiscovery.emit(notebook.token)
     for (const [response, pending] of this.readingToolRequests) {
       if (pending.routingId !== routingId) continue
       this.readingToolRequests.delete(response)
@@ -624,6 +649,8 @@ class AgentMcpHttpHost {
     this.openCodeReadGateway?.close()
     this.openCodeReadGateway = undefined
     this.processNotebookRoute?.close()
+    for (const entry of this.sessions.values())
+      if (entry.notebookRoute) this.notebookDiscovery.emit(entry.notebookRoute.token)
     this.sessions.clear()
     for (const response of this.readingToolRequests.keys()) response.destroy()
     this.readingToolRequests.clear()
@@ -648,7 +675,7 @@ class AgentMcpHttpHost {
     if (kind !== 'plan' && kind !== 'notebook') return route
 
     const entry = this.sessions.get(routingId)
-    const routeToken = kind === 'plan' ? entry?.planRouteToken : entry?.notebookRouteToken
+    const routeToken = kind === 'plan' ? entry?.planRouteToken : entry?.notebookRoute?.token
     if (!routeToken) throw new Error(`No registered ${kind} MCP session: ${routingId}`)
     // `token` is covered by the shared diagnostic URL redactor if this provider config is logged.
     return `${route}?token=${encodeURIComponent(routeToken)}`
@@ -690,7 +717,7 @@ class AgentMcpHttpHost {
     }
 
     if (kind === 'notebook') {
-      if (!entry.notebook || !routeToken || routeToken !== entry.notebookRouteToken)
+      if (!entry.notebook || !routeToken || routeToken !== entry.notebookRoute?.token)
         return undefined
       const { createNotebookMcpServer } = await import('../notebook/mcp-server')
 
@@ -792,7 +819,7 @@ class AgentMcpHttpHost {
 
     const revoked =
       this.sessions.get(routingId) !== registered ||
-      (kind === 'notebook' && registered?.notebookRouteToken !== routeToken) ||
+      (kind === 'notebook' && registered?.notebookRoute?.token !== routeToken) ||
       (kind === 'plan' && registered?.planRouteToken !== routeToken)
     if (revoked && server) {
       await server.close()
@@ -928,6 +955,35 @@ class AgentMcpHttpHost {
         (!CancelledNotificationSchema.safeParse(body).success || isJSONRPCRequest(body))
       )
         return unavailable()
+      const route = registered?.notebookRoute
+      if (
+        kind === 'notebook' &&
+        route &&
+        route.token === routeToken &&
+        !route.listed &&
+        isJSONRPCRequest(body) &&
+        body.method === 'tools/list'
+      ) {
+        const listed = (): void => {
+          if (this.sessions.get(routingId)?.notebookRoute !== route || response.statusCode !== 200)
+            return
+          route.listed = true
+          this.notebookDiscovery.emit(route.token)
+        }
+        const send = transport.send.bind(transport)
+        transport.send = async (message, options) => {
+          await send(message, options)
+          if (
+            'result' in message &&
+            message.id === body.id &&
+            Array.isArray(message.result.tools) &&
+            message.result.tools.some((tool) => tool.name === 'notebook_execute')
+          ) {
+            if (response.writableFinished) listed()
+            else response.once('finish', listed)
+          }
+        }
+      }
       if (this.receipts && isJSONRPCRequest(body)) {
         const scope = registered?.receiptScopes?.[kind]
         const current = (): boolean =>

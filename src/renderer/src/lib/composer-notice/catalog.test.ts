@@ -380,6 +380,8 @@ it('offers diagnostics and a fresh conversation for unknown effects, never a bli
 
 it.each<[FailureReason, NoticeActionId, readonly NoticeActionId[]]>([
   ['configuration/model-unavailable', 'open-provider-settings', ['retry']],
+  ['configuration/resume-unsupported', 'new-session', []],
+  ['environment/workspace-missing', 'new-session', []],
   ['configuration/endpoint-invalid', 'open-provider-settings', ['retry']],
   ['configuration/auth-failed', 'open-provider-settings', ['retry']],
   ['configuration/billing', 'open-provider-settings', ['retry']],

@@ -132,6 +132,7 @@
                   "maxLength": 5000,
                   "description": "on-screen words, shown in single-row phrases; newly authored lines use up to 220 characters"
                 },
+                "auxCaption": { "type": "string", "minLength": 1, "maxLength": 120 },
                 "captionZh": {
                   "type": "string",
                   "maxLength": 64,

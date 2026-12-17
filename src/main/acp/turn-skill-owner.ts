@@ -347,10 +347,10 @@ class AcpTurnSkillOwner {
         ? [
             '<open_science_codebuddy_skill_route>',
             'This turn replaces every earlier CodeBuddy Skill route. The exact Skill documents listed below are already loaded by Open-Science for this turn.',
+            "Do not use Notebook `host.skills` for Skill routing. For user-requested Skill authoring, call `await host.skills.read('skill-creator')` and follow its instructions.",
             ...(codeBuddySkillNames.length > 0
               ? [
                   'Follow these documents before any Notebook or Connector call. Do not call `mcp__skills__load_skill`; the documents are already loaded.',
-                  'Do not use Notebook `host.skills` to load, read, list, or discover routed Skills.',
                   'Use only the `host.mcp` Connector names and methods documented below; do not guess Connector names or methods.',
                   'Resolve every relative reference, script, or asset path in a loaded document against its `resource-root`.',
                   'When `shell-resource-root` is present, use it instead of `resource-root` for Notebook shell calls, including paths in document examples. Native Read and host Notebook kernels still use `resource-root`.',
@@ -364,7 +364,7 @@ class AcpTurnSkillOwner {
                 ]
               : [
                   '- (none)',
-                  'No Skill is routed for this turn. Do not call `mcp__skills__load_skill`, use Notebook `host.skills`, or guess Connector names or methods.'
+                  'No Skill is routed for this turn. Do not call `mcp__skills__load_skill` or guess Connector names or methods.'
                 ]),
             '</open_science_codebuddy_skill_route>'
           ].join('\n')

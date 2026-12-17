@@ -53,17 +53,17 @@
 
 > Dieses Dokument ist eine Übersetzung der englischen `README.md`. Bei Abweichungen ist die [englische Version](../../README.md) maßgeblich.
 
-### 💡 AIPOCH Open-Science v1.4.4 — Neuerungen
+### 💡 AIPOCH Open-Science v1.4.5 — Neuerungen
 
-_14. Dezember 2026_
+_17. Dezember 2026_
 
-- **Auch im Browser diktieren**: Open-Science im Browser auf demselben Rechner setzt jetzt ebenfalls ein Mikrofon neben „Jetzt senden", und die Aufnahme wird auf Ihrem eigenen Rechner erkannt — der Ton verlässt Ihren Rechner nicht.
-- **Tabs für Unterhaltungen und Vorschauen**: Ziehen Sie eine Unterhaltung oder eine Vorschau von einem Bereich in den anderen, halten Sie mehrere gleichzeitig offen und klappen Sie einen Bereich um. Das Layout wird je Projekt gespeichert.
-- **Ein Paket kann einen Ordner mitführen**: Beim Teilen einer Unterhaltung als Paket lässt sich jetzt ein Ordner für Fähigkeiten, Konnektoren oder Spezialisten wählen, und ein importierter Anhang lässt sich direkt aus seiner Vorschau installieren.
-- **CodeBuddy-Anmeldung und GPT-6.3 Astra**: Der Startbildschirm bietet eine **CodeBuddy**-Karte für den chinesischen und den internationalen Standort, und GPT-6.3 Astra ist in der OpenAI-Modellliste mit einem Kontext von 1.050.000 Token aufgenommen.
-- **Ein Film, der das ganze Gespräch zeigt**: Ein Forschungsfilm nimmt seine Szene jetzt aus der sichtbaren Unterhaltung, beginnt mit der ersten Nachricht und lässt der Beweistafel Platz zum Lesen.
+- **Eine gemeinsame Team-Literaturbibliothek**: Teilen Sie Referenzen, PDFs und KI-Übersichten mit Ihrem Team, synchronisieren Sie Journaldatensätze und CSL-Zitationsstile, und speichern Sie Team-Einträge in Ihrer persönlichen Bibliothek.
+- **Umfangreichere Einführungen für `.science`-Pakete**: Fügen Sie eine interaktive HTML-Einführung hinzu, sortieren Sie Anhangskategorien per Ziehen um, und öffnen Sie importierte Pakete in einem eigenen Übersichtstab im Arbeitsbereich.
+- **Mehrsprachige Narration für Forschungsfilme**: Verbinden Sie einen externen Sprachsynthese-Dienst, um Filme auf Englisch, Chinesisch, Japanisch, Französisch, Spanisch, Deutsch, Koreanisch oder Russisch zu vertönen.
+- **Übergabe an den integrierten Browser für Agenten**: Externe Agenten können Open-Science direkt im integrierten Browser eines Hosts öffnen — über einen kurzlebigen Einmallink.
+- **Schnellere Abläufe bei Literatur und Sitzungen**: Wählen Sie mit Umschaltklick einen Bereich von Referenzen aus, wiederholen Sie fehlgeschlagene Stapelsuchen einzeln, und behalten Sie die genauen Upload-Versionen bei Wiederholungsversuchen und Bearbeitungen bei.
 
-[Vollständige Versionshinweise v1.4.4](https://github.com/aipoch/open-science/releases/tag/v1.4.4)
+[Vollständige Versionshinweise v1.4.5](https://github.com/aipoch/open-science/releases/tag/v1.4.5)
 
 <a id="share-your-research"></a>
 
@@ -71,7 +71,7 @@ _14. Dezember 2026_
 
 Geben Sie mit einem [`.science`-Paket](https://aipoch.com/docs/guides/research-packages/) ausgewählte Gesprächszweige, Dateiversionen, Notebook-Protokolle und Prüfnachweise weiter. Sie können auch ergänzende Dateien beifügen. Andere können das Paket in ihr Projekt importieren und im schreibgeschützten Protokoll eine Abbildung oder Tabelle bis zu den Eingabedaten zurückverfolgen. Die Nachweise dokumentieren die Prüfungen des Absenders. Ein Fork in der Desktop-App erstellt eine bearbeitbare Kopie.
 
-Erstellen Sie aus einem abgeschlossenen Gesprächszweig in der Desktop-App einen [Forschungsfilm](https://aipoch.com/docs/guides/research-films/). Das konfigurierte Modell erstellt die Präsentation anhand des Sitzungsprotokolls. Der Film enthält einen englischen Kommentar. Prüfen Sie den Film und laden Sie den HTML-Player herunter oder exportieren Sie eine MP4-Datei. Ein `.science`-Paket kann auch den Player eines bereits erstellten Films aus einem enthaltenen Zweig mitführen.
+Erstellen Sie aus einem abgeschlossenen Gesprächszweig in der Desktop-App einen [Forschungsfilm](https://aipoch.com/docs/guides/research-films/). Das konfigurierte Modell erstellt die Präsentation anhand des Sitzungsprotokolls — standardmäßig mit lokaler englischer Narration oder über einen konfigurierten Sprachdienst mit anderen Sprachen. Prüfen Sie den Film und laden Sie den HTML-Player herunter oder exportieren Sie eine MP4-Datei. Ein `.science`-Paket kann auch den Player eines bereits erstellten Films aus einem enthaltenen Zweig mitführen.
 
 ## 🚀 Schnellstart
 

@@ -76,13 +76,15 @@ const ComposerFailureNoticeSlot = ({
   handlers,
   onDismiss,
   primaryButton,
-  secondaryButton
+  secondaryButton,
+  messageSend = false
 }: {
   notices: readonly ComposerNotice[]
   handlers: NoticeActionHandlers
   onDismiss?: (notice: ComposerNotice) => void
   primaryButton?: AlertAction
   secondaryButton?: AlertAction
+  messageSend?: boolean
 }): React.JSX.Element | null => {
   const { t } = useTranslation()
   const agentFrameworkId = useSettingsStore((state) =>
@@ -142,7 +144,8 @@ const ComposerFailureNoticeSlot = ({
     current.failure.reason === 'session/send-storage-timeout' ||
     current.failure.reason === 'internal/payload-write-unconfirmed' ||
     current.failure.reason === 'internal/payload-prompt-not-sent'
-  const diagnosticFields = deliveryNotice ? [] : noticeSummaryDiagnosticFields(current.failure)
+  const diagnosticFields =
+    deliveryNotice || messageSend ? [] : noticeSummaryDiagnosticFields(current.failure)
   const showDiagnostics = current.failure.reason !== 'input/image-pixel-limit'
   const canCopyError =
     showDiagnostics && !presentation.informationalOnly && (!summary || Boolean(diagnostics.details))
@@ -206,7 +209,7 @@ const ComposerFailureNoticeSlot = ({
           ? 'retry'
           : undefined
   }
-  const primary = primaryAction(current)
+  const primary = messageSend ? (available('retry') ? 'retry' : undefined) : primaryAction(current)
   const actionButton = (
     action: NoticeActionId,
     notice: ComposerNotice,
@@ -220,11 +223,12 @@ const ComposerFailureNoticeSlot = ({
         variant={main ? 'default' : action === 'copy-error' ? 'ghost' : 'outline'}
         className={cn(
           'focus-visible:transition-none',
-          action === 'copy-error' && 'text-muted-foreground'
+          action === 'copy-error' && 'text-muted-foreground',
+          messageSend && 'h-auto min-h-8 max-w-full whitespace-normal wrap-anywhere'
         )}
         data-notice-action={action}
         aria-label={
-          action === 'report'
+          action === 'report' && !messageSend
             ? t('Report this error')
             : action === 'resume'
               ? t('Resume session')
@@ -385,7 +389,9 @@ const ComposerFailureNoticeSlot = ({
     primary ||
     presentation.secondaryActions.some((action) => available(action)) ||
     (presentation.feedback === 'link' && handlers.report)
-  const extraActions = showFooter ? (
+  const extraActions = messageSend ? (
+    primary && actionButton(primary, current, true)
+  ) : showFooter ? (
     <>
       {primary ? actionButton(primary, current, true) : null}
       {presentation.secondaryActions
@@ -432,17 +438,26 @@ const ComposerFailureNoticeSlot = ({
                       ))}
                     </span>
                   ) : undefined,
-                children: deliveryNotice && actionButton('copy-error', current)
+                children: messageSend ? (
+                  <div className="mt-2 flex flex-wrap gap-1">
+                    {actionButton('copy-error', current)}
+                    {actionButton('report', current)}
+                  </div>
+                ) : (
+                  deliveryNotice && actionButton('copy-error', current)
+                )
               }
             : undefined
         }
         data-testid="composer-notice-slot"
         data-slot={
-          current.source === 'session'
-            ? 'session-recovery-notice'
-            : current.source === 'turn'
-              ? 'turn-outcome-notice'
-              : undefined
+          messageSend
+            ? 'message-send-notice'
+            : current.source === 'session'
+              ? 'session-recovery-notice'
+              : current.source === 'turn'
+                ? 'turn-outcome-notice'
+                : undefined
         }
         data-notice-operation={current.operation}
         data-prompt-message-id={current.promptMessageId}
@@ -457,11 +472,11 @@ const ComposerFailureNoticeSlot = ({
               aria-atomic="true"
               className="space-y-1"
             >
-              <h2 className="min-w-0 text-sm font-semibold leading-5 text-foreground">
-                <TruncatedText text={title} lines={summary ? 2 : 1} />
+              <h2 className="min-w-0 text-sm font-semibold leading-5 text-foreground wrap-anywhere">
+                {messageSend ? title : <TruncatedText text={title} lines={summary ? 2 : 1} />}
               </h2>
               {description ? (
-                summary ? (
+                summary || messageSend ? (
                   <p className="break-words text-sm leading-5 text-muted-foreground">
                     {description}
                   </p>

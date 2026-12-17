@@ -148,8 +148,7 @@ test('failed provider attachment exposes original details and exports real diagn
   await slot.locator('[data-select-notice*=":action:"]').click()
   const error = page.locator('[data-testid="composer-notice-slot"][data-notice-operation="action"]')
   await expect(error.getByRole('alert')).toContainText('An unexpected application error occurred')
-  await expect(error).toHaveClass(/bg-card/)
-  await expect(error).toHaveClass(/border-border/)
+  await expect(error).toHaveAttribute('data-alert-level', 'error')
   await expect(error).toHaveAttribute('data-alert-variant', 'card')
   await expect(error.locator('details')).not.toHaveAttribute('open')
   await page.screenshot({ path: info.outputPath('resume-friendly-error.png'), fullPage: true })
@@ -159,7 +158,7 @@ test('failed provider attachment exposes original details and exports real diagn
   const titleBounds = await error
     .getByRole('heading', { name: 'An unexpected application error occurred', exact: true })
     .boundingBox()
-  const detailsBounds = await error.locator('details').boundingBox()
+  const detailsBounds = await error.locator('details .alert-diagnostic').boundingBox()
   expect(titleBounds).not.toBeNull()
   expect(detailsBounds).not.toBeNull()
   expect(Math.abs(titleBounds!.x - detailsBounds!.x)).toBeLessThanOrEqual(1)

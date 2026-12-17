@@ -1,6 +1,23 @@
 import { expect } from '@playwright/test'
 import type { Locator, Page } from 'playwright'
 
+// Reopen the guide for the visible imported Session, even if a peer guide belongs to another one.
+export const clickImportedGuideAction = async (
+  page: Page,
+  name: 'Discuss' | 'View replay' | 'Fork to continue'
+): Promise<void> => {
+  const history = page.getByRole('region', { name: 'Imported research history', exact: true })
+  const source = page.getByTestId('workspace-file-drop-zone').filter({ has: history })
+  const sessionId = await source.getAttribute('data-session-id')
+  expect(sessionId).toBeTruthy()
+  await history.getByRole('button', { name: 'Session package guide', exact: true }).click()
+  await page
+    .getByRole('region', { name: 'Session package guide', exact: true })
+    .and(page.locator(`[data-session-id="${sessionId}"]`))
+    .getByRole('button', { name, exact: true })
+    .click()
+}
+
 // Submission only; reply, streaming and failure expectations belong to the caller.
 export const submitPromptViaUi = async (page: Page, prompt: string): Promise<void> => {
   await page.getByRole('textbox', { name: 'Ask anything' }).fill(prompt)

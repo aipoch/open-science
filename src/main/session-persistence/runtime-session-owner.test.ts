@@ -4,6 +4,7 @@ import { AcpPermissionWaitOwner } from '../acp/permission-wait-owner'
 import { continueInterruptedTurn } from '../acp/interrupted-turn-continuation'
 import type { AcpRuntimeEvent } from '../../shared/acp'
 import type { ArtifactFile } from '../../shared/artifacts'
+import { synchronizeActiveConversationMessages } from '../../shared/conversation-graph'
 import { applySessionConversationCommands } from '../../shared/session-conversation-command'
 import {
   normalizeSessionFile,
@@ -470,6 +471,70 @@ describe('Main terminal commit recovery', () => {
     expect(durable.messages.find(({ id }) => id === turn.promptMessageId)).toBeDefined()
     expect(publish).toHaveBeenCalledOnce()
   })
+  it.each(['before', 'during'])(
+    'dispatches the new prompt with prior output committed %s admission',
+    async (when) => {
+      vi.useFakeTimers()
+      const h = harness()
+      const turn = scope()
+      await h.owner.begin(turn)
+      h.owner.accept(messageEvent(turn, 'partial', 'Delayed previous reply'))
+      h.mutateSession.mockRejectedValueOnce(new Error('temporary disk error'))
+      const publish = vi.fn()
+      await h.owner.commitTerminal(stopEvent(turn, 20), publish)
+      h.owner.retryTerminalCommits(turn.sessionId)
+
+      const next = { ...turn, promptMessageId: 'follow-up', executionId: 'follow-up-execution' }
+      const prepared = h.sessions.get(turn.sessionId)!
+      const startedAt = 21
+      prepared.messages.push({
+        id: next.promptMessageId,
+        role: 'user',
+        content: 'Next question',
+        status: 'complete',
+        createdAt: startedAt,
+        updatedAt: startedAt,
+        eventIds: []
+      })
+      prepared.conversationGraph = synchronizeActiveConversationMessages(
+        prepared.conversationGraph!,
+        prepared.messages,
+        startedAt
+      )
+      prepared.promptPreparation = {
+        id: 'prepare-next',
+        projectId: next.projectId,
+        sessionId: next.sessionId,
+        promptMessageId: next.promptMessageId,
+        mode: 'new',
+        preparedAt: startedAt,
+        runStartedAt: startedAt,
+        previousState: { status: 'idle' },
+        expectedState: { status: 'running' }
+      }
+      prepared.activeRun = { promptMessageId: next.promptMessageId, startedAt }
+
+      if (when === 'before') {
+        await vi.advanceTimersByTimeAsync(0)
+        expect(publish).toHaveBeenCalledOnce()
+        const durable = h.sessions.get(turn.sessionId)!
+        const head = durable.conversationGraph!.branches[0].headMessageId
+        expect(durable.conversationGraph!.messages.find(({ id }) => id === head)).toMatchObject({
+          role: 'agent',
+          responseToMessageId: turn.promptMessageId
+        })
+        expect(durable.promptPreparation?.id).toBe('prepare-next')
+        expect(durable.activeRun).toEqual({ promptMessageId: next.promptMessageId, startedAt })
+      }
+
+      const admitted = await h.owner.begin(next, {}, undefined, { assertCurrent: vi.fn() })
+      expect(
+        admitted.messages.find(({ content }) => content === 'Delayed previous reply')?.status
+      ).toBe('complete')
+      expect(admitted.conversationGraph?.branches[0].headMessageId).not.toBe(next.promptMessageId)
+      await expect(h.owner.assertSendDispatchCurrent(next)).resolves.toBeUndefined()
+    }
+  )
 })
 
 const parentMessageSession = (): PersistedChatSession => {

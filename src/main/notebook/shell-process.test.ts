@@ -1171,6 +1171,52 @@ describe('notebook shell process behavior', () => {
     }
   )
 
+  it('keeps Windows Shell files until the supervisor exits after publishing Job proof', async () => {
+    const stop = new AbortController()
+    const events: string[] = []
+    const result = await runShellCommand({
+      command: 'unused',
+      cwd: process.cwd(),
+      handoffDir: portableRuntimeRoot,
+      runtimeRoot: portableRuntimeRoot,
+      sessionId: 'session',
+      projectId: 'project',
+      platform: 'win32',
+      runtimeBinding: { kind: 'powershell', version: '5.1' },
+      signal: stop.signal,
+      claimProcess: (child) => {
+        child.once('exit', () => events.push('host exit'))
+        stop.abort()
+        return () => {}
+      },
+      processSandbox: {
+        wrap: async () => ({
+          executable: process.execPath,
+          args: ['-e', ''],
+          env: process.env,
+          annotateStderr: (stderr) => stderr,
+          processTreeProof: { path: 'proof', token: 'unused', requestPath: 'request' },
+          requestProcessTreeTermination: async () => true,
+          confirmProcessTreeTermination: async () => true,
+          confirmProcessState: async () => {
+            events.push('Job empty')
+            return 'started-and-reaped'
+          },
+          cleanup: async () => {
+            events.push('cleanup')
+            return {
+              processesTerminated: true,
+              networkClosed: true,
+              temporaryResourcesRemoved: true
+            }
+          }
+        })
+      }
+    })
+    expect(result).toMatchObject({ cancelled: true })
+    expect(events).toEqual(['Job empty', 'host exit', 'cleanup'])
+  })
+
   it('retries an incomplete WSL cleanup once before reporting the shell result', async () => {
     vi.stubEnv('OPEN_SCIENCE_ENABLE_WSL2_BASH', '1')
     const runtimeRoot = await mkdtemp(join(tmpdir(), 'os-shell-wsl-cleanup-retry-'))

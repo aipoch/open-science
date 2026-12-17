@@ -48,7 +48,12 @@ import {
   type AcpPromptFinalizationHandles,
   type AcpPromptFinalizationOutcome
 } from './prompt-outcome-finalizer'
-import type { AcpPromptPreparationOwner, PreparedPromptHandle } from './prompt-preparation-owner'
+import {
+  composerSend,
+  type AcpPromptPreparationOwner,
+  type PreparedPromptHandle
+} from './prompt-preparation-owner'
+import type { RuntimeSessionOrdinarySend } from '../session-persistence/runtime-session-owner'
 import type { AcpProviderPromptExecutor, ProviderPromptOutcome } from './provider-prompt-executor'
 import { combineProviderPromptFacts } from './provider-prompt-facts'
 import type { AcpProviderPromptSerializationOwner } from './provider-prompt-serialization-owner'
@@ -117,6 +122,7 @@ type AcpActivatedPromptTurn = Readonly<{
   interaction: AcpPromptSessionInteractionScope
   skill: TurnSkillHandle
   plan: AcpPromptTurnPlanContext
+  assertRuntimeSendDispatch?: () => Promise<void>
 }>
 
 type AcpPromptTurnEnvironment = Readonly<{
@@ -316,8 +322,9 @@ type AcpPromptTurnWorkflowOptions = Readonly<{
       beforeSessionWrite?: () => Promise<void>
     },
     approvedHandoffContinuation?: boolean,
-    continuationAdmission?: RuntimeSessionContinuationAdmission
-  ) => Promise<void>
+    continuationAdmission?: RuntimeSessionContinuationAdmission,
+    ordinarySend?: RuntimeSessionOrdinarySend
+  ) => Promise<void | (() => Promise<void>)>
   assertRuntimeSessionAdmissionAvailable?: (sessionId: string) => Promise<void>
   waitForRuntimeSessionTerminalWrites?: (sessionId: string, signal: AbortSignal) => Promise<void>
   // Persist the uploads whose image bytes could not be decoded so every client can show the warning.
@@ -567,8 +574,11 @@ class AcpPromptTurnWorkflow {
       mode.kind === 'user' && mode.runtimeReviewOwner === 'task' && requiresTaskRunTracing(request)
     let admittedRequest = request
     let preDispatchOutcome: AcpPromptFinalizationOutcome | undefined
+    let assertRuntimeSendDispatch: (() => Promise<void>) | undefined
+    const send = mode.kind === 'user' ? composerSend(request) : undefined
     try {
-      interaction = this.options.interactions.activatePrompt(reservation)
+      const admittedInteraction = this.options.interactions.activatePrompt(reservation)
+      interaction = admittedInteraction
       // Activate the prompt before releasing startup protection so reconnect never sees an idle gap.
       this.releaseReloadStartup(cancellation, 'prompt-activated')
       if (traceThisRun) {
@@ -615,7 +625,7 @@ class AcpPromptTurnWorkflow {
       if (intent) markNotebookExecutionIntent(request, intent)
       if (this.options.beginRuntimeSessionTurn) {
         try {
-          await this.options.beginRuntimeSessionTurn(
+          const dispatchGuard = await this.options.beginRuntimeSessionTurn(
             admittedRequest,
             interaction.turnToken,
             mode.kind === 'user' ? (mode.runtimeReviewOwner ?? 'renderer') : 'renderer',
@@ -636,8 +646,30 @@ class AcpPromptTurnWorkflow {
                   signal: notebookContinuation?.signal ?? interaction.signal,
                   assertCurrent: assertInteractionCurrent
                 }
-              : undefined
+              : undefined,
+            ...(send
+              ? ([
+                  {
+                    retryRevision: send.retryRevision,
+                    retryPreparationId: send.retryPreparationId,
+                    assertCurrent: () => {
+                      send.assertCallerCurrent()
+                      send.assertAttemptCurrent?.()
+                      admittedInteraction.signal.throwIfAborted()
+                      if (
+                        !this.isCurrent({
+                          request,
+                          session: activeSession,
+                          interaction: admittedInteraction
+                        })
+                      )
+                        throw new Error('ACP prompt interaction is no longer active')
+                    }
+                  }
+                ] as const)
+              : [])
           )
+          assertRuntimeSendDispatch = dispatchGuard || undefined
         } catch (error) {
           if (mode.kind === 'application' && mode.attribution.feature === 'schedule')
             throw new SessionPromptAdmissionError('The scheduled prompt could not be admitted.', {
@@ -715,7 +747,8 @@ class AcpPromptTurnWorkflow {
         session: activeSession,
         interaction,
         skill,
-        plan
+        plan,
+        assertRuntimeSendDispatch
       },
       preDispatchOutcome
     )
@@ -739,6 +772,13 @@ class AcpPromptTurnWorkflow {
       registry
     } = this.options
     const sessionId = request.sessionId
+    const send = turn.mode.kind === 'user' ? composerSend(request) : undefined
+    const assertSendCurrent = (): void => {
+      send?.assertCallerCurrent()
+      send?.assertAttemptCurrent?.()
+      interaction.signal.throwIfAborted()
+      if (!this.isCurrent(turn)) throw new Error('ACP prompt interaction is no longer active')
+    }
     const promptTurn = interaction.sequence
     const turnToken = interaction.turnToken
     const eventIdentity = interaction.promptMessageId
@@ -763,6 +803,7 @@ class AcpPromptTurnWorkflow {
         (turn.mode.kind !== 'user' && turn.mode.kind !== 'application') ||
         request.continuation ||
         request.suppressUserMessage ||
+        send?.retryRevision !== undefined ||
         userMessageEmitted
       )
         return
@@ -1047,7 +1088,11 @@ class AcpPromptTurnWorkflow {
             }
             return this.checkpoint(interaction)
           },
+          ...(send && !everDispatched && turn.assertRuntimeSendDispatch
+            ? { assertDispatchAllowed: turn.assertRuntimeSendDispatch }
+            : {}),
           onDispatchAttempt: () => {
+            if (!everDispatched && send) assertSendCurrent()
             releaseNotebookBranch = env.observeNotebookExecutionLoop?.({
               appSessionId: sessionId,
               providerSessionId: session.sessionId,
@@ -1069,6 +1114,7 @@ class AcpPromptTurnWorkflow {
             notebookProviderDispatched = true
             env.commitNotebookDispatch?.(sessionId)
             notebookExecutionIntent(request)?.commitUserExecution()
+            send?.onDispatched?.()
           },
           captureStop: (response) => {
             if (plan.isProviderPaused?.(interaction)) {

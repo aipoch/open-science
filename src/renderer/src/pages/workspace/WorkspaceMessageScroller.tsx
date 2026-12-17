@@ -86,10 +86,10 @@ import type { HandoffLifecycleEventSource } from '../../../../shared/handoff-lif
 import type { CompletionHandoffCommand } from '../../../../shared/specialist'
 import type { NotebookSessionReference } from '../../../../shared/notebook'
 import type { GoToTranscriptIntent, ReviewWithChecks } from '../../../../shared/reviewer'
-import { isHumanUserMessage } from '../../../../shared/session-persistence'
+import { isHumanUserMessage, latestTurnAnchor } from '../../../../shared/session-persistence'
+import type { WorkspaceMessageSendRecovery } from '@/lib/acp/useWorkspaceAgentRuntime'
 import { sessionUsageMessages } from '../../../../shared/session-usage'
 import { EmptyConversationBanner } from './EmptyConversationBanner'
-import { PackageAttachmentBanner } from './PackageAttachmentBanner'
 import { HandoffLifecycleStatus } from './HandoffLifecycleStatus'
 import { HistoricalTurnOutcome, type TurnOutcomeActions } from './TurnOutcomeNotice'
 import { WorkspaceActivityGroup } from './WorkspaceActivityGroup'
@@ -161,6 +161,13 @@ type WorkspaceMessageScrollerProps = {
   sessionImport?: { projectId: string; canImport: boolean }
   onOpenLibraryMention?: (scope: LibraryMentionScopeRequest) => void
   optimisticMessage?: ChatMessage
+  messageSendRecoveries?: ReadonlyMap<string, WorkspaceMessageSendRecovery>
+  hasRetainedSendPreparation?: boolean
+  messageSendActions?: {
+    retryDisabled: boolean
+    onRetry: (messageId: string) => Promise<void> | undefined
+    onReportError: (error: string) => void
+  }
   annotations?: readonly Annotation[]
   onAddAnnotation?: (annotation: TextAnnotation) => AnnotationValidationError | undefined
   onRemoveAnnotation?: (id: string) => void
@@ -738,6 +745,9 @@ const WorkspaceMessageScrollerImpl = ({
   onRemoveAnnotation,
   onAnnotationError,
   optimisticMessage,
+  messageSendRecoveries,
+  hasRetainedSendPreparation = false,
+  messageSendActions,
   canBranchInNewSession = false,
   onBranchInNewSession,
   forkSourceContent,
@@ -989,6 +999,13 @@ const WorkspaceMessageScrollerImpl = ({
     () => createConversationItems(activeSession, handoffEvents),
     [activeSession, handoffEvents]
   )
+  const latestSendMessageId = messageSendRecoveries
+    ? latestTurnAnchor(activeSession?.messages ?? [])?.id
+    : undefined
+  const graph = activeSession?.conversationGraph
+  const sendBranchId = messageSendRecoveries
+    ? graph?.frames.find(({ id }) => id === graph.activeFrameId)?.activeBranchId
+    : undefined
   const showTurnOutcomes = turnOutcomeActions !== undefined
   const historyItems = useMemo(
     () => createWorkspaceConversationTimeline(activeSession, handoffEvents, showTurnOutcomes),
@@ -1667,7 +1684,12 @@ const WorkspaceMessageScrollerImpl = ({
     setWindowFindGroupOverrides({ sessionId: undefined, query: '', overrides: new Map() })
     setWindowFindRowOverrides({ sessionId: undefined, query: '', overrides: new Map() })
     restoreTranscriptWindow()
-  }, [cancelPendingFindRefresh, restoreTranscriptWindow])
+  }, [
+    cancelPendingFindRefresh,
+    restoreTranscriptWindow,
+    setWindowFindGroupOverrides,
+    setWindowFindRowOverrides
+  ])
   useEffect(() => cancelPendingFindRefresh, [cancelPendingFindRefresh])
   const handleWindowFindRefreshDone = useCallback(
     (phase: 'reset' | 'scan'): void => {
@@ -1737,7 +1759,12 @@ const WorkspaceMessageScrollerImpl = ({
       )
       setWindowFindQueryState({ queryId: query.queryId, text: query.text, reexpanded })
     },
-    [cancelPendingFindRefresh, currentPresentationScopeId]
+    [
+      cancelPendingFindRefresh,
+      currentPresentationScopeId,
+      setWindowFindGroupOverrides,
+      setWindowFindRowOverrides
+    ]
   )
   useLayoutEffect(() => {
     windowFindHandlersRef.current = {
@@ -2003,10 +2030,13 @@ const WorkspaceMessageScrollerImpl = ({
       )
     )
   }, [conversationItems])
-  const agentLoadingPhase = getAgentLoadingPhase(activeSession, {
-    credentialPending,
-    sendPreparing
-  })
+  const ownsSendPresentation =
+    optimisticMessage ||
+    hasRetainedSendPreparation ||
+    (latestSendMessageId && messageSendRecoveries?.get(latestSendMessageId)?.status === 'retrying')
+  const agentLoadingPhase = ownsSendPresentation
+    ? 'hidden'
+    : getAgentLoadingPhase(activeSession, { credentialPending, sendPreparing })
   const [terminalAnnouncement, setTerminalAnnouncement] = useState<
     TerminalAnnouncement | undefined
   >()
@@ -2374,7 +2404,7 @@ const WorkspaceMessageScrollerImpl = ({
         }
       })
     },
-    [currentSessionId, windowFindOpen, windowFindQuery]
+    [currentSessionId, setWindowFindRowOverrides, windowFindOpen, windowFindQuery]
   )
 
   // Opens the Session reviewer panel positioned at the finding the user clicked.
@@ -2444,20 +2474,7 @@ const WorkspaceMessageScrollerImpl = ({
             onChange={onScrollFollowingChange}
             onScrollStateChange={handleScrollStateChange}
           />
-          <MessageScroller
-            className={cn(
-              'relative min-h-0 flex-1 bg-bg-10 pt-[var(--package-attachment-heading-space,0px)]',
-              // A focused overlay control must not scroll the shell containing the transcript.
-              activeSession?.packageOrigin && 'overflow-clip'
-            )}
-          >
-            {activeSession?.packageOrigin && (
-              <PackageAttachmentBanner
-                key={JSON.stringify([activeSession.projectId, activeSession.id])}
-                projectId={activeSession.projectId}
-                sessionId={activeSession.id}
-              />
-            )}
+          <MessageScroller className="relative min-h-0 flex-1 bg-bg-10">
             <AnnotationMessageReveal
               target={
                 annotationScrollTarget?.sessionId === currentSessionId
@@ -2489,7 +2506,7 @@ const WorkspaceMessageScrollerImpl = ({
             />
             <div
               aria-hidden="true"
-              className="pointer-events-none absolute inset-x-0 top-[var(--package-attachment-heading-space,0px)] z-10 h-6 bg-gradient-to-b from-bg-10 to-bg-10/0"
+              className="pointer-events-none absolute inset-x-0 top-0 z-10 h-6 bg-gradient-to-b from-bg-10 to-bg-10/0"
             />
             {showEmptyConversationBanner ? (
               <EmptyConversationBanner
@@ -2701,7 +2718,15 @@ const WorkspaceMessageScrollerImpl = ({
                       ? legacyRuntimeIdentity
                       : runtimeSegment
                     const isHumanUser = isHumanUserMessage(item.message)
-                    const isPendingSend = item.message.id === optimisticMessage?.id
+                    const sendRecovery = messageSendRecoveries?.get(item.message.id)
+                    const isPendingSend =
+                      item.message.id === optimisticMessage?.id ||
+                      sendRecovery?.status === 'retrying'
+                    const canRetrySend =
+                      sendRecovery?.status === 'failed' &&
+                      sendRecovery.failure.messageBranchId === sendBranchId &&
+                      item.message.id === latestSendMessageId &&
+                      !optimisticMessage
                     const revisionRootMessageId = isHumanUser
                       ? messageNode?.revisionRootMessageId
                       : undefined
@@ -2727,6 +2752,11 @@ const WorkspaceMessageScrollerImpl = ({
                     const messageItemProps: EditableWorkspaceMessageItemProps = {
                       message: item.message,
                       ...(isPendingSend ? { sending: true, showUserActions: false } : {}),
+                      sendRecovery,
+                      canRetrySend,
+                      retrySendDisabled: messageSendActions?.retryDisabled,
+                      onRetrySend: messageSendActions?.onRetry,
+                      onReportSendError: messageSendActions?.onReportError,
                       contentPaddingClassName: transcriptEntries[entryIndex - 1]?.processHeader
                         ? 'pt-2'
                         : undefined,
@@ -3354,6 +3384,9 @@ const areWorkspaceMessageScrollerPropsEqual = (
   (previous.credentialPending ?? false) === (next.credentialPending ?? false) &&
   (previous.visiblePermissionPending ?? false) === (next.visiblePermissionPending ?? false) &&
   previous.optimisticMessage === next.optimisticMessage &&
+  previous.messageSendRecoveries === next.messageSendRecoveries &&
+  previous.hasRetainedSendPreparation === next.hasRetainedSendPreparation &&
+  previous.messageSendActions === next.messageSendActions &&
   (previous.canBranchInNewSession ?? false) === (next.canBranchInNewSession ?? false) &&
   (previous.reportPresentationRevealing ?? false) === (next.reportPresentationRevealing ?? false) &&
   previous.onBranchInNewSession === next.onBranchInNewSession &&

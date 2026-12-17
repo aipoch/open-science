@@ -7,10 +7,8 @@ import {
   type ComponentProps
 } from 'react'
 import { useTranslation } from 'react-i18next'
-import {
-  formatPackageNoteLink,
-  type PackageIntroductionFormat
-} from '../../../shared/package-attachment'
+import type { PackageIntroductionFormat } from '../../../shared/package-attachment'
+import { formatAttachmentInsertion } from '@/lib/package-attachments/package-introduction-content'
 import {
   SourceEditor,
   type SourceEditorHandle,
@@ -35,29 +33,6 @@ const candidateLabel = ({ name, group, kind }: CandidateOption): string =>
   JSON.stringify([group, name.normalize('NFC'), kind])
 const candidateKey = ({ destination, kind }: CandidateOption): string =>
   JSON.stringify([destination, kind])
-
-function escapeHtml(value: string): string {
-  return value
-    .replaceAll('&', '&amp;')
-    .replaceAll('<', '&lt;')
-    .replaceAll('>', '&gt;')
-    .replaceAll('"', '&quot;')
-}
-
-function formatAttachmentInsertion(
-  format: PackageIntroductionFormat,
-  option: CandidateOption
-): string {
-  if (format === 'md') {
-    const link = formatPackageNoteLink(option.name, option.destination)
-    return option.kind === 'image' ? '!' + link : link
-  }
-  const name = escapeHtml(option.name)
-  const destination = escapeHtml(option.destination)
-  return option.kind === 'image'
-    ? `<img src="${destination}" alt="${name}">`
-    : `<a href="${destination}">${name}</a>`
-}
 
 function revealOption(popup: HTMLDivElement, option: HTMLDivElement): boolean {
   const top = option.offsetTop

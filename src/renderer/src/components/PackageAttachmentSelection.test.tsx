@@ -17,6 +17,7 @@ import {
   type PackageResourceKind
 } from '../../../shared/package-attachment'
 import type { PackageOperationRequest } from '../../../shared/session-package'
+import { usePackageOperationStore } from '../stores/package-operation-store'
 import { PackageAttachmentSelection } from './PackageAttachmentSelection'
 
 // Exercise the last slot without mounting 1000 file rows in jsdom.
@@ -132,6 +133,7 @@ async function render(
     },
     uploads: {
       stageLocalFile,
+      abortTransfer: vi.fn(async () => undefined),
       deleteUpload: vi.fn(async () => undefined)
     }
   })
@@ -446,6 +448,384 @@ it('offers to reload saved Markdown when its edited pages refer to older bytes',
   await act(async () => ui.getByRole('button', { name: 'Reload' }).click())
   expect(noteView(editor).state.readOnly).toBe(false)
   expect(updates.at(-1)?.introductionPages).toBeUndefined()
+})
+
+async function openIntroductionHelp(button: HTMLElement): Promise<HTMLElement> {
+  expect(button.getAttribute('aria-expanded')).toBe('false')
+  await act(async () => button.click())
+  expect(button.getAttribute('aria-expanded')).toBe('true')
+  const panel = within(document.body).getByRole('dialog', {
+    name: button.getAttribute('aria-label')!
+  })
+  return within(panel).getByRole('button', { name: 'Copy prompt' })
+}
+
+it('opens introduction help on sustained hover, bridges the gap and preserves editor focus', async () => {
+  const { ui } = await render(savedIndex())
+  const help = ui.getByRole('button', { name: 'Help for introduction.md' })
+  const editor = ui.getByRole('textbox', { name: 'introduction.md' })
+  await act(async () => editor.focus())
+  vi.useFakeTimers()
+  const advance = async (ms: number): Promise<void> => {
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(ms)
+    })
+  }
+  try {
+    fireEvent.pointerOver(help, { pointerType: 'touch' })
+    await advance(300)
+    expect(help.getAttribute('aria-expanded')).toBe('false')
+    fireEvent.pointerOut(help)
+    fireEvent.pointerOver(help, { pointerType: 'mouse' })
+    fireEvent.pointerOut(help)
+    await advance(300)
+    expect(help.getAttribute('aria-expanded')).toBe('false')
+    fireEvent.pointerOver(help, { pointerType: 'mouse' })
+    await advance(300)
+    const panel = within(document.body).getByRole('dialog', { name: 'Help for introduction.md' })
+    expect(document.activeElement).toBe(editor)
+    fireEvent.pointerOut(help)
+    await advance(80)
+    fireEvent.pointerOver(panel)
+    await advance(300)
+    expect(help.getAttribute('aria-expanded')).toBe('true')
+    fireEvent.pointerOut(panel)
+    await advance(300)
+    expect(help.getAttribute('aria-expanded')).toBe('false')
+    await advance(1)
+    expect(document.activeElement).toBe(editor)
+
+    fireEvent.pointerOver(help, { pointerType: 'mouse' })
+    await advance(300)
+    await advance(1)
+    await act(async () => {
+      fireEvent.pointerDown(help, { pointerType: 'mouse' })
+      help.focus()
+      help.click()
+    })
+    fireEvent.pointerOut(help)
+    await advance(300)
+    const copy = within(document.body).getByRole('button', { name: 'Copy prompt' })
+    expect(document.activeElement).toBe(copy)
+    await act(async () => fireEvent.keyDown(copy, { key: 'Escape' }))
+    await advance(1)
+    expect(document.activeElement).toBe(help)
+  } finally {
+    vi.useRealTimers()
+  }
+})
+
+function mockPromptClipboard(): Mock<(value: string) => Promise<void>> {
+  const writeText = vi.fn<(value: string) => Promise<void>>().mockResolvedValue(undefined)
+  vi.stubGlobal('navigator', { clipboard: { writeText } })
+  return writeText
+}
+
+it.each([false, true])(
+  'waits for a file batch before copying the retained files (cancel=%s)',
+  async (cancel) => {
+    const write = mockPromptClipboard()
+    const { ui, stageLocalFile } = await render(savedIndex())
+    const gate = Promise.withResolvers<void>()
+    const stage = stageLocalFile.getMockImplementation()!
+    stageLocalFile.mockImplementation(async (file: File, request: { name: string }) => {
+      if (file.name === 'two.txt') await gate.promise
+      return stage(file, request)
+    })
+    await pick(
+      '[role="tabpanel"] input[multiple]',
+      new File(['1'], 'one.txt'),
+      new File(['2'], 'two.txt')
+    )
+    expect(stageLocalFile).toHaveBeenCalledTimes(2)
+    expect(ui.getByRole('progressbar')).toBeDefined()
+    const copy = await openIntroductionHelp(
+      ui.getByRole('button', { name: 'Help for introduction.md' })
+    )
+    expect(copy.hasAttribute('disabled')).toBe(true)
+    await act(async () => {
+      copy.click()
+      fireEvent.keyDown(copy, { key: 'c', metaKey: true })
+    })
+    expect(write).not.toHaveBeenCalled()
+    if (cancel) await act(async () => ui.getByRole('button', { name: 'Cancel' }).click())
+    await act(async () => gate.resolve())
+    expect(ui.queryByRole('progressbar')).toBeNull()
+    const ready = within(document.body).getByRole('button', { name: 'Copy prompt' })
+    await act(async () => ready.click())
+    expect(write).toHaveBeenCalledOnce()
+    expect(write.mock.calls[0][0]).toContain('./one.txt')
+    expect(write.mock.calls[0][0].includes('./two.txt')).toBe(!cancel)
+  }
+)
+
+it('keeps help readable while restoring an HTML draft and enables copying after restoration', async () => {
+  const htmlDraftId = crypto.randomUUID()
+  const restore = Promise.withResolvers<OperationResponse>()
+  usePackageOperationStore.setState({ operation: { ...operationResult, htmlDraftId } })
+  try {
+    const { ui } = await render(introIndex('html'), (request) =>
+      request.action === 'read-attachment-html-draft' ? restore.promise : null
+    )
+    const copy = await openIntroductionHelp(
+      ui.getByRole('button', { name: 'Help for introduction.html' })
+    )
+    expect(copy.hasAttribute('disabled')).toBe(true)
+    await act(async () =>
+      restore.resolve({
+        ...operationResult,
+        htmlDraftId,
+        htmlDraftBody: { size: 1, content: 'YQ==' }
+      })
+    )
+    expect(
+      within(document.body).getByRole('button', { name: 'Copy prompt' }).hasAttribute('disabled')
+    ).toBe(false)
+  } finally {
+    await act(async () => usePackageOperationStore.setState({ operation: null }))
+  }
+})
+
+it.each(['md', 'html'] as const)(
+  'explains why a full package cannot add introduction.%s',
+  async (format) => {
+    const write = mockPromptClipboard()
+    const index = savedIndex(PACKAGE_ATTACHMENT_FILE_LIMIT)
+    index.introductionFormat = format
+    const { ui } = await render(index)
+    const copy = await openIntroductionHelp(
+      ui.getByRole('button', { name: 'Help for introduction.' + format })
+    )
+    expect(copy.hasAttribute('disabled')).toBe(true)
+    expect(within(document.body).getByRole('dialog').textContent).toContain(
+      'Remove a file before adding introduction.' + format
+    )
+    await act(async () => fireEvent.keyDown(copy, { key: 'c', ctrlKey: true }))
+    expect(write).not.toHaveBeenCalled()
+  }
+)
+
+it('rechecks hidden slots on a format switch and permits an existing introduction at the limit', async () => {
+  const index = savedIndex(PACKAGE_ATTACHMENT_FILE_LIMIT - 1)
+  const { ui } = await render(index, undefined, undefined, undefined, { reservedFileCount: 1 })
+  const md = ui.getByRole('button', { name: 'Help for introduction.md' })
+  expect((await openIntroductionHelp(md)).hasAttribute('disabled')).toBe(true)
+  await act(async () => md.click())
+  await chooseFormat(ui.getByRole('combobox'), 'html')
+  const html = ui.getByRole('button', { name: 'Help for introduction.html' })
+  expect((await openIntroductionHelp(html)).hasAttribute('disabled')).toBe(false)
+  await act(async () => html.click())
+  await act(async () =>
+    changeNote(ui.getByRole('textbox', { name: 'introduction.html' }), '<p>Methods</p>')
+  )
+  expect((await openIntroductionHelp(html)).hasAttribute('disabled')).toBe(false)
+})
+
+it.each([true, false])(
+  'ignores a stale clipboard result after reopening help (success=%s)',
+  async (success) => {
+    const write = mockPromptClipboard()
+    const gate = Promise.withResolvers<void>()
+    write.mockReturnValueOnce(gate.promise)
+    const { ui } = await render(savedIndex())
+    const md = ui.getByRole('button', { name: 'Help for introduction.md' })
+    const first = await openIntroductionHelp(md)
+    await act(async () => {
+      first.click()
+      fireEvent.keyDown(first, { key: 'c', ctrlKey: true })
+    })
+    expect(write).toHaveBeenCalledOnce()
+    await act(async () => md.click())
+    if (success) await chooseFormat(ui.getByRole('combobox'), 'html')
+    const format = success ? 'html' : 'md'
+    const reopened = await openIntroductionHelp(
+      ui.getByRole('button', { name: 'Help for introduction.' + format })
+    )
+    await act(async () => reopened.click())
+    expect(write).toHaveBeenCalledOnce()
+    await act(async () => {
+      if (success) gate.resolve()
+      else gate.reject(new Error('Denied'))
+    })
+    expect(reopened.textContent).toContain('Copy prompt')
+    await act(async () => reopened.click())
+    expect(write).toHaveBeenCalledTimes(2)
+    expect(write.mock.calls[1][0]).toContain('introduction.' + format)
+    expect(reopened.textContent).toContain('Copied')
+  }
+)
+
+it('marks only supported nonempty images within the preview limit and includes selected resources', async () => {
+  const write = mockPromptClipboard()
+  const index = savedIndex(6)
+  const max = 8 * 1024 * 1024
+  const rows = [
+    ['plot #1.png', 'image/png', max],
+    ['plot #1 (2).png', 'image/png', max + 1],
+    ['empty.jpg', 'image/jpeg', 0],
+    ['vector.svg', 'image/svg+xml', 1],
+    ['icon.bmp', 'image/bmp', 10],
+    ['photo.webp', 'image/webp', 1]
+  ] as const
+  rows.forEach(([name, mimeType, size], i) =>
+    Object.assign(index.files[i], {
+      name,
+      originalName: i === 1 ? 'plot #1.png' : name,
+      mimeType,
+      size
+    })
+  )
+  index.resourceReferences = [
+    { kind: 'skill', id: 'kept', name: 'Analysis' },
+    { kind: 'connector', id: 'skipped', name: 'Excluded' }
+  ]
+  const draft = packageAttachmentDraftFromIndex(index)
+  draft.excludedResourceKeys = ['connector:skipped']
+  const { ui } = await render(index, undefined, draft)
+  const copy = await openIntroductionHelp(
+    ui.getByRole('button', { name: 'Help for introduction.md' })
+  )
+  await act(async () => copy.click())
+  const prompt = write.mock.calls[0][0]
+  const items = prompt
+    .split('\n')
+    .filter((line) => line.startsWith('{'))
+    .map((line) => JSON.parse(line))
+  expect(items.map((item) => item.inlineImage)).toEqual([
+    true,
+    false,
+    false,
+    false,
+    false,
+    true,
+    false
+  ])
+  expect(items[0]).toMatchObject({
+    name: 'plot #1.png',
+    destination: './plot%20%231.png',
+    sizeBytes: max
+  })
+  expect(items[1]).toMatchObject({
+    name: 'plot #1.png',
+    destination: './plot%20%231%20%282%29.png'
+  })
+  expect(items.at(-1).name).toBe('Analysis')
+  expect(prompt).not.toContain('Excluded')
+  expect(prompt).toContain('32 distinct images')
+  expect(prompt).toContain('64 MiB')
+  expect(prompt).toContain('8 MiB')
+  expect(prompt.split('\n').at(-1)).toContain('image limits')
+})
+
+it('uses English labels for non-ASCII file and resource names without changing link targets', async () => {
+  const write = mockPromptClipboard()
+  const index = savedIndex(1)
+  const filename = '人体心脏血流 #1 100%.gif'
+  Object.assign(index.files[0], {
+    name: filename,
+    originalName: filename,
+    mimeType: 'image/gif',
+    size: 30
+  })
+  index.resourceReferences = [
+    { kind: 'skill', id: '表格', name: '表格处理' },
+    { kind: 'connector', id: 'clinical-trials', name: 'Essais cliniques 🧪' },
+    { kind: 'specialist', id: 'nutrition-hepatocyst-evidence', name: '营养–肝囊肿证据整合专家' }
+  ]
+  const { ui, updates } = await render(index)
+  const copy = await openIntroductionHelp(
+    ui.getByRole('button', { name: 'Help for introduction.md' })
+  )
+  await act(async () => copy.click())
+  const prompt = write.mock.calls[0][0]
+  expect(prompt).toMatch(/^[\x20-\x7e\n]+$/)
+  const rows = prompt
+    .split('\n')
+    .filter((line) => line.startsWith('{'))
+    .map((line) => JSON.parse(line))
+  expect(rows).toEqual([
+    {
+      label: 'Image 1',
+      destination: './' + encodeURIComponent(filename),
+      inlineImage: true,
+      sizeBytes: 30
+    },
+    {
+      label: 'Skill 2',
+      destination: './.resources/skill/' + encodeURIComponent('表格'),
+      inlineImage: false
+    },
+    {
+      label: 'Connector 3',
+      destination: './.resources/connector/clinical-trials',
+      inlineImage: false
+    },
+    {
+      label: 'Specialist 4',
+      destination: './.resources/specialist/nutrition-hepatocyst-evidence',
+      inlineImage: false
+    }
+  ])
+  expect(updates).toEqual([])
+})
+
+it('copies the introduction prompt with the same destinations as the attachment picker', async () => {
+  const index = savedIndex(2, 1)
+  Object.assign(index.files[0], {
+    originalName: 'results.csv',
+    name: 'results (2).csv',
+    categoryId: 'cat_0'
+  })
+  const draft = packageAttachmentDraftFromIndex(index)
+  draft.files[1].deleted = true
+  let clipboard = ''
+  vi.stubGlobal('navigator', {
+    clipboard: {
+      writeText: async (value: string) => {
+        clipboard = value
+      }
+    }
+  })
+  const { ui, updates } = await render(index, undefined, draft)
+  const copy = await openIntroductionHelp(
+    ui.getByRole('button', { name: 'Help for introduction.md' })
+  )
+  await act(async () => copy.click())
+  expect(clipboard).toContain('introduction.md')
+  expect(clipboard).toContain('Use only English filenames in examples.')
+  expect(clipboard).toContain('Actual attachments\n{"name":"results.csv"')
+  expect(clipboard).toContain('./results%20%282%29.csv')
+  expect(clipboard).not.toContain('Category 0/')
+  expect(clipboard).not.toContain('original-1.txt')
+  expect(copy.textContent).toContain('Copied')
+  expect(updates).toEqual([])
+})
+
+it('allows retrying a failed prompt copy with no attachments', async () => {
+  let clipboard = ''
+  let denied = true
+  vi.stubGlobal('navigator', {
+    clipboard: {
+      writeText: async (value: string) => {
+        if (denied) throw new Error('Denied')
+        clipboard = value
+      }
+    }
+  })
+  const { ui } = await render(introIndex('html'), undefined, undefined, '<p>Private draft</p>')
+  const help = ui.getByRole('button', { name: 'Help for introduction.html' })
+  const copy = await openIntroductionHelp(help)
+  await act(async () => fireEvent.keyDown(copy, { key: 'c', ctrlKey: true }))
+  expect(copy.textContent).toContain('Try again')
+  denied = false
+  await act(async () => copy.click())
+  expect(clipboard).toContain('introduction.html')
+  expect(clipboard).toContain('Use only English filenames in examples.')
+  expect(clipboard).not.toContain('Actual attachments')
+  expect(clipboard).toContain('<a href=')
+  expect(clipboard).toContain('<img src=')
+  expect(clipboard).not.toContain('Private draft')
+  expect(copy.textContent).toContain('Copied')
 })
 
 it('opens the file picker directly and the folder picker from the upload menu', async () => {
@@ -1097,6 +1477,8 @@ it('waits for the last note edit before removing a saved file', async () => {
   expect(packageOperation.mock.calls.map(([request]) => request.action)).toEqual([
     'update-attachment-draft'
   ])
+  const help = ui.getByRole('button', { name: 'Help for introduction.md' })
+  expect((await openIntroductionHelp(help)).hasAttribute('disabled')).toBe(true)
   await act(async () => first.resolve(operationResult))
   expect(updates.map(({ introduction }) => introduction)).toEqual(['First edit', 'Final note'])
   expect(packageOperation.mock.calls.map(([request]) => request.action)).toEqual([

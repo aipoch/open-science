@@ -1,6 +1,6 @@
 import { useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
-import { Eye, EyeOff, Pencil, Plus, RefreshCw, Trash2 } from 'lucide-react'
+import { Pencil, Plus, RefreshCw, Trash2 } from 'lucide-react'
 import { Button } from '@/components/ui/button'
 import { ConfirmActionDialog } from '@/components/ui/confirm-action-dialog'
 import { Input } from '@/components/ui/input'
@@ -47,8 +47,7 @@ import { ProviderPicker, SelectedProviderCard } from './ProviderKindPicker'
 import type { ProviderPickerEntry } from './provider-picker-catalog'
 import { ProviderKindIcon } from './provider-icons'
 import { modelCatalogErrorMessage } from './model-catalog-feedback'
-
-const fieldLabelClassName = 'text-xs font-medium text-muted-foreground'
+import { ModelServiceKey, fieldLabelClassName } from './ModelServiceFields'
 
 const adapterLabels: Record<ImageAdapterKind, string> = {
   minimax: 'MiniMax',
@@ -759,49 +758,20 @@ const ImageServiceEditor = ({
           </div>
         )}
         <div className="space-y-1.5">
-          <Label className={fieldLabelClassName} htmlFor="image-service-key">
-            {t('API key')}
-          </Label>
-          <div className="relative">
-            <Input
-              id="image-service-key"
-              type={providerId || keyVisible ? 'text' : 'password'}
-              autoComplete="new-password"
-              value={providerId ? (provider?.maskedKey ?? t('stored key')) : apiKey}
-              readOnly={Boolean(providerId)}
-              maxLength={16384}
-              className="pe-9"
-              placeholder={
-                reuseKey
-                  ? t('{{masked}} — leave blank to keep', {
-                      masked: service?.maskedKey ?? t('stored key')
-                    })
-                  : customProviderRequiresKey(selectedBaseUrl)
-                    ? t('Paste API key')
-                    : t('Leave blank for a local server')
-              }
-              required={keyRequired}
-              onChange={(event) => {
-                resetCatalog()
-                setApiKey(event.target.value)
-              }}
-            />
-            {!providerId && (
-              <button
-                type="button"
-                aria-label={keyVisible ? t('Hide API key') : t('Show API key')}
-                aria-pressed={keyVisible}
-                onClick={() => setKeyVisible((visible) => !visible)}
-                className="absolute inset-y-0 end-0 flex w-9 items-center justify-center rounded-e-lg text-muted-foreground outline-none transition-colors duration-150 hover:text-foreground focus-visible:ring-3 focus-visible:ring-ring/50 disabled:pointer-events-none disabled:opacity-50 motion-reduce:transition-none"
-              >
-                {keyVisible ? (
-                  <EyeOff className="size-4" aria-hidden="true" />
-                ) : (
-                  <Eye className="size-4" aria-hidden="true" />
-                )}
-              </button>
-            )}
-          </div>
+          <ModelServiceKey
+            id="image-service-key"
+            visible={keyVisible}
+            setVisible={setKeyVisible}
+            value={providerId ? (provider?.maskedKey ?? t('stored key')) : apiKey}
+            readOnly={Boolean(providerId)}
+            maxLength={16384}
+            stored={reuseKey ? (service?.maskedKey ?? t('stored key')) : undefined}
+            required={keyRequired}
+            onChange={(value) => {
+              resetCatalog()
+              setApiKey(value)
+            }}
+          />
         </div>
         {officialModels ? (
           <div className="space-y-1.5">

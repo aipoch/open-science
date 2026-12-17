@@ -1,3 +1,4 @@
+import { clickImportedGuideAction } from './fixtures/conversation'
 import { expect } from '@playwright/test'
 import { test } from './fixtures/electron-app'
 import { createProject } from './certification/helpers'
@@ -71,10 +72,7 @@ test('asks about a standalone Notebook input and restores its exact step offset 
       await page
         .locator(`[data-session-id="${source.id}"] [data-slot="session-open-button"]`)
         .click()
-      await page
-        .getByRole('region', { name: 'Imported research history', exact: true })
-        .getByRole('button', { name: 'View replay', exact: true })
-        .click()
+      await clickImportedGuideAction(page, 'View replay')
     }
     await expect(page.getByTestId('replay-panel')).toBeVisible()
   }
@@ -369,10 +367,7 @@ test('renders archived research with shared workspace messages, grouped tools an
     .click()
   await page.locator(`[data-session-id="${source.id}"] [data-slot="session-open-button"]`).click()
   const replay = page.getByTestId('replay-panel')
-  await page
-    .getByRole('region', { name: 'Imported research history', exact: true })
-    .getByRole('button', { name: 'View replay', exact: true })
-    .click()
+  await clickImportedGuideAction(page, 'View replay')
   await expect(replay).toBeVisible()
   await replay.getByRole('slider', { name: 'Replay progress', exact: true }).focus()
   await page.keyboard.press('End')
@@ -575,10 +570,7 @@ test('restores the selected one of two Notebook runs from a historical step afte
   }
   await openProject()
   await page.locator(`[data-session-id="${source.id}"] [data-slot="session-open-button"]`).click()
-  await page
-    .getByRole('region', { name: 'Imported research history' })
-    .getByRole('button', { name: 'View replay' })
-    .click()
+  await clickImportedGuideAction(page, 'View replay')
   const replay = page.getByTestId('replay-panel')
   await replay.getByRole('slider').focus()
   await page.keyboard.press('End')

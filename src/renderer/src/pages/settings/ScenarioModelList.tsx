@@ -1,8 +1,11 @@
 import { useLocalizedProviders } from '@/lib/provider-display-name'
+import { SpeechSelector } from './SpeechModelSettings'
+import { useSpeechModels } from './use-speech-models'
 import { ImageModelSelector } from './ImageModelSettings'
 import { useImageModelSettings } from './use-image-model-settings'
 import type { TFunction } from 'i18next'
 import {
+  AudioLines,
   Captions,
   ChevronRight,
   Eye,
@@ -45,6 +48,7 @@ import { providerKindKey } from './provider-form-value'
 import { ProviderKindIcon } from './provider-icons'
 
 type ScenarioId =
+  | 'text-to-speech'
   | 'image-generation'
   | 'session-details'
   | 'subagent'
@@ -262,6 +266,7 @@ const ScenarioModelRow = ({
       <button
         type="button"
         data-scenario-model={scenario.id}
+        data-settings-anchor={scenario.id === 'text-to-speech' ? 'model.text-to-speech' : undefined}
         aria-expanded={expanded}
         aria-controls={panelId}
         aria-label={
@@ -307,10 +312,13 @@ const ScenarioModelRow = ({
 // Rows expand inline as an accordion — a single useState, purely local UI state — and reuse the
 // existing policy selectors unchanged, so a selection still saves optimistically through the store.
 const ScenarioModelList = ({
+  onManageSpeech,
   onManageImages
 }: {
+  onManageSpeech?: (target: 'local' | 'services') => void
   onManageImages?: () => void
 }): React.JSX.Element => {
+  const speech = useSpeechModels()
   const images = useImageModelSettings()
   const imageService = images.snapshot?.services.find(
     (service) => service.id === images.snapshot?.imageModel?.serviceId
@@ -403,6 +411,18 @@ const ScenarioModelList = ({
           : { kind: 'unconfigured' },
       selector: <ImageModelSelector state={images} onManage={onManageImages ?? (() => undefined)} />
     },
+    ...(speech.available && onManageSpeech
+      ? [
+          {
+            id: 'text-to-speech',
+            icon: AudioLines,
+            name: t('Text to speech'),
+            description: '',
+            summary: { kind: 'inherit', label: speech.label },
+            selector: <SpeechSelector state={speech} onManage={onManageSpeech} />
+          } satisfies Scenario
+        ]
+      : []),
     {
       id: 'session-details',
       icon: Captions,

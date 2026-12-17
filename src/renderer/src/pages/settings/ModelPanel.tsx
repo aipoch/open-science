@@ -1,4 +1,5 @@
 import { localModelErrorDescription } from '@/lib/local-model-error'
+import { SpeechServicesPanel } from './SpeechModelSettings'
 import { ImageServicesPanel } from './ImageModelSettings'
 import { LocalNarrationControl } from '@/components/local-narration-control'
 import { LocalOcrControl } from '@/components/local-ocr-control'
@@ -30,7 +31,7 @@ import { SettingsSection } from './SettingsLayout'
 
 const size = (bytes: number): string => `${(bytes / 1024 / 1024).toFixed(1)} MiB`
 
-const LocalModelsPanel = (): React.JSX.Element => {
+const LocalModelsPanel = ({ focusNarration }: { focusNarration: boolean }): React.JSX.Element => {
   const { t } = useTranslation()
   const [snapshot, setSnapshot] = useState<LocalModelSnapshot>()
   const [requestFailed, setRequestFailed] = useState(false)
@@ -239,7 +240,7 @@ const LocalModelsPanel = (): React.JSX.Element => {
           </div>
         )}
         <LocalOcrControl />
-        <LocalNarrationControl />
+        <LocalNarrationControl focusOnOpen={focusNarration} />
         {window.api.localModels?.transcribe && (
           <LocalNarrationControl capability="speech-recognition" />
         )}
@@ -278,6 +279,14 @@ export const ModelPanel = ({
   )
   const tabClass =
     'relative flex min-w-0 flex-1 items-center justify-center gap-2 whitespace-nowrap border-b-2 sm:flex-none sm:justify-start border-transparent px-1 py-3 text-xs text-muted-foreground data-[state=active]:font-semibold data-[state=active]:text-primary focus-visible:outline-ring'
+  if (
+    view &&
+    navigate &&
+    (view.kind === 'speech-services' ||
+      view.kind === 'speech-service-create' ||
+      view.kind === 'speech-service-edit')
+  )
+    return <SpeechServicesPanel view={view} navigate={navigate} />
   if (
     view &&
     navigate &&
@@ -330,7 +339,9 @@ export const ModelPanel = ({
         {navigate && <ClassificationPanel view={{ kind: 'classification' }} navigate={navigate} />}
       </Tabs.Content>
       <Tabs.Content value="local" tabIndex={-1}>
-        <LocalModelsPanel />
+        <LocalModelsPanel
+          focusNarration={view?.kind === 'local-models' && view.focus === 'research-narration'}
+        />
       </Tabs.Content>
     </Tabs.Root>
   )

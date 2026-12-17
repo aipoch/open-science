@@ -199,7 +199,10 @@ export const createCodeBuddyFramework = ({
     }
   },
 
-  prepareModelConfig(provider: ResolvedProvider, ctx: ModelConfigContext): AgentModelConfig {
+  prepareModelConfig(
+    provider: ResolvedProvider,
+    ctx: ModelConfigContext & { codeBuddyReviewerProfile?: string }
+  ): AgentModelConfig {
     const baseUrl = resolveChatCompletionsBaseUrl(provider)
     const chatCompletionsUrl = resolveChatCompletionsUrl(provider)
     const account =
@@ -221,6 +224,7 @@ export const createCodeBuddyFramework = ({
       throw new Error('CodeBuddy requires an OpenAI-compatible base URL, API key, and model.')
     }
 
+    // A private config directory keeps subscription authentication in the account's HOME.
     const configDir = ctx.codeBuddySession
       ? join(
           codeBuddyProfileDir(
@@ -230,7 +234,9 @@ export const createCodeBuddyFramework = ({
           ),
           account?.CODEBUDDY_INTERNET_ENVIRONMENT ?? 'api'
         )
-      : (account?.CODEBUDDY_CONFIG_DIR ?? codeBuddyStorageDir(ctx.storageRoot))
+      : (ctx.codeBuddyReviewerProfile ??
+        account?.CODEBUDDY_CONFIG_DIR ??
+        codeBuddyStorageDir(ctx.storageRoot))
     const persistentSystemPrompt = ctx.systemPromptAppends
       ?.filter((append): append is string => Boolean(append))
       .map((append) => renderAppMcpToolReferences('codebuddy', append))
@@ -259,7 +265,9 @@ export const createCodeBuddyFramework = ({
         }),
         CODEBUDDY_CONFIG_DIR: configDir,
         // CodeBuddy can advertise a previous model from its product cache after a cold retarget.
-        ...(ctx.codeBuddySession && !account ? { CODEBUDDY_DISABLE_PRODUCT_CACHE: '1' } : {}),
+        ...((ctx.codeBuddySession || ctx.codeBuddyReviewerProfile) && !account
+          ? { CODEBUDDY_DISABLE_PRODUCT_CACHE: '1' }
+          : {}),
         CODEBUDDY_SKIP_BUILTIN_MARKETPLACE: '1',
         CODEBUDDY_DISABLE_HOT_RELOAD: '1',
         CODEBUDDY_DISABLE_AUTO_MEMORY: '1',
@@ -267,6 +275,10 @@ export const createCodeBuddyFramework = ({
         CODEBUDDY_DISABLE_FORK_SUBAGENT: '1',
         CODEBUDDY_DISABLE_BACKGROUND_TASKS: '1',
         CODEBUDDY_CODE_DISABLE_BACKGROUND_TASKS: '1',
+        // Desktop owns Session details. Skip CodeBuddy's terminal title and periodic
+        // session-list summary requests without disabling transcript storage or compaction.
+        CODEBUDDY_CODE_DISABLE_TERMINAL_TITLE: '1',
+        CODEBUDDY_CODE_DISABLE_SESSION_SUMMARY: '1',
         CODEBUDDY_DEFER_TOOL_LOADING: '0',
         CODEBUDDY_SKIP_GIT_BASH_CHECK: '1',
         DISABLE_AUTOUPDATER: '1',
@@ -344,7 +356,7 @@ export const createCodeBuddyFramework = ({
       (ctx.skillRuntimeScope === 'all' || ctx.skillRuntimeScope.length > 0) &&
       typeof skillRuntime.root === 'string'
     const skillLoaderGuidance = skillProjectionAvailable
-      ? 'Open-Science pre-routes and loads required Skill documents into the current turn before CodeBuddy runs. Follow only that current route; do not call `mcp__skills__load_skill`, use Notebook `host.skills`, guess Connector names or methods, or replace a routed Connector with WebFetch, WebSearch, or direct HTTP.'
+      ? 'Open-Science pre-routes and loads required Skill documents into the current turn before CodeBuddy runs. Follow only that current route; do not call `mcp__skills__load_skill`, use Notebook `host.skills` for Skill routing, guess Connector names or methods, or replace a routed Connector with WebFetch, WebSearch, or direct HTTP.'
       : undefined
     const promptPrefix = [
       ...ctx.systemPromptAppends,

@@ -1,3 +1,4 @@
+import { speechBindingSchema, speechServiceRecordSchema } from '../../shared/speech-model-settings'
 import { TEAM_PROVIDER_TYPE } from '../../shared/team'
 import { decodeProviderModels } from '../../shared/configured-provider-model'
 import { decodeLocalProviderModels } from '../../shared/local-provider-preset'
@@ -697,6 +698,27 @@ export const encodeProviderProtocolsForStorage = (value: unknown): unknown => {
           }
         }
       : {})
+  }
+}
+
+const storedSpeech = speechServiceRecordSchema.safeExtend({
+  keyRef: z.string().min(1).max(32768).optional(),
+  keyMask: z.string().max(128).optional()
+})
+export const sanitizeSpeechSettings = (
+  value: Record<string, unknown>
+): Pick<StoredSettings, 'speechServices' | 'filmSpeech' | 'speechRevision'> => {
+  const services: NonNullable<StoredSettings['speechServices']> = []
+  for (const item of Array.isArray(value.speechServices) ? value.speechServices.slice(0, 16) : []) {
+    const parsed = storedSpeech.safeParse(item)
+    if (parsed.success && !services.some((s) => s.id === parsed.data.id)) services.push(parsed.data)
+  }
+  const binding = speechBindingSchema.safeParse(value.filmSpeech).data
+  const revision = z.uuid().safeParse(value.speechRevision).data
+  return {
+    ...(services?.length ? { speechServices: services } : {}),
+    ...(revision && { speechRevision: revision }),
+    ...(binding && { filmSpeech: binding })
   }
 }
 

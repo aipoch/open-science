@@ -15,6 +15,7 @@ import { harnessFramework } from '../agent-framework/harness'
 import { HARNESS_USER_TEXT_RANGE } from '../harness-acp/config'
 import { OPEN_SCIENCE_SKILL_RUNTIME_SESSION_OPTION } from '../skills/runtime-mcp-server'
 import type { ContextWindowTurnHandle } from './context-usage-tracker'
+import { taskUploadReference } from './file-reference-resolver'
 import type { ImageInputCompatibilityOwner } from './image-input-compatibility-owner'
 import {
   AcpPromptPreparationOwner,
@@ -235,6 +236,99 @@ describe('AcpPromptPreparationOwner', () => {
     const text = fixture.promptContent.prepare.mock.calls[0][0].text
     expect(text).toContain('attachment inventory is unavailable')
     expect(text).not.toContain('Invalid private index')
+  })
+
+  it.each(['reference', 'edited attachment'] as const)(
+    'registers an exact Task upload from a %s once when history includes the same version',
+    async (source) => {
+      const fixture = setup()
+      const selected = {
+        id: 'file',
+        versionId: 'v1',
+        sessionId: 'source-session',
+        name: 'plot.png',
+        originalName: 'plot.png',
+        path: '',
+        size: 10
+      }
+      const otherVersion = { ...selected, versionId: 'v2' }
+      const reference = taskUploadReference('project-1', selected)
+      fixture.promptContent.prepare.mockResolvedValueOnce({
+        content: 'provider-content',
+        historyImageCount: 0,
+        close: fixture.promptClose,
+        uploadReferences: [otherVersion],
+        turnInputs: { uploads: [otherVersion], references: [reference] }
+      })
+      const handle = await fixture.prepare({
+        request: request({
+          ...(source === 'reference'
+            ? { referencedArtifacts: [reference] }
+            : { attachments: [{ ...selected, taskInput: true }] }),
+          historyAttachments: [selected, otherVersion],
+          historyAttachmentBindings: [selected]
+        }),
+        backend: {
+          framework: opencodeFramework,
+          session: { modelRequired: false },
+          prompt: { systemPromptAppends: [] },
+          context: { window: 100_000, supportsImageInput: true },
+          adapter: { nativeMcpEnabled: true, bridgeMcpAliasesEnabled: false }
+        }
+      })
+      expect(handle.status).toBe('ready')
+      expect(fixture.promptContent.prepare).toHaveBeenCalledWith(
+        expect.objectContaining({
+          references: [reference],
+          historyUploads: [otherVersion],
+          currentUploads: []
+        })
+      )
+      expect(fixture.registerTurnInputs).toHaveBeenCalledTimes(2)
+      expect(fixture.registerTurnInputs).toHaveBeenNthCalledWith(
+        1,
+        expect.objectContaining({
+          uploads: [otherVersion],
+          references: [],
+          materializeOnly: true,
+          optionalHistoricalUploadVersionIds: ['v2']
+        })
+      )
+      expect(fixture.registerTurnInputs).toHaveBeenNthCalledWith(
+        2,
+        expect.objectContaining({
+          uploads: [],
+          references: [reference]
+        })
+      )
+      if (handle.status === 'ready') handle.close()
+    }
+  )
+
+  it('rejects an edited Task attachment when exact preparation fails', async () => {
+    const fixture = setup()
+    const attachment = {
+      id: 'file',
+      versionId: 'v1',
+      sessionId: 'source-session',
+      name: 'plot.png',
+      originalName: 'plot.png',
+      path: '',
+      size: 10,
+      taskInput: true as const
+    }
+    const error = new Error('The selected Version is unavailable.')
+    fixture.promptContent.prepare.mockRejectedValueOnce(error)
+    await expect(fixture.prepare({ request: request({ attachments: [attachment] }) })).rejects.toBe(
+      error
+    )
+    expect(fixture.promptContent.prepare).toHaveBeenCalledWith(
+      expect.objectContaining({
+        currentUploads: [],
+        references: [taskUploadReference('project-1', attachment)]
+      })
+    )
+    expect(fixture.registerTurnInputs).not.toHaveBeenCalled()
   })
 
   it('restores historical bindings without recording them as current turn attachments', async () => {
@@ -1385,6 +1479,52 @@ describe('AcpPromptPreparationOwner', () => {
     }
   )
 
+  it.each([
+    { source: 'current Task', hasRelay: false, referencesOnly: true },
+    { source: 'earlier Task', hasRelay: false, referencesOnly: true },
+    { source: 'current Task', hasRelay: true, referencesOnly: false }
+  ] as const)(
+    'prepares text-only input from a $source with Vision relay $hasRelay',
+    async ({ source, hasRelay, referencesOnly }) => {
+      const upload = {
+        id: 'figure',
+        versionId: 'figure-v1',
+        sessionId: 'source-session',
+        name: 'figure.png',
+        originalName: 'figure.png',
+        mimeType: 'image/png',
+        path: '',
+        size: 10,
+        taskInput: true as const
+      }
+      const relay = { prepare: vi.fn(async () => 'relayed evidence') }
+      const fixture = setup(hasRelay ? relay : undefined)
+      const handle = await fixture.prepare({
+        request: request(
+          source === 'earlier Task'
+            ? { historyAttachments: [upload] }
+            : { referencedArtifacts: [taskUploadReference('project-1', upload)] }
+        ),
+        backend: {
+          framework: claudeCodeFramework,
+          session: { modelRequired: false },
+          prompt: { systemPromptAppends: [] },
+          context: { supportsImageInput: false },
+          adapter: { nativeMcpEnabled: true, bridgeMcpAliasesEnabled: false }
+        },
+        tooling: { artifacts: true, notebook: true, images: false }
+      })
+
+      expect(handle.status).toBe('ready')
+      expect(Boolean(fixture.promptContent.prepare.mock.calls[0][0].taskImageReferencesOnly)).toBe(
+        referencesOnly
+      )
+      expect(fixture.promptContent.prepare.mock.calls[0][0].imageReferencesOnly).toBeUndefined()
+      expect(relay.prepare).toHaveBeenCalledTimes(hasRelay ? 1 : 0)
+      handle.close()
+    }
+  )
+
   it('relays prepared image content only for a text-only active backend', async () => {
     const imageInputCompatibility = {
       prepare: vi.fn(async () => 'validated visual evidence')
@@ -1456,7 +1596,7 @@ describe('AcpPromptPreparationOwner', () => {
 
 describe('optional main-prompt classification', () => {
   const catalog = [{ name: 'Research', description: 'Research', path: '/allowed/SKILL.md' }]
-  it('loads only current-turn images for Jev capability selection', async () => {
+  it('loads ordinary current images for skill classification and keeps edited Task uploads on the exact-read path', async () => {
     const classifySkills = vi.fn(async (input) => {
       await input.loadImages(input.signal)
       return [{ name: 'Research', path: '/allowed/SKILL.md' }]
@@ -1472,6 +1612,12 @@ describe('optional main-prompt classification', () => {
       mimeType: 'image/png',
       size: 1
     }
+    const taskAttachment = {
+      ...attachment,
+      id: 'task-file',
+      versionId: 'task-v1',
+      taskInput: true as const
+    }
     fixture.turnSkill.prepareProvider.mockImplementationOnce(async (input) => {
       await input.codex.selectSkills(
         input.selectionText,
@@ -1483,7 +1629,7 @@ describe('optional main-prompt classification', () => {
     })
 
     await fixture.prepare({
-      request: request({ currentImages: [currentImage], attachments: [attachment] })
+      request: request({ currentImages: [currentImage], attachments: [attachment, taskAttachment] })
     })
 
     expect(fixture.classificationImages.load).toHaveBeenCalledWith({
@@ -1493,6 +1639,12 @@ describe('optional main-prompt classification', () => {
       currentUploads: [attachment],
       signal: expect.any(AbortSignal)
     })
+    expect(fixture.promptContent.prepare).toHaveBeenCalledWith(
+      expect.objectContaining({
+        currentUploads: [attachment],
+        references: [taskUploadReference('project-1', taskAttachment)]
+      })
+    )
   })
   it.each(['selected', 'fallback', 'error', 'stale', 'reviewer', 'task'] as const)(
     'handles %s without misattributing usage or applying stale results',

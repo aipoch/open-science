@@ -1,3 +1,4 @@
+import { composerSend } from './prompt-preparation-owner'
 import { OpenCodeCatalogMismatch } from '../agent-framework/opencode-desktop-plugin'
 import { traceMainSendWait } from '../send-attempt-diagnostics'
 import type { CodeBuddySessionProfile } from '../settings/codebuddy-session-profile'
@@ -14,6 +15,7 @@ import {
 } from '../lifecycle-settlement'
 import type { ActiveSession } from '@agentclientprotocol/sdk'
 import { randomUUID } from 'node:crypto'
+import { setTimeout as delay } from 'node:timers/promises'
 import { createLogger, diagnosticErrorFields } from '@aipoch/diagnostics/node'
 
 import type {
@@ -246,6 +248,12 @@ class AcpRuntimeCoordinator {
   private readonly reviewerRuntimes = new WeakMap<ActiveSession, AcpRuntime>()
   private readonly runtimeIds = new WeakMap<AcpRuntime, string>()
   private readonly unpublishedCodeBuddyProfiles = new WeakMap<AcpRuntime, CodeBuddySessionProfile>()
+  // Once a Reviewer retires, its runtime no longer participates in update or quit.
+  // Keep only the profile and an in-flight removal, if any, until deletion succeeds.
+  private readonly pendingReviewerRemovals = new Map<
+    CodeBuddySessionProfile,
+    Promise<void> | undefined
+  >()
   private readonly runtimeTargetKeys = new WeakMap<AcpRuntime, string>()
   private readonly runtimeTargets = new WeakMap<AcpRuntime, AcpSessionAgentTarget>()
   private readonly runtimeActivityCounts = new WeakMap<AcpRuntime, number>()
@@ -267,6 +275,7 @@ class AcpRuntimeCoordinator {
   private delegatedWorkRevision = 0
   private promptAttemptSequence = 0
   private readonly pendingPromptStarts = new Map<string, PendingPromptStart[]>()
+  private readonly pendingComposerStarts = new Map<string, Set<AbortController>>()
   private readonly activePromptRequests = new Map<string, ActivePromptRequest>()
   private readonly activePromptCounts = new Map<string, number>()
   private readonly interactionReleaseWaiters = new Map<string, Set<() => void>>()
@@ -1658,6 +1667,28 @@ class AcpRuntimeCoordinator {
       reject(error)
     }
 
+    const send = composerSend(request)
+    if (send) {
+      const controller = new AbortController()
+      const pending = this.pendingComposerStarts.get(request.sessionId) ?? new Set()
+      pending.add(controller)
+      this.pendingComposerStarts.set(request.sessionId, pending)
+      send.cancellationSignal = controller.signal
+      send.assertAttemptCurrent = () => controller.signal.throwIfAborted()
+      controller.signal.addEventListener(
+        'abort',
+        () => admission.reject(controller.signal.reason),
+        {
+          once: true
+        }
+      )
+      const release = (): void => {
+        pending.delete(controller)
+        if (pending.size === 0 && this.pendingComposerStarts.get(request.sessionId) === pending)
+          this.pendingComposerStarts.delete(request.sessionId)
+      }
+      void accepted.then(release, release)
+    }
     void this.sendObservedPrompt(
       request,
       undefined,
@@ -2099,6 +2130,7 @@ class AcpRuntimeCoordinator {
     let dispatchStarted = false
     const send = async (): ReturnType<AcpRuntime['sendPrompt']> => {
       cancellation?.throwIfCancelled()
+      composerSend(request)?.assertAttemptCurrent?.()
       if (
         operation === 'sendPrompt' &&
         this.desktopOpenCode &&
@@ -2259,6 +2291,20 @@ class AcpRuntimeCoordinator {
       acceptance
     }
     this.activePromptRequests.set(request.sessionId, activePrompt)
+    const send = composerSend(taskRequest)
+    if (send && startAdmission) {
+      const assertPending = send.assertAttemptCurrent
+      send.assertAttemptCurrent = () => {
+        assertPending?.()
+        if (
+          attempt.cancelled ||
+          attempt.globalCancellationGeneration !== this.globalCancellationGeneration ||
+          this.activePromptRequests.get(request.sessionId) !== activePrompt
+        )
+          throw new Error('The send attempt is no longer current.')
+      }
+      send.onDispatched = startAdmission.resolve
+    }
     if (retainAsLatestUserPrompt) this.latestPromptRequests.set(request.sessionId, taskRequest)
     const originatingPromptId = taskRequest.provenanceContext?.promptMessageId
     let settlementLeaseId: string | undefined
@@ -2825,7 +2871,11 @@ class AcpRuntimeCoordinator {
       })
     } finally {
       this.runtimeActivityCounts.set(runtime, this.runtimeActivityCounts.get(runtime)! - 1)
-      if (this.isolatedRuntimes.has(runtime)) await this.retireUnusedTargetedRuntime(runtime)
+      try {
+        await scopedRuntime.releaseReviewer()
+      } finally {
+        if (this.isolatedRuntimes.has(runtime)) await this.retireUnusedTargetedRuntime(runtime)
+      }
     }
   }
 
@@ -2847,8 +2897,9 @@ class AcpRuntimeCoordinator {
   private createScopedActivityRuntime(
     runtime: AcpRuntime,
     options: AcpRuntimeActivityOptions
-  ): AcpRuntimeActivity {
+  ): AcpRuntimeActivity & { releaseReviewer(): Promise<void> } {
     let resumeInFlight: Promise<boolean> | undefined
+    let reviewer = runtime
 
     const ensureActivitySession = async (sessionId: string): Promise<boolean> => {
       const session = options.session
@@ -2885,12 +2936,60 @@ class AcpRuntimeCoordinator {
     }
 
     return {
-      captureBackend: () => runtime.captureBackend(),
-      beginProviderTurnObservation: (input) => runtime.beginProviderTurnObservation(input),
-      buildReviewerSession: (request) => this.buildReviewerSessionOnRuntime(runtime, request),
+      captureBackend: () => reviewer.captureBackend(),
+      beginProviderTurnObservation: (input) => reviewer.beginProviderTurnObservation(input),
+      buildReviewerSession: async (request) => {
+        this.assertPromptAdmissionOpen()
+        request.signal?.throwIfAborted()
+        const session = options.session
+        let target = this.runtimeTargets.get(runtime) ?? session?.agentTarget
+        const attached = session && runtime.getSessionFramework(session.sessionId)
+        // A restored Session can be reviewed before its first prompt attaches it.
+        const framework =
+          target?.frameworkId ??
+          attached ??
+          (session && this.isolatedRuntimes.has(runtime)
+            ? runtime.getSnapshot().status === 'connected'
+              ? runtime.captureBackend().framework?.id
+              : await this.configuredFramework?.()
+            : undefined)
+        this.assertPromptAdmissionOpen()
+        request.signal?.throwIfAborted()
+        // A primary prompt can arrive after review starts. CodeBuddy can stall both
+        // turns even when the primary was idle at admission, so never borrow it.
+        if (reviewer === runtime && session && framework === 'codebuddy') {
+          if (!target && attached) {
+            const current = runtime.captureSessionModel(session.sessionId)
+            const backend = current?.backend ?? runtime.captureBackend()
+            if (!backend.providerId) throw new Error('CodeBuddy Reviewer target unavailable.')
+            target = {
+              frameworkId: 'codebuddy',
+              providerId: backend.providerId,
+              model: current?.appliedModel ?? backend.context.model ?? backend.session.model,
+              reasoningEffort: backend.session.effort
+                ? `model:${backend.session.effort}`
+                : 'default'
+            }
+          }
+          const profile = {
+            projectId: session.projectId?.trim() || DEFAULT_ARTIFACT_PROJECT_ID,
+            sessionId: randomUUID()
+          }
+          reviewer = this.addRuntime(target, profile, true)
+          this.unpublishedCodeBuddyProfiles.set(reviewer, profile)
+          this.isolatedRuntimes.add(reviewer)
+        }
+        return this.buildReviewerSessionOnRuntime(reviewer, request)
+      },
+      releaseReviewer: async () => {
+        if (reviewer === runtime) return
+        await this.retireUnusedTargetedRuntime(reviewer)
+        if (reviewer.cleanupConfirmed) await this.removeReviewerProfile(reviewer)
+      },
       disposeReviewerSession: (session) => {
+        const owner = this.reviewerRuntimes.get(session) ?? reviewer
         this.reviewerRuntimes.delete(session)
-        return runtime.disposeReviewerSession(session)
+        return owner.disposeReviewerSession(session)
       },
       sendPrompt: async (request) => {
         return this.linearizeRootAdmission(request.sessionId, async (cancellation) => {
@@ -2964,16 +3063,54 @@ class AcpRuntimeCoordinator {
     }
   }
 
+  private async removeReviewerProfile(runtime: AcpRuntime): Promise<void> {
+    // Primary profiles have a routing key and can be published by a pending create.
+    if (this.runtimeTargetKeys.has(runtime)) return
+    const profile = this.unpublishedCodeBuddyProfiles.get(runtime)
+    if (!profile) return
+    await this.removeRetiredReviewerProfile(profile)
+    this.unpublishedCodeBuddyProfiles.delete(runtime)
+  }
+
+  private removeRetiredReviewerProfile(profile: CodeBuddySessionProfile): Promise<void> {
+    const pending = this.pendingReviewerRemovals.get(profile)
+    if (pending) return pending
+    const removal = this.tryRemoveReviewerProfile(profile).then((removed) => {
+      if (removed) this.pendingReviewerRemovals.delete(profile)
+      else this.pendingReviewerRemovals.set(profile, undefined)
+    })
+    this.pendingReviewerRemovals.set(profile, removal)
+    return removal
+  }
+
+  private async tryRemoveReviewerProfile(profile: CodeBuddySessionProfile): Promise<boolean> {
+    for (let attempt = 0; ; attempt++) {
+      try {
+        await this.teardownCallbacks.removeUnpublishedCodeBuddyProfile?.(profile)
+        return true
+      } catch (error) {
+        const code = (error as NodeJS.ErrnoException)?.code
+        if (attempt >= 4 || (code !== 'EBUSY' && code !== 'EPERM' && code !== 'ENOTEMPTY')) {
+          log.warn('CodeBuddy Reviewer profile cleanup failed', diagnosticErrorFields(error))
+          return false
+        }
+        await delay(100 * (attempt + 1))
+      }
+    }
+  }
+
   private async buildReviewerSessionOnRuntime(
     runtime: AcpRuntime,
     request: Parameters<AcpRuntime['buildReviewerSession']>[0]
   ): ReturnType<AcpRuntime['buildReviewerSession']> {
     this.assertPromptAdmissionOpen()
+    request.signal?.throwIfAborted()
     const built = await runtime.buildReviewerSession(request)
-    if (this.admissionClosedReason()) {
+    if (request.signal?.aborted || this.admissionClosedReason()) {
       try {
         runtime.disposeReviewerSession(built.session)
       } finally {
+        request.signal?.throwIfAborted()
         this.assertPromptAdmissionOpen()
       }
     }
@@ -3019,6 +3156,7 @@ class AcpRuntimeCoordinator {
   }
 
   private invalidateSessionTurn(sessionId: string, notifyCancellation = true): void {
+    for (const pending of this.pendingComposerStarts.get(sessionId) ?? []) pending.abort()
     if (notifyCancellation) this.handoffOutcomeGenerations.delete(sessionId)
     const admission = this.activeRootAdmissions.get(sessionId)
     if (admission?.resumeOperation) {
@@ -3046,6 +3184,8 @@ class AcpRuntimeCoordinator {
   }
 
   private invalidateAllSessionTurns(): void {
+    for (const starts of this.pendingComposerStarts.values())
+      for (const pending of starts) pending.abort()
     this.globalCancellationGeneration += 1
     for (const attempts of this.pendingPromptStarts.values()) {
       for (const attempt of attempts) {
@@ -3371,7 +3511,7 @@ class AcpRuntimeCoordinator {
             if (prompt?.attemptId === promptAttemptId && promptId) {
               this.delegatedWork?.rootExecutionStarted?.(sessionId, promptId, turnToken)
             }
-            attempt.startAdmission?.resolve()
+            if (!prompt || !composerSend(prompt.request)) attempt.startAdmission?.resolve()
             this.teardownCallbacks.onSessionTurnStarted?.(sessionId, turnToken)
           } else {
             attempt?.startAdmission?.reject(
@@ -3548,6 +3688,9 @@ class AcpRuntimeCoordinator {
   }
 
   private handleRuntimeRetired(runtime: AcpRuntime): void {
+    // A global reload can retire a busy Reviewer after its activity has returned.
+    // Register cleanup before dropping ownership so shutdown can join it.
+    void this.removeReviewerProfile(runtime)
     this.releaseRuntimeOwnership(runtime)
     this.emitState()
   }
@@ -3695,10 +3838,18 @@ class AcpRuntimeCoordinator {
   ): Promise<{ reaped: boolean }> {
     const runtimes = Array.from(this.runtimes)
     const admissions = runtimes.map((runtime) => this.runtimeAdmissions.get(runtime))
+    const removals = Array.from(this.pendingReviewerRemovals.keys(), (profile) =>
+      this.removeRetiredReviewerProfile(profile)
+    )
     const [delegatedOutcome, ...outcomes] = await Promise.allSettled([
       stopDelegatedWork() ?? Promise.resolve(),
-      ...runtimes.map(shutdown)
+      ...runtimes.map(async (runtime) => {
+        const result = await shutdown(runtime)
+        if (result.reaped) await this.removeReviewerProfile(runtime)
+        return result
+      })
     ])
+    await Promise.all(removals)
     const failure =
       outcomes.find((outcome): outcome is PromiseRejectedResult => outcome.status === 'rejected') ??
       (delegatedOutcome.status === 'rejected' ? delegatedOutcome : undefined)

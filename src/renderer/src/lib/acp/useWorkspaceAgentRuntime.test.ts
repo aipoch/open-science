@@ -7910,6 +7910,7 @@ describe('workspace agent message sending', () => {
     const finalizeSession = vi.fn().mockResolvedValue([finalizedAttachment])
     vi.stubGlobal('window', {
       api: {
+        diagnostics: { reportRendererFailure: vi.fn() },
         uploads: { finalizeSession },
         sessions: createSessionPolicyApi(),
         acp: { getState: vi.fn().mockResolvedValue(createSnapshot(['branched-runtime-session'])) }
@@ -7951,7 +7952,14 @@ describe('workspace agent message sending', () => {
     await sendWorkspaceMessage(runtime, {
       branchSourceSessionId: 'source-session',
       text: 'Try a different interpretation',
-      attachments: [attachment]
+      attachments: [attachment],
+      composerSnapshot: {
+        draftKey: 'source-session',
+        version: 1,
+        doc: { nodes: [] },
+        annotations: [],
+        attachments: [attachment]
+      }
     })
     await flushRuntimeTasks()
     await flushRuntimeTasks()
@@ -7990,6 +7998,13 @@ describe('workspace agent message sending', () => {
     expect(child.pendingContextReplayMessageId).toBeUndefined()
     expect(runtime.createSession).toHaveBeenCalledTimes(1)
     expect(runtime.sendPrompt).toHaveBeenCalledTimes(2)
+    const branchPromptCall = runtime.sendPrompt.mock.calls[0]
+    expect(branchPromptCall[17]).toEqual(
+      expect.objectContaining({
+        promptMessageId: expect.any(String)
+      })
+    )
+    expect(branchPromptCall[19]).toBeUndefined()
     const retryPromptCall = runtime.sendPrompt.mock.calls[1]
     expect(retryPromptCall[2]).toEqual([finalizedAttachment])
     expect(retryPromptCall[5]).toContain('Inspect the original data')
@@ -14128,19 +14143,24 @@ describe('resendEditedWorkspaceMessage', () => {
     expect(runtime.sendPrompt.mock.calls[0]?.[3]).toEqual(['skill-forecast'])
   })
 
-  it.each(['second prompt, edited', ''])(
-    'routes a source Upload Version during retry with text %j',
-    async (text) => {
+  it.each([
+    { text: 'second prompt, edited', taskInput: false },
+    { text: '', taskInput: false },
+    { text: 'second prompt, edited', taskInput: true }
+  ])(
+    'retains the source Upload Version on edit ($text, Task input $taskInput)',
+    async ({ text, taskInput }) => {
       const sourceUpload = {
         id: 'upload-source',
         versionId: 'upload-version-source',
         versionNumber: 1,
         sessionId: 'source-session',
-        name: 'measurements.csv',
-        originalName: 'measurements.csv',
-        mimeType: 'text/csv',
+        name: taskInput ? 'measurements.png' : 'measurements.csv',
+        originalName: taskInput ? 'measurements.png' : 'measurements.csv',
+        mimeType: taskInput ? 'image/png' : 'text/csv',
         size: 24,
-        sha256: 'source-checksum'
+        sha256: 'source-checksum',
+        ...(taskInput ? { taskInput: true as const } : {})
       }
       useSessionStore.setState({
         ...createInitialSessionState(),
@@ -14179,11 +14199,11 @@ describe('resendEditedWorkspaceMessage', () => {
         sendPrompt: vi.fn().mockResolvedValue(createSnapshot(['session-1']))
       }
 
-      const resent = await resendEditedWorkspaceMessage(runtime, {
-        sessionId: 'session-1',
-        messageId: 'user-2',
-        text
-      })
+      const resent = await resendEditedWorkspaceMessage(
+        runtime,
+        { sessionId: 'session-1', messageId: 'user-2', text },
+        { agentFrameworkId: 'claude-code', supportsImageInput: false }
+      )
       await flushRuntimeTasks()
 
       expect(resent).toBe(true)
@@ -14192,7 +14212,8 @@ describe('resendEditedWorkspaceMessage', () => {
         expect.objectContaining({
           id: 'upload-source',
           versionId: 'upload-version-source',
-          path: 'upload-version:default-project/source-session/upload-source/upload-version-source'
+          path: 'upload-version:default-project/source-session/upload-source/upload-version-source',
+          ...(taskInput ? { taskInput: true } : {})
         })
       ])
       expect(runtime.sendPrompt.mock.calls[0]?.[6]).toBeUndefined()
@@ -14200,7 +14221,13 @@ describe('resendEditedWorkspaceMessage', () => {
       const editedSession = useSessionStore.getState().sessions[0]
       expect(editedSession.messages.at(-1)).toMatchObject({
         content: text,
-        uploads: [expect.objectContaining({ versionId: 'upload-version-source' })]
+        uploads: [
+          expect.objectContaining({
+            versionId: 'upload-version-source',
+            sessionId: 'source-session',
+            ...(taskInput ? { taskInput: true } : {})
+          })
+        ]
       })
       expect(
         editedSession.conversationGraph?.messages.find((message) => message.id === 'user-2')
@@ -15107,6 +15134,15 @@ describe('sendWorkspaceMessage replay image filtering', () => {
                 ...createMessage('user-1', 'user', 'first prompt', baseTime),
                 uploads: [
                   createAttachment({ id: 'photo', name: 'photo.png', mimeType: 'image/png' }),
+                  createAttachment({
+                    id: 'task-photo',
+                    versionId: 'task-photo-v1',
+                    versionNumber: 1,
+                    sessionId: 'source-session',
+                    name: 'task-photo.png',
+                    mimeType: 'image/png',
+                    taskInput: true
+                  }),
                   createAttachment({ id: 'notes', name: 'notes.txt', mimeType: 'text/plain' })
                 ]
               },
@@ -15141,6 +15177,7 @@ describe('sendWorkspaceMessage replay image filtering', () => {
       expect(runtime.sendPrompt.mock.calls[0]?.[5]).toContain('first prompt')
       expect(runtime.sendPrompt.mock.calls[0]?.[6]).toEqual([
         ...(keepsImages ? [expect.objectContaining({ id: 'photo', name: 'photo.png' })] : []),
+        expect.objectContaining({ id: 'task-photo', versionId: 'task-photo-v1', taskInput: true }),
         expect.objectContaining({ id: 'notes', name: 'notes.txt' })
       ])
       expect(runtime.sendPrompt.mock.calls[0]?.[7]).toBeUndefined()

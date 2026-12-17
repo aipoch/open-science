@@ -367,6 +367,45 @@ describe('Notebook command gateway', () => {
     )
   })
 
+  it('reuses a released Windows gateway port while the last close callback is pending', async () => {
+    const reservation = await listen(() => undefined)
+    await reservation.close()
+    const options = {
+      sharedPort: reservation.port,
+      decide: async () => ({ allowed: false as const, message: 'fixture' })
+    }
+    const shell = await CommandGateway.open({ ...options, credentials })
+    const closed = Promise.withResolvers<void>()
+    const release = Promise.withResolvers<void>()
+    const close = Server.prototype.close
+    const delayed = vi.spyOn(Server.prototype, 'close').mockImplementationOnce(function (
+      this: Server,
+      callback
+    ) {
+      return close.call(this, (error) => {
+        closed.resolve()
+        void release.promise.then(() => callback?.(error))
+      })
+    })
+    const cleanup = shell.close()
+    try {
+      await closed.promise
+      const kernel = CommandGateway.open({
+        ...options,
+        credentials: { username: 'kernel', password: 'fixture' }
+      })
+      closeTasks.push(async () => (await kernel).close())
+      const ready = vi.fn()
+      void kernel.then(ready, ready)
+      await vi.waitFor(() => expect(ready).toHaveBeenCalledOnce())
+      expect((await kernel).port).toBe(reservation.port)
+    } finally {
+      delayed.mockRestore()
+      release.resolve()
+      await cleanup
+    }
+  })
+
   it('fails closed when the shared gateway port is already occupied', async () => {
     const occupied = await listen(() => undefined)
 

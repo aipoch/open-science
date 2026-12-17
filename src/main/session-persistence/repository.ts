@@ -15,7 +15,11 @@ import { packageOriginSchema } from '../../shared/session-package'
 import { isSessionPackagePending } from '../storage/session-package-state'
 import { decodeSessionComputePolicy } from './compute-policy'
 import { preserveImportedSession } from './imported-session'
-import { SessionProjectionAfterCommitError, type MainSessionSaveOptions } from './save-session'
+import {
+  SessionProjectionAfterCommitError,
+  SessionSendPreparationExpiredError,
+  type MainSessionSaveOptions
+} from './save-session'
 import { createRuntimeSessionFile } from './runtime-session-file'
 import { createLogger, diagnosticErrorFields } from '@aipoch/diagnostics/node'
 
@@ -56,6 +60,7 @@ import { SessionPersistenceOperationScheduler } from './operation-scheduler'
 import {
   assertSessionProjectionStorageShape,
   buildSessionProjection,
+  isExpiredProjectionCommit,
   type SessionProjectionRepository
 } from './projection'
 import { decodeSessionDataPaths, encodeSessionDataPaths } from './session-data-paths'
@@ -1992,10 +1997,47 @@ class SessionRepository {
     if (this.projection && this.projectionWritesSuspended) {
       assertSessionProjectionStorageShape(session)
     }
-    const preparedProjection =
-      this.projection && !this.projectionWritesSuspended
-        ? await this.projection.prepareSave(session)
-        : undefined
+    const projection = this.projectionWritesSuspended ? undefined : this.projection
+    const send = options.beginOrdinarySend
+    send?.assertCurrent()
+    let preparedProjection
+    if (projection && send) {
+      const marker = await projection.pendingSaveMarker(session.id)
+      const prepare = async (
+        retry: boolean
+      ): ReturnType<SessionProjectionRepository['prepareSave']> => {
+        send.assertCurrent()
+        let callbackCompleted = false
+        try {
+          return await projection.prepareSave(session, () => {
+            callbackCompleted = true
+          })
+        } catch (error) {
+          if (!callbackCompleted || !isExpiredProjectionCommit(error)) throw error
+          send.assertCurrent()
+          // The rejected transaction settled before these reads. Compare the existing marker
+          // as well as authority: a previous derived failure may already own a pending marker.
+          const authority = await this.loadSessionSaveAuthority(
+            session.projectId,
+            session.id,
+            pendingImport
+          )
+          if (
+            authority.status !== 'found' ||
+            sessionRevision(authority.session) !== actualRevision ||
+            (await projection.pendingSaveMarker(session.id)) !== marker
+          )
+            throw error
+          send.assertUnpublished(authority.session)
+          send.assertCurrent()
+          if (retry) return prepare(false)
+          throw new SessionSendPreparationExpiredError(actualRevision, error)
+        }
+      }
+      preparedProjection = await prepare(send.retryExpiredPreparation)
+    } else {
+      preparedProjection = await projection?.prepareSave(session)
+    }
     const durableSession: PersistedChatSession = {
       ...(preparedProjection?.session ?? session),
       revision: nextRevision
@@ -2026,7 +2068,8 @@ class SessionRepository {
         }
         if (!legacyJson) this.assertDocumentWithinLimit(document)
       }
-      await this.writeSession(durableSession, preparedWrite)
+      send?.assertCurrent()
+      await this.writeSession(durableSession, preparedWrite, send?.assertCurrent)
     } catch (error) {
       if (preparedProjection?.created && !hadPrimaryAuthority) {
         try {
@@ -2532,16 +2575,23 @@ class SessionRepository {
 
   private async writeSession(
     session: PersistedChatSession,
-    preparedWrite: PreparedSessionWrite
+    preparedWrite: PreparedSessionWrite,
+    beforePublication?: () => void
   ): Promise<void> {
     await this.ensureDirectoryBoundary(this.sessionsDir, 'Active Session root')
-    await this.writeSessionToDirectory(session, this.projectDir(session.projectId), preparedWrite)
+    await this.writeSessionToDirectory(
+      session,
+      this.projectDir(session.projectId),
+      preparedWrite,
+      beforePublication
+    )
   }
 
   private async writeSessionToDirectory(
     session: PersistedChatSession,
     projectDirectory: string,
-    preparedWrite: PreparedSessionWrite
+    preparedWrite: PreparedSessionWrite,
+    beforePublication?: () => void
   ): Promise<void> {
     const filePath = join(projectDirectory, `${assertSafeSegment(session.id)}.json`)
     const { sanitizedSession, document } = preparedWrite
@@ -2558,12 +2608,12 @@ class SessionRepository {
         throw new SessionJournalCorruptionError('Session format changed before JSON replacement.')
       this.journal.invalidate(filePath)
       await traceMainSendWait('commit-session', () =>
-        this.atomicWriteContents(filePath, preparedWrite.contents!)
+        this.atomicWriteContents(filePath, preparedWrite.contents!, beforePublication)
       )
       return
     }
     try {
-      const identity = { expectedRevision: sessionRevision(session) - 1 }
+      const identity = { expectedRevision: sessionRevision(session) - 1, beforePublication }
       await this.mutateCatalog(async () => {
         await traceMainSendWait('commit-session', () =>
           preparedWrite.journalWrite
@@ -2784,11 +2834,18 @@ class SessionRepository {
     return contents
   }
 
-  private async atomicWriteContents(filePath: string, contents: string): Promise<void> {
+  private async atomicWriteContents(
+    filePath: string,
+    contents: string,
+    beforePublication?: () => void
+  ): Promise<void> {
     await this.mutateCatalog(() =>
       writeDurableJsonFile(filePath, contents, {
         remove: this.dependencies.remove,
-        rename: this.dependencies.renameFile,
+        rename: (source, destination) => {
+          beforePublication?.()
+          return this.dependencies.renameFile(source, destination)
+        },
         wait: this.dependencies.wait
       })
     )

@@ -31,9 +31,6 @@ const COMPLETION_DELAY_MS = 250
 const getFailureCode = (
   state: Extract<SourcePreviewLoadState, { phase: 'failed' }>
 ): string | undefined => {
-  if (state.failure === 'http' && state.httpStatusCode !== undefined) {
-    return `HTTP ${state.httpStatusCode}`
-  }
   if (state.errorDescription && /^ERR_[A-Z0-9_]{1,80}$/u.test(state.errorDescription)) {
     return `${state.errorDescription}${state.errorCode === undefined ? '' : ` (${state.errorCode})`}`
   }
@@ -53,24 +50,6 @@ const getFailureDescription = (
       return t('A security policy blocked this page in the sidebar.')
     case 'certificate':
       return t('A secure connection to this source could not be established.')
-    case 'http':
-      switch (state.httpStatusCode) {
-        case 401:
-          return t('Sign in to the site in your browser to view this page.')
-        case 403:
-          return t('The site denied access to this page.')
-        case 404:
-        case 410:
-          return t('This page was not found. Check the link.')
-        case 429:
-          return t('This source is limiting requests. Wait before retrying.')
-        default:
-          return state.httpStatusCode !== undefined &&
-            state.httpStatusCode >= 500 &&
-            state.httpStatusCode < 600
-            ? t('The site returned a server error. Try again later.')
-            : t('The source returned an HTTP error.')
-      }
     case 'network':
       switch (state.errorCode) {
         case -7:

@@ -5,6 +5,7 @@ import { constants } from 'node:fs'
 import { z } from 'zod'
 import {
   RESEARCH_FILM_ENGLISH_NARRATION_REQUIRED,
+  FILM_LANGUAGE_ERROR,
   RESEARCH_FILM_CHINESE_CAPTION_REQUIRED,
   assertResearchVideoPlayerSize,
   researchVideoResolutionSchema
@@ -67,7 +68,8 @@ function publicFilmError(message: string): string {
   if (
     message === RESEARCH_FILM_SCENE_REQUIRED ||
     message === RESEARCH_FILM_ENGLISH_NARRATION_REQUIRED ||
-    message === RESEARCH_FILM_CHINESE_CAPTION_REQUIRED
+    message === RESEARCH_FILM_CHINESE_CAPTION_REQUIRED ||
+    message === FILM_LANGUAGE_ERROR
   )
     return message
   const words = /^The draft has (\d+) spoken words\./u.exec(message)

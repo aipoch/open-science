@@ -270,7 +270,7 @@ export const SelectedProviderCard = ({
   label?: string
   description?: string
   disabled?: boolean
-  onChange: () => void
+  onChange?: () => void
 }): React.JSX.Element => {
   const { t } = useTranslation()
   return (
@@ -288,16 +288,18 @@ export const SelectedProviderCard = ({
           <span className="block truncate text-xs text-muted-foreground">{description}</span>
         ) : null}
       </span>
-      <Button
-        type="button"
-        variant="outline"
-        size="sm"
-        aria-label={t('Change provider')}
-        disabled={disabled}
-        onClick={onChange}
-      >
-        {t('Change')}
-      </Button>
+      {onChange ? (
+        <Button
+          type="button"
+          variant="outline"
+          size="sm"
+          aria-label={t('Change provider')}
+          disabled={disabled}
+          onClick={onChange}
+        >
+          {t('Change')}
+        </Button>
+      ) : null}
     </div>
   )
 }
