@@ -378,7 +378,8 @@ describe('ProviderRuntimeProjectionOwner', () => {
         }
         const before = structuredClone(provider)
         const model = 'openai/gpt-6.1-sol'
-        expect(owner.toProviderView(provider).models).toContain(model)
+        const { models } = owner.toProviderView(provider)
+        expect(models).toContain(model)
         expect(
           owner.resolveRuntimeTarget(provider, { kind: 'required', model }, framework)
         ).toMatchObject({
@@ -406,7 +407,7 @@ describe('ProviderRuntimeProjectionOwner', () => {
         ).toBe('openai/gpt-5.5')
         expect(
           owner.resolveRuntimeTarget(provider, { kind: 'configured' }, framework).effectiveModel
-        ).toBe('openai/gpt-6.3-astra')
+        ).toBe(models[0])
         expect(provider).toEqual(before)
       }
     }

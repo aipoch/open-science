@@ -2912,17 +2912,15 @@ describe('ProviderAccountsModule', () => {
 
   it('probes an official vendor over its own route under a foreign framework and persists health only', async () => {
     await repository.setAgentFramework('claude-code')
-    // Zen defaults to Astra on Responses. Probe that route even though Claude Code uses Messages.
+    // Probe the Zen default's Chat Completions route even though Claude Code uses Messages.
     const probedUrls: string[] = []
     vi.stubGlobal(
       'fetch',
       vi.fn(async (input: string | URL | Request) => {
         probedUrls.push(String(input))
-        return Response.json({
-          status: 'completed',
-          output: [
-            { type: 'message', role: 'assistant', content: [{ type: 'output_text', text: 'OK' }] }
-          ]
+        return new Response(JSON.stringify({ choices: [{ message: { role: 'assistant' } }] }), {
+          status: 200,
+          headers: { 'content-type': 'application/json' }
         })
       })
     )
@@ -2937,12 +2935,12 @@ describe('ProviderAccountsModule', () => {
     const result = await module.validateProvider({ providerId })
 
     expect(result).toMatchObject({ ok: true, category: 'ok', frameworkIncompatible: true })
-    expect(probedUrls).toEqual(['https://opencode.ai/zen/v1/responses'])
+    expect(probedUrls).toEqual(['https://opencode.ai/zen/v1/chat/completions'])
     const stored = (await repository.getSettings()).providers[0]
     expect(stored.lastValidatedAt).toBeGreaterThan(0)
     expect(stored.lastValidatedTarget).toEqual({
-      model: 'gpt-6.3-astra',
-      endpoint: 'responses'
+      model: module.toProviderView(stored).models[0],
+      endpoint: 'chat-completions'
     })
     expect(stored.lastValidationFailure).toBeUndefined()
     vi.unstubAllGlobals()

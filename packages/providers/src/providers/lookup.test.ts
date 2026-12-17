@@ -229,8 +229,8 @@ describe('provider registry', () => {
       'hy3'
     ])
     expect(zenModels).toEqual([
-      'gpt-6.3-astra',
       'kimi-k2.7-code',
+      'gpt-6.3-astra',
       'gpt-6-astra',
       'gpt-6.1-sol',
       'gpt-6-sol',
@@ -817,6 +817,7 @@ describe('provider registry', () => {
   })
 
   it('routes OpenRouter through both APIs with a curated catalog and no live refresh', () => {
+    expect(getVendorModelIds('openrouter')[0]).toBe('openai/gpt-6.3-astra')
     expect(resolveVendorApiEndpoints('openrouter')).toEqual(['messages', 'chat-completions'])
     expect(resolveVendorBaseUrl('openrouter')).toBe('https://openrouter.ai/api')
     expect(resolveVendorChatCompletionsBaseUrl('openrouter')).toBe('https://openrouter.ai/api/v1')
@@ -833,6 +834,7 @@ describe('provider registry', () => {
     expect(
       OFFICIAL_VENDORS.slice(openRouterIndex + 1, openRouterIndex + 3).map(({ id }) => id)
     ).toEqual(['vectrust', 'requesty'])
+    expect(getVendorModelIds('requesty')[0]).toBe('openai/gpt-6.3-astra')
     expect(resolveVendorApiEndpoints('requesty')).toEqual(['messages', 'chat-completions'])
     expect(resolveVendorBaseUrl('requesty')).toBe('https://router.requesty.ai')
     expect(resolveVendorChatCompletionsBaseUrl('requesty')).toBe('https://router.requesty.ai/v1')

@@ -349,7 +349,7 @@ describe('provider-kind helpers', () => {
       providerFormApiEndpoints(
         createEmptyProviderFormValue({ type: 'official', vendorId: 'opencode' })
       )
-    ).toEqual(['responses'])
+    ).toEqual(['chat-completions'])
     expect(
       providerFormApiEndpoints(
         createEmptyProviderFormValue({
