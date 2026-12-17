@@ -384,8 +384,15 @@ describe('workspace send while the previous Main terminal projection is queued',
     expect(request).not.toHaveBeenCalled()
   })
 
-  it.each(['stop', 'resume', 'new prompt', 'failed save', 'late save failure'] as const)(
-    'reconciles a late injection after %s with the original execution',
+  it.each([
+    'stop',
+    'resume',
+    'new prompt',
+    'failed save',
+    'late save failure',
+    'deferred fork'
+  ] as const)(
+    'reconciles an injection after %s with the original execution',
     async (transition) => {
       const test = await harness()
       const { scope, transcript } = test
@@ -417,6 +424,43 @@ describe('workspace send while the previous Main terminal projection is queued',
       })
       const followUp = workflow.steerFollowUp({ sessionId: scope.sessionId, text: 'Late B' })
       await sent.promise
+      if (transition === 'deferred fork') {
+        const saved = await test.ordered.saveSession(
+          toPersistedSession(useSessionStore.getState().sessions[0]),
+          {
+            conversationCommands: [
+              {
+                kind: 'fork-message',
+                id: 'fork-during-steering',
+                timestamp: Date.now(),
+                messageId: scope.promptMessageId,
+                parentBranchId: scope.messageBranchId,
+                branchId: 'new-branch'
+              }
+            ]
+          }
+        )
+        expect(saved.activeRun?.promptMessageId).toBe(scope.promptMessageId)
+        expect(saved.conversationGraph?.branches.some(({ id }) => id === 'new-branch')).toBe(false)
+        receipt.resolve({ outcome: 'injected' })
+        const result = await followUp
+        if (!result.injected) throw new Error(result.reason)
+        await Promise.all(projections)
+        await transcript.flush(scope.sessionId, scope.promptMessageId)
+        const graph = test.durable().conversationGraph!
+        expect(graph.activeFrameId).toBe(scope.agentFrameId)
+        expect(graph.frames.find((frame) => frame.id === scope.agentFrameId)?.activeBranchId).toBe(
+          scope.messageBranchId
+        )
+        expect(graph.messages.filter((message) => message.content === 'Late B')).toMatchObject([
+          {
+            id: result.messageId,
+            responseToMessageId: scope.promptMessageId,
+            introducedOnBranchId: scope.messageBranchId
+          }
+        ])
+        return
+      }
       if (transition === 'failed save') {
         receipt.resolve({ outcome: 'injected' })
         expect((await followUp).injected).toBe(true)
