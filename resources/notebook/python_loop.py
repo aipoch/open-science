@@ -736,8 +736,7 @@ def _inspect_namespace(include_private=False):
 
 
 class _PngCanvasLimitError(ValueError):
-    def __init__(self, figure, width, height, size):
-        self.figure = figure
+    def __init__(self, width, height, size):
         amount = f"{size / 1024**3:.2f} GiB" if size >= 1024**3 else f"{size / 1024**2:.2f} MiB"
         super().__init__(
             f"PNG canvas {width:,} × {height:,} px requires {amount} of RGBA memory "
@@ -760,7 +759,7 @@ def _guard_agg_png(module):
             width, height = map(int, canvas.figure.bbox.size)
         size = width * height * 4
         if size > _png_canvas_limit:
-            raise _PngCanvasLimitError(canvas.figure, width, height, size)
+            raise _PngCanvasLimitError(width, height, size)
         return original(canvas, *args, **kwargs)
 
     module.FigureCanvasAgg.print_png = print_png
@@ -791,9 +790,9 @@ class _AggFinder:
         return spec
 
 
-# Renders every open matplotlib figure to a content-addressed PNG (inline-backend semantics), then
-# closes them. No-op when matplotlib was never imported, so a pure-compute cell pays nothing.
-def _capture_figures(failed_png_figure=None):
+# Renders every open matplotlib figure to a content-addressed PNG (inline-backend semantics).
+# No-op when matplotlib was never imported, so a pure-compute cell pays nothing.
+def _capture_figures():
     figures = []
     total_bytes = 0
     truncated = False
@@ -822,18 +821,26 @@ def _capture_figures(failed_png_figure=None):
             total_bytes += len(data)
         except _PngCanvasLimitError as exc:
             truncated = True
-            if not warning and exc.figure is not failed_png_figure:
+            if not warning:
                 warning = f"PNG preview skipped (figure {manager.num}): {exc}\n"
         except Exception:
             continue
-    try:
-        import matplotlib.pyplot as plt
-        plt.close("all")
-    except Exception:
-        # Best-effort cleanup only: figures were already captured above, so if matplotlib is
-        # unimportable or close() fails there is nothing more to do.
-        pass
     return figures, truncated, warning
+
+
+def _close_open_figures():
+    # Only touch pyplot when figure capture is configured and pyplot was already imported. This
+    # keeps pure-compute cells and environments without automatic previews free of side effects.
+    if not _figures_dir:
+        return
+    pyplot = sys.modules.get("matplotlib.pyplot")
+    if pyplot is None:
+        return
+    try:
+        pyplot.close("all")
+    except Exception:
+        # Cleanup must not replace the cell's original error or trigger another render.
+        pass
 
 
 def _capture_execution_context():
@@ -1010,7 +1017,6 @@ def _run(code, replay_random_state=None):
     error = None
     result = None
     execution_started = False
-    failed_png_figure = None
     try:
         parsed = ast.parse(code, mode="exec")
         body = parsed.body
@@ -1033,13 +1039,18 @@ def _run(code, replay_random_state=None):
         # A cell calling sys.exit()/exit() raises SystemExit (a BaseException, not Exception). Report
         # it as a normal cell error so the kernel survives instead of the process exiting.
         error = diagnostic_budget.take_tail(_safe_format_exception())
-    except Exception as exc:
-        if isinstance(exc, _PngCanvasLimitError):
-            failed_png_figure = exc.figure
+    except Exception:
         error = diagnostic_budget.take_tail(_safe_format_exception())
     finally:
         sys.stdout, sys.stderr = old_out, old_err
-    figures, figures_truncated, preview_warning = _capture_figures(failed_png_figure)
+    figures = []
+    figures_truncated = False
+    preview_warning = ""
+    try:
+        if error is None:
+            figures, figures_truncated, preview_warning = _capture_figures()
+    finally:
+        _close_open_figures()
     stderr = err.getvalue()
     if preview_warning:
         separator = "\n" if stderr and not stderr.endswith("\n") else ""
