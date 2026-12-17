@@ -862,12 +862,17 @@ The upper-right pin toggles the current Session through the shared Session contr
 - Toolbar action buttons are `h-8 w-8`; send uses `bg-primary text-primary-foreground hover:bg-primary/80`, cancel uses `bg-bg-200 text-text-000 hover:bg-bg-300`.
 - Read-only state: apply `opacity-50` to the input content and action area as a whole, but do not shrink the layout.
 - Drag-and-drop state: use `ring-ring/50`, `border-ring/50`, or a semantic success token. Do not hardcode a new green.
-- Native files can be dropped anywhere in the central conversation (header, transcript, empty
-  space, or composer), excluding the left navigation, right preview, and portal dialogs. Use one
-  bounded overlay with neutral attachment/package wording because native hover events may hide
-  filenames. Ordinary files use the existing composer intake and remain draft attachments until
-  submission; one `.science` package opens the existing Project import flow. Reject mixed package
-  batches without partially attaching or importing. Respect blocked composer and Project availability.
+- One external `.science` package can be dropped anywhere in the visible work panes, including
+  either tab strip, an empty pane and the divider between the panes. Keep the left navigation,
+  its resize handle, dialogs and independent file targets outside this intake. Internal tab,
+  annotation and file-reference transfers retain their own behavior.
+- Show one pointer-transparent overlay across the work panes with a dashed ring, translucent
+  background and the destination Project. Keep it stable while moving between panes. Native drags
+  can conceal filenames until release, so describe accepted formats and reserve package-specific
+  confirmation for a known single package. Respect reduced motion and clear feedback on cancellation.
+- Ordinary files only attach to the hit conversation (header, transcript, empty space or composer)
+  and remain drafts until submission. Never forward preview drops to a hidden conversation. Preserve
+  local tool handlers, reject mixed batches as a whole and respect composer and Project availability.
 - Reject native drops containing folders before attachment staging or package import, including
   folders named with a `.science` suffix. Add nothing from that batch, preserve existing attachments,
   and show a dismissible notice directing the user to select files inside the folder instead.

@@ -7238,6 +7238,8 @@
     "File access failed. System permissions or Notebook protection may be responsible.": "파일에 액세스하지 못했습니다. 시스템 권한 또는 Notebook 보호가 원인일 수 있습니다.",
     "Folder access was updated. Run the command again when you are ready.": "폴더 액세스 권한이 업데이트되었습니다. 준비가 되면 명령을 다시 실행하세요.",
     "This folder permission applies across Sessions until you revoke it in Files. Commands will not run automatically.": "이 폴더 권한은 파일에서 취소할 때까지 모든 세션에 적용됩니다. 명령은 자동으로 실행되지 않습니다.",
+    "You can import a .science package here": "여기에서 .science 패키지를 가져올 수 있습니다",
+    "Drop to import the Session package": "놓아서 세션 패키지 가져오기",
     "Drop files to attach or import a .science package": "파일을 놓아 첨부하거나 .science 패키지 가져오기",
     "Folders cannot be attached. Select files inside the folder instead. No files were added.": "폴더는 첨부할 수 없습니다. 폴더 안의 파일을 선택해 주세요. 추가된 파일이 없습니다.",
     "Files cannot be attached right now.": "지금은 파일을 첨부할 수 없습니다.",

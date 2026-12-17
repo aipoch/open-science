@@ -2,6 +2,7 @@
 import { cleanup, fireEvent, render, screen } from '@testing-library/react'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { ProjectPackageDropZone } from './ProjectPackageDropZone'
+import { WorkspacePackageDropZone } from './WorkspacePackageDropZone'
 import { usePackageOperationStore } from '@/stores/package-operation-store'
 import { WEB_EVENT_SURFACE_ATTRIBUTE } from '../../../shared/web-event-connection'
 import { WEB_CALLER_LOCATION_ATTRIBUTE } from '../../../shared/web-caller-location'
@@ -541,4 +542,118 @@ it('keeps an explicitly empty Project target unavailable', () => {
   drop(screen.getByTestId('invalid'), ['study.science'])
   expect(importPackage).not.toHaveBeenCalled()
   expect(screen.getByRole('status').textContent).toContain('unavailable')
+})
+
+function renderMixed(projectId = 'forest'): {
+  attach: ReturnType<typeof vi.fn>
+  local: ReturnType<typeof vi.fn>
+  view: ReturnType<typeof render>
+} {
+  const attach = vi.fn()
+  const local = vi.fn()
+  const view = render(
+    <WorkspacePackageDropZone projectId={projectId} projectName="Forest" canImport>
+      <div id="left-panel" data-testid="navigation" />
+      <div id="main-content">
+        <ProjectPackageDropZone projectId={projectId} canImport canAttach onFiles={attach}>
+          <div data-testid="draft" />
+        </ProjectPackageDropZone>
+      </div>
+      <div id="right-panel-resizable">
+        <div data-testid="preview" />
+        <div data-file-drop-owner="" data-testid="local" onDrop={local} />
+        <div role="dialog" data-testid="dialog" onDrop={local} />
+        {createPortal(<div data-testid="portal" onDrop={local} />, document.body)}
+      </div>
+    </WorkspacePackageDropZone>
+  )
+  return { attach, local, view }
+}
+
+it('keeps one workspace hint across panes and only attaches to the hit draft', () => {
+  const { attach } = renderMixed()
+  const draft = screen.getByTestId('draft')
+  const preview = screen.getByTestId('preview')
+  const hover = { dataTransfer: { types: ['Files'], files: [] } }
+  fireEvent.dragEnter(draft, hover)
+  const hint = screen.getByTestId('workspace-package-overlay')
+  expect(screen.getAllByText(/Drop files to attach/)).toHaveLength(1)
+  fireEvent.dragEnter(preview, hover)
+  fireEvent.dragLeave(draft, { ...hover, relatedTarget: preview })
+  expect(screen.getByTestId('workspace-package-overlay')).toBe(hint)
+  expect(hint.textContent).toContain('Forest')
+  expect(hint.textContent).not.toContain('attach')
+  drop(preview, ['notes.csv'])
+  expect(attach).not.toHaveBeenCalled()
+  expect(importPackage).not.toHaveBeenCalled()
+  drop(draft, ['notes.csv'])
+  expect(attach).toHaveBeenCalledTimes(1)
+  drop(draft, ['data.science'])
+  expect(attach).toHaveBeenCalledTimes(1)
+  expect(importPackage).toHaveBeenCalledExactlyOnceWith({ projectId: 'forest' }, expect.any(File))
+})
+it('leaves navigation, independent file targets, portals and internal transfers alone', () => {
+  const { local, attach } = renderMixed()
+  for (const id of ['navigation', 'local', 'dialog', 'portal']) {
+    const target = screen.getByTestId(id)
+    fireEvent.dragOver(target, { dataTransfer: { types: ['Files'] } })
+    expect(screen.queryByTestId('workspace-package-overlay')).toBeNull()
+    drop(target, ['study.science'])
+  }
+  expect(local).toHaveBeenCalledTimes(3)
+  for (const type of [
+    'application/x-open-science-workspace-tab',
+    'application/x-open-science-file-mention',
+    'application/x-science-package-attachment',
+    'application/x-open-science-annotation'
+  ]) {
+    const dataTransfer = { types: ['Files', type], files: [new File([], 'study.science')] }
+    fireEvent.dragEnter(screen.getByTestId('draft'), { dataTransfer })
+    fireEvent.drop(screen.getByTestId('draft'), { dataTransfer })
+  }
+  expect(attach).not.toHaveBeenCalled()
+  expect(importPackage).not.toHaveBeenCalled()
+})
+it('uses readable names only for feedback and rejects whole invalid batches before import', () => {
+  renderMixed()
+  const preview = screen.getByTestId('preview')
+  const file = new File([], 'study.SCIENCE')
+  fireEvent.dragOver(preview, { dataTransfer: { types: ['Files'], files: [file] } })
+  expect(screen.getByText('Drop to import the Session package')).toBeTruthy()
+  fireEvent.drop(preview, {
+    dataTransfer: {
+      types: ['Files'],
+      files: [file],
+      items: [{ webkitGetAsEntry: () => ({ isDirectory: true }) }]
+    }
+  })
+  expect(screen.getByRole('status').textContent).toContain('Folders cannot')
+  drop(preview, ['study.science', 'notes.csv'])
+  expect(screen.getByRole('status').textContent).toContain('Drop one .science')
+  expect(importPackage).not.toHaveBeenCalled()
+})
+
+it('rejects a drop if the destination changed during the drag and clears on blur', () => {
+  const { view } = renderMixed()
+  const hover = { dataTransfer: { types: ['Files'], files: [] } }
+  fireEvent.dragOver(screen.getByTestId('preview'), hover)
+  expect(screen.getByTestId('workspace-package-overlay')).toBeTruthy()
+  fireEvent.blur(window)
+  expect(screen.queryByTestId('workspace-package-overlay')).toBeNull()
+
+  fireEvent.dragEnter(screen.getByTestId('preview'), hover)
+  view.rerender(
+    <WorkspacePackageDropZone projectId="river" projectName="River" canImport>
+      <div id="main-content" data-testid="empty" />
+    </WorkspacePackageDropZone>
+  )
+  const empty = screen.getByTestId('empty')
+  fireEvent.dragOver(empty, hover)
+  expect(screen.queryByTestId('workspace-package-overlay')).toBeNull()
+  drop(empty, ['study.science'])
+  expect(importPackage).not.toHaveBeenCalled()
+  fireEvent.dragEnter(empty, hover)
+  expect(screen.getByTestId('workspace-package-overlay').textContent).toContain('River')
+  drop(empty, ['study.science'])
+  expect(importPackage).toHaveBeenCalledExactlyOnceWith({ projectId: 'river' }, expect.any(File))
 })

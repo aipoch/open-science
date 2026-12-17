@@ -1982,7 +1982,15 @@ test('package guide: opens the imported HTML chart, reuses moved tabs and reopen
   await expect(frame.locator('svg polyline')).toHaveCount(2)
   await expect(frame.locator('svg polyline').first()).toBeVisible()
   await expect(frame.locator('#reading')).toContainText('1.8 cm')
-  await frame.getByRole('button', { name: 'Millimeters', exact: true }).click()
+  const millimeters = frame.getByRole('button', { name: 'Millimeters', exact: true })
+  // Frame layout can precede Chromium's hit-test data for the nested document.
+  await expect
+    .poll(async () => {
+      await millimeters.hover()
+      return millimeters.evaluate((button) => button.matches(':hover'))
+    })
+    .toBe(true)
+  await millimeters.click()
   await expect(frame.locator('#reading')).toContainText('18 mm')
   const figure = frame.locator('img[alt="Seedling height trend"][role="link"]')
   await expect(figure).toHaveJSProperty('naturalWidth', 80)
@@ -2017,6 +2025,43 @@ test('package guide: opens the imported HTML chart, reuses moved tabs and reopen
   await expect(note).toHaveAttribute('aria-selected', 'true')
   await expect(frame.getByRole('heading', { name: 'Seedling growth over six days' })).toBeVisible()
   await expect(frame.getByRole('button', { name: 'Millimeters' })).toBeVisible()
+  // The authored page cannot initiate an import with script-created files.
+  await frame.locator('body').evaluate((body) => {
+    const dataTransfer = new DataTransfer()
+    dataTransfer.items.add(new File(['untrusted'], 'synthetic.science'))
+    for (const type of ['dragenter', 'dragover', 'drop']) {
+      body.dispatchEvent(new DragEvent(type, { bubbles: true, dataTransfer }))
+    }
+  })
+  await expect(page.getByTestId('workspace-package-overlay')).toBeHidden()
+  await expect(importing).toBeHidden()
+  // Start directly inside each document, without crossing the tab strip.
+  const cdp = await page.context().newCDPSession(page)
+  const data = {
+    items: [],
+    files: [resolve('src/main/session-package/fixtures/session-package-v0.31.1-minimal.science')],
+    dragOperationsMask: 1
+  }
+  for (const [name, target] of [
+    ['introduction', panel.locator('iframe[title="Preview of introduction.html"]')],
+    ['guide', guide]
+  ] as const) {
+    const box = (await target.boundingBox())!
+    const point = { x: box.x + box.width / 2, y: box.y + box.height / 2 }
+    await cdp.send('Input.dispatchDragEvent', { type: 'dragEnter', ...point, data })
+    await cdp.send('Input.dispatchDragEvent', { type: 'dragOver', ...point, data })
+    await expect(page.getByTestId('workspace-package-overlay')).toBeVisible({ timeout: 4000 })
+    await page.screenshot({
+      path: testInfo.outputPath(`${name}-package.png`),
+      animations: 'disabled'
+    })
+    await cdp.send('Input.dispatchDragEvent', { type: 'drop', ...point, data })
+    await expect(importing.getByRole('button', { name: 'Import', exact: true })).toBeVisible()
+    await importing.getByRole('button', { name: 'Cancel', exact: true }).click()
+    await importing.getByRole('button', { name: 'Close', exact: true }).click()
+    await expect(importing).toBeHidden()
+  }
+  await cdp.detach()
   await expect(guide).not.toContainText(/Center pane|Right pane/)
   const csv = { name: 'example_data.csv', exact: true }
   await guide.getByRole('button', csv).click()

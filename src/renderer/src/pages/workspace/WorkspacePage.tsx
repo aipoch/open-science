@@ -2434,6 +2434,8 @@ const WorkspaceConversationOwner = ({
           ) : (
             <WorkspacePanelLayout
               projectId={scopedProjectId}
+              projectName={activeProject?.name ?? t('Project')}
+              canImport={canImportSessionPackage && !packageBusy && isPreviewPresentationActive}
               tabs={layoutTabs}
               hasDraftContent={
                 !!paneTab?.startsWith('draft:') &&

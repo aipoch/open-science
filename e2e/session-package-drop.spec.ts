@@ -1,9 +1,9 @@
 import { readFile, writeFile, unlink } from 'node:fs/promises'
 import { join, dirname } from 'node:path'
-import { expect } from '@playwright/test'
+import { expect, type Locator } from '@playwright/test'
 import { test } from './fixtures/electron-app'
 import { createProjectViaUi } from './fixtures/project'
-import { submitPromptViaUi } from './fixtures/conversation'
+import { dragIntoTemporaryTabStrip, submitPromptViaUi } from './fixtures/conversation'
 
 test('drops native packages into Workspace and Home and restores a child discussion after restart', async ({
   app
@@ -281,7 +281,126 @@ test('drops native packages into Workspace and Home and restores a child discuss
   expect(followUp?.prompt).not.toContain('Current discussion focus for this turn')
 })
 
-test('attaches native files across the conversation and excludes both sidebars', async ({
+test('imports a native package across mixed tabs with no visible conversation', async ({
+  app
+}, testInfo) => {
+  await app.completeOnboarding()
+  const page = await app.configureFakeAgent()
+  await app.setMainWindowSize(1400, 900)
+  await createProjectViaUi(page, 'Forest Observatory')
+  const middle = page.locator('#main-content')
+  const right = page.locator('#right-panel')
+  const markdown = 'field-notes.md'
+  const csv = 'measurements.csv'
+  await page.locator('input[type="file"][multiple]').setInputFiles([
+    {
+      name: markdown,
+      mimeType: 'text/markdown',
+      buffer: Buffer.from('# Field notes\n\nSeasonal carbon uptake across monitoring sites.')
+    },
+    { name: csv, mimeType: 'text/csv', buffer: Buffer.from('Year,Count\n2025,38\n2026,42\n') }
+  ])
+  await expect(page.getByRole('button', { name: 'Remove attachment ' + csv })).toBeVisible()
+  await submitPromptViaUi(page, 'Compare monitoring sites')
+  await expect(middle.getByText('Deterministic reply:', { exact: false })).toBeVisible()
+  for (const name of [markdown, csv])
+    await middle.getByRole('button', { name: 'Preview uploaded attachment ' + name }).click()
+  await dragIntoTemporaryTabStrip(
+    page,
+    right.getByRole('tab', { name: markdown }),
+    middle.getByTestId('conversation-tab-strip')
+  )
+  await expect(middle.getByRole('tab', { name: markdown, selected: true })).toBeVisible()
+  await right.getByRole('tab', { name: csv }).click()
+  await expect(right.getByRole('cell', { name: '42', exact: true })).toBeVisible()
+  await expect(page.getByTestId('workspace-file-drop-zone')).toBeHidden()
+  const cdp = await page.context().newCDPSession(page)
+  const data = {
+    items: [],
+    files: [
+      join(
+        __dirname,
+        '../src/main/session-package/fixtures/session-package-v0.31.1-minimal.science'
+      )
+    ],
+    dragOperationsMask: 1
+  }
+  const drag = async (
+    target: Locator,
+    type: 'dragEnter' | 'dragOver' | 'drop' | 'dragCancel'
+  ): Promise<void> => {
+    const box = (await target.boundingBox())!
+    await cdp.send('Input.dispatchDragEvent', {
+      type,
+      x: box.x + box.width / 2,
+      y: box.y + box.height / 2,
+      data
+    })
+  }
+  const hint = page.getByTestId('workspace-package-overlay')
+  await drag(middle, 'dragEnter')
+  await drag(middle, 'dragOver')
+  await expect(hint).toContainText('Forest Observatory', { timeout: 4000 })
+  const initial = await hint.elementHandle()
+  for (const target of [
+    middle.getByTestId('conversation-tab-strip'),
+    page.getByRole('separator', { name: 'Resize right panel' }),
+    right.getByTestId('preview-tab-strip'),
+    right
+  ]) {
+    await drag(target, 'dragOver')
+    await expect(hint).toBeVisible()
+    expect(await initial!.evaluate((node) => node.isConnected)).toBe(true)
+  }
+  const bounds = (await hint.boundingBox())!
+  const sidebar = page.locator('#left-panel')
+  const nav = (await sidebar.boundingBox())!
+  const preview = (await right.boundingBox())!
+  expect(bounds.x).toBeGreaterThanOrEqual(nav.x + nav.width - 1)
+  expect(bounds.x + bounds.width).toBeGreaterThanOrEqual(preview.x + preview.width - 2)
+  await page.screenshot({ path: testInfo.outputPath('mixed-package.png'), animations: 'disabled' })
+  await drag(sidebar, 'dragOver')
+  await expect(hint).toBeHidden()
+  await drag(right, 'dragOver')
+  await expect(hint).toBeVisible()
+  await drag(right, 'dragCancel')
+  await expect(hint).toBeHidden()
+  await page.getByRole('button', { name: 'Collapse conversation panel' }).click()
+  await expect(middle).toHaveJSProperty('clientWidth', 0)
+  await drag(right, 'dragEnter')
+  await drag(right, 'dragOver')
+  await expect(hint).toBeVisible()
+  await page.screenshot({ path: testInfo.outputPath('single-preview.png'), animations: 'disabled' })
+  await page.keyboard.press('Escape')
+  await drag(right, 'dragCancel')
+  await expect(hint).toBeHidden()
+  await right.getByRole('button', { name: 'Expand conversation panel' }).click()
+  await expect(middle.getByRole('tab', { name: markdown })).toBeInViewport()
+  await page.emulateMedia({ colorScheme: 'dark' })
+  await expect(page.locator('html')).toHaveClass(/\bdark\b/)
+  await drag(right, 'dragEnter')
+  await drag(right, 'dragOver')
+  await expect(hint).toBeVisible()
+  await page.screenshot({
+    path: testInfo.outputPath('mixed-package-dark.png'),
+    animations: 'disabled'
+  })
+  await drag(right, 'drop')
+  await expect(hint).toBeHidden()
+  const dialog = page.getByRole('dialog', { name: 'Import Session package', exact: true })
+  await expect(dialog.locator('dd').filter({ hasText: /^Forest Observatory$/ })).toBeVisible()
+  await page.screenshot({ path: testInfo.outputPath('mixed-confirm.png') })
+  await drag(dialog, 'dragEnter')
+  await drag(dialog, 'dragOver')
+  await expect(hint).toBeHidden()
+  await drag(dialog, 'drop')
+  await expect(dialog).toHaveCount(1)
+  await dialog.getByRole('button', { name: 'Import', exact: true }).click()
+  await expect(dialog.getByRole('button', { name: 'Open imported Session' })).toBeVisible()
+  await cdp.detach()
+})
+
+test('attaches native files across the conversation and excludes the navigation sidebar', async ({
   app
 }, testInfo) => {
   await app.completeOnboarding()
@@ -338,7 +457,7 @@ test('attaches native files across the conversation and excludes both sidebars',
       await expect(page.getByRole('button', { name: 'Stop generating' })).toHaveCount(0)
     }
   }
-  // Both sidebars are outside the attachment and package-import target.
+  // Only the navigation sidebar excludes both attachments and packages.
   const packageFile = testInfo.outputPath('excluded.science')
   await writeFile(packageFile, 'Excluded target must not begin package validation')
   for (const target of [
@@ -349,11 +468,12 @@ test('attaches native files across the conversation and excludes both sidebars',
     expect(box).not.toBeNull()
     expect(box!.width).toBeGreaterThan(40)
     const point = { x: box!.x + box!.width / 2, y: box!.y + box!.height / 2 }
-    for (const path of [file, packageFile]) {
+    const preview = (await target.getAttribute('id')) === 'right-panel'
+    for (const path of preview ? [file] : [file, packageFile]) {
       const excludedData = { ...data, files: [path] }
       await cdp.send('Input.dispatchDragEvent', { type: 'dragEnter', ...point, data: excludedData })
       await cdp.send('Input.dispatchDragEvent', { type: 'dragOver', ...point, data: excludedData })
-      await expect(hint).toBeHidden()
+      await expect(page.getByTestId('workspace-package-overlay')).toBeVisible({ visible: preview })
       await cdp.send('Input.dispatchDragEvent', { type: 'drop', ...point, data: excludedData })
       await expect(attachment).toHaveCount(0)
       await expect(

@@ -7405,6 +7405,8 @@
     "File access failed. System permissions or Notebook protection may be responsible.": "Der Dateizugriff ist fehlgeschlagen. Die Ursache können Systemberechtigungen oder der Notebook-Schutz sein.",
     "Folder access was updated. Run the command again when you are ready.": "Der Ordnerzugriff wurde aktualisiert. Führen Sie den Befehl erneut aus, wenn Sie bereit sind.",
     "This folder permission applies across Sessions until you revoke it in Files. Commands will not run automatically.": "Diese Ordnerberechtigung gilt sitzungsübergreifend, bis Sie sie unter Dateien widerrufen. Befehle werden nicht automatisch ausgeführt.",
+    "You can import a .science package here": "Hier können Sie ein .science-Paket importieren",
+    "Drop to import the Session package": "Zum Importieren des Sitzungspakets ablegen",
     "Drop files to attach or import a .science package": "Dateien zum Anhängen oder ein .science-Paket zum Importieren ablegen",
     "Folders cannot be attached. Select files inside the folder instead. No files were added.": "Ordner können nicht angehängt werden. Wählen Sie stattdessen Dateien im Ordner aus. Es wurden keine Dateien hinzugefügt.",
     "Files cannot be attached right now.": "Dateien können derzeit nicht angehängt werden.",

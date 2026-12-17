@@ -7240,6 +7240,8 @@
     "File access failed. System permissions or Notebook protection may be responsible.": "ファイルへのアクセスに失敗しました。システムの権限または Notebook の保護が原因の可能性があります。",
     "Folder access was updated. Run the command again when you are ready.": "フォルダーへのアクセス権を更新しました。準備ができたら、コマンドを再実行してください。",
     "This folder permission applies across Sessions until you revoke it in Files. Commands will not run automatically.": "このフォルダーの権限は、「ファイル」で取り消すまで、すべてのセッションに適用されます。コマンドは自動実行されません。",
+    "You can import a .science package here": "ここに .science パッケージをドロップしてインポートできます",
+    "Drop to import the Session package": "ドロップしてセッションパッケージをインポート",
     "Drop files to attach or import a .science package": "ファイルをドロップして添付するか、.science パッケージをインポート",
     "Folders cannot be attached. Select files inside the folder instead. No files were added.": "フォルダーは添付できません。代わりにフォルダー内のファイルを選択してください。ファイルは追加されませんでした。",
     "Files cannot be attached right now.": "現在ファイルを添付できません。",

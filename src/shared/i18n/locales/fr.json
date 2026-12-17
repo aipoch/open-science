@@ -7578,6 +7578,8 @@
     "File access failed. System permissions or Notebook protection may be responsible.": "L’accès au fichier a échoué. Cela peut être dû aux autorisations du système ou à la protection de Notebook.",
     "Folder access was updated. Run the command again when you are ready.": "L’accès au dossier a été mis à jour. Relancez la commande lorsque vous le souhaitez.",
     "This folder permission applies across Sessions until you revoke it in Files. Commands will not run automatically.": "Cette autorisation de dossier s’applique à toutes les sessions jusqu’à sa révocation dans Fichiers. Les commandes ne seront pas exécutées automatiquement.",
+    "You can import a .science package here": "Vous pouvez importer un paquet .science ici",
+    "Drop to import the Session package": "Déposez le fichier pour importer le paquet de session",
     "Drop files to attach or import a .science package": "Déposez des fichiers à joindre ou un paquet .science à importer",
     "Folders cannot be attached. Select files inside the folder instead. No files were added.": "Les dossiers ne peuvent pas être joints. Sélectionnez plutôt les fichiers du dossier. Aucun fichier n’a été ajouté.",
     "Files cannot be attached right now.": "Impossible de joindre des fichiers pour le moment.",
