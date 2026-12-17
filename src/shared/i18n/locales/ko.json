@@ -4521,6 +4521,7 @@
     "Complete authorization in your browser. This dialog will update when sign-in finishes.": "브라우저에서 인증을 완료하세요. 로그인이 끝나면 이 대화 상자가 업데이트됩니다.",
     "Finish later": "나중에 완료",
     "{{name}} needs sign-in": "{{name}}에 로그인이 필요합니다",
+    "Open Compute": "컴퓨팅 열기",
     "Open Connectors": "커넥터 열기",
     "Old data location needs cleanup": "이전 데이터 위치를 정리해야 합니다",
     "Your data is using the new location, but some files remain in the old one. Open-Science will try again the next time it starts.": "데이터는 새 위치를 사용하고 있지만 이전 위치에 일부 파일이 남아 있습니다. Open-Science가 다음 시작 시 다시 삭제를 시도합니다.",

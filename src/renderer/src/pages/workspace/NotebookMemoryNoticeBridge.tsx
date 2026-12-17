@@ -186,6 +186,17 @@ export const NotebookMemoryNoticeBridge = ({
       : undefined
   useEffect(() => window.api.notebook?.onMemoryRejected?.(presentNotebookMemoryRejection), [])
 
+  // The global toast outlives the workspace that owns Compute and its preview leave guards.
+  useEffect(() => {
+    if (!onManage) return
+    const openCompute = (onOpened: () => void): void => onManage(undefined, onOpened)
+    useNotebookMemoryNoticeStore.setState({ openCompute })
+    return () => {
+      if (useNotebookMemoryNoticeStore.getState().openCompute === openCompute)
+        useNotebookMemoryNoticeStore.setState({ openCompute: undefined })
+    }
+  }, [onManage])
+
   const memory = latestCheck ?? rejection?.memory
   const polling = useRef(false)
   const retrying = useRef(false)
@@ -404,13 +415,22 @@ export const NotebookMemoryPressureNotice = (): React.JSX.Element | null => {
   useEffect(() => window.api.notebook?.onMemoryPolicyChanged?.(observeNotebookMemoryPolicy), [])
   const pressure = useNotebookMemoryNoticeStore((state) => state.pressure)
   const rejection = useNotebookMemoryNoticeStore((state) => state.rejection)
+  const openCompute = useNotebookMemoryNoticeStore((state) => state.openCompute)
   if (!pressure || rejection) return null
+  const handleOpenCompute = (): void => {
+    openCompute?.(() => {
+      if (useNotebookMemoryNoticeStore.getState().pressure === pressure)
+        dismissNotebookMemoryPressure()
+    })
+  }
   return (
     <div data-bottom-notice className="pointer-events-auto">
       <ActionToast
         key={pressure.memory.executionScope}
         title={t('System memory is under pressure')}
         level="warning"
+        actionLabel={t('Open Compute')}
+        onAction={openCompute ? handleOpenCompute : undefined}
         dismissLabel={t('Close')}
         onDismiss={dismissNotebookMemoryPressure}
         autoDismissMs={6000}

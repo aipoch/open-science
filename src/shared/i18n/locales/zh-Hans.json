@@ -4524,6 +4524,7 @@
     "Complete authorization in your browser. This dialog will update when sign-in finishes.": "请在浏览器中完成授权。登录完成后，此对话框将更新。",
     "Finish later": "稍后完成",
     "{{name}} needs sign-in": "{{name}} 需要登录",
+    "Open Compute": "打开算力",
     "Open Connectors": "打开连接器",
     "Old data location needs cleanup": "旧数据位置需要清理",
     "Your data is using the new location, but some files remain in the old one. Open-Science will try again the next time it starts.": "您的数据已使用新位置，但旧位置仍有部分文件。Open-Science 将在下次启动时再次尝试清理。",

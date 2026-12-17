@@ -4932,6 +4932,7 @@
     "Complete authorization in your browser. This dialog will update when sign-in finishes.": "Завершите авторизацию в браузере. После входа это диалоговое окно обновится.",
     "Finish later": "Завершить позже",
     "{{name}} needs sign-in": "Для {{name}} требуется вход",
+    "Open Compute": "Открыть вычисления",
     "Open Connectors": "Открыть Коннекторы",
     "Old data location needs cleanup": "Требуется очистка прежнего расположения данных",
     "Your data is using the new location, but some files remain in the old one. Open-Science will try again the next time it starts.": "Данные уже используются из нового расположения, но некоторые файлы остались в прежнем. Open-Science повторит попытку удалить их при следующем запуске.",

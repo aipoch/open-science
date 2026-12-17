@@ -4811,6 +4811,7 @@
     "Complete authorization in your browser. This dialog will update when sign-in finishes.": "Terminez l’autorisation dans votre navigateur. Cette boîte de dialogue sera mise à jour une fois la connexion terminée.",
     "Finish later": "Terminer plus tard",
     "{{name}} needs sign-in": "{{name}} nécessite une connexion",
+    "Open Compute": "Ouvrir Calculer",
     "Open Connectors": "Ouvrir les Connecteurs",
     "Old data location needs cleanup": "L’ancien emplacement des données doit être nettoyé",
     "Your data is using the new location, but some files remain in the old one. Open-Science will try again the next time it starts.": "Vos données utilisent le nouvel emplacement, mais certains fichiers restent dans l’ancien. Open-Science essaiera de les supprimer au prochain démarrage.",

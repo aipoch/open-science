@@ -20,6 +20,7 @@ export const useNotebookMemoryNoticeStore = create<{
   terminal?: CurrentNotebookTerminal
   rejectedTerminalId?: string
   pressure?: NotebookMemoryPolicyChangedEvent
+  openCompute?: (onOpened: () => void) => void
   dismissedPressureScopes: string[]
   dismissedRefusalIds: string[]
 }>(() => ({ dismissedPressureScopes: [], dismissedRefusalIds: [] }))
