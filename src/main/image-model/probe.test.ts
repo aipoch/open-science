@@ -19,8 +19,16 @@ const image = await sharp({ create: { width: 2, height: 2, channels: 3, backgrou
 it.each(Object.keys(IMAGE_MODEL_PRESET_ADAPTERS) as ImageModelPresetId[])(
   'tests the %s generation contract with one decoded image and returns no content',
   async (presetId) => {
+    const hunyuan = presetId === 'hunyuan-image/3.5'
     const fetch = vi.fn<typeof globalThis.fetch>(async () =>
-      Response.json({ data: [{ b64_json: image.toString('base64') }] })
+      Response.json(
+        hunyuan
+          ? {
+              status: 'succeeded',
+              choices: [{ delta: { type: 'image', image: { url: 'https://cdn.example/image' } } }]
+            }
+          : { data: [{ b64_json: image.toString('base64') }] }
+      )
     )
     expect(
       await testImageModel(
@@ -29,13 +37,23 @@ it.each(Object.keys(IMAGE_MODEL_PRESET_ADAPTERS) as ImageModelPresetId[])(
           adapter: IMAGE_MODEL_PRESET_ADAPTERS[presetId],
           model: { ...target.model, presetId }
         },
-        { fetch }
+        { fetch, download: async () => image }
       )
     ).toEqual({ ok: true })
     expect(fetch).toHaveBeenCalledOnce()
     const [url, init] = fetch.mock.calls[0]
-    expect(String(url)).toBe('https://images.example/v1/images/generations')
     const body = JSON.parse(String(init?.body))
+    if (hunyuan) {
+      expect(String(url)).toBe('https://images.example/v1/wand/hunyuan-image/generation')
+      expect(body).toEqual({
+        model: 'image',
+        task_type: 'text2image',
+        messages: [{ role: 'user', content: expect.any(String) }],
+        size: '1024x1024'
+      })
+      return
+    }
+    expect(String(url)).toBe('https://images.example/v1/images/generations')
     expect(body.model).toBe('image')
     if (presetId !== 'seedream/5.5') expect(body.n).toBe(1)
     if (presetId === 'openai-images/generic') expect(body).not.toHaveProperty('size')

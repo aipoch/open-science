@@ -34,10 +34,10 @@ const model = z
   .strict()
 const targetFields = {
   id: z.string().uuid(),
-  adapter: z.enum(['minimax', 'openai-images', 'qwen-images', 'seedream']),
+  adapter: z.enum(['minimax', 'openai-images', 'qwen-images', 'seedream', 'hunyuan-image']),
   baseUrl: z.string().trim().min(1).max(2048).optional(),
   providerId: imageOptionId.optional(),
-  vendorId: z.enum(['minimax', 'openai', 'bailian', 'volcengine']).optional()
+  vendorId: z.enum(['minimax', 'openai', 'bailian', 'volcengine', 'tencent']).optional()
 }
 const apiKey = z.string().trim().max(16384).optional()
 type ImageServiceTarget = z.infer<z.ZodObject<typeof targetFields>>
