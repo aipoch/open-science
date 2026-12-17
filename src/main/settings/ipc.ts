@@ -617,7 +617,7 @@ const registerSettingsIpcHandlers = ({
     service.speechModels.mutate(request)
   )
   ipcMainHandle('settings:test-speech-model', (event, request) =>
-    service.speechModels.test(String(event.sender.id), request)
+    service.speechModels.test(String(event.sender.id), request, callerLeaseForEvent(event).signal)
   )
   ipcMainHandle('settings:cancel-speech-test', (event, request) =>
     service.speechModels.cancel(String(event.sender.id), request)
