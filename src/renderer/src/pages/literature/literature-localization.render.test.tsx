@@ -165,7 +165,7 @@ it('retranslates shared rating labels without replacing focused row controls or 
           persistInlineItem,
           setReadingStatus: vi.fn(),
           openSelectedItemDetail: vi.fn(),
-          previewFirstAttachment: vi.fn(),
+          previewAttachment: vi.fn(),
           setItemsLifecycle: vi.fn(),
           requestPermanentDeletion: vi.fn()
         }

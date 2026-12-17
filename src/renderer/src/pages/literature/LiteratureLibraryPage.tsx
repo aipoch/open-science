@@ -1587,13 +1587,11 @@ const LiteratureLibraryPage = (): React.JSX.Element => {
     }
   }
 
-  const previewFirstAttachment = (entry: LiteratureItemView): void => {
-    const attachment = entry.attachments.find((candidate) => candidate.versions[0])
-    const version = attachment?.versions[0]
+  const previewAttachment: LiteratureRowActions['previewAttachment'] = (entry, attachment) => {
+    const version = attachment.versions[0]
     if (
       section === 'trash' ||
       entry.deletedAt !== undefined ||
-      !attachment ||
       !version ||
       version.availability === 'unavailable' ||
       useAttachmentOperations
@@ -1796,7 +1794,7 @@ const LiteratureLibraryPage = (): React.JSX.Element => {
     openSelectedItemDetail,
     persistInlineItem,
     setReadingStatus,
-    previewFirstAttachment,
+    previewAttachment,
     setItemsLifecycle,
     requestPermanentDeletion,
     ...(team.isAuthenticated ? { shareToTeam: openShareToTeam } : {})
@@ -1806,7 +1804,7 @@ const LiteratureLibraryPage = (): React.JSX.Element => {
       openSelectedItemDetail,
       persistInlineItem,
       setReadingStatus,
-      previewFirstAttachment,
+      previewAttachment,
       setItemsLifecycle,
       requestPermanentDeletion,
       ...(team.isAuthenticated ? { shareToTeam: openShareToTeam } : {})
@@ -3279,7 +3277,7 @@ const LiteratureLibraryPage = (): React.JSX.Element => {
           onFocusFallback={focusPreviewFallback}
           item={previewItem}
           allowReadingContext={false}
-          onReadWithAgent={requestReadWithAgent}
+          onReadWithAgent={previewItem?.format === 'pdf' ? requestReadWithAgent : undefined}
           onClose={closeFilePreview}
         />
       </main>

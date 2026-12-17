@@ -1,5 +1,5 @@
 import { LiteratureReadingStatusLabel } from '../LiteratureReadingStatusLabel'
-import { useLiteratureHost } from '../renderer-host'
+import { useLiteratureHost, type LiteratureRendererHost } from '../renderer-host'
 import {
   BookOpenText,
   ChevronDown,
@@ -10,7 +10,7 @@ import {
   RotateCcw,
   Trash2
 } from 'lucide-react'
-import { memo, useContext } from 'react'
+import { memo, useContext, useRef } from 'react'
 import { useTranslation } from 'react-i18next'
 import {
   SmartCollectionCells,
@@ -21,6 +21,7 @@ import { LiteratureRowNumbers } from './literature-row-numbers'
 
 import { ExternalTextLink } from '@/components/ExternalTextLink'
 import { Button } from '@/components/ui/button'
+import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip'
 import {
   Select,
   SelectContent,
@@ -31,7 +32,9 @@ import {
 import {
   DropdownMenu,
   DropdownMenuContent,
+  DropdownMenuGroup,
   DropdownMenuItem,
+  DropdownMenuLabel,
   DropdownMenuSeparator,
   DropdownMenuTrigger
 } from '@/components/ui/dropdown-menu'
@@ -39,6 +42,7 @@ import {
 import type { LiteratureItemType } from '@aipoch/literature-citations/contracts'
 import type { LiteratureItemInput } from '@aipoch/literature-library/item'
 import type {
+  LiteratureAttachmentView,
   LiteratureItemView,
   LiteratureReadingStatus
 } from '@aipoch/literature-library/contracts'
@@ -69,13 +73,171 @@ export type LiteratureRowActions = {
     patch: Partial<Pick<LiteratureItemInput, 'itemType' | 'personalNote' | 'rating'>>,
     onPersisted?: (reload: () => Promise<LiteratureItemView>) => void
   ) => Promise<void>
-  previewFirstAttachment: (entry: LiteratureItemView) => void
+  previewAttachment: (entry: LiteratureItemView, attachment: LiteratureAttachmentView) => void
   setItemsLifecycle: (
     ids: readonly string[] | undefined,
     state: 'active' | 'deleted'
   ) => Promise<void>
   requestPermanentDeletion: (ids: string[]) => void
   shareToTeam?: (itemIds: string[]) => void
+}
+
+function rowAttachments(
+  attachments: LiteratureAttachmentView[],
+  getFormat: LiteratureRendererHost['getPreviewFormatForFile']
+): {
+  primary?: LiteratureAttachmentView
+  tables: LiteratureAttachmentView[]
+  images: LiteratureAttachmentView[]
+  others: LiteratureAttachmentView[]
+} {
+  const tables: LiteratureAttachmentView[] = []
+  const images: LiteratureAttachmentView[] = []
+  const others: LiteratureAttachmentView[] = []
+  let primary: LiteratureAttachmentView | undefined
+  let unavailablePaper: LiteratureAttachmentView | undefined
+  for (const attachment of attachments) {
+    const version = attachment.versions[0]
+    if (!version) continue
+    const format = getFormat({ name: version.filename, mimeType: version.contentType })
+    if (attachment.kind === 'supplementary' && (format === 'csv' || format === 'spreadsheet')) {
+      tables.push(attachment)
+      continue
+    }
+    if (format === 'image' || format === 'tiff') {
+      images.push(attachment)
+      continue
+    }
+    others.push(attachment)
+    if (attachment.kind === 'fullText' && format === 'pdf') {
+      if (version.availability === 'unavailable') unavailablePaper ??= attachment
+      else primary ??= attachment
+    }
+  }
+  primary ??= unavailablePaper
+  return { primary, tables, images, others: others.filter((file) => file !== primary) }
+}
+
+type AttachmentGroup = {
+  label: string
+  files: LiteratureAttachmentView[]
+}
+
+function AttachmentItems({
+  files,
+  onPreview,
+  disabled
+}: {
+  files: LiteratureAttachmentView[]
+  onPreview: (attachment: LiteratureAttachmentView) => void
+  disabled: boolean
+}): React.JSX.Element[] {
+  const { FileTypeIcon } = useLiteratureHost()
+  const labels = files.map((file) => file.versions[0].filename.normalize().replace(/\s+/g, ' '))
+  const lastNumber = new Map(labels.map((label) => [label, 0]))
+  return files.map((attachment, index) => {
+    const filename = labels[index]
+    let number = (lastNumber.get(filename) ?? 0) + 1
+    while (number > 1 && lastNumber.has(`${filename} (${number})`)) number++
+    lastNumber.set(filename, number)
+    return (
+      <DropdownMenuItem
+        key={attachment.id}
+        disabled={disabled || attachment.versions[0].availability === 'unavailable'}
+        onSelect={() => onPreview(attachment)}
+      >
+        <FileTypeIcon
+          name={attachment.versions[0].filename}
+          mimeType={attachment.versions[0].contentType}
+          className="size-4 border-0 bg-transparent p-0"
+        />
+        <span className="max-w-xs break-all">
+          {filename}
+          {number > 1 && ` (${number})`}
+        </span>
+      </DropdownMenuItem>
+    )
+  })
+}
+
+function AttachmentMenu({
+  groups,
+  total,
+  disabled,
+  onPreview
+}: {
+  groups: AttachmentGroup[]
+  total: number
+  disabled: boolean
+  onPreview: (attachment: LiteratureAttachmentView) => void
+}): React.JSX.Element {
+  const { t } = useTranslation()
+  const trigger = useRef<HTMLButtonElement>(null)
+  const label = t('Attachments: {{total}}', { total })
+  const select = (attachment: LiteratureAttachmentView): void => {
+    trigger.current?.focus({ preventScroll: true })
+    onPreview(attachment)
+  }
+  return (
+    <DropdownMenu modal={false}>
+      <Tooltip>
+        <TooltipTrigger
+          asChild
+          onFocus={(event) => {
+            if (!event.currentTarget.matches(':focus-visible')) event.preventDefault()
+          }}
+        >
+          <DropdownMenuTrigger asChild>
+            <Button
+              ref={trigger}
+              type="button"
+              variant="ghost"
+              size="sm"
+              className="gap-0.5 px-1 text-xs text-primary"
+              aria-label={label}
+              disabled={disabled}
+            >
+              <Paperclip className="size-4" aria-hidden="true" />
+              {total}
+            </Button>
+          </DropdownMenuTrigger>
+        </TooltipTrigger>
+        <TooltipContent>
+          <div>{label}</div>
+          {groups.map((group) => `${group.label} (${group.files.length})`).join(' · ')}
+        </TooltipContent>
+      </Tooltip>
+      <DropdownMenuContent align="end">
+        {groups.map(({ label, files }, index) => (
+          <DropdownMenuGroup key={label} aria-label={label}>
+            {index > 0 && <DropdownMenuSeparator />}
+            <DropdownMenuLabel>{label}</DropdownMenuLabel>
+            <AttachmentItems files={files} disabled={disabled} onPreview={select} />
+          </DropdownMenuGroup>
+        ))}
+      </DropdownMenuContent>
+    </DropdownMenu>
+  )
+}
+
+function PdfIcon(): React.JSX.Element {
+  return (
+    <svg
+      aria-hidden="true"
+      className="size-[18px]"
+      viewBox="0 0 18 18"
+      fill="none"
+      stroke="currentColor"
+      strokeLinecap="round"
+      strokeLinejoin="round"
+    >
+      <path strokeWidth="1.4" d="M3 9V2.5A1.5 1.5 0 0 1 4.5 1H11l4 4v4M11 1v4h4" />
+      <path
+        strokeWidth="1.25"
+        d="M2 17v-5h2a1.4 1.4 0 0 1 0 2.8H2M8 12v5h1.2a2 2 0 0 0 2-2v-1a2 2 0 0 0-2-2ZM14 17v-5h3m-3 2.5h2.3"
+      />
+    </svg>
+  )
 }
 
 function LiteratureRowNumber({ itemId }: { itemId: string }): React.JSX.Element {
@@ -126,11 +288,42 @@ export const LiteratureItemRow = memo(function LiteratureItemRow({
   ratingLabels: readonly string[]
   actions: React.RefObject<LiteratureRowActions>
 }): React.JSX.Element {
-  const { useNavigationStore } = useLiteratureHost()
+  const host = useLiteratureHost()
 
   const { t } = useTranslation()
-  const attachmentVersion = entry.attachments.find((attachment) => attachment.versions[0])
-    ?.versions[0]
+  const { primary, tables, images, others } = rowAttachments(entry.attachments, (file) =>
+    host.getPreviewFormatForFile(file)
+  )
+  const total = tables.length + images.length + others.length
+  const previewDisabled = trash || attachmentPending || entry.deletedAt !== undefined
+  const onPreview = (attachment: LiteratureAttachmentView): void =>
+    actions.current.previewAttachment(entry, attachment)
+  const previewButton = (attachment: LiteratureAttachmentView): React.JSX.Element => {
+    const version = attachment.versions[0]
+    const isPdf = attachment === primary
+    return (
+      <LiteratureTextTooltip text={version.filename}>
+        <Button
+          type="button"
+          variant="ghost"
+          size="sm"
+          className="gap-0.5 px-1 text-xs text-primary"
+          aria-label={t('Preview {{title}}', { title: version.filename })}
+          disabled={previewDisabled || version.availability === 'unavailable'}
+          onClick={() => onPreview(attachment)}
+        >
+          {isPdf ? (
+            <PdfIcon />
+          ) : (
+            <>
+              <Paperclip className="size-4" aria-hidden="true" />
+              {total}
+            </>
+          )}
+        </Button>
+      </LiteratureTextTooltip>
+    )
+  }
   const hasUnavailableAttachment = entry.attachments.some((attachment) =>
     attachment.versions.some((version) => version.availability === 'unavailable')
   )
@@ -369,27 +562,27 @@ export const LiteratureItemRow = memo(function LiteratureItemRow({
             return null
         }
       })}
-      <td className="@min-[640px]/literature-results:sticky right-12 z-20 w-28 min-w-28 max-w-28 border-l border-transparent bg-inherit @min-[640px]/literature-results:group-data-[overflow-right=true]/journal-scroll:border-border-300/60 px-3 py-2 text-center align-middle before:pointer-events-none before:absolute before:inset-y-0 before:right-full before:w-2 before:bg-linear-to-l before:from-foreground/5 before:to-transparent before:opacity-0 @min-[640px]/literature-results:group-data-[overflow-right=true]/journal-scroll:before:opacity-100">
-        {attachmentVersion ? (
-          <LiteratureTextTooltip text={attachmentVersion.filename}>
-            <Button
-              type="button"
-              variant="ghost"
-              size="icon-sm"
-              aria-label={t('Preview {{title}}', {
-                title: attachmentVersion.filename
-              })}
-              disabled={
-                trash || attachmentVersion.availability === 'unavailable' || attachmentPending
-              }
-              onClick={() => actions.current.previewFirstAttachment(entry)}
-            >
-              <Paperclip className="size-4 text-primary" aria-hidden="true" />
-            </Button>
-          </LiteratureTextTooltip>
-        ) : (
-          <span className="text-muted-foreground">—</span>
-        )}
+      <td className="@min-[640px]/literature-results:sticky right-12 z-20 border-l border-transparent bg-inherit @min-[640px]/literature-results:group-data-[overflow-right=true]/journal-scroll:border-border-300/60 px-2 py-2 text-center align-middle before:pointer-events-none before:absolute before:inset-y-0 before:right-full before:w-2 before:bg-linear-to-l before:from-foreground/5 before:to-transparent before:opacity-0 @min-[640px]/literature-results:group-data-[overflow-right=true]/journal-scroll:before:opacity-100">
+        <div className="grid grid-cols-2 items-center justify-items-center">
+          {!primary && !total ? (
+            <span className="col-span-2 text-muted-foreground">—</span>
+          ) : (
+            <div>{primary && previewButton(primary)}</div>
+          )}
+          {total === 1 && previewButton(tables[0] ?? images[0] ?? others[0])}
+          {total > 1 && (
+            <AttachmentMenu
+              groups={[
+                { label: t('Supplementary tables'), files: tables },
+                { label: t('Images'), files: images },
+                { label: t('Other files'), files: others }
+              ].filter((group) => group.files.length)}
+              total={total}
+              disabled={previewDisabled}
+              onPreview={onPreview}
+            />
+          )}
+        </div>
         {hasUnavailableAttachment ? (
           <button
             type="button"
@@ -437,7 +630,7 @@ export const LiteratureItemRow = memo(function LiteratureItemRow({
                   {entry.mergedIntoItemId ? (
                     <DropdownMenuItem
                       onSelect={() =>
-                        useNavigationStore
+                        host.useNavigationStore
                           .getState()
                           .openLiteratureItem(entry.mergedIntoItemId!, 'user')
                       }

@@ -93,6 +93,8 @@ vi.mock('../workspace/FilePreviewDialog', () => ({
       <FocusScope trapped asChild>
         <div
           data-testid="literature-pdf-preview"
+          data-format={item.format}
+          data-attachment={item.managedFileId}
           data-allow-reading-context={String(allowReadingContext)}
         >
           {`${item.title} · ${item.path}`}
@@ -6376,6 +6378,226 @@ describe('LiteratureLibraryPage', () => {
       within(detail).getByText('Attachment removed. Storage cleanup could not finish.')
     ).not.toBeNull()
     expect(within(detail).queryByRole('button', { name: 'Preview paper.pdf' })).toBeNull()
+  })
+
+  function renderAttachmentRow(
+    files: {
+      id: string
+      filename: string
+      kind?: string
+      unavailable?: boolean
+      previous?: string
+    }[]
+  ): void {
+    const entry = createLibraryItemWithPdf()
+    const [paper] = entry.attachments
+    entry.attachments = files.map(({ id, filename, kind, unavailable, previous }, sortOrder) => {
+      const version = {
+        ...paper.versions[0],
+        id: `version-${id}`,
+        filename,
+        contentType: 'application/octet-stream',
+        checksum: (sortOrder * 2).toString(16).padStart(64, '0'),
+        versionNumber: previous ? 2 : 1
+      }
+      const versions: typeof paper.versions = [
+        { ...version, availability: unavailable ? 'unavailable' : undefined }
+      ]
+      if (previous) {
+        versions.push({
+          ...version,
+          id: `previous-${id}`,
+          filename: previous,
+          checksum: (sortOrder * 2 + 1).toString(16).padStart(64, '0'),
+          versionNumber: 1
+        })
+      }
+      return { ...paper, id, kind: kind ?? 'supplementary', sortOrder, versions }
+    })
+    search.mockImplementation(async ({ scope }) => ({
+      entries: scope === 'library' ? [entry] : []
+    }))
+    render(<LiteratureLibraryPage />)
+    fireEvent.click(screen.getByRole('button', { name: 'All references' }))
+  }
+
+  it('previews the first attachment from the row context menu', async () => {
+    renderAttachmentRow([
+      { id: 'table', filename: 'S1.xlsx' },
+      { id: 'paper', filename: 'paper.pdf', kind: 'fullText' }
+    ])
+    const button = await screen.findByRole('button', { name: 'Preview paper.pdf' })
+    fireEvent.contextMenu(button.closest('tr')!, { clientX: 37, clientY: 51 })
+    fireEvent.click(await screen.findByRole('menuitem', { name: 'Preview' }))
+    const preview = await screen.findByTestId('literature-pdf-preview')
+    expect(preview.dataset.attachment).toBe('table')
+    expect(preview.textContent).toContain('literature-attachment-version:version-table')
+  })
+
+  it('opens a single supplementary table from the row even when the PDF is unavailable', async () => {
+    renderAttachmentRow([
+      { id: 'paper', filename: 'paper.pdf', kind: 'fullText', unavailable: true },
+      { id: 'table', filename: 'S1.XLSX' }
+    ])
+    expect(await screen.findByRole('button', { name: 'Preview paper.pdf' })).toHaveProperty(
+      'disabled',
+      true
+    )
+    fireEvent.click(screen.getByRole('button', { name: 'Preview S1.XLSX' }))
+    const preview = await screen.findByTestId('literature-pdf-preview')
+    expect(preview.dataset.format).toBe('spreadsheet')
+    expect(preview.dataset.attachment).toBe('table')
+    expect(preview.textContent).toContain('literature-attachment-version:version-table')
+    expect(within(preview).queryByRole('button', { name: 'Read with agent' })).toBeNull()
+    expect(screen.queryByRole('dialog')).toBeNull()
+  })
+
+  it('keeps a direct attachment shortcut for a standalone figure', async () => {
+    renderAttachmentRow([{ id: 'figure', filename: 'figure.png' }])
+    fireEvent.click(await screen.findByRole('button', { name: 'Preview figure.png' }))
+    expect(screen.getByTestId('literature-pdf-preview').dataset.attachment).toBe('figure')
+  })
+
+  it.each([true, false])(
+    'opens the single extra attachment directly with the figure first: %s',
+    async (figureFirst) => {
+      const figure = { id: 'figure', filename: 'figure.png' }
+      const paper = { id: 'paper', filename: 'paper.pdf', kind: 'fullText' }
+      renderAttachmentRow(figureFirst ? [figure, paper] : [paper, figure])
+      const pdf = await screen.findByRole('button', { name: 'Preview paper.pdf' })
+      expect(pdf.querySelector('svg[aria-hidden="true"]')).not.toBeNull()
+      const trigger = screen.getByRole('button', { name: 'Preview figure.png' })
+      expect(trigger.textContent).toBe('1')
+      act(() => trigger.focus())
+      fireEvent.click(trigger)
+      const preview = await screen.findByTestId('literature-pdf-preview')
+      expect(preview.dataset.attachment).toBe('figure')
+      fireEvent.click(within(preview).getByRole('button', { name: 'Close PDF' }))
+      await waitFor(() => expect(document.activeElement).toBe(trigger))
+    }
+  )
+
+  it('keeps additional PDFs in Other files and prefers an available paper', async () => {
+    renderAttachmentRow([
+      { id: 'missing', filename: 'missing.pdf', kind: 'fullText', unavailable: true },
+      { id: 'figure', filename: 'figure.jpg' },
+      { id: 'paper', filename: 'paper.pdf', kind: 'fullText' },
+      { id: 'table', filename: 'data.csv' }
+    ])
+    expect(await screen.findByRole('button', { name: 'Preview paper.pdf' })).toHaveProperty(
+      'disabled',
+      false
+    )
+    const trigger = screen.getByRole('button', { name: 'Attachments: 3' })
+    expect(trigger.textContent).toBe('3')
+    await openMenu(trigger)
+    for (const [name, filename] of [
+      ['Supplementary tables', 'data.csv'],
+      ['Images', 'figure.jpg'],
+      ['Other files', 'missing.pdf']
+    ] as const) {
+      const group = screen.getByRole('group', { name })
+      expect(within(group).getByRole('menuitem', { name: filename })).not.toBeNull()
+    }
+    expect(screen.queryByRole('menuitem', { name: 'paper.pdf' })).toBeNull()
+    expect(
+      screen.getByRole('menuitem', { name: 'missing.pdf' }).getAttribute('aria-disabled')
+    ).toBe('true')
+    fireEvent.click(screen.getByRole('menuitem', { name: 'figure.jpg' }))
+    expect(screen.getByTestId('literature-pdf-preview').dataset.attachment).toBe('figure')
+  })
+
+  it('keeps the appendix in the attachment menu when the paper is unavailable', async () => {
+    renderAttachmentRow([
+      { id: 'appendix', filename: 'appendix.pdf' },
+      { id: 'paper', filename: 'paper.pdf', kind: 'fullText', unavailable: true },
+      { id: 'table', filename: 'S1.csv' }
+    ])
+    await openMenu(await screen.findByRole('button', { name: 'Attachments: 2' }))
+    fireEvent.click(screen.getByRole('menuitem', { name: 'appendix.pdf' }))
+    expect(screen.getByTestId('literature-pdf-preview').dataset.attachment).toBe('appendix')
+  })
+
+  it('lists only current supplementary tables and previews the selected file alongside the PDF shortcut', async () => {
+    renderAttachmentRow([
+      { id: 'missing', filename: 'S1.csv', unavailable: true, previous: 'old.csv' },
+      { id: 'selected', filename: 'S2.tsv', previous: 'prior.tsv' },
+      { id: 'appendix', filename: 'appendix.pdf', previous: 'old.csv' },
+      { id: 'notes', filename: 'notes.csv', kind: 'other' },
+      { id: 'paper', filename: 'paper.pdf', kind: 'fullText' }
+    ])
+    await openMenu(await screen.findByRole('button', { name: 'Attachments: 4' }))
+    const tables = within(screen.getByRole('group', { name: 'Supplementary tables' }))
+    expect(tables.getAllByRole('menuitem').map((item) => item.textContent)).toEqual([
+      'S1.csv',
+      'S2.tsv'
+    ])
+    expect(screen.getByRole('menuitem', { name: 'S1.csv' }).getAttribute('aria-disabled')).toBe(
+      'true'
+    )
+    fireEvent.click(screen.getByRole('menuitem', { name: 'S2.tsv' }))
+    const preview = await screen.findByTestId('literature-pdf-preview')
+    expect(preview.dataset.format).toBe('csv')
+    expect(preview.dataset.attachment).toBe('selected')
+    expect(preview.textContent).toContain('literature-attachment-version:version-selected')
+    fireEvent.click(within(preview).getByRole('button', { name: 'Close PDF' }))
+    fireEvent.click(await screen.findByRole('button', { name: 'Preview paper.pdf' }))
+    expect(screen.getByTestId('literature-pdf-preview').dataset.attachment).toBe('paper')
+  })
+
+  it('keeps duplicate attachment labels distinct from existing numbered filenames', async () => {
+    renderAttachmentRow([
+      { id: 'first', filename: 'notes' },
+      { id: 'second', filename: 'notes' },
+      { id: 'numbered', filename: 'notes (2)' }
+    ])
+    await openMenu(await screen.findByRole('button', { name: 'Attachments: 3' }))
+    expect(screen.getAllByRole('menuitem').map((item) => item.textContent)).toEqual([
+      'notes',
+      'notes (3)',
+      'notes (2)'
+    ])
+    fireEvent.click(screen.getByRole('menuitem', { name: 'notes (3)' }))
+    expect(screen.getByTestId('literature-pdf-preview').dataset.attachment).toBe('second')
+  })
+
+  it('distinguishes visually equivalent filenames and previews the selected original', async () => {
+    renderAttachmentRow([
+      { id: 'first', filename: 'Café data.csv' },
+      { id: 'second', filename: 'Cafe\u0301  data.csv' },
+      { id: 'third', filename: 'Café  data.csv' }
+    ])
+    await openMenu(await screen.findByRole('button', { name: 'Attachments: 3' }))
+    const items = screen.getAllByRole('menuitem')
+    expect(items.map((item) => item.textContent)).toEqual([
+      'Café data.csv',
+      'Café data.csv (2)',
+      'Café data.csv (3)'
+    ])
+    fireEvent.click(items[1])
+    const preview = await screen.findByTestId('literature-pdf-preview')
+    expect(preview.dataset.attachment).toBe('second')
+    expect(preview.textContent).toContain('literature-attachment-version:version-second')
+  })
+
+  it('distinguishes same-name supplementary tables and returns keyboard focus after preview', async () => {
+    renderAttachmentRow([
+      { id: 'first', filename: 'data.csv' },
+      { id: 'second', filename: 'data.csv' }
+    ])
+    const trigger = await screen.findByRole('button', { name: 'Attachments: 2' })
+    expect(screen.queryByRole('button', { name: 'Preview data.csv' })).toBeNull()
+    act(() => trigger.focus())
+    await openMenu(trigger)
+    expect(screen.getByRole('menuitem', { name: 'data.csv' })).not.toBeNull()
+    const second = screen.getByRole('menuitem', { name: 'data.csv (2)' })
+    act(() => second.focus())
+    fireEvent.keyDown(second, { key: 'Enter' })
+    const preview = await screen.findByTestId('literature-pdf-preview')
+    expect(preview.dataset.attachment).toBe('second')
+    expect(preview.textContent).toContain('literature-attachment-version:version-second')
+    fireEvent.click(within(preview).getByRole('button', { name: 'Close PDF' }))
+    await waitFor(() => expect(document.activeElement).toBe(trigger))
   })
 
   it('keeps an open PDF preview isolated from unrelated library renders', async () => {
