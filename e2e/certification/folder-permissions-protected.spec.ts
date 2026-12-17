@@ -385,9 +385,12 @@ report.write_text('from C')`
       if (!(await page.getByTestId('notebook-cells').filter({ visible: true }).count()))
         await page.getByRole('button', { name: 'Open notebook', exact: true }).click()
       const differences = page.getByTestId('notebook-folder-differences').filter({ visible: true })
-      await differences.getByText('View differences').click()
-      await expect(differences.locator('li')).toHaveCount(1)
-      await expect(differences.locator('li')).toContainText(basename(reports))
+      await differences.click()
+      const panel = page.getByRole('dialog', {
+        name: 'This Notebook uses previous folder permissions.'
+      })
+      await expect(panel.locator('li')).toHaveCount(1)
+      await expect(panel.locator('li')).toContainText(basename(reports))
       await page.screenshot({ path: info.outputPath('regrant-differences.png') })
       await files(page)
       await page

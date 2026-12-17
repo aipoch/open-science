@@ -3,7 +3,7 @@
 // listDir'd on first expand); a file row's send action inserts a linked-folder reference into the
 // composer draft. The "Grant folder…" header action reuses the Files tab's grant dialog; all list
 // mutations flow through the granted-folders store, so the tree reflects them immediately.
-import { ArrowUpRight, Check, ChevronRight, Ellipsis, File, Folder, FolderPlus } from 'lucide-react'
+import { ArrowUpRight, Check, ChevronRight, File, Folder, FolderPlus } from 'lucide-react'
 import { useState } from 'react'
 
 import type { LinkedFolderFileReference } from '../../../../shared/artifacts'
@@ -27,7 +27,7 @@ import {
   type FolderGrantResult
 } from './GrantFolderAccessDialog'
 import { grantedRootAccessBadgeClassName } from './granted-root-access-badge'
-import { FolderAccessMenu, FolderWriteRestriction } from './project-files-granted-root-menu-row'
+import { FolderAccessRow } from './project-files-granted-root-menu-row'
 import { useFolderAccessActions } from './use-folder-access-actions'
 
 type DirListing =
@@ -277,12 +277,7 @@ export const ComposerYourFilesMenu = ({
                 {t('Grant folder…')}
               </button>
             </div>
-            {folderGrant ? (
-              <FolderGrantFeedback
-                result={folderGrant}
-                onDismiss={() => setFolderGrant(undefined)}
-              />
-            ) : null}
+            {folderGrant && <FolderGrantFeedback result={folderGrant} />}
             {actions.feedback}
             {loaded && roots.length === 0 ? (
               <div className="px-2 py-1.5 text-[12px] leading-4 text-text-300">
@@ -293,13 +288,17 @@ export const ComposerYourFilesMenu = ({
               const isExpanded = expandedDirs[root.path] === true
               return (
                 <div key={root.id} data-testid={`your-files-root-${root.id}`}>
-                  <div className="group relative flex h-[30px] items-center gap-1.5 rounded-md pr-1.5 pl-1.5 text-[13px] text-text-000 hover:bg-bg-200 [@media(pointer:coarse)]:h-11">
+                  <FolderAccessRow
+                    root={root}
+                    actions={actions}
+                    manageTestId={`your-files-manage-${root.id}`}
+                  >
                     <button
                       type="button"
                       aria-expanded={isExpanded}
                       data-testid={`your-files-root-toggle-${root.id}`}
                       onClick={() => toggleDir(root.path)}
-                      className="flex min-w-0 flex-1 items-center gap-1.5 text-left after:absolute after:inset-0 after:rounded-[inherit] [@media(pointer:coarse)]:min-h-11"
+                      className="flex h-8 min-w-0 items-center gap-1.5 rounded-md px-1.5 text-left text-[13px] text-text-000 hover:bg-bg-200 [@media(pointer:coarse)]:min-h-11"
                     >
                       <ChevronRight
                         className={cn(
@@ -314,34 +313,14 @@ export const ComposerYourFilesMenu = ({
                         strokeWidth={1.8}
                         aria-hidden="true"
                       />
-                      <span className="min-w-0 flex-1 truncate">{root.name}</span>
+                      <span className="min-w-0 flex-1 truncate" title={root.path}>
+                        {root.name}
+                      </span>
+                      <span className={grantedRootAccessBadgeClassName(root.access)}>
+                        {root.access === 'ro' ? t('Read-only') : t('Read & write')}
+                      </span>
                     </button>
-                    <span className={grantedRootAccessBadgeClassName(root.access)}>
-                      {root.access === 'ro' ? t('Read-only') : t('Read & write')}
-                    </span>
-                    <DropdownMenuSub>
-                      <Tooltip>
-                        <TooltipTrigger
-                          asChild
-                          onFocus={(event) => {
-                            if (!event.currentTarget.matches(':focus-visible'))
-                              event.preventDefault()
-                          }}
-                        >
-                          <DropdownMenuSubTrigger
-                            data-testid={`your-files-manage-${root.id}`}
-                            aria-label={t('Manage access for {{name}}', { name: root.name })}
-                            className="relative z-10 flex size-7 min-h-0 shrink-0 justify-center p-0 [@media(pointer:coarse)]:size-11"
-                          >
-                            <Ellipsis className="size-4" aria-hidden="true" />
-                          </DropdownMenuSubTrigger>
-                        </TooltipTrigger>
-                        <TooltipContent>{t('Manage access')}</TooltipContent>
-                      </Tooltip>
-                      <FolderAccessMenu root={root} actions={actions} />
-                    </DropdownMenuSub>
-                  </div>
-                  <FolderWriteRestriction root={root} />
+                  </FolderAccessRow>
                   {isExpanded ? renderDirRows(root, root.path, '', 1) : null}
                 </div>
               )

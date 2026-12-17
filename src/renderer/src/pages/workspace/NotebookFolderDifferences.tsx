@@ -1,7 +1,10 @@
+import { FolderLock } from 'lucide-react'
 import { useEffect, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { Button } from '@/components/ui/button'
 import { ConfirmActionDialog } from '@/components/ui/confirm-action-dialog'
+import { Popover, PopoverClose, PopoverPanel, PopoverTrigger } from '@/components/ui/popover'
+import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip'
 import { useGrantedFoldersStore } from '@/stores/granted-folders-store'
 import {
   effectiveLocalRoot,
@@ -61,43 +64,78 @@ export function NotebookFolderDifferences({
     environment.status === 'idle' &&
     access.kernelEpochId &&
     (environment.kind === 'repl' || environment.environment)
+  const title = t('This Notebook uses previous folder permissions.')
   return (
-    <details
-      className="max-h-48 shrink-0 overflow-auto border-b border-border-100 bg-bg-300 px-3 py-2 text-xs text-text-100"
-      data-testid="notebook-folder-differences"
-    >
-      <summary className="cursor-pointer">
-        {t('This Notebook uses previous folder permissions.')}{' '}
-        <span className="underline">{t('View differences')}</span>
-      </summary>
-      <ul className="my-2 space-y-1">
-        {differences.map(({ root, message }) => (
-          <li key={root.path} className="break-words">
-            <strong title={root.path}>{root.name}</strong> · {message}
-          </li>
-        ))}
-      </ul>
-      {!access.restricted && <p>{t('Your system account may still allow reading and writing.')}</p>}
-      <p>
-        {t(
-          'Keep using this Notebook to preserve variables. A new Session uses the latest permissions.'
-        )}
-      </p>
-      {idle ? (
-        <Button
-          className="mt-2"
-          size="sm"
-          variant="outline"
-          disabled={restarting}
-          onClick={() => setConfirm(true)}
+    <>
+      <Popover>
+        <Tooltip>
+          <TooltipTrigger
+            asChild
+            onFocus={(event) => {
+              if (!event.currentTarget.matches(':focus-visible')) event.preventDefault()
+            }}
+          >
+            <PopoverTrigger asChild>
+              <Button
+                variant="ghost"
+                size="icon-sm"
+                className="ml-1 text-status-warning-foreground dark:text-status-warning-dark-foreground"
+                aria-label={title + ' ' + t('View differences')}
+                data-testid="notebook-folder-differences"
+              >
+                <FolderLock aria-hidden="true" />
+              </Button>
+            </PopoverTrigger>
+          </TooltipTrigger>
+          <TooltipContent side="bottom">{title}</TooltipContent>
+        </Tooltip>
+        <PopoverPanel
+          aria-label={title}
+          align="center"
+          data-preview-escape-boundary
+          bodyClassName="space-y-2.5 leading-relaxed"
+          footer={
+            idle && (
+              <PopoverClose asChild>
+                <Button
+                  size="xs"
+                  variant="outline"
+                  disabled={restarting}
+                  onClick={() => setConfirm(true)}
+                >
+                  {t('Restart this Notebook…')}
+                </Button>
+              </PopoverClose>
+            )
+          }
         >
-          {t('Restart this Notebook…')}
-        </Button>
-      ) : environment.status === 'running' ? (
-        <p>{t('You can restart after the calculation finishes.')}</p>
-      ) : (
-        <p>{t('Running Notebooks may retain their previous access until they exit.')}</p>
-      )}
+          <p className="font-medium">{title}</p>
+          <ul className="space-y-2">
+            {differences.map(({ root, message }) => (
+              <li key={root.path} className="break-words">
+                <span className="block font-medium" title={root.path}>
+                  {root.name}
+                </span>
+                <span className="text-muted-foreground">{message}</span>
+              </li>
+            ))}
+          </ul>
+          {!access.restricted && (
+            <p>{t('Your system account may still allow reading and writing.')}</p>
+          )}
+          {idle ? (
+            <p className="text-muted-foreground">
+              {t(
+                'Keep using this Notebook to preserve variables. A new Session uses the latest permissions.'
+              )}
+            </p>
+          ) : environment.status === 'running' ? (
+            <p>{t('You can restart after the calculation finishes.')}</p>
+          ) : (
+            <p>{t('Running Notebooks may retain their previous access until they exit.')}</p>
+          )}
+        </PopoverPanel>
+      </Popover>
       <ConfirmActionDialog
         open={confirm}
         title={t('Restart this Notebook?')}
@@ -119,6 +157,6 @@ export function NotebookFolderDifferences({
           onRestart(environment)
         }}
       />
-    </details>
+    </>
   )
 }

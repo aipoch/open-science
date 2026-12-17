@@ -56,11 +56,9 @@ type ListingState =
 export type FolderGrantResult = { root: GrantedLocalRoot; action: 'added' | 'updated' | 'selected' }
 
 export const FolderGrantFeedback = ({
-  result,
-  onDismiss
+  result
 }: {
   result: FolderGrantResult
-  onDismiss: () => void
 }): React.JSX.Element | null => {
   const { t } = useTranslation()
   const { root, action } = result
@@ -68,26 +66,11 @@ export const FolderGrantFeedback = ({
   if (action === 'selected' || current?.access !== root.access) return null
   const access = root.access === 'ro' ? t('Read-only') : t('Read & write')
   return (
-    <Alert
-      variant="inline"
-      level="success"
-      role="status"
-      title={
-        action === 'added'
-          ? t('Granted access to {{name}} · {{access}}', { name: root.name, access })
-          : t('Updated shared access to {{name}} · {{access}}', { name: root.name, access })
-      }
-      description={
-        current.notebookAccess === 'wsl'
-          ? t('Running WSL2 commands may retain their previous access until they exit.')
-          : action === 'updated' && root.access === 'ro'
-            ? t('Running Notebook processes may still be able to create or edit files.')
-            : t(
-                'Running Notebook processes may still use previous permissions. A new Session uses the latest permissions.'
-              )
-      }
-      onDismiss={onDismiss}
-    />
+    <span role="status" className="sr-only">
+      {action === 'added'
+        ? t('Granted access to {{name}} · {{access}}', { name: root.name, access })
+        : t('Updated shared access to {{name}} · {{access}}', { name: root.name, access })}
+    </span>
   )
 }
 

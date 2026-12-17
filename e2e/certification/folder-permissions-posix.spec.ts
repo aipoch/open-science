@@ -97,9 +97,8 @@ async function restartCurrent(page: Page): Promise<void> {
     await page.getByRole('button', { name: 'Open notebook', exact: true }).click()
   const differences = page.getByTestId('notebook-folder-differences').filter({ visible: true })
   await expect(differences).toBeVisible()
-  if (!(await differences.getByRole('button', { name: 'Restart this Notebook…' }).isVisible()))
-    await differences.getByText('View differences').click()
-  await differences.getByRole('button', { name: 'Restart this Notebook…' }).click()
+  if ((await differences.getAttribute('aria-expanded')) !== 'true') await differences.click()
+  await page.getByRole('button', { name: 'Restart this Notebook…' }).click()
   await page.getByRole('button', { name: 'Restart this Notebook', exact: true }).click()
   await expect(differences).toBeHidden({ timeout: 30000 })
 }
@@ -174,14 +173,21 @@ print(identity)`
   const original = (await session.getAttribute('data-session-id'))!
   await openFiles(page)
   await manageFiles(page, id, folder)
-  const notice = 'Existing Notebooks may still create, modify or delete files.'
+  const notice = 'Existing Notebooks may still write files.'
   await page.getByLabel('Help for Read-only').hover()
-  await expect(page.getByRole('tooltip').filter({ hasText: notice })).toBeVisible()
+  await expect(
+    page
+      .getByRole('tooltip')
+      .filter({ hasText: 'Existing Notebooks may still create, modify or delete files.' })
+  ).toBeVisible()
   await dismissMenus(page)
   expect(await roots(page)).toMatchObject([{ id, access: 'rw' }])
   await openFiles(page)
   await manageFiles(page, id, folder)
   await page.getByTestId(`granted-root-make-read-only-${id}`).click()
+  const details = page.getByTestId(`folder-access-details-${id}`)
+  await expect(details).toHaveAttribute('aria-expanded', 'false')
+  await details.click()
   await expect(page.getByRole('status').filter({ hasText: notice })).toBeVisible()
   expect(await roots(page)).toMatchObject([{ id, access: 'ro' }])
   await page.screenshot({ path: info.outputPath('retained-writer.png') })
@@ -222,6 +228,7 @@ print(process_identity())`
   expect(await readFile(csv, 'utf8')).toBe('seed-open-reopened')
   await openFiles(page)
   await expect(page.getByTestId(`granted-root-${id}`)).toBeVisible()
+  await expect(details).toHaveCount(0)
   await expect(page.getByText(notice, { exact: false })).toHaveCount(0)
 })
 
@@ -317,11 +324,21 @@ with p.open('a') as f: f.write(value)`
   await page.getByTestId(`granted-root-make-read-only-${id}`).click()
   const warning = page
     .getByRole('status')
-    .filter({ hasText: 'Existing Notebooks may still create' })
+    .filter({ hasText: 'Existing Notebooks may still write files.' })
   const writers = async (): Promise<string[]> =>
     (await roots(page))[0].writeRestriction?.unverifiedSessionIds.sort() ?? []
+  const details = page.getByTestId(`folder-access-details-${id}`)
+  await expect(details).toHaveAttribute('aria-expanded', 'false')
+  await expect(warning).toBeHidden()
+  await details.click()
   await expect(warning).toBeVisible()
   await expect.poll(writers).toEqual([a, b].sort())
+  const row = page.getByTestId(`granted-root-${id}`)
+  const sessions = row.getByRole('menuitem', { name: /View affected sessions/ })
+  await expect(sessions).toHaveText('View affected sessions (2)')
+  await expect(sessions).toHaveAttribute('aria-expanded', 'false')
+  await sessions.click()
+  await expect(row.getByRole('listitem')).toHaveCount(2)
   await dismissMenus(page)
   await restartCurrent(page)
   await expect.poll(writers).toEqual([a])
@@ -334,14 +351,20 @@ with p.open('a') as f: f.write('-still-live')`
   )
   expect(await readFile(csv, 'utf8')).toBe('seedfirstsecond-still-live')
   await openFiles(page)
+  await expect(details).toHaveAttribute('aria-expanded', 'false')
+  await details.press('Enter')
   await expect(warning).toBeVisible()
-  await warning.getByText('Affected conversations').click()
+  await expect(sessions).toHaveText('View affected sessions (1)')
+  await expect(sessions).toHaveAttribute('aria-expanded', 'false')
+  await sessions.press('Enter')
+  await expect(row.getByRole('listitem')).toHaveCount(1)
   await page.screenshot({ path: info.outputPath('one-writer.png') })
   await dismissMenus(page)
   await restartCurrent(page)
   await expect.poll(writers).toEqual([])
   await openFiles(page)
   await expect(page.getByTestId(`granted-root-${id}`)).toBeVisible()
+  await expect(details).toHaveCount(0)
   await expect(warning).toHaveCount(0)
 })
 
@@ -378,6 +401,8 @@ test('distinguishes Notebook workspace writes from the conversation directory', 
       await expect
         .poll(async () => (await roots(page)).find((entry) => entry.id === id)?.access)
         .toBe(action === 'remove' ? undefined : 'ro')
+      if (action === 'make-read-only' && independent)
+        await page.getByTestId(`folder-access-details-${id}`).click()
       const notice = page
         .getByText('The current workspace still allows reading and writing.')
         .first()

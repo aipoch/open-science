@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
 import { cleanup, fireEvent, render, screen } from '@testing-library/react'
-import { afterEach, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, expect, it, vi } from 'vitest'
+import { TooltipProvider } from '@/components/ui/tooltip'
 import { useGrantedFoldersStore } from '@/stores/granted-folders-store'
 import { NotebookFolderDifferences } from './NotebookFolderDifferences'
 
@@ -18,33 +19,52 @@ const props = {
   onRestart: vi.fn(),
   restarting: false
 }
-afterEach(cleanup)
+beforeEach(() => {
+  vi.stubGlobal(
+    'ResizeObserver',
+    class {
+      observe = vi.fn()
+      disconnect = vi.fn()
+      unobserve = vi.fn()
+    }
+  )
+})
+afterEach(() => {
+  cleanup()
+  vi.unstubAllGlobals()
+})
+function openDifferences(): void {
+  fireEvent.click(screen.getByRole('button', { name: /View differences/ }))
+}
 it('removes matching regrants one folder at a time and keeps changes for other paths', () => {
   window.api = { platform: 'linux' } as typeof window.api
   useGrantedFoldersStore.setState({ loaded: true, roots: [y] })
-  const view = render(<NotebookFolderDifferences {...props} />)
-  fireEvent.click(screen.getByText('View differences'))
-  expect(view.container.textContent).toContain('Pathways')
-  expect(view.container.textContent).toContain('Results')
+  const view = render(<NotebookFolderDifferences {...props} />, { wrapper: TooltipProvider })
+  expect(screen.queryByRole('dialog')).toBeNull()
+  openDifferences()
+  expect(screen.getByRole('dialog').textContent).toContain('Pathways')
+  expect(screen.getByRole('dialog').textContent).toContain('Results')
   useGrantedFoldersStore.setState({ roots: [y, { ...x, id: 'new' }] })
   view.rerender(<NotebookFolderDifferences {...props} />)
-  expect(view.container.textContent).not.toContain('Pathways')
-  expect(view.container.textContent).toContain('Results')
+  expect(screen.getByRole('dialog').textContent).not.toContain('Pathways')
+  expect(screen.getByRole('dialog').textContent).toContain('Results')
   useGrantedFoldersStore.setState({ roots: [x] })
   view.rerender(<NotebookFolderDifferences {...props} />)
-  expect(view.container.textContent).toBe('')
+  expect(screen.queryByRole('dialog')).toBeNull()
+  expect(screen.queryByRole('button')).toBeNull()
 })
 it('requires confirmation for the selected epoch and removes restart while running', () => {
   window.api = { platform: 'linux' } as typeof window.api
   useGrantedFoldersStore.setState({ loaded: true, roots: [] })
-  const view = render(<NotebookFolderDifferences {...props} />)
-  fireEvent.click(screen.getByText('View differences'))
+  const view = render(<NotebookFolderDifferences {...props} />, { wrapper: TooltipProvider })
+  openDifferences()
   fireEvent.click(screen.getByText('Restart this Notebook…'))
   expect(screen.getByRole('alertdialog').textContent).toContain(
     'Restarting test clears its live variables and loaded packages after current execution finishes. Saved files and Notebook history are kept.'
   )
   fireEvent.click(screen.getByText('Cancel'))
   expect(props.onRestart).not.toHaveBeenCalled()
+  openDifferences()
   fireEvent.click(screen.getByText('Restart this Notebook…'))
   fireEvent.click(screen.getByText('Restart this Notebook'))
   expect(props.onRestart).toHaveBeenCalledExactlyOnceWith(props.environment)
@@ -54,6 +74,7 @@ it('requires confirmation for the selected epoch and removes restart while runni
       environment={{ ...props.environment, status: 'running' }}
     />
   )
+  openDifferences()
   expect(screen.queryByText('Restart this Notebook…')).toBeNull()
   expect(screen.getByText('You can restart after the calculation finishes.')).toBeTruthy()
 })

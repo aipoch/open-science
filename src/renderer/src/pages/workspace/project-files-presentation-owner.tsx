@@ -615,7 +615,7 @@ const ProjectFilesFilterMenu = ({
       <DropdownMenuContent
         align="start"
         // The expanded files modal stacks at z-[56]; keep portaled popovers above it.
-        className="z-[70] max-h-[360px] w-[320px] overflow-y-auto"
+        className="z-[70] max-h-[min(31rem,var(--radix-dropdown-menu-content-available-height))] w-[320px] overflow-y-auto"
       >
         <DropdownMenuLabel>{t('Artifacts')}</DropdownMenuLabel>
         <DropdownMenuGroup>
@@ -697,7 +697,6 @@ const ProjectFilesFilterMenu = ({
                 root={root}
                 isSelected={root.id === selectedLocalRootId}
                 onSelect={onSelectGrantedRoot}
-                onCloseMenu={() => setMenuOpen(false)}
                 actions={actions}
               />
             ))}

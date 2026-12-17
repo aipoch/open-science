@@ -156,6 +156,13 @@ const renderMenu = (onInsertFileReference = vi.fn()): ReturnType<typeof vi.fn> =
   return onInsertFileReference
 }
 
+const toggleAccessDetails = (): void => {
+  const trigger = container.querySelector<HTMLElement>(
+    '[data-testid="folder-access-details-root-1"]'
+  )!
+  act(() => trigger.click())
+}
+
 describe('ComposerYourFilesMenu', () => {
   it.each([
     ['win32', 'standard'],
@@ -168,6 +175,7 @@ describe('ComposerYourFilesMenu', () => {
       Object.assign(window.api, { platform })
       useGrantedFoldersStore.setState({ roots: [{ ...ROOT, notebookAccess }] })
       renderMenu()
+      toggleAccessDetails()
       expect(container.textContent).toContain('system account may still allow reading and writing.')
     }
   )
@@ -177,6 +185,7 @@ describe('ComposerYourFilesMenu', () => {
     const native = { ...ROOT, notebookAccess: 'protected' as const }
     useGrantedFoldersStore.setState({ roots: [{ ...native, wslAccess: 'system' }] })
     renderMenu()
+    toggleAccessDetails()
     expect(container.textContent).toContain('WSL2 commands may still read and write files')
     act(() =>
       useGrantedFoldersStore.setState({
@@ -205,12 +214,19 @@ describe('ComposerYourFilesMenu', () => {
       ]
     })
     renderMenu()
+    toggleAccessDetails()
     expect(container.textContent).toContain(
       'Running Notebook processes may still use previous permissions.'
     )
-    expect(container.textContent).toContain('old-session')
-    act(() => useGrantedFoldersStore.setState({ roots: [writable] }))
+    expect(container.textContent).toContain('View affected sessions (1)')
+    const sessions = container.querySelector('[data-alert-level] button[aria-expanded]')!
+    expect(sessions.getAttribute('aria-expanded')).toBe('false')
+    act(() => (sessions as HTMLElement).click())
+    expect(container.textContent).toContain('Untitled conversation')
+    expect(listDir).not.toHaveBeenCalled()
     expect(container.textContent).not.toContain('old-session')
+    act(() => useGrantedFoldersStore.setState({ roots: [writable] }))
+    expect(container.querySelector('[data-testid="folder-access-details-root-1"]')).toBeNull()
   })
 
   it('clears a success message permanently when another window changes access', async () => {
@@ -240,6 +256,7 @@ describe('ComposerYourFilesMenu', () => {
     }
     const notice = 'The current workspace still allows reading and writing.'
     renderWithRoot('d:\\lab\\notebook')
+    toggleAccessDetails()
     expect(container.textContent).toContain(notice)
     renderWithRoot('D:\\Lab\\Notebook-B')
     expect(container.textContent).not.toContain(notice)
@@ -254,10 +271,11 @@ describe('ComposerYourFilesMenu', () => {
     })
     renderMenu()
     const row = container.querySelector('[data-testid="your-files-root-root-1"]')!
-    expect(row.textContent).toContain('session-b')
+    toggleAccessDetails()
+    expect(row.textContent).toContain('Existing Notebooks may still create or modify files.')
     expect(row.textContent).toContain('Access through Lab: Read & write.')
     act(() => useGrantedFoldersStore.setState({ roots: [parent, child] }))
-    expect(row.textContent).not.toContain('session-b')
+    expect(row.textContent).not.toContain('Existing Notebooks may still create or modify files.')
     expect(row.textContent).toContain('Access through Lab: Read & write.')
     act(() => useGrantedFoldersStore.setState({ roots: [child] }))
     expect(row.textContent).not.toContain('Access through Lab')
@@ -272,13 +290,27 @@ describe('ComposerYourFilesMenu', () => {
       })
       renderMenu()
       const row = container.querySelector('[data-testid="your-files-root-root-1"]')!
-      expect(row.textContent).toContain('This grant gives new Notebooks read-only access.')
-      expect(row.textContent).toContain(
-        'Existing Notebooks may still create, modify or delete files.'
-      )
-      expect(row.textContent).toContain('Restart each affected Notebook when idle')
-      expect(row.textContent).toContain('session-b')
+      const notice = 'Existing Notebooks may still write files. Restart them when idle.'
+      expect(row.textContent).not.toContain(notice)
+      toggleAccessDetails()
+      expect(row.textContent).toContain(notice)
+      expect(
+        row.querySelector('[aria-expanded="true"]')?.getAttribute('aria-controls')
+      ).toBeTruthy()
+      expect(
+        row
+          .querySelector('[data-testid="your-files-root-toggle-root-1"]')
+          ?.getAttribute('aria-expanded')
+      ).toBe('false')
+      expect(listDir).not.toHaveBeenCalled()
+      expect(window.api.localFs.setGrantedRootAccess).not.toHaveBeenCalled()
+      expect(row.textContent).not.toContain('This grant gives new Notebooks')
+      expect(row.textContent).not.toContain('session-b')
+      expect(row.textContent).toContain('View affected sessions (1)')
       expect(row.textContent).not.toContain('Files already open for writing')
+      toggleAccessDetails()
+      expect(row.textContent).not.toContain(notice)
+      toggleAccessDetails()
       act(() => useGrantedFoldersStore.setState({ roots: [ROOT] }))
       expect(row.textContent).not.toContain('Existing Notebooks')
       expect(row.textContent).toContain('Read-only')
@@ -295,14 +327,16 @@ describe('ComposerYourFilesMenu', () => {
     })
     renderMenu()
     const row = container.querySelector('[data-testid="your-files-root-root-1"]')!
+    toggleAccessDetails()
     expect(row.textContent).toContain('Existing Notebooks may still create or modify files.')
-    expect(row.textContent).toContain('session-b')
+    expect(row.textContent).toContain('View affected sessions (1)')
     act(() =>
       useGrantedFoldersStore.setState({
         roots: [{ ...ROOT, writeRestriction: { unverifiedSessionIds: [] } }]
       })
     )
     expect(row.textContent).not.toContain('Existing Notebooks may still create or modify files.')
+    expect(row.textContent).not.toContain('View affected sessions')
     expect(row.textContent).toContain(explanation)
   })
 

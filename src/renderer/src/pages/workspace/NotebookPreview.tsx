@@ -1950,6 +1950,15 @@ const NotebookPreview = ({ item, isActive = true }: NotebookPreviewProps): React
               )
             )}
           </div>
+          {folderEnvironment && (
+            <NotebookFolderDifferences
+              key={folderEnvironment.folderAccess?.kernelEpochId}
+              environment={folderEnvironment}
+              workspace={item.notebook.notebookSessionRoot}
+              restarting={isRestarting}
+              onRestart={(target) => void handleRestart(target)}
+            />
+          )}
           {activeDataLanguage ? (
             <>
               <Tooltip>
@@ -2074,15 +2083,6 @@ const NotebookPreview = ({ item, isActive = true }: NotebookPreviewProps): React
           </div>
         ) : null}
 
-        {folderEnvironment && (
-          <NotebookFolderDifferences
-            key={folderEnvironment.folderAccess?.kernelEpochId}
-            environment={folderEnvironment}
-            workspace={item.notebook.notebookSessionRoot}
-            restarting={isRestarting}
-            onRestart={(target) => void handleRestart(target)}
-          />
-        )}
         {restartRecommended ? (
           <div
             className="flex shrink-0 items-center justify-between gap-2 border-b border-border-100 bg-bg-300 px-3 py-1.5 text-[11px] text-text-100"

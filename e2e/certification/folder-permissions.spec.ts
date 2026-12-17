@@ -301,6 +301,8 @@ test('shows inherited access when a child grant is narrowed or removed', async (
     await openFiles(page)
     await manageFiles(page, childId, child)
     await page.getByTestId(`granted-root-${action}-${childId}`).click()
+    if (action === 'make-read-only')
+      await page.getByTestId(`folder-access-details-${childId}`).click()
     await expect(
       page.getByText(`Access through ${basename(parent)}: Read & write.`).first()
     ).toBeVisible()
@@ -393,9 +395,12 @@ test('keeps a live Notebook running after revocation in Windows standard mode', 
   await dismissMenus(page)
   await page.getByRole('button', { name: 'Open notebook', exact: true }).click()
   const differences = page.getByTestId('notebook-folder-differences').filter({ visible: true })
-  await differences.getByText('View differences').click({ timeout: 15_000 })
-  await expect(differences).toContainText('Shared access is now No access.')
-  const restart = differences.getByRole('button', { name: 'Restart this Notebook…' })
+  await differences.click({ timeout: 15_000 })
+  const panel = page.getByRole('dialog', {
+    name: 'This Notebook uses previous folder permissions.'
+  })
+  await expect(panel).toContainText('Shared access is now No access.')
+  const restart = panel.getByRole('button', { name: 'Restart this Notebook…' })
   await restart.click()
   await page.getByRole('button', { name: 'Cancel', exact: true }).click()
   // Let a real execution begin between opening the dialog and confirming the restart.
@@ -417,6 +422,7 @@ print(value)`
     page,
     `Release Notebook call: ${JSON.stringify(release)}\n${kernelRecoveryRequest}${JSON.stringify({ stage: 'after', code })}`
   )
+  await differences.click()
   await restart.click()
   const confirm = page.getByRole('button', { name: 'Restart this Notebook', exact: true })
   await expect(confirm).toBeVisible()
@@ -425,7 +431,8 @@ print(value)`
     await expect.poll(() => readFile(csv, 'utf8'), { timeout: 30_000 }).toBe(`${pid}:running`)
     await confirm.click()
     await expect(page.getByText('The Notebook has changed or is no longer idle.')).toBeVisible()
-    await expect(differences).toContainText('You can restart after the calculation finishes.')
+    await differences.click()
+    await expect(panel).toContainText('You can restart after the calculation finishes.')
     await page.screenshot({ path: info.outputPath('restart-blocked.png') })
   } finally {
     await writeFile(finish, 'continue')
@@ -450,7 +457,7 @@ print(value)`
   if (!(await page.getByTestId('notebook-cells').filter({ visible: true }).count()))
     await page.getByRole('button', { name: 'Open notebook', exact: true }).click()
   await expect(differences).toBeVisible()
-  if (!(await restart.isVisible())) await differences.getByText('View differences').click()
+  if (!(await restart.isVisible())) await differences.click()
   await restart.click()
   await page.screenshot({ path: info.outputPath('restart-confirmation.png') })
   await page.getByRole('button', { name: 'Restart this Notebook', exact: true }).click()
@@ -615,9 +622,13 @@ for (const inject of [false, true]) {
       const warning =
         'Shared access is read-only. Existing Notebooks may still create or modify files.'
       await openFiles(page)
+      await page.getByTestId(`folder-access-details-${newId}`).click()
       await expect(page.getByText(warning).first()).toBeVisible()
-      await page.getByText('Affected conversations', { exact: true }).first().click()
-      await expect(page.getByText('test-session', { exact: false }).first()).toBeVisible()
+      const sessions = page.getByRole('menuitem', { name: 'View affected sessions (1)' })
+      await expect(sessions).toHaveAttribute('aria-expanded', 'false')
+      await sessions.click()
+      await expect(page.getByTestId(`granted-root-${newId}`)).toContainText('Untitled conversation')
+      await expect(page.getByText('test-session', { exact: false })).toHaveCount(0)
       await page.screenshot({ path: info.outputPath('unverified-writer.png') })
       await dismissMenus(page)
       // A normal quit may still be waiting for both simulated exit checks and backend teardown.
@@ -632,6 +643,7 @@ for (const inject of [false, true]) {
         .toEqual(['test-session'])
       await createProject(page, 'Recover pending restriction')
       await openComposer(page)
+      await page.getByTestId(`folder-access-details-${newId}`).click()
       await expect(page.getByText(warning).first()).toBeVisible()
       await dismissMenus(page)
     }

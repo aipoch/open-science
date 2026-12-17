@@ -151,7 +151,14 @@ export function useFolderAccessActions(): {
     )
   })
   const success = result && (
-    <div role="status" className="break-words px-2 py-1.5 text-xs text-muted-foreground">
+    <div
+      role="status"
+      className={
+        result.action === 'remove'
+          ? 'break-words px-2 py-1.5 text-xs text-muted-foreground'
+          : 'sr-only'
+      }
+    >
       {result.action === 'remove' ? (
         <>
           <div>{t('Removed shared access to {{name}}.', { name: result.root.name })}</div>

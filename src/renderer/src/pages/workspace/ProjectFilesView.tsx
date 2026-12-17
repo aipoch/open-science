@@ -27,11 +27,7 @@ import type { ProjectFilesFilterPreference } from '../../../../shared/settings'
 
 import { createPreviewFileItem } from './preview-file-item'
 import { FileBrowserModal } from '../settings/FileBrowserModal'
-import {
-  GrantFolderAccessDialog,
-  FolderGrantFeedback,
-  type FolderGrantResult
-} from './GrantFolderAccessDialog'
+import { GrantFolderAccessDialog } from './GrantFolderAccessDialog'
 import { LocalFileBrowser } from './LocalFileBrowser'
 import {
   useProjectFilePreviewReader,
@@ -345,7 +341,6 @@ const ProjectFilesViewContent = ({
   // Granted folder the local browser is scoped to; undefined means the machine itself.
   const [selectedLocalRootId, setSelectedLocalRootId] = useState<string | undefined>(undefined)
   const [grantDialogOpen, setGrantDialogOpen] = useState(false)
-  const [folderGrant, setFolderGrant] = useState<FolderGrantResult>()
 
   // Load the granted folders once so the filter menu can list them; localFs is absent outside
   // Electron, where the section just shows the machine entry and "Add folder…" stays inert. A
@@ -509,9 +504,6 @@ const ProjectFilesViewContent = ({
 
   return (
     <div data-testid="files-view" className="flex h-full min-h-0 w-full flex-col bg-bg-10">
-      {isLocalMode && folderGrant && selectedLocalRoot?.id === folderGrant.root.id ? (
-        <FolderGrantFeedback result={folderGrant} onDismiss={() => setFolderGrant(undefined)} />
-      ) : null}
       <div
         className={cn(
           'flex shrink-0 items-center justify-between gap-3 px-4 pb-2',
@@ -838,10 +830,7 @@ const ProjectFilesViewContent = ({
       <GrantFolderAccessDialog
         open={grantDialogOpen}
         onOpenChange={setGrantDialogOpen}
-        onGranted={(result) => {
-          setFolderGrant(result)
-          handleSelectGrantedRoot(result.root)
-        }}
+        onGranted={({ root }) => handleSelectGrantedRoot(root)}
       />
     </div>
   )
