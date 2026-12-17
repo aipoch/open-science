@@ -3487,12 +3487,16 @@ test('scrolls long attachment lists in both directions during a category drag', 
   await input.press('Enter')
   const list = panel.locator('fieldset')
   const scrollTop = (): Promise<number> => list.evaluate((el) => el.scrollTop)
+  // The outer dialog can clip the list behind its footer. Expose both edges before dragging.
+  await list.evaluate((el) => el.scrollIntoView({ block: 'center', behavior: 'instant' }))
   await panel.getByRole('button', { name: 'Reports', exact: true }).hover()
+  await expect(list).toBeInViewport({ ratio: 0.99 })
   const box = (await list.boundingBox())!
+  const inset = Math.min(36, box.height / 8)
   const x = box.x + box.width * 0.75
   const start = await scrollTop()
   await page.mouse.down()
-  await page.mouse.move(x, box.y + box.height - 36)
+  await page.mouse.move(x, box.y + box.height - inset)
   await expect.poll(scrollTop, { timeout: 5000 }).toBeGreaterThan(start + 40)
   await page.mouse.move(x, box.y + box.height + 8)
   const outside = await scrollTop()
@@ -3511,7 +3515,7 @@ test('scrolls long attachment lists in both directions during a category drag', 
   expect(center - (tip.y + tip.height)).toBeCloseTo(8, 0)
   if (process.env.OPEN_SCIENCE_E2E_ATTACHMENT_SCREENSHOTS === '1')
     await page.screenshot({ path: testInfo.outputPath('scroll.png'), scale: 'css' })
-  await page.mouse.move(x, box.y + 36)
+  await page.mouse.move(x, box.y + inset)
   await expect.poll(scrollTop).toBeLessThan(middle - 40)
   await page.mouse.move(x, box.y - 8)
   await expect.poll(scrollTop).toBe(0)
