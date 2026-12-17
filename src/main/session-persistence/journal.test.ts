@@ -67,6 +67,29 @@ afterEach(async () => {
 })
 
 describe('simple Session JSONL persistence', () => {
+  it.each([false, true])(
+    'rechecks cancellation at the physical publication boundary: %s',
+    async (existing) => {
+      const { path, store } = await fixture()
+      if (existing) await write(store, path, 1, 'previous')
+      const expectedRevision = existing ? 1 : 0
+      const stopped = new Error('Stopped before publication.')
+      const beforePublication = (): never => {
+        throw stopped
+      }
+      const next = doc(expectedRevision + 1, 'new')
+      const authority = await store.read(path)
+      const saving = authority
+        ? store.writePrepared(path, store.prepareWrite(path, next, authority), {
+            expectedRevision,
+            beforePublication
+          })
+        : store.write(path, { document: next, expectedRevision, beforePublication })
+      await expect(saving).rejects.toBe(stopped)
+      expect(await fresh().read(path)).toEqual(authority)
+    }
+  )
+
   it('reads large UTF-8 lines across a reused chunk buffer and keeps an incomplete tail', async () => {
     const { path, store } = await fixture()
     const content = '汉字😀\\n'.repeat(12_000)

@@ -1,3 +1,10 @@
+import {
+  composerSend,
+  withComposerSend,
+  withDesktopComposerCaller
+} from './prompt-preparation-owner'
+import { withNotebookUserOperation } from '../notebook/execution-intent'
+import { RuntimeSessionSendExpiredError } from '../session-persistence/runtime-session-owner'
 import { OpenCodeCatalogMismatch } from '../agent-framework/opencode-desktop-plugin'
 import { taskRunTracing } from './task-run-tracing'
 import { freshSessionAttachment } from './session-agent-target'
@@ -748,6 +755,223 @@ describe('AcpRuntimeCoordinator', () => {
     ).resolves.toMatchObject({ contextReset: true })
     expect(coordinator.hasLiveSession(session.projectId, session.id)).toBe(true)
   })
+
+  it.each([
+    'retry with preparation',
+    'retry after cleanup',
+    'stop',
+    'stale revision',
+    'new send',
+    'unknown failure',
+    'uncertain dispatch'
+  ] as const)(
+    'guards manual send recovery across detached Agent reconnect: %s',
+    async (scenario) => {
+      const canRetry = scenario === 'retry with preparation' || scenario === 'retry after cleanup'
+      const hasPreparation = scenario !== 'uncertain dispatch' && scenario !== 'retry after cleanup'
+      const session = materializeSessionConversationGraph({
+        id: 'session-1',
+        projectId: 'project-1',
+        cwd: '/workspace',
+        title: 'Research',
+        revision: 2,
+        status: hasPreparation ? 'running' : 'idle',
+        createdAt: 1,
+        updatedAt: 1,
+        messages: [
+          {
+            id: 'question',
+            role: 'user',
+            content: 'Follow up',
+            status: 'complete',
+            eventIds: [],
+            createdAt: 1,
+            updatedAt: 1
+          }
+        ],
+        agentFrameworkId: 'claude-code',
+        agentBackendId: 'claude-code:local',
+        providerSessionId: 'provider-1',
+        agentConfiguration: { providerId: 'local', reasoningEffort: 'medium' },
+        ...(hasPreparation
+          ? {
+              activeRun: { promptMessageId: 'question', startedAt: 1 },
+              promptPreparation: {
+                id: 'prepare-1',
+                preparedAt: 1,
+                projectId: 'project-1',
+                sessionId: 'session-1',
+                promptMessageId: 'question',
+                runStartedAt: 1,
+                mode: 'new',
+                previousState: { status: 'idle' },
+                expectedState: { status: 'running' }
+              }
+            }
+          : {})
+      } satisfies PersistedChatSession)
+      const provenanceContext = getActiveConversationContext(session.conversationGraph!, 'question')
+      const scope = {
+        ...provenanceContext,
+        sessionId: session.id,
+        projectId: session.projectId,
+        executionId: 'execution-1'
+      }
+      const networkError = Object.assign(new Error('Connection reset during reconnect.'), {
+        code: 'ECONNRESET'
+      })
+      const beforeResume = vi.fn(async () => undefined)
+      const dispatch = vi.fn()
+      const runtimes: ReturnType<typeof createFakeRuntime>[] = []
+      const coordinator = new AcpRuntimeCoordinator((callbacks) => {
+        const provider = createFakeRuntime({
+          frameworkId: 'claude-code',
+          sessionIds: [session.id],
+          callbacks,
+          beforeResume,
+          resumeResult: {
+            backendId: session.agentBackendId,
+            providerSessionId: session.providerSessionId,
+            contextReset: false
+          }
+        })
+        provider.sendPrompt.mockImplementation(async (request: AcpPromptRequest) => {
+          if (scenario === 'uncertain dispatch') throw networkError
+          dispatch(request)
+          composerSend(request)?.onDispatched?.()
+          return { stopReason: 'end_turn' }
+        })
+        runtimes.push(provider)
+        return provider.runtime
+      })
+      const readAgain = createDeferred<void>()
+      const loadPreparedSendAuthority = vi.fn(async () => structuredClone(session))
+      loadPreparedSendAuthority
+        .mockImplementationOnce(async () => structuredClone(session))
+        .mockImplementationOnce(async () => {
+          await readAgain.promise
+          return structuredClone(session)
+        })
+      const workflows = createAcpHandlerWorkflows(
+        coordinator,
+        { create: vi.fn() },
+        undefined,
+        undefined,
+        {
+          sessionProjectId: async () => session.projectId,
+          loadSession: async () => session,
+          loadPreparedSendAuthority,
+          resolveSessionAgentTarget: async () => ({
+            frameworkId: 'claude-code',
+            ...session.agentConfiguration!
+          })
+        }
+      )
+      const send: AcpPromptRequest = {
+        sessionId: session.id,
+        text: 'Follow up',
+        recoverPreparation: true,
+        sendAttempt: { sendAttemptId: 'attempt-1', promptMessageId: 'question' },
+        provenanceContext
+      }
+      const humanOperation = { assertCurrent: () => undefined }
+      const retry = (token: string): ReturnType<typeof workflows.continueInterruptedTurn> =>
+        workflows.continueInterruptedTurn(
+          withNotebookUserOperation(
+            {
+              projectId: session.projectId,
+              sessionId: session.id,
+              promptMessageId: 'question',
+              preparationRetryToken: token
+            },
+            humanOperation
+          )
+        )
+      await coordinator.createSession({ cwd: session.cwd, projectId: session.projectId })
+      const firstProvider = runtimes[0]
+      firstProvider.sendPrompt.mockRejectedValueOnce(
+        new RuntimeSessionSendExpiredError(
+          scope,
+          2,
+          new Error('Commit expired.'),
+          session.promptPreparation?.id
+        )
+      )
+      const receipt = (
+        await workflows.sendPrompt(
+          withNotebookUserOperation(withDesktopComposerCaller(send), humanOperation)
+        )
+      ).promptPreparationFailure!
+      expect(receipt.kind).toBe('prepare-transaction-expired')
+      firstProvider.emitState({ sessionId: undefined, sessionIds: [] })
+      try {
+        if (scenario === 'unknown failure') {
+          beforeResume.mockRejectedValueOnce(new Error('Unknown resume outcome.'))
+          await expect(retry(receipt.retryToken)).rejects.toThrow('Unknown resume outcome.')
+          expect(loadPreparedSendAuthority).toHaveBeenCalledOnce()
+        } else if (scenario === 'uncertain dispatch') {
+          await expect(retry(receipt.retryToken)).rejects.toThrow(networkError.message)
+          expect(loadPreparedSendAuthority).toHaveBeenCalledOnce()
+        } else {
+          beforeResume.mockRejectedValueOnce(networkError)
+          const pending = retry(receipt.retryToken)
+          const settled = pending.then(
+            (result) => result,
+            (error: unknown) => error
+          )
+          await vi.waitFor(() => expect(loadPreparedSendAuthority).toHaveBeenCalledTimes(2))
+          await expect(retry(receipt.retryToken)).rejects.toMatchObject({
+            code: 'session-revision-conflict'
+          })
+          let replacement: Promise<unknown> | undefined
+          if (scenario === 'stop') {
+            await coordinator.cancelPrompt({ sessionId: session.id }).catch(() => undefined)
+          } else if (scenario === 'stale revision') session.revision = 3
+          else if (scenario === 'new send') {
+            replacement = workflows
+              .sendPrompt({ sessionId: session.id, text: 'New prompt' })
+              .catch((error: unknown) => error)
+          }
+          readAgain.resolve()
+          const result = await settled
+          if (canRetry) {
+            expect(result).toMatchObject({
+              promptPreparationFailure: {
+                kind: 'agent-reconnect-failed',
+                retryToken: expect.any(String),
+                promptMessageId: 'question',
+                detail: networkError.message
+              }
+            })
+            const next = (await pending).promptPreparationFailure!
+            expect(next.pendingPreparationId).toBe(session.promptPreparation?.id)
+            expect(next.retryToken).not.toBe(receipt.retryToken)
+            await expect(retry(receipt.retryToken)).rejects.toMatchObject({
+              code: 'session-revision-conflict'
+            })
+            await expect(retry(next.retryToken)).resolves.not.toHaveProperty(
+              'promptPreparationFailure'
+            )
+          } else if (scenario === 'stop') expect(result).toMatchObject({ name: 'AbortError' })
+          else if (scenario === 'stale revision') {
+            expect(result).toMatchObject({ message: 'The failed send is no longer current.' })
+          } else {
+            expect(result).toMatchObject({ code: 'session-revision-conflict' })
+            await replacement
+          }
+        }
+        await expect(retry(receipt.retryToken)).rejects.toMatchObject({
+          code: 'session-revision-conflict'
+        })
+        if (canRetry) {
+          expect(dispatch).toHaveBeenCalledExactlyOnceWith(expect.objectContaining(send))
+        } else expect(dispatch).not.toHaveBeenCalled()
+      } finally {
+        readAgain.resolve()
+        coordinator.shutdown()
+      }
+    }
+  )
 
   it.each(['disconnect', 'shutdown'] as const)(
     'starts a fresh resume after %s without awaiting the old provider',
@@ -4076,6 +4300,76 @@ describe('AcpRuntimeCoordinator', () => {
       postStop.resolve()
     }
   )
+
+  it('acknowledges an ordinary composer send only after its provider dispatch callback', async () => {
+    const completion = createDeferred<unknown>()
+    let created!: ReturnType<typeof createFakeRuntime>
+    const coordinator = new AcpRuntimeCoordinator((callbacks) => {
+      created = createFakeRuntime({
+        frameworkId: 'codex',
+        sessionIds: ['session-1'],
+        callbacks,
+        skipProviderPromptAccepted: true,
+        prompt: () => completion.promise
+      })
+      return created.runtime
+    })
+    const session = await coordinator.createSession()
+    const request = withComposerSend(
+      { sessionId: session.sessionId, text: 'Read this.' },
+      {
+        assertCallerCurrent: vi.fn()
+      }
+    )
+    const acknowledged = vi.fn()
+    const admission = coordinator.startPrompt(request).then(acknowledged)
+    await vi.waitFor(() =>
+      expect(coordinator.getSnapshot().promptInFlightSessionIds).toContain(session.sessionId)
+    )
+    expect(acknowledged).not.toHaveBeenCalled()
+    composerSend(request)?.onDispatched?.()
+    await admission
+    expect(acknowledged).toHaveBeenCalledOnce()
+    expect(created.sendPrompt).toHaveBeenCalledOnce()
+    completion.resolve({ stopReason: 'end_turn' })
+    await vi.waitFor(() =>
+      expect(coordinator.getSnapshot().promptInFlightSessionIds).not.toContain(session.sessionId)
+    )
+  })
+
+  it('stops a waiting composer send before the root prompt lane opens', async () => {
+    const release = createDeferred<void>()
+    let created!: ReturnType<typeof createFakeRuntime>
+    const coordinator = new AcpRuntimeCoordinator((callbacks) => {
+      created = createFakeRuntime({
+        frameworkId: 'codex',
+        sessionIds: ['session-1'],
+        callbacks
+      })
+      return created.runtime
+    })
+    const session = await coordinator.createSession()
+    coordinator.setPromptAdmissionGuard(() => release.promise)
+    const request = withComposerSend(
+      { sessionId: session.sessionId, text: 'Read this.' },
+      {
+        assertCallerCurrent: vi.fn()
+      }
+    )
+    const result = expect(coordinator.startPrompt(request)).rejects.toMatchObject({
+      name: 'AbortError'
+    })
+    await coordinator.cancelPrompt({ sessionId: session.sessionId })
+    await result
+    release.resolve()
+    // A later normal send can use the lane after the cancelled operation unwinds.
+    await coordinator.startPrompt({ sessionId: session.sessionId, text: 'New request' })
+    expect(created.sendPrompt).toHaveBeenCalledOnce()
+    expect(created.sendPrompt).toHaveBeenCalledWith(
+      expect.objectContaining({ text: 'New request' }),
+      expect.any(String)
+    )
+  })
 
   it('acknowledges a blocking provider prompt after local dispatch without waiting for output', async () => {
     const completion = createDeferred<unknown>()

@@ -39,6 +39,7 @@ import { type SessionAuxiliaryTurnUsageRecord } from '../session-persistence/aux
 import { createPersistedClaudeReplayPreparer } from '../session-persistence/claude-replay'
 import type { SessionPersistenceCommands } from '../session-persistence/coordinator'
 import { createDefaultSessionRepository } from '../session-persistence/ipc'
+import { loadSessionMutationAuthority } from '../session-persistence/repository'
 import {
   assertCodexHistoryReplayDestination,
   completeRuntimeAttachmentRecovery
@@ -228,6 +229,10 @@ export async function composeAgentWorkflows({
       sessionProjectId: (id) => sessionPersistenceCoordinator.sessionProjectId(id),
       resolveSessionAgentTarget,
       loadSession: (projectId, sessionId) => sessionRepository.loadSession(projectId, sessionId),
+      loadPreparedSendAuthority: async (projectId, sessionId) => {
+        const loaded = await loadSessionMutationAuthority(sessionRepository, projectId, sessionId)
+        return loaded.status === 'found' ? loaded.session : undefined
+      },
       prepareRuntimeResume: (projectId, sessionId) =>
         sessionPersistenceCoordinator.prepareRuntimeResume(projectId, sessionId),
       completeRuntimeAttachment: async (projectId, sessionId, attached, confirmedHistoryReplay) => {

@@ -437,9 +437,9 @@ class SessionPersistenceStateOwner {
     }
     this.sessionMetadata = nextMetadata
   }
-  recordSession(session: PersistedChatSession): void {
+  recordSession(session: PersistedChatSession, previousPreparationId?: string): void {
     this.options.onSessionStateChanged?.()
-    this.promptPreparations.observe(session)
+    this.promptPreparations.observe(session, previousPreparationId)
     // Clear stale live release facts when durable state settles or a newer execution takes over.
     const event = this.runtimeTerminalFailures.get(session.id)?.event
     if (
@@ -1020,18 +1020,19 @@ class SessionPersistenceStateOwner {
     let persisted: PersistedChatSession
     let recorded = false
     const recordJsonCommit = (session: PersistedChatSession): void => {
-      this.recordSession(session)
+      this.recordSession(session, previous.promptPreparation?.id)
       this.invalidateBindingTopology(scope.projectId, scope.sessionId)
       recorded = true
       options.onJsonCommitted?.()
     }
     const mutationOptions: MainSessionSaveOptions = {
       ...(changes ? { runtimeChanges: { previous, changes } } : {}),
+      ...(options.beginOrdinarySend ? { beginOrdinarySend: options.beginOrdinarySend } : {}),
       ...(options.onJsonCommitted ? { onJsonCommitted: recordJsonCommit } : {})
     }
     try {
       const save = (): Promise<PersistedChatSession> =>
-        changes || options.onJsonCommitted
+        changes || options.onJsonCommitted || options.beginOrdinarySend
           ? saveSessionWithRevision(
               this.options.repository,
               candidate,

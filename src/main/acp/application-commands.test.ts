@@ -5,6 +5,7 @@ import { toAcpStateCommandResponse } from '../../shared/acp'
 import { SessionSizeLimitError } from '../../shared/session-persistence'
 import { ApplicationCallerLeaseRegistry } from '../caller-lifecycle'
 import { notebookUserOperation } from '../notebook/execution-intent'
+import { isDesktopComposerCaller } from './prompt-preparation-owner'
 import {
   createApplicationCommandRouter,
   type ApplicationCallerLease,
@@ -332,6 +333,56 @@ describe('ACP application commands', () => {
     expect(dependencies.workflows.continueInterruptedTurn).toHaveBeenCalledTimes(1)
     const [continued] = vi.mocked(dependencies.workflows.continueInterruptedTurn).mock.calls[0]
     expect(notebookUserOperation(continued)).toEqual({ assertCurrent: expect.any(Function) })
+  })
+
+  it('limits preparation recovery to explicit desktop sends and desktop retries', async () => {
+    const dependencies = createDependencies()
+    const router = createApplicationCommandRouter()
+    registerAcpCommands(router.registrar, dependencies)
+    const desktopCaller = createElectronCallerContext(7)
+    const webCaller = createWebCallerContext('local-web')
+    const prompt = { sessionId: 'session-1', text: 'Original message' }
+    const recoverablePrompt = { ...prompt, recoverPreparation: true as const }
+
+    await router.dispatcher.invoke(acpCommands.sendPrompt, invocation([prompt], desktopCaller))
+    await router.dispatcher.invoke(
+      acpCommands.sendPrompt,
+      invocation([recoverablePrompt], desktopCaller)
+    )
+    await router.dispatcher.invoke(
+      acpCommands.sendPrompt,
+      invocation([recoverablePrompt], webCaller)
+    )
+    await router.dispatcher.invoke(
+      acpCommands.sendPrompt,
+      invocation([recoverablePrompt], createTaskCallerContext())
+    )
+    expect(
+      vi
+        .mocked(dependencies.workflows.sendPrompt)
+        .mock.calls.map(([request]) => isDesktopComposerCaller(request))
+    ).toEqual([false, true, false, false])
+
+    const retry = {
+      sessionId: 'session-1',
+      projectId: 'project-1',
+      promptMessageId: 'prompt-1',
+      preparationRetryToken: 'retry-receipt'
+    }
+    await expect(
+      router.dispatcher.invoke(acpCommands.continueInterruptedTurn, invocation([retry], webCaller))
+    ).rejects.toThrow('desktop')
+    expect(dependencies.workflows.continueInterruptedTurn).not.toHaveBeenCalled()
+
+    await expect(
+      router.dispatcher.invoke(
+        acpCommands.continueInterruptedTurn,
+        invocation([retry], desktopCaller)
+      )
+    ).resolves.toEqual(commandResponse)
+    expect(dependencies.workflows.continueInterruptedTurn).toHaveBeenCalledWith(
+      expect.objectContaining(retry)
+    )
   })
 
   it('grants Notebook submission authority only to ordinary prompts from a human caller', async () => {

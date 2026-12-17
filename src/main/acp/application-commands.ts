@@ -50,6 +50,7 @@ import type { AcpRuntimeCoordinator } from './runtime-coordinator'
 import { PlanCommandError, type ActivePlanProjection } from '../../shared/session-plan/contract'
 import { preserveSessionSizeLimitCode } from '../session-persistence/application-command-errors'
 import { withAgentAuthenticationRecovery } from './prompt-error'
+import { withDesktopComposerCaller } from './prompt-preparation-owner'
 
 const acpStateCommandResponseCodec = validationCodec(
   z.custom<AcpStateCommandResponse>(
@@ -395,6 +396,8 @@ const registerAcpCommands = (
           )
         ),
       'acp:continue-interrupted-turn': (invocation) => {
+        if (invocation.args[0].preparationRetryToken !== undefined)
+          requireDesktopCaller(invocation.callerContext)
         if (!canSatisfyHumanApproval(invocation.callerContext)) {
           throw new Error('Only a current human caller can continue an interrupted turn.')
         }
@@ -447,16 +450,22 @@ const registerAcpCommands = (
         return stateCommand(
           dependencies.workflows.sendPrompt(
             canSatisfyHumanApproval(invocation.callerContext)
-              ? withNotebookUserOperation(request, {
-                  assertCurrent: () => {
-                    if (
-                      !canSatisfyHumanApproval(invocation.callerContext) ||
-                      invocation.callerLease.signal.aborted ||
-                      !invocation.callerLease.isCurrent()
-                    )
-                      throw new Error('Notebook user operation expired.')
+              ? withNotebookUserOperation(
+                  invocation.callerContext.surface === 'electron' &&
+                    request.recoverPreparation === true
+                    ? withDesktopComposerCaller(request)
+                    : request,
+                  {
+                    assertCurrent: () => {
+                      if (
+                        !canSatisfyHumanApproval(invocation.callerContext) ||
+                        invocation.callerLease.signal.aborted ||
+                        !invocation.callerLease.isCurrent()
+                      )
+                        throw new Error('Notebook user operation expired.')
+                    }
                   }
-                })
+                )
               : request
           )
         )

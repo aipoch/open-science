@@ -1085,6 +1085,60 @@ describe('session diagnostics isolated collector', () => {
       if (change === 'append') expect(await readFile(input.logPath!, 'utf8')).toContain('later log')
     }
   )
+  it('retains checked projection transaction evidence in the exported archive', async () => {
+    const input = await fixture()
+    const header = {
+      t: '2026-09-21T00:00:00.000Z',
+      level: 'error',
+      scope: 'session-persistence',
+      runId: 'send-run',
+      correlationId: 'send-request'
+    }
+    const event = 'projection transaction failed'
+    const existing = { sessionId: 'session', errorCategory: 'object', elapsedMs: 31_816 }
+    const admitted = {
+      ...existing,
+      prismaCode: 'P2028',
+      transactionStarted: true,
+      admissionMs: 243
+    }
+    const notAdmitted = { ...existing, transactionStarted: false, admissionMs: 31_816 }
+    const malformed = {
+      ...existing,
+      prismaCode: 'P2028 private error',
+      transactionStarted: 'private prompt',
+      admissionMs: input.configRoot,
+      sql: 'private SQL',
+      payload: { prompt: 'private user content' }
+    }
+    const raw =
+      [admitted, notAdmitted, existing, malformed]
+        .map((data) => JSON.stringify({ ...header, msg: event, data }))
+        .join('\n') + '\n'
+    await writeFile(input.logPath!, raw)
+
+    const result = await runSessionDiagnosticWorker({ ...input, selectedItems: ['log:main.log'] })
+
+    expect(result).toMatchObject({ kind: 'archive', partial: false })
+    const extracted = join(input.directory!, 'extracted')
+    await mkdir(extracted)
+    await tar.extract({ file: join(input.directory!, 'archive.tar.gz'), cwd: extracted })
+    const log = await readFile(join(extracted, 'logs/main.log'), 'utf8')
+    expect(
+      log
+        .trimEnd()
+        .split('\n')
+        .map((line) => JSON.parse(line))
+    ).toEqual(
+      [admitted, notAdmitted, existing, existing].map((diagnostics) => ({
+        ...header,
+        event,
+        diagnostics
+      }))
+    )
+    expect(await readFile(input.logPath!, 'utf8')).toBe(raw)
+  })
+
   it('omits nested JSONL payloads, paths, private keys and credential arrays', async () => {
     const input = await fixture()
     const record = {

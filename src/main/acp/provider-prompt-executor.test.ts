@@ -163,6 +163,33 @@ describe('AcpProviderPromptExecutor', () => {
     expect(fixture.session.prompt).toHaveBeenCalledWith('prompt')
   })
 
+  it('revalidates durable send ownership after awaiting the tracing lookup', async () => {
+    const fixture = setup([stop({ stopReason: 'end_turn' })])
+    const tracing = deferred<boolean>()
+    const tracingStarted = deferred<void>()
+    const failure = new Error('Session authority changed during preflight.')
+    let current = true
+    const onDispatchAttempt = vi.fn()
+    const execution = fixture.executor.execute({
+      ...fixture.input,
+      frameworkId: 'open-science-agent',
+      authorizeHarnessTracing: () => {
+        tracingStarted.resolve()
+        return tracing.promise
+      },
+      assertDispatchAllowed: async () => {
+        if (!current) throw failure
+      },
+      onDispatchAttempt
+    })
+    await tracingStarted.promise
+    current = false
+    tracing.resolve(false)
+    await expect(execution).rejects.toBe(failure)
+    expect(onDispatchAttempt).not.toHaveBeenCalled()
+    expect(fixture.session.prompt).not.toHaveBeenCalled()
+  })
+
   it.each(['deadline', 'abort'])('handles a stalled tracing lookup on %s', async (ending) => {
     const fixture = setup([stop({ stopReason: 'end_turn' })])
     const controller = new AbortController()

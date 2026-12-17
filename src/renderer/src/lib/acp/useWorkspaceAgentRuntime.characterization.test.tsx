@@ -10,6 +10,8 @@ import {
   ACP_RESTORED_PERMISSION_REARMED_EVENT_TITLE,
   ACP_RESTORED_PERMISSION_REARM_FAILED_EVENT_TITLE,
   ACP_RESTORED_PERMISSION_SETTLED_EVENT_TITLE,
+  AcpPromptPreparationError,
+  type AcpPromptPreparationFailure,
   type AcpAgentRuntimeUpdate,
   type AcpCreateSessionResponse,
   type AcpPermissionRequest,
@@ -47,7 +49,13 @@ vi.mock('./useAcpRuntime', () => ({
   useAcpRuntime: useAcpRuntimeMock
 }))
 
-import { useWorkspaceAgentRuntime, WorkspaceAgentRuntimeProvider } from './useWorkspaceAgentRuntime'
+import {
+  useWorkspaceAgentRuntime,
+  WorkspaceAgentRuntimeProvider,
+  type WorkspaceMessageSendRecovery
+} from './useWorkspaceAgentRuntime'
+import type { ChatMessage, ChatSession } from '../../stores/session-store-contract'
+import { docFromText } from '../../pages/workspace/composer/composer-doc'
 
 const workspacePath = join('workspace', 'project')
 
@@ -78,6 +86,7 @@ type RuntimeMock = {
   resumeSession: Mock
   resetSessionContext: Mock
   sendPrompt: Mock
+  continueInterruptedTurn: Mock
   steerFollowUp: Mock
   compactSession: Mock
   cancel: Mock
@@ -100,6 +109,7 @@ const createRuntime = (state: AcpStateSnapshot): RuntimeMock => ({
   resumeSession: vi.fn(),
   resetSessionContext: vi.fn(),
   sendPrompt: vi.fn().mockResolvedValue(state),
+  continueInterruptedTurn: vi.fn().mockResolvedValue(state),
   steerFollowUp: vi.fn().mockResolvedValue({ injected: false, reason: 'not-advertised' }),
   compactSession: vi.fn(),
   cancel: vi.fn(),
@@ -324,7 +334,12 @@ describe('workspace Agent Runtime hook contract', () => {
       permissionGrants: snapshot.permissionGrants,
       contextUsageBySession: snapshot.contextUsageBySession,
       delegatedWorkUnavailableBySession: {},
-      sendPreview: { read: expect.any(Function), subscribe: expect.any(Function) },
+      sendPreview: {
+        read: expect.any(Function),
+        readRecoveries: expect.any(Function),
+        hasRetainedPreparation: expect.any(Function),
+        subscribe: expect.any(Function)
+      },
       promptInFlightSessionIds: ['session-1'],
       sendPreparationInFlightSessionIds: [],
       saveAsSkillInFlightSessionIds: [],
@@ -1124,6 +1139,465 @@ describe('workspace Agent Runtime hook contract', () => {
     expect(latest.subagentTranscripts.select(session, detail)).toBe(store)
     act(() => publish(update))
     expect(store.getState().sessions[0].messages.at(-1)?.content).toBe('Before any view exists')
+  })
+
+  // The mocked transport acknowledges durable commands without running the backend.
+  const arrangeComposerSendRecovery = async (
+    sessionId: string,
+    {
+      markerState = 'released',
+      branchReset = false
+    }: { markerState?: 'released' | 'retained' | 'replacement'; branchReset?: boolean } = {}
+  ): Promise<{
+    projectId: string
+    runtime: RuntimeMock
+    prompt: ChatMessage
+    readSession: () => ChatSession
+    readRecovery: () => WorkspaceMessageSendRecovery | undefined
+    failure: AcpPromptPreparationFailure
+    publishInitialFailure: (replacementMarkerId?: string) => void
+    dispatchArgs: readonly unknown[]
+    onMessagePersisted: Mock
+    onPreparationRejected: Mock
+    onPromptAccepted: Mock
+    shutdownNotebook: Mock
+  }> => {
+    const projectId = 'project-1'
+    const text = 'Review my draft'
+    const configuration = {
+      providerId: 'session-provider',
+      model: 'session-model',
+      reasoningEffort: 'low'
+    } as const
+    useSettingsStore.setState({
+      agentFrameworkId: 'claude-code',
+      agentFrameworks: [
+        {
+          id: 'claude-code',
+          displayName: 'Claude Code',
+          supportsSkills: true,
+          supportedApiTypes: ['messages']
+        }
+      ],
+      providers: [
+        {
+          id: configuration.providerId,
+          type: 'custom',
+          name: 'Session',
+          apiEndpoints: ['messages'],
+          baseUrl: 'https://example.test/v1',
+          model: configuration.model,
+          models: [configuration.model],
+          supportsImageInput: false,
+          hasKey: true,
+          needsKey: false
+        }
+      ]
+    })
+    useSessionStore.getState().appendUserMessage({
+      sessionId,
+      content: 'Earlier turn',
+      cwd: workspacePath,
+      projectId,
+      agentFrameworkId: 'claude-code',
+      agentConfiguration: configuration
+    })
+    useSessionStore.getState().finishRun(sessionId)
+    useSessionStore.setState(({ sessions }) => ({
+      sessions: sessions.map((session) =>
+        session.id === sessionId
+          ? {
+              ...session,
+              runtimeTranscriptOwner: 'main',
+              branchContextResetRequired: branchReset || undefined
+            }
+          : session
+      )
+    }))
+    const readSession = (): ChatSession =>
+      useSessionStore.getState().sessions.find(({ id }) => id === sessionId)!
+    if (markerState === 'replacement')
+      useSessionStore.setState((state) => ({
+        sessions: state.sessions.map((session) =>
+          session.id === sessionId
+            ? { ...session, pendingContextReplayMessageId: session.messages[0].id }
+            : session
+        )
+      }))
+    const runtime = createRuntime(createSnapshot({ sessionIds: [sessionId] }))
+    runtimeMock.current = runtime
+    runtime.cancel.mockResolvedValue(runtime.state)
+    const shutdownNotebook = vi.fn().mockResolvedValue({ sessionId, status: 'shutdown' })
+    window.api = {
+      ...window.api,
+      diagnostics: { reportRendererFailure: vi.fn() },
+      notebook: { shutdown: shutdownNotebook }
+    } as never
+    const initialAdmission = createDeferred<AcpPromptPreparationFailure>()
+    if (markerState !== 'replacement')
+      runtime.sendPrompt.mockImplementationOnce(async () => {
+        throw new AcpPromptPreparationError(await initialAdmission.promise)
+      })
+    const onMessagePersisted = vi.fn()
+    const onPromptAccepted = vi.fn()
+    const onPreparationRejected = vi.fn()
+    await render()
+
+    await act(async () => {
+      await latest.sendMessage({
+        sessionId,
+        projectId,
+        text,
+        agentConfiguration: configuration,
+        composerSnapshot: {
+          draftKey: sessionId,
+          version: 1,
+          doc: docFromText(text),
+          attachments: [],
+          annotations: []
+        },
+        onMessagePersisted,
+        onPromptAccepted,
+        onPreparationRejected
+      })
+    })
+
+    const prompt = readSession().messages.at(-1)!
+    const dispatchArgs = runtime.sendPrompt.mock.lastCall!
+    expect(dispatchArgs[17]).toEqual(expect.objectContaining({ promptMessageId: prompt.id }))
+    const graph = readSession().conversationGraph!
+    const preparedCommand = vi
+      .mocked(window.api.sessions.saveSession)
+      .mock.calls.flatMap(([, options]) => options?.conversationCommands ?? [])
+      .find((command) => command.kind === 'prepare-prompt')!
+    const retained = markerState === 'retained'
+    const failure: AcpPromptPreparationFailure = {
+      kind: 'prepare-transaction-expired',
+      sessionId,
+      promptMessageId: prompt.id,
+      messageBranchId: graph.frames.find(({ id }) => id === graph.activeFrameId)!.activeBranchId,
+      retryToken: 'first-retry-token',
+      ...(retained ? { pendingPreparationId: preparedCommand.id } : {}),
+      detail: 'The preparation transaction expired.'
+    }
+    const readRecovery = (): WorkspaceMessageSendRecovery | undefined =>
+      latest.sendPreview?.readRecoveries(projectId, sessionId)?.get(prompt.id)
+    const publishInitialFailure = (replacementMarkerId?: string): void => {
+      useSessionStore.setState((state) => ({
+        sessions: state.sessions.map((session) => {
+          if (session.id !== sessionId) return session
+          if (!retained)
+            return {
+              ...session,
+              pendingContextReplayMessageId: prompt.id,
+              status: 'idle',
+              activeRun: undefined,
+              promptPreparation: undefined
+            }
+          // A failed cleanup leaves the exact preparation and Run marker for the controlled retry.
+          return {
+            ...session,
+            pendingContextReplayMessageId: prompt.id,
+            promptPreparation: {
+              id: replacementMarkerId ?? preparedCommand.id,
+              sessionId,
+              projectId,
+              promptMessageId: prompt.id,
+              mode: 'new',
+              preparedAt: Date.now(),
+              expectedState: { status: 'idle' },
+              previousState: { status: 'idle' }
+            }
+          }
+        })
+      }))
+      initialAdmission.resolve(failure)
+    }
+    return {
+      projectId,
+      runtime,
+      prompt,
+      readSession,
+      readRecovery,
+      failure,
+      publishInitialFailure,
+      dispatchArgs,
+      onMessagePersisted,
+      onPreparationRejected,
+      onPromptAccepted,
+      shutdownNotebook
+    }
+  }
+
+  it.each([
+    ['released', false],
+    ['retained', false],
+    ['released', true],
+    ['replacement', false]
+  ] as const)(
+    'claims recovery only for ordinary composer sends (%s, newer replay: %s)',
+    async (markerState, hasNewerReplay) => {
+      const sessionId = `send-recovery-${markerState}-${hasNewerReplay}`
+      const {
+        projectId,
+        runtime,
+        prompt,
+        readSession,
+        readRecovery,
+        failure,
+        publishInitialFailure,
+        dispatchArgs,
+        onMessagePersisted,
+        onPreparationRejected
+      } = await arrangeComposerSendRecovery(sessionId, { markerState })
+      const retained = markerState === 'retained'
+      if (markerState === 'replacement') {
+        expect(dispatchArgs[19]).toBeUndefined()
+        expect(latest.sendPreview?.read(projectId, sessionId)).toBeUndefined()
+        return
+      }
+      expect(dispatchArgs[19]).toBe(true)
+      const retryAdmission = createDeferred<AcpPromptPreparationFailure>()
+      const finalAdmission = createDeferred<AcpStateSnapshot>()
+      runtime.continueInterruptedTurn
+        .mockImplementationOnce(async () => {
+          throw new AcpPromptPreparationError(await retryAdmission.promise)
+        })
+        .mockReturnValueOnce(finalAdmission.promise)
+      expect(onMessagePersisted).toHaveBeenCalledOnce()
+      expect(latest.sendPreview?.read(projectId, sessionId)?.messageId).toBe(prompt.id)
+      expect(readRecovery()).toBeUndefined()
+      expect(latest.sendPreparationInFlightSessionIds).toContain(sessionId)
+
+      await act(async () => publishInitialFailure())
+      expect(latest.sendPreview?.read(projectId, sessionId)).toBeUndefined()
+      expect(readRecovery()).toMatchObject({ status: 'failed', failure })
+      expect(
+        latest.sendPreview?.hasRetainedPreparation(
+          readSession(),
+          latest.sendPreview.readRecoveries(projectId, sessionId)
+        )
+      ).toBe(retained)
+      expect(onPreparationRejected).not.toHaveBeenCalled()
+      expect(readSession().pendingContextReplayMessageId).toBe(prompt.id)
+
+      let firstRetry!: Promise<void>
+      await act(async () => {
+        firstRetry = latest.retryMessage(sessionId, prompt.id, 'send-preparation')
+        await latest.retryMessage(sessionId, prompt.id, 'send-preparation')
+      })
+      expect(runtime.continueInterruptedTurn).toHaveBeenCalledExactlyOnceWith({
+        sessionId,
+        projectId,
+        promptMessageId: prompt.id,
+        preparationRetryToken: failure.retryToken
+      })
+      expect(readRecovery()?.status).toBe('retrying')
+
+      await act(async () => {
+        retryAdmission.resolve({
+          ...failure,
+          kind: 'agent-reconnect-failed',
+          retryToken: 'next-retry-token',
+          detail: 'Could not reconnect to the Agent.'
+        })
+        await firstRetry
+      })
+      expect(readRecovery()).toMatchObject({
+        status: 'failed',
+        failure: { retryToken: 'next-retry-token' }
+      })
+      expect(readSession().pendingContextReplayMessageId).toBe(prompt.id)
+
+      await act(async () => {
+        const retry = latest.retryMessage(sessionId, prompt.id, 'send-preparation')
+        useSessionStore.getState().clearSelection()
+        if (hasNewerReplay)
+          useSessionStore.setState((state) => ({
+            sessions: state.sessions.map((session) =>
+              session.id === sessionId
+                ? { ...session, pendingContextReplayMessageId: 'newer-prompt' }
+                : session
+            )
+          }))
+        finalAdmission.resolve(runtime.state)
+        await retry
+        useSessionStore.getState().selectSession(sessionId)
+      })
+      expect(runtime.continueInterruptedTurn).toHaveBeenLastCalledWith(
+        expect.objectContaining({
+          preparationRetryToken: 'next-retry-token'
+        })
+      )
+      expect(readRecovery()).toBeUndefined()
+      expect(readSession().pendingContextReplayMessageId).toBe(
+        hasNewerReplay ? 'newer-prompt' : undefined
+      )
+      expect(readSession().messages.filter(({ id }) => id === prompt.id)).toEqual([prompt])
+      expect(runtime.sendPrompt).toHaveBeenCalledOnce()
+    }
+  )
+
+  it.each(['same context', 'newer context'])(
+    'confirms the original branch reset after retry dispatch only for the same context (%s)',
+    async (context) => {
+      const sessionId = `branch-reset-${context}`
+      const {
+        runtime,
+        readSession,
+        prompt,
+        publishInitialFailure,
+        onPromptAccepted,
+        shutdownNotebook
+      } = await arrangeComposerSendRecovery(sessionId, { branchReset: true })
+      expect(runtime.resetSessionContext).toHaveBeenCalledOnce()
+      expect(shutdownNotebook).toHaveBeenCalledOnce()
+      expect(readSession().branchContextResetRequired).toBe(true)
+      await act(async () => publishInitialFailure())
+      expect(onPromptAccepted).not.toHaveBeenCalled()
+
+      const admission = createDeferred<AcpStateSnapshot>()
+      runtime.continueInterruptedTurn.mockReturnValueOnce(admission.promise)
+      await act(async () => {
+        const retry = latest.retryMessage(sessionId, prompt.id, 'send-preparation')
+        if (context === 'newer context')
+          expect(useSessionStore.getState().openContextResetRuntimeSegment(sessionId)).toBeTypeOf(
+            'string'
+          )
+        admission.resolve(runtime.state)
+        await retry
+      })
+
+      if (context === 'newer context') {
+        expect(readSession().branchContextResetRequired).toBe(true)
+        expect(onPromptAccepted).not.toHaveBeenCalled()
+      } else {
+        expect(readSession().branchContextResetRequired).toBeUndefined()
+        expect(readSession().pendingHistoryReplay).toBeUndefined()
+        expect(onPromptAccepted).toHaveBeenCalledOnce()
+        await act(async () => {
+          await latest.sendMessage({
+            sessionId,
+            projectId: readSession().projectId,
+            text: 'Send a follow-up',
+            agentConfiguration: readSession().agentConfiguration
+          })
+        })
+        expect(runtime.sendPrompt).toHaveBeenCalledTimes(2)
+        expect(runtime.resetSessionContext).toHaveBeenCalledOnce()
+        expect(shutdownNotebook).toHaveBeenCalledOnce()
+      }
+    }
+  )
+
+  const mockSubmittedPromptRollback = ({ failOnce = false } = {}): Mock => {
+    const called = vi.fn()
+    const saveSession = vi.mocked(window.api.sessions.saveSession)
+    const acknowledgeSave = saveSession.getMockImplementation()!
+    saveSession.mockImplementation(async (...args) => {
+      const rollback = args[1]?.conversationCommands?.find(({ kind }) => kind === 'rollback-prompt')
+      if (rollback) {
+        called(rollback)
+        if (failOnce) {
+          failOnce = false
+          throw new Error('Could not release prompt preparation')
+        }
+      }
+      const saved = await acknowledgeSave(...args)
+      return rollback
+        ? { ...saved, promptPreparation: undefined, activeRun: undefined, status: 'idle' }
+        : saved
+    })
+    return called
+  }
+
+  it.each([false, true])(
+    'conditionally releases the exact submitted preparation when Stop wins before the receipt (newer marker: %s)',
+    async (newerMarker) => {
+      const sessionId = `stop-before-send-result-${newerMarker}`
+      const {
+        readSession,
+        readRecovery,
+        failure,
+        prompt,
+        publishInitialFailure,
+        onPromptAccepted
+      } = await arrangeComposerSendRecovery(sessionId, { markerState: 'retained' })
+      const rollback = mockSubmittedPromptRollback()
+      await act(async () => {
+        await latest.cancelRun(sessionId)
+        publishInitialFailure(newerMarker ? 'newer-preparation' : undefined)
+      })
+      if (newerMarker) {
+        expect(rollback).not.toHaveBeenCalled()
+        expect(readSession().promptPreparation?.id).toBe('newer-preparation')
+        expect(readSession().pendingContextReplayMessageId).toBe(prompt.id)
+      } else {
+        expect(rollback).toHaveBeenCalledExactlyOnceWith(
+          expect.objectContaining({
+            preparationId: failure.pendingPreparationId,
+            preserveSubmittedMessage: true
+          })
+        )
+        expect(readSession().promptPreparation).toBeUndefined()
+        expect(readSession().activeRun).toBeUndefined()
+      }
+      expect(readSession().messages.at(-1)).toEqual(prompt)
+      expect(readRecovery()).toBeUndefined()
+      expect(onPromptAccepted).not.toHaveBeenCalled()
+    }
+  )
+
+  it('retries a failed rollback after cancelling a manual send retry', async () => {
+    const sessionId = 'stop-manual-send-retry'
+    const {
+      projectId,
+      runtime,
+      readSession,
+      readRecovery,
+      failure,
+      prompt,
+      publishInitialFailure
+    } = await arrangeComposerSendRecovery(sessionId, { markerState: 'retained' })
+    await act(async () => publishInitialFailure())
+    const hasRetainedPreparation = (): boolean | undefined =>
+      latest.sendPreview?.hasRetainedPreparation(
+        readSession(),
+        latest.sendPreview.readRecoveries(projectId, sessionId)
+      )
+    expect(hasRetainedPreparation()).toBe(true)
+    const rollback = mockSubmittedPromptRollback({ failOnce: true })
+    const rejected = createDeferred<void>()
+    runtime.continueInterruptedTurn.mockImplementationOnce(async () => {
+      await rejected.promise
+      throw new Error('Send was cancelled before dispatch')
+    })
+
+    await act(async () => {
+      const retry = latest.retryMessage(sessionId, prompt.id, 'send-preparation')
+      await latest.cancelRun(sessionId)
+      rejected.resolve()
+      await retry
+    })
+    expect(runtime.cancel).toHaveBeenCalledOnce()
+    expect(readRecovery()?.status).toBe('historical')
+    expect(hasRetainedPreparation()).toBe(false)
+    expect(readSession().promptPreparation?.id).toBe(failure.pendingPreparationId)
+    expect(useWorkspaceOperationErrors.getState().errors[sessionId]).toContain(
+      'Could not release prompt preparation'
+    )
+    await act(async () => latest.cancelRun(sessionId))
+    expect(rollback).toHaveBeenCalledTimes(2)
+    expect(rollback).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        preparationId: failure.pendingPreparationId,
+        preserveSubmittedMessage: true
+      })
+    )
+    expect(runtime.cancel).toHaveBeenCalledOnce()
+    expect(readSession().promptPreparation).toBeUndefined()
+    expect(readSession().activeRun).toBeUndefined()
+    expect(readSession().messages.at(-1)).toEqual(prompt)
   })
 
   it('publishes runtime adoption as preparation and releases it before opening the prompt', async () => {

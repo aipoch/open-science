@@ -2636,6 +2636,39 @@ describe('workspace conversation controller', () => {
     }
   )
 
+  it('retries by identity and sends a new draft directly when only its old preparation remains', async () => {
+    const activeSession = runningSession()
+    const input = options({ activeSession })
+    input.runtime.sendPreview = {
+      read: vi.fn(),
+      readRecoveries: vi.fn(),
+      hasRetainedPreparation: vi.fn(() => true),
+      subscribe: vi.fn(() => () => {})
+    }
+    const hook = renderController(input)
+    mounted.push(hook)
+
+    expect(hook.result.current.availability).toMatchObject({
+      retrySend: true,
+      submitMode: 'send'
+    })
+
+    await act(async () => hook.result.current.actions.retrySend?.('message-user-a'))
+    expect(input.runtime.retryMessage).toHaveBeenCalledExactlyOnceWith(
+      activeSession.id,
+      'message-user-a',
+      'send-preparation'
+    )
+    expect(input.composer.lifecycle.captureSend).not.toHaveBeenCalled()
+    expect(input.composer.lifecycle.clearDraft).not.toHaveBeenCalled()
+
+    await act(async () => hook.result.current.actions.submit.draft({ forcedSkillIds: [] }))
+    expect(input.runtime.sendMessage).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({ sessionId: activeSession.id, text: 'hello' })
+    )
+    expect(hook.result.current.queue.items).toEqual([])
+  })
+
   it('retries the recorded prompt without reading or clearing the draft', async () => {
     const input = options({ activeSession: session({ status: 'error' }) })
     const hook = renderController(input)

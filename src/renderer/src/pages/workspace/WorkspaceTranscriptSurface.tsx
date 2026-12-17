@@ -17,7 +17,7 @@ export const WorkspaceMessageTimestamp = ({
   date
 }: {
   // Already-resolved copy: the caller owns which of sent/completed/failed applies.
-  label: string
+  label?: string
   date: Date
 }): React.JSX.Element => {
   const formatDate = useDateTimeFormat()
@@ -30,7 +30,8 @@ export const WorkspaceMessageTimestamp = ({
           tabIndex={0}
           className="rounded-sm focus-visible:keyboard-focus"
         >
-          {label} {formatDate(date)}
+          {label ? `${label} ` : null}
+          {formatDate(date)}
         </time>
       </TooltipTrigger>
       <TooltipContent>{formatDate(date, 'full')}</TooltipContent>

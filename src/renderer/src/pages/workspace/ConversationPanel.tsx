@@ -725,7 +725,8 @@ const ConversationPanel = ({
       cancel: onCancelRun
     },
     queue: messageQueue,
-    optimisticMessage
+    optimisticMessage,
+    messageSendRecoveries
   } = conversation
   const { retryHydration: onRetrySideChatHydration } = sideChatController
 
@@ -991,9 +992,12 @@ const ConversationPanel = ({
   )
   const promptId =
     run?.promptMessageId ?? activeSession?.messages.findLast(({ role }) => role === 'user')?.id
-  const preparingMessage = view.sendPreparing ? optimisticMessage : undefined
+  const retryingSend = promptId && messageSendRecoveries?.get(promptId)?.status === 'retrying'
+  const preparingMessageId = view.sendPreparing
+    ? (optimisticMessage?.id ?? (retryingSend ? promptId : undefined))
+    : undefined
   if (run) runTargets.push(JSON.stringify(['run', run.promptMessageId, run.startedAt]))
-  else if (preparingMessage) runTargets.push(preparingMessage.id)
+  else if (preparingMessageId) runTargets.push(preparingMessageId)
   else if (
     conversation.runtimeInteractionInFlight ||
     activeSession?.status === 'running' ||
@@ -1647,10 +1651,10 @@ const ConversationPanel = ({
     }
   }, [canEditDraft, ordinaryComposerBlocked])
   const rootTurnBusy = Boolean(
-    preparingMessage ||
+    preparingMessageId ||
     conversation.runtimeInteractionInFlight ||
     blockingInteraction ||
-    actionability?.activity === 'running' ||
+    (actionability?.activity === 'running' && !conversation.hasRetainedSendPreparation) ||
     activeSession?.compacting ||
     activeSession?.fixLoopActive
   )
@@ -1671,7 +1675,8 @@ const ConversationPanel = ({
     retryArtifact: (promptMessageId: string): void => {
       if (activeSession) workflows.artifactFinalization.request(activeSession.id, promptMessageId)
     },
-    reportError: openReportDialog
+    reportError: openReportDialog,
+    retrySend: conversation.actions.retrySend
   }
   const transcriptHandlersRef = useRef(transcriptHandlers)
   useLayoutEffect(() => {
@@ -1693,6 +1698,16 @@ const ConversationPanel = ({
       onReportError: (error) => transcriptHandlersRef.current.reportError(error)
     }),
     [artifactRetryDisabled, artifactRetryingPromptMessageId, resolveRunError]
+  )
+
+  const sendRetryAvailable = conversation.availability.retrySend
+  const messageSendActions = useMemo(
+    () => ({
+      retryDisabled: !sendRetryAvailable || isStopping || authenticationRequired,
+      onRetry: (messageId: string) => transcriptHandlersRef.current.retrySend?.(messageId),
+      onReportError: (error: string) => transcriptHandlersRef.current.reportError(error)
+    }),
+    [authenticationRequired, isStopping, sendRetryAvailable]
   )
 
   const codexRecoveryBlocked =
@@ -2125,6 +2140,9 @@ const ConversationPanel = ({
           credentialPending={pendingCredentialRequest !== undefined}
           visiblePermissionPending={!isImported && pendingPermissions.length > 0}
           optimisticMessage={optimisticMessage}
+          messageSendRecoveries={messageSendRecoveries}
+          hasRetainedSendPreparation={conversation.hasRetainedSendPreparation}
+          messageSendActions={messageSendActions}
           isResumingSession={isResuming}
           sendPreparing={view.sendPreparing}
           notebookReference={notebookReference}

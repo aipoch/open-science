@@ -482,6 +482,14 @@ export function projectDiagnosticLog(
     return result
   }
   const diagnostic = fields(data, options)
+  if (source.scope === 'session-persistence' && source.msg === 'projection transaction failed') {
+    const { prismaCode, transactionStarted, admissionMs } = data
+    if (typeof prismaCode === 'string' && /^P[0-9]{4}$/.test(prismaCode))
+      diagnostic.prismaCode = prismaCode
+    if (typeof transactionStarted === 'boolean') diagnostic.transactionStarted = transactionStarted
+    if (typeof admissionMs === 'number' && Number.isFinite(admissionMs) && admissionMs >= 0)
+      diagnostic.admissionMs = admissionMs
+  }
   if (source.msg === 'tool call failed') {
     // Tool failure diagnostics retain allowlisted identifiers and presence flags.
     diagnostic.toolCallObserved = true

@@ -3,12 +3,15 @@ import {
   useDesktopRuntimeRecoveryStore
 } from '../../stores/desktop-runtime-recovery-store'
 // @vitest-environment jsdom
-import type {
-  AcpPermissionResponse,
-  AcpRuntimeState,
-  AcpRuntimeEvent,
-  AcpStateSnapshot,
-  AcpStateUpdate
+import {
+  AcpPromptPreparationError,
+  toAcpStateCommandResponse,
+  type AcpPermissionResponse,
+  type AcpPromptPreparationFailure,
+  type AcpRuntimeState,
+  type AcpRuntimeEvent,
+  type AcpStateSnapshot,
+  type AcpStateUpdate
 } from '../../../../shared/acp'
 import { act, createElement } from 'react'
 import { createRoot } from 'react-dom/client'
@@ -315,6 +318,47 @@ describe('useAcpRuntime value action failures', () => {
     // sendPrompt does NOT set actionError; the error is only rethrown.
     expect(result.current.actionError).toBeNull()
   })
+
+  it.each(['sendPrompt', 'continueInterruptedTurn'] as const)(
+    'routes a preparation failure from %s to the caller outside runtime state',
+    async (method) => {
+      const failure: AcpPromptPreparationFailure = {
+        kind: 'prepare-transaction-expired',
+        sessionId: 'session-1',
+        promptMessageId: 'prompt-1',
+        messageBranchId: 'branch-1',
+        retryToken: 'next-attempt',
+        detail: 'The SQLite commit expired.'
+      }
+      const snapshot = createSnapshot({ revision: 2, cwd: '/settled-workspace' })
+      acpApi[method].mockResolvedValueOnce(
+        toAcpStateCommandResponse({ ...snapshot, promptPreparationFailure: failure })
+      )
+      const { result } = await mountRuntime()
+
+      let thrown: unknown
+      await act(async () => {
+        const call =
+          method === 'sendPrompt'
+            ? result.current.sendPrompt('session-1', 'Original message')
+            : result.current.continueInterruptedTurn({
+                projectId: 'project-1',
+                sessionId: 'session-1',
+                promptMessageId: 'prompt-1',
+                preparationRetryToken: 'previous-attempt'
+              })
+        await call.catch((error: unknown) => {
+          thrown = error
+        })
+      })
+
+      expect(thrown).toBeInstanceOf(AcpPromptPreparationError)
+      expect(thrown).toHaveProperty('failure', failure)
+      expect(result.current.state.cwd).toBe('/settled-workspace')
+      expect(result.current.state).not.toHaveProperty('promptPreparationFailure')
+      expect(result.current.actionError).toBeNull()
+    }
+  )
 
   it('sendPrompt syncs snapshot state on success', async () => {
     const snapshot = createSnapshot({ cwd: '/new/workspace' })
