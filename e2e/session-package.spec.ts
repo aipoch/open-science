@@ -1462,7 +1462,23 @@ test('copies attachment links for an agent from the introduction help', async ({
   app
 }, testInfo) => {
   const { page, dialog } = await openIntroductionExport(app, '实验数据与分析方法')
-  await page.setViewportSize({ width: 1200, height: 800 })
+  await page.setViewportSize({ width: 1200, height: 960 })
+  const uploadedName = '实验数据 01.csv'
+  const capturePrompt = async (format: 'md' | 'html', text: string): Promise<void> => {
+    const field = page.getByRole('textbox', { name: 'introduction.' + format, exact: true })
+    await field.fill(text)
+    await field.evaluate((editor) => editor.scrollTo(0, 0))
+    await field.screenshot({
+      path: testInfo.outputPath('attachment-prompt-examples-' + format + '.png'),
+      animations: 'disabled'
+    })
+    await field.evaluate((editor) => editor.scrollTo(0, editor.scrollHeight))
+    await field.screenshot({
+      path: testInfo.outputPath('attachment-prompt-list-' + format + '.png'),
+      animations: 'disabled'
+    })
+    await field.fill('')
+  }
   // Hold the second browser transfer after the first file has entered the draft.
   await page.evaluate(() => {
     const slice = File.prototype.slice
@@ -1489,10 +1505,10 @@ test('copies attachment links for an agent from the introduction help', async ({
     await (
       await picker
     ).setFiles([
-      { name: 'sample data.csv', mimeType: 'text/csv', buffer: Buffer.from('sample,value\nA,42') },
+      { name: uploadedName, mimeType: 'text/csv', buffer: Buffer.from('sample,value\nA,42') },
       { name: 'methods.txt', mimeType: 'text/plain', buffer: Buffer.from('Methods') }
     ])
-    await expect(dialog.getByText('sample data.csv', { exact: true })).toBeVisible()
+    await expect(dialog.getByText(uploadedName, { exact: true })).toBeVisible()
     await expect(dialog.getByRole('progressbar', { name: 'Upload progress' })).toBeVisible()
     await batchHelp.click()
     await expect(batchCopy).toBeDisabled()
@@ -1510,8 +1526,9 @@ test('copies attachment links for an agent from the introduction help', async ({
   await expect(batchCopy).toBeEnabled()
   await batchCopy.click()
   await expect(page.getByRole('button', { name: 'Copied', exact: true })).toBeVisible()
-  const batch = await app.readClipboardText()
-  expect(batch).toContain('./sample%20data.csv')
+  const batch = (await app.readClipboardText()).replaceAll('\r\n', '\n')
+  const destination = './' + encodeURIComponent(uploadedName)
+  expect(batch).toContain(destination)
   expect(batch).toContain('./methods.txt')
   await page.keyboard.press('Escape')
   await page.evaluate(() => window.api.locale.setPreference({ preference: 'zh-Hans' }))
@@ -1544,15 +1561,21 @@ test('copies attachment links for an agent from the introduction help', async ({
   await copy.click()
   await expect(page.getByRole('button', { name: '已复制', exact: true })).toBeVisible()
   await expect(editor).toBeFocused()
-  const prompt = await app.readClipboardText()
-  expect(prompt).toContain('introduction.md')
-  expect(prompt).toContain('按用途')
-  expect(prompt.split('\n').slice(1, 3)).toEqual(['[Data](./data.csv)', '![Figure](./figure.png)'])
-  expect(prompt).toContain('./sample%20data.csv')
+  const prompt = (await app.readClipboardText()).replaceAll('\r\n', '\n')
+  expect(prompt).toBe(batch)
+  expect(prompt).toContain('Prepare introduction.md for readers')
+  expect(prompt).toContain('group attachments by purpose')
+  expect(prompt.split('\n\n')[1]).toBe(
+    '[study-data.csv](./study-data.csv)\n![Growth curve](./growth-curve.png)'
+  )
+  expect(prompt).toContain('Actual attachments\n{')
+  expect(prompt).toMatch(/^[\x20-\x7e\n]+$/)
+  expect(prompt).toContain('"label":"File 1"')
+  expect(prompt).toContain(destination)
   expect(prompt).toContain('./methods.txt')
-  expect(prompt).toContain('32 张不同的图片')
+  expect(prompt).toContain('32 distinct images')
   expect(prompt).toContain('64 MiB')
-  expect(prompt.split('\n').at(-1)).toContain('自审')
+  expect(prompt.split('\n').at(-1)).toContain('Before reporting completion')
   expect(prompt).not.toContain('A,42')
   await page.screenshot({
     path: testInfo.outputPath('attachment-prompt-copied.png'),
@@ -1561,6 +1584,7 @@ test('copies attachment links for an agent from the introduction help', async ({
   await page.mouse.move(10, 10)
   await expect(panel).toBeHidden()
   await expect(editor).toBeFocused()
+  await capturePrompt('md', prompt)
   await help.hover()
   await expect(panel).toBeVisible()
   await help.click()
@@ -1584,15 +1608,17 @@ test('copies attachment links for an agent from the introduction help', async ({
   })
   await page.keyboard.press('Enter')
   await expect(page.getByRole('button', { name: '已复制', exact: true })).toBeVisible()
-  const htmlPrompt = await app.readClipboardText()
-  expect(htmlPrompt).toContain('introduction.html')
-  expect(htmlPrompt.split('\n').slice(1, 3)).toEqual([
-    '<a href="./data.csv">Data</a>',
-    '<img src="./figure.png" alt="Figure">'
-  ])
-  expect(htmlPrompt.split('\n').at(-1)).toContain('自审')
+  const htmlPrompt = (await app.readClipboardText()).replaceAll('\r\n', '\n')
+  expect(htmlPrompt).toContain('Prepare introduction.html for readers')
+  expect(htmlPrompt).toMatch(/^[\x20-\x7e\n]+$/)
+  expect(htmlPrompt.split('\n\n')[1]).toBe(
+    '<a href="./study-data.csv">study-data.csv</a>\n<img src="./growth-curve.png" alt="Growth curve">'
+  )
+  expect(htmlPrompt).toContain(destination)
+  expect(htmlPrompt.split('\n\n').slice(2)).toEqual(batch.split('\n\n').slice(2))
   await htmlHelp.click()
   await expect(htmlHelp).toHaveAttribute('aria-expanded', 'false')
+  await capturePrompt('html', htmlPrompt)
   await upload.hover()
   await expect(tip).toContainText('1000')
   await expect(copy).toBeHidden()
@@ -1604,6 +1630,17 @@ test('copies attachment links for an agent from the introduction help', async ({
   await expect(page.getByRole('menuitem', { name: '上传文件夹' })).toBeVisible()
   await expect(copy).toBeHidden()
 })
+
+async function clickIntroductionLink(target: Locator): Promise<void> {
+  // A newly shown cross-origin frame can have layout before it receives pointer events.
+  await expect
+    .poll(async () => {
+      await target.hover()
+      return target.evaluate((element) => element.matches(':hover'))
+    })
+    .toBe(true)
+  await target.click()
+}
 
 test('opens duplicate image names and a large linked image from the copied prompt after import', async ({
   app
@@ -1623,7 +1660,7 @@ test('opens duplicate image names and a large linked image from the copied promp
       create: { width, height: large ? 1400 : 64, channels: 3, background }
     })
       .png({ compressionLevel: 0 })
-      .toFile(join(root, folder, large ? 'large.png' : 'plot #1.png'))
+      .toFile(join(root, folder, large ? 'large.png' : '图表 #1.png'))
     if (large) expect(size).toBeGreaterThan(8 * 1024 * 1024)
     else widths.set(size, width)
   }
@@ -1637,20 +1674,27 @@ test('opens duplicate image names and a large linked image from the copied promp
   await dialog.getByRole('button', { name: 'Help for introduction.html' }).click()
   await page.getByRole('button', { name: 'Copy prompt', exact: true }).click()
   await expect(page.getByRole('button', { name: 'Copied', exact: true })).toBeVisible()
-  const entries = (await app.readClipboardText())
+  const copied = await app.readClipboardText()
+  expect(copied).not.toContain('图表')
+  const entries = copied
     .split('\n')
     .filter((line) => line.startsWith('{'))
     .map(
       (line) =>
         JSON.parse(line) as {
-          name: string
+          label?: string
           destination: string
           inlineImage: boolean
           sizeBytes: number
         }
     )
   const images = entries.filter((entry) => entry.inlineImage)
-  expect(images.map((entry) => entry.name)).toEqual(['plot #1.png', 'plot #1.png'])
+  expect(images).toHaveLength(2)
+  for (const image of images) {
+    expect(image.label).toMatch(/^Image \d+$/)
+    expect(image.destination).toContain(encodeURIComponent('图表 #1'))
+  }
+  expect(new Set(images.map((entry) => entry.label)).size).toBe(2)
   expect(new Set(images.map((entry) => entry.destination)).size).toBe(2)
   expect(entries.filter((entry) => !entry.inlineImage)).toEqual([
     { name: 'large.png', destination: './large.png', inlineImage: false }
@@ -1687,9 +1731,9 @@ test('opens duplicate image names and a large linked image from the copied promp
     const width = widths.get(image.sizeBytes)
     expect(width).toBeDefined()
     await expect(figure).toHaveJSProperty('naturalWidth', width)
-    await figure.click()
+    await clickIntroductionLink(figure)
     await expect(
-      panel.getByRole('tabpanel').getByRole('img', { name: /plot #1/ })
+      panel.getByRole('tabpanel').getByRole('img', { name: /图表 #1/ })
     ).toHaveJSProperty('naturalWidth', width)
     await note.click()
   }
@@ -1699,7 +1743,7 @@ test('opens duplicate image names and a large linked image from the copied promp
     path: testInfo.outputPath('attachment-prompt-import.png'),
     animations: 'disabled'
   })
-  await link.click()
+  await clickIntroductionLink(link)
   await expect(panel.getByRole('img', { name: 'large.png', exact: true })).toHaveJSProperty(
     'naturalWidth',
     2200
@@ -2248,14 +2292,7 @@ test('package guide: opens the imported HTML chart, reuses moved tabs and reopen
   await expect(table.getByText('3.8', { exact: true })).toBeVisible()
   await expect(imageTab).toHaveCount(0)
   await note.click()
-  // A newly shown cross-origin frame can have layout before it receives pointer events.
-  await expect
-    .poll(async () => {
-      await figure.hover()
-      return figure.evaluate((image) => image.matches(':hover'))
-    })
-    .toBe(true)
-  await figure.click()
+  await clickIntroductionLink(figure)
   await expect(imageTab).toHaveAttribute('aria-selected', 'true')
   await expect(panel.getByRole('img', { name: 'figure.png', exact: true })).toHaveJSProperty(
     'naturalWidth',
@@ -2293,11 +2330,11 @@ test('package guide: opens the imported HTML chart, reuses moved tabs and reopen
   await note.dragTo(right.getByTestId('preview-tab-strip'))
   const rightNote = right.getByRole('tab', { name: 'introduction.html', exact: true })
   await expect(rightNote).toHaveAttribute('aria-selected', 'true')
-  await right
+  const movedDataLink = right
     .frameLocator('iframe[title="Preview of introduction.html"]')
     .frameLocator('iframe[srcdoc]')
     .locator('img[alt="View data"]')
-    .click()
+  await clickIntroductionLink(movedDataLink)
   await expect(panel.getByRole('tab', csv)).toHaveAttribute('aria-selected', 'true')
   await expect(rightNote).toHaveAttribute('aria-selected', 'true')
   await guideTab.dragTo(panel.getByTestId('conversation-tab-strip'))
