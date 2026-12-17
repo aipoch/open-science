@@ -1,5 +1,5 @@
-import { useEffect, useId, useRef, useState } from 'react'
-import { CheckCircle2, ChevronDown, CircleHelp, Clock, LoaderCircle } from 'lucide-react'
+import { useEffect, useRef, useState } from 'react'
+import { CircleHelp, Clock, LoaderCircle } from 'lucide-react'
 import { useTranslation } from 'react-i18next'
 import type { TFunction } from 'i18next'
 import {
@@ -8,9 +8,7 @@ import {
   type PackageAttachmentResourceStatus,
   type PackageResourceKind
 } from '../../../../shared/package-attachment'
-import { Popover, PopoverAnchor, PopoverPanel, PopoverTrigger } from '@/components/ui/popover'
 import { Button } from '@/components/ui/button'
-import { cn } from '@/lib/utils'
 import { usePackageAttachments } from '@/lib/package-attachments/use-package-attachments'
 import type { PreviewFileItem } from '@/stores/preview-workbench-contract'
 
@@ -18,9 +16,6 @@ import { unwrapIpcErrorDetail } from '../../../../shared/failure/messages'
 import { Alert } from '@/components/ui/alert'
 import { useNavigationStore } from '@/stores/navigation-store'
 import { AttachmentImportConflict } from './attachment-import-conflict'
-
-import { useHorizontalScrollFade } from './use-horizontal-scroll-fade'
-import './package-resource-import-status.css'
 
 type ImportState = 'idle' | 'running' | 'succeeded' | { error: Error; dismissed: boolean }
 
@@ -61,8 +56,6 @@ function ResourceStatusIsland({
   importedSession: boolean
 }): React.JSX.Element | null {
   const { t } = useTranslation()
-  const labelId = useId()
-  const actionId = useId()
   const [result, setResult] = useState<PackageAttachmentResourceStatus | null>()
   const [failed, setFailed] = useState(false)
   const refreshStatus = useRef<() => void>(null)
@@ -151,7 +144,6 @@ function ResourceStatusIsland({
     }
   }, [projectId, sessionId, path, kind])
 
-  const actionsRef = useHorizontalScrollFade<HTMLDivElement>({ wheel: true, observeContent: true })
   if (result === null || (!importedSession && !result)) return null
   const confirmed = result && !failed
   const complete = confirmed && result.items.every((item) => item.status === 'imported')
@@ -160,11 +152,6 @@ function ResourceStatusIsland({
     : failed
       ? t('Could not check import status')
       : t('Checking import status…')
-  const tone = !confirmed
-    ? 'bg-muted text-muted-foreground'
-    : complete
-      ? 'bg-status-success-surface text-status-success-foreground dark:bg-status-success-dark-surface dark:text-status-success-dark-foreground'
-      : 'bg-status-warning-surface text-status-warning-foreground dark:bg-status-warning-dark-surface dark:text-status-warning-dark-foreground'
   const importError = typeof action === 'object' ? action : null
   const recovery =
     importError?.error instanceof AttachmentImportConflict ? importError.error.intent : null
@@ -177,149 +164,106 @@ function ResourceStatusIsland({
       : kind === 'connector'
         ? t('Trust and import')
         : t('Import')
-  const Icon = confirmed ? (complete ? CheckCircle2 : Clock) : CircleHelp
   return (
     <div className="shrink-0 pt-1 pb-2" data-testid="package-resource-import-status">
-      <Popover open={open} onOpenChange={setOpen}>
-        <PopoverAnchor asChild>
-          <div
-            className={cn(
-              'package-resource-status-header w-full min-w-0 rounded-md text-xs',
-              open && 'rounded-b-none',
-              tone
-            )}
-          >
-            <div
-              ref={actionsRef}
-              className="scroll-fade-x overflow-x-auto overscroll-x-contain rounded-[inherit] [scrollbar-width:none]"
+      <Alert
+        variant="banner"
+        open={open}
+        onOpenChange={setOpen}
+        title={title}
+        detailsLabel={t('Import details')}
+        level={!confirmed ? 'info' : complete ? 'success' : 'warning'}
+        icon={!confirmed ? CircleHelp : complete ? undefined : Clock}
+        announce="polite"
+        action={
+          showImportAction && (
+            <Button
+              type="button"
+              size="xs"
+              variant="default"
+              className="border-0 disabled:opacity-100"
+              disabled={busy}
+              aria-busy={busy || undefined}
+              onClick={() => void startImport()}
             >
-              <div className="grid h-10 w-max min-w-full grid-cols-[max-content_auto_minmax(1.75rem,1fr)] rounded-[inherit]">
-                <PopoverTrigger asChild>
-                  <button
-                    type="button"
-                    aria-labelledby={labelId + ' ' + actionId}
-                    className="col-span-full row-start-1 grid cursor-pointer grid-cols-subgrid items-center rounded-[inherit] text-start focus-visible:keyboard-focus focus-visible:-outline-offset-2"
-                  >
-                    <span className="flex min-w-0 items-center gap-1.5 ps-3">
-                      <Icon className="size-4 shrink-0" aria-hidden="true" />
-                      <span id={labelId} role="status" className="font-medium whitespace-nowrap">
-                        {title}
-                      </span>
-                    </span>
-                    <span id={actionId} className="sr-only">
-                      {t('Import details')}
-                    </span>
-                    <ChevronDown
-                      className={cn(
-                        'col-start-3 me-3 size-3.5 justify-self-end transition-transform duration-100 motion-reduce:transition-none',
-                        open && 'rotate-180'
-                      )}
-                      aria-hidden="true"
-                    />
-                  </button>
-                </PopoverTrigger>
-                {showImportAction && (
-                  <div className="pointer-events-none col-start-2 row-start-1 flex items-center gap-2 ps-2">
-                    <span aria-hidden="true" className="h-4 w-px shrink-0 bg-current opacity-30" />
-                    <Button
-                      type="button"
-                      size="xs"
-                      variant="default"
-                      className="pointer-events-auto disabled:pointer-events-auto disabled:opacity-100"
-                      disabled={busy}
-                      aria-busy={busy || undefined}
-                      onClick={() => void startImport()}
-                    >
-                      {busy && (
-                        <LoaderCircle
-                          aria-hidden="true"
-                          className="animate-spin motion-reduce:animate-none"
-                        />
-                      )}
-                      {actionLabel}
-                    </Button>
-                  </div>
-                )}
-              </div>
-            </div>
-            {importError && !importError.dismissed && (
-              <Alert
-                variant="inline"
-                level="error"
-                role="alert"
-                className="mx-3 max-h-40 overflow-y-auto pb-2"
-                description={
-                  unwrapIpcErrorDetail(importError.error.message) ||
-                  t('Unable to read the selected content file.')
-                }
-                dismissLabel={t('Dismiss error')}
-                onDismiss={() => setAction({ ...importError, dismissed: true })}
-                actions={{
-                  secondary: recovery
-                    ? {
-                        label:
-                          recovery.resource === 'connectors' && recovery.view?.kind === 'add'
-                            ? t('Use configuration')
-                            : t('View details'),
-                        onClick: () =>
-                          useNavigationStore.getState().openResourceCenter('user', recovery)
-                      }
-                    : undefined
-                }}
-              />
+              {busy && (
+                <LoaderCircle
+                  aria-hidden="true"
+                  className="animate-spin motion-reduce:animate-none"
+                />
+              )}
+              {actionLabel}
+            </Button>
+          )
+        }
+        feedback={
+          importError &&
+          !importError.dismissed && (
+            <Alert
+              variant="inline"
+              level="error"
+              role="alert"
+              className="mx-3 max-h-40 overflow-y-auto pb-2"
+              description={
+                unwrapIpcErrorDetail(importError.error.message) ||
+                t('Unable to read the selected content file.')
+              }
+              dismissLabel={t('Dismiss error')}
+              onDismiss={() => setAction({ ...importError, dismissed: true })}
+              actions={{
+                secondary: recovery
+                  ? {
+                      label:
+                        recovery.resource === 'connectors' && recovery.view?.kind === 'add'
+                          ? t('Use configuration')
+                          : t('View details'),
+                      onClick: () =>
+                        useNavigationStore.getState().openResourceCenter('user', recovery)
+                    }
+                  : undefined
+              }}
+            />
+          )
+        }
+      >
+        {confirmed ? (
+          <dl className="grid grid-cols-[auto_minmax(0,1fr)] items-start gap-x-3 gap-y-1 text-xs">
+            <dt>{t('Resource name')}</dt>
+            <dd className="wrap-anywhere">{result.name}</dd>
+            <dt>{t('Source session')}</dt>
+            <dd className="wrap-anywhere">{result.sessionTitle}</dd>
+            <dt>{t('Local match')}</dt>
+            <dd>
+              <ul>
+                {result.items.map((item, index) => (
+                  <li key={index} className="wrap-anywhere">
+                    {item.name} ·{' '}
+                    {item.status === 'imported'
+                      ? t('Imported')
+                      : item.status === 'different'
+                        ? t('Different version installed')
+                        : t('Not imported')}
+                  </li>
+                ))}
+              </ul>
+            </dd>
+          </dl>
+        ) : (
+          <div className="flex items-center justify-between gap-2">
+            <span>{title}</span>
+            {failed && (
+              <Button
+                variant="secondary"
+                size="xs"
+                className="border-0"
+                onClick={() => refreshStatus.current?.()}
+              >
+                {t('Retry')}
+              </Button>
             )}
           </div>
-        </PopoverAnchor>
-        <PopoverPanel
-          layout="custom"
-          aria-label={t('Import details')}
-          align="start"
-          sideOffset={0}
-          collisionPadding={0}
-          avoidCollisions={false}
-          className={cn(
-            'package-resource-status-details relative grid w-(--radix-popover-trigger-width) max-w-none rounded-t-none rounded-b-md border-0 p-0 shadow-none dark:shadow-none',
-            tone
-          )}
-        >
-          <div className="min-h-0 overflow-hidden rounded-b-[inherit]">
-            <div className="max-h-[min(16rem,var(--radix-popover-content-available-height))] overflow-y-auto overscroll-contain px-3 pt-1 pb-3">
-              {confirmed ? (
-                <dl className="grid grid-cols-[auto_minmax(0,1fr)] items-start gap-x-3 gap-y-1 text-xs">
-                  <dt>{t('Resource name')}</dt>
-                  <dd className="wrap-anywhere">{result.name}</dd>
-                  <dt>{t('Source session')}</dt>
-                  <dd className="wrap-anywhere">{result.sessionTitle}</dd>
-                  <dt>{t('Local match')}</dt>
-                  <dd>
-                    <ul>
-                      {result.items.map((item, index) => (
-                        <li key={index} className="wrap-anywhere">
-                          {item.name} ·{' '}
-                          {item.status === 'imported'
-                            ? t('Imported')
-                            : item.status === 'different'
-                              ? t('Different version installed')
-                              : t('Not imported')}
-                        </li>
-                      ))}
-                    </ul>
-                  </dd>
-                </dl>
-              ) : (
-                <div className="flex items-center justify-between gap-2">
-                  <span>{title}</span>
-                  {failed && (
-                    <Button variant="secondary" size="xs" onClick={() => refreshStatus.current?.()}>
-                      {t('Retry')}
-                    </Button>
-                  )}
-                </div>
-              )}
-            </div>
-          </div>
-        </PopoverPanel>
-      </Popover>
+        )}
+      </Alert>
     </div>
   )
 }

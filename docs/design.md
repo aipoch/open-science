@@ -1323,8 +1323,8 @@ alert region excludes the diagnostic payload so opening it does not announce the
 
 ### Alert API
 
-Use `components/ui/alert.tsx`. New alerts default to `variant="card"` and `level="info"`.
-Only filled cards receive a shadow. Set `shadow={false}` to keep the fill without the shadow.
+Import from `@/components/ui/alert`. New alerts default to `variant="card"` and `level="info"`.
+Set `shadow={false}` to remove the card shadow.
 For detailed `ActionToast` messages, apply `shadow-xs` to the scroll container and pass
 `shadow={false}` to the nested Alert so the shadow remains visible outside the scroll area.
 Use a medium gray icon and neutral gray fill for info, green for success, amber for
@@ -1332,7 +1332,7 @@ warning, and rose for error. The shared Alert tokens in `main.css` keep OKLCH li
 at 94.5% in light mode and 30% in dark mode for all four cards. Info has zero chroma.
 The other three levels use 0.023 in light mode and 0.036 in dark mode.
 
-Supply translated `title` and/or `description`. Set `role` on the summary when an
+For standard messages, supply translated `title` and/or `description`. Set `role` on the summary when an
 announcement is needed. Put custom content outside the summary in `children`.
 Pass `actions.primary` and `actions.secondary` with a label, callback, and optional
 pending state or consequence. Primary actions default to the solid primary style and
@@ -1342,6 +1342,10 @@ Use `diagnostics={{ mode: 'disclosure', label, text }}` for a Details control al
 the actions and a neutral gray panel below. Use `mode: 'visible'` for always-visible diagnostics.
 Provide `onDismiss` to show Close. An explicit dismissal sends `'user'`, while timed
 Toast hosts send `'timeout'`. The owner retains control of visibility, recovery and timers.
+
+With `variant="banner"`, the borderless summary toggles a lighter, same-width panel over the
+preview. One shadow surrounds both while open. Keep `action` independent of the toggle.
+Use `bodyLayout="custom"` when children manage padding and scrolling.
 
 ### Startup issue drafts
 
