@@ -28,12 +28,19 @@ const isBlockingOverlayOpen = (): boolean =>
   )
 
 const collectBlockingOverlays = (root: Element): Element[] => {
-  if (root.id === 'root') return []
   const matchesSelf = root.matches(BLOCKING_OVERLAY_SELECTOR)
   if (root.firstElementChild === null) return matchesSelf ? [root] : []
   const descendants = [...root.querySelectorAll<HTMLElement>(BLOCKING_OVERLAY_SELECTOR)]
   return matchesSelf ? [root, ...descendants] : descendants
 }
+
+const containsBlockingOverlay = (node: Node): boolean =>
+  node instanceof Element &&
+  (node.matches(BLOCKING_OVERLAY_SELECTOR) ||
+    (node.firstElementChild !== null && node.querySelector(BLOCKING_OVERLAY_SELECTOR) !== null))
+
+const changesBlockingOverlays = (record: MutationRecord): boolean =>
+  [...record.addedNodes, ...record.removedNodes].some(containsBlockingOverlay)
 
 // Projects a session only when navigation, project ownership, hydration, and DOM occlusion all agree
 // that the non-pending conversation is the content the user can currently inspect.
@@ -107,44 +114,54 @@ export const useUnreadTaskViewSync = ({
     const removeProbeListener = window.api.notifications.onViewProbe?.((challengeId) => {
       if (Number.isSafeInteger(challengeId) && challengeId > 0) publish(challengeId)
     })
-    // Inline workspace modals register via overlay-layer, while portaled dialogs and fullscreen
-    // viewers mount under document.body. Observe direct body children shallowly and track
-    // attributes only on discovered portal overlays instead of the entire app subtree.
-    const trackedBodyPortals = new Map<Element, MutationObserver>()
+    // A portal can outlive its dialog. Watch structural changes outside #root only,
+    // and keep attribute observation limited to overlays and their ancestors.
+    const trackedBodyPortals = new Map<Element, () => boolean>()
 
     const trackBodyChild = (node: Node): boolean => {
-      if (!(node instanceof Element) || trackedBodyPortals.has(node)) return false
-      const overlays = collectBlockingOverlays(node)
-      if (overlays.length === 0) return false
+      if (!(node instanceof Element) || node.id === 'root' || trackedBodyPortals.has(node)) {
+        return false
+      }
 
       const attrObserver = new MutationObserver(sync)
       const observed = new Set<Element>()
-      for (const overlay of overlays) {
-        for (
-          let current: Element | null = overlay;
-          current && current !== document.body;
-          current = current.parentElement
-        ) {
-          if (observed.has(current)) continue
-          observed.add(current)
-          attrObserver.observe(current, {
-            attributes: true,
-            attributeFilter: ['aria-hidden', 'data-state', 'hidden', 'role']
-          })
-          if (current === node) break
+      const refreshTargets = (): void => {
+        attrObserver.disconnect()
+        observed.clear()
+        for (const overlay of collectBlockingOverlays(node)) {
+          for (let current: Element | null = overlay; current; current = current.parentElement) {
+            if (observed.has(current)) break
+            observed.add(current)
+            attrObserver.observe(current, {
+              attributes: true,
+              attributeFilter: ['aria-hidden', 'data-state', 'hidden', 'role']
+            })
+            if (current === node) break
+          }
         }
       }
-      trackedBodyPortals.set(node, attrObserver)
-      return true
+
+      const contentObserver = new MutationObserver((records) => {
+        if (!records.some(changesBlockingOverlays)) return
+        refreshTargets()
+        sync()
+      })
+      contentObserver.observe(node, { childList: true, subtree: true })
+      refreshTargets()
+      trackedBodyPortals.set(node, () => {
+        contentObserver.disconnect()
+        attrObserver.disconnect()
+        return observed.size > 0
+      })
+      return observed.size > 0
     }
 
     const untrackBodyChild = (node: Node): boolean => {
       if (!(node instanceof Element)) return false
-      const observer = trackedBodyPortals.get(node)
-      if (!observer) return false
-      observer.disconnect()
+      const dispose = trackedBodyPortals.get(node)
+      if (!dispose) return false
       trackedBodyPortals.delete(node)
-      return true
+      return dispose()
     }
 
     for (const child of document.body.children) {
@@ -184,7 +201,7 @@ export const useUnreadTaskViewSync = ({
       unsubscribeNavigation()
       removeProbeListener?.()
       bodyObserver.disconnect()
-      for (const observer of trackedBodyPortals.values()) observer.disconnect()
+      for (const dispose of trackedBodyPortals.values()) dispose()
       trackedBodyPortals.clear()
       unsubscribeOverlays()
     }

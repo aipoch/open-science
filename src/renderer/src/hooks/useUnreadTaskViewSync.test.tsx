@@ -342,6 +342,46 @@ describe('useUnreadTaskViewSync', () => {
     inlineModal.remove()
   })
 
+  it('tracks dialogs mounted and removed inside a retained portal without scanning ordinary updates', async () => {
+    useSessionStore.setState({
+      sessions: [makeSession('session-1')],
+      selectedSessionId: 'session-1'
+    })
+    useNavigationStore.setState({ view: 'workspace', activeProjectId: 'project-1' })
+    const portal = document.createElement('div')
+    document.body.append(portal)
+    const wrapper = document.createElement('div')
+    const dialog = document.createElement('div')
+    dialog.setAttribute('role', 'dialog')
+    try {
+      await act(async () => root.render(<Harness />))
+      syncViewState.mockClear()
+      const query = vi.spyOn(document, 'querySelectorAll')
+      try {
+        await act(async () => portal.append(wrapper))
+        await act(async () => wrapper.append(document.createElement('span')))
+        expect(query).not.toHaveBeenCalled()
+      } finally {
+        query.mockRestore()
+      }
+
+      await act(async () => wrapper.append(dialog))
+      await act(async () => probeListener?.(41))
+      await act(async () => wrapper.setAttribute('hidden', ''))
+      await act(async () => wrapper.removeAttribute('hidden'))
+      await act(async () => dialog.remove())
+      expect(syncViewState.mock.calls).toEqual([
+        [{}],
+        [{ challengeId: 41 }],
+        [{ visibleSessionId: 'session-1' }],
+        [{}],
+        [{ visibleSessionId: 'session-1' }]
+      ])
+    } finally {
+      portal.remove()
+    }
+  })
+
   it('tracks a portaled wrapper child of document.body containing a nested dialog', async () => {
     useSessionStore.setState({
       sessions: [makeSession('session-1')],
