@@ -291,8 +291,8 @@ const scanRoot = (root: HTMLElement): void => {
 }
 
 const attachRootObserver = (root: HTMLElement, scanOnAttach: boolean): void => {
-  if (rootObservers.has(root)) return
-  if (!root.isConnected || !root.classList.contains(AGENT_MARKDOWN_ROOT_CLASS)) return
+  if (rootObservers.has(root) || !root.classList.contains(AGENT_MARKDOWN_ROOT_CLASS)) return
+  if (!root.isConnected && !registeredRoots.has(root)) return
 
   const observer = new MutationObserver((mutations) => {
     dispatchRootMutations(root, mutations)
@@ -300,7 +300,15 @@ const attachRootObserver = (root: HTMLElement, scanOnAttach: boolean): void => {
   observer.observe(root, { childList: true, subtree: true })
   rootObservers.set(root, observer)
 
-  if (scanOnAttach) scanRoot(root)
+  // PaneContentHost attaches the portal in its parent layout effect. Observe immediately
+  // and scan existing children after that commit, unless this registration was released.
+  if (!root.isConnected) {
+    queueMicrotask(() => {
+      if (rootObservers.get(root) === observer) scanRoot(root)
+    })
+  } else if (scanOnAttach) {
+    scanRoot(root)
+  }
 }
 
 const detachRootObserver = (root: HTMLElement): void => {
@@ -350,7 +358,7 @@ const startObservers = (): void => {
         }
         if (hadRemovals) {
           for (const root of [...rootObservers.keys()]) {
-            if (!root.isConnected) detachRootObserver(root)
+            if (!root.isConnected && !registeredRoots.has(root)) detachRootObserver(root)
           }
         }
       })

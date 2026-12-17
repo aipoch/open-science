@@ -275,6 +275,59 @@ describe('streamdown-dom-observer', () => {
     expect(onBatch).not.toHaveBeenCalled()
   })
 
+  it('scans portal content after the parent connects it and observes later updates', async () => {
+    const appRoot = document.createElement('div')
+    appRoot.id = 'root'
+    document.body.appendChild(appRoot)
+    const root = document.createElement('div')
+    root.className = 'agent-markdown-root'
+    const actions = document.createElement('div')
+    actions.dataset.streamdown = 'code-block-actions'
+    root.appendChild(actions)
+
+    const onBatch = vi.fn()
+    observerCleanups.push(
+      subscribeStreamdownMutations({
+        wantsCodeBlockActions: true,
+        wantsMermaidAdditions: true,
+        onBatch
+      }),
+      registerAgentMarkdownRoot(root)
+    )
+    // PaneContentHost connects its portal in the parent's layout effect, after the child registers.
+    appRoot.appendChild(root)
+    await flushMutations()
+    expect(onBatch).toHaveBeenCalledTimes(1)
+    expect(onBatch.mock.calls[0]?.[0].codeBlockActions.has(actions)).toBe(true)
+
+    const diagram = document.createElement('div')
+    diagram.dataset.streamdown = 'mermaid-block'
+    root.appendChild(diagram)
+    await flushMutations()
+    expect(onBatch).toHaveBeenCalledTimes(2)
+    expect(onBatch.mock.calls[1]?.[0].addedMermaidBlocks.has(diagram)).toBe(true)
+  })
+
+  it('does not revive a portal registration cancelled before attachment', async () => {
+    const appRoot = document.createElement('div')
+    appRoot.id = 'root'
+    document.body.appendChild(appRoot)
+    const root = document.createElement('div')
+    root.className = 'agent-markdown-root'
+    const onBatch = vi.fn()
+    observerCleanups.push(subscribeStreamdownMutations({ wantsMermaidAdditions: true, onBatch }))
+    const diagram = document.createElement('div')
+    diagram.dataset.streamdown = 'mermaid-block'
+    root.appendChild(diagram)
+    const unregister = registerAgentMarkdownRoot(root)
+    unregister()
+    appRoot.appendChild(root)
+    await flushMutations()
+    root.appendChild(diagram.cloneNode())
+    await flushMutations()
+    expect(onBatch).not.toHaveBeenCalled()
+  })
+
   it('scans pre-populated children on registerAgentMarkdownRoot and notifies onRootRemoved on cleanup', () => {
     const appRoot = document.createElement('div')
     appRoot.id = 'root'

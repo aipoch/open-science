@@ -165,9 +165,21 @@ export const useUnreadTaskViewSync = ({
     })
 
     bodyObserver.observe(document.body, { childList: true })
-    const unsubscribeOverlays = subscribeBlockingOverlays(sync)
+    // Layout cleanup unregisters an inline dialog before React removes its DOM node.
+    // Read the final DOM once per commit, including when one dialog replaces another.
+    let overlaySyncPending = false
+    const unsubscribeOverlays = subscribeBlockingOverlays(() => {
+      if (overlaySyncPending) return
+      overlaySyncPending = true
+      queueMicrotask(() => {
+        if (!overlaySyncPending) return
+        overlaySyncPending = false
+        sync()
+      })
+    })
 
     return () => {
+      overlaySyncPending = false
       unsubscribeSessions()
       unsubscribeNavigation()
       removeProbeListener?.()

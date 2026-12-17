@@ -1,8 +1,9 @@
 // @vitest-environment jsdom
-import { act } from 'react'
+import { act, useRef } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
+import { useBlockingOverlaySurface } from '@/components/ui/overlay-layer'
 import type { ChatSession } from '@/stores/session-store'
 import { registerBlockingOverlay } from '@/lib/global-observer-skip'
 import { createInitialSessionState, useSessionStore } from '@/stores/session-store'
@@ -284,6 +285,36 @@ describe('useUnreadTaskViewSync', () => {
     expect(querySelectorAll).not.toHaveBeenCalled()
     querySelectorAll.mockRestore()
     appRoot.remove()
+  })
+
+  it('restores visibility after React removes a registered inline dialog', async () => {
+    container.id = 'root'
+    useSessionStore.setState({
+      sessions: [makeSession('session-1')],
+      selectedSessionId: 'session-1'
+    })
+    useNavigationStore.setState({ view: 'workspace', activeProjectId: 'project-1' })
+
+    const InlineDialog = (): React.JSX.Element => {
+      const ref = useRef<HTMLDivElement>(null)
+      useBlockingOverlaySurface(ref, true)
+      return <div role="dialog" ref={ref} />
+    }
+    const render = (open: boolean): void =>
+      root.render(
+        <>
+          <Harness />
+          {open && <InlineDialog />}
+        </>
+      )
+    await act(async () => render(false))
+    await act(async () => render(true))
+    await act(async () => render(false))
+    expect(syncViewState.mock.calls).toEqual([
+      [{ visibleSessionId: 'session-1' }],
+      [{}],
+      [{ visibleSessionId: 'session-1' }]
+    ])
   })
 
   it('tracks inline modals registered via overlay-layer without subtree observation', async () => {
