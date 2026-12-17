@@ -1472,6 +1472,11 @@ test('copies attachment links for an agent from the introduction help', async ({
       path: testInfo.outputPath('attachment-prompt-examples-' + format + '.png'),
       animations: 'disabled'
     })
+    await field.evaluate((editor) => editor.scrollTo(0, editor.scrollHeight))
+    await field.screenshot({
+      path: testInfo.outputPath('attachment-prompt-list-' + format + '.png'),
+      animations: 'disabled'
+    })
     await field.fill('')
   }
   // Hold the second browser transfer after the first file has entered the draft.
@@ -1564,7 +1569,8 @@ test('copies attachment links for an agent from the introduction help', async ({
     '[study-data.csv](./study-data.csv)\n![Growth curve](./growth-curve.png)'
   )
   expect(prompt).toContain('Actual attachments\n{')
-  expect(prompt).toContain(uploadedName)
+  expect(prompt).toMatch(/^[\x20-\x7e\n]+$/)
+  expect(prompt).toContain('"label":"File 1"')
   expect(prompt).toContain(destination)
   expect(prompt).toContain('./methods.txt')
   expect(prompt).toContain('32 distinct images')
@@ -1604,6 +1610,7 @@ test('copies attachment links for an agent from the introduction help', async ({
   await expect(page.getByRole('button', { name: '已复制', exact: true })).toBeVisible()
   const htmlPrompt = (await app.readClipboardText()).replaceAll('\r\n', '\n')
   expect(htmlPrompt).toContain('Prepare introduction.html for readers')
+  expect(htmlPrompt).toMatch(/^[\x20-\x7e\n]+$/)
   expect(htmlPrompt.split('\n\n')[1]).toBe(
     '<a href="./study-data.csv">study-data.csv</a>\n<img src="./growth-curve.png" alt="Growth curve">'
   )
@@ -1653,7 +1660,7 @@ test('opens duplicate image names and a large linked image from the copied promp
       create: { width, height: large ? 1400 : 64, channels: 3, background }
     })
       .png({ compressionLevel: 0 })
-      .toFile(join(root, folder, large ? 'large.png' : 'plot #1.png'))
+      .toFile(join(root, folder, large ? 'large.png' : '图表 #1.png'))
     if (large) expect(size).toBeGreaterThan(8 * 1024 * 1024)
     else widths.set(size, width)
   }
@@ -1667,20 +1674,27 @@ test('opens duplicate image names and a large linked image from the copied promp
   await dialog.getByRole('button', { name: 'Help for introduction.html' }).click()
   await page.getByRole('button', { name: 'Copy prompt', exact: true }).click()
   await expect(page.getByRole('button', { name: 'Copied', exact: true })).toBeVisible()
-  const entries = (await app.readClipboardText())
+  const copied = await app.readClipboardText()
+  expect(copied).not.toContain('图表')
+  const entries = copied
     .split('\n')
     .filter((line) => line.startsWith('{'))
     .map(
       (line) =>
         JSON.parse(line) as {
-          name: string
+          label?: string
           destination: string
           inlineImage: boolean
           sizeBytes: number
         }
     )
   const images = entries.filter((entry) => entry.inlineImage)
-  expect(images.map((entry) => entry.name)).toEqual(['plot #1.png', 'plot #1.png'])
+  expect(images).toHaveLength(2)
+  for (const image of images) {
+    expect(image.label).toMatch(/^Image \d+$/)
+    expect(image.destination).toContain(encodeURIComponent('图表 #1'))
+  }
+  expect(new Set(images.map((entry) => entry.label)).size).toBe(2)
   expect(new Set(images.map((entry) => entry.destination)).size).toBe(2)
   expect(entries.filter((entry) => !entry.inlineImage)).toEqual([
     { name: 'large.png', destination: './large.png', inlineImage: false }
@@ -1719,7 +1733,7 @@ test('opens duplicate image names and a large linked image from the copied promp
     await expect(figure).toHaveJSProperty('naturalWidth', width)
     await clickIntroductionLink(figure)
     await expect(
-      panel.getByRole('tabpanel').getByRole('img', { name: /plot #1/ })
+      panel.getByRole('tabpanel').getByRole('img', { name: /图表 #1/ })
     ).toHaveJSProperty('naturalWidth', width)
     await note.click()
   }

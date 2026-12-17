@@ -717,6 +717,58 @@ it('marks only supported nonempty images within the preview limit and includes s
   expect(prompt.split('\n').at(-1)).toContain('image limits')
 })
 
+it('uses English labels for non-ASCII file and resource names without changing link targets', async () => {
+  const write = mockPromptClipboard()
+  const index = savedIndex(1)
+  const filename = '人体心脏血流 #1 100%.gif'
+  Object.assign(index.files[0], {
+    name: filename,
+    originalName: filename,
+    mimeType: 'image/gif',
+    size: 30
+  })
+  index.resourceReferences = [
+    { kind: 'skill', id: '表格', name: '表格处理' },
+    { kind: 'connector', id: 'clinical-trials', name: 'Essais cliniques 🧪' },
+    { kind: 'specialist', id: 'nutrition-hepatocyst-evidence', name: '营养–肝囊肿证据整合专家' }
+  ]
+  const { ui, updates } = await render(index)
+  const copy = await openIntroductionHelp(
+    ui.getByRole('button', { name: 'Help for introduction.md' })
+  )
+  await act(async () => copy.click())
+  const prompt = write.mock.calls[0][0]
+  expect(prompt).toMatch(/^[\x20-\x7e\n]+$/)
+  const rows = prompt
+    .split('\n')
+    .filter((line) => line.startsWith('{'))
+    .map((line) => JSON.parse(line))
+  expect(rows).toEqual([
+    {
+      label: 'Image 1',
+      destination: './' + encodeURIComponent(filename),
+      inlineImage: true,
+      sizeBytes: 30
+    },
+    {
+      label: 'Skill 2',
+      destination: './.resources/skill/' + encodeURIComponent('表格'),
+      inlineImage: false
+    },
+    {
+      label: 'Connector 3',
+      destination: './.resources/connector/clinical-trials',
+      inlineImage: false
+    },
+    {
+      label: 'Specialist 4',
+      destination: './.resources/specialist/nutrition-hepatocyst-evidence',
+      inlineImage: false
+    }
+  ])
+  expect(updates).toEqual([])
+})
+
 it('copies the introduction prompt with the same destinations as the attachment picker', async () => {
   const index = savedIndex(2, 1)
   Object.assign(index.files[0], {
