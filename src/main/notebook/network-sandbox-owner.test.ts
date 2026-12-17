@@ -862,6 +862,34 @@ describe('NotebookNetworkSandboxOwner', () => {
     await owner.dispose()
   })
 
+  it('reports inherited writers without changing an ancestor grant or counting a session twice', async () => {
+    const owner = new NotebookNetworkSandboxOwner({
+      resourceRoot: '/resources',
+      platform: 'win32',
+      getSettings: async () => DEFAULT_NOTEBOOK_NETWORK_SETTINGS,
+      persistAlwaysAllow: vi.fn(),
+      requestDecision: vi.fn()
+    })
+    const child = 'd:\\data\\results'
+    const parent = { receiptId: 'parent', sessionId: 'A', paths: ['D:\\Data'], proofToken: 'proof' }
+    const direct = { receiptId: 'direct', sessionId: 'A', paths: [child] }
+    try {
+      owner.trackPriorFolderWriters([parent, direct])
+      expect(owner.writeRestriction(child)?.unverifiedSessionIds).toEqual(['A'])
+      owner.trackPriorFolderWriters([parent])
+      await owner.restrictFolderWrites(child)
+      expect(backend.restrictWindowsFolderWrites).not.toHaveBeenCalled()
+      expect(owner.writeRestriction(child)?.unverifiedSessionIds).toEqual(['A'])
+      expect(owner.writeRestriction('D:\\Database\\results')).toBeUndefined()
+      owner.trackPriorFolderWriters([direct])
+      expect(owner.writeRestriction('D:\\Data')).toBeUndefined()
+      owner.trackPriorFolderWriters([])
+      expect(owner.writeRestriction(child)).toBeUndefined()
+    } finally {
+      await owner.dispose()
+    }
+  })
+
   it('does not apply a late parent restriction to a replacement writer or its child', async () => {
     const parent: GrantedLocalRoot = { id: 'p', name: 'p', path: 'D:\\data', access: 'ro' }
     const child: GrantedLocalRoot = { id: 'c', name: 'c', path: 'D:\\data\\child', access: 'ro' }
@@ -1045,8 +1073,11 @@ describe('NotebookNetworkSandboxOwner', () => {
         shell.beginSpawn!().started()
         await owner.restrictFolderWrites(folder.path)
         expect(owner.writeRestriction(folder.path)).toEqual({ unverifiedSessionIds: ['A'] })
+        expect(owner.writeRestriction('/data/results')?.unverifiedSessionIds).toEqual(['A'])
+        expect(owner.writeRestriction('/data-archive')).toBeUndefined()
         await shell.cleanup('exit', { processesTerminated: true })
         expect(owner.writeRestriction(folder.path)).toBeUndefined()
+        expect(owner.writeRestriction('/data/results')).toBeUndefined()
       } finally {
         await owner.dispose()
       }

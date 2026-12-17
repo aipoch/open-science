@@ -300,6 +300,49 @@ print('denied')`
   })
 }
 
+test('reports the old parent writer on a read-only child after the parent is revoked', async ({
+  app
+}) => {
+  const { page, folder, id, bind, cell } = await prepare(app)
+  const child = join(folder, 'results')
+  await mkdir(child)
+  await bind()
+  await cell('parent', 'from pathlib import Path')
+  const sessionId = await page
+    .getByTestId('workspace-file-drop-zone')
+    .getAttribute('data-session-id')
+  await choose(page, child, 'files')
+  await submit(page)
+  await dismissMenus(page)
+  await openFiles(page)
+  await manageFiles(page, id, folder)
+  await page.getByTestId(`granted-root-remove-${id}`).click()
+  await expect
+    .poll(() => roots(page))
+    .toMatchObject([
+      {
+        path: child,
+        access: 'ro',
+        writeRestriction: { unverifiedSessionIds: [sessionId] }
+      }
+    ])
+  await dismissMenus(page)
+  const target = join(child, 'retained.txt')
+  await cell('retained', `Path(${JSON.stringify(target)}).write_text('retained')`)
+  expect(await readFile(target, 'utf8')).toBe('retained')
+  await openFiles(page)
+  const [root] = await roots(page)
+  const details = page.getByTestId(`folder-access-details-${root.id}`)
+  await details.click()
+  await expect(page.getByRole('menuitem', { name: 'View affected sessions (1)' })).toBeVisible()
+  await dismissMenus(page)
+  await restartCurrent(page)
+  await expect.poll(async () => (await roots(page))[0].writeRestriction).toBeUndefined()
+  await openFiles(page)
+  await expect(page.getByTestId(`granted-root-${root.id}`)).toBeVisible()
+  await expect(details).toHaveCount(0)
+})
+
 test('tracks each old writer until its individual restart', async ({ app }, info) => {
   const { page, folder, csv, id, bind, cell } = await prepare(app)
   const session = page.getByTestId('workspace-file-drop-zone')

@@ -534,12 +534,13 @@ class NotebookNetworkSandboxOwner implements NotebookProcessSandbox {
     let downgraded = false
     for (const entry of this.liveFolderAccess.values()) {
       if (entry.unknown) unverified.add(entry.sessionId)
-      const root = entry.roots.find((candidate) =>
-        sameLocalDirectory(candidate.path, path, this.platform)
-      )
-      if (!root) continue
-      if (root.access === 'rw') unverified.add(entry.sessionId)
-      if (entry.downgraded.has(root.id)) downgraded = true
+      // A live process can retain a writable ancestor even after its shared grant is removed.
+      // Only the warning inherits access. Native restrictions still target the exact grant.
+      for (const root of entry.roots) {
+        if (!localDirectoryContains(root.path, path, this.platform)) continue
+        if (root.access === 'rw') unverified.add(entry.sessionId)
+        if (entry.downgraded.has(root.id)) downgraded = true
+      }
     }
     return downgraded || unverified.size ? { unverifiedSessionIds: [...unverified] } : undefined
   }
