@@ -1,5 +1,15 @@
 import { execFileSync } from 'node:child_process'
-import { cp, mkdtemp, mkdir, readFile, readdir, rename, rm, writeFile } from 'node:fs/promises'
+import {
+  cp,
+  mkdtemp,
+  mkdir,
+  readFile,
+  readdir,
+  realpath,
+  rename,
+  rm,
+  writeFile
+} from 'node:fs/promises'
 import { createRequire } from 'node:module'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
@@ -11,7 +21,7 @@ import {
 } from './backend-dependencies.mjs'
 
 it('isolates desktop bundles from CLI output and runs all native locales and workers without external i18next', async () => {
-  const root = await mkdtemp(join(tmpdir(), 'desktop-backend-build-'))
+  const root = await realpath(await mkdtemp(join(tmpdir(), 'desktop-backend-build-')))
   const put = async (file: string, content: string): Promise<void> => {
     await mkdir(dirname(join(root, file)), { recursive: true })
     await writeFile(join(root, file), content)
@@ -100,6 +110,7 @@ it('isolates desktop bundles from CLI output and runs all native locales and wor
       const mappedSource = path.join(__dirname, 'installed/resources/backend/src/main/node-entry.ts');
       assert.equal(fs.existsSync(mappedSource), false);
       assert.ok(bundled.diagnosticStack().includes(mappedSource + ':4:'));
+      assert.ok(bundled.diagnosticStack().includes('diagnosticStack'));
       let comparisons = 0;
       for (const locale of ['en','de','es','fr','ja','ko','ru','zh-Hans','zh-Hant']) {
         const catalog = locale === 'en' ? { common: {}, native: {} } : JSON.parse(fs.readFileSync(path.join(__dirname, 'out/desktop-backend-build/native-locales', locale + '.json')));
@@ -481,3 +492,75 @@ it('rejects dynamic package loads from bundled source unless they are staged ext
     await rm(root, { recursive: true, force: true })
   }
 })
+
+it('minifies production backend bundles while leaving development builds unminified', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'backend-minify-'))
+  const put = async (file: string, content: string): Promise<void> => {
+    await mkdir(dirname(join(root, file)), { recursive: true })
+    await writeFile(join(root, file), content)
+  }
+  try {
+    await put(
+      'packages/open-science/installation-startup.cjs',
+      await readFile(
+        new URL('../packages/open-science/installation-startup.cjs', import.meta.url),
+        'utf8'
+      )
+    )
+    await put('package.json', JSON.stringify({ dependencies: {} }))
+    await put('src/shared/i18n/locales/en.json', JSON.stringify({ common: {}, native: {} }))
+    await put(
+      'src/main/node-entry.ts',
+      `
+      // Verbose development comment explaining helper behavior in detail
+      export function computeDescriptiveScienceValue(firstInputNumber: number, secondInputNumber: number): number {
+        /* Multi-line comment that production minification should strip completely */
+        const intermediateCalculationResult = firstInputNumber + secondInputNumber;
+        return intermediateCalculationResult * 2;
+      }
+      export const stackTraceSample = () => new Error().stack;
+      console.log(computeDescriptiveScienceValue.name, computeDescriptiveScienceValue(3, 4));
+    `
+    )
+
+    const devBuilder = await createBackendBuilder({ root, development: true })
+    try {
+      await devBuilder.rebuild()
+    } finally {
+      await devBuilder.dispose()
+    }
+    const devOutput = await readFile(join(root, 'out/backend/index.cjs'), 'utf8')
+    expect(devOutput).toContain('intermediateCalculationResult')
+    expect(devOutput).toContain('firstInputNumber')
+
+    for (const desktop of [false, true]) {
+      const prodBuilder = await createBackendBuilder({ root, development: false, desktop })
+      try {
+        await prodBuilder.rebuild()
+      } finally {
+        await prodBuilder.dispose()
+      }
+      const prodDir = desktop ? 'out/desktop-backend-build' : 'out/backend'
+      const prodOutput = await readFile(join(root, prodDir, 'index.cjs'), 'utf8')
+      expect(prodOutput).not.toContain('intermediateCalculationResult')
+      expect(prodOutput).not.toContain('firstInputNumber')
+      expect(prodOutput.length).toBeLessThan(devOutput.length)
+
+      const runOutput = execFileSync(
+        process.execPath,
+        ['--enable-source-maps', join(root, prodDir, 'index.cjs')],
+        {
+          encoding: 'utf8',
+          env: {
+            ...process.env,
+            OPEN_SCIENCE_CONFIG_ROOT: join(root, 'config'),
+            OPEN_SCIENCE_INSTALLATION_STATE_ROOT: join(root, 'installation-state')
+          }
+        }
+      ).trim()
+      expect(runOutput).toBe('computeDescriptiveScienceValue 14')
+    }
+  } finally {
+    await rm(root, { recursive: true, force: true })
+  }
+}, 30_000)
