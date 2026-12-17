@@ -113,7 +113,7 @@ const openPackageSession = (operation: PackageOperationSnapshot): boolean => {
         !initial ||
         current?.conversation !== initial.conversation ||
         current.preview !== initial.preview ||
-        current.conversationCollapsed ||
+        current.conversationCollapsed !== initial.conversationCollapsed ||
         usePreviewWorkbenchStore.getState().panelState !== panel ||
         navigation.explicitNavigationRevision !== revision ||
         navigation.view !== 'workspace' ||
@@ -1126,6 +1126,7 @@ export const SessionPackageOperation = ({
         if (revealPackageGuide(imported.projectId, imported.sessionId, dismiss)) return
         const layout = useWorkspaceTabs.getState().projects[imported.projectId]
         if (
+          useSessionStore.getState().selectedSessionId === imported.sessionId &&
           layout?.conversation.active === sessionTab(imported.sessionId) &&
           !layout.conversationCollapsed
         ) {

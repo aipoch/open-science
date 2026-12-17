@@ -1,6 +1,7 @@
 import { ImportedSessionControls } from '@/pages/workspace/ImportedSessionActions'
 import { useSessionStore } from '@/stores/session-store'
 import {
+  emptyWorkspaceTabs,
   openWorkspaceTab,
   previewTab,
   removeWorkspaceTab,
@@ -2856,7 +2857,7 @@ function prepareImport(): Mock<() => Promise<PackageAttachmentGroup[]>> {
     panelState: 'collapsed',
     activeItemId: undefined
   })
-  useWorkspaceTabs.setState({ projects: {} })
+  useWorkspaceTabs.setState({ projects: { target: emptyWorkspaceTabs } })
   openWorkspaceTab('target', sessionTab('imported'), 'conversation')
   const list = vi.fn<() => Promise<PackageAttachmentGroup[]>>().mockResolvedValue([study])
   vi.stubGlobal('api', {
@@ -2892,6 +2893,8 @@ it.each([
   'left',
   'switched',
   'preview',
+  'preview only',
+  'collapsed while loading',
   'left before introduction',
   'closed'
 ] as const)(
@@ -2930,6 +2933,11 @@ it.each([
     if (state === 'cached') await act(async () => old.resolve([]))
     await act(async () => button('Open imported Session').click())
     expect(usePreviewWorkbenchStore.getState().items).toEqual([])
+    if (state === 'preview only' || state === 'collapsed while loading') {
+      const right = state === 'preview only' ? sessionTab('imported') : previewTab('another')
+      openWorkspaceTab('target', right, 'preview')
+      usePreviewWorkbenchStore.setState({ panelState: 'open' })
+    }
     await act(async () => navigate.mock.calls[0][3]!())
     if (state === 'cold') expect(list).not.toHaveBeenCalled()
     await act(async () => renderImport(controls))
@@ -2939,13 +2947,18 @@ it.each([
       expect(usePreviewWorkbenchStore.getState().items).toEqual([])
     }
     const tabs = (): WorkspaceTabs => useWorkspaceTabs.getState().projects.target
-    expect(tabs().conversation.active).toBe(sessionTab('imported'))
+    const source = state === 'preview only' ? 'preview' : 'conversation'
+    expect(tabs()[source].active).toBe(sessionTab('imported'))
     const leave = (): void =>
       useNavigationStore.setState((s) => ({
         explicitNavigationRevision: s.explicitNavigationRevision + 1
       }))
     act(() => {
       if (state === 'left') leave()
+      if (state === 'collapsed while loading')
+        useWorkspaceTabs
+          .getState()
+          .update('target', (layout) => ({ ...layout, conversationCollapsed: true }))
       if (state === 'switched') openWorkspaceTab('target', previewTab('another'), 'conversation')
       if (state === 'preview') openWorkspaceTab('target', previewTab('another'), 'preview')
     })
@@ -2971,7 +2984,7 @@ it.each([
               : [study]
         )
       )
-    if (['empty', 'left', 'switched', 'preview'].includes(state)) {
+    if (['empty', 'left', 'switched', 'preview', 'collapsed while loading'].includes(state)) {
       expect(usePreviewWorkbenchStore.getState().items).toEqual([])
       expect(tabs().conversation.active).toBe(
         state === 'switched' ? previewTab('another') : sessionTab('imported')
@@ -2989,6 +3002,12 @@ it.each([
           .update('target', (layout) => removeWorkspaceTab(layout, guideKey))
       )
     await act(async () => renderImport(controls, <PreviewToolContent item={item} />))
+    if (state === 'preview only') {
+      expect(tabs().conversationCollapsed).toBe(true)
+      expect(tabs().preview.active).toBe(guideKey)
+      expect(tabs().conversation.tabs).toEqual([])
+      return
+    }
     const expected = ['cold', 'cached', 'in-flight', 'retry'].includes(state)
     expect(tabs().conversation.active).toBe(
       expected ? previewTab(packagePreviewId(study.index, introduction)) : sessionTab('imported')
@@ -3000,11 +3019,12 @@ it.each([
   }
 )
 
-it.each(['inline', 'visible', 'collapsed', 'covered', 'moved'] as const)(
+it.each(['inline', 'other selected', 'visible', 'collapsed', 'covered', 'moved'] as const)(
   'reveals the imported session in place from a background import receipt (%s)',
   async (state) => {
     const list = prepareImport()
-    if (state === 'inline') list.mockResolvedValue([])
+    const inline = state === 'inline' || state === 'other selected'
+    if (inline) list.mockResolvedValue([])
     const navigate = vi
       .spyOn(useNavigationStore.getState(), 'openSession')
       .mockImplementation((_p, _s, _reason, after) => {
@@ -3028,8 +3048,13 @@ it.each(['inline', 'visible', 'collapsed', 'covered', 'moved'] as const)(
     const pane = state === 'moved' ? 'conversation' : 'preview'
     const tabs = (): WorkspaceTabs => useWorkspaceTabs.getState().projects.target
     const calls = list.mock.calls.length
-    if (state !== 'inline') expect(tabs().preview.active).toBe(guideKey)
+    if (!inline) expect(tabs().preview.active).toBe(guideKey)
     else expect(button('View replay')).toBeDefined()
+    if (state === 'other selected') {
+      openWorkspaceTab('target', sessionTab('other'), 'preview')
+      usePreviewWorkbenchStore.setState({ panelState: 'open' })
+      useSessionStore.setState({ selectedSessionId: 'other' })
+    }
     if (state === 'moved') openWorkspaceTab('target', guideKey, pane)
     if (state === 'collapsed') usePreviewWorkbenchStore.setState({ panelState: 'collapsed' })
     if (state === 'covered' || state === 'moved')
@@ -3038,6 +3063,11 @@ it.each(['inline', 'visible', 'collapsed', 'covered', 'moved'] as const)(
     await act(async () => button('View progress').click())
     await act(async () => button('Open imported Session').click())
     expect(usePackageOperationStore.getState().open).toBe(false)
+    if (state === 'other selected') {
+      expect(navigate).toHaveBeenCalledTimes(2)
+      expect(navigate).toHaveBeenLastCalledWith('target', 'imported', 'user', expect.any(Function))
+      return
+    }
     expect(navigate).toHaveBeenCalledTimes(1)
     expect(list).toHaveBeenCalledTimes(calls)
     if (state === 'inline') return
