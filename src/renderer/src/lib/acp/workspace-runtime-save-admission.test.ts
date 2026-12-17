@@ -503,6 +503,9 @@ describe('workspace send while the previous Main terminal projection is queued',
       expect(request).toHaveBeenCalledOnce()
       if (transition === 'stop') {
         expect(result.injected).toBe(true)
+        expect(projections).toHaveLength(0)
+        const messages = useSessionStore.getState().sessions[0].messages
+        expect(messages.filter((message) => message.content === 'Late B')).toHaveLength(1)
         await test.send()
         expect(test.runtime.sendPrompt).toHaveBeenCalledOnce()
         expect(test.durable().messages).toMatchObject([
