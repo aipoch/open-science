@@ -36,7 +36,10 @@ import {
 } from '@aipoch/environment'
 import { terminateProcessTree } from '../process-tree'
 import { TimeoutController } from './timeout-controller'
-import type { NotebookProcessSandbox } from './process-sandbox'
+import {
+  NotebookFolderPermissionsChangedError,
+  type NotebookProcessSandbox
+} from './process-sandbox'
 import { NOTEBOOK_PROTOCOL_LINE_LIMIT_BYTES, NOTEBOOK_TEXT_LIMIT_BYTES } from './content-limits'
 import type { NotebookExecutionRequest, NotebookExecutionResult } from './runtime-service'
 import { NotebookHelperModuleHost } from './helper-module-host'
@@ -907,6 +910,49 @@ describe.skipIf(process.platform === 'win32' || !python3)('managed Python kernel
 })
 
 gate('NotebookKernelExecutor (fake loop)', () => {
+  it('rebuilds a stale sandbox before dispatching the first cell exactly once', async () => {
+    cwdDir = await mkdtemp(join(tmpdir(), 'os-kernel-folder-change-'))
+    let preparations = 0
+    const executor = new NotebookKernelExecutor({
+      pythonLoopPath: FIXTURE,
+      platform: 'linux',
+      processSandbox: {
+        wrap: async (invocation) => {
+          const attempt = ++preparations
+          return {
+            executable: invocation.executable,
+            args: invocation.args,
+            env: invocation.env,
+            beginSpawn: () => {
+              if (attempt === 1) throw new NotebookFolderPermissionsChangedError()
+              return { started: vi.fn(), notStarted: vi.fn() }
+            },
+            annotateStderr: (stderr) => stderr,
+            cleanup: async () => ({
+              processesTerminated: true,
+              networkClosed: true,
+              temporaryResourcesRemoved: true
+            })
+          }
+        }
+      }
+    })
+    try {
+      await expect(
+        executor.execute({
+          ...baseRequest(cwdDir),
+          resolvedInterpreter: { command: python3! },
+          code: 'fresh',
+          sessionId: 'session',
+          projectId: 'project'
+        })
+      ).resolves.toMatchObject({ status: 'completed', stdout: 'fresh' })
+      expect(preparations).toBe(2)
+    } finally {
+      await executor.shutdown()
+    }
+  })
+
   it('wraps persistent kernel startup with the shared process sandbox', async () => {
     cwdDir = await makeDefaultEnvCwd('os-kernel-network-sandbox-')
     const request = baseRequest(cwdDir)

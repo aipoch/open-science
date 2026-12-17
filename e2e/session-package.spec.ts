@@ -4756,6 +4756,8 @@ test('validates local resources and exports selected session resources flat', as
   await expect(status).toHaveAttribute('aria-expanded', 'true')
   const importDetails = page.getByRole('dialog', { name: 'Import details', exact: true })
   await expect(importDetails.getByText('Not imported', { exact: false })).toBeVisible()
+  const bannerHeader = island.locator('[data-alert-variant="banner"]')
+  await expect(bannerHeader).toHaveAttribute('data-alert-level', 'warning')
   const islandBox = await status.locator('..').boundingBox()
   expect(islandBox!.x).toBeCloseTo(before!.x)
   expect(islandBox!.width).toBeCloseTo(before!.width)
@@ -4769,25 +4771,19 @@ test('validates local resources and exports selected session resources flat', as
   // Radix rounds its portal position to a device pixel.
   const detailsBox = (await importDetails.boundingBox())!
   expect(Math.abs(detailsBox.y - islandBox!.y - islandBox!.height)).toBeLessThanOrEqual(0.5)
-  await expect
-    .poll(() =>
-      importDetails.evaluate((element) => getComputedStyle(element, '::before').boxShadow)
-    )
-    .not.toBe('none')
   expect(await fileCard.boundingBox()).toEqual(before)
   await page.keyboard.press('Escape')
   await expect(importDetails).toBeHidden()
-  await expect(status.locator('..')).toHaveCSS('box-shadow', 'none')
   expect(await fileCard.boundingBox()).toEqual(before)
-  await page.emulateMedia({ reducedMotion: 'reduce' })
-  await status.press('Enter')
-  await expect(importDetails).toHaveCSS('animation-name', 'none')
-  await status.press('Space')
-  await expect(importDetails).toHaveCount(0)
-  await page.emulateMedia({ reducedMotion: 'no-preference' })
   const importButton = island.getByRole('button', { name: 'Import', exact: true })
   await expect(importButton).toBeVisible()
   await expect(importButton).toHaveAttribute('data-variant', 'default')
+  // The space beside the action and outside its rounded corner belongs to the trigger.
+  const actionBox = (await importButton.boundingBox())!
+  await page.mouse.click(actionBox.x + actionBox.width + 4, actionBox.y + actionBox.height / 2)
+  await expect(status).toHaveAttribute('aria-expanded', 'true')
+  await page.mouse.click(actionBox.x + 1, actionBox.y + 1)
+  await expect(status).toHaveAttribute('aria-expanded', 'false')
   const captureIsland = async (name: string): Promise<void> => {
     if (process.env.OPEN_SCIENCE_E2E_ATTACHMENT_SCREENSHOTS !== '1') return
     const panel = (await centerPanel.boundingBox())!
@@ -4818,15 +4814,26 @@ test('validates local resources and exports selected session resources flat', as
         )
       })
       const expanded = (await details.boundingBox())!
+      const clip = {
+        x: panel.x,
+        y: panel.y,
+        width: panel.width,
+        height: expanded.y + expanded.height - panel.y + 48
+      }
       await page.screenshot({
         path: testInfo.outputPath(name.replace('.png', '-expanded.png')),
-        clip: {
-          x: panel.x,
-          y: panel.y,
-          width: panel.width,
-          height: expanded.y + expanded.height - panel.y + 48
-        }
+        clip
       })
+      if (name.startsWith('resource-')) {
+        await page.emulateMedia({ colorScheme: 'dark' })
+        await expect(page.locator('html')).toHaveClass(/\bdark\b/)
+        await page.screenshot({
+          path: testInfo.outputPath(name.replace('.png', '-expanded-dark.png')),
+          clip
+        })
+        await page.emulateMedia({ colorScheme: 'light' })
+        await expect(page.locator('html')).not.toHaveClass(/\bdark\b/)
+      }
       await titleText.click()
       await expect(details).toHaveCount(0)
       await captureIsland(name)
@@ -4889,7 +4896,10 @@ test('validates local resources and exports selected session resources flat', as
   })
   try {
     await retry.click()
-    await expect(island.getByRole('button', { name: '导入中…', exact: true })).toBeDisabled()
+    const busyButton = island.getByRole('button', { name: '导入中…', exact: true })
+    await expect(busyButton).toBeDisabled()
+    const busyBox = (await busyButton.boundingBox())!
+    await page.mouse.click(busyBox.x + busyBox.width / 2, busyBox.y + busyBox.height / 2)
     await expect(disclosure).toBeVisible()
     await expect(attachmentDialog).toHaveCount(0)
     await captureIsland('resource-importing.png')
@@ -4897,6 +4907,7 @@ test('validates local resources and exports selected session resources flat', as
     await page.evaluate(() => document.dispatchEvent(new Event('release-skill-attachment-read')))
   }
   await expect(title).toHaveText('该技能已导入')
+  await expect(bannerHeader).toHaveAttribute('data-alert-level', 'success')
   // The title remains the only button so users can still open import details.
   await expect(island.getByRole('button')).toHaveCount(1)
   await page.evaluate(() => window.api.locale.setPreference({ preference: 'en' }))

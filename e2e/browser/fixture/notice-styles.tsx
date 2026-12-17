@@ -212,6 +212,15 @@ export function Fixture(): React.JSX.Element | null {
       />
       <Alert level="success" role="note" title={t('Saved')} />
       <Alert
+        variant="banner"
+        level="warning"
+        title={t('Runtime recovery blocked')}
+        detailsLabel={t('Details')}
+        bodyLayout="custom"
+      >
+        <div data-testid="banner-content">{t('Recheck')}</div>
+      </Alert>
+      <Alert
         level="warning"
         role="alert"
         title={t('Runtime recovery blocked')}

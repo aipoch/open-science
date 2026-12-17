@@ -18,7 +18,9 @@
     "src/renderer/src/components/ui/editable-number-combobox.preview.tsx",
     "src/renderer/src/components/ui/editable-number-combobox.render.test.tsx",
     "src/renderer/src/components/ui/editable-number-combobox.tsx",
-    "src/renderer/src/components/ui/alert.tsx",
+    "src/renderer/src/components/ui/alert/index.ts",
+    "src/renderer/src/components/ui/alert/alert-icons.ts",
+    "src/renderer/src/components/ui/alert/alert.tsx",
     "src/renderer/src/components/ui/input.tsx",
     "src/renderer/src/components/ui/label.tsx",
     "src/renderer/src/components/ui/message-scroller.test.tsx",
@@ -57,7 +59,10 @@
     "src/renderer/src/components/notices/ComposerNoticeSlot.tsx",
     "src/renderer/src/components/notices/composer-notice-catalog.ts",
     "src/renderer/src/lib/global-observer-skip.ts",
-    "src/renderer/src/lib/global-observer-skip.test.ts"
+    "src/renderer/src/lib/global-observer-skip.test.ts",
+    "src/renderer/src/components/ui/alert/alert-banner.tsx",
+    "src/renderer/src/components/ui/alert/alert-banner.test.tsx",
+    "src/renderer/src/components/ui/use-horizontal-scroll-fade.ts"
   ],
   "interfacePaths": [
     "src/renderer/src/components/source-editor/SourceEditor.tsx",
@@ -69,7 +74,8 @@
     "src/renderer/src/components/ui/dialog-chrome.ts",
     "src/renderer/src/components/ui/dialog.tsx",
     "src/renderer/src/components/ui/dropdown-menu.tsx",
-    "src/renderer/src/components/ui/alert.tsx",
+    "src/renderer/src/components/ui/alert/index.ts",
+    "src/renderer/src/components/ui/alert/alert.tsx",
     "src/renderer/src/components/ui/input.tsx",
     "src/renderer/src/components/ui/label.tsx",
     "src/renderer/src/components/ui/message-scroller.tsx",
@@ -139,7 +145,9 @@
     "src/renderer/src/components/image-alert.tsx",
     "src/renderer/src/components/notices/ComposerNoticeSlot.tsx",
     "src/renderer/src/components/notices/composer-notice-catalog.ts",
-    "src/renderer/src/lib/global-observer-skip.ts"
+    "src/renderer/src/lib/global-observer-skip.ts",
+    "src/renderer/src/components/ui/alert/alert-banner.tsx",
+    "src/renderer/src/components/ui/use-horizontal-scroll-fade.ts"
   ],
   "consumerModules": ["renderer_package_import_surfaces"],
   "testFiles": {
@@ -156,7 +164,8 @@
       "src/renderer/src/components/ui/use-retained-dialog-value.test.tsx",
       "src/renderer/src/components/ui/split-button.test.tsx",
       "src/renderer/src/components/react-bits/ProviderSilkBackground.render.test.tsx",
-      "src/renderer/src/lib/global-observer-skip.test.ts"
+      "src/renderer/src/lib/global-observer-skip.test.ts",
+      "src/renderer/src/components/ui/alert/alert-banner.test.tsx"
     ],
     "contract": ["src/main/host-layer-dependencies.architecture.test.ts"],
     "consumer": [
@@ -195,10 +204,10 @@
       "src/renderer/src/components/components-batch-i18n.render.test.tsx",
       "src/renderer/src/components/components-i18n.render.test.tsx",
       "src/renderer/src/components/database-startup-gate.test.tsx",
-      "src/renderer/src/components/ui/alert.test.tsx",
+      "src/renderer/src/components/ui/alert/alert.test.tsx",
       "src/renderer/src/components/global-search/GlobalSearchDialog.i18n.render.test.tsx",
       "src/renderer/src/components/global-search/GlobalSearchDialog.test.tsx",
-      "src/renderer/src/components/ui/alert-layout.test.tsx",
+      "src/renderer/src/components/ui/alert/alert-layout.test.tsx",
       "src/renderer/src/components/session-package-import-menu-model.test.ts",
       "src/renderer/src/components/streamdown/AgentMarkdown.lazy-failure.test.tsx",
       "src/renderer/src/components/streamdown/AgentMarkdown.media.test.tsx",

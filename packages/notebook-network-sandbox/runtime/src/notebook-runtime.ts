@@ -305,6 +305,7 @@ const wrap = async (
     token: string
     requestPath: string
   }>
+  restrictFolderWrites?: (path: string) => Promise<boolean>
   confirmProcessTreeTermination?: () => Promise<boolean>
   requestProcessTreeTermination?: () => Promise<boolean>
   confirmProcessState?: () => Promise<SandboxProcessState>

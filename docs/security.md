@@ -387,6 +387,17 @@ variables. The new value is committed only after successful process cleanup, whi
 admission remains closed. Existing persisted Notebook history is retained. This preference does
 not control Agent-native tools or remote compute.
 
+Changing an individual shared folder from read-write to read-only saves the grant immediately
+and lets existing calculations continue. With folder restrictions enabled, new Notebooks receive
+read-only access through this grant. On macOS and Linux, existing Notebooks may still create,
+modify or delete files until they exit, even after closing and reopening a file. The folder menu
+lists affected conversations. Once idle, each affected Notebook can be restarted individually
+to apply current grants. Restarting clears its variables and preserves saved results.
+
+On Windows in protected mode, a verified runtime downgrade blocks new writes through this grant.
+Handles already open for writing may still allow writes until closed. The UI warns about any
+unverified instances. Access through the workspace or other writable grants remains independent.
+
 On Linux, masking a protected path that does not exist can create an empty directory at the
 host mount point. The masking filesystem is temporary and read-only; it does not persist
 sandbox writes or change the settings schema.

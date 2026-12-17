@@ -255,8 +255,12 @@ describe('PreviewPanel', () => {
     const island = (): Element | null =>
       container.querySelector('[data-testid="package-resource-import-status"]')
     expect(island()?.textContent).toContain('Checking import status')
+    const statusLevel = (): string | null | undefined =>
+      island()?.querySelector('[data-alert-level]')?.getAttribute('data-alert-level')
+    expect(statusLevel()).toBe('info')
     await act(async () => initial.resolve(partial))
     expect(island()?.textContent).toContain('Imported 1 of 2')
+    expect(statusLevel()).toBe('warning')
     await act(async () => {
       catalog.dispatchEvent(new Event('change'))
     })

@@ -6,6 +6,7 @@ import type {
 } from '@aipoch/environment/contracts'
 import type { NotebookExecutionContext } from '@aipoch/reproducibility/execution-context'
 import { z } from 'zod'
+import type { GrantedLocalRoot } from './local-fs'
 import type { NotebookLanguage } from './notebook-language-contract'
 import { NOTEBOOK_LANGUAGES } from './notebook-language-contract'
 export { NOTEBOOK_LANGUAGES, type NotebookLanguage } from './notebook-language-contract'
@@ -610,6 +611,7 @@ export type NotebookWriteLock = {
 // Live statuses remain in-memory; exact terminated instances are also restored from run.json so a
 // relaunch can identify which environment needs recovery without persisting the full live-status map.
 export type NotebookEnvironmentStatus = {
+  folderAccess?: { roots: GrantedLocalRoot[]; restricted: boolean; kernelEpochId: string }
   processKey: string
   kind: 'python' | 'r' | 'repl'
   // Resolved env name for python/r; omitted for the env-agnostic repl kernel.
@@ -863,9 +865,24 @@ export type NotebookSessionRequest = OptionalProjectIdScope & {
 // Restarts either every kernel in the Session (target omitted, preserving the historical behavior)
 // or one exact data-kernel target. Runtime boundaries reject half-specified targets.
 export type NotebookRestartRequest =
-  | (NotebookSessionRequest & { language: NotebookLanguage; environment: string; kernel?: never })
-  | (NotebookSessionRequest & { kernel: 'repl'; language?: never; environment?: never })
-  | (NotebookSessionRequest & { language?: never; environment?: never; kernel?: never })
+  | (NotebookSessionRequest & {
+      language: NotebookLanguage
+      environment: string
+      kernel?: never
+      expectedKernelEpochId?: string
+    })
+  | (NotebookSessionRequest & {
+      kernel: 'repl'
+      language?: never
+      environment?: never
+      expectedKernelEpochId?: string
+    })
+  | (NotebookSessionRequest & {
+      language?: never
+      environment?: never
+      kernel?: never
+      expectedKernelEpochId?: never
+    })
 
 // A normal state read returns the latest renderer window. Transcript hydration may additionally
 // request immutable historical Runs by id without changing or widening that default window.

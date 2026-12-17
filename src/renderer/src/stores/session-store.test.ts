@@ -7801,6 +7801,7 @@ describe('session store public contract', () => {
       'src/renderer/src/pages/workspace/previews/renderers/PdfPreview.tsx',
       'src/renderer/src/pages/workspace/previews/renderers/PlanJsonPreview.tsx',
       'src/renderer/src/pages/workspace/project-file-mention.ts',
+      'src/renderer/src/pages/workspace/project-files-granted-root-menu-row.tsx',
       'src/renderer/src/pages/workspace/project-files-query-model.ts',
       'src/renderer/src/pages/workspace/schedules/ScheduleDialog.tsx',
       'src/renderer/src/pages/workspace/schedules/ScheduleMessageCard.tsx',

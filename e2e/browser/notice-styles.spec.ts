@@ -176,11 +176,45 @@ for (const width of [320, 1000]) {
 }
 
 for (const dark of [false, true]) {
-  test(`inline guidance stays unboxed while recovery messages retain cards in ${dark ? 'dark' : 'light'} theme`, async ({
+  test(`inline, card and banner alerts keep distinct surfaces in ${dark ? 'dark' : 'light'} theme`, async ({
     page
   }) => {
     await page.setViewportSize({ width: 1000, height: 1100 })
     await page.goto(`/notice-styles.html?locale=zh-Hans${dark ? '&dark' : ''}`)
+    const banner = page.locator('[data-alert-variant="banner"]')
+    const trigger = banner.getByRole('button')
+    const warning = page.locator('[data-alert-variant="card"][data-alert-level="warning"]').first()
+    const fill = await warning.evaluate((el) => getComputedStyle(el).backgroundColor)
+    await expect(banner).toHaveCSS('background-color', fill)
+    await expect(banner).toHaveCSS('border-width', '0px')
+    await expect(banner).toHaveCSS('box-shadow', 'none')
+    await page.emulateMedia({ reducedMotion: 'reduce' })
+    await trigger.press('Enter')
+    const panel = page.getByRole('dialog')
+    await expect(panel).toHaveCSS('border-width', '0px')
+    await expect(panel).toHaveCSS('transition-property', 'none')
+    await expect(panel).toHaveCSS('animation-name', 'none')
+    await expect(banner).toHaveCSS('border-bottom-left-radius', '0px')
+    const details = await panel.evaluate((el) => {
+      const shadow = getComputedStyle(el, '::before')
+      return {
+        fill: getComputedStyle(el).backgroundColor,
+        shadow: shadow.boxShadow,
+        top: parseFloat(shadow.top)
+      }
+    })
+    const lightness = (color: string): number => parseFloat(color.slice('oklch('.length))
+    expect(lightness(details.fill)).toBeGreaterThan(lightness(fill))
+    expect(details.shadow).not.toBe('none')
+    const bounds = (await banner.boundingBox())!
+    expect(details.top).toBeCloseTo(-bounds.height)
+    expect((await panel.getByTestId('banner-content').boundingBox())!.width).toBeCloseTo(
+      bounds.width
+    )
+    await trigger.press('Space')
+    await expect(panel).toHaveCount(0)
+    await page.emulateMedia({ reducedMotion: null })
+
     // Exercise local guidance before the floating recovery card can cover the gallery below.
     const network = page.getByTestId('notebook-network-protection-banner')
     await network.getByRole('button').click()

@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useState } from 'react'
 import { previewLeaveGuards } from '../stores/preview-leave-guard'
+import { useSettingsStore } from '../stores/settings-store'
 
 import type {
   SessionPersistenceFlushAbortedEvent,
@@ -61,6 +62,7 @@ export const completeQuitPersistenceFlush = async (
     await deps.drainRuntimeEvents()
     await deps.flushPersistence()
     await deps.flushPreviewPersistence()
+    await useSettingsStore.getState().flushProjectFilesFilter()
     flushDrafts()
     if (pendingWorkspaceQueueCount() > 0) throw new Error('Queued messages have not been sent.')
     // Tab persistence does not save edited file content. Reuse Main's existing retry/force-quit gate.

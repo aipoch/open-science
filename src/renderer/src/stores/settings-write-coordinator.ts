@@ -68,6 +68,7 @@ export type SettingsWriteCoordinator = {
   ) => OptimisticSettingsWrite<T>
   acceptCommitted: (key: OptimisticSettingsWriteKey, value: unknown) => void
   hasPending: (key: OptimisticSettingsWriteKey) => boolean
+  flushProjectFilesFilter: () => Promise<void>
   clearFailures: () => void
 }
 
@@ -185,6 +186,12 @@ export const createSettingsWriteCoordinator = (
       if (state) state.confirmedValue = value
     },
     hasPending: (key) => (optimisticStates.get(key)?.pendingCount ?? 0) > 0,
+    async flushProjectFilesFilter() {
+      // The preference owner handles failed writes. Quit only needs to drain outstanding IPC.
+      while (queues.has('projectFilesFilter')) {
+        await queues.get('projectFilesFilter')?.catch(() => undefined)
+      }
+    },
     clearFailures: () => {
       failures.clear()
       onVisibleError(undefined)

@@ -39,10 +39,13 @@ import {
   readBootToken
 } from './kernel-process-identity'
 
+import type { NotebookFolderWriter, PriorNotebookFolderWriter } from './process-sandbox'
+
 const OWNER_TOKEN_ENV = 'OPEN_SCIENCE_KERNEL_OWNER_TOKEN'
 const RECORD_VERSION = 1
 
 type KernelProcessSpawnScope = Readonly<{
+  folderWrites?: NotebookFolderWriter
   laneKey: string
   processKey: string
   kernelEpochId: string
@@ -470,6 +473,51 @@ class KernelProcessLifecycleOwner {
     } catch (error) {
       return (error as NodeJS.ErrnoException).code !== 'ENOENT'
     }
+  }
+
+  previousFolderWriters(): PriorNotebookFolderWriter[] {
+    if (!existsSync(this.directory)) return []
+    const writers: PriorNotebookFolderWriter[] = []
+    for (const name of readdirSync(this.directory)) {
+      if (!name.includes('.active.') || !name.endsWith('.json')) continue
+      let record: KernelProcessRecord | undefined
+      try {
+        record = decodeRecord(readFileSync(join(this.directory, name), 'utf8'))
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code === 'ENOENT') continue
+        throw error
+      }
+      if (
+        !record ||
+        !recordMatchesFileName(name, record) ||
+        record.ownerInstanceId === this.ownerInstanceId
+      )
+        continue
+      const writes = record.folderWrites
+      if (
+        typeof writes?.sessionId !== 'string' ||
+        !Array.isArray(writes.paths) ||
+        !writes.paths.every((path) => typeof path === 'string')
+      ) {
+        let sessionId = ''
+        try {
+          const lane: unknown = JSON.parse(record.laneKey)
+          if (Array.isArray(lane) && typeof lane[1] === 'string') sessionId = lane[1]
+        } catch {
+          sessionId = ''
+        }
+        writers.push({ receiptId: record.receiptId, sessionId, paths: [], unknown: true })
+        continue
+      }
+      if (!writes.paths.length) continue
+      writers.push({
+        sessionId: writes.sessionId,
+        paths: writes.paths,
+        receiptId: record.receiptId,
+        proofToken: record.windowsProcessTreeProof?.token
+      })
+    }
+    return writers
   }
 
   private normalizeEnvironment(name: string): string {

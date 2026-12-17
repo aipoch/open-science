@@ -54,10 +54,14 @@ import {
   type NotebookNetworkStatus,
   type NotebookNetworkStatusReason
 } from '../../shared/notebook-network'
-import { NotebookRuntimeAccessCancelledError } from './process-sandbox'
+import {
+  NotebookFolderPermissionsChangedError,
+  NotebookRuntimeAccessCancelledError
+} from './process-sandbox'
 import { isMigrationInProgress, withDataRootWrite } from '../storage/migration-state'
 import type {
   NotebookProcessSandbox,
+  PriorNotebookFolderWriter,
   NotebookRuntimeAccessAdmission,
   NotebookNetworkAccessDecisionRequest,
   NotebookNetworkAccessDecisionResult,
@@ -83,7 +87,12 @@ import {
   type NotebookTrustBundleStatus
 } from './trust-bundle'
 import { getAppClaudeConfigDir } from '../settings/provider-env'
-import type { GrantedLocalRoot, GrantedLocalRootAccess } from '../../shared/local-fs'
+import {
+  localDirectoryContains,
+  sameLocalDirectory,
+  type GrantedLocalRoot,
+  type GrantedLocalRootAccess
+} from '../../shared/local-fs'
 import { kernelExecutableReadRoot } from './kernel-executor'
 import { windowsCondaPrefixForR } from '@aipoch/environment'
 import { rKernelProtocolProbe } from '@aipoch/environment'
@@ -284,6 +293,7 @@ type NotebookNetworkSandboxOwnerOptions = Readonly<{
   >
   getCaBundlePath?: () => Promise<string | undefined>
   getGrantedLocalRoots?: () => Promise<readonly GrantedLocalRoot[]>
+  grantedRootsRevision?: () => number | undefined
   platform?: NodeJS.Platform
   logger?: Logger
   temporaryRoot?: string
@@ -451,6 +461,160 @@ class NotebookNetworkSandboxOwner implements NotebookProcessSandbox {
   private lastStatusSignature: string | undefined
   private runtimeAccessQueue: Promise<void> = Promise.resolve()
   private runtimeAccessRevision = 0
+  private readonly liveFolderAccess = new Map<
+    string,
+    {
+      roots: GrantedLocalRoot[]
+      downgraded: Set<string>
+      restricted: boolean
+      recovered?: boolean
+      unknown?: boolean
+      sessionId: string
+      restrict?: (path: string) => Promise<boolean>
+    }
+  >()
+
+  folderAccessForKernel(
+    epoch: string
+  ): import('../../shared/notebook').NotebookEnvironmentStatus['folderAccess'] {
+    const entry = this.liveFolderAccess.get(epoch)
+    if (!entry) return undefined
+    return {
+      roots: entry.roots.map((root) => ({ ...root })),
+      restricted: entry.restricted,
+      kernelEpochId: epoch
+    }
+  }
+
+  trackPriorFolderWriters(writers: PriorNotebookFolderWriter[]): void {
+    const active = new Set(writers.map((writer) => writer.receiptId))
+    for (const [id, entry] of this.liveFolderAccess) {
+      if (entry.recovered && !active.has(id)) this.liveFolderAccess.delete(id)
+    }
+    if (!writers.length) return
+    for (const { receiptId, sessionId, paths, proofToken, unknown } of writers) {
+      if (this.liveFolderAccess.has(receiptId)) continue
+      this.liveFolderAccess.set(receiptId, {
+        sessionId,
+        roots: paths.map((path) => ({ path, id: path, name: '', access: 'rw' })),
+        recovered: true,
+        unknown,
+        restricted: Boolean(proofToken),
+        downgraded: new Set(),
+        restrict: proofToken
+          ? (path) => this.getOrCreateSandbox().restrictWindowsFolderWrites(proofToken, path)
+          : undefined
+      })
+    }
+  }
+
+  async recoverFolderWrites(writers: PriorNotebookFolderWriter[]): Promise<void> {
+    this.trackPriorFolderWriters(writers)
+    if (writers.length) await this.reconcileReadOnlyFolders()
+  }
+
+  async describeFolderAccess(roots: GrantedLocalRoot[]): Promise<GrantedLocalRoot[]> {
+    if (!roots.length) return roots
+    const windows = this.platform === 'win32'
+    const [native, restricted] = await Promise.all([
+      windows && roots.some((root) => !wslUncDistro(root.path))
+        ? this.windowsProtectionConfigured().catch(() => undefined)
+        : undefined,
+      (this.options.getFolderRestrictionEnabled?.() ?? Promise.resolve(true)).catch(() => undefined)
+    ])
+    const startup = restricted === undefined ? 'unknown' : restricted ? 'startup' : 'system'
+    return roots.map((root): GrantedLocalRoot => {
+      if (!windows) return { ...root, notebookAccess: startup }
+      if (wslUncDistro(root.path)) return { ...root, notebookAccess: 'wsl', wslAccess: startup }
+      // Windows drives can also be mounted by WSL2, independently of native protection.
+      return {
+        ...root,
+        notebookAccess: native === undefined ? 'unknown' : native ? 'protected' : 'standard',
+        wslAccess: startup
+      }
+    })
+  }
+
+  writeRestriction(path: string): GrantedLocalRoot['writeRestriction'] {
+    const unverified = new Set<string>()
+    let downgraded = false
+    for (const entry of this.liveFolderAccess.values()) {
+      if (entry.unknown) unverified.add(entry.sessionId)
+      // A live process can retain a writable ancestor even after its shared grant is removed.
+      // Only the warning inherits access. Native restrictions still target the exact grant.
+      for (const root of entry.roots) {
+        if (!localDirectoryContains(root.path, path, this.platform)) continue
+        if (root.access === 'rw') unverified.add(entry.sessionId)
+        if (entry.downgraded.has(root.id)) downgraded = true
+      }
+    }
+    return downgraded || unverified.size ? { unverifiedSessionIds: [...unverified] } : undefined
+  }
+
+  async restrictFolderWrites(path: string): Promise<void> {
+    // Keep the same set of leases for child reconciliation, even across a revoke/regrant.
+    const writers = new Map(this.liveFolderAccess)
+    await this.restrictWriters(path, false, writers)
+    const hasChildWriter = [...writers.values()].some((entry) =>
+      entry.roots.some((root) => root.access === 'rw' && this.isChildFolder(path, root.path))
+    )
+    if (hasChildWriter) {
+      await this.reconcileReadOnlyFolders(path, writers)
+    }
+  }
+
+  private isChildFolder(parent: string, path: string): boolean {
+    return (
+      !sameLocalDirectory(parent, path, this.platform) &&
+      localDirectoryContains(parent, path, this.platform)
+    )
+  }
+
+  private async reconcileReadOnlyFolders(
+    parent?: string,
+    writers = new Map(this.liveFolderAccess)
+  ): Promise<void> {
+    const readRevision = this.options.grantedRootsRevision
+    for (let attempt = 0; attempt < 3; attempt++) {
+      const revision = readRevision?.()
+      const roots = (await this.options.getGrantedLocalRoots?.()) ?? []
+      const current = (): boolean =>
+        !readRevision || (revision !== undefined && revision === readRevision())
+      const readOnly = roots.filter(
+        (root) => root.access === 'ro' && (!parent || this.isChildFolder(parent, root.path))
+      )
+      for (const root of readOnly.sort((a, b) => a.path.length - b.path.length)) {
+        if (!current()) break
+        await this.restrictWriters(root.path, !parent, writers)
+      }
+      if (current()) return
+    }
+  }
+
+  private async restrictWriters(
+    path: string,
+    recoveredOnly: boolean,
+    writers: typeof this.liveFolderAccess
+  ): Promise<void> {
+    await Promise.all(
+      Array.from(writers, async ([id, entry]) => {
+        if (this.liveFolderAccess.get(id) !== entry) return
+        if (recoveredOnly && !entry.recovered) return
+        const root = entry.roots.find(
+          (candidate) =>
+            candidate.access === 'rw' && sameLocalDirectory(candidate.path, path, this.platform)
+        )
+        if (!root || !entry.restricted || !entry.restrict) return
+        if (
+          (await entry.restrict(root.path).catch(() => false)) &&
+          this.liveFolderAccess.get(id) === entry
+        ) {
+          root.access = 'ro'
+          entry.downgraded.add(root.id)
+        }
+      })
+    )
+  }
   private pendingRuntimeAccessChanges = 0
   private readonly cancelledRuntimeAccess = new Set<string>()
   private readonly windowsRuntime?: WindowsNotebookRuntimeManager
@@ -691,9 +855,19 @@ class NotebookNetworkSandboxOwner implements NotebookProcessSandbox {
     const target = invocation.target ?? { kind: 'native' as const }
     await this.reconcilePendingCommandCleanups(target, windowsProcessKind)
     await this.updateTrustBundle()
-    const grantedRoots = includeExecutionRoots
-      ? ((await this.options.getGrantedLocalRoots?.()) ?? [])
-      : []
+    const readRevision = includeExecutionRoots ? this.options.grantedRootsRevision : undefined
+    let revision = readRevision?.()
+    let grantedRoots: readonly GrantedLocalRoot[] = []
+    if (includeExecutionRoots && this.options.getGrantedLocalRoots) {
+      grantedRoots = await this.options.getGrantedLocalRoots()
+      if (readRevision && (revision === undefined || revision !== readRevision())) {
+        revision = readRevision()
+        grantedRoots = await this.options.getGrantedLocalRoots()
+        if (revision === undefined || revision !== readRevision()) {
+          throw new NotebookFolderPermissionsChangedError()
+        }
+      }
+    }
     // Directories under \\wsl.localhost (or \\wsl$) belong to one guest. Native protected
     // execution cannot use them, and another distro must not map them to its own guest paths.
     const applicableGrantedRoots = grantedRoots.filter((root) => {
@@ -1165,6 +1339,27 @@ class NotebookNetworkSandboxOwner implements NotebookProcessSandbox {
       throw preparationCause ?? error
     }
     if (!wrapped) throw new Error('Notebook network sandbox did not return a process.')
+    // Shell and package workers share a session but each owns a separate write lease.
+    const shellWriter =
+      invocation.runtime === 'bash' && applicableGrantedRoots.some((root) => root.access === 'rw')
+    const epoch =
+      invocation.kernelEpochId ??
+      (wrapped.restrictFolderWrites || target.kind === 'wsl2' || shellWriter
+        ? randomUUID()
+        : undefined)
+    const access =
+      epoch && includeExecutionRoots
+        ? {
+            roots: applicableGrantedRoots.map((root) => ({ ...root })),
+            downgraded: new Set<string>(),
+            restricted: restrictFolders === true,
+            sessionId: invocation.sessionId,
+            restrict: wrapped.restrictFolderWrites
+          }
+        : undefined
+    const writerPaths = access?.roots
+      .filter((root) => root.access === 'rw')
+      .map((root) => root.path)
     // The cleanup capability retains its original filesystem identity even after disposal
     // removes the capacity index. A late retry must never fall back to deleting by path alone.
     let cleanupPromise: Promise<NotebookSandboxCleanupResult> | undefined
@@ -1211,6 +1406,9 @@ class NotebookNetworkSandboxOwner implements NotebookProcessSandbox {
         )
         const backendComplete =
           sandboxCleanup.status === 'fulfilled' && cleanupComplete(sandboxCleanup.value)
+        if (backendComplete && epoch && this.liveFolderAccess.get(epoch) === access) {
+          this.liveFolderAccess.delete(epoch)
+        }
         if (retained) {
           retained.blocked = !(
             sandboxCleanup.status === 'fulfilled' &&
@@ -1326,6 +1524,9 @@ class NotebookNetworkSandboxOwner implements NotebookProcessSandbox {
       env: wrapped.env,
       ...(wrapped.memoryProbe ? { memoryProbe: wrapped.memoryProbe } : {}),
       ...(wrapped.processTreeProof ? { processTreeProof: wrapped.processTreeProof } : {}),
+      ...(writerPaths
+        ? { folderWrites: { sessionId: invocation.sessionId, paths: writerPaths } }
+        : {}),
       ...(wrapped.confirmProcessTreeTermination
         ? { confirmProcessTreeTermination: wrapped.confirmProcessTreeTermination }
         : {}),
@@ -1333,18 +1534,31 @@ class NotebookNetworkSandboxOwner implements NotebookProcessSandbox {
         ? { requestProcessTreeTermination: wrapped.requestProcessTreeTermination }
         : {}),
       ...(wrapped.confirmProcessState ? { confirmProcessState: wrapped.confirmProcessState } : {}),
-      ...(windowsProtectionRequired !== undefined
+      ...(readRevision ? { folderPermissionsCurrent: () => revision === readRevision() } : {}),
+      ...(windowsProtectionRequired !== undefined || readRevision || access
         ? {
             beginSpawn: () => {
+              if (readRevision && revision !== readRevision()) {
+                throw new NotebookFolderPermissionsChangedError()
+              }
               if (
-                this.pendingRuntimeAccessChanges > 0 ||
-                this.runtimeAccessRevision !== runtimeAccessRevision
+                windowsProtectionRequired !== undefined &&
+                (this.pendingRuntimeAccessChanges > 0 ||
+                  this.runtimeAccessRevision !== runtimeAccessRevision)
               ) {
                 throw new Error('R runtime access changed before startup. Retry the Notebook cell.')
               }
-              return (
-                wrapped.beginSpawn?.() ?? { started: () => undefined, notStarted: () => undefined }
-              )
+              const admission = wrapped.beginSpawn?.()
+              if (epoch && access) this.liveFolderAccess.set(epoch, access)
+              return {
+                started: () => admission?.started(),
+                notStarted: () => {
+                  if (epoch && this.liveFolderAccess.get(epoch) === access) {
+                    this.liveFolderAccess.delete(epoch)
+                  }
+                  admission?.notStarted()
+                }
+              }
             }
           }
         : wrapped.beginSpawn
