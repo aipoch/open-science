@@ -225,7 +225,7 @@ describe('AcpNativeFollowUpWorkflow', () => {
     )
   })
 
-  it.each([408, 500])('holds uncertain OpenCode HTTP %s deliveries', async (status) => {
+  it.each([408, 409, 500, 502])('holds uncertain OpenCode HTTP %s deliveries', async (status) => {
     const { workflow } = createWorkflow({
       frameworkId: 'opencode',
       advertised: false,
@@ -252,6 +252,26 @@ describe('AcpNativeFollowUpWorkflow', () => {
       injected: false,
       reason: 'dispatch-failed'
     })
+    expect(published).toEqual([])
+  })
+
+  it.each([
+    [409, '', 'dispatch-failed'],
+    [502, '{"_tag":"SkillLoadError","skill":"demo","message":"failed"}', 'dispatch-failed'],
+    [502, '{"_tag":"GatewayError"}', 'delivery-unconfirmed'],
+    [502, '<html>Bad Gateway</html>', 'delivery-unconfirmed'],
+    [502, '', 'delivery-unconfirmed']
+  ] as const)('classifies OpenCode v2 HTTP %s with body %s', async (status, body, reason) => {
+    const { workflow } = createWorkflow({
+      frameworkId: 'opencode',
+      advertised: false,
+      openCodeHttp: true,
+      openCodeVersion: 2,
+      fetchImpl: vi.fn<FetchImpl>(async () => new Response(body, { status }))
+    })
+    await expect(
+      workflow.steerFollowUp({ sessionId: 'app-1', text: 'steer' })
+    ).resolves.toMatchObject({ injected: false, reason })
     expect(published).toEqual([])
   })
 

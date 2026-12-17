@@ -1009,6 +1009,18 @@ class AcpNativeFollowUpWorkflow {
         signal
       })
       if ([400, 401, 403, 404, 405, 422].includes(response.status)) return 'refused'
+      if (api.version === 2 && response.status === 409) return 'refused'
+      if (api.version === 2 && response.status === 502) {
+        const error: unknown = await response.json()
+        if (
+          typeof error === 'object' &&
+          error !== null &&
+          '_tag' in error &&
+          error._tag === 'SkillLoadError'
+        ) {
+          return 'refused'
+        }
+      }
       if (!response.ok) return 'unconfirmed'
       const result: unknown = await response.json()
       return parseOpenCodeHttpFollowUp(
