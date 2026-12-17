@@ -1,6 +1,6 @@
 import { useContext, type ComponentPropsWithRef } from 'react'
 import { useTranslation } from 'react-i18next'
-import { FileDropOverlay } from './FileDropOverlay'
+import { PackageDropOverlay } from './PackageDropOverlay'
 import {
   isExternalFileDrag,
   isSciencePackage,
@@ -92,10 +92,7 @@ export function ProjectPackageDropZone({
     >
       {children}
       {isDragging && importEnabled && (
-        <FileDropOverlay
-          label={t('Drop a .science file to import')}
-          className="rounded-lg px-6 text-center"
-        />
+        <PackageDropOverlay home label={t('Drop a .science file to import')} />
       )}
       {feedback}
     </section>

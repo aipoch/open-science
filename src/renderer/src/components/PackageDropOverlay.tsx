@@ -1,23 +1,35 @@
 import { FolderOpen, Upload } from 'lucide-react'
 import { useTranslation } from 'react-i18next'
+import { cn } from '@/lib/utils'
 
-export function WorkspacePackageDropOverlay({
+export function PackageDropOverlay({
   label,
+  home = false,
   projectName
 }: {
   label: string
+  home?: boolean
   projectName?: string
 }): React.JSX.Element {
   const { t } = useTranslation()
   return (
     <div
-      data-testid="workspace-package-overlay"
-      role="status"
-      className="pointer-events-none absolute inset-0 grid place-items-center overflow-hidden rounded-xl border-2 border-dashed border-ring/70 bg-bg-10/60 p-4 text-center text-foreground backdrop-blur-[1px]"
+      data-testid={home ? 'home-package-overlay' : 'workspace-package-overlay'}
+      className={cn(
+        'pointer-events-none absolute inset-0 z-40 overflow-hidden bg-bg-10/60 text-center text-foreground backdrop-blur-[1px]',
+        home && 'motion-safe:animate-in motion-safe:fade-in motion-safe:duration-[140ms]'
+      )}
     >
       <div className="absolute inset-0 bg-radial from-bg-10 from-15% via-bg-10/95 via-35% to-primary/5 to-80%" />
-      <div className="relative flex max-w-full min-w-0 flex-col items-center gap-2">
-        {projectName ? (
+      <div
+        role="status"
+        className={cn(
+          'absolute inset-[10px] flex flex-col items-center justify-center gap-2 rounded-xl border-2 border-dashed border-ring/70 p-4',
+          // Desktop work panes already sit inside the shell's 10px vertical padding.
+          !home && 'md:inset-y-0'
+        )}
+      >
+        {home || projectName ? (
           <svg
             aria-hidden="true"
             className="h-24 w-28 text-primary"

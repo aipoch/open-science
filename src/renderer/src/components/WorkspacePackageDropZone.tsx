@@ -1,6 +1,6 @@
 import { useEffect, useEffectEvent, useLayoutEffect, useRef, useState, type ReactNode } from 'react'
 import { useTranslation } from 'react-i18next'
-import { WorkspacePackageDropOverlay } from './WorkspacePackageDropOverlay'
+import { PackageDropOverlay } from './PackageDropOverlay'
 import {
   isExternalFileDrag,
   isSciencePackage,
@@ -273,7 +273,7 @@ export function WorkspacePackageDropZone({
       {visible && (
         <div ref={surface} className="pointer-events-none absolute inset-0 z-40">
           {hover && (
-            <WorkspacePackageDropOverlay
+            <PackageDropOverlay
               projectName={hover === 'attach' ? undefined : projectName}
               label={labels[hover]}
             />

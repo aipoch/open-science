@@ -95,15 +95,19 @@ test('drops native packages into Workspace and Home and restores a child discuss
   const homeCdp = await page.context().newCDPSession(page)
   const homeData = { items: [], files: [archive], dragOperationsMask: 1 }
   const homeHint = page.getByText('Drop a .science file to import', { exact: true })
-  // A short, scrolled Home must retain an overlay covering the entire visible drop target.
-  await page.setViewportSize({ width: 1000, height: 320 })
-  await home.evaluate((element) => {
-    element.scrollTop = element.scrollHeight
-  })
-  const homeBox = await home.boundingBox()
-  expect(homeBox).not.toBeNull()
-  const homePoint = { x: homeBox!.x + homeBox!.width / 2, y: homeBox!.y + homeBox!.height / 2 }
+  // The frame is inset, but even its outer gutter must accept a drop on a short Home.
   for (const cancel of [true, false]) {
+    await page.emulateMedia({ colorScheme: cancel ? 'dark' : 'light' })
+    if (cancel) {
+      await page.setViewportSize({ width: 1000, height: 320 })
+      await home.evaluate((element) => {
+        element.scrollTop = element.scrollHeight
+      })
+    } else {
+      await app.setMainWindowSizeAndViewport(1280, 900)
+    }
+    const homeBox = (await home.boundingBox())!
+    const homePoint = { x: homeBox.x + 4, y: homeBox.y + homeBox.height / 2 }
     await homeCdp.send('Input.dispatchDragEvent', {
       type: 'dragEnter',
       ...homePoint,
@@ -115,9 +119,22 @@ test('drops native packages into Workspace and Home and restores a child discuss
       data: homeData
     })
     await expect(homeHint).toBeVisible()
-    const overlayBox = await homeHint.locator('..').locator('..').boundingBox()
-    expect(overlayBox).toEqual(homeBox)
-    await page.screenshot({ path: testInfo.outputPath('home-package-drop.png') })
+    const overlay = page.getByTestId('home-package-overlay')
+    expect(await overlay.boundingBox()).toEqual(homeBox)
+    const frame = overlay.getByRole('status')
+    await expect(frame).toHaveCSS('border-style', 'dashed')
+    await expect(frame.locator('svg')).toHaveAttribute('viewBox', '0 0 116 96')
+    await expect(frame).not.toContainText('Destination project')
+    expect(await frame.boundingBox()).toEqual({
+      x: homeBox.x + 10,
+      y: homeBox.y + 10,
+      width: homeBox.width - 20,
+      height: homeBox.height - 20
+    })
+    await page.screenshot({
+      path: testInfo.outputPath(cancel ? 'home-package-drop-short.png' : 'home-package-drop.png'),
+      animations: 'disabled'
+    })
     await homeCdp.send('Input.dispatchDragEvent', { type: 'drop', ...homePoint, data: homeData })
     await expect(homeHint).toHaveCount(0)
     await expect(
@@ -135,7 +152,6 @@ test('drops native packages into Workspace and Home and restores a child discuss
     }
   }
   await homeCdp.detach()
-  await app.setMainWindowSizeAndViewport(1280, 900)
   await page.screenshot({ path: testInfo.outputPath('home-package-project-selection.png') })
   await importing.getByRole('radio', { name: 'Research exchange', exact: true }).check()
   await importing.getByRole('button', { name: 'Continue', exact: true }).click()
@@ -335,12 +351,12 @@ test('opens and restores native package confirmation across mixed tabs with no v
     await expect(hint).toBeVisible()
     expect(await initial!.evaluate((node) => node.isConnected)).toBe(true)
   }
-  const bounds = (await hint.boundingBox())!
+  const bounds = (await hint.getByRole('status').boundingBox())!
   const sidebar = page.locator('#left-panel')
   const nav = (await sidebar.boundingBox())!
   const preview = (await right.boundingBox())!
-  expect(bounds.x).toBeGreaterThanOrEqual(nav.x + nav.width - 1)
-  expect(bounds.x + bounds.width).toBeGreaterThanOrEqual(preview.x + preview.width - 2)
+  expect(bounds.x).toBeGreaterThanOrEqual(nav.x + nav.width + 9)
+  expect(preview.x + preview.width - bounds.x - bounds.width).toBeCloseTo(10, 0)
   await page.screenshot({ path: testInfo.outputPath('mixed-package.png'), animations: 'disabled' })
   await drag(sidebar, 'dragOver')
   await expect(hint).toBeHidden()
