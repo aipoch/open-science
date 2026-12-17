@@ -1582,9 +1582,17 @@ for (const variant of [
         await page.getByRole('button', { name: 'View translation', exact: true }).click()
       const application = (app as unknown as { application: ElectronApplication }).application
       const exportedPath = testInfo.outputPath('translated.pdf')
-      await application.evaluate(({ dialog }, filePath) => {
-        dialog.showSaveDialog = async () => ({ canceled: false, filePath })
-      }, exportedPath)
+      const installSaveDialog = (): Promise<void> =>
+        application.evaluate(({ dialog }, filePath) => {
+          dialog.showSaveDialog = async () => ({ canceled: false, filePath })
+        }, exportedPath)
+      try {
+        await installSaveDialog()
+      } catch (error) {
+        if (!String(error).includes('Resulting promise was garbage collected')) throw error
+        // Reassigning the same stub is safe even if Electron only lost the response.
+        await installSaveDialog()
+      }
       await page
         .getByRole('button', { name: 'Download options for paired-reading.pdf', exact: true })
         .click()
