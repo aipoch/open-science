@@ -1,7 +1,7 @@
-import { ChevronDown, FileWarning, LoaderCircle, TriangleAlert } from 'lucide-react'
+import { FileWarning, LoaderCircle } from 'lucide-react'
 import { useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
-import { Popover, PopoverPanel, PopoverTrigger } from './ui/popover'
+import { Alert } from '@/components/ui/alert'
 import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from './ui/tooltip'
 import type { NoteIssue } from './package-note-check'
 import type { Reference } from './package-note-references'
@@ -36,8 +36,6 @@ export function NoteCheckIndicator({ checking }: { checking: boolean }): React.J
 }
 
 type Props = { issues: NoteIssue[]; checking: boolean; onJump: (ref: Reference) => void }
-const surface =
-  'bg-[color-mix(in_srgb,var(--color-status-warning-surface)_50%,var(--popover))] dark:bg-[color-mix(in_srgb,var(--color-status-warning-dark-surface)_42%,var(--bg-400))]'
 const action =
   'cursor-pointer rounded-md hover:bg-foreground/5 focus-visible:keyboard-focus disabled:pointer-events-none disabled:opacity-60'
 function IssueRow({
@@ -146,56 +144,24 @@ export function PackageNoteStatus({ issues, checking, onJump }: Props): React.JS
   const jumping = useRef(false)
   const total = issues.reduce((sum, issue) => sum + issue.locations.length, 0)
   return (
-    <Popover open={open} onOpenChange={setOpen}>
-      <PopoverTrigger asChild>
-        <button
-          type="button"
-          className={cn(
-            surface,
-            'flex min-h-9 w-full shrink-0 cursor-pointer items-center gap-2 rounded-lg px-3 py-1 text-start text-xs focus-visible:keyboard-focus data-[state=open]:rounded-b-none'
-          )}
-        >
-          <TriangleAlert
-            className="size-4 shrink-0 text-status-warning-foreground dark:text-status-warning-dark-foreground"
-            aria-hidden="true"
-          />
-          <span aria-live="polite" className="flex flex-wrap items-baseline gap-x-2">
-            <strong className="font-medium">
-              {t('Local resources to check ({{total}})', { total: issues.length })}
-            </strong>
-            <span className="text-muted-foreground">
-              {checking ? t('Rechecking…') : t('Links that may fail ({{total}})', { total })}
-            </span>
-          </span>
-          <ChevronDown
-            aria-hidden="true"
-            className={cn('ms-auto size-4 shrink-0', open && 'rotate-180')}
-          />
-        </button>
-      </PopoverTrigger>
-      <PopoverPanel
-        layout="custom"
-        aria-label={t('Local attachment links')}
-        align="start"
-        sideOffset={0}
-        avoidCollisions={false}
-        onKeyDownCapture={(event) => {
-          if (event.key === 'Escape') {
-            event.preventDefault()
-            setOpen(false)
-          }
-        }}
+    <div className="min-w-0 shrink-0">
+      <Alert
+        variant="banner"
+        level="warning"
+        title={t('Local resources to check ({{total}})', { total: issues.length })}
+        summary={checking ? t('Rechecking…') : t('Links that may fail ({{total}})', { total })}
+        detailsLabel={t('Local attachment links')}
+        announce="polite"
+        bodyLayout="custom"
+        open={open}
+        onOpenChange={setOpen}
         onCloseAutoFocus={(event) => {
           if (jumping.current) event.preventDefault()
           jumping.current = false
         }}
-        className={cn(
-          surface,
-          'relative w-(--radix-popover-trigger-width) rounded-t-none rounded-b-lg p-0 shadow-none before:pointer-events-none before:absolute before:inset-x-0 before:bottom-0 before:top-[calc(-1*var(--radix-popover-trigger-height))] before:rounded-lg before:shadow-menu dark:shadow-none'
-        )}
       >
         <TooltipProvider>
-          <ul className="max-h-[min(220px,var(--radix-popover-content-available-height))] overflow-auto overscroll-contain px-1.5 pb-1.5">
+          <ul className="overflow-y-auto overscroll-contain p-1.5">
             {issues.map((issue) => (
               <IssueRow
                 key={issue.reason + issue.path}
@@ -210,7 +176,7 @@ export function PackageNoteStatus({ issues, checking, onJump }: Props): React.JS
             ))}
           </ul>
         </TooltipProvider>
-      </PopoverPanel>
-    </Popover>
+      </Alert>
+    </div>
   )
 }

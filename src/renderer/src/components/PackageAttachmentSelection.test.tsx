@@ -1615,10 +1615,16 @@ it('keeps checks advisory, rejects stale results and jumps from preview into the
     workers[0].onmessage?.({ data: [{ path: 'a.txt', from: 4, to: 9, line: 1, column: 5 }] })
   })
   const warning = ui.getByRole('button', { name: /local resource/i })
+  expect(warning.closest('[data-alert-variant="banner"]')?.getAttribute('data-alert-level')).toBe(
+    'warning'
+  )
+  expect(within(warning).getByRole('status').textContent).toContain('Links that may fail (1)')
   expect(warning.getAttribute('aria-expanded')).toBe('false')
   await act(async () => ui.getByRole('radio', { name: 'Preview' }).click())
   await act(async () => warning.click())
-  const line = within(document.body).getByRole('button', { name: 'Line 2' })
+  const details = within(document.body).getByRole('dialog', { name: 'Local attachment links' })
+  expect(details.getAttribute('data-alert-level')).toBe('warning')
+  const line = within(details).getByRole('button', { name: 'Line 2' })
   await act(async () => line.click())
   expect(noteView(editor()).state.selection.main).toMatchObject({ from: 6, to: 11 })
   expect(document.activeElement).toBe(editor())
