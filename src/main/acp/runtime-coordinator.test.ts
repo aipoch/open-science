@@ -5883,7 +5883,7 @@ describe('AcpRuntimeCoordinator', () => {
     )
   })
 
-  it('refuses native follow-up when prompt admission rejects', async () => {
+  it('distinguishes rejected follow-up admission from a lost dispatch reply', async () => {
     let createdRuntime!: ReturnType<typeof createFakeRuntime>
     const coordinator = new AcpRuntimeCoordinator((callbacks) => {
       createdRuntime = createFakeRuntime({
@@ -5898,10 +5898,20 @@ describe('AcpRuntimeCoordinator', () => {
       throw new Error('Close Side chat before sending a message to Main.')
     })
 
-    await expect(
+    const steer = (): ReturnType<typeof coordinator.steerFollowUp> =>
       coordinator.steerFollowUp({ sessionId: session.sessionId, text: 'focus on tests' })
-    ).rejects.toThrow(/Close Side chat/)
+    const refused = { injected: false, reason: 'prompt-required' }
+    await expect(steer()).resolves.toEqual(refused)
+    coordinator.setPromptAdmissionGuard(async () => {})
+    coordinator.setPromptDispatchAdmissionGuard(async () => {
+      throw new Error('Session is being deleted')
+    })
+    await expect(steer()).resolves.toEqual(refused)
     expect(createdRuntime.steerFollowUp).not.toHaveBeenCalled()
+    coordinator.setPromptDispatchAdmissionGuard(async (_, dispatch) => dispatch())
+    createdRuntime.steerFollowUp.mockRejectedValueOnce(new Error('Lost reply'))
+    await expect(steer()).rejects.toThrow('Lost reply')
+    expect(createdRuntime.steerFollowUp).toHaveBeenCalledOnce()
   })
 
   it('does not steer a Session acquired only during guarded admission', async () => {

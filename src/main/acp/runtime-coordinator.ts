@@ -2351,6 +2351,23 @@ class AcpRuntimeCoordinator {
   }
 
   async steerFollowUp(request: AcpSteerFollowUpRequest): Promise<AcpSteerFollowUpResult> {
+    let dispatched = false
+    try {
+      return await this.admitFollowUp(request, (runtime, isCurrent) => {
+        dispatched = true
+        return runtime.steerFollowUp(request, isCurrent)
+      })
+    } catch (error) {
+      if (dispatched) throw error
+      log.info('native follow-up admission refused', { sessionId: request.sessionId })
+      return { injected: false, reason: 'prompt-required' }
+    }
+  }
+
+  private async admitFollowUp(
+    request: AcpSteerFollowUpRequest,
+    send: (runtime: AcpRuntime, isCurrent: () => boolean) => Promise<AcpSteerFollowUpResult>
+  ): Promise<AcpSteerFollowUpResult> {
     this.assertPromptAdmissionOpen()
     const owner = this.findRuntimeForSession(request.sessionId)
     if (!owner) return { injected: false, reason: 'no-live-turn' }
@@ -2385,7 +2402,7 @@ class AcpRuntimeCoordinator {
         )
       }
       if (!isCurrent()) return Promise.resolve({ injected: false, reason: 'prompt-required' })
-      return runtime.steerFollowUp(request, isCurrent)
+      return send(runtime, isCurrent)
     }
     return this.promptDispatchAdmissionGuard
       ? this.promptDispatchAdmissionGuard(request.sessionId, dispatch, true)
