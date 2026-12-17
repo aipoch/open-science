@@ -570,39 +570,24 @@ describe('NotebookInputRegistry', () => {
   })
 
   it('keeps Unicode input paths byte bounded and recognizes previously recorded aliases', () => {
-    const filename = '测'.repeat(90) + '.csv'
     const digest = 'a'.repeat(64)
-    const paths = notebookPromptInputPaths({
-      filename,
-      checksum: digest,
-      sourceKind: 'upload-version',
-      inputFileVersionId: 'v1'
-    })
-    const extension = '.' + 'x'.repeat(240)
-    expect(promptMaterialization.notebookPromptInputPath('a' + extension, digest)).toBe(
-      'inputs/a-aaaaaaaaaaaa' + extension
-    )
-    expect(paths[0]).toBe('inputs/' + '测'.repeat(79) + '-aaaaaaaaaaaa.csv')
-    expect(paths[1]).toMatch(/^inputs\/测+-[a-f0-9]{24}\.csv$/)
-    expect(paths).toContain('inputs/_-aaaaaaaaaaaa.csv')
-    expect(promptMaterialization.notebookPromptInputPath(filename, digest, true)).toBe(
-      'inputs/' + '测'.repeat(62) + '-' + digest + '.csv'
-    )
-    for (const path of paths)
-      expect(Buffer.byteLength(path.slice('inputs/'.length))).toBeLessThanOrEqual(255)
-  })
-
-  it('bounds versioned locator filenames with long dotted and multibyte names', () => {
-    for (const filename of [`a.${'x'.repeat(185)}`, `${'科'.repeat(150)}.csv`]) {
-      const paths = notebookPromptInputPaths({
+    const pathsFor = (filename: string): string[] =>
+      notebookPromptInputPaths({
         filename,
-        checksum: 'a'.repeat(64),
+        checksum: digest,
         sourceKind: 'upload-version',
         inputFileVersionId: 'v1'
       })
-      for (const path of paths.slice(1))
-        expect(Buffer.byteLength(path.slice('inputs/'.length))).toBeLessThanOrEqual(255)
-    }
+    const paths = pathsFor('测'.repeat(90) + '.csv')
+    expect(paths[0]).toBe('inputs/' + '测'.repeat(79) + '-aaaaaaaaaaaa.csv')
+    expect(paths[1]).toMatch(/^inputs\/测+-[a-f0-9]{24}\.csv$/)
+    expect(paths).toContain('inputs/_-aaaaaaaaaaaa.csv')
+    expect(paths).toContain('inputs/' + '测'.repeat(62) + '-' + digest + '.csv')
+    const extension = '.' + 'x'.repeat(240)
+    const dotted = pathsFor('a' + extension)
+    expect(dotted[0]).toBe('inputs/a-aaaaaaaaaaaa' + extension)
+    for (const path of [...paths, ...dotted])
+      expect(Buffer.byteLength(path.slice('inputs/'.length))).toBeLessThanOrEqual(255)
   })
 
   it('rebinds same-named historical versions and skips only missing optional versions', async () => {

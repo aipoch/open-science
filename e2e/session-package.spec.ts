@@ -420,6 +420,30 @@ test('presents waiting, measurable work and cleanup through native progress even
   await dialog.getByRole('button', { name: 'Close', exact: true }).click()
 })
 
+const fixturePrompt = 'Summarize the deterministic fixture.'
+
+async function openUploadExport(page: Page, menuScreenshot?: string): Promise<Locator> {
+  await submitPromptViaUi(page, fixturePrompt)
+  // Session preparation on Windows is not a response-latency benchmark.
+  await expect(
+    page.getByText(`Deterministic reply: ${fixturePrompt}`, { exact: true })
+  ).toBeVisible({
+    timeout: 60_000
+  })
+  await expect
+    .poll(() =>
+      page.evaluate(async () => (await window.api.acp.getState()).promptInFlightSessionIds)
+    )
+    .toEqual([])
+  await page.getByRole('button', { name: `Open actions for ${fixturePrompt}` }).click()
+  await page.getByRole('menuitem', { name: 'Export', exact: true }).press('ArrowRight')
+  const exportPackage = page.getByRole('menuitem', { name: 'Export Session package', exact: true })
+  await expect(exportPackage).toBeEnabled()
+  if (menuScreenshot) await page.screenshot({ path: menuScreenshot })
+  await exportPackage.click()
+  return page.getByRole('dialog', { name: 'Export Session package', exact: true })
+}
+
 test('preserves Unicode filenames when exporting uploads and pasting the package', async ({
   app
 }, testInfo) => {
@@ -437,20 +461,7 @@ test('preserves Unicode filenames when exporting uploads and pasting the package
   )
   for (const name of names)
     await expect(page.getByRole('button', { name: `Remove attachment ${name}` })).toBeVisible()
-  const prompt = 'Summarize the deterministic fixture.'
-  await submitPromptViaUi(page, prompt)
-  await expect(page.getByText(`Deterministic reply: ${prompt}`, { exact: true })).toBeVisible({
-    timeout: 60_000
-  })
-  await expect
-    .poll(() =>
-      page.evaluate(async () => (await window.api.acp.getState()).promptInFlightSessionIds)
-    )
-    .toEqual([])
-  await page.getByRole('button', { name: `Open actions for ${prompt}` }).click()
-  await page.getByRole('menuitem', { name: 'Export', exact: true }).press('ArrowRight')
-  await page.getByRole('menuitem', { name: 'Export Session package', exact: true }).click()
-  const exporting = page.getByRole('dialog', { name: 'Export Session package', exact: true })
+  const exporting = await openUploadExport(page)
   await exporting.getByRole('radio', { name: 'Full export', exact: true }).check()
   await exporting.getByRole('button', { name: 'Customize contents' }).click()
   await expect(exporting.getByRole('checkbox')).toHaveCount(2)
@@ -551,24 +562,8 @@ test('exports a Session package and opens the imported Session with replay', asy
   await expect(
     page.getByRole('button', { name: 'Remove attachment raw-results.csv' })
   ).toBeVisible()
-  const prompt = 'Summarize the deterministic fixture.'
-  await submitPromptViaUi(page, prompt)
-  // Session preparation on Windows is not a response-latency benchmark.
-  await expect(page.getByText(`Deterministic reply: ${prompt}`, { exact: true })).toBeVisible({
-    timeout: 60_000
-  })
-  await expect
-    .poll(() =>
-      page.evaluate(async () => (await window.api.acp.getState()).promptInFlightSessionIds)
-    )
-    .toEqual([])
-  await page.getByRole('button', { name: `Open actions for ${prompt}` }).click()
-  await page.getByRole('menuitem', { name: 'Export', exact: true }).press('ArrowRight')
-  const exportPackage = page.getByRole('menuitem', { name: 'Export Session package', exact: true })
-  await expect(exportPackage).toBeEnabled()
-  await page.screenshot({ path: testInfo.outputPath('session-package-export.png') })
-  await exportPackage.click()
-  const operation = page.getByRole('dialog', { name: 'Export Session package', exact: true })
+  const prompt = fixturePrompt
+  const operation = await openUploadExport(page, testInfo.outputPath('session-package-export.png'))
   await expect(operation.getByRole('button', { name: 'Choose save location…' })).toBeVisible()
   await expect(operation.getByRole('spinbutton')).toHaveCount(0)
   await expect(operation.getByRole('checkbox')).toHaveCount(0)

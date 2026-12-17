@@ -17,7 +17,7 @@ import type { ExecutionFileEvidenceSummary } from '../../shared/execution-file-e
 import type { NotebookRunRepository } from './repository'
 import { notebookLaneKey, type NotebookLaneIdentity } from './lane-identity'
 import { limitNotebookTerminalContent } from './content-limits'
-import { notebookPromptInputPaths } from './prompt-input-materialization'
+import { inputVersionKey, notebookPromptInputPaths } from './prompt-input-materialization'
 import { reportNotebookEvidence } from './evidence-diagnostics'
 
 type NotebookRunIdentity = Readonly<{
@@ -103,9 +103,6 @@ const outputPlainText = (stdout: string, stderr: string): string[] =>
 const errorMessage = (error: unknown): string =>
   error instanceof Error ? error.message : String(error)
 
-const inputIdentity = (input: NotebookRunInputFile): string =>
-  `${input.sourceKind}\0${input.inputFileVersionId}`
-
 const inputsWithConfirmedAccess = (
   run: NotebookRunRecord,
   result: NotebookRunTerminalResult,
@@ -118,7 +115,7 @@ const inputsWithConfirmedAccess = (
   const identities = new Map<string, string | null>()
   if (reads.size) {
     for (const input of inputs) {
-      const identity = inputIdentity(input)
+      const identity = inputVersionKey(input)
       for (const path of notebookPromptInputPaths(input)) {
         if (!reads.has(`data/${path}`)) continue
         const previous = identities.get(path)
@@ -132,13 +129,13 @@ const inputsWithConfirmedAccess = (
       (input) =>
         !inherited.has(input) ||
         input.accessEvidence === 'resolver' ||
-        confirmed.has(inputIdentity(input))
+        confirmed.has(inputVersionKey(input))
     )
     inputs.splice(0, inputs.length, ...retained)
   }
   if (!confirmed.size) return inputs
   return inputs.map((input) =>
-    confirmed.has(inputIdentity(input))
+    confirmed.has(inputVersionKey(input))
       ? { ...input, accessEvidence: 'file-evidence' as const }
       : input
   )
@@ -245,10 +242,10 @@ class NotebookRunTerminalizationOwner {
     this.options.notifyChanged(request.session)
     request.startLive?.(claimed.run)
     const inputs = (runningRun.inputFiles ??= [])
-    const identities = new Set(inputs.map(inputIdentity))
+    const identities = new Set(inputs.map(inputVersionKey))
     const inherited = new Set<NotebookRunInputFile>()
     for (const candidate of request.historicalInputCandidates ?? []) {
-      const identity = inputIdentity(candidate)
+      const identity = inputVersionKey(candidate)
       if (candidate.sourceProjectId !== request.session.projectId || identities.has(identity))
         continue
       identities.add(identity)
@@ -366,7 +363,7 @@ class NotebookRunTerminalizationOwner {
       // Offer them to the file observer, which checks frozen bytes against their checksum.
       // Keep the lease-owned array live, but persist inherited inputs only after a confirmed read.
       const inputs = (runningRun.inputFiles ??= [])
-      const identities = new Set(inputs.map(inputIdentity))
+      const identities = new Set(inputs.map(inputVersionKey))
       for (const previous of document.runs) {
         if (
           previous.runId === runningRun.runId ||
@@ -375,7 +372,7 @@ class NotebookRunTerminalizationOwner {
         )
           continue
         for (const input of previous.inputFiles ?? []) {
-          const identity = inputIdentity(input)
+          const identity = inputVersionKey(input)
           if (input.sourceProjectId !== session.projectId || identities.has(identity)) continue
           identities.add(identity)
           const inherited = {

@@ -64,6 +64,22 @@ const notebookPromptInputPath = (
     inputFilename(toSafeUploadFilename(filename), checksum, fullChecksum)
   )
 
+// Reproduce the exact pre-Unicode recipe path, including its original stem budget.
+// Only for checking sealed evidence. New inputs use the bounded Unicode path above.
+const legacyRecipeInputPath = (filename: string, checksum: string): string => {
+  const name = legacyUploadFilename(filename)
+  const extension = posix.extname(name)
+  const suffix = '-' + checksum.slice(0, 12)
+  const stem = posix
+    .basename(name, extension)
+    .slice(0, MAX_NOTEBOOK_INPUT_FILENAME_BYTES - extension.length - suffix.length)
+  return posix.join(NOTEBOOK_INPUTS_DIR, stem + suffix + extension)
+}
+
+const inputVersionKey = (
+  input: Pick<NotebookRunInputFile, 'sourceKind' | 'inputFileVersionId'>
+): string => `${input.sourceKind}\0${input.inputFileVersionId}`
+
 const notebookPromptInputPaths = (
   input: Pick<NotebookRunInputFile, 'filename' | 'checksum' | 'sourceKind' | 'inputFileVersionId'>
 ): string[] => {
@@ -346,6 +362,8 @@ const removeNotebookPromptInput = async (request: {
 export {
   deleteNotebookProjectPromptInputs,
   deleteNotebookSessionPromptInputs,
+  inputVersionKey,
+  legacyRecipeInputPath,
   materializeNotebookPromptInput,
   materializeNotebookPromptInputFile,
   notebookPromptInputPath,

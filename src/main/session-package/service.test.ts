@@ -1,3 +1,6 @@
+import { createReproductionRecipes } from '@aipoch/reproducibility'
+import { reproductionRecipes } from '../artifacts/reproducibility-host'
+import { parseArtifactExecutionSnapshot } from '../artifacts/provenance-execution-snapshot-decoder'
 import { resolveSessionPackageWebPolicy } from './web-evidence'
 import { createSessionJobHistoryReader } from '../compute/job-repository'
 import { readImportedComputeJobs } from './stored-origin'
@@ -106,7 +109,11 @@ vi.mock('electron', () => ({
 
 const fixtures: Awaited<ReturnType<typeof createProvenanceTestFixture>>[] = []
 
-it('displays legacy Unicode upload names without changing excluded file identities', async () => {
+async function createPackageSession(title: string): Promise<{
+  source: (typeof fixtures)[number]
+  scope: { projectId: string; sessionId: string }
+  service: SessionPackageService
+}> {
   const source = await createProvenanceTestFixture()
   fixtures.push(source)
   initDataRoot(source.storageRoot)
@@ -115,18 +122,60 @@ it('displays legacy Unicode upload names without changing excluded file identiti
   await new SessionRepository(source.storageRoot).saveSession({
     id: scope.sessionId,
     projectId: scope.projectId,
-    title: '随访',
+    title,
     cwd: '',
     status: 'idle',
     messages: [],
     createdAt: 1,
     updatedAt: 2
   })
+  const service = new SessionPackageService({
+    storageRoot: source.storageRoot,
+    getClient: async () => source.client
+  })
+  return { source, scope, service }
+}
+
+const legacyUploadKey = 'uploads/project-1/session-1/file/versions/version/content'
+const copyKey = 'notebooks/project-1/session-1/data/inputs/_-abc.csv'
+const legacy = { filename: '_-2.csv', originalFilename: '转介明细.csv' }
+
+const legacyFiles = [legacyUploadKey, copyKey].map((storageKey) => ({
+  storageKey,
+  filename: legacy.filename,
+  sizeBytes: 6
+}))
+
+it.each([
+  [null, '_-2.csv'],
+  ['../转介明细.csv', '_-2.csv'],
+  ['转介明细.pdf', '_-2.csv'],
+  ['另一个文件1.csv', '_-2.csv'],
+  ['南区小结.csv', '南区小结.csv']
+])(
+  'only restores unambiguous names for a legacy upload and its Notebook copy (%s)',
+  (originalFilename, expected) => {
+    const otherKey = legacyUploadKey + '-other'
+    const tables = {
+      UploadVersion: [
+        { ...legacy, contentStorageKey: legacyUploadKey },
+        { ...legacy, contentStorageKey: otherKey, originalFilename }
+      ]
+    }
+    const files = [...legacyFiles, { ...legacyFiles[0], storageKey: otherKey }]
+    const displayed = selection.packageFilesForDisplay({ tables }, files)
+    expect(displayed.map((file) => file.filename)).toEqual(['转介明细.csv', '_-2.csv', expected])
+  }
+)
+
+it('displays legacy Unicode upload names without changing excluded file identities', async () => {
+  const { source, scope, service } = await createPackageSession('随访')
   await source.client.fileOriginSession.create({ data: scope })
-  const storageKey = 'uploads/project-1/session-1/file/versions/version/content'
-  await mkdir(dirname(join(source.storageRoot, storageKey)), { recursive: true })
-  await writeFile(join(source.storageRoot, storageKey), 'sample')
-  const legacy = { filename: '_-2.csv', originalFilename: '转介明细.csv' }
+  for (const { storageKey } of legacyFiles) {
+    const path = join(source.storageRoot, storageKey)
+    await mkdir(dirname(path), { recursive: true })
+    await writeFile(path, 'sample')
+  }
   await source.client.uploadFile.create({
     data: {
       ...scope,
@@ -138,7 +187,7 @@ it('displays legacy Unicode upload names without changing excluded file identiti
           id: 'version',
           versionNumber: 1,
           state: 'ready',
-          contentStorageKey: storageKey,
+          contentStorageKey: legacyUploadKey,
           sizeBytes: 6n,
           checksum: sha256('sample')
         }
@@ -149,32 +198,25 @@ it('displays legacy Unicode upload names without changing excluded file identiti
     where: { id: 'file' },
     data: { currentVersionId: 'version' }
   })
-  const service = new SessionPackageService({
-    storageRoot: source.storageRoot,
-    getClient: async () => source.client
-  })
-  const copyKey = 'notebooks/project-1/session-1/data/inputs/_-abc.csv'
-  await mkdir(dirname(join(source.storageRoot, copyKey)), { recursive: true })
-  await writeFile(join(source.storageRoot, copyKey), 'sample')
   const archive = join(source.storageRoot, '随访.science')
   try {
     await service.exportTo(scope, archive, {
       selectFiles: async (files) => {
-        expect(files.find((file) => file.storageKey === storageKey)?.filename).toBe('转介明细.csv')
-        return [storageKey]
+        expect(files.find((file) => file.storageKey === legacyUploadKey)?.filename).toBe(
+          '转介明细.csv'
+        )
+        return [legacyUploadKey]
       }
     })
     const expanded = join(source.storageRoot, 'expanded')
     const manifest = await readPackageArchive(archive, expanded)
-    expect(manifest.excludedFiles).toEqual(
-      [storageKey, copyKey].map((key) => ({ storageKey: key, filename: '_-2.csv', sizeBytes: 6 }))
-    )
+    expect(manifest.excludedFiles).toEqual(legacyFiles)
     const records = parseNativeRecords(
       JSON.parse(await readFile(join(expanded, 'records.json'), 'utf8'))
     )
     expect(() =>
       selection.validateExcludedFiles(records, [
-        { storageKey, filename: '转介明细.csv', sizeBytes: 6 }
+        { storageKey: legacyUploadKey, filename: '转介明细.csv', sizeBytes: 6 }
       ])
     ).toThrow('Invalid package content exclusion')
     expect(
@@ -182,26 +224,6 @@ it('displays legacy Unicode upload names without changing excluded file identiti
         .filter((item) => item.kind === 'excluded' && item.description.endsWith('.csv'))
         .map((item) => item.description)
     ).toEqual(['转介明细.csv', '转介明细.csv'])
-    const [row] = records.tables.UploadVersion
-    const otherKey = storageKey + '-other'
-    records.tables.UploadVersion = [
-      row,
-      { ...row, contentStorageKey: otherKey, originalFilename: '南区小结.csv' }
-    ]
-    expect(
-      selection
-        .packageFilesForDisplay(records, [
-          ...manifest.excludedFiles,
-          { ...manifest.excludedFiles[0], storageKey: otherKey }
-        ])
-        .map((file) => file.filename)
-    ).toEqual(['转介明细.csv', '_-2.csv', '南区小结.csv'])
-    for (const originalFilename of [null, '../转介明细.csv', '转介明细.pdf', '另一个文件1.csv']) {
-      records.tables.UploadVersion = [{ ...row, originalFilename }]
-      expect(selection.packageFilesForDisplay(records, manifest.excludedFiles)).toEqual(
-        manifest.excludedFiles
-      )
-    }
     const imported = await service.importFrom(archive)
     const session = await new SessionRepository(source.storageRoot).loadSession(
       imported.projectId,
@@ -220,27 +242,10 @@ it('displays legacy Unicode upload names without changing excluded file identiti
 })
 
 it('exports neutral package guidance with upstream installation links', async () => {
-  const source = await createProvenanceTestFixture()
-  fixtures.push(source)
-  initDataRoot(source.storageRoot)
-  await source.client.project.create({ data: { id: 'project-1', name: 'Research' } })
-  await new SessionRepository(source.storageRoot).saveSession({
-    id: 'session-1',
-    projectId: 'project-1',
-    title: 'Package guidance',
-    cwd: '',
-    status: 'idle',
-    messages: [],
-    createdAt: 1,
-    updatedAt: 2
-  })
+  const { source, scope, service: exporter } = await createPackageSession('Package guidance')
   const archive = join(source.storageRoot, 'guidance.science')
-  const exporter = new SessionPackageService({
-    storageRoot: source.storageRoot,
-    getClient: async () => source.client
-  })
   try {
-    await exporter.exportTo({ projectId: 'project-1', sessionId: 'session-1' }, archive)
+    await exporter.exportTo(scope, archive)
     const expanded = join(source.storageRoot, 'guidance-expanded')
     await readPackageArchive(archive, expanded)
     const readme = await readFile(join(expanded, 'README.md'), 'utf8')
@@ -3630,25 +3635,20 @@ it('rejects self-consistent archive hashes when the embedded evidence contradict
 it.each(['root', 'frame'] as const)(
   'keeps exact cross-Session input bytes and %s Notebook execution evidence after import',
   async (laneKind) => {
-    const source = await createProvenanceTestFixture()
-    initDataRoot(source.storageRoot)
+    const {
+      source,
+      scope,
+      service: selectiveExporter
+    } = await createPackageSession('Computed plot')
     const target = await createProvenanceTestFixture()
     initDataRoot(target.storageRoot)
-    fixtures.push(source, target)
-    await source.client.project.create({ data: { id: 'project-1', name: 'Research' } })
-    await new SessionRepository(source.storageRoot).saveSession({
-      id: 'session-1',
-      projectId: 'project-1',
-      title: 'Computed plot',
-      cwd: '',
-      status: 'idle',
-      messages: [],
-      createdAt: 1,
-      updatedAt: 2
-    })
+    fixtures.push(target)
     const inputStorageKey =
       'uploads/project-1/source-session/upload-1/versions/upload-version-1/content'
     const content = 'group\nA\n'
+    const filename = '门诊.txt'
+    const inputPath = `inputs/${laneKind === 'root' ? '_' : '门诊'}-${sha256(content).slice(0, 12)}.txt`
+    const script = `draw_plot("${inputPath}")`
     await mkdir(dirname(join(source.storageRoot, inputStorageKey)), { recursive: true })
     await writeFile(join(source.storageRoot, inputStorageKey), content)
     await source.client.fileOriginSession.create({
@@ -3659,16 +3659,16 @@ it.each(['root', 'frame'] as const)(
         id: 'upload-1',
         projectId: 'project-1',
         sessionId: 'source-session',
-        filename: 'groups.txt',
-        originalFilename: 'groups.txt',
+        filename,
+        originalFilename: filename,
         versions: {
           create: {
             id: 'upload-version-1',
             versionNumber: 1,
             state: 'ready',
             contentStorageKey: inputStorageKey,
-            filename: 'groups.txt',
-            originalFilename: 'groups.txt',
+            filename,
+            originalFilename: filename,
             contentType: 'text/plain',
             sizeBytes: BigInt(Buffer.byteLength(content)),
             checksum: sha256(content),
@@ -3742,7 +3742,7 @@ it.each(['root', 'frame'] as const)(
         status: 'completed',
         startedAt: 1,
         endedAt: 2,
-        script: 'draw_plot()',
+        script,
         fileEvidence: observed.fileEvidence,
         text: { stdout: 'done', stderr: '', traceback: '', plain: [] },
         outputs: [],
@@ -3772,7 +3772,7 @@ it.each(['root', 'frame'] as const)(
             sourceCreatedAt: new Date(1000).toISOString(),
             sourceProjectId: 'project-1',
             sourceSessionId: 'source-session',
-            filename: 'groups.txt',
+            filename,
             contentType: 'text/plain',
             sizeBytes: Buffer.byteLength(content),
             checksum: sha256(content),
@@ -3782,6 +3782,18 @@ it.each(['root', 'frame'] as const)(
         ]
       }
     })
+    // Seal the root fixture with the pre-Unicode path, independently of today's naming policy.
+    const sealWithPath = (
+      path: string
+    ): typeof reproductionRecipes.sealArtifactReproducibilityRecipe =>
+      createReproductionRecipes({
+        inputPath: () => path,
+        fileIO: { digestFile: fileIo.digestFileWithinBudget }
+      }).sealArtifactReproducibilityRecipe
+    if (laneKind === 'root')
+      vi.spyOn(reproductionRecipes, 'sealArtifactReproducibilityRecipe').mockImplementationOnce(
+        sealWithPath(inputPath)
+      )
     await source.stagePng('portable plot')
     const version = await source.repository.createVersion({
       ...anchors,
@@ -3812,8 +3824,8 @@ it.each(['root', 'frame'] as const)(
         state: 'ready',
         contentStorageKey:
           'uploads/project-1/source-session/upload-1/versions/upload-version-2/content',
-        filename: 'groups.txt',
-        originalFilename: 'groups.txt',
+        filename,
+        originalFilename: filename,
         sizeBytes: BigInt(0),
         checksum: sha256(''),
         createdAt: new Date(2000)
@@ -3905,17 +3917,21 @@ it.each(['root', 'frame'] as const)(
       },
       scopeSnapshot: []
     })
-    const selectiveExporter = new SessionPackageService({
-      storageRoot: source.storageRoot,
-      getClient: async () => source.client
-    })
     const sourceVersion = await source.client.artifactVersion.findUniqueOrThrow({
       where: { id: version.versionId }
     })
+    const snapshot = parseArtifactExecutionSnapshot(sourceVersion.executionSnapshotJson!)
+    const forged = sealWithPath('inputs/other.txt')({
+      ...snapshot,
+      provenanceGraph: snapshot.provenanceGraph!
+    })
+    expect(() =>
+      parseArtifactExecutionSnapshot(JSON.stringify({ ...snapshot, reproducibilityRecipe: forged }))
+    ).toThrow('schema is invalid')
     // A generation blob and Notebook working file retain the same plot bytes. A selection that
     // claims to omit those bytes must fail before any user-visible archive is published.
     await expect(
-      selectiveExporter.exportTo({ projectId: 'project-1', sessionId: 'session-1' }, archive, {
+      selectiveExporter.exportTo(scope, archive, {
         selectFiles: async (files) => {
           // Input users, derived versions, Review scope and Notebook inputs all reach the
           // public selection inventory in a stable order, across Artifact and Upload identities.
@@ -3923,7 +3939,7 @@ it.each(['root', 'frame'] as const)(
             files.find((file) => file.storageKey === sourceVersion.contentStorageKey)
           ).toMatchObject({ requiredForEvidence: true })
           expect(files.find((file) => file.storageKey === inputStorageKey)?.dependentFiles).toEqual(
-            [sourceVersion.filename, 'groups.txt', `Review ${review.id}`, 'Notebook notebook-run-1']
+            [sourceVersion.filename, filename, `Review ${review.id}`, 'Notebook notebook-run-1']
           )
           expect(
             files.find((file) => file.storageKey === sourceVersion.contentStorageKey)
@@ -4157,13 +4173,19 @@ it.each(['root', 'frame'] as const)(
       })
     ).resolves.toMatchObject([{ dependsOnVersionId: history.identities['upload-version-1'] }])
     await expect(reader.getVersionProvenance(identity)).resolves.toMatchObject({
-      execution: { runs: [{ script: 'draw_plot()' }] }
+      execution: { runs: [{ script }] }
     })
     const localVersion = await target.client.artifactVersion.findUniqueOrThrow({
       where: { id: identity.versionId }
     })
-    const sourceRecipe = JSON.parse(sourceVersion.executionSnapshotJson!).reproducibilityRecipe
-    const localRecipe = JSON.parse(localVersion.executionSnapshotJson!).reproducibilityRecipe
+    const sourceRecipe = snapshot.reproducibilityRecipe!
+    const localRecipe = parseArtifactExecutionSnapshot(
+      localVersion.executionSnapshotJson!
+    ).reproducibilityRecipe!
+    for (const recipe of [sourceRecipe, localRecipe])
+      expect(recipe.frontiers.flatMap((frontier) => frontier.crossingFiles)).toContainEqual(
+        expect.objectContaining({ materializationPath: inputPath })
+      )
     expect(localRecipe.targetVersionId).toBe(identity.versionId)
     expect(localRecipe.recipeId).not.toBe(sourceRecipe.recipeId)
     expect(localRecipe.graphChecksum).not.toBe(sourceRecipe.graphChecksum)
@@ -4207,7 +4229,7 @@ it.each(['root', 'frame'] as const)(
       imported.projectId,
       imported.sessionId
     )
-    expect(runs.map((run) => run.script)).toEqual(['draw_plot()', 'read_input()'])
+    expect(runs.map((run) => run.script)).toEqual([script, 'read_input()'])
     const files = new ManagedFileVersionService({
       storageRoot: target.storageRoot,
       getClient: async () => target.client
@@ -4259,7 +4281,7 @@ it.each(['root', 'frame'] as const)(
     }
     await expect(notebook.state(request)).resolves.toMatchObject({
       runCount: 2,
-      runs: [{ script: 'draw_plot()' }, { script: 'read_input()' }],
+      runs: [{ script }, { script: 'read_input()' }],
       environments: []
     })
     await expect(
@@ -4298,7 +4320,7 @@ it.each(['root', 'frame'] as const)(
       forked.projectId,
       forked.sessionId
     )
-    expect(forkedRuns.map((run) => run.script)).toEqual(['draw_plot()', 'read_input()'])
+    expect(forkedRuns.map((run) => run.script)).toEqual([script, 'read_input()'])
     expect(forkedRuns[0].runId).not.toBe(importedRun.runId)
     const forkedEvidence = forkedRuns[0].fileEvidence!
     const forkedEvidenceText = (

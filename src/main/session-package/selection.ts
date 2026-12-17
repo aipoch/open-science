@@ -30,7 +30,7 @@ const uploadDisplayName = (row: NativeRow): string => {
 
 // Manifest validation and forwarding must still use the original version filename and storage key.
 export const packageFilesForDisplay = <T extends PackageExcludedFile>(
-  records: PackageRecords,
+  records: { tables: Pick<PackageRecords['tables'], 'UploadVersion'> },
   files: readonly T[]
 ): T[] => {
   if (!files.length) return []

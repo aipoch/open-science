@@ -2,7 +2,7 @@ import { constants } from 'node:fs'
 import { copyFile, link, rm, stat } from 'node:fs/promises'
 import { basename, extname, isAbsolute, join, relative, resolve, sep } from 'node:path'
 
-import { safePackageAttachmentName } from '../../shared/package-attachment'
+import { safePackageAttachmentName, utf8Prefix } from '../../shared/package-attachment'
 import {
   DEFAULT_UPLOAD_PROJECT_ID,
   PENDING_UPLOAD_SESSION_ID,
@@ -58,19 +58,6 @@ const toSafeUploadFilename = (filename: string): string => {
   return safePackageAttachmentName(leaf.replace(/[\p{Bidi_Control}\p{Cs}]/gu, '_') || 'upload')
 }
 
-const takeUtf8Bytes = (text: string, limit: number): string => {
-  if (Buffer.byteLength(text) <= limit) return text
-  let result = ''
-  let bytes = 0
-  for (const character of text) {
-    const size = Buffer.byteLength(character)
-    if (bytes + size > limit) break
-    result += character
-    bytes += size
-  }
-  return result
-}
-
 // Reserve space for a collision counter or Notebook digest before shortening the stem.
 const withUploadFilenameSuffix = (
   filename: string,
@@ -82,11 +69,11 @@ const withUploadFilenameSuffix = (
   const budget = maxBytes - Buffer.byteLength(suffix)
   const base = basename(filename, extension)
   const firstBytes = Buffer.byteLength(String.fromCodePoint(base.codePointAt(0)!))
-  const tail = takeUtf8Bytes(extension, Math.min(maxExtensionBytes, budget - firstBytes)).replace(
+  const tail = utf8Prefix(extension, Math.min(maxExtensionBytes, budget - firstBytes)).replace(
     /[. ]+$/,
     ''
   )
-  const stem = takeUtf8Bytes(base, budget - Buffer.byteLength(tail))
+  const stem = utf8Prefix(base, budget - Buffer.byteLength(tail))
   return stem + suffix + tail
 }
 

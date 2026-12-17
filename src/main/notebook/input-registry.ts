@@ -21,6 +21,7 @@ import type { ArtifactProducerInputScope } from '../managed-file-versions/read-p
 import { createLogger } from '@aipoch/diagnostics/node'
 
 import {
+  inputVersionKey,
   materializeNotebookPromptInputFile,
   notebookPromptInputPaths,
   removeNotebookPromptInput,
@@ -138,9 +139,6 @@ type SessionInputGate = {
   discarding?: Promise<void>
 }
 
-const versionKey = (input: NotebookRunInputFile): string =>
-  `${input.sourceKind}\0${input.inputFileVersionId}`
-
 // One execution-scoped capability. It never resolves arbitrary paths: callers must name an exact
 // registered Version key. Resolver use upgrades the live record immediately; source/file evidence
 // is recorded separately when a completed Run confirms an exact staged-path read.
@@ -154,7 +152,7 @@ class NotebookInputRunLease {
     private readonly resolveContent: (input: NotebookRunInputFile) => Promise<string>
   ) {
     for (const input of [...historicalCandidates, ...inputFiles])
-      this.inputsByVersion.set(versionKey(input), input)
+      this.inputsByVersion.set(inputVersionKey(input), input)
   }
 
   // The main-process runtime bridge owns this live array for the duration of the run. Association
@@ -170,7 +168,7 @@ class NotebookInputRunLease {
 
   async resolve(request: ResolveNotebookInputRunRequest): Promise<string> {
     if (this.closed) throw new Error('Notebook input run lease is closed.')
-    const input = this.inputsByVersion.get(`${request.sourceKind}\0${request.inputFileVersionId}`)
+    const input = this.inputsByVersion.get(inputVersionKey(request))
     if (!input) {
       throw new Error(
         `Notebook input is not registered for this run: ${request.inputFileVersionId}`
@@ -233,7 +231,7 @@ class NotebookInputRegistry {
         })
         if (retained && (await pathFingerprint(retained)) === retained.fingerprint) {
           inputs.push(retained.input)
-          reusable.set(versionKey(retained.input), retained)
+          reusable.set(inputVersionKey(retained.input), retained)
           continue
         }
       }
@@ -275,7 +273,9 @@ class NotebookInputRegistry {
       )
     }
 
-    const deduplicated = [...new Map(inputs.map((input) => [versionKey(input), input])).values()]
+    const deduplicated = [
+      ...new Map(inputs.map((input) => [inputVersionKey(input), input])).values()
+    ]
     const fingerprint = JSON.stringify(
       deduplicated.map((input) => [input.sourceKind, input.sourceFileId, input.inputFileVersionId])
     )
@@ -330,7 +330,7 @@ class NotebookInputRegistry {
           ? [
               ...new Map(
                 [...(current?.inputs ?? []), ...deduplicated].map((input) => [
-                  versionKey(input),
+                  inputVersionKey(input),
                   input
                 ])
               ).values()
@@ -338,7 +338,7 @@ class NotebookInputRegistry {
           : [
               ...new Map(
                 [...deduplicated, ...(current?.inputs ?? [])].map((input) => [
-                  versionKey(input),
+                  inputVersionKey(input),
                   input
                 ])
               ).values()
@@ -475,7 +475,7 @@ class NotebookInputRegistry {
     )
     const requested = [
       ...new Map(
-        [...registered, ...workflowArtifacts].map((input) => [versionKey(input), input])
+        [...registered, ...workflowArtifacts].map((input) => [inputVersionKey(input), input])
       ).values()
     ]
     const inputs = await Promise.all(
@@ -554,7 +554,7 @@ class NotebookInputRegistry {
     const task = (async () => {
       const settled = await Promise.allSettled(
         inputs.map(async (input): Promise<HeldPromptInput> => {
-          const prior = reusable.get(versionKey(input))
+          const prior = reusable.get(inputVersionKey(input))
           if (prior && (await pathFingerprint(prior)) === prior.fingerprint)
             return { ...prior, created: false }
           const materialized = await materializeNotebookPromptInputFile({
