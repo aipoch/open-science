@@ -1,5 +1,3 @@
-import { CircleAlert, CircleCheck, Info, TriangleAlert } from 'lucide-react'
-
 // Shared visual chrome only. Each notice owner retains placement, actions and lifecycle.
 const fieldErrorClassName = 'text-xs leading-5 text-destructive [overflow-wrap:anywhere]'
 const noticeSurfaceClassName =
@@ -26,12 +24,6 @@ export {
 
 // Shared semantic presentation; these existing tones do not represent business state.
 type AlertLevel = 'info' | 'success' | 'warning' | 'error'
-export const alertIcons = {
-  info: Info,
-  success: CircleCheck,
-  warning: TriangleAlert,
-  error: CircleAlert
-}
 const noticeIconClassNames: Record<AlertLevel, string> = {
   info: 'text-alert-info-foreground',
   success: 'text-status-success-foreground dark:text-status-success-dark-foreground',

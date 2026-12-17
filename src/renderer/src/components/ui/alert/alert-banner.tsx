@@ -1,15 +1,16 @@
 import { useId, useRef, type ReactNode } from 'react'
 import { ChevronDown, type LucideIcon } from 'lucide-react'
 import { cn } from '@/lib/utils'
-import { type AlertLevel, alertIcons, noticeIconClassNames } from './notice-chrome'
+import { type AlertLevel, noticeIconClassNames } from '../notice-chrome'
+import { alertIcons } from './alert-icons'
 import {
   Popover,
   PopoverAnchor,
   PopoverPanel,
   PopoverTrigger,
   type PopoverSurfaceProps
-} from './popover'
-import { useHorizontalScrollFade } from './use-horizontal-scroll-fade'
+} from '../popover'
+import { useHorizontalScrollFade } from '../use-horizontal-scroll-fade'
 
 export type BannerAlertProps = {
   variant: 'banner'
@@ -95,7 +96,7 @@ export function AlertBanner({
                 </button>
               </PopoverTrigger>
               {action && (
-                <div className="relative col-start-2 row-start-1 ms-3 flex items-center gap-2 self-center">
+                <div className="pointer-events-none relative col-start-2 row-start-1 ms-3 flex items-center gap-2 self-center *:pointer-events-auto [&>button:disabled]:pointer-events-auto">
                   {action}
                 </div>
               )}

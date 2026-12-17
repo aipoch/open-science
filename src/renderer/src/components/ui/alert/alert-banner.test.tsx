@@ -2,7 +2,7 @@
 import { useState, type ComponentProps } from 'react'
 import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { afterEach, expect, expectTypeOf, it, vi } from 'vitest'
-import { Alert, type AlertProps, type BannerAlertProps } from './alert'
+import { Alert, type AlertProps, type BannerAlertProps } from '@/components/ui/alert'
 
 Element.prototype.scrollIntoView ??= () => undefined
 afterEach(cleanup)

@@ -4263,6 +4263,12 @@ test('validates local resources and exports selected session resources flat', as
   const importButton = island.getByRole('button', { name: 'Import', exact: true })
   await expect(importButton).toBeVisible()
   await expect(importButton).toHaveAttribute('data-variant', 'default')
+  // The space beside the action and outside its rounded corner belongs to the trigger.
+  const actionBox = (await importButton.boundingBox())!
+  await page.mouse.click(actionBox.x + actionBox.width + 4, actionBox.y + actionBox.height / 2)
+  await expect(status).toHaveAttribute('aria-expanded', 'true')
+  await page.mouse.click(actionBox.x + 1, actionBox.y + 1)
+  await expect(status).toHaveAttribute('aria-expanded', 'false')
   const captureIsland = async (name: string): Promise<void> => {
     if (process.env.OPEN_SCIENCE_E2E_ATTACHMENT_SCREENSHOTS !== '1') return
     const panel = (await rightPanel.boundingBox())!
@@ -4375,7 +4381,10 @@ test('validates local resources and exports selected session resources flat', as
   })
   try {
     await retry.click()
-    await expect(island.getByRole('button', { name: '导入中…', exact: true })).toBeDisabled()
+    const busyButton = island.getByRole('button', { name: '导入中…', exact: true })
+    await expect(busyButton).toBeDisabled()
+    const busyBox = (await busyButton.boundingBox())!
+    await page.mouse.click(busyBox.x + busyBox.width / 2, busyBox.y + busyBox.height / 2)
     await expect(disclosure).toBeVisible()
     await expect(attachmentDialog).toHaveCount(0)
     await captureIsland('resource-importing.png')

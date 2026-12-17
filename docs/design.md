@@ -1323,7 +1323,7 @@ alert region excludes the diagnostic payload so opening it does not announce the
 
 ### Alert API
 
-Use `components/ui/alert.tsx`. New alerts default to `variant="card"` and `level="info"`.
+Import from `@/components/ui/alert`. New alerts default to `variant="card"` and `level="info"`.
 Set `shadow={false}` to remove the card shadow.
 For detailed `ActionToast` messages, apply `shadow-xs` to the scroll container and pass
 `shadow={false}` to the nested Alert so the shadow remains visible outside the scroll area.

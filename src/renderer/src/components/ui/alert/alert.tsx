@@ -1,15 +1,15 @@
 import {
-  alertIcons,
   noticeTitleClassName,
   noticeDescriptionClassName,
   noticeDismissClassName,
   noticeIconClassNames,
   type AlertLevel
-} from './notice-chrome'
+} from '../notice-chrome'
 import { useTranslation } from 'react-i18next'
 import { useState, useId, type ReactNode, type HTMLAttributes } from 'react'
 import { ChevronRight, CircleQuestionMark, LoaderCircle, X, type LucideIcon } from 'lucide-react'
 
+import { alertIcons } from './alert-icons'
 import { AlertBanner, type BannerAlertProps } from './alert-banner'
 import { cn } from '@/lib/utils'
 
