@@ -47,6 +47,7 @@ import {
 import { cn } from '@/lib/utils'
 import { SettingsIconAction, SettingsSection } from './SettingsLayout'
 import { ConnectMobilePanel } from '@/pages/connect-mobile/ConnectMobileWindow'
+import { lifecycleLabel, useModeNavigation } from '@/pages/connect-mobile/remote-access-mode'
 
 const REMOTE_IT_DOWNLOAD_URL = 'https://www.remote.it/download/'
 const REMOTE_ACCESS_FRESH_MS = 60_000
@@ -121,20 +122,9 @@ const cacheRemoteAccessSnapshot = (
   return snapshot
 }
 
-const lifecycleLabel = (snapshot: RemoteAccessSnapshot, t: TFunction): string => {
-  if (snapshot.lifecycle === 'starting') return t('Starting…')
-  if (snapshot.lifecycle === 'stopping') return t('Stopping…')
-  if (snapshot.mode === 'off') return t('Remote access is off')
-  if (snapshot.lifecycle === 'running' && snapshot.mode === 'remoteit') return t('App access is on')
-  if (snapshot.lifecycle === 'running' && snapshot.mode === 'remoteit-public') {
-    return t('Browser access is on')
-  }
-  if (snapshot.lifecycle === 'error') return t('Needs attention')
-  return t('Remote access is off')
-}
-
 const getAccessModes = (
-  t: TFunction
+  t: TFunction,
+  off: boolean
 ): {
   mode: RemoteAccessMode
   title: string
@@ -144,9 +134,9 @@ const getAccessModes = (
   {
     mode: 'off',
     title: t('Off'),
-    description: t(
-      'Remote access is paused. Provider setup and trusted browsers are kept for reuse.'
-    ),
+    description: off
+      ? t('Remote access is paused. Provider setup and trusted browsers are kept for reuse.')
+      : t('Turn off remote access for all connection modes.'),
     icon: CircleOff
   },
   {
@@ -232,6 +222,7 @@ export const RemoteControlPanel: RemoteControlPanelComponent = () => {
 
   const initialSnapshot = freshRemoteAccessSnapshot()
   const [snapshot, setSnapshot] = useState<RemoteAccessSnapshot | null>(initialSnapshot ?? null)
+  const radioProps = useModeNavigation(snapshot?.mode, ['off', 'remoteit', 'remoteit-public'])
   const [busy, setBusy] = useState<string | null>(initialSnapshot ? null : 'loading')
   const [actionError, setActionError] = useState<string | undefined>()
   const [copyStatus, setCopyStatus] = useState<CopyStatus>('idle')
@@ -248,26 +239,27 @@ export const RemoteControlPanel: RemoteControlPanelComponent = () => {
   const initialLoadRetryRef = useRef(false)
   const mountedRef = useRef(false)
   const copyResetTimerRef = useRef<number | undefined>(undefined)
-  const refresh = async (detect = false, completesBusyOperation = true): Promise<void> => {
+  const refresh = async (source: 'detect' | 'change' | 'poll'): Promise<void> => {
+    const detect = source === 'detect'
     const generation = beginRemoteAccessRequest()
     try {
       const next = detect
         ? await window.api.remoteAccess.detect()
         : await window.api.remoteAccess.getSnapshot()
-      if (!detect && !isCurrentRemoteAccessRequest(generation)) return
+      if (!detect && (!mountedRef.current || !isCurrentRemoteAccessRequest(generation))) return
       // A manual Detect result is authoritative over progress broadcasts emitted while it ran.
       const commitGeneration = detect ? beginRemoteAccessRequest() : generation
       cacheRemoteAccessSnapshot(next, commitGeneration)
       setSnapshot(next)
-      setActionError(undefined)
+      if (source !== 'poll') setActionError(undefined)
     } catch (error) {
-      if (isCurrentRemoteAccessRequest(generation)) {
+      if (source !== 'poll' && isCurrentRemoteAccessRequest(generation)) {
         setActionError(error instanceof Error ? error.message : String(error))
       }
     } finally {
-      if (completesBusyOperation) {
+      if (detect) {
         setBusy(null)
-      } else if (isCurrentRemoteAccessRequest(generation)) {
+      } else if (source === 'change' && isCurrentRemoteAccessRequest(generation)) {
         setBusy((current) => (current === 'loading' ? null : current))
       }
     }
@@ -301,7 +293,7 @@ export const RemoteControlPanel: RemoteControlPanelComponent = () => {
     const unsubscribe = subscribeToRemoteAccessChanges(() => {
       // Lifecycle broadcasts are progress updates for an in-flight action. They must not clear
       // `busy`; only the Promise that started the mode change or Detect operation may do that.
-      if (active) void refresh(false, false)
+      if (active) void refresh('change')
     })
     return () => {
       active = false
@@ -319,6 +311,14 @@ export const RemoteControlPanel: RemoteControlPanelComponent = () => {
     operationTriggerRef.current.focus()
     operationTriggerRef.current = null
   }, [busy])
+
+  // Poll the same snapshot for both sections so device and offer updates cannot
+  // race a mode change or overwrite a newer lifecycle broadcast.
+  useEffect(() => {
+    if (!snapshot?.canManage || busy !== null) return
+    const poll = window.setInterval(() => void refresh('poll'), 5000)
+    return () => window.clearInterval(poll)
+  }, [snapshot?.canManage, busy])
 
   // Ticking clock for pairing-code countdowns; only runs while requests are pending.
   const pendingRequestCount = snapshot?.pendingRequests.length ?? 0
@@ -343,6 +343,7 @@ export const RemoteControlPanel: RemoteControlPanelComponent = () => {
       setSnapshot(next)
       return true
     } catch (error) {
+      if (name === 'mobile') await refresh('poll')
       setActionError(error instanceof Error ? error.message : String(error))
       return false
     } finally {
@@ -488,7 +489,7 @@ export const RemoteControlPanel: RemoteControlPanelComponent = () => {
           void run('probe', () => window.api.remoteAccess.probe())
         } else {
           setBusy('detect')
-          void refresh(true)
+          void refresh('detect')
         }
       }}
       className="shrink-0"
@@ -512,7 +513,14 @@ export const RemoteControlPanel: RemoteControlPanelComponent = () => {
             )}
           >
             <div className="mt-4">
-              <ConnectMobilePanel embedded />
+              <ConnectMobilePanel
+                embedded
+                controller={{
+                  snapshot,
+                  busy: busy !== null,
+                  run: (action) => run('mobile', action)
+                }}
+              />
             </div>
           </SettingsSection>
         ) : null}
@@ -591,8 +599,12 @@ export const RemoteControlPanel: RemoteControlPanelComponent = () => {
             className="grid grid-cols-1 gap-2 sm:grid-cols-3"
             role="radiogroup"
             aria-label={t('Remote access mode')}
+            aria-description={t('Use arrow keys to move and Space or Enter to apply a mode.')}
           >
-            {getAccessModes(t).map((option) => {
+            {getAccessModes(
+              t,
+              snapshot.mode === 'off' && !snapshot.enabled && snapshot.lifecycle === 'disabled'
+            ).map((option) => {
               const selected = snapshot.mode === option.mode
               const disabled = !snapshot.canManage || busy !== null
               const Icon = option.icon
@@ -615,6 +627,7 @@ export const RemoteControlPanel: RemoteControlPanelComponent = () => {
                 >
                   <input
                     type="radio"
+                    {...radioProps(option.mode)}
                     ref={option.mode === 'off' ? offModeRef : undefined}
                     name="remote-access-mode"
                     aria-label={option.title}
