@@ -1029,4 +1029,127 @@ describe('TeamNotificationSyncService', () => {
 
     h.service.dispose()
   })
+
+  it('uses SSE stream push to relax fallback polling to 10m, wakes immediately on sync events, and handles 304 ETag responses', async () => {
+    const h = makeHarness(tempRoot)
+
+    let activeHandlers: { onReady: () => void; onSync: () => void } | undefined
+    let activeStreamSignal: AbortSignal | undefined
+    const conditionalSync =
+      vi.fn<
+        (
+          serverUrl: string,
+          token: string,
+          options?: { ifNoneMatch?: string; signal?: AbortSignal }
+        ) => Promise<
+          | { notModified: true; etag?: string }
+          | { notModified: false; sync: TeamSyncResponse; etag?: string }
+        >
+      >()
+    const streamNotifications = vi.fn(
+      (
+        _serverUrl: string,
+        _token: string,
+        handlers: { onReady: () => void; onSync: () => void },
+        signal: AbortSignal
+      ) =>
+        new Promise<void>((_resolve, reject) => {
+          activeHandlers = handlers
+          activeStreamSignal = signal
+          signal.addEventListener(
+            'abort',
+            () => reject(new TeamApiError('cancelled', 'stream aborted')),
+            { once: true }
+          )
+        })
+    )
+
+    Object.assign(h.api, {
+      syncTeamNotificationsConditional: conditionalSync,
+      streamTeamNotifications: streamNotifications
+    })
+
+    conditionalSync.mockResolvedValueOnce({
+      notModified: false,
+      etag: 'W/"1-0-true"',
+      sync: {
+        enabled: true,
+        server_time: '2026-12-16T08:00:00Z',
+        announcement_revision: '1',
+        skills_revision: '0',
+        skills_enabled: true
+      }
+    })
+    h.api.listTeamAnnouncements.mockResolvedValueOnce({
+      announcement_revision: '1',
+      server_time: '2026-12-16T08:00:00Z',
+      unread_count: 0,
+      next_expiry_at: null,
+      next_cursor: null,
+      items: []
+    })
+
+    h.setView(makeAuthenticatedView())
+    await vi.advanceTimersByTimeAsync(10)
+    expect(conditionalSync).toHaveBeenCalledTimes(1)
+    expect(streamNotifications).toHaveBeenCalledTimes(1)
+
+    // SSE emits ready -> fallback poll relaxes from 10s to 10m (0 polls during 2 minutes of idle time)
+    activeHandlers?.onReady()
+    await vi.advanceTimersByTimeAsync(120_000)
+    expect(conditionalSync).toHaveBeenCalledTimes(1)
+
+    // Spurious or unaffected org broadcast wakes SSE -> If-None-Match matches -> 304 Not Modified skips list fetch
+    conditionalSync.mockResolvedValueOnce({
+      notModified: true,
+      etag: 'W/"1-0-true"'
+    })
+    activeHandlers?.onSync()
+    await vi.advanceTimersByTimeAsync(100)
+    expect(conditionalSync).toHaveBeenCalledTimes(2)
+    expect(conditionalSync.mock.calls[1]?.[2]?.ifNoneMatch).toBe('W/"1-0-true"')
+    expect(h.api.listTeamAnnouncements).toHaveBeenCalledTimes(1)
+
+    // Real important broadcast arrives over SSE -> wakes within ~80ms and emits live notice
+    conditionalSync.mockResolvedValueOnce({
+      notModified: false,
+      etag: 'W/"2-0-true"',
+      sync: {
+        enabled: true,
+        server_time: '2026-12-16T08:02:10Z',
+        announcement_revision: '2',
+        skills_revision: '0',
+        skills_enabled: true
+      }
+    })
+    h.api.listTeamAnnouncements.mockResolvedValueOnce({
+      announcement_revision: '2',
+      server_time: '2026-12-16T08:02:10Z',
+      unread_count: 1,
+      next_expiry_at: null,
+      next_cursor: null,
+      items: [
+        {
+          id: 'ann_sse_live',
+          kind: 'announcement',
+          title: 'Urgent Cluster Notice',
+          priority: 'important',
+          publisher: 'Team Admin',
+          published_at: '2026-12-16T08:02:10Z',
+          expires_at: null,
+          read_at: null
+        }
+      ]
+    })
+    activeHandlers?.onSync()
+    await vi.advanceTimersByTimeAsync(100)
+    expect(h.service.getSnapshot().announcements.map((a) => a.id)).toEqual(['ann_sse_live'])
+    expect(h.service.getSnapshot().notice?.importantAnnouncementCount).toBe(1)
+
+    // System suspend aborts the active SSE stream immediately
+    h.setActivity({ foreground: false, suspended: true })
+    expect(activeStreamSignal?.aborted).toBe(true)
+
+    h.service.dispose()
+  })
 })

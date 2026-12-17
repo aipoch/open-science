@@ -58,6 +58,18 @@ import { TEAM_RESOURCE_LIMITS } from './team-resource-limits'
 
 export { TeamApiError }
 
+export type TeamConditionalSyncResult =
+  | Readonly<{ notModified: true; etag?: string }>
+  | Readonly<{ notModified: false; sync: TeamSyncResponse; etag?: string }>
+
+export type TeamSyncStreamHandlers = Readonly<{
+  onReady: () => void
+  onSync: () => void
+}>
+
+const SSE_INACTIVITY_TIMEOUT_MS = 65_000
+const SSE_MAX_LINE_BUFFER_CHARS = 64 * 1024
+
 type FetchLike = typeof globalThis.fetch
 
 type TeamApiOptions = {
@@ -1092,6 +1104,279 @@ export class TeamApi {
       throw new TeamApiError('invalid-response', 'The team sync response is invalid.')
     }
     return parsed.data
+  }
+
+  async syncTeamNotificationsConditional(
+    serverUrl: string,
+    accessToken: string,
+    options: { ifNoneMatch?: string; signal?: AbortSignal } = {}
+  ): Promise<TeamConditionalSyncResult> {
+    return withDeadline(
+      async (signal) => {
+        if (signal.aborted) {
+          throw new TeamApiError('cancelled', 'The team request was cancelled.')
+        }
+        const headers: Record<string, string> = { authorization: `Bearer ${accessToken}` }
+        if (options.ifNoneMatch) {
+          headers['if-none-match'] = options.ifNoneMatch
+        }
+        let response: Response
+        try {
+          response = await fetchProviderRequest(this.fetch, `${serverUrl}/api/me/sync`, {
+            method: 'GET',
+            headers,
+            signal
+          })
+        } catch (error) {
+          if (error instanceof TeamApiError) throw error
+          if (error instanceof Error && error.cause instanceof TeamApiError) throw error.cause
+          if (error instanceof TypeError && /redirect/i.test(error.message)) {
+            throw new TeamApiError(
+              'server-error',
+              'The team server returned an unexpected redirect.'
+            )
+          }
+          throw new TeamApiError('network', 'The team server could not be reached.')
+        }
+        if (response.status === 304) {
+          await response.body?.cancel()
+          const nextEtag = response.headers.get('etag') ?? options.ifNoneMatch
+          return {
+            notModified: true,
+            ...(nextEtag ? { etag: nextEtag } : {})
+          }
+        }
+        if (response.status >= 300 && response.status < 400) {
+          await response.body?.cancel()
+          throw new TeamApiError('server-error', 'The team server returned an unexpected redirect.')
+        }
+        let text: string
+        try {
+          text = await readBoundedResponseText(
+            response,
+            TEAM_RESOURCE_LIMITS.maxResponseBytes,
+            'team response',
+            undefined,
+            signal
+          )
+        } catch {
+          if (signal.aborted) {
+            throw new TeamApiError('timeout', 'The team server did not respond in time.')
+          }
+          throw new TeamApiError('invalid-response', 'team returned an unreadable response.')
+        }
+        if (!response.ok) {
+          let parsedErr: unknown
+          try {
+            parsedErr = text ? JSON.parse(text) : undefined
+          } catch {
+            parsedErr = undefined
+          }
+          const { code, reason } = errorCodeFrom(response.status, parsedErr)
+          const retryAfterMs =
+            response.status === 429
+              ? parseRetryAfterMs(response.headers.get('retry-after'), this.now())
+              : undefined
+          throw new TeamApiError(
+            code,
+            'The team request failed.',
+            response.status,
+            reason,
+            undefined,
+            retryAfterMs
+          )
+        }
+        let rawJson: unknown
+        try {
+          rawJson = JSON.parse(text)
+        } catch {
+          throw new TeamApiError('invalid-response', 'team returned an invalid response.')
+        }
+        const parsed = teamSyncResponseSchema.safeParse(rawJson)
+        if (!parsed.success) {
+          throw new TeamApiError('invalid-response', 'The team sync response is invalid.')
+        }
+        const nextEtag = response.headers.get('etag') ?? undefined
+        return {
+          notModified: false,
+          sync: parsed.data,
+          ...(nextEtag ? { etag: nextEtag } : {})
+        }
+      },
+      TEAM_RESOURCE_LIMITS.syncTimeoutMs,
+      'The team request timed out.',
+      options.signal
+    )
+  }
+
+  async streamTeamNotifications(
+    serverUrl: string,
+    accessToken: string,
+    handlers: TeamSyncStreamHandlers,
+    signal: AbortSignal
+  ): Promise<void> {
+    if (signal.aborted) {
+      throw new TeamApiError('cancelled', 'The team stream was cancelled.')
+    }
+    const watchdogController = new AbortController()
+    const streamSignal = AbortSignal.any([signal, watchdogController.signal])
+    let inactivityTimer: ReturnType<typeof setTimeout> | undefined
+    const armWatchdog = (): void => {
+      if (inactivityTimer !== undefined) clearTimeout(inactivityTimer)
+      inactivityTimer = setTimeout(() => {
+        watchdogController.abort()
+      }, SSE_INACTIVITY_TIMEOUT_MS)
+    }
+    const clearWatchdog = (): void => {
+      if (inactivityTimer !== undefined) {
+        clearTimeout(inactivityTimer)
+        inactivityTimer = undefined
+      }
+    }
+
+    armWatchdog()
+    try {
+      let response: Response
+      try {
+        response = await fetchProviderRequest(this.fetch, `${serverUrl}/api/me/sync/stream`, {
+          method: 'GET',
+          headers: {
+            authorization: `Bearer ${accessToken}`,
+            accept: 'text/event-stream'
+          },
+          signal: streamSignal
+        })
+      } catch (error) {
+        if (signal.aborted) {
+          throw new TeamApiError('cancelled', 'The team stream was cancelled.')
+        }
+        if (watchdogController.signal.aborted) {
+          throw new TeamApiError('timeout', 'The team sync stream timed out.')
+        }
+        if (error instanceof TeamApiError) throw error
+        if (error instanceof Error && error.cause instanceof TeamApiError) throw error.cause
+        throw new TeamApiError('network', 'The team sync stream could not be reached.')
+      }
+
+      if (response.status >= 300 && response.status < 400) {
+        await response.body?.cancel()
+        throw new TeamApiError('server-error', 'The team server returned an unexpected redirect.')
+      }
+      if (!response.ok) {
+        let text = ''
+        try {
+          text = await readBoundedResponseText(
+            response,
+            TEAM_RESOURCE_LIMITS.maxResponseBytes,
+            'team stream error',
+            undefined,
+            streamSignal
+          )
+        } catch {
+          text = ''
+        }
+        let parsedErr: unknown
+        try {
+          parsedErr = text ? JSON.parse(text) : undefined
+        } catch {
+          parsedErr = undefined
+        }
+        const { code, reason } = errorCodeFrom(response.status, parsedErr)
+        const retryAfterMs =
+          response.status === 429
+            ? parseRetryAfterMs(response.headers.get('retry-after'), this.now())
+            : undefined
+        throw new TeamApiError(
+          code,
+          'The team sync stream failed.',
+          response.status,
+          reason,
+          undefined,
+          retryAfterMs
+        )
+      }
+
+      const contentType = (response.headers.get('content-type') ?? '').toLowerCase()
+      if (!contentType.includes('text/event-stream') || !response.body) {
+        await response.body?.cancel()
+        throw new TeamApiError(
+          'invalid-response',
+          'The team sync stream did not return an event-stream response.'
+        )
+      }
+
+      const reader = response.body.getReader()
+      const decoder = new TextDecoder()
+      let buffer = ''
+      let currentEvent = ''
+
+      const processLine = (line: string): void => {
+        if (line === '') {
+          if (currentEvent === 'ready') {
+            handlers.onReady()
+          } else if (currentEvent === 'sync') {
+            handlers.onSync()
+          }
+          currentEvent = ''
+          return
+        }
+        if (line.startsWith(':')) {
+          return
+        }
+        const colonIdx = line.indexOf(':')
+        const field = colonIdx === -1 ? line : line.slice(0, colonIdx)
+        let value = colonIdx === -1 ? '' : line.slice(colonIdx + 1)
+        if (value.startsWith(' ')) value = value.slice(1)
+        if (field === 'event') {
+          currentEvent = value.trim()
+        }
+      }
+
+      try {
+        while (true) {
+          armWatchdog()
+          const { done, value } = await reader.read()
+          if (done) break
+          armWatchdog()
+          buffer += decoder.decode(value, { stream: true })
+          if (buffer.length > SSE_MAX_LINE_BUFFER_CHARS) {
+            throw new TeamApiError('invalid-response', 'The team sync stream frame is oversized.')
+          }
+          let start = 0
+          for (let i = 0; i < buffer.length; i += 1) {
+            const ch = buffer.charCodeAt(i)
+            if (ch === 10 || ch === 13) {
+              if (ch === 13 && i + 1 === buffer.length) break
+              processLine(buffer.slice(start, i))
+              if (ch === 13 && buffer.charCodeAt(i + 1) === 10) {
+                i += 1
+              }
+              start = i + 1
+            }
+          }
+          if (start > 0) {
+            buffer = buffer.slice(start)
+          }
+        }
+        buffer += decoder.decode()
+        if (buffer.length > 0) {
+          processLine(buffer.replace(/\r?\n$/, ''))
+          processLine('')
+        }
+      } catch (error) {
+        await reader.cancel().catch(() => undefined)
+        if (signal.aborted) {
+          throw new TeamApiError('cancelled', 'The team stream was cancelled.')
+        }
+        if (watchdogController.signal.aborted) {
+          throw new TeamApiError('timeout', 'The team sync stream timed out.')
+        }
+        if (error instanceof TeamApiError) throw error
+        throw new TeamApiError('network', 'The team sync stream closed unexpectedly.')
+      }
+    } finally {
+      clearWatchdog()
+    }
   }
 
   async listTeamAnnouncements(
