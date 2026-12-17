@@ -132,7 +132,7 @@ const buildRequest = (
   config: RemoteSpeechConfig,
   text: string,
   cancel?: AbortSignal
-): { url: string; init: RequestInit } => {
+): { url: string; init: RequestInit & { signal: AbortSignal } } => {
   const body =
     config.style === 'audio-speech'
       ? {
@@ -150,6 +150,8 @@ const buildRequest = (
     url: config.endpoint,
     init: {
       method: 'POST',
+      redirect: 'error',
+      credentials: 'omit',
       headers: {
         'content-type': 'application/json',
         ...(config.apiKey ? { authorization: `Bearer ${config.apiKey}` } : {})
@@ -165,22 +167,32 @@ const buildRequest = (
 }
 
 /** Read a response body with a hard byte cap so a faulty endpoint cannot exhaust memory. */
-const readBounded = async (response: Response, limit: number): Promise<Uint8Array> => {
-  const abandon = async (): Promise<void> => {
-    await response.body?.cancel().catch(() => undefined)
-  }
+const readBounded = async (
+  response: Response,
+  limit: number,
+  signal: AbortSignal
+): Promise<Uint8Array> => {
   const declared = response.headers.get('content-length')
   if (declared !== null && Number(declared) > limit) {
-    await abandon()
+    void response.body?.cancel().catch(() => undefined)
     throw new Error('Remote speech response is too large')
   }
   const reader = response.body?.getReader()
-  if (!reader) return new Uint8Array(await response.arrayBuffer())
+  if (!reader) return new Uint8Array()
+  // Some transports detach the response stream from fetch's signal. Cancel the pending
+  // read without waiting on an uncooperative underlying source's cleanup promise.
+  const cancel = (): void => {
+    void reader.cancel().catch(() => undefined)
+  }
+  signal.addEventListener('abort', cancel, { once: true })
   try {
+    if (signal.aborted) cancel()
+    signal.throwIfAborted()
     const chunks: Uint8Array[] = []
     let total = 0
     for (;;) {
       const { done, value } = await reader.read()
+      signal.throwIfAborted()
       if (done) break
       total += value.byteLength
       if (total > limit) throw new Error('Remote speech response is too large')
@@ -194,9 +206,11 @@ const readBounded = async (response: Response, limit: number): Promise<Uint8Arra
     }
     return bytes
   } catch (error) {
-    // Release the socket on every early rejection, including mid-stream reads that fail.
-    await reader.cancel().catch(() => undefined)
+    if (!signal.aborted) cancel()
     throw error
+  } finally {
+    signal.removeEventListener('abort', cancel)
+    reader.releaseLock()
   }
 }
 
@@ -208,59 +222,54 @@ const readBounded = async (response: Response, limit: number): Promise<Uint8Arra
  * `deps.signal` cancels in-flight requests when the owning generation aborts or settles.
  */
 export const createRemoteSpeechSynthesizer = (
-  config: RemoteSpeechConfig,
+  input: RemoteSpeechConfig,
   deps?: { fetch?: typeof fetch; signal?: AbortSignal; maxResponseBytes?: number }
 ): SpeechSynthesizer => {
-  // Validate eagerly (scheme, userinfo, credential-bearing query) so a malformed or
-  // credential-bearing endpoint fails before any narration work starts.
-  parseEndpoint(config.endpoint)
+  // Keep the validated destination and voice used for identity stable across segments.
+  const config = { ...input }
+  const identity = remoteSpeechIdentity(config)
+  const { fetch: transport = fetch, signal, maxResponseBytes = MAX_WAV_BYTES } = deps ?? {}
   if (
     config.timeoutMs !== undefined &&
     (!Number.isFinite(config.timeoutMs) || config.timeoutMs <= 0)
   )
     throw new Error('Remote speech timeout must be a positive number of milliseconds')
-  const identity = remoteSpeechIdentity(config)
+  const checkCancellation = (requestSignal?: AbortSignal): void => {
+    if (signal?.aborted) throw new Error('Remote speech request cancelled by generation shutdown')
+    if (requestSignal?.aborted) throw new Error('Remote speech request timed out')
+  }
   const request = async (text: string): Promise<{ samples: Float32Array; sampleRate: number }> => {
-    if (deps?.signal?.aborted)
-      throw new Error('Remote speech request cancelled by generation shutdown')
-    const { url, init } = buildRequest(config, text, deps?.signal)
+    checkCancellation()
+    const { url, init } = buildRequest(config, text, signal)
     let response: Response
     try {
-      response = await (deps?.fetch ?? fetch)(url, init)
+      response = await transport(url, init)
     } catch (error) {
       // A caller-side abort (generation cancelled or settled) is a cancellation, not a
       // timeout; report it distinctly so callers never confuse the two.
-      if (deps?.signal?.aborted)
-        throw new Error('Remote speech request cancelled by generation shutdown')
-      const name = (error as Error).name
+      checkCancellation(init.signal)
+      const name = (error as Error | null)?.name
       if (name === 'TimeoutError' || name === 'AbortError')
         throw new Error('Remote speech request timed out')
       throw new Error('Remote speech request failed')
     }
-    if (!response.ok) {
-      await response.body?.cancel().catch(() => undefined)
+    if (!response.ok || init.signal.aborted) {
+      void response.body?.cancel().catch(() => undefined)
+      checkCancellation(init.signal)
       throw new Error(`Remote speech request failed with HTTP ${response.status}`)
     }
     let bytes: Uint8Array
     try {
-      bytes = await readBounded(
-        response,
-        Math.min(MAX_WAV_BYTES, deps?.maxResponseBytes ?? MAX_WAV_BYTES)
-      )
+      bytes = await readBounded(response, Math.min(MAX_WAV_BYTES, maxResponseBytes), init.signal)
     } catch (error) {
       // Aborting mid-stream surfaces as an AbortError; keep the cancellation semantics.
-      if (deps?.signal?.aborted)
-        throw new Error('Remote speech request cancelled by generation shutdown')
+      checkCancellation(init.signal)
       if (error instanceof Error && error.message === 'Remote speech response is too large')
         throw error
-      throw new Error(
-        init.signal?.aborted ? 'Remote speech request timed out' : 'Remote speech request failed'
-      )
+      throw new Error('Remote speech request failed')
     }
     // A custom transport may resolve even after its caller has left.
-    if (deps?.signal?.aborted)
-      throw new Error('Remote speech request cancelled by generation shutdown')
-    if (init.signal?.aborted) throw new Error('Remote speech request timed out')
+    checkCancellation(init.signal)
     if (config.style === 'chat-completions') {
       let payload: { choices?: { message?: { audio?: { data?: unknown } } }[] } | undefined
       try {
