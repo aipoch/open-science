@@ -90,6 +90,7 @@ const definitions: Partial<Record<OfficialVendorId, ManualProviderDefinition>> =
         'claude-haiku-4-5'
       ],
       'chat-completions': [
+        'gpt-6.3-astra',
         'gpt-6.2-sol',
         'gpt-6.2-astra',
         'gpt-6.1-sol',
@@ -119,6 +120,7 @@ const definitions: Partial<Record<OfficialVendorId, ManualProviderDefinition>> =
         'MiniMax-M3.1-Flash'
       ],
       responses: [
+        'gpt-6.3-astra',
         'gpt-6.2-sol',
         'gpt-6.1-sol',
         'gpt-6.2-astra',
@@ -131,6 +133,7 @@ const definitions: Partial<Record<OfficialVendorId, ManualProviderDefinition>> =
     fallbackContextWindow: 32_768,
     defaultContextWindows: {
       'gpt-6.2-sol': 1_050_000,
+      'gpt-6.3-astra': 1_050_000,
       'gpt-6.2-astra': 1_050_000,
       'gpt-6.1-sol': 1_050_000,
       'gpt-6.1-terra': 1_050_000,

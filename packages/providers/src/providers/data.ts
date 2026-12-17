@@ -1261,6 +1261,14 @@ const definitions: readonly OfficialVendor[] = [
     // Sonnet 5.5 uses the Anthropic SDK in models.dev while the Zen endpoint table catches up.
     models: [
       { id: 'kimi-k2.7-code', contextWindow: 262_144 },
+      // https://opencode.ai/inference/v1/models
+      {
+        id: 'gpt-6.3-astra',
+        contextWindow: 1_050_000,
+        maxOutputTokens: 128_000,
+        apiEndpoint: 'responses',
+        reasoningEffort: { supported: true, values: ['low', 'medium', 'high', 'xhigh', 'max'] }
+      },
       {
         id: 'gpt-6-astra',
         contextWindow: 1_050_000,
@@ -1575,6 +1583,7 @@ const definitions: readonly OfficialVendor[] = [
     multimodal: {
       multimodalModels: [
         'kimi-k2.7-code',
+        'gpt-6.3-astra',
         'gpt-6-astra',
         'gpt-6.1-sol',
         'gpt-6-sol',
@@ -1641,6 +1650,13 @@ const definitions: readonly OfficialVendor[] = [
     chatCompletionsBaseUrl: 'https://openrouter.ai/api/v1',
     apiKeyUrl: 'https://openrouter.ai/workspaces/default/keys',
     models: [
+      // https://openrouter.ai/api/v1/models (2026-12-17)
+      {
+        id: 'openai/gpt-6.3-astra',
+        contextWindow: 1_050_000,
+        maxOutputTokens: 128_000,
+        reasoningEffort: { supported: true, values: ['low', 'medium', 'high', 'xhigh', 'max'] }
+      },
       // Anthropic
       {
         id: 'anthropic/claude-opus-5',
@@ -1900,6 +1916,7 @@ const definitions: readonly OfficialVendor[] = [
         'anthropic/claude-opus-5.5',
         'anthropic/claude-sonnet-5.5',
         'anthropic/claude-fable-5.1',
+        'openai/gpt-6.3-astra',
         'openai/gpt-6.1-sol',
         'openai/gpt-6.1-sol-pro',
         'openai/gpt-6-astra',
@@ -1961,6 +1978,13 @@ const definitions: readonly OfficialVendor[] = [
     apiKeyUrl: 'https://app.requesty.ai/api-keys',
     // Ids, context windows, and vision from https://router.requesty.ai/v1/models (2026-10-04).
     models: [
+      // https://router.requesty.ai/v1/models (2026-12-17)
+      {
+        id: 'openai/gpt-6.3-astra',
+        contextWindow: 1_050_000,
+        maxOutputTokens: 128_000,
+        reasoningEffort: { supported: true, values: ['low', 'medium', 'high', 'xhigh', 'max'] }
+      },
       {
         id: 'anthropic/claude-sonnet-5',
         contextWindow: 1_000_000,
@@ -2090,6 +2114,7 @@ const definitions: readonly OfficialVendor[] = [
       multimodalModels: [
         'anthropic/claude-sonnet-5-5',
         'anthropic/claude-fable-5.1',
+        'openai/gpt-6.3-astra',
         'openai/gpt-6.1-sol',
         'openai/gpt-6-astra',
         'openai/gpt-6-luna',
