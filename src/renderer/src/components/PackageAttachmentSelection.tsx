@@ -480,20 +480,21 @@ function CopyIntroductionPrompt({
   const copyPrompt = async (): Promise<void> => {
     if (blockedReason || isWriting) return
     // Keep the sample markup in English in every locale. Actual attachment names stay intact.
+    const dataFile = 'study-data.csv'
     const examples = [
       formatAttachmentInsertion(format, {
-        name: 'Data',
+        name: dataFile,
         kind: 'link',
-        destination: './data.csv'
+        destination: packageNoteFileDestination(dataFile)
       }),
       formatAttachmentInsertion(format, {
-        name: 'Figure',
+        name: 'Growth curve',
         kind: 'image',
-        destination: './figure.png'
+        destination: packageNoteFileDestination('growth-curve.png')
       })
     ]
     const instructions = t(
-      'Prepare {{filename}} for readers of this Open-Science Session package. Start with a brief overview, then group attachments by purpose. Explain how to use each group, link the files where you mention them, and add descriptive alt text to images. The examples below show syntax only.',
+      'Prepare {{filename}} for readers of this Open-Science Session package. Start with a brief overview, then group attachments by purpose. Explain how to use each group, link the files where you mention them, and add descriptive alt text to images. Use only English filenames in examples. The examples below show syntax only.',
       { filename }
     )
     const guidance = t(
@@ -518,9 +519,10 @@ function CopyIntroductionPrompt({
         sizeBytes: image ? size : undefined
       })
     )
-    const result = await write(
-      [instructions, ...examples, guidance, images, ...attachments, review].join('\n')
-    )
+    const sections = [instructions, examples.join('\n'), [guidance, images].join('\n')]
+    if (attachments.length) sections.push([t('Actual attachments'), ...attachments].join('\n'))
+    sections.push(review)
+    const result = await write(sections.join('\n\n'))
     if (result) setStatus(result)
   }
 

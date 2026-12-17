@@ -740,7 +740,8 @@ it('copies the introduction prompt with the same destinations as the attachment 
   )
   await act(async () => copy.click())
   expect(clipboard).toContain('introduction.md')
-  expect(clipboard).toContain('results.csv')
+  expect(clipboard).toContain('Use only English filenames in examples.')
+  expect(clipboard).toContain('Actual attachments\n{"name":"results.csv"')
   expect(clipboard).toContain('./results%20%282%29.csv')
   expect(clipboard).not.toContain('Category 0/')
   expect(clipboard).not.toContain('original-1.txt')
@@ -767,6 +768,8 @@ it('allows retrying a failed prompt copy with no attachments', async () => {
   denied = false
   await act(async () => copy.click())
   expect(clipboard).toContain('introduction.html')
+  expect(clipboard).toContain('Use only English filenames in examples.')
+  expect(clipboard).not.toContain('Actual attachments')
   expect(clipboard).toContain('<a href=')
   expect(clipboard).toContain('<img src=')
   expect(clipboard).not.toContain('Private draft')
