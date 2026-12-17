@@ -1,21 +1,21 @@
 import { useEffect, useEffectEvent, useLayoutEffect, useRef, useState, type ReactNode } from 'react'
 import { useTranslation } from 'react-i18next'
-import { FileDropOverlay } from './FileDropOverlay'
-import { isExternalFileDrag, isSciencePackage, usePackageIntake } from './use-package-intake'
+import { WorkspacePackageDropOverlay } from './WorkspacePackageDropOverlay'
+import {
+  isExternalFileDrag,
+  isSciencePackage,
+  ownsFileTarget,
+  usePackageIntake,
+  WorkspaceIntake
+} from './use-package-intake'
 
 type Feedback = 'package' | 'unknown' | 'both' | 'attach'
 
 function accepts(root: HTMLElement, target: EventTarget | null): target is Element {
-  if (!(target instanceof Element) || !root.contains(target)) return false
-  if (
-    target.closest(
-      '[hidden], [inert], [role="dialog"], [role="alertdialog"], [role="menu"], [data-file-drop-owner], #left-panel'
-    )
-  )
-    return false
+  if (!ownsFileTarget(root, target)) return false
   // The left resize handle sits outside the sidebar. Include the other divider and
   // the floating pane controls, which are siblings of the resizable group.
-  return !target.closest('#left-panel + [data-slot="resizable-handle"]')
+  return !target.closest('#left-panel, #left-panel + [data-slot="resizable-handle"]')
 }
 
 export function WorkspacePackageDropZone({
@@ -32,6 +32,7 @@ export function WorkspacePackageDropZone({
   const { t } = useTranslation()
   const root = useRef<HTMLDivElement>(null)
   const surface = useRef<HTMLDivElement>(null)
+  const intake = usePackageIntake(projectId, canImport)
   const {
     importAvailable,
     importEnabled,
@@ -39,7 +40,7 @@ export function WorkspacePackageDropZone({
     rejectFolders,
     feedback,
     setNotice
-  } = usePackageIntake(projectId, canImport)
+  } = intake
   const [hover, setHover] = useState<Feedback>()
   const hovering = !!hover
   const visible = hovering || !!feedback
@@ -112,6 +113,7 @@ export function WorkspacePackageDropZone({
     const importing = importEnabled && (!files.length || knownPackage)
     const attaching = attach && !(importAvailable && files.some(isSciencePackage))
     if (transfer && (importing || attaching)) transfer.dropEffect = 'copy'
+    else if (transfer && target.closest('[data-attachment-drop]')) transfer.dropEffect = 'none'
     if (importing || attaching) setNotice(undefined)
     if (!importing) setHover(attaching ? 'attach' : undefined)
     else if (knownPackage) setHover('package')
@@ -267,12 +269,11 @@ export function WorkspacePackageDropZone({
           setNotice(t('Only .science packages can be imported.'))
       }}
     >
-      {children}
+      <WorkspaceIntake.Provider value={intake}>{children}</WorkspaceIntake.Provider>
       {visible && (
         <div ref={surface} className="pointer-events-none absolute inset-0 z-40">
           {hover && (
-            <FileDropOverlay
-              workspace
+            <WorkspacePackageDropOverlay
               projectName={hover === 'attach' ? undefined : projectName}
               label={labels[hover]}
             />

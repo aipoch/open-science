@@ -1,5 +1,26 @@
+import { resolve } from 'node:path'
 import { expect } from '@playwright/test'
-import type { Locator, Page } from 'playwright'
+import type { CDPSession, Locator, Page } from 'playwright'
+
+export function nativePackageDrag(cdp: CDPSession) {
+  const data = {
+    items: [],
+    files: [resolve('src/main/session-package/fixtures/session-package-v0.31.1-minimal.science')],
+    dragOperationsMask: 1
+  }
+  return async (
+    target: Locator,
+    type: 'dragEnter' | 'dragOver' | 'drop' | 'dragCancel'
+  ): Promise<void> => {
+    const box = (await target.boundingBox())!
+    await cdp.send('Input.dispatchDragEvent', {
+      type,
+      x: box.x + box.width / 2,
+      y: box.y + box.height / 2,
+      data
+    })
+  }
+}
 
 // Reopen the guide for the visible imported Session, even if a peer guide belongs to another one.
 export const clickImportedGuideAction = async (

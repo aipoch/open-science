@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { cleanup, fireEvent, render, screen } from '@testing-library/react'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
-import { ProjectPackageDropZone } from './ProjectPackageDropZone'
+import { ConversationFileDropZone, ProjectPackageDropZone } from './ProjectPackageDropZone'
 import { WorkspacePackageDropZone } from './WorkspacePackageDropZone'
 import { usePackageOperationStore } from '@/stores/package-operation-store'
 import { WEB_EVENT_SURFACE_ATTRIBUTE } from '../../../shared/web-event-connection'
@@ -50,35 +50,29 @@ const paste = (target: Element, names: string[]): boolean =>
       files: names.map((name) => new File(['fixture'], name))
     }
   })
-const mount = (canImport = true, canAttach = true): ReturnType<typeof vi.fn> => {
+function renderMixed({ canImport = true, canAttach = true, projectId = 'target' } = {}): {
+  attach: ReturnType<typeof vi.fn>
+  local: ReturnType<typeof vi.fn>
+  view: ReturnType<typeof render>
+} {
   const attach = vi.fn()
-  render(
-    <ProjectPackageDropZone
-      projectId="target"
-      projectName="Research"
-      canImport={canImport}
-      canAttach={canAttach}
-      onFiles={attach}
-      data-testid="workspace"
-    >
-      <div data-testid="composer" onDrop={attach} />
-    </ProjectPackageDropZone>
+  const local = vi.fn()
+  const view = render(
+    <WorkspacePackageDropZone projectId={projectId} projectName="Forest" canImport={canImport}>
+      <div id="left-panel" data-testid="navigation" />
+      <div id="main-content">
+        <ConversationFileDropZone canAttach={canAttach} onFiles={attach} data-testid="workspace">
+          <div data-testid="composer" onDrop={local} onPaste={local} />
+          <div data-file-drop-owner="" data-testid="local" onDrop={local} />
+          <div role="dialog" data-testid="dialog" onDrop={local} />
+          {createPortal(<div data-testid="portal" onDrop={local} />, document.body)}
+        </ConversationFileDropZone>
+      </div>
+      <div id="right-panel-resizable" data-testid="preview" />
+    </WorkspacePackageDropZone>
   )
-  return attach
+  return { attach, local, view }
 }
-it('routes a package dropped on the composer to the current Project, without attaching it', async () => {
-  const attach = mount()
-  drop(screen.getByTestId('composer'), ['research.SCIENCE'])
-  expect(importPackage).toHaveBeenCalledWith({ projectId: 'target' }, expect.any(File))
-  expect(attach).not.toHaveBeenCalled()
-  await vi.waitFor(() => expect(importPackage).toHaveBeenCalledTimes(1))
-})
-it('stages ordinary file drops exactly once before nested targets', () => {
-  const attach = mount()
-  drop(screen.getByTestId('composer'), ['data.csv'])
-  expect(attach).toHaveBeenCalledExactlyOnceWith([expect.objectContaining({ name: 'data.csv' })])
-  expect(importPackage).not.toHaveBeenCalled()
-})
 
 it('does not report storage exhaustion when a real directory is dropped on the composer', async () => {
   const storageRoot = await mkdtemp(join(tmpdir(), 'composer-directory-drop-'))
@@ -120,20 +114,22 @@ it('does not report storage exhaustion when a real directory is dropped on the c
       uploads: uploadApi
     })
     return (
-      <ProjectPackageDropZone canImport={false} canAttach onFiles={composer.actions.stageFiles}>
+      <ConversationFileDropZone canAttach onFiles={composer.actions.stageFiles}>
         <div data-testid="directory-composer" />
         <div data-testid="upload-error">{composer.view.error}</div>
         <div data-testid="upload-transfers">{JSON.stringify(composer.view.transfers)}</div>
         <div data-testid="uploaded-files">
           {composer.view.attachments.map((attachment) => attachment.originalName).join(',')}
         </div>
-      </ProjectPackageDropZone>
+      </ConversationFileDropZone>
     )
   }
   try {
     render(
       <WorkspaceComposerDraftsProvider>
-        <Composer />
+        <WorkspacePackageDropZone projectId="target" projectName="Forest" canImport={false}>
+          <Composer />
+        </WorkspacePackageDropZone>
       </WorkspaceComposerDraftsProvider>
     )
     fireEvent.drop(screen.getByTestId('directory-composer'), {
@@ -179,7 +175,7 @@ it.each([
   ['raw-data.science'],
   ['research.science', 'raw-data']
 ])('rejects the complete native batch containing a folder: %j', (...names) => {
-  const attach = mount()
+  const { attach } = renderMixed()
   const target = screen.getByTestId('composer')
   const files = names.map((name) => new File([], name))
   const dataTransfer = {
@@ -190,8 +186,8 @@ it.each([
       webkitGetAsEntry: () => ({ isDirectory: file.name.startsWith('raw-data') })
     }))
   }
-  fireEvent.dragEnter(target, { dataTransfer })
-  expect(screen.getByText('Drop files to attach or import a .science package')).toBeTruthy()
+  fireEvent.dragEnter(target, { dataTransfer: { types: ['Files'] } })
+  expect(screen.getByTestId('workspace-package-overlay')).toBeTruthy()
   expect(fireEvent.drop(target, { dataTransfer })).toBe(false)
   expect(attach).not.toHaveBeenCalled()
   expect(importPackage).not.toHaveBeenCalled()
@@ -206,7 +202,7 @@ it.each([
 it.each(['file', 'unavailable'])(
   'accepts empty extensionless files when the native entry is %s',
   (entryKind) => {
-    const attach = mount()
+    const { attach } = renderMixed()
     const file = new File([], 'README')
     fireEvent.drop(screen.getByTestId('composer'), {
       dataTransfer: {
@@ -228,7 +224,7 @@ it.each([
   ['first.science', 'second.science'],
   ['first.science', 'data.csv']
 ])('rejects the entire mixed or multiple package drop: %s, %s', (...names) => {
-  const attach = mount()
+  const { attach } = renderMixed()
   drop(screen.getByTestId('composer'), names)
   expect(importPackage).not.toHaveBeenCalled()
   expect(attach).not.toHaveBeenCalled()
@@ -237,15 +233,16 @@ it.each([
   expect(screen.queryByRole('status')).toBeNull()
 })
 it('rejects package drops into an unavailable Project', () => {
-  const attach = mount(false)
+  const { attach } = renderMixed({ canImport: false })
   drop(screen.getByTestId('composer'), ['study.science'])
   expect(attach).not.toHaveBeenCalled()
   expect(importPackage).not.toHaveBeenCalled()
   expect(screen.getByRole('status').textContent).toContain('unavailable')
 })
 it('routes a package pasted in the composer to the current Project, without attaching it', async () => {
-  const attach = mount()
+  const { attach, local } = renderMixed()
   expect(paste(screen.getByTestId('composer'), ['research.SCIENCE'])).toBe(false)
+  expect(local).not.toHaveBeenCalled()
   await vi.waitFor(() =>
     expect(importPackage).toHaveBeenCalledExactlyOnceWith(
       { projectId: 'target' },
@@ -263,7 +260,7 @@ it.each([
   ['first.science', 'second.science'],
   ['first.science', 'data.csv']
 ])('rejects the entire mixed or multiple package paste: %s, %s', (...names) => {
-  const attach = mount()
+  const { attach } = renderMixed()
   expect(paste(screen.getByTestId('composer'), names)).toBe(false)
   expect(importPackage).not.toHaveBeenCalled()
   expect(attach).not.toHaveBeenCalled()
@@ -272,99 +269,47 @@ it.each([
   expect(screen.queryByRole('status')).toBeNull()
 })
 it('rejects package pastes into an unavailable Project', () => {
-  const attach = mount(false)
+  const { attach } = renderMixed({ canImport: false })
   expect(paste(screen.getByTestId('composer'), ['study.science'])).toBe(false)
   expect(attach).not.toHaveBeenCalled()
   expect(importPackage).not.toHaveBeenCalled()
   expect(screen.getByRole('status').textContent).toContain('unavailable')
 })
-it('claims a package paste before the composer paste handler sees it', async () => {
-  const attach = vi.fn()
-  const composerPaste = vi.fn()
-  render(
-    <ProjectPackageDropZone
-      projectId="target"
-      projectName="Research"
-      canImport
-      canAttach
-      onFiles={attach}
-    >
-      <div data-testid="composer" onPaste={composerPaste} />
-    </ProjectPackageDropZone>
-  )
-  expect(paste(screen.getByTestId('composer'), ['study.science'])).toBe(false)
-  expect(composerPaste).not.toHaveBeenCalled()
-  await vi.waitFor(() => expect(importPackage).toHaveBeenCalledOnce())
-  expect(attach).not.toHaveBeenCalled()
-})
 it('leaves ordinary file pastes to the composer', () => {
-  const attach = mount()
+  const { attach } = renderMixed()
   expect(paste(screen.getByTestId('composer'), ['data.csv'])).toBe(true)
   expect(importPackage).not.toHaveBeenCalled()
   expect(attach).not.toHaveBeenCalled()
   expect(screen.queryByRole('status')).toBeNull()
 })
-it('ignores package pastes outside the Project DOM', () => {
-  render(
-    <ProjectPackageDropZone projectId="target" projectName="Research" canImport>
-      {createPortal(<div data-testid="paste-modal" />, document.body)}
-    </ProjectPackageDropZone>
-  )
-  expect(paste(screen.getByTestId('paste-modal'), ['study.science'])).toBe(true)
-  expect(importPackage).not.toHaveBeenCalled()
-  expect(screen.queryByRole('status')).toBeNull()
-})
 it('does not claim package pastes on remote Web', () => {
   document.documentElement.setAttribute(WEB_EVENT_SURFACE_ATTRIBUTE, 'true')
   document.documentElement.setAttribute(WEB_CALLER_LOCATION_ATTRIBUTE, 'remote')
-  mount()
+  renderMixed()
   expect(paste(screen.getByTestId('composer'), ['study.science'])).toBe(true)
   expect(importPackage).not.toHaveBeenCalled()
 })
-it('opens existing progress instead of starting another operation', () => {
+it('restores an active export without submitting a second operation', () => {
   usePackageOperationStore.setState({
-    operation: {
-      id: 'busy',
-      kind: 'export',
-      state: 'running',
-      progress: { phase: 'copying' }
-    }
+    operation: { id: 'busy', kind: 'export', state: 'running', progress: { phase: 'copying' } }
   })
-  mount()
-  drop(screen.getByTestId('composer'), ['study.science'])
+  renderMixed()
+  drop(screen.getByTestId('preview'), ['study.science'])
   expect(importPackage).not.toHaveBeenCalled()
   expect(usePackageOperationStore.getState().open).toBe(true)
+  expect(screen.queryByRole('status')).toBeNull()
 })
-it('ignores portal drops outside the Project DOM', () => {
-  render(
-    <ProjectPackageDropZone projectId="target" projectName="Research" canImport>
-      {createPortal(<div data-testid="modal" />, document.body)}
-    </ProjectPackageDropZone>
-  )
-  drop(screen.getByTestId('modal'), ['study.science'])
-  expect(importPackage).not.toHaveBeenCalled()
-})
+
 it('does not advertise desktop import on remote Web', () => {
   document.documentElement.setAttribute(WEB_EVENT_SURFACE_ATTRIBUTE, 'true')
   document.documentElement.setAttribute(WEB_CALLER_LOCATION_ATTRIBUTE, 'remote')
-  mount()
+  renderMixed()
   fireEvent.dragEnter(screen.getByTestId('composer'), { dataTransfer: { types: ['Files'] } })
   expect(screen.getByText('Drop files to attach')).toBeTruthy()
   expect(screen.queryByText(/import a .science/)).toBeNull()
   drop(screen.getByTestId('composer'), ['study.science'])
   expect(importPackage).not.toHaveBeenCalled()
 })
-it('uses neutral hover feedback when protected drag data has no filenames', () => {
-  mount()
-  const target = screen.getByTestId('composer')
-  fireEvent.dragEnter(target, { dataTransfer: { types: ['text/plain'] } })
-  expect(screen.queryByRole('status')).toBeNull()
-  fireEvent.dragEnter(target, { dataTransfer: { types: ['Files'] } })
-  expect(screen.getByText('Drop files to attach or import a .science package')).toBeTruthy()
-  drop(target, ['data.csv'])
-  expect(screen.queryByRole('status')).toBeNull()
-})
-
 it('clears a nested attachment overlay when the Project captures its drop', async () => {
   const attach = vi.fn()
   const Composer = (): React.JSX.Element => {
@@ -372,9 +317,9 @@ it('clears a nested attachment overlay when the Project captures its drop', asyn
     return <div {...dropZoneProps} data-testid="nested-composer" data-dragging={isDragging} />
   }
   render(
-    <ProjectPackageDropZone projectId="target" projectName="Research" canImport>
+    <WorkspacePackageDropZone projectId="target" projectName="Research" canImport>
       <Composer />
-    </ProjectPackageDropZone>
+    </WorkspacePackageDropZone>
   )
   const composer = screen.getByTestId('nested-composer')
   fireEvent.dragEnter(composer, { dataTransfer: { types: ['Files'] } })
@@ -385,18 +330,8 @@ it('clears a nested attachment overlay when the Project captures its drop', asyn
   await vi.waitFor(() => expect(importPackage).toHaveBeenCalledOnce())
 })
 
-it.each(['data.csv', 'paper.pdf', 'image.png'])(
-  'accepts %s on conversation blank space',
-  (name) => {
-    const attach = mount()
-    drop(screen.getByTestId('workspace'), [name])
-    expect(attach).toHaveBeenCalledExactlyOnceWith([expect.objectContaining({ name })])
-    expect(importPackage).not.toHaveBeenCalled()
-  }
-)
-
 it('rejects ordinary files when attachments are unavailable while retaining package import', () => {
-  const attach = mount(true, false)
+  const { attach } = renderMixed({ canAttach: false })
   drop(screen.getByTestId('workspace'), ['data.csv'])
   expect(attach).not.toHaveBeenCalled()
   expect(screen.getByRole('status').textContent).toContain('Files cannot be attached right now.')
@@ -406,7 +341,7 @@ it('rejects ordinary files when attachments are unavailable while retaining pack
 })
 
 it('prevents native navigation on an unavailable drop without claiming an accepted action', () => {
-  const attach = mount(false, false)
+  const { attach } = renderMixed({ canImport: false, canAttach: false })
   const target = screen.getByTestId('workspace')
   const dataTransfer = { types: ['Files'], files: [new File([''], 'data.csv')], dropEffect: 'copy' }
   fireEvent.dragOver(target, { dataTransfer })
@@ -417,44 +352,11 @@ it('prevents native navigation on an unavailable drop without claiming an accept
 })
 
 it.each(['blur', 'dragend', 'drop'])('clears the overlay on window %s', (type) => {
-  mount()
+  renderMixed()
   fireEvent.dragEnter(screen.getByTestId('workspace'), { dataTransfer: { types: ['Files'] } })
   expect(screen.getByText('Drop files to attach or import a .science package')).toBeTruthy()
   fireEvent(type === 'blur' ? window : document, new Event(type, { bubbles: true }))
   expect(screen.queryByText('Drop files to attach or import a .science package')).toBeNull()
-})
-
-it('keeps the overlay across children and clears when leaving the conversation', () => {
-  mount()
-  const dataTransfer = { types: ['Files'] }
-  const workspace = screen.getByTestId('workspace')
-  const composer = screen.getByTestId('composer')
-  fireEvent.dragEnter(workspace, { dataTransfer })
-  fireEvent.dragEnter(composer, { dataTransfer })
-  fireEvent.dragLeave(composer, { dataTransfer })
-  expect(screen.getByText('Drop files to attach or import a .science package')).toBeTruthy()
-  fireEvent.dragLeave(workspace, { dataTransfer })
-  expect(screen.queryByText('Drop files to attach or import a .science package')).toBeNull()
-})
-
-it('ignores ordinary file drags and drops in portal dialogs', () => {
-  const attach = vi.fn()
-  render(
-    <ProjectPackageDropZone
-      projectId="target"
-      projectName="Research"
-      canImport
-      canAttach
-      onFiles={attach}
-    >
-      {createPortal(<div data-testid="portal" />, document.body)}
-    </ProjectPackageDropZone>
-  )
-  const portal = screen.getByTestId('portal')
-  fireEvent.dragEnter(portal, { dataTransfer: { types: ['Files'] } })
-  expect(screen.queryByText('Drop files to attach or import a .science package')).toBeNull()
-  drop(portal, ['data.csv'])
-  expect(attach).not.toHaveBeenCalled()
 })
 
 it.each(['blur', 'dragend', 'drop'])('clears the destination-free overlay on %s', (type) => {
@@ -510,7 +412,7 @@ it('advertises and routes package import on local Web through chunk staging', as
     },
     projects: { list: vi.fn(async () => []) }
   })
-  mount()
+  renderMixed()
   fireEvent.dragEnter(screen.getByTestId('composer'), { dataTransfer: { types: ['Files'] } })
   expect(screen.getByText('Drop files to attach or import a .science package')).toBeTruthy()
   drop(screen.getByTestId('composer'), ['study.science'])
@@ -538,41 +440,27 @@ it('enables destination-free import on local Web', () => {
 })
 
 it('keeps an explicitly empty Project target unavailable', () => {
-  render(<ProjectPackageDropZone projectId="" projectName="" canImport data-testid="invalid" />)
-  drop(screen.getByTestId('invalid'), ['study.science'])
+  renderMixed({ projectId: '' })
+  drop(screen.getByTestId('preview'), ['study.science'])
   expect(importPackage).not.toHaveBeenCalled()
   expect(screen.getByRole('status').textContent).toContain('unavailable')
 })
 
-function renderMixed(projectId = 'forest'): {
-  attach: ReturnType<typeof vi.fn>
-  local: ReturnType<typeof vi.fn>
-  view: ReturnType<typeof render>
-} {
-  const attach = vi.fn()
-  const local = vi.fn()
-  const view = render(
-    <WorkspacePackageDropZone projectId={projectId} projectName="Forest" canImport>
-      <div id="left-panel" data-testid="navigation" />
-      <div id="main-content">
-        <ProjectPackageDropZone projectId={projectId} canImport canAttach onFiles={attach}>
-          <div data-testid="draft" />
-        </ProjectPackageDropZone>
-      </div>
-      <div id="right-panel-resizable">
-        <div data-testid="preview" />
-        <div data-file-drop-owner="" data-testid="local" onDrop={local} />
-        <div role="dialog" data-testid="dialog" onDrop={local} />
-        {createPortal(<div data-testid="portal" onDrop={local} />, document.body)}
-      </div>
-    </WorkspacePackageDropZone>
-  )
-  return { attach, local, view }
-}
+it('replaces stale feedback across preview, paste and attachment drops', () => {
+  const { attach } = renderMixed()
+  const composer = screen.getByTestId('composer')
+  drop(screen.getByTestId('preview'), ['notes.csv'])
+  expect(screen.getByRole('status').textContent).toContain('Only .science')
+  paste(composer, ['a.science', 'b.csv'])
+  expect(screen.getByRole('status').textContent).toContain('Paste one .science')
+  drop(composer, ['notes.csv'])
+  expect(screen.queryByRole('status')).toBeNull()
+  expect(attach).toHaveBeenCalledOnce()
+})
 
 it('keeps one workspace hint across panes and only attaches to the hit draft', () => {
-  const { attach } = renderMixed()
-  const draft = screen.getByTestId('draft')
+  const { attach, local } = renderMixed()
+  const draft = screen.getByTestId('composer')
   const preview = screen.getByTestId('preview')
   const hover = { dataTransfer: { types: ['Files'], files: [] } }
   fireEvent.dragEnter(draft, hover)
@@ -587,10 +475,11 @@ it('keeps one workspace hint across panes and only attaches to the hit draft', (
   expect(attach).not.toHaveBeenCalled()
   expect(importPackage).not.toHaveBeenCalled()
   drop(draft, ['notes.csv'])
+  expect(attach).toHaveBeenCalledExactlyOnceWith([expect.objectContaining({ name: 'notes.csv' })])
+  drop(draft, ['data.SCIENCE'])
+  expect(local).not.toHaveBeenCalled()
   expect(attach).toHaveBeenCalledTimes(1)
-  drop(draft, ['data.science'])
-  expect(attach).toHaveBeenCalledTimes(1)
-  expect(importPackage).toHaveBeenCalledExactlyOnceWith({ projectId: 'forest' }, expect.any(File))
+  expect(importPackage).toHaveBeenCalledExactlyOnceWith({ projectId: 'target' }, expect.any(File))
 })
 it('leaves navigation, independent file targets, portals and internal transfers alone', () => {
   const { local, attach } = renderMixed()
@@ -601,6 +490,7 @@ it('leaves navigation, independent file targets, portals and internal transfers 
     drop(target, ['study.science'])
   }
   expect(local).toHaveBeenCalledTimes(3)
+  expect(paste(screen.getByTestId('portal'), ['study.science'])).toBe(true)
   for (const type of [
     'application/x-open-science-workspace-tab',
     'application/x-open-science-file-mention',
@@ -608,8 +498,8 @@ it('leaves navigation, independent file targets, portals and internal transfers 
     'application/x-open-science-annotation'
   ]) {
     const dataTransfer = { types: ['Files', type], files: [new File([], 'study.science')] }
-    fireEvent.dragEnter(screen.getByTestId('draft'), { dataTransfer })
-    fireEvent.drop(screen.getByTestId('draft'), { dataTransfer })
+    fireEvent.dragEnter(screen.getByTestId('composer'), { dataTransfer })
+    fireEvent.drop(screen.getByTestId('composer'), { dataTransfer })
   }
   expect(attach).not.toHaveBeenCalled()
   expect(importPackage).not.toHaveBeenCalled()
@@ -633,14 +523,9 @@ it('uses readable names only for feedback and rejects whole invalid batches befo
   expect(importPackage).not.toHaveBeenCalled()
 })
 
-it('rejects a drop if the destination changed during the drag and clears on blur', () => {
+it('rejects a drop if the destination changed during the drag', () => {
   const { view } = renderMixed()
   const hover = { dataTransfer: { types: ['Files'], files: [] } }
-  fireEvent.dragOver(screen.getByTestId('preview'), hover)
-  expect(screen.getByTestId('workspace-package-overlay')).toBeTruthy()
-  fireEvent.blur(window)
-  expect(screen.queryByTestId('workspace-package-overlay')).toBeNull()
-
   fireEvent.dragEnter(screen.getByTestId('preview'), hover)
   view.rerender(
     <WorkspacePackageDropZone projectId="river" projectName="River" canImport>

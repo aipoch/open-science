@@ -1,4 +1,4 @@
-import { useState } from 'react'
+import { createContext, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { X } from 'lucide-react'
 import { Button } from './ui/button'
@@ -20,6 +20,18 @@ export const isExternalFileDrag = (transfer: Pick<DataTransfer, 'types'>): boole
   )
 }
 
+export function ownsFileTarget(root: HTMLElement, target: EventTarget | null): target is Element {
+  return (
+    target instanceof Element &&
+    root.contains(target) &&
+    !target.closest(
+      '[hidden], [inert], [role="dialog"], [role="alertdialog"], [role="menu"], [data-file-drop-owner]'
+    )
+  )
+}
+
+export const WorkspaceIntake = createContext<ReturnType<typeof usePackageIntake> | null>(null)
+
 export function usePackageIntake(
   projectId: string | undefined,
   canImport: boolean
@@ -28,6 +40,7 @@ export function usePackageIntake(
   importEnabled: boolean
   routeSciencePackage: (files: File[], action: 'drop' | 'paste') => void
   rejectFolders: (transfer: DataTransfer | boolean) => boolean
+  onPasteCapture: React.ClipboardEventHandler<HTMLElement>
   feedback: React.ReactNode
   setNotice: (notice: string | undefined) => void
 } {
@@ -50,6 +63,14 @@ export function usePackageIntake(
     }
     setNotice(undefined)
     void importSessionPackage(projectId, files[0], { stageFile: action === 'paste' })
+  }
+  const onPasteCapture: React.ClipboardEventHandler<HTMLElement> = (event) => {
+    if (!importAvailable || !ownsFileTarget(event.currentTarget, event.target)) return
+    const files = Array.from(event.clipboardData.files)
+    if (!files.some(isSciencePackage)) return
+    event.preventDefault()
+    event.stopPropagation()
+    routeSciencePackage(files, 'paste')
   }
   const rejectFolders = (transfer: DataTransfer | boolean): boolean => {
     // Even a directory named *.science may look like a zero-byte File.
@@ -82,5 +103,13 @@ export function usePackageIntake(
       </div>
     </div>
   )
-  return { importAvailable, importEnabled, routeSciencePackage, rejectFolders, feedback, setNotice }
+  return {
+    importAvailable,
+    importEnabled,
+    routeSciencePackage,
+    rejectFolders,
+    onPasteCapture,
+    feedback,
+    setNotice
+  }
 }

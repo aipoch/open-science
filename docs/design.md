@@ -862,17 +862,9 @@ The upper-right pin toggles the current Session through the shared Session contr
 - Toolbar action buttons are `h-8 w-8`; send uses `bg-primary text-primary-foreground hover:bg-primary/80`, cancel uses `bg-bg-200 text-text-000 hover:bg-bg-300`.
 - Read-only state: apply `opacity-50` to the input content and action area as a whole, but do not shrink the layout.
 - Drag-and-drop state: use `ring-ring/50`, `border-ring/50`, or a semantic success token. Do not hardcode a new green.
-- One external `.science` package can be dropped anywhere in the visible work panes, including
-  either tab strip, an empty pane and the divider between the panes. Keep the left navigation,
-  its resize handle, dialogs and independent file targets outside this intake. Internal tab,
-  annotation and file-reference transfers retain their own behavior.
-- Show one pointer-transparent overlay across the work panes with a dashed ring, translucent
-  background and the destination Project. Keep it stable while moving between panes. Native drags
-  can conceal filenames until release, so describe accepted formats and reserve package-specific
-  confirmation for a known single package. Respect reduced motion and clear feedback on cancellation.
-- Ordinary files only attach to the hit conversation (header, transcript, empty space or composer)
-  and remain drafts until submission. Never forward preview drops to a hidden conversation. Preserve
-  local tool handlers, reject mixed batches as a whole and respect composer and Project availability.
+- Accept one external `.science` package across work panes, tabs and dividers. Exclude navigation, dialogs and independent drop targets.
+- Show one stable overlay naming the destination Project. Keep the hint generic until the file type is known.
+- Attach ordinary files only to the conversation under the pointer. Reject mixed package batches.
 - Reject native drops containing folders before attachment staging or package import, including
   folders named with a `.science` suffix. Add nothing from that batch, preserve existing attachments,
   and show a dismissible notice directing the user to select files inside the folder instead.

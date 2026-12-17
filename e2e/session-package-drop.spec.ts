@@ -1,34 +1,13 @@
 import { readFile, writeFile, unlink } from 'node:fs/promises'
 import { join, dirname } from 'node:path'
-import { expect, type CDPSession, type Locator } from '@playwright/test'
+import { expect } from '@playwright/test'
 import { test } from './fixtures/electron-app'
 import { createProjectViaUi } from './fixtures/project'
-import { dragIntoTemporaryTabStrip, submitPromptViaUi } from './fixtures/conversation'
-
-function nativePackageDrag(cdp: CDPSession) {
-  const data = {
-    items: [],
-    files: [
-      join(
-        __dirname,
-        '../src/main/session-package/fixtures/session-package-v0.31.1-minimal.science'
-      )
-    ],
-    dragOperationsMask: 1
-  }
-  return async (
-    target: Locator,
-    type: 'dragEnter' | 'dragOver' | 'drop' | 'dragCancel'
-  ): Promise<void> => {
-    const box = (await target.boundingBox())!
-    await cdp.send('Input.dispatchDragEvent', {
-      type,
-      x: box.x + box.width / 2,
-      y: box.y + box.height / 2,
-      data
-    })
-  }
-}
+import {
+  dragIntoTemporaryTabStrip,
+  nativePackageDrag,
+  submitPromptViaUi
+} from './fixtures/conversation'
 
 test('drops native packages into Workspace and Home and restores a child discussion after restart', async ({
   app
@@ -306,7 +285,7 @@ test('drops native packages into Workspace and Home and restores a child discuss
   expect(followUp?.prompt).not.toContain('Current discussion focus for this turn')
 })
 
-test('imports a native package across mixed tabs with no visible conversation', async ({
+test('opens and restores native package confirmation across mixed tabs with no visible conversation', async ({
   app
 }, testInfo) => {
   await app.completeOnboarding()
@@ -376,8 +355,8 @@ test('imports a native package across mixed tabs with no visible conversation', 
   await expect(hint).toBeVisible()
   await page.screenshot({ path: testInfo.outputPath('single-preview.png'), animations: 'disabled' })
   await page.keyboard.press('Escape')
+  await expect(hint).toBeHidden({ timeout: 1500 })
   await drag(right, 'dragCancel')
-  await expect(hint).toBeHidden()
   await right.getByRole('button', { name: 'Expand conversation panel' }).click()
   await expect(middle.getByRole('tab', { name: markdown })).toBeInViewport()
   await page.emulateMedia({ colorScheme: 'dark' })
@@ -394,13 +373,29 @@ test('imports a native package across mixed tabs with no visible conversation', 
   const dialog = page.getByRole('dialog', { name: 'Import Session package', exact: true })
   await expect(dialog.locator('dd').filter({ hasText: /^Forest Observatory$/ })).toBeVisible()
   await page.screenshot({ path: testInfo.outputPath('mixed-confirm.png') })
+  const operationId = (): Promise<string | undefined> =>
+    page.evaluate(
+      async () => (await window.api.sessions.packageOperation({ action: 'snapshot' }))?.id
+    )
+  const pending = await operationId()
+  expect(pending).toBeTruthy()
   await drag(dialog, 'dragEnter')
   await drag(dialog, 'dragOver')
   await expect(hint).toBeHidden()
   await drag(dialog, 'drop')
   await expect(dialog).toHaveCount(1)
-  await dialog.getByRole('button', { name: 'Import', exact: true }).click()
-  await expect(dialog.getByRole('button', { name: 'Open imported Session' })).toBeVisible()
+  await dialog.getByRole('button', { name: 'Hide progress' }).click()
+  await expect(dialog).toBeHidden()
+  await drag(right, 'dragEnter')
+  await drag(right, 'dragOver')
+  await drag(right, 'drop')
+  await expect(dialog.getByRole('button', { name: 'Import', exact: true })).toBeVisible({
+    timeout: 4000
+  })
+  expect(await operationId()).toBe(pending)
+  await page.screenshot({ path: testInfo.outputPath('mixed-resumed.png') })
+  await dialog.getByRole('button', { name: 'Cancel', exact: true }).click()
+  await dialog.getByRole('button', { name: 'Close', exact: true }).click()
   await cdp.detach()
 })
 
@@ -580,8 +575,19 @@ test.describe('Workspace drop feedback motion', () => {
     await drag(sidebar, 'dragOver')
     await drag(main, 'dragOver')
     expect(await hint.evaluate((node) => getComputedStyle(node.parentElement!).opacity)).toBe('1')
-    await cdp.send('Animation.setPlaybackRate', { playbackRate: 1 })
     await drag(sidebar, 'dragOver')
+    // Seek while the clock is frozen so slow machines cannot skip the midpoint.
+    const midpoint = await hint.evaluate(async (node) => {
+      const layer = node.parentElement!
+      const [fade] = layer.getAnimations()
+      await fade.ready
+      fade.currentTime = Number(fade.effect!.getComputedTiming().duration) / 2
+      await new Promise(requestAnimationFrame)
+      return Number(getComputedStyle(layer).opacity)
+    })
+    expect(midpoint).toBeGreaterThan(0)
+    expect(midpoint).toBeLessThan(1)
+    await cdp.send('Animation.setPlaybackRate', { playbackRate: 1 })
     await expect(hint).toHaveCount(0)
     await drag(sidebar, 'dragCancel')
     await cdp.detach()
@@ -592,6 +598,8 @@ test.describe('Workspace drop feedback motion', () => {
       contentType: 'application/json'
     })
     expect(opacity[0]).toBe(1)
+    expect(opacity).toContain(midpoint)
+    expect(opacity.at(-1)).toBe(0)
     expect(opacity).toEqual([...opacity].sort((a, b) => b - a))
   })
 })

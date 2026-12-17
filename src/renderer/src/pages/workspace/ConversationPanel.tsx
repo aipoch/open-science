@@ -67,7 +67,7 @@ import { DISCUSSION_DRAFT_CONFLICT } from './workspace-session-actions'
 /* Hallmark · pre-emit critique: P5 H5 E5 S5 R5 V4 */
 import { NotificationBell } from '@/components/NotificationBell'
 import { SessionPersistenceAlert } from '@/components/SessionPersistenceAlert'
-import { ProjectPackageDropZone } from '@/components/ProjectPackageDropZone'
+import { ConversationFileDropZone } from '@/components/ProjectPackageDropZone'
 import { SpecialistUnavailableNotice } from './SpecialistUnavailableNotice'
 import { useNoticeCountdown } from '@/components/use-notice-countdown'
 import { Button } from '@/components/ui/button'
@@ -402,7 +402,7 @@ type ConversationPanelView = {
   actionErrorCode?: string
   actionError: string | null
   sideChatDisabledReason?: string
-  sessionImport?: { projectId: string; projectName?: string; canImport: boolean }
+  sessionImport?: { projectId: string; canImport: boolean }
 }
 
 type ConversationPanelSpecialist = {
@@ -2162,10 +2162,7 @@ const ConversationPanel = ({
 
   return (
     <>
-      <ProjectPackageDropZone
-        projectId={sessionImport?.projectId ?? ''}
-        projectName={sessionImport?.projectName ?? t('Project')}
-        canImport={sessionImport?.canImport ?? false}
+      <ConversationFileDropZone
         canAttach={canEditDraft && !isUploadingAttachments && !ordinaryComposerBlocked}
         onFiles={handleStageAttachmentFiles}
         data-testid="workspace-file-drop-zone"
@@ -4240,7 +4237,7 @@ const ConversationPanel = ({
           contextUsage={contextUsage}
           onOpenChange={setIsContextWindowOpen}
         />
-      </ProjectPackageDropZone>
+      </ConversationFileDropZone>
     </>
   )
 }

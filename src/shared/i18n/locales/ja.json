@@ -6055,7 +6055,6 @@
     "Drop one .science file at a time. No files were added.": ".science ファイルは一度に1つドロップしてください。ファイルは追加されていません。",
     "Paste one .science file at a time. No files were added.": ".science ファイルは一度に1つ貼り付けてください。ファイルは追加されていません。",
     "This Project is unavailable for import.": "このプロジェクトには現在インポートできません。",
-    "Drop a .science file to import into “{{project}}”": "「{{project}}」にインポートする .science ファイルをドロップ",
     "Import previous research": "以前の研究をインポート",
     "Drag a .science research package onto this page, or choose a file": "このページに .science 研究パッケージをドラッグするか、ファイルを選択",
     "What is a .science research package?": ".science 研究パッケージとは？",

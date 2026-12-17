@@ -40,6 +40,7 @@ vi.mock('@/lib/session-fork', () => ({
 }))
 
 import { ConversationPanel } from './ConversationPanel'
+import { WorkspacePackageDropZone } from '@/components/WorkspacePackageDropZone'
 import { TabPresentationContext } from './workspace-tab-presentation'
 import type { DictationTarget } from './dictation/draft-delivery'
 import { useNavigationStore } from '@/stores/navigation-store'
@@ -927,7 +928,11 @@ const mergePanelProps = (defaults: PanelProps, overrides: DeepPartial<PanelProps
 
 const PanelHarness = (props: PanelProps): React.JSX.Element => {
   const submissions = useConversationSubmissions()
-  return <ConversationPanel {...props} submissions={submissions} />
+  return (
+    <WorkspacePackageDropZone projectId="target" projectName="Research" canImport={false}>
+      <ConversationPanel {...props} submissions={submissions} />
+    </WorkspacePackageDropZone>
+  )
 }
 
 const renderPanel = (props: DeepPartial<PanelProps> = {}): void => {

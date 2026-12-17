@@ -2171,7 +2171,6 @@ const WorkspaceConversationOwner = ({
           sideChatDisabledReason,
           sessionImport: {
             projectId: scopedProjectId,
-            projectName: activeProject?.name ?? t('Project'),
             canImport: canImportSessionPackage
           }
         }}
@@ -2435,7 +2434,7 @@ const WorkspaceConversationOwner = ({
             <WorkspacePanelLayout
               projectId={scopedProjectId}
               projectName={activeProject?.name ?? t('Project')}
-              canImport={canImportSessionPackage && !packageBusy && isPreviewPresentationActive}
+              canImport={canImportSessionPackage && isPreviewPresentationActive}
               tabs={layoutTabs}
               hasDraftContent={
                 !!paneTab?.startsWith('draft:') &&

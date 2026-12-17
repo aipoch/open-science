@@ -18,7 +18,11 @@ import {
 import { findBrowserImportPort } from '../src/main/session-package/test-helpers/browser-import-port'
 import type { Project } from '../src/shared/projects'
 import { createProjectViaUi } from './fixtures/project'
-import { clickImportedGuideAction, submitPromptViaUi } from './fixtures/conversation'
+import {
+  clickImportedGuideAction,
+  nativePackageDrag,
+  submitPromptViaUi
+} from './fixtures/conversation'
 
 // Keep the macOS test window from taking focus while exercising visible controls on Windows.
 test.use({ windowMode: process.platform === 'darwin' ? 'hidden' : 'normal' })
@@ -2037,25 +2041,19 @@ test('package guide: opens the imported HTML chart, reuses moved tabs and reopen
   await expect(importing).toBeHidden()
   // Start directly inside each document, without crossing the tab strip.
   const cdp = await page.context().newCDPSession(page)
-  const data = {
-    items: [],
-    files: [resolve('src/main/session-package/fixtures/session-package-v0.31.1-minimal.science')],
-    dragOperationsMask: 1
-  }
+  const drag = nativePackageDrag(cdp)
   for (const [name, target] of [
     ['introduction', panel.locator('iframe[title="Preview of introduction.html"]')],
     ['guide', guide]
   ] as const) {
-    const box = (await target.boundingBox())!
-    const point = { x: box.x + box.width / 2, y: box.y + box.height / 2 }
-    await cdp.send('Input.dispatchDragEvent', { type: 'dragEnter', ...point, data })
-    await cdp.send('Input.dispatchDragEvent', { type: 'dragOver', ...point, data })
+    await drag(target, 'dragEnter')
+    await drag(target, 'dragOver')
     await expect(page.getByTestId('workspace-package-overlay')).toBeVisible({ timeout: 4000 })
     await page.screenshot({
       path: testInfo.outputPath(`${name}-package.png`),
       animations: 'disabled'
     })
-    await cdp.send('Input.dispatchDragEvent', { type: 'drop', ...point, data })
+    await drag(target, 'drop')
     await expect(importing.getByRole('button', { name: 'Import', exact: true })).toBeVisible()
     await importing.getByRole('button', { name: 'Cancel', exact: true }).click()
     await importing.getByRole('button', { name: 'Close', exact: true }).click()
