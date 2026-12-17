@@ -4,8 +4,14 @@ import { lstat, open, readFile, readdir, realpath } from 'node:fs/promises'
 import { isAbsolute, join, relative, resolve, sep } from 'node:path'
 import { processBirthIdentity } from '../../src/main/process-birth-identity'
 import { DelegatedProcessOwnership } from '../../src/main/delegation/process-ownership'
-import { acquireRuntimeDirectorySync } from '../../src/main/runtime-ownership'
-import { isRuntimeProcessAlive } from '../../src/main/runtime-stop-confirmation'
+import {
+  acquireRuntimeDirectorySync,
+  RuntimeOwnershipConflict
+} from '../../src/main/runtime-ownership'
+import {
+  isRuntimeProcessAlive,
+  waitForRuntimeStopped
+} from '../../src/main/runtime-stop-confirmation'
 
 type CapturedProcess = { pid: number; birthToken: string }
 export type CapturedFixtureProcess = CapturedProcess & { child: ChildProcess }
@@ -233,7 +239,18 @@ export async function cleanupFixtureService(target: CapturedService | undefined)
   if (!target) return
   await cleanupCapturedProcess(target)
   // Prove release using the real lock. Never delete ownership records to make a test pass.
-  acquireRuntimeDirectorySync(target.configRoot).release()
+  try {
+    acquireRuntimeDirectorySync(target.configRoot).release()
+  } catch (error) {
+    if (process.platform !== 'win32' || !(error instanceof RuntimeOwnershipConflict)) throw error
+    // Windows can report process exit before the final SQLite lock is released.
+    const lease = await waitForRuntimeStopped({
+      ...target,
+      requireCleanExit: false,
+      timeoutMs: 3000
+    })
+    lease.release()
+  }
 }
 
 /** Persisted ownership, as well as birth identity, proves independently grouped agent leaders. */

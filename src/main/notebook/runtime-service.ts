@@ -1315,6 +1315,10 @@ class NotebookRuntimeService {
         this.sessions.get(this.sessionLifecycle.rootLane(sessionId, projectId)),
       runtimeBindings: (session) => this.runtimeBindingOwner.snapshot(session),
       runtimeEnvironment: (session, language) => this.resolveRunEnv(session, language),
+      folderAccess: (processKey, session) => {
+        const epoch = session.currentKernelEpochId(processKey)
+        return epoch ? options.processSandbox?.folderAccessForKernel?.(epoch) : undefined
+      },
       isRestartRecommended: (processKey, session) =>
         this.environmentOperations.isRestartRecommended(
           processKey,
@@ -1442,7 +1446,6 @@ class NotebookRuntimeService {
                 mirror,
                 runtimeRoot,
                 storageRoot: options.dataRoot,
-                getGrantedLocalRoots: options.getGrantedLocalRoots,
                 interpreter: target.interpreter
               })
           }
@@ -3391,6 +3394,9 @@ class NotebookRuntimeService {
         }
       }
 
+      const expectedEpoch = request.expectedKernelEpochId
+      if (expectedEpoch !== undefined && !target)
+        throw new Error('A confirmed Notebook restart requires a target.')
       const admission = this.createExecutionAdmission()
       await admission.prepare('restart')
       admission.assertCurrent('restart')
@@ -3415,6 +3421,13 @@ class NotebookRuntimeService {
         const wasDurablyTerminated = session.hasDurableKernelTermination(processKey)
         const hasTargetState = statusBeforeRestart !== undefined || wasDurablyTerminated
 
+        if (
+          expectedEpoch !== undefined &&
+          !session.canRestartIdleProcess(processKey, expectedEpoch)
+        ) {
+          throw new Error('The Notebook has changed or is no longer idle.')
+        }
+
         if (hasTargetState) {
           session.setKernelStatus(processKey, 'restarting')
           this.sessionLifecycle.notifyChanged(session)
@@ -3422,7 +3435,8 @@ class NotebookRuntimeService {
 
         const restartTransition = (async (): Promise<void> => {
           try {
-            await session.drainExecution(processKey)
+            // A confirmed idle restart must never wait for a newer calculation and then stop it.
+            if (expectedEpoch === undefined) await session.drainExecution(processKey)
             await session.restartExecutorProcess(language, environment)
             if (hasTargetState) {
               await this.sessionLifecycle.persistKernelStatus(session, 'idle', processKey)
@@ -3731,8 +3745,19 @@ class NotebookRuntimeService {
   private async recoverKernelProcesses(laneKey?: string): Promise<void> {
     this.kernelProcessRecoveryRunning = true
     try {
-      if (laneKey !== undefined) await this.kernelProcessLifecycle.ensureReadyForLane(laneKey)
-      else await this.kernelProcessLifecycle.recover({ allowUnverifiedReceipts: true })
+      if (laneKey !== undefined) {
+        await this.kernelProcessLifecycle.ensureReadyForLane(laneKey)
+        return
+      }
+      // A Windows exit check can take several seconds per receipt. Surface possible writers
+      // while it runs, then reconcile only those whose exit could not be confirmed.
+      this.options.processSandbox?.trackPriorFolderWriters?.(
+        this.kernelProcessLifecycle.previousFolderWriters()
+      )
+      await this.kernelProcessLifecycle.recover({ allowUnverifiedReceipts: true })
+      await this.options.processSandbox?.recoverFolderWrites?.(
+        this.kernelProcessLifecycle.previousFolderWriters()
+      )
     } catch (error) {
       this.runtimeLogger.warn('Notebook kernel process recovery failed', {
         lane: laneKey ?? 'global',

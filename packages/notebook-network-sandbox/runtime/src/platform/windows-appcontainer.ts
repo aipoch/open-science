@@ -908,12 +908,32 @@ const createProcessTreeTerminationProof = (
   }
 }
 
+const restrictWindowsFolderWrites = async (
+  hostPath: string,
+  installationId: string,
+  ownershipRoot: string,
+  proofToken: string,
+  path: string
+): Promise<boolean> => {
+  try {
+    const result = await runCapture(
+      hostPath,
+      ['restrict-folder-writes', installationId, ownershipRoot, proofToken, path],
+      { timeout: 60_000, maxBuffer: 64 * 1024 }
+    )
+    return result.code === 0
+  } catch {
+    return false
+  }
+}
+
 const windowsLaunch = (
   request: WindowsLaunchRequest
 ): {
   argv: string[]
   env: NodeJS.ProcessEnv
   processTreeProof: ProcessTreeProofMetadata
+  restrictFolderWrites: (path: string) => Promise<boolean>
   confirmProcessTreeTermination: () => Promise<boolean>
   requestProcessTreeTermination: () => Promise<boolean>
   confirmProcessState: () => Promise<WindowsProcessState>
@@ -998,6 +1018,14 @@ const windowsLaunch = (
     ],
     env,
     processTreeProof: { path: proof.path, token: proof.token, requestPath: proof.requestPath },
+    restrictFolderWrites: (path) =>
+      restrictWindowsFolderWrites(
+        request.hostPath,
+        request.installationId,
+        request.ownershipRoot,
+        proof.token,
+        path
+      ),
     confirmProcessTreeTermination: proof.confirm,
     requestProcessTreeTermination: proof.request,
     confirmProcessState: proof.confirmState,
@@ -1090,6 +1118,7 @@ export {
   checkWindowsAppContainer,
   isWindowsProtectionConfigured,
   preflightWindowsFilesystem,
+  restrictWindowsFolderWrites,
   connectionProbeSpecification,
   installWindowsAppContainer,
   setWindowsRuntimeAccess,

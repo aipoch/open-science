@@ -8,6 +8,7 @@ import { pathToFileURL } from 'node:url'
 
 import type { ArtifactPreviewResult, ReadArtifactPreviewRequest } from '../../shared/artifacts'
 import type {
+  FolderGrantSnapshot,
   GrantLocalRootRequest,
   GrantedLocalRoot,
   GrantedLocalRootAccess,
@@ -19,7 +20,10 @@ import type {
   SetGrantedLocalRootAccessRequest
 } from '../../shared/local-fs'
 import {
+  FOLDER_ACCESS_CHANGED,
   LOCAL_DIR_ENTRY_CAP,
+  localDirectoryContains,
+  sameLocalDirectory,
   sortLocalEntries,
   validateGrantCandidate,
   validateLocalPath
@@ -46,8 +50,6 @@ export type PreflightGrantedLocalRoot = (
   requestedPath?: string
 ) => Promise<void>
 
-type PolicyChangeShutdownResult = { reaped: boolean }
-
 // Builds a user-facing machine name from the OS hostname (stripping a trailing ".local" that macOS
 // appends) with a possessive owner prefix when the login name is available — e.g. "roxi's MacBook".
 const buildMachineName = (): string => {
@@ -73,20 +75,42 @@ const assertValidAccess = (access: GrantedLocalRootAccess): void => {
   if (access !== 'ro' && access !== 'rw') throw new Error('Grant access must be "ro" or "rw".')
 }
 
+const checkFolderGrant = (
+  current: GrantedLocalRoot | undefined,
+  expected: FolderGrantSnapshot | null | undefined,
+  target?: GrantedLocalRootAccess
+): void => {
+  if (expected === undefined) return
+  if (expected === null) {
+    if (current && current.access !== target) throw new Error(FOLDER_ACCESS_CHANGED)
+    return
+  }
+  if (
+    !current ||
+    current.id !== expected.id ||
+    !sameLocalDirectory(current.path, expected.path, process.platform) ||
+    (current.access !== expected.access && current.access !== target)
+  ) {
+    throw new Error(FOLDER_ACCESS_CHANGED)
+  }
+}
+
 // Service for browsing and previewing arbitrary local files. Unlike the artifact/upload readers,
 // this deliberately does NOT confine paths to a storage root: the feature's contract is
 // "Home start, full-disk navigable". Path validation rejects only malformed input; sensitive-file
 // warnings are surfaced in the renderer (see isSensitiveLocalPath).
 export class LocalFsService {
   private grantedRootsMutation: Promise<void> = Promise.resolve()
+  private readonly restrictions = new Set<{ path: string }>()
 
   // The granted-roots store is optional so existing call sites/tests that only browse keep working;
   // granted-root operations fail loudly when persistence is not wired.
   constructor(
     private readonly grantedRootsStore?: GrantedLocalRootsStore,
-    private readonly beforeGrantedRootsChange: () => Promise<PolicyChangeShutdownResult | void> = async () =>
-      undefined,
-    private readonly preflightGrantedRoot: PreflightGrantedLocalRoot = async () => undefined
+    private readonly restrictFolderWrites: (path: string) => Promise<void> = async () => undefined,
+    private readonly preflightGrantedRoot: PreflightGrantedLocalRoot = async () => undefined,
+    private readonly writeRestriction?: (path: string) => GrantedLocalRoot['writeRestriction'],
+    private readonly describeAccess?: (roots: GrantedLocalRoot[]) => Promise<GrantedLocalRoot[]>
   ) {}
 
   // Keep the existence check and write atomic with respect to other service mutations.
@@ -99,16 +123,7 @@ export class LocalFsService {
       () => undefined,
       () => undefined
     )
-    return result
-  }
-
-  private async ensureGrantedRootsChangeAllowed(): Promise<void> {
-    const result = await this.beforeGrantedRootsChange()
-    if (result && !result.reaped) {
-      throw new Error(
-        'Notebook cleanup is incomplete; folder access changes are unavailable until cleanup is verified.'
-      )
-    }
+    return result.then((roots) => this.describeAccess?.(roots) ?? roots)
   }
 
   // Absolute paths for the browser's initial location and "Go to → Home".
@@ -116,7 +131,7 @@ export class LocalFsService {
     return { home: runtimeMetadata().homePath, machineName: buildMachineName() }
   }
 
-  // Mounted drives/volumes for the browsers' drive switchers. Windows probes mounted drive letters;
+  // Mounted drives/volumes for the browsers' drive switchers. Windows lists assigned drive letters;
   // darwin lists /Volumes; other POSIX checks conventional mount parents.
   async listDrives(): Promise<LocalDrive[]> {
     if (isWindowsPlatform(process.platform)) return listWindowsDrives()
@@ -172,7 +187,26 @@ export class LocalFsService {
 
   // Returns the folders the user has granted the app access to.
   async listGrantedRoots(): Promise<GrantedLocalRoot[]> {
-    return this.requireGrantedRootsStore().list()
+    const roots = await this.grantSnapshot()
+    return this.describeAccess?.(roots) ?? roots
+  }
+
+  private async grantSnapshot(): Promise<GrantedLocalRoot[]> {
+    const roots = await this.requireGrantedRootsStore().list()
+    return roots.map((root) => {
+      if (root.access !== 'ro' && !this.restrictions.size) return root
+      const writeRestriction = this.writeRestriction?.(root.path)
+      // A parent downgrade can trigger another attempt to restrict its read-only children.
+      if (
+        writeRestriction?.unverifiedSessionIds.length &&
+        [...this.restrictions.values()].some((pending) =>
+          localDirectoryContains(pending.path, root.path, process.platform)
+        )
+      ) {
+        return { ...root, writeRestriction: { ...writeRestriction, pending: true } }
+      }
+      return root.access === 'ro' && writeRestriction ? { ...root, writeRestriction } : root
+    })
   }
 
   // Grants a folder (or updates its access when already granted) and returns the updated list.
@@ -196,19 +230,32 @@ export class LocalFsService {
       throw new Error('Local path must be absolute.')
     }
     if (!(await stat(resolvedPath)).isDirectory()) throw new Error('Grant path is not a directory.')
+    const findExisting = async (): Promise<GrantedLocalRoot | undefined> => {
+      const roots = await store.list()
+      const existing = roots.find((root) =>
+        sameLocalDirectory(root.path, resolvedPath, process.platform)
+      )
+      checkFolderGrant(existing, request.expected, request.access)
+      return existing
+    }
+    if ((await findExisting())?.access === request.access) return this.listGrantedRoots()
+    // Native preflight can also be slow. Revalidate the grant under the lock after it returns.
     await this.preflightGrantedRoot(resolvedPath, request.access, request.path)
     return this.changeGrantedRoots(async () => {
-      const roots = await store.list()
-      if (roots.some((root) => root.path === resolvedPath))
-        await this.ensureGrantedRootsChangeAllowed()
-      // New paths only add authority; existing paths still require verified cleanup before upsert.
-      await store.upsertByPath({
-        id: randomUUID(),
-        path: resolvedPath,
-        name: basename(resolvedPath),
-        access: request.access
-      })
-      return store.list()
+      const existing = await findExisting()
+      if (existing?.access === request.access) return this.grantSnapshot()
+      if (existing) {
+        await store.setAccess(existing.id, request.access)
+      } else {
+        await store.upsertByPath({
+          id: randomUUID(),
+          path: resolvedPath,
+          name: basename(resolvedPath),
+          access: request.access
+        })
+      }
+      if (request.access === 'ro') this.startRestriction(resolvedPath)
+      return this.grantSnapshot()
     })
   }
 
@@ -218,24 +265,57 @@ export class LocalFsService {
   ): Promise<GrantedLocalRoot[]> {
     const store = this.requireGrantedRootsStore()
     assertValidAccess(request.access)
-    return this.changeGrantedRoots(async () => {
+    const findRoot = async (): Promise<GrantedLocalRoot> => {
       const roots = await store.list()
       const root = roots.find((entry) => entry.id === request.id)
+      checkFolderGrant(root, request.expected, request.access)
       if (!root) throw new Error(`Unknown granted root: ${request.id}`)
-      await this.preflightGrantedRoot(root.path, request.access)
-      await this.ensureGrantedRootsChangeAllowed()
+      return root
+    }
+    const candidate = await findRoot()
+    if (candidate.access === request.access) return this.listGrantedRoots()
+    await this.preflightGrantedRoot(candidate.path, request.access)
+    return this.changeGrantedRoots(async () => {
+      const root = await findRoot()
+      if (root.path !== candidate.path) throw new Error(FOLDER_ACCESS_CHANGED)
+      if (root.access === request.access) return this.grantSnapshot()
       await store.setAccess(request.id, request.access)
-      return store.list()
+      if (request.access === 'ro') this.startRestriction(root.path)
+      return this.grantSnapshot()
     })
+  }
+
+  // Persisting the grant is serialized. Native ACL work can wait on an old Notebook, so it must
+  // not hold the queue that protects unrelated folder mutations.
+  private startRestriction(path: string): void {
+    // An upgrade or regrant cannot cancel ACL work already sent to an older instance.
+    // Keep refreshing its actual access until each independent operation settles.
+    const pending = { path }
+    this.restrictions.add(pending)
+    const settled = (): void => {
+      this.restrictions.delete(pending)
+    }
+    void this.restrictFolderWrites(path).then(settled, settled)
   }
 
   // Revokes one granted root and returns the updated list.
   async removeGrantedRoot(request: RemoveGrantedLocalRootRequest): Promise<GrantedLocalRoot[]> {
     const store = this.requireGrantedRootsStore()
     return this.changeGrantedRoots(async () => {
-      await this.ensureGrantedRootsChangeAllowed()
+      const expected = request.expected
+      if (expected) {
+        const roots = await store.list()
+        const root = roots.find(
+          (entry) =>
+            entry.id === request.id ||
+            sameLocalDirectory(entry.path, expected.path, process.platform)
+        )
+        if (!root) return this.grantSnapshot()
+        if (expected.id !== request.id) throw new Error(FOLDER_ACCESS_CHANGED)
+        checkFolderGrant(root, expected)
+      }
       await store.remove(request.id)
-      return store.list()
+      return this.grantSnapshot()
     })
   }
 

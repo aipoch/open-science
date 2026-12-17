@@ -8796,6 +8796,7 @@
         "src/renderer/src/pages/workspace/use-notebook-runs-by-id.ts",
         "src/renderer/src/pages/workspace/workspace-compute-host-access-controller.ts",
         "src/renderer/src/pages/workspace/NotebookFolderAccessNotice.tsx",
+        "src/renderer/src/pages/workspace/NotebookFolderDifferences.tsx",
         "src/renderer/src/pages/workspace/notebook-folder-access.ts"
       ],
       "layer": "presentation-runtime",
@@ -8812,7 +8813,8 @@
         "src/renderer/src/pages/workspace/SessionNotebookDialog.tsx": "presentation-adapter",
         "src/renderer/src/pages/workspace/notebook-code.tsx": "presentation-adapter",
         "src/renderer/src/pages/workspace/notebook-input-preview.ts": "presentation-model",
-        "src/renderer/src/pages/workspace/NotebookFolderAccessNotice.tsx": "presentation-adapter"
+        "src/renderer/src/pages/workspace/NotebookFolderAccessNotice.tsx": "presentation-adapter",
+        "src/renderer/src/pages/workspace/NotebookFolderDifferences.tsx": "presentation-adapter"
       },
       "consumerModules": [],
       "requiredTests": [
@@ -8831,6 +8833,7 @@
         "src/renderer/src/pages/workspace/use-notebook-runs-by-id.test.ts",
         "src/renderer/src/pages/workspace/workspace-compute-host-access-controller.test.ts",
         "src/renderer/src/pages/workspace/NotebookFolderAccessNotice.interaction.test.tsx",
+        "src/renderer/src/pages/workspace/NotebookFolderDifferences.interaction.test.tsx",
         "src/renderer/src/pages/workspace/notebook-folder-access.test.ts",
         "src/main/host-layer-dependencies.architecture.test.ts"
       ],
@@ -9123,7 +9126,11 @@
       "externalImports": ["lucide-react", "react", "react-i18next"]
     },
     "workspace_folder_access": {
-      "sources": ["src/renderer/src/pages/workspace/GrantFolderAccessDialog.tsx"],
+      "sources": [
+        "src/renderer/src/pages/workspace/GrantFolderAccessDialog.tsx",
+        "src/renderer/src/pages/workspace/notebook-folder-context.ts",
+        "src/renderer/src/pages/workspace/use-folder-access-actions.tsx"
+      ],
       "layer": "presentation-adapter",
       "sourceLayers": {},
       "consumerModules": [],

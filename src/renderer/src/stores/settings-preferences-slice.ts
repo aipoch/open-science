@@ -72,6 +72,7 @@ export type SettingsPreferencesActions = {
   setConversationSkillImportEnabled: (enabled: boolean) => Promise<void>
   setClosePreference: (preference: CloseActionPreference | undefined) => Promise<void>
   setAppIconVariant: (variant: AppIconVariant) => Promise<void>
+  flushProjectFilesFilter: () => Promise<void>
   setProjectFilesFilter: (filter: ProjectFilesFilterPreference | undefined) => Promise<void>
   setDefaultPermissionProfile: (profile: PermissionProfileId) => Promise<void>
 
@@ -398,14 +399,25 @@ export const createSettingsPreferencesSlice = ({
         'Failed to set app icon variant'
       ),
 
-    setProjectFilesFilter: (filter) =>
-      runOptimisticWrite(
+    flushProjectFilesFilter: writeCoordinator.flushProjectFilesFilter,
+    setProjectFilesFilter: async (filter) => {
+      const current = getState().projectFilesFilter
+      if (
+        filter?.sourceMode === 'local' &&
+        filter.localRootId &&
+        current?.sourceMode === 'local' &&
+        current.localRootId === filter.localRootId &&
+        !writeCoordinator.hasPending('projectFilesFilter')
+      )
+        return
+      await runOptimisticWrite(
         'projectFilesFilter',
         'projectFilesFilter',
         filter,
         () => getCommands().setProjectFilesFilter({ filter }),
         'Failed to set project files filter'
-      ),
+      )
+    },
 
     setDefaultPermissionProfile: (profile) =>
       runOptimisticWrite(
