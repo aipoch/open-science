@@ -902,7 +902,10 @@ describe('AcpTurnSkillOwner', () => {
     expect(prepared.skillScopeGuidance).not.toContain(
       'Before any Notebook or Connector call, call `mcp__skills__load_skill`'
     )
-    expect(prepared.skillScopeGuidance).toContain('Do not use Notebook `host.skills`')
+    expect(prepared.skillScopeGuidance).toContain(
+      'Do not use Notebook `host.skills` for Skill routing'
+    )
+    expect(prepared.skillScopeGuidance).toContain("host.skills.read('skill-creator')")
     expect(prepared.skillScopeGuidance).toContain('do not guess Connector names or methods')
     expect(prepared.text).toBe(requestText)
   })
@@ -1170,6 +1173,7 @@ describe('AcpTurnSkillOwner', () => {
     )
     expect(prepared.skillActivityInputs).toEqual([])
     expect(prepared.skillScopeGuidance).toContain('No Skill is routed for this turn.')
+    expect(prepared.skillScopeGuidance).toContain("host.skills.read('skill-creator')")
   })
 
   it('loads a CodeBuddy Skill when empty-route confirmation finds a false negative', async () => {

@@ -356,7 +356,7 @@ export const createCodeBuddyFramework = ({
       (ctx.skillRuntimeScope === 'all' || ctx.skillRuntimeScope.length > 0) &&
       typeof skillRuntime.root === 'string'
     const skillLoaderGuidance = skillProjectionAvailable
-      ? 'Open-Science pre-routes and loads required Skill documents into the current turn before CodeBuddy runs. Follow only that current route; do not call `mcp__skills__load_skill`, use Notebook `host.skills`, guess Connector names or methods, or replace a routed Connector with WebFetch, WebSearch, or direct HTTP.'
+      ? 'Open-Science pre-routes and loads required Skill documents into the current turn before CodeBuddy runs. Follow only that current route; do not call `mcp__skills__load_skill`, use Notebook `host.skills` for Skill routing, guess Connector names or methods, or replace a routed Connector with WebFetch, WebSearch, or direct HTTP.'
       : undefined
     const promptPrefix = [
       ...ctx.systemPromptAppends,

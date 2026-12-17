@@ -29,6 +29,10 @@ import {
   readBoundedManagedFilePreview,
   readBoundedManagedFilePreviewLease
 } from '../managed-file-preview'
+import {
+  isMissingManagedFileVersionContent,
+  ManagedFileVersionError
+} from '../managed-file-versions/error'
 import type { ManagedFileVersionService } from '../managed-file-versions/service'
 import {
   buildImageContentData,
@@ -56,7 +60,11 @@ import {
   MAX_EMBEDDED_TEXT_UPLOAD_BYTES,
   mimeEssence
 } from './attachment-content'
-import type { FileReferenceResolver, TrustedFileReferenceLease } from './file-reference-resolver'
+import {
+  exactUploadVersion,
+  type FileReferenceResolver,
+  type TrustedFileReferenceLease
+} from './file-reference-resolver'
 import { TurnResourceSnapshotStore } from './turn-resource-snapshot-store'
 import type { VisionEvidenceSource } from './vision-evidence-repository'
 
@@ -92,6 +100,7 @@ type PrepareAcpPromptContentInput = {
   skillImportEnabled: boolean
   imageCompatibilityRelay?: boolean
   imageReferencesOnly?: boolean
+  taskImageReferencesOnly?: boolean
   uploadReferencesOnly?: boolean
   nativeCurrentUploadImages?: boolean
   reserveNativeUploadImageBudget?: AbortSignal
@@ -184,6 +193,29 @@ const sanitizePdfReadingPosition = (value: unknown): PdfReadingPosition | undefi
 const isImageBlock = (block: ContentBlock): boolean =>
   block.type === 'image' ||
   (block.type === 'resource_link' && block.mimeType?.startsWith('image/') === true)
+
+const taskImageReferenceBlock = (
+  name: string,
+  sourceFileId: string,
+  versionId: string
+): ContentBlock => ({
+  type: 'text',
+  text: [
+    'A Task selected this exact image Version. This prompt includes its file identity. Use its registered Notebook input if available.',
+    JSON.stringify({
+      name,
+      source: { sourceKind: 'upload-version', sourceFileId, inputFileVersionId: versionId }
+    })
+  ].join('\n')
+})
+
+const isUnavailableHistoricalTaskUpload = (error: unknown): boolean =>
+  (error instanceof ManagedFileVersionError &&
+    (error.code === 'FILE_NOT_FOUND' ||
+      error.code === 'FILE_DELETED' ||
+      error.code === 'VERSION_NOT_FOUND' ||
+      error.code === 'PERMISSION_DENIED')) ||
+  isMissingManagedFileVersionContent(error)
 
 const errorMessage = (error: unknown): string => {
   try {
@@ -292,6 +324,7 @@ class AcpPromptContentOwner {
       currentImages.push(await prepareModelImageData(Buffer.from(image.data, 'base64')))
     }
     let promptUploads: UploadedAttachment[] = []
+    const skippedHistoryIndexes = new Set<number>()
     const resolvedReferences: FileReference[] = []
     let historyImageCount = 0
     const imageSources: Array<VisionEvidenceSource | undefined> = []
@@ -408,13 +441,14 @@ class AcpPromptContentOwner {
       let admittedCurrentUploads = 0
       const appendUploads = async (start: number, end: number): Promise<void> => {
         for (let index = start; index < end; index += 1) {
-          if (input.pinUploadVersions && index < input.historyUploads.length) continue
+          const isHistoryUpload = index < input.historyUploads.length
+          if (input.pinUploadVersions && isHistoryUpload) continue
           const upload = promptUploads[index]
           const nativeImage = Boolean(
             input.uploadReferencesOnly &&
             input.nativeCurrentUploadImages &&
             !input.reserveNativeUploadImageBudget?.aborted &&
-            index >= input.historyUploads.length &&
+            !isHistoryUpload &&
             upload.versionId &&
             upload.size <= MAX_AUTO_PROCESS_IMAGE_BYTES &&
             this.options.managedFileVersions &&
@@ -424,7 +458,7 @@ class AcpPromptContentOwner {
           if (
             input.uploadReferencesOnly &&
             !nativeImage &&
-            (index < input.historyUploads.length ||
+            (isHistoryUpload ||
               !input.skillImportEnabled ||
               !/\.(?:skill|zip)$/i.test(upload.originalName || upload.name))
           )
@@ -432,7 +466,7 @@ class AcpPromptContentOwner {
           const resolved = await this.createAttachmentContentBlocks(
             input,
             upload,
-            index < input.historyUploads.length,
+            isHistoryUpload,
             fileTextBudget,
             snapshots,
             nativeImage
@@ -440,7 +474,10 @@ class AcpPromptContentOwner {
             if (!nativeImage) throw error
             return undefined
           })
-          if (!resolved) continue
+          if (!resolved) {
+            if (isHistoryUpload) skippedHistoryIndexes.add(index)
+            continue
+          }
 
           if (resolved.unreadableImage && index >= input.historyUploads.length) {
             const identity = uploadIdentityKey(resolved.attachment)
@@ -534,7 +571,9 @@ class AcpPromptContentOwner {
 
     const preparedContent = this.attachCodexSkillInputs(content, input.codexSkillInputs)
     const turnInputUploads = promptUploads.filter(
-      (upload, index) => index >= input.historyUploads.length || upload.versionId
+      (upload, index) =>
+        !skippedHistoryIndexes.has(index) &&
+        (index >= input.historyUploads.length || upload.versionId)
     )
     const hasTurnInputs = turnInputUploads.length > 0 || resolvedReferences.length > 0
 
@@ -690,7 +729,9 @@ class AcpPromptContentOwner {
     fileTextBudget: PromptFileTextBudget,
     snapshots: TurnResourceSnapshotStore,
     nativeImage = false
-  ): Promise<{ attachment: UploadedAttachment; blocks: ContentBlock[]; unreadableImage?: true }> {
+  ): Promise<
+    { attachment: UploadedAttachment; blocks: ContentBlock[]; unreadableImage?: true } | undefined
+  > {
     if (!this.options.uploadRepository) throw new Error('Upload storage is not configured.')
     let unreadableImage = false
 
@@ -701,9 +742,22 @@ class AcpPromptContentOwner {
         fileId: attachment.id
       }
       const lease =
-        (input.uploadReferencesOnly || input.pinUploadVersions) && attachment.versionId
-          ? await this.options.managedFileVersions.openVersion(identity, attachment.versionId)
+        (input.uploadReferencesOnly || input.pinUploadVersions || attachment.taskInput) &&
+        attachment.versionId
+          ? await this.options.managedFileVersions
+              .openVersion(identity, attachment.versionId)
+              .catch((error: unknown) => {
+                if (
+                  isHistoryUpload &&
+                  attachment.taskInput &&
+                  isUnavailableHistoricalTaskUpload(error)
+                ) {
+                  return undefined
+                }
+                throw error
+              })
           : await this.options.managedFileVersions.openLatest(identity)
+      if (!lease) return undefined
 
       let prepared: {
         attachment: UploadedAttachment
@@ -711,6 +765,9 @@ class AcpPromptContentOwner {
         unreadableImage?: true
       }
       try {
+        if (attachment.taskInput && lease.logicalFile.sessionId !== attachment.sessionId) {
+          throw new Error('Explicit Upload Version belongs to a different Session.')
+        }
         const exactAttachment: UploadedAttachment = {
           id: lease.logicalFile.id,
           versionId: lease.version.id,
@@ -727,6 +784,26 @@ class AcpPromptContentOwner {
           size: lease.size,
           checksum: lease.version.checksum,
           createdAt: lease.version.createdAt.toISOString()
+        }
+        if (
+          input.taskImageReferencesOnly &&
+          attachment.taskInput &&
+          imageAttachmentMimeType(
+            exactAttachment.originalName,
+            exactAttachment.mimeType ?? attachment.mimeType
+          )
+        ) {
+          await lease.close()
+          return {
+            attachment: exactAttachment,
+            blocks: [
+              taskImageReferenceBlock(
+                exactAttachment.originalName,
+                lease.logicalFile.id,
+                lease.version.id
+              )
+            ]
+          }
         }
         if (
           nativeImage &&
@@ -865,13 +942,17 @@ class AcpPromptContentOwner {
     )
 
     const { sourceFileId, versionId, sourceSessionId, name, mimeType } = resolvedReference
+    const taskImageReference =
+      input.taskImageReferencesOnly &&
+      reference.source === 'upload' &&
+      exactUploadVersion in reference
     if (
-      input.imageReferencesOnly &&
+      (taskImageReference ||
+        (input.imageReferencesOnly && sourceSessionId === input.appSessionId)) &&
       (reference.source === 'artifact' || reference.source === 'upload') &&
       reference.versionId === versionId &&
       versionId &&
       sourceFileId &&
-      sourceSessionId === input.appSessionId &&
       resolvedReference.trustedLease &&
       imageAttachmentMimeType(name, mimeType)
     ) {
@@ -882,16 +963,18 @@ class AcpPromptContentOwner {
       }
       await resolvedReference.trustedLease.close()
       return {
-        blocks: [
-          {
-            type: 'text',
-            text: [
-              'The user referenced this exact image Version. Only its identity is available to you.',
-              'For a requested edit, pass source to the edit_image MCP tool if available. For visual inspection, explain that you cannot see this image.',
-              JSON.stringify({ name, source })
-            ].join('\n')
-          }
-        ],
+        blocks: taskImageReference
+          ? [taskImageReferenceBlock(name, sourceFileId, versionId)]
+          : [
+              {
+                type: 'text',
+                text: [
+                  'The user referenced this exact image Version. Only its identity is available to you.',
+                  'For a requested edit, pass source to the edit_image MCP tool if available. For visual inspection, explain that you cannot see this image.',
+                  JSON.stringify({ name, source })
+                ].join('\n')
+              }
+            ],
         reference: {
           ...reference,
           name,

@@ -610,7 +610,7 @@ function IntroductionHelp({
       filename
     }),
     t(
-      'Use {{filename}} to explain what is included and how to use it. It opens automatically in the preview sidebar when readers open the imported conversation.',
+      'Use {{filename}} to explain what is included and how to use it. It opens automatically when readers open the imported conversation.',
       { filename }
     ),
     t('Type @ to insert a link or image from the package.'),

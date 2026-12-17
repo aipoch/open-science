@@ -61,7 +61,7 @@ import {
   isHumanUserMessage,
   isReviewerCorrectionAttribution
 } from '../../../../shared/session-persistence'
-import { getUploadedAttachmentName } from '../../../../shared/uploads'
+import { getUploadedAttachmentName, uploadIdentityKey } from '../../../../shared/uploads'
 import type { TeamTurnBilling } from '../../../../shared/team'
 import { TeamPointsRow } from './TeamPointsRow'
 import {
@@ -1129,7 +1129,7 @@ const MessageUploadAttachmentList = ({
           : t('Preview uploaded attachment {{name}}', { name: attachmentName })
         return (
           <button
-            key={attachment.id}
+            key={attachment.taskInput ? uploadIdentityKey(attachment) : attachment.id}
             type="button"
             className={uploadedAttachmentButtonClassName}
             onClick={() => {

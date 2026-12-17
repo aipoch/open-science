@@ -196,28 +196,29 @@ describe('source webview lifetime', () => {
     expect(guest.isConnected).toBe(false)
     expect(container.querySelector('webview')?.getAttribute('src')).toBe(currentUrl)
   })
-  it('ignores aborted and child-frame failures and retains HTTP errors through hash changes', async () => {
-    await render()
-    const webview = container.querySelector('[data-source-preview-frame]')!
-    expect(webview?.tagName).toBe('WEBVIEW')
-    await act(async () => {
-      fire(webview, 'did-frame-navigate', {
-        isMainFrame: true,
-        url: item.url,
-        httpResponseCode: 404,
-        httpStatusText: 'untrusted reason phrase'
+  it.each([403, 404, 503])(
+    'keeps the HTTP %i document visible through hash changes and unrelated failures',
+    async (httpResponseCode) => {
+      await render()
+      const webview = container.querySelector('[data-source-preview-frame]')!
+      expect(webview?.tagName).toBe('WEBVIEW')
+      await act(async () => {
+        fire(webview, 'did-frame-navigate', {
+          isMainFrame: true,
+          url: item.url,
+          httpResponseCode,
+          httpStatusText: 'untrusted reason phrase'
+        })
+        fire(webview, 'did-navigate-in-page', { url: item.url + '#details', isMainFrame: true })
+        fire(webview, 'did-fail-load', { isMainFrame: true, errorCode: -3 })
+        fire(webview, 'did-fail-load', { isMainFrame: false, errorCode: -102 })
       })
-      fire(webview, 'did-navigate-in-page', { url: item.url + '#details', isMainFrame: true })
-      fire(webview, 'did-fail-load', { isMainFrame: true, errorCode: -3 })
-      fire(webview, 'did-fail-load', { isMainFrame: false, errorCode: -102 })
-    })
-    expect(container.querySelector('[data-source-preview-error]')?.textContent).toContain(
-      'HTTP 404'
-    )
-    expect(container.textContent).toContain('This page was not found. Check the link.')
-    expect(container.textContent).not.toContain('untrusted reason phrase')
-    expect(container.querySelector('[data-source-preview-header-url]')?.textContent).toBe(
-      item.url + '#details'
-    )
-  })
+      expect(container.querySelector('[data-source-preview-error]')).toBeNull()
+      expect(container.querySelector('[data-source-preview-skeleton]')).toBeNull()
+      expect(container.textContent).not.toContain('untrusted reason phrase')
+      expect(container.querySelector('[data-source-preview-header-url]')?.textContent).toBe(
+        item.url + '#details'
+      )
+    }
+  )
 })

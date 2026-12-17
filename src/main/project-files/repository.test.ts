@@ -16,7 +16,7 @@ import {
   forkEditedConversationMessage
 } from '../../shared/conversation-graph'
 import type { PersistedChatSession } from '../../shared/session-persistence'
-import { PENDING_UPLOAD_SESSION_ID } from '../../shared/uploads'
+import { PENDING_UPLOAD_SESSION_ID, toPersistedUploadedAttachment } from '../../shared/uploads'
 import { ManagedFileVersionService } from '../managed-file-versions/service'
 import { createProjectDbClient, migrateApplicationDatabase } from '../projects/prisma-client'
 import { UploadRepository } from '../uploads/repository'
@@ -1458,6 +1458,68 @@ describe('ManagedFileIndexRepository', () => {
         }
       ]
     })
+  })
+
+  it('keeps a Task upload reference from claiming or restoring the published file', async () => {
+    const filename = 'measurements.csv'
+    const sourcePath = join(storageRoot, filename)
+    const content = 'sample,value\na,1'
+    await writeManagedFile(sourcePath, content)
+    const staged = await uploadRepository.stageLocalFile({
+      transferId: 'task-upload-transfer',
+      sourcePath,
+      name: filename,
+      mimeType: 'text/csv',
+      size: Buffer.byteLength(content)
+    })
+    const [published] = await uploadRepository.finalizePendingSessionUploads(
+      SESSION_ID,
+      [staged],
+      PROJECT_ID
+    )
+    expect(published.versionId).toEqual(expect.any(String))
+    const readFile = (): ReturnType<typeof client.managedFile.findUniqueOrThrow> =>
+      client.managedFile.findUniqueOrThrow({
+        where: {
+          projectId_source_sourceFileId: {
+            projectId: PROJECT_ID,
+            source: 'upload',
+            sourceFileId: published.id
+          }
+        }
+      })
+    const referencingSession = createSession({
+      messages: [
+        {
+          id: 'task-prompt',
+          role: 'user',
+          content: 'Analyze this upload',
+          status: 'complete',
+          eventIds: [],
+          uploads: [{ ...toPersistedUploadedAttachment(published), taskInput: true }],
+          createdAt: 1_710_000_000_100,
+          updatedAt: 1_710_000_000_200
+        }
+      ]
+    })
+
+    const activeFile = await readFile()
+    expect(activeFile).toMatchObject({
+      sessionId: SESSION_ID,
+      sourceVersionId: published.versionId,
+      messageId: null,
+      deletedAt: null
+    })
+    await expect(repository.syncSession(referencingSession, { force: true })).resolves.toEqual([])
+    await expect(readFile()).resolves.toEqual(activeFile)
+
+    const token = await repository.softDeleteSession(PROJECT_ID, SESSION_ID)
+    const deletedFile = await readFile()
+    expect(deletedFile).toMatchObject({ deletedAt: expect.any(Date), deleteOperationId: token })
+    await expect(
+      repository.syncSession({ ...referencingSession, id: 'other-session' })
+    ).resolves.toEqual([])
+    await expect(readFile()).resolves.toEqual(deletedFile)
   })
 
   it('repairs a legacy Upload projection that copied the referencing Session scope', async () => {

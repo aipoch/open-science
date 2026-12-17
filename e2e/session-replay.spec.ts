@@ -3,7 +3,7 @@ import { test } from './fixtures/electron-app'
 import type { PersistedChatSession } from '../src/shared/session-persistence'
 import { createProject } from './certification/helpers'
 import { createProjectViaUi } from './fixtures/project'
-import { submitPromptViaUi } from './fixtures/conversation'
+import { clickImportedGuideAction, submitPromptViaUi } from './fixtures/conversation'
 
 test.use({ windowMode: 'normal' })
 
@@ -124,19 +124,13 @@ test('opens imported research, asks about a recorded step and restores the ordin
   await page.locator(`[data-session-id="${source.id}"] [data-slot="session-open-button"]`).click()
   const replay = page.getByTestId('replay-panel')
   await expect(replay).toHaveCount(0)
-  await page
-    .getByRole('region', { name: 'Imported research history', exact: true })
-    .getByRole('button', { name: 'Discuss', exact: true })
-    .click()
+  await clickImportedGuideAction(page, 'Discuss')
   await expect(page.getByTestId('session-discussion-draft')).toContainText(source.title)
   await page
     .getByRole('button', { name: source.title, exact: false })
     .and(page.locator('[data-slot="session-open-button"]'))
     .click()
-  await page
-    .getByRole('region', { name: 'Imported research history', exact: true })
-    .getByRole('button', { name: 'View replay', exact: true })
-    .click()
+  await clickImportedGuideAction(page, 'View replay')
   await expect(replay).toBeVisible()
   await expect(
     page.getByRole('region', { name: 'Imported research history', exact: true })

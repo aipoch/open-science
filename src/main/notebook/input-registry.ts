@@ -1,6 +1,6 @@
 import { lstat, realpath } from 'node:fs/promises'
 import { join, posix, win32 } from 'node:path'
-import { ManagedFileVersionError } from '../managed-file-versions/error'
+import { isMissingManagedFileVersionContent } from '../managed-file-versions/error'
 import type {
   ArtifactPreviewResult,
   FileReference,
@@ -138,22 +138,6 @@ type SessionInputGate = {
   discarding?: Promise<void>
 }
 
-const isMissingHistoricalContent = (error: unknown): boolean => {
-  if (
-    !(error instanceof ManagedFileVersionError) ||
-    (error.code !== 'STORAGE_UNAVAILABLE' && error.code !== 'INTEGRITY_FAILED')
-  )
-    return false
-  let cause: unknown = error.cause
-  const seen = new Set<unknown>()
-  while (cause && typeof cause === 'object' && !seen.has(cause)) {
-    seen.add(cause)
-    if ('code' in cause && cause.code === 'ENOENT') return true
-    cause = 'cause' in cause ? cause.cause : undefined
-  }
-  return false
-}
-
 const versionKey = (input: NotebookRunInputFile): string =>
   `${input.sourceKind}\0${input.inputFileVersionId}`
 
@@ -264,7 +248,7 @@ class NotebookInputRegistry {
           const input = await this.options.inputAuthority.resolveVersion(versionRequest)
           if (input) inputs.push(input)
         } catch (error) {
-          if (!isMissingHistoricalContent(error)) throw error
+          if (!isMissingManagedFileVersionContent(error)) throw error
         }
       } else {
         inputs.push(await this.resolveVersion(versionRequest))

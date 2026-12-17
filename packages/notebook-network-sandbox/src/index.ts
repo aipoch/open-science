@@ -54,6 +54,7 @@ class NotebookSandboxPreparationCleanupError extends Error {
 
 type ActiveCommand = {
   target: NotebookSandboxTarget
+  windowsProcessKind?: NotebookSandboxCommand['windowsProcessKind']
   kernelEpochId?: string
   onNetworkAccessRequest: NotebookSandboxCommand['onNetworkAccessRequest']
   controller: AbortController
@@ -211,10 +212,14 @@ class NotebookNetworkSandbox {
 
   async wrap(command: NotebookSandboxCommand): Promise<NotebookSandboxedProcess> {
     let target: NotebookSandboxTarget
+    const windowsProcessKind =
+      process.platform === 'win32' && command.target?.kind !== 'wsl2'
+        ? command.windowsProcessKind
+        : undefined
     try {
       if (!this.#initialized) throw new Error('Notebook network sandbox is not initialized.')
       target = normalizedTarget(command.target)
-      await this.#reconcilePendingCommands(target)
+      await this.#reconcilePendingCommands(target, windowsProcessKind)
     } catch (error) {
       // No command has been registered or passed to the runtime. The caller may release this
       // request's unused resources, but the commands blocking admission retain their own debt.
@@ -229,6 +234,7 @@ class NotebookNetworkSandbox {
     let finishPreparation!: () => void
     const activeCommand: ActiveCommand = {
       target,
+      windowsProcessKind,
       kernelEpochId: command.kernelEpochId,
       onNetworkAccessRequest: command.onNetworkAccessRequest,
       controller,
@@ -243,6 +249,7 @@ class NotebookNetworkSandbox {
     try {
       wrapped = await this.#backend.wrap({
         target,
+        windowsProcessKind,
         command: command.command,
         ...(command.executable ? { executable: command.executable, args: command.args ?? [] } : {}),
         ...(command.electronAsNode ? { electronAsNode: true } : {}),
@@ -562,10 +569,14 @@ class NotebookNetworkSandbox {
     return command.cleanupTask
   }
 
-  async #reconcilePendingCommands(target: NotebookSandboxTarget): Promise<void> {
+  async #reconcilePendingCommands(
+    target: NotebookSandboxTarget,
+    windowsProcessKind: NotebookSandboxCommand['windowsProcessKind']
+  ): Promise<void> {
     const pending = [...this.#activeCommands.entries()].filter(
       ([, command]) =>
         command.cleanupRequest !== undefined &&
+        !(windowsProcessKind === 'kernel' && command.windowsProcessKind === 'shell') &&
         // The original persistent kernel owner retries its own launched process cleanup.
         !(
           command.kernelEpochId &&
