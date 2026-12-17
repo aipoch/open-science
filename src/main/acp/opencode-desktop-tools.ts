@@ -1,6 +1,6 @@
 import { createHash, randomUUID } from 'node:crypto'
-import { realpath } from 'node:fs/promises'
-import { isAbsolute, relative, resolve, sep } from 'node:path'
+import { realpath, stat } from 'node:fs/promises'
+import { dirname, isAbsolute, relative, resolve, sep } from 'node:path'
 import { isPathInsideWorkspace } from './workspace-path'
 import {
   desktopTicketField as ticketField,
@@ -29,13 +29,46 @@ function containsReadTarget(root: string, target: string): boolean {
   return !isAbsolute(child) && child !== '..' && !child.startsWith('..' + sep)
 }
 
+async function isProjectedSkillRead(
+  requested: string,
+  path: string,
+  skills: NonNullable<ResolvedAgentBackend['opencodeSkillReads']>
+): Promise<boolean> {
+  const packages = skills.packageRoots.filter((dir) => containsReadTarget(dir, requested))
+  if (!packages.length) return false
+  // The app root may itself be an alias. Paths under it must identify the same
+  // projected resource, with Windows case-insensitive path matching.
+  const appRoot = dirname(skills.protectedRoot)
+  const physicalAppRoot = await realpath(appRoot)
+  const projectedPath = resolve(physicalAppRoot, relative(appRoot, requested))
+  if (relative(projectedPath, path) !== '') return false
+  return packages.some((dir) => {
+    const projectedPackage = resolve(physicalAppRoot, relative(appRoot, dir))
+    // Compare the canonical package prefix exactly. Windows can host case-sensitive
+    // directories, where a differently cased package is a separate directory.
+    return path === projectedPackage || path.startsWith(projectedPackage + sep)
+  })
+}
+
 async function permittedReadPath(
   requested: string,
-  protectedRoots: readonly string[]
-): Promise<string | undefined> {
+  protectedRoots: readonly string[],
+  skills: ResolvedAgentBackend['opencodeSkillReads']
+): Promise<{ path: string; revision?: string } | undefined> {
   try {
     const path = await realpath(requested)
+    let skippedSkillStorage = false
     for (const root of protectedRoots) {
+      if (
+        !skippedSkillStorage &&
+        skills?.protectedRoot === root &&
+        containsReadTarget(root, requested) &&
+        (await isProjectedSkillRead(requested, path, skills))
+      ) {
+        // Skip only the OpenCode storage restriction. Any additional root still applies.
+        skippedSkillStorage = true
+        continue
+      }
       if (containsReadTarget(root, requested) || containsReadTarget(root, path)) return undefined
       const physicalRoot = await realpath(root).catch((error: NodeJS.ErrnoException) => {
         // A provider's configuration directory may not have been created yet.
@@ -44,7 +77,10 @@ async function permittedReadPath(
       })
       if (physicalRoot && containsReadTarget(physicalRoot, path)) return undefined
     }
-    return path
+    if (!skippedSkillStorage) return { path }
+    // A Skill refresh can replace a resource at the same path while approval is pending.
+    const { dev, ino, ctimeNs } = await stat(path, { bigint: true })
+    return { path, revision: `${dev}:${ino}:${ctimeNs}` }
   } catch {
     return undefined
   }
@@ -105,7 +141,8 @@ export class OpenCodeDesktopTools {
     readonly endpoint: string,
     private readonly hostAuthorization: string,
     private readonly api: Api,
-    readonly readsOnly = false
+    readonly readsOnly = false,
+    private readonly skillReads?: ResolvedAgentBackend['opencodeSkillReads']
   ) {}
 
   async verifyNotebook(cwd: string, mount: McpServer, signal: AbortSignal): Promise<void> {
@@ -283,18 +320,29 @@ export class OpenCodeDesktopTools {
     if (!turn || !file || !isAbsolute(cwd)) return undefined
     turn.calls.set(callID, undefined)
     const requested = resolve(cwd, file)
-    const [root, path] = await Promise.all([
+    // OpenCode executes the original path. Do not grant the exception after dropping a parent
+    // segment that may have traversed a link.
+    const skillReads = file.split(sep === '\\' ? /[\\/]/ : '/').includes('..')
+      ? undefined
+      : this.skillReads
+    const [root, target] = await Promise.all([
       realpath(cwd).catch(() => undefined),
-      permittedReadPath(requested, protectedRoots)
+      permittedReadPath(requested, protectedRoots, skillReads)
     ])
-    if (!root || !path || turn.lifetime.signal.aborted) return undefined
+    if (!root || !target || turn.lifetime.signal.aborted) return undefined
+    const { path } = target
     return {
       path,
       local: isPathInsideWorkspace(cwd, requested) && isPathInsideWorkspace(root, path),
       // Re-resolve both sides at the final allow-once response to the native read.
-      isCurrent: async () =>
-        (await permittedReadPath(requested, protectedRoots)) === path &&
-        !turn.lifetime.signal.aborted
+      isCurrent: async () => {
+        const current = await permittedReadPath(requested, protectedRoots, skillReads)
+        return (
+          current?.path === path &&
+          current.revision === target.revision &&
+          !turn.lifetime.signal.aborted
+        )
+      }
     }
   }
 

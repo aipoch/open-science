@@ -285,7 +285,7 @@ const makeHarness = (options: HarnessOptions = {}) => {
         connectorSkillNames: names,
         allowedNames: names,
         mainAllowedNames: names,
-        allowedPaths: []
+        allowedPaths: [] as string[]
       }
     }),
     materializeAgentConfigFiles: vi.fn(async (files?: AgentConfigFile[]) => {
@@ -1980,6 +1980,38 @@ describe('AgentBackendResolver runtime delegation', () => {
       await Promise.all(resolved.map(releaseResolvedAgentBackendLeases))
     }
   })
+
+  it.each(['1.19.5', '1.18.27', '2.0.0'])(
+    'limits the OpenCode %s native read exception to discovered managed Skill packages',
+    async (version) => {
+      const storageRoot = join(tmpdir(), 'opencode-skill-read')
+      const harness = makeHarness({
+        settings: makeSettings({ agentFrameworkId: 'opencode' }),
+        storageRoot
+      })
+      harness.runtime.probeOpencodeVersion.mockResolvedValue(version)
+      const storage = join(storageRoot, 'opencode')
+      const config = join(storage, 'config', 'opencode')
+      const skills = join(config, 'skills')
+      const skill = join(skills, 'os-example')
+      harness.runtime.prepareAgentSkillDiscovery.mockResolvedValueOnce({
+        connectorSkillNames: [],
+        allowedNames: ['example'],
+        mainAllowedNames: ['example'],
+        allowedPaths: [
+          join(skill, 'SKILL.md'),
+          join(config, 'SKILL.md'),
+          join(skills, 'nested', 'dir', 'SKILL.md'),
+          join(skills, 'unknown', 'README.md')
+        ]
+      })
+      const backend = await harness.resolver.resolveActiveBackend()
+      await releaseResolvedAgentBackendLeases(backend)
+      expect(backend.opencodeSkillReads).toEqual(
+        version === '1.19.5' ? { protectedRoot: storage, packageRoots: [skill] } : undefined
+      )
+    }
+  )
 
   it('defers restricted Side chat materialization without suppressing normal OpenCode config', async () => {
     const harness = makeHarness({ settings: makeSettings({ agentFrameworkId: 'opencode' }) })

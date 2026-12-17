@@ -365,6 +365,8 @@ export type ResolvedAgentBackend = {
   // Probed from the executable for this generation, never persisted as session state.
   opencodeMajorVersion?: 1 | 2
   opencodeDesktopPlugin?: string
+  // App-managed Skill packages admitted to this OpenCode generation.
+  opencodeSkillReads?: { protectedRoot: string; packageRoots: readonly string[] }
   // Hash of the restricted launch inputs before a local provider bridge substitutes its URL and token.
   restrictedLaunchKey?: string
   proxyEnvironmentMode?: ProxyEnvironmentMode
