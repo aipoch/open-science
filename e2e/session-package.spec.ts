@@ -1521,7 +1521,7 @@ test('copies attachment links for an agent from the introduction help', async ({
   await expect(batchCopy).toBeEnabled()
   await batchCopy.click()
   await expect(page.getByRole('button', { name: 'Copied', exact: true })).toBeVisible()
-  const batch = await app.readClipboardText()
+  const batch = (await app.readClipboardText()).replaceAll('\r\n', '\n')
   const destination = './' + encodeURIComponent(uploadedName)
   expect(batch).toContain(destination)
   expect(batch).toContain('./methods.txt')
@@ -1557,18 +1557,19 @@ test('copies attachment links for an agent from the introduction help', async ({
   await expect(page.getByRole('button', { name: '已复制', exact: true })).toBeVisible()
   await expect(editor).toBeFocused()
   const prompt = (await app.readClipboardText()).replaceAll('\r\n', '\n')
-  expect(prompt).toContain('introduction.md')
-  expect(prompt).toContain('按用途')
+  expect(prompt).toBe(batch)
+  expect(prompt).toContain('Prepare introduction.md for readers')
+  expect(prompt).toContain('group attachments by purpose')
   expect(prompt.split('\n\n')[1]).toBe(
     '[study-data.csv](./study-data.csv)\n![Growth curve](./growth-curve.png)'
   )
-  expect(prompt).toContain('实际附件\n{')
+  expect(prompt).toContain('Actual attachments\n{')
   expect(prompt).toContain(uploadedName)
   expect(prompt).toContain(destination)
   expect(prompt).toContain('./methods.txt')
-  expect(prompt).toContain('32 张不同的图片')
+  expect(prompt).toContain('32 distinct images')
   expect(prompt).toContain('64 MiB')
-  expect(prompt.split('\n').at(-1)).toContain('自审')
+  expect(prompt.split('\n').at(-1)).toContain('Before reporting completion')
   expect(prompt).not.toContain('A,42')
   await page.screenshot({
     path: testInfo.outputPath('attachment-prompt-copied.png'),
@@ -1602,12 +1603,12 @@ test('copies attachment links for an agent from the introduction help', async ({
   await page.keyboard.press('Enter')
   await expect(page.getByRole('button', { name: '已复制', exact: true })).toBeVisible()
   const htmlPrompt = (await app.readClipboardText()).replaceAll('\r\n', '\n')
-  expect(htmlPrompt).toContain('introduction.html')
+  expect(htmlPrompt).toContain('Prepare introduction.html for readers')
   expect(htmlPrompt.split('\n\n')[1]).toBe(
     '<a href="./study-data.csv">study-data.csv</a>\n<img src="./growth-curve.png" alt="Growth curve">'
   )
   expect(htmlPrompt).toContain(destination)
-  expect(htmlPrompt.split('\n').at(-1)).toContain('自审')
+  expect(htmlPrompt.split('\n\n').slice(2)).toEqual(batch.split('\n\n').slice(2))
   await htmlHelp.click()
   await expect(htmlHelp).toHaveAttribute('aria-expanded', 'false')
   await capturePrompt('html', htmlPrompt)
@@ -2315,11 +2316,11 @@ test('package guide: opens the imported HTML chart, reuses moved tabs and reopen
   await note.dragTo(right.getByTestId('preview-tab-strip'))
   const rightNote = right.getByRole('tab', { name: 'introduction.html', exact: true })
   await expect(rightNote).toHaveAttribute('aria-selected', 'true')
-  await right
+  const movedDataLink = right
     .frameLocator('iframe[title="Preview of introduction.html"]')
     .frameLocator('iframe[srcdoc]')
     .locator('img[alt="View data"]')
-    .click()
+  await clickIntroductionLink(movedDataLink)
   await expect(panel.getByRole('tab', csv)).toHaveAttribute('aria-selected', 'true')
   await expect(rightNote).toHaveAttribute('aria-selected', 'true')
   await guideTab.dragTo(panel.getByTestId('conversation-tab-strip'))
