@@ -437,6 +437,42 @@ describe('Team account owner', () => {
     })
   })
 
+  it('preserves stored credentials when token refresh hits a transient server or network outage and recovers once reachable', async () => {
+    const dir = await createRoot()
+    await seedSettings(dir)
+    const api = createApi()
+    api.refreshToken
+      .mockRejectedValueOnce(new TeamApiError('server-error', 'bad gateway', 502))
+      .mockRejectedValueOnce(new TeamApiError('network', 'server offline'))
+      .mockResolvedValueOnce({
+        accessToken: 'at_recovered',
+        refreshToken: 'rt_recovered',
+        expiresIn: 900,
+        tokenExpiresAt: Date.now() + 900_000
+      })
+    const { owner } = await createOwner(dir, api)
+    const credentials = new TeamCredentialStore(dir)
+    await seedSession(credentials, { tokenExpiresAt: Date.now() - 1_000 })
+
+    // Startup restore while server returns 502 must stay unreachable (not expired) and keep session.
+    await owner.initialize()
+    expect(owner.getView().state).toBe('unreachable')
+    expect(await credentials.readSession()).toMatchObject({ refreshToken: 'rt_1' })
+
+    // A second transient network failure during getAccessToken must still preserve credentials.
+    await expect(owner.getAccessToken()).rejects.toMatchObject({ code: 'network' })
+    expect(owner.getView().state).toBe('unreachable')
+    expect(await credentials.readSession()).toMatchObject({ refreshToken: 'rt_1' })
+
+    // Once the server restarts, check() refreshes automatically without requiring a browser re-login.
+    const recovered = await owner.check()
+    expect(recovered.state).toBe('authenticated')
+    expect(await credentials.readSession()).toMatchObject({
+      accessToken: 'at_recovered',
+      refreshToken: 'rt_recovered'
+    })
+  })
+
   it('removes the Team provider on logout and restores the previous personal model', async () => {
     const dir = await createRoot()
     await seedSettings(dir)

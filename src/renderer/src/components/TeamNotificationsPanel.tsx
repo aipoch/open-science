@@ -49,11 +49,13 @@ const INFO_CHIP_CLASS = cn(
 const ANNOUNCEMENT_REMARK_PLUGINS = [remarkGfm]
 
 const sanitizeAnnouncementUrl = (url: string, key?: string): string => {
-  if (key === 'src') return ''
   const trimmed = url.trim()
   if (!trimmed || trimmed.startsWith('//')) return ''
   try {
     const parsed = new URL(trimmed)
+    if (key === 'src') {
+      return parsed.protocol === 'https:' || parsed.protocol === 'http:' ? parsed.href : ''
+    }
     if (
       parsed.protocol === 'https:' ||
       parsed.protocol === 'http:' ||
@@ -89,12 +91,25 @@ const TeamAnnouncementMarkdown = memo(function TeamAnnouncementMarkdown({
           </a>
         )
       },
-      img: ({ alt }) => {
+      img: ({ src, alt }) => {
+        const safeSrc = typeof src === 'string' ? sanitizeAnnouncementUrl(src, 'src') : ''
         const label = typeof alt === 'string' && alt.trim() ? alt.trim() : t('Image')
+        if (!safeSrc) {
+          return (
+            <span className="inline-flex rounded bg-muted px-1.5 py-0.5 text-xs text-muted-foreground">
+              [{label}]
+            </span>
+          )
+        }
         return (
-          <span className="inline-flex rounded bg-muted px-1.5 py-0.5 text-xs text-muted-foreground">
-            [{label}]
-          </span>
+          <img
+            src={safeSrc}
+            alt={label}
+            loading="lazy"
+            decoding="async"
+            referrerPolicy="no-referrer"
+            className="my-2 block max-h-96 max-w-full rounded-md border border-border object-contain"
+          />
         )
       },
       table: ({ children }) => (

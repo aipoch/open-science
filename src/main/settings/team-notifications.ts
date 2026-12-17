@@ -34,6 +34,7 @@ const STREAM_RECONNECT_SCHEDULE_MS = [2_000, 5_000, 15_000, 30_000, 60_000] as c
 const STREAM_ROTATE_RECONNECT_MS = 1_000
 const COALESCE_DELAY_MS = 150
 const STREAM_COALESCE_DELAY_MS = 80
+const UNREACHABLE_RECOVER_THROTTLE_MS = 15_000
 const MAX_EXPIRY_TIMER_MS = 24 * 60 * 60_000
 const MIN_EXPIRY_TIMER_MS = 1_000
 const ANNOUNCEMENT_PAGE_LIMIT = 20
@@ -72,6 +73,7 @@ export type TeamNotificationSyncOptions = Readonly<{
   ) => () => void
   onChanged: (snapshot: TeamNotificationSnapshot) => void
   onAuthBlocked?: () => void
+  onRecoverUnreachable?: () => void
   now?: () => number
   random?: () => number
 }>
@@ -118,6 +120,7 @@ export class TeamNotificationSyncService {
   private readonly getDesktopActivity: TeamNotificationSyncOptions['getDesktopActivity']
   private readonly onChanged: TeamNotificationSyncOptions['onChanged']
   private readonly onAuthBlocked?: () => void
+  private readonly onRecoverUnreachable?: () => void
   private readonly now: () => number
   private readonly random: () => number
   private readonly unsubscribeActivity: () => void
@@ -167,6 +170,7 @@ export class TeamNotificationSyncService {
   private streamUnsupported = false
   private streamEverReady = false
   private streamBackoffStep = 0
+  private lastUnreachableProbeAt = 0
   private pollTimer: ReturnType<typeof setTimeout> | undefined
   private coalesceTimer: ReturnType<typeof setTimeout> | undefined
   private expiryTimer: ReturnType<typeof setTimeout> | undefined
@@ -180,6 +184,7 @@ export class TeamNotificationSyncService {
     this.getDesktopActivity = options.getDesktopActivity
     this.onChanged = options.onChanged
     this.onAuthBlocked = options.onAuthBlocked
+    this.onRecoverUnreachable = options.onRecoverUnreachable
     this.now = options.now ?? Date.now
     this.random = options.random ?? Math.random
     this.unsubscribeActivity = options.subscribeDesktopActivity((next, previous) => {
@@ -226,6 +231,9 @@ export class TeamNotificationSyncService {
     if (this.disposed || this.getDesktopActivity().suspended) return
     if (!this.session) {
       this.handleTeamViewChanged()
+      if (!this.session) {
+        this.maybeRecoverUnreachable()
+      }
       return
     }
     this.scheduleCoalescedSync(COALESCE_DELAY_MS)
@@ -539,6 +547,9 @@ export class TeamNotificationSyncService {
     if (!this.session) {
       if (resumed || enteredForeground) {
         this.handleTeamViewChanged()
+        if (!this.session) {
+          this.maybeRecoverUnreachable()
+        }
       }
       return
     }
@@ -558,6 +569,20 @@ export class TeamNotificationSyncService {
     if (previous.foreground && !next.foreground && !this.syncing && this.status === 'ready') {
       this.scheduleNextPoll()
     }
+  }
+
+  private maybeRecoverUnreachable(): void {
+    if (this.disposed || this.session || !this.onRecoverUnreachable) return
+    if (this.team.getView().state !== 'unreachable') return
+    const now = this.now()
+    if (
+      this.lastUnreachableProbeAt > 0 &&
+      now - this.lastUnreachableProbeAt < UNREACHABLE_RECOVER_THROTTLE_MS
+    ) {
+      return
+    }
+    this.lastUnreachableProbeAt = now
+    this.onRecoverUnreachable()
   }
 
   private scheduleCoalescedSync(delayMs: number): void {

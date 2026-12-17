@@ -573,14 +573,15 @@ describe('NotificationBell Team tab & TeamNotificationLiveToast', () => {
     }
   })
 
-  it('renders announcement body as safe Markdown and blocks raw HTML, unsafe links, and remote images', async () => {
+  it('renders announcement body as safe Markdown with HTTP(S) images and blocks raw HTML and unsafe URLs', async () => {
     const markdownBody = [
       '## Release Notes',
       '',
       '- **Bold update** with `inline-code`',
       '- [Read guide](https://example.org/docs)',
       '- [Unsafe link](javascript:alert(1))',
-      '- ![Remote pixel](https://example.org/tracker.png)',
+      '- ![Sample chart](https://example.org/chart.png)',
+      '- ![Unsafe image](data:image/svg+xml,<svg/>)',
       '',
       '<script>window.__xss = true</script><div>Raw HTML</div>'
     ].join('\n')
@@ -644,9 +645,14 @@ describe('NotificationBell Team tab & TeamNotificationLiveToast', () => {
     expect(screen.queryByRole('link', { name: 'Unsafe link' })).toBeNull()
     expect(screen.getByText('Unsafe link')).toBeTruthy()
 
-    // Remote Markdown images must not emit <img> elements.
-    expect(document.querySelector('img[src*="tracker.png"]')).toBeNull()
-    expect(screen.getByText('[Remote pixel]')).toBeTruthy()
+    // Safe HTTP(S) Markdown images render as lazy no-referrer <img> elements.
+    const safeImg = screen.getByRole('img', { name: 'Sample chart' }) as HTMLImageElement
+    expect(safeImg.src).toBe('https://example.org/chart.png')
+    expect(safeImg.getAttribute('referrerpolicy')).toBe('no-referrer')
+
+    // Non-HTTP(S) image schemes (such as data: SVG) must remain blocked as inert badges.
+    expect(document.querySelector('img[src^="data:"]')).toBeNull()
+    expect(screen.getByText('[Unsafe image]')).toBeTruthy()
 
     // Raw HTML tags must be skipped, not injected into DOM.
     expect(container.querySelector('script')).toBeNull()

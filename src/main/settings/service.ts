@@ -709,6 +709,9 @@ class SettingsService {
       },
       onAuthBlocked: () => {
         void this.team.check().catch(() => undefined)
+      },
+      onRecoverUnreachable: () => {
+        void this.team.check().catch(() => undefined)
       }
     })
     this.providers = new ProviderAccountsModule({

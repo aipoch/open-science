@@ -99,6 +99,7 @@ type TestHarness = {
   }
   teamSkill: ReturnType<typeof vi.fn>
   onAuthBlocked: ReturnType<typeof vi.fn<() => void>>
+  onRecoverUnreachable: ReturnType<typeof vi.fn<() => void>>
   snapshots: TeamNotificationSnapshot[]
   setView: (next: TeamView, nextGeneration?: number) => void
   setActivity: (next: DesktopActivityState) => void
@@ -120,6 +121,7 @@ const makeHarness = (
   let localSkills: OrgLocalSkillEntry[] = []
   const snapshots: TeamNotificationSnapshot[] = []
   const onAuthBlocked = vi.fn<() => void>()
+  const onRecoverUnreachable = vi.fn<() => void>()
 
   const api = {
     syncTeamNotifications: vi.fn<() => Promise<TeamSyncResponse>>(),
@@ -164,6 +166,7 @@ const makeHarness = (
       snapshots.push(snapshot)
     },
     onAuthBlocked,
+    onRecoverUnreachable,
     now: () => nowMs,
     random: () => 0.5
   })
@@ -174,6 +177,7 @@ const makeHarness = (
     api,
     teamSkill,
     onAuthBlocked,
+    onRecoverUnreachable,
     snapshots,
     setView: (next: TeamView, nextGeneration?: number) => {
       view = next
@@ -1149,6 +1153,32 @@ describe('TeamNotificationSyncService', () => {
     // System suspend aborts the active SSE stream immediately
     h.setActivity({ foreground: false, suspended: true })
     expect(activeStreamSignal?.aborted).toBe(true)
+
+    h.service.dispose()
+  })
+
+  it('triggers throttled unreachable recovery probes on online and foreground focus events', async () => {
+    const h = makeHarness(tempRoot)
+    h.setView({
+      state: 'unreachable',
+      serverUrl: 'https://team.example.com',
+      error: { code: 'network' }
+    })
+
+    // First online recovery triggers a probe immediately.
+    h.service.notifyOnline()
+    expect(h.onRecoverUnreachable).toHaveBeenCalledTimes(1)
+
+    // Repeated focus within the 15s throttle window does not spam probes.
+    h.setActivity({ foreground: false, suspended: false })
+    h.setActivity({ foreground: true, suspended: false })
+    expect(h.onRecoverUnreachable).toHaveBeenCalledTimes(1)
+
+    // After the throttle window elapses, foreground focus triggers another probe.
+    h.advanceClockMs(16_000)
+    h.setActivity({ foreground: false, suspended: false })
+    h.setActivity({ foreground: true, suspended: false })
+    expect(h.onRecoverUnreachable).toHaveBeenCalledTimes(2)
 
     h.service.dispose()
   })
