@@ -221,7 +221,8 @@ const stripBoundedPathOccurrences = (line: string, path: string): string | undef
 export const notebookFolderAccessTargetKind = (
   path: string,
   diagnostics: string,
-  command = ''
+  command = '',
+  pythonWindowsPath = false
 ): 'file' | 'directory' | undefined => {
   const kinds = new Set<'file' | 'directory'>()
   // Shell redirection can fail before the process starts, with no open/mkdir syscall
@@ -231,8 +232,13 @@ export const notebookFolderAccessTargetKind = (
   )) {
     if ((match[1] ?? match[2] ?? match[3]) === path) kinds.add('file')
   }
+  // Match Python's repr spelling as well as the decoded path. Do not unescape
+  // the whole line, which could alter UNC prefixes or unrelated diagnostics.
+  const escapedPath = pythonWindowsPath ? path.replaceAll('\\', '\\\\') : undefined
   for (const line of diagnosticLines(diagnostics)) {
-    const context = stripBoundedPathOccurrences(line, path)
+    const context =
+      stripBoundedPathOccurrences(line, path) ??
+      (escapedPath ? stripBoundedPathOccurrences(line, escapedPath) : undefined)
     if (context === undefined) continue
     if (/\bopen\s+directory\b/i.test(context)) {
       kinds.add('directory')
@@ -270,7 +276,8 @@ export const notebookFolderAccessDirectoryPath = (
   const kind = notebookFolderAccessTargetKind(
     path,
     notebookFolderAccessDiagnostics(run),
-    run.script
+    run.script,
+    run.kernelKind === 'python' && platform === 'win32'
   )
   if (kind !== 'file') return path
   const parent = parentLocalPath(path, platform)
