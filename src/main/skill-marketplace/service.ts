@@ -240,8 +240,7 @@ export class SkillMarketplaceService {
   ) {}
 
   private get resolveHostAddresses():
-    | ((hostname: string) => Promise<readonly string[]>)
-    | undefined {
+    ((hostname: string) => Promise<readonly string[]>) | undefined {
     return (
       this.options.resolveHostAddresses ??
       (this.options.enableDnsPreflight ? defaultResolveHostAddresses : undefined)
@@ -330,16 +329,6 @@ export class SkillMarketplaceService {
     if (pending.callerId !== callerId) {
       throw new AdapterValidationError('Source inspection expired. Inspect the source again.')
     }
-    const existing = await this.options.sourceRepository.get(pending.source.id)
-    if (existing?.keyFingerprint || existing?.publicKey) {
-      if (
-        pending.source.trust !== 'verified' ||
-        pending.source.keyFingerprint !== existing.keyFingerprint ||
-        pending.source.publicKey !== existing.publicKey
-      ) {
-        throw new AdapterIntegrityError('Pinned Marketplace signing key mismatch.')
-      }
-    }
     this.pendingCandidates.delete(parsed.candidateToken)
     const name = parsed.name?.trim() || pending.source.name
     const stored: StoredSkillMarketplaceSource = {
@@ -347,8 +336,8 @@ export class SkillMarketplaceService {
       name,
       createdAt: new Date().toISOString()
     }
-    this.bumpSourceGeneration(stored.id)
     await this.options.sourceRepository.add(stored)
+    this.bumpSourceGeneration(stored.id)
     this.evictSourceCaches(stored.id)
     return toSkillMarketplaceSourceView(stored)
   }
@@ -361,12 +350,12 @@ export class SkillMarketplaceService {
     if (!this.options.sourceRepository) {
       throw new Error('Skill Marketplace source repository is unavailable.')
     }
-    this.bumpSourceGeneration(parsed.sourceId)
     const before = await this.options.sourceRepository.list()
     const exists = before.some((item) => item.id === parsed.sourceId)
     if (exists) {
       await this.options.sourceRepository.remove(parsed.sourceId)
     }
+    this.bumpSourceGeneration(parsed.sourceId)
     this.evictSourceCaches(parsed.sourceId)
     return exists
   }
@@ -403,11 +392,12 @@ export class SkillMarketplaceService {
       const versions = new Map(officialRoot.skills.map(({ id, version }) => [id, version]))
       if (request.items.some(({ id, version }) => versions.get(id) !== version)) return
     } else if (subscribedRoot) {
-      if (request.sourceId && subscribedRoot.source.id !== request.sourceId) return
       if (
-        subscribedRoot.source.kind === 'skillhub' ||
-        subscribedRoot.source.kind === 'skills-sh'
-      ) {
+        subscribedRoot.source.id !== request.sourceId ||
+        this.evictedSnapshots.has(request.snapshotId)
+      )
+        return
+      if (subscribedRoot.source.kind === 'skillhub' || subscribedRoot.source.kind === 'skills-sh') {
         return
       }
       if (
@@ -631,8 +621,10 @@ export class SkillMarketplaceService {
     request: SkillMarketplaceCatalogRequest
   ): Promise<SkillMarketplaceResult<SkillMarketplaceCatalog>> {
     const sourceId = request.sourceId!
+    const generation = this.generationFor(sourceId)
     const stored = await this.options.sourceRepository?.get(sourceId)
-    if (!stored) return { ok: false, error: 'snapshot-unavailable' }
+    if (!stored || this.generationFor(sourceId) !== generation)
+      return { ok: false, error: 'snapshot-unavailable' }
 
     if (request.snapshotId) {
       const snapshot = this.subscribedSnapshots.get(request.snapshotId)
@@ -666,6 +658,7 @@ export class SkillMarketplaceService {
 
     const requestKey = JSON.stringify([
       sourceId,
+      generation,
       request.query ?? '',
       request.category ?? '',
       request.sort ?? '',
@@ -776,6 +769,9 @@ export class SkillMarketplaceService {
           .catch(() => undefined)
       }
 
+      if (this.generationFor(stored.id) !== generation) {
+        return { ok: false, error: 'snapshot-unavailable' }
+      }
       const catalog: SkillMarketplaceCatalog = {
         snapshotId: loaded.snapshotId,
         revision: loaded.revision,
@@ -902,13 +898,14 @@ export class SkillMarketplaceService {
     }
 
     const subscribed = this.subscribedSnapshots.get(snapshotId)
-    if (!subscribed || (sourceId && subscribed.source.id !== sourceId)) {
+    if (!subscribed || subscribed.source.id !== sourceId) {
       return { ok: false, error: 'snapshot-unavailable' }
     }
     const entry = subscribed.entryMap.get(id)
     if (!entry) return { ok: false, error: 'snapshot-unavailable' }
 
-    const key = `${snapshotId}/${subscribed.source.id}/${id}`
+    const generation = this.generationFor(subscribed.source.id)
+    const key = `${snapshotId}/${subscribed.source.id}/${generation}/${id}`
     const cached = this.details.get(key)
     if (cached) {
       this.details.delete(key)
@@ -930,7 +927,10 @@ export class SkillMarketplaceService {
               resolveHostAddresses: this.resolveHostAddresses
             }
           )
-          if (this.subscribedSnapshots.has(snapshotId)) {
+          if (this.generationFor(subscribed.source.id) !== generation) {
+            return { ok: false, error: 'snapshot-unavailable' }
+          }
+          if (this.subscribedSnapshots.get(snapshotId) === subscribed) {
             this.details.set(key, value)
             while (this.details.size > DETAIL_CACHE_LIMIT) {
               this.details.delete(this.details.keys().next().value!)
@@ -1024,7 +1024,7 @@ export class SkillMarketplaceService {
     }
 
     const subscribed = this.subscribedSnapshots.get(snapshotId)
-    if (!subscribed || (sourceId && subscribed.source.id !== sourceId)) {
+    if (!subscribed || subscribed.source.id !== sourceId) {
       return { ok: false, error: 'snapshot-unavailable' }
     }
     const entry = subscribed.entryMap.get(id)

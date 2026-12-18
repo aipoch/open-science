@@ -287,298 +287,300 @@ export function SkillMarketplaceBatchControls({
   const selectionBar =
     expanded && batchAvailable ? (
       <section
-      aria-label={t('Selected resources')}
-      data-slot="skill-marketplace-selection"
-      className="-mx-5 -mb-3 mt-3 max-h-[40vh] overflow-y-auto border-t border-primary/20 bg-primary/5 px-5 py-3"
-    >
-      <div className="flex flex-wrap items-center gap-x-4 gap-y-2">
-        {showSelection ? (
-          <fieldset disabled={selectionLocked} className="min-w-0">
-            <SettingsSegmentedControl
-              value={mode ?? 'install'}
-              ariaLabel={t('Batch operation')}
-              columnWidth="min(9rem, calc((100cqw - 2.75rem) / 2))"
-              segmentClassName="px-3 focus-visible:outline-2 focus-visible:outline-ring focus-visible:outline-offset-2 disabled:opacity-50"
-              onValueChange={(value) => {
-                if (!selectionLocked) onModeChange(value)
-              }}
-              options={[
-                {
-                  value: 'install',
-                  label: (
-                    <span className="flex min-w-0 items-center gap-2" title={t('Not installed')}>
-                      <span className="min-w-0 break-words">{t('Not installed')}</span>
-                      <span className="shrink-0 tabular-nums text-muted-foreground">
-                        {modeCounts.install}
+        aria-label={t('Selected resources')}
+        data-slot="skill-marketplace-selection"
+        className="-mx-5 -mb-3 mt-3 max-h-[40vh] overflow-y-auto border-t border-primary/20 bg-primary/5 px-5 py-3"
+      >
+        <div className="flex flex-wrap items-center gap-x-4 gap-y-2">
+          {showSelection ? (
+            <fieldset disabled={selectionLocked} className="min-w-0">
+              <SettingsSegmentedControl
+                value={mode ?? 'install'}
+                ariaLabel={t('Batch operation')}
+                columnWidth="min(9rem, calc((100cqw - 2.75rem) / 2))"
+                segmentClassName="px-3 focus-visible:outline-2 focus-visible:outline-ring focus-visible:outline-offset-2 disabled:opacity-50"
+                onValueChange={(value) => {
+                  if (!selectionLocked) onModeChange(value)
+                }}
+                options={[
+                  {
+                    value: 'install',
+                    label: (
+                      <span className="flex min-w-0 items-center gap-2" title={t('Not installed')}>
+                        <span className="min-w-0 break-words">{t('Not installed')}</span>
+                        <span className="shrink-0 tabular-nums text-muted-foreground">
+                          {modeCounts.install}
+                        </span>
                       </span>
-                    </span>
-                  )
-                },
-                {
-                  value: 'update',
-                  label: (
-                    <span className="flex min-w-0 items-center gap-2" title={t('Updates')}>
-                      <span className="min-w-0 break-words">{t('Updates')}</span>
-                      <span className="shrink-0 tabular-nums text-muted-foreground">
-                        {modeCounts.update}
+                    )
+                  },
+                  {
+                    value: 'update',
+                    label: (
+                      <span className="flex min-w-0 items-center gap-2" title={t('Updates')}>
+                        <span className="min-w-0 break-words">{t('Updates')}</span>
+                        <span className="shrink-0 tabular-nums text-muted-foreground">
+                          {modeCounts.update}
+                        </span>
                       </span>
-                    </span>
-                  )
-                }
-              ]}
-            />
-          </fieldset>
-        ) : null}
-        {selection}
-        {selectedCount > 0 ? (
-          <Button
-            variant="ghost"
-            size="icon-sm"
-            disabled={selectionLocked}
-            aria-label={t('Clear selection')}
-            onClick={() => {
-              onClearSelection()
-              selectAll.current?.focus({ preventScroll: true })
-            }}
-          >
-            <X aria-hidden="true" />
-          </Button>
-        ) : null}
-        {showSelection ? (
-          <span role="status" className="text-sm font-medium tabular-nums">
-            {t('{{selectedCount}} selected', { selectedCount })}
-          </span>
-        ) : null}
-        <div className="ml-auto flex items-center gap-2">
-          {showSelection && !draft && !showProgress ? (
+                    )
+                  }
+                ]}
+              />
+            </fieldset>
+          ) : null}
+          {selection}
+          {selectedCount > 0 ? (
             <Button
-              ref={selectionAction}
-              size="sm"
-              disabled={selectionLocked || !selectedCount}
-              onClick={() => request && confirm(request)}
+              variant="ghost"
+              size="icon-sm"
+              disabled={selectionLocked}
+              aria-label={t('Clear selection')}
+              onClick={() => {
+                onClearSelection()
+                selectAll.current?.focus({ preventScroll: true })
+              }}
             >
-              {mode === 'update' ? (
-                <RefreshCw data-icon="inline-start" aria-hidden="true" />
-              ) : (
-                <Download data-icon="inline-start" aria-hidden="true" />
-              )}
-              {mode === 'update' ? t('Update…') : t('Install…')}
+              <X aria-hidden="true" />
             </Button>
           ) : null}
-          <Button variant="ghost" size="sm" disabled={pending} onClick={onExit}>
-            <X data-icon="inline-start" aria-hidden="true" />
-            {t('Exit selection')}
-          </Button>
-        </div>
-      </div>
-      {error || draft || showProgress ? (
-        <div
-          className="mt-3 border-t border-primary/20 pt-3 space-y-3"
-          data-slot="skill-marketplace-batch-feedback"
-        >
-          {expanded && error ? (
-            <Alert
-              level="warning"
-              role="alert"
-              title={error}
-              actions={{ secondary: { label: t('Dismiss'), onClick: () => setError(undefined) } }}
-            />
+          {showSelection ? (
+            <span role="status" className="text-sm font-medium tabular-nums">
+              {t('{{selectedCount}} selected', { selectedCount })}
+            </span>
           ) : null}
-          {draft ? (
-            <section
-              data-slot="skill-marketplace-batch-review"
-              data-testid="skill-marketplace-batch-confirm"
-              aria-label={t('Review selection')}
-              onKeyDown={(event) => {
-                if (event.key === 'Escape' && !pending) {
-                  event.stopPropagation()
-                  restoreActionFocus.current = true
-                  setDraft(undefined)
-                }
-              }}
-              className="space-y-2"
-            >
-              <div className="flex flex-wrap items-center justify-between gap-3">
-                <h4 ref={reviewHeading} tabIndex={-1} className="text-sm font-medium">
-                  {t('Review selection')} / {draft.items.length}
-                </h4>
-                <div className="ml-auto flex items-center gap-2">
-                  <Button
-                    variant="outline"
-                    size="sm"
-                    disabled={pending}
-                    onClick={() => {
-                      restoreActionFocus.current = true
-                      setDraft(undefined)
-                    }}
-                  >
-                    {t('Cancel', { ns: 'common' })}
-                  </Button>
-                  <Button
-                    size="sm"
-                    disabled={pending || disabled}
-                    onClick={() => void start()}
-                    aria-busy={Boolean(pending)}
-                  >
-                    <span key={String(pending)} className="button-feedback">
-                      {pending ? (
-                        <LoaderCircle
-                          aria-hidden="true"
-                          className="size-4 animate-spin motion-reduce:animate-none"
-                        />
-                      ) : null}
-                      {draft.items.some(({ expectedVersion }) => expectedVersion !== null)
-                        ? t('Update selected')
-                        : t('Install selected')}
-                    </span>
-                  </Button>
+          <div className="ml-auto flex items-center gap-2">
+            {showSelection && !draft && !showProgress ? (
+              <Button
+                ref={selectionAction}
+                size="sm"
+                disabled={selectionLocked || !selectedCount}
+                onClick={() => request && confirm(request)}
+              >
+                {mode === 'update' ? (
+                  <RefreshCw data-icon="inline-start" aria-hidden="true" />
+                ) : (
+                  <Download data-icon="inline-start" aria-hidden="true" />
+                )}
+                {mode === 'update' ? t('Update…') : t('Install…')}
+              </Button>
+            ) : null}
+            <Button variant="ghost" size="sm" disabled={pending} onClick={onExit}>
+              <X data-icon="inline-start" aria-hidden="true" />
+              {t('Exit selection')}
+            </Button>
+          </div>
+        </div>
+        {error || draft || showProgress ? (
+          <div
+            className="mt-3 border-t border-primary/20 pt-3 space-y-3"
+            data-slot="skill-marketplace-batch-feedback"
+          >
+            {expanded && error ? (
+              <Alert
+                level="warning"
+                role="alert"
+                title={error}
+                actions={{ secondary: { label: t('Dismiss'), onClick: () => setError(undefined) } }}
+              />
+            ) : null}
+            {draft ? (
+              <section
+                data-slot="skill-marketplace-batch-review"
+                data-testid="skill-marketplace-batch-confirm"
+                aria-label={t('Review selection')}
+                onKeyDown={(event) => {
+                  if (event.key === 'Escape' && !pending) {
+                    event.stopPropagation()
+                    restoreActionFocus.current = true
+                    setDraft(undefined)
+                  }
+                }}
+                className="space-y-2"
+              >
+                <div className="flex flex-wrap items-center justify-between gap-3">
+                  <h4 ref={reviewHeading} tabIndex={-1} className="text-sm font-medium">
+                    {t('Review selection')} / {draft.items.length}
+                  </h4>
+                  <div className="ml-auto flex items-center gap-2">
+                    <Button
+                      variant="outline"
+                      size="sm"
+                      disabled={pending}
+                      onClick={() => {
+                        restoreActionFocus.current = true
+                        setDraft(undefined)
+                      }}
+                    >
+                      {t('Cancel', { ns: 'common' })}
+                    </Button>
+                    <Button
+                      size="sm"
+                      disabled={pending || disabled}
+                      onClick={() => void start()}
+                      aria-busy={Boolean(pending)}
+                    >
+                      <span key={String(pending)} className="button-feedback">
+                        {pending ? (
+                          <LoaderCircle
+                            aria-hidden="true"
+                            className="size-4 animate-spin motion-reduce:animate-none"
+                          />
+                        ) : null}
+                        {draft.items.some(({ expectedVersion }) => expectedVersion !== null)
+                          ? t('Update selected')
+                          : t('Install selected')}
+                      </span>
+                    </Button>
+                  </div>
                 </div>
-              </div>
-              <details className="skill-marketplace-disclosure">
-                <summary>
-                  <span>{t('Details')}</span>
-                  <ChevronDown aria-hidden="true" className="size-4" />
-                </summary>
-                <div className="mb-3 space-y-2 text-xs text-muted-foreground">
-                  <p>
-                    {t(
-                      'Installing downloads and verifies the package. Bundled scripts are not run during installation.'
-                    )}
+                <details className="skill-marketplace-disclosure">
+                  <summary>
+                    <span>{t('Details')}</span>
+                    <ChevronDown aria-hidden="true" className="size-4" />
+                  </summary>
+                  <div className="mb-3 space-y-2 text-xs text-muted-foreground">
+                    <p>
+                      {t(
+                        'Installing downloads and verifies the package. Bundled scripts are not run during installation.'
+                      )}
+                    </p>
+                    <p>
+                      {t(
+                        'Installation continues when Settings is closed. Quitting the app stops the queue.'
+                      )}
+                    </p>
+                  </div>
+                  <ul className="max-h-40 overflow-auto space-y-1 text-xs">
+                    {draft.items.map(({ id, version, expectedVersion }) => (
+                      <li key={id} className="break-words">
+                        {id}: {expectedVersion ? `${expectedVersion} → ` : ''}
+                        {version}
+                      </li>
+                    ))}
+                  </ul>
+                </details>
+              </section>
+            ) : showProgress && batch ? (
+              <section className="space-y-2">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <h4 ref={progressHeading} tabIndex={-1} className="text-sm font-medium">
+                    {active
+                      ? t('Batch installation')
+                      : batch.status === 'stopped'
+                        ? t('Batch stopped')
+                        : t('Batch complete')}
+                  </h4>
+                  <div className="ml-auto flex items-center gap-3">
+                    <span role="status" className="text-xs tabular-nums">
+                      {finished}/{batch.items.length}
+                    </span>
+                    {!active ? (
+                      <Button
+                        size="sm"
+                        variant="outline"
+                        className="shrink-0"
+                        onClick={() => {
+                          setDismissedBatchId(batch.id)
+                          selectAll.current?.focus({ preventScroll: true })
+                        }}
+                      >
+                        {t('Done')}
+                      </Button>
+                    ) : null}
+                  </div>
+                </div>
+                <progress
+                  className="h-1.5 w-full accent-primary"
+                  value={finished}
+                  max={batch.items.length}
+                  aria-label={t('Batch installation')}
+                />
+                {failed ? (
+                  <p className="text-xs text-status-warning-foreground dark:text-status-warning-dark-foreground">
+                    {t('Failed: {{total}}', { total: failed })}
                   </p>
-                  <p>
+                ) : null}
+                {active ? (
+                  <p className="text-xs text-muted-foreground">
                     {t(
                       'Installation continues when Settings is closed. Quitting the app stops the queue.'
                     )}
                   </p>
-                </div>
-                <ul className="max-h-40 overflow-auto space-y-1 text-xs">
-                  {draft.items.map(({ id, version, expectedVersion }) => (
-                    <li key={id} className="break-words">
-                      {id}: {expectedVersion ? `${expectedVersion} → ` : ''}
-                      {version}
-                    </li>
-                  ))}
-                </ul>
-              </details>
-            </section>
-          ) : showProgress && batch ? (
-            <section className="space-y-2">
-              <div className="flex flex-wrap items-center justify-between gap-2">
-                <h4 ref={progressHeading} tabIndex={-1} className="text-sm font-medium">
-                  {active
-                    ? t('Batch installation')
-                    : batch.status === 'stopped'
-                      ? t('Batch stopped')
-                      : t('Batch complete')}
-                </h4>
-                <div className="ml-auto flex items-center gap-3">
-                  <span role="status" className="text-xs tabular-nums">
-                    {finished}/{batch.items.length}
-                  </span>
-                  {!active ? (
-                    <Button
-                      size="sm"
-                      variant="outline"
-                      className="shrink-0"
-                      onClick={() => {
-                        setDismissedBatchId(batch.id)
-                        selectAll.current?.focus({ preventScroll: true })
-                      }}
-                    >
-                      {t('Done')}
-                    </Button>
-                  ) : null}
-                </div>
-              </div>
-              <progress
-                className="h-1.5 w-full accent-primary"
-                value={finished}
-                max={batch.items.length}
-                aria-label={t('Batch installation')}
-              />
-              {failed ? (
-                <p className="text-xs text-status-warning-foreground dark:text-status-warning-dark-foreground">
-                  {t('Failed: {{total}}', { total: failed })}
-                </p>
-              ) : null}
-              {active ? (
-                <p className="text-xs text-muted-foreground">
-                  {t(
-                    'Installation continues when Settings is closed. Quitting the app stops the queue.'
-                  )}
-                </p>
-              ) : null}
-              {active || failed ? (
-                <div className="flex flex-wrap items-center gap-2">
-                  {active ? (
-                    <Button
-                      size="sm"
-                      variant="outline"
-                      className="ml-auto"
-                      disabled={pending || batch.status === 'stopping'}
-                      onClick={() => void stop()}
-                    >
-                      {batch.status === 'stopping' ? t('Stopping…') : t('Stop after current item')}
-                    </Button>
-                  ) : null}
-                  {!active && batch.items.some(({ status }) => status === 'failed') ? (
-                    <Button
-                      size="sm"
-                      variant="outline"
-                      disabled={disabled || !ready || pending}
-                      onClick={() =>
-                        confirm({
-                          snapshotId: batch.snapshotId,
-                          ...(batch.sourceId ? { sourceId: batch.sourceId } : {}),
-                          items: batch.items
-                            .filter(({ status }) => status === 'failed')
-                            .map(({ id, version, expectedVersion }) => ({
-                              id,
-                              version,
-                              expectedVersion
-                            }))
-                        })
-                      }
-                    >
-                      {t('Retry failed items')}
-                    </Button>
-                  ) : null}
-                </div>
-              ) : null}
-              {batch.refreshFailed ? (
-                <Alert
-                  level="warning"
-                  title={t(
-                    'Skills were installed, but runtime refresh failed. Restart the app to reload them.'
-                  )}
-                />
-              ) : null}
-              <details className="skill-marketplace-disclosure">
-                <summary>
-                  <span>{t('Details')}</span>
-                  <ChevronDown className="size-4" aria-hidden="true" />
-                </summary>
-                <ul className="max-h-60 space-y-2 overflow-auto pt-2 text-xs">
-                  {batch.items.map((item) => (
-                    <li key={item.id} className="flex items-start justify-between gap-3">
-                      <span className="min-w-0 break-words">
-                        {item.id} <span className="text-muted-foreground">{item.version}</span>
-                      </span>
-                      <span className="shrink-0 text-right">
-                        {labels[item.status]}
-                        {item.result && !item.result.ok ? (
-                          <span className="block text-muted-foreground">{item.result.error}</span>
-                        ) : null}
-                      </span>
-                    </li>
-                  ))}
-                </ul>
-              </details>
-            </section>
-          ) : null}
-        </div>
-      ) : null}
-    </section>
-  ) : null
+                ) : null}
+                {active || failed ? (
+                  <div className="flex flex-wrap items-center gap-2">
+                    {active ? (
+                      <Button
+                        size="sm"
+                        variant="outline"
+                        className="ml-auto"
+                        disabled={pending || batch.status === 'stopping'}
+                        onClick={() => void stop()}
+                      >
+                        {batch.status === 'stopping'
+                          ? t('Stopping…')
+                          : t('Stop after current item')}
+                      </Button>
+                    ) : null}
+                    {!active && batch.items.some(({ status }) => status === 'failed') ? (
+                      <Button
+                        size="sm"
+                        variant="outline"
+                        disabled={disabled || !ready || pending}
+                        onClick={() =>
+                          confirm({
+                            snapshotId: batch.snapshotId,
+                            ...(batch.sourceId ? { sourceId: batch.sourceId } : {}),
+                            items: batch.items
+                              .filter(({ status }) => status === 'failed')
+                              .map(({ id, version, expectedVersion }) => ({
+                                id,
+                                version,
+                                expectedVersion
+                              }))
+                          })
+                        }
+                      >
+                        {t('Retry failed items')}
+                      </Button>
+                    ) : null}
+                  </div>
+                ) : null}
+                {batch.refreshFailed ? (
+                  <Alert
+                    level="warning"
+                    title={t(
+                      'Skills were installed, but runtime refresh failed. Restart the app to reload them.'
+                    )}
+                  />
+                ) : null}
+                <details className="skill-marketplace-disclosure">
+                  <summary>
+                    <span>{t('Details')}</span>
+                    <ChevronDown className="size-4" aria-hidden="true" />
+                  </summary>
+                  <ul className="max-h-60 space-y-2 overflow-auto pt-2 text-xs">
+                    {batch.items.map((item) => (
+                      <li key={item.id} className="flex items-start justify-between gap-3">
+                        <span className="min-w-0 break-words">
+                          {item.id} <span className="text-muted-foreground">{item.version}</span>
+                        </span>
+                        <span className="shrink-0 text-right">
+                          {labels[item.status]}
+                          {item.result && !item.result.ok ? (
+                            <span className="block text-muted-foreground">{item.result.error}</span>
+                          ) : null}
+                        </span>
+                      </li>
+                    ))}
+                  </ul>
+                </details>
+              </section>
+            ) : null}
+          </div>
+        ) : null}
+      </section>
+    ) : null
   return <>{children(selectionBar, toolbarActions)}</>
 }

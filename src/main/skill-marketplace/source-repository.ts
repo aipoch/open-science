@@ -148,10 +148,20 @@ export class SkillMarketplaceSourceRepository {
 
   async add(source: StoredSkillMarketplaceSource): Promise<StoredSkillMarketplaceSource[]> {
     const validated = storedSourceSchema.parse(source)
-    return this.mutate((sources) => [
-      ...sources.filter((item) => item.id !== validated.id),
-      validated
-    ])
+    return this.mutate((sources) => {
+      // Compare against the last committed pin inside the same serialized update.
+      const existing = sources.find((item) => item.id === validated.id)
+      if (
+        existing?.publicKey &&
+        (validated.trust !== 'verified' ||
+          validated.keyId !== existing.keyId ||
+          validated.keyFingerprint !== existing.keyFingerprint ||
+          validated.publicKey !== existing.publicKey)
+      ) {
+        throw new Error('Pinned Marketplace signing key mismatch.')
+      }
+      return [...sources.filter((item) => item.id !== validated.id), validated]
+    })
   }
 
   async remove(sourceId: string): Promise<StoredSkillMarketplaceSource[]> {

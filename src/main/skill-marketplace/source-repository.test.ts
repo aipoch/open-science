@@ -68,6 +68,25 @@ describe('SkillMarketplaceSourceRepository', () => {
     expect(await reloaded.get(id1)).toBeUndefined()
   })
 
+  it('serializes pin checks with writes and rejects replacement or downgrade', async () => {
+    const { repo } = await createRepo()
+    const pinned = sampleSource({
+      trust: 'verified',
+      keyId: 'key-1',
+      publicKey: 'cHVi',
+      keyFingerprint: 'a'.repeat(64)
+    })
+    const results = await Promise.allSettled([
+      repo.add(pinned),
+      repo.add({ ...pinned, publicKey: 'bmV3', keyFingerprint: 'b'.repeat(64) }),
+      repo.add(sampleSource())
+    ])
+    expect(results.map((result) => result.status)).toEqual(['fulfilled', 'rejected', 'rejected'])
+    expect(await repo.list()).toEqual([pinned])
+    await repo.add({ ...pinned, name: 'Renamed' })
+    expect((await repo.get(pinned.id))?.name).toBe('Renamed')
+  })
+
   it('rejects official ID on add, get, and remove', async () => {
     const { repo } = await createRepo()
     expect(await repo.get(OFFICIAL_SKILL_MARKETPLACE_SOURCE_ID)).toBeUndefined()

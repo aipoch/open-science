@@ -39,10 +39,12 @@
   .skill-marketplace-browse-bar[data-has-categories='true'] {
     grid-template-columns: repeat(2, minmax(0, 1fr));
   }
-  .skill-marketplace-browse-bar[data-has-categories='true'] > [data-slot='skill-marketplace-category-bar'] {
+  .skill-marketplace-browse-bar[data-has-categories='true']
+    > [data-slot='skill-marketplace-category-bar'] {
     grid-column: 1 / 2;
   }
-  .skill-marketplace-browse-bar[data-has-categories='true'] > [data-slot='skill-marketplace-search-row'] {
+  .skill-marketplace-browse-bar[data-has-categories='true']
+    > [data-slot='skill-marketplace-search-row'] {
     grid-column: 2 / 3;
   }
 }
@@ -50,10 +52,12 @@
   .skill-marketplace-browse-bar[data-has-categories='true'] {
     grid-template-columns: repeat(3, minmax(0, 1fr));
   }
-  .skill-marketplace-browse-bar[data-has-categories='true'] > [data-slot='skill-marketplace-category-bar'] {
+  .skill-marketplace-browse-bar[data-has-categories='true']
+    > [data-slot='skill-marketplace-category-bar'] {
     grid-column: 1 / 3;
   }
-  .skill-marketplace-browse-bar[data-has-categories='true'] > [data-slot='skill-marketplace-search-row'] {
+  .skill-marketplace-browse-bar[data-has-categories='true']
+    > [data-slot='skill-marketplace-search-row'] {
     grid-column: 3 / 4;
   }
 }
@@ -61,10 +65,12 @@
   .skill-marketplace-browse-bar[data-has-categories='true'] {
     grid-template-columns: repeat(4, minmax(0, 1fr));
   }
-  .skill-marketplace-browse-bar[data-has-categories='true'] > [data-slot='skill-marketplace-category-bar'] {
+  .skill-marketplace-browse-bar[data-has-categories='true']
+    > [data-slot='skill-marketplace-category-bar'] {
     grid-column: 1 / 4;
   }
-  .skill-marketplace-browse-bar[data-has-categories='true'] > [data-slot='skill-marketplace-search-row'] {
+  .skill-marketplace-browse-bar[data-has-categories='true']
+    > [data-slot='skill-marketplace-search-row'] {
     grid-column: 4 / 5;
   }
 }

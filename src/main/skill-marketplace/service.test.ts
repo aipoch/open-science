@@ -801,6 +801,9 @@ describe('subscribed Skill Marketplace sources in SkillMarketplaceService', () =
     const candidate = await service.inspectSource({ url: 'skillhub', name: 'Custom SkillHub' })
     expect(candidate).toMatchObject({ kind: 'skillhub', name: 'Custom SkillHub' })
 
+    await expect(
+      service.addSource({ candidateToken: candidate.candidateToken }, 'other')
+    ).rejects.toThrow('inspection expired')
     const added = await service.addSource({
       candidateToken: candidate.candidateToken,
       name: 'SkillHub CN'
@@ -828,6 +831,12 @@ describe('subscribed Skill Marketplace sources in SkillMarketplaceService', () =
       'page2-skill'
     ])
 
+    for (const sourceId of [undefined, OFFICIAL_SKILL_MARKETPLACE_SOURCE_ID, 'other']) {
+      const wrongSource = { snapshotId: page2.value.snapshotId, id: 'page1-skill', sourceId }
+      const unavailable = { ok: false, error: 'snapshot-unavailable' }
+      expect(await service.detail(wrongSource)).toEqual(unavailable)
+      expect(await service.download(wrongSource)).toEqual(unavailable)
+    }
     const d = await service.detail({
       sourceId: added.id,
       snapshotId: page2.value.snapshotId,

@@ -25,11 +25,7 @@ import {
   defineApplicationCommandContract
 } from '../../shared/application-command-contract'
 import { parseSettingsSnapshot } from '../../shared/settings-runtime'
-import {
-  requireLocalCaller,
-  requireLocalHumanCaller,
-  type CallerContext
-} from '../caller-context'
+import { requireLocalCaller, requireLocalHumanCaller, type CallerContext } from '../caller-context'
 import { classifySkillMarketplaceSourceError } from '../skill-marketplace/service'
 import type { PrivateDestinationRequest } from '../../shared/notebook-network-settings'
 import type {
