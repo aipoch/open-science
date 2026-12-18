@@ -308,6 +308,9 @@ const REMOTE_LOCAL_ONLY_CHANNELS: GroupedInventory = {
   ],
   settings: [
     'import-agent-home-skills',
+    'inspect-skill-marketplace-source',
+    'add-skill-marketplace-source',
+    'remove-skill-marketplace-source',
     'list-agent-home-skills',
     'preview-agent-home-skill',
     'organization-skill',

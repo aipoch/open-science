@@ -1,6 +1,7 @@
 import { createPublicKey, verify } from 'node:crypto'
 import { lookup as dnsLookup } from 'node:dns/promises'
 import ipaddr from 'ipaddr.js'
+import { Agent, fetch as pinnedFetch } from 'undici'
 import { z } from 'zod'
 import { parseSkillDocument } from '@aipoch/skills/document'
 import {
@@ -27,13 +28,13 @@ import {
   type SkillMarketplaceSecurityAudit,
   type SkillMarketplaceSourceCandidate
 } from '../../shared/skill-marketplace'
-import { policyForSkillMarketplaceEntry } from './installation'
 import {
+  subscribedSourceReleasePolicy,
+  sha256,
   marketplaceContentDigest,
   normalizeMarketplaceSkillName,
   type SubscribedMarketplacePackage
-} from './package'
-import { sha256 } from './protocol'
+} from './source-package'
 import { isDisallowedIpAddress, parseSafeExternalHttpsUrl } from './source-url'
 import {
   buildSkillMarketplaceSourceId,
@@ -191,11 +192,11 @@ export async function defaultResolveHostAddresses(hostname: string): Promise<rea
   }
 }
 
-async function verifyResolvedPublicAddress(
+async function publicAddressAgent(
   fetchImpl: typeof globalThis.fetch,
   url: URL,
   resolveHostAddresses?: (hostname: string) => Promise<readonly string[]>
-): Promise<void> {
+): Promise<Agent | undefined> {
   const resolver =
     resolveHostAddresses ??
     (fetchImpl === globalThis.fetch ? defaultResolveHostAddresses : undefined)
@@ -212,6 +213,15 @@ async function verifyResolvedPublicAddress(
   if (addresses.some((address) => isDisallowedIpAddress(address))) {
     throw new AdapterValidationError('Only public HTTPS URLs are supported.')
   }
+  // Keep the URL hostname for Host and TLS, but never resolve it again at connection time.
+  const address = addresses[0]
+  const family = ipaddr.parse(address).kind() === 'ipv4' ? 4 : 6
+  return new Agent({
+    connect: {
+      family,
+      lookup: (_name, _options, callback) => callback(null, address, family)
+    }
+  })
 }
 
 export async function safeMarketplaceFetch(
@@ -230,11 +240,13 @@ export async function safeMarketplaceFetch(
   let currentHeaders: Record<string, string> = { ...(options.headers ?? {}) }
 
   for (let hop = 0; hop <= MAX_REDIRECTS; hop += 1) {
-    await verifyResolvedPublicAddress(fetchImpl, currentUrl, options.resolveHostAddresses)
+    const agent = await publicAddressAgent(fetchImpl, currentUrl, options.resolveHostAddresses)
     let response: Response
     try {
       signal.throwIfAborted()
-      response = await fetchImpl(currentUrl.href, {
+      const request = agent ? (pinnedFetch as unknown as typeof globalThis.fetch) : fetchImpl
+      response = await request(currentUrl.href, {
+        ...(agent ? { dispatcher: agent } : {}),
         method: 'GET',
         headers: currentHeaders,
         credentials: 'omit',
@@ -294,6 +306,8 @@ export async function safeMarketplaceFetch(
       throw new AdapterNetworkError(
         error instanceof Error ? error.message : 'Marketplace network request failed.'
       )
+    } finally {
+      if (agent) await agent.destroy()
     }
   }
   throw new AdapterNetworkError('Redirect limit exceeded.')
@@ -1443,12 +1457,7 @@ function buildSubscribedPackage(
 ): DownloadedSourcePackage {
   const files = normalizeSkillMarkdownFile(rawFiles)
   const localName = entry.skillName ?? normalizeMarketplaceSkillName(entry.id, entry.id)
-  const policy = policyForSkillMarketplaceEntry({
-    sourceId: source.id,
-    id: entry.id,
-    remoteId: entry.remoteId ?? entry.id,
-    sourceName: source.name
-  })
+  const policy = subscribedSourceReleasePolicy(source.id, entry.remoteId ?? entry.id, source.name)
   const contentSha256 = marketplaceContentDigest(files)
   const descriptorSha256 = sha256(Buffer.from(JSON.stringify(descriptorSeed)))
   return {
@@ -1531,6 +1540,13 @@ async function loadSpecialistReleases(
   if (root.specialists.length > 0 && loaded.length === 0) {
     const firstFailure = settled.find((item): item is { ok: false; error: unknown } => !item.ok)
     throw firstFailure?.error ?? new AdapterNetworkError('Failed to load specialist releases.')
+  }
+  const ids = new Set<string>()
+  for (const { release } of loaded) {
+    for (const { id } of release.skills) {
+      if (ids.has(id)) throw new AdapterIntegrityError('Duplicate specialist skill ID.')
+      ids.add(id)
+    }
   }
   return loaded
 }
@@ -1735,6 +1751,12 @@ function countUniqueSpecialistSkills(
     }
   }
   return seenSkillNames.size
+}
+
+function assertPersistableSourceUrl(url: URL): void {
+  if (url.search || url.hash) {
+    throw new AdapterValidationError('Marketplace source URLs cannot contain a query or fragment.')
+  }
 }
 
 export async function inspectExternalSkillSource(
@@ -2062,6 +2084,7 @@ export async function inspectExternalSkillSource(
 
   // 3. Direct HTTPS URL inspection
   const parsedUrl = assertSafeExternalHttpsUrl(normalizedInput)
+  assertPersistableSourceUrl(parsedUrl)
   const hostname = parsedUrl.hostname.toLowerCase().replace(/\.+$/, '')
 
   if (inferredKind === 'skillhub' || matchesHostDomain(hostname, 'skillhub.cn')) {
@@ -2172,6 +2195,7 @@ export async function inspectExternalSkillSource(
         resolveHostAddresses
       })
 
+      assertPersistableSourceUrl(new URL(finalUrl))
       const skillJson = openScienceSkillJsonRootSchema.safeParse(data)
       if (skillJson.success && (!inferredKind || inferredKind === 'openscience-skill-json')) {
         const sig = await fetchOptionalSignatureVerification(

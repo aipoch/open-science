@@ -1957,6 +1957,44 @@ describe('Skill Marketplace multi-source management', () => {
     expect(removeSource).toHaveBeenCalledWith({ sourceId: skillHubSource.id })
   })
 
+  it.each([true, false])(
+    'keeps read-only source browsing without management (remote stubs: %s)',
+    async (remote) => {
+      const listSources = vi.fn().mockResolvedValue([
+        { id: 'official', kind: 'official', name: 'Official' },
+        { id: 'github-1', kind: 'github', name: 'Read-only catalog' }
+      ])
+      const settings = {
+        ...window.api.settings,
+        listSkillMarketplaceSources: listSources,
+        inspectSkillMarketplaceSource: vi.fn(),
+        addSkillMarketplaceSource: vi.fn(),
+        removeSkillMarketplaceSource: remote ? vi.fn() : undefined
+      }
+      vi.stubGlobal('api', { settings })
+      const attr = 'data-open-science-web-events'
+      const previous = document.documentElement.getAttribute(attr)
+      if (remote) document.documentElement.setAttribute(attr, 'true')
+      try {
+        await act(async () => {
+          root.render(<SkillMarketplace view={{ kind: 'marketplace' }} onNavigate={vi.fn()} />)
+        })
+        expect(listSources).toHaveBeenCalled()
+        expect(container.textContent).toContain('Read-only catalog')
+        expect(container.textContent).not.toContain('Manage sources')
+        await act(async () => {
+          root.render(
+            <SkillMarketplace view={{ kind: 'marketplace-sources' }} onNavigate={vi.fn()} />
+          )
+        })
+        expect(document.body.querySelector('[role="dialog"]')).toBeNull()
+      } finally {
+        if (previous === null) document.documentElement.removeAttribute(attr)
+        else document.documentElement.setAttribute(attr, previous)
+      }
+    }
+  )
+
   it('handles many sources in a horizontal rail with quick-jump overflow menu, category pills, and card metadata', async () => {
     const officialSource: SkillMarketplaceSourceView = {
       id: 'official',

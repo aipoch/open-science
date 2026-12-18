@@ -1,15 +1,14 @@
-import { createHash } from 'node:crypto'
 import { inflateRawSync } from 'node:zlib'
 import { z } from 'zod'
-import { isReservedSkillName, normalizeSkillName, SAFE_SKILL_NAME } from '@aipoch/skills'
-import type { SkillReleasePolicy } from '@aipoch/skills/sources'
+import { marketplaceContentDigest, type SubscribedMarketplacePackage } from './source-package'
+export { marketplaceContentDigest, type SubscribedMarketplacePackage }
 import { skillMarketplaceStableVersionPattern } from '../../shared/skill-marketplace'
 import {
   isAppOwnedSkillRootFile,
   isSkillPackageIgnoredPath,
   SKILL_IMPORT_LIMITS as limits
 } from '@aipoch/skills/sources'
-import { isUsableSkillName, parseSkillDocument } from '@aipoch/skills/document'
+import { parseSkillDocument } from '@aipoch/skills/document'
 import type { FetchedSkillFile } from '@aipoch/skills/sources'
 import { marketplacePath, sha256 } from './protocol'
 
@@ -30,61 +29,11 @@ export const marketplaceReceiptSchema = z.strictObject({
   installedContentSha256: hash
 })
 export type MarketplaceReceipt = z.infer<typeof marketplaceReceiptSchema>
-export const subscribedMarketplaceReceiptSchema = z.strictObject({
-  sourceId: z.string().min(1).max(128),
-  remoteId: z.string().min(1).max(512),
-  id: z.string().regex(SAFE_SKILL_NAME).refine(isUsableSkillName),
-  version: z.string().min(1).max(128),
-  descriptorSha256: hash,
-  contentSha256: hash,
-  installedContentSha256: hash
-})
-export type SubscribedMarketplaceReceipt = z.infer<typeof subscribedMarketplaceReceiptSchema>
-export type SubscribedMarketplacePackage = {
-  files: FetchedSkillFile[]
-  receipt: Omit<SubscribedMarketplaceReceipt, 'installedContentSha256'>
-  policy?: SkillReleasePolicy
-}
 export type MarketplacePackage = {
   files: FetchedSkillFile[]
   receipt: Omit<MarketplaceReceipt, 'installedContentSha256'>
 }
 export type AnyMarketplacePackage = MarketplacePackage | SubscribedMarketplacePackage
-
-export function normalizeMarketplaceSkillName(name: string, fallbackKey?: string): string {
-  const normalized = normalizeSkillName(name)
-  const candidate = isReservedSkillName(normalized)
-    ? `external-${normalized}`.slice(0, 64).replace(/-+$/, '')
-    : normalized.replace(/-+$/, '')
-  if (candidate && SAFE_SKILL_NAME.test(candidate) && isUsableSkillName(candidate)) {
-    return candidate
-  }
-  if (fallbackKey) {
-    return `skill-${sha256(Buffer.from(fallbackKey)).slice(0, 12)}`
-  }
-  return 'skill'
-}
-
-// Protocol v1 hashes exact UTF-8 path bytes and contents, with unsigned 64-bit length framing.
-export function marketplaceContentDigest(files: readonly FetchedSkillFile[]): string {
-  const digest = createHash('sha256').update('OpenScience Skill content digest v1\0')
-  const length = (value: number): Buffer => {
-    const bytes = Buffer.alloc(8)
-    bytes.writeBigUInt64BE(BigInt(value))
-    return bytes
-  }
-  for (const file of [...files].sort((a, b) =>
-    Buffer.compare(Buffer.from(a.relativePath), Buffer.from(b.relativePath))
-  )) {
-    const path = Buffer.from(file.relativePath)
-    digest
-      .update(length(path.length))
-      .update(path)
-      .update(length(file.content.length))
-      .update(file.content)
-  }
-  return digest.digest('hex')
-}
 
 // Published shards use ordinary, unencrypted STORE/DEFLATE ZIP records. Unlike manual imports,
 // this boundary never skips a malformed, duplicate or unsupported entry. Inflation is bounded by

@@ -51,6 +51,26 @@ describe('skill marketplace source adapters', () => {
     expect(fetchMock).not.toHaveBeenCalled()
   })
 
+  it('rejects query credentials on source URLs and on resolved manifests', async () => {
+    const fetchMock = vi.fn<typeof fetch>()
+    const dependencies = { fetch: fetchMock, getGitHubFetch: async () => fetchMock }
+    const url = 'https://example.com/marketplace.json'
+    await expect(
+      inspectExternalSkillSource({ url: url + '?key=secret' }, dependencies)
+    ).rejects.toThrow(AdapterValidationError)
+    expect(fetchMock).not.toHaveBeenCalled()
+    fetchMock
+      .mockResolvedValueOnce(
+        new Response(null, { status: 302, headers: { location: url + '?key=secret' } })
+      )
+      .mockResolvedValueOnce(
+        new Response(JSON.stringify({ code: 0, data: { total: 0, skills: [] } }))
+      )
+    await expect(inspectExternalSkillSource({ url }, dependencies)).rejects.toThrow(
+      AdapterValidationError
+    )
+  })
+
   it('enforces public HTTPS URLs and strips auth headers on cross-origin redirects', async () => {
     expect(() => assertSafeExternalHttpsUrl('http://example.com/a.json')).toThrow(
       AdapterValidationError
@@ -202,6 +222,28 @@ describe('skill marketplace source adapters', () => {
       id: 'bio-aligner',
       version: '2.1.0'
     })
+
+    const duplicateRelease = JSON.parse(releaseBytes.toString())
+    duplicateRelease.skills.push({
+      ...duplicateRelease.skills[0],
+      name: 'another-name',
+      path: 'skills/another-name'
+    })
+    const duplicateBytes = Buffer.from(JSON.stringify(duplicateRelease))
+    const duplicateRoot = JSON.parse(rootBytes.toString())
+    duplicateRoot.specialists[0].latest.release.sha256 = sha256(duplicateBytes)
+    fetchMock.mockImplementation(async (url) => {
+      if (String(url).endsWith('.sig')) return new Response(null, { status: 404 })
+      if (String(url).endsWith('marketplace.json'))
+        return new Response(JSON.stringify(duplicateRoot))
+      return new Response(duplicateBytes)
+    })
+    await expect(
+      inspectExternalSkillSource(
+        { url: stored.url },
+        { fetch: fetchMock, getGitHubFetch: async () => fetchMock }
+      )
+    ).rejects.toThrow('Duplicate specialist skill ID')
 
     // Key pinning rejects a key swap on subsequent refresh.
     const attacker = signedEnvelope(rootBytes)

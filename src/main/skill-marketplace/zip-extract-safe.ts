@@ -6,7 +6,7 @@ import {
   SKILL_IMPORT_LIMITS as limits,
   type FetchedSkillFile
 } from '@aipoch/skills/sources'
-import { marketplacePath } from './protocol'
+import { marketplacePath } from './source-package'
 
 const EOCD_SIGNATURE = 0x06054b50
 const CENTRAL_SIGNATURE = 0x02014b50

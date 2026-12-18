@@ -1,3 +1,4 @@
+import { isRemoteWebSurface } from '@/lib/session-package-capabilities'
 import { TeamSkillMarket } from './team-skills/TeamSkillMarket'
 import { useTeamSkillConnection, useTeamSkillContext } from './team-skills/team-skill-api'
 import { TeamSkillUpdateBadge } from './team-skills/TeamSkillProvider'
@@ -650,7 +651,13 @@ export function SkillMarketplace(
   const { t } = useTranslation()
   const connection = useTeamSkillConnection()
   const { marketIntent } = useTeamSkillContext()
-  const sourcesManageable = typeof window.api?.settings?.listSkillMarketplaceSources === 'function'
+  const canListSources = typeof window.api?.settings?.listSkillMarketplaceSources === 'function'
+  const sourcesManageable =
+    canListSources &&
+    !isRemoteWebSurface() &&
+    typeof window.api.settings.inspectSkillMarketplaceSource === 'function' &&
+    typeof window.api.settings.addSkillMarketplaceSource === 'function' &&
+    typeof window.api.settings.removeSkillMarketplaceSource === 'function'
   const [sources, setSources] = useState<SkillMarketplaceSourceView[]>([OFFICIAL_FALLBACK_SOURCE])
   const [sourcesError, setSourcesError] = useState<string>()
   const [activeSourceId, setActiveSourceId] = useState<string>(OFFICIAL_SKILL_MARKETPLACE_SOURCE_ID)
@@ -660,7 +667,7 @@ export function SkillMarketplace(
 
   const loadSources = useCallback(
     async (selectSourceId?: string): Promise<void> => {
-      if (!sourcesManageable) return
+      if (!canListSources) return
       try {
         const loaded = await window.api.settings.listSkillMarketplaceSources()
         const normalized = loaded.length > 0 ? loaded : [OFFICIAL_FALLBACK_SOURCE]
@@ -684,11 +691,11 @@ export function SkillMarketplace(
         setSourcesError(t('Could not load Marketplace sources.'))
       }
     },
-    [sourcesManageable, t]
+    [canListSources, t]
   )
 
   useEffect(() => {
-    if (!sourcesManageable) return
+    if (!canListSources) return
     let active = true
     void window.api.settings
       .listSkillMarketplaceSources()
@@ -709,7 +716,7 @@ export function SkillMarketplace(
     return () => {
       active = false
     }
-  }, [sourcesManageable, t])
+  }, [canListSources, t])
 
   if (source.connection !== connection) {
     setSource({ connection, team: false, intentKey: marketIntent?.key ?? 0 })
