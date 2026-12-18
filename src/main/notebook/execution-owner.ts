@@ -2014,7 +2014,7 @@ class NotebookExecutionOwner {
                   const tail: string[] = []
                   while (true) {
                     try {
-                      const canonical = realpathSync(current)
+                      const canonical = realpathSync.native(current)
                       return tail.length ? join(canonical, ...tail) : canonical
                     } catch {
                       const parent = dirname(current)

@@ -27,7 +27,7 @@ import {
   writeFile
 } from 'node:fs/promises'
 import { homedir, tmpdir } from 'node:os'
-import { basename, isAbsolute, join, resolve, sep } from 'node:path'
+import { basename, isAbsolute, join, resolve } from 'node:path'
 import { performance } from 'node:perf_hooks'
 import { setTimeout as delay } from 'node:timers/promises'
 import { assertProcessTreeSupport, terminateProcessTree } from '../process-tree'
@@ -895,23 +895,14 @@ class NotebookNetworkSandboxOwner implements NotebookProcessSandbox {
     const authorityRoot = this.options.configRoot
       ? physicalPath(this.options.configRoot)
       : undefined
-    const normalizeAuthorityCompare = (value: string): string =>
-      this.platform === 'win32' || this.platform === 'darwin' ? value.toLowerCase() : value
-    const isSameOrAncestor = (ancestor: string, targetPath: string): boolean => {
-      const a = normalizeAuthorityCompare(ancestor)
-      const t = normalizeAuthorityCompare(targetPath)
-      if (a === t) return true
-      const prefix = a.endsWith(sep) ? a : a + sep
-      return t.startsWith(prefix)
-    }
-    const coversAuthority = (path: string): boolean => {
-      const root = physicalPath(path)
-      return Boolean(authorityRoot && isSameOrAncestor(root, authorityRoot))
-    }
-    const insideAuthority = (path: string): boolean => {
-      const root = physicalPath(path)
-      return Boolean(authorityRoot && isSameOrAncestor(authorityRoot, root))
-    }
+    const coversAuthority = (path: string): boolean =>
+      Boolean(
+        authorityRoot && localDirectoryContains(physicalPath(path), authorityRoot, this.platform)
+      )
+    const insideAuthority = (path: string): boolean =>
+      Boolean(
+        authorityRoot && localDirectoryContains(authorityRoot, physicalPath(path), this.platform)
+      )
     const readableGrantedRoots =
       restrictFolders === true
         ? applicableGrantedRoots.filter((root) => !insideAuthority(root.path))
