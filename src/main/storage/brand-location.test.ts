@@ -20,6 +20,7 @@ import { ManagedUploadResolver } from '../uploads/managed-upload-resolver'
 import { getSessionUploadDir } from '../uploads/storage-helpers'
 import { initializeDataLocation, prepareApplicationLocations } from './initialize-location'
 import { DataDirectoryUnavailableError } from './data-directory-availability'
+import { MIGRATION_MARKER_FILENAME } from './data-directories'
 
 let fixture: string
 beforeEach(async () => {
@@ -397,6 +398,22 @@ it.each([null, '', '   '])(
     expect(await readFile(join(configRoot, 'settings.json'), 'utf8')).toBe(json)
   }
 )
+
+it('rejects a staged Windows data root before onboarding in either launch mode', async () => {
+  const configRoot = resolveConfigRoot()
+  const desktop = join(fixture, 'Open-Science')
+  await seed(desktop)
+  await writeFile(join(desktop, MIGRATION_MARKER_FILENAME), '{}')
+  const platform = process.platform
+  try {
+    Object.defineProperty(process, 'platform', { value: 'win32' })
+    expect(() => initDataRoot(undefined)).toThrow('Cannot verify existing data locations')
+    vi.stubEnv('OPEN_SCIENCE_CONFIG_ROOT', configRoot)
+    expect(() => initDataRoot(undefined)).toThrow('Cannot verify existing data locations')
+  } finally {
+    Object.defineProperty(process, 'platform', { value: platform })
+  }
+})
 
 it('reopens unsaved Windows CLI uploads and refuses conflicting desktop data', async () => {
   const configRoot = resolveConfigRoot()

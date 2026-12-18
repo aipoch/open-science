@@ -103,17 +103,23 @@ const unconfiguredDefault = (): string => {
 
   const desktop = dataRootForParent(home)
   const alternate = samePath(fallback, desktop) ? dataRootForParent(config) : desktop
-  const entry = lstatSync(alternate, { throwIfNoEntry: false })
-  if (!entry) return fallback
-  // A link or a staged migration cannot establish an active data location.
-  if (
-    !entry.isDirectory() ||
-    lstatSync(join(alternate, MIGRATION_MARKER_FILENAME), { throwIfNoEntry: false })
-  )
-    throw new DataLocationSelectionError(
-      `Cannot verify existing data locations. Select or recover the original folder before restarting:\n${alternate}`
+  const candidates = [fallback, alternate]
+  // Validate the fallback before taking the shortcut for a missing alternate.
+  for (const root of candidates) {
+    const entry = lstatSync(root, { throwIfNoEntry: false })
+    if (!entry) {
+      if (root === alternate) return fallback
+      continue
+    }
+    if (
+      !entry.isDirectory() ||
+      lstatSync(join(root, MIGRATION_MARKER_FILENAME), { throwIfNoEntry: false })
     )
-  return populatedRoot([fallback, alternate]) ?? fallback
+      throw new DataLocationSelectionError(
+        `Cannot verify existing data locations. Select or recover the original folder before restarting:\n${root}`
+      )
+  }
+  return populatedRoot(candidates) ?? fallback
 }
 
 const populatedRoot = (candidates: string[]): string | undefined => {
