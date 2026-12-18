@@ -9,7 +9,20 @@ const scene = require(path.join(skill, 'scripts', 'scene.mjs'))
 const model = require(path.join(skill, 'scripts', 'model.mjs'))
 ```
 
-The helpers accept dependencies from the caller. Check availability before use. No helper installs packages. If a projected path or optional library is unavailable, use the equivalent checks in the current toolchain and state the limitation.
+## Start a separate build
+
+Use existing tools when sufficient. For a complete setup, run [prepare.mjs](../scripts/prepare.mjs) from the Skill directory with a new project path. It copies the helpers, resources and [example](../example/build.mjs) and records direct versions. No automatic installation. With permission to install the dependencies, use Node 24 and npm in this working copy.
+
+```sh
+node scripts/prepare.mjs /path/to/new-study
+cd /path/to/new-study
+npm install --ignore-scripts
+npm run example
+```
+
+Inspect `build/scene.html`. Repeat with `npm run example -- revision-2` for a new output directory. Keep the lockfile with the editable source and use `npm ci --ignore-scripts` to reproduce that environment on a supported platform. Omit installed modules, private inputs and the preview wrapper from delivery. Review any imported source before running a build. If a tool is unavailable, use equivalent checks and state the limitation.
+
+Core model and archive functions accept the caller's libraries. Scene assembly resolves `parse5` from the working copy or accepts its `parse` function as an option. Run data conversion and browser bundling from the prepared directory.
 
 ## Inspect an export
 
@@ -27,7 +40,7 @@ console.log(
 )
 ```
 
-For several Sessions, match the requested member and call `inspectScience(bytes, require('tar'), member)` again. Respect the selected branch, corrections and recorded omissions. Trace the relevant messages and runs in `result.session` and `result.records` to the inventory Version. Read its verified bytes with `result.read(row.path)`. Selected attachment paths are available in `result.attachments`. A digest checks consistency with the inventory. It cannot establish authorship. Never embed the entire archive or history in a preview.
+For several Sessions, match the requested member and call `inspectScience(bytes, require('tar'), member)` again. Respect the selected branch, corrections and recorded omissions. Trace the relevant messages and runs in `result.session` and `result.records` to the inventory Version. Resolve one exact Version with `readVersion(result, versionId)` from the same module. It rejects missing or ambiguous matches. Selected attachment paths are available in `result.attachments`. A digest checks consistency with the inventory. It cannot establish authorship. Never embed the entire archive or history in a preview.
 
 ## Model and inspect
 
@@ -53,6 +66,38 @@ pose(0)
 
 For aligned transparent renders, pass Canvas ImageData to `compareViews(reference, candidate)`. Inspect the view with the lowest intersection over union (`iou`). Alpha values of at least 128 count by default. Exclude backgrounds, shadows and labels. The score compares projected silhouettes only.
 
+## Construct a space
+
+Use [spatial.mjs](../scripts/spatial.mjs) in the browser entry with Three.js. Work in metres, Y up. Add only elements that support the requested activity.
+
+```js
+import { room, furniture, daylight, frame } from '../scripts/spatial.mjs'
+const studio = room(
+  6,
+  4,
+  [
+    [-3, -2, -1, -2, 0, 3],
+    [0, -2, 3, -2, 0, 3],
+    [-1, -2, 0, -2, 2.2, 3]
+  ],
+  oak,
+  plaster
+)
+const bench = furniture('desk', oak, steel)
+studio.add(bench)
+scene.add(studio)
+renderer.shadowMap.enabled = true
+daylight(scene, [-1, 2, 1], 5)
+controls.target.copy(frame(camera, bench, [1, 0.7, 1]))
+controls.update()
+```
+
+Wall spans contain start X/Z, end X/Z, bottom and top. The three spans leave a doorway. Fit the entrance after placing the subject. Recheck clipping and the closest view on resize. Use `chair` or `shelf` only where needed. Adapt dimensions, hinges, edge radius, finishes and construction to the space.
+
+- `panel(size, material, position, radius)`, `turned(radiusHeightPairs, material)`, `sweep(points, radius, material)` and `surface((u,v) => [x,y,z], material)` describe edge, profile, tube and sheet geometry.
+- `terrain(width, depth, heightAt, material)` takes the same X/Z height function used for root placement. Pass `scene.vegetation('monstera')`, `strelitzia` or `ash` from the build to [foliage](../scripts/foliage.mjs) as an embedded resource. Call `await foliage(resource, height, [x,y,z])` in the browser. Include the returned resource credits once. Reserve ash leaf clusters for distance.
+- Use `repeat(mesh, matrices)` for identical components. Preserve mappings from instance indices to sample IDs. For an upward-facing subdivided static surface, call `bakeSky(receiver, fixedObjects, rayLength)` once after placement. This estimates occlusion with hemisphere rays. Keep moving parts out, inspect contact shadows and check performance before increasing samples.
+
 ## Pack a scene
 
 [scene.mjs](../scripts/scene.mjs) supports either a complete inline scene or an authored browser entry. Select materials only when appropriate. `scene.materials(['walnut'])` returns data URLs keyed by file name and source credits. Pass a second argument for an editable staging directory. It refuses conflicting local edits. Available sets are `walnut` and `floor` (base color, OpenGL normal and roughness) and `meadow` (distant background). Apply sRGB to color maps and keep normal and roughness maps linear.
@@ -71,6 +116,8 @@ Pass a complete HTML template with one `<!-- science:reader -->` slot just befor
 
 ```js
 const plan = {
+  labId: 'ring-study',
+  sources: [{ id: 'drawing', versionId: 'example-1', locator: 'Ring dimensions' }],
   subject: 'ring',
   entrance: 'overview',
   objects: [{ id: 'ring' }],
@@ -79,6 +126,7 @@ const plan = {
   evidence: [
     {
       id: 'bore',
+      sourceId: 'drawing',
       section: 'figure',
       title: 'Ring dimensions',
       source: 'Illustrative model, mm',
@@ -89,15 +137,16 @@ const plan = {
     }
   ]
 }
-const html = '<!doctype html><html><body>' + scripts + '<!-- science:reader --></body></html>'
+const html =
+  '<!doctype html><html><body><canvas></canvas>' + scripts + '<!-- science:reader --></body></html>'
 const output = scene.assemble({ html, plan, credits: kit.credits })
 ```
 
-Replace example values with reviewed data. Each view targets known objects and the opening frames the subject. Each station must resolve to an object visible in its view and a published evidence item. Use empty arrays for stations and evidence on standalone models. Pass `previous` to `assemble` on revisions. Explain requested removals in the editable plan, for example `retired: { stations: { measure: 'Replaced by the two-probe comparison' } }`. Never pass private values in display fields, resources or credits.
+Replace example values with reviewed data. Each view targets known objects and the opening frames the subject. Each station must resolve to an object visible in its view and a published evidence item. Use empty arrays for stations and evidence on standalone models. Keep the same `labId` and pass the selected base plan as `previous` on revisions. Resolve every `sourceId` to a source with its exact Version and row, cell or section locator. Validate that locator against the actual bytes. A matching identifier alone cannot validate a scientific claim. Document intentional changes in `corrections.evidence[id]` or `corrections.stations[id]` for this revision only. Explain requested removals in the editable plan, for example `retired: { stations: { measure: 'Replaced by the two-probe comparison' } }`. Never pass private values in display fields, resources or credits.
 
 ## Link exhibits and verify the entry
 
-The embedded reader accepts `paper`, `courses`, `figure`, `reference` and `notebook` sections. Give each item a display-safe source locator and plain `text`, a rectangular `table` with a header row, or `media` as a base64 data URL for PNG, JPEG, WebP, MP4 or WebM. Render selected PDF pages to images and supply cited text or saved Notebook output. Pass translated `labels` to `assemble` for the five sections plus `open`, `close` and `empty`. Reserve space for the bottom-center launcher.
+The embedded reader accepts `paper`, `courses`, `figure`, `reference` and `notebook` sections. Give each item a display-safe source locator and plain `text`, a rectangular `table` with a header row, or `media` as a base64 data URL for PNG, JPEG, WebP, MP4 or WebM. Render selected PDF pages to images and supply cited text or saved Notebook output. Pass translated `labels` to `assemble` for the five sections plus `open`, `close`, `empty`, `search`, `filter`, `previous`, `next`, `back` and `unresolved`. Reserve space for the bottom-center launcher.
 
 ```js
 window.dispatchEvent(new CustomEvent('science-inspect', { detail: 'bore' }))
@@ -105,4 +154,6 @@ window.dispatchEvent(new CustomEvent('science-inspect', { detail: 'bore' }))
 
 Listen for `science-reader-change` in the scene. On `event.detail.open`, capture the camera, selected sample and playback state and suspend navigation and playback. Restore them on close. Confirm that each exhibit opens the intended item.
 
-Publish `output.entry` as the HTML Artifact. Compare its byte count and SHA-256 with `output.bytes` and `output.sha256` after copying. For a local check, save `scene.previewFrame(output.entry)` separately and open it with networking disabled. This wrapper tests a sandboxed iframe under a restrictive content policy. Apply the [acceptance checks](acceptance.md) to the actual entry too.
+[stageDelivery](../scripts/delivery.mjs) takes a destination directory, the output and the same plan. It verifies the entry and writes `scene.html` and an editable-source receipt `delivery.json` with byte count, entry and plan digests and lab identity. Keep that receipt with the editable project. Repeating a build with identical inputs is safe. Changed files require a fresh destination. Reassembly checks the generated reader block for manual changes.
+
+Publish `output.entry` as the HTML Artifact. Compare its byte count and SHA-256 with `output.bytes` and `output.sha256` after copying. For a local check, save `scene.previewFrame(output.entry)` separately and open it with networking disabled. This wrapper tests a sandboxed iframe under a restrictive content policy. Inspect the parent document for `data-preview="failed"` after loading and interacting. Script errors, rejected promises or policy violations trigger this flag. Verify the rendered scene separately. A static check for an inline script, canvas or SVG and embedded resource attributes cannot prove successful rendering. Apply the [acceptance checks](acceptance.md) to the actual entry too.

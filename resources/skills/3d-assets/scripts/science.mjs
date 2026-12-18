@@ -149,3 +149,14 @@ export async function inspectScience(bytes, tar, member) {
     read: (path) => files.get(path)
   }
 }
+
+// A filename can identify several revisions. Resolve the selected Version against verified bytes.
+export function readVersion(result, versionId) {
+  const matches = result.inventory.filter((row) =>
+    row.versions.some((version) => version.id === versionId)
+  )
+  if (!versionId || matches.length !== 1)
+    throw new Error('Missing or ambiguous Version: ' + versionId)
+  const row = matches[0]
+  return result.read(row.path)
+}

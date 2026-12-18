@@ -11,6 +11,12 @@
     reference: 'References',
     notebook: 'Notebook',
     empty: 'No material in this section.',
+    search: 'Search',
+    filter: 'Filter rows',
+    previous: 'Previous',
+    next: 'Next',
+    back: 'Back',
+    unresolved: 'Sample missing or ambiguous.',
     ...labels
   }
   const host = document.createElement('div')
@@ -45,57 +51,217 @@
   article.tabIndex = 0
   const selected = (node, active) => node.setAttribute('aria-pressed', String(active))
 
-  function render(section, row) {
+  const pages = new Map()
+  const sections = new Map()
+  const positions = new Map()
+  const search = add(list, 'input')
+  search.type = 'search'
+  search.placeholder = copy.search
+  search.setAttribute('aria-label', copy.search)
+  const matches = add(list, 'div')
+  const history = []
+  let video
+  function remember() {
+    if (video) {
+      positions.set(video.dataset.key, video.currentTime)
+      video.pause()
+      video = undefined
+    }
+  }
+
+  function grid([headers, ...rows], sample) {
+    const bar = add(article, 'div')
+    bar.className = 'tools'
+    const filter = add(bar, 'input')
+    filter.type = 'search'
+    filter.placeholder = copy.filter
+    filter.setAttribute('aria-label', copy.filter)
+    let offset = 0
+    let column = -1
+    let sign = 1
+    const limit = 50
+    const prev = button(bar, '‹', () => {
+      offset -= limit
+      draw()
+    })
+    prev.setAttribute('aria-label', copy.previous)
+    const range = add(bar, 'span')
+    const next = button(bar, '›', () => {
+      offset += limit
+      draw()
+    })
+    next.setAttribute('aria-label', copy.next)
+    const scroller = add(article, 'div')
+    scroller.className = 'grid'
+    const table = add(scroller, 'table')
+    const head = add(add(table, 'thead'), 'tr')
+    const body = add(table, 'tbody')
+    const columns = headers.map((name, i) => {
+      const th = add(head, 'th')
+      button(th, name, () => {
+        sign = column === i ? -sign : 1
+        column = i
+        offset = 0
+        draw()
+      })
+      return th
+    })
+    function draw() {
+      const term = filter.value.toLowerCase()
+      const filtered = rows.filter((row) =>
+        row.some((cell) =>
+          String(cell ?? '')
+            .toLowerCase()
+            .includes(term)
+        )
+      )
+      columns.forEach((th, i) =>
+        th.setAttribute(
+          'aria-sort',
+          column === i ? (sign === 1 ? 'ascending' : 'descending') : 'none'
+        )
+      )
+      if (column >= 0)
+        filtered.sort((a, b) => {
+          const x = a[column],
+            y = b[column]
+          if (x == null || y == null) return Number(x == null) - Number(y == null)
+          return (
+            sign *
+            (String(x).trim() && String(y).trim() && Number.isFinite(+x) && Number.isFinite(+y)
+              ? x - y
+              : String(x).localeCompare(String(y)))
+          )
+        })
+      if (sample !== undefined) {
+        const index = filtered.findIndex((row) => row[0] === sample)
+        if (index >= 0) offset = Math.floor(index / limit) * limit
+        sample = undefined
+      }
+      body.replaceChildren()
+      for (const row of filtered.slice(offset, offset + limit)) {
+        const tr = add(body, 'tr')
+        if (row === selection) tr.className = 'selected'
+        for (const cell of row) add(tr, 'td', cell ?? '—')
+      }
+      prev.disabled = offset === 0
+      next.disabled = offset + limit >= filtered.length
+      range.textContent = filtered.length
+        ? offset + 1 + '–' + Math.min(offset + limit, filtered.length) + ' / ' + filtered.length
+        : '0'
+    }
+    const found = sample === undefined ? [] : rows.filter((row) => row[0] === sample)
+    const selection = found.length === 1 ? found[0] : undefined
+    if (sample !== undefined && !selection) {
+      add(article, 'p', copy.unresolved)
+      sample = undefined
+    }
+    filter.oninput = () => {
+      offset = 0
+      draw()
+    }
+    draw()
+    body.querySelector('.selected')?.scrollIntoView({ block: 'nearest' })
+  }
+
+  function render(section, row, pageIndex, sample) {
+    remember()
     article.replaceChildren()
-    list.replaceChildren()
+    article.scrollTo(0, 0)
+    matches.replaceChildren()
     for (const [name, node] of tabs) selected(node, name === section)
+    tabs.get(section).scrollIntoView({ block: 'nearest', inline: 'nearest' })
     const items = evidence.filter((item) => item.section === section)
-    list.hidden = items.length < 2
+    list.hidden = items.length < 2 && section !== 'reference'
     if (!items.length) {
+      list.hidden = true
       add(article, 'p', copy.empty)
       return
     }
-    current = row ?? items[0]
-    for (const item of items)
-      selected(
-        button(list, item.title, () => render(section, item)),
-        item === current
-      )
+    if (current.section !== section) search.value = ''
+    current = row ?? sections.get(section) ?? items[0]
+    sections.set(section, current)
+    function find() {
+      matches.replaceChildren()
+      const term = search.value.toLowerCase()
+      for (const item of items) {
+        if (
+          ![
+            item.title,
+            item.source,
+            item.text,
+            ...(item.pages ?? []).flatMap((p) => [p.title, p.text])
+          ]
+            .join(' ')
+            .toLowerCase()
+            .includes(term)
+        )
+          continue
+        selected(
+          button(matches, item.title, () => render(section, item)),
+          item === current
+        )
+      }
+      if (!matches.childElementCount) add(matches, 'p', copy.empty)
+    }
+    search.oninput = find
+    find()
+    if (history.length)
+      button(article, copy.back, () => {
+        const prior = history.pop()
+        render(prior.section, prior)
+      })
     add(article, 'h2', current.title)
     add(article, 'small', current.source)
-    if (current.media) {
-      if (current.media.startsWith('data:video/')) {
-        const video = add(article, 'video')
-        video.controls = true
-        video.src = current.media
-      } else {
-        const image = add(article, 'img')
-        image.alt = current.title
-        image.src = current.media
-        const zoom = button(article, '', () => image.classList.toggle('zoom'))
-        zoom.setAttribute('aria-label', current.title)
-        zoom.append(image)
-      }
+    const index = pageIndex ?? pages.get(current.id) ?? 0
+    const page = current.pages?.[index] ?? current
+    if (current.pages) {
+      pages.set(current.id, index)
+      const select = add(article, 'select')
+      select.setAttribute('aria-label', current.title)
+      current.pages.forEach((p) => add(select, 'option', p.title))
+      select.selectedIndex = index
+      select.onchange = () => render(section, current, select.selectedIndex)
     }
-    if (current.text) add(article, section === 'notebook' ? 'pre' : 'p', current.text)
-    if (current.table) {
-      const table = add(article, 'table')
-      for (const [i, cells] of current.table.entries()) {
-        const tr = add(table, 'tr')
-        for (const cell of cells) add(tr, i === 0 ? 'th' : 'td', cell ?? '—')
-      }
+    if (page.media?.startsWith('data:video/')) {
+      video = add(article, 'video')
+      video.controls = true
+      video.src = page.media
+      video.dataset.key = JSON.stringify([current.id, index])
+      video.currentTime = positions.get(video.dataset.key) ?? 0
+      for (const cue of page.cues ?? [])
+        button(article, cue.title, () => {
+          video.currentTime = cue.seconds
+        })
+    } else if (page.media) {
+      const zoom = button(article, '')
+      zoom.className = 'picture'
+      const image = add(zoom, 'img')
+      image.alt = page.title
+      image.src = page.media
+      zoom.onclick = () => image.classList.toggle('zoom')
     }
-    article.scrollTo(0, 0)
+    if (page.text) add(article, 'p', page.text)
+    if (page.code) add(article, 'pre', page.code)
+    if (page.table) grid(page.table, sample)
+    for (const id of current.links ?? []) {
+      const target = evidence.find((item) => item.id === id)
+      button(article, target.title, () => {
+        history.push(current)
+        render(target.section, target)
+      })
+    }
   }
-
   for (const section of ['paper', 'courses', 'figure', 'reference', 'notebook']) {
     tabs.set(
       section,
       button(nav, copy[section], () => render(section))
     )
   }
-  function show(row) {
-    render(row.section, row)
+  function show(row, page, sample) {
+    history.length = 0
+    search.value = ''
+    render(row.section, row, page, sample)
     if (!dialog.open) {
       dialog.showModal()
       window.dispatchEvent(
@@ -105,10 +271,14 @@
     tabs.get(row.section).scrollIntoView({ block: 'nearest', inline: 'nearest' })
   }
   window.addEventListener('science-inspect', (event) => {
-    const row = evidence.find((item) => item.id === event.detail)
-    if (row) show(row)
+    const { id, page, sample } =
+      typeof event.detail === 'string' ? { id: event.detail } : (event.detail ?? {})
+    const row = evidence.find((item) => item.id === id)
+    if (row && (page === undefined || (Number.isInteger(page) && row.pages?.[page])))
+      show(row, page, sample)
   })
   dialog.addEventListener('close', () => {
+    remember()
     article.replaceChildren()
     window.dispatchEvent(
       new CustomEvent('science-reader-change', { detail: { open: false, id: current.id } })

@@ -10,6 +10,8 @@ const scripts = join(process.cwd(), 'resources', 'skills', '3d-assets', 'scripts
 it('builds an offline reader with scoped content and rejects stale station links', () => {
   const { assemble } = load(join(scripts, 'scene.mjs'))
   const plan = {
+    labId: 'lab',
+    sources: [{ id: 'mesh', versionId: 'v6', locator: 'Table 1' }],
     subject: 'beam',
     entrance: 'side',
     objects: [{ id: 'beam' }],
@@ -20,19 +22,57 @@ it('builds an offline reader with scoped content and rejects stale station links
         id: 'sample',
         section: 'figure',
         source: 'v6',
+        sourceId: 'mesh',
         title: 'Deflection',
         text: '</script><script>bad()</script>',
         privatePath: '/private/input'
       }
     ]
   }
-  const html = '<body><!-- science:reader --></body>'
+  const html = '<body><canvas></canvas><script>draw()</script><!-- science:reader --></body>'
   const { entry } = assemble({ html, plan })
+  expect(assemble({ html: entry, plan }).entry).toBe(entry)
+  expect(() => assemble({ html: entry.replace('Deflection', 'Manual change'), plan })).toThrow(
+    'Preserve local reader edits'
+  )
+  expect(() => assemble({ html: html.replace('<canvas></canvas>', ''), plan })).toThrow('canvas')
+  expect(() => assemble({ html: '<img src="https://example.org/image">' + html, plan })).toThrow(
+    'External resource'
+  )
+  expect(() => assemble({ html, plan, previous: { ...plan, labId: 'other' } })).toThrow(
+    'Different lab identity'
+  )
+  const previous = { ...plan, sources: [{ ...plan.sources[0], versionId: 'v5' }] }
+  expect(() => assemble({ html, plan, previous })).toThrow('Unexplained evidence')
+  expect(
+    assemble({
+      html,
+      plan: { ...plan, corrections: { evidence: { sample: 'Use corrected table' } } },
+      previous
+    }).entry
+  ).toBe(entry)
   expect(entry).not.toContain('/private/input')
   expect(entry).not.toContain('<script>bad()')
   const data = entry.match(/id="science-evidence" type="application\/json">([^<]+)</)?.[1]
   expect(JSON.parse(data!).evidence[0].text).toBe(plan.evidence[0].text)
   expect(() => assemble({ html, plan: { ...plan, evidence: [] } })).toThrow('Unresolved station')
+})
+
+it('keeps display precision and multiline fields without importing active notebook output', () => {
+  const { delimited, notebookPages } = load(join(scripts, 'evidence.mjs'))
+  expect(delimited('\uFEFFid,note,value\r\n0012,"a,\r\nb",1.00\r\n')[1]).toEqual([
+    '0012',
+    'a,\r\nb',
+    '1.00'
+  ])
+  const cells = [
+    {
+      cell_type: 'code',
+      source: ['x'],
+      outputs: [{ data: { 'text/html': '<script>run()</script>', 'text/plain': '42' } }]
+    }
+  ]
+  expect(notebookPages({ cells }, [0]).map((p: { code: string }) => p.code)).toEqual(['x', '42'])
 })
 
 it('checks native session content before exposing evidence', async () => {

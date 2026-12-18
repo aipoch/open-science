@@ -60,7 +60,7 @@ For a revision, open the editable Version referenced on this Branch, including a
 
 Use [Scene production](references/scene-production.md) to choose a representation, build the visible details and check the closest reachable view. For each data-driven feature, keep the source Version and row, cell or figure locator beside its binding in the editable source. Mark inferred dimensions and illustrative motion. Ask for missing evidence only when it blocks the requested result.
 
-Use the [JavaScript authoring tools](references/tools.md) for checked solids, reversible assemblies, materials, evidence bindings and single-file assembly. Use the research reader for a lab with linked material. A standalone part can omit it. Keep an existing viewer when revising a working asset.
+Use the [JavaScript authoring tools and working example](references/tools.md) for checked solids, spatial construction, reversible assemblies, evidence bindings and single-file assembly. Consult the [worked cases and visual references](references/cases.md) for a comparable operation and failure check. Use the research reader for a lab with linked material. A standalone part can omit it. Keep an existing viewer when revising a working asset.
 
 For exhibits that let the viewer inspect figures, tables, papers or Notebook results, use [Research readers](references/readers.md) to connect each exhibit to its source.
 

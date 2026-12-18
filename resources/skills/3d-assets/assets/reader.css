@@ -120,7 +120,7 @@ small {
   display: block;
   margin-bottom: 16px;
 }
-article button {
+article .picture {
   padding: 0;
   display: block;
   max-width: 100%;
@@ -177,6 +177,84 @@ th {
     padding: 12px;
   }
   nav {
-    padding-top: 0;
+    padding: 0 8px 10px;
+    flex-wrap: wrap;
+    gap: 2px;
+    max-height: 30%;
+  }
+  nav button {
+    padding: 8px 5px;
+    font-size: 13px;
+    white-space: normal;
+    overflow-wrap: anywhere;
+  }
+}
+input,
+select {
+  font: inherit;
+  color: inherit;
+  border: 1px solid #c7d6d1;
+  border-radius: 8px;
+  padding: 7px;
+  min-width: 0;
+  width: 100%;
+  background: white;
+}
+select,
+aside input {
+  margin-bottom: 10px;
+}
+.tools {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  white-space: nowrap;
+  margin: 12px 0;
+}
+.tools input {
+  flex: 1;
+}
+.tools span {
+  font-variant-numeric: tabular-nums;
+}
+article button {
+  color: #116554;
+  font-weight: 600;
+}
+button:disabled {
+  opacity: 0.4;
+  cursor: default;
+}
+th button {
+  padding: 0;
+}
+th[aria-sort='ascending']::after {
+  content: ' ↑';
+}
+th[aria-sort='descending']::after {
+  content: ' ↓';
+}
+.selected {
+  background: #ffedbe;
+}
+.grid {
+  overflow-x: auto;
+}
+@media (max-width: 620px) {
+  th,
+  td {
+    padding: 8px 4px;
+  }
+  th button {
+    font-size: 13px;
+    white-space: normal;
+    text-align: left;
+  }
+  th {
+    vertical-align: bottom;
+  }
+  article button {
+    white-space: normal;
+    overflow-wrap: anywhere;
   }
 }

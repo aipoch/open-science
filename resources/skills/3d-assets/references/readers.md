@@ -14,3 +14,24 @@ Bind each selectable object to a stable source identifier and locator. For examp
 Use a parser that handles quoted fields, embedded newlines and a leading byte order mark for CSV or TSV data. Keep the original text for display and use typed values for numerical sorting. If only an image is available, show it and identify the missing underlying measurements.
 
 Render imported text as text and sanitize rich markup before display. Keep reader scrolling, typing and selection independent of camera movement. Pause any playback that would change the sample under inspection. When the reader closes, restore the camera, selected record and prior play or pause state.
+
+## Prepare the selected material
+
+Use [evidence.mjs](../scripts/evidence.mjs) in the separate authoring directory. These functions prepare display values. Review every returned page before adding it to a published record.
+
+- Give records their own stable IDs. Add `links: ['figure-2', 'measurements']` to connect a passage or citation to related records. Provide a source locator for each. Search uses the published title, source and text.
+- Use `pages: [{ title, text }]` for a paper's sections. Each page can also contain an image, table or code. Use one record per course item. Add `cues: [{title: 'Calibration', seconds: 42}]` alongside its embedded video.
+- For tables use `table: delimited(csvText)` or `pages: worksheets(bytes, [{name: 'Data', range: 'A1:E48'}])`. Select a header and the minimum required rows. Review formatted values, hidden rows and cached formula results. CSV values remain strings. A workbook without cached results needs a reviewed static export.
+- Give each Notebook or associated source file a record. Use `pages: notebookPages(notebook, [2, 5])` to extract two zero-based cells with plain source, saved text, errors and PNG outputs. Remove credentials and private paths. Review unsupported rich output separately. Never rerun imported code for display.
+
+For a station that targets one sample, supply the exact first-column key and optional zero-based page in the existing event.
+
+```js
+window.dispatchEvent(
+  new CustomEvent('science-inspect', {
+    detail: { id: 'measurements', page: 0, sample: '0012' }
+  })
+)
+```
+
+Check that the record remains highlighted after sorting and filtering. A missing or duplicate key must stay unresolved. Follow related material and return to the exhibit. Confirm video playback stops on close.
