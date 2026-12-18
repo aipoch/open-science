@@ -5,12 +5,12 @@ import { ExecutionDeadline } from './execution-deadline'
 import { spawn, type ChildProcess, type ChildProcessWithoutNullStreams } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
 import { dirname } from 'node:path'
-import type { NotebookExecutionRecovery } from '../../shared/execution-recovery'
 import { nodeRuntimeEnvironment } from '../node-process-host'
 import { augmentedPathEnv } from '../settings/shell-path'
 import {
   ShellCellSession,
   ShellCellTimeout,
+  ShellCellTransportError,
   type WindowsShellProcessControl
 } from './shell-cell-session'
 import { createWslExecutionMemoryPolicy } from './memory-policy-wsl'
@@ -78,7 +78,7 @@ import {
 
 const SHELL_TIMEOUT_MESSAGE_RESERVE_BYTES = 256
 const SHELL_CLEANUP_INCOMPLETE_MESSAGE =
-  'SHELL_CLEANUP_INCOMPLETE: Shell execution cleanup did not complete; the result is not trusted.'
+  'SHELL_CLEANUP_INCOMPLETE: Shell resource cleanup did not complete.'
 const SHELL_NETWORK_TRANSPORT_UNSUPPORTED_PREFIX = 'WSL2_NETWORK_TRANSPORT_UNSUPPORTED:'
 
 const shellStopFailureFor = (
@@ -575,9 +575,12 @@ const prepareShellLaunchOptions = async (
           stdout: '',
           stderr: message,
           exitCode: null,
+          shellCommandState: 'not-submitted',
+          executionStarted: false,
+          ...(options.signal?.aborted ? { cancelled: true } : {}),
           errorCode: 'shell-cleanup-incomplete',
           ownedTreeReaped: false,
-          recovery: { execution: 'not-started', retryAfter: 'cleanup-verified' }
+          stopFailure: { stage: 'unknown' }
         },
         retryCleanup
       )
@@ -716,27 +719,13 @@ const runShellCommand = (
       if (runtimeBinding.kind !== 'wsl2-bash' || cleanupCompleted(firstResult)) return firstResult
       return cleanupSandbox(reason, processOutcome)
     }
-    const withIncompleteCleanup = (
-      result: NotebookShellResult,
-      execution: NotebookExecutionRecovery['execution']
-    ): NotebookShellResult => ({
+    const withIncompleteCleanup = (result: NotebookShellResult): NotebookShellResult => ({
       ...result,
-      stderr:
-        result.stderr +
-        `${result.stderr && !result.stderr.endsWith('\n') ? '\n' : ''}${SHELL_CLEANUP_INCOMPLETE_MESSAGE}` +
-        (execution === 'may-have-run' &&
-        cleanupEvidence?.processesTerminated &&
-        cleanupEvidence.networkClosed &&
-        !cleanupEvidence.temporaryResourcesRemoved
-          ? ' Managed processes stopped and the network closed. Temporary resources could not be removed.'
-          : ''),
-      exitCode: null,
-      errorCode: 'shell-cleanup-incomplete',
-      ...(cleanupEvidence ? { stopFailure: shellStopFailureFor(cleanupEvidence) } : {}),
+      ownedTreeReaped: false,
+      stopFailure: cleanupEvidence ? shellStopFailureFor(cleanupEvidence) : { stage: 'unknown' },
       ...(cleanupEvidence?.temporaryCleanupId
         ? { temporaryCleanupId: cleanupEvidence.temporaryCleanupId }
-        : {}),
-      recovery: { execution, retryAfter: 'cleanup-verified' }
+        : {})
     })
 
     if (options.signal?.aborted) {
@@ -761,7 +750,7 @@ const runShellCommand = (
       }
       return cleanupResult && cleanupCompleted(cleanupResult)
         ? cancelled
-        : withIncompleteCleanup(cancelled, 'not-started')
+        : withIncompleteCleanup(cancelled)
     }
 
     let spawnAdmission:
@@ -875,7 +864,7 @@ const runShellCommand = (
           ? { kernelDispatched: false, executionStarted: false, recovery: error.recovery }
           : {})
       }
-      return complete ? result : withIncompleteCleanup(result, 'not-started')
+      return complete ? result : withIncompleteCleanup(result)
     }
     spawnAdmission?.started()
     if (platform !== 'win32' && process.platform !== 'win32')
@@ -946,9 +935,7 @@ const runShellCommand = (
                 stderr: error instanceof Error ? error.message : String(error),
                 exitCode: null
               }
-              const completed = reaped ? result : withIncompleteCleanup(result, 'may-have-run')
-              if (!reaped) Object.defineProperty(completed, 'ownedTreeReaped', { value: false })
-              resolve(completed)
+              resolve(reaped ? result : withIncompleteCleanup(result))
             })
           return
         }
@@ -1107,11 +1094,7 @@ const runShellCommand = (
             ? `${stderr}\n${NOTEBOOK_NETWORK_APPROVAL_RETRY_MESSAGE}`
             : stderr
         }
-        const completed = complete
-          ? normalizedResult
-          : withIncompleteCleanup(normalizedResult, 'may-have-run')
-        if (!complete) Object.defineProperty(completed, 'ownedTreeReaped', { value: false })
-        resolve(completed)
+        resolve(complete ? normalizedResult : withIncompleteCleanup(normalizedResult))
       }
 
       const terminateAndFinish = (
@@ -1154,15 +1137,16 @@ const runShellCommand = (
         const reason = options.signal?.reason
         timedOut = reason instanceof ShellCellTimeout
         cancelled = !timedOut
+        const transportFailed = reason instanceof ShellCellTransportError
+        const diagnostic =
+          timedOut || transportFailed ? reason.message : 'Shell command was cancelled.'
         timeoutTimer.cancel()
         terminateAndFinish(
           {
             stdout,
-            stderr:
-              stderr +
-              `${stderr && !stderr.endsWith('\n') ? '\n' : ''}${timedOut ? reason.message : 'Shell command was cancelled.'}`,
+            stderr: stderr + `${stderr && !stderr.endsWith('\n') ? '\n' : ''}${diagnostic}`,
             exitCode: null,
-            ...(cancelled ? { cancelled: true } : {})
+            ...(cancelled && !transportFailed ? { cancelled: true } : {})
           },
           timedOut ? 'timeout' : 'cancel'
         )
@@ -1177,7 +1161,7 @@ const runShellCommand = (
             stdout,
             stderr:
               stderr +
-              `${stderr && !stderr.endsWith('\n') ? '\n' : ''}Shell command timed out after ${timeoutMs}ms and was killed.`,
+              `${stderr && !stderr.endsWith('\n') ? '\n' : ''}Shell command timed out after ${timeoutMs}ms.`,
             exitCode: null,
             ...(truncated ? { truncated: true } : {})
           }

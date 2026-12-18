@@ -276,7 +276,7 @@ describe('notebook shell process behavior', () => {
       stdout: '',
       exitCode: null,
       errorCode: 'shell-cleanup-incomplete',
-      recovery: { execution: 'not-started', retryAfter: 'cleanup-verified' }
+      ownedTreeReaped: false
     })
   })
   it('keeps a persistent lane blocked until incomplete cleanup is verified', async () => {
@@ -298,13 +298,15 @@ describe('notebook shell process behavior', () => {
     expect(first).toMatchObject({
       exitCode: null,
       errorCode: 'shell-cleanup-incomplete',
-      recovery: { execution: 'not-started', retryAfter: 'cleanup-verified' }
+      shellCommandState: 'not-submitted',
+      stopFailure: { stage: 'unknown' }
     })
     expect(await adapter.execute(request)).toMatchObject({
       errorCode: 'shell-cleanup-incomplete',
       stderr: expect.stringContaining('did not start'),
       executionStarted: false,
-      recovery: { execution: 'not-started', retryAfter: 'cleanup-verified' }
+      shellCommandState: 'not-submitted',
+      stopFailure: { stage: 'unknown' }
     })
     expect(wrap).toHaveBeenCalledTimes(1)
     expect(await adapter.shutdown()).toEqual({ reaped: false })
@@ -670,7 +672,8 @@ describe('notebook shell process behavior', () => {
       ).resolves.toMatchObject({
         exitCode: null,
         errorCode: 'shell-cleanup-incomplete',
-        recovery: { execution: 'not-started', retryAfter: 'cleanup-verified' }
+        ownedTreeReaped: false,
+        stopFailure: { stage: 'unknown' }
       })
     })
 
@@ -1152,15 +1155,10 @@ describe('notebook shell process behavior', () => {
           })
         ).resolves.toEqual({
           stdout: 'finished',
-          stderr:
-            'SHELL_CLEANUP_INCOMPLETE: Shell execution cleanup did not complete; the result is not trusted.' +
-            (processesTerminated && networkClosed
-              ? ' Managed processes stopped and the network closed. Temporary resources could not be removed.'
-              : ''),
-          exitCode: null,
-          errorCode: 'shell-cleanup-incomplete',
-          stopFailure: { stage },
-          recovery: { execution: 'may-have-run', retryAfter: 'cleanup-verified' }
+          stderr: '',
+          exitCode: 0,
+          ownedTreeReaped: false,
+          stopFailure: { stage }
         })
         expect(cleanup).toHaveBeenCalledOnce()
         expect(cleanup).toHaveBeenCalledWith('exit', {
@@ -1491,8 +1489,8 @@ describe('notebook shell process behavior', () => {
           }
         })
         expect(result.stdout).toBe('finished')
-        expect(result.exitCode).toBe(reaped ? 0 : null)
-        expect(result.errorCode).toBe(reaped ? undefined : 'shell-cleanup-incomplete')
+        expect(result.exitCode).toBe(0)
+        expect(result.stopFailure).toEqual(reaped ? undefined : { stage: 'process' })
         expect(registry.hasReceipts()).toBe(!reaped)
         expect(cleanup).toHaveBeenCalled()
       } finally {
@@ -1876,8 +1874,9 @@ describe('notebook shell process behavior', () => {
       expect(cleanup).not.toHaveBeenCalled()
       releaseInspection?.()
       await expect(completion).resolves.toMatchObject({
-        exitCode: null,
-        errorCode: 'shell-cleanup-incomplete'
+        exitCode: 0,
+        ownedTreeReaped: false,
+        stopFailure: { stage: 'process' }
       })
       expect(cleanup).toHaveBeenCalledWith('exit', {
         processesTerminated: false,
@@ -2089,7 +2088,7 @@ describe('notebook shell process behavior', () => {
     it('classifies a timeout with a null exit code and appends its diagnostic after stderr', async () => {
       await expect(execute("printf 'before timeout' >&2; sleep 5", 50)).resolves.toEqual({
         stdout: '',
-        stderr: 'before timeout\nShell command timed out after 50ms and was killed.',
+        stderr: 'before timeout\nShell command timed out after 50ms.',
         timedOut: true,
         exitCode: null
       })
@@ -2148,7 +2147,7 @@ describe('notebook shell process behavior', () => {
 
 ;(await import('../../../test/runtime-metadata')).configureTestRuntimeMetadata()
 
-describe('Shell lifecycle batch 0 protocol', () => {
+describe('Shell command receipt protocol', () => {
   type ProcessExit = Pick<NotebookShellResult, 'stderr' | 'exitCode' | 'cancelled' | 'timedOut'>
   type ProtocolFixture = {
     cwd: string
@@ -2181,7 +2180,7 @@ describe('Shell lifecycle batch 0 protocol', () => {
     const stdout = new EventEmitter()
     const stderr = new EventEmitter()
     const child = {
-      stdin: Object.assign(new EventEmitter(), { write: frame.resolve }),
+      stdin: Object.assign(new EventEmitter(), { write: frame.resolve, writable: true }),
       stdout,
       stderr
     } as unknown as ChildProcessWithoutNullStreams
@@ -2250,9 +2249,7 @@ describe('Shell lifecycle batch 0 protocol', () => {
         ...(cleanupFailed
           ? {
               ownedTreeReaped: false,
-              errorCode: 'shell-cleanup-incomplete' as const,
-              stopFailure: failure,
-              recovery: { execution: 'may-have-run', retryAfter: 'cleanup-verified' } as const
+              stopFailure: failure
             }
           : {})
       })
@@ -2340,8 +2337,7 @@ describe('Shell lifecycle batch 0 protocol', () => {
           expect(result.stopIdentity).toBe(cell.child)
           expect(result.stopFailure).toEqual({ stage: 'process' })
         }
-        // Batch 1: an interpreter exit code cannot fill the missing command receipt.
-        expect(result.exitCode).toBeNull()
+        expect(result).toMatchObject({ exitCode: null, shellCommandState: 'receipt-missing' })
       } finally {
         await cell.dispose()
       }
@@ -2376,8 +2372,7 @@ describe('Shell lifecycle batch 0 protocol', () => {
         expect(cell.settlement).toHaveBeenCalledOnce()
         if (cleanupFailed) {
           expect(result).toMatchObject({
-            stopFailure: { stage: 'process' },
-            recovery: { execution: 'may-have-run', retryAfter: 'cleanup-verified' }
+            stopFailure: { stage: 'process' }
           })
           expect(result.stopIdentity).toBe(cell.child)
           expect(cell.session.monitoredProcess).toMatchObject({ status: 'cleanup-failed' })
@@ -2399,13 +2394,18 @@ describe('Shell lifecycle batch 0 protocol', () => {
     }
   )
 
-  it.each([false, true])(
-    'keeps the complete receipt when cancellation arrives during approval settlement (cleanup failed: %s)',
-    async (cleanupFailed) => {
+  it.each([
+    { exitCode: 0, cleanupFailed: false },
+    { exitCode: 0, cleanupFailed: true },
+    { exitCode: 7, cleanupFailed: false },
+    { exitCode: 7, cleanupFailed: true }
+  ])(
+    'keeps receipt $exitCode when cancellation arrives during approval settlement (cleanup failed: $cleanupFailed)',
+    async ({ exitCode, cleanupFailed }) => {
       const cell = fixture()
       try {
         await cell.writeOutput()
-        await cell.send('stdout')
+        await cell.send('stdout', exitCode)
         await cell.send('stderr')
         await cell.ending.promise
         expect(cell.settlement).not.toHaveBeenCalled()
@@ -2425,9 +2425,13 @@ describe('Shell lifecycle batch 0 protocol', () => {
           expect(result.stopFailure).toEqual({ stage: 'process' })
           expect(result.stopIdentity).toBe(cell.child)
         }
-        // Batch 1: the receipt was complete while awaiting approval settlement.
-        expect.soft(result).toMatchObject({ exitCode: 7, cwd: cell.cwd })
+        expect(result).toMatchObject({
+          exitCode,
+          cwd: cell.cwd,
+          shellCommandState: 'receipt-complete'
+        })
         expect(result.cancelled).not.toBe(true)
+        expect(result.stderr).not.toContain('cancelled')
       } finally {
         await cell.dispose()
       }

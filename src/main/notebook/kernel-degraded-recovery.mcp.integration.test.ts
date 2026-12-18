@@ -314,7 +314,10 @@ it
       const content = reply.content as Array<{ type: string; text?: string }>
       const raw = content.find((item) => item.type === 'text')?.text ?? ''
       const result = JSON.parse(raw)
-      expect(Boolean(reply.isError), raw).toBe(result.status === 'failed')
+      const isExecution = ['bash_execute', 'notebook_execute', 'repl_execute'].includes(name)
+      expect(Boolean(reply.isError), raw).toBe(
+        isExecution && ['failed', 'timeout', 'interrupted'].includes(result.status)
+      )
       return result
     }
     const runPython = (client: Client, code: string): Promise<Record<string, unknown>> =>
@@ -339,7 +342,8 @@ it
         status: 'completed',
         stdout: '42\n'
       })
-      expect(await runRepl(a, 'globalThis.retained = 73; console.log(retained)')).toMatchObject({
+      const originalRepl = await runRepl(a, 'globalThis.retained = 73; console.log(retained)')
+      expect(originalRepl, JSON.stringify(originalRepl)).toMatchObject({
         status: 'completed',
         stdout: '73\n'
       })
@@ -367,8 +371,24 @@ for ($i = 0; $i -lt 900; $i++) {
 Start-Sleep -Seconds 25`,
         timeoutMs: 5_000
       })
-      expect(stalled).toMatchObject({ errorCode: 'shell-cleanup-incomplete' })
+      expect(stalled).toMatchObject({
+        status: 'timeout',
+        exitCode: null,
+        shellCommandState: 'receipt-missing',
+        shellCleanupFailure: 'process'
+      })
       expect(stalled.stdout).toContain('shell-started')
+      const saved = await call(a, 'notebook_state', {
+        runIds: [stalled.runId],
+        outputStream: 'stdout'
+      })
+      expect(saved).toMatchObject({
+        status: 'timeout',
+        exitCode: null,
+        shellCommandState: 'receipt-missing',
+        shellCleanupFailure: 'process',
+        text: expect.stringContaining('shell-started')
+      })
       expect(launches).toEqual([mode === 'standard' ? 'supervise' : 'launch'])
       const once = await readFile(marker, 'utf8')
       expect(once).toMatch(/^\d+;$/)
@@ -464,7 +484,8 @@ print(fresh)`
       const blocked = await call(b, 'bash_execute', { command: "Write-Output 'new-shell'" })
       expect(blocked).toMatchObject({
         errorCode: 'shell-cleanup-incomplete',
-        recovery: { execution: 'not-started', retryAfter: 'cleanup-verified' }
+        shellCommandState: 'not-submitted',
+        shellCleanupFailure: expect.any(String)
       })
       expect(await readdir(commandRoot)).toEqual(expect.arrayContaining(shellReceipts))
       revealProof = true

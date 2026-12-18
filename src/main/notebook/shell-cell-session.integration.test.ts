@@ -800,7 +800,10 @@ console.log(JSON.stringify(result))
         )
       )
     ).toMatchObject({ exitCode: 0, stdout: 'unset' })
-    expect(await adapter.execute(request('exit 7'))).toMatchObject({ exitCode: 7 })
+    expect(await adapter.execute(request('exit 7'))).toMatchObject({
+      exitCode: null,
+      shellCommandState: 'receipt-missing'
+    })
     expect(
       await adapter.execute(request(command('printf alive', '[Console]::Write("alive")')))
     ).toMatchObject({ exitCode: 0, stdout: 'alive' })
@@ -828,7 +831,7 @@ console.log(JSON.stringify(result))
     const [newProcess] = adapter.monitoredProcesses()
     expect(newProcess.identity).not.toBe(oldProcess.identity)
     await expect(oldProcess.terminate()).rejects.toThrow('changed')
-    expect(result.stderr).toContain('interpreter state was reset')
+    expect(result.stderr).toContain('command ran in a fresh interpreter')
     expect(
       await adapter.execute(request(command('value=other', '$value="other"'), 'two'))
     ).toMatchObject({ exitCode: 0 })
@@ -892,7 +895,12 @@ console.log(JSON.stringify(result))
         const stopError = await stopping
         await childExited.promise
         await expect(readFile(stopMarker(), 'utf8')).rejects.toMatchObject({ code: 'ENOENT' })
-        expect(result).toMatchObject({ cancelled: true, exitCode: null, stdout: '' })
+        expect(result).toMatchObject({
+          cancelled: true,
+          exitCode: null,
+          stdout: '',
+          shellCommandState: 'not-submitted'
+        })
         if (stopError) {
           expect(stopError).toMatchObject({
             message: expect.stringContaining('SHELL_CLEANUP_INCOMPLETE')
@@ -960,12 +968,13 @@ console.log(JSON.stringify(result))
       expect(await stopped).toBeUndefined()
       await expect(readFile(stopMarker(), 'utf8')).rejects.toMatchObject({ code: 'ENOENT' })
       expect(adapter.monitoredProcesses()).toEqual([])
-      // Batch 1: the pending call should report cancellation at the final dispatch gate.
       expect(await running).toMatchObject({
         cancelled: true,
         exitCode: null,
         stdout: '',
-        stderr: expect.stringContaining('cancelled')
+        stderr: expect.stringContaining('cancelled'),
+        shellCommandState: 'not-submitted',
+        executionStarted: false
       })
     } finally {
       release.resolve()
@@ -997,7 +1006,12 @@ console.log(JSON.stringify(result))
     const [owned] = adapter.monitoredProcesses()
     expect(owned).toMatchObject({ status: 'running', lastCell: { code: cell.command } })
     await expect(owned.terminate()).resolves.toBeUndefined()
-    expect(await running).toMatchObject({ cancelled: true, exitCode: null, stdout: '' })
+    expect(await running).toMatchObject({
+      cancelled: true,
+      exitCode: null,
+      stdout: '',
+      shellCommandState: 'receipt-missing'
+    })
     await originalExited.promise
     expect(await readFile(stopMarker(), 'utf8')).toBe('cell executed')
     expect(adapter.monitoredProcesses()).toEqual([])

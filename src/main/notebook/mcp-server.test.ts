@@ -2376,7 +2376,10 @@ describe('bash_execute tool', () => {
   it('describes shell continuity and the boundaries that reset its state', () => {
     expect(tool?.description).toBe(BASH_EXECUTE_DOC)
     expect(tool?.description).toContain('share variables, exports, functions and cwd')
-    expect(tool?.description).toContain('idle reclamation reset state without replay')
+    expect(tool?.description).toContain(
+      'A fresh interpreter starts without the previous in-memory state'
+    )
+    expect(tool?.description).toContain('Commands are never replayed automatically')
   })
 
   it.each(['5.1', '7.6'] as const)(
@@ -3323,12 +3326,14 @@ describe('compactNotebookExecutionResult', () => {
     }
   )
 
-  it('preserves recovery prerequisites ahead of truncated output for foreground and background failures', () => {
+  it('keeps Shell result and cleanup evidence across foreground, background and truncated history', () => {
     const recovery = { execution: 'may-have-run', retryAfter: 'cleanup-verified' }
     const run = {
       kernelKind: 'bash',
-      status: 'failed',
+      status: 'timeout',
       recovery,
+      shellCommandState: 'receipt-missing',
+      shellCleanupFailure: 'process',
       stdout: 'x'.repeat(100_000),
       stderr: 'first diagnostic\n' + '\0'.repeat(12000) + '\nfinal cause',
       errorCode: 'shell-cleanup-incomplete',
@@ -3338,17 +3343,37 @@ describe('compactNotebookExecutionResult', () => {
     const foreground = compactNotebookExecutionResult(run) as Record<string, unknown>
     const background = NOTEBOOK_RPC_TOOLS.find((tool) => tool.name === 'background_run')!
       .mapResult!({ run }, { action: 'result' }) as Record<string, unknown>
-    expect(foreground.recovery).toMatchObject(recovery)
-    expect(background.recovery).toEqual(foreground.recovery)
+    const state = compactNotebookStateResult({ recentRuns: [run] }) as { recentRuns: unknown[] }
+    expect(state.recentRuns[0]).toMatchObject({
+      status: 'timeout',
+      exitCode: null,
+      shellCommandState: 'receipt-missing',
+      shellCleanupFailure: 'process'
+    })
+    expect(state.recentRuns[0]).not.toHaveProperty('recovery')
+    const page = NOTEBOOK_RPC_TOOLS.find((tool) => tool.name === 'notebook_state')!.mapResult!(
+      { runs: [{ ...run, runId: 'saved' }] },
+      { runIds: ['saved'], outputStream: 'stdout', outputLimit: 4 }
+    )
+    expect(page).toMatchObject({
+      status: 'timeout',
+      exitCode: null,
+      shellCommandState: 'receipt-missing',
+      shellCleanupFailure: 'process',
+      text: 'xxxx',
+      nextOffset: 4
+    })
     for (const result of [foreground, background]) {
       const serialized = serializeNotebookToolResult(result, NOTEBOOK_MCP_EXECUTION_RESULT_LIMIT)
       expect(serialized.length).toBeLessThanOrEqual(NOTEBOOK_MCP_EXECUTION_RESULT_LIMIT)
       const parsed = JSON.parse(serialized)
       expect(parsed).toMatchObject({
-        recovery: foreground.recovery,
-        errorCode: run.errorCode,
-        executionStarted: false
+        status: 'timeout',
+        exitCode: null,
+        shellCommandState: 'receipt-missing',
+        shellCleanupFailure: 'process'
       })
+      expect(parsed).not.toHaveProperty('recovery')
       expect(parsed.stderr).toMatch(/^first diagnostic[\s\S]*final cause$/u)
     }
     expect(foreground.truncated).toBe(true)

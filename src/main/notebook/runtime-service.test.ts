@@ -5476,7 +5476,7 @@ describe('notebook runtime service', () => {
         command: 'tool=python3; mode=-m; action=venv; "$tool" "$mode" "$action" analysis-env'
       })
 
-      expect(result).toMatchObject({ exitCode: 1 })
+      expect(result).toMatchObject({ exitCode: null, shellCommandState: 'not-submitted' })
       expect(result.stderr).toMatch(/manage_packages/)
       expect(execute).not.toHaveBeenCalled()
     })
@@ -5702,6 +5702,8 @@ describe('notebook runtime service', () => {
           runId: expect.any(String),
           status: 'cancelled',
           kernelDispatched: false,
+          executionStarted: false,
+          shellCommandState: 'not-submitted',
           stdout: '',
           stderr: 'Shell command was cancelled.',
           exitCode: null
@@ -6389,9 +6391,14 @@ describe('notebook runtime service', () => {
       }
     })
 
-    it.each(['cancel', 'timeout'] as const)(
-      'publishes one Shell cleanup-failure record after %s with the original output',
-      async (reason) => {
+    it.each([
+      { reason: 'cancel', cleanupFailed: false },
+      { reason: 'cancel', cleanupFailed: true },
+      { reason: 'timeout', cleanupFailed: false },
+      { reason: 'timeout', cleanupFailed: true }
+    ] as const)(
+      'settles Shell $reason once (cleanup failure: $cleanupFailed)',
+      async ({ reason, cleanupFailed }) => {
         const root = await createStorageRoot()
         const repository = new NotebookRunRepository(root)
         const commitTerminalRun = vi.spyOn(repository, 'commitTerminalRun')
@@ -6399,7 +6406,9 @@ describe('notebook runtime service', () => {
         const cancellation = new AbortController()
         const stopIdentity = {}
         const stdout = 'partial stdout'
-        const stderr = 'partial stderr and cleanup failure'
+        const stderr = 'partial stderr'
+        const status = reason === 'cancel' ? 'cancelled' : 'timeout'
+        const onStopFailure = vi.fn()
         const service = new NotebookRuntimeService({
           memoryPolicy: healthyNotebookMemoryPolicy(),
           configRoot: root,
@@ -6420,10 +6429,14 @@ describe('notebook runtime service', () => {
                 stderr,
                 exitCode: null,
                 ...(reason === 'cancel' ? { cancelled: true } : { timedOut: true }),
-                errorCode: 'shell-cleanup-incomplete',
-                ownedTreeReaped: false,
-                stopIdentity,
-                stopFailure: { stage: 'process' }
+                shellCommandState: 'receipt-missing',
+                ...(cleanupFailed
+                  ? {
+                      ownedTreeReaped: false,
+                      stopIdentity,
+                      stopFailure: { stage: 'process' }
+                    }
+                  : {})
               }
             }
           }
@@ -6431,42 +6444,109 @@ describe('notebook runtime service', () => {
         const scope = { sessionId: 'session-1', workspaceCwd: root }
         const execution = service.executeShell(
           { ...scope, command: 'long-running' },
-          cancellation.signal
+          cancellation.signal,
+          onStopFailure
         )
         const outcome = execution.catch((error: unknown) => error)
         try {
           if (reason === 'cancel') {
             await Promise.race([started.promise, execution])
             cancellation.abort()
-            const result = await outcome
-            expect(result).toBeInstanceOf(NotebookExecutionStopError)
-            expect(result).toMatchObject({
+          }
+          const result = await execution
+          const facts = { status, exitCode: null, shellCommandState: 'receipt-missing' }
+          expect(result).toMatchObject({ ...facts, stdout, stderr })
+          expect(result.shellCleanupFailure).toBe(cleanupFailed ? 'process' : undefined)
+          if (reason === 'cancel' && cleanupFailed) {
+            expect(onStopFailure).toHaveBeenCalledExactlyOnceWith(
+              expect.any(NotebookExecutionStopError)
+            )
+            expect(onStopFailure.mock.calls[0][0]).toMatchObject({
               stop: { stage: 'process', processId: expect.any(String) }
             })
-          } else {
-            await expect(execution).resolves.toMatchObject({
-              stdout,
-              stderr,
-              exitCode: null,
-              errorCode: 'shell-cleanup-incomplete'
-            })
-          }
-          // Batch 0 characterization: cleanup currently takes precedence over both outcomes.
+          } else expect(onStopFailure).not.toHaveBeenCalled()
+          expect((await service.state(scope)).runs[0]).toMatchObject(facts)
           const durable = await repository.findExisting('default-project', scope.sessionId)
           expect(durable?.runs).toHaveLength(1)
           expect(durable?.runs[0]).toMatchObject({
-            status: 'failed',
-            exitCode: null,
+            ...facts,
             outputs: [
               { type: 'stream', name: 'stdout', text: stdout },
               { type: 'stream', name: 'stderr', text: stderr }
             ]
           })
+          expect(durable?.runs[0].shellCleanupFailure).toBe(cleanupFailed ? 'process' : undefined)
           expect(commitTerminalRun).toHaveBeenCalledOnce()
         } finally {
           cancellation.abort()
           await outcome
           await service.shutdownAll()
+        }
+      }
+    )
+
+    it.each([0, 7])(
+      'keeps Shell receipt %d across foreground, background and saved history',
+      async (exitCode) => {
+        const root = await createStorageRoot()
+        const repository = new NotebookRunRepository(root)
+        const commit = vi.spyOn(repository, 'commitTerminalRun')
+        const service = new NotebookRuntimeService({
+          memoryPolicy: healthyNotebookMemoryPolicy(),
+          configRoot: root,
+          dataRoot: root,
+          projectId: 'default-project',
+          repository,
+          shellBackgroundExecutionEnabled: true,
+          shellProcess: {
+            execute: async (request) => ({
+              stdout: 'command output',
+              stderr: 'command diagnostics',
+              exitCode,
+              shellCommandState: 'receipt-complete',
+              ...(request.command === 'cleanup fails'
+                ? { ownedTreeReaped: false, stopFailure: { stage: 'files' } }
+                : {})
+            })
+          }
+        })
+        const scope = { sessionId: 'session-1', workspaceCwd: root }
+        const facts = {
+          status: exitCode === 0 ? 'completed' : 'failed',
+          exitCode,
+          shellCommandState: 'receipt-complete'
+        }
+        const output = { stdout: 'command output', stderr: 'command diagnostics' }
+        try {
+          for (const cleanupFailed of [false, true]) {
+            const request = {
+              ...scope,
+              command: cleanupFailed ? 'cleanup fails' : 'cleanup succeeds'
+            }
+            const foreground = await service.executeShell(request)
+            const { runId } = await service.executeShellBackground(request)
+            await service.waitForBackgroundRun(runId)
+            const { run } = await service.getBackgroundRun({ ...scope, runId })
+            const history = await new NotebookRunRepository(root).findExisting(
+              'default-project',
+              scope.sessionId
+            )
+            expect(foreground).toMatchObject({ ...facts, ...output })
+            for (const record of [
+              run,
+              ...history!.runs.filter((entry) => [foreground.runId, runId].includes(entry.runId))
+            ]) {
+              expect(record).toMatchObject({ ...facts, text: output })
+              expect(record.shellCleanupFailure).toBe(cleanupFailed ? 'files' : undefined)
+            }
+            expect(
+              history?.runs.filter((entry) => [foreground.runId, runId].includes(entry.runId))
+            ).toHaveLength(2)
+            expect(foreground.shellCleanupFailure).toBe(cleanupFailed ? 'files' : undefined)
+          }
+          expect(commit).toHaveBeenCalledTimes(4)
+        } finally {
+          await service.dispose()
         }
       }
     )
@@ -6555,7 +6635,11 @@ describe('notebook runtime service', () => {
         command: 'micromamba install --help'
       })
 
-      expect(result).toMatchObject({ stdout: '', exitCode: 1 })
+      expect(result).toMatchObject({
+        stdout: '',
+        exitCode: null,
+        shellCommandState: 'not-submitted'
+      })
       expect(result.stderr).toMatch(/manage_packages/)
       const state = await service.state({ sessionId: 'session-1', workspaceCwd: root })
       expect(state.runs[0]).toMatchObject({ status: 'failed', script: 'micromamba install --help' })
@@ -6583,7 +6667,11 @@ describe('notebook runtime service', () => {
         command
       })
 
-      expect(result).toMatchObject({ stdout: '', exitCode: 1 })
+      expect(result).toMatchObject({
+        stdout: '',
+        exitCode: null,
+        shellCommandState: 'not-submitted'
+      })
       expect(result.stderr).toMatch(/manage_packages/)
     })
 
@@ -6598,7 +6686,11 @@ describe('notebook runtime service', () => {
         command: `rm -f ${JSON.stringify(target)}`
       })
 
-      expect(result).toMatchObject({ stdout: '', exitCode: 1 })
+      expect(result).toMatchObject({
+        stdout: '',
+        exitCode: null,
+        shellCommandState: 'not-submitted'
+      })
       expect(result.stderr).toMatch(/managed runtime is read-only/i)
     })
 
@@ -6626,7 +6718,11 @@ describe('notebook runtime service', () => {
         command
       })
 
-      expect(result).toMatchObject({ stdout: '', exitCode: 1 })
+      expect(result).toMatchObject({
+        stdout: '',
+        exitCode: null,
+        shellCommandState: 'not-submitted'
+      })
       expect(result.stderr).toMatch(/managed runtime is read-only/i)
       expect(execute).not.toHaveBeenCalled()
     })
@@ -6695,7 +6791,7 @@ describe('notebook runtime service', () => {
       const result = await service.executeShell({
         sessionId: 'session-1',
         workspaceCwd: root,
-        command: 'exit 3'
+        command: process.platform === 'win32' ? 'cmd.exe /d /c exit 3' : '(exit 3)'
       })
 
       expect(result.exitCode).toBe(3)
@@ -6703,7 +6799,7 @@ describe('notebook runtime service', () => {
       const state = await service.state({ sessionId: 'session-1', workspaceCwd: root })
       expect(state.runs[0]).toMatchObject({
         kernelKind: 'bash',
-        script: 'exit 3',
+        script: process.platform === 'win32' ? 'cmd.exe /d /c exit 3' : '(exit 3)',
         status: 'failed'
       })
     })
@@ -6870,7 +6966,11 @@ describe('notebook runtime service', () => {
       // while durable run writes retain both identities and terminal results.
       const [okResult, failResult] = await Promise.all([
         service.executeShell({ sessionId: 'session-1', workspaceCwd: root, command: 'echo one' }),
-        service.executeShell({ sessionId: 'session-1', workspaceCwd: root, command: 'exit 5' })
+        service.executeShell({
+          sessionId: 'session-1',
+          workspaceCwd: root,
+          command: process.platform === 'win32' ? 'cmd.exe /d /c exit 5' : '(exit 5)'
+        })
       ])
 
       expect(okResult.exitCode).toBe(0)

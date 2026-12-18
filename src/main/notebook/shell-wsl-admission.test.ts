@@ -281,7 +281,8 @@ describe.skipIf(process.platform === 'win32')('WSL Shell owner memory admission'
       exitCode: null,
       ownedTreeReaped: false,
       errorCode: 'shell-cleanup-incomplete',
-      recovery: { retryAfter: 'cleanup-verified' }
+      shellCommandState: 'not-submitted',
+      stopFailure: { stage: 'unknown' }
     })
     expect(h.adapter.resources()).toHaveLength(1)
     expect(h.adapter.resources()[0].phase).toBe('cleanup-pending')

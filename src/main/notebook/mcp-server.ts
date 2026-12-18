@@ -29,6 +29,7 @@ import type { ProjectIdScope } from '../../shared/project-scope'
 import { NOTEBOOK_REPL_DEFAULT_TIMEOUT_MS, type ShellRuntimeBinding } from '../../shared/notebook'
 import {
   defaultShellRuntimeBinding,
+  shellCommandGuidance,
   shellRuntimeAgentContract,
   shellRuntimeBindingSchema
 } from './shell-runtime'
@@ -339,10 +340,10 @@ const buildShellExecuteDoc = (
   return [
     agentContract.executionDescription,
     ...(platformContract ? [platformContract] : []),
-    `Calls share variables, exports, functions and cwd per lane/runtime. Cancellation, timeout, exit, restart, context changes or idle reclamation reset state without replay. Data-kernel cwd; TEMP/TMP may vanish. Handoff: ${handoffVariable}, never relative to cwd.`,
+    `Live interpreters share variables, exports, functions and cwd per lane/runtime. A fresh interpreter starts without the previous in-memory state. Commands are never replayed automatically. Data-kernel cwd; TEMP/TMP may vanish. Handoff: ${handoffVariable}, never relative to cwd.`,
     exitCodeContract,
-    NOTEBOOK_TOOL_REJECTION_GUIDANCE,
-    'For exitCode:null follow status and recovery; verify remote completion before retrying a timeout.',
+    'If the user denies approval, stop the requested operation.',
+    'Check status and shellCommandState. A missing receipt has exitCode:null. Verify side effects before repeating a command with a missing receipt. Cleanup diagnostics describe the previous Shell resources.',
     'Use background:true for independent work. Accepted Runs survive turn end and disconnect; cancel with background_run.',
     'Never detach with &, nohup, setsid, disown, Start-Process, Start-Job or equivalents.',
     'Publish Notebook files by relative filename with `write_artifact_file`. Do not copy them via Shell.',
@@ -670,6 +671,9 @@ const notebookOutputPage = (raw: unknown, input: Record<string, unknown>): unkno
   return {
     runId: run.runId,
     status: run.status,
+    ...(run.kernelKind === 'bash'
+      ? pickDefined(run, ['exitCode', 'shellCommandState', 'shellCleanupFailure'])
+      : {}),
     stream,
     offset,
     nextOffset: end < text.length ? end : null,
@@ -924,13 +928,25 @@ const BUNDLED_KERNEL_SKILL_PSEUDO_MODULES = new Map([
   ['pptx_generation', 'pptx-generation']
 ])
 
+const notebookResultRecovery = (
+  record: Record<string, unknown>
+): ReturnType<typeof executionRecoveryContext> => {
+  const recovery = executionRecoveryContext(record.recovery)
+  const shell =
+    record.kernelKind === 'bash' ||
+    record.shellErrorCode === 'shell-cleanup-incomplete' ||
+    record.errorCode === 'shell-cleanup-incomplete' ||
+    record.shellCommandState !== undefined
+  return shell && recovery?.retryAfter === 'cleanup-verified' ? undefined : recovery
+}
+
 // Projects one immediate execution result for the next model step. Code, roots, provenance, and
 // duplicated stream outputs remain durable but are not echoed into every later inference.
 const compactNotebookExecutionResult = (raw: unknown, input: unknown = {}): unknown => {
   const record = asRecord(raw)
   if (!record) return raw
   const request = asRecord(input)
-  const recovery = executionRecoveryContext(record.recovery)
+  const recovery = notebookResultRecovery(record)
   const text = asRecord(record.text)
   const stream = (field: 'stdout' | 'stderr' | 'traceback'): string => {
     const value = record[field] ?? text?.[field]
@@ -978,9 +994,10 @@ const compactNotebookExecutionResult = (raw: unknown, input: unknown = {}): unkn
   const hint =
     importedKernelSkillId && requestedKernelSkillIds.includes(importedKernelSkillId)
       ? `Kernel Skill "${importedKernelSkillId}" is injected by kernelSkillIds and is not a Python package. Remove the "${missingModule}" import, keep kernelSkillIds: ${JSON.stringify(requestedKernelSkillIds)}, call its exported functions directly, and retry. Do not install ${missingModule}.`
-      : record.kernelKind === 'bash' && record.status === 'failed'
+      : record.kernelKind === 'bash' && record.status === 'failed' && !record.shellCommandState
         ? 'For a denied path or unavailable runtime, stop dependent work; do not retry through another runtime or request unsupported escalation. Load Skill documents with the current framework Skill loader. For other command errors, correct the cause before retrying once.'
         : undefined
+  const shellGuidance = shellCommandGuidance(record.shellCommandState, record.shellCleanupFailure)
   const invalidatedRuns = Array.isArray(record.invalidatedRuns)
     ? record.invalidatedRuns.slice(0, 50).flatMap((value) => {
         const invalidated = asRecord(value)
@@ -1011,7 +1028,9 @@ const compactNotebookExecutionResult = (raw: unknown, input: unknown = {}): unkn
       'endedAt',
       'exitCode',
       'runtimeStatus',
-      'errorCode'
+      'errorCode',
+      'shellCommandState',
+      'shellCleanupFailure'
     ]),
     ...(recovery?.memoryRejectionCode && !record.errorCode && !record.shellErrorCode
       ? { errorCode: recovery.memoryRejectionCode }
@@ -1025,7 +1044,11 @@ const compactNotebookExecutionResult = (raw: unknown, input: unknown = {}): unkn
     ...(stdout.text ? { stdout: stdout.text } : {}),
     ...(stderr ? { stderr } : {}),
     ...(traceback ? { traceback } : {}),
-    ...(hint && !recovery?.memoryRejectionCode ? { hint } : {}),
+    ...(shellGuidance
+      ? { hint: shellGuidance }
+      : hint && !recovery?.memoryRejectionCode
+        ? { hint }
+        : {}),
     ...(compactOutputs.outputs.length ? { outputs: compactOutputs.outputs } : {}),
     ...(compactOutputs.omitted > 0 ? { omittedOutputCount: compactOutputs.omitted } : {}),
     ...(workingFiles.length ? { workingFiles } : {}),
@@ -1167,7 +1190,7 @@ const compactStateRun = (
       : undefined
   const workingFiles = compactWorkingFiles(record.workingFiles)
   const compactedStaleness = compactStaleness(staleness, STATE_STALENESS_LIMITS)
-  const recovery = includeOutputPreview ? executionRecoveryContext(record.recovery) : undefined
+  const recovery = includeOutputPreview ? notebookResultRecovery(record) : undefined
 
   return {
     ...pickDefined(record, [
@@ -1182,6 +1205,9 @@ const compactStateRun = (
       'startedAt',
       'endedAt',
       'interruptionReason',
+      'exitCode',
+      'shellCommandState',
+      'shellCleanupFailure',
       'truncated'
     ]),
     ...(workingFiles.length ? { workingFiles } : {}),
@@ -1269,6 +1295,8 @@ const serializeNotebookToolResult = (value: unknown, limitChars?: number): strin
     'kernelDispatched',
     'executionStarted',
     'exitCode',
+    'shellCommandState',
+    'shellCleanupFailure',
     'offset',
     'nextOffset',
     'runtimeCount',
@@ -1285,7 +1313,7 @@ const serializeNotebookToolResult = (value: unknown, limitChars?: number): strin
   }
   if (record.stdoutHandoff && JSON.stringify(record.stdoutHandoff, null, 2).length <= 2_000)
     identity.stdoutHandoff = record.stdoutHandoff
-  const recovery = executionRecoveryContext(record.recovery)
+  const recovery = notebookResultRecovery(record)
   if (recovery) {
     identity.recovery =
       JSON.stringify(recovery).length <= 2000
