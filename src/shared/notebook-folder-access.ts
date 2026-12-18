@@ -4,10 +4,11 @@ import {
   escapedWindowsPythonDiagnosticPath,
   isLocalPathRoot,
   parentLocalPath,
-  validateLocalPath
+  validateLocalPath,
+  windowsShellPathTargetKind
 } from './local-fs'
 
-const permissionFailure = String.raw`(?:permission denied|operation not permitted|access is denied|read-only file system)`
+const permissionFailure = String.raw`(?:permission denied|operation not permitted|access is denied|access to the path (?=['"][^\r\n]{1,1000}['"] is denied)|read-only file system)`
 
 const diagnosticLines = (text: string): string[] => {
   const lines: string[] = []
@@ -244,9 +245,12 @@ export const notebookFolderAccessTargetKind = (
   path: string,
   diagnostics: string,
   command = '',
-  escapedPath?: string
+  options: { escapedPath?: string; language?: string } = {}
 ): 'file' | 'directory' | undefined => {
   const kinds = new Set<'file' | 'directory'>()
+  const { escapedPath, language } = options
+  const shellTarget = windowsShellPathTargetKind(path, command, language)
+  if (shellTarget) kinds.add(shellTarget)
   // Shell redirection can fail before the process starts, with no open/mkdir syscall
   // name in the diagnostic. Match the exact target, never infer from a file extension.
   for (const match of command.matchAll(
@@ -298,7 +302,11 @@ export const notebookFolderAccessDirectoryPath = (
     path,
     notebookFolderAccessDiagnostics(run),
     run.script,
-    run.kernelKind === 'python' ? escapedWindowsPythonDiagnosticPath(path, platform) : undefined
+    {
+      language: run.shellRuntime?.kind,
+      escapedPath:
+        run.kernelKind === 'python' ? escapedWindowsPythonDiagnosticPath(path, platform) : undefined
+    }
   )
   if (kind !== 'file') return path
   const parent = parentLocalPath(path, platform)

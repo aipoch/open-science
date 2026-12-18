@@ -183,9 +183,9 @@ it('re-arms on non-abort grant failure and forwards powershell language metadata
       projectId: 'project-pwsh',
       sessionId: 'session',
       runId: 'run',
-      command: 'Get-Content ./token.txt',
-      path: folder,
-      diagnostics: `EPERM: operation not permitted, mkdir '${folder}'`,
+      command: `Set-Content -LiteralPath "${join(folder, 'token.txt')}" -Value token`,
+      path: join(folder, 'token.txt'),
+      diagnostics: `Access to the path '${join(folder, 'token.txt')}' is denied.`,
       language: 'powershell',
       signal: new AbortController().signal
     })
@@ -193,6 +193,8 @@ it('re-arms on non-abort grant failure and forwards powershell language metadata
     expect(pending.rawInput).toMatchObject({
       notebookFolderApproval: {
         projectId: 'project-pwsh',
+        path: folder,
+        createDirectory: false,
         language: 'powershell'
       }
     })

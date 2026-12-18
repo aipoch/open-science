@@ -297,6 +297,29 @@ it.each([
 })
 
 describe('Notebook folder directory target normalization', () => {
+  it.each([
+    ['Set-Content -LiteralPath "{path}" -Value token', true],
+    ["Add-Content -Path '{path}' -Value token", true],
+    ['"token" | Out-File -FilePath "{path}"', true],
+    ['New-Item -ItemType File -Path "{path}"', true],
+    ['Remove-Item -LiteralPath "{path}"', true],
+    ['New-Item -Path "{path}" -ItemType Directory', false],
+    ['Set-Content -Path other -Value "{path}"', false],
+    ['Set-Content -LiteralPath "{path}.bak" -Value token', false]
+  ] as const)('chooses the exact PowerShell target for %s', (command, file) => {
+    const parent = String.raw`C:\External Folder`
+    const path = parent + String.raw`\token.txt`
+    const record = run({
+      shellRuntime: { kind: 'powershell', version: '7.6' },
+      script: command.replace('{path}', path),
+      text: { ...run().text, stderr: `Access to the path '${path}' is denied.` }
+    })
+    expect(notebookFolderAccessDirectoryPath(record, 'win32')).toBe(file ? parent : path)
+    expect(notebookFolderAccessDirectoryPath({ ...record, shellRuntime: undefined }, 'win32')).toBe(
+      path
+    )
+  })
+
   it('ignores open and mkdir substrings inside the target path itself', () => {
     const openInPath = '/Users/fixture/open-science/.config/fixture-cli'
     expect(

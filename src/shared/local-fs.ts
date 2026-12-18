@@ -113,6 +113,54 @@ export const escapedWindowsPythonDiagnosticPath = (
 ): string | undefined =>
   isWindowsLocalPath(path, platform) ? path.replaceAll('\\', '\\\\') : undefined
 
+// Recognize literal cmdlet arguments only. Never evaluate substitutions, infer
+// a file from its extension, or treat the value being written as the target.
+export const windowsShellPathTargetKind = (
+  path: string,
+  command: string,
+  language?: string
+): 'file' | 'directory' | undefined => {
+  if (language !== 'powershell') return undefined
+  const kinds = new Set<'file' | 'directory'>()
+  let args: string[] = []
+  const inspect = (): void => {
+    const cmdlet = args[0]?.toLowerCase()
+    if (!['set-content', 'add-content', 'out-file', 'new-item', 'remove-item'].includes(cmdlet))
+      return
+    const option = args.findIndex((arg) => /^-(?:literalpath|filepath|path)$/i.test(arg))
+    const target = args[option < 0 ? 1 : option + 1]
+    if (target !== path) return
+    if (cmdlet === 'new-item') {
+      const type = args.findIndex((arg) => /^-(?:itemtype|type)$/i.test(arg))
+      if (type < 0) return
+      const kind = args[type + 1]?.toLowerCase()
+      if (kind === 'directory' || kind === 'file') kinds.add(kind)
+    } else {
+      // Removing an item also needs access to its parent, never creation of the item.
+      kinds.add('file')
+    }
+  }
+  const tokens = /'((?:''|[^'])*)'|"([^"]*)"|[;|\r\n]|[^\s;|'"\r\n]+/gy
+  for (let index = 0; index < command.length;) {
+    if (/[ \t]/.test(command[index])) {
+      index++
+      continue
+    }
+    tokens.lastIndex = index
+    const match = tokens.exec(command)
+    if (!match) return undefined
+    index = tokens.lastIndex
+    if (/^[;|\r\n]$/.test(match[0])) {
+      inspect()
+      args = []
+    } else {
+      args.push(match[1]?.replaceAll("''", "'") ?? match[2] ?? match[0])
+    }
+  }
+  inspect()
+  return kinds.size === 1 ? [...kinds][0] : undefined
+}
+
 // Validates a local path before touching the filesystem. Returns an error kind or undefined.
 // The security model is "Home start, full-disk navigable": we do NOT restrict to a root, but we
 // reject non-absolute paths and paths containing ASCII control characters (which are never valid
