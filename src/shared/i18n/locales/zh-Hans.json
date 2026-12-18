@@ -8853,9 +8853,13 @@
     "Edit speech service": "编辑语音服务",
     "Delete speech service?": "删除语音服务？",
     "Add voice configuration": "添加音色配置",
+    "Voice configurations": "音色配置",
+    "Select another voice for this region.": "请为该地区选择其他音色。",
+    "Remove voice configuration": "移除音色配置",
+    "Check that the voice supports this language.": "请确认音色支持该语言。",
+    "The previous voice is unavailable in this region. A voice in the same language was selected.": "原音色在该地区不可用，已自动切换为同语言的其他音色。",
     "Voice language": "语音语言",
     "The translation was incomplete. Subtitles are available only in the narration language.": "译文不完整，本片仅显示配音语言的字幕。",
-    "Preview the voice before saving to check that it supports the selected language.": "建议保存前先试听，确认音色支持所选语言。",
     "Preview did not start. Press Play or check your audio output.": "试听未能自动播放。请点击播放或检查音频输出。",
     "Narration: {{language}} · Bilingual subtitles: {{captions}}": "配音：{{language}} · 双语字幕：{{captions}}",
     "Narration: {{language}}": "配音：{{language}}",
@@ -9680,6 +9684,13 @@
     "Magazine article": "杂志文章",
     "{{count}} synced team styles cannot be used in Open-Science_other": "{{count}} 个已同步的团队样式无法在 Open-Science 中使用",
     "Only independent CSL 1.0 styles with citation and bibliography sections are supported (dependent CSL styles are not supported): {{styles}}": "仅支持同时包含引文和参考文献部分的独立 CSL 1.0 样式（暂不支持依赖型 CSL 样式）：{{styles}}",
-    "Personal reading status, rating, personal notes, and Open-Science PDF annotations are excluded. Original PDF files are uploaded unchanged, including any annotations embedded inside the file.": "个人阅读状态、评分、个人笔记和 Open-Science PDF 批注会被自动排除。原始 PDF 文件会按原样上传，包含文件内部原本嵌入的任何批注。"
+    "Personal reading status, rating, personal notes, and Open-Science PDF annotations are excluded. Original PDF files are uploaded unchanged, including any annotations embedded inside the file.": "个人阅读状态、评分、个人笔记和 Open-Science PDF 批注会被自动排除。原始 PDF 文件会按原样上传，包含文件内部原本嵌入的任何批注。",
+    "Voice": "音色",
+    "Use an existing voice ID from your provider. For a local model, start a compatible server first.": "请使用在服务商处创建的音色 ID。本地模型需先启动兼容的推理服务。",
+    "Custom voice ID": "自定义音色 ID",
+    "Enter a voice ID for every configuration before saving.": "保存前请为每条配置填写音色 ID。",
+    "All curated voice and model combinations are in use. New rows need a custom voice ID.": "预设的音色与模型组合已全部使用，新增配置需填写自定义音色 ID。",
+    "This model, voice and language combination is already in use.": "已存在相同的模型、音色和语言配置。",
+    "A speech service with this name already exists.": "已存在同名语音服务。"
   }
 }

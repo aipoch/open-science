@@ -8851,9 +8851,13 @@
     "Edit speech service": "음성 서비스 수정",
     "Delete speech service?": "음성 서비스를 삭제할까요?",
     "Add voice configuration": "음성 설정 추가",
+    "Voice configurations": "음성 설정",
+    "Select another voice for this region.": "이 지역에서 사용할 다른 음성을 선택하세요.",
+    "Remove voice configuration": "음성 설정 삭제",
+    "Check that the voice supports this language.": "이 음성이 선택한 언어를 지원하는지 확인하세요.",
+    "The previous voice is unavailable in this region. A voice in the same language was selected.": "이 지역에서는 이전 음성을 사용할 수 없어 같은 언어의 다른 음성을 선택했습니다.",
     "Voice language": "음성 언어",
     "The translation was incomplete. Subtitles are available only in the narration language.": "번역이 완전하지 않아 내레이션 언어로만 자막이 제공됩니다.",
-    "Preview the voice before saving to check that it supports the selected language.": "저장하기 전에 미리보기로 음성이 선택한 언어를 지원하는지 확인하세요.",
     "Preview did not start. Press Play or check your audio output.": "미리보기를 시작하지 못했습니다. 재생을 누르거나 오디오 출력을 확인하세요.",
     "Narration: {{language}} · Bilingual subtitles: {{captions}}": "내레이션: {{language}} · 이중 언어 자막: {{captions}}",
     "Narration: {{language}}": "내레이션: {{language}}",
@@ -9678,6 +9682,13 @@
     "Magazine article": "잡지 기사",
     "{{count}} synced team styles cannot be used in Open-Science_other": "동기화된 팀 스타일 {{count}}개는 Open-Science에서 사용할 수 없습니다",
     "Only independent CSL 1.0 styles with citation and bibliography sections are supported (dependent CSL styles are not supported): {{styles}}": "인용 및 참고문헌 섹션이 모두 포함된 독립형 CSL 1.0 스타일만 지원합니다(종속형 CSL 스타일은 지원하지 않음): {{styles}}",
-    "Personal reading status, rating, personal notes, and Open-Science PDF annotations are excluded. Original PDF files are uploaded unchanged, including any annotations embedded inside the file.": "개인 읽기 상태, 평점, 개인 메모 및 Open-Science PDF 주석은 자동으로 제외됩니다. 원본 PDF 파일은 변경 없이 업로드되므로 파일 내부에 포함된 주석은 그대로 포함됩니다."
+    "Personal reading status, rating, personal notes, and Open-Science PDF annotations are excluded. Original PDF files are uploaded unchanged, including any annotations embedded inside the file.": "개인 읽기 상태, 평점, 개인 메모 및 Open-Science PDF 주석은 자동으로 제외됩니다. 원본 PDF 파일은 변경 없이 업로드되므로 파일 내부에 포함된 주석은 그대로 포함됩니다.",
+    "Voice": "음성",
+    "Use an existing voice ID from your provider. For a local model, start a compatible server first.": "모델 제공업체에서 발급한 음성 ID를 사용하세요. 로컬 모델의 경우 먼저 호환 서버를 시작하세요.",
+    "Custom voice ID": "사용자 지정 음성 ID",
+    "Enter a voice ID for every configuration before saving.": "저장하기 전에 각 설정에 음성 ID를 입력하세요.",
+    "All curated voice and model combinations are in use. New rows need a custom voice ID.": "선별된 음성과 모델 조합을 모두 사용했습니다. 새 항목에는 사용자 지정 음성 ID가 필요합니다.",
+    "This model, voice and language combination is already in use.": "이미 사용 중인 모델, 음성 및 언어 조합입니다.",
+    "A speech service with this name already exists.": "같은 이름의 음성 서비스가 이미 있습니다."
   }
 }

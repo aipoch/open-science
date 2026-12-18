@@ -9373,9 +9373,13 @@
     "Edit speech service": "Изменить сервис озвучки",
     "Delete speech service?": "Удалить сервис озвучки?",
     "Add voice configuration": "Добавить настройки голоса",
+    "Voice configurations": "Настройки голосов",
+    "Select another voice for this region.": "Выберите другой голос для этого региона.",
+    "Remove voice configuration": "Удалить настройку голоса",
+    "Check that the voice supports this language.": "Убедитесь, что голос поддерживает этот язык.",
+    "The previous voice is unavailable in this region. A voice in the same language was selected.": "Прежний голос недоступен в этом регионе. Выбран другой голос для того же языка.",
     "Voice language": "Язык голоса",
     "The translation was incomplete. Subtitles are available only in the narration language.": "Перевод неполный. Субтитры доступны только на языке озвучки.",
-    "Preview the voice before saving to check that it supports the selected language.": "Перед сохранением прослушайте пример, чтобы убедиться, что голос поддерживает выбранный язык.",
     "Preview did not start. Press Play or check your audio output.": "Образец не воспроизводится автоматически. Нажмите «Воспроизвести» или проверьте вывод звука.",
     "Narration: {{language}} · Bilingual subtitles: {{captions}}": "Озвучка: {{language}} · Двуязычные субтитры: {{captions}}",
     "Narration: {{language}}": "Озвучка: {{language}}",
@@ -10254,6 +10258,13 @@
     "{{count}} synced team styles cannot be used in Open-Science_many": "{{count}} синхронизированных стилей команды нельзя использовать в Open-Science",
     "{{count}} synced team styles cannot be used in Open-Science_other": "{{count}} синхронизированного стиля команды нельзя использовать в Open-Science",
     "Only independent CSL 1.0 styles with citation and bibliography sections are supported (dependent CSL styles are not supported): {{styles}}": "Поддерживаются только независимые стили CSL 1.0 с разделами цитирования и библиографии (зависимые стили CSL не поддерживаются): {{styles}}",
-    "Personal reading status, rating, personal notes, and Open-Science PDF annotations are excluded. Original PDF files are uploaded unchanged, including any annotations embedded inside the file.": "Личный статус чтения, оценка, личные заметки и аннотации PDF в Open-Science исключаются. Исходные PDF-файлы загружаются без изменений, включая любые встроенные в файл аннотации."
+    "Personal reading status, rating, personal notes, and Open-Science PDF annotations are excluded. Original PDF files are uploaded unchanged, including any annotations embedded inside the file.": "Личный статус чтения, оценка, личные заметки и аннотации PDF в Open-Science исключаются. Исходные PDF-файлы загружаются без изменений, включая любые встроенные в файл аннотации.",
+    "Voice": "Голос",
+    "Use an existing voice ID from your provider. For a local model, start a compatible server first.": "Используйте ID голоса, полученный у поставщика. Для локальной модели сначала запустите совместимый сервер.",
+    "Custom voice ID": "Идентификатор пользовательского голоса",
+    "Enter a voice ID for every configuration before saving.": "Укажите идентификатор голоса для каждой конфигурации перед сохранением.",
+    "All curated voice and model combinations are in use. New rows need a custom voice ID.": "Все отобранные сочетания голоса и модели уже используются. Для новых строк нужен пользовательский идентификатор голоса.",
+    "This model, voice and language combination is already in use.": "Такое сочетание модели, голоса и языка уже используется.",
+    "A speech service with this name already exists.": "Сервис озвучки с таким названием уже существует."
   }
 }

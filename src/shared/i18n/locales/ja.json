@@ -8853,9 +8853,13 @@
     "Edit speech service": "音声サービスを編集",
     "Delete speech service?": "音声サービスを削除しますか？",
     "Add voice configuration": "音声設定を追加",
+    "Voice configurations": "音声設定",
+    "Select another voice for this region.": "この地域で利用できる別の音声を選択してください。",
+    "Remove voice configuration": "音声設定を削除",
+    "Check that the voice supports this language.": "この言語に対応した音声かどうかを確認してください。",
+    "The previous voice is unavailable in this region. A voice in the same language was selected.": "この地域では以前の音声を利用できないため、同じ言語の別の音声を選択しました。",
     "Voice language": "音声の言語",
     "The translation was incomplete. Subtitles are available only in the narration language.": "翻訳が不完全なため、字幕はナレーション言語のみで表示されます。",
-    "Preview the voice before saving to check that it supports the selected language.": "保存前に試聴して、音声が選択した言語に対応しているかご確認ください。",
     "Preview did not start. Press Play or check your audio output.": "試聴を開始できませんでした。再生を押すか、音声出力を確認してください。",
     "Narration: {{language}} · Bilingual subtitles: {{captions}}": "ナレーション：{{language}} · 2言語字幕：{{captions}}",
     "Narration: {{language}}": "ナレーション：{{language}}",
@@ -9680,6 +9684,13 @@
     "Magazine article": "雑誌記事",
     "{{count}} synced team styles cannot be used in Open-Science_other": "同期済みのチームスタイル {{count}} 件は Open-Science で使用できません",
     "Only independent CSL 1.0 styles with citation and bibliography sections are supported (dependent CSL styles are not supported): {{styles}}": "引用と参考文献の両方のセクションを含む独立した CSL 1.0 スタイルのみ対応しています（従属 CSL スタイルには非対応）：{{styles}}",
-    "Personal reading status, rating, personal notes, and Open-Science PDF annotations are excluded. Original PDF files are uploaded unchanged, including any annotations embedded inside the file.": "個人の閲覧状態、評価、個人メモ、および Open-Science の PDF 注釈は自動的に除外されます。元の PDF ファイルは変更されずにアップロードされるため、ファイル自体に埋め込まれた注釈はそのまま含まれます。"
+    "Personal reading status, rating, personal notes, and Open-Science PDF annotations are excluded. Original PDF files are uploaded unchanged, including any annotations embedded inside the file.": "個人の閲覧状態、評価、個人メモ、および Open-Science の PDF 注釈は自動的に除外されます。元の PDF ファイルは変更されずにアップロードされるため、ファイル自体に埋め込まれた注釈はそのまま含まれます。",
+    "Voice": "音声",
+    "Use an existing voice ID from your provider. For a local model, start a compatible server first.": "プロバイダーで作成済みの音声 ID を使用してください。ローカルモデルでは、先に互換サーバーを起動してください。",
+    "Custom voice ID": "カスタム音声 ID",
+    "Enter a voice ID for every configuration before saving.": "保存する前に、各設定に音声 ID を入力してください。",
+    "All curated voice and model combinations are in use. New rows need a custom voice ID.": "厳選された音声とモデルの組み合わせはすべて使用済みです。新しい行にはカスタム音声 ID が必要です。",
+    "This model, voice and language combination is already in use.": "このモデル、音声、言語の組み合わせはすでに使用されています。",
+    "A speech service with this name already exists.": "この名前の音声サービスはすでに存在します。"
   }
 }

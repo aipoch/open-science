@@ -2,13 +2,27 @@ import { useEffect, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { Button } from '@/components/ui/button'
 import { Alert } from '@/components/ui/alert'
-import type { SpeechMutation, SpeechTestResult } from '../../../../shared/speech-model-settings'
+import {
+  speechTestSchema,
+  type SpeechServiceRecord,
+  type SpeechTest,
+  type SpeechTestResult
+} from '../../../../shared/speech-model-settings'
 import { SpeechPreviewAudio } from './SpeechPreviewAudio'
 
 type Failure = Extract<SpeechTestResult, { ok: false }>['code']
-export function useSpeechPreview(draft: Extract<SpeechMutation, { kind: 'save' }> | undefined): {
-  renderPreview: (choiceId: string) => React.JSX.Element
+type Choice = SpeechServiceRecord['choices'][number]
+const previewSchema = speechTestSchema.omit({ requestId: true })
+
+export function useSpeechPreview(
+  service: SpeechServiceRecord,
+  key: SpeechTest['key'],
+  revision: string,
+  connectionReady: boolean
+): {
+  renderPreview: (choice: Choice) => React.JSX.Element
   clearPreview: () => void
+  invalidatePreview: (next: SpeechServiceRecord) => void
 } {
   const { t } = useTranslation()
   const [preview, setPreview] = useState<{ id: string; url?: string; error?: Failure }>()
@@ -28,21 +42,30 @@ export function useSpeechPreview(draft: Extract<SpeechMutation, { kind: 'save' }
     reset()
     setPreview(undefined)
   }
-  const test = async (id: string): Promise<void> => {
-    if (request.current || !draft) return
-    const { service, key, revision } = draft
+  const invalidatePreview = (next: SpeechServiceRecord): void => {
+    if (!preview) return
+    const before = service.choices.find((choice) => choice.id === preview.id)
+    const after = next.choices.find((choice) => choice.id === preview.id)
+    if (
+      preview.error ||
+      service.baseUrl !== next.baseUrl ||
+      !before ||
+      !after ||
+      before.modelId !== after.modelId ||
+      before.voiceId !== after.voiceId ||
+      before.language !== after.language
+    )
+      clearPreview()
+  }
+  const test = async (draft: Omit<SpeechTest, 'requestId'>): Promise<void> => {
+    if (request.current) return
+    const id = draft.choiceId
     reset()
     const requestId = crypto.randomUUID()
     request.current = requestId
     setPreview({ id })
     try {
-      const result = await window.api.settings.testSpeechModel({
-        requestId,
-        service,
-        key,
-        revision,
-        choiceId: id
-      })
+      const result = await window.api.settings.testSpeechModel({ ...draft, requestId })
       if (request.current !== requestId) return
       if (!result.ok) {
         setPreview({ id, error: result.code })
@@ -62,6 +85,11 @@ export function useSpeechPreview(draft: Extract<SpeechMutation, { kind: 'save' }
       'Check the service name, URL, API key and model, voice and language combinations.'
     ),
     credentials: t('Check the speech service and API key in Settings.'),
+    quota: t(
+      'The provider reported insufficient quota. Check the account balance or usage limit before retrying.'
+    ),
+    'rate-limit': t('Too many requests'),
+    timeout: t('Test failed: the connection timed out.'),
     service: t(
       'Speech synthesis failed. Check the service before retrying. Retries may incur charges.'
     ),
@@ -70,7 +98,16 @@ export function useSpeechPreview(draft: Extract<SpeechMutation, { kind: 'save' }
     busy: t('A preview is already in progress.'),
     stale: t('Could not update speech settings. Reopen the page and check the service.')
   }
-  const renderPreview = (id: string): React.JSX.Element => {
+  const renderPreview = ({ id, modelId, voiceId, language }: Choice): React.JSX.Element => {
+    // Names are save-only metadata. A preview validates and sends just the selected row.
+    const draft = connectionReady
+      ? previewSchema.safeParse({
+          service: { ...service, choices: [{ id, modelId, voiceId, language }] },
+          key,
+          revision,
+          choiceId: id
+        }).data
+      : undefined
     const selected = preview?.id === id ? preview : undefined
     const busy = !!preview && !preview.url && !preview.error
     return (
@@ -86,7 +123,7 @@ export function useSpeechPreview(draft: Extract<SpeechMutation, { kind: 'save' }
               size="sm"
               variant="outline"
               disabled={busy || !draft}
-              onClick={() => void test(id)}
+              onClick={() => draft && void test(draft)}
             >
               {t('Test voice')}
             </Button>
@@ -107,5 +144,5 @@ export function useSpeechPreview(draft: Extract<SpeechMutation, { kind: 'save' }
       </div>
     )
   }
-  return { renderPreview, clearPreview }
+  return { renderPreview, clearPreview, invalidatePreview }
 }

@@ -186,6 +186,131 @@ const listen = async (
 }
 
 describe('createRemoteSpeechSynthesizer', () => {
+  it.each([
+    ['https://api.minimax.cn/v1/t2a_v2', 'speech-2.8-hd'],
+    ['https://api.minimax.cn/v1/t2a_v2', 'speech-2.8-turbo'],
+    ['https://api.minimax.io/v1/t2a_v2', 'speech-2.8-hd'],
+    ['https://api.minimax.io/v1/t2a_v2', 'speech-2.8-turbo']
+  ])('posts bearer-only T2A to %s with %s and decodes hex WAV', async (endpoint, model) => {
+    const payload = wav([0.1, -0.2, 0.3])
+    const requests: { url: string; body: string; authorization: string | null }[] = []
+    const synth = createRemoteSpeechSynthesizer(
+      {
+        kind: 'remote-http',
+        style: 'minimax',
+        endpoint,
+        model,
+        voice: 'Chinese (Mandarin)_News_Anchor',
+        apiKey: 'test-key'
+      },
+      {
+        fetch: async (url, init) => {
+          requests.push({
+            url: String(url),
+            body: String(init?.body),
+            authorization: new Headers(init?.headers).get('authorization')
+          })
+          return Response.json({
+            base_resp: { status_code: 0 },
+            data: { status: 2, audio: payload.toString('hex') }
+          })
+        }
+      }
+    )
+    const audio = await synth.synthesize('你好，语音测试。')
+    expect(audio.samples).toHaveLength(3)
+    expect(requests).toHaveLength(1)
+    expect(requests[0].url).toBe(endpoint)
+    expect(requests[0].authorization).toBe('Bearer test-key')
+    expect(JSON.parse(requests[0].body)).toEqual({
+      model,
+      text: '你好，语音测试。',
+      stream: false,
+      voice_setting: { voice_id: 'Chinese (Mandarin)_News_Anchor' },
+      audio_setting: { sample_rate: 24000, format: 'wav', channel: 1 },
+      output_format: 'hex',
+      language_boost: 'auto'
+    })
+  })
+
+  const mini: RemoteSpeechConfig = {
+    kind: 'remote-http',
+    style: 'minimax',
+    endpoint: 'https://api.minimax.cn/v1/t2a_v2',
+    model: 'speech-2.8-turbo',
+    voice: 'male-qn-qingse',
+    apiKey: 'test-key'
+  }
+  it.each([
+    [1001, 'timed out'],
+    [1002, 'rate limited'],
+    [1004, 'API key rejected'],
+    [1008, 'quota exceeded'],
+    [2013, 'configuration'],
+    [20132, 'configuration'],
+    [9999, 'request failed']
+  ] as const)('maps MiniMax status %i to a safe error', async (status, message) => {
+    const synth = createRemoteSpeechSynthesizer(mini, {
+      fetch: async () =>
+        Response.json({ base_resp: { status_code: status, status_msg: 'private-text' } })
+    })
+    const task = synth.synthesize('test')
+    await expect(task).rejects.toThrow(message)
+    await expect(task).rejects.not.toThrow(/private-text|test-key/)
+  })
+
+  it.each([
+    {},
+    { audio: '' },
+    { audio: 'abc' },
+    { audio: 'zz' },
+    { audio: 123 },
+    { status: 1, audio: '00' }
+  ])('rejects incomplete MiniMax audio %j', async (data) => {
+    const synth = createRemoteSpeechSynthesizer(mini, {
+      fetch: async () => Response.json({ base_resp: { status_code: 0 }, data })
+    })
+    await expect(synth.synthesize('text')).rejects.toThrow('Invalid MiniMax audio')
+  })
+
+  it('rejects invalid MiniMax configuration and respects cancellation before sending', async () => {
+    for (const patch of [
+      { model: 'unknown' },
+      { endpoint: 'https://api.minimax.io/v1/t2a_v2', model: 'unknown' },
+      { endpoint: 'https://api.minimax.cn/v1/t2a_v2?GroupId=123' },
+      { voice: ' ' },
+      { apiKey: ' ' },
+      { endpoint: 'https://example.org/v1/t2a_v2' }
+    ]) {
+      expect(() => createRemoteSpeechSynthesizer({ ...mini, ...patch })).toThrow('MiniMax')
+    }
+    const send = vi.fn()
+    const synth = createRemoteSpeechSynthesizer(mini, { fetch: send, signal: AbortSignal.abort() })
+    await expect(synth.synthesize('cancel')).rejects.toThrow('cancelled')
+    expect(send).not.toHaveBeenCalled()
+  })
+
+  it('rejects MiniMax services with an unsupported base URL or model', () => {
+    expect(() =>
+      remoteSpeechIdentity({
+        kind: 'remote-http',
+        style: 'minimax',
+        endpoint: 'https://api.minimax.io/v1/t2a_v2',
+        model: 'speech-2.8-hd',
+        voice: 'voice'
+      })
+    ).not.toThrow()
+    expect(() =>
+      remoteSpeechIdentity({
+        kind: 'remote-http',
+        style: 'minimax',
+        endpoint: 'https://api.minimax.cn/v1/audio/speech',
+        model: 'speech-2.8-hd',
+        voice: 'voice'
+      })
+    ).toThrow('MiniMax')
+  })
+
   const target: RemoteSpeechConfig = {
     kind: 'remote-http',
     style: 'audio-speech',

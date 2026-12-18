@@ -6,6 +6,7 @@ import { speechSettingsAvailable } from '@/lib/session-package-capabilities'
 import { Alert } from '@/components/ui/alert'
 import {
   speechLabel,
+  supportsSpeechModel,
   type SpeechMutation,
   type SpeechSnapshot
 } from '../../../../shared/speech-model-settings'
@@ -72,7 +73,10 @@ export function useSpeechModels(refresh = true): {
   const selected = snapshot?.services.find((s) => s.id === binding?.serviceId)
   const choice = selected?.choices.find((c) => c.id === binding?.choiceId)
   const externalAvailable =
-    !!selected?.configured && !!choice && speechLanguageSchema.safeParse(choice.language).success
+    !!selected?.configured &&
+    !!choice &&
+    supportsSpeechModel(selected, choice.modelId) &&
+    speechLanguageSchema.safeParse(choice.language).success
   const label = !snapshot
     ? error
       ? t('Unavailable')
