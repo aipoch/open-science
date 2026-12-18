@@ -2283,6 +2283,43 @@ describe('Shell command receipt protocol', () => {
     }
   }
 
+  it.each([true, false])(
+    'preserves cancellation before cleanup verification finishes: %s',
+    async (cancelFirst) => {
+      const cell = fixture()
+      const entered = Promise.withResolvers<void>()
+      const retry = Promise.withResolvers<{ complete: false }>()
+      try {
+        await cell.writeOutput()
+        cell.finish({ exitCode: 19, stderr: '' }, true)
+        cell.releaseApproval.resolve()
+        await cell.result
+        cell.retryCleanup.mockImplementationOnce(() => {
+          entered.resolve()
+          return retry.promise
+        })
+        const controller = new AbortController()
+        const next = cell.session.execute({ ...cell.session.identity, signal: controller.signal })
+        await entered.promise
+        if (cancelFirst) controller.abort()
+        retry.resolve({ complete: false })
+        const result = await next
+        if (!cancelFirst) controller.abort()
+        expect(result).toMatchObject({
+          exitCode: null,
+          shellCommandState: 'not-submitted',
+          executionStarted: false,
+          stopFailure: { stage: 'process' }
+        })
+        expect(result.stopIdentity).toBe(cell.child)
+        expect(Boolean(result.cancelled)).toBe(cancelFirst)
+      } finally {
+        retry.resolve({ complete: false })
+        await cell.dispose()
+      }
+    }
+  )
+
   it.each([
     { first: 'stdout', second: 'stderr', exitCode: 0, cleanupFailed: false },
     { first: 'stderr', second: 'stdout', exitCode: 7, cleanupFailed: true }

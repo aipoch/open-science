@@ -434,6 +434,7 @@ export class ShellCellSession {
       executionStarted: false,
       ownedTreeReaped: false,
       errorCode: 'shell-cleanup-incomplete',
+      ...(this.closed || request.signal?.aborted ? cancelledResult() : {}),
       stopFailure: this.processResult?.stopFailure,
       temporaryCleanupId: this.processResult?.temporaryCleanupId
     })

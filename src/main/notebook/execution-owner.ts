@@ -2007,11 +2007,16 @@ class NotebookExecutionOwner {
                         signal: lifecycleSignal
                       }))
               } finally {
+                // An interpreter can exit without a command receipt after writing files.
+                const exitedWithoutReceipt =
+                  shellResult?.shellCommandState === 'receipt-missing' &&
+                  !shellResult.timedOut &&
+                  !hasIncompleteShellCleanup(shellResult)
                 const observation = await workingFileObservation.finish(
                   shellResult === undefined ||
                     signal?.aborted ||
                     shellResult.cancelled ||
-                    shellResult.exitCode === null
+                    (shellResult.exitCode === null && !exitedWithoutReceipt)
                     ? AbortSignal.abort()
                     : signal
                 )
