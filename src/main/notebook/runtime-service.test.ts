@@ -5294,6 +5294,14 @@ describe('notebook runtime service', () => {
         command: 'ls'
       })
 
+      const stored = await new NotebookRunRepository(dataRoot).readSessionRun(
+        'default-project',
+        'managed-probe-session',
+        result.runId!
+      )
+      expect(stored?.managedFolderAccess).toBe(true)
+      expect(stored?.text.stderr).toContain(managedTarget)
+
       expect(approve).not.toHaveBeenCalled()
       expect(result.stderr).not.toContain('FOLDER_ACCESS_')
     })

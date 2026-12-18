@@ -112,6 +112,22 @@ afterEach(async () => {
 })
 
 describe('Notebook folder access recovery', () => {
+  it('keeps managed folder diagnostics free of inline and live grant actions', async () => {
+    const run = { ...record, managedFolderAccess: true as const, endedAt: Date.now() + 60_000 }
+    await act(async () =>
+      root.render(
+        <>
+          <NotebookFolderAccessNotice run={run} />
+          <NotebookFolderAccessPrompt runsById={new Map([[run.runId, run]])} />
+        </>
+      )
+    )
+    await flush()
+    expect(container.querySelector('[data-testid="notebook-folder-access-notice"]')).toBeNull()
+    expect(document.body.querySelector('[data-testid="grant-folder-access-dialog"]')).toBeNull()
+    expect(listDir).not.toHaveBeenCalled()
+  })
+
   it('prompts outside collapsed tool rows for fresh failures only and respects earlier decisions', async () => {
     const render = async (run: NotebookRunRecord): Promise<void> => {
       await act(async () =>
