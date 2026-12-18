@@ -3,7 +3,7 @@ import { sanitizeAcpTurnTokenUsage } from '../../shared/acp'
 import type { AcpMessageImage } from '../../shared/acp-image-contract'
 import type { AcpTurnTokenUsage } from '../../shared/acp-usage-contract'
 import type { AgentFrameworkId } from '../../shared/settings'
-import type { ExplicitAgentBackendTarget } from '../settings/backend-target'
+import type { EmptyOutputRecovery, ExplicitAgentBackendTarget } from '../settings/backend-target'
 import type { ProviderPromptFailure } from '../../shared/provider-prompt-failure'
 
 export type RestrictedInferenceErrorCode =
@@ -58,7 +58,7 @@ export type RestrictedInferenceRunInput = Readonly<{
     cleanupStartedMs: number
     finishedMs: number
   }) => void
-  emptyOutputRecovery?: 'observe' | 'disable-thinking'
+  emptyOutputRecovery?: EmptyOutputRecovery
   firstTextTimeoutMs?: number
   maxOutputTokens?: number
   outputLimitBytes?: number

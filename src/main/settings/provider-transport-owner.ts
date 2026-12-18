@@ -21,6 +21,7 @@ import type {
 } from './provider-failure-observation'
 
 import {
+  configuredProviderConnectionKind,
   usesVendorMessagesApiKeyHeader,
   type ModelProtocol,
   type ModelReasoningEffort
@@ -42,6 +43,7 @@ import { MessagesBridge, type MessagesBridgeTarget } from './messages-bridge'
 import type { BackendRoutePlan } from './backend-route-planner'
 import {
   normalizeMessagesRootUrl,
+  resolveMessagesReasoningTransport,
   resolveChatCompletionsUrl,
   resolveChatCompletionsBaseUrl,
   resolveMessagesUrl,
@@ -146,6 +148,26 @@ type ProviderTransportRequest = Readonly<{
   activeTarget: ProviderRuntimeTarget
   plan: BackendRoutePlan
 }>
+
+// The Messages encoder accepts 'none' even for unknown gateways. Require the effective
+// official model to advertise it independently, and verify the encoder really disables thinking.
+const canDisableThinking = ({ activeTarget, plan }: ProviderTransportRequest): boolean => {
+  const { transport } = plan
+  if (transport.kind !== 'claude-anthropic') return false
+  const target = transport.targets.find(({ id }) => id === transport.initialTargetId)
+  const { vendorId } = activeTarget.provider
+  return (
+    !!target &&
+    target.runtimeTarget?.providerId === activeTarget.providerId &&
+    target.model === (activeTarget.effectiveModel ?? activeTarget.provider.model) &&
+    activeTarget.providerType === 'official' &&
+    !!vendorId &&
+    !configuredProviderConnectionKind(vendorId) &&
+    activeTarget.apiEndpoints.includes('messages') &&
+    plan.supportedReasoningEfforts?.includes('none') === true &&
+    resolveMessagesReasoningTransport(vendorId, target.model, 'none').thinking?.type === 'disabled'
+  )
+}
 
 type ProviderTransportGeneration = Readonly<{
   provider?: ProviderRuntimeTarget['provider']
@@ -506,6 +528,18 @@ class ProviderTransportOwner {
   }
 
   async acquire(input: ProviderTransportRequest): Promise<ProviderTransportGeneration> {
+    // A disposable runtime resolves settings again on each attempt. Never silently replay
+    // the original request if the target or its capability changed after observation.
+    const recovery =
+      input.emptyOutputRecovery && canDisableThinking(input) ? input.emptyOutputRecovery : undefined
+    if (
+      input.emptyOutputRecovery?.mode === 'disable-thinking' &&
+      (!recovery ||
+        input.plan.transport.kind !== 'claude-anthropic' ||
+        input.plan.transport.initialTargetId !== input.emptyOutputRecovery.targetId)
+    ) {
+      throw new Error('The selected model is no longer available for research film recovery.')
+    }
     if (input.plan.transport.kind === 'pi') {
       return this.startPiTransport(input)
     }
@@ -513,7 +547,7 @@ class ProviderTransportOwner {
       return this.startCodeBuddyTransport(input)
     }
     if (input.plan.transport.kind === 'claude-anthropic') {
-      return this.startClaudeTransport(input)
+      return this.startClaudeTransport({ ...input, emptyOutputRecovery: recovery })
     }
     if (
       input.plan.transport.kind === 'opencode-openai' ||
@@ -1169,12 +1203,11 @@ class ProviderTransportOwner {
             )
           : this.createMessagesBridge(
               transport.targets.map(({ runtimeTarget, ...target }) => ({
+                ...target,
                 ...(input.emptyOutputRecovery &&
-                  target.id === transport.initialTargetId &&
-                  target.model === 'deepseek-v4.1-flash' && {
+                  target.id === transport.initialTargetId && {
                     emptyOutputRecovery: input.emptyOutputRecovery
                   }),
-                ...target,
                 ...(runtimeTarget
                   ? {
                       ...this.healthObservation(runtimeTarget),

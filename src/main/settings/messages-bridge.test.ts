@@ -89,6 +89,7 @@ describe('MessagesBridge', () => {
         }
       )
     }
+    const onRequest = vi.fn()
     for (const mode of ['observe', 'disable-thinking'] as const) {
       const bridge = new MessagesBridge(
         [
@@ -96,7 +97,9 @@ describe('MessagesBridge', () => {
             id: 'route',
             model: 'model',
             baseUrl: 'https://upstream.invalid',
-            emptyOutputRecovery: mode
+            backgroundModel: 'background',
+            emptyOutputRecovery:
+              mode === 'observe' ? { mode, onRequest } : { mode, targetId: 'route' }
           }
         ],
         'route',
@@ -105,13 +108,15 @@ describe('MessagesBridge', () => {
       bridges.push(bridge)
       const { baseUrl, token } = await bridge.start()
       for (const system of mode === 'observe'
-        ? ['partial', 'partial', 'animation', 'animation']
-        : ['animation']) {
+        ? ['partial', 'animation', 'already-disabled']
+        : ['background', 'animation']) {
         const response = await fetch(baseUrl + '/v1/messages', {
           method: 'POST',
           headers: { 'x-api-key': token, 'content-type': 'application/json' },
           body: JSON.stringify({
             system,
+            ...(system === 'background' && { model: 'background' }),
+            ...(system === 'already-disabled' && { thinking: { type: 'disabled' } }),
             stream: true,
             max_tokens: 8192,
             output_config: { effort: 'low', format: 'preserved' }
@@ -120,7 +125,10 @@ describe('MessagesBridge', () => {
         expect(await response.text()).toContain('max_tokens')
       }
     }
-    expect(bodies.slice(0, 4).every((body) => body.thinking === undefined)).toBe(true)
+    expect(onRequest.mock.calls).toEqual([['route'], ['route'], [undefined]])
+    expect(bodies.slice(0, 2).every((body) => body.thinking === undefined)).toBe(true)
+    expect(bodies[3]).toMatchObject({ model: 'background', output_config: { effort: 'low' } })
+    expect(bodies[3]).not.toHaveProperty('thinking')
     expect(bodies[4]).toMatchObject({
       thinking: { type: 'disabled' },
       output_config: { format: 'preserved' },
