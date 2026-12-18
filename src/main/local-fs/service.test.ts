@@ -532,6 +532,32 @@ describe('LocalFsService granted roots', () => {
     expect(store).toEqual([])
   })
 
+  it('cancels recovery during the final grant lookup before persistence', async () => {
+    const path = join(home, 'Documents')
+    const controller = new AbortController()
+    const service = new LocalFsService({
+      ...storeStub,
+      list: vi
+        .fn()
+        .mockResolvedValueOnce([])
+        .mockImplementation(async () => {
+          controller.abort(new Error('cancelled during lookup'))
+          return []
+        })
+    })
+    await expect(
+      service.grantRoot(
+        { path, access: 'rw' },
+        {
+          additiveOnly: true,
+          expectedPath: path,
+          signal: controller.signal
+        }
+      )
+    ).rejects.toThrow('cancelled during lookup')
+    expect(store).toEqual([])
+  })
+
   it('keeps recovery grants additive, scoped and cancellable', async () => {
     const path = join(home, 'Documents')
     const abort = new AbortController()
