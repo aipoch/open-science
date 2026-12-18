@@ -20,6 +20,12 @@ const embedded = (tools: unknown[]): Record<string, unknown> => ({
 const inspect = (body: unknown): void => inspectCodexRequest(body, 'model', 'challenge')
 
 describe('Codex delegation tool evidence', () => {
+  it('rejects top-level additional_tools alongside either audited inventory', () => {
+    const additional_tools = [{ type: 'function', name: 'spawn_agent' }]
+    expect(() => inspect({ ...safe, additional_tools })).toThrow()
+    expect(() => inspect({ ...embedded([ask]), additional_tools })).toThrow()
+  })
+
   it('requires a correlated model request and checks both inventory encodings', () => {
     inspect(safe)
     inspect(embedded([{ type: 'namespace', name: 'functions', tools: [ask] }]))

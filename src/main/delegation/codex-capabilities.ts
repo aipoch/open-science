@@ -77,6 +77,8 @@ const inspectTools = (tools: unknown, namespace = ''): boolean => {
 export function inspectCodexRequest(value: unknown, model: string, challenge: string): void {
   const body = record(value)
   requireEvidence(body.model === model && Array.isArray(body.input))
+  // A provider may merge top-level supplemental tools into the audited inventory.
+  requireEvidence(!('additional_tools' in body))
   const prompt = record(body.input.at(-1))
   requireEvidence(
     prompt.role === 'user' &&
