@@ -1,3 +1,4 @@
+import { NotebookSessionRootContext } from './notebook-folder-context'
 import { registerSessionHistoryReader } from '@/lib/session-persistence/session-history-visibility'
 import {
   createTabDraftSettings,
@@ -2171,7 +2172,6 @@ const WorkspaceConversationOwner = ({
           sideChatDisabledReason,
           sessionImport: {
             projectId: scopedProjectId,
-            projectName: activeProject?.name ?? t('Project'),
             canImport: canImportSessionPackage
           }
         }}
@@ -2434,6 +2434,8 @@ const WorkspaceConversationOwner = ({
           ) : (
             <WorkspacePanelLayout
               projectId={scopedProjectId}
+              projectName={activeProject?.name ?? t('Project')}
+              canImport={canImportSessionPackage && isPreviewPresentationActive}
               tabs={layoutTabs}
               hasDraftContent={
                 !!paneTab?.startsWith('draft:') &&
@@ -2784,7 +2786,9 @@ const WorkspaceConversationOwner = ({
       }
     >
       <LibraryPreviewNavigationContext.Provider value={onOpenLibraryMention}>
-        <ImageEditingProvider>{content}</ImageEditingProvider>
+        <NotebookSessionRootContext.Provider value={activeNotebookReference?.notebookSessionRoot}>
+          <ImageEditingProvider>{content}</ImageEditingProvider>
+        </NotebookSessionRootContext.Provider>
       </LibraryPreviewNavigationContext.Provider>
     </LibraryReferenceActionsContext.Provider>
   )

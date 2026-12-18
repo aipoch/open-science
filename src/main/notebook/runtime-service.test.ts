@@ -9434,6 +9434,62 @@ describe('notebook runtime service', () => {
     expect(terminated).toEqual([['r', DEFAULT_R_ENV]])
   })
 
+  it('only restarts the confirmed idle process when applying folder access', async () => {
+    const root = await createStorageRoot()
+    const started = createDeferred<void>()
+    const release = createDeferred<void>()
+    const terminate = vi.fn(async () => undefined)
+    const service = new NotebookRuntimeService({
+      memoryPolicy: healthyNotebookMemoryPolicy(),
+      configRoot: root,
+      dataRoot: root,
+      projectId: 'default-project',
+      repository: new NotebookRunRepository(root),
+      executorFactory: () => ({
+        execute: async (request): Promise<NotebookExecutionResult> => {
+          if (request.code === 'busy') {
+            started.resolve()
+            await release.promise
+          }
+          return {
+            status: 'completed',
+            stdout: '',
+            stderr: '',
+            traceback: '',
+            cwdAfter: request.cwd,
+            outputs: []
+          }
+        },
+        terminate,
+        shutdown: async () => ({ reaped: true })
+      })
+    })
+    const request = {
+      sessionId: 'session-1',
+      workspaceCwd: root,
+      language: 'python' as const,
+      environment: DEFAULT_PY_ENV
+    }
+    const run = await service.execute({ ...request, code: 'seed' })
+    expect(run.kernelEpochId).toBeTruthy()
+    const guarded = { ...request, expectedKernelEpochId: run.kernelEpochId }
+    await expect(service.restart({ ...guarded, expectedKernelEpochId: 'stale' })).rejects.toThrow(
+      'no longer idle'
+    )
+    const running = service.execute({ ...request, code: 'busy' })
+    await started.promise
+    try {
+      await expect(service.restart(guarded)).rejects.toThrow('no longer idle')
+      expect(terminate).not.toHaveBeenCalled()
+    } finally {
+      release.resolve()
+      await running
+    }
+    await service.restart(guarded)
+    expect(terminate).toHaveBeenCalledExactlyOnceWith('python', DEFAULT_PY_ENV)
+    await expect(service.restart(guarded)).rejects.toThrow('no longer idle')
+  })
+
   it('preserves Python and R state across a targeted REPL restart', async () => {
     const root = await createStorageRoot()
     const values = new Map<string, string>()

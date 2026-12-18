@@ -1224,6 +1224,13 @@ class SettingsService {
     return this.scenarioModels.vision.admit()
   }
 
+  get speechModels(): Pick<
+    ScenarioModelOwner['speech'],
+    'snapshot' | 'mutate' | 'test' | 'cancel' | 'resolve' | 'selection'
+  > {
+    return this.scenarioModels.speech
+  }
+
   get imageModels(): Pick<
     ScenarioModelOwner['image'],
     'snapshot' | 'mutate' | 'resolve' | 'test' | 'refreshCatalog'

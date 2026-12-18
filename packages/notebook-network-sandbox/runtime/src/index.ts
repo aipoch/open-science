@@ -1,3 +1,4 @@
+export { restrictWindowsFolderWrites } from './platform/windows-appcontainer.js'
 export {
   NotebookNetworkRuntime,
   installWindows,

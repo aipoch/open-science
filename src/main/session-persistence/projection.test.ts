@@ -4,6 +4,13 @@ import { tmpdir } from 'node:os'
 import { basename, join } from 'node:path'
 import { spawn } from 'node:child_process'
 import { once } from 'node:events'
+import { setTimeout as delay } from 'node:timers/promises'
+import type { AcpPromptRequest } from '../../shared/acp'
+import { createAcpHandlerWorkflows } from '../acp/handler-workflows'
+import { composerSend, withDesktopComposerCaller } from '../acp/prompt-preparation-owner'
+import { withNotebookUserOperation } from '../notebook/execution-intent'
+import { RuntimeSessionOwner } from './runtime-session-owner'
+import { SessionPersistenceStateOwner } from './state-owner'
 
 import { Prisma, type PrismaClient } from '@prisma/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
@@ -23,6 +30,7 @@ vi.mock('electron', () => ({
 
 import {
   createSessionFile,
+  materializeSessionConversationGraph,
   MAX_PERSISTED_SESSION_BYTES,
   SESSION_SIZE_LIMIT_ERROR_CODE,
   type LoadAllSessionsResult,
@@ -30,6 +38,8 @@ import {
 } from '../../shared/session-persistence'
 import {
   createLinearConversationGraph,
+  getActiveConversationContext,
+  resolveActiveConversationMessages,
   forkEditedConversationMessage,
   synchronizeActiveConversationMessages
 } from '../../shared/conversation-graph'
@@ -37,7 +47,7 @@ import { createProjectDbClient, migrateApplicationDatabase } from '../projects/p
 import { ProjectRepository } from '../projects/repository'
 import { buildSessionProjection, SessionProjectionRepository } from './projection'
 import { SessionAuxiliaryTurnUsageRecorder } from './auxiliary-turn-usage'
-import { SessionRepository } from './repository'
+import { loadSessionMutationAuthority, SessionRepository } from './repository'
 import { sessionJournalPath, SessionJournalStore } from './journal'
 import { encodeSessionDataPaths } from './session-data-paths'
 import { ComputeJobOperationRepository } from '../compute/compute-job-operation-repository'
@@ -203,6 +213,362 @@ describe('Session projection', () => {
     client = undefined
     if (storageRoot) await removeStorageRoot(storageRoot)
     storageRoot = undefined
+  })
+
+  describe('ordinary send begin-turn recovery', { timeout: 60_000 }, () => {
+    type Fault =
+      | 'prepare-expired'
+      | 'cancel-prepare-expired'
+      | 'derived-expired'
+      | 'prepare-uncertain'
+      | 'cancel'
+    const openSend = async (): Promise<{
+      revision: number
+      authority: () => Promise<PersistedChatSession>
+      repository: SessionRepository
+      start: () => ReturnType<ReturnType<typeof createAcpHandlerWorkflows>['sendPrompt']>
+      retry: (
+        token: string
+      ) => ReturnType<ReturnType<typeof createAcpHandlerWorkflows>['sendPrompt']>
+      dispatch: ReturnType<typeof vi.fn>
+      failures: Fault[]
+      attempts: string[]
+      scope: { projectId: string; sessionId: string; promptMessageId: string }
+    }> => {
+      const projectId = 'project-1'
+      const sessionId = 'send-expiry'
+      const promptMessageId = 'user-message'
+      const preparationId = 'preparation-1'
+      const scope = { projectId, sessionId, promptMessageId }
+      storageRoot = await mkdtemp(join(tmpdir(), 'open-science-send-expiry-'))
+      initDataRoot(storageRoot)
+      client = createProjectDbClient(storageRoot)
+      await migrateApplicationDatabase(client)
+      await client.project.create({ data: { id: projectId, name: 'Project' } })
+      const startedAt = 2
+      const upload = {
+        id: 'upload-1',
+        versionId: 'version-1',
+        sessionId,
+        name: 'draft.txt',
+        originalName: 'draft.txt',
+        mimeType: 'text/plain',
+        path: '/workspace/draft.txt',
+        size: 7
+      }
+      const source = materializeSessionConversationGraph({
+        id: sessionId,
+        projectId,
+        cwd: '/workspace',
+        title: 'Send expiry',
+        runtimeTranscriptOwner: 'main',
+        createdAt: 1,
+        updatedAt: startedAt,
+        status: 'running',
+        activeRun: { promptMessageId, startedAt },
+        promptPreparation: {
+          id: preparationId,
+          ...scope,
+          mode: 'new',
+          preparedAt: 1,
+          runStartedAt: startedAt,
+          previousState: { status: 'idle' },
+          expectedState: { status: 'running' }
+        },
+        messages: [
+          {
+            id: promptMessageId,
+            role: 'user',
+            content: 'Read the draft',
+            status: 'complete',
+            eventIds: [],
+            createdAt: startedAt,
+            updatedAt: startedAt,
+            uploads: [upload]
+          }
+        ]
+      })
+      const provenanceContext = getActiveConversationContext(
+        source.conversationGraph!,
+        promptMessageId
+      )
+      const failures: Fault[] = []
+      const attempts: string[] = []
+      const abort = new AbortController()
+      const dispatch = vi.fn()
+      const extended = client.$extends({
+        query: {
+          pendingSessionReconciliation: {
+            async upsert({ args, query }) {
+              const row = await query(args)
+              attempts.push('prepare')
+              if (failures[0] === 'prepare-uncertain') {
+                failures.shift()
+                throw new Prisma.PrismaClientKnownRequestError('Transaction is already closed.', {
+                  code: 'P2028',
+                  clientVersion: 'test'
+                })
+              }
+              if (failures[0] === 'cancel') {
+                failures.shift()
+                abort.abort()
+              } else if (
+                failures[0] === 'prepare-expired' ||
+                failures[0] === 'cancel-prepare-expired'
+              ) {
+                if (failures.shift() === 'cancel-prepare-expired') abort.abort()
+                expect(dispatch).not.toHaveBeenCalled()
+                await delay(220)
+              }
+              return row
+            },
+            async deleteMany({ args, query }) {
+              const result = await query(args)
+              if (failures[0] === 'derived-expired') {
+                failures.shift()
+                await delay(220)
+              }
+              return result
+            }
+          }
+        }
+      })
+      const transaction = <Value>(
+        work: (tx: Prisma.TransactionClient) => Promise<Value>,
+        options?: { maxWait: number; timeout: number }
+      ): Promise<Value> => {
+        if (!options) return extended.$transaction(work as never) as Promise<Value>
+        expect(options).toEqual({ maxWait: 30_000, timeout: 10_000 })
+        // Keep real Prisma/SQLite commit behavior while shortening deliberately expired test
+        // transactions only. Production, and fixture setup, retain the normal timeout.
+        return extended.$transaction((tx) => work(tx as Prisma.TransactionClient), {
+          ...options,
+          ...(failures[0]?.endsWith('-expired') ? { timeout: 150 } : {})
+        })
+      }
+      const shortened = new Proxy(extended, {
+        get(target, key, receiver) {
+          return key === '$transaction' ? transaction : Reflect.get(target, key, receiver)
+        }
+      }) as unknown as PrismaClient
+      const projection = new SessionProjectionRepository(async () => shortened)
+      const repository = new SessionRepository(storageRoot, {}, projection)
+      const saved = await repository.saveSession(source)
+      attempts.length = 0
+      const authority = async (): Promise<PersistedChatSession> => {
+        const result = await loadSessionMutationAuthority(repository, projectId, sessionId)
+        if (result.status !== 'found') throw new Error('Fixture authority is missing.')
+        return result.session
+      }
+      const state = new SessionPersistenceStateOwner({
+        repository,
+        fileIndex: { syncSession: vi.fn(async () => []) },
+        assertMutable: vi.fn(),
+        notifyFilesChanged: vi.fn(),
+        notifyRuntimeContextSessionUpdated: vi.fn(),
+        log: { debug: vi.fn(), info: vi.fn(), warn: vi.fn(), error: vi.fn() }
+      })
+      const owner = new RuntimeSessionOwner({
+        loadSession: authority,
+        mutateSession: (turn, mutate, options) => state.mutateRuntimeSession(turn, mutate, options),
+        finalizeArtifacts: vi.fn(async () => [])
+      })
+      let sequence = 0
+      const runtime = {
+        startPrompt: async (request: AcpPromptRequest): Promise<void> => {
+          const send = composerSend(request)!
+          const turn = { ...scope, ...provenanceContext, executionId: `execution-${++sequence}` }
+          await owner.begin(turn, {}, undefined, {
+            assertCurrent: send.assertCallerCurrent,
+            retryRevision: send.retryRevision,
+            retryPreparationId: send.retryPreparationId
+          })
+          await owner.assertSendDispatchCurrent(turn)
+          send.assertCallerCurrent()
+          dispatch(request)
+        },
+        getState: () => ({ revision: 1 })
+      } as unknown as Parameters<typeof createAcpHandlerWorkflows>[0]
+      const workflows = createAcpHandlerWorkflows(runtime, {} as never)
+      const operation = { assertCurrent: () => abort.signal.throwIfAborted() }
+      return {
+        revision: saved.revision!,
+        authority,
+        repository,
+        scope,
+        attempts,
+        failures,
+        dispatch,
+        start: () =>
+          workflows.sendPrompt(
+            withNotebookUserOperation(
+              withDesktopComposerCaller({
+                recoverPreparation: true,
+                sendAttempt: { sendAttemptId: 'send-1', promptMessageId },
+                sessionId,
+                provenanceContext,
+                text: 'Read the draft',
+                attachments: [upload]
+              }),
+              operation
+            )
+          ),
+        retry: (token) =>
+          workflows.continueInterruptedTurn(
+            withNotebookUserOperation(
+              {
+                ...scope,
+                preparationRetryToken: token
+              },
+              operation
+            )
+          )
+      }
+    }
+
+    it('rolls back a real expired commit and admits one execution inside the same save', async () => {
+      const h = await openSend()
+      await client!.pendingSessionReconciliation.create({
+        data: {
+          sessionId: h.scope.sessionId,
+          projectId: h.scope.projectId,
+          operation: 'save',
+          markedAt: new Date(1000)
+        }
+      })
+      h.failures.push('prepare-expired')
+      await expect(h.start()).resolves.not.toHaveProperty('promptPreparationFailure')
+      expect(h.attempts).toEqual(['prepare', 'prepare'])
+      expect(h.dispatch).toHaveBeenCalledOnce()
+      const stored = await h.authority()
+      expect(stored.revision).toBe(h.revision + 1)
+      expect(stored).not.toHaveProperty('promptPreparation')
+      expect(stored.runtimeSessionAdmissions).toEqual([
+        expect.objectContaining({
+          promptMessageId: h.scope.promptMessageId,
+          executionId: 'execution-1'
+        })
+      ])
+      expect(await client!.pendingSessionReconciliation.count()).toBe(0)
+    })
+
+    it('retains a usable proof if both original writes and their cleanup expire', async () => {
+      const h = await openSend()
+      h.failures.push('prepare-expired', 'prepare-expired', 'prepare-expired')
+      const initial = (await h.start()).promptPreparationFailure!
+      expect(initial).toMatchObject({
+        kind: 'prepare-transaction-expired',
+        promptMessageId: h.scope.promptMessageId,
+        pendingPreparationId: 'preparation-1'
+      })
+      expect(initial.detail).toContain('A commit cannot be executed on an expired transaction')
+      expect(h.attempts).toEqual(['prepare', 'prepare', 'prepare'])
+      expect(h.dispatch).not.toHaveBeenCalled()
+      expect(await h.authority()).toMatchObject({
+        revision: h.revision,
+        promptPreparation: { id: 'preparation-1' }
+      })
+      const retry = await Promise.allSettled([
+        h.retry(initial.retryToken),
+        h.retry(initial.retryToken)
+      ])
+      expect(retry.map(({ status }) => status)).toEqual(['fulfilled', 'rejected'])
+      expect(h.dispatch).toHaveBeenCalledExactlyOnceWith(
+        expect.objectContaining({
+          text: 'Read the draft',
+          attachments: [expect.objectContaining({ versionId: 'version-1' })]
+        })
+      )
+      const stored = await h.authority()
+      expect(stored.messages).toHaveLength(1)
+      expect(stored).not.toHaveProperty('promptPreparation')
+      expect(stored.runtimeSessionAdmissions).toEqual([
+        expect.objectContaining({ executionId: 'execution-2' })
+      ])
+    })
+
+    it('marks a single manual expiry and requires a fresh retry token', async () => {
+      const h = await openSend()
+      h.failures.push('prepare-expired', 'prepare-expired')
+      const initial = (await h.start()).promptPreparationFailure!
+      expect(initial.pendingPreparationId).toBeUndefined()
+      expect(await h.authority()).toMatchObject({ revision: h.revision + 1, status: 'idle' })
+      h.attempts.length = 0
+      h.failures.push('prepare-expired')
+      const next = (await h.retry(initial.retryToken)).promptPreparationFailure!
+      expect(next.retryToken).not.toBe(initial.retryToken)
+      expect(h.attempts).toEqual(['prepare'])
+      expect(h.dispatch).not.toHaveBeenCalled()
+      await expect(h.retry(initial.retryToken)).rejects.toMatchObject({
+        code: 'session-revision-conflict'
+      })
+      await expect(h.retry(next.retryToken)).resolves.not.toHaveProperty('promptPreparationFailure')
+      expect(h.dispatch).toHaveBeenCalledOnce()
+    })
+
+    it('rejects a stale manual retry if a subsequent save advanced the Session', async () => {
+      const h = await openSend()
+      h.failures.push('prepare-expired', 'prepare-expired')
+      const initial = (await h.start()).promptPreparationFailure!
+      const current = await h.authority()
+      await h.repository.saveSession({ ...current, title: 'Edited Session' }, current.revision)
+      await expect(h.retry(initial.retryToken)).rejects.toThrow(
+        'The failed send is no longer current.'
+      )
+      expect(h.dispatch).not.toHaveBeenCalled()
+    })
+
+    it('rejects a manual retry on a subsequently selected Branch', async () => {
+      const h = await openSend()
+      h.failures.push('prepare-expired', 'prepare-expired')
+      const initial = (await h.start()).promptPreparationFailure!
+      const current = await h.authority()
+      const graph = forkEditedConversationMessage(
+        current.conversationGraph!,
+        h.scope.promptMessageId,
+        'replacement-branch',
+        Date.now()
+      )
+      await h.repository.saveSession(
+        {
+          ...current,
+          conversationGraph: graph,
+          messages: resolveActiveConversationMessages(graph)
+        },
+        current.revision
+      )
+      await expect(h.retry(initial.retryToken)).rejects.toThrow(
+        'The conversation changed before sending.'
+      )
+      expect(h.dispatch).not.toHaveBeenCalled()
+    })
+
+    it.each(['cancel', 'cancel-prepare-expired', 'prepare-uncertain'] as const)(
+      'does not retry %s',
+      async (fault) => {
+        const h = await openSend()
+        h.failures.push(fault)
+        await expect(h.start()).rejects.toThrow()
+        expect(h.attempts).toEqual(['prepare'])
+        expect(h.dispatch).not.toHaveBeenCalled()
+        const stored = await h.authority()
+        expect(stored.revision).toBe(h.revision)
+        expect(stored.runtimeSessionAdmissions).toBeUndefined()
+      }
+    )
+
+    it('dispatches once and reconciles a later SQLite catalog commit expiry', async () => {
+      const h = await openSend()
+      await h.repository.ensureSessionProjection(() => h.repository.loadAll())
+      h.attempts.length = 0
+      h.failures.push('derived-expired')
+      await expect(h.start()).resolves.not.toHaveProperty('promptPreparationFailure')
+      expect(h.attempts).toEqual(['prepare'])
+      expect(h.dispatch).toHaveBeenCalledOnce()
+      expect(await client!.pendingSessionReconciliation.count()).toBe(1)
+      await h.repository.reconcilePendingSessionProjection()
+      expect(await client!.pendingSessionReconciliation.count()).toBe(0)
+    })
   })
 
   it.each([

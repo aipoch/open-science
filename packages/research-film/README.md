@@ -1,6 +1,6 @@
 # @aipoch/research-film
 
-Generate English narrated research films from frozen session snapshots or an existing `video.json`. The default result is a self-contained HTML player plus a source ZIP. MP4 encoding is optional.
+Generate narrated research films from frozen session snapshots or an existing `video.json`. The default result is a self-contained HTML player plus a source ZIP. MP4 encoding is optional.
 
 For operation replay, supply `source.provenance.mode = "operation-replay"` and a version-1 `source.replay` evidence snapshot. The author returns a separate strict case containing ordered evidence IDs and narration; the JavaScript player derives actor labels and record contents from the frozen evidence. It executes no model-generated scripts or research operations. Multiple records can share one measured narration window. The existing explanation screenplay format is unchanged.
 
@@ -44,6 +44,18 @@ Stage the approved `session.json` and `files/` into a fresh job directory before
 
 ## Remote speech backends
 
+The film API re-exports the existing speech identity, synthesis and WAV helpers for compatibility.
+Non-film consumers should use `@aipoch/speech` directly. The film generator still owns worker
+lifetimes, narration timing, mixing and subtitles; the shared package has no dependency on film.
+
+Local desktop and local Web users can add a service under **Settings → Model → Scenario models → Text to speech → Speech services**, or search Settings for `TTS`. Enter the API base URL (including the version prefix, without `/audio/speech`), key, model ID and voice ID. Choose English (default), Mandarin Chinese, Japanese, French, Spanish, German, Korean or Russian for each voice. The provider and voice must support the selected language. **Test voice** plays a fixed sample in that language. Saving does not enable the service: select a voice in Scenario models to opt in. The service receives spoken text and may charge per request. Select **Local Kokoro · English** to switch back to local synthesis. Remote Web and non-interactive callers continue to use local narration.
+
+The host freezes the voice and interface language when generation starts. The spoken language must match `speech.language`. The same authoring request returns `conversationLanguage` with the draft, based on the visible conversation, prioritizing user requests. An unknown or unsupported language falls back to the captured interface language. A language different from the voice appears above the spoken line. No separate language inference request is made. If translations remain incomplete after one correction, the film uses the narration track alone and reports that choice. Preflight shows the voice; the completed film shows the actual tracks. Resuming preserves the draft’s choice. Older films play their embedded audio and captions.
+
+External voices use the configured language without classifying individual lines. Local Kokoro still rejects incompatible scripts. Only English speech has word highlighting; other languages use measured segment times. Speech requests use the proxy-aware host transport and reject redirects without forwarding text or credentials.
+
+The settings UI supports `audio-speech` with WAV output. A configured external voice requires no local narration installation. Existing films retain their audio. Changing the endpoint, model or voice requires a new generation for unfinished drafts; a verified build awaiting publication keeps its original sound. The 3D branded ending uses the bundled recording. Remote word highlighting is estimated, not a provider-supplied transcript.
+
 Passing `speech` to `generateResearchFilm` (or `ResearchVideoGenerationInput`) routes narration
 through an HTTP TTS endpoint instead of the local Kokoro model; omitting it keeps the existing
 local pipeline unchanged. Remote synthesis executes in the process that owns the generator —
@@ -75,7 +87,7 @@ const result = await generateResearchFilm({
 })
 ```
 
-Remote captions distribute each chunk's measured audio duration across its spoken words by
+Remote English captions distribute each chunk's measured audio duration across its spoken words by
 character count and punctuation, without additional HTTP requests. Local Kokoro retains its
 prefix and suffix timing probes. Endpoints must use HTTP(S) and reject URL userinfo and
 credential-bearing query parameters. Pass credentials through `apiKey`. The engine identity in

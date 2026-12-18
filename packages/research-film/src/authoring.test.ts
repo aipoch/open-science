@@ -15,6 +15,9 @@ import type { ResearchVideoStep } from './progress.js'
 import { RESEARCH_FILM_ENGLISH_NARRATION_REQUIRED } from './narration-language.js'
 import {
   needsChineseFilmCaptions,
+  narrationUnits,
+  resolveFilmLanguagePlan,
+  validateFilmLine,
   RESEARCH_FILM_CHINESE_CAPTION_REQUIRED
 } from './narration-language.js'
 
@@ -72,6 +75,265 @@ const spec = {
     }
   ]
 }
+it.each([
+  ['en', 'zh', 'fr', 'zh'],
+  ['en', 'ja', 'zh', 'ja'],
+  ['zh', 'zh', 'en', undefined],
+  ['en', 'en', 'zh', undefined],
+  ['en', 'und', 'zh', 'zh'],
+  ['zh', 'und', 'zh', undefined],
+  ['ja', undefined, 'ko', 'ko'],
+  ['de', 'invalid', 'ru', 'ru'],
+  ['es', false, 'es', undefined],
+  ['ru', 'fr', 'de', 'fr'],
+  ['fr', 'es', 'zh', 'es'],
+  ['ko', 'de', 'ko', 'de']
+] as const)(
+  'selects the auxiliary track for voice %s, reported language %s and locale %s',
+  (spoken, reported, locale, auxiliary) => {
+    expect(resolveFilmLanguagePlan(spoken, reported, locale)).toEqual({ spoken, auxiliary })
+  }
+)
+
+it.each(['en', 'zh', 'ja', 'ko', 'ru', 'es', 'fr', 'de'] as const)(
+  'trusts external %s voices and does not classify each subtitle',
+  (spoken) => {
+    const auxiliary = spoken === 'en' ? 'de' : 'en'
+    for (const text of [
+      '実験終了',
+      'RNA 분석 results',
+      'Es ist kalt.',
+      'مرحبا',
+      'Це український текст.',
+      'ΔT = 5 °C',
+      '20%',
+      '水位上升。'
+    ]) {
+      expect(() => validateFilmLine(text, '研究結果', { spoken, auxiliary }, 'body')).not.toThrow()
+    }
+  }
+)
+
+it('guards local Kokoro only against incompatible scripts, not translations or Latin prose', () => {
+  const local = { localKokoro: true }
+  for (const text of ['水位上升。', 'これは', 'данные', '한국어', 'مرحبا'])
+    expect(() => validateFilmLine(text, undefined, { spoken: 'en' }, 'body', local)).toThrow(
+      /selected language/
+    )
+  expect(() =>
+    validateFilmLine('Es ist kalt.', '水位上升。', { spoken: 'en', auxiliary: 'zh' }, 'body', local)
+  ).not.toThrow()
+  expect(narrationUnits('연구결과')).toBe(2)
+  expect(narrationUnits('연구 결과')).toBe(2)
+})
+
+it.each(['', '  ', undefined])('requires a nonblank translation and narration: %s', (aux) => {
+  expect(() => validateFilmLine('test', aux, { spoken: 'de', auxiliary: 'zh' }, 'body')).toThrow(
+    /language/
+  )
+  expect(() => validateFilmLine(aux ?? '', undefined, { spoken: 'en' }, 'body')).toThrow(/language/)
+})
+
+it.each(['', '  '])('uses only an exactly empty say override as a fallback: %j', async (say) => {
+  const directory = await mkdtemp(join(tmpdir(), 'say-override-'))
+  try {
+    const draft = structuredClone(spec)
+    Object.assign(draft.scenes[0].lines[0], { say, caption: '研究結果' })
+    const writeScreenplay = vi.fn().mockResolvedValue(JSON.stringify(draft))
+    const result = authorResearchFilmSource({
+      directory,
+      source: { ...source, languagePlan: { spoken: 'en' } },
+      speech: {
+        kind: 'remote-http',
+        style: 'audio-speech',
+        model: 'test',
+        endpoint: 'https://example.test/v1/audio/speech'
+      },
+      signal: new AbortController().signal,
+      author: { writeScreenplay, writeAnimation: async () => '// draw' }
+    })
+    if (say) await expect(result).rejects.toThrow(/language|narration|empty/i)
+    else {
+      expect((await result).spec?.scenes[0].lines[0].caption).toBe('研究結果')
+      expect(writeScreenplay).toHaveBeenCalledOnce()
+    }
+  } finally {
+    await rm(directory, { recursive: true, force: true })
+  }
+})
+
+it.each([
+  ['es', 'Spanish'],
+  ['de', 'German'],
+  ['ko', 'Korean'],
+  ['ru', 'Russian']
+] as const)(
+  'passes the %s narration and subtitle targets to all three authors',
+  async (spoken, name) => {
+    const infer = vi.fn().mockResolvedValue('{}')
+    const author = createResearchFilmAuthor(infer)
+    const input = { ...source, languagePlan: { spoken, auxiliary: 'zh' } as const }
+    const signal = new AbortController().signal
+    await author.writeScreenplay(input, signal)
+    await author.writeReplay!(input, signal)
+    await author.writeSceneTour!(input, signal)
+    expect(infer).toHaveBeenCalledTimes(3)
+    for (const [, prompt] of infer.mock.calls) {
+      expect(prompt).toContain(`matching caption in ${name}`)
+      expect(prompt).toContain('faithfully into Mandarin Chinese')
+    }
+  }
+)
+
+it.each([false, true])(
+  'distinguishes external English from local Kokoro (external: %s)',
+  async (external) => {
+    const directory = await mkdtemp(join(tmpdir(), 'film-english-voice-'))
+    try {
+      const draft = structuredClone(spec)
+      Object.assign(draft.scenes[0].lines[0], { say: 'Compare 水温 and temperature.' })
+      const writeScreenplay = vi
+        .fn()
+        .mockResolvedValueOnce(JSON.stringify(draft))
+        .mockResolvedValue(JSON.stringify(spec))
+      await authorResearchFilmSource({
+        source: { ...source, languagePlan: { spoken: 'en' } },
+        directory,
+        author: { writeScreenplay, writeAnimation: async () => '// draw' },
+        speech: external
+          ? {
+              kind: 'remote-http',
+              style: 'audio-speech',
+              model: 'test',
+              language: 'en',
+              endpoint: 'https://example.test/v1/audio/speech'
+            }
+          : undefined,
+        signal: new AbortController().signal
+      })
+      expect(writeScreenplay).toHaveBeenCalledTimes(external ? 1 : 2)
+      if (!external) expect(writeScreenplay.mock.calls[1][2].error).toContain('language en')
+    } finally {
+      await rm(directory, { recursive: true, force: true })
+    }
+  }
+)
+
+it.each(['en', 'ja', 'und', undefined] as const)(
+  'keeps the authored subtitle decision with the draft on resume: %s',
+  async (reported) => {
+    const directory = await mkdtemp(join(tmpdir(), 'auto-language-'))
+    try {
+      const draft = structuredClone(spec)
+      if (reported !== 'en')
+        for (const scene of draft.scenes)
+          for (const line of scene.lines)
+            if (line.caption !== FILM_CLOSING_LINE.caption)
+              Object.assign(line, { auxCaption: reported === 'ja' ? '研究結果' : '研究结果' })
+      const writeScreenplay = vi
+        .fn()
+        .mockResolvedValue(JSON.stringify({ ...draft, conversationLanguage: reported }))
+      const cache = new Map<string, string>()
+      for (const part of ['first', 'resume']) {
+        const dir = join(directory, part)
+        await mkdir(dir)
+        const result = await authorResearchFilmSource({
+          directory: dir,
+          source: { ...source, subtitleLocale: 'zh', languagePlan: { spoken: 'en' } },
+          signal: new AbortController().signal,
+          author: { writeScreenplay, writeAnimation: async () => '// draw' },
+          checkpoint: {
+            read: async (key) => cache.get(key),
+            save: async (key, value) => {
+              cache.set(key, value)
+            }
+          }
+        })
+        expect(result.languagePlan).toEqual(
+          reported === 'en'
+            ? { spoken: 'en' }
+            : { spoken: 'en', auxiliary: reported === 'ja' ? 'ja' : 'zh' }
+        )
+        expect(await readFile(result.specPath, 'utf8')).not.toContain('conversationLanguage')
+      }
+      expect(writeScreenplay).toHaveBeenCalledOnce()
+    } finally {
+      await rm(directory, { recursive: true, force: true })
+    }
+  }
+)
+
+it('does not inherit a rejected screenplay checkpoint’s subtitle language', async () => {
+  const directory = await mkdtemp(join(tmpdir(), 'film-invalid-language-'))
+  try {
+    const writeScreenplay = vi
+      .fn()
+      .mockResolvedValue(JSON.stringify({ ...spec, conversationLanguage: 'en' }))
+    const result = await authorResearchFilmSource({
+      directory,
+      source: { ...source, subtitleLocale: 'zh', languagePlan: { spoken: 'en' } },
+      signal: new AbortController().signal,
+      author: { writeScreenplay, writeAnimation: async () => '// draw' },
+      checkpoint: {
+        read: async (key) =>
+          key === 'screenplay'
+            ? JSON.stringify({ conversationLanguage: 'ja', scenes: [] })
+            : undefined,
+        save: vi.fn()
+      }
+    })
+    expect(writeScreenplay).toHaveBeenCalledOnce()
+    expect(result.languagePlan).toEqual({ spoken: 'en' })
+    expect(result.subtitleFallback).toBeUndefined()
+  } finally {
+    await rm(directory, { recursive: true, force: true })
+  }
+})
+
+it('drops all auxiliary lines after one incomplete replacement and reuses that checkpoint', async () => {
+  const directory = await mkdtemp(join(tmpdir(), 'film-translation-'))
+  try {
+    const draft = structuredClone(spec)
+    Object.assign(draft.scenes[0].lines[0], { auxCaption: '研究結果' })
+    Object.assign(draft.scenes[0].lines[1], { auxCaption: '  ' })
+    const writeScreenplay = vi.fn().mockResolvedValue(JSON.stringify(draft))
+    const cache = new Map<string, string>()
+    const generate = vi.fn().mockResolvedValue({
+      playerPath: 'player.html',
+      sourcePath: 'sources.zip',
+      duration: 4,
+      preparationMs: 1
+    })
+    const input = { ...source, languagePlan: { spoken: 'en', auxiliary: 'zh' } as const }
+    for (const part of ['first', 'retry']) {
+      const dir = join(directory, part)
+      await mkdir(dir)
+      const result = await generateResearchFilm({
+        directory: dir,
+        source: input,
+        modelDirectory: 'model',
+        modelRevision: 'v',
+        engineDirectory: 'engine',
+        generate,
+        signal: new AbortController().signal,
+        author: { writeScreenplay, writeAnimation: async () => '// draw' },
+        checkpoint: {
+          read: async (key) => cache.get(key),
+          save: async (key, value) => {
+            cache.set(key, value)
+          }
+        }
+      })
+      expect(result.subtitleFallback).toBe(true)
+      expect(generate.mock.lastCall?.[0].languagePlan).toEqual({ spoken: 'en' })
+      expect(await readFile(join(dir, 'video.json'), 'utf8')).not.toMatch(/auxCaption|captionZh/)
+    }
+    expect(input.languagePlan.auxiliary).toBe('zh')
+    expect(writeScreenplay).toHaveBeenCalledTimes(2)
+  } finally {
+    await rm(directory, { recursive: true, force: true })
+  }
+})
 
 it.each([
   ['水位從二十公分升至二十五公分。', true],
@@ -266,6 +528,41 @@ it.each(['中文字幕', undefined])(
     }
   }
 )
+
+it('keeps the subtitle fallback notice during an animation-only repair', async () => {
+  const directory = await mkdtemp(join(tmpdir(), 'film-subtitle-repair-'))
+  try {
+    const writeScreenplay = vi
+      .fn()
+      .mockResolvedValue(JSON.stringify({ ...spec, conversationLanguage: 'ja' }))
+    const reviewPlayer = vi
+      .fn()
+      .mockResolvedValueOnce([{ scene: 'result', script: 'anims/result.js', message: 'Overlap' }])
+      .mockResolvedValueOnce([])
+    const result = await generateResearchFilm({
+      source: { ...source, languagePlan: { spoken: 'en' }, subtitleLocale: 'en' },
+      directory,
+      author: { writeScreenplay, writeAnimation: async () => '// draw' },
+      generate: async () => ({
+        playerPath: 'player.html',
+        sourcePath: 'sources.zip',
+        duration: 4,
+        preparationMs: 1
+      }),
+      reviewPlayer,
+      signal: new AbortController().signal,
+      modelDirectory: 'model',
+      engineDirectory: 'engine',
+      modelRevision: 'v'
+    })
+    expect(result).toMatchObject({ languagePlan: { spoken: 'en' }, subtitleFallback: true })
+    expect(result.languagePlan?.auxiliary).toBeUndefined()
+    expect(writeScreenplay).toHaveBeenCalledTimes(2)
+    expect(reviewPlayer).toHaveBeenCalledTimes(2)
+  } finally {
+    await rm(directory, { recursive: true, force: true })
+  }
+})
 
 it('repairs the faulty drawing, reuses good units, and checks the rebuilt HTML before returning', async () => {
   const directory = await mkdtemp(join(tmpdir(), 'film-html-review-'))

@@ -655,19 +655,38 @@ export type AcpStateUpdate = AcpRuntimeState & {
   events?: AcpRuntimeEvent[]
 }
 
+export type AcpPromptPreparationFailure = {
+  kind: 'prepare-transaction-expired' | 'agent-reconnect-failed'
+  sessionId: string
+  promptMessageId: string
+  messageBranchId: string
+  retryToken: string
+  pendingPreparationId?: string
+  detail: string
+}
+
+export class AcpPromptPreparationError extends Error {
+  constructor(readonly failure: AcpPromptPreparationFailure) {
+    super(failure.detail)
+    this.name = 'AcpPromptPreparationError'
+  }
+}
+
 export type AcpStateCommandResponse = {
+  promptPreparationFailure?: AcpPromptPreparationFailure
   revision: number
   result: Omit<AcpRuntimeState, 'revision'>
 }
 
-export const toAcpStateCommandResponse = (state: AcpStateUpdate): AcpStateCommandResponse => {
+export const toAcpStateCommandResponse = (
+  state: AcpStateUpdate & Pick<AcpStateCommandResponse, 'promptPreparationFailure'>
+): AcpStateCommandResponse => {
   if (state.revision === undefined) {
     throw new Error('ACP command state is missing its Main-owned revision.')
   }
-  const result = { ...state }
+  const { revision, promptPreparationFailure, ...result } = state
   delete result.events
-  delete result.revision
-  return { revision: state.revision, result }
+  return { revision, result, ...(promptPreparationFailure ? { promptPreparationFailure } : {}) }
 }
 
 export type AcpConnectRequest = {
@@ -743,6 +762,8 @@ export type AcpResetSessionContextRequest = AcpResumeSessionRequest & {
 }
 
 export type AcpContinueInterruptedTurnRequest = {
+  // Main's one-use proof that the existing message was never dispatched.
+  preparationRetryToken?: string
   sessionId: string
   projectId: string
   promptMessageId: string
@@ -784,6 +805,8 @@ export type AcpContinueNotebookExecutionRequest = AcpPromptRequest & {
 }
 
 export type AcpPromptRequest = {
+  // Electron's ordinary composer send may recover a rolled-back preparation.
+  recoverPreparation?: true
   sendAttempt?: import('./send-attempt-diagnostics').SendAttemptIdentity
   /** Application-owned execution policy; never grants additional authority. */
   permissionPrompts?: 'none'

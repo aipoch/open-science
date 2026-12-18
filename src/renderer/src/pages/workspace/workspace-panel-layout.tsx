@@ -1,3 +1,4 @@
+import { WorkspacePackageDropZone } from '@/components/WorkspacePackageDropZone'
 import { PaneContentHost, WorkspacePaneEmpty } from './workspace-tab-layout'
 import {
   hasWorkspaceStrip,
@@ -24,6 +25,7 @@ import type {
   PanelSize
 } from 'react-resizable-panels'
 
+import { useBlockingOverlaySurface } from '@/components/ui/overlay-layer'
 import { ResizablePanel, ResizablePanelGroup } from '@/components/ui/resizable'
 import { VerticalResizeHandle } from '@/components/ui/vertical-resize-handle'
 import { cn } from '@/lib/utils'
@@ -708,6 +710,8 @@ const useWorkspacePanelLayout = (
 }
 
 type WorkspacePanelLayoutProps = {
+  projectName: string
+  canImport: boolean
   projectId: string
   tabs: WorkspaceTabs
   primaryPane: WorkspacePane
@@ -748,6 +752,8 @@ function paneForTarget(target: EventTarget | null): WorkspacePane | undefined {
 
 // Adapts the controller to the desktop split view and mobile drawer/sheet without owning page data.
 const WorkspacePanelLayout = ({
+  projectName,
+  canImport,
   projectId,
   tabs,
   primaryPane,
@@ -772,6 +778,7 @@ const WorkspacePanelLayout = ({
     mobileSidebarDialogRef,
     sidebarOpenRequest
   )
+  useBlockingOverlaySurface(mobileSidebarDialogRef, isMobile && mobileSidebar.isOpen)
 
   const [leftStrip, setLeftStrip] = useState<HTMLDivElement | null>(null)
   const [rightStrip, setRightStrip] = useState<HTMLDivElement | null>(null)
@@ -935,7 +942,11 @@ const WorkspacePanelLayout = ({
 
   return (
     <TabPresentationContext.Provider value={isMobile ? null : presentation}>
-      <div className="relative flex h-full min-w-0">
+      <WorkspacePackageDropZone
+        projectId={projectId}
+        projectName={projectName}
+        canImport={canImport}
+      >
         {mobileSidebar.isOpen ? (
           <button
             type="button"
@@ -1093,7 +1104,7 @@ const WorkspacePanelLayout = ({
         {!isMobile && !collapsed && sidebar.state === 'collapsed' && !sidebarToggleInStrip
           ? sidebar.renderToggle(false)
           : null}
-      </div>
+      </WorkspacePackageDropZone>
     </TabPresentationContext.Provider>
   )
 }

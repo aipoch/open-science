@@ -24,6 +24,7 @@ import {
   formatUploadedFilesManifest,
   getUploadedAttachmentName,
   imageAttachmentMimeType,
+  uploadIdentityKey,
   usesUploadReferences,
   type UploadedAttachment
 } from '../../shared/uploads'
@@ -39,6 +40,7 @@ import type {
 } from './context-usage-tracker'
 import type { ImageInputCompatibilityPort } from './image-input-compatibility-port'
 import type { AcpClassificationImageLoader } from './classification-image-loader'
+import { exactUploadVersion, taskUploadReference } from './file-reference-resolver'
 import { buildLiteratureReferencePrompt } from './literature-reference-prompt'
 import type { AcpPromptContentOwner } from './prompt-content-owner'
 import type { AcpProviderModelCallUsage } from './provider-turn-adapter'
@@ -53,6 +55,31 @@ import {
   type ReadForkAttachments
 } from './session-reference-prompt'
 import { codeBuddySkillRuntimeRoot, type TurnSkillHandle } from './turn-skill-owner'
+
+// Only the application command path marks a composer send. Wire data cannot set the guard.
+type ComposerSend = {
+  assertCallerCurrent(): void
+  retryRevision?: number
+  retryPreparationId?: string
+  cancellationSignal?: AbortSignal
+  assertAttemptCurrent?(): void
+  onDispatched?(): void
+}
+
+const composerSendKey = Symbol('ACP composer send')
+const desktopComposerKey = Symbol('Desktop ACP composer caller')
+
+export const withDesktopComposerCaller = (request: AcpPromptRequest): AcpPromptRequest =>
+  Object.assign({}, request, { [desktopComposerKey]: true })
+
+export const isDesktopComposerCaller = (request: AcpPromptRequest): boolean =>
+  (request as { [desktopComposerKey]?: true })[desktopComposerKey] === true
+
+export const withComposerSend = (request: AcpPromptRequest, send: ComposerSend): AcpPromptRequest =>
+  Object.assign({}, request, { [composerSendKey]: send })
+
+export const composerSend = (request: AcpPromptRequest): ComposerSend | undefined =>
+  (request as { [composerSendKey]?: ComposerSend })[composerSendKey]
 
 const log = createLogger('acp-prompt-preparation-owner')
 type SelectBridgeSkills = NonNullable<
@@ -325,6 +352,8 @@ class AcpPromptPreparationOwner {
     }
 
     try {
+      const attachments = input.request.attachments ?? []
+      const currentUploads = attachments.filter((attachment) => !attachment.taskInput)
       const requestText = this.options.presentation.continuationText(input.request)
       const computeExecutionTargetReminder =
         this.options.presentation.computeExecutionTargetReminder(input.selectedComputeHostIds ?? [])
@@ -379,7 +408,7 @@ class AcpPromptPreparationOwner {
                     currentImages: input.request.currentImages,
                     currentUploads: usesUploadReferences(input.backend.framework.id)
                       ? []
-                      : (input.request.attachments ?? []),
+                      : currentUploads,
                     signal
                   }),
                 usageContext: { projectId: context.projectId, sessionId: context.sessionId },
@@ -557,8 +586,31 @@ class AcpPromptPreparationOwner {
         .join('\n\n')
 
       const skillImportAttachmentPaths = new Set<string>()
-      const references = [...(input.request.referencedArtifacts ?? [])]
-      const requestedHistoryUploads = input.request.historyAttachments ?? []
+      // Editing a Task message carries its selected Upload Versions as current attachments.
+      // Resolve them through the same required reference path as the original Task and Retry.
+      const currentTaskReferences = attachments
+        .filter((attachment) => attachment.taskInput)
+        .map((attachment) => taskUploadReference(input.projectId, attachment))
+      const currentTaskVersions = new Set(
+        currentTaskReferences.map((reference) => reference.versionId)
+      )
+      const references = [
+        ...(input.request.referencedArtifacts ?? []).filter(
+          (reference) =>
+            reference.source !== 'upload' || !currentTaskVersions.has(reference.versionId)
+        ),
+        ...currentTaskReferences
+      ]
+      const taskUploadKeys = new Set(
+        references.flatMap((reference) =>
+          reference.source === 'upload' && reference.sourceFileId && exactUploadVersion in reference
+            ? [uploadIdentityKey({ id: reference.sourceFileId, versionId: reference.versionId })]
+            : []
+        )
+      )
+      const requestedHistoryUploads = (input.request.historyAttachments ?? []).filter(
+        (upload) => !taskUploadKeys.has(uploadIdentityKey(upload))
+      )
       const referenceOnlyUploads = usesUploadReferences(input.backend.framework.id)
       const historyUploads = referenceOnlyUploads
         ? requestedHistoryUploads
@@ -629,15 +681,19 @@ class AcpPromptPreparationOwner {
           })
         }
       }
-      const imageReferencesOnly =
+      const hasImageReference =
         input.tooling.images === true &&
-        input.backend.context.supportsImageInput === false &&
         references.some(
           (reference) =>
             (reference.source === 'artifact' || reference.source === 'upload') &&
             Boolean(reference.versionId) &&
             Boolean(imageAttachmentMimeType(reference.name, reference.mimeType))
-        ) &&
+        )
+      const hasTaskUploads =
+        taskUploadKeys.size > 0 || historyUploads.some((upload) => upload.taskInput)
+      const textOnlyWithoutVision =
+        input.backend.context.supportsImageInput === false &&
+        (hasImageReference || hasTaskUploads) &&
         !(await this.options.imageInputCompatibility?.isAvailable())
       if (input.signal.aborted || !input.isCurrent()) return cancelPrepared()
       const prepared = await this.options.promptContent.prepare({
@@ -653,11 +709,12 @@ class AcpPromptPreparationOwner {
         currentImages: input.request.currentImages ?? [],
         historyUploads,
         pinUploadVersions: referenceOnlyUploads,
-        currentUploads: input.request.attachments ?? [],
+        currentUploads,
         references,
         codexSkillInputs,
         skillImportEnabled: input.skillImportEnabled,
-        ...(imageReferencesOnly ? { imageReferencesOnly } : {}),
+        ...(textOnlyWithoutVision && hasImageReference ? { imageReferencesOnly: true } : {}),
+        ...(textOnlyWithoutVision && hasTaskUploads ? { taskImageReferencesOnly: true } : {}),
         imageCompatibilityRelay:
           input.backend.context.supportsImageInput === false &&
           this.options.imageInputCompatibility !== undefined,
@@ -701,13 +758,18 @@ class AcpPromptPreparationOwner {
         ? [
             ...new Map(
               [...bindingUploads, ...historyUploads]
-                .filter((upload) => upload.versionId && !currentVersionIds.has(upload.versionId))
+                .filter(
+                  (upload) =>
+                    upload.versionId &&
+                    !currentVersionIds.has(upload.versionId) &&
+                    !taskUploadKeys.has(uploadIdentityKey(upload))
+                )
                 .map((upload) => [upload.versionId, upload])
             ).values()
           ]
         : []
       const historicalIds = new Set(historicalUploads.map((upload) => upload.versionId))
-      const currentUploads = (prepared.turnInputs?.uploads ?? []).filter(
+      const currentInputUploads = (prepared.turnInputs?.uploads ?? []).filter(
         (upload) => !historicalIds.has(upload.versionId)
       )
       const registerTurnInputs = this.options.notebook?.registerTurnInputs
@@ -734,10 +796,10 @@ class AcpPromptPreparationOwner {
             })) ?? []
           if (await cancelled()) return cancelPrepared()
         }
-        if (currentUploads.length || prepared.turnInputs?.references.length) {
+        if (currentInputUploads.length || prepared.turnInputs?.references.length) {
           const currentInputs = await registerTurnInputs({
             ...registration,
-            uploads: currentUploads,
+            uploads: currentInputUploads,
             references: prepared.turnInputs?.references ?? [],
             ...(referenceOnlyUploads ? { versionDistinctUploadPaths: true } : {})
           })

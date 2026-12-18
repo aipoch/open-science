@@ -45,7 +45,7 @@ export type CompactionOptions = Readonly<{
   signal: AbortSignal
   /** Price the complete request, including trusted instructions, schemas and summary framing. */
   measure: (items: readonly ContextItem[]) => number
-  /** Optional model-facing price of the replacement. Boundaries and savings use the original items. */
+  /** Optional model-facing price for budget checks. Boundaries and savings use the original items. */
   measureProjected?: (
     items: readonly ContextItem[],
     signal: AbortSignal
@@ -125,8 +125,23 @@ export async function compactContext(options: CompactionOptions): Promise<Compac
     integer(tokens, 0)
     return tokens
   }
+  const measureProjected = async (
+    items: readonly ContextItem[],
+    fallback: number
+  ): Promise<number> => {
+    if (!options.measureProjected) return fallback
+    signal.throwIfAborted()
+    const tokens = await options.measureProjected(items, signal)
+    integer(tokens, 0)
+    return tokens
+  }
   const beforeTokens = price(expected.items)
-  if (beforeTokens <= inputBudget) return { status: 'within-budget' }
+  if (
+    beforeTokens <= inputBudget &&
+    (!options.measureProjected ||
+      (await measureProjected(expected.items, beforeTokens)) <= inputBudget)
+  )
+    return { status: 'within-budget' }
   if (!boundary) return { status: 'uncompactable' }
   if (options.keepRecentTokens !== undefined) {
     integer(options.keepRecentTokens, 1)
@@ -165,12 +180,9 @@ export async function compactContext(options: CompactionOptions): Promise<Compac
     text: string,
     candidate: ReturnType<typeof priceReplacement>
   ): Promise<number> => {
-    if (!options.measureProjected) return candidate.afterTokens
     const cached = projectedPrices.get(text)
     if (cached !== undefined) return cached
-    signal.throwIfAborted()
-    const tokens = await options.measureProjected(candidate.items, signal)
-    integer(tokens, 0)
+    const tokens = await measureProjected(candidate.items, candidate.afterTokens)
     projectedPrices.set(text, tokens)
     return tokens
   }

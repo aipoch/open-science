@@ -111,6 +111,7 @@ class LegacyRecoveryOwner {
     const upgrade = async (
       upload: PersistedUploadedAttachment
     ): Promise<PersistedUploadedAttachment | undefined> => {
+      if (upload.taskInput) return upload
       if (isProjectFilesSync && upload.sessionId === PENDING_UPLOAD_SESSION_ID) return upload
       if (upload.versionId) {
         const persisted = toPersistedUploadedAttachment(
@@ -251,6 +252,8 @@ class LegacyRecoveryOwner {
     const identities = new Map<string, string>()
     const messages = [...session.messages, ...(session.conversationGraph?.messages ?? [])]
     for (const upload of messages.flatMap((message) => message.uploads ?? [])) {
+      // Task references can select different immutable Versions of the same Project file.
+      if (upload.taskInput) continue
       if (upload.sha256 && upload.checksum && upload.sha256 !== upload.checksum) {
         throw new Error(`Session Upload reference has conflicting checksums: ${upload.id}`)
       }

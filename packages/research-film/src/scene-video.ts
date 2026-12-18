@@ -5,15 +5,22 @@ import { basename, join } from 'node:path'
 import { zipSync } from 'fflate'
 import { z } from 'zod'
 import { sceneSessionRows, sceneSessionExchange, sceneExcerptSchema } from './scene-session.js'
-import { encodeVideoWav, type SpeechSynthesizer } from './narration.js'
-import { decodeWav } from './remote-speech.js'
+import { encodeVideoWav, packagedAudio, type SpeechSynthesizer } from './narration.js'
+import { estimateWordTimings } from './timeline.js'
 import { researchFilmResources } from './resources.js'
 import type { ResearchVideoStep } from './progress.js'
 import { assertResearchVideoPlayerSize } from './source.js'
-import { assertEnglishNarrationText, requireCaptionTranslation } from './narration-language.js'
+import {
+  assertEnglishNarrationText,
+  filmLanguageMarker,
+  requireCaptionTranslation,
+  validateFilmLine,
+  type FilmLanguagePlan,
+  type FilmLanguageValidationOptions
+} from './narration-language.js'
 
 export const SCENE_VIDEO_ALIGNMENT_ENGINE = 'kokoro-token-frames-v1'
-export const SCENE_VIDEO_AUTHORING_PROMPT = `Author a branded Open-Science 3D scene video as strict JSON. Return title, titleLines (one or two lines), series, duration in seconds, shots, layerDefaults, and narration. Narration text and captionLines must contain English text only. If the source has Chinese viewer-facing content, preserve it in optional captionLinesZh and translate it into English narration and captionLines. Never put Chinese characters in text or captionLines. Omit unused theme and cameraTracks. Do not return markdown fences or commentary.
+export const SCENE_VIDEO_AUTHORING_PROMPT = `Author a branded Open-Science 3D scene video as strict JSON. Return title, titleLines (one or two lines), series, duration in seconds, shots, layerDefaults, and narration. Use the requested spoken language in text and captionLines. Preserve the exact fixed signoff. Omit unused theme and cameraTracks. Do not return markdown fences or commentary.
 
 Choose shots from the requested views, scientific observations and actions supported by the selected Session. Keep requested sequences in order, including views reached with the camera alone. If the scene defines fixed times for an action, use that window in authored seconds. Narration can extend playback independently.
 
@@ -69,6 +76,7 @@ const sceneNarrationSchema = z.object({
   at: z.number().nonnegative(),
   text: z.string().min(1).optional(),
   captionLines: z.array(z.string()).optional(),
+  auxCaptionLines: z.array(z.string().max(120).trim()).max(2).optional(),
   captionLinesZh: z.array(z.string().trim().min(1).max(64)).min(1).max(2).optional(),
   role: z.enum(['body', 'signoff']).optional()
 })
@@ -119,10 +127,37 @@ export const sceneVideoTourSchema = z
 
 export type SceneVideoTour = z.infer<typeof sceneVideoTourSchema>
 export type SceneVideoWord = [word: string, start: number, end: number]
+type SceneSegment = { cue: number; start: number; end: number }
+
+function validateCue(
+  cue: SceneVideoTour['narration'][number],
+  index: number,
+  plan?: FilmLanguagePlan,
+  options: FilmLanguageValidationOptions = {}
+): void {
+  const text = cue.text ?? (cue.role === 'signoff' ? 'Science, Open to All' : undefined)
+  if (!text) throw new Error('Scene narration text is missing.')
+  const where = `narration cue ${index + 1}`
+  if (plan && cue.role !== 'signoff') {
+    const aux = cue.auxCaptionLines ?? (plan.auxiliary === 'zh' ? cue.captionLinesZh : undefined)
+    validateFilmLine(text, aux?.some((line) => !line) ? '' : aux?.join(' '), plan, where, options)
+    if (
+      cue.captionLines &&
+      cue.captionLines.join('').replace(/\s/g, '') !== text.replace(/\s/g, '')
+    )
+      throw new Error('Scene caption lines do not match narration.')
+    return
+  }
+  assertEnglishNarrationText(text, where)
+  for (const [i, line] of (cue.captionLines ?? []).entries())
+    assertEnglishNarrationText(line, `${where} caption line ${i + 1}`)
+}
 
 export function parseSceneVideoTour(
   value: unknown,
-  scene?: import('./source.js').ResearchVideoSessionSource['scene']
+  scene?: import('./source.js').ResearchVideoSessionSource['scene'],
+  languagePlan?: FilmLanguagePlan,
+  options: FilmLanguageValidationOptions = {}
 ): SceneVideoTour {
   const cover = scene && sceneCover(scene)
   const parsed = sceneVideoTourSchema.parse(
@@ -139,9 +174,7 @@ export function parseSceneVideoTour(
     })
   }
   for (const [index, cue] of tour.narration.entries()) {
-    assertEnglishNarrationText(cue.text, `narration cue ${index + 1}`)
-    for (const [lineIndex, line] of (cue.captionLines ?? []).entries())
-      assertEnglishNarrationText(line, `narration cue ${index + 1} caption line ${lineIndex + 1}`)
+    validateCue(cue, index, languagePlan, options)
   }
   if (tour.shots[0]?.at !== 0) throw new Error('Scene video shots must start at zero.')
   if (
@@ -198,6 +231,13 @@ async function alignWords(
   synthesizer: SpeechSynthesizer
 ): Promise<SceneVideoWord[]> {
   const words = text.trim().split(/\s+/u)
+  if (synthesizer.proportionalTiming) {
+    return estimateWordTimings(words, duration).map(([start, end], i) => [
+      words[i],
+      at + start,
+      at + end
+    ])
+  }
   const measure = (part: string): Promise<number> =>
     synthesizer.measureDuration?.(part) ??
     synthesizer.synthesize(part).then((audio) => audio.samples.length / audio.sampleRate)
@@ -294,13 +334,8 @@ function closingSchedule(tour: SceneVideoTour, clock: SceneClock): ClosingSchedu
   }
 }
 
-async function packagedAudio(name: string): Promise<ReturnType<typeof decodeWav>> {
-  return decodeWav(
-    await readFile(join(researchFilmResources().sceneDirectory, 'audio', name + '.wav'))
-  )
-}
-
 export async function prepareSceneVideoNarration(options: {
+  languagePlan?: FilmLanguagePlan
   tour: SceneVideoTour
   synthesizer: SpeechSynthesizer
   outputDirectory: string
@@ -310,14 +345,11 @@ export async function prepareSceneVideoNarration(options: {
   mix: Buffer
   captions: SceneVideoWord[][]
   captionCueIndices: number[]
+  segments?: SceneSegment[]
   clock: SceneClock
 }> {
   for (const [index, cue] of options.tour.narration.entries()) {
-    const text = cue.text ?? (cue.role === 'signoff' ? 'Science, Open to All' : undefined)
-    if (!text) throw new Error('Scene narration text is missing.')
-    assertEnglishNarrationText(text, `narration cue ${index + 1}`)
-    for (const [lineIndex, line] of (cue.captionLines ?? []).entries())
-      assertEnglishNarrationText(line, `narration cue ${index + 1} caption line ${lineIndex + 1}`)
+    validateCue(cue, index, options.languagePlan)
   }
   await mkdir(options.outputDirectory, { recursive: false })
   const sampleRate = 24_000
@@ -326,15 +358,18 @@ export async function prepareSceneVideoNarration(options: {
   let delay = 0
   const captions: SceneVideoWord[][] = []
   const captionCueIndices: number[] = []
+  const segments: SceneSegment[] | undefined =
+    options.languagePlan && options.languagePlan.spoken !== 'en' ? [] : undefined
   try {
     for (const [index, cue] of options.tour.narration.entries()) {
       options.signal.throwIfAborted()
       const text = cue.text ?? (cue.role === 'signoff' ? 'Science, Open to All' : undefined)
       if (!text) throw new Error('Scene narration text is missing.')
       const branded = cue.role === 'signoff' && closingSchedule(options.tour, clock)
-      const audio: Awaited<ReturnType<SpeechSynthesizer['synthesize']>> = branded
-        ? await packagedAudio('closing-voice')
-        : await options.synthesizer.synthesize(text)
+      const audio: Awaited<ReturnType<SpeechSynthesizer['synthesize']>> =
+        branded || (segments && cue.role === 'signoff')
+          ? await packagedAudio('closing-voice')
+          : await options.synthesizer.synthesize(text)
       if (!Number.isSafeInteger(audio.sampleRate) || audio.sampleRate <= 0 || !audio.samples.length)
         throw new Error('Scene narration returned an unsupported audio format.')
       const duration = audio.samples.length / audio.sampleRate
@@ -363,15 +398,19 @@ export async function prepareSceneVideoNarration(options: {
             throw new Error('Spoken narration exceeds the ten-minute scene film limit.')
           clock.push([next, next + delay])
         }
-        const words: SceneVideoWord[] = audio.wordEdges
-          ? text
-              .trim()
-              .split(/\s+/u)
-              .map((word, i) => [word, at + audio.wordEdges![i]!, at + audio.wordEdges![i + 1]!])
-          : await alignWords(text, duration, at, options.synthesizer)
-        for (const phrase of splitCaptionLines(cue, text, words)) {
-          captions.push(phrase)
-          captionCueIndices.push(index)
+        if (segments) {
+          if (cue.role !== 'signoff') segments.push({ cue: index, start: at, end: at + duration })
+        } else {
+          const words: SceneVideoWord[] = audio.wordEdges
+            ? text
+                .trim()
+                .split(/\s+/u)
+                .map((word, i) => [word, at + audio.wordEdges![i]!, at + audio.wordEdges![i + 1]!])
+            : await alignWords(text, duration, at, options.synthesizer)
+          for (const phrase of splitCaptionLines(cue, text, words)) {
+            captions.push(phrase)
+            captionCueIndices.push(index)
+          }
         }
       }
       clips.push({ start: branded ? branded.start : at, samples })
@@ -418,13 +457,18 @@ export async function prepareSceneVideoNarration(options: {
     for (const value of soundtrack) peak = Math.max(peak, Math.abs(value))
     if (peak > 0.92)
       for (let i = 0; i < soundtrack.length; i++) soundtrack[i] = (soundtrack[i]! * 0.92) / peak
-    await writeFile(join(options.outputDirectory, 'captions.json'), JSON.stringify(captions), {
-      flag: 'wx',
-      signal: options.signal
-    })
+    await writeFile(
+      join(options.outputDirectory, 'captions.json'),
+      JSON.stringify(segments ?? captions),
+      {
+        flag: 'wx',
+        signal: options.signal
+      }
+    )
     return {
       mix: encodeVideoWav(soundtrack, sampleRate, effects.length ? 2 : 1),
       captions,
+      ...(segments && { segments }),
       captionCueIndices,
       clock
     }
@@ -601,6 +645,8 @@ export function sceneBookendColors(theme: SceneVideoTour['theme']): {
   }
 }
 export async function buildSceneVideoPlayer(options: {
+  languagePlan?: FilmLanguagePlan
+  segments?: SceneSegment[]
   tourPath: string
   clock?: SceneClock
   scenePath: string
@@ -614,7 +660,8 @@ export async function buildSceneVideoPlayer(options: {
   const started = performance.now()
   const tour = parseSceneVideoTour(
     JSON.parse(await readFile(options.tourPath, 'utf8')),
-    options.session?.scene
+    options.session?.scene,
+    options.languagePlan
   )
   const resources = researchFilmResources().sceneDirectory
   const [
@@ -678,6 +725,8 @@ export async function buildSceneVideoPlayer(options: {
   const ending = closingSchedule(tour, clock)
   const duration = Math.max(playbackTime(clock, tour.duration), ending?.end ?? 0)
   const page = template
+    .replace(/^<!doctype html>/, `<!doctype html>${filmLanguageMarker(options.languagePlan)}`)
+    .replace('__NARRATION_LANGUAGE__', options.languagePlan?.spoken ?? 'en')
     .replaceAll('__BUILD_NAME__', () => escapeHtml(tour.title))
     .replaceAll('__SITE_URL__', 'https://aipoch.com/open-science')
     .replaceAll('__COLOR_MODE__', mode)
@@ -701,7 +750,11 @@ export async function buildSceneVideoPlayer(options: {
   const cues = tour.narration.map((cue, index) => ({
     start: playbackTime(clock, cue.at),
     end: playbackTime(clock, tour.narration[index + 1]?.at ?? tour.duration),
-    zh: cue.captionLinesZh?.join('')
+    zh:
+      cue.auxCaptionLines?.join(' ') ??
+      (!options.languagePlan || options.languagePlan.auxiliary === 'zh'
+        ? cue.captionLinesZh?.join('')
+        : undefined)
   }))
   const owners = options.captionCueIndices
   if (
@@ -710,15 +763,29 @@ export async function buildSceneVideoPlayer(options: {
       owners.some((i) => !Number.isInteger(i) || i < 0 || i >= cues.length))
   )
     throw new Error('Invalid scene caption cue index.')
-  const captions = options.captions.map((words, index) => {
-    const start = words[0][1],
-      end = words.at(-1)![2]
-    const owner = owners
-      ? cues[owners[index]]
-      : cues.find((cue) => cue.start <= start && start < cue.end && end <= cue.end)
-    const textZh = owner?.zh
-    return textZh ? { words, textZh } : words
-  })
+  const captions =
+    options.segments?.map(({ cue, start, end }) => {
+      const line = tour.narration[cue]
+      if (
+        !line ||
+        !Number.isFinite(start) ||
+        !Number.isFinite(end) ||
+        start < 0 ||
+        end <= start ||
+        end > duration + 0.001
+      )
+        throw new Error('Invalid scene subtitle timing.')
+      return { start, end, text: line.text, auxCaption: cues[cue].zh }
+    }) ??
+    options.captions.map((words, index) => {
+      const start = words[0][1],
+        end = words.at(-1)![2]
+      const owner = owners
+        ? cues[owners[index]]
+        : cues.find((cue) => cue.start <= start && start < cue.end && end <= cue.end)
+      const textZh = owner?.zh
+      return textZh ? { words, textZh } : words
+    })
   const payload = {
     native,
     workspaceMessageIds: sessionRows?.map((row) => row.id),

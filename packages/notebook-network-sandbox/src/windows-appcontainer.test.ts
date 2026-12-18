@@ -480,6 +480,92 @@ describe('Windows AppContainer launch', () => {
     })
   })
 
+  it('waits for persistent Shell Job proof beyond the ordinary stop window', async () => {
+    const root = mkdtempSync(join(tmpdir(), 'shell-job-proof-'))
+    const request = {
+      command: 'unused',
+      cwd: root,
+      hostPath: join(root, 'host.exe'),
+      ownershipRoot: root,
+      gatewayPort: 49700,
+      gatewayCredentials: { username: 'unused', password: 'unused' },
+      env: {},
+      windowsShellControlPipe: 'test-control'
+    }
+    try {
+      const launches = [
+        windowsSupervisedLaunch(request),
+        windowsLaunch({
+          ...request,
+          installationId: '0123456789abcdef01234567',
+          filesystem: {
+            readOnlyRoots: [],
+            readWriteRoots: [root],
+            deniedReadRoots: [],
+            deniedWriteRoots: []
+          }
+        })
+      ]
+      const stopping = launches.map((launch) => launch.requestProcessTreeTermination())
+      // The native supervisor can still be draining its Job after the usual two seconds.
+      await new Promise((resolve) => setTimeout(resolve, 3500))
+      for (const { processTreeProof: proof } of launches) {
+        expect(readFileSync(proof.requestPath, 'utf8')).toBe(proof.token)
+        writeFileSync(
+          proof.path,
+          JSON.stringify({ version: 1, token: proof.token, processState: 'started-and-reaped' })
+        )
+      }
+      await expect(Promise.all(stopping)).resolves.toEqual([true, true])
+    } finally {
+      rmSync(root, { recursive: true, force: true })
+    }
+  }, 10_000)
+
+  it('grants the Shell proof grace period only on the first successful request write', async () => {
+    const root = mkdtempSync(join(tmpdir(), 'shell-proof-retry-'))
+    const ownershipRoot = join(root, 'initially-missing')
+    const launch = windowsSupervisedLaunch({
+      command: 'unused',
+      cwd: root,
+      hostPath: join(root, 'host.exe'),
+      ownershipRoot,
+      gatewayPort: 49700,
+      gatewayCredentials: { username: 'unused', password: 'unused' },
+      env: {},
+      windowsShellControlPipe: 'test-control'
+    })
+    const { requestPath, path, token } = launch.processTreeProof
+    vi.useFakeTimers({ toFake: ['setTimeout', 'performance'] })
+    vi.setTimerTickMode('nextTimerAsync')
+    try {
+      // A failed write must leave both delivery and the grace period available.
+      await expect(launch.requestProcessTreeTermination()).resolves.toBe(false)
+      expect(performance.now()).toBe(0)
+      mkdirSync(ownershipRoot)
+      const first = launch.requestProcessTreeTermination()
+      expect(launch.requestProcessTreeTermination()).toBe(first)
+      await expect(first).resolves.toBe(false)
+      expect(readFileSync(requestPath, 'utf8')).toBe(token)
+      expect(performance.now()).toBe(7000)
+
+      // A repeated request only checks the original proof for the ordinary two seconds.
+      rmSync(requestPath)
+      const start = performance.now()
+      await expect(launch.requestProcessTreeTermination()).resolves.toBe(false)
+      expect(performance.now() - start).toBe(2000)
+      expect(existsSync(requestPath)).toBe(false)
+
+      writeFileSync(path, JSON.stringify({ version: 1, token, processState: 'started-and-reaped' }))
+      await expect(launch.requestProcessTreeTermination()).resolves.toBe(true)
+      expect(performance.now() - start).toBe(2000)
+      expect(existsSync(requestPath)).toBe(false)
+    } finally {
+      vi.useRealTimers()
+      rmSync(root, { recursive: true, force: true })
+    }
+  })
+
   it('retries a termination request after its temporary directory becomes available', async () => {
     const root = mkdtempSync(join(tmpdir(), 'os-proof-retry-'))
     const temporary = join(root, 'initially-missing')
@@ -582,6 +668,32 @@ describe('Windows AppContainer launch', () => {
     const launch = windowsStandardLaunch(request)
 
     expect(launch.argv).toEqual([request.executable, ...request.args])
+  })
+
+  it('reports an unverified folder restriction when the native host is unavailable', async () => {
+    const root = mkdtempSync(join(tmpdir(), 'missing-restrict-host-'))
+    try {
+      const launch = windowsLaunch({
+        command: '',
+        cwd: root,
+        gatewayPort: 49700,
+        gatewayCredentials: { username: 'command', password: 'secret' },
+        env: {},
+        filesystem: {
+          readOnlyRoots: [],
+          readWriteRoots: [],
+          optionalReadWriteRoots: [root],
+          deniedReadRoots: [],
+          deniedWriteRoots: []
+        },
+        hostPath: join(root, 'missing-host.exe'),
+        installationId: '0123456789abcdef01234567',
+        ownershipRoot: root
+      })
+      await expect(launch.restrictFolderWrites(root)).resolves.toBe(false)
+    } finally {
+      rmSync(root, { recursive: true, force: true })
+    }
   })
 
   it('supplies the AppContainer-local data base when the command environment is isolated', () => {

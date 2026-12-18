@@ -313,6 +313,7 @@ describe('read-only ciphertext inventory', () => {
       version: 2,
       providers: [{ keyRef: ref('old-provider') }],
       classification: { services: [{ keyRef: ref('classification-key') }] },
+      speechServices: [{ keyRef: ref('speech-key') }],
       imageServices: [{ keyRef: ref('image-key') }],
       connectors: { customMcpServers: [{ envRefs: { TOKEN: ref('old-env') } }] }
     })
@@ -337,6 +338,7 @@ describe('read-only ciphertext inventory', () => {
     expect(readCredentialCiphertexts(paths).map((b) => b.toString())).toEqual([
       'old-provider',
       'classification-key',
+      'speech-key',
       'image-key',
       'old-env',
       'old-oauth'

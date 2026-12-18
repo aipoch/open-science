@@ -22,4 +22,4 @@ When a [`TooltipTrigger`](../src/renderer/src/components/ui/tooltip.tsx) shares 
 
 ## Alert
 
-Use [Alert](../src/renderer/src/components/ui/alert.tsx) for a contextual message, a recoverable region, or a startup blocker. Choose `inline`, `card`, or `page` for placement and `level` for severity. Supply translated content, actions and diagnostics. The owner handles recovery and dismissal. [Surface selection](error-surfaces.md#selection-rules) · [Alert API](design.md#alert-api)
+Use [Alert](../src/renderer/src/components/ui/alert/index.ts) for contextual messages (`inline`), recoverable regions (`card`) or startup blockers (`page`). For persistent status with expandable details, use `banner` with `title`, `detailsLabel` and custom `children`. Set `level` for severity. [Surface selection](error-surfaces.md#selection-rules) · [Alert API](design.md#alert-api)

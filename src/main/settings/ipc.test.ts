@@ -12,6 +12,7 @@ import type { ProviderView } from '../../shared/settings'
 import type { SettingsService } from './service'
 import type { SettingsIpcOptions } from './ipc'
 import type { SettingsWorkflowEffects } from './workflows'
+import { bindCallerLeaseToEvent } from '../caller-lifecycle'
 
 // Capture every ipcMain.handle registration so handlers can be invoked directly in the test.
 const handlers = new Map<string, (event: unknown, payload: unknown) => unknown>()
@@ -131,7 +132,16 @@ type FakeSettingsService = Record<
   | 'cancelCustomServerAuthentication'
   | 'setComputeBookmarks',
   ReturnType<typeof vi.fn>
->
+> & {
+  speechModels: {
+    snapshot: ReturnType<typeof vi.fn>
+    mutate: ReturnType<typeof vi.fn>
+    test: ReturnType<typeof vi.fn>
+    cancel: ReturnType<typeof vi.fn>
+    resolve: ReturnType<typeof vi.fn>
+    selection: ReturnType<typeof vi.fn>
+  }
+}
 
 const createFakeService = (): FakeSettingsService => ({
   getPreflight: vi.fn().mockResolvedValue({ claudeReady: true, activeProviderReady: true }),
@@ -337,6 +347,14 @@ const createFakeService = (): FakeSettingsService => ({
   setConnectorEnabled: vi.fn().mockResolvedValue({ connectors: [] }),
   updateCustomServer: vi.fn().mockResolvedValue({ connectors: [], customServers: [] }),
   cancelCustomServerAuthentication: vi.fn().mockResolvedValue(undefined),
+  speechModels: {
+    snapshot: vi.fn().mockResolvedValue({}),
+    mutate: vi.fn().mockResolvedValue({}),
+    test: vi.fn().mockResolvedValue({ ok: true }),
+    cancel: vi.fn().mockResolvedValue(undefined),
+    resolve: vi.fn().mockResolvedValue(undefined),
+    selection: vi.fn().mockResolvedValue(undefined)
+  },
   setComputeBookmarks: vi.fn().mockResolvedValue([])
 })
 
@@ -436,10 +454,28 @@ const registerTestSettingsIpcHandlers = ({
 }
 
 const ipcSender = { id: 42 }
+const ipcEvent = { sender: ipcSender }
+bindCallerLeaseToEvent(ipcEvent, {
+  leaseId: 'settings-ipc-test',
+  generation: 1,
+  signal: new AbortController().signal,
+  isCurrent: () => true
+})
 const invoke = (channel: string, payload?: unknown): unknown =>
-  handlers.get(channel)!({ sender: ipcSender }, payload)
+  handlers.get(channel)!(ipcEvent, payload)
 
 describe('settings IPC handlers', () => {
+  it('passes the renderer lease signal to speech previews', async () => {
+    handlers.clear()
+    const service = createFakeService()
+    registerTestSettingsIpcHandlers({ service: asService(service) })
+
+    const request = { requestId: 'preview-1' }
+    await invoke('settings:test-speech-model', request)
+
+    expect(service.speechModels.test).toHaveBeenCalledWith('42', request, expect.any(AbortSignal))
+  })
+
   it('forwards catalog refresh and local reconciliation options unchanged', async () => {
     const fake = createFakeService()
     registerTestSettingsIpcHandlers({ service: asService(fake) })

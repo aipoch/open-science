@@ -1,4 +1,4 @@
-import { CALL_STACK_LIMIT_MESSAGE } from '../messages'
+import { CALL_STACK_LIMIT_MESSAGE, isAgentAuthenticationRequired } from '../messages'
 import type { Recognizer } from '../contract'
 
 const MODEL_UNAVAILABLE =
@@ -87,11 +87,7 @@ export const recognizeProvider: Recognizer = ({
   }
 
   // Keep legacy framework wrappers; use provider messages for classification only after verifying their origin.
-  if (
-    /^(?:(?:ApplicationCommandError|RequestError|Error|Agent session resume failed):\s*)*Authentication required\.?$/i.test(
-      text.trim()
-    )
-  )
+  if (isAgentAuthenticationRequired(text))
     return { category: 'configuration', reason: 'configuration/auth-failed', diagnostics: {} }
   if (/(?:^|:\s*)api error:\s*connection closed mid-response\b/i.test(text))
     return { category: 'service', reason: 'service/response-interrupted', diagnostics: {} }

@@ -41,6 +41,11 @@ const flush = async (): Promise<void> => {
     await vi.advanceTimersByTimeAsync(1001)
   })
 }
+function expectResultCount(label: string, count: number): void {
+  const term = within(screen.getByRole('status')).getByText(label)
+  expect(term.nextElementSibling?.textContent).toBe(String(count))
+}
+
 beforeEach(() => {
   vi.useFakeTimers()
   vi.clearAllMocks()
@@ -356,8 +361,10 @@ it('shows only the resumable action in a paused task without candidates', async 
   expect(screen.getAllByRole('button', { name: 'Close' })).toHaveLength(1)
   expect(screen.queryByRole('button', { name: /Add selected/ })).toBeNull()
   const resume = screen.getByRole('button', { name: 'Continue search' })
-  expect(resume.closest('footer')?.querySelectorAll('button')).toHaveLength(1)
-  expect(screen.getByRole('button', { name: 'Search again' }).closest('footer')).toBeNull()
+  expect(resume.closest('footer')?.querySelectorAll('button')).toHaveLength(3)
+  expect(screen.getByRole('button', { name: 'Search again' }).closest('footer')).toBe(
+    resume.closest('footer')
+  )
 })
 
 it('gives continuation priority over applying partial results in a paused task', async () => {
@@ -369,7 +376,7 @@ it('gives continuation priority over applying partial results in a paused task',
   const apply = screen.getByRole('button', { name: 'Apply selected (1)' })
   expect(resume.getAttribute('data-variant')).toBe('default')
   expect(apply.getAttribute('data-variant')).toBe('outline')
-  expect(resume.closest('footer')?.querySelectorAll('button')).toHaveLength(2)
+  expect(resume.closest('footer')?.querySelectorAll('button')).toHaveLength(4)
 })
 
 it('explains an empty selection while retaining the review submission action', async () => {
@@ -389,8 +396,10 @@ it('removes irrelevant footer actions after all task results have been applied',
   job.rows[0]!.status = 'done'
   open(id)
   await flush()
-  expect(screen.getAllByRole('button')).toHaveLength(1)
-  expect(screen.getByRole('button', { name: 'Close' })).toBeTruthy()
+  const done = screen.getByRole('button', { name: 'Done' })
+  expect(done.closest('footer')?.querySelectorAll('button')).toHaveLength(1)
+  fireEvent.click(done)
+  expect(onClose).toHaveBeenCalledOnce()
   expect(
     screen.queryByText('You can close this window. Tasks continue in the background.')
   ).toBeNull()
@@ -516,18 +525,274 @@ it('retires failed apply selections when another window saves a different review
   expect(jobs.mock.calls.filter(([request]) => request.action === 'apply')).toHaveLength(1)
 })
 
-it('reports failed searches instead of completion when no candidates are ready', async () => {
+it('waits for a paused batch to resume before retrying a subset', async () => {
+  job.state = 'paused'
+  job.rows[0]!.status = 'pending'
+  job.rows.push({ id: 'second', status: 'error', checked: true })
+  open(id)
+  await flush()
+  expect(screen.getByRole('button', { name: 'Continue search' })).toBeTruthy()
+  expect(screen.queryByRole('button', { name: /Retry/ })).toBeNull()
+})
+
+it('retires a retry after a newer snapshot confirms recovery', async () => {
   job.state = 'review'
   job.rows[0]!.status = 'error'
+  open(id)
+  await flush()
+  jobs.mockRejectedValueOnce(new Error('response lost'))
+  fireEvent.click(screen.getByRole('button', { name: /^Retry this reference/ }))
+  await act(async () => {})
+  expect(screen.getByRole('alert')).toBeTruthy()
+  job.updatedAt++
+  job.rows[0]!.status = 'ready'
+  fireEvent(window, new Event('literature-job-refresh'))
+  await act(async () => {})
+  expectResultCount('Awaiting review', 1)
+  expect(screen.queryByRole('alert')).toBeNull()
+})
+
+it('reports failed searches instead of completion when no candidates are ready', async () => {
+  job.state = 'review'
+  job.mode = 'full-text'
+  job.rows[0]!.status = 'error'
+  job.rows[0]!.failures = [{ code: 'timeout', source: 'pmc', phase: 'search', retryable: true }]
   open(id, 'full-text')
   await flush()
-  const status = screen.getByRole('status')
-  expect(within(status).getByText('Failed')).toBeTruthy()
-  expect(within(status).queryByText('Completed')).toBeNull()
-  expect(status.textContent).toContain(
-    'Some references failed. Search again to retry unfinished references.'
-  )
-  expect(screen.getByRole('button', { name: 'Search again' })).toBeTruthy()
+  expectResultCount('Search failed', 1)
+  expect(screen.getByRole('button', { name: /^Retry this reference/ })).toBeTruthy()
+  expect(screen.queryByRole('button', { name: 'Retry failed references' })).toBeNull()
+  expect(screen.queryByRole('button', { name: 'Search again' })).toBeNull()
+})
+
+it('prevents editing retained PDF candidates after a failed download', async () => {
+  job.mode = 'full-text'
+  job.phase = 'apply'
+  job.state = 'completed'
+  job.rows[0] = {
+    ...job.rows[0]!,
+    status: 'error',
+    candidateId: 'old',
+    candidates: [
+      { id: 'old', provider: 'pmc', source: 'PMC', url: 'https://example.org/old.pdf' },
+      { id: 'other', provider: 'pmc', source: 'PMC', url: 'https://example.org/other.pdf' }
+    ],
+    failures: [{ code: 'timeout', source: 'pmc', phase: 'apply', retryable: true }]
+  }
+  open(id, 'full-text')
+  await flush()
+  expect(screen.getByRole('combobox').matches(':disabled')).toBe(true)
+  expect(screen.queryByRole('button', { name: /Add selected/ })).toBeNull()
+  fireEvent.click(screen.getByRole('button', { name: /^Retry this reference/ }))
+  await flush()
+  expect(jobs).toHaveBeenLastCalledWith({ action: 'retry-failed', jobId: id, itemIds: [item.id] })
+})
+
+it('does not attribute a legacy failure to a later download of another reference', async () => {
+  job.mode = 'full-text'
+  job.phase = 'apply'
+  job.phaseItemIds = ['second']
+  job.state = 'completed'
+  job.rows = [
+    { id: item.id, item, status: 'error', checked: true },
+    { id: 'second', status: 'done', checked: true }
+  ]
+  open(id, 'full-text')
+  await flush()
+  expectResultCount('Failed', 1)
+  expectResultCount('Completed', 1)
+  expect(screen.getByRole('button', { name: /^Retry this reference/ })).toBeTruthy()
+})
+
+it('summarizes full-text timeouts and shows optional source requirements once', async () => {
+  job.mode = 'full-text'
+  job.rows = [item.id, 'second'].map((id) => ({
+    id,
+    item: id === item.id ? item : undefined,
+    status: 'searching',
+    checked: true
+  }))
+  open(id, 'full-text')
+  await flush()
+  expect(screen.getByRole('progressbar', { name: 'Search progress' })).toBeTruthy()
+  job.state = 'review'
+  job.updatedAt++
+  for (const row of job.rows) {
+    row.status = 'error'
+    row.notices = ['openalex-not-configured', 'unpaywall-not-configured']
+    row.failures = [{ code: 'timeout', source: 'europe-pmc', phase: 'search', retryable: true }]
+  }
+  await flush()
+  expectResultCount('Total references', 2)
+  expectResultCount('Search failed', 2)
+  expect(screen.getByRole('status').querySelector('svg')).toBeNull()
+  expect(screen.queryByRole('progressbar')).toBeNull()
+  const sources = screen.getByText('2 optional sources not searched')
+  expect(sources.closest('details')?.open).toBe(false)
+  fireEvent.click(sources)
+  expect(sources.closest('details')?.open).toBe(true)
+  expect(screen.getByText('OpenAlex: API key required')).toBeTruthy()
+  expect(screen.getByText('Unpaywall: Contact email required')).toBeTruthy()
+  expect(screen.getAllByText('Europe PMC request timed out.')).toHaveLength(2)
+  const details = screen.getAllByText('europe-pmc / timeout / search')[0]!.closest('details')
+  expect(details?.open).toBe(false)
+  expect(details?.textContent).toContain('timeout')
+  expect(screen.queryByRole('button', { name: 'Search again' })).toBeNull()
+  expect(screen.getByRole('button', { name: 'Retry this reference: First paper' })).toBeTruthy()
+  expect(screen.getByRole('button', { name: 'Retry this reference: second' })).toBeTruthy()
+  const retryFailed = screen.getByRole('button', { name: 'Retry failed references' })
+  expect(retryFailed.closest('footer')).toBeTruthy()
+  expect(retryFailed.getAttribute('data-variant')).toBe('default')
+  fireEvent.click(retryFailed)
+  await flush()
+  expect(jobs).toHaveBeenCalledWith({ action: 'retry-failed', jobId: id })
+})
+
+it('keeps a usable PDF ahead of diagnostics from other sources', async () => {
+  job.mode = 'full-text'
+  job.state = 'review'
+  job.rows[0] = {
+    ...job.rows[0]!,
+    status: 'ready',
+    candidateId: 'pmc',
+    candidates: [{ id: 'pmc', provider: 'pmc', source: 'PMC', url: 'https://example.org/a.pdf' }],
+    failures: [{ code: 'timeout', source: 'europe-pmc', phase: 'search', retryable: true }],
+    message: 'Some sources were unavailable. Results may be incomplete.'
+  }
+  open(id, 'full-text')
+  await flush()
+  expectResultCount('Awaiting review', 1)
+  expect(within(screen.getByRole('status')).queryByText('Search failed')).toBeNull()
+  const source = screen.getByRole('combobox', { name: 'Source: First paper' })
+  expect(source.textContent).toContain('PMC (example.org)')
+  const toggle = screen.getByText('Unavailable sources')
+  expect(source.compareDocumentPosition(toggle) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+  const details = screen.getByText('Europe PMC request timed out.').closest('details')
+  expect(details?.open).toBe(false)
+  fireEvent.click(toggle)
+  expect(details?.open).toBe(true)
+  expect(screen.queryByRole('button', { name: /^Retry this reference/ })).toBeNull()
+  fireEvent.click(screen.getByRole('button', { name: 'Add selected (1)' }))
+  await flush()
+  expect(jobs).toHaveBeenCalledWith({
+    action: 'apply',
+    jobId: id,
+    selections: [{ itemId: item.id, candidateId: 'pmc' }]
+  })
+})
+
+it.each(['single', 'batch'] as const)(
+  'shows pending feedback only on the %s retry',
+  async (scope) => {
+    job.mode = 'full-text'
+    job.state = 'review'
+    job.rows[0]!.status = 'error'
+    job.rows.push({ id: 'second', status: 'error', checked: true })
+    open(id, 'full-text')
+    await flush()
+    const rows = screen.getAllByRole('button', { name: /^Retry this reference/ })
+    const batch = screen.getByRole('button', { name: 'Retry failed references' })
+    const target = scope === 'single' ? rows[0]! : batch
+    let release!: () => void
+    const waiting = new Promise<void>((resolve) => {
+      release = resolve
+    })
+    jobs.mockImplementationOnce(async () => {
+      await waiting
+      return { jobs: [structuredClone(job)] }
+    })
+    fireEvent.click(target)
+    await act(async () => {})
+    for (const button of [...rows, batch]) {
+      expect(button.matches(':disabled')).toBe(true)
+      expect(button.getAttribute('aria-busy')).toBe(button === target ? 'true' : null)
+    }
+    await act(async () => {
+      release()
+    })
+    expect(target.hasAttribute('aria-busy')).toBe(false)
+    expect(target.matches(':disabled')).toBe(false)
+  }
+)
+
+it('prioritizes available PDFs and identifies download failures', async () => {
+  job.mode = 'full-text'
+  job.phase = 'apply'
+  job.state = 'review'
+  job.rows = [
+    { id: item.id, item, status: 'ready', checked: true },
+    {
+      id: 'second',
+      status: 'error',
+      checked: true,
+      notices: ['unpaywall-not-configured'],
+      failures: [{ code: 'timeout', source: 'pmc', phase: 'apply', retryable: true }]
+    }
+  ]
+  open(id, 'full-text')
+  await flush()
+  expectResultCount('Download failed', 1)
+  expect(screen.getByText('1 optional source not searched')).toBeTruthy()
+  const add = screen.getByRole('button', { name: 'Add selected (1)' })
+  expect(add.getAttribute('data-variant')).toBe('default')
+  const retry = screen.getByRole('button', { name: 'Retry failed references' })
+  expect(retry.getAttribute('data-variant')).toBe('outline')
+  expect(retry.closest('footer')).toBe(add.closest('footer'))
+})
+
+it('distinguishes earlier search failures from download errors in the same batch', async () => {
+  job.mode = 'full-text'
+  job.phase = 'apply'
+  job.state = 'review'
+  job.rows = [
+    {
+      id: item.id,
+      item,
+      status: 'error',
+      checked: true,
+      failures: [{ code: 'timeout', source: 'europe-pmc', phase: 'search', retryable: true }]
+    },
+    {
+      id: 'second',
+      status: 'error',
+      checked: true,
+      failures: [{ code: 'timeout', source: 'pmc', phase: 'apply', retryable: true }]
+    }
+  ]
+  open(id, 'full-text')
+  await flush()
+  expectResultCount('Failed', 2)
+  expect(screen.getByText('Search: Europe PMC request timed out.')).toBeTruthy()
+  expect(screen.getByText('Download: PubMed Central request timed out.')).toBeTruthy()
+})
+
+it('keeps reviewable PDFs separate from failures and explains the broader restart', async () => {
+  job.mode = 'full-text'
+  job.state = 'review'
+  job.rows = [
+    { id: item.id, item, status: 'ready', checked: true },
+    {
+      id: 'second',
+      status: 'error',
+      checked: true,
+      failures: [{ code: 'authentication', source: 'openalex', phase: 'search', retryable: false }]
+    }
+  ]
+  open(id, 'full-text')
+  await flush()
+  expectResultCount('Total references', 2)
+  expectResultCount('Search failed', 1)
+  expectResultCount('Awaiting review', 1)
+  expect(screen.getByRole('button', { name: 'Add selected (1)' })).toBeTruthy()
+  expect(screen.queryByRole('button', { name: /Retry/ })).toBeNull()
+  const restart = screen.getByRole('button', {
+    name: 'Search again',
+    description: 'Search again resets unfinished results and their selections.'
+  })
+  expect(restart.closest('footer')).toBeTruthy()
+  fireEvent.click(restart)
+  await flush()
+  expect(jobs).toHaveBeenCalledWith({ action: 'retry', jobId: id })
 })
 
 it.each([false, true])(
@@ -626,16 +891,17 @@ it('shows safe source diagnostics and retries only the chosen failed reference',
   open(id)
   await flush()
   expect(
-    screen.getByText('The source could not be reached. Check the connection and retry.')
+    screen.getByText('Crossref: The source could not be reached. Check the connection and retry.')
   ).toBeTruthy()
   expect(
-    screen.getByText('Check this source’s credentials in Settings, then search again.')
+    screen.getByText('OpenAlex: Check this source’s credentials in Settings, then search again.')
   ).toBeTruthy()
-  expect(screen.getAllByRole('button', { name: 'Retry this reference' })).toHaveLength(1)
-  fireEvent.click(screen.getByRole('button', { name: 'Retry this reference' }))
+  expect(screen.getAllByRole('button', { name: /^Retry this reference/ })).toHaveLength(1)
+  fireEvent.click(screen.getByRole('button', { name: /^Retry this reference/ }))
   await flush()
   expect(jobs).toHaveBeenCalledWith({ action: 'retry-failed', jobId: id, itemIds: [item.id] })
-  fireEvent.click(screen.getByRole('button', { name: 'Retry failed references' }))
+  expectResultCount('Failed', 2)
+  fireEvent.click(screen.getByRole('button', { name: 'Retry failed references (1)' }))
   await flush()
   expect(jobs).toHaveBeenCalledWith({ action: 'retry-failed', jobId: id })
 })

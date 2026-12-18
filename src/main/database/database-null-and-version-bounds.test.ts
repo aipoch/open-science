@@ -3,7 +3,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
 import type { PrismaClient } from '@prisma/client'
-import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import { afterEach, beforeAll, beforeEach, describe, expect, it } from 'vitest'
 
 import { createProjectDbClient } from '../projects/prisma-client'
 import {
@@ -222,30 +222,37 @@ describe('D02/D04 persisted database boundaries', () => {
       updatedAt: now
     })
   }
-  beforeEach(async () => {
+  const createDatabase = async (): Promise<void> => {
     root = await mkdtemp(join(tmpdir(), 'open-science-persisted-boundaries-'))
     client = createProjectDbClient(root)
-  })
+  }
 
-  afterEach(async () => {
+  const removeDatabase = async (): Promise<void> => {
     await client?.$disconnect()
     // Windows may briefly retain the SQLite file handle after Prisma disconnects.
     if (root) await rm(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 })
-  })
+  }
+
+  beforeEach(createDatabase)
+  afterEach(removeDatabase)
 
   describe('current schema', () => {
-    // Copy a disconnected, fully migrated database. Each corruption case still owns its file.
-    let currentSchema: Buffer | undefined
-    beforeEach(async () => {
-      const path = join(root, 'open-science.db')
-      if (currentSchema) {
-        await writeFile(path, currentSchema)
-      } else {
+    // Only the full ledger migration needs the longer Windows SQLite setup budget.
+    let currentSchema: Buffer
+    beforeAll(async () => {
+      await createDatabase()
+      try {
         await migrateApplicationDatabase(client)
         await seedParents()
         await client.$disconnect()
-        currentSchema = await readFile(path)
+        currentSchema = await readFile(join(root, 'open-science.db'))
+      } finally {
+        await removeDatabase()
       }
+    }, 120_000)
+
+    beforeEach(async () => {
+      await writeFile(join(root, 'open-science.db'), currentSchema)
     })
     describe.each(['INSERT', 'UPDATE'] as const)('%s', (operation) => {
       it.each([...nullCases, ...numericCases])('rejects %s %j', async (table, patch) => {

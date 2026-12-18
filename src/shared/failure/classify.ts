@@ -1,6 +1,7 @@
 import { MODEL_HTTP_DESTINATION_NOT_ALLOWED } from '../application-command-contract'
 import { readProviderErrorCode } from './contract'
 import type { ClassifiedFailure, FailureFacts } from './contract'
+import { unwrapAgentErrorDetail } from './messages'
 import { recognizeProvider } from './recognizers/provider'
 import { recognizeInput } from './recognizers/input'
 import { recognizeAgentRuntime } from './recognizers/agent-runtime'
@@ -36,6 +37,11 @@ export const classifyFailure = (facts: FailureFacts): ClassifiedFailure => {
         requestId: facts.requestId
       }
     }
+  // Remove host wrappers for recognition only. Keep the original message for diagnostics.
+  const input =
+    facts.text && (facts.origin === 'operation' || facts.origin === 'agent-runtime')
+      ? { ...facts, text: unwrapAgentErrorDetail(facts.text) }
+      : facts
   let recognized: ClassifiedFailure | undefined
   for (const recognize of [
     recognizeSession,
@@ -46,10 +52,10 @@ export const classifyFailure = (facts: FailureFacts): ClassifiedFailure => {
   ]) {
     // Explicit session ownership wins; textual session rules follow the more specific domains.
     if (recognize === recognizeSession && facts.origin !== 'session') continue
-    recognized = recognize(facts)
+    recognized = recognize(input)
     if (recognized) break
   }
-  recognized ??= recognizeSession(facts)
+  recognized ??= recognizeSession(input)
   const category = recognized?.category ?? (facts.origin === 'provider' ? 'service' : 'internal')
   return {
     category,

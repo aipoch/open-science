@@ -638,6 +638,16 @@ const registerSettingsIpcHandlers = ({
   ipcMainHandle('settings:set-ncbi-credentials', (_event, request: SetNcbiCredentialsRequest) =>
     workflows.connectors.setNcbiCredentials(request)
   )
+  ipcMainHandle('settings:get-speech-models', () => service.speechModels.snapshot())
+  ipcMainHandle('settings:update-speech-models', (_event, request) =>
+    service.speechModels.mutate(request)
+  )
+  ipcMainHandle('settings:test-speech-model', (event, request) =>
+    service.speechModels.test(String(event.sender.id), request, callerLeaseForEvent(event).signal)
+  )
+  ipcMainHandle('settings:cancel-speech-test', (event, request) =>
+    service.speechModels.cancel(String(event.sender.id), request)
+  )
   ipcMainHandle('settings:test-image-model', (_event, request) => service.imageModels.test(request))
   ipcMainHandle('settings:refresh-image-model-catalog', (_event, request) =>
     service.imageModels.refreshCatalog(request)

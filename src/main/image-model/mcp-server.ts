@@ -99,7 +99,7 @@ const optionSchema = (spec: ImageOptionSpec): z.ZodType => {
         .string()
         .max(32)
         .describe(
-          `Output size WIDTHxHEIGHT in pixels${spec.auto ? ', or auto' : ''}${spec.namedSizes?.length ? ', or ' + spec.namedSizes.join(', ') : ''}. Pixel area ${spec.minPixels}..${spec.maxPixels}${spec.maxRatio ? ', longest/shortest <= ' + spec.maxRatio : ''}${spec.maxEdge ? ', longest edge <= ' + spec.maxEdge : ''}${spec.edgeMultiple ? ', both edges divisible by ' + spec.edgeMultiple : ''}.`
+          `Output size WIDTHxHEIGHT in pixels${spec.auto ? ', or auto' : ''}${spec.namedSizes?.length ? ', or ' + spec.namedSizes.join(', ') : ''}. Pixel area ${spec.minPixels}..${spec.maxPixels}${spec.maxRatio ? ', longest/shortest <= ' + spec.maxRatio : ''}${spec.minEdge ? ', shortest edge >= ' + spec.minEdge : ''}${spec.maxEdge ? ', longest edge <= ' + spec.maxEdge : ''}${spec.edgeMultiple ? ', both edges divisible by ' + spec.edgeMultiple : ''}.`
         )
       break
   }

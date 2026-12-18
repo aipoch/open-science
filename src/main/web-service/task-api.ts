@@ -845,7 +845,7 @@ class HeadlessTaskApi {
         finalizeRun: (request: FinalizeRunArtifactsRequest) =>
           this.invoke('artifacts:finalize-run', request) as Promise<FinalizeRunArtifactsResult>
       },
-      resolveUploadReference: this.ports.controls?.projectFiles?.resolveUploadReference,
+      resolveUploadInput: this.ports.controls?.projectFiles?.resolveUploadInput,
       previewResources: {
         acquire: (request) => this.acquirePreviewResource(request)
       },
@@ -3652,7 +3652,7 @@ class HeadlessTaskApi {
   }
 
   supportsRunUploadInputs(): boolean {
-    return this.ports.controls?.projectFiles?.resolveUploadReference !== undefined
+    return this.ports.controls?.projectFiles?.resolveUploadInput !== undefined
   }
 
   supportsSubmissions(): boolean {

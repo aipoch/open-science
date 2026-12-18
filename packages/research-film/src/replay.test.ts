@@ -51,6 +51,70 @@ const spec = {
   title: 'Evidence',
   scenes: [{ id: 's1', evidenceIds: ['m1', 'm2'], narration }]
 }
+it('uses human replay evidence and corrects the language once before authoring a bilingual replay', async () => {
+  const input = structuredClone(source)
+  input.languagePlan = { spoken: 'zh' }
+  input.subtitleLocale = 'ja'
+  const directory = await mkdtemp(join(tmpdir(), 'replay-language-'))
+  roots.push(directory)
+  const scene = { id: 's1', evidenceIds: ['m1'], narration: '用户询问了降雨情况。' }
+  const translated = { ...scene, auxNarration: 'The user asked about rainfall.' }
+  const infer = vi
+    .fn()
+    .mockResolvedValueOnce(JSON.stringify({ ...spec, conversationLanguage: 'en', scenes: [scene] }))
+    .mockResolvedValueOnce(JSON.stringify({ ...spec, scenes: [translated] }))
+  const result = await authorResearchFilmSource({
+    source: input,
+    speech: {
+      kind: 'remote-http',
+      style: 'audio-speech',
+      language: 'zh',
+      model: 'test',
+      endpoint: 'https://example.test/v1/audio/speech'
+    },
+    directory,
+    author: createResearchFilmAuthor(infer),
+    signal: new AbortController().signal
+  })
+  expect(infer).toHaveBeenCalledTimes(2)
+  expect(result.languagePlan).toEqual({ spoken: 'zh', auxiliary: 'en' })
+  expect(infer.mock.calls[0][1]).toContain('conversationLanguage')
+  expect(infer.mock.calls[0][1]).toContain('Mandarin Chinese')
+  expect(infer.mock.calls[1][2].correction.error).toContain('translation')
+  expect(JSON.parse(await readFile(join(directory, 'video.json'), 'utf8')).scenes).toEqual([
+    translated
+  ])
+})
+it.each([false, true])(
+  'falls back without skipping replay reference checks (invalid: %s)',
+  async (invalid) => {
+    const directory = await mkdtemp(join(tmpdir(), 'replay-fallback-'))
+    roots.push(directory)
+    const scenes = [
+      { id: 's1', evidenceIds: ['m1'], narration: 'Study rainfall.', auxNarration: '研究降雨。' },
+      {
+        id: 's2',
+        evidenceIds: [invalid ? 'bad' : 'm2'],
+        narration: 'Application context.',
+        auxNarration: ''
+      }
+    ]
+    const writeReplay = vi.fn().mockResolvedValue(JSON.stringify({ ...spec, scenes }))
+    const draft = authorResearchFilmSource({
+      directory,
+      source: { ...source, languagePlan: { spoken: 'en', auxiliary: 'zh' } },
+      signal: new AbortController().signal,
+      author: { writeScreenplay: vi.fn(), writeReplay }
+    })
+    if (invalid) await expect(draft).rejects.toThrow(/unknown replay reference/)
+    else {
+      const result = await draft
+      expect(result.subtitleFallback).toBe(true)
+      expect(await readFile(result.specPath, 'utf8')).not.toMatch(/auxNarration|narrationZh/)
+    }
+    expect(writeReplay).toHaveBeenCalledTimes(2)
+  }
+)
 it('rejects invented, duplicated or reversed evidence and executable case fields', () => {
   expect(parseReplayCase(JSON.stringify(spec), source)).toEqual(spec)
   expect(
@@ -163,6 +227,7 @@ it('builds an offline seekable player with continuous speech, source identity an
   const imageName = 'a'.repeat(64) + '.png'
   const unselectedImage = Buffer.from('unselected source image')
   const fullSource = structuredClone(source)
+  fullSource.languagePlan = { spoken: 'en' }
   fullSource.replay!.events.push({
     id: 'unselected',
     messageId: 'm3',
@@ -199,6 +264,7 @@ it('builds an offline seekable player with continuous speech, source identity an
     outputDirectory: join(root, 'output')
   })
   const html = await readFile(result.playerPath, 'utf8')
+  expect(html.startsWith('<!doctype html><!--open-science-film-language:en:-->')).toBe(true)
   expect(html).toContain("connect-src 'none'")
   const archive = unzipSync(await readFile(result.sourcePath))
   const timeline = JSON.parse(Buffer.from(archive['timeline.json']).toString())
@@ -286,6 +352,37 @@ it('builds an offline seekable player with continuous speech, source identity an
     delete source.replay!.events[0].image
   }
 })
+it('declares the spoken language when replaying a localized session', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'replay-lang-'))
+  roots.push(root)
+  const voiceDirectory = join(root, 'voice')
+  await mkdir(voiceDirectory)
+  const text = '水位が上がりました。'
+  const scene = { id: 's1', evidenceIds: ['m1'], narration: text, auxNarration: 'The water rose.' }
+  await writeFile(
+    join(root, 'session.json'),
+    JSON.stringify({ ...source, languagePlan: { spoken: 'ja', auxiliary: 'en' } })
+  )
+  await writeFile(join(root, 'video.json'), JSON.stringify({ ...spec, scenes: [scene] }))
+  await writeFile(
+    join(voiceDirectory, 'timings.json'),
+    JSON.stringify({ say: { s1_0: text }, lines: { s1_0: 2 } })
+  )
+  await writeFile(join(voiceDirectory, 'word-times.json'), JSON.stringify({ s1_0: [] }))
+  await writeFile(join(voiceDirectory, 's1_0.wav'), 'fixture audio')
+  await writeFile(join(root, 'mix.wav'), 'fixture audio')
+  const result = await buildReplayPlayer({
+    specPath: join(root, 'video.json'),
+    voiceDirectory,
+    engineDirectory: researchFilmResources().stageDirectory,
+    outputDirectory: join(root, 'output')
+  })
+  const html = await readFile(result.playerPath, 'utf8')
+  expect(html.slice(0, 128)).toMatch(
+    /^<!doctype html><!--open-science-film-language:ja:en--><html lang="ja">/
+  )
+})
+
 it('keeps scene navigation buttons visible and seekable in preview mode', async () => {
   const root = await mkdtemp(join(tmpdir(), 'replay-nav-'))
   roots.push(root)
@@ -356,6 +453,7 @@ it('keeps scene navigation buttons visible and seekable in preview mode', async 
       __replayState(): { time: number; sourceId: string; kind: string }
     }
     await window.__ready
+    expect(window.document.documentElement.lang).toBe('en')
     const buttons = [
       ...window.document.querySelectorAll<HTMLButtonElement>('#controls .dv-scene-button')
     ]

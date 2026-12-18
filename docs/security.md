@@ -54,6 +54,13 @@ is never passed to the agent.
   the first prompt, so a review fails when the selected model is not available to the account. The
   reviewer reads the audited turn and its artifacts; it does not change them.
 
+- While a conversation's permission profile is changing, the stricter of the current and requested
+  profiles applies; a rejected change restores the committed profile, and delegated approvals are
+  rechecked against the live parent. Compatible OpenCode main sessions can share one worker across
+  different permission profiles. Managed OpenCode file reads are bound to the session, turn, and
+  call ID and rechecked before an approval is released; the file open after that check is not
+  atomic, and provider-internal tool calls outside the desktop bridge are not intercepted.
+
 ## Code and Notebook execution
 
 Python, R, REPL, Notebook Bash, and package-management processes use the app-owned
@@ -112,6 +119,14 @@ sessions.
 - The desktop preview grants a fullscreen request only to a frame the trusted workspace document
   owns, and the check is repeated on every request, so an embedded document cannot take over the
   screen.
+- Source previews display committed main-frame documents even when the HTTP status is an error (for
+  example, a publisher's human-verification page) and admit the built-in PDF viewer's document
+  stream. Recovery surfaces still cover failed loads, certificate errors, blocked navigations, and
+  renderer crashes.
+- An external agent connected over MCP can request a built-in browser handoff for the home page, a
+  Session, Model settings, or Notebook Runtimes. The Core adapter validates the target and issues a
+  single-use link valid for 60 seconds on the loopback interface; redeeming it grants Web access
+  scoped to the issuing service instance, separate from existing system-browser authorization.
 
 ## Models, Connectors, and external services
 
@@ -152,6 +167,13 @@ from that server's storage, and sharing a local skill uploads the packaged skill
 Models served by a Team server report each call and turn to that server, which records the points
 they used.
 
+- Sharing a reference to the desktop team literature library uploads its bibliographic metadata,
+  sanitized source links, original PDF and supplemental attachments unchanged (including any
+  annotations embedded inside a PDF file), and optionally a shared AI overview. Personal reading
+  status, ratings, private notes, and Open-Science PDF annotations stay local. Team journal datasets
+  and CSL citation styles are downloaded from the team server when synced and uploaded when a team
+  administrator publishes or replaces them.
+
 Adding Kilo Gateway without an API key sends an anonymous catalog refresh to Kilo so the eligible
 free models can be listed; no account identity is included. Image and model requests made through a
 Kilo connection afterwards go to Kilo like any other provider connection. Checking an official
@@ -180,7 +202,10 @@ update only with an app release. The built-in Agent performs no such download.
 
 Generating a research film from the local web app downloads a headless browser component on first
 use and caches it on the machine, in the same way a managed framework runtime is fetched; that
-download carries no session content. The finished film is rendered on the machine, and a paired
+download carries no session content. When an external Audio Speech-compatible service is selected
+for research-film narration, that service receives the narration text — or a sample text for a
+voice preview — over HTTPS (HTTP is permitted only on loopback), and redirects are rejected so text
+and credentials are not forwarded to another host. The finished film is rendered on the machine, and a paired
 browser receives it through a bridge that transfers the film into a sandboxed document with its own
 opaque origin. That document runs the film's scripts, but it has no network connections, cannot
 submit forms, and cannot open windows or navigate the application. The viewer's own page comes from
@@ -361,6 +386,17 @@ Changing the preference stops live Notebook and Shell processes, clearing their 
 variables. The new value is committed only after successful process cleanup, while new execution
 admission remains closed. Existing persisted Notebook history is retained. This preference does
 not control Agent-native tools or remote compute.
+
+Changing an individual shared folder from read-write to read-only saves the grant immediately
+and lets existing calculations continue. With folder restrictions enabled, new Notebooks receive
+read-only access through this grant. On macOS and Linux, existing Notebooks may still create,
+modify or delete files until they exit, even after closing and reopening a file. The folder menu
+lists affected conversations. Once idle, each affected Notebook can be restarted individually
+to apply current grants. Restarting clears its variables and preserves saved results.
+
+On Windows in protected mode, a verified runtime downgrade blocks new writes through this grant.
+Handles already open for writing may still allow writes until closed. The UI warns about any
+unverified instances. Access through the workspace or other writable grants remains independent.
 
 On Linux, masking a protected path that does not exist can create an empty directory at the
 host mount point. The masking filesystem is temporary and read-only; it does not persist

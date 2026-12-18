@@ -5,6 +5,7 @@ import { open, lstat, readdir, rm, rmdir } from 'node:fs/promises'
 import { join } from 'node:path'
 import { DurableJsonReadLimitError, readFileWithinLimit } from '@aipoch/durable-files'
 import { z } from 'zod'
+import { filmLanguagePlanSchema } from '@aipoch/research-film/contracts'
 import { researchFilmModeSchema } from '../../shared/research-video-presentation'
 import type {
   ResearchVideoPresentation,
@@ -30,8 +31,10 @@ export const researchFilmReceiptSchema = z
     id: z.string().uuid(),
     title: z.string().min(1).max(160),
     duration: z.number().positive(),
+    languagePlan: filmLanguagePlanSchema.optional(),
     scriptScore: z.number().int().min(0).max(9).optional(),
     visualIssueCount: z.number().int().positive().optional(),
+    subtitleFallback: z.literal(true).optional(),
     sessionAppMode: z.enum(['live', 'drawn']).optional()
   })
   .strict()
@@ -85,17 +88,21 @@ export async function readResearchFilmReceipt(
 /** Read only the bounded marker emitted by the player builder, never load or execute the film. */
 export async function readResearchFilmCard(
   playerPath: string
-): Promise<Pick<ResearchVideoPresentation, 'scriptScore' | 'sessionAppMode'>> {
+): Promise<Pick<ResearchVideoPresentation, 'scriptScore' | 'sessionAppMode' | 'languagePlan'>> {
   const handle = await open(playerPath, 'r')
   try {
-    const prefix = Buffer.alloc(96)
+    const prefix = Buffer.alloc(128)
     const { bytesRead } = await handle.read(prefix, 0, prefix.length, 0)
-    const match = /^<!doctype html><!--open-science-film-card:([0-9]?):(live|drawn|)-->/.exec(
-      prefix.toString('utf8', 0, bytesRead)
-    )
+    const match =
+      /^<!doctype html>(?:<!--open-science-film-card:([0-9]?):(live|drawn|)-->)?(?:<!--open-science-film-language:([a-z]{2}):([a-z]{2})?-->)?/.exec(
+        prefix.toString('utf8', 0, bytesRead)
+      )
+    const languagePlan =
+      match?.[3] && filmLanguagePlanSchema.safeParse({ spoken: match[3], auxiliary: match[4] }).data
     const mode = match?.[2]
     return {
       ...(match?.[1] && { scriptScore: Number(match[1]) }),
+      ...(languagePlan && { languagePlan }),
       ...((mode === 'live' || mode === 'drawn') && { sessionAppMode: mode })
     }
   } finally {
@@ -150,7 +157,16 @@ export async function readStoredResearchFilm(
     )
       throw error
     const { id, title, duration, scriptScore, sessionAppMode, visualIssueCount } = known
-    return { id, title, duration, scriptScore, sessionAppMode, visualIssueCount }
+    return {
+      id,
+      title,
+      duration,
+      scriptScore,
+      sessionAppMode,
+      visualIssueCount,
+      subtitleFallback: known.subtitleFallback,
+      languagePlan: known.languagePlan
+    }
   })
   if (!receipt) return undefined
   const directory = join(base, receipt.id)

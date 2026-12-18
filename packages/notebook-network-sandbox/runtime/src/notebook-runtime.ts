@@ -110,6 +110,7 @@ const cleanupComplete = (result: SandboxCleanupResult): boolean =>
 
 type NetworkWrapRequest = Readonly<{
   target?: NotebookSandboxTarget
+  windowsProcessKind?: 'shell' | 'kernel'
   command: string
   executable?: string
   args?: readonly string[]
@@ -131,6 +132,8 @@ type NetworkWrapRequest = Readonly<{
 }>
 
 type RuntimeContext = {
+  windowsShell?: boolean
+  appContainerTrustFile?: boolean
   filesystem: FilesystemLayout
   gateway?: CommandGateway
   releasePlatform?: (reason: SandboxCleanupReason) => Promise<boolean | void | SandboxCleanupResult>
@@ -148,7 +151,7 @@ let approval: NetworkAskCallback | undefined
 let destinationPolicy: DestinationPolicy | undefined
 let windowsProtectedGatewayPort: number | undefined
 const commandContexts = new Map<string, RuntimeContext>()
-const finishing = new Set<Promise<unknown>>()
+const finishing = new Map<Promise<unknown>, RuntimeContext>()
 const violations = new ViolationLog()
 // Settings mutations and the final spawn check run in this owner process. A revision change
 // invalidates prepared R launches, including a cancelled/failed mutation (the state may have changed).
@@ -302,13 +305,20 @@ const wrap = async (
     token: string
     requestPath: string
   }>
+  restrictFolderWrites?: (path: string) => Promise<boolean>
   confirmProcessTreeTermination?: () => Promise<boolean>
   requestProcessTreeTermination?: () => Promise<boolean>
   confirmProcessState?: () => Promise<SandboxProcessState>
   beginSpawn?: () => Readonly<{ started: () => void; notStarted: () => void }>
   memoryProbe?: import('./platform/wsl2-isolation.js').Wsl2Launch['memoryProbe']
 }> => {
-  if (finishing.size > 0) await Promise.allSettled([...finishing])
+  if (finishing.size > 0) {
+    // Windows Jobs and gateway credentials belong to one command, even on a shared listener.
+    const pending = [...finishing]
+      .filter(([, context]) => !(request.windowsProcessKind === 'kernel' && context.windowsShell))
+      .map(([task]) => task)
+    await Promise.allSettled(pending)
+  }
   const config = runtimeConfig
   if (!config) throw new Error('Notebook process runtime is not initialized.')
   const target = request.target ?? { kind: 'native' }
@@ -404,6 +414,7 @@ const wrap = async (
   const env = { ...request.env, ...(trustBundle ? clientTrustEnvironment(trustBundle.path) : {}) }
   let gateway: CommandGateway | undefined
   const context: RuntimeContext = {
+    windowsShell: request.windowsProcessKind === 'shell',
     filesystem,
     executionActive: false,
     epoch: 0,
@@ -580,6 +591,7 @@ const wrap = async (
         installationId: config.installationId,
         ownershipRoot: config.windowsOwnershipRoot
       })
+      context.appContainerTrustFile = Boolean(trustBundle)
       context.releaseProcessTreeProof = launch.releaseProcessTreeProof
       return {
         ...launch,
@@ -612,10 +624,16 @@ const closeContext = async (
   context.executionActive = false
   context.epoch += 1
   context.certificateAuthority?.dispose()
+  // The native owner rebuilds ACLs for every active lease on each launch. Removing a
+  // live Shell's read-only trust file would break that rebuild for unrelated kernels.
+  const retainTrustFile =
+    context.windowsShell &&
+    context.appContainerTrustFile &&
+    processStateForOutcome(processOutcome) === 'termination-unknown'
   const [network, temporaryResources, trustBundle] = await Promise.allSettled([
     context.gateway?.close(),
     context.releasePlatform?.(reason),
-    context.trustBundle?.cleanup()
+    retainTrustFile ? undefined : context.trustBundle?.cleanup()
   ])
   const platformResult =
     temporaryResources.status === 'fulfilled' ? temporaryResources.value : false
@@ -647,6 +665,7 @@ const closeContext = async (
     ...(processState !== undefined ? { processState } : {}),
     networkClosed: network.status === 'fulfilled' && platformCleanup.networkClosed,
     temporaryResourcesRemoved:
+      !retainTrustFile &&
       platformCleanup.temporaryResourcesRemoved &&
       trustBundle.status === 'fulfilled' &&
       processTreeProof.status === 'fulfilled',
@@ -684,7 +703,7 @@ const cleanupAfterCommand = async (
       return result
     })
     .finally(() => finishing.delete(task))
-  finishing.add(task)
+  finishing.set(task, context)
   return task
 }
 
@@ -710,7 +729,7 @@ const updateConfig = (config: NetworkRuntimeConfig): void => {
 const reset = async (): Promise<void> => {
   const active = [...commandContexts.entries()]
   await Promise.all([
-    ...finishing,
+    ...finishing.keys(),
     ...active.map(([id, context]) =>
       closeContext(context, 'cancel', { processesTerminated: false }).then((result) => {
         const complete = context.platformOwnsProcesses

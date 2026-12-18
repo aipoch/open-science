@@ -12,12 +12,17 @@ const resolveConfig = config as (input: { command: 'build' | 'serve'; mode: stri
 const resolvedConfig = resolveConfig({ command: 'build', mode: 'production' })
 
 describe('electron-vite main process dependencies', () => {
-  it('bundles the Notebook sandbox and portable film export entry', () => {
+  it('bundles the Notebook sandbox, portable film export and shared speech entries', () => {
     expect(resolvedConfig).toMatchObject({
       main: {
         build: {
           externalizeDeps: {
-            exclude: ['@aipoch/notebook-network-sandbox', '@aipoch/research-film', 'tar']
+            exclude: [
+              '@aipoch/notebook-network-sandbox',
+              '@aipoch/research-film',
+              '@aipoch/speech',
+              'tar'
+            ]
           }
         }
       },

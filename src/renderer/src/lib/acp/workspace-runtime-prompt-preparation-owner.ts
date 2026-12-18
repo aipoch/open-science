@@ -550,7 +550,9 @@ const prepareExistingWorkspacePrompt = async (
       if (replaySupportsImageInput !== false) return value?.historyAttachments
       const attachments = referenceOnly
         ? value?.historyAttachments
-        : value?.historyAttachments?.filter((attachment) => !isReplayImage(attachment))
+        : value?.historyAttachments?.filter(
+            (attachment) => attachment.taskInput || !isReplayImage(attachment)
+          )
       return attachments?.length ? attachments : undefined
     }
     return {

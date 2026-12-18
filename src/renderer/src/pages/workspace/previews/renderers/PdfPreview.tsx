@@ -7,7 +7,6 @@ import {
 } from '@/components/ui/split-button'
 import { SinglePagePdfPreview } from './SinglePagePdfPreview'
 import { desktopRuntimeWritable } from '@/stores/desktop-runtime-recovery-store'
-import { isPdfTranslationLanguageSupported } from '@aipoch/pdf-translation/text'
 import type {
   PdfAnnotationSource,
   PdfNativeAnnotationImportProgress
@@ -15,7 +14,6 @@ import type {
 import { PdfAnnotationsProvider } from '../../pdf-annotations/PdfAnnotationsProvider'
 import { useNativePdfVisibility } from '../../pdf-annotations/use-native-pdf-visibility'
 import { usePdfExport } from '../../pdf-annotations/use-pdf-export'
-import { PdfTranslationExport } from './PdfTranslationExport'
 import {
   renderIndexedFigureLinks,
   renderPdfNativeLinks,
@@ -24,11 +22,7 @@ import {
 } from './pdf-native-links'
 import { PdfSearchTextCache, type PdfSearchText } from './pdf-search-text-cache'
 import { usePdfTranslationCheckpoint } from './use-pdf-translation-checkpoint'
-import {
-  usePdfTranslationDocument,
-  type PdfTranslationArtifact
-} from './use-pdf-translation-document'
-import { restorePdfTranslationJob } from './use-pdf-translation-job'
+import type { PdfTranslationArtifact } from './use-pdf-translation-document'
 /* Hallmark · pre-emit critique: P5 H5 E5 S5 R5 V4 */
 import {
   Check,
@@ -52,7 +46,6 @@ import {
   Scan,
   Search,
   Shrink,
-  SlidersHorizontal,
   SquareDashedMousePointer,
   Strikethrough,
   Underline,
@@ -62,9 +55,11 @@ import {
   ZoomOut
 } from 'lucide-react'
 import type { TextLayerBuilder as PdfTextLayerBuilder } from 'pdfjs-dist/web/pdf_viewer.mjs'
-import { Collapsible, Tabs } from 'radix-ui'
+import { Tabs } from 'radix-ui'
 import {
+  lazy,
   memo,
+  Suspense,
   useCallback,
   useContext,
   useEffect,
@@ -72,11 +67,10 @@ import {
   useLayoutEffect,
   useMemo,
   useRef,
-  useState
+  useState,
+  type ComponentProps
 } from 'react'
 import { useTranslation } from 'react-i18next'
-import { PdfTranslationEditions } from './PdfTranslationEditions'
-import { DiagnosticDetails } from '@/components/diagnostic-details'
 
 import { Alert } from '@/components/ui/alert'
 import { Button } from '@/components/ui/button'
@@ -143,7 +137,7 @@ import { subscribePdfReadingReveal } from '../../pdf-reading-reveal'
 import { PreviewPdfOwnerContext, resolvePdfContextTarget } from '../../use-pdf-context-action'
 import { pdfDraftScope } from '@/stores/workspace-tabs-store'
 import { PreviewErrorCard, PreviewLoadingContent } from '../PreviewFallback'
-import { PdfSelectionTranslation } from './PdfSelectionTranslation'
+import type { PdfSelectionTranslation } from './PdfSelectionTranslation'
 import { PreviewTextAnnotationSurface } from '../PreviewTextAnnotationSurface'
 import { createManagedPdfLoadingTask } from '../managed-pdf-document'
 import {
@@ -172,33 +166,34 @@ import {
   type PdfSearchPageMatches
 } from './pdf-search-matches'
 
-import {
-  createPdfTranslationBinder,
-  applyPdfContentFirstPolicy,
-  rememberPdfTranslationExtraction,
-  isCurrentTranslation,
-  isPdfTranslationResultExtension,
-  type PdfRendition,
-  type PdfTranslation,
-  type PdfTranslationResults,
-  type PdfTranslationSource,
-  type PdfTranslationUnit
+import type {
+  PdfRendition,
+  PdfTranslationResults,
+  PdfTranslationSource
 } from '@aipoch/pdf-translation/reader'
 import { PdfTranslationActionHint } from './PdfTranslationActionHint'
-import { PdfTranslationControls } from './PdfTranslationControls'
-import { PdfTranslationPreparation } from './PdfTranslationPreparation'
-import {
-  PdfTranslationHighlight,
-  PdfTranslationMarkers,
-  PdfTranslationSidebar
-} from './PdfTranslationView'
-import { usePdfTranslationAgent } from './use-pdf-translation-agent'
-import {
-  usePdfTranslationJob,
-  type PdfTranslationExecutor,
-  type PdfTranslationOptions
-} from './use-pdf-translation-job'
-import { usePdfTranslationPreparation } from './use-pdf-translation-preparation'
+import type { PdfTranslationBridgeSnapshot } from './PdfTranslationRuntime'
+import type { PdfTranslationExecutor } from './use-pdf-translation-job'
+
+const LazyPdfSelectionTranslationInner = lazy(() =>
+  import('./PdfSelectionTranslation').then((module) => ({
+    default: module.PdfSelectionTranslation
+  }))
+)
+
+const LazyPdfSelectionTranslation = (
+  props: ComponentProps<typeof PdfSelectionTranslation>
+): React.JSX.Element => (
+  <Suspense fallback={null}>
+    <LazyPdfSelectionTranslationInner {...props} />
+  </Suspense>
+)
+
+const LazyPdfTranslationRuntime = lazy(() =>
+  import('./PdfTranslationRuntime').then((module) => ({
+    default: module.PdfTranslationRuntime
+  }))
+)
 
 type PdfDocument = Awaited<ReturnType<typeof createManagedPdfLoadingTask>['promise']>
 export type PdfTranslationDocumentContext = Readonly<{
@@ -302,9 +297,16 @@ const readViewportAnchor = (scroll: HTMLElement | null): PdfViewportAnchor | und
 
 const pageAtViewportMidpoint = (
   pages: readonly HTMLElement[],
-  viewport: DOMRect
+  viewport: DOMRect,
+  currentPage?: HTMLElement
 ): HTMLElement | undefined => {
   const midpoint = viewport.top + viewport.height / 2
+  // Recheck live bounds so zoom and page layout changes cannot leave a stale hit.
+  const currentBounds = currentPage?.getBoundingClientRect()
+  if (currentBounds && currentBounds.top <= midpoint && midpoint < currentBounds.bottom) {
+    return currentPage
+  }
+
   // Page placeholders keep document order and geometry even when their canvases
   // are unmounted. Binary search avoids reading every preceding page on scroll.
   let low = 0
@@ -2488,7 +2490,7 @@ const PdfPageCanvas = memo(function PdfPageCanvas({
         <PreviewTextAnnotationSurface
           {...annotationProps}
           SelectionTranslation={
-            annotationProps.item.source === 'literature' ? PdfSelectionTranslation : undefined
+            annotationProps.item.source === 'literature' ? LazyPdfSelectionTranslation : undefined
           }
           sourcePageNumber={pageNumber}
           pdfEvidenceSource={pdfEvidenceSource}
@@ -2562,6 +2564,7 @@ type PdfPreviewContentProps = {
   translationLayout?: 'reflow'
   translationArtifact?: PdfTranslationArtifact
   translationExecutor?: PdfTranslationExecutor
+  useAgentTranslation?: boolean
   translationDocumentSource?: PdfDocumentSource
   onTranslationDocument?: (context: PdfTranslationDocumentContext) => void | Promise<void>
 }
@@ -2758,6 +2761,7 @@ const PdfReaderContent = ({
   translation: suppliedTranslation,
   translationLayout,
   translationExecutor,
+  useAgentTranslation,
   translationDocumentSource,
   translationArtifact,
   onTranslationDocument,
@@ -2790,6 +2794,7 @@ const PdfReaderContent = ({
     mtimeMs
   })
   const scrollRef = useRef<HTMLDivElement | null>(null)
+  const pageStackRef = useRef<HTMLDivElement | null>(null)
   const panGestureRef = useRef<PdfPanGesture | undefined>(undefined)
   const viewportAnchorRef = useRef<PdfViewportAnchor | undefined>(undefined)
   const retainRecoveryViewport = useCallback(() => {
@@ -2827,19 +2832,8 @@ const PdfReaderContent = ({
   })
   const [panning, setPanning] = useState(false)
   const [rendition, setRendition] = useState<PdfRendition>('original')
-  const [draftContentFirst, setDraftContentFirst] = useState(false)
-  const [translationSetupKey, setTranslationSetupKey] = useState<string>()
-  const translationSetupOpen = translationSetupKey === resourceRequestKey
   const [translationOpen, setTranslationOpen] = useState(false)
   const [suppressedRecoveryKey, setSuppressedRecoveryKey] = useState<string>()
-  const pendingNewTranslation = useRef<
-    | {
-        key: string
-        document: PdfDocument
-        options: PdfTranslationOptions
-      }
-    | undefined
-  >(undefined)
   const translationToggleRef = useRef<HTMLButtonElement>(null)
   const translationCloseRef = useRef<HTMLButtonElement>(null)
   const translationPanelId = useId()
@@ -2850,15 +2844,8 @@ const PdfReaderContent = ({
   const [translationReviewOpen, setTranslationReviewOpen] = useState(false)
   const [showParagraphMarkers, setShowParagraphMarkers] = useState(false)
   const [focusedTranslation, setFocusedTranslation] = useState(false)
-  const [verifiedTranslation, setVerifiedTranslation] = useState<{
-    input: PdfTranslationResults
-    source: PdfTranslationSource
-    value: PdfTranslation
-    document: PdfDocument
-    status: ReturnType<typeof usePdfTranslationJob>['state']['status']
-    language?: string
-    contentFirst?: boolean
-  }>()
+  const [translationActivatedKey, setTranslationActivatedKey] = useState<string>()
+  const [translationBridge, setTranslationBridge] = useState<PdfTranslationBridgeSnapshot>()
   const [readingMode, setReadingMode] = useState<'original' | 'figures' | 'notes'>('original')
   const [figurePreviewState, setFigurePreview] = useState<{
     key: string
@@ -2953,7 +2940,6 @@ const PdfReaderContent = ({
   if (zoomedKey !== requestKey) {
     setZoomedKey(requestKey)
     setRendition('original')
-    setDraftContentFirst(false)
     setTranslationOpen(false)
     setTranslationQuery('')
     setTranslationSearchOpen(false)
@@ -3168,13 +3154,18 @@ const PdfReaderContent = ({
     size: currentDocumentState?.status === 'ready' ? currentDocumentState.size : undefined
   })
   const pageCount = document?.numPages ?? 0
-  const effectiveTranslationExecutor =
+  const hasEffectiveTranslationExecutor =
     translationDocumentSource &&
     translationDocumentSource.checksum !== sourceIdentity?.sourceChecksum
-      ? undefined
-      : translationExecutor
+      ? false
+      : Boolean(
+          translationExecutor ||
+          (useAgentTranslation &&
+            typeof window !== 'undefined' &&
+            Boolean(window.api?.pdfTranslation))
+        )
   const preparationAvailable =
-    Boolean(attachmentVersionId || effectiveTranslationExecutor) &&
+    Boolean(attachmentVersionId || hasEffectiveTranslationExecutor) &&
     presentation !== 'search' &&
     !suppliedTranslationSource &&
     !suppliedTranslation &&
@@ -3188,108 +3179,7 @@ const PdfReaderContent = ({
   )
   const recoverySuppressed = suppressedRecoveryKey === resourceRequestKey
   const recoveryCheckpoint = recoverySuppressed ? undefined : recovery.checkpoint
-  const recoveryLoading = recovery.selecting || (!recoverySuppressed && recovery.loading)
-  const recoveryError = recoverySuppressed ? false : recovery.error
-  const translationStructureContext = useMemo(
-    () =>
-      figuresSource && sourceIdentity
-        ? { source: figuresSource, identity: sourceIdentity }
-        : undefined,
-    [figuresSource, sourceIdentity]
-  )
-  const preparation = usePdfTranslationPreparation(
-    preparationAvailable ? document : null,
-    resourceRequestKey,
-    attachmentVersionId,
-    sourceIdentity,
-    recoveryCheckpoint,
-    translationStructureContext
-  )
-  const preparedJobSource = useMemo(() => {
-    if (preparation.state.status !== 'ready') return undefined
-    const extraction = preparation.state.extraction
-    if (recoveryCheckpoint || !draftContentFirst) return extraction.source
-    const source = applyPdfContentFirstPolicy(extraction.source)
-    rememberPdfTranslationExtraction({ ...extraction, source })
-    return source
-  }, [preparation.state, recoveryCheckpoint, draftContentFirst])
-  const jobSource =
-    document && presentation !== 'search'
-      ? preparation.state.status === 'ready'
-        ? preparedJobSource
-        : suppliedTranslationSource?.resourceRequestKey === resourceRequestKey &&
-            suppliedTranslationSource.fingerprint === document.fingerprints[0]
-          ? suppliedTranslationSource
-          : undefined
-      : undefined
-  const translationWorkflowAvailable =
-    preparationAvailable || Boolean(jobSource && effectiveTranslationExecutor)
-  const prepareFullText = preparation.start
-  useEffect(() => {
-    if (recoveryCheckpoint && preparation.state.status === 'idle') prepareFullText()
-  }, [prepareFullText, preparation.state.status, recoveryCheckpoint])
-  const translationJob = usePdfTranslationJob(
-    jobSource,
-    effectiveTranslationExecutor,
-    recoveryCheckpoint
-  )
-  useEffect(() => {
-    const pending = pendingNewTranslation.current
-    if (!pending) return
-    if (
-      pending.key !== resourceRequestKey ||
-      pending.document !== document ||
-      preparation.state.status === 'error' ||
-      preparation.state.status === 'cancelled'
-    ) {
-      pendingNewTranslation.current = undefined
-      return
-    }
-    if (preparation.state.status === 'idle') prepareFullText()
-    else if (preparation.state.status === 'ready') {
-      // Start only after React has installed the freshly extracted source in the job owner.
-      pendingNewTranslation.current = undefined
-      translationJob.restart(pending.options)
-    }
-  }, [resourceRequestKey, document, preparation.state.status, prepareFullText, translationJob])
-  const {
-    status: translationStatus,
-    done: translatedCount,
-    total: translationTotal
-  } = translationJob.state
-  const cancelTranslation = translationJob.cancel
-  const savedTranslationKey = translationJob.state.results?.checkpoint?.key
-  const refreshEditions = recovery.refreshEditions
-  useEffect(() => {
-    if (translationStatus !== 'idle') refreshEditions()
-  }, [translationStatus, savedTranslationKey, refreshEditions])
-  useLayoutEffect(() => {
-    onPdfTranslationChange?.(
-      translationStatus === 'running'
-        ? { done: translatedCount, total: translationTotal, cancel: cancelTranslation }
-        : undefined
-    )
-  }, [
-    onPdfTranslationChange,
-    translationStatus,
-    translatedCount,
-    translationTotal,
-    cancelTranslation
-  ])
-  useLayoutEffect(
-    () => () => onPdfTranslationChange?.(undefined),
-    [onPdfTranslationChange, resourceRequestKey]
-  )
-  const recoveryMismatch = useMemo(
-    () =>
-      Boolean(
-        recoveryCheckpoint && jobSource && !restorePdfTranslationJob(jobSource, recoveryCheckpoint)
-      ),
-    [recoveryCheckpoint, jobSource]
-  )
 
-  const translationSource = translationJob.state.results?.source ?? suppliedTranslationSource
-  const translation = translationJob.state.results ?? suppliedTranslation
   useLayoutEffect(() => {
     if (!document || !onTranslationDocument || presentation === 'search') return
     const controller = new AbortController()
@@ -3308,107 +3198,46 @@ const PdfReaderContent = ({
       })
     return () => controller.abort()
   }, [document, resourceRequestKey, sourceIdentity, presentation, onTranslationDocument])
-  const bindTranslation = useMemo(() => createPdfTranslationBinder(), [])
-  // Edition snapshots may have different blocks. Keep the last verified edition
-  // intact while the replacement is checked, only within this exact reader/PDF.
-  const switchingEdition = Boolean(
-    recoveryCheckpoint &&
-    translation?.checkpoint?.key === recoveryCheckpoint.key &&
-    verifiedTranslation?.input.checkpoint &&
-    verifiedTranslation.input.checkpoint.key !== recoveryCheckpoint.key &&
-    verifiedTranslation.document === document &&
-    verifiedTranslation.source.resourceRequestKey === resourceRequestKey
+
+  const hasSuppliedTranslationWorkflow = Boolean(
+    document &&
+    presentation !== 'search' &&
+    suppliedTranslationSource?.resourceRequestKey === resourceRequestKey &&
+    suppliedTranslationSource.fingerprint === document.fingerprints?.[0] &&
+    hasEffectiveTranslationExecutor
   )
-  const currentTranslation = useMemo(() => {
-    if (
-      presentation === 'search' ||
-      !translation ||
-      translationSource?.resourceRequestKey !== resourceRequestKey ||
-      verifiedTranslation?.document !== document
-    )
-      return undefined
-    if (switchingEdition) return verifiedTranslation.value
-    if (verifiedTranslation.source !== translationSource) return undefined
-    if (verifiedTranslation.input === translation) return verifiedTranslation.value
-    return isPdfTranslationResultExtension(verifiedTranslation.input, translation, true)
-      ? verifiedTranslation.value
+  const translationWorkflowAvailable = preparationAvailable || hasSuppliedTranslationWorkflow
+  const needsTranslationRuntime =
+    presentation !== 'search' &&
+    (translationOpen ||
+      translationActivatedKey === resourceRequestKey ||
+      Boolean(recoveryCheckpoint) ||
+      Boolean(suppliedTranslationSource) ||
+      Boolean(suppliedTranslation) ||
+      Boolean(translationArtifact))
+  if (needsTranslationRuntime && translationActivatedKey !== resourceRequestKey) {
+    setTranslationActivatedKey(resourceRequestKey)
+  }
+  const activeTranslationBridge =
+    needsTranslationRuntime && translationBridge?.resourceRequestKey === resourceRequestKey
+      ? translationBridge
       : undefined
-  }, [
-    document,
-    presentation,
-    resourceRequestKey,
-    translation,
-    translationSource,
-    verifiedTranslation,
-    switchingEdition
-  ])
-  const setupTranslationStatus = switchingEdition ? verifiedTranslation!.status : translationStatus
-  const restoringTranslation = Boolean(
-    recoveryCheckpoint &&
-    // An empty recovered job has no rendition to verify; expose its explicit retry controls.
-    (preparation.state.status !== 'ready' || translationStatus === 'idle' || translation) &&
-    !currentTranslation &&
-    !recoveryError &&
-    !recoveryMismatch &&
-    preparation.state.status !== 'error' &&
-    preparation.state.status !== 'cancelled'
-  )
-  const translationLanguage = translationJob.state.options?.language ?? recoveryCheckpoint?.language
-  const contentFirst =
-    translationJob.state.options?.contentFirst ?? recoveryCheckpoint?.contentFirst
-  const savedTranslationLanguage = switchingEdition
-    ? verifiedTranslation?.language
-    : translationLanguage
-  const supportsTranslatedPdf =
-    savedTranslationLanguage === undefined ||
-    isPdfTranslationLanguageSupported(savedTranslationLanguage)
-  const languagePdfReason = supportsTranslatedPdf
-    ? undefined
-    : t(
-        'PDF generation is unavailable for this language. Saved text translations remain available.'
-      )
-  const outputLayout = (switchingEdition ? verifiedTranslation?.contentFirst : contentFirst)
-    ? 'reflow'
-    : !translationJob.state.options && !recoveryCheckpoint
-      ? translationLayout
-      : undefined
-  const translatedDocument = usePdfTranslationDocument(
-    document,
-    // Keep the last verified snapshot readable while newly completed paragraphs are checked.
-    currentTranslation && (supportsTranslatedPdf || translationArtifact)
-      ? verifiedTranslation?.input
-      : undefined,
-    translationArtifact,
-    resourceRequestKey,
-    captureViewportAnchor,
-    outputLayout,
-    translationStatus === 'running',
-    translationStructureContext
-  )
-  const pairedDocument = translatedDocument.ready
+  const currentTranslation = activeTranslationBridge?.currentTranslation
+  const pairedDocument = activeTranslationBridge?.pairedDocument
+  const translationStatus = activeTranslationBridge?.jobStatus ?? 'idle'
+  const translatedCount = activeTranslationBridge?.jobDone ?? 0
+  const translationTotal = activeTranslationBridge?.jobTotal ?? 0
+  const translatedDocStatus = activeTranslationBridge?.docStatus ?? 'idle'
+  const translatedDocPhase = activeTranslationBridge?.docPhase
   const preparingFirstTranslationPdf =
-    !pairedDocument && (restoringTranslation || translatedDocument.state.status === 'loading')
+    activeTranslationBridge?.preparingFirstTranslationPdf ??
+    Boolean(recoveryCheckpoint && !activeTranslationBridge)
   const pdfRenditionUnavailableReason =
-    languagePdfReason ??
-    (translatedDocument.state.status === 'error'
-      ? t('The translated PDF could not be prepared. Read the translated text in the sidebar.')
-      : preparingFirstTranslationPdf
-        ? t('Preparing translated PDF…')
-        : t('Available when the translated PDF is ready.'))
+    activeTranslationBridge?.pdfRenditionUnavailableReason ??
+    t('Available when the translated PDF is ready.')
   const translationPanelLoading =
-    preparingFirstTranslationPdf &&
-    translationJob.state.status !== 'running' &&
-    !currentTranslation?.units.length
-  const translationComplete = useMemo(
-    () =>
-      Boolean(
-        currentTranslation &&
-        translationSource &&
-        currentTranslation.units.length ===
-          translationSource.units.filter((unit) => !unit.sourceOnly).length
-      ),
-    [currentTranslation, translationSource]
-  )
+    activeTranslationBridge?.translationPanelLoading ??
+    Boolean(recoveryCheckpoint && !activeTranslationBridge)
   const searchDocument = searchTranslated && pairedDocument ? pairedDocument.document : document
   const [findSelection, setFindSelection] = useState<PdfFindSelection>()
   const layerSearchTexts = useRef(new WeakMap<HTMLElement, PdfSearchText>())
@@ -3438,13 +3267,6 @@ const PdfReaderContent = ({
     layerSearchTexts.current = new WeakMap()
     pendingSearchRevealRef.current = undefined
   }, [searchDocument])
-  const canRetryPdfGeneration =
-    supportsTranslatedPdf &&
-    translatedDocument.state.status === 'error' &&
-    !translatedDocument.state.retryUnchanged &&
-    ['busy', 'timeout', 'worker-failed', 'validation-failed', 'source-mismatch'].includes(
-      translatedDocument.state.failure.code
-    )
   const effectiveRendition = currentTranslation && pairedDocument ? rendition : 'original'
   const figurePreviewKey = `${resourceRequestKey}:${readingMode}:${effectiveRendition}:${cursorMode}`
   const figurePreview =
@@ -3517,47 +3339,6 @@ const PdfReaderContent = ({
       : fitWidth
   const pageWidth = fittedWidth > 0 ? Math.round(fittedWidth * zoom) : 0
   const rowWidth = pairedDocument && comparing ? pageWidth * 2 + 16 : pageWidth
-  useEffect(() => {
-    if (!translationSource || !translation || !document || presentation === 'search') return
-    const controller = new AbortController()
-    void bindTranslation(
-      translationSource,
-      translation,
-      document,
-      resourceRequestKey,
-      controller.signal
-    )
-      .then((value) => {
-        if (!controller.signal.aborted)
-          setVerifiedTranslation(
-            value
-              ? {
-                  input: translation,
-                  source: translationSource,
-                  value,
-                  document,
-                  status: translationStatus,
-                  language: translationLanguage,
-                  contentFirst
-                }
-              : undefined
-          )
-      })
-      .catch(() => {
-        if (!controller.signal.aborted) setVerifiedTranslation(undefined)
-      })
-    return () => controller.abort()
-  }, [
-    translationSource,
-    translation,
-    document,
-    resourceRequestKey,
-    presentation,
-    bindTranslation,
-    translationStatus,
-    translationLanguage,
-    contentFirst
-  ])
   const outlineItems =
     outlineState?.requestKey === requestKey ? outlineState.items : EMPTY_OUTLINE_ITEMS
   const showNavigation = Boolean(
@@ -4038,25 +3819,27 @@ const PdfReaderContent = ({
   useLayoutEffect(() => {
     const scroll = scrollRef.current
     if (!scroll || pageCount === 0) return
-    // Page placeholders are stable for the lifetime of this effect. Cache the collection so a
-    // scroll burst only measures the binary-search candidates instead of querying the whole PDF
-    // subtree every 100ms.
+    // Page placeholders stay mounted even when their canvases are virtualized.
     const pages = Array.from(scroll.querySelectorAll<HTMLElement>('[data-page-number]'))
 
     let updateTimer: ReturnType<typeof setTimeout> | undefined
     let lastReportedPage: number | undefined
-    const nearestPage = (): number => {
-      const viewport = scroll.getBoundingClientRect()
-      return (
-        Number(pageAtViewportMidpoint(pages, viewport)?.dataset.pageNumber) ||
-        currentPageRef.current
+    const syncViewportPage = (): number => {
+      const page = pageAtViewportMidpoint(
+        pages,
+        scroll.getBoundingClientRect(),
+        pages[currentPageRef.current - 1]
       )
+      const pageNumber = Number(page?.dataset.pageNumber) || currentPageRef.current
+      if (pageNumber !== currentPageRef.current) {
+        currentPageRef.current = pageNumber
+        setCurrentPage(pageNumber)
+      }
+      return pageNumber
     }
     const updateReadingPosition = (): void => {
       updateTimer = undefined
-      const pageNumber = nearestPage()
-      currentPageRef.current = pageNumber
-      setCurrentPage((current) => (current === pageNumber ? current : pageNumber))
+      const pageNumber = syncViewportPage()
       if (outlineItems.length > 0) {
         const viewport = scroll.getBoundingClientRect()
         const topPage = pageAtViewportMidpoint(pages, {
@@ -4101,17 +3884,26 @@ const PdfReaderContent = ({
       updateTimer ??= setTimeout(updateReadingPosition, READING_POSITION_UPDATE_MS)
     }
 
-    scroll.addEventListener('scroll', schedule, { passive: true })
+    const handleViewportChange = (): void => {
+      // Keep the page control responsive while throttling outline and progress updates.
+      if (presentation !== 'search') syncViewportPage()
+      schedule()
+    }
+
+    scroll.addEventListener('scroll', handleViewportChange, { passive: true })
     const resizeObserver =
-      typeof ResizeObserver === 'undefined' ? undefined : new ResizeObserver(schedule)
+      typeof ResizeObserver === 'undefined' ? undefined : new ResizeObserver(handleViewportChange)
     resizeObserver?.observe(scroll)
+    // A page loading at its actual aspect ratio can move the midpoint without scrolling.
+    if (pageStackRef.current) resizeObserver?.observe(pageStackRef.current)
     schedule()
     return () => {
-      scroll.removeEventListener('scroll', schedule)
+      scroll.removeEventListener('scroll', handleViewportChange)
       resizeObserver?.disconnect()
       if (updateTimer !== undefined) clearTimeout(updateTimer)
     }
   }, [
+    presentation,
     onReadingPositionChange,
     outlineItems.length,
     pageCount,
@@ -4228,12 +4020,6 @@ const PdfReaderContent = ({
     if (next === 'translated') changeCursorMode('select')
     closeSearch()
   }
-  const refreshTranslationPdf = (unitId?: string): void => {
-    if (!supportsTranslatedPdf || translatedDocument.state.status === 'loading') return
-    if (effectiveRendition === 'original') changeRendition('translated')
-    scrollRef.current?.focus({ preventScroll: true })
-    translatedDocument.refresh(unitId)
-  }
   const toggleNavigation = (): void => {
     captureViewportAnchor()
     setOutlineOpen(!showNavigationSidebar)
@@ -4306,61 +4092,6 @@ const PdfReaderContent = ({
       readerRef.current?.querySelector<HTMLInputElement>('[data-pdf-document-search]')?.focus()
     }
   }
-  const selectTranslation = useCallback(
-    (unit: PdfTranslationUnit, fragmentIndex: number): void => {
-      setSelectedTranslation(unit.id)
-      if (
-        !isCurrentTranslation(unit) ||
-        !unit.translation.toLocaleLowerCase().includes(translationQuery.trim().toLocaleLowerCase())
-      )
-        setTranslationQuery('')
-      captureViewportAnchor()
-      setNotesOpen(false)
-      setTranslationOpen(true)
-      scheduleReaderAction(() => {
-        const sourcePage = unit.fragments[fragmentIndex].pageNumber
-        const target = reflowUnits.find((value) => value.id === unit.id)
-        const outputPage =
-          effectiveRendition === 'translated' ||
-          (effectiveRendition === 'compare' && focusedTranslation)
-            ? target?.fragments[Math.min(fragmentIndex, target.fragments.length - 1)]?.pageNumber
-            : undefined
-        const mapped =
-          effectiveRendition !== 'original' && reflowPageNumbers
-            ? reflowPageForSource(sourcePage)
-            : sourcePage
-        scrollToPage(outputPage ?? (mapped > 0 ? mapped : sourcePage))
-        const anchor = Array.from(
-          scrollRef.current?.querySelectorAll<HTMLElement>('[data-translation-highlight]') ?? []
-        ).find(
-          (element) =>
-            element.dataset.translationSource === unit.id &&
-            element.dataset.translationFragment === String(fragmentIndex) &&
-            Boolean(element.closest('[data-pdf-translated-page]')) ===
-              (effectiveRendition === 'translated' ||
-                (effectiveRendition === 'compare' && focusedTranslation))
-        )
-        anchor?.scrollIntoView({ block: 'center' })
-        const sidebar = scrollRef.current
-          ?.closest('[data-pdf-preview-root]')
-          ?.querySelector('[data-pdf-translation-sidebar]')
-        if (!sidebar?.contains(globalThis.document.activeElement))
-          scrollRef.current?.focus({ preventScroll: true })
-      })
-    },
-    [
-      captureViewportAnchor,
-      scheduleReaderAction,
-      scrollToPage,
-      translationQuery,
-      effectiveRendition,
-      focusedTranslation,
-      reflowUnits,
-      reflowPageNumbers,
-      reflowPageForSource
-    ]
-  )
-  const collapseTranslation = useCallback(() => setSelectedTranslation(undefined), [])
   const focusPdfView = useCallback((): void => {
     const view = scrollRef.current
     view?.focus({ preventScroll: true })
@@ -4401,244 +4132,57 @@ const PdfReaderContent = ({
     )
   }
 
-  const translationControls = (
-    <PdfTranslationControls
-      key={resourceRequestKey}
-      executor={effectiveTranslationExecutor}
-      state={translationJob.state}
-      ready={Boolean(jobSource) && !recoveryLoading && !recoveryError && !switchingEdition}
-      hasTranslatableText={Boolean(jobSource?.units.some((unit) => !unit.sourceOnly))}
-      onStart={(options) =>
-        translationJob.start({
-          ...options,
-          ...(attachmentVersionId ? { attachmentVersionId } : {}),
-          ...(translationDocumentSource ? { documentSource: translationDocumentSource } : {})
-        })
-      }
-      onCancel={translationJob.cancel}
-      onContentFirstChange={setDraftContentFirst}
-      onSkip={effectiveTranslationExecutor?.skip ? translationJob.skipUnit : undefined}
-      onNewTranslation={(options) => {
-        if (!document) return
-        setDraftContentFirst(options.contentFirst ?? false)
-        setSuppressedRecoveryKey(resourceRequestKey)
-        const requestedOptions = {
-          ...options,
-          ...(attachmentVersionId ? { attachmentVersionId } : {}),
-          ...(translationDocumentSource ? { documentSource: translationDocumentSource } : {})
-        }
-        pendingNewTranslation.current = undefined
-        if (preparationAvailable) {
-          translationJob.reset()
-          preparation.reset()
-          pendingNewTranslation.current = {
-            key: resourceRequestKey,
-            document,
-            options: requestedOptions
-          }
-        } else {
-          translationJob.restart(requestedOptions)
-        }
-        setTranslationQuery('')
-        setSelectedTranslation(undefined)
-        setShowParagraphMarkers(false)
-        changeRendition('original')
-        openTranslationSidebar()
-      }}
-    />
-  )
-  const canRetryFixedPdfLayout =
-    !switchingEdition &&
-    translationStatus !== 'running' &&
-    translatedDocument.state.status === 'ready' &&
-    translatedDocument.unfilledUnitIds.length > 0
-  const pdfRefreshControl =
-    supportsTranslatedPdf &&
-    (outputLayout === 'reflow'
-      ? !switchingEdition &&
-        Boolean(currentTranslation?.units.length || translation?.failedUnitIds?.length) &&
-        (translatedDocument.state.status !== 'error' || canRetryPdfGeneration)
-      : pairedDocument &&
-        (translatedDocument.updateAvailable ||
-          translatedDocument.state.status === 'loading' ||
-          canRetryFixedPdfLayout)) ? (
-      <TooltipProvider delayDuration={100}>
-        <Tooltip>
-          <TooltipTrigger asChild>
-            <Button
-              type="button"
-              variant="ghost"
-              size="icon-sm"
-              className="relative size-8 shrink-0"
-              aria-label={t('Update PDF preview')}
-              aria-busy={translatedDocument.state.status === 'loading'}
-              aria-disabled={translatedDocument.state.status === 'loading'}
-              onClick={() => refreshTranslationPdf()}
-            >
-              <RefreshCw
+  const pdfRefreshControl = activeTranslationBridge?.showPdfRefreshControl ? (
+    <TooltipProvider delayDuration={100}>
+      <Tooltip>
+        <TooltipTrigger asChild>
+          <Button
+            type="button"
+            variant="ghost"
+            size="icon-sm"
+            className="relative size-8 shrink-0"
+            aria-label={t('Update PDF preview')}
+            aria-busy={translatedDocStatus === 'loading'}
+            aria-disabled={translatedDocStatus === 'loading'}
+            onClick={() => activeTranslationBridge.refreshTranslationPdf()}
+          >
+            <RefreshCw
+              aria-hidden="true"
+              className={cn(
+                'size-4',
+                translatedDocStatus === 'loading' && 'animate-spin motion-reduce:animate-none'
+              )}
+            />
+            {activeTranslationBridge.updateAvailable && translatedDocStatus !== 'loading' ? (
+              <span
                 aria-hidden="true"
-                className={cn(
-                  'size-4',
-                  translatedDocument.state.status === 'loading' &&
-                    'animate-spin motion-reduce:animate-none'
-                )}
+                className="absolute right-1 top-1 size-1.5 rounded-full bg-primary"
               />
-              {translatedDocument.updateAvailable &&
-              translatedDocument.state.status !== 'loading' ? (
-                <span
-                  aria-hidden="true"
-                  className="absolute right-1 top-1 size-1.5 rounded-full bg-primary"
-                />
-              ) : null}
-            </Button>
-          </TooltipTrigger>
-          <TooltipContent className="z-[120] max-w-64">
-            {translatedDocument.state.status === 'loading'
-              ? translatedDocument.state.phase === 'validating'
-                ? t('Checking translated PDF…')
-                : t('Preparing translated PDF…')
-              : translatedDocument.updateAvailable
-                ? t('New translations are available. Update the PDF when you are ready.')
-                : t('Update PDF preview')}
-          </TooltipContent>
-        </Tooltip>
-        <span role="status" className="sr-only">
-          {translatedDocument.state.status === 'loading'
-            ? t('Preparing translated PDF…')
-            : translatedDocument.updateAvailable
+            ) : null}
+          </Button>
+        </TooltipTrigger>
+        <TooltipContent className="z-[120] max-w-64">
+          {translatedDocStatus === 'loading'
+            ? translatedDocPhase === 'validating'
+              ? t('Checking translated PDF…')
+              : t('Preparing translated PDF…')
+            : activeTranslationBridge.updateAvailable
               ? t('New translations are available. Update the PDF when you are ready.')
               : t('Update PDF preview')}
-        </span>
-      </TooltipProvider>
-    ) : null
-  const pdfGenerationNotice = languagePdfReason ? (
-    <p role="status" className="px-5 py-3 text-xs text-muted-foreground">
-      {languagePdfReason}
-    </p>
-  ) : translatedDocument.state.status === 'error' ? (
-    <Alert
-      level="warning"
-      variant="inline"
-      role="alert"
-      className="m-4"
-      title={t('Could not prepare translated PDF')}
-      actions={{
-        primary: canRetryPdfGeneration
-          ? {
-              label: t('Retry PDF generation'),
-              onClick: () => {
-                translationCloseRef.current?.focus({ preventScroll: true })
-                translatedDocument.retry()
-              }
-            }
-          : undefined,
-        secondary: translatedDocument.state.failure.pageNumber
-          ? {
-              label: t('Locate issue'),
-              onClick: () => {
-                if (translatedDocument.state.status !== 'error') return
-                const { failure, unitId } = translatedDocument.state
-                const unit = currentTranslation?.units.find((item) => item.id === unitId)
-                changeRendition('original')
-                setTranslationOpen(true)
-                setNotesOpen(false)
-                setSelectedTranslation(unit?.id)
-                setTranslationQuery('')
-                scheduleReaderAction(() => {
-                  scrollToPage(failure.pageNumber!)
-                  const anchor = Array.from(
-                    scrollRef.current?.querySelectorAll<HTMLElement>(
-                      '[data-translation-highlight]'
-                    ) ?? []
-                  ).find(
-                    (element) =>
-                      element.dataset.translationSource === unit?.id &&
-                      !element.closest('[data-pdf-translated-page]') &&
-                      unit?.fragments[Number(element.dataset.translationFragment)]?.pageNumber ===
-                        failure.pageNumber
-                  )
-                  anchor?.scrollIntoView({ block: 'center' })
-                  scrollRef.current?.focus({ preventScroll: true })
-                })
-              }
-            }
-          : undefined
-      }}
-      description={
-        <>
-          <div>
-            {
-              {
-                'unsupported-layout': t(
-                  'This layout could not be preserved safely. The text translation is still available.'
-                ),
-                annotations: t(
-                  'This PDF contains links or annotations that cannot yet be preserved safely.'
-                ),
-                'multi-region': t(
-                  'A paragraph spans multiple regions. PDF placement is not yet supported.'
-                ),
-                font: t('The translated text needs unsupported glyphs or text shaping.'),
-                overflow: t('The translated text does not fit its original region.'),
-                'source-mismatch': t('The source text could not be matched safely to PDF objects.'),
-                busy: t('PDF generation is busy. Retry after another document finishes.'),
-                timeout: t(
-                  'PDF generation timed out. You can retry using the existing translations.'
-                ),
-                'invalid-input': t(
-                  'This document exceeds PDF generation limits or has invalid source data.'
-                ),
-                'worker-failed': t(
-                  'PDF generation stopped unexpectedly. You can retry using the existing translations.'
-                ),
-                'validation-failed': t(
-                  'The generated PDF did not pass verification. The text translation is still available.'
-                )
-              }[translatedDocument.state.failure.code]
-            }
-          </div>
-          {
-            <div className="space-y-2 text-xs text-muted-foreground">
-              {translatedDocument.state.failure.pageNumber ? (
-                <p>
-                  {t('Page {{page}}', {
-                    page: translatedDocument.state.failure.pageNumber
-                  })}
-                </p>
-              ) : null}
-              <p>
-                {translatedDocument.state.retryUnchanged
-                  ? t(
-                      'Rebuilding encountered the same issue. Your translations are still available.'
-                    )
-                  : canRetryPdfGeneration
-                    ? t(
-                        'Text translations are kept. Retrying PDF generation does not call the model.'
-                      )
-                    : t('Text translations remain available.')}
-              </p>
-              <DiagnosticDetails
-                copyable
-                displayCode={`pdf-generation:${translatedDocument.state.failure.code}`}
-                detail={[
-                  `pdf-generation:${translatedDocument.state.failure.code}`,
-                  translatedDocument.state.details,
-                  translatedDocument.state.unitId
-                    ? `unit=${translatedDocument.state.unitId}`
-                    : undefined
-                ]
-                  .filter(Boolean)
-                  .join('\n')}
-              />
-            </div>
-          }
-        </>
-      }
-    />
+        </TooltipContent>
+      </Tooltip>
+      <span role="status" className="sr-only">
+        {translatedDocStatus === 'loading'
+          ? t('Preparing translated PDF…')
+          : activeTranslationBridge.updateAvailable
+            ? t('New translations are available. Update the PDF when you are ready.')
+            : t('Update PDF preview')}
+      </span>
+    </TooltipProvider>
   ) : null
   const translationEntryLabel =
-    translationJob.state.status === 'running'
-      ? `${t('Translating…')} ${translationJob.state.done}/${translationJob.state.total}`
+    translationStatus === 'running'
+      ? `${t('Translating…')} ${translatedCount}/${translationTotal}`
       : currentTranslation
         ? t('View translation')
         : t('Full-text translation')
@@ -4657,7 +4201,7 @@ const PdfReaderContent = ({
             variant={showTranslationSidebar ? 'secondary' : 'ghost'}
             className="relative size-7 shrink-0"
             aria-label={translationEntryLabel}
-            aria-busy={translatedDocument.state.status === 'loading'}
+            aria-busy={translatedDocStatus === 'loading'}
             aria-expanded={showTranslationSidebar}
             aria-controls={translationPanelId}
             onClick={() => {
@@ -4665,8 +4209,7 @@ const PdfReaderContent = ({
               else openTranslationSidebar()
             }}
           >
-            {translationJob.state.status === 'running' ||
-            translatedDocument.state.status === 'loading' ? (
+            {translationStatus === 'running' || translatedDocStatus === 'loading' ? (
               <LoaderCircle
                 className="size-4 animate-spin motion-reduce:animate-none"
                 aria-hidden="true"
@@ -4674,7 +4217,7 @@ const PdfReaderContent = ({
             ) : (
               <Languages className="size-4" aria-hidden="true" />
             )}
-            {translatedDocument.state.status === 'error' ? (
+            {translatedDocStatus === 'error' ? (
               <span
                 aria-hidden="true"
                 className="absolute right-0.5 top-0.5 size-1.5 rounded-full bg-status-warning-foreground"
@@ -4683,16 +4226,16 @@ const PdfReaderContent = ({
           </Button>
         </TooltipTrigger>
         <TooltipContent>
-          {translatedDocument.state.status === 'loading'
-            ? translatedDocument.state.phase === 'validating'
+          {translatedDocStatus === 'loading'
+            ? translatedDocPhase === 'validating'
               ? t('Checking translated PDF…')
               : t('Preparing translated PDF…')
-            : translatedDocument.state.status === 'error'
+            : translatedDocStatus === 'error'
               ? t('Could not prepare translated PDF')
               : translationEntryLabel}
         </TooltipContent>
       </Tooltip>
-      {translatedDocument.state.status === 'loading' && !showTranslationSidebar ? (
+      {translatedDocStatus === 'loading' && !showTranslationSidebar ? (
         <span role="status" className="sr-only">
           {t('Preparing translated PDF…')}
         </span>
@@ -5370,6 +4913,7 @@ const PdfReaderContent = ({
                     // unreachable. Compared against the uncapped viewport width, not the reading-width cap,
                     // so a page still fitting a wide/full-screen pane stays centered.
                     <div
+                      ref={pageStackRef}
                       className={cn(
                         'flex min-w-full flex-col',
                         presentation === 'search' ? 'gap-[17px]' : 'gap-3',
@@ -5442,18 +4986,23 @@ const PdfReaderContent = ({
 
                                     onRegionSelected={finishRegionSelection}
                                   />
-                                  {currentTranslation && comparing && showParagraphMarkers ? (
-                                    <PdfTranslationMarkers
+                                  {currentTranslation &&
+                                  comparing &&
+                                  showParagraphMarkers &&
+                                  activeTranslationBridge ? (
+                                    <activeTranslationBridge.MarkersComponent
                                       units={currentTranslation.units}
                                       pageNumber={sourcePage}
                                       selectedId={selectedTranslation}
-                                      onSelect={selectTranslation}
+                                      onSelect={activeTranslationBridge.selectTranslation}
                                     />
                                   ) : null}
-                                  <PdfTranslationHighlight
-                                    unit={selectedTranslationUnit}
-                                    pageNumber={sourcePage}
-                                  />
+                                  {activeTranslationBridge ? (
+                                    <activeTranslationBridge.HighlightComponent
+                                      unit={selectedTranslationUnit}
+                                      pageNumber={sourcePage}
+                                    />
+                                  ) : null}
                                 </div>
                               ))}
                             </div>
@@ -5481,7 +5030,10 @@ const PdfReaderContent = ({
                                     pageWidth={pageWidth}
                                     pageMarker={false}
                                     geometry={pairedDocument.pages[index]}
-                                    registerDisposer={translatedDocument.registerDisposer}
+                                    registerDisposer={
+                                      activeTranslationBridge?.registerTranslatedPageDisposer ??
+                                      registerPageDisposer
+                                    }
                                     onSelectEvidence={ignoreTranslatedEvidence}
                                     onRegionSelected={ignoreTranslatedEvidence}
                                   />
@@ -5490,18 +5042,22 @@ const PdfReaderContent = ({
                                       {t('Original')}
                                     </span>
                                   ) : null}
-                                  <PdfTranslationHighlight
-                                    unit={selectedReflowUnit ?? selectedTranslationUnit}
-                                    pageNumber={index + 1}
-                                  />
-                                  {showTranslationSidebar && translationReviewOpen ? (
-                                    <PdfTranslationMarkers
+                                  {activeTranslationBridge ? (
+                                    <activeTranslationBridge.HighlightComponent
+                                      unit={selectedReflowUnit ?? selectedTranslationUnit}
+                                      pageNumber={index + 1}
+                                    />
+                                  ) : null}
+                                  {showTranslationSidebar &&
+                                  translationReviewOpen &&
+                                  activeTranslationBridge ? (
+                                    <activeTranslationBridge.MarkersComponent
                                       firstFragmentPerPage
                                       units={reflowUnits}
                                       visibleUnitIds={pairedDocument.retainedUnitIds}
                                       pageNumber={index + 1}
                                       selectedId={selectedTranslation}
-                                      onSelect={selectTranslation}
+                                      onSelect={activeTranslationBridge.selectTranslation}
                                     />
                                   ) : null}
                                 </div>
@@ -5657,7 +5213,7 @@ const PdfReaderContent = ({
               </div>
             </Tabs.Content>
           ) : null}
-          {currentTranslation || translationWorkflowAvailable ? (
+          {currentTranslation || translationWorkflowAvailable || needsTranslationRuntime ? (
             <aside
               key={resourceRequestKey}
               id={translationPanelId}
@@ -5698,292 +5254,76 @@ const PdfReaderContent = ({
                   <X className="size-4" aria-hidden="true" />
                 </Button>
               </div>
-              {translationPanelLoading ? (
-                <div
-                  role="status"
-                  className="flex min-h-48 flex-1 flex-col items-center justify-center gap-3 px-6 py-10 text-sm text-muted-foreground"
-                >
-                  <LoaderCircle
-                    aria-hidden="true"
-                    className="size-5 animate-spin motion-reduce:animate-none"
-                  />
-                  <span>
-                    {translatedDocument.state.status === 'loading' &&
-                    translatedDocument.state.phase === 'validating'
-                      ? t('Checking translated PDF…')
-                      : t('Preparing translated PDF…')}
-                  </span>
-                </div>
-              ) : null}
-              <div
-                className={cn(
-                  'flex min-h-0 flex-1 flex-col overflow-y-auto overscroll-contain',
-                  translationPanelLoading && 'hidden'
-                )}
-                aria-hidden={translationPanelLoading}
-                inert={translationPanelLoading}
-                aria-busy={recovery.selecting || switchingEdition}
-              >
-                {recoveryError || recoveryMismatch ? (
-                  <Alert
-                    level="warning"
-                    variant="inline"
-                    role="alert"
-                    className="m-4"
-                    title={t('Could not restore saved translation')}
-                    description={t(
-                      'Reopen this PDF to retry. Saved text must match the current source before it can be restored.'
-                    )}
-                    actions={{
-                      primary: recoveryError
-                        ? {
-                            label: t('Retry'),
-                            onClick: recovery.retry
-                          }
-                        : undefined
-                    }}
-                  />
-                ) : null}
-                <Collapsible.Root
-                  open={
-                    !currentTranslation ||
-                    setupTranslationStatus === 'running' ||
-                    setupTranslationStatus === 'cancelled' ||
-                    setupTranslationStatus === 'error' ||
-                    preparation.state.status === 'running' ||
-                    translationSetupOpen
-                  }
-                  onOpenChange={(open) =>
-                    setTranslationSetupKey(open ? resourceRequestKey : undefined)
-                  }
-                >
-                  {currentTranslation &&
-                  setupTranslationStatus !== 'running' &&
-                  setupTranslationStatus !== 'cancelled' &&
-                  setupTranslationStatus !== 'error' &&
-                  preparation.state.status !== 'running' ? (
-                    <div className="px-4 py-2">
-                      <Collapsible.Trigger asChild>
-                        <Button
-                          variant="outline"
-                          size="sm"
-                          className="group h-8 w-full justify-between rounded-lg px-3 text-xs font-medium shadow-none"
-                        >
-                          <span className="flex min-w-0 items-center gap-2">
-                            <SlidersHorizontal className="size-3.5 shrink-0" aria-hidden="true" />
-                            <span className="truncate">{t('Translation settings')}</span>
-                          </span>
-                          <ChevronDown
-                            className="size-3.5 shrink-0 transition-transform group-data-[state=open]:rotate-180"
-                            aria-hidden="true"
-                          />
-                        </Button>
-                      </Collapsible.Trigger>
-                    </div>
-                  ) : null}
-                  <Collapsible.Content className="space-y-3" inert={switchingEdition}>
-                    {preparationAvailable ? (
-                      <PdfTranslationPreparation
-                        state={preparation.state}
-                        showReadyStatus={!currentTranslation}
-                        pageCount={pageCount}
-                        onStart={preparation.start}
-                        onCancel={preparation.cancel}
-                        compact={restoringTranslation}
-                        onNavigate={(page) => {
-                          navigateToPage(viewPageForSource(page))
-                          scrollRef.current?.focus({ preventScroll: true })
-                        }}
-                      />
-                    ) : null}
-                    {!restoringTranslation && (translationExecutor || !currentTranslation)
-                      ? translationControls
-                      : null}
-                  </Collapsible.Content>
-                </Collapsible.Root>
-                {!restoringTranslation &&
-                (recovery.editions.length > 0 || recovery.editionError) ? (
-                  <div className="px-4 pt-2">
-                    <PdfTranslationEditions
-                      editions={recovery.editions}
-                      selectedKey={savedTranslationKey ?? recoveryCheckpoint?.key}
-                      error={recovery.editionError}
-                      loading={recovery.selecting || switchingEdition}
-                      disabledReason={
-                        translationStatus === 'running'
-                          ? t('Wait for the current translation to finish or cancel it.')
-                          : preparation.state.status === 'running'
-                            ? t('Wait for text preparation to finish or cancel it.')
-                            : recovery.selecting || recovery.loading || switchingEdition
-                              ? t('Loading…')
-                              : undefined
-                      }
-                      onRetry={recovery.refreshEditions}
-                      onSelect={(id) => {
-                        if (
-                          translationStatus === 'running' ||
-                          preparation.state.status === 'running' ||
-                          recovery.selecting
-                        )
-                          return
-                        void recovery.selectEdition(id).then((selected) => {
-                          if (!selected) return
-                          setSuppressedRecoveryKey(undefined)
-                          setTranslationQuery('')
-                          setSelectedTranslation(undefined)
-                          setShowParagraphMarkers(false)
-                          changeRendition('original')
-                        })
-                      }}
-                      onDelete={async (id) => {
-                        const removed = recovery.editions.find((edition) => edition.id === id)
-                        const active =
-                          removed?.key === (savedTranslationKey ?? recoveryCheckpoint?.key)
-                        const deleted = await recovery.deleteEdition(id)
-                        if (deleted && active) {
-                          translationJob.reset()
-                          setSuppressedRecoveryKey(undefined)
-                          setTranslationQuery('')
-                          setSelectedTranslation(undefined)
-                          setShowParagraphMarkers(false)
-                          changeRendition('original')
-                        }
-                        return deleted
-                      }}
-                    />
-                  </div>
-                ) : null}
-                {!restoringTranslation && currentTranslation ? (
-                  <TooltipProvider delayDuration={100} skipDelayDuration={300}>
+              {needsTranslationRuntime ? (
+                <Suspense
+                  fallback={
                     <div
-                      className="flex items-center gap-1 px-4 py-3"
-                      data-pdf-translation-view-actions
+                      role="status"
+                      className="flex min-h-48 flex-1 flex-col items-center justify-center gap-3 px-6 py-10 text-sm text-muted-foreground"
                     >
-                      <div
-                        role="group"
-                        aria-label={t('PDF rendition')}
-                        className="grid min-w-0 flex-1 grid-cols-3 gap-1 rounded-lg bg-muted/50 p-1"
-                      >
-                        {(
-                          [
-                            {
-                              value: 'original',
-                              label: t('Original'),
-                              icon: FileText,
-                              name: t('Original PDF')
-                            },
-                            {
-                              value: 'translated',
-                              label: t('Translation'),
-                              icon: Languages,
-                              name: t('View translated PDF')
-                            },
-                            {
-                              value: 'compare',
-                              label: t('Compare'),
-                              icon: Columns2,
-                              name: t('Compare PDFs')
-                            }
-                          ] as const
-                        ).map(({ value, label, icon: Icon, name }) => {
-                          const unavailable = value !== 'original' && !pairedDocument
-                          const button = (
-                            <Button
-                              type="button"
-                              size="sm"
-                              variant={effectiveRendition === value ? 'default' : 'ghost'}
-                              className="h-8 w-full min-w-0 gap-0.5 rounded-md px-1 text-[11px]"
-                              aria-label={name}
-                              aria-pressed={effectiveRendition === value}
-                              disabled={unavailable}
-                              onClick={() => changeRenditionFromSidebar(value)}
-                            >
-                              <Icon className="size-3.5 shrink-0" aria-hidden="true" />
-                              <span className="truncate">{label}</span>
-                            </Button>
-                          )
-                          return (
-                            <PdfTranslationActionHint
-                              key={value}
-                              reason={unavailable ? pdfRenditionUnavailableReason : undefined}
-                              className="w-full"
-                            >
-                              {button}
-                            </PdfTranslationActionHint>
-                          )
-                        })}
-                      </div>
-                      {pdfRefreshControl}
+                      <LoaderCircle
+                        aria-hidden="true"
+                        className="size-5 animate-spin motion-reduce:animate-none"
+                      />
+                      <span>{t('Loading…')}</span>
                     </div>
-                  </TooltipProvider>
-                ) : null}
-                {!restoringTranslation &&
-                pairedDocument &&
-                translationComplete &&
-                translatedDocument.isCurrent ? (
-                  <PdfTranslationExport
+                  }
+                >
+                  <LazyPdfTranslationRuntime
                     key={resourceRequestKey}
-                    document={pairedDocument.document}
-                    navigationOmitted={pairedDocument.navigationOmitted}
+                    document={document}
+                    pageCount={pageCount}
+                    resourceRequestKey={resourceRequestKey}
                     path={path}
-                    versionId={selectedVersionId}
                     name={name}
-                    hasRetainedOriginalText={
-                      pairedDocument.originalUnitCount > 0 ||
-                      Boolean(translation?.failedUnitIds?.length)
-                    }
-                    showExportButton={false}
+                    selectedVersionId={selectedVersionId}
+                    sourceIdentity={sourceIdentity}
+                    attachmentVersionId={attachmentVersionId}
+                    figuresSource={figuresSource}
+                    presentation={presentation}
+                    suppliedTranslationSource={suppliedTranslationSource}
+                    suppliedTranslation={suppliedTranslation}
+                    translationLayout={translationLayout}
+                    translationExecutor={translationExecutor}
+                    useAgentTranslation={useAgentTranslation}
+                    translationDocumentSource={translationDocumentSource}
+                    translationArtifact={translationArtifact}
+                    preparationAvailable={preparationAvailable}
+                    onPdfTranslationChange={onPdfTranslationChange}
+                    recovery={recovery}
+                    suppressedRecoveryKey={suppressedRecoveryKey}
+                    onSuppressRecoveryKey={setSuppressedRecoveryKey}
+                    showTranslationSidebar={showTranslationSidebar}
+                    effectiveRendition={effectiveRendition}
+                    focusedTranslation={focusedTranslation}
+                    reflowUnits={reflowUnits}
+                    reflowPageNumbers={reflowPageNumbers}
+                    reflowPageForSource={reflowPageForSource}
+                    viewPageForSource={viewPageForSource}
+                    translationQuery={translationQuery}
+                    onTranslationQueryChange={setTranslationQuery}
+                    translationSearchOpen={translationSearchOpen}
+                    onTranslationSearchOpenChange={setTranslationSearchOpen}
+                    selectedTranslation={selectedTranslation}
+                    onSelectedTranslationChange={setSelectedTranslation}
+                    onTranslationReviewOpenChange={setTranslationReviewOpen}
+                    onShowParagraphMarkersChange={setShowParagraphMarkers}
+                    onSetTranslationOpen={setTranslationOpen}
+                    onSetNotesOpen={setNotesOpen}
+                    onOpenTranslationSidebar={openTranslationSidebar}
+                    onChangeRendition={changeRendition}
+                    onChangeRenditionFromSidebar={changeRenditionFromSidebar}
+                    captureViewportAnchor={captureViewportAnchor}
+                    scheduleReaderAction={scheduleReaderAction}
+                    scrollToPage={scrollToPage}
+                    navigateToPage={navigateToPage}
+                    scrollRef={scrollRef}
+                    translationCloseRef={translationCloseRef}
+                    pdfRefreshControl={pdfRefreshControl}
+                    onBridgeChange={setTranslationBridge}
                   />
-                ) : null}
-                {!restoringTranslation && showTranslationSidebar ? pdfGenerationNotice : null}
-                {!restoringTranslation && currentTranslation ? (
-                  <PdfTranslationSidebar
-                    translation={currentTranslation}
-                    retainedUnitIds={pairedDocument?.retainedUnitIds}
-                    unfilledUnitIds={
-                      !supportsTranslatedPdf && !pairedDocument
-                        ? currentTranslation.units.map((unit) => unit.id)
-                        : translatedDocument.unfilledUnitIds
-                    }
-                    layoutFailures={translatedDocument.layoutFailures}
-                    unchangedLayoutUnitIds={translatedDocument.unchangedLayoutUnitIds}
-                    onRetryLayout={
-                      supportsTranslatedPdf && outputLayout !== 'reflow'
-                        ? refreshTranslationPdf
-                        : undefined
-                    }
-                    layoutBusy={translatedDocument.state.status === 'loading' || switchingEdition}
-                    layoutPending={
-                      preparingFirstTranslationPdf ||
-                      (supportsTranslatedPdf &&
-                        !pairedDocument &&
-                        translatedDocument.state.status === 'idle')
-                    }
-                    onRetryUnit={
-                      supportsTranslatedPdf && translationExecutor && translationJob.state.options
-                        ? translationJob.retryUnit
-                        : undefined
-                    }
-                    retryingUnitId={
-                      translationJob.state.status === 'running'
-                        ? translationJob.state.retryUnitId
-                        : undefined
-                    }
-                    retryDisabled={translationJob.state.status === 'running' || switchingEdition}
-                    query={translationQuery}
-                    onQueryChange={setTranslationQuery}
-                    selectedId={selectedTranslation}
-                    collapsed={
-                      translatedDocument.state.status !== 'error' || Boolean(pairedDocument)
-                    }
-                    onReviewOpenChange={setTranslationReviewOpen}
-                    onSelect={selectTranslation}
-                    onCollapse={collapseTranslation}
-                    searchOpen={translationSearchOpen}
-                    onSearchOpenChange={setTranslationSearchOpen}
-                  />
-                ) : null}
-              </div>
+                </Suspense>
+              ) : null}
             </aside>
           ) : null}
           {(attachmentVersionId || pdfBookmarkSource) && presentation !== 'search' ? (
@@ -6093,7 +5433,8 @@ const PdfPreviewRendererContent = (
   const target = resolvePdfContextTarget(props.item)
   const libraryAnnotations = usePdfAnnotations()
   const isLibrary = target?.sourceKind === 'literature-attachment-version'
-  const agentTranslationExecutor = usePdfTranslationAgent()
+  const hasAgentTranslationRuntime =
+    typeof window !== 'undefined' && Boolean(window.api?.pdfTranslation)
   const owner = useContext(PreviewPdfOwnerContext)
   const composerKey = usePreviewWorkbenchStore((state) => state.previewComposerKey)
   const ownerSession = useSessionStore((state) => {
@@ -6143,7 +5484,7 @@ const PdfPreviewRendererContent = (
   const sourceVersionId = target?.sourceVersionId
   const managedSourceKey =
     !isLibrary &&
-    (isDraftReadingSource || agentTranslationExecutor) &&
+    (isDraftReadingSource || hasAgentTranslationRuntime) &&
     sourceKind &&
     sourceFileId &&
     sourceVersionId &&
@@ -6515,9 +5856,9 @@ const PdfPreviewRendererContent = (
           ? nativeImportProgress
           : undefined
       }
-      translationExecutor={
-        isLibrary || translationDocumentSource ? agentTranslationExecutor : undefined
-      }
+      useAgentTranslation={Boolean(
+        (isLibrary || translationDocumentSource) && hasAgentTranslationRuntime
+      )}
       translationDocumentSource={translationDocumentSource}
       onCancelNativeImport={
         nativeImportProgress && ['parsing', 'saving'].includes(nativeImportProgress.phase)

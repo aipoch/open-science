@@ -151,7 +151,7 @@ describe('PreviewPanel', () => {
               isMainFrame: true,
               isInPlace: false
             }
-          : state.phase === 'loaded' || state.failure === 'http'
+          : state.phase === 'loaded'
             ? {
                 name: 'did-frame-navigate',
                 url: state.currentUrl,
@@ -255,8 +255,12 @@ describe('PreviewPanel', () => {
     const island = (): Element | null =>
       container.querySelector('[data-testid="package-resource-import-status"]')
     expect(island()?.textContent).toContain('Checking import status')
+    const statusLevel = (): string | null | undefined =>
+      island()?.querySelector('[data-alert-level]')?.getAttribute('data-alert-level')
+    expect(statusLevel()).toBe('info')
     await act(async () => initial.resolve(partial))
     expect(island()?.textContent).toContain('Imported 1 of 2')
+    expect(statusLevel()).toBe('warning')
     await act(async () => {
       catalog.dispatchEvent(new Event('change'))
     })
@@ -752,9 +756,9 @@ describe('PreviewPanel', () => {
             currentUrl,
             navigationId: 2,
             phase,
-            httpStatusCode: phase === 'failed' ? 404 : 200,
-            httpStatusText: phase === 'failed' ? 'Not Found' : 'OK',
-            ...(phase === 'failed' ? { failure: 'http' } : {})
+            ...(phase === 'failed'
+              ? { failure: 'network', errorCode: -102, errorDescription: 'ERR_CONNECTION_REFUSED' }
+              : { httpStatusCode: 200, httpStatusText: 'OK' })
           })
         })
         expect(container.querySelector('[data-source-preview-header-url]')?.textContent).toBe(

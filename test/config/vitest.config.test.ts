@@ -186,6 +186,7 @@ it.each([
                   'packages/compute',
                   'packages/providers',
                   'packages/research-film',
+                  'packages/speech',
                   ...literaturePackages.map((name) => `packages/${name}`)
                 ]
               : []
@@ -217,13 +218,18 @@ it.each([
         })),
         ...(hostOnly
           ? []
-          : ['resilient-download', 'durable-files', 'compute', 'providers', 'research-film'].map(
-              (name) => ({
-                name,
-                hookTimeout: 10000,
-                testTimeout: 60000
-              })
-            )),
+          : [
+              'resilient-download',
+              'durable-files',
+              'compute',
+              'providers',
+              'research-film',
+              'speech'
+            ].map((name) => ({
+              name,
+              hookTimeout: 10000,
+              testTimeout: 60000
+            }))),
         ...(hostOnly
           ? []
           : literaturePackages.map((name) => ({

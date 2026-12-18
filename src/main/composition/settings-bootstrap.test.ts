@@ -344,9 +344,8 @@ it('requires notebook teardown for policy changes and propagates teardown failur
     await options?.afterShutdown?.()
     return { reaped: true }
   })
-  await expect(settings.shutdownNotebooksBeforePolicyChange('granted-roots')).resolves.toEqual({
-    reaped: true
-  })
+  await hooks.beforePackageMirrorCaBundleChange!()
+  expect(shutdownAll).toHaveBeenCalledTimes(2)
   await hooks.withNotebookFolderPolicyChange!(commit)
   expect(commit).toHaveBeenCalledOnce()
 })

@@ -17,7 +17,6 @@ import { useTranslation } from 'react-i18next'
 
 import { Button } from '@/components/ui/button'
 import { ActionToast } from '@/components/ActionToast'
-import { ConfirmActionDialog } from '@/components/ui/confirm-action-dialog'
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -45,6 +44,7 @@ import { useProjectFileMentionAvailability } from './use-project-file-mention-av
 import { useProjectFileMentionDrag } from './use-project-file-mention-drag'
 import type { MessageArtifact } from './preview-file-item'
 import { GrantedRootMenuRow } from './project-files-granted-root-menu-row'
+import { useFolderAccessActions } from './use-folder-access-actions'
 import { createProjectFilePreviewArtifact } from './project-files-preview-owner'
 import type { ProjectFilesFilterOption } from './project-files-query-model'
 import { FILE_MISSING_TAG_KEY } from './previews/preview-errors'
@@ -517,7 +517,6 @@ const ProjectFilesFilterMenu = ({
   onBrowseLocal,
   onAddFolder,
   onSelectGrantedRoot,
-  onGrantedRootMutation,
   localMachineName,
   isLocalSelected,
   selectedLocalRootId
@@ -536,10 +535,6 @@ const ProjectFilesFilterMenu = ({
   onBrowseLocal: () => void
   onAddFolder: () => void
   onSelectGrantedRoot: (root: GrantedLocalRoot) => void
-  onGrantedRootMutation: (
-    kind: 'change' | 'remove',
-    mutation: () => Promise<unknown>
-  ) => Promise<void>
   localMachineName: string | undefined
   isLocalSelected: boolean
   selectedLocalRootId: string | undefined
@@ -567,27 +562,21 @@ const ProjectFilesFilterMenu = ({
   }, [canLoadMoreOptions, onLoadMoreOptions, showAllSessions])
 
   const [menuOpen, setMenuOpen] = useState(false)
-  const [pendingRootMutation, setPendingRootMutation] = useState<{
-    kind: 'change' | 'remove'
-    mutation: () => Promise<unknown>
-    confirmLabel: string
-    loadingLabel: string
-  }>()
-  const [rootMutationRunning, setRootMutationRunning] = useState(false)
-
-  const confirmRootMutation = async (): Promise<void> => {
-    if (!pendingRootMutation || rootMutationRunning) return
-    setRootMutationRunning(true)
-    try {
-      await onGrantedRootMutation(pendingRootMutation.kind, pendingRootMutation.mutation)
-      setPendingRootMutation(undefined)
-    } finally {
-      setRootMutationRunning(false)
-    }
-  }
+  const actions = useFolderAccessActions()
 
   return (
-    <DropdownMenu open={menuOpen} onOpenChange={setMenuOpen}>
+    <DropdownMenu
+      open={menuOpen}
+      onOpenChange={(open) => {
+        if (!open) actions.clear()
+        else if (window.api?.localFs)
+          void useGrantedFoldersStore
+            .getState()
+            .refresh()
+            .catch(() => undefined)
+        setMenuOpen(open)
+      }}
+    >
       <DropdownMenuTrigger asChild>
         <Button
           type="button"
@@ -626,7 +615,7 @@ const ProjectFilesFilterMenu = ({
       <DropdownMenuContent
         align="start"
         // The expanded files modal stacks at z-[56]; keep portaled popovers above it.
-        className="z-[70] max-h-[360px] w-[320px] overflow-y-auto"
+        className="z-[70] max-h-[min(31rem,var(--radix-dropdown-menu-content-available-height))] w-[320px] overflow-y-auto"
       >
         <DropdownMenuLabel>{t('Artifacts')}</DropdownMenuLabel>
         <DropdownMenuGroup>
@@ -699,18 +688,19 @@ const ProjectFilesFilterMenu = ({
               <Check className="size-4 shrink-0 text-primary" strokeWidth={2} aria-hidden="true" />
             ) : null}
           </DropdownMenuItem>
-          {grantedRoots.map((root) => (
-            <GrantedRootMenuRow
-              key={root.id}
-              root={root}
-              isSelected={root.id === selectedLocalRootId}
-              onSelect={onSelectGrantedRoot}
-              onCloseMenu={() => setMenuOpen(false)}
-              onRequestMutation={(kind, mutation, confirmLabel, loadingLabel) => {
-                setPendingRootMutation({ kind, mutation, confirmLabel, loadingLabel })
-              }}
-            />
-          ))}
+          <DropdownMenuLabel>{t('Shared across all sessions')}</DropdownMenuLabel>
+          {actions.feedback}
+          <TooltipProvider>
+            {grantedRoots.map((root) => (
+              <GrantedRootMenuRow
+                key={root.id}
+                root={root}
+                isSelected={root.id === selectedLocalRootId}
+                onSelect={onSelectGrantedRoot}
+                actions={actions}
+              />
+            ))}
+          </TooltipProvider>
           <DropdownMenuItem
             className="gap-2 text-muted-foreground"
             data-testid="add-local-folder"
@@ -763,21 +753,6 @@ const ProjectFilesFilterMenu = ({
           </DropdownMenuItem>
         </DropdownMenuGroup>
       </DropdownMenuContent>
-      <ConfirmActionDialog
-        open={pendingRootMutation !== undefined}
-        title={t('Change Notebook file access?')}
-        description={t(
-          'Changing Notebook file access will stop active Notebook kernels. Continue?'
-        )}
-        cancelLabel={t('Cancel')}
-        confirmLabel={pendingRootMutation?.confirmLabel ?? t('Continue')}
-        loadingLabel={pendingRootMutation?.loadingLabel}
-        loading={rootMutationRunning}
-        destructive={pendingRootMutation?.kind === 'remove'}
-        testId="granted-root-mutation-confirmation"
-        onCancel={() => setPendingRootMutation(undefined)}
-        onConfirm={() => void confirmRootMutation()}
-      />
     </DropdownMenu>
   )
 }

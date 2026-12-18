@@ -2,8 +2,13 @@ import type {
   AcquireManagedPreviewRequest,
   ManagedPreviewResource
 } from '../../../../shared/preview-resources'
+import { imageAttachmentMimeType } from '../../../../shared/uploads'
 import type { ArtifactPreviewResult } from '../../../../shared/artifacts'
-import { PACKAGE_INTRODUCTION_HTML_MAX_BYTES } from '../../../../shared/package-attachment'
+import {
+  formatPackageNoteLink,
+  PACKAGE_INTRODUCTION_HTML_MAX_BYTES,
+  type PackageIntroductionFormat
+} from '../../../../shared/package-attachment'
 
 export { PACKAGE_INTRODUCTION_HTML_MAX_BYTES } from '../../../../shared/package-attachment'
 
@@ -19,6 +24,17 @@ const rasterMimeTypes = new Set([
 ])
 export const isPackageIntroductionRasterMime = (mime: string): boolean => rasterMimeTypes.has(mime)
 
+export function introductionImageMimeType(
+  name: string,
+  size: number,
+  storedMime?: string
+): string | undefined {
+  if (!Number.isSafeInteger(size) || size <= 0 || size > INTRODUCTION_IMAGE_MAX_BYTES)
+    return undefined
+  const mime = imageAttachmentMimeType(name, storedMime)
+  return mime && isPackageIntroductionRasterMime(mime) ? mime : undefined
+}
+
 // Keep the frame or download capability alive for its consumer, including late acquisitions.
 export async function acquireIntroductionResource(
   request: AcquireManagedPreviewRequest,
@@ -33,6 +49,29 @@ export async function acquireIntroductionResource(
   else signal.addEventListener('abort', release, { once: true })
   signal.throwIfAborted()
   return resource
+}
+
+function escapeHtml(value: string): string {
+  return value
+    .replaceAll('&', '&amp;')
+    .replaceAll('<', '&lt;')
+    .replaceAll('>', '&gt;')
+    .replaceAll('"', '&quot;')
+}
+
+export function formatAttachmentInsertion(
+  format: PackageIntroductionFormat,
+  option: { name: string; kind: 'link' | 'image'; destination: string }
+): string {
+  if (format === 'md') {
+    const link = formatPackageNoteLink(option.name, option.destination)
+    return option.kind === 'image' ? '!' + link : link
+  }
+  const name = escapeHtml(option.name)
+  const destination = escapeHtml(option.destination)
+  return option.kind === 'image'
+    ? `<img src="${destination}" alt="${name}">`
+    : `<a href="${destination}">${name}</a>`
 }
 
 export function decodeIntroduction(preview?: ArtifactPreviewResult): string | undefined {

@@ -55,6 +55,26 @@ async function playerFixture(panels: VideoPanel[]): Promise<{
 }
 
 describe('research video source boundaries', () => {
+  it('declares the spoken language rather than the subtitle language', async () => {
+    const { root, spec, options } = await playerFixture([])
+    const caption = 'Le niveau augmente.'
+    spec.scenes[0].lines = [{ caption, auxCaption: 'The level rises.' }]
+    await writeFile(options.specPath, JSON.stringify(spec))
+    await writeFile(
+      join(root, 'voice/timings.json'),
+      JSON.stringify({ say: { s_0: caption }, lines: { s_0: 1 } })
+    )
+    await writeFile(join(root, 'voice/word-times.json'), JSON.stringify({ s_0: [] }))
+    const result = await buildResearchVideoPlayer({
+      ...options,
+      languagePlan: { spoken: 'fr', auxiliary: 'en' }
+    })
+    const html = await readFile(result.playerPath, 'utf8')
+    expect(html.slice(0, 128)).toMatch(
+      /^<!doctype html><!--open-science-film-language:fr:en--><html lang="fr">/
+    )
+  })
+
   it('accepts the player byte limit and reports how to reduce an oversized film', () => {
     const limit = 200 * 1024 * 1024
     expect(() => assertResearchVideoPlayerSize(limit)).not.toThrow()
@@ -114,6 +134,7 @@ describe('research video source boundaries', () => {
     }
     const player = new JSDOM(html, { ...domOptions, url: 'https://film.invalid/?render' })
     try {
+      expect(player.window.document.documentElement.lang).toBe('en')
       expect(await player.window.__ready).toMatchObject({ duration: result.duration })
       const clock = new player.window.ResearchVideoPlaybackClock({ currentTime: 2 }, 5, () => {})
       expect(clock.time).toBe(2)
@@ -160,7 +181,11 @@ describe('research video source boundaries', () => {
       sessionAppSha256: createHash('sha256').update(appBytes).digest('hex'),
       scriptScore: 0
     }
-    const live = await buildResearchVideoPlayer({ ...appOptions, provenance })
+    const live = await buildResearchVideoPlayer({
+      ...appOptions,
+      provenance,
+      languagePlan: { spoken: 'en' }
+    })
     expect(await readFile(live.playerPath, 'utf8')).toContain('"strokeOnlyOutlines":true')
     const liveSources = unzipSync(await readFile(live.sourcePath))
     expect(Buffer.from(liveSources['libs/app.js'])).toEqual(appBytes)
@@ -168,7 +193,7 @@ describe('research video source boundaries', () => {
       provenance
     )
     expect((await readFile(live.playerPath, 'utf8')).slice(0, 96)).toContain(
-      '<!--open-science-film-card:0:live-->'
+      '<!--open-science-film-card:0:live--><!--open-science-film-language:en:-->'
     )
     expect(await readFile(live.playerPath, 'utf8')).toContain('"scriptScore":0')
     await writeFile(options.specPath, JSON.stringify({ ...spec, session: 'engine/js/stage.js' }))

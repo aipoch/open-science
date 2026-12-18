@@ -132,6 +132,26 @@ describe('classifyFailure', () => {
   ])('classifies structured provider facts %j as %s', (facts, reason) => {
     expect(classifyFailure(facts).reason).toBe(reason)
   })
+  it.each([
+    [
+      'The requested model "old" is not available for provider "Test".',
+      'configuration/selected-model-unavailable'
+    ],
+    ['The model "offline" does not support streaming.', 'configuration/selected-model-unavailable'],
+    [
+      'CodeBuddy executable not found. Install CodeBuddy or re-detect it in settings.',
+      'configuration/agent-runtime-unavailable'
+    ],
+    ['Base URL must be a valid HTTP or HTTPS URL.', 'configuration/endpoint-invalid'],
+    ['No active model provider is configured. Configure one in settings.', 'configuration'],
+    ['Sign in to the selected site in CodeBuddy CLI.', 'configuration'],
+    ['Session workspace is missing; start a new conversation.', 'environment/workspace-missing']
+  ])('keeps wrapped setup guidance actionable: %s', (detail, expected) => {
+    const text = `Error invoking remote method 'acp:resume-session': ApplicationCommandError: ${detail}`
+    const failure = classifyFailure({ origin: 'operation', text })
+    expect(failure.reason ?? failure.category).toBe(expected)
+    expect(failure.diagnostics.raw).toBe(text)
+  })
   it.each(cases)('recognizes %s from %j', (category, facts) => {
     expect(classifyFailure(facts).category).toBe(category)
   })
@@ -149,7 +169,9 @@ describe('classifyFailure', () => {
     'Record 503 could not be decoded',
     'Billing planner initialization failed',
     'Scheduler crashed while overloaded with tasks',
-    'Model is unavailable'
+    'Model is unavailable',
+    'Agent session resume failed: An internal check says The selected model "m" is not available for this account.',
+    'The selected model "hy4-preview" could not be applied: CodeBuddy did not confirm the requested model.'
   ])('keeps unrelated app failures internal: %s', (text) => {
     expect(classifyFailure({ origin: 'operation', text }).category).toBe('internal')
   })

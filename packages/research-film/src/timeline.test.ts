@@ -1,5 +1,26 @@
 import { describe, expect, it } from 'vitest'
 import { buildVideoTimeline, resolveVideoCue, type VideoSpec } from './timeline.js'
+it('uses the whole recorded interval for static subtitles and no word anchors', () => {
+  const timeline = buildVideoTimeline(
+    {
+      languagePlan: { spoken: 'zh', auxiliary: 'en' },
+      scenes: [
+        {
+          id: 's',
+          msg: 0,
+          panels: [],
+          lines: [{ caption: '水位上升。', auxCaption: 'The water level rises.' }]
+        }
+      ]
+    },
+    { s_0: { duration: 2.5, words: [] } }
+  )
+  for (const cues of Object.values(timeline.captions))
+    expect(cues).toEqual([
+      { start: 0.3, end: 2.8, text: '水位上升。', auxCaption: 'The water level rises.', words: [] }
+    ])
+  expect(resolveVideoCue('0:word+0.2', timeline.scenes[0])).toBeCloseTo(0.5)
+})
 const spec: VideoSpec = {
   scenes: [
     {

@@ -1,3 +1,4 @@
+import type { WorkspaceMessageSendRecovery } from '@/lib/acp/useWorkspaceAgentRuntime'
 import { providerDisplayName } from '@/lib/provider-display-name'
 import { Alert } from '@/components/ui/alert'
 import { useSmoothStreamingContent } from '@/components/streamdown/use-smooth-streaming-content'
@@ -61,7 +62,7 @@ import {
   isHumanUserMessage,
   isReviewerCorrectionAttribution
 } from '../../../../shared/session-persistence'
-import { getUploadedAttachmentName } from '../../../../shared/uploads'
+import { getUploadedAttachmentName, uploadIdentityKey } from '../../../../shared/uploads'
 import type { TeamTurnBilling } from '../../../../shared/team'
 import { TeamPointsRow } from './TeamPointsRow'
 import {
@@ -70,6 +71,7 @@ import {
   artifactGalleryClassName
 } from './GeneratedFileCard'
 import { ReplayReferenceText } from './ReplayReferenceText'
+import { MessageSendFailure } from './TurnOutcomeNotice'
 import {
   WorkspaceMessageTimestamp as MessageTimestamp,
   WorkspaceAssistantMessageSurface,
@@ -175,6 +177,11 @@ type WorkspaceMessageItemProps = {
   showUserInterruption?: boolean
   // Renderer-only optimistic Composer submission; never persisted in the Session graph.
   sending?: boolean
+  sendRecovery?: WorkspaceMessageSendRecovery
+  canRetrySend?: boolean
+  retrySendDisabled?: boolean
+  onRetrySend?: (messageId: string) => Promise<void> | undefined
+  onReportSendError?: (error: string) => void
   // Embedded transcript surfaces can supply their own horizontal gutter without changing live chat.
   contentPaddingClassName?: string
   onSendEditedMessage?: SendEditedMessage
@@ -1129,7 +1136,7 @@ const MessageUploadAttachmentList = ({
           : t('Preview uploaded attachment {{name}}', { name: attachmentName })
         return (
           <button
-            key={attachment.id}
+            key={attachment.taskInput ? uploadIdentityKey(attachment) : attachment.id}
             type="button"
             className={uploadedAttachmentButtonClassName}
             onClick={() => {
@@ -1424,6 +1431,11 @@ const WorkspaceMessageItemImpl = ({
   showUserActions = true,
   showUserInterruption = true,
   sending = false,
+  sendRecovery,
+  canRetrySend = false,
+  retrySendDisabled = false,
+  onRetrySend,
+  onReportSendError,
   contentPaddingClassName,
   onSendEditedMessage,
   onEditAnnotationTargetChange,
@@ -1488,6 +1500,23 @@ const WorkspaceMessageItemImpl = ({
 
   const uploads = message.uploads ?? []
   const sentDate = sending ? undefined : toMessageDate(message.createdAt)
+  const messageGroupRef = useRef<HTMLDivElement>(null)
+  const messageFooterRef = useRef<HTMLDivElement>(null)
+  const wasRetrying = useRef(false)
+  useLayoutEffect(() => {
+    if (
+      wasRetrying.current &&
+      !sending &&
+      canRetrySend &&
+      document.activeElement === messageFooterRef.current
+    ) {
+      if (retrySendDisabled) return
+      messageGroupRef.current
+        ?.querySelector<HTMLButtonElement>('[data-notice-action="retry"]')
+        ?.focus({ preventScroll: true })
+    }
+    wasRetrying.current = sendRecovery?.status === 'retrying'
+  }, [canRetrySend, retrySendDisabled, sendRecovery?.status, sending])
   const showRevisionNavigation =
     showUserActions && isHumanUser && revisionNavigation && revisionNavigation.total > 1
   const [copied, setCopied] = useState(false)
@@ -1866,7 +1895,7 @@ const WorkspaceMessageItemImpl = ({
                 </div>
               </div>
             ) : (
-              <div className="group flex flex-col items-end">
+              <div ref={messageGroupRef} className="group flex flex-col items-end">
                 {message.attribution?.feature === 'schedule' && (
                   <span className="mb-1 inline-flex items-center gap-1 text-xs text-muted-foreground">
                     <Clock className="size-3" aria-hidden="true" />
@@ -1942,18 +1971,31 @@ const WorkspaceMessageItemImpl = ({
                 (showUserInterruption && message.interrupted && !message.turnOutcome) ||
                 showRevisionNavigation ? (
                   <div
+                    ref={messageFooterRef}
+                    tabIndex={-1}
                     data-slot="user-message-footer"
                     className="mt-1 flex min-h-6 w-full flex-wrap items-center justify-end gap-x-2 text-[11px] leading-4 text-text-000/70 tabular-nums"
                   >
-                    {sending ? (
-                      <span className="flex items-center gap-1" role="status" aria-live="polite">
-                        <Loader2
-                          className="size-3 animate-spin motion-reduce:animate-none"
-                          aria-hidden="true"
+                    <span
+                      className="flex items-center gap-1"
+                      role={sending ? 'status' : undefined}
+                      aria-live="polite"
+                    >
+                      {sending ? (
+                        <>
+                          <Loader2
+                            className="size-3 animate-spin motion-reduce:animate-none"
+                            aria-hidden="true"
+                          />
+                          {t('Sending…')}
+                        </>
+                      ) : sentDate ? (
+                        <MessageTimestamp
+                          label={sendRecovery ? undefined : t('Sent')}
+                          date={sentDate}
                         />
-                        {t('Sending…')}
-                      </span>
-                    ) : null}
+                      ) : null}
+                    </span>
                     {showUserInterruption && message.interrupted && !message.turnOutcome ? (
                       <span
                         data-slot="user-message-interrupted"
@@ -1962,7 +2004,6 @@ const WorkspaceMessageItemImpl = ({
                         {t('This turn was interrupted.')}
                       </span>
                     ) : null}
-                    {sentDate ? <MessageTimestamp label={t('Sent')} date={sentDate} /> : null}
                     {showRevisionNavigation ? (
                       <>
                         <div
@@ -2027,6 +2068,23 @@ const WorkspaceMessageItemImpl = ({
                       </>
                     ) : null}
                   </div>
+                ) : null}
+                {sendRecovery && !sending && onReportSendError ? (
+                  <MessageSendFailure
+                    key={canRetrySend ? 'retryable' : 'historical'}
+                    recovery={sendRecovery}
+                    initiallyOpen={canRetrySend}
+                    retryDisabled={retrySendDisabled}
+                    onRetry={
+                      canRetrySend && onRetrySend
+                        ? () => {
+                            messageFooterRef.current?.focus({ preventScroll: true })
+                            return onRetrySend(message.id)
+                          }
+                        : undefined
+                    }
+                    onReportError={onReportSendError}
+                  />
                 ) : null}
               </div>
             )
@@ -2206,6 +2264,11 @@ const areWorkspaceMessageItemPropsEqual = (
   (previous.showUserActions ?? true) === (next.showUserActions ?? true) &&
   (previous.showUserInterruption ?? true) === (next.showUserInterruption ?? true) &&
   (previous.sending ?? false) === (next.sending ?? false) &&
+  previous.sendRecovery === next.sendRecovery &&
+  previous.canRetrySend === next.canRetrySend &&
+  previous.retrySendDisabled === next.retrySendDisabled &&
+  previous.onRetrySend === next.onRetrySend &&
+  previous.onReportSendError === next.onReportSendError &&
   previous.contentPaddingClassName === next.contentPaddingClassName &&
   previous.turnStartedAt === next.turnStartedAt &&
   (previous.showAssistantFooter ?? true) === (next.showAssistantFooter ?? true) &&

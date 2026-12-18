@@ -29,3 +29,6 @@ export const localSettingsCommandsAvailable = (
     methods.every((method) => typeof window.api?.settings?.[method] === 'function'))
 
 export const teamSettingsAvailable = (): boolean => localSettingsCommandsAvailable('labSetServer')
+
+export const speechSettingsAvailable = (): boolean =>
+  !isRemoteWebSurface() && typeof window.api?.settings?.getSpeechModels === 'function'

@@ -52,6 +52,7 @@ import {
 import { detectManagedRuntimeMutation, protectManagedRuntimeWrites } from './managed-runtime-guard'
 import {
   NOTEBOOK_NETWORK_APPROVAL_RETRY_MESSAGE,
+  NotebookFolderPermissionsChangedError,
   withNotebookSandboxProcessState,
   type NotebookProcessSandbox,
   type NotebookSandboxCleanupReason,
@@ -866,6 +867,9 @@ const runShellCommand = (
         stdout: '',
         stderr: error instanceof Error ? error.message : String(error),
         exitCode: error instanceof NotebookExecutionAdmissionError ? 1 : null,
+        ...(complete && error instanceof NotebookFolderPermissionsChangedError
+          ? { retryWithCurrentGrants: true, kernelDispatched: false, executionStarted: false }
+          : {}),
         ...(options.signal?.aborted ? { cancelled: true } : {}),
         ...(error instanceof NotebookExecutionAdmissionError
           ? { kernelDispatched: false, executionStarted: false, recovery: error.recovery }
@@ -1016,6 +1020,20 @@ const runShellCommand = (
           // Retain the original native owner's one-time proof for late reconciliation. Once
           // verified, receipt removal may retry without consuming that proof or signalling a PID.
           nativeTreeReaped = processesTerminated
+          // The Windows supervisor publishes Job-empty proof before releasing its ACL lease.
+          // Keep the trust file and command directory until that exact host finishes restoring ACLs.
+          const waitForSupervisorExit = async (): Promise<void> => {
+            if (
+              platform === 'win32' &&
+              sandboxed?.processTreeProof &&
+              child.pid !== undefined &&
+              child.exitCode === null &&
+              child.signalCode === null
+            ) {
+              await new Promise<void>((resolve) => child.once('exit', () => resolve()))
+            }
+          }
+          if (nativeTreeReaped) await waitForSupervisorExit()
           const cleanupOutcome: NotebookSandboxProcessOutcome = withNotebookSandboxProcessState(
             {
               processesTerminated,
@@ -1027,7 +1045,10 @@ const runShellCommand = (
                         (await confirmNativeTermination().catch(() => false))
                       )
                         nativeTreeReaped = true
-                      if (nativeTreeReaped) releaseProcessOwnership?.()
+                      if (nativeTreeReaped) {
+                        await waitForSupervisorExit()
+                        releaseProcessOwnership?.()
+                      }
                       return nativeTreeReaped
                     }
                   }
@@ -1577,6 +1598,7 @@ class NotebookShellProcessAdapter implements NotebookShellProcess {
             ((requestTermination?: boolean) => Promise<NotebookSandboxCleanupResult>) | undefined
           return {
             memoryProbe: preparedLaunch.sandboxed?.memoryProbe,
+            folderPermissionsCurrent: preparedLaunch.sandboxed?.folderPermissionsCurrent,
             completion: runShellCommand({
               ...cell,
               signal,

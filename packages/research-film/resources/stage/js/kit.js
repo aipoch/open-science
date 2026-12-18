@@ -493,6 +493,7 @@
     const key = normalizeCueWord(m?.[3] || (bare ? text : ''))
     if (key) {
       for (const candidate of line ? [line] : bare ? sc.lines : []) {
+        if (!candidate.words.length) return candidate.t0 + off
         const word = candidate.words.find(([token]) => normalizeCueWord(token).startsWith(key))
         if (word) return word[1] + off
       }

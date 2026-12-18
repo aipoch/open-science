@@ -1590,6 +1590,14 @@ class SettingsRepository {
     })
   }
 
+  async mutateSpeechModels(
+    update: (
+      settings: StoredSettings
+    ) => Pick<StoredSettings, 'speechServices' | 'filmSpeech' | 'speechRevision'>
+  ): Promise<StoredSettings> {
+    return this.mutate((current) => ({ ...current, ...update(current) }))
+  }
+
   async mutateImageModels(
     update: (settings: StoredSettings) => Pick<StoredSettings, 'imageServices' | 'imageModel'>
   ): Promise<StoredSettings> {

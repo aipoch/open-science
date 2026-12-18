@@ -40,20 +40,25 @@ it('uses the configured size and falls back to 200k when the user leaves it blan
   expect(resolveCustomModelContextWindow(64_000)).toBe(64_000)
   expect(resolveCustomModelContextWindow(undefined)).toBe(200_000)
 })
+it.each(['opencode', 'openrouter', 'requesty'] as const)(
+  'defaults to the first bundled model for %s',
+  (vendor) => {
+    const [first] = getOfficialVendorModelIds(vendor)
+    expect(first).toBeDefined()
+    expect(defaultVendorModel(vendor)).toBe(first)
+  }
+)
 it.each([
   ['openai', undefined, 'gpt-6.2-sol'],
   ['kimi', undefined, 'kimi-k3.1-pro'],
   ['kimiforcode', undefined, 'k3.1-pro'],
   ['anthropic', undefined, 'claude-opus-5-5'],
   ['opencode-go', undefined, 'kimi-k2.7-code'],
-  ['opencode', undefined, 'kimi-k2.7-code'],
   ['nvidia', undefined, 'nvidia/nemotron-3.5-lightning-30b-a3b'],
   ['deepseek', undefined, 'deepseek-flash'],
   ['glmcodingplan', undefined, 'glm-5.3-flash'],
   ['xai', undefined, 'grok-4.7'],
   ['zhipu', undefined, 'glm-5.3-flash'],
-  ['openrouter', undefined, 'anthropic/claude-opus-5'],
-  ['requesty', undefined, 'anthropic/claude-sonnet-5'],
   ['xiaomimimo', undefined, 'mimo-v2.6-pro'],
   ['sensenova', 'global', 'sensenova-6.8-flash-lite'],
   ['sensenova', undefined, 'sensenova-6.8-flash-lite'],

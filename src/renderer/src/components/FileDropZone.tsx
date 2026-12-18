@@ -71,6 +71,7 @@ export function FileDropZone({
   return (
     <div
       data-slot={slot}
+      data-file-drop-owner=""
       className={cn('relative min-w-0', className)}
       aria-busy={busy || undefined}
       onDragEnter={handleDrag('onDragEnter')}

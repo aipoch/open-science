@@ -15,6 +15,8 @@
     "src/renderer/src/pages/workspace/PreviewPanel.tsx",
     "src/renderer/src/pages/workspace/SessionArtifactsPreview.test.tsx",
     "src/renderer/src/pages/workspace/SessionArtifactsPreview.tsx",
+    "src/renderer/src/pages/workspace/previews/PackageGuidePreview.test.tsx",
+    "src/renderer/src/pages/workspace/previews/PackageGuidePreview.tsx",
     "src/renderer/src/pages/workspace/previews/PreviewToolContent.multi-plan-progress.test.tsx",
     "src/renderer/src/pages/workspace/previews/PreviewToolContent.plan-progress-refresh.test.tsx",
     "src/renderer/src/pages/workspace/previews/PreviewToolContent.plan.test.tsx",
@@ -29,8 +31,7 @@
     "src/renderer/src/pages/workspace/import-attached-connectors.test.ts",
     "src/renderer/src/pages/workspace/import-attached-resources.test.ts",
     "src/renderer/src/pages/workspace/import-package-attachment.test.ts",
-    "src/renderer/src/pages/workspace/PackageResourceImportStatus.tsx",
-    "src/renderer/src/pages/workspace/package-resource-import-status.css"
+    "src/renderer/src/pages/workspace/PackageResourceImportStatus.tsx"
   ],
   "interfacePaths": [
     "src/renderer/src/pages/workspace/FilePreviewDialog.tsx",
@@ -54,6 +55,7 @@
       "src/renderer/src/pages/workspace/PreviewFileSurface.test.tsx",
       "src/renderer/src/pages/workspace/PreviewPanel.test.tsx",
       "src/renderer/src/pages/workspace/SessionArtifactsPreview.test.tsx",
+      "src/renderer/src/pages/workspace/previews/PackageGuidePreview.test.tsx",
       "src/renderer/src/pages/workspace/previews/PreviewToolContent.multi-plan-progress.test.tsx",
       "src/renderer/src/pages/workspace/previews/PreviewToolContent.plan-progress-refresh.test.tsx",
       "src/renderer/src/pages/workspace/previews/PreviewToolContent.plan.test.tsx",

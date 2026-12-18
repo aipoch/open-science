@@ -46,7 +46,8 @@ const diagnosticPathMatches = (text: string, quotedOnly = false): DiagnosticPath
     const quoted = /^["'`]/.test(match[0])
     if (quotedOnly && !quoted) continue
     const candidate = quoted ? match[0].slice(1, -1) : match[0]
-    if (!/^(?:[A-Za-z]:[\\/]|\\\\[^\\]+\\[^\\]+|\/)/.test(candidate)) continue
+    if (!/^(?:[A-Za-z]:[\\/]|\\\\[^\\]+\\[^\\]+|\\{4}[^\\]+\\{2}[^\\]+|\/)/.test(candidate))
+      continue
     if (!quoted) {
       if (match.index > 0 && !/[\s:]/.test(text[match.index - 1])) continue
       if (!/^\s*(?::|$)/.test(text.slice(match.index + match[0].length))) continue
@@ -91,6 +92,12 @@ export const notebookFolderAccessPath = (
   )
     return undefined
   if (run.shellRuntime?.kind === 'wsl2-bash') return undefined
+  // Python's OSError renders the filename with repr(), including in copied sandbox diagnostics.
+  // Recognize escaped drive and UNC prefixes before decoding, preserving ordinary UNC paths.
+  const diagnosticPath = (path: string): string =>
+    platform === 'win32' && run.kernelKind === 'python' && /^(?:[A-Za-z]:\\\\|\\{4})/.test(path)
+      ? path.replaceAll('\\\\', '\\')
+      : path
   const diagnostics = [
     run.text.stderr,
     run.text.traceback,
@@ -124,7 +131,7 @@ export const notebookFolderAccessPath = (
             line
           )
         if (!match) continue
-        const path = match[1]
+        const path = diagnosticPath(match[1])
         if (validateLocalPath(path, platform) !== undefined || isLocalPathRoot(path, platform)) {
           return undefined
         }
@@ -134,7 +141,7 @@ export const notebookFolderAccessPath = (
   }
   if (paths.size > 0) return paths.size === 1 ? [...paths][0] : undefined
 
-  const rawPaths = new Set(diagnostics.flatMap(rawPermissionPaths))
+  const rawPaths = new Set(diagnostics.flatMap(rawPermissionPaths).map(diagnosticPath))
   for (const path of rawPaths) {
     if (validateLocalPath(path, platform) !== undefined || isLocalPathRoot(path, platform)) {
       return undefined

@@ -10,6 +10,7 @@ const mocks = vi.hoisted(() => ({
   birth: vi.fn(),
   alive: vi.fn(),
   acquire: vi.fn(),
+  waitForStop: vi.fn(),
   release: vi.fn(),
   recover: vi.fn(),
   receipts: vi.fn()
@@ -19,8 +20,15 @@ vi.mock('node:fs/promises', async (importOriginal) => ({
   readFile: mocks.readOwner
 }))
 vi.mock('../src/main/process-birth-identity', () => ({ processBirthIdentity: mocks.birth }))
-vi.mock('../src/main/runtime-stop-confirmation', () => ({ isRuntimeProcessAlive: mocks.alive }))
-vi.mock('../src/main/runtime-ownership', () => ({ acquireRuntimeDirectorySync: mocks.acquire }))
+vi.mock('../src/main/runtime-stop-confirmation', () => ({
+  isRuntimeProcessAlive: mocks.alive,
+  waitForRuntimeStopped: mocks.waitForStop
+}))
+vi.mock('../src/main/runtime-ownership', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('../src/main/runtime-ownership')>()),
+  acquireRuntimeDirectorySync: mocks.acquire
+}))
+import { RuntimeOwnershipConflict } from '../src/main/runtime-ownership'
 vi.mock('../src/main/delegation/process-ownership', () => ({
   DelegatedProcessOwnership: class {
     recover = mocks.recover
@@ -384,6 +392,22 @@ describe('isolated fixture process cleanup', () => {
     ])
     expect(mocks.acquire).not.toHaveBeenCalled()
   })
+
+  it.runIf(process.platform === 'win32')(
+    'requires lock release after a delayed Windows exit',
+    async () => {
+      mocks.alive.mockReturnValue(false)
+      mocks.acquire.mockImplementation(() => {
+        throw new RuntimeOwnershipConflict(target.configRoot)
+      })
+      mocks.waitForStop
+        .mockResolvedValueOnce({ release: mocks.release })
+        .mockRejectedValueOnce(new Error('still locked'))
+      await cleanupFixtureService(target)
+      expect(mocks.release).toHaveBeenCalledOnce()
+      await expect(cleanupFixtureService(target)).rejects.toThrow('still locked')
+    }
+  )
 
   it('retains a lock failure instead of deleting lock or owner evidence', async () => {
     mocks.alive.mockReturnValue(false)

@@ -246,6 +246,7 @@
         "src/main/acp/filesystem.ts",
         "src/main/agent-framework/codebuddy.ts",
         "src/main/agent-framework/codex.ts",
+        "src/main/agent-framework/opencode-desktop-probe.ts",
         "src/main/agent-framework/opencode.ts",
         "src/main/agent-framework/pi-runtime.ts",
         "src/main/agent-framework/reviewer-mcp-transport.ts",
@@ -709,6 +710,7 @@
       "role": "owner",
       "runner": "playwright",
       "paths": [
+        "e2e/certification/folder-access-helpers.ts",
         "e2e/certification/helpers.ts",
         "e2e/fixtures/brand-storage-data.ts",
         "e2e/fixtures/capability-host.ts",

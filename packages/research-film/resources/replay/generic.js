@@ -3427,6 +3427,7 @@
     state.modal = { kind, job_id: kind === 'remote-job' ? job.id : null, outside_camera: true }
     if (node) visible(brand, false)
   }
+  let lastStaticCaption
   function captionSync(t, s, local) {
     const hasCaptions = Array.isArray(C.captions) && C.captions.length > 0
     const item = hasCaptions
@@ -3435,11 +3436,25 @@
         ? { text: s.caption }
         : null
     visible(caption, !!item)
-    if (!item) return
+    if (!item) {
+      lastStaticCaption = undefined
+      return
+    }
+    const translation = item.auxCaption ?? item.captionZh
+    if (item.text && item.words?.length === 0) {
+      if (lastStaticCaption !== item) {
+        lastStaticCaption = item
+        caption.replaceChildren()
+        if (translation) caption.append(h('div', { class: 'dv-caption-zh' }, translation))
+        caption.append(h('div', { class: 'dv-caption-en' }, item.text))
+      }
+      return
+    }
+    lastStaticCaption = undefined
     if (Array.isArray(item.words) && item.words.length) {
       caption.replaceChildren()
-      if (item.captionZh) {
-        caption.append(h('div', { class: 'dv-caption-zh' }, item.captionZh))
+      if (translation) {
+        caption.append(h('div', { class: 'dv-caption-zh' }, translation))
       }
       const english = h('div', { class: 'dv-caption-en' })
       english.append(

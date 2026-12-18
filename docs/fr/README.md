@@ -53,17 +53,17 @@
 
 > Ce document est une traduction de `README.md` en anglais. En cas de divergence, la [version anglaise](../../README.md) fait foi.
 
-### 💡 AIPOCH Open-Science v1.4.4 — Nouveautés
+### 💡 AIPOCH Open-Science v1.4.5 — Nouveautés
 
-_14 décembre 2026_
+_17 décembre 2026_
 
-- **Dicter aussi dans le navigateur** : Open-Science ouvert dans un navigateur sur la même machine place désormais un microphone à côté de « Envoyer maintenant », et l'enregistrement est transcrit sur votre propre machine — l'audio ne quitte jamais votre machine.
-- **Des onglets pour les conversations et les aperçus** : faites glisser une conversation ou un aperçu d'un volet vers l'autre, gardez-en plusieurs ouverts à la fois et repliez l'un ou l'autre. La disposition est mémorisée par projet.
-- **Un paquet peut porter un dossier** : partager une conversation sous forme de paquet accepte désormais un dossier de compétence, de connecteur ou de spécialiste, et une pièce jointe importée s'installe directement depuis son aperçu.
-- **Connexion CodeBuddy et GPT-6.3 Astra** : l'écran d'accueil propose une carte **CodeBuddy** pour les sites chinois et internationaux, et GPT-6.3 Astra rejoint la liste de modèles OpenAI avec un contexte de 1 050 000 jetons.
-- **Un film qui montre toute la conversation** : un film de recherche prend maintenant sa scène dans la conversation visible, s'ouvre sur le premier message et laisse au panneau de preuves la place d'être lu.
+- **Une bibliothèque de littérature partagée pour l’équipe** : partagez des références, des PDF et des synthèses IA avec votre équipe, synchronisez des jeux de données de revues et des styles de citation CSL, et enregistrez des éléments de l’équipe dans votre bibliothèque personnelle.
+- **Des introductions de paquet `.science` plus riches** : ajoutez une introduction HTML interactive, faites glisser les catégories de pièces jointes pour les réordonner et ouvrez les paquets importés dans un onglet de guide dédié dans l’espace de travail.
+- **Narration multilingue pour les films de recherche** : connectez un service externe de synthèse vocale pour narrer des films en anglais, chinois, japonais, français, espagnol, allemand, coréen ou russe.
+- **Passage au navigateur intégré pour les agents** : les agents externes peuvent ouvrir Open-Science directement dans le navigateur intégré d’un hôte grâce à un lien à usage unique et de courte durée.
+- **Des flux de travail de littérature et de session plus rapides** : sélectionnez une plage de références avec Maj enfoncée, relancez séparément les recherches par lot ayant échoué et conservez les versions exactes des fichiers téléversés lors des réessais et des modifications.
 
-[Notes complètes v1.4.4](https://github.com/aipoch/open-science/releases/tag/v1.4.4)
+[Notes complètes v1.4.5](https://github.com/aipoch/open-science/releases/tag/v1.4.5)
 
 <a id="share-your-research"></a>
 
@@ -71,7 +71,7 @@ _14 décembre 2026_
 
 Transmettez un [paquet `.science`](https://aipoch.com/docs/guides/research-packages/) avec les branches de conversation, les versions de fichiers, les traces du Notebook et les vérifications de votre choix. Vous pouvez y joindre des fichiers complémentaires. Les destinataires peuvent importer le paquet dans leur projet et consulter le dossier en lecture seule pour remonter d’une figure ou d’un tableau aux données utilisées. Les vérifications sont celles de l’expéditeur. Dans l’application de bureau, créez une bifurcation pour obtenir une copie modifiable.
 
-Présentez ce travail dans un [film de recherche](https://aipoch.com/docs/guides/research-films/). Dans l’application de bureau, générez le film à partir d’une branche de conversation terminée. Le modèle configuré prépare la présentation à partir de la session enregistrée et le film comporte une narration en anglais. Visionnez le film puis téléchargez le lecteur HTML ou exportez un MP4. Le paquet `.science` peut aussi contenir le lecteur d’un film déjà généré pour une branche incluse.
+Présentez ce travail dans un [film de recherche](https://aipoch.com/docs/guides/research-films/). Dans l’application de bureau, générez le film à partir d’une branche de conversation terminée. Le modèle configuré prépare la présentation à partir de la session enregistrée, avec une narration locale en anglais par défaut ou d’autres langues via un service vocal configuré. Visionnez le film puis téléchargez le lecteur HTML ou exportez un MP4. Le paquet `.science` peut aussi contenir le lecteur d’un film déjà généré pour une branche incluse.
 
 ## 🚀 Démarrage rapide
 

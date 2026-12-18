@@ -28,6 +28,8 @@ import {
 } from './session-plan-delivery-owner'
 import { composeAcpRuntimePlanWorkflow } from './runtime-plan-composition'
 import { AcpSessionInteractionOwner } from './session-interaction-owner'
+import { collectPromptFailureFacts } from './prompt-error'
+import { classifyFailure } from '../../shared/failure/classify'
 
 type NextUpdate = Awaited<ReturnType<ActiveSession['nextUpdate']>>
 
@@ -161,6 +163,33 @@ describe('AcpProviderPromptExecutor', () => {
     expect(fixture.session.prompt).toHaveBeenCalledWith('prompt')
   })
 
+  it('revalidates durable send ownership after awaiting the tracing lookup', async () => {
+    const fixture = setup([stop({ stopReason: 'end_turn' })])
+    const tracing = deferred<boolean>()
+    const tracingStarted = deferred<void>()
+    const failure = new Error('Session authority changed during preflight.')
+    let current = true
+    const onDispatchAttempt = vi.fn()
+    const execution = fixture.executor.execute({
+      ...fixture.input,
+      frameworkId: 'open-science-agent',
+      authorizeHarnessTracing: () => {
+        tracingStarted.resolve()
+        return tracing.promise
+      },
+      assertDispatchAllowed: async () => {
+        if (!current) throw failure
+      },
+      onDispatchAttempt
+    })
+    await tracingStarted.promise
+    current = false
+    tracing.resolve(false)
+    await expect(execution).rejects.toBe(failure)
+    expect(onDispatchAttempt).not.toHaveBeenCalled()
+    expect(fixture.session.prompt).not.toHaveBeenCalled()
+  })
+
   it.each(['deadline', 'abort'])('handles a stalled tracing lookup on %s', async (ending) => {
     const fixture = setup([stop({ stopReason: 'end_turn' })])
     const controller = new AbortController()
@@ -246,10 +275,14 @@ describe('AcpProviderPromptExecutor', () => {
         frameworkId: 'codebuddy' as const,
         isUserStopped: () => userStopped
       }
-      await expect(fixture.executor.execute(input)).rejects.toMatchObject({
+      const error = await fixture.executor.execute(input).catch((cause: unknown) => cause)
+      expect(error).toMatchObject({
         message: 'CodeBuddy request failed (HTTP 502).',
         status: 502
       })
+      const failure = classifyFailure(collectPromptFailureFacts(error))
+      expect(failure.reason).toBe('service/unavailable')
+      expect(JSON.stringify(failure)).not.toContain('private vendor detail')
       expect(fixture.captureStop).not.toHaveBeenCalled()
       await expect(fixture.executor.execute(input)).resolves.toMatchObject({
         kind: 'stopped',

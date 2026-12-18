@@ -18,6 +18,7 @@ import { i18next } from '@/i18n'
 import { installWebRendererContracts } from '../../../web/api-installer'
 import { createNotebookInputPreviewKey } from '../../../../shared/notebook'
 import { packageAttachmentPreviewPath } from '../../../../shared/package-attachment'
+import { createPreviewFileItemFromUpload } from './preview-file-item'
 import { registerPackageAttachmentReceiver } from './project-file-mention-transfer'
 import { PreviewPdfOwnerContext, type PreviewPdfOwner } from './use-pdf-context-action'
 import {
@@ -1339,6 +1340,61 @@ describe('PreviewFileSurface managed text versions', () => {
     ).toBeNull()
     expect(container.querySelector('[data-testid="preview-content"]')).not.toBeNull()
   })
+
+  it.each(['Task version', 'missing Task version', 'ordinary upload'] as const)(
+    'opens a message attachment as a %s',
+    async (mode) => {
+      const inspect = vi.fn(async (request: { versionId?: string }) => {
+        if (request.versionId === 'upload-v1' && mode === 'missing Task version') {
+          return {
+            ok: false as const,
+            error: { code: 'VERSION_NOT_FOUND' as const, message: 'Version not found.' }
+          }
+        }
+        return {
+          ok: true as const,
+          value: { ...managedInspect, selectedVersionId: request.versionId ?? 'upload-v2' }
+        }
+      })
+      window.api.managedFileVersions.inspect = inspect
+      const item = createPreviewFileItemFromUpload(
+        {
+          id: managedInspect.fileId,
+          sessionId: 'source-session',
+          versionId: 'upload-v1',
+          versionNumber: 1,
+          name: 'README.md',
+          originalName: 'README.md',
+          mimeType: 'text/markdown',
+          size: 10,
+          ...(mode === 'ordinary upload' ? {} : { taskInput: true as const })
+        },
+        'task-session',
+        'project-1'
+      )
+
+      await act(async () => {
+        root.render(<PreviewFileSurface item={item} onClose={vi.fn()} />)
+        await Promise.resolve()
+      })
+
+      expect(inspect).toHaveBeenCalled()
+      for (const [request] of inspect.mock.calls) {
+        expect(request.versionId).toBe(mode === 'ordinary upload' ? undefined : 'upload-v1')
+      }
+      if (mode === 'missing Task version') {
+        expect(container.textContent).toContain('Version check failed.')
+        expect(previewContentSpy).toHaveBeenLastCalledWith(
+          expect.objectContaining({
+            item: expect.objectContaining({ selectedVersionId: 'upload-v1' })
+          })
+        )
+      } else {
+        expect(container.textContent).not.toContain('Version check failed.')
+        expect(previewContentSpy).toHaveBeenCalled()
+      }
+    }
+  )
 
   it('blocks annotation when an editable managed file is not on its head Version', async () => {
     const historicalItem = {

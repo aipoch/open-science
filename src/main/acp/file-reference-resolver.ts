@@ -9,10 +9,15 @@ import { pathToFileURL } from 'node:url'
 
 import { createLogger, errorLogFields } from '@aipoch/diagnostics/node'
 import { parseArtifactVersionLocator } from '../../shared/artifact-version-locator'
-import type { FileReference } from '../../shared/artifacts'
+import type { ArtifactReference, FileReference } from '../../shared/artifacts'
 import { parseLiteratureAttachmentVersionReference } from '../../shared/literature-attachment-reference'
 import type { GrantedLocalRoot } from '../../shared/local-fs'
-import { MAX_UPLOAD_FILE_BYTES, parseUploadVersionReference } from '../../shared/uploads'
+import {
+  createUploadVersionReference,
+  MAX_UPLOAD_FILE_BYTES,
+  parseUploadVersionReference,
+  type PersistedUploadedAttachment
+} from '../../shared/uploads'
 import type { ArtifactRepository } from '../artifacts/repository'
 import type { ManagedFileReadLease } from '../managed-file-versions/read-port'
 import type { ManagedFileVersionService } from '../managed-file-versions/service'
@@ -21,8 +26,30 @@ import { OS_TEMPORARY_PREFIXES, createOwnedTemporaryDirectory } from '../owned-t
 
 const log = createLogger('acp-file-reference-resolver')
 
-// Only the main-process Task adapter can pin an upload selected by start_run.
+// Only Main can mark a Task upload reference for exact resolution.
 export const exactUploadVersion = Symbol('exactUploadVersion')
+
+export const taskUploadReference = (
+  projectId: string,
+  upload: PersistedUploadedAttachment
+): ArtifactReference => {
+  if (!upload.versionId) throw new Error(`Task attachment ${upload.name} has no Upload Version.`)
+  const reference: ArtifactReference & { [exactUploadVersion]: true } = {
+    id: `upload:${upload.id}`,
+    source: 'upload',
+    sourceFileId: upload.id,
+    versionId: upload.versionId,
+    name: upload.name,
+    mimeType: upload.mimeType,
+    path: createUploadVersionReference(upload.versionId, {
+      projectId,
+      sessionId: upload.sessionId,
+      fileId: upload.id
+    }),
+    [exactUploadVersion]: true
+  }
+  return reference
+}
 
 export type FileReferenceContext = {
   projectId: string

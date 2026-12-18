@@ -5,17 +5,23 @@
     "src/main/settings/subagent-model-owner.ts",
     "src/main/settings/vision-model-owner.ts",
     "src/main/settings/image-model-owner.test.ts",
-    "src/main/settings/image-model-owner.ts"
+    "src/main/settings/image-model-owner.ts",
+    "src/main/settings/speech-model-owner.ts",
+    "src/main/settings/speech-model-owner.test.ts"
   ],
   "interfacePaths": [
     "src/main/settings/reviewer-model-owner.ts",
     "src/main/settings/scenario-model-owner.ts",
     "src/main/settings/subagent-model-owner.ts",
     "src/main/settings/vision-model-owner.ts",
-    "src/main/settings/image-model-owner.ts"
+    "src/main/settings/image-model-owner.ts",
+    "src/main/settings/speech-model-owner.ts"
   ],
   "testFiles": {
-    "owner": ["src/main/settings/image-model-owner.test.ts"],
+    "owner": [
+      "src/main/settings/image-model-owner.test.ts",
+      "src/main/settings/speech-model-owner.test.ts"
+    ],
     "contract": [
       "src/main/application-command-composition.test.ts",
       "src/main/application-command-wiring.test.ts",
