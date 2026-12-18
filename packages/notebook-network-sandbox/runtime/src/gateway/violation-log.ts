@@ -14,31 +14,41 @@ const validDiagnosticPath = (candidate: string): boolean =>
   candidate.length <= 1000 &&
   !/[\u0000-\u001f\u007f]/.test(candidate)
 
+// Keep pretty-printed fields together, but never join separate output streams
+// or try to parse an unbounded command transcript as one object.
+const structuredPath = (text: string, failure: RegExp): string | undefined => {
+  if (text.length > 64 * 1024 || !text.trimStart().startsWith('{')) return undefined
+  try {
+    const record = JSON.parse(text) as Record<string, unknown>
+    if (
+      typeof record.path === 'string' &&
+      validDiagnosticPath(record.path) &&
+      [record.error, record.message].some(
+        (value) => typeof value === 'string' && failure.test(value)
+      )
+    )
+      return record.path
+  } catch {
+    // Fall through to line-based diagnostics for incomplete or mixed output.
+  }
+  return undefined
+}
+
 const diagnosticLines = function* (
   output: string,
   failure: RegExp
 ): Generator<string | { path: string }> {
+  if (output.includes('\n')) {
+    const path = structuredPath(output, failure)
+    if (path) yield { path }
+  }
   for (const line of output.split(/\r?\n/)) {
     // Unicode escapes can also encode the error phrase itself in a JSON message.
     if (!failure.test(line) && !line.includes('\\u')) continue
     // A CLI can report the failure and its path in separate fields. Decode the
     // path as data, without treating other fields (such as cwd) as grant targets.
-    if (line.trimStart().startsWith('{')) {
-      try {
-        const record = JSON.parse(line) as Record<string, unknown>
-        if (
-          typeof record.path === 'string' &&
-          validDiagnosticPath(record.path) &&
-          [record.error, record.message].some(
-            (value) => typeof value === 'string' && failure.test(value)
-          )
-        ) {
-          yield { path: record.path }
-        }
-      } catch {
-        // Partial JSON and ordinary prose still use the token scanner below.
-      }
-    }
+    const path = structuredPath(line, failure)
+    if (path) yield { path }
     // CLI JSON envelopes escape Windows separators. Decode complete JSON strings only;
     // replacing backslashes in ordinary output would corrupt UNC paths and escape sequences.
     // Advance monotonically: an unterminated string must not retry at every escaped quote.
@@ -136,9 +146,8 @@ class ViolationLog {
   ): string {
     const events = this.#events.get(commandId)
     this.#events.delete(commandId)
-    const diagnostics = `${stderr}\n${stdout}`
-    const matchedDenied = deniedPaths(diagnostics)
-    const missing = missingPath(diagnostics)
+    const matchedDenied = [...new Set([...deniedPaths(stderr), ...deniedPaths(stdout)])]
+    const missing = missingPath(stderr) ?? missingPath(stdout)
     const hiddenMissingPath = missing && hiddenBySandbox(missing) ? missing : undefined
     const lines = [...(events ?? [])]
     if (

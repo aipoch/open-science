@@ -80,6 +80,25 @@ describe('Notebook folder recovery candidate', () => {
     expect(record).toEqual(before)
   })
 
+  it.each([0, 2])('pairs structured errors with their path at JSON indentation %i', (indent) => {
+    const path = '/external/token'
+    const text = JSON.stringify(
+      { error: 'permission denied', cwd: '/workspace', path },
+      null,
+      indent
+    )
+    const record = run({ text: { ...run().text, stderr: text } })
+    expect(notebookFolderAccessPath(record, 'linux')).toBe(path)
+    const masked = run({
+      status: 'completed',
+      exitCode: 0,
+      text: { ...record.text, stdout: text, stderr: diagnostic(path) }
+    })
+    expect(notebookFolderAccessPath(masked, 'linux')).toBe(path)
+    masked.text.stderr = diagnostic('/workspace')
+    expect(notebookFolderAccessPath(masked, 'linux')).toBeUndefined()
+  })
+
   it('does not trust structured annotations printed to stdout', () => {
     const record = run({
       text: {
