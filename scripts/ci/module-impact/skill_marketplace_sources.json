@@ -6,11 +6,13 @@
     "src/main/skill-marketplace/source-repository.test.ts",
     "src/main/skill-marketplace/zip-extract-safe.ts",
     "src/main/skill-marketplace/zip-extract-safe.test.ts",
-    "src/main/skill-marketplace/source-url.ts"
+    "src/main/skill-marketplace/source-url.ts",
+    "src/main/skill-marketplace/source-package.ts"
   ],
   "interfacePaths": [
     "src/main/skill-marketplace/adapters.ts",
-    "src/main/skill-marketplace/source-repository.ts"
+    "src/main/skill-marketplace/source-repository.ts",
+    "src/main/skill-marketplace/source-package.ts"
   ],
   "consumerModules": ["skill_marketplace", "settings_service_facade"],
   "testFiles": {

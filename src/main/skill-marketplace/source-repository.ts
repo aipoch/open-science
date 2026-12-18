@@ -51,7 +51,10 @@ const httpsUrlSchema = z
   .string()
   .min(1)
   .max(4096)
-  .refine((value) => Boolean(parseSafeExternalHttpsUrl(value)))
+  .refine((value) => {
+    const url = parseSafeExternalHttpsUrl(value)
+    return url && !url.search && !url.hash
+  })
 
 const storedSourceSchema = z
   .strictObject({
