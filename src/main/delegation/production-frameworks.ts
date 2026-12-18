@@ -10,7 +10,6 @@ import {
   type AgentSpawnInput,
   type SessionSetup
 } from '../agent-framework'
-import { CODEX_ACP_VERSION, CODEX_VERSION } from '../settings/managed-codex'
 import type {
   AcpDelegateExecutionCallbacks,
   AcpDelegateRuntime,
@@ -20,14 +19,17 @@ import { createAcpDelegateExecution } from './acp-execution'
 import { createClaudeCodeDelegateExecution } from './claude-code-execution'
 import {
   createCodexDelegateExecution,
-  type CodexRuntimeIdentity,
   type PreparedCodexDelegateExecution
 } from './codex-execution'
 import {
   createCodeBuddyDelegateExecution,
   type PreparedCodeBuddyDelegateExecution
 } from './codebuddy-execution'
-import type { DelegateExecution, DelegateExecutionInput } from './execution-port'
+import type {
+  CertifyDelegateBackend,
+  DelegateExecution,
+  DelegateExecutionInput
+} from './execution-port'
 import { createPiDelegateExecution, type PreparedPiDelegateExecution } from './pi-execution'
 import {
   createOpenCodeDelegateExecution,
@@ -42,6 +44,7 @@ type PreparedProductionFrameworkScope = PreparedDelegateExecution &
     Readonly<{
       sessionSetup: SessionSetup
       modelConfig: AgentModelConfig
+      codexCapabilities: PreparedCodexDelegateExecution['codexCapabilities']
       spawn: AgentSpawnInput
       /** Set when this Attempt shares a framework process with other Attempts. */
       sharedRuntimeKey: string
@@ -50,7 +53,7 @@ type PreparedProductionFrameworkScope = PreparedDelegateExecution &
 
 type ProductionFrameworkCertification = Readonly<{
   frameworkId: AgentFrameworkId
-  codexRuntime?: CodexRuntimeIdentity
+  certifyBackend?: CertifyDelegateBackend
   codexFramework?: Pick<AgentFramework, 'spawn'>
   codebuddyFramework?: Pick<AgentFramework, 'spawn'>
   piFramework?: Pick<AgentFramework, 'spawn'>
@@ -80,17 +83,10 @@ type ProductionDelegatedFrameworks = Readonly<{
   ): Promise<{
     frameworkId: AgentFrameworkId
     execution: DelegateExecution
+    certifyBackend?: CertifyDelegateBackend
     assertAvailable(): Promise<void>
   }>
 }>
-
-const requireCodexRuntime = (
-  certification: ProductionFrameworkCertification
-): CodexRuntimeIdentity =>
-  certification.codexRuntime ?? {
-    nativeVersion: CODEX_VERSION,
-    adapterVersion: CODEX_ACP_VERSION
-  }
 
 const createProductionDelegatedFrameworks = (
   options: ProductionDelegatedFrameworksOptions
@@ -137,10 +133,8 @@ const createProductionDelegatedFrameworks = (
     }
 
     if (frameworkId === 'codex') {
-      const codexRuntime = requireCodexRuntime(certification)
       const codex = createCodexDelegateExecution({
         capacity: options.capacity,
-        runtime: codexRuntime,
         framework: certification.codexFramework,
         prepare: (input) => certification.prepare(input) as Promise<PreparedCodexDelegateExecution>,
         createRuntime: (scope, callbacks, agentProcess) =>
@@ -154,7 +148,12 @@ const createProductionDelegatedFrameworks = (
       return Object.freeze({
         frameworkId,
         execution: codex.execution,
-        assertAvailable: codex.assertAvailable
+        certifyBackend: certification.certifyBackend,
+        async assertAvailable() {
+          await codex.assertAvailable()
+          if (!certification.certifyBackend)
+            throw new Error('Codex delegation capability probe is unavailable.')
+        }
       })
     }
 

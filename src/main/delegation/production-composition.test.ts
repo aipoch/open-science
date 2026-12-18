@@ -59,8 +59,7 @@ import { DelegatedProcessOwnership } from './process-ownership'
 import type { AcpDelegateExecutionCallbacks, AcpDelegateRuntime } from './acp-execution'
 import type { DelegateExecutionInput } from './execution-port'
 import type { DelegationSettlementDispatch } from './delegation-settlement-wake-owner'
-import { claudeCodeFramework } from '../agent-framework'
-import { CODEX_ACP_VERSION, CODEX_VERSION } from '../settings/managed-codex'
+import { claudeCodeFramework, codexFramework } from '../agent-framework'
 import { preS6ReaderSave } from '../../shared/pre-s6-session-reader.fixture'
 import type { AcpPromptRequest, AcpStateSnapshot } from '../../shared/acp'
 import { AcpRuntimeCoordinator } from '../acp/runtime-coordinator'
@@ -369,10 +368,10 @@ const createFrameworkCompositionHarness = async (
         assertProviderAvailable: async () => undefined,
         ...(frameworkId === 'codex'
           ? {
-              codexRuntime: {
-                nativeVersion: CODEX_VERSION,
-                adapterVersion: CODEX_ACP_VERSION
-              },
+              certifyBackend: async () => ({
+                backend: { framework: codexFramework, executablePath: '/fake-codex-acp', env: {} },
+                release: async () => undefined
+              }),
               codexFramework: {
                 spawn: () => ({ kill: vi.fn() }) as unknown as ChildProcessWithoutNullStreams
               }
@@ -445,6 +444,7 @@ const createFrameworkCompositionHarness = async (
               : frameworkId === 'codex'
                 ? {
                     ...base,
+                    codexCapabilities: { key: 'fixture', assertCurrent: vi.fn() },
                     spawn: {
                       executablePath: '/fake-codex-acp',
                       args: [],
