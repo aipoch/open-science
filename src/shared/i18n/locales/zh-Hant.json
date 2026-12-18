@@ -8850,9 +8850,13 @@
     "Edit speech service": "編輯語音服務",
     "Delete speech service?": "要刪除語音服務嗎？",
     "Add voice configuration": "新增聲音設定",
+    "Voice configurations": "音色設定",
+    "Select another voice for this region.": "請為這個地區選擇其他音色。",
+    "Remove voice configuration": "移除音色設定",
+    "Check that the voice supports this language.": "請確認音色支援所選語言。",
+    "The previous voice is unavailable in this region. A voice in the same language was selected.": "這個地區無法使用原本的音色，已自動改用相同語言的其他音色。",
     "Voice language": "語音語言",
     "The translation was incomplete. Subtitles are available only in the narration language.": "翻譯未完整產生，本片僅提供旁白語言的字幕。",
-    "Preview the voice before saving to check that it supports the selected language.": "建議先試聽，確認所選聲音支援此語言後再儲存。",
     "Preview did not start. Press Play or check your audio output.": "試聽未自動播放。請按播放或檢查音訊輸出。",
     "Narration: {{language}} · Bilingual subtitles: {{captions}}": "旁白：{{language}} · 雙語字幕：{{captions}}",
     "Narration: {{language}}": "旁白：{{language}}",
@@ -9677,6 +9681,13 @@
     "Magazine article": "雜誌文章",
     "{{count}} synced team styles cannot be used in Open-Science_other": "{{count}} 個已同步的團隊樣式無法在 Open-Science 中使用",
     "Only independent CSL 1.0 styles with citation and bibliography sections are supported (dependent CSL styles are not supported): {{styles}}": "僅支援同時包含引文與參考文獻區段的獨立 CSL 1.0 樣式（尚不支援相依型 CSL 樣式）：{{styles}}",
-    "Personal reading status, rating, personal notes, and Open-Science PDF annotations are excluded. Original PDF files are uploaded unchanged, including any annotations embedded inside the file.": "個人閱讀狀態、評分、個人筆記與 Open-Science PDF 註解會自動排除。原始 PDF 檔案會按原樣上傳，包含檔案內部原本嵌入的任何註解。"
+    "Personal reading status, rating, personal notes, and Open-Science PDF annotations are excluded. Original PDF files are uploaded unchanged, including any annotations embedded inside the file.": "個人閱讀狀態、評分、個人筆記與 Open-Science PDF 註解會自動排除。原始 PDF 檔案會按原樣上傳，包含檔案內部原本嵌入的任何註解。",
+    "Voice": "音色",
+    "Use an existing voice ID from your provider. For a local model, start a compatible server first.": "請填入在服務供應商平台建立的音色 ID。若使用本機模型，請先啟動相容的推論服務。",
+    "Custom voice ID": "自訂音色 ID",
+    "Enter a voice ID for every configuration before saving.": "儲存前請為每筆設定填寫音色 ID。",
+    "All curated voice and model combinations are in use. New rows need a custom voice ID.": "預設的音色與模型組合已全部使用，新增設定需填寫自訂音色 ID。",
+    "This model, voice and language combination is already in use.": "已有設定使用相同的模型、音色和語言。",
+    "A speech service with this name already exists.": "已存在同名語音服務。"
   }
 }

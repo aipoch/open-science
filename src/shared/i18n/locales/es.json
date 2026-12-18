@@ -9212,9 +9212,13 @@
     "Edit speech service": "Editar servicio de voz",
     "Delete speech service?": "¿Eliminar el servicio de voz?",
     "Add voice configuration": "Añadir configuración de voz",
+    "Voice configurations": "Configuraciones de voz",
+    "Select another voice for this region.": "Seleccione otra voz para esta región.",
+    "Remove voice configuration": "Eliminar configuración de voz",
+    "Check that the voice supports this language.": "Compruebe que la voz admita este idioma.",
+    "The previous voice is unavailable in this region. A voice in the same language was selected.": "La voz anterior no está disponible en esta región. Se ha seleccionado otra voz en el mismo idioma.",
     "Voice language": "Idioma de la voz",
     "The translation was incomplete. Subtitles are available only in the narration language.": "La traducción quedó incompleta. Los subtítulos solo están disponibles en el idioma de la narración.",
-    "Preview the voice before saving to check that it supports the selected language.": "Prueba la voz antes de guardar para comprobar que admite el idioma elegido.",
     "Preview did not start. Press Play or check your audio output.": "No se inició la muestra. Pulse Reproducir o revise la salida de audio.",
     "Narration: {{language}} · Bilingual subtitles: {{captions}}": "Narración: {{language}} · Subtítulos bilingües: {{captions}}",
     "Narration: {{language}}": "Narración: {{language}}",
@@ -10075,6 +10079,13 @@
     "{{count}} synced team styles cannot be used in Open-Science_many": "{{count}} estilos del equipo sincronizados no se pueden usar en Open-Science",
     "{{count}} synced team styles cannot be used in Open-Science_other": "{{count}} estilos del equipo sincronizados no se pueden usar en Open-Science",
     "Only independent CSL 1.0 styles with citation and bibliography sections are supported (dependent CSL styles are not supported): {{styles}}": "Solo se admiten estilos CSL 1.0 independientes con secciones de citas y bibliografía (no se admiten estilos CSL dependientes): {{styles}}",
-    "Personal reading status, rating, personal notes, and Open-Science PDF annotations are excluded. Original PDF files are uploaded unchanged, including any annotations embedded inside the file.": "El estado de lectura personal, la valoración, las notas personales y las anotaciones de PDF de Open-Science se excluyen. Los archivos PDF originales se suben sin cambios, incluidas las anotaciones incrustadas en el archivo."
+    "Personal reading status, rating, personal notes, and Open-Science PDF annotations are excluded. Original PDF files are uploaded unchanged, including any annotations embedded inside the file.": "El estado de lectura personal, la valoración, las notas personales y las anotaciones de PDF de Open-Science se excluyen. Los archivos PDF originales se suben sin cambios, incluidas las anotaciones incrustadas en el archivo.",
+    "Voice": "Voz",
+    "Use an existing voice ID from your provider. For a local model, start a compatible server first.": "Use un ID de voz existente de su proveedor. Para un modelo local, inicie primero un servidor compatible.",
+    "Custom voice ID": "ID de voz personalizada",
+    "Enter a voice ID for every configuration before saving.": "Introduce un ID de voz en cada configuración antes de guardar.",
+    "All curated voice and model combinations are in use. New rows need a custom voice ID.": "Todas las combinaciones seleccionadas de voz y modelo ya están en uso. Las filas nuevas necesitan un ID de voz personalizado.",
+    "This model, voice and language combination is already in use.": "Ya se utiliza esta combinación de modelo, voz e idioma.",
+    "A speech service with this name already exists.": "Ya existe un servicio de voz con este nombre."
   }
 }

@@ -1,5 +1,5 @@
 import { z } from 'zod'
-import { speechLanguageSchema } from '@aipoch/speech/contracts'
+import { miniMaxSpeechRegion, miniMaxSpeech, speechLanguageSchema } from '@aipoch/speech/contracts'
 import { getCustomProviderBaseUrlError } from './provider-url-policy'
 
 const token = z
@@ -10,6 +10,24 @@ const token = z
   .regex(/^[^\p{Cc}\s]+$/u)
   .refine((value) => !/^data:/i.test(value))
 const label = z.string().trim().min(1).max(80)
+// Some MiniMax system voice IDs contain spaces, e.g. Chinese (Mandarin)_News_Anchor.
+const voiceId = z
+  .string()
+  .trim()
+  .min(1)
+  .max(128)
+  .regex(/^[^\p{Cc}]+$/u)
+  .refine((value) => !/^data:/i.test(value))
+export type SpeechVendorId = typeof miniMaxSpeech.id
+export function hasDuplicateSpeechChoices(
+  choices: readonly { modelId: string; voiceId: string; language: string }[]
+): boolean {
+  const keys = choices.map(({ modelId, voiceId, language }) =>
+    JSON.stringify([modelId.trim(), voiceId.trim(), language])
+  )
+  return new Set(keys).size !== choices.length
+}
+
 export const speechBaseUrl = z
   .string()
   .trim()
@@ -21,10 +39,11 @@ export const speechBaseUrl = z
       !/\/audio\/speech\/*$/i.test(value)
   )
   .transform((value) => new URL(value).href.replace(/\/+$/, ''))
-// Keep newer language codes in storage so unrelated settings writes cannot erase credentials.
+// Keep newer models and languages in storage so unrelated writes cannot erase credentials.
 export const speechServiceRecordSchema = z
   .strictObject({
     id: z.uuid(),
+    vendorId: z.literal(miniMaxSpeech.id).optional(),
     name: label,
     baseUrl: speechBaseUrl,
     choices: z
@@ -32,7 +51,7 @@ export const speechServiceRecordSchema = z
         z.strictObject({
           id: z.uuid(),
           modelId: token,
-          voiceId: token,
+          voiceId,
           language: z.string().max(64).default('en'),
           label: label.optional()
         })
@@ -40,20 +59,35 @@ export const speechServiceRecordSchema = z
       .min(1)
       .max(32)
   })
+  .refine(({ vendorId, baseUrl, choices }) =>
+    vendorId === 'minimax'
+      ? !!miniMaxSpeechRegion(baseUrl)
+      : choices.every((c) => token.safeParse(c.voiceId).success)
+  )
   .refine(
     ({ choices }) =>
       new Set(choices.map((c) => c.id)).size === choices.length &&
-      new Set(choices.map((c) => JSON.stringify([c.modelId, c.voiceId, c.language]))).size ===
-        choices.length
+      !hasDuplicateSpeechChoices(choices)
   )
-export const speechServiceSchema = speechServiceRecordSchema.safeExtend({
-  choices: z
-    .array(
-      speechServiceRecordSchema.shape.choices.element.extend({ language: speechLanguageSchema })
-    )
-    .min(1)
-    .max(32)
-})
+export const speechServiceSchema = speechServiceRecordSchema
+  .safeExtend({
+    choices: z
+      .array(
+        speechServiceRecordSchema.shape.choices.element.extend({ language: speechLanguageSchema })
+      )
+      .min(1)
+      .max(32)
+  })
+  .refine((service) => service.choices.every((c) => supportsSpeechModel(service, c.modelId)))
+export function supportsSpeechModel(
+  { vendorId, baseUrl }: Pick<SpeechServiceRecord, 'vendorId' | 'baseUrl'>,
+  modelId: string
+): boolean {
+  return (
+    !vendorId ||
+    (vendorId === 'minimax' && !!miniMaxSpeechRegion(baseUrl)?.models.some((id) => id === modelId))
+  )
+}
 export type SpeechServiceRecord = z.infer<typeof speechServiceRecordSchema>
 export const speechBindingSchema = z.strictObject({ serviceId: z.uuid(), choiceId: z.uuid() })
 const draft = z.strictObject({
@@ -95,7 +129,17 @@ export type SpeechTestResult =
   | { ok: true; wav: string }
   | {
       ok: false
-      code: 'configuration' | 'credentials' | 'service' | 'audio' | 'cancelled' | 'busy' | 'stale'
+      code:
+        | 'configuration'
+        | 'credentials'
+        | 'service'
+        | 'audio'
+        | 'cancelled'
+        | 'busy'
+        | 'stale'
+        | 'quota'
+        | 'rate-limit'
+        | 'timeout'
     }
 export const speechLabel = (
   service: SpeechServiceRecord,

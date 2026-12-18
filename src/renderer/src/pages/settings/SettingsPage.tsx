@@ -1292,7 +1292,8 @@ const SettingsPage = forwardRef<SettingsPageHandle, SettingsPageProps>(function 
     const returningToPicker =
       view.kind === modelView.kind &&
       ((view.kind === 'create' && !view.providerKindKey) ||
-        (view.kind === 'image-service-create' && !view.vendorId))
+        (view.kind === 'image-service-create' && !view.vendorId) ||
+        (view.kind === 'speech-service-create' && !view.vendorId))
     if (returningToPicker && JSON.stringify(history[historyIndex - 1]) === JSON.stringify(route))
       goBack()
     else navigate(route)

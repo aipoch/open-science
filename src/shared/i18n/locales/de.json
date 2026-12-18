@@ -9027,9 +9027,13 @@
     "Edit speech service": "Sprachdienst bearbeiten",
     "Delete speech service?": "Sprachdienst löschen?",
     "Add voice configuration": "Stimmkonfiguration hinzufügen",
+    "Voice configurations": "Stimmkonfigurationen",
+    "Select another voice for this region.": "Wählen Sie eine andere Stimme für diese Region.",
+    "Remove voice configuration": "Stimmkonfiguration entfernen",
+    "Check that the voice supports this language.": "Prüfen Sie, ob die Stimme diese Sprache unterstützt.",
+    "The previous voice is unavailable in this region. A voice in the same language was selected.": "Die bisherige Stimme ist in dieser Region nicht verfügbar. Eine andere Stimme für dieselbe Sprache wurde ausgewählt.",
     "Voice language": "Sprache der Stimme",
     "The translation was incomplete. Subtitles are available only in the narration language.": "Die Übersetzung war unvollständig. Untertitel sind nur in der Sprache des Kommentars verfügbar.",
-    "Preview the voice before saving to check that it supports the selected language.": "Prüfen Sie vor dem Speichern mit einer Hörprobe, ob die Stimme die gewählte Sprache unterstützt.",
     "Preview did not start. Press Play or check your audio output.": "Die Hörprobe wurde nicht gestartet. Klicken Sie auf Wiedergabe oder prüfen Sie die Audioausgabe.",
     "Narration: {{language}} · Bilingual subtitles: {{captions}}": "Kommentar: {{language}} · Zweisprachige Untertitel: {{captions}}",
     "Narration: {{language}}": "Kommentar: {{language}}",
@@ -9872,6 +9876,13 @@
     "{{count}} synced team styles cannot be used in Open-Science_one": "{{count}} synchronisierter Team-Stil kann in Open-Science nicht verwendet werden",
     "{{count}} synced team styles cannot be used in Open-Science_other": "{{count}} synchronisierte Team-Stile können in Open-Science nicht verwendet werden",
     "Only independent CSL 1.0 styles with citation and bibliography sections are supported (dependent CSL styles are not supported): {{styles}}": "Es werden nur unabhängige CSL-1.0-Stile mit Abschnitten für Zitate und Literaturverzeichnis unterstützt (abhängige CSL-Stile werden nicht unterstützt): {{styles}}",
-    "Personal reading status, rating, personal notes, and Open-Science PDF annotations are excluded. Original PDF files are uploaded unchanged, including any annotations embedded inside the file.": "Persönlicher Lesestatus, Bewertung, persönliche Notizen und Open-Science-PDF-Anmerkungen werden ausgeschlossen. Original-PDF-Dateien werden unverändert hochgeladen, einschließlich aller in der Datei eingebetteten Anmerkungen."
+    "Personal reading status, rating, personal notes, and Open-Science PDF annotations are excluded. Original PDF files are uploaded unchanged, including any annotations embedded inside the file.": "Persönlicher Lesestatus, Bewertung, persönliche Notizen und Open-Science-PDF-Anmerkungen werden ausgeschlossen. Original-PDF-Dateien werden unverändert hochgeladen, einschließlich aller in der Datei eingebetteten Anmerkungen.",
+    "Voice": "Stimme",
+    "Use an existing voice ID from your provider. For a local model, start a compatible server first.": "Verwenden Sie eine bestehende Stimmen-ID Ihres Anbieters. Starten Sie für lokale Modelle zuerst einen kompatiblen Server.",
+    "Custom voice ID": "Benutzerdefinierte Stimmen-ID",
+    "Enter a voice ID for every configuration before saving.": "Geben Sie für jede Konfiguration eine Stimmen-ID ein, bevor Sie speichern.",
+    "All curated voice and model combinations are in use. New rows need a custom voice ID.": "Alle kuratierten Kombinationen aus Stimme und Modell sind belegt. Neue Einträge benötigen eine benutzerdefinierte Stimmen-ID.",
+    "This model, voice and language combination is already in use.": "Diese Kombination aus Modell, Stimme und Sprache wird bereits verwendet.",
+    "A speech service with this name already exists.": "Ein Sprachdienst mit diesem Namen existiert bereits."
   }
 }
