@@ -3,11 +3,29 @@ import { createHash } from 'node:crypto'
 import { createRequire } from 'node:module'
 import { readFileSync, writeFileSync, existsSync, lstatSync, mkdirSync } from 'node:fs'
 import { join } from 'node:path'
+import { Script } from 'node:vm'
 
 export const sha256 = (bytes) => createHash('sha256').update(bytes).digest('hex')
 
 export const offlinePolicy =
   "default-src 'none'; connect-src 'none'; object-src 'none'; frame-src 'none'; base-uri 'none'; form-action 'none'; script-src 'unsafe-inline' blob:; style-src 'unsafe-inline'; img-src data: blob:; media-src data: blob:; font-src data:; worker-src blob:"
+
+// Validate the source the HTML parser actually exposes. Never run authored code here.
+function checkScript(source, type) {
+  try {
+    if (type === 'module') {
+      const { transformSync } = createRequire(import.meta.url)('esbuild')
+      transformSync(source, { loader: 'js', format: 'esm', logLevel: 'silent' })
+    } else {
+      new Script(source)
+    }
+  } catch (cause) {
+    if (cause.code === 'MODULE_NOT_FOUND') throw cause
+    throw new Error('Invalid inline scene script. Check for an unescaped closing script tag.', {
+      cause
+    })
+  }
+}
 
 // Inspect declarative loads and put the runtime policy before any authored scripts.
 export function checkEntry(html, parse = createRequire(import.meta.url)('parse5').parse) {
@@ -56,14 +74,21 @@ export function checkEntry(html, parse = createRequire(import.meta.url)('parse5'
     }
     if (tag === 'style') style(node.childNodes[0]?.value ?? '')
     if (active && (tag === 'canvas' || tag === 'svg')) surface = true
-    const type = node.attrs?.find((attr) => attr.name === 'type')?.value
-    if (
-      active &&
-      tag === 'script' &&
-      (!type || ['module', 'text/javascript', 'application/javascript'].includes(type)) &&
-      node.childNodes[0]?.value.trim()
-    )
-      script = true
+    if (tag === 'script') {
+      const type = node.attrs
+        .find((attr) => attr.name === 'type')
+        ?.value.trim()
+        .toLowerCase()
+      const source = node.childNodes[0]?.value
+      if (
+        (!type || ['module', 'text/javascript', 'application/javascript'].includes(type)) &&
+        source?.trim()
+      ) {
+        if (!node.sourceCodeLocation?.endTag) throw new Error('Missing closing script tag')
+        checkScript(source, type)
+        if (active) script = true
+      }
+    }
     for (const child of node.childNodes ?? []) visit(child, active)
     // Check embedded resources without counting inert templates as the live scene.
     if (node.content) visit(node.content, false)

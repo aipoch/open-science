@@ -22,7 +22,7 @@ npm run example
 
 Inspect `build/scene.html`. Repeat with `npm run example -- revision-2` for a new output directory. Keep the lockfile with the editable source and use `npm ci --ignore-scripts` to reproduce that environment on a supported platform. Omit installed modules, private inputs and the preview wrapper from delivery. Review any imported source before running a build. If a tool is unavailable, use equivalent checks and state the limitation.
 
-Core model and archive functions accept the caller's libraries. Scene assembly resolves `parse5` from the working copy or accepts its `parse` function as an option. Run data conversion and browser bundling from the prepared directory.
+Core model and archive functions accept the caller's libraries. Scene assembly resolves `parse5` from the working copy or accepts its `parse` function as an option. Assembly checks the syntax of each inline scene script after HTML parsing without executing it. Module scripts use the prepared directory’s esbuild installation. Run data conversion and browser bundling from that directory.
 
 ## Inspect an export
 

@@ -32,6 +32,10 @@ it('builds an offline reader with scoped content and rejects stale station links
   }
   const html = '<body><canvas></canvas><script>draw()</script><!-- science:reader --></body>'
   const { entry } = assemble({ html, plan })
+  for (const tag of ['<script>', '<script type="module">']) {
+    const truncated = html.replace('<script>draw()', tag + 'const caption = "</script>"')
+    expect(() => assemble({ html: truncated, plan })).toThrow('Invalid inline scene script')
+  }
   const dynamic = assemble({
     html:
       '<!doctype html><html><head><script>fetch("https://example.invalid/")</script></head>' +
