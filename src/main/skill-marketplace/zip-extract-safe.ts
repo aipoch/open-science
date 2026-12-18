@@ -133,8 +133,11 @@ function parseCentralDirectory(
       throw decodeError
     }
 
-    if (path.endsWith('/')) continue
-    if (isUnsafeArchivePath(path)) throw new Error(`Unsafe ZIP entry path: ${path}`)
+    const directory = path.endsWith('/')
+    if (isUnsafeArchivePath(directory ? path.slice(0, -1) : path)) {
+      throw new Error(`Unsafe ZIP entry path: ${path}`)
+    }
+    if (directory) continue
     if (path === '__MACOSX' || path.startsWith('__MACOSX/')) continue
 
     entries.push({

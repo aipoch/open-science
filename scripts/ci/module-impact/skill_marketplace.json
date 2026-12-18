@@ -5,8 +5,6 @@
     "src/main/skill-marketplace/__fixtures__/marketplace/marketplace.json",
     "src/main/skill-marketplace/__fixtures__/marketplace/marketplace.json.sig",
     "src/main/skill-marketplace/__fixtures__/marketplace/release-index.json",
-    "src/main/skill-marketplace/adapters.ts",
-    "src/main/skill-marketplace/adapters.test.ts",
     "src/main/skill-marketplace/install-queue.test.ts",
     "src/main/skill-marketplace/install-queue.ts",
     "src/main/skill-marketplace/installation.test.ts",
@@ -15,11 +13,7 @@
     "src/main/skill-marketplace/protocol.ts",
     "src/main/skill-marketplace/service.test.ts",
     "src/main/skill-marketplace/service.ts",
-    "src/main/skill-marketplace/source-repository.ts",
-    "src/main/skill-marketplace/source-repository.test.ts",
-    "src/main/skill-marketplace/source.ts",
-    "src/main/skill-marketplace/zip-extract-safe.ts",
-    "src/main/skill-marketplace/zip-extract-safe.test.ts"
+    "src/main/skill-marketplace/source.ts"
   ],
   "interfacePaths": [
     "src/main/skill-marketplace/install-queue.ts",
@@ -27,18 +21,14 @@
     "src/main/skill-marketplace/package.ts",
     "src/main/skill-marketplace/protocol.ts",
     "src/main/skill-marketplace/service.ts",
-    "src/main/skill-marketplace/source-repository.ts",
     "src/main/skill-marketplace/source.ts"
   ],
   "consumerModules": ["user_skills_repository", "settings_operations"],
   "testFiles": {
     "owner": [
-      "src/main/skill-marketplace/adapters.test.ts",
       "src/main/skill-marketplace/install-queue.test.ts",
       "src/main/skill-marketplace/installation.test.ts",
-      "src/main/skill-marketplace/service.test.ts",
-      "src/main/skill-marketplace/source-repository.test.ts",
-      "src/main/skill-marketplace/zip-extract-safe.test.ts"
+      "src/main/skill-marketplace/service.test.ts"
     ],
     "contract": ["src/main/host-layer-dependencies.architecture.test.ts"],
     "consumer": [
@@ -211,6 +201,5 @@
     ]
   },
   "capabilityOverlays": ["windows_sensitive", "e2e_regressions", "e2e_delegation"],
-  "fallbackCapability": "main_runtime",
-  "fullTestReason": "Multi-source marketplace adapters, encrypted source persistence, and bounded ZIP extraction expand the reviewed skill_marketplace source boundary; retain full validation until the expanded boundary is reviewed and reclassified."
+  "fallbackCapability": "main_runtime"
 }

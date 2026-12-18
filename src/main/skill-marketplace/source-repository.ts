@@ -12,7 +12,11 @@ import {
   type SkillMarketplaceSourceTrust,
   type SkillMarketplaceSourceView
 } from '../../shared/skill-marketplace'
-import { parseSafeExternalHttpsUrl } from './protocol'
+import { parseSafeExternalHttpsUrl } from './source-url'
+
+export function isSourceRecoveryError(error: unknown): error is DurableJsonRecoveryBarrierError {
+  return error instanceof DurableJsonRecoveryBarrierError
+}
 
 export type SubscribedSkillMarketplaceSourceKind = Exclude<SkillMarketplaceSourceKind, 'official'>
 export type SubscribedSkillMarketplaceSourceTrust = Exclude<SkillMarketplaceSourceTrust, 'official'>

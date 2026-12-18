@@ -33,7 +33,8 @@ import {
   normalizeMarketplaceSkillName,
   type SubscribedMarketplacePackage
 } from './package'
-import { isDisallowedIpAddress, parseSafeExternalHttpsUrl, sha256 } from './protocol'
+import { sha256 } from './protocol'
+import { isDisallowedIpAddress, parseSafeExternalHttpsUrl } from './source-url'
 import {
   buildSkillMarketplaceSourceId,
   type StoredSkillMarketplaceSource
@@ -1244,7 +1245,7 @@ function raceWithAbort<T>(promise: Promise<T>, signal: AbortSignal): Promise<T> 
     return Promise.reject(signal.reason ?? new DOMException('Aborted', 'AbortError'))
   }
   return new Promise<T>((resolve, reject) => {
-    const onAbort = () => reject(signal.reason ?? new DOMException('Aborted', 'AbortError'))
+    const onAbort = (): void => reject(signal.reason ?? new DOMException('Aborted', 'AbortError'))
     signal.addEventListener('abort', onAbort, { once: true })
     promise.then(
       (value) => {

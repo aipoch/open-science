@@ -1,5 +1,4 @@
 import { randomUUID } from 'node:crypto'
-import { DurableJsonRecoveryBarrierError } from '@aipoch/durable-files'
 import { z } from 'zod'
 import type { ApplicationCommandErrorCode } from '../../shared/application-command-contract'
 import {
@@ -49,6 +48,7 @@ import {
   OFFICIAL_SKILL_MARKETPLACE_SOURCE_VIEW
 } from './source'
 import {
+  isSourceRecoveryError,
   SkillMarketplaceSourceRepository,
   toSkillMarketplaceSourceView,
   type StoredSkillMarketplaceSource
@@ -77,7 +77,7 @@ export function classifySkillMarketplaceSourceError(error: unknown): {
   if (error instanceof SourceCredentialUnavailableError) {
     return { code: 'settings-credential-unavailable', message: error.message }
   }
-  if (error instanceof DurableJsonRecoveryBarrierError) {
+  if (isSourceRecoveryError(error)) {
     return { code: 'settings-storage-unavailable', message: error.message }
   }
   if (
