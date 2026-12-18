@@ -29,6 +29,7 @@ import {
   packagePreviewId
 } from '@/lib/package-attachments/package-attachment-actions'
 import { PackageAttachmentContents } from '../PackageAttachmentBanner'
+import { ImportedSessionControls } from '../ImportedSessionActions'
 import { PackageGuidePreview } from './PackageGuidePreview'
 
 vi.mock('@/lib/session-fork', () => ({ sessionForkAvailable: () => true, forkSession: vi.fn() }))
@@ -117,6 +118,28 @@ afterEach(() => {
   localStorage.clear()
   vi.restoreAllMocks()
   vi.unstubAllGlobals()
+})
+
+it('uses inline actions only after confirming the active import has no attachment group', async () => {
+  const pending = Promise.withResolvers<PackageAttachmentGroup[]>()
+  list.mockReturnValueOnce(pending.promise)
+  const view = render(<ImportedSessionControls session={source('b')} />)
+  expect(screen.queryByRole('button')).toBeNull()
+  await act(async () => pending.resolve([group]))
+  fireEvent.click(button('Fork to continue'))
+  expect(forkSession).toHaveBeenCalledExactlyOnceWith(source('b'))
+  expect(screen.queryByText('Session package guide')).toBeNull()
+  view.rerender(<ImportedSessionControls session={source('s')} />)
+  expect(button('Session package guide')).toBeDefined()
+  expect(screen.queryByText('Fork to continue')).toBeNull()
+})
+
+it('retries a failed legacy import in place without creating an empty guide', async () => {
+  list.mockRejectedValueOnce(new Error('offline')).mockResolvedValueOnce([])
+  render(<ImportedSessionControls session={source('s')} />)
+  fireEvent.click(await screen.findByRole('button', { name: 'Retry' }))
+  await screen.findByRole('button', { name: 'Fork to continue' })
+  expect(usePreviewWorkbenchStore.getState().items).toEqual([])
 })
 
 it('marks only a visible file as reading without exposing its pane', async () => {

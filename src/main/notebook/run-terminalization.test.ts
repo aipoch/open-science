@@ -488,6 +488,37 @@ describe('NotebookRunTerminalizationOwner', () => {
     ])
   })
 
+  it('does not credit an ambiguous legacy path to the remaining attached input', async () => {
+    const harness = createHarness()
+    const [attached, historical] = ['门诊', '随访'].map((name) => ({
+      inputFileVersionId: name,
+      sourceKind: 'upload-version' as const,
+      sourceFileId: name,
+      sourceProjectId: session.projectId,
+      sourceSessionId: session.sessionId,
+      filename: `${name}.csv`,
+      checksum: 'a'.repeat(64),
+      sizeBytes: 42,
+      storageKey: `uploads/${name}`,
+      association: 'turn-attached' as const
+    }))
+    const admission = await harness.owner.admit({
+      session,
+      queuedRun: { ...queuedRun('ambiguous-read'), inputFiles: [attached] }
+    })
+    const result = await harness.owner.runAdmitted({
+      session,
+      queuedRun: admission.run,
+      historicalInputCandidates: [historical],
+      invoke: async () => ({
+        ...completedResult(),
+        confirmedReadPaths: ['data/inputs/_-aaaaaaaaaaaa.csv']
+      })
+    })
+    expect(result.run.inputFiles).toHaveLength(1)
+    expect(result.run.inputFiles?.[0]?.accessEvidence).toBeUndefined()
+  })
+
   it('records only a confirmed historical read when no prior Notebook run exists', async () => {
     const harness = createHarness()
     const candidates = ['old', 'unread'].map((name) => ({

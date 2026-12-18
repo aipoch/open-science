@@ -307,7 +307,7 @@
   "packages/research-film/resources/stage/icons/lucide.js": [
     "packages/research-film/src/build-player.ts"
   ],
-  "packages/research-film/src/runtime-assets.json": ["packages/research-film/src/runtime.ts"],
+  "packages/speech/src/runtime-assets.json": ["packages/speech/src/runtime.ts"],
   "packages/research-film/resources/authoring/KIT.md": ["packages/research-film/src/authoring.ts"],
   "packages/research-film/src/ffmpeg-assets.json": ["packages/research-film/src/ffmpeg-catalog.ts"],
   "packages/research-film/src/skill-video.schema.json": [

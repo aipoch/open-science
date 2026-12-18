@@ -164,7 +164,8 @@ class AgentMcpHttpHost {
       endpoint + '/opencode/desktop',
       'Bearer ' + this.token,
       backend.opencodeUsageApi,
-      dedicated
+      dedicated,
+      backend.opencodeSkillReads
     )
     this.openCodeReadGateway = routes
     const config = JSON.parse(backend.env.OPENCODE_CONFIG_CONTENT)

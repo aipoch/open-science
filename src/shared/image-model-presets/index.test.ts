@@ -14,6 +14,14 @@ const official = (
 ): ImageOptionsValidation => validateImageModelOptions('minimax-h3/official', operation, options)
 
 describe('image model presets', () => {
+  it('checks each Hy-Image edge as well as total area and leaves automatic size unset', () => {
+    for (const size of ['255x1024', '8193x256', '2048x2049', 'auto'])
+      expect(validateImageModelOptions('hunyuan-image/3.5', 'generate', { size }).ok).toBe(false)
+    expect(validateImageModelOptions('hunyuan-image/3.5', 'edit', { size: '8192x256' }).ok).toBe(
+      true
+    )
+  })
+
   it('covers every configurable preset without inferring capabilities from model aliases', () => {
     expect(Object.keys(IMAGE_MODEL_PRESETS).sort()).toEqual(
       Object.keys(IMAGE_MODEL_PRESET_ADAPTERS).sort()

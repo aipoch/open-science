@@ -61,13 +61,13 @@ import { mentionProjectFile } from './project-file-mention'
 import { UnavailablePlanNotice } from './session-plan/UnavailablePlanNotice'
 import { sideChatBlock, sideChatBlockMessage } from './side-chat-availability'
 import { useProjectFileMentionDrop } from './use-project-file-mention-drop'
-import { openPackageGuide } from '@/lib/package-attachments/package-attachment-actions'
+import { ImportedSessionControls } from './ImportedSessionActions'
 import { DISCUSSION_DRAFT_CONFLICT } from './workspace-session-actions'
 
 /* Hallmark · pre-emit critique: P5 H5 E5 S5 R5 V4 */
 import { NotificationBell } from '@/components/NotificationBell'
 import { SessionPersistenceAlert } from '@/components/SessionPersistenceAlert'
-import { ProjectPackageDropZone } from '@/components/ProjectPackageDropZone'
+import { ConversationFileDropZone } from '@/components/ProjectPackageDropZone'
 import { SpecialistUnavailableNotice } from './SpecialistUnavailableNotice'
 import { useNoticeCountdown } from '@/components/use-notice-countdown'
 import { Button } from '@/components/ui/button'
@@ -105,7 +105,6 @@ import {
   ChevronDown,
   ChevronRight,
   CircleHelp,
-  Compass,
   FileText,
   GitBranch,
   ListChecks,
@@ -402,7 +401,7 @@ type ConversationPanelView = {
   actionErrorCode?: string
   actionError: string | null
   sideChatDisabledReason?: string
-  sessionImport?: { projectId: string; projectName?: string; canImport: boolean }
+  sessionImport?: { projectId: string; canImport: boolean }
 }
 
 type ConversationPanelSpecialist = {
@@ -2180,10 +2179,7 @@ const ConversationPanel = ({
 
   return (
     <>
-      <ProjectPackageDropZone
-        projectId={sessionImport?.projectId ?? ''}
-        projectName={sessionImport?.projectName ?? t('Project')}
-        canImport={sessionImport?.canImport ?? false}
+      <ConversationFileDropZone
         canAttach={canEditDraft && !isUploadingAttachments && !ordinaryComposerBlocked}
         onFiles={handleStageAttachmentFiles}
         data-testid="workspace-file-drop-zone"
@@ -2792,17 +2788,7 @@ const ConversationPanel = ({
                         className="relative z-10 flex flex-col items-center py-2"
                         aria-label={t('Imported research history')}
                       >
-                        <Button
-                          variant="secondary"
-                          size="sm"
-                          className="rounded-full px-4 text-xs"
-                          onClick={() =>
-                            openPackageGuide(activeSession.projectId, activeSession.id)
-                          }
-                        >
-                          <Compass className="size-4" aria-hidden="true" />
-                          {t('Session package guide')}
-                        </Button>
+                        <ImportedSessionControls key={activeSession.id} session={activeSession} />
                         {activeSession.packageOrigin.excludedFiles?.length ? (
                           <details className="group/exclusions mt-1 text-xs text-muted-foreground">
                             <Button
@@ -4258,7 +4244,7 @@ const ConversationPanel = ({
           contextUsage={contextUsage}
           onOpenChange={setIsContextWindowOpen}
         />
-      </ProjectPackageDropZone>
+      </ConversationFileDropZone>
     </>
   )
 }

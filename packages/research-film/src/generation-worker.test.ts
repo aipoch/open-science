@@ -17,7 +17,10 @@ vi.mock('node:worker_threads', () => ({
     return mocks.workerData
   }
 }))
-vi.mock('./kokoro.js', () => ({ createKokoroNarrator: mocks.narrator }))
+vi.mock(import('@aipoch/speech/kokoro'), async (original) => ({
+  ...(await original()),
+  createKokoroNarrator: mocks.narrator
+}))
 vi.mock('./generation.js', () => ({ generateResearchVideoInWorker: vi.fn() }))
 
 beforeEach(() => {

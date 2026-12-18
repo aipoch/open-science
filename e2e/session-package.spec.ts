@@ -18,7 +18,11 @@ import {
 import { findBrowserImportPort } from '../src/main/session-package/test-helpers/browser-import-port'
 import type { Project } from '../src/shared/projects'
 import { createProjectViaUi } from './fixtures/project'
-import { clickImportedGuideAction, submitPromptViaUi } from './fixtures/conversation'
+import {
+  clickImportedGuideAction,
+  nativePackageDrag,
+  submitPromptViaUi
+} from './fixtures/conversation'
 
 // Keep the macOS test window from taking focus while exercising visible controls on Windows.
 test.use({ windowMode: process.platform === 'darwin' ? 'hidden' : 'normal' })
@@ -449,6 +453,95 @@ test('presents waiting, measurable work and cleanup through native progress even
   await dialog.getByRole('button', { name: 'Close', exact: true }).click()
 })
 
+const fixturePrompt = 'Summarize the deterministic fixture.'
+
+async function openUploadExport(page: Page, menuScreenshot?: string): Promise<Locator> {
+  await submitPromptViaUi(page, fixturePrompt)
+  // Session preparation on Windows is not a response-latency benchmark.
+  await expect(
+    page.getByText(`Deterministic reply: ${fixturePrompt}`, { exact: true })
+  ).toBeVisible({
+    timeout: 60_000
+  })
+  await expect
+    .poll(() =>
+      page.evaluate(async () => (await window.api.acp.getState()).promptInFlightSessionIds)
+    )
+    .toEqual([])
+  await page.getByRole('button', { name: `Open actions for ${fixturePrompt}` }).click()
+  await page.getByRole('menuitem', { name: 'Export', exact: true }).press('ArrowRight')
+  const exportPackage = page.getByRole('menuitem', { name: 'Export Session package', exact: true })
+  await expect(exportPackage).toBeEnabled()
+  if (menuScreenshot) await page.screenshot({ path: menuScreenshot })
+  await exportPackage.click()
+  return page.getByRole('dialog', { name: 'Export Session package', exact: true })
+}
+
+test('preserves Unicode filenames when exporting uploads and pasting the package', async ({
+  app
+}, testInfo) => {
+  await app.completeOnboarding()
+  const page = await app.configureFakeAgent()
+  const archive = await app.configureSessionPackageDialogs()
+  await createProjectViaUi(page, '门诊随访')
+  const names = ['转介明细.csv', '南区小结.csv']
+  await page.locator('input[type="file"][multiple]').setInputFiles(
+    names.map((name, index) => ({
+      name,
+      mimeType: 'text/csv',
+      buffer: Buffer.from(`sample,value\nA,${index}\n`)
+    }))
+  )
+  for (const name of names)
+    await expect(page.getByRole('button', { name: `Remove attachment ${name}` })).toBeVisible()
+  const exporting = await openUploadExport(page)
+  await exporting.getByRole('radio', { name: 'Full export', exact: true }).check()
+  await exporting.getByRole('button', { name: 'Customize contents' }).click()
+  await expect(exporting.getByRole('checkbox')).toHaveCount(2)
+  await exporting.screenshot({ path: testInfo.outputPath('unicode-export.png') })
+  for (const name of names)
+    await expect(exporting.getByRole('checkbox', { name, exact: true })).toBeChecked()
+  await exporting.getByRole('button', { name: 'Choose save location…' }).click()
+  await expect(exporting.getByText('Session package exported', { exact: true })).toBeVisible()
+  await exporting.getByRole('button', { name: 'Close', exact: true }).click()
+  await page.getByRole('button', { name: 'New', exact: true }).click()
+  await page.getByRole('textbox', { name: 'Ask anything' }).evaluate(
+    (editor, base64) => {
+      const clipboardData = new DataTransfer()
+      clipboardData.items.add(
+        new File(
+          [Uint8Array.from(atob(base64), (char) => char.charCodeAt(0))],
+          'QA1216-全量验收.science'
+        )
+      )
+      editor.dispatchEvent(
+        new ClipboardEvent('paste', { clipboardData, bubbles: true, cancelable: true })
+      )
+    },
+    (await readFile(archive)).toString('base64')
+  )
+  const importing = page.getByRole('dialog', { name: 'Import Session package', exact: true })
+  const confirm = importing.getByRole('button', { name: 'Import', exact: true })
+  await expect(confirm).toBeVisible()
+  await importing.screenshot({ path: testInfo.outputPath('unicode-import.png') })
+  await expect(importing.getByText('QA1216-全量验收.science', { exact: true })).toBeVisible()
+  await confirm.click()
+  await expect(
+    importing.getByRole('button', { name: 'Open imported Session', exact: true })
+  ).toBeVisible()
+  const uploaded = await page.evaluate(async () => {
+    const imported = (await window.api.sessions.loadAll()).sessions.find(
+      (session) => session.packageOrigin
+    )!
+    const session = await window.api.sessions.loadOne({
+      projectId: imported.projectId,
+      sessionId: imported.id
+    })
+    return session?.messages.flatMap((message) => message.uploads?.map((file) => file.name) ?? [])
+  })
+  expect(uploaded?.sort()).toEqual(names.sort())
+})
+
 test('shows a recoverable disk-capacity error before copying an import', async ({
   app
 }, testInfo) => {
@@ -470,7 +563,7 @@ test('shows a recoverable disk-capacity error before copying an import', async (
   await operation.getByRole('button', { name: 'Close', exact: true }).click()
 })
 
-test('exports a Session package and opens the imported Session with its guide and optional replay', async ({
+test('exports a Session package and opens the imported Session with inline actions and optional replay', async ({
   app
 }, testInfo) => {
   // This journey validates the archive several times and performs two persistence restarts.
@@ -502,24 +595,8 @@ test('exports a Session package and opens the imported Session with its guide an
   await expect(
     page.getByRole('button', { name: 'Remove attachment raw-results.csv' })
   ).toBeVisible()
-  const prompt = 'Summarize the deterministic fixture.'
-  await submitPromptViaUi(page, prompt)
-  // Session preparation on Windows is not a response-latency benchmark.
-  await expect(page.getByText(`Deterministic reply: ${prompt}`, { exact: true })).toBeVisible({
-    timeout: 60_000
-  })
-  await expect
-    .poll(() =>
-      page.evaluate(async () => (await window.api.acp.getState()).promptInFlightSessionIds)
-    )
-    .toEqual([])
-  await page.getByRole('button', { name: `Open actions for ${prompt}` }).click()
-  await page.getByRole('menuitem', { name: 'Export', exact: true }).press('ArrowRight')
-  const exportPackage = page.getByRole('menuitem', { name: 'Export Session package', exact: true })
-  await expect(exportPackage).toBeEnabled()
-  await page.screenshot({ path: testInfo.outputPath('session-package-export.png') })
-  await exportPackage.click()
-  const operation = page.getByRole('dialog', { name: 'Export Session package', exact: true })
+  const prompt = fixturePrompt
+  const operation = await openUploadExport(page, testInfo.outputPath('session-package-export.png'))
   await expect(operation.getByRole('button', { name: 'Choose save location…' })).toBeVisible()
   await expect(operation.getByRole('spinbutton')).toHaveCount(0)
   await expect(operation.getByRole('checkbox')).toHaveCount(0)
@@ -648,12 +725,14 @@ test('exports a Session package and opens the imported Session with its guide an
       timeout: 60_000
     }
   )
-  await expect(page.locator('#right-panel [aria-label="Session package guide"]')).toBeVisible()
+  await expect(
+    page.getByTestId('conversation-composer-dock').getByRole('button', { name: 'Fork to continue' })
+  ).toBeVisible()
   await page.screenshot({ path: testInfo.outputPath('session-package-import-completed.png') })
   await importing.getByRole('button', { name: 'Open imported Session', exact: true }).click()
-  await expect(page.getByRole('region', { name: 'Session package guide' })).toBeVisible()
+  await expect(page.getByRole('region', { name: 'Session package guide' })).toHaveCount(0)
   await page
-    .getByRole('region', { name: 'Session package guide', exact: true })
+    .getByRole('region', { name: 'Imported research history', exact: true })
     .getByRole('button', { name: 'View replay', exact: true })
     .click()
   await expect(
@@ -1049,7 +1128,7 @@ test('receives a package from cold launch arguments and a subsequent file-open e
 test('lets a local Web upload wait for the user to choose a project and confirm', async ({
   app,
   browser
-}) => {
+}, testInfo) => {
   await app.completeOnboarding()
   const web = await browser.newPage()
   const archive = await readFile(
@@ -1066,7 +1145,10 @@ test('lets a local Web upload wait for the user to choose a project and confirm'
     await home.evaluate((element, base64) => {
       const transfer = new DataTransfer()
       transfer.items.add(
-        new File([Uint8Array.from(atob(base64), (char) => char.charCodeAt(0))], 'web.science')
+        new File(
+          [Uint8Array.from(atob(base64), (char) => char.charCodeAt(0))],
+          'Web-门诊随访.science'
+        )
       )
       element.dispatchEvent(
         new DragEvent('drop', { bubbles: true, cancelable: true, dataTransfer: transfer })
@@ -1076,6 +1158,8 @@ test('lets a local Web upload wait for the user to choose a project and confirm'
     const importing = web.getByRole('dialog', { name: 'Import Session package', exact: true })
     const newProject = importing.getByRole('button', { name: 'New project', exact: true })
     await expect(newProject).toBeVisible()
+    await expect(importing.getByText('Web-门诊随访.science', { exact: true })).toBeVisible()
+    await importing.screenshot({ path: testInfo.outputPath('unicode-web-import.png') })
     await delay(31_000)
     expect(request.failure()).toBeNull()
     await newProject.click()
@@ -1208,10 +1292,9 @@ for (const launch of ['cold', 'warm'] as const) {
         )
         .toEqual([])
       await dialog.getByRole('button', { name: 'Open imported Session', exact: true }).click()
-      await expect(
-        page.getByRole('region', { name: 'Imported research history', exact: true })
-      ).toBeVisible()
-      await expect(page.getByRole('region', { name: 'Session package guide' })).toBeVisible()
+      const history = page.getByRole('region', { name: 'Imported research history', exact: true })
+      await expect(history.getByRole('button', { name: 'Fork to continue' })).toBeVisible()
+      await expect(page.getByRole('region', { name: 'Session package guide' })).toHaveCount(0)
       await page.getByRole('button', { name: 'All projects', exact: true }).click()
       await expect(page.getByRole('region', { name: 'Projects', exact: true })).toBeVisible()
       if (launch === 'warm') {
@@ -1914,7 +1997,7 @@ test('switches introduction formats and saves only the selected HTML draft', asy
 })
 
 // Use the small checked-in archive so reading a guide never depends on installing resources.
-type GuideContents = 'markdown' | 'empty' | 'resources'
+type GuideContents = 'markdown' | 'empty' | 'resources' | 'files'
 async function guideFixture(
   app: ElectronApp,
   testInfo: TestInfo
@@ -1968,6 +2051,7 @@ async function guideFixture(
         ['plain.txt', 'Notes'],
         ['extra.txt', 'More notes']
       ]) {
+        if (kind === 'files' && name === 'introduction.md') continue
         await writeFile(join(folder, name), content)
         index.files.push({
           id: 'att_' + index.files.length,
@@ -2008,6 +2092,11 @@ async function guideFixture(
     const dialog = page.getByRole('dialog', { name: 'Import Session package', exact: true })
     await dialog.getByRole('button', { name: 'Import', exact: true }).click()
     await dialog.getByRole('button', { name: 'Open imported Session', exact: true }).click()
+    if (kind === 'empty') {
+      return main
+        .getByTestId('conversation-composer-dock')
+        .getByRole('region', { name: 'Imported research history' })
+    }
     const guide = right
       .getByRole('region', { name: 'Session package guide', exact: true })
       .filter({ has: page.getByRole('heading', { name: title, exact: true }) })
@@ -2017,7 +2106,9 @@ async function guideFixture(
   return { page, main, right, importStudy }
 }
 
-test('package guide: first reading and no-introduction fallback', async ({ app }, testInfo) => {
+test('package guide: first reading and inline actions without an attachment index', async ({
+  app
+}, testInfo) => {
   const { main, importStudy } = await guideFixture(app, testInfo)
   const guide = await importStudy('Field report', 'markdown')
   const title = guide.getByRole('heading', { name: 'Field report' })
@@ -2048,8 +2139,12 @@ test('package guide: first reading and no-introduction fallback', async ({ app }
     'true'
   )
   const empty = await importStudy('No introduction', 'empty')
-  await expect(empty.getByText('No attachments to display')).toBeVisible()
-  await expect(main.getByRole('region', { name: 'Imported research history' })).toBeVisible()
+  for (const name of ['Discuss', 'View replay', 'Generate research film', 'Fork to continue']) {
+    await expect(empty.getByRole('button', { name, exact: true })).toBeVisible()
+  }
+  await expect(empty.getByRole('button', { name: 'Session package guide' })).toHaveCount(0)
+  await expect(app.page.getByRole('tab', { name: /Session package guide/ })).toHaveCount(1)
+  await expect(guide).toBeVisible()
   await expect(main.getByRole('tab', { name: 'No introduction', exact: true })).toHaveAttribute(
     'aria-selected',
     'true'
@@ -2058,8 +2153,8 @@ test('package guide: first reading and no-introduction fallback', async ({ app }
 
 test('package guide: source actions stay bound across two imports', async ({ app }, testInfo) => {
   const { page, main, right, importStudy } = await guideFixture(app, testInfo)
-  const first = await importStudy('First study', 'empty')
-  const second = await importStudy('Second study', 'empty')
+  const first = await importStudy('First study', 'files')
+  const second = await importStudy('Second study', 'files')
   await right.getByRole('tab', { name: /Session package guide · First study/ }).click()
   await expect(main.getByRole('tab', { name: 'Second study', exact: true })).toHaveAttribute(
     'aria-selected',
@@ -2072,7 +2167,11 @@ test('package guide: source actions stay bound across two imports', async ({ app
   )
   await right.getByRole('tab', { name: /Session package guide · Second study/ }).click()
   await expect(second).toBeVisible()
-  await clickImportedGuideAction(page, 'View replay')
+  await main
+    .getByRole('region', { name: 'Imported research history' })
+    .getByRole('button', { name: 'Session package guide', exact: true })
+    .click()
+  await first.getByRole('button', { name: 'View replay', exact: true }).click()
   await expect(page.getByTestId('replay-information-trigger')).toContainText('First study')
   if (process.env.OPEN_SCIENCE_E2E_ATTACHMENT_SCREENSHOTS === '1')
     await page.screenshot({ path: testInfo.outputPath('guide-sources.png') })
@@ -2303,7 +2402,15 @@ test('package guide: opens the imported HTML chart, reuses moved tabs and reopen
   await expect(frame.locator('svg polyline')).toHaveCount(2)
   await expect(frame.locator('svg polyline').first()).toBeVisible()
   await expect(frame.locator('#reading')).toContainText('1.8 cm')
-  await frame.getByRole('button', { name: 'Millimeters', exact: true }).click()
+  const millimeters = frame.getByRole('button', { name: 'Millimeters', exact: true })
+  // Frame layout can precede Chromium's hit-test data for the nested document.
+  await expect
+    .poll(async () => {
+      await millimeters.hover()
+      return millimeters.evaluate((button) => button.matches(':hover'))
+    })
+    .toBe(true)
+  await millimeters.click()
   await expect(frame.locator('#reading')).toContainText('18 mm')
   const figure = frame.locator('img[alt="Seedling height trend"][role="link"]')
   await expect(figure).toHaveJSProperty('naturalWidth', 80)
@@ -2331,6 +2438,37 @@ test('package guide: opens the imported HTML chart, reuses moved tabs and reopen
   await expect(note).toHaveAttribute('aria-selected', 'true')
   await expect(frame.getByRole('heading', { name: 'Seedling growth over six days' })).toBeVisible()
   await expect(frame.getByRole('button', { name: 'Millimeters' })).toBeVisible()
+  // The authored page cannot initiate an import with script-created files.
+  await frame.locator('body').evaluate((body) => {
+    const dataTransfer = new DataTransfer()
+    dataTransfer.items.add(new File(['untrusted'], 'synthetic.science'))
+    for (const type of ['dragenter', 'dragover', 'drop']) {
+      body.dispatchEvent(new DragEvent(type, { bubbles: true, dataTransfer }))
+    }
+  })
+  await expect(page.getByTestId('workspace-package-overlay')).toBeHidden()
+  await expect(importing).toBeHidden()
+  // Start directly inside each document, without crossing the tab strip.
+  const cdp = await page.context().newCDPSession(page)
+  const drag = nativePackageDrag(cdp)
+  for (const [name, target] of [
+    ['introduction', panel.locator('iframe[title="Preview of introduction.html"]')],
+    ['guide', guide]
+  ] as const) {
+    await drag(target, 'dragEnter')
+    await drag(target, 'dragOver')
+    await expect(page.getByTestId('workspace-package-overlay')).toBeVisible({ timeout: 4000 })
+    await page.screenshot({
+      path: testInfo.outputPath(`${name}-package.png`),
+      animations: 'disabled'
+    })
+    await drag(target, 'drop')
+    await expect(importing.getByRole('button', { name: 'Import', exact: true })).toBeVisible()
+    await importing.getByRole('button', { name: 'Cancel', exact: true }).click()
+    await importing.getByRole('button', { name: 'Close', exact: true }).click()
+    await expect(importing).toBeHidden()
+  }
+  await cdp.detach()
   await expect(guide).not.toContainText(/Center pane|Right pane/)
   const csv = { name: 'example_data.csv', exact: true }
   await guide.getByRole('button', csv).click()

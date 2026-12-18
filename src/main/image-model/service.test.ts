@@ -78,6 +78,44 @@ function fixture(
   }
 }
 
+it('edits with Hy-Image messages and downloads only a single successful COS result over HTTPS', async () => {
+  const f = fixture({
+    ...target,
+    adapter: 'hunyuan-image',
+    model: { id: 'hy', wireModelId: 'hy-image-v3.5', presetId: 'hunyuan-image/3.5' }
+  })
+  const url = 'http://bucket.cos.ap-guangzhou.myqcloud.com/out.png?q-signature=a%2Fb'
+  const choice = { delta: { type: 'image', image: { url } }, finish_reason: null }
+  const result = { status: 'succeeded', choices: [choice], usage: { total_tokens: 15000 } }
+  f.fetch.mockResolvedValueOnce(Response.json(result))
+  await f.service.execute(request({ operation: 'edit', source: png, options: { seed: 42 } }))
+  expect(JSON.parse(String(f.fetch.mock.calls[0][1]?.body))).toEqual({
+    model: 'hy-image-v3.5',
+    task_type: 'image2image',
+    seed: 42,
+    messages: [
+      {
+        role: 'user',
+        content: [
+          {
+            type: 'image_url',
+            image_url: { url: expect.stringMatching(/^data:image\/png;base64,/) }
+          },
+          { type: 'text', text: 'A contour map' }
+        ]
+      }
+    ]
+  })
+  expect(f.download.mock.calls[0][0]).toBe(url.replace('http:', 'https:'))
+  expect(f.record).not.toHaveBeenCalled()
+  for (const invalid of [
+    { ...result, status: 'failed' },
+    { ...result, choices: [{ ...choice, finish_reason: 'error' }] },
+    { ...result, choices: [choice, choice] }
+  ])
+    expect(() => readImageResult(invalid, 'hunyuan-image')).toThrow()
+})
+
 it('rejects known oversized sources before reading them or contacting the selected provider', async () => {
   const f = fixture({
     ...target,

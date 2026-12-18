@@ -58,7 +58,7 @@ export async function testImageModel(
     )
     const failure = readImageProviderError(value, target.adapter, response.status, response.headers)
     if (failure) throw failure
-    const image = readImageResult(value)
+    const image = readImageResult(value, target.adapter)
     const bytes =
       'bytes' in image
         ? image.bytes

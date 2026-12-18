@@ -46,7 +46,7 @@ export const canShareSideChat = (backend: ResolvedAgentBackend): boolean => {
       }
       return Boolean(bridge?.registerHostMessageSession && bridge.unregisterHostMessageSession)
     case 'opencode':
-      // Only the tested 1.19.5 advertises the desktop plugin. Keep native restricted MCP.
+      // Only a verified runtime advertises the desktop plugin. Keep native restricted MCP.
       return (
         backend.opencodeMajorVersion === 1 &&
         Boolean(backend.opencodeDesktopPlugin && backend.opencodeUsageApi) &&

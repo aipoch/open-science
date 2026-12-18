@@ -66,7 +66,7 @@ const fixture = async (
 
 describe('OpenCode delegated runtime preparation', () => {
   it('disables native titles for managed Attempts without changing the parent or its permissions', async () => {
-    const { root, backend } = await fixture('1.19.5')
+    const { root, backend } = await fixture()
     backend.opencodeMajorVersion = 1
     backend.opencodeDesktopPlugin = 'managed'
     const original = JSON.stringify(backend)

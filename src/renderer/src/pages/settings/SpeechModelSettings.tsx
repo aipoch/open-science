@@ -18,7 +18,7 @@ import { TooltipProvider } from '@/components/ui/tooltip'
 import { Alert } from '@/components/ui/alert'
 import { filmLanguageName } from '@/lib/film-language'
 import { useSpeechModels } from './use-speech-models'
-import { filmLanguages, filmLanguageSchema } from '@aipoch/research-film/contracts'
+import { speechLanguages, speechLanguageSchema } from '@aipoch/speech/contracts'
 import type { SpeechServicesView } from '@/lib/settings-navigation'
 import { customProviderRequiresKey } from '../../../../shared/provider-url-policy'
 import {
@@ -53,7 +53,7 @@ export function SpeechSelector({
         id: `${s.id}:${c.id}`,
         label: choiceLabel(s, c),
         binding: { serviceId: s.id, choiceId: c.id },
-        disabled: !s.configured || !filmLanguageSchema.safeParse(c.language).success
+        disabled: !s.configured || !speechLanguageSchema.safeParse(c.language).success
       }))
     ) ?? []
   const value = snapshot?.binding
@@ -442,14 +442,14 @@ function SpeechEditor({
                           {t('Voice language')}
                         </Label>
                         <Select
-                          value={filmLanguageSchema.safeParse(c.language).data ?? ''}
+                          value={speechLanguageSchema.safeParse(c.language).data ?? ''}
                           onValueChange={(language) => updateChoice(c.id, { language })}
                         >
                           <SelectTrigger className="w-full" id={`${c.id}-language`}>
                             <SelectValue placeholder={t('Unavailable')} />
                           </SelectTrigger>
                           <SelectContent>
-                            {filmLanguages.map((lang) => (
+                            {speechLanguages.map((lang) => (
                               <SelectItem key={lang} value={lang}>
                                 {filmLanguageName(lang, t)}
                               </SelectItem>

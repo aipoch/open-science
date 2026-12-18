@@ -312,7 +312,8 @@ it('switches provider models without carrying custom credentials and uses the ac
 it.each([
   ['OpenAI', 'openai', 'GPT Image 2.6 Sunburst', 'openai-images'],
   ['Bailian', 'bailian', 'Qwen Image 3.0 Pro', 'qwen-images'],
-  ['Volcengine Ark', 'volcengine', 'Seedream 5.5', 'seedream']
+  ['Volcengine Ark', 'volcengine', 'Seedream 5.5', 'seedream'],
+  ['Tencent TokenHub', 'tencent', 'Hy-Image-3.5', 'hunyuan-image']
 ] as const)(
   'configures %s without a conversation account',
   async (_label, vendorId, model, adapter) => {

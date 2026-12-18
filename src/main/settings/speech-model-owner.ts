@@ -3,11 +3,11 @@ import { fetchProviderRequest } from '@aipoch/providers/transport'
 import {
   remoteSpeechIdentity,
   createRemoteSpeechSynthesizer,
-  encodeVideoWav,
+  encodeWav,
   type RemoteSpeechConfig
-} from '@aipoch/research-film'
+} from '@aipoch/speech'
 import { customProviderRequiresKey } from '../../shared/provider-url-policy'
-import { filmLanguageSchema, type FilmLanguage } from '@aipoch/research-film/contracts'
+import { speechLanguageSchema, type SpeechLanguage } from '@aipoch/speech/contracts'
 import {
   speechMutationSchema,
   speechTestSchema,
@@ -29,7 +29,7 @@ const postSpeech: typeof fetch = (url, init) =>
 
 export const fetchSpeech: typeof fetch = (url, init) => fetchProviderRequest(postSpeech, url, init)
 
-const previewText: Record<FilmLanguage, string> = {
+const previewText: Record<SpeechLanguage, string> = {
   en: 'Hello, this is a sample of the selected voice in English.',
   zh: '你好，这是语音合成的中文试听示例。',
   ja: 'こんにちは。選択した音声で日本語を読み上げています。',
@@ -76,9 +76,9 @@ function draftService(
 function speechChoice(
   service: StoredSpeechService,
   choiceId: string
-): { label: string; speech: RemoteSpeechConfig & { language: FilmLanguage } } | undefined {
+): { label: string; speech: RemoteSpeechConfig & { language: SpeechLanguage } } | undefined {
   const choice = service.choices.find((c) => c.id === choiceId)
-  const language = filmLanguageSchema.safeParse(choice?.language).data
+  const language = speechLanguageSchema.safeParse(choice?.language).data
   if (!choice || !language || !configured(service)) return
   return {
     label: speechLabel(service, choice),
@@ -215,7 +215,7 @@ export class SpeechModelOwner {
       cancel.throwIfAborted()
       if (samples.length > sampleRate * 15 || samples.length > 360000)
         return { ok: false, code: 'audio' }
-      return { ok: true, wav: encodeVideoWav(samples, sampleRate).toString('base64') }
+      return { ok: true, wav: encodeWav(samples, sampleRate).toString('base64') }
     } catch (error) {
       if (cancel.aborted) return { ok: false, code: 'cancelled' }
       const message = error instanceof Error ? error.message : ''

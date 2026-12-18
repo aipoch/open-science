@@ -64,8 +64,15 @@ export function PackageIntroductionFrame({
         return
       }
       if (port || event.data?.htmlDraftFrame !== nonce || event.ports.length !== 1) return
+      frame.current?.setAttribute('data-package-introduction', '')
       port = event.ports[0]
       port.onmessage = ({ data }) => {
+        if (data?.phase && Array.isArray(data.types)) {
+          frame.current?.dispatchEvent(
+            new CustomEvent('package-frame-drag', { bubbles: true, detail: data })
+          )
+          return
+        }
         if (typeof data === 'string' && parsePackageNoteDestination(data)) open(data)
       }
       const channel = port

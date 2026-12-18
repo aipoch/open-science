@@ -27,8 +27,7 @@ import {
   assertSafePathSegment,
   createUploadedAttachment,
   getSessionUploadDir,
-  moveToUniqueUploadFile,
-  toSafeUploadFilename
+  moveToUniqueUploadFile
 } from './storage-helpers'
 
 function uploadName(transferId: string, name: string): string {
@@ -214,7 +213,7 @@ class ActiveTransferOwner {
     const { filename, filePath } = await moveToUniqueUploadFile(
       transfer.stagingPath,
       pendingDir,
-      toSafeUploadFilename(transfer.name)
+      transfer.name
     )
     this.activeTransfers.delete(transfer.transferId)
 
@@ -363,7 +362,7 @@ class ActiveTransferOwner {
       const { filename, filePath } = await moveToUniqueUploadFile(
         stagingPath,
         pendingDir,
-        toSafeUploadFilename(originalName)
+        originalName
       )
 
       return recordPackageAttachmentTransfer(

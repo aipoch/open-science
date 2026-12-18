@@ -20,6 +20,7 @@ import { cn } from '@/lib/utils'
 type ActionToastProps = {
   title: string
   detail?: string
+  compactMeta?: ReactNode
   level?: AlertLevel
   actionLabel?: string
   dismissLabel: string
@@ -33,6 +34,7 @@ type ActionToastProps = {
 const ActionToast = ({
   title,
   detail,
+  compactMeta,
   level = 'info',
   actionLabel,
   dismissLabel,
@@ -69,7 +71,8 @@ const ActionToast = ({
         detail ? 'rounded-2xl shadow-xs' : noticeSurfaceClassName,
         !detail && [
           noticeCapsuleClassName,
-          'shadow-notice w-fit max-w-[min(24rem,calc(100vw-1.5rem))]'
+          'shadow-notice w-fit max-w-[min(24rem,calc(100vw-1.5rem))]',
+          compactMeta && 'flex-wrap gap-y-0'
         ],
         className
       )}
@@ -103,6 +106,11 @@ const ActionToast = ({
           >
             <X className="size-3.5" aria-hidden="true" />
           </button>
+          {compactMeta && (
+            <div className="min-w-0 basis-full pr-2 pb-1 text-xs text-muted-foreground empty:hidden">
+              {compactMeta}
+            </div>
+          )}
         </>
       )}
     </div>

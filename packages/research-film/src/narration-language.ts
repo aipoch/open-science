@@ -2,9 +2,13 @@ import type { VideoSpec } from './timeline.js'
 import type { ResearchVideoSessionSource } from './source.js'
 import { z } from 'zod'
 
-export const filmLanguages = ['en', 'zh', 'ja', 'fr', 'es', 'de', 'ko', 'ru'] as const
-export const filmLanguageSchema = z.enum(filmLanguages)
-export type FilmLanguage = z.infer<typeof filmLanguageSchema>
+import {
+  speechLanguages as filmLanguages,
+  speechLanguageSchema as filmLanguageSchema,
+  type SpeechLanguage as FilmLanguage
+} from '@aipoch/speech/contracts'
+
+export { filmLanguages, filmLanguageSchema, type FilmLanguage }
 export const filmLanguagePlanSchema = z
   .strictObject({
     spoken: filmLanguageSchema,

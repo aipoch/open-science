@@ -418,6 +418,7 @@ it('applies exclusions to real Vitest discovery across inherited projects while 
       `export default {root: ${JSON.stringify(join(fixture, 'packages/providers'))}, test: {name:'providers',include:['src/**/*.test.ts']}}`
     )
     const literaturePackages = [
+      'speech',
       'research-film',
       'pdf-structure',
       'pdf-translation',

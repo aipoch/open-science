@@ -1147,6 +1147,7 @@ function JournalManagerContent({
           {catalogLoaded && !busy && (datasets.length === 0 || !dataset) ? (
             <div className="space-y-3">
               <div
+                data-file-drop-owner=""
                 {...dropZoneProps}
                 className="group relative rounded-lg border border-dashed border-border bg-muted/20 transition-colors motion-reduce:transition-none hover:bg-muted/40"
               >

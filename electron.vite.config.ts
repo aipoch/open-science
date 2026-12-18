@@ -43,7 +43,12 @@ export default defineConfig(({ command, mode }) => ({
         // The recovery diagnostics worker runs in the Electron-owned bundle while the backend is
         // unavailable. Keep its archive writer inside the emitted worker chunk instead of making
         // the Electron host depend on the backend-only tar package at runtime.
-        exclude: ['@aipoch/notebook-network-sandbox', '@aipoch/research-film', 'tar']
+        exclude: [
+          '@aipoch/notebook-network-sandbox',
+          '@aipoch/research-film',
+          '@aipoch/speech',
+          'tar'
+        ]
       }
     }
   },

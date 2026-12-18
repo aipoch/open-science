@@ -297,9 +297,16 @@ const readViewportAnchor = (scroll: HTMLElement | null): PdfViewportAnchor | und
 
 const pageAtViewportMidpoint = (
   pages: readonly HTMLElement[],
-  viewport: DOMRect
+  viewport: DOMRect,
+  currentPage?: HTMLElement
 ): HTMLElement | undefined => {
   const midpoint = viewport.top + viewport.height / 2
+  // Recheck live bounds so zoom and page layout changes cannot leave a stale hit.
+  const currentBounds = currentPage?.getBoundingClientRect()
+  if (currentBounds && currentBounds.top <= midpoint && midpoint < currentBounds.bottom) {
+    return currentPage
+  }
+
   // Page placeholders keep document order and geometry even when their canvases
   // are unmounted. Binary search avoids reading every preceding page on scroll.
   let low = 0
@@ -2787,6 +2794,7 @@ const PdfReaderContent = ({
     mtimeMs
   })
   const scrollRef = useRef<HTMLDivElement | null>(null)
+  const pageStackRef = useRef<HTMLDivElement | null>(null)
   const panGestureRef = useRef<PdfPanGesture | undefined>(undefined)
   const viewportAnchorRef = useRef<PdfViewportAnchor | undefined>(undefined)
   const retainRecoveryViewport = useCallback(() => {
@@ -3811,25 +3819,27 @@ const PdfReaderContent = ({
   useLayoutEffect(() => {
     const scroll = scrollRef.current
     if (!scroll || pageCount === 0) return
-    // Page placeholders are stable for the lifetime of this effect. Cache the collection so a
-    // scroll burst only measures the binary-search candidates instead of querying the whole PDF
-    // subtree every 100ms.
+    // Page placeholders stay mounted even when their canvases are virtualized.
     const pages = Array.from(scroll.querySelectorAll<HTMLElement>('[data-page-number]'))
 
     let updateTimer: ReturnType<typeof setTimeout> | undefined
     let lastReportedPage: number | undefined
-    const nearestPage = (): number => {
-      const viewport = scroll.getBoundingClientRect()
-      return (
-        Number(pageAtViewportMidpoint(pages, viewport)?.dataset.pageNumber) ||
-        currentPageRef.current
+    const syncViewportPage = (): number => {
+      const page = pageAtViewportMidpoint(
+        pages,
+        scroll.getBoundingClientRect(),
+        pages[currentPageRef.current - 1]
       )
+      const pageNumber = Number(page?.dataset.pageNumber) || currentPageRef.current
+      if (pageNumber !== currentPageRef.current) {
+        currentPageRef.current = pageNumber
+        setCurrentPage(pageNumber)
+      }
+      return pageNumber
     }
     const updateReadingPosition = (): void => {
       updateTimer = undefined
-      const pageNumber = nearestPage()
-      currentPageRef.current = pageNumber
-      setCurrentPage((current) => (current === pageNumber ? current : pageNumber))
+      const pageNumber = syncViewportPage()
       if (outlineItems.length > 0) {
         const viewport = scroll.getBoundingClientRect()
         const topPage = pageAtViewportMidpoint(pages, {
@@ -3874,17 +3884,26 @@ const PdfReaderContent = ({
       updateTimer ??= setTimeout(updateReadingPosition, READING_POSITION_UPDATE_MS)
     }
 
-    scroll.addEventListener('scroll', schedule, { passive: true })
+    const handleViewportChange = (): void => {
+      // Keep the page control responsive while throttling outline and progress updates.
+      if (presentation !== 'search') syncViewportPage()
+      schedule()
+    }
+
+    scroll.addEventListener('scroll', handleViewportChange, { passive: true })
     const resizeObserver =
-      typeof ResizeObserver === 'undefined' ? undefined : new ResizeObserver(schedule)
+      typeof ResizeObserver === 'undefined' ? undefined : new ResizeObserver(handleViewportChange)
     resizeObserver?.observe(scroll)
+    // A page loading at its actual aspect ratio can move the midpoint without scrolling.
+    if (pageStackRef.current) resizeObserver?.observe(pageStackRef.current)
     schedule()
     return () => {
-      scroll.removeEventListener('scroll', schedule)
+      scroll.removeEventListener('scroll', handleViewportChange)
       resizeObserver?.disconnect()
       if (updateTimer !== undefined) clearTimeout(updateTimer)
     }
   }, [
+    presentation,
     onReadingPositionChange,
     outlineItems.length,
     pageCount,
@@ -4894,6 +4913,7 @@ const PdfReaderContent = ({
                     // unreachable. Compared against the uncapped viewport width, not the reading-width cap,
                     // so a page still fitting a wide/full-screen pane stays centered.
                     <div
+                      ref={pageStackRef}
                       className={cn(
                         'flex min-w-full flex-col',
                         presentation === 'search' ? 'gap-[17px]' : 'gap-3',

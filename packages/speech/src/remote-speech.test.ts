@@ -1,11 +1,11 @@
 import { createServer, type Server } from 'node:http'
-import { afterEach, describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import {
   createRemoteSpeechSynthesizer,
-  decodeWav,
   remoteSpeechIdentity,
   type RemoteSpeechConfig
 } from './remote-speech.js'
+import { decodeWav } from './wav.js'
 
 const wav = (samples: number[], sampleRate = 24000, channels = 1, bits = 16): Buffer => {
   const bytesPerSample = bits / 8
@@ -186,6 +186,93 @@ const listen = async (
 }
 
 describe('createRemoteSpeechSynthesizer', () => {
+  const target: RemoteSpeechConfig = {
+    kind: 'remote-http',
+    style: 'audio-speech',
+    endpoint: 'https://example.test/v1/audio/speech',
+    model: 'tts-1',
+    voice: 'demo'
+  }
+
+  it.each([307, 308])('does not replay speech POSTs on HTTP %i', async (status) => {
+    const { url, requests } = await listen((request, response) => {
+      if (request.url === '/other') return response.end(wav([0.25]))
+      response.writeHead(status, { location: '/other' })
+      response.end()
+    })
+    const synth = createRemoteSpeechSynthesizer({ ...target, endpoint: url, apiKey: 'test-key' })
+    await expect(synth.synthesize('Private text')).rejects.toThrow('Remote speech request failed')
+    expect(requests.map((request) => request.url)).toEqual(['/v1/audio/speech'])
+  })
+
+  it('binds the original destination, voice and credentials to the identity', async () => {
+    const config = { ...target, apiKey: 'initial-key' }
+    const transport = vi.fn<typeof fetch>(async () => new Response(new Uint8Array(wav([0.5]))))
+    const synth = createRemoteSpeechSynthesizer(config, { fetch: transport })
+    Object.assign(config, {
+      endpoint: 'https://other.test',
+      model: 'new',
+      voice: 'new',
+      apiKey: 'changed'
+    })
+    await synth.synthesize('Demo')
+    expect(synth.identity).toBe(remoteSpeechIdentity(target))
+    const [[url, init]] = transport.mock.calls
+    expect(url).toBe(target.endpoint)
+    expect(init).toMatchObject({ redirect: 'error', credentials: 'omit' })
+    expect(new Headers(init?.headers).get('authorization')).toBe('Bearer initial-key')
+    expect(JSON.parse(String(init?.body))).toMatchObject({ model: 'tts-1', voice: 'demo' })
+  })
+
+  it.each(['cancelled', 'timed out'] as const)(
+    'releases a stalled response reader when %s even if the transport ignores abort',
+    async (reason) => {
+      const controller = new AbortController()
+      const reading = Promise.withResolvers<void>()
+      const cancel = vi.fn(() => new Promise<void>(() => {}))
+      const stream = new ReadableStream<Uint8Array>({
+        start(c) {
+          c.enqueue(new Uint8Array(wav([0.5])))
+        },
+        pull() {
+          reading.resolve()
+        },
+        cancel
+      })
+      const synth = createRemoteSpeechSynthesizer(
+        { ...target, timeoutMs: reason === 'timed out' ? 50 : 5000 },
+        { signal: controller.signal, fetch: async () => new Response(stream) }
+      )
+      const result = synth.synthesize('Demo')
+      await reading.promise
+      if (reason === 'cancelled') controller.abort()
+      await expect(result).rejects.toThrow(reason)
+      expect(cancel).toHaveBeenCalledOnce()
+      expect(stream.locked).toBe(false)
+    },
+    2000
+  )
+
+  it('does not send another segment or publish late audio after cancellation', async () => {
+    const controller = new AbortController()
+    const transport = vi.fn<typeof fetch>(async () => {
+      controller.abort()
+      return new Response(new Uint8Array(wav([0.5])))
+    })
+    const synth = createRemoteSpeechSynthesizer(
+      {
+        kind: 'remote-http',
+        style: 'audio-speech',
+        endpoint: 'https://example.test/v1/audio/speech',
+        model: 'test'
+      },
+      { fetch: transport, signal: controller.signal }
+    )
+    await expect(synth.synthesize('First')).rejects.toThrow(/cancelled/)
+    await expect(synth.synthesize('Second')).rejects.toThrow(/cancelled/)
+    expect(transport).toHaveBeenCalledOnce()
+  })
+
   it('posts an audio-speech request and returns decoded WAV audio', async () => {
     const payload = wav([0, 0.4, -0.4])
     const { url, requests } = await listen((_request, response) => {

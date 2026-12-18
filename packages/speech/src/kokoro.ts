@@ -1,8 +1,16 @@
 import { prepareNarrationRuntime } from './runtime.js'
-import type { SpeechSynthesizer } from './narration.js'
+import type { SpeechSynthesizer } from './contracts.js'
 import { readFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { createKokoroDurationModel, KOKORO_DURATION_OUTPUT } from './kokoro-duration.js'
+
+export {
+  narrationRuntimeAssets,
+  prepareNarrationRuntime,
+  type NarrationRuntimeAsset
+} from './runtime.js'
+
+export const kokoroIdentity = (speed = 1): string => `kokoro-js-1.2.1/af_heart/q8/speed-${speed}`
 
 type RuntimeTensor = {
   type: string
@@ -133,7 +141,7 @@ export async function createKokoroNarrator(
     }
   }
   return {
-    identity: `kokoro-js-1.2.1/af_heart/q8/speed-${speed}`,
+    identity: kokoroIdentity(speed),
     async measureDuration(text) {
       const measure = await (durationModel ??= loadDurationModel())
       if (measure) return measure(text)

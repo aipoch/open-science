@@ -2912,9 +2912,7 @@ describe('ProviderAccountsModule', () => {
 
   it('probes an official vendor over its own route under a foreign framework and persists health only', async () => {
     await repository.setAgentFramework('claude-code')
-    // OpenCode Zen speaks only /v1/chat/completions; Claude Code cannot drive it. The vendor's own
-    // route is still probed, the pairing rides along as a flag, and the vendor's default model is
-    // the persisted target.
+    // Probe the Zen default's Chat Completions route even though Claude Code uses Messages.
     const probedUrls: string[] = []
     vi.stubGlobal(
       'fetch',
@@ -2941,7 +2939,7 @@ describe('ProviderAccountsModule', () => {
     const stored = (await repository.getSettings()).providers[0]
     expect(stored.lastValidatedAt).toBeGreaterThan(0)
     expect(stored.lastValidatedTarget).toEqual({
-      model: 'kimi-k2.7-code',
+      model: module.toProviderView(stored).models[0],
       endpoint: 'chat-completions'
     })
     expect(stored.lastValidationFailure).toBeUndefined()

@@ -17,7 +17,7 @@ import type { ExecutionFileEvidenceSummary } from '../../shared/execution-file-e
 import type { NotebookRunRepository } from './repository'
 import { notebookLaneKey, type NotebookLaneIdentity } from './lane-identity'
 import { limitNotebookTerminalContent } from './content-limits'
-import { notebookPromptInputPaths } from './prompt-input-materialization'
+import { inputVersionKey, notebookPromptInputPaths } from './prompt-input-materialization'
 import { reportNotebookEvidence } from './evidence-diagnostics'
 
 type NotebookRunIdentity = Readonly<{
@@ -103,34 +103,42 @@ const outputPlainText = (stdout: string, stderr: string): string[] =>
 const errorMessage = (error: unknown): string =>
   error instanceof Error ? error.message : String(error)
 
-const hasUnambiguousInputRead = (
-  input: NotebookRunInputFile,
-  inputs: readonly NotebookRunInputFile[],
-  reads: ReadonlySet<string>
-): boolean =>
-  notebookPromptInputPaths(input).some((path) => {
-    if (!reads.has(`data/${path}`)) return false
-    const matches = inputs.filter((candidate) => notebookPromptInputPaths(candidate).includes(path))
-    return matches.every(
-      (candidate) =>
-        candidate.sourceKind === input.sourceKind &&
-        candidate.inputFileVersionId === input.inputFileVersionId
-    )
-  })
-
 const inputsWithConfirmedAccess = (
   run: NotebookRunRecord,
-  result: NotebookRunTerminalResult
+  result: NotebookRunTerminalResult,
+  inherited?: ReadonlySet<NotebookRunInputFile>
 ): NotebookRunRecord['inputFiles'] => {
   const inputs = run.inputFiles ?? []
-  if (result.status !== 'completed' || !result.confirmedReadPaths?.length) return inputs
-  const reads = new Set(result.confirmedReadPaths)
-  return inputs.map((input) => ({
-    ...input,
-    ...(hasUnambiguousInputRead(input, inputs, reads)
-      ? { accessEvidence: 'file-evidence' as const }
-      : {})
-  }))
+  const reads = new Set(result.status === 'completed' ? result.confirmedReadPaths : [])
+  // Resolve aliases before removing inherited inputs. Dropping a candidate first
+  // can turn an ambiguous historical path into false evidence for an attached file.
+  const identities = new Map<string, string | null>()
+  if (reads.size) {
+    for (const input of inputs) {
+      const identity = inputVersionKey(input)
+      for (const path of notebookPromptInputPaths(input)) {
+        if (!reads.has(`data/${path}`)) continue
+        const previous = identities.get(path)
+        identities.set(path, previous === undefined || previous === identity ? identity : null)
+      }
+    }
+  }
+  const confirmed = new Set(identities.values())
+  if (inherited?.size) {
+    const retained = inputs.filter(
+      (input) =>
+        !inherited.has(input) ||
+        input.accessEvidence === 'resolver' ||
+        confirmed.has(inputVersionKey(input))
+    )
+    inputs.splice(0, inputs.length, ...retained)
+  }
+  if (!confirmed.size) return inputs
+  return inputs.map((input) =>
+    confirmed.has(inputVersionKey(input))
+      ? { ...input, accessEvidence: 'file-evidence' as const }
+      : input
+  )
 }
 
 const unavailableFileEvidence = (activityId: string): ExecutionFileEvidenceSummary => ({
@@ -234,27 +242,15 @@ class NotebookRunTerminalizationOwner {
     this.options.notifyChanged(request.session)
     request.startLive?.(claimed.run)
     const inputs = (runningRun.inputFiles ??= [])
-    const identities = new Set(
-      inputs.map((input) => `${input.sourceKind}\0${input.inputFileVersionId}`)
-    )
+    const identities = new Set(inputs.map(inputVersionKey))
     const inherited = new Set<NotebookRunInputFile>()
     for (const candidate of request.historicalInputCandidates ?? []) {
-      const identity = `${candidate.sourceKind}\0${candidate.inputFileVersionId}`
+      const identity = inputVersionKey(candidate)
       if (candidate.sourceProjectId !== request.session.projectId || identities.has(identity))
         continue
       identities.add(identity)
       inputs.push(candidate)
       inherited.add(candidate)
-    }
-    const retainReadInputs = (result: NotebookRunTerminalResult): void => {
-      const reads = new Set(result.status === 'completed' ? result.confirmedReadPaths : [])
-      const retained = inputs.filter(
-        (input) =>
-          !inherited.has(input) ||
-          input.accessEvidence === 'resolver' ||
-          hasUnambiguousInputRead(input, inputs, reads)
-      )
-      inputs.splice(0, inputs.length, ...retained)
     }
 
     let liveResult: NotebookRunTerminalResult | undefined
@@ -277,10 +273,9 @@ class NotebookRunTerminalizationOwner {
           outputs: [],
           ...(runningRun.kernelKind === 'bash' ? { exitCode: null } : {})
         }
-        retainReadInputs(liveResult)
         await this.commitOrRememberTerminalRun(
           request.session,
-          this.buildTerminalRun(runningRun, liveResult, 'execution-error'),
+          this.buildTerminalRun(runningRun, liveResult, inherited, 'execution-error'),
           true,
           settleLive
         )
@@ -288,10 +283,9 @@ class NotebookRunTerminalizationOwner {
         throw error
       }
       liveResult = result
-      retainReadInputs(result)
       const run = await this.commitOrRememberTerminalRun(
         request.session,
-        this.buildTerminalRun(runningRun, result),
+        this.buildTerminalRun(runningRun, result, inherited),
         true,
         settleLive
       )
@@ -356,16 +350,7 @@ class NotebookRunTerminalizationOwner {
     const { session, runningRun } = request
     const lane = session.lane
     let liveResult: NotebookRunTerminalResult | undefined
-    const inheritedInputs = new Set<NonNullable<NotebookRunRecord['inputFiles']>[number]>()
-    const retainReadInputs = (result: NotebookRunTerminalResult): void => {
-      const inputs = runningRun.inputFiles
-      if (!inputs || inheritedInputs.size === 0) return
-      const reads = new Set(result.status === 'completed' ? result.confirmedReadPaths : [])
-      const retained = inputs.filter(
-        (input) => !inheritedInputs.has(input) || hasUnambiguousInputRead(input, inputs, reads)
-      )
-      inputs.splice(0, inputs.length, ...retained)
-    }
+    const inheritedInputs = new Set<NotebookRunInputFile>()
     try {
       await this.reconcilePending(session)
       const document = await this.options.repository.appendRun({
@@ -378,9 +363,7 @@ class NotebookRunTerminalizationOwner {
       // Offer them to the file observer, which checks frozen bytes against their checksum.
       // Keep the lease-owned array live, but persist inherited inputs only after a confirmed read.
       const inputs = (runningRun.inputFiles ??= [])
-      const identities = new Set(
-        inputs.map((input) => `${input.sourceKind}\0${input.inputFileVersionId}`)
-      )
+      const identities = new Set(inputs.map(inputVersionKey))
       for (const previous of document.runs) {
         if (
           previous.runId === runningRun.runId ||
@@ -389,7 +372,7 @@ class NotebookRunTerminalizationOwner {
         )
           continue
         for (const input of previous.inputFiles ?? []) {
-          const identity = `${input.sourceKind}\0${input.inputFileVersionId}`
+          const identity = inputVersionKey(input)
           if (input.sourceProjectId !== session.projectId || identities.has(identity)) continue
           identities.add(identity)
           const inherited = {
@@ -428,16 +411,14 @@ class NotebookRunTerminalizationOwner {
           cwdAfter: runningRun.cwdBefore,
           outputs: []
         }
-        retainReadInputs(liveResult)
         await this.commitOrRememberTerminalRun(
           session,
-          this.buildTerminalRun(runningRun, liveResult, 'execution-error')
+          this.buildTerminalRun(runningRun, liveResult, inheritedInputs, 'execution-error')
         )
         throw error
       }
       liveResult = result
-      retainReadInputs(result)
-      const terminalRun = this.buildTerminalRun(runningRun, result)
+      const terminalRun = this.buildTerminalRun(runningRun, result, inheritedInputs)
       const run = await this.commitOrRememberTerminalRun(session, terminalRun)
 
       return { run, result }
@@ -497,6 +478,7 @@ class NotebookRunTerminalizationOwner {
   private buildTerminalRun(
     runningRun: NotebookRunRecord,
     result: NotebookRunTerminalResult,
+    inherited?: ReadonlySet<NotebookRunInputFile>,
     interruptionReason?: NotebookRunRecord['interruptionReason']
   ): NotebookRunRecord {
     const limitedResult = limitNotebookTerminalContent(result)
@@ -522,7 +504,7 @@ class NotebookRunTerminalizationOwner {
       outputs: limitedResult.outputs,
       workingFiles: limitedResult.workingFiles ?? [],
       fileEvidence: limitedResult.fileEvidence ?? unavailableFileEvidence(runningRun.runId),
-      inputFiles: inputsWithConfirmedAccess(runningRun, limitedResult),
+      inputFiles: inputsWithConfirmedAccess(runningRun, limitedResult, inherited),
       ...(limitedResult.truncated ? { truncated: true } : {}),
       ...(limitedResult.exitCode !== undefined ? { exitCode: limitedResult.exitCode } : {}),
       ...(limitedResult.runtimeStatus ? { shellRuntimeStatus: limitedResult.runtimeStatus } : {}),
