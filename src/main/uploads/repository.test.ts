@@ -115,6 +115,52 @@ afterEach(async () => {
 })
 
 describe('upload repository', () => {
+  it('keeps Unicode basenames portable and reserves bytes for duplicate suffixes', async () => {
+    const root = await createStorageRoot()
+    const repository = new UploadRepository(root)
+    const sourcePath = join(root, '随访（初诊）.csv')
+    await writeFile(sourcePath, 'a')
+    const local = await repository.stageLocalFile({
+      transferId: 'local-unicode',
+      sourcePath,
+      name: basename(sourcePath),
+      size: 1
+    })
+    expect(local.name).toBe('随访（初诊）.csv')
+    const long = '测'.repeat(90) + '.science'
+    const longExtension = 'a.' + 'x'.repeat(251)
+    const files = await stageUploadFixtures(repository, {
+      files: [
+        long,
+        long,
+        'Cafe\u0301__🧪.csv',
+        'C:\\目录\\随访?.csv',
+        '../CON.csv',
+        'nul.txt. ',
+        '..',
+        '图\u202e.png',
+        longExtension,
+        longExtension
+      ].map((name, index) => ({ name, content: Buffer.from(String(index)).toString('base64') }))
+    })
+    expect(files.map((file) => file.name)).toEqual([
+      '测'.repeat(82) + '.science',
+      '测'.repeat(81) + '-2.science',
+      'Café__🧪.csv',
+      '随访_.csv',
+      '_CON.csv',
+      '_nul.txt',
+      'upload',
+      '图_.png',
+      longExtension,
+      'a-2.' + 'x'.repeat(251)
+    ])
+    for (const [index, file] of files.entries()) {
+      expect(file.path).toBe(join(dirname(local.path), file.name))
+      expect(await readFile(file.path, 'utf8')).toBe(String(index))
+    }
+  })
+
   it('stages a local file by path without loading its bytes into the renderer', async () => {
     const root = await createStorageRoot()
     const repository = new UploadRepository(root)

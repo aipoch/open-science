@@ -87,15 +87,11 @@ export const isPackageIntroductionFilename = (name: string): boolean => {
 const forbidden = /[<>:"/\\|?*\u0000-\u001f\u007f-\u009f]/gu // eslint-disable-line no-control-regex
 const device = /^(?:con|prn|aux|nul|com[1-9¹²³]|lpt[1-9¹²³])(?:\.|$)/i
 const utf8 = new TextEncoder()
-const prefixWithin = (text: string, max: number): string => {
-  let used = 0
-  let result = ''
-  for (const character of text) {
-    used += utf8.encode(character).length
-    if (used > max) break
-    result += character
-  }
-  return result
+export const utf8Prefix = (text: string, maxBytes: number): string => {
+  if (maxBytes <= 0) return ''
+  if (text.length * 3 <= maxBytes) return text
+  const { read } = utf8.encodeInto(text, new Uint8Array(maxBytes))
+  return text.slice(0, read)
 }
 export function safePackageAttachmentName(original: string): string {
   let name =
@@ -107,9 +103,9 @@ export function safePackageAttachmentName(original: string): string {
   if (device.test(name)) name = '_' + name
   if (utf8.encode(name).length > 255) {
     const dot = name.lastIndexOf('.')
-    const extension = dot > 0 ? prefixWithin(name.slice(dot), 251) : ''
+    const extension = dot > 0 ? utf8Prefix(name.slice(dot), 251) : ''
     name =
-      prefixWithin(dot > 0 ? name.slice(0, dot) : name, 255 - utf8.encode(extension).length) +
+      utf8Prefix(dot > 0 ? name.slice(0, dot) : name, 255 - utf8.encode(extension).length) +
       extension
   }
   return name.replace(/[. ]+$/, '') || '_'
@@ -358,9 +354,9 @@ function availablePackageAttachmentName(
   for (let suffix = 0; taken.has(packageAttachmentKey(candidate)); suffix++) {
     const prefix = 'att_' + pendingId + '-' + (suffix ? suffix + '-' : '')
     const byteBudget = 255 - prefix.length
-    const tail = prefixWithin(extension, byteBudget - 1)
+    const tail = utf8Prefix(extension, byteBudget - 1)
     candidate = safePackageAttachmentName(
-      prefix + prefixWithin(stem, byteBudget - utf8.encode(tail).length) + tail
+      prefix + utf8Prefix(stem, byteBudget - utf8.encode(tail).length) + tail
     )
   }
   return candidate
