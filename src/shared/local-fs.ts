@@ -106,6 +106,13 @@ export const decodeWindowsPythonDiagnosticPath = (path: string, platform: string
     ? path.replaceAll('\\\\', '\\')
     : path
 
+// Python includes the repr spelling in tracebacks even when the sandbox reports a native path.
+export const escapedWindowsPythonDiagnosticPath = (
+  path: string,
+  platform: string
+): string | undefined =>
+  isWindowsLocalPath(path, platform) ? path.replaceAll('\\', '\\\\') : undefined
+
 // Validates a local path before touching the filesystem. Returns an error kind or undefined.
 // The security model is "Home start, full-disk navigable": we do NOT restrict to a root, but we
 // reject non-absolute paths and paths containing ASCII control characters (which are never valid

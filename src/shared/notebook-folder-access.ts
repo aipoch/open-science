@@ -1,6 +1,7 @@
 import type { NotebookRunRecord } from './notebook'
 import {
   decodeWindowsPythonDiagnosticPath,
+  escapedWindowsPythonDiagnosticPath,
   isLocalPathRoot,
   parentLocalPath,
   validateLocalPath
@@ -222,7 +223,7 @@ export const notebookFolderAccessTargetKind = (
   path: string,
   diagnostics: string,
   command = '',
-  pythonWindowsPath = false
+  escapedPath?: string
 ): 'file' | 'directory' | undefined => {
   const kinds = new Set<'file' | 'directory'>()
   // Shell redirection can fail before the process starts, with no open/mkdir syscall
@@ -234,7 +235,6 @@ export const notebookFolderAccessTargetKind = (
   }
   // Match Python's repr spelling as well as the decoded path. Do not unescape
   // the whole line, which could alter UNC prefixes or unrelated diagnostics.
-  const escapedPath = pythonWindowsPath ? path.replaceAll('\\', '\\\\') : undefined
   for (const line of diagnosticLines(diagnostics)) {
     const context =
       stripBoundedPathOccurrences(line, path) ??
@@ -277,7 +277,7 @@ export const notebookFolderAccessDirectoryPath = (
     path,
     notebookFolderAccessDiagnostics(run),
     run.script,
-    run.kernelKind === 'python' && platform === 'win32'
+    run.kernelKind === 'python' ? escapedWindowsPythonDiagnosticPath(path, platform) : undefined
   )
   if (kind !== 'file') return path
   const parent = parentLocalPath(path, platform)
