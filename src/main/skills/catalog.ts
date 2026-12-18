@@ -777,6 +777,9 @@ class SkillCatalogModule {
           : await this.marketplaceInstallation(localName, entry.version, reservedNames, localSkills)
       } else if (takenNames.has(localName.toLowerCase())) {
         installations[entry.id] = { kind: 'conflict', reason: 'name-taken' }
+      } else if (entry.installable !== false) {
+        // Remote IDs can differ while targeting the same normalized installation directory.
+        takenNames.add(localName.toLowerCase())
       }
     }
     return installations

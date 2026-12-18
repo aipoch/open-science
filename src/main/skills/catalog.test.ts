@@ -280,6 +280,24 @@ describe('SkillCatalogModule', () => {
     expect(await initial.body('personal-example')).toContain('Updated')
   })
 
+  it('reserves a normalized name for only the first installable entry in a catalog', async () => {
+    const catalog = await createCatalog()
+    const entry = {
+      ...marketplaceEntry,
+      sourceId: 'github-source',
+      sourceKind: 'github' as const,
+      skillName: 'shared-task'
+    }
+    expect(
+      await catalog.marketplaceInstallations([
+        { ...entry, id: 'blocked/task', installable: false },
+        { ...entry, id: 'one/task' },
+        { ...entry, id: 'two/task' },
+        { ...entry, id: 'three/task', skillName: 'other-task' }
+      ])
+    ).toEqual({ 'two/task': { kind: 'conflict', reason: 'name-taken' } })
+  })
+
   it('projects name conflicts without hashing absent Marketplace entries', async () => {
     const catalog = await createCatalog()
     await catalog.createSkill({ name: 'personal-example', description: 'Mine', body: 'Keep me' })
