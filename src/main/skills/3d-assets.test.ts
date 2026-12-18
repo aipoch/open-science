@@ -64,6 +64,13 @@ it('builds an offline reader with scoped content and rejects stale station links
   expect(() => assemble({ html, plan: { ...plan, evidence: [] } })).toThrow('Unresolved station')
 })
 
+it('rejects a bundle that can terminate the inline script early', async () => {
+  const { bundleScene } = load(join(scripts, 'scene.mjs'))
+  const text = 'window.caption = "</ScRiPt >"'
+  const bundler = { build: async () => ({ outputFiles: [{ text }] }) }
+  await expect(bundleScene(bundler, 'scene.js')).rejects.toThrow('Unsafe closing script tag')
+})
+
 it('keeps display precision and multiline fields without importing active notebook output', () => {
   const { delimited, notebookPages } = load(join(scripts, 'evidence.mjs'))
   expect(delimited('\uFEFFid,note,value\r\n0012,"a,\r\nb",1.00\r\n')[1]).toEqual([

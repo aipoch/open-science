@@ -238,18 +238,23 @@ export async function bundleScene(esbuild, entry, resources = {}) {
     platform: 'browser',
     format: 'iife',
     target: 'es2022',
+    supported: { 'inline-script': true },
     write: false,
     minify: true,
     legalComments: 'inline'
   })
   if (result.outputFiles.length !== 1)
     throw new Error('Inline styles and external assets before delivery')
+  // A caller-supplied bundler must preserve the HTML script boundary.
+  const code = result.outputFiles[0].text
+  if (/<\/script(?=[\t\n\f\r />])/i.test(code))
+    throw new Error('Unsafe closing script tag in scene bundle')
   const data = JSON.stringify(resources).replaceAll('<', '\\u003c')
   return (
     '<script id="scene-resources" type="application/json">' +
     data +
     '</script><script>' +
-    result.outputFiles[0].text +
+    code +
     '</script>'
   )
 }
