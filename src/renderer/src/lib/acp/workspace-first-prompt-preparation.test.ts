@@ -1355,6 +1355,70 @@ it('keeps a stopped bound prompt withdrawn during late save publication and pend
   }
 })
 
+it.each(['missing', 'different project'])(
+  'keeps the created identity when Stop binding fails and the catalog owner is %s',
+  async (scenario) => {
+    const main = mainBoundary(undefined, false)
+    const agent = runtime()
+    const stopped = vi.fn()
+    const finalizing = gate()
+    Object.assign(window.api, {
+      uploads: {
+        finalizeSession: async () => {
+          await finalizing.promise
+          return []
+        }
+      }
+    })
+    const sending = sendWorkspaceMessage(
+      agent,
+      { ...input, attachments: [stagedNote], onPreparationCancelled: stopped },
+      { awaitPendingPreparation: true }
+    )
+    await flush()
+    const pendingId = useSessionStore.getState().sessions.find((s) => s.isPending)!.id
+    const { bindPendingSession } = useSessionStore.getState()
+    if (scenario === 'different project')
+      useSessionStore
+        .getState()
+        .upsertPersistedSession({ ...main.read()!, projectId: 'other-project' })
+    else
+      useSessionStore.setState({
+        bindPendingSession: () => {
+          throw new Error('Binding failed')
+        }
+      })
+    try {
+      await cancelWorkspaceRun(agent, pendingId)
+    } finally {
+      useSessionStore.setState({ bindPendingSession })
+      finalizing.resolve()
+      await sending
+      await flush()
+    }
+    expect(agent.sendPrompt).not.toHaveBeenCalled()
+    expect(main.read()?.promptPreparation).toBeUndefined()
+    expect(main.deleteSession).not.toHaveBeenCalled()
+    const { sessions } = useSessionStore.getState()
+    if (scenario === 'missing') {
+      expect(stopped).toHaveBeenCalledExactlyOnceWith('bound-session', [stagedNote])
+      expect(sessions).toMatchObject([{ id: 'bound-session', firstPromptDraft: true }])
+      expect(projectSessionActionability(sessions[0]).actions.startTurn.allowed).toBe(true)
+      return
+    }
+    expect(stopped).toHaveBeenCalledExactlyOnceWith(pendingId, [stagedNote])
+    expect(sessions.find((s) => s.id === pendingId)?.pendingBindingSessionId).toBe('bound-session')
+    await deleteWorkspaceSession({ projectId: input.projectId, sessionId: pendingId })
+    expect(main.deleteSession).toHaveBeenCalledExactlyOnceWith({
+      projectId: input.projectId,
+      sessionId: 'bound-session'
+    })
+    expect(useSessionStore.getState().sessions).toMatchObject([
+      { id: 'bound-session', projectId: 'other-project' }
+    ])
+  }
+)
+
 it('restores staged uploads immediately and retries late finalized uploads under the same owner', async () => {
   const main = mainBoundary()
   const finalizing = gate()

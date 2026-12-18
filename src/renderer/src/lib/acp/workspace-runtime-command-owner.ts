@@ -839,6 +839,7 @@ const startPendingPrompt = (
   attempt: WorkspaceSendAttempt
 ): Promise<SendWorkspaceMessageResult | undefined> => {
   let bindingSessionId: string | undefined
+  let keepBindingForCleanup = false
   return (async () => {
     let promptPreparation: WorkspacePromptPreparation | undefined
     const pending = request.pending
@@ -992,7 +993,22 @@ const startPendingPrompt = (
       adoptSession(pending.messageId)
       return true
     }
-    let bindingFailed = false
+    const retainCancelledDraftOwner = (): boolean => {
+      const store = useSessionStore.getState()
+      // Stop can beat catalog publication. Restore only a missing owner, never a newer row.
+      if (ownsPendingPrompt() && !store.sessions.some(({ id }) => id === created.sessionId))
+        store.upsertPersistedSession(promptPreparation!.authority)
+      if (retainDraftOwner()) return true
+      // If adoption is unsafe, Delete and diagnostics still need the exact project-scoped ID.
+      keepBindingForCleanup = useSessionStore
+        .getState()
+        .sessions.some(
+          (session) =>
+            session.id === pending.sessionId &&
+            session.pendingBindingSessionId === created.sessionId
+        )
+      return false
+    }
     const rollbackCancelledPreparation = async (): Promise<void> => {
       const rollback = await attemptWorkspacePromptRollback(promptPreparation!)
       if (rollback.failure !== undefined) {
@@ -1002,7 +1018,7 @@ const startPendingPrompt = (
       } else if (
         rollback.rolledBack &&
         attempt.message?.sessionId !== created.sessionId &&
-        !bindingFailed
+        !keepBindingForCleanup
       )
         discardCreated()
       attempt.preparation = undefined
@@ -1024,7 +1040,7 @@ const startPendingPrompt = (
         if (decision === 'mismatch') throw new Error('Session changed during prompt preparation.')
         if (decision === 'reload-newer' && target) {
           // Stop cannot bind against the older snapshot or wait for the history read.
-          attempt.bindForCancellation = retainDraftOwner
+          attempt.bindForCancellation = retainCancelledDraftOwner
           const loaded = await observeInteractiveSendStorage(
             'hydrate-session',
             ensureSessionContentLoaded({ projectId: seed.projectId, sessionId: created.sessionId }),
@@ -1166,8 +1182,7 @@ const startPendingPrompt = (
         try {
           finish(bindPreparedPrompt() ? 'completed' : 'cancelled')
         } catch {
-          bindingFailed = true
-          finish(retainDraftOwner() ? 'cancelled' : 'failed')
+          finish(retainCancelledDraftOwner() ? 'cancelled' : 'failed')
         }
       }
       // Normal admission binds after immutable inputs complete. Stop may bind earlier solely to
@@ -1390,7 +1405,7 @@ const startPendingPrompt = (
     }
     return { sessionId: created.sessionId, messageId: boundMessageId }
   })().finally(() => {
-    if (!bindingSessionId) return
+    if (!bindingSessionId || keepBindingForCleanup) return
     // Retain the real identity if cleanup failed so Delete can retry it. An older attempt
     // must not release a newer retry's binding.
     const releaseBinding = (): void =>
@@ -2909,7 +2924,6 @@ const deleteWorkspaceSession = async (
           : await deleteSession({ ...request, sessionId: boundId })
     if (result.status === 'deleted') {
       if (source.isPending) {
-        useSessionStore.getState().deleteSession(boundId)
         useSessionStore.getState().deleteSession(source.id)
       }
       clearWorkspaceOperationError(source.id)
