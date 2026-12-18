@@ -736,6 +736,12 @@ class SettingsService {
       getGitHubFetch: (tokenOverride) => this.skills.getAuthenticatedGitHubFetch(tokenOverride),
       encryptToken: (plaintext) => encryptKey(plaintext),
       decryptToken: (encrypted) => tryDecryptKey(encrypted),
+      installedEntryIds: async (entries) => {
+        const states = await this.skills.marketplaceInstallations(entries)
+        return new Set(
+          entries.filter(({ id }) => states[id]?.kind === 'installed').map(({ id }) => id)
+        )
+      },
       enableDnsPreflight: true
     })
     const allocateSettingsIdSequence = createSettingsIdSequence()

@@ -28,7 +28,8 @@ import {
   evictSourceAdapterCaches,
   inspectExternalSkillSource,
   loadSubscribedSourceCatalog,
-  loadSubscribedSourceDetail
+  loadSubscribedSourceDetail,
+  mapWithConcurrency
 } from './adapters'
 import {
   marketplaceReceiptSchema,
@@ -169,6 +170,7 @@ export type SkillMarketplaceServiceOptions = {
   getGitHubFetch?: (tokenOverride?: string) => Promise<FetchLike>
   encryptToken?: (plaintext: string) => string
   decryptToken?: (encrypted: string) => string | undefined
+  installedEntryIds?: (entries: SkillMarketplaceEntry[]) => Promise<Set<string>>
   enableDnsPreflight?: boolean
   resolveHostAddresses?: (hostname: string) => Promise<readonly string[]>
 }
@@ -684,12 +686,42 @@ export class SkillMarketplaceService {
     const remoteSearch = isRemoteSearchSource(stored.kind)
     const generation = this.generationFor(stored.id)
     try {
-      const loaded = await loadSubscribedSourceCatalog(stored, request, {
+      const dependencies = {
         fetch: this.fetch,
-        getGitHubFetch: (token) => this.gitHubFetch(token),
+        getGitHubFetch: (token?: string) => this.gitHubFetch(token),
         decryptToken: this.options.decryptToken,
         resolveHostAddresses: this.resolveHostAddresses
-      })
+      }
+      const loaded = await loadSubscribedSourceCatalog(stored, request, dependencies)
+      // Avoid downloading an entire leaderboard. Resolve mutable entries for installed
+      // skills on refresh, and for other entries on first inspection or installation.
+      const mutable = remoteSearch
+        ? loaded.entries.filter((entry) => entry.version === 'latest')
+        : []
+      if (mutable.length) {
+        const installed = await this.options.installedEntryIds?.(mutable)
+        const controller = AbortSignal.timeout(15_000)
+        await mapWithConcurrency(
+          mutable.filter((entry) => installed?.has(entry.id)),
+          3,
+          async (entry) => {
+            if (controller.aborted) return
+            try {
+              const pkg = await downloadSubscribedSourcePackage(
+                stored,
+                entry,
+                loaded.entryContexts.get(entry.id),
+                dependencies,
+                controller
+              )
+              entry.version = pkg.receipt.version
+            } catch {
+              // Keep the entry browsable and retry version discovery on detail.
+            }
+          }
+        )
+        loaded.snapshotId = sha256(Buffer.from(JSON.stringify([loaded.snapshotId, randomUUID()])))
+      }
       if (this.generationFor(stored.id) !== generation) {
         return { ok: false, error: 'snapshot-unavailable' }
       }
@@ -916,6 +948,10 @@ export class SkillMarketplaceService {
     if (!pending) {
       pending = (async (): Promise<SkillMarketplaceResult<SkillMarketplaceDetail>> => {
         try {
+          if (isRemoteSearchSource(subscribed.source.kind) && entry.version === 'latest') {
+            const resolved = await this.download({ snapshotId, sourceId, id })
+            if (!resolved.ok) return resolved
+          }
           const value = await loadSubscribedSourceDetail(
             subscribed.source,
             entry,
@@ -927,6 +963,7 @@ export class SkillMarketplaceService {
               resolveHostAddresses: this.resolveHostAddresses
             }
           )
+          if (isRemoteSearchSource(subscribed.source.kind)) value.entry.version = entry.version
           if (this.generationFor(subscribed.source.id) !== generation) {
             return { ok: false, error: 'snapshot-unavailable' }
           }
@@ -1043,6 +1080,12 @@ export class SkillMarketplaceService {
         },
         cancellation
       )
+      if (isRemoteSearchSource(subscribed.source.kind)) {
+        if (entry.version !== 'latest' && entry.version !== pkg.receipt.version) {
+          return { ok: false, error: 'snapshot-unavailable' }
+        }
+        entry.version = pkg.receipt.version
+      }
       return { ok: true, value: pkg }
     } catch (error) {
       if (error instanceof AdapterValidationError || error instanceof AdapterIntegrityError) {

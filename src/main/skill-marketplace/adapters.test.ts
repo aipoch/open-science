@@ -9,6 +9,7 @@ import {
   inspectExternalSkillSource,
   loadSubscribedSourceCatalog,
   loadSubscribedSourceDetail,
+  marketplaceProxyRoute,
   safeMarketplaceFetch
 } from './adapters'
 import { marketplaceContentDigest } from './package'
@@ -39,6 +40,15 @@ function signedEnvelope(payload: Buffer): {
 }
 
 describe('skill marketplace source adapters', () => {
+  it('honors the first host proxy directive and fails closed for unknown routes', () => {
+    expect(marketplaceProxyRoute('DIRECT')).toBeUndefined()
+    expect(marketplaceProxyRoute('PROXY proxy.example.com:8080; DIRECT')?.href).toBe(
+      'http://proxy.example.com:8080/'
+    )
+    expect(marketplaceProxyRoute('SOCKS5 [::1]:1080')?.protocol).toBe('socks5:')
+    expect(() => marketplaceProxyRoute('INVALID route; DIRECT')).toThrow()
+  })
+
   it('stops before fetching when DNS returns no addresses or a private address', async () => {
     const fetchMock = vi.fn<typeof fetch>()
     for (const addresses of [[], ['8.8.8.8', '127.0.0.1']]) {
@@ -596,6 +606,9 @@ describe('skill marketplace source adapters', () => {
       catalog.entries[1],
       catalog.entryContexts.get(catalog.entries[1].id),
       { fetch: fetchMock, getGitHubFetch: async () => fetchMock }
+    )
+    expect(pkgWellKnown.receipt.version).toBe(
+      `sha256-${marketplaceContentDigest(pkgWellKnown.files)}`
     )
     expect(pkgWellKnown.files.map((f) => f.relativePath)).toEqual(['SKILL.md'])
 

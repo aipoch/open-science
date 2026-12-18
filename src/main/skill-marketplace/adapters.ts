@@ -1,7 +1,9 @@
 import { createPublicKey, verify } from 'node:crypto'
 import { lookup as dnsLookup } from 'node:dns/promises'
 import ipaddr from 'ipaddr.js'
-import { Agent, fetch as pinnedFetch } from 'undici'
+import { Agent, buildConnector, fetch as pinnedFetch } from 'undici'
+import { tunnelThroughProxy } from '@aipoch/notebook-network-sandbox'
+import { runtimeNetwork } from '../runtime-network'
 import { z } from 'zod'
 import { parseSkillDocument } from '@aipoch/skills/document'
 import {
@@ -192,9 +194,23 @@ export async function defaultResolveHostAddresses(hostname: string): Promise<rea
   }
 }
 
+export function marketplaceProxyRoute(directive: string): URL | undefined {
+  // Use the host's preferred route. Never fall back to DIRECT after a proxy error.
+  const first = directive.split(';')[0].trim()
+  if (first.toUpperCase() === 'DIRECT') return
+  const route =
+    /^(PROXY|HTTP|HTTPS|SOCKS|SOCKS4|SOCKS5)\s+((?:\[[a-f\d:]+\]|[a-z\d._-]+)(?::[1-9]\d{0,4})?)$/i.exec(
+      first
+    )
+  if (!route) throw new AdapterNetworkError('Unsupported Marketplace proxy route.')
+  const kind = route[1].toLowerCase()
+  return new URL(`${kind === 'proxy' ? 'http' : kind}://${route[2]}`)
+}
+
 async function publicAddressAgent(
   fetchImpl: typeof globalThis.fetch,
   url: URL,
+  signal: AbortSignal,
   resolveHostAddresses?: (hostname: string) => Promise<readonly string[]>
 ): Promise<Agent | undefined> {
   const resolver =
@@ -215,6 +231,28 @@ async function publicAddressAgent(
   }
   // Keep the URL hostname for Host and TLS, but never resolve it again at connection time.
   const address = addresses[0]
+  if (resolveHostAddresses === defaultResolveHostAddresses) {
+    const directive = await raceWithAbort(runtimeNetwork().resolveProxy(url.href), signal)
+    const proxy = marketplaceProxyRoute(directive)
+    if (proxy) {
+      const tls = buildConnector({ timeout: 15_000 })
+      return new Agent({
+        connect(options, callback) {
+          void tunnelThroughProxy(proxy, address, 443, undefined, signal).then(
+            (socket) => {
+              if (signal.aborted) {
+                socket.destroy()
+                callback(new Error('Marketplace request aborted.'), null)
+                return
+              }
+              tls({ ...options, servername: host, httpSocket: socket }, callback)
+            },
+            () => callback(new Error('Marketplace proxy tunnel failed.'), null)
+          )
+        }
+      })
+    }
+  }
   const family = ipaddr.parse(address).kind() === 'ipv4' ? 4 : 6
   return new Agent({
     connect: {
@@ -240,7 +278,12 @@ export async function safeMarketplaceFetch(
   let currentHeaders: Record<string, string> = { ...(options.headers ?? {}) }
 
   for (let hop = 0; hop <= MAX_REDIRECTS; hop += 1) {
-    const agent = await publicAddressAgent(fetchImpl, currentUrl, options.resolveHostAddresses)
+    const agent = await publicAddressAgent(
+      fetchImpl,
+      currentUrl,
+      signal,
+      options.resolveHostAddresses
+    )
     let response: Response
     try {
       signal.throwIfAborted()
@@ -839,7 +882,7 @@ function safeHttpsOrFallback(candidate: string | null | undefined, fallback: str
   }
 }
 
-async function mapWithConcurrency<T, R>(
+export async function mapWithConcurrency<T, R>(
   items: readonly T[],
   concurrency: number,
   mapper: (item: T, index: number) => Promise<R>
@@ -1466,7 +1509,11 @@ function buildSubscribedPackage(
       sourceId: source.id,
       remoteId: entry.remoteId ?? entry.id,
       id: localName,
-      version: entry.version || '1.0.0',
+      version:
+        (source.kind === 'skills-sh' || source.kind === 'skillhub') &&
+        (entry.version === 'latest' || /^sha256-[a-f0-9]{64}$/.test(entry.version))
+          ? `sha256-${contentSha256}`
+          : entry.version,
       descriptorSha256,
       contentSha256
     },
@@ -2743,7 +2790,7 @@ export async function loadSubscribedSourceCatalog(
             : cat.label
           : item.category || 'Other'
         const explicitVersion = item.version?.trim()
-        const version = explicitVersion || '1.0.0'
+        const version = explicitVersion || 'latest'
         const publisherName = item.publisher?.name || item.ownerName || 'SkillHub'
         const homepage = safeHttpsOrFallback(item.homepage, source.url)
         const repo = safeHttpsOrFallback(item.upstream_url, homepage)
@@ -3685,7 +3732,10 @@ export async function downloadSubscribedSourcePackage(
         { headers, maxBytes: limits.maxSkillArchiveBytes, signal, resolveHostAddresses }
       )
       const files = extractSkillFilesFromZip(Buffer.from(bytes))
-      return buildSubscribedPackage(source, entry, files, { slug, version: entry.version })
+      return buildSubscribedPackage(source, entry, files, {
+        slug,
+        version: ctx?.hasExplicitVersion === false ? null : entry.version
+      })
     }
 
     case 'skills-sh': {
