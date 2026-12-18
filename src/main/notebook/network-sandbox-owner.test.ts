@@ -2073,11 +2073,13 @@ describe('NotebookNetworkSandboxOwner', () => {
     }
   )
 
-  it('excludes authorityRoot descendants from readable granted roots when folder restriction is enabled', async () => {
+  it('keeps managed workspaces writable while excluding grants inside restricted config', async () => {
     const root = await realpath(await mkdtemp(join(tmpdir(), 'sandbox-authority-ro-')))
     fixtureDirectories.push(root)
     const configRoot = join(root, 'config')
     const authorityChild = join(configRoot, 'secrets')
+    const workspace = join(configRoot, 'workspace')
+    await mkdir(workspace, { recursive: true })
     const external = join(root, 'external')
     await mkdir(authorityChild, { recursive: true })
     await mkdir(external, { recursive: true })
@@ -2089,7 +2091,7 @@ describe('NotebookNetworkSandboxOwner', () => {
       getSettings: async () => DEFAULT_NOTEBOOK_NETWORK_SETTINGS,
       getFolderRestrictionEnabled: async () => true,
       getGrantedLocalRoots: async () => [
-        { id: 'auth-child', name: 'secrets', path: authorityChild, access: 'ro' },
+        { id: 'auth-child', name: 'secrets', path: authorityChild, access: 'rw' },
         { id: 'external', name: 'external', path: external, access: 'ro' }
       ],
       persistAlwaysAllow: async () => DEFAULT_NOTEBOOK_NETWORK_SETTINGS,
@@ -2107,7 +2109,7 @@ describe('NotebookNetworkSandboxOwner', () => {
         runtime: 'bash',
         filesystem: {
           readOnlyRoots: [],
-          readWriteRoots: [],
+          readWriteRoots: [workspace, configRoot, root],
           deniedReadRoots: [],
           deniedWriteRoots: []
         }
@@ -2115,6 +2117,10 @@ describe('NotebookNetworkSandboxOwner', () => {
       const filesystem = backend.wrap.mock.calls.at(-1)![0].filesystem
       expect(filesystem.readOnlyRoots).toContain(external)
       expect(filesystem.readOnlyRoots).not.toContain(authorityChild)
+      expect(filesystem.readWriteRoots).toContain(workspace)
+      expect(filesystem.readWriteRoots).not.toContain(authorityChild)
+      expect(filesystem.readWriteRoots).not.toContain(configRoot)
+      expect(filesystem.readWriteRoots).not.toContain(root)
       await wrapped.cleanup('exit', { processesTerminated: true })
     } finally {
       await owner.dispose()

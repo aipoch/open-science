@@ -98,7 +98,7 @@ export const NotebookFolderAccessNotice = ({
 }: {
   run: NotebookRunRecord
 }): React.JSX.Element | null => {
-  if (isRemoteWebSurface() || !window.api?.localFs) return null
+  if (typeof window === 'undefined' || isRemoteWebSurface() || !window.api?.localFs) return null
   const path = notebookFolderAccessDirectoryPath(run, window.api.platform ?? '')
   if (!path) return null
   return (
@@ -164,7 +164,8 @@ export const NotebookFolderAccessPrompt = ({
   const [mountedAt] = useState(Date.now)
   const [dismissed, setDismissed] = useState<ReadonlySet<string>>(() => new Set())
   const [locked, setLocked] = useState<{ path: string; runId: string } | null>(null)
-  const localAvailable = !isRemoteWebSurface() && Boolean(window.api?.localFs)
+  const localAvailable =
+    typeof window !== 'undefined' && !isRemoteWebSurface() && Boolean(window.api?.localFs)
   const validLocked =
     locked && !dismissed.has(locked.runId) && runsById.has(locked.runId) ? locked : null
   const candidate = localAvailable ? liveFolderCandidate(runsById, mountedAt, dismissed) : undefined
