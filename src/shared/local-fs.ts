@@ -299,21 +299,12 @@ export const isSameOrInsideLocalDirectory = (
   root: string,
   platform: string
 ): boolean => {
-  const normalize = (value: string): string => {
-    const lexical =
-      validateLocalPath(value, platform) === undefined
-        ? normalizeLocalPathSegments(value, platform)
-        : value
-    const trimmed = withoutTrailingSeparators(lexical, platform)
-    const unified = platform === 'win32' ? trimmed.replace(/\//g, '\\') : trimmed
-    return platform === 'win32' || platform === 'darwin' ? unified.toLowerCase() : unified
-  }
-  const c = normalize(candidate)
-  const r = normalize(root)
-  if (c === r) return true
-  const separator = platform === 'win32' ? '\\' : '/'
-  const prefix = r.endsWith('/') || r.endsWith('\\') ? r : `${r}${separator}`
-  return c.startsWith(prefix)
+  // Canonical paths may differ only by case on case-sensitive macOS volumes.
+  const normalize = (value: string): string =>
+    validateLocalPath(value, platform) === undefined
+      ? normalizeLocalPathSegments(value, platform)
+      : value
+  return localDirectoryContains(normalize(root), normalize(candidate), platform)
 }
 
 const directoryPrefix = (value: string, platform: string): string => {

@@ -224,7 +224,9 @@ describe('local path navigation', () => {
   it('checks directory containment with boundary and platform case semantics', () => {
     expect(isSameOrInsideLocalDirectory('/Users/roxi/docs', '/Users/roxi', 'linux')).toBe(true)
     expect(isSameOrInsideLocalDirectory('/Users/roxi2', '/Users/roxi', 'linux')).toBe(false)
-    expect(isSameOrInsideLocalDirectory('/Users/Roxi/Docs', '/Users/roxi', 'darwin')).toBe(true)
+    expect(isSameOrInsideLocalDirectory('/Users/Roxi/Docs', '/Users/roxi', 'darwin')).toBe(false)
+    expect(isSameOrInsideLocalDirectory('/Users/Roxi/Docs', '/Users/Roxi', 'darwin')).toBe(true)
+    expect(isSameOrInsideLocalDirectory('/Users/Roxi', '/Users/roxi', 'darwin')).toBe(false)
     expect(
       isSameOrInsideLocalDirectory('C:/Users/Roxi/Docs/', String.raw`c:\users\roxi`, 'win32')
     ).toBe(true)

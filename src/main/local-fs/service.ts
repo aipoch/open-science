@@ -501,9 +501,12 @@ export class LocalFsService {
     const validateUpgrade = async (path: string): Promise<void> => {
       // Downgrades must remain possible even if the root has moved or disappeared.
       if (request.access !== 'rw') return
-      const canonical = await realpath(path)
-      if (canonical !== path) throw new Error(FOLDER_ACCESS_CHANGED)
-      await this.assertProtectedAppRootsAllowed(canonical, request.access)
+      // Stored grants are canonical. Avoid probing guest paths from a host
+      // without configured application roots (notably WSL-only grants).
+      const { configRoot, dataRoot } = this.getProtectedAppRoots()
+      if (!configRoot && !dataRoot) return
+      if ((await realpath(path)) !== path) throw new Error(FOLDER_ACCESS_CHANGED)
+      await this.assertProtectedAppRootsAllowed(path, request.access)
     }
     const candidate = await findRoot()
     if (candidate.access === request.access) return this.listGrantedRoots()
