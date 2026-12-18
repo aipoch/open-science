@@ -726,6 +726,10 @@ class SettingsService {
       getGitHubFetch: (tokenOverride) => this.skills.getAuthenticatedGitHubFetch(tokenOverride),
       encryptToken: (plaintext) => encryptKey(plaintext),
       decryptToken: (encrypted) => tryDecryptKey(encrypted),
+      onSourceInvalidated: (sourceId) => {
+        const batch = this.skillMarketplaceQueue.get()
+        if (batch?.sourceId === sourceId) this.skillMarketplaceQueue.stop(batch.id)
+      },
       installedEntryIds: async (entries) => {
         const states = await this.skills.marketplaceInstallations(entries)
         return new Set(
