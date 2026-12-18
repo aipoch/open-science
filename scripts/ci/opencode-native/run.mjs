@@ -1,7 +1,15 @@
 /* eslint-disable @typescript-eslint/explicit-function-return-type */
 import { execFileSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
-import { appendFileSync, existsSync, mkdirSync, readFileSync, rmSync } from 'node:fs'
+import {
+  appendFileSync,
+  cpSync,
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync
+} from 'node:fs'
 import { dirname, join, resolve } from 'node:path'
 import { verifyContracts, verifyDesktop } from './verify.mjs'
 
@@ -13,7 +21,6 @@ if (process.platform !== 'win32' || process.arch !== 'x64') {
 
 const root = resolve('.cache/opencode-native')
 const reports = resolve('test-results/opencode-native')
-const plugins = import.meta.dirname
 mkdirSync(reports, { recursive: true })
 mkdirSync(root, { recursive: true })
 
@@ -60,9 +67,19 @@ const rg = extract(
 )
 execFileSync(rg, ['--version'], { stdio: 'inherit' })
 execFileSync('cmd.exe', ['/d', '/c', 'npm ci --ignore-scripts --no-audit --no-fund'], {
-  cwd: plugins,
+  cwd: import.meta.dirname,
   stdio: 'inherit'
 })
+// Each isolated profile copies this tree, including three concurrent delegated processes.
+// The locked packages run compiled JS. Keep the full install intact and stage runtime files once.
+const plugins = mkdtempSync(join(root, 'plugins-'))
+process.on('exit', () => rmSync(plugins, { recursive: true, force: true, maxRetries: 3 }))
+for (const entry of ['package.json', 'package-lock.json', 'node_modules']) {
+  cpSync(join(import.meta.dirname, entry), join(plugins, entry), {
+    recursive: true,
+    filter: (path) => !/\.(?:[cm]?ts|map)$/.test(path)
+  })
+}
 const env = {
   ...process.env,
   PATH: dirname(rg) + ';' + process.env.PATH,
