@@ -933,7 +933,12 @@ type CachedGitHubZip = {
 }
 
 const githubZipCache = new Map<string, CachedGitHubZip>()
-const inFlightGitHubZips = new Map<string, Promise<CachedGitHubZip>>()
+type GitHubZipDownload = {
+  controller: AbortController
+  promise: Promise<CachedGitHubZip>
+  consumers: number
+}
+const inFlightGitHubZips = new Map<string, GitHubZipDownload>()
 
 const skillHubCategoryCache = new Map<
   string,
@@ -942,6 +947,7 @@ const skillHubCategoryCache = new Map<
 
 export function clearGitHubArchiveCacheForTest(): void {
   githubZipCache.clear()
+  for (const download of inFlightGitHubZips.values()) download.controller.abort()
   inFlightGitHubZips.clear()
 }
 
@@ -950,6 +956,12 @@ export function clearSkillHubCategoryCacheForTest(): void {
 }
 
 export function evictSourceAdapterCaches(sourceId?: string): void {
+  for (const [key, download] of inFlightGitHubZips) {
+    if (!sourceId || key.startsWith(`${sourceId}::`)) {
+      inFlightGitHubZips.delete(key)
+      download.controller.abort()
+    }
+  }
   if (!sourceId) {
     githubZipCache.clear()
     skillHubCategoryCache.clear()
@@ -965,6 +977,7 @@ export function evictSourceAdapterCaches(sourceId?: string): void {
 }
 
 type GitHubAdapterDependencies = {
+  sourceSignal?: AbortSignal
   fetch: typeof globalThis.fetch
   getGitHubFetch: (tokenOverride?: string) => Promise<FetchLike>
   decryptToken?: (encrypted: string) => string | undefined
@@ -1388,47 +1401,63 @@ async function downloadGitHubRepoArchive(
   }
   if (existing) githubZipCache.delete(key)
 
-  const pending = inFlightGitHubZips.get(key)
-  if (pending) {
-    return raceWithAbort(pending, signal)
+  let pending = inFlightGitHubZips.get(key)
+  if (!pending) {
+    const controller = new AbortController()
+    const downloadSignal = AbortSignal.any([controller.signal, AbortSignal.timeout(30_000)])
+    const promise = (async (): Promise<CachedGitHubZip> => {
+      const zipUrl = `https://codeload.github.com/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/zip/${encodePathSegments(commitSha)}`
+      const { bytes } = await safeMarketplaceFetch(fetchImpl, zipUrl, {
+        maxBytes: limits.maxBundleBytes,
+        headers: {
+          Accept: 'application/zip, application/octet-stream',
+          ...(authToken ? { Authorization: `Bearer ${authToken}` } : {})
+        },
+        signal: downloadSignal,
+        resolveHostAddresses
+      })
+      downloadSignal.throwIfAborted()
+      const buffer = Buffer.from(bytes)
+      const entryPaths = listZipEntryPaths(buffer)
+      const firstSegment = entryPaths[0]?.split('/')[0] ?? ''
+      const rootFolder =
+        firstSegment && entryPaths.every((entryPath) => entryPath.startsWith(`${firstSegment}/`))
+          ? firstSegment
+          : ''
+
+      const cached: CachedGitHubZip = {
+        bytes: buffer,
+        rootFolder,
+        entryPaths,
+        fetchedAt: Date.now()
+      }
+      pruneAndInsertGitHubZipCache(key, cached)
+      return cached
+    })()
+
+    pending = { controller, promise, consumers: 0 }
+    inFlightGitHubZips.set(key, pending)
   }
 
-  const downloadPromise = (async (): Promise<CachedGitHubZip> => {
-    const zipUrl = `https://codeload.github.com/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/zip/${encodePathSegments(commitSha)}`
-    const { bytes } = await safeMarketplaceFetch(fetchImpl, zipUrl, {
-      maxBytes: limits.maxBundleBytes,
-      headers: {
-        Accept: 'application/zip, application/octet-stream',
-        ...(authToken ? { Authorization: `Bearer ${authToken}` } : {})
-      },
-      signal: AbortSignal.timeout(30_000),
-      resolveHostAddresses
-    })
-    const buffer = Buffer.from(bytes)
-    const entryPaths = listZipEntryPaths(buffer)
-    const firstSegment = entryPaths[0]?.split('/')[0] ?? ''
-    const rootFolder =
-      firstSegment && entryPaths.every((entryPath) => entryPath.startsWith(`${firstSegment}/`))
-        ? firstSegment
-        : ''
-
-    const cached: CachedGitHubZip = {
-      bytes: buffer,
-      rootFolder,
-      entryPaths,
-      fetchedAt: Date.now()
-    }
-    pruneAndInsertGitHubZipCache(key, cached)
-    return cached
-  })()
-
-  inFlightGitHubZips.set(key, downloadPromise)
-  try {
-    return await raceWithAbort(downloadPromise, signal)
-  } finally {
-    if (inFlightGitHubZips.get(key) === downloadPromise) {
+  // A ZIP can serve several simultaneous skill downloads. Stop it only when the
+  // last caller leaves, or immediately when the source is evicted.
+  const download = pending
+  download.consumers++
+  let released = false
+  const release = (): void => {
+    if (released) return
+    released = true
+    if (--download.consumers === 0 && inFlightGitHubZips.get(key) === download) {
       inFlightGitHubZips.delete(key)
+      if (signal.aborted) download.controller.abort()
     }
+  }
+  signal.addEventListener('abort', release, { once: true })
+  try {
+    return await raceWithAbort(download.promise, signal)
+  } finally {
+    signal.removeEventListener('abort', release)
+    release()
   }
 }
 
@@ -2497,7 +2526,10 @@ export async function loadSubscribedSourceCatalog(
   request: SkillMarketplaceCatalogRequest,
   dependencies: GitHubAdapterDependencies
 ): Promise<LoadedSourceCatalog> {
-  const signal = AbortSignal.timeout(25_000)
+  const deadline = AbortSignal.timeout(25_000)
+  const signal = dependencies.sourceSignal
+    ? AbortSignal.any([deadline, dependencies.sourceSignal])
+    : deadline
   const resolveHostAddresses = dependencies.resolveHostAddresses
 
   switch (source.kind) {
@@ -3284,7 +3316,10 @@ export async function loadSubscribedSourceDetail(
   context: unknown,
   dependencies: GitHubAdapterDependencies
 ): Promise<SkillMarketplaceDetail> {
-  const signal = AbortSignal.timeout(25_000)
+  const deadline = AbortSignal.timeout(25_000)
+  const signal = dependencies.sourceSignal
+    ? AbortSignal.any([deadline, dependencies.sourceSignal])
+    : deadline
   const resolveHostAddresses = dependencies.resolveHostAddresses
 
   switch (source.kind) {

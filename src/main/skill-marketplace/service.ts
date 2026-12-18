@@ -363,6 +363,14 @@ export class SkillMarketplaceService {
     return exists
   }
 
+  private sourceLifetime(sourceId: string): AbortSignal {
+    const existing = this.sourceLifetimes.get(sourceId)
+    if (existing) return existing.signal
+    const controller = new AbortController()
+    this.sourceLifetimes.set(sourceId, controller)
+    return controller.signal
+  }
+
   private evictSourceCaches(sourceId: string): void {
     this.sourceLifetimes.get(sourceId)?.abort()
     this.sourceLifetimes.delete(sourceId)
@@ -677,6 +685,7 @@ export class SkillMarketplaceService {
     const generation = this.generationFor(stored.id)
     try {
       const dependencies = {
+        sourceSignal: this.sourceLifetime(stored.id),
         fetch: this.fetch,
         getGitHubFetch: (token?: string) => this.gitHubFetch(token),
         decryptToken: this.options.decryptToken,
@@ -931,6 +940,7 @@ export class SkillMarketplaceService {
     if (!entry) return { ok: false, error: 'snapshot-unavailable' }
 
     const generation = this.generationFor(subscribed.source.id)
+    const sourceSignal = this.sourceLifetime(subscribed.source.id)
     const key = `${snapshotId}/${subscribed.source.id}/${generation}/${id}`
     const cached = this.details.get(key)
     if (cached) {
@@ -951,6 +961,7 @@ export class SkillMarketplaceService {
             entry,
             subscribed.entryContexts.get(id),
             {
+              sourceSignal,
               fetch: this.fetch,
               getGitHubFetch: (token) => this.gitHubFetch(token),
               decryptToken: this.options.decryptToken,
@@ -1062,8 +1073,7 @@ export class SkillMarketplaceService {
     if (!entry) return { ok: false, error: 'snapshot-unavailable' }
     if (entry.installable === false) return { ok: false, error: 'integrity' }
     const generation = this.generationFor(subscribed.source.id)
-    const lifetime = this.sourceLifetimes.get(subscribed.source.id) ?? new AbortController()
-    this.sourceLifetimes.set(subscribed.source.id, lifetime)
+    const lifetime = this.sourceLifetime(subscribed.source.id)
     try {
       const pkg = await downloadSubscribedSourcePackage(
         subscribed.source,
@@ -1075,9 +1085,9 @@ export class SkillMarketplaceService {
           decryptToken: this.options.decryptToken,
           resolveHostAddresses: this.resolveHostAddresses
         },
-        cancellation ? AbortSignal.any([cancellation, lifetime.signal]) : lifetime.signal
+        cancellation ? AbortSignal.any([cancellation, lifetime]) : lifetime
       )
-      if (lifetime.signal.aborted || this.generationFor(subscribed.source.id) !== generation) {
+      if (lifetime.aborted || this.generationFor(subscribed.source.id) !== generation) {
         return { ok: false, error: 'snapshot-unavailable' }
       }
       if (isRemoteSearchSource(subscribed.source.kind)) {
@@ -1088,7 +1098,7 @@ export class SkillMarketplaceService {
       }
       return { ok: true, value: pkg }
     } catch (error) {
-      if (lifetime.signal.aborted) return { ok: false, error: 'snapshot-unavailable' }
+      if (lifetime.aborted) return { ok: false, error: 'snapshot-unavailable' }
       if (error instanceof AdapterValidationError || error instanceof AdapterIntegrityError) {
         return { ok: false, error: 'integrity' }
       }

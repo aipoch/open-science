@@ -6,12 +6,14 @@ import {
   AdapterValidationError,
   assertSafeExternalHttpsUrl,
   downloadSubscribedSourcePackage,
+  evictSourceAdapterCaches,
   inspectExternalSkillSource,
   loadSubscribedSourceCatalog,
   loadSubscribedSourceDetail,
   marketplaceProxyRoute,
   safeMarketplaceFetch
 } from './adapters'
+import { marketplaceEntry } from '../../shared/__fixtures__/skill-marketplace'
 import { marketplaceContentDigest } from './package'
 import { sha256 } from './protocol'
 import type { StoredSkillMarketplaceSource } from './source-repository'
@@ -869,6 +871,53 @@ describe('skill marketplace source adapters', () => {
     expect(pkg.files.map((f) => f.relativePath)).toEqual(['SKILL.md', 'scripts/recalc.py'])
     expect(zipDownloads).toBe(1)
   })
+
+  it.each(['cancel', 'evict', 'shared'])(
+    'handles GitHub ZIP cancellation without stale cache writes (%s)',
+    async (mode) => {
+      const source: StoredSkillMarketplaceSource = {
+        id: 'zip-' + mode,
+        kind: 'github',
+        name: 'Tools',
+        url: 'https://github.com/acme/tools',
+        trust: 'user-approved',
+        createdAt: new Date().toISOString()
+      }
+      const context = { owner: 'acme', repo: 'tools', commitSha: 'b'.repeat(40), path: 'demo' }
+      const zip = zipSync({
+        'tools-main/demo/SKILL.md': strToU8('---\nname: demo\ndescription: Demo\n---\n# Demo')
+      })
+      const pending = Promise.withResolvers<void>()
+      const archiveFetch = vi.fn<typeof fetch>(async () => {
+        await pending.promise // Simulate a response that arrives even after cancellation.
+        return new Response(new Uint8Array(zip))
+      })
+      const githubFetch = vi.fn<typeof fetch>(async () => new Response('', { status: 429 }))
+      const download = (signal?: AbortSignal): ReturnType<typeof downloadSubscribedSourcePackage> =>
+        downloadSubscribedSourcePackage(
+          source,
+          { ...marketplaceEntry, id: 'demo', skillName: 'demo' },
+          context,
+          { fetch: archiveFetch, getGitHubFetch: async () => githubFetch },
+          signal
+        )
+      const controller = new AbortController()
+      const first = download(controller.signal)
+      const second = mode === 'shared' ? download() : undefined
+      await vi.waitFor(() => expect(archiveFetch).toHaveBeenCalledOnce())
+      const requestSignal = archiveFetch.mock.calls[0][1]?.signal
+      const rejected = expect(first).rejects.toThrow()
+      if (mode === 'evict') evictSourceAdapterCaches(source.id)
+      else controller.abort()
+      expect(requestSignal?.aborted).toBe(mode !== 'shared')
+      pending.resolve()
+      await rejected
+      if (second) await expect(second).resolves.toMatchObject({ receipt: { id: 'demo' } })
+      await new Promise<void>((resolve) => setImmediate(resolve))
+      await expect(download()).resolves.toMatchObject({ receipt: { id: 'demo' } })
+      expect(archiveFetch).toHaveBeenCalledTimes(mode === 'shared' ? 1 : 2)
+    }
+  )
 
   it('falls back to codeload ZIP for standard SKILL.md repos on rate limit and honors per-source GitHub authToken', async () => {
     const commitSha = 'e'.repeat(40)
