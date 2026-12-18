@@ -461,6 +461,12 @@ export class LocalFsService {
           throw new Error('Grant path is not a directory.')
         recovery?.signal.throwIfAborted()
       }
+      // Protected storage may have moved while native preflight was pending.
+      await this.assertProtectedAppRootsAllowed(
+        resolvedCandidate,
+        request.access,
+        Boolean(recovery)
+      )
       const existing = await findExisting()
       if (existing?.access === request.access) return this.grantSnapshot()
       if (existing) {
@@ -492,13 +498,22 @@ export class LocalFsService {
       if (!root) throw new Error(`Unknown granted root: ${request.id}`)
       return root
     }
+    const validateUpgrade = async (path: string): Promise<void> => {
+      // Downgrades must remain possible even if the root has moved or disappeared.
+      if (request.access !== 'rw') return
+      const canonical = await realpath(path)
+      if (canonical !== path) throw new Error(FOLDER_ACCESS_CHANGED)
+      await this.assertProtectedAppRootsAllowed(canonical, request.access)
+    }
     const candidate = await findRoot()
     if (candidate.access === request.access) return this.listGrantedRoots()
+    await validateUpgrade(candidate.path)
     await this.preflightGrantedRoot(candidate.path, request.access)
     return this.changeGrantedRoots(async () => {
       const root = await findRoot()
       if (root.path !== candidate.path) throw new Error(FOLDER_ACCESS_CHANGED)
       if (root.access === request.access) return this.grantSnapshot()
+      await validateUpgrade(root.path)
       await store.setAccess(request.id, request.access)
       if (request.access === 'ro') this.startRestriction(root.path)
       return this.grantSnapshot()

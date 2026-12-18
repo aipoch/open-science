@@ -70,9 +70,7 @@ export function bindNotebookFolderApprovals(
   getProtectedRoots: () => ProtectedAppRoots = () => ({})
 ): void {
   notebook.setFolderAccessApproval(async (request) => {
-    if (request.signal.aborted || !isAvailable()) return 'ineligible'
-    const coordinator = runtime()
-    if (!coordinator) return 'review-required'
+    if (request.signal.aborted) return 'ineligible'
     let path = request.path
     try {
       if (!(await stat(path)).isDirectory()) path = dirname(path)
@@ -116,6 +114,9 @@ export function bindNotebookFolderApprovals(
     }
     request.signal.throwIfAborted()
 
+    // Only eligible paths may fall back to a local picker without automatic replay.
+    const coordinator = isAvailable() ? runtime() : undefined
+    if (!coordinator) return 'review-required'
     let prompted = false
     let selected: string | undefined
     try {
