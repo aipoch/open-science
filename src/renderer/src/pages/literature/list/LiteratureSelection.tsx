@@ -137,7 +137,9 @@ export const LiteratureSelectPageCheckbox = ({
       checked={allSelected}
       disabled={disabled}
       onChange={() => {
-        if (store.getSnapshot().allMatchingSelected || allSelected) store.clear()
+        if (allSelected) store.clear()
+        // In all-matching mode the store tracks exclusions, so remove only this page's IDs.
+        else if (store.getSnapshot().allMatchingSelected) store.removeItems(itemIds)
         else store.replace(itemIds)
       }}
       aria-label={label}

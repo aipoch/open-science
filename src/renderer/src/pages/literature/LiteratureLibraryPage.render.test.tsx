@@ -1090,6 +1090,54 @@ describe('LiteratureLibraryPage', () => {
       )
     })
 
+    it('rechecks a mixed page and includes the off-page match in the batch', async () => {
+      const records = Array.from({ length: 26 }, (_, index) => createLibraryItem(index))
+      mockReadingLibrary(records)
+      renderLibraryWithColumn('year')
+      fireEvent.click(screen.getByRole('button', { name: 'All references' }))
+      const header = await screen.findByLabelText<HTMLInputElement>('Select all references')
+      fireEvent.click(header)
+      fireEvent.click(allMatchingButton(26))
+      const rows = screen.getAllByLabelText<HTMLInputElement>(/^Select Reference \d+$/)
+      fireEvent.click(rows[1]!)
+      fireEvent.click(rows[4]!, { shiftKey: true })
+      expect(rows.filter((row) => row.checked)).toHaveLength(21)
+      expect(screen.getByText('22 selected')).not.toBeNull()
+      expect(header.indeterminate).toBe(true)
+
+      fireEvent.click(header)
+      expect(rows.filter((row) => row.checked)).toHaveLength(25)
+      expect(header.checked).toBe(true)
+      expect(header.indeterminate).toBe(false)
+      expect(screen.getByText('26 selected')).not.toBeNull()
+      await chooseBatchStatus()
+      expect(transact).toHaveBeenCalledExactlyOnceWith({
+        kind: 'set-reading-status',
+        itemIds: records.map(({ id }) => id),
+        readingStatus: 'read'
+      })
+    })
+
+    it('clears all matching references on explicit clear or page navigation', async () => {
+      mockReadingLibrary(Array.from({ length: 26 }, (_, index) => createLibraryItem(index)))
+      renderLibraryWithColumn('year')
+      fireEvent.click(screen.getByRole('button', { name: 'All references' }))
+      const header = await screen.findByLabelText<HTMLInputElement>('Select all references')
+      fireEvent.click(header)
+      fireEvent.click(allMatchingButton(26))
+      fireEvent.click(screen.getByLabelText('Select Reference 0'))
+      fireEvent.click(screen.getByRole('button', { name: 'Clear selection' }))
+      expect(header.indeterminate).toBe(false)
+      expect(header.checked).toBe(false)
+      expect(screen.queryByText(/ selected$/)).toBeNull()
+
+      fireEvent.click(header)
+      fireEvent.click(allMatchingButton(26))
+      fireEvent.click(screen.getByRole('button', { name: 'Next page' }))
+      expect(await screen.findByLabelText('Select Reference 25')).toHaveProperty('checked', false)
+      expect(screen.queryByText(/ selected$/)).toBeNull()
+    })
+
     it('snapshots all filtered targets before batching and preserves excluded references', async () => {
       const records = Array.from({ length: 225 }, (_, index) => createLibraryItem(index))
       mockReadingLibrary(records)
