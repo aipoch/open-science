@@ -266,6 +266,7 @@ export async function safeMarketplaceFetch(
   fetchImpl: typeof globalThis.fetch,
   urlInput: string,
   options: {
+    credentialOrigin?: string
     headers?: Record<string, string>
     maxBytes?: number
     signal?: AbortSignal
@@ -313,6 +314,13 @@ export async function safeMarketplaceFetch(
           throw new AdapterValidationError('Invalid redirect URL from Marketplace source.')
         }
         const nextUrl = assertSafeExternalHttpsUrl(resolvedLocation)
+        // A manifest becomes the base URL for signature, descriptor and package requests.
+        // A redirect must not transfer the source's credential scope to a new origin.
+        if (options.credentialOrigin && nextUrl.origin !== options.credentialOrigin) {
+          throw new AdapterIntegrityError(
+            'Authenticated Marketplace JSON redirected to a different origin.'
+          )
+        }
         if (nextUrl.origin !== currentUrl.origin) {
           const sanitized: Record<string, string> = {}
           for (const [key, value] of Object.entries(currentHeaders)) {
@@ -366,8 +374,12 @@ async function fetchJsonSafe(
     resolveHostAddresses?: (hostname: string) => Promise<readonly string[]>
   } = {}
 ): Promise<{ data: unknown; bytes: Uint8Array; finalUrl: string }> {
+  const authenticated = Object.keys(options.headers ?? {}).some((name) =>
+    /^(authorization|x-api-key)$/i.test(name)
+  )
   const { bytes, finalUrl } = await safeMarketplaceFetch(fetchImpl, url, {
     ...options,
+    ...(authenticated ? { credentialOrigin: new URL(url).origin } : {}),
     headers: { Accept: 'application/json', ...(options.headers ?? {}) }
   })
   try {
