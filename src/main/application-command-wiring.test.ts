@@ -153,6 +153,11 @@ describe('production application command wiring', () => {
     callBefore('composeSessionSurfaces({', 'composeNotebookSurfaces({')
   })
 
+  it('installs folder grant tracking before packaged shell certification', () => {
+    callBefore('composeManagedFiles({', 'await certifyNativeShell(')
+    callBefore('composeManagedFiles({', 'await runPackagedWsl2RestartCertification(')
+  })
+
   it('installs Office preview once with shared resources between managed preview and environment', () => {
     const source = domainCompact('notebook-surfaces')
     expect(source).toContain(
