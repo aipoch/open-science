@@ -538,9 +538,10 @@ test('marketplace hides unavailable official and team attachments without downlo
       .getByRole('button', { name: 'Example 2', exact: true })
       .click()
     await expect(dialog.getByRole('button', { name: 'Import', exact: true })).toBeEnabled()
-    await expect
-      .poll(() => readFile(catalog.gate + '.probes', 'utf8').catch(() => ''))
-      .toContain('example-2/attachment/attachment.json')
+    await expect(dialog).toHaveAttribute('data-attachment-check', 'unavailable')
+    expect(await readFile(catalog.gate + '.probes', 'utf8')).toContain(
+      'example-2/attachment/attachment.json'
+    )
     await expect(banner).toHaveCount(0)
     await page.screenshot({
       path: testInfo.outputPath('official-no-attachments.png'),
@@ -626,9 +627,10 @@ test('local Web reads case attachments, cancels a pending download and hides una
       .getByRole('button', { name: 'Example 2', exact: true })
       .click()
     await expect(dialog.getByRole('button', { name: 'Import', exact: true })).toBeEnabled()
-    await expect
-      .poll(() => readFile(catalog.gate + '.probes', 'utf8'))
-      .toContain('example-2/attachment/attachment.json')
+    await expect(dialog).toHaveAttribute('data-attachment-check', 'unavailable')
+    expect(await readFile(catalog.gate + '.probes', 'utf8')).toContain(
+      'example-2/attachment/attachment.json'
+    )
     await expect(banner).toHaveCount(0)
     await web.screenshot({
       path: testInfo.outputPath('local-web-no-attachments.png'),

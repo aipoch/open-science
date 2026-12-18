@@ -184,6 +184,25 @@ it('hides attachments while checking and ignores a late success after switching 
   expect(probe.mock.calls).toEqual([['case-1'], ['case-2']])
 })
 
+it('checks a replacement package for the same slug before showing its banner', async () => {
+  const replacement = Promise.withResolvers<boolean>()
+  const probe = vi.mocked(window.api.sessions.useCaseHasAttachments)
+  probe.mockResolvedValueOnce(true).mockReturnValueOnce(replacement.promise)
+  await openCaseDetails()
+  const ui = within(document.body)
+  const banner = (): HTMLElement | null =>
+    ui.queryByRole('button', { name: 'Science package attachments' })
+  expect(banner()).toBeTruthy()
+  const catalog = parseUseCases(items)
+  catalog[0].sha256 = 'b'.repeat(64)
+  await act(async () => useUseCaseGalleryStore.getState().receive(catalog))
+  expect(banner()).toBeNull()
+  await act(async () => replacement.resolve(false))
+  expect(ui.getByRole('dialog').getAttribute('data-attachment-check')).toBe('unavailable')
+  expect(banner()).toBeNull()
+  expect(probe).toHaveBeenCalledTimes(2)
+})
+
 it('lazily opens official attachments, handles note links in the same dialog and resets on collapse', async () => {
   vi.mocked(window.api.sessions.useCaseHasAttachments).mockResolvedValue(true)
   const open = vi.fn<CaseAttachmentApi['open']>(async () => ({ index: caseAttachmentIndex }))
