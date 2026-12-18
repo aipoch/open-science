@@ -111,7 +111,14 @@ export type ModelView =
 export type SkillMarketplaceView =
   | { kind: 'marketplace' }
   | { kind: 'marketplace-batch' }
-  | { kind: 'marketplace-detail'; id: string; displayName: string; snapshotId: string }
+  | { kind: 'marketplace-sources' }
+  | {
+      kind: 'marketplace-detail'
+      id: string
+      displayName: string
+      snapshotId: string
+      sourceId?: string
+    }
 
 export type SpecialistMarketplaceView =
   | { kind: 'marketplace' }

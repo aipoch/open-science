@@ -17,6 +17,8 @@ export function SkillMarketplaceBatchControls({
   expanded,
   onOpen,
   onExit,
+  onManageSources,
+  batchAvailable = true,
   onRefresh,
   refreshing = false,
   disabled = false,
@@ -36,6 +38,8 @@ export function SkillMarketplaceBatchControls({
   expanded: boolean
   onOpen: () => void
   onExit: () => void
+  onManageSources?: () => void
+  batchAvailable?: boolean
   onRefresh?: () => void
   refreshing?: boolean
   disabled?: boolean
@@ -257,7 +261,12 @@ export function SkillMarketplaceBatchControls({
       items={
         expanded
           ? [{ label: t('Exit selection'), onSelect: onExit, disabled: pending }]
-          : [{ label: t('Batch manage'), onSelect: onOpen }]
+          : [
+              ...(batchAvailable ? [{ label: t('Batch manage'), onSelect: onOpen }] : []),
+              ...(onManageSources
+                ? [{ label: t('Manage Marketplace sources'), onSelect: onManageSources }]
+                : [])
+            ]
       }
     >
       {active && !expanded ? (
@@ -519,6 +528,7 @@ export function SkillMarketplaceBatchControls({
                       onClick={() =>
                         confirm({
                           snapshotId: batch.snapshotId,
+                          ...(batch.sourceId ? { sourceId: batch.sourceId } : {}),
                           items: batch.items
                             .filter(({ status }) => status === 'failed')
                             .map(({ id, version, expectedVersion }) => ({

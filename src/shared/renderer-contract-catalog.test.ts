@@ -63,7 +63,11 @@ describe('renderer contract catalog', () => {
       'settings.installSkillMarketplace',
       'settings.startSkillMarketplaceBatch',
       'settings.getSkillMarketplaceBatch',
-      'settings.stopSkillMarketplaceBatch'
+      'settings.stopSkillMarketplaceBatch',
+      'settings.listSkillMarketplaceSources',
+      'settings.inspectSkillMarketplaceSource',
+      'settings.addSkillMarketplaceSource',
+      'settings.removeSkillMarketplaceSource'
     ]) {
       expect(
         RENDERER_CONTRACT_CATALOG.find((contract) => contract.publicPath === publicPath)

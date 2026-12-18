@@ -7,9 +7,12 @@ export {
 export const SKILL_MARKETPLACE_PAGE_SIZE = 36
 
 export function skillMarketplaceSourceOwner(item: SkillMarketplaceEntry): string {
-  // The verified catalog restricts source repositories to https://github.com/<owner>/<repo>.
-  // Keep repository ownership separate from authorship and the package publisher.
-  return new URL(item.source.repository).pathname.split('/')[1]
+  try {
+    const parsed = new URL(item.source.repository)
+    return parsed.pathname.split('/').filter(Boolean)[0] || parsed.hostname || item.publisher.name
+  } catch {
+    return item.publisher.name
+  }
 }
 
 export function skillMarketplaceAttribution(item: SkillMarketplaceEntry): string {
@@ -32,6 +35,9 @@ export function filterSkillMarketplace(
         item.displayName,
         item.summary,
         item.category,
+        item.categoryLabel,
+        item.source.repository,
+        item.providedBySpecialist?.displayName,
         skillMarketplaceSourceOwner(item),
         ...(item.authors?.map((a) => a.name) ?? [])
       ].some((value) => value?.toLocaleLowerCase(locale).includes(term))

@@ -432,7 +432,8 @@ const SkillsPanel = ({
   if (
     view.kind === 'marketplace' ||
     view.kind === 'marketplace-detail' ||
-    view.kind === 'marketplace-batch'
+    view.kind === 'marketplace-batch' ||
+    view.kind === 'marketplace-sources'
   ) {
     return (
       <SkillMarketplace

@@ -79,6 +79,9 @@ import type {
 } from '../../shared/classification'
 import type { ClassificationSettingsOwner } from './classification-settings'
 import type {
+  AddSkillMarketplaceSourceRequest,
+  InspectSkillMarketplaceSourceRequest,
+  RemoveSkillMarketplaceSourceRequest,
   SkillMarketplaceCatalogRequest,
   SkillMarketplaceDetailRequest
 } from '../../shared/skill-marketplace'
@@ -143,6 +146,10 @@ type CoreSettingsCommandStore = Pick<
   | 'listConnectors'
   | 'listSkills'
   | 'listSkillMarketplace'
+  | 'listSkillMarketplaceSources'
+  | 'inspectSkillMarketplaceSource'
+  | 'addSkillMarketplaceSource'
+  | 'removeSkillMarketplaceSource'
   | 'getSkillMarketplaceDetail'
   | 'getSkillMarketplaceBatch'
   | 'stopSkillMarketplaceBatch'
@@ -225,6 +232,26 @@ const settingsCoreApplicationCommands = Object.freeze({
     readonly [request?: SkillMarketplaceCatalogRequest],
     StoreResult<'listSkillMarketplace'>
   >('settings:list-skill-marketplace'),
+  listSkillMarketplaceSources: defineApplicationCommand<
+    'settings:list-skill-marketplace-sources',
+    readonly [],
+    StoreResult<'listSkillMarketplaceSources'>
+  >('settings:list-skill-marketplace-sources'),
+  inspectSkillMarketplaceSource: defineApplicationCommand<
+    'settings:inspect-skill-marketplace-source',
+    readonly [request: InspectSkillMarketplaceSourceRequest],
+    StoreResult<'inspectSkillMarketplaceSource'>
+  >('settings:inspect-skill-marketplace-source'),
+  addSkillMarketplaceSource: defineApplicationCommand<
+    'settings:add-skill-marketplace-source',
+    readonly [request: AddSkillMarketplaceSourceRequest],
+    StoreResult<'addSkillMarketplaceSource'>
+  >('settings:add-skill-marketplace-source'),
+  removeSkillMarketplaceSource: defineApplicationCommand<
+    'settings:remove-skill-marketplace-source',
+    readonly [request: RemoveSkillMarketplaceSourceRequest],
+    StoreResult<'removeSkillMarketplaceSource'>
+  >('settings:remove-skill-marketplace-source'),
   getSkillMarketplaceDetail: defineApplicationCommand<
     'settings:get-skill-marketplace-detail',
     readonly [request: SkillMarketplaceDetailRequest],
@@ -695,6 +722,10 @@ const settingsCoreApplicationCommandGroup = defineApplicationCommandGroup('setti
   settingsCoreApplicationCommands.listConnectors,
   settingsCoreApplicationCommands.listSkills,
   settingsCoreApplicationCommands.listSkillMarketplace,
+  settingsCoreApplicationCommands.listSkillMarketplaceSources,
+  settingsCoreApplicationCommands.inspectSkillMarketplaceSource,
+  settingsCoreApplicationCommands.addSkillMarketplaceSource,
+  settingsCoreApplicationCommands.removeSkillMarketplaceSource,
   settingsCoreApplicationCommands.getSkillMarketplaceBatch,
   settingsCoreApplicationCommands.stopSkillMarketplaceBatch,
   settingsCoreApplicationCommands.getSkillMarketplaceDetail,
@@ -911,6 +942,14 @@ const registerCoreSettingsApplicationCommands = (
       'settings:list-skills': () => dependencies.service.listSkills(),
       'settings:list-skill-marketplace': ({ args }) =>
         dependencies.service.listSkillMarketplace(args[0]),
+      'settings:list-skill-marketplace-sources': () =>
+        dependencies.service.listSkillMarketplaceSources(),
+      'settings:inspect-skill-marketplace-source': ({ args }) =>
+        dependencies.service.inspectSkillMarketplaceSource(args[0]),
+      'settings:add-skill-marketplace-source': ({ args }) =>
+        dependencies.service.addSkillMarketplaceSource(args[0]),
+      'settings:remove-skill-marketplace-source': ({ args }) =>
+        dependencies.service.removeSkillMarketplaceSource(args[0]),
       'settings:get-skill-marketplace-batch': () => dependencies.service.getSkillMarketplaceBatch(),
       'settings:stop-skill-marketplace-batch': ({ args }) =>
         dependencies.service.stopSkillMarketplaceBatch(args[0]),

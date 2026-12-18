@@ -1,9 +1,13 @@
-import { readFileSync } from 'node:fs'
+import { mkdtempSync, readFileSync, rmSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 import { verify } from 'node:crypto'
-import { zipSync } from 'fflate'
+import { zipSync, strToU8 } from 'fflate'
 import { marketplaceContentDigest } from './package'
 import { afterEach, describe, expect, it, vi } from 'vitest'
+import { OFFICIAL_SKILL_MARKETPLACE_SOURCE_ID } from '../../shared/skill-marketplace'
 import { SkillMarketplaceService } from './service'
+import { SkillMarketplaceSourceRepository } from './source-repository'
 import { OFFICIAL_SKILL_MARKETPLACE_SOURCE as source } from './source'
 import {
   sha256,
@@ -721,5 +725,138 @@ describe('verified Skill Marketplace browsing', () => {
           )
       )
     expect(await new SkillMarketplaceService(fetch).list()).toEqual({ ok: false, error: 'network' })
+  })
+})
+
+describe('subscribed Skill Marketplace sources in SkillMarketplaceService', () => {
+  const dirs: string[] = []
+  afterEach(() => {
+    for (const dir of dirs.splice(0)) rmSync(dir, { recursive: true, force: true })
+  })
+
+  it('lists Official, inspects, adds, caches multi-page snapshots, retains batch snapshots, and evicts on remove', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'marketplace-svc-'))
+    dirs.push(dir)
+    const sourceRepository = new SkillMarketplaceSourceRepository(dir)
+    const zipBytes = Buffer.from(
+      zipSync({
+        'SKILL.md': strToU8('---\nname: page1-skill\ndescription: First\n---\nBody\n')
+      })
+    )
+    const fetchMock = vi.fn<typeof fetch>(async (url) => {
+      const target = String(url)
+      if (target === 'https://api.skillhub.cn/api/v1/categories') {
+        return new Response(JSON.stringify({ items: [] }))
+      }
+      if (target === 'https://api.skillhub.cn/api/skills?page=1&pageSize=1') {
+        return new Response(JSON.stringify({ code: 0, data: { total: 2, skills: [] } }))
+      }
+      if (target.includes('page=1&')) {
+        return new Response(
+          JSON.stringify({
+            code: 0,
+            data: {
+              total: 2,
+              skills: [{ slug: 'page1-skill', name: 'Page 1 Skill', version: '1.0.0' }]
+            }
+          })
+        )
+      }
+      if (target.includes('page=2&')) {
+        return new Response(
+          JSON.stringify({
+            code: 0,
+            data: {
+              total: 2,
+              skills: [{ slug: 'page2-skill', name: 'Page 2 Skill', version: '2.0.0' }]
+            }
+          })
+        )
+      }
+      if (target === 'https://api.skillhub.cn/api/v1/skills/page1-skill') {
+        return new Response(
+          JSON.stringify({
+            skill: { slug: 'page1-skill', displayName: 'Page 1 Skill', overviewMd: '# Hello' },
+            latestVersion: { version: '1.0.0' }
+          })
+        )
+      }
+      if (target === 'https://api.skillhub.cn/api/v1/skills/page1-skill/files') {
+        return new Response(JSON.stringify({ files: [{ path: 'SKILL.md' }] }))
+      }
+      if (target.startsWith('https://api.skillhub.cn/api/v1/download?')) {
+        return new Response(zipBytes)
+      }
+      return new Response('', { status: 404 })
+    })
+
+    const service = new SkillMarketplaceService(fetchMock, { sourceRepository })
+    expect(await service.listSources()).toMatchObject([
+      { id: OFFICIAL_SKILL_MARKETPLACE_SOURCE_ID, removable: false }
+    ])
+    await expect(
+      service.removeSource({ sourceId: OFFICIAL_SKILL_MARKETPLACE_SOURCE_ID })
+    ).rejects.toThrow()
+
+    const candidate = await service.inspectSource({ url: 'skillhub', name: 'Custom SkillHub' })
+    expect(candidate).toMatchObject({ kind: 'skillhub', name: 'Custom SkillHub' })
+
+    const added = await service.addSource({
+      candidateToken: candidate.candidateToken,
+      name: 'SkillHub CN'
+    })
+    expect(added.name).toBe('SkillHub CN')
+    expect((await service.listSources()).map((s) => s.id)).toEqual([
+      OFFICIAL_SKILL_MARKETPLACE_SOURCE_ID,
+      added.id
+    ])
+
+    const page1 = await service.list({ sourceId: added.id, page: 1, pageSize: 1 })
+    expect(page1.ok).toBe(true)
+    if (!page1.ok) return
+    expect(page1.value.entries.map((e) => e.id)).toEqual(['page1-skill'])
+
+    const page2 = await service.list({ sourceId: added.id, page: 2, pageSize: 1 })
+    expect(page2.ok).toBe(true)
+    if (!page2.ok) return
+    expect(page2.value.entries.map((e) => e.id)).toEqual(['page2-skill'])
+
+    // Page-1 item remains accessible under Page-2's snapshotId for detail, download, and local sync.
+    const synced = await service.list({ sourceId: added.id, snapshotId: page2.value.snapshotId })
+    expect(synced.ok && synced.value.entries.map((e) => e.id)).toEqual([
+      'page1-skill',
+      'page2-skill'
+    ])
+
+    const d = await service.detail({
+      sourceId: added.id,
+      snapshotId: page2.value.snapshotId,
+      id: 'page1-skill'
+    })
+    expect(d.ok && d.value.readmeMarkdown).toBe('# Hello')
+
+    const release = service.retainSnapshot({
+      sourceId: added.id,
+      snapshotId: page2.value.snapshotId,
+      items: [{ id: 'page1-skill', version: '1.0.0', expectedVersion: null }]
+    })
+    expect(release).toBeTypeOf('function')
+    release?.()
+
+    const pkg = await service.download({
+      sourceId: added.id,
+      snapshotId: page2.value.snapshotId,
+      id: 'page1-skill'
+    })
+    expect(pkg.ok && pkg.value.receipt.version).toBe('1.0.0')
+
+    expect(await service.removeSource({ sourceId: added.id })).toBe(true)
+    expect(
+      await service.detail({
+        sourceId: added.id,
+        snapshotId: page2.value.snapshotId,
+        id: 'page1-skill'
+      })
+    ).toEqual({ ok: false, error: 'snapshot-unavailable' })
   })
 })
