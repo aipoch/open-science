@@ -5095,6 +5095,44 @@ test('validates local resources and exports selected session resources flat', as
   }
 })
 
+async function captureIntroductionReview(page: Page, testInfo: TestInfo): Promise<void> {
+  await page.emulateMedia({ colorScheme: 'light' })
+  await page.evaluate(() => window.api.locale.setPreference({ preference: 'zh-Hans' }))
+  const source = page.getByRole('textbox', { name: 'introduction.html' })
+  await fillSource(
+    source,
+    [
+      '<h1>海草床蓝碳储量调查</h1>',
+      '<p>样点分布与采样记录</p>',
+      '<img src="/Users/lin/plots/sites.png" alt="样点分布图">',
+      '<a href="./samples.csv">采样数据</a>',
+      '<h2>复核材料</h2>',
+      '<a href="./protocol.pdf">野外调查手册</a>',
+      '<p>请按手册中的方法复核原始记录。</p>',
+      '<a href="./protocol.pdf">下载手册</a>'
+    ].join('\n')
+  )
+  const banner = page.getByRole('button', { name: /2 个本地资源需检查/ })
+  await expect(banner).toContainText('3 处引用可能失效')
+  await page.screenshot({ path: testInfo.outputPath('zh-collapsed.png') })
+  await banner.click()
+  await expect(page.getByRole('button', { name: '第 8 行' })).toBeVisible()
+  await page.screenshot({ path: testInfo.outputPath('zh-details.png') })
+  await page.getByRole('button', { name: '第 8 行' }).click()
+  await expect.poll(() => selectedSource(source)).toBe('./protocol.pdf')
+  await page.screenshot({ path: testInfo.outputPath('zh-selected.png') })
+  await source.press('ControlOrMeta+End')
+  await source.press('Enter')
+  await Promise.all([
+    source.pressSequentially('<p>Survey methods and results</p>', { delay: 100 }),
+    (async (): Promise<void> => {
+      await page.getByRole('status', { name: '正在检查本地附件链接' }).hover()
+      await expect(page.getByRole('tooltip')).toHaveText('正在检查本地附件链接')
+      await page.screenshot({ path: testInfo.outputPath('zh-checking.png') })
+    })()
+  ])
+}
+
 test.describe('attachment note picker', () => {
   test.beforeEach(async ({ app }) => {
     const first = await app.completeOnboarding()
@@ -5145,6 +5183,7 @@ test.describe('attachment note picker', () => {
     app
   }, testInfo) => {
     const page = app.page
+    const screenshots = process.env.OPEN_SCIENCE_E2E_ATTACHMENT_SCREENSHOTS === '1'
     const dialog = page.getByRole('dialog', { name: 'Export Session package', exact: true })
     const editor = dialog.getByRole('textbox', { name: 'introduction.md' })
     const status = dialog.getByRole('button', { name: /Local resources to check/ })
@@ -5161,14 +5200,14 @@ test.describe('attachment note picker', () => {
     await expect(status).toHaveAttribute('aria-expanded', 'false')
     await expect(status).toContainText('Links that may fail (3)')
     await expect(dialog.getByRole('button', { name: 'Choose save location…' })).toBeEnabled()
-    await dialog.screenshot({ path: testInfo.outputPath('collapsed.png') })
+    if (screenshots) await dialog.screenshot({ path: testInfo.outputPath('collapsed.png') })
     const before = await editor.boundingBox()
     await status.click()
     await expect(details.getByRole('button', { name: 'Line 6' })).toBeVisible()
     await expect(editor).toHaveCount(1)
     expect((await editor.boundingBox())!.y).toBeCloseTo(before!.y, 0)
     await expect(page.getByRole('tooltip')).toHaveCount(0)
-    await page.screenshot({ path: testInfo.outputPath('details.png') })
+    if (screenshots) await page.screenshot({ path: testInfo.outputPath('details.png') })
     await page.keyboard.press('Escape')
     await expect(status).toBeFocused()
     await dialog.getByRole('radio', { name: 'Preview' }).click()
@@ -5176,7 +5215,7 @@ test.describe('attachment note picker', () => {
     await details.getByRole('button', { name: 'Line 4' }).click()
     await expect(editor).toBeFocused()
     await expect.poll(() => selectedSource(editor)).toBe('/tmp/figure.png')
-    await dialog.screenshot({ path: testInfo.outputPath('jump.png') })
+    if (screenshots) await dialog.screenshot({ path: testInfo.outputPath('jump.png') })
     await editor.pressSequentially('@keep01')
     await editor.press('Enter')
     await expect
@@ -5187,7 +5226,7 @@ test.describe('attachment note picker', () => {
       .locator('input[type=file][multiple]')
       .setInputFiles({ name: 'samples.csv', mimeType: 'text/csv', buffer: Buffer.from('a,b') })
     await expect(status).toHaveCount(0)
-    await dialog.screenshot({ path: testInfo.outputPath('resolved.png') })
+    if (screenshots) await dialog.screenshot({ path: testInfo.outputPath('resolved.png') })
     await page.emulateMedia({ colorScheme: 'dark' })
     await dialog.getByRole('combobox', { name: 'Introduction format' }).click()
     await page.getByRole('option', { name: 'html', exact: true }).click()
@@ -5199,49 +5238,13 @@ test.describe('attachment note picker', () => {
     await expect(status).toContainText('Links that may fail (2)')
     await status.click()
     await expect(details.getByRole('button', { name: 'Line 2' })).toBeVisible()
-    await page.screenshot({ path: testInfo.outputPath('html-dark.png') })
+    if (screenshots) await page.screenshot({ path: testInfo.outputPath('html-dark.png') })
     await details.getByRole('button', { name: 'Line 3' }).click()
     await expect.poll(() => selectedSource(html)).toBe('file:///tmp/raw.csv')
     await html.pressSequentially('@keep01')
     await html.press('Enter')
     await expect.poll(() => visibleSource(html)).toContain('<a href="./keep01.txt">Data</a>')
-    if (process.env.OPEN_SCIENCE_E2E_ATTACHMENT_SCREENSHOTS === '1') {
-      await page.emulateMedia({ colorScheme: 'light' })
-      await page.evaluate(() => window.api.locale.setPreference({ preference: 'zh-Hans' }))
-      const source = page.getByRole('textbox', { name: 'introduction.html' })
-      await fillSource(
-        source,
-        [
-          '<h1>海草床蓝碳储量调查</h1>',
-          '<p>样点分布与采样记录</p>',
-          '<img src="/Users/lin/plots/sites.png" alt="样点分布图">',
-          '<a href="./samples.csv">采样数据</a>',
-          '<h2>复核材料</h2>',
-          '<a href="./protocol.pdf">野外调查手册</a>',
-          '<p>请按手册中的方法复核原始记录。</p>',
-          '<a href="./protocol.pdf">下载手册</a>'
-        ].join('\n')
-      )
-      const banner = page.getByRole('button', { name: /2 个本地资源需检查/ })
-      await expect(banner).toContainText('3 处引用可能失效')
-      await page.screenshot({ path: testInfo.outputPath('zh-collapsed.png') })
-      await banner.click()
-      await expect(page.getByRole('button', { name: '第 8 行' })).toBeVisible()
-      await page.screenshot({ path: testInfo.outputPath('zh-details.png') })
-      await page.getByRole('button', { name: '第 8 行' }).click()
-      await expect.poll(() => selectedSource(source)).toBe('./protocol.pdf')
-      await page.screenshot({ path: testInfo.outputPath('zh-selected.png') })
-      await source.press('ControlOrMeta+End')
-      await source.press('Enter')
-      await Promise.all([
-        source.pressSequentially('<p>Survey methods and results</p>', { delay: 100 }),
-        (async (): Promise<void> => {
-          await page.getByRole('status', { name: '正在检查本地附件链接' }).hover()
-          await expect(page.getByRole('tooltip')).toHaveText('正在检查本地附件链接')
-          await page.screenshot({ path: testInfo.outputPath('zh-checking.png') })
-        })()
-      ])
-    }
+    if (screenshots) await captureIntroductionReview(page, testInfo)
   })
 
   test('undoes and redoes a mention as a single edit without losing earlier typing', async ({
@@ -5267,6 +5270,9 @@ test.describe('attachment note picker', () => {
       )
       .toBe(inserted.length)
 
+    await app.page.getByRole('radio', { name: 'Preview', exact: true }).click()
+    await app.page.getByRole('radio', { name: 'Source', exact: true }).click()
+    await editor.focus()
     await editor.press('ControlOrMeta+z')
     await expect.poll(() => visibleSource(editor)).toBe('!@keep01 Earlier text')
     await editor.press('ControlOrMeta+z')

@@ -2,6 +2,9 @@ import { expect, it } from 'vitest'
 import { parseReferences } from './package-note-references'
 import { matchReferences, pageDocument } from './package-note-check'
 
+const images = (...names: string[]): { detail: string; image: boolean }[] =>
+  names.map((detail) => ({ detail, image: true }))
+
 it('groups only used local destinations, preserving exact UTF-16 ranges and definition positions', () => {
   const source = [
     '😀 [a](./a%20b.csv "a") [b](attachment/a%20b.csv) [c](cafe%CC%81.csv)',
@@ -16,7 +19,7 @@ it('groups only used local destinations, preserving exact UTF-16 ranges and defi
     '~~~'
   ].join('\n')
   const refs = parseReferences('md', source)
-  const issues = matchReferences(refs, ['café.csv'])
+  const issues = matchReferences(refs, images('café.csv'))
   expect(issues).toHaveLength(1)
   expect(issues[0].locations.map(({ from, to, line }) => [line, source.slice(from, to)])).toEqual([
     [1, './a%20b.csv'],
@@ -24,7 +27,7 @@ it('groups only used local destinations, preserving exact UTF-16 ranges and defi
     [5, 'a b.csv']
   ])
   expect(issues[0].locations[2].useLine).toBe(2)
-  expect(matchReferences(refs, ['café.csv', 'a b.csv'])).toEqual([])
+  expect(matchReferences(refs, images('café.csv', 'a b.csv'))).toEqual([])
 })
 
 it('separates unsupported paths from missing files, skipping remote and managed links', () => {
@@ -48,7 +51,7 @@ it('separates unsupported paths from missing files, skipping remote and managed 
     './.resources/connector/name'
   ]
   const refs = parseReferences('html', paths.map((x) => '<img src="' + x + '">').join('\n'))
-  expect(matchReferences(refs, ['a.png']).map((x) => x.reason)).toEqual([
+  expect(matchReferences(refs, images('a.png')).map((x) => x.reason)).toEqual([
     'absolute',
     'absolute',
     'absolute',
@@ -63,11 +66,11 @@ it('separates unsupported paths from missing files, skipping remote and managed 
 it('uses HTML attribute locations, ignores comments and script bodies and flags unsupported local loads', () => {
   const text =
     '<!-- <img src="bad"> --><script>let x=\'<img src="bad">\'</script>\n<a HREF = "a&amp;b.csv">x</a><video poster="a.png"></video><style>p{background:url(./x.png)}</style>'
-  const issues = matchReferences(parseReferences('html', text), ['a.png'])
+  const issues = matchReferences(parseReferences('html', text), images('a.png'))
   expect(issues.map((x) => x.reason)).toEqual(['missing', 'unsupported', 'missing'])
   const loc = issues[0].locations[0]
   expect(text.slice(loc.from, loc.to)).toBe('a&amp;b.csv')
-  expect(matchReferences(parseReferences('html', text), ['a&b.csv'])[0].path).toBe('a.png')
+  expect(matchReferences(parseReferences('html', text), images('a&b.csv'))[0].path).toBe('a.png')
 })
 
 it('maps stored byte pages and unsaved edits to logical lines including split links', () => {
@@ -79,7 +82,7 @@ it('maps stored byte pages and unsaved edits to logical lines including split li
     ],
     [{ offset: 0, end: 8, text: '改\r\n' }]
   )
-  expect(doc.pages.map((p) => [p.offset, p.from, p.line])).toEqual([
+  expect(doc.pages.map((p) => [p.page.offset, p.from, p.line])).toEqual([
     [0, 0, 1],
     [8, 2, 2],
     [15, 9, 2]
@@ -105,4 +108,70 @@ it('keeps CRLF pairs across byte page boundaries on one logical line break', () 
   ])
   expect(source.text).toBe('a\n[x](x.y)')
   expect(parseReferences('md', source.text)[0].line).toBe(2)
+})
+
+it('requires a previewable image only where the destination is used as an image', () => {
+  const files = [
+    { detail: 'data.csv', image: false },
+    { detail: 'huge.png', image: false },
+    { detail: 'ok.png', image: true }
+  ]
+  const refs = parseReferences(
+    'md',
+    [
+      '[download](data.csv) ![bad](data.csv) ![ok](ok.png)',
+      '[download][id] ![bad][id]',
+      '',
+      '[id]: huge.png'
+    ].join('\n')
+  )
+  const issues = matchReferences(refs, files)
+  expect(issues.map((i) => [i.reason, i.locations.length])).toEqual([
+    ['unsupported', 1],
+    ['unsupported', 1]
+  ])
+  expect(issues[1].locations[0]).toMatchObject({ image: true, useLine: 2, line: 4 })
+  expect(
+    matchReferences(
+      parseReferences(
+        'html',
+        '<a href="data.csv">csv</a><img src="data.csv"><img src=huge.png><img src="ok.png">'
+      ),
+      files
+    ).map((i) => i.path)
+  ).toEqual(['data.csv', 'huge.png'])
+})
+
+it('scans static style attributes and srcset without splitting remote URL commas or entities', () => {
+  const source = [
+    '<img srcset="https://a.test/a,b.png 1x, https://a.test/c.png 2x">',
+    '<source srcset="https&#58;//a.test/a,b 1x, a&amp;b.png 2x">',
+    '<div style="color:red;background:url(&quot;./a&amp;b.png&quot;)"></div>',
+    '<div style="background:url(./missing.png)"></div>',
+    '<div style="background:url(https://example.org/a,b.png)"></div>',
+    '<img src="  ./x.png  " srcset="ignored.png">',
+    '<div style="background:url(&quot; https://a.test/a,b.png &quot;)"></div>',
+    '<a href="&#32;file:///tmp/test.csv&#32;">file</a>'
+  ].join('\n')
+  expect(
+    matchReferences(parseReferences('html', source), []).flatMap(({ path, locations }) =>
+      locations.map(({ from, to }) => [path, source.slice(from, to)])
+    )
+  ).toEqual([
+    ['a&b.png', 'a&amp;b.png'],
+    ['a&b.png', './a&amp;b.png'],
+    ['./missing.png', './missing.png'],
+    ['./x.png', './x.png'],
+    ['file:///tmp/test.csv', 'file:///tmp/test.csv']
+  ])
+})
+
+it('transfers a long definition once and preserves every use and its definition target', () => {
+  const source = '[see][ref]\n'.repeat(2000) + '\n[ref]: ./' + 'a'.repeat(8192) + '.csv'
+  const refs = parseReferences('md', source)
+  expect(refs).toHaveLength(1)
+  const [issue] = matchReferences(refs, [])
+  expect(issue.locations).toHaveLength(2000)
+  expect(issue.locations.at(-1)).toMatchObject({ useLine: 2000, line: 2002 })
+  expect(JSON.stringify(refs).length).toBeLessThan(source.length)
 })

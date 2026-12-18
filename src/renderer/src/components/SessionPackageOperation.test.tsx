@@ -1,3 +1,4 @@
+import { parseReferences } from './package-note-references'
 import { changeNote, noteText, noteView } from './source-editor/test-helpers'
 import { ImportedSessionControls } from '@/pages/workspace/ImportedSessionActions'
 import { useSessionStore } from '@/stores/session-store'
@@ -4231,3 +4232,56 @@ it('preserves edited org-case draft across Try again on upload failure and clear
   )
   expect(document.querySelector('input[value="Saved Draft Name"]')).toBeNull()
 })
+
+it.each([
+  ['md', '[下载](gone.csv)', '[下载](./data.csv)'],
+  ['md', '[下载](<gone file.csv>)', '[下载](<./data.csv>)'],
+  ['html', '<a href="gone.csv">下载</a>', '<a href="./data.csv">下载</a>'],
+  ['html', '<a href=gone.csv>下载</a>', '<a href=./data.csv>下载</a>'],
+  ['md', '<file:///gone.csv>', '[数据.csv](./data.csv)'],
+  ['md', '![图](gone.csv)', '![图](./data.png)']
+] as const)(
+  'replaces the selected path through composition in %s %s',
+  async (format, initial, expected) => {
+    const [warning] = parseReferences(format, initial)
+    function Note(): React.JSX.Element {
+      const [value, setValue] = useState<string>(initial)
+      return (
+        <PackageNoteEditor
+          format={format}
+          value={value}
+          readOnly={false}
+          warnings={value === initial ? [warning] : []}
+          candidates={[
+            { name: '数据.csv', detail: 'data.csv', destination: './data.csv', group: 'Files' },
+            {
+              name: '数据.png',
+              detail: 'data.png',
+              destination: './data.png',
+              group: 'Files',
+              image: true
+            }
+          ]}
+          onEdit={(text) => {
+            setValue(text)
+            return true
+          }}
+        />
+      )
+    }
+    await act(async () => root.render(<Note />))
+    const editor = getByRole(document.body, 'textbox')
+    const view = noteView(editor)
+    const type = (text: string): void => act(() => view.dispatch(view.state.replaceSelection(text)))
+    act(() => view.dispatch({ selection: { anchor: warning.from, head: warning.to } }))
+    type('@')
+    act(() => fireEvent.compositionStart(editor))
+    type('数据')
+    act(() => fireEvent.compositionEnd(editor, { data: '数据' }))
+    const options = document.querySelectorAll<HTMLElement>('[role=option]')
+    expect(options.length).toBeGreaterThan(0)
+    act(() => options[0].click())
+    expect(noteText(editor)).toBe(expected)
+    expect(options.length).toBe(warning.image ? 1 : 2)
+  }
+)

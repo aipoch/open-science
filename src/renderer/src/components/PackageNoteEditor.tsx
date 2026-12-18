@@ -8,6 +8,7 @@ import {
 } from 'react'
 import { useTranslation } from 'react-i18next'
 import type { PackageIntroductionFormat } from '../../../shared/package-attachment'
+import type { NoteLocation } from './package-note-check'
 import { formatAttachmentInsertion } from '@/lib/package-attachments/package-introduction-content'
 import {
   SourceEditor,
@@ -23,7 +24,14 @@ type Candidate = {
   image?: boolean
 }
 type CandidateOption = Candidate & { kind: 'link' | 'image' }
-type Mention = { start: number; end: number; query: string; value: string; pathOnly?: boolean }
+type Replacement = Pick<NoteLocation, 'from' | 'image' | 'autolink'> & { end: number }
+type Mention = {
+  start: number
+  end: number
+  query: string
+  value: string
+  replacement?: Replacement
+}
 
 const PICKER_GAP = 4
 const PICKER_WIDTH = 288
@@ -51,12 +59,17 @@ function isEscaped(value: string, index: number): boolean {
   return (index - start) % 2 === 1
 }
 
-function mentionAtCaret(selection: SourceRange, value: string): Mention | undefined {
+function mentionAtCaret(
+  selection: SourceRange,
+  value: string,
+  replacement?: Replacement
+): Mention | undefined {
   const { from: selectionStart, to: selectionEnd } = selection
   if (!selectionStart || selectionStart !== selectionEnd) return undefined
-  const start = value.lastIndexOf('@', selectionStart - 1)
+  const start = replacement?.from ?? value.lastIndexOf('@', selectionStart - 1)
   if (start < 0 || value.lastIndexOf('\n', selectionStart - 1) > start) return undefined
   if (
+    !replacement &&
     start > 0 &&
     !/[\s\p{P}\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Hangul}]$/u.test(
       value.slice(Math.max(0, start - 2), start)
@@ -66,6 +79,7 @@ function mentionAtCaret(selection: SourceRange, value: string): Mention | undefi
   if (isEscaped(value, start)) return undefined
   return {
     start,
+    replacement,
     end: selectionStart,
     query: value
       .slice(start + 1, selectionStart)
@@ -124,7 +138,7 @@ function positionPicker(
 
 export function PackageNoteEditor({
   format = 'md',
-  value: rawValue,
+  value,
   documentId = 'note',
   firstLine,
   warnings = [],
@@ -145,7 +159,7 @@ export function PackageNoteEditor({
   onBlur?: (event: FocusEvent) => void
   documentId?: string
   firstLine?: number
-  warnings?: SourceRange[]
+  warnings?: NoteLocation[]
   jump?: SourceRange
   onJump?: () => void
   onCompositionChange?: (composing: boolean) => void
@@ -154,7 +168,7 @@ export function PackageNoteEditor({
   const editor = useRef<SourceEditorHandle>(null)
   const fieldRef = useRef<HTMLDivElement>(null)
   const composing = useRef(false)
-  const value = rawValue.replace(/\r\n?/g, '\n')
+  const replacement = useRef<Replacement | undefined>(undefined)
   const picker = useRef<HTMLDivElement>(null)
   const activeOption = useRef<HTMLDivElement>(null)
   const listId = useId()
@@ -166,7 +180,9 @@ export function PackageNoteEditor({
       ? candidates.flatMap((candidate) => {
           if (!candidate.name.normalize('NFC').toLowerCase().includes(mention.query)) return []
           const link: CandidateOption = { ...candidate, kind: 'link' }
-          return candidate.image && !mention.pathOnly
+          if (mention.replacement?.image)
+            return candidate.image ? [{ ...candidate, kind: 'image' as const }] : []
+          return candidate.image && !mention.replacement
             ? [link, { ...candidate, kind: 'image' }]
             : [link]
         })
@@ -243,6 +259,10 @@ export function PackageNoteEditor({
     if (pickerOpen && popup && option) revealOption(popup, option)
   }, [activeIndex, activeKey, pickerOpen])
 
+  function dismiss(): void {
+    replacement.current = undefined
+    setMention(undefined)
+  }
   const insert = (candidate: CandidateOption): void => {
     const field = editor.current
     if (
@@ -255,19 +275,24 @@ export function PackageNoteEditor({
       field.getSelection().to !== mention.end
     )
       return
-    let prefix = value.slice(0, mention.start)
-    let start = mention.start
-    // An unescaped ! before the link would turn it into a Markdown image.
-    if (format === 'md' && prefix.endsWith('!') && !isEscaped(prefix, prefix.length - 1)) {
-      prefix = prefix.slice(0, -1) + '\\!'
+    let { start, end } = mention
+    const target = mention.replacement
+    if (target?.autolink) {
+      // A relative URL cannot stand alone inside a Markdown autolink.
+      start--
+      end++
+    }
+    let insert =
+      target && !target.autolink
+        ? candidate.destination
+        : formatAttachmentInsertion(format, candidate)
+    if (!target && format === 'md' && value[start - 1] === '!' && !isEscaped(value, start - 1)) {
+      insert = '\\!' + insert
       start--
     }
-    const link = mention.pathOnly
-      ? candidate.destination
-      : formatAttachmentInsertion(format, candidate)
     field.focus()
-    field.replaceRange(start, mention.end, prefix.slice(start) + link)
-    setMention(undefined)
+    dismiss()
+    field.replaceRange(start, end, insert)
   }
 
   return (
@@ -279,7 +304,7 @@ export function PackageNoteEditor({
         if (event.key === 'Escape' && active && !event.nativeEvent.isComposing) {
           event.preventDefault()
           event.stopPropagation()
-          setMention(undefined)
+          dismiss()
         }
       }}
     >
@@ -305,15 +330,29 @@ export function PackageNoteEditor({
         readOnly={readOnly}
         onChange={(text, selection, previous) => {
           if (!onEdit(text)) return false
+          const selected =
+            previous.from !== previous.to && text[previous.from] === '@'
+              ? warnings.find((r) => r.from === previous.from && r.to === previous.to)
+              : undefined
+          const target = selected ?? replacement.current
+          // The picker disappears during IME composition. Keep the destination
+          // context only while the edit is still inside the same @ query.
+          replacement.current =
+            target &&
+            text[target.from] === '@' &&
+            selection.to > target.from &&
+            selection.to === selection.from &&
+            !text.slice(target.from + 1, selection.to).includes('\n') &&
+            (!target.autolink || (text[target.from - 1] === '<' && text[selection.to] === '>'))
+              ? {
+                  from: target.from,
+                  image: target.image,
+                  autolink: target.autolink,
+                  end: selection.to
+                }
+              : undefined
           if (composing.current) return true
-          const next = mentionAtCaret(selection, text)
-          if (next) {
-            next.pathOnly =
-              next.start === mention?.start
-                ? mention.pathOnly
-                : previous.from === next.start &&
-                  warnings.some((r) => r.from === previous.from && r.to === previous.to)
-          }
+          const next = mentionAtCaret(selection, text, replacement.current)
           if (next?.start !== mention?.start) setActiveCandidate(undefined)
           setMention(next)
           return true
@@ -324,17 +363,18 @@ export function PackageNoteEditor({
           setActiveCandidate(undefined)
           setMention(
             !active && editor.current
-              ? mentionAtCaret(editor.current.getSelection(), value)
+              ? mentionAtCaret(editor.current.getSelection(), value, replacement.current)
               : undefined
           )
         }}
         onBlur={(event) => {
-          setMention(undefined)
+          dismiss()
           onBlur?.(event)
         }}
-        onClick={() => setMention(undefined)}
+        onClick={dismiss}
         onSelectionChange={({ from, to }) => {
-          if (mention && (from !== mention.end || to !== mention.end)) setMention(undefined)
+          const end = replacement.current?.end ?? mention?.end
+          if (end !== undefined && (from !== end || to !== end)) dismiss()
         }}
         onKeyDown={(event) => {
           if (
@@ -367,7 +407,7 @@ export function PackageNoteEditor({
             case 'Escape':
               event.preventDefault()
               event.stopPropagation()
-              setMention(undefined)
+              dismiss()
               break
           }
         }}

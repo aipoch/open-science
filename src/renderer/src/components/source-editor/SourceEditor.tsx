@@ -1,11 +1,4 @@
-import {
-  history,
-  historyKeymap,
-  isolateHistory,
-  redo,
-  standardKeymap,
-  undo
-} from '@codemirror/commands'
+import { history, historyKeymap, isolateHistory, standardKeymap } from '@codemirror/commands'
 import { HighlightStyle, syntaxHighlighting } from '@codemirror/language'
 import { Compartment, EditorState, RangeSet, type Extension } from '@codemirror/state'
 import {
@@ -27,11 +20,8 @@ export type SourceEditorHandle = {
   focus: () => void
   getSelection: () => SourceRange
   selectRange: (range: SourceRange) => void
-  goToLine: (line: number) => void
   replaceRange: (from: number, to: number, text: string) => void
   coordsAtPos: (position: number) => Pick<DOMRect, 'left' | 'right' | 'top' | 'bottom'> | null
-  undo: () => void
-  redo: () => void
 }
 
 type Props = {
@@ -41,8 +31,6 @@ type Props = {
   language?: 'markdown' | 'html' | 'text'
   readOnly?: boolean
   firstLine?: number
-  lineNumbers?: boolean
-  lineWrapping?: boolean
   warnings?: readonly SourceRange[]
   contentAttributes?: Record<string, string>
   /** Return false to reject the transaction, including its history and selection. */
@@ -90,24 +78,14 @@ function decorations(state: EditorState, ranges: readonly SourceRange[]): Extens
   ]
 }
 
-function options({
-  readOnly,
-  firstLine = 1,
-  lineNumbers: show = true,
-  lineWrapping = true,
-  contentAttributes
-}: Props): Extension {
+function options({ readOnly, firstLine = 1, contentAttributes }: Props): Extension {
   return [
     EditorState.readOnly.of(!!readOnly),
     EditorView.editable.of(!readOnly),
     EditorView.contentAttributes.of({ ...contentAttributes, 'aria-readonly': String(!!readOnly) }),
-    show
-      ? [
-          lineNumbers({ formatNumber: (n) => String(n + firstLine - 1) }),
-          highlightActiveLineGutter()
-        ]
-      : [],
-    lineWrapping ? EditorView.lineWrapping : []
+    lineNumbers({ formatNumber: (n) => String(n + firstLine - 1) }),
+    highlightActiveLineGutter(),
+    EditorView.lineWrapping
   ]
 }
 
@@ -117,6 +95,7 @@ export function SourceEditor(props: Props): React.JSX.Element {
   const host = useRef<HTMLDivElement>(null)
   const view = useRef<EditorView>(null)
   const latest = useRef(props)
+  const accepted = useRef(value)
   const reset = useRef<(doc: string) => void>(null)
   const [{ settings, syntax, marks }] = useState(() => ({
     settings: new Compartment(),
@@ -156,6 +135,7 @@ export function SourceEditor(props: Props): React.JSX.Element {
       }),
       keymap.of([...historyKeymap, ...standardKeymap])
     ]
+    accepted.current = latest.current.value
     const editor = new EditorView({
       parent: host.current!,
       doc: latest.current.value,
@@ -166,14 +146,14 @@ export function SourceEditor(props: Props): React.JSX.Element {
         const previous = current.state.selection.main
         const next = last.state.selection.main
         if (transactions.some((tr) => tr.docChanged)) {
-          if (
-            current.state.readOnly ||
-            latest.current.onChange(last.state.doc.toString(), next, previous) === false
-          ) {
+          if (current.state.readOnly) return
+          const text = last.state.doc.toString()
+          if (latest.current.onChange(text, next, previous) === false) {
             // The browser may have already changed contenteditable during input.
             current.update([])
             return
           }
+          accepted.current = text
         } else if (!next.eq(previous)) latest.current.onSelectionChange?.(next)
         current.update(transactions)
       }
@@ -185,7 +165,8 @@ export function SourceEditor(props: Props): React.JSX.Element {
       editor.dispatch({
         effects: [
           settings.reconfigure(options(latest.current)),
-          syntax.reconfigure(languageExtension)
+          syntax.reconfigure(languageExtension),
+          marks.reconfigure(decorations(editor.state, latest.current.warnings ?? empty))
         ]
       })
     }
@@ -196,9 +177,9 @@ export function SourceEditor(props: Props): React.JSX.Element {
   }, [documentId, settings, syntax, marks])
 
   useLayoutEffect(() => {
-    const editor = view.current!
     // External replacements (including an asynchronous initial read) start a fresh history.
-    if (editor.state.doc.toString() !== value.replace(/\r\n?/g, '\n')) {
+    if (accepted.current !== value) {
+      accepted.current = value
       reset.current!(value)
     }
   }, [value, documentId])
@@ -206,19 +187,11 @@ export function SourceEditor(props: Props): React.JSX.Element {
   const attributes = JSON.stringify(props.contentAttributes)
   useLayoutEffect(() => {
     view.current!.dispatch({ effects: settings.reconfigure(options(latest.current)) })
-  }, [
-    settings,
-    documentId,
-    props.readOnly,
-    props.firstLine,
-    props.lineNumbers,
-    props.lineWrapping,
-    attributes
-  ])
+  }, [settings, documentId, props.readOnly, props.firstLine, attributes])
   useLayoutEffect(() => {
     const editor = view.current!
     editor.dispatch({ effects: marks.reconfigure(decorations(editor.state, warnings)) })
-  }, [marks, documentId, warnings, value])
+  }, [marks, documentId, warnings])
   useLayoutEffect(() => {
     const editor = view.current!
     let active = true
@@ -253,14 +226,6 @@ export function SourceEditor(props: Props): React.JSX.Element {
       focus: () => editor.focus(),
       getSelection: () => editor.state.selection.main,
       selectRange,
-      goToLine(line) {
-        const number = Math.max(
-          1,
-          Math.min(editor.state.doc.lines, line - (latest.current.firstLine ?? 1) + 1)
-        )
-        const { from } = editor.state.doc.line(number)
-        selectRange({ from, to: from })
-      },
       replaceRange(from, to, insert) {
         if (editor.state.readOnly) return
         const text = editor.state.toText(insert)
@@ -271,13 +236,7 @@ export function SourceEditor(props: Props): React.JSX.Element {
           scrollIntoView: true
         })
       },
-      coordsAtPos: (pos) => editor.coordsAtPos(pos),
-      undo: () => {
-        undo(editor)
-      },
-      redo: () => {
-        redo(editor)
-      }
+      coordsAtPos: (pos) => editor.coordsAtPos(pos)
     }
   })
   return (

@@ -30,7 +30,7 @@ it.each(['staged', 'stored'] as const)(
     const read = vi.fn(async () => blob)
     const content =
       prefix +
-      '<IMG SRC="a%20b.png"><img alt="again" src="./a%20b.png"><img src="attachment/a%20b.png"><img src="./attachment/a%20b.png"><img src="data:image/png;base64,AAAA">'
+      '<IMG SRC="  a%20b.png "><img alt="again" src="./a%20b.png"><img src="attachment/a%20b.png"><img src="./attachment/a%20b.png"><img src="data:image/png;base64,AAAA">'
     const file = new File([blob], 'a b.png')
     const parts = await introductionDocumentParts(
       content,

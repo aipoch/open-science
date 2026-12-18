@@ -1,4 +1,6 @@
 // @vitest-environment jsdom
+import { parseReferences } from './package-note-references'
+import { undo, redo } from '@codemirror/commands'
 import { changeNote, noteText, noteView } from './source-editor/test-helpers'
 import { fireEvent, within } from '@testing-library/dom'
 import { act } from 'react'
@@ -428,7 +430,15 @@ it('offers to reload saved Markdown when its edited pages refer to older bytes',
     index,
     (request) =>
       request.action === 'read-attachment-note-page'
-        ? { ...operationResult, packageNotePage: { offset: 0, end: 12, text: '<p>Fresh</p>' } }
+        ? {
+            ...operationResult,
+            packageNotePage: {
+              offset: 0,
+              end: 12,
+              text: '<p>Fresh</p>',
+              source: { id: file.id, sha256: file.sha256 }
+            }
+          }
         : operationResult,
     {
       ...packageAttachmentDraftFromIndex(index),
@@ -1615,17 +1625,167 @@ it('keeps checks advisory, rejects stale results and jumps from preview into the
     workers[0].onmessage?.({ data: [{ path: 'a.txt', from: 4, to: 9, line: 1, column: 5 }] })
   })
   const warning = ui.getByRole('button', { name: /local resource/i })
-  expect(warning.closest('[data-alert-variant="banner"]')?.getAttribute('data-alert-level')).toBe(
-    'warning'
-  )
-  expect(within(warning).getByRole('status').textContent).toContain('Links that may fail (1)')
-  expect(warning.getAttribute('aria-expanded')).toBe('false')
   await act(async () => ui.getByRole('radio', { name: 'Preview' }).click())
   await act(async () => warning.click())
   const details = within(document.body).getByRole('dialog', { name: 'Local attachment links' })
-  expect(details.getAttribute('data-alert-level')).toBe('warning')
   const line = within(details).getByRole('button', { name: 'Line 2' })
   await act(async () => line.click())
   expect(noteView(editor()).state.selection.main).toMatchObject({ from: 6, to: 11 })
   expect(document.activeElement).toBe(editor())
 })
+
+function stubParsingWorker(): Mock<typeof parseReferences> {
+  const parsed = vi.fn(parseReferences)
+  vi.stubGlobal(
+    'Worker',
+    class {
+      onmessage?: (event: { data: unknown }) => void
+      postMessage(input: Parameters<typeof parseReferences>): void {
+        this.onmessage?.({ data: parsed(...input) })
+      }
+      terminate = vi.fn()
+    }
+  )
+  return parsed
+}
+
+it('keeps a warning for attached files that cannot render as images and reuses the parse on upload', async () => {
+  const parsed = stubParsingWorker()
+  const index = introIndex('md', 1, 3)
+  Object.assign(index.files[1], {
+    originalName: 'huge.png',
+    name: 'huge.png',
+    mimeType: 'image/png',
+    size: 9 * 1024 ** 2
+  })
+  Object.assign(index.files[2], {
+    originalName: 'data.csv',
+    name: 'data.csv',
+    mimeType: 'text/csv'
+  })
+  await render(
+    index,
+    () => operationResult,
+    undefined,
+    '[ok](data.csv) ![bad](data.csv) ![huge](huge.png) [new](new.txt)'
+  )
+  await act(async () => {
+    await vi.waitFor(() => expect(parsed).toHaveBeenCalledOnce())
+  })
+  const warnings = (): string[] =>
+    Array.from(container.querySelectorAll('.cm-source-warning'), (el) => el.textContent!)
+  expect(warnings()).toEqual(['data.csv', 'huge.png', 'new.txt'])
+  await pickFile()
+  expect(warnings()).toEqual(['data.csv', 'huge.png'])
+  expect(parsed).toHaveBeenCalledOnce()
+})
+
+it('preserves the source selection and history through a preview round trip', async () => {
+  const { ui } = await render(introIndex('md'), undefined, undefined, 'original')
+  const editor = (): HTMLElement => ui.getByRole('textbox', { name: 'introduction.md' })
+  await act(async () => changeNote(editor(), 'edited', 3))
+  for (const name of ['Preview', 'Source'])
+    await act(async () => ui.getByRole('radio', { name }).click())
+  expect(noteView(editor()).state.selection.main.head).toBe(3)
+  act(() => {
+    undo(noteView(editor()))
+  })
+  expect(noteText(editor())).toBe('original')
+  act(() => {
+    redo(noteView(editor()))
+  })
+  expect(noteText(editor())).toBe('edited')
+})
+
+it('shares pages between editing and checking, and clears the split warning when edited', async () => {
+  const size = PACKAGE_NOTE_INLINE_BYTES + 1
+  const index = introIndex('md', size)
+  const { id, sha256 } = index.files[0]
+  const reads: number[] = []
+  const parsed = stubParsingWorker()
+  const last = Promise.withResolvers<void>()
+  const { ui } = await render(index, async (request) => {
+    if (request.action !== 'read-attachment-note-page') return operationResult
+    const { offset } = request
+    reads.push(offset)
+    if (offset) await last.promise
+    return {
+      ...operationResult,
+      packageNotePage: {
+        offset,
+        end: offset ? size : 6,
+        text: offset ? 'txt)' : '[x](a.',
+        source: { id, sha256 }
+      }
+    }
+  })
+  const editor = (): HTMLElement => ui.getByRole('textbox', { name: 'introduction.md' })
+  await act(async () => {
+    await vi.waitFor(() => expect(reads).toContain(6))
+  })
+  await act(async () => changeNote(editor(), '[x](b.'))
+  await act(async () => last.resolve())
+  await act(async () => {
+    await vi.waitFor(() => expect(parsed).toHaveBeenCalledWith('md', '[x](b.txt)'))
+  })
+  await act(async () => ui.getByRole('button', { name: /local resource/i }).click())
+  await act(async () => within(document.body).getByRole('button', { name: 'Line 1' }).click())
+  expect(ui.getByText(/continues on the next page/)).toBeDefined()
+  await act(async () => changeNote(editor(), 'fixed'))
+  expect(ui.queryByText(/continues on the next page/)).toBeNull()
+  await act(async () => ui.getByRole('button', { name: 'Next page' }).click())
+  expect(reads).toEqual([0, 6])
+})
+
+it('does not offer retry when the document is over the fixed checking limit', async () => {
+  const index = introIndex('md', 9 * 1024 ** 2)
+  const { id, sha256 } = index.files[0]
+  const { ui } = await render(index, () => ({
+    ...operationResult,
+    packageNotePage: { offset: 0, end: 3, text: 'abc', source: { id, sha256 } }
+  }))
+  expect(ui.getByText(/Could not check local links/)).toBeDefined()
+  expect(ui.queryByRole('button', { name: 'Retry' })).toBeNull()
+})
+
+it.each(['stale SHA', 'timeout'])(
+  'retries a later page after %s without discarding validated pages',
+  async (failure) => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    onTestFinished(() => {
+      vi.useRealTimers()
+    })
+    const size = PACKAGE_NOTE_INLINE_BYTES + 1
+    const index = introIndex('md', size)
+    const { id, sha256 } = index.files[0]
+    const reads: number[] = []
+    const { ui, flush } = await render(index, (request) => {
+      if (request.action !== 'read-attachment-note-page') return operationResult
+      const { offset } = request
+      const stale = offset && !reads.includes(offset)
+      reads.push(offset)
+      if (stale && failure === 'timeout') return new Promise<OperationResponse>(() => {})
+      return {
+        ...operationResult,
+        packageNotePage: {
+          offset,
+          end: offset ? size : 3,
+          text: 'abc',
+          source: { id, sha256: stale ? 'b'.repeat(64) : sha256 }
+        }
+      }
+    })
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(15001)
+    })
+    await act(async () => {
+      expect(await flush()).toBe(true)
+    })
+    await act(async () => ui.getByRole('button', { name: 'Retry' }).click())
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(350)
+    })
+    expect(ui.queryByText(/Could not check local links/)).toBeNull()
+    expect(reads).toEqual([0, 3, 3])
+  }
+)

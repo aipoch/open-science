@@ -3,8 +3,7 @@ import { useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { Alert } from '@/components/ui/alert'
 import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from './ui/tooltip'
-import type { NoteIssue } from './package-note-check'
-import type { Reference } from './package-note-references'
+import type { NoteIssue, NoteLocation } from './package-note-check'
 import { cn } from '@/lib/utils'
 
 export function NoteCheckIndicator({ checking }: { checking: boolean }): React.JSX.Element {
@@ -35,7 +34,7 @@ export function NoteCheckIndicator({ checking }: { checking: boolean }): React.J
   )
 }
 
-type Props = { issues: NoteIssue[]; checking: boolean; onJump: (ref: Reference) => void }
+type Props = { issues: NoteIssue[]; checking: boolean; onJump: (ref: NoteLocation) => void }
 const action =
   'cursor-pointer rounded-md hover:bg-foreground/5 focus-visible:keyboard-focus disabled:pointer-events-none disabled:opacity-60'
 function IssueRow({

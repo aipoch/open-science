@@ -1,10 +1,15 @@
 .source-editor .cm-editor {
+  --source-warning: var(--color-status-warning-foreground);
   height: 100%;
   font-size: 13px;
   color: var(--foreground);
 }
 .source-editor .cm-editor.cm-focused {
-  outline: none;
+  outline: 2px solid var(--ring);
+  outline-offset: -2px;
+}
+.dark .source-editor .cm-editor {
+  --source-warning: var(--color-status-warning-dark-foreground);
 }
 .source-editor .cm-scroller {
   font-family: var(--font-mono);
@@ -34,7 +39,7 @@
   background: color-mix(in srgb, var(--foreground) 4%, transparent);
 }
 .source-editor .cm-source-warning {
-  background: color-mix(in srgb, var(--color-amber-500) 17%, transparent);
+  background: color-mix(in srgb, var(--source-warning) 17%, transparent);
   border-radius: 3px;
 }
 .source-editor .cm-source-warning-line::before {
@@ -44,7 +49,7 @@
   top: calc(50% - 2px);
   width: 5px;
   height: 5px;
-  background: var(--color-amber-500);
+  background: var(--source-warning);
   border-radius: 50%;
 }
 @media (forced-colors: active) {

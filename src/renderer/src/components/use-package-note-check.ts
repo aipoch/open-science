@@ -2,11 +2,87 @@ import { useEffect, useMemo, useRef, useState } from 'react'
 import type { PackageIntroductionFormat, PackageNotePage } from '../../../shared/package-attachment'
 import {
   matchReferences,
+  pageDiagnostics,
   pageDocument,
-  type NoteIssue,
-  type NotePageRange
+  type NoteFile,
+  type NoteIssue
 } from './package-note-check'
 import type { Reference } from './package-note-references'
+
+const maxSize = 8 * 1024 * 1024
+type ReadPage = (offset: number) => Promise<PackageNotePage>
+
+// One reader per immutable source. Cancelling a consumer must not abort another
+// consumer's in-flight read (the editor and the checker can request the same page).
+type Source = {
+  operationId: string
+  size: number
+  sourceId?: string
+  pendingId?: string
+  sha256?: string
+}
+export function useNotePageReader({
+  operationId,
+  size,
+  sourceId,
+  pendingId,
+  sha256
+}: Source): ReadPage {
+  return useMemo(
+    () => createNotePageReader({ operationId, size, sourceId, pendingId, sha256 }),
+    [operationId, size, sourceId, pendingId, sha256]
+  )
+}
+
+function createNotePageReader({
+  operationId,
+  size,
+  sourceId,
+  pendingId,
+  sha256
+}: Source): ReadPage {
+  const cache = new Map<number, Promise<PackageNotePage>>()
+  let expected = pendingId ? undefined : sha256
+  async function read(offset: number): Promise<PackageNotePage> {
+    const request = window.api.sessions.packageOperation({
+      action: 'read-attachment-note-page',
+      operationId,
+      pendingId,
+      introductionFormat: 'md',
+      offset
+    })
+    // Expire the shared request itself so a retry cannot reuse a stalled IPC.
+    let timer: number | undefined
+    const timeout = new Promise<never>((_, reject) => {
+      timer = window.setTimeout(() => reject(new Error('Introduction read timed out')), 15000)
+    })
+    const result = await Promise.race([request, timeout]).finally(() => window.clearTimeout(timer))
+    const page = result?.packageNotePage
+    if (
+      !page ||
+      page.offset !== offset ||
+      page.end <= offset ||
+      page.end > size ||
+      !page.source ||
+      page.source.id !== sourceId ||
+      (expected && page.source.sha256 !== expected)
+    )
+      throw new Error('Introduction source changed')
+    expected = page.source.sha256
+    return page
+  }
+  return (offset) => {
+    const cached = cache.get(offset)
+    if (cached) return cached
+    const request = read(offset)
+    // Huge documents are editor-only. Do not retain every page while browsing.
+    if (size <= maxSize) {
+      cache.set(offset, request)
+      void request.catch(() => cache.delete(offset))
+    }
+    return request
+  }
+}
 
 type Input = {
   documentId: string
@@ -14,51 +90,16 @@ type Input = {
   enabled: boolean
   composing: boolean
   text: string
-  operationId: string
   size: number
-  sourceId?: string
-  pendingId?: string
-  sha256?: string
   edits?: PackageNotePage[]
+  offset: number
+  readPage: ReadPage
+  files: NoteFile[]
 }
-type Result = {
-  input: Input
-  documentId: string
-  pages: NotePageRange[]
-  source: PackageNotePage[]
+type Result = Pick<Input, 'documentId' | 'text' | 'edits'> & {
+  pages: ReturnType<typeof pageDocument>['pages']
   refs: Reference[]
-  failed?: boolean
-}
-
-const maxSize = 8 * 1024 * 1024
-async function readPages(input: Input, signal: AbortSignal): Promise<PackageNotePage[]> {
-  const { operationId, size, pendingId, sourceId, sha256 } = input
-  if (size > maxSize) throw new Error('Introduction too large')
-  const pages: PackageNotePage[] = []
-  let offset = 0
-  while (offset < size) {
-    const result = await window.api.sessions.packageOperation({
-      action: 'read-attachment-note-page',
-      operationId,
-      pendingId,
-      introductionFormat: 'md',
-      offset
-    })
-    signal.throwIfAborted()
-    const page = result?.packageNotePage
-    if (
-      !page ||
-      page.offset !== offset ||
-      page.end <= offset ||
-      page.end > size ||
-      page.source?.id !== sourceId ||
-      page.source?.sha256 !== (pendingId ? (pages[0] ?? page).source?.sha256 : sha256)
-    )
-      throw new Error('Introduction source changed')
-    pages.push(page)
-    offset = page.end
-  }
-  return pages
+  failure?: 'limit' | 'transient'
 }
 
 export function usePackageNoteCheck({
@@ -67,130 +108,127 @@ export function usePackageNoteCheck({
   enabled,
   composing,
   text,
-  names,
-  operationId,
   size,
-  sourceId,
-  pendingId,
-  sha256,
-  edits
-}: Input & { names: string[] }): {
+  edits,
+  offset,
+  readPage,
+  files
+}: Input): ReturnType<typeof pageDiagnostics> & {
   issues: NoteIssue[]
   checking: boolean
   failed: boolean
-  retry: () => void
-  pages?: NotePageRange[]
-  source?: PackageNotePage[]
+  splitLink: boolean
+  dismissSplitLink: () => void
+  retry?: () => void
 } {
   const [attempt, retry] = useState(0)
   const [result, setResult] = useState<Result>()
-  const cache = useRef<{ id: string; pages: PackageNotePage[] }>(null)
-  const input = useMemo(
-    () => ({
-      documentId,
-      format,
-      enabled,
-      composing,
-      text,
-      operationId,
-      size,
-      sourceId,
-      pendingId,
-      sha256,
-      edits
-    }),
-    [
-      documentId,
-      format,
-      enabled,
-      composing,
-      text,
-      operationId,
-      size,
-      sourceId,
-      pendingId,
-      sha256,
-      edits
-    ]
-  )
+  const [source, setSource] = useState<{ reader: ReadPage; pages: PackageNotePage[] | null }>()
   const active = enabled && !!(size || text)
-  if (result && (!active || result.documentId !== documentId)) setResult(undefined)
+  const oversized = size > maxSize || text.length > maxSize
+  const load = active && !oversized && size > 0
+  useEffect(() => {
+    if (!load) return
+    const controller = new AbortController()
+    const { signal } = controller
+    async function run(): Promise<void> {
+      const pages: PackageNotePage[] = []
+      let offset = 0
+      while (offset < size) {
+        const page = await readPage(offset)
+        signal.throwIfAborted()
+        pages.push(page)
+        offset = page.end
+      }
+      setSource({ reader: readPage, pages })
+    }
+    void run().catch(() => {
+      if (!signal.aborted) setSource({ reader: readPage, pages: null })
+    })
+    return () => controller.abort()
+  }, [load, readPage, size, attempt])
+
+  const pages = load && source?.reader === readPage ? source.pages : undefined
   const previous = active && result?.documentId === documentId ? result : undefined
   const lastId = useRef<string>(undefined)
   useEffect(() => {
-    if (!active) {
-      cache.current = null
-      return
-    }
-    if (input.composing) return
-    const controller = new AbortController()
-    const { signal } = controller
+    if (!active || oversized || composing || (size && !pages)) return
     let worker: Worker | undefined
     let timeout: number | undefined
-    const finish = (
-      refs: Reference[] | null,
-      source: PackageNotePage[] = [],
-      pages: Result['pages'] = []
-    ): void => {
-      if (signal.aborted) return
-      controller.abort()
+    let done = false
+    const stop = (): void => {
+      done = true
       worker?.terminate()
       window.clearTimeout(timeout)
+    }
+    const finish = (data: Reference[] | 'limit' | null, ranges: Result['pages'] = []): void => {
+      if (done) return
+      stop()
       setResult({
-        documentId: input.documentId,
-        input,
-        pages,
-        source,
-        refs: refs ?? [],
-        failed: !refs
+        documentId,
+        text,
+        edits,
+        refs: Array.isArray(data) ? data : [],
+        pages: ranges,
+        failure: data === null ? 'transient' : data === 'limit' ? 'limit' : undefined
       })
     }
-    const run = async (): Promise<void> => {
-      timeout = window.setTimeout(() => finish(null), 15000)
-      const source = input.size
-        ? cache.current?.id === input.documentId
-          ? cache.current.pages
-          : await readPages(input, signal)
-        : []
-      signal.throwIfAborted()
-      cache.current = { id: input.documentId, pages: source }
-      const doc = input.size
-        ? pageDocument(source, input.edits)
-        : { text: input.text.replace(/\r\n?/g, '\n'), pages: [] }
-      if (doc.text.length > maxSize) throw new Error('Introduction too large')
-      worker = new Worker(new URL('./package-note-references.worker.ts', import.meta.url), {
-        type: 'module'
-      })
-      worker.onmessage = ({ data }: MessageEvent<Reference[] | null>) =>
-        finish(data, source, doc.pages)
-      worker.onerror = () => finish(null)
-      worker.postMessage([input.format, doc.text])
+    const run = (): void => {
+      try {
+        const doc = pages ? pageDocument(pages, edits) : { text, pages: [] }
+        if (doc.text.length > maxSize) return finish('limit')
+        worker = new Worker(new URL('./package-note-references.worker.ts', import.meta.url), {
+          type: 'module'
+        })
+        timeout = window.setTimeout(() => finish(null), 15000)
+        worker.onmessage = ({ data }) => finish(data, doc.pages)
+        worker.onerror = () => finish(null)
+        worker.postMessage([format, doc.text])
+      } catch {
+        finish(null)
+      }
     }
-    const recheck = lastId.current === input.documentId
-    lastId.current = input.documentId
-    const timer = window.setTimeout(() => void run().catch(() => finish(null)), recheck ? 300 : 0)
+    const timer = window.setTimeout(run, lastId.current === documentId ? 300 : 0)
+    lastId.current = documentId
     return () => {
-      controller.abort()
-      worker?.terminate()
+      stop()
       window.clearTimeout(timer)
-      window.clearTimeout(timeout)
     }
-  }, [input, active, attempt])
+  }, [active, oversized, composing, size, pages, documentId, text, edits, format, attempt])
 
-  const files = JSON.stringify(names)
+  const current = previous && previous.text === text && previous.edits === edits && !composing
+  const failure =
+    active && (oversized ? 'limit' : pages === null ? 'transient' : current && previous.failure)
+  const checking = active && !failure && !current
   const issues = useMemo(
-    () => (previous ? matchReferences(previous.refs, JSON.parse(files)) : []),
-    [previous, files]
+    () => (previous && !failure ? matchReferences(previous.refs, files) : []),
+    [previous, files, failure]
   )
+  const diagnostics = useMemo(
+    () => pageDiagnostics(checking ? [] : issues, previous?.pages ?? [], offset),
+    [checking, issues, previous, offset]
+  )
+  const [split, setSplit] = useState<{ offset: number; issues: NoteIssue[] }>()
+  if (split && (checking || offset !== split.offset || issues !== split.issues)) setSplit(undefined)
   return {
-    issues,
-    checking: active && input !== previous?.input,
-    failed: !!previous?.failed && input === previous.input,
-    retry: () => {
-      setResult(undefined)
-      retry((n) => n + 1)
+    ...diagnostics,
+    locate(location) {
+      const target = diagnostics.locate(location)
+      setSplit(target?.split ? { offset: target.page.offset, issues } : undefined)
+      return target
     },
-    pages: previous?.pages,
-    source: previous?.source
+    splitLink: !!split,
+    dismissSplitLink: () => setSplit(undefined),
+    issues,
+    checking,
+    failed: !!failure,
+    retry:
+      failure === 'transient'
+        ? () => {
+            if (pages === null) setSource(undefined)
+            setResult(undefined)
+            retry((n) => n + 1)
+          }
+        : undefined
   }
 }
