@@ -6,6 +6,9 @@ import { zipSync, strToU8 } from 'fflate'
 import { marketplaceContentDigest } from './package'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { OFFICIAL_SKILL_MARKETPLACE_SOURCE_ID } from '../../shared/skill-marketplace'
+import * as adapters from './adapters'
+import { toMarketplaceEntry } from './protocol'
+import { subscribedSourceReleasePolicy } from './source-package'
 import { SkillMarketplaceService } from './service'
 import { SkillMarketplaceSourceRepository } from './source-repository'
 import { OFFICIAL_SKILL_MARKETPLACE_SOURCE as source } from './source'
@@ -732,6 +735,74 @@ describe('subscribed Skill Marketplace sources in SkillMarketplaceService', () =
   const dirs: string[] = []
   afterEach(() => {
     for (const dir of dirs.splice(0)) rmSync(dir, { recursive: true, force: true })
+  })
+
+  it('revokes retained and in-flight downloads when a source is removed', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'marketplace-revoke-'))
+    dirs.push(dir)
+    const sourceRepository = new SkillMarketplaceSourceRepository(dir)
+    const sourceId = 'github-test'
+    await sourceRepository.add({
+      id: sourceId,
+      kind: 'github',
+      name: 'Repo',
+      url: 'https://github.com/org/repo',
+      trust: 'user-approved',
+      createdAt: new Date().toISOString()
+    })
+    const onSourceInvalidated = vi.fn()
+    const service = new SkillMarketplaceService(transport(), {
+      sourceRepository,
+      onSourceInvalidated
+    })
+    const entry = { ...toMarketplaceEntry(root.skills[0]), sourceId, installable: true }
+    vi.spyOn(adapters, 'loadSubscribedSourceCatalog').mockResolvedValue({
+      snapshotId: 'a'.repeat(64),
+      revision: 'test',
+      entries: [entry],
+      entryContexts: new Map()
+    })
+    const result = await service.list({ sourceId })
+    if (!result.ok) throw new Error(result.error)
+    const identity = { sourceId, snapshotId: result.value.snapshotId, id: entry.id }
+    const release = service.retainSnapshot({
+      sourceId,
+      snapshotId: identity.snapshotId,
+      items: [{ id: entry.id, version: entry.version, expectedVersion: null }]
+    })
+    expect(release).toBeTypeOf('function')
+    let finish!: () => void
+    const waiting = new Promise<void>((resolve) => {
+      finish = resolve
+    })
+    const fetchPackage = vi
+      .spyOn(adapters, 'downloadSubscribedSourcePackage')
+      .mockImplementation(async () => {
+        await waiting
+        return {
+          files: [],
+          policy: subscribedSourceReleasePolicy(sourceId, entry.id),
+          receipt: {
+            sourceId,
+            remoteId: entry.id,
+            id: entry.id,
+            version: entry.version,
+            descriptorSha256: 'b'.repeat(64),
+            contentSha256: 'c'.repeat(64)
+          }
+        }
+      })
+    const pending = service.download(identity)
+    await service.removeSource({ sourceId })
+    expect(onSourceInvalidated).toHaveBeenCalledWith(sourceId)
+    expect(fetchPackage.mock.calls[0][4]?.aborted).toBe(true)
+    finish()
+    const revoked = { ok: false, error: 'snapshot-unavailable' }
+    expect(await pending).toEqual(revoked)
+    expect(await service.download(identity)).toEqual(revoked)
+    expect(await service.detail(identity)).toEqual(revoked)
+    expect(fetchPackage).toHaveBeenCalledTimes(1)
+    release?.()
   })
 
   it('pins mutable releases by content and offers updates only on a fresh snapshot', async () => {

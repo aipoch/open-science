@@ -170,6 +170,7 @@ export type SkillMarketplaceServiceOptions = {
   getGitHubFetch?: (tokenOverride?: string) => Promise<FetchLike>
   encryptToken?: (plaintext: string) => string
   decryptToken?: (encrypted: string) => string | undefined
+  onSourceInvalidated?: (sourceId: string) => void
   installedEntryIds?: (entries: SkillMarketplaceEntry[]) => Promise<Set<string>>
   enableDnsPreflight?: boolean
   resolveHostAddresses?: (hostname: string) => Promise<readonly string[]>
@@ -207,7 +208,7 @@ export class SkillMarketplaceService {
   private readonly snapshots = new Map<string, MarketplaceRoot>()
   private readonly subscribedSnapshots = new Map<string, SubscribedSnapshot>()
   private readonly retainedSnapshots = new Map<string, number>()
-  private readonly evictedSnapshots = new Set<string>()
+  private readonly sourceLifetimes = new Map<string, AbortController>()
   private pending?: Promise<SkillMarketplaceResult<SkillMarketplaceCatalog>>
   private current?: { catalog: SkillMarketplaceCatalog; checkedAt: number }
   private readonly subscribedPending = new Map<
@@ -363,6 +364,8 @@ export class SkillMarketplaceService {
   }
 
   private evictSourceCaches(sourceId: string): void {
+    this.sourceLifetimes.get(sourceId)?.abort()
+    this.sourceLifetimes.delete(sourceId)
     this.subscribedCurrent.delete(sourceId)
     this.lastRefreshedMarkedAt.delete(sourceId)
     evictSourceAdapterCaches(sourceId)
@@ -371,16 +374,14 @@ export class SkillMarketplaceService {
     }
     for (const [snapshotId, snap] of this.subscribedSnapshots) {
       if (snap.source.id === sourceId) {
-        if (!this.retainedSnapshots.has(snapshotId)) {
-          this.subscribedSnapshots.delete(snapshotId)
-        } else {
-          this.evictedSnapshots.add(snapshotId)
-        }
+        // Retention protects against cache pressure only, never against revocation.
+        this.subscribedSnapshots.delete(snapshotId)
         for (const detailKey of this.details.keys()) {
           if (detailKey.startsWith(`${snapshotId}/`)) this.details.delete(detailKey)
         }
       }
     }
+    this.options.onSourceInvalidated?.(sourceId)
   }
 
   retainSnapshot(request: SkillMarketplaceBatchRequest): (() => void) | undefined {
@@ -394,11 +395,7 @@ export class SkillMarketplaceService {
       const versions = new Map(officialRoot.skills.map(({ id, version }) => [id, version]))
       if (request.items.some(({ id, version }) => versions.get(id) !== version)) return
     } else if (subscribedRoot) {
-      if (
-        subscribedRoot.source.id !== request.sourceId ||
-        this.evictedSnapshots.has(request.snapshotId)
-      )
-        return
+      if (subscribedRoot.source.id !== request.sourceId) return
       if (subscribedRoot.source.kind === 'skillhub' || subscribedRoot.source.kind === 'skills-sh') {
         return
       }
@@ -424,12 +421,6 @@ export class SkillMarketplaceService {
         this.retainedSnapshots.set(snapshotId, count)
       } else {
         this.retainedSnapshots.delete(snapshotId)
-        if (this.evictedSnapshots.delete(snapshotId)) {
-          this.subscribedSnapshots.delete(snapshotId)
-          for (const key of this.details.keys()) {
-            if (key.startsWith(`${snapshotId}/`)) this.details.delete(key)
-          }
-        }
       }
       this.pruneSnapshots()
     }
@@ -449,7 +440,6 @@ export class SkillMarketplaceService {
       if (!this.retainedSnapshots.has(id)) {
         const removed = this.subscribedSnapshots.get(id)
         this.subscribedSnapshots.delete(id)
-        this.evictedSnapshots.delete(id)
         if (removed && this.latestSubscribedByQuery.get(removed.queryKey) === id) {
           this.latestSubscribedByQuery.delete(removed.queryKey)
         }
@@ -720,8 +710,13 @@ export class SkillMarketplaceService {
             }
           }
         )
-        loaded.snapshotId = sha256(Buffer.from(JSON.stringify([loaded.snapshotId, randomUUID()])))
       }
+      // Re-subscribing to the same revision must not revive a previous batch's identity.
+      loaded.snapshotId = sha256(
+        Buffer.from(
+          JSON.stringify([loaded.snapshotId, generation, mutable.length ? randomUUID() : null])
+        )
+      )
       if (this.generationFor(stored.id) !== generation) {
         return { ok: false, error: 'snapshot-unavailable' }
       }
@@ -780,7 +775,6 @@ export class SkillMarketplaceService {
       for (const detailKey of this.details.keys()) {
         if (detailKey.startsWith(detailPrefix)) this.details.delete(detailKey)
       }
-      this.evictedSnapshots.delete(loaded.snapshotId)
       this.subscribedSnapshots.delete(loaded.snapshotId)
       this.subscribedSnapshots.set(loaded.snapshotId, snapshot)
       this.latestSubscribedByQuery.set(queryKey, loaded.snapshotId)
@@ -1067,6 +1061,9 @@ export class SkillMarketplaceService {
     const entry = subscribed.entryMap.get(id)
     if (!entry) return { ok: false, error: 'snapshot-unavailable' }
     if (entry.installable === false) return { ok: false, error: 'integrity' }
+    const generation = this.generationFor(subscribed.source.id)
+    const lifetime = this.sourceLifetimes.get(subscribed.source.id) ?? new AbortController()
+    this.sourceLifetimes.set(subscribed.source.id, lifetime)
     try {
       const pkg = await downloadSubscribedSourcePackage(
         subscribed.source,
@@ -1078,8 +1075,11 @@ export class SkillMarketplaceService {
           decryptToken: this.options.decryptToken,
           resolveHostAddresses: this.resolveHostAddresses
         },
-        cancellation
+        cancellation ? AbortSignal.any([cancellation, lifetime.signal]) : lifetime.signal
       )
+      if (lifetime.signal.aborted || this.generationFor(subscribed.source.id) !== generation) {
+        return { ok: false, error: 'snapshot-unavailable' }
+      }
       if (isRemoteSearchSource(subscribed.source.kind)) {
         if (entry.version !== 'latest' && entry.version !== pkg.receipt.version) {
           return { ok: false, error: 'snapshot-unavailable' }
@@ -1088,6 +1088,7 @@ export class SkillMarketplaceService {
       }
       return { ok: true, value: pkg }
     } catch (error) {
+      if (lifetime.signal.aborted) return { ok: false, error: 'snapshot-unavailable' }
       if (error instanceof AdapterValidationError || error instanceof AdapterIntegrityError) {
         return { ok: false, error: 'integrity' }
       }
