@@ -315,6 +315,29 @@ describe('Notebook filesystem policy', () => {
     expect(result).toContain('request_network_access cannot grant filesystem access')
   })
 
+  it.each(['/external/token', String.raw`C:\external folder\token`])(
+    'pairs a structured permission error with the exact path field %s',
+    (path) => {
+      const log = new ViolationLog()
+      const output = JSON.stringify({ error: 'permission denied', cwd: '/workspace', path })
+      expect(log.attach('split', '', undefined, output)).toContain(
+        `OPEN_SCIENCE_FILESYSTEM_ACCESS_BLOCKED: ${path} Filesystem`
+      )
+      const conflict = JSON.stringify({ path, message: "permission denied, open '/other'" })
+      expect(log.attach('ambiguous', conflict)).toContain(
+        'OPEN_SCIENCE_FILESYSTEM_ACCESS_BLOCKED Filesystem'
+      )
+      expect(
+        log.attach(
+          'relative',
+          '',
+          undefined,
+          JSON.stringify({ error: 'permission denied', path: 'token' })
+        )
+      ).toBe('')
+    }
+  )
+
   it('identifies JSON-escaped filesystem errors redirected to stdout without rewriting output', () => {
     const log = new ViolationLog()
     const path = String.raw`C:\Users\fixture\.config\sample-tool\access-token.txt`
