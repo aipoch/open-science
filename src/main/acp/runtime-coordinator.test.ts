@@ -5084,12 +5084,16 @@ describe('AcpRuntimeCoordinator', () => {
     )
     const session = await coordinator.createSession()
     const original = { sessionId: session.sessionId, text: 'analyse these samples' }
-    const pending = coordinator.sendPrompt(original)
-    await vi.waitFor(() =>
-      expect(coordinator.capturePromptForHandoff(session.sessionId)).toBeDefined()
+    const send = { assertCallerCurrent: vi.fn(), assertAttemptCurrent: vi.fn() }
+    const request = withComposerSend(original, send)
+    const pending = coordinator.sendPrompt(request)
+    const captured = await vi.waitUntil(() =>
+      coordinator.capturePromptForHandoff(session.sessionId)
     )
 
-    expect(coordinator.capturePromptForHandoff(session.sessionId)).toMatchObject({
+    expect(composerSend(captured.prompt)).toBeUndefined()
+    expect(composerSend(request)).toBe(send)
+    expect(captured).toMatchObject({
       prompt: expect.objectContaining(original),
       originatingTurnToken: 'turn-1'
     })

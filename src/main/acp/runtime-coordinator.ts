@@ -1,4 +1,4 @@
-import { composerSend } from './prompt-preparation-owner'
+import { composerSend, withoutComposerSend } from './prompt-preparation-owner'
 import { OpenCodeCatalogMismatch } from '../agent-framework/opencode-desktop-plugin'
 import { traceMainSendWait } from '../send-attempt-diagnostics'
 import type { CodeBuddySessionProfile } from '../settings/codebuddy-session-profile'
@@ -1541,7 +1541,8 @@ class AcpRuntimeCoordinator {
     const runtime = active.runtime
     const resume = runtime.captureHandoffSessionResume(sessionId)
     return {
-      prompt: active.request,
+      // The handoff outlives the original send attempt and its cancellation guard.
+      prompt: withoutComposerSend(active.request),
       originatingTurnToken: active.turnToken,
       restoreSession: async (specialistId) => {
         const owner = this.findRuntimeForSession(sessionId)
