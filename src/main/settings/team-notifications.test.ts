@@ -4228,4 +4228,162 @@ describe('TeamNotificationSyncService', () => {
 
     h.service.dispose()
   })
+
+  it('rejects a stale in-flight first-page sync after Load more commits and preserves loaded pages on same-revision reruns', async () => {
+    const h = makeHarness(tempRoot)
+
+    let resolveInFlightPage1: ((page: TeamAnnouncementListResponse) => void) | undefined
+    let announcementRev = '1'
+    h.api.syncTeamNotifications.mockImplementation(async () => ({
+      enabled: true,
+      server_time: '2026-12-16T08:00:05Z',
+      announcement_revision: announcementRev,
+      skills_revision: '0',
+      skills_enabled: false
+    }))
+    h.api.markTeamAnnouncementRead.mockResolvedValueOnce({
+      id: 'ann_p1',
+      read_at: '2026-12-16T08:00:02Z'
+    })
+
+    h.api.listTeamAnnouncements.mockImplementation((_url, _token, options) => {
+      if (options?.cursor === 'cur_page_2') {
+        return Promise.resolve({
+          announcement_revision: '1',
+          server_time: '2026-12-16T08:00:03Z',
+          unread_count: 1,
+          next_expiry_at: null,
+          next_cursor: null,
+          items: [
+            {
+              id: 'ann_p2',
+              title: 'Loaded Page 2 Notice',
+              priority: 'normal',
+              publisher: 'Team Admin',
+              published_at: '2026-12-16T07:00:00Z',
+              expires_at: null,
+              read_at: null
+            }
+          ]
+        })
+      }
+      const callIndex = h.api.listTeamAnnouncements.mock.calls.length
+      if (callIndex === 1) {
+        return Promise.resolve({
+          announcement_revision: '1',
+          server_time: '2026-12-16T08:00:00Z',
+          unread_count: 2,
+          next_expiry_at: null,
+          next_cursor: 'cur_page_2',
+          items: [
+            {
+              id: 'ann_p1',
+              title: 'Page 1 Notice',
+              priority: 'normal',
+              publisher: 'Team Admin',
+              published_at: '2026-12-16T07:59:00Z',
+              expires_at: null,
+              read_at: null
+            }
+          ]
+        })
+      }
+      if (callIndex === 2) {
+        // Background first-page sync stays in flight while the user triggers Load more.
+        return new Promise<TeamAnnouncementListResponse>((resolve) => {
+          resolveInFlightPage1 = resolve
+        })
+      }
+      if (announcementRev === '2') {
+        return Promise.resolve({
+          announcement_revision: '2',
+          server_time: '2026-12-16T08:00:20Z',
+          unread_count: 2,
+          next_expiry_at: null,
+          next_cursor: 'cur_rev2_p2',
+          items: [
+            {
+              id: 'ann_rev2_urgent',
+              title: 'New Revision 2 Urgent',
+              priority: 'important',
+              publisher: 'Team Admin',
+              published_at: '2026-12-16T08:00:18Z',
+              expires_at: null,
+              read_at: null
+            }
+          ]
+        })
+      }
+      return Promise.resolve({
+        announcement_revision: '1',
+        server_time: '2026-12-16T08:00:05Z',
+        unread_count: 1,
+        next_expiry_at: null,
+        next_cursor: 'cur_page_2',
+        items: [
+          {
+            id: 'ann_p1',
+            title: 'Page 1 Notice',
+            priority: 'normal',
+            publisher: 'Team Admin',
+            published_at: '2026-12-16T07:59:00Z',
+            expires_at: null,
+            read_at: '2026-12-16T08:00:02Z'
+          }
+        ]
+      })
+    })
+
+    h.setView(makeAuthenticatedView())
+    await vi.advanceTimersByTimeAsync(10)
+    expect(h.service.getSnapshot().announcements.map((a) => a.id)).toEqual(['ann_p1'])
+    expect(h.service.getSnapshot().hasMoreAnnouncements).toBe(true)
+
+    // Mark page-1 item read -> starts background first-page sync (call #2, hangs in flight).
+    await h.service.markAnnouncementRead('ann_p1')
+    await vi.advanceTimersByTimeAsync(10)
+    expect(resolveInFlightPage1).toBeDefined()
+
+    // While first-page sync is in flight, user loads page 2 -> merges ann_p2 and clears nextCursor.
+    await h.service.loadMoreAnnouncements()
+    expect(h.service.getSnapshot().announcements.map((a) => a.id)).toEqual(['ann_p1', 'ann_p2'])
+    expect(h.service.getSnapshot().hasMoreAnnouncements).toBe(false)
+
+    // Stale in-flight first-page sync resolves now -> MUST skip rather than discarding ann_p2!
+    resolveInFlightPage1?.({
+      announcement_revision: '1',
+      server_time: '2026-12-16T08:00:02Z',
+      unread_count: 1,
+      next_expiry_at: null,
+      next_cursor: 'cur_page_2',
+      items: [
+        {
+          id: 'ann_p1',
+          title: 'Page 1 Notice',
+          priority: 'normal',
+          publisher: 'Team Admin',
+          published_at: '2026-12-16T07:59:00Z',
+          expires_at: null,
+          read_at: '2026-12-16T08:00:02Z'
+        }
+      ]
+    })
+    await vi.advanceTimersByTimeAsync(50)
+    expect(h.service.getSnapshot().announcements.map((a) => a.id)).toEqual(['ann_p1', 'ann_p2'])
+    expect(h.service.getSnapshot().hasMoreAnnouncements).toBe(false)
+
+    // After the 150ms rerun completes on the same revision 1, page 2 and pagination state stay intact.
+    await vi.advanceTimersByTimeAsync(200)
+    expect(h.service.getSnapshot().announcements.map((a) => a.id)).toEqual(['ann_p1', 'ann_p2'])
+    expect(h.service.getSnapshot().hasMoreAnnouncements).toBe(false)
+
+    // When server advances to revision 2, pagination cleanly resets to revision 2's page 1.
+    announcementRev = '2'
+    await vi.advanceTimersByTimeAsync(10_500)
+    expect(h.service.getSnapshot().announcements.map((a) => a.id)).toEqual(['ann_rev2_urgent'])
+    expect(h.service.getSnapshot().hasMoreAnnouncements).toBe(true)
+    expect(h.service.getSnapshot().notice?.importantAnnouncementCount).toBe(1)
+
+    h.service.dispose()
+  })
 })

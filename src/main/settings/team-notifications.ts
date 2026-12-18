@@ -166,6 +166,7 @@ export class TeamNotificationSyncService {
   private unreadAnnouncementCount = 0
   private nextExpiryAt: string | null = null
   private nextCursor: string | null = null
+  private loadedExtraAnnouncementPages = false
   private loadingMoreAnnouncements = false
   private skillChanges: TeamSkillChangeItem[] = []
   private readonly seenSkillChangeKeys = new Set<string>()
@@ -393,6 +394,9 @@ export class TeamNotificationSyncService {
 
       this.clearCoalesceTimer()
       this.clearPollTimer()
+      if (cyclesRun === 0) {
+        this.loadedExtraAnnouncementPages = false
+      }
       cyclesRun += 1
       await this.runSyncCycle()
 
@@ -497,10 +501,12 @@ export class TeamNotificationSyncService {
           merged.push(item)
         }
       }
+      this.announcementMutationSeq += 1
       this.announcements = merged
       this.unreadAnnouncementCount = page.unread_count
       this.nextExpiryAt = page.next_expiry_at
       this.nextCursor = page.next_cursor
+      this.loadedExtraAnnouncementPages = true
       this.knownAnnouncementRevision = page.announcement_revision
       this.scheduleExpiryTimer(page.server_time, page.next_expiry_at)
       this.syncError = false
@@ -514,6 +520,7 @@ export class TeamNotificationSyncService {
       }
       if (isAnnouncementListChanged(error)) {
         this.nextCursor = null
+        this.loadedExtraAnnouncementPages = false
         this.announcementDirty = true
         this.committedEtag = undefined
         this.loadingMoreAnnouncements = false
@@ -860,6 +867,7 @@ export class TeamNotificationSyncService {
     this.unreadAnnouncementCount = 0
     this.nextExpiryAt = null
     this.nextCursor = null
+    this.loadedExtraAnnouncementPages = false
     this.loadingMoreAnnouncements = false
     this.skillChanges = []
     this.seenSkillChangeKeys.clear()
@@ -1486,10 +1494,31 @@ export class TeamNotificationSyncService {
         return { ok: true, revisionMismatch: true }
       }
       this.announcementMutationSeq += 1
-      this.announcements = [...page.items]
+      const canPreserveLoadedPages =
+        this.loadedExtraAnnouncementPages &&
+        this.knownAnnouncementRevision !== undefined &&
+        this.knownAnnouncementRevision === page.announcement_revision
+      if (canPreserveLoadedPages) {
+        const page1Ids = new Set(page.items.map((item) => item.id))
+        const serverMs = parseIsoMs(page.server_time)
+        const preservedTail = this.announcements.filter((item) => {
+          if (page1Ids.has(item.id)) return false
+          const expMs = parseIsoMs(item.expires_at)
+          if (serverMs !== undefined && expMs !== undefined && expMs <= serverMs) return false
+          return true
+        })
+        this.announcements = [...page.items, ...preservedTail]
+        this.nextCursor = page.next_cursor === null ? null : this.nextCursor
+        if (page.next_cursor === null && preservedTail.length === 0) {
+          this.loadedExtraAnnouncementPages = false
+        }
+      } else {
+        this.announcements = [...page.items]
+        this.nextCursor = page.next_cursor
+        this.loadedExtraAnnouncementPages = false
+      }
       this.unreadAnnouncementCount = page.unread_count
       this.nextExpiryAt = page.next_expiry_at
-      this.nextCursor = page.next_cursor
       this.knownAnnouncementRevision = page.announcement_revision
       this.completedAnnouncementRefreshSeq = Math.max(
         this.completedAnnouncementRefreshSeq,
@@ -1926,6 +1955,7 @@ export class TeamNotificationSyncService {
     this.unreadAnnouncementCount = 0
     this.nextExpiryAt = null
     this.nextCursor = null
+    this.loadedExtraAnnouncementPages = false
     this.loadingMoreAnnouncements = false
     this.skillChanges = []
     this.seenSkillChangeKeys.clear()
@@ -1972,6 +2002,7 @@ export class TeamNotificationSyncService {
     this.unreadAnnouncementCount = 0
     this.nextExpiryAt = null
     this.nextCursor = null
+    this.loadedExtraAnnouncementPages = false
     this.loadingMoreAnnouncements = false
     this.skillChanges = []
     this.seenSkillChangeKeys.clear()
