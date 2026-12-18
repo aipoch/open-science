@@ -346,6 +346,14 @@ describe('Notebook filesystem policy', () => {
     }
   )
 
+  it('retains the quoted target in a PowerShell access denial', () => {
+    const path = String.raw`C:\External Folder\token.txt`
+    const stderr = `Set-Content: Access to the path '${path}' is denied.`
+    expect(new ViolationLog().attach('pwsh', stderr)).toContain(
+      `OPEN_SCIENCE_FILESYSTEM_ACCESS_BLOCKED: ${path} Filesystem`
+    )
+  })
+
   it('identifies JSON-escaped filesystem errors redirected to stdout without rewriting output', () => {
     const log = new ViolationLog()
     const path = String.raw`C:\Users\fixture\.config\sample-tool\access-token.txt`

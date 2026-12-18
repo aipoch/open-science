@@ -77,7 +77,9 @@ export function bindNotebookFolderApprovals(
     } catch (error) {
       if ((error as NodeJS.ErrnoException).code !== 'ENOENT') return 'ineligible'
       // Node CLI failures identify the operation. Never infer a directory from a file extension.
-      const kind = notebookFolderAccessTargetKind(path, request.diagnostics, request.command)
+      const kind = notebookFolderAccessTargetKind(path, request.diagnostics, request.command, {
+        language: request.language
+      })
       if (kind === 'file') path = dirname(path)
       else if (kind !== 'directory') return 'ineligible'
     }

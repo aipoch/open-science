@@ -124,7 +124,7 @@ const pathsNear = (output: string, failure: string): string[] => {
 const pathNear = (output: string, failure: string): string | undefined =>
   pathsNear(output, failure)[0]
 
-const permissionFailure = String.raw`(?:permission denied|operation not permitted|access is denied|read-only file system)`
+const permissionFailure = String.raw`(?:permission denied|operation not permitted|access is denied|access to the path (?=['"][^\r\n]{1,1000}['"] is denied)|read-only file system)`
 const deniedPaths = (stderr: string): string[] => pathsNear(stderr, permissionFailure)
 const missingPath = (stderr: string): string | undefined =>
   pathNear(stderr, String.raw`no such file or directory`)
