@@ -215,6 +215,7 @@ import { NotebookShellProcessAdapter } from './shell-process'
 import type { NotebookShellResult } from './shell-process-contract'
 import { ShellProcessOwnershipRegistry } from './shell-process-ownership.windows-posix'
 import { defaultShellRuntimeBinding, shellRuntimePlatform } from './shell-runtime'
+import type { NotebookExecutionStopError } from '../../shared/notebook-execution-error'
 import {
   completeWorkingFileEvidence,
   deleteWorkingFileEvidenceProject
@@ -2967,11 +2968,10 @@ class NotebookRuntimeService {
     return receiptPromise
   }
 
-  // Compatibility facade for stateless shell execution. The owner deliberately admits calls without
-  // a per-Session queue while the repository continues to serialize durable run writes.
   async executeShell(
     request: ExecuteShellRequest,
-    signal?: AbortSignal
+    signal?: AbortSignal,
+    onStopFailure?: (error: NotebookExecutionStopError) => void
   ): Promise<NotebookShellResult> {
     this.assertManagedShellCommand(request)
     if (request.background) {
@@ -2992,7 +2992,9 @@ class NotebookRuntimeService {
       return this.executionOwner.executeShell(
         session,
         request,
-        signal ? AbortSignal.any([signal, deletionSignal]) : deletionSignal
+        signal ? AbortSignal.any([signal, deletionSignal]) : deletionSignal,
+        undefined,
+        onStopFailure
       )
     })
   }

@@ -84,6 +84,39 @@ describe('resolveBackgroundResultSources', () => {
     expect(typeof summary === 'string' && summary.length <= 8000).toBe(true)
   })
 
+  it.each(['completed', 'timeout', 'cancelled'] as const)(
+    'delivers Shell %s independently of the cleanup diagnostic',
+    async (status) => {
+      const shellCommandState = status === 'completed' ? 'receipt-complete' : 'receipt-missing'
+      const exitCode = status === 'completed' ? 0 : null
+      const base: NotebookRunRecord = {
+        ...run('shell', status),
+        kernelKind: 'bash',
+        shellCommandState,
+        exitCode
+      }
+      for (const shellCleanupFailure of [undefined, 'process'] as const) {
+        const [resolved] = await resolveBackgroundResultSources([row(base.runId)], {
+          loadNotebookRuns: async () => [{ ...base, shellCleanupFailure }],
+          loadComputeJobs: async () => new Map()
+        })
+        expect(resolved.outcome).toMatchObject({
+          terminalStatus: status,
+          shellCommandState,
+          resultSummary: expect.stringContaining(`exitCode: ${exitCode}`)
+        })
+        expect(resolved.outcome?.shellCleanupFailure).toBe(shellCleanupFailure)
+        const guidance = resolved.outcome?.errorGuidance
+        if (status !== 'completed') expect(guidance).toContain('No complete receipt was received')
+        if (shellCleanupFailure)
+          expect(guidance).toContain(
+            'Cleanup of the previous Shell resources could not be confirmed'
+          )
+        expect(guidance ?? '').not.toMatch(/wait for cleanup|state was reset/u)
+      }
+    }
+  )
+
   it('delivers external cancellation before collection with the same Agent conclusion', async () => {
     const job = computeJob({ error_code: 'job_cancelled' })
     const [resolved] = await resolveBackgroundResultSources([computeRow()], {

@@ -1,7 +1,11 @@
 import type { NotebookExecutionRecovery } from '../../shared/execution-recovery'
 import type { NotebookStopFailure } from '../../shared/notebook-execution-error'
 import type { GrantedLocalRoot } from '../../shared/local-fs'
-import type { NotebookRunStatus, ShellRuntimeBinding } from '../../shared/notebook'
+import type {
+  NotebookRunStatus,
+  ShellCommandState,
+  ShellRuntimeBinding
+} from '../../shared/notebook'
 
 export type NotebookShellResult = {
   runId?: string
@@ -10,8 +14,11 @@ export type NotebookShellResult = {
   stdout: string
   stderr: string
   exitCode: number | null
-  // Foreground results carry the recorded outcome when there is no numeric exit code.
+  // Foreground results project the durable Run outcome.
   status?: NotebookRunStatus
+  shellCommandState?: ShellCommandState
+  // Persistable cleanup stage. Live stop targets and paths stay with the process owner.
+  shellCleanupFailure?: NotebookStopFailure['stage']
   cwd?: string
   cwdBefore?: string
   truncated?: boolean
@@ -29,6 +36,9 @@ export type NotebookShellResult = {
   errorCode?:
     'shell-runtime-unavailable' | 'shell-cleanup-incomplete' | 'shell-network-transport-unsupported'
 }
+
+export const hasIncompleteShellCleanup = (result: NotebookShellResult | undefined): boolean =>
+  result?.ownedTreeReaped === false || result?.errorCode === 'shell-cleanup-incomplete'
 
 export type NotebookShellProcessRequest = {
   executionAdmission?: import('./execution-admission').NotebookExecutionAdmission

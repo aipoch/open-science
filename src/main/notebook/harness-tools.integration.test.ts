@@ -56,7 +56,18 @@ async function setup(name = 'list_authorized_directories', args: unknown = {}, c
         dataRoot: root,
         projectId: 'project',
         repository: new NotebookRunRepository(root),
-        executorFactory: () => ({ execute, shutdown: async () => ({ reaped: true }) })
+        executorFactory: () => ({ execute, shutdown: async () => ({ reaped: true }) }),
+        shellProcess: {
+          execute: async () => ({
+            stdout: 'partial Shell output',
+            stderr: 'Shell command timed out.',
+            exitCode: null,
+            timedOut: true,
+            shellCommandState: 'receipt-missing',
+            ownedTreeReaped: false,
+            stopFailure: { stage: 'process' }
+          })
+        }
       })
     : undefined
   if (service) cleanup.push(() => service.dispose())
@@ -285,6 +296,18 @@ describe('harness through managed Notebook tools', () => {
       executionInvocationId: expect.any(String)
     })
     expect((await h.journal()).transcript?.tools[0].output).toContain('16')
+  })
+  it('returns the Shell command outcome and cleanup evidence through the approved Harness call', async () => {
+    const h = await setup('bash_execute', { command: 'echo partial' }, true)
+    const turn = runHarnessTurn(h.input)
+    await h.decide(true)
+    expect(await turn).toBe('complete')
+    const output = (await h.journal()).transcript?.tools[0].output
+    expect(output).toContain('partial Shell output')
+    expect(output).toContain('receipt-missing')
+    expect(output).toContain('shellCleanupFailure')
+    expect(output).toContain('timeout')
+    expect(output).not.toMatch(/may-have-run|cleanup-verified|state was reset/u)
   })
   it('awaits real approval, executes authenticated RPC and persists results before the next model call', async () => {
     const h = await setup()
