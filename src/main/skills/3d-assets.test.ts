@@ -31,6 +31,16 @@ it('builds an offline reader with scoped content and rejects stale station links
   }
   const html = '<body><canvas></canvas><script>draw()</script><!-- science:reader --></body>'
   const { entry } = assemble({ html, plan })
+  const dynamic = assemble({
+    html:
+      '<!doctype html><html><head><script>fetch("https://example.invalid/")</script></head>' +
+      html +
+      '</html>',
+    plan
+  }).entry
+  expect(dynamic).toContain('<head><meta http-equiv="Content-Security-Policy"')
+  expect(dynamic.indexOf("connect-src 'none'")).toBeGreaterThan(0)
+  expect(dynamic.indexOf("connect-src 'none'")).toBeLessThan(dynamic.indexOf('fetch('))
   expect(assemble({ html: entry, plan }).entry).toBe(entry)
   expect(() => assemble({ html: entry.replace('Deflection', 'Manual change'), plan })).toThrow(
     'Preserve local reader edits'

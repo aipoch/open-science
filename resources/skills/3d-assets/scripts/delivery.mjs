@@ -6,7 +6,10 @@ import { join } from 'node:path'
 
 export const sha256 = (bytes) => createHash('sha256').update(bytes).digest('hex')
 
-// Inspect declarative loads. Exercise dynamic requests in the sandboxed preview as well.
+export const offlinePolicy =
+  "default-src 'none'; connect-src 'none'; object-src 'none'; frame-src 'none'; base-uri 'none'; form-action 'none'; script-src 'unsafe-inline' blob:; style-src 'unsafe-inline'; img-src data: blob:; media-src data: blob:; font-src data:; worker-src blob:"
+
+// Inspect declarative loads and put the runtime policy before any authored scripts.
 export function checkEntry(html, parse = createRequire(import.meta.url)('parse5').parse) {
   let surface = false
   let script = false
@@ -47,8 +50,21 @@ export function checkEntry(html, parse = createRequire(import.meta.url)('parse5'
     // Check embedded resources without counting inert templates as the live scene.
     if (node.content) visit(node.content, false)
   }
-  visit(parse(html))
+  const document = parse(html, { sourceCodeLocationInfo: true })
+  visit(document)
   if (!surface || !script) throw new Error('Expected an inline scene script and canvas or SVG')
+
+  // parse5 synthesizes omitted html/head elements. Preserve the original markup and doctype.
+  const root = document.childNodes.find((node) => node.tagName === 'html')
+  const head = root.childNodes.find((node) => node.tagName === 'head')
+  const doctype = document.childNodes.find((node) => node.nodeName === '#documentType')
+  const offset =
+    head.sourceCodeLocation?.startTag.endOffset ??
+    root.sourceCodeLocation?.startTag.endOffset ??
+    doctype?.sourceCodeLocation?.endOffset ??
+    0
+  const meta = '<meta http-equiv="Content-Security-Policy" content="' + offlinePolicy + '">'
+  return html.startsWith(meta, offset) ? html : html.slice(0, offset) + meta + html.slice(offset)
 }
 
 // Keep the receipt with the editable source. Never overwrite a divergent build.

@@ -1,5 +1,5 @@
 /* eslint-disable @typescript-eslint/explicit-function-return-type */
-import { checkEntry, sha256 } from './delivery.mjs'
+import { checkEntry, offlinePolicy, sha256 } from './delivery.mjs'
 import { existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from 'node:fs'
 import { join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -200,7 +200,7 @@ export function assemble({ html, plan, previous, labels, credits = [], parse }) 
     /\bid\s*=\s*["']science-(evidence|reader-style)["']/i.test(before)
   )
     throw new Error('Place one reader slot at the end of the body')
-  checkEntry(before + tail, parse)
+  const checked = checkEntry(before + slot + tail, parse)
   if (Object.values(labels ?? {}).some((x) => !words(x)) || !credits.every(words))
     throw new Error('Use display strings')
   const data = JSON.stringify({
@@ -221,7 +221,7 @@ export function assemble({ html, plan, previous, labels, credits = [], parse }) 
         code +
         '</script>'
       : '')
-  const entry = before + slot + '<!-- ' + sha256(tags) + ' -->' + tags + end + tail
+  const entry = checked.replace(slot, () => slot + '<!-- ' + sha256(tags) + ' -->' + tags + end)
   return {
     entry,
     planSha256: sha256(JSON.stringify(plan)),
@@ -260,8 +260,6 @@ export async function bundleScene(esbuild, entry, resources = {}) {
 }
 
 export function previewFrame(entry) {
-  const policy =
-    "default-src 'none'; script-src 'unsafe-inline' blob:; style-src 'unsafe-inline'; img-src data: blob:; media-src data: blob:; font-src data:; worker-src blob:; base-uri 'none'; form-action 'none'"
   // Surface runtime failures to the preview host without relaxing the iframe sandbox.
   const diagnostics = `<script>(()=>{
     const report = () => parent.postMessage('science-preview-failed','*')
@@ -273,7 +271,7 @@ export function previewFrame(entry) {
     .replaceAll('"', '&quot;')
   return (
     '<!doctype html><meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="' +
-    policy +
+    offlinePolicy +
     '"><script>addEventListener("message", e=>{if(e.source===frames[0]&&e.data==="science-preview-failed") document.documentElement.dataset.preview="failed"})</script><style>body{margin:0}iframe{width:100vw;height:100dvh;border:0;display:block}</style><iframe title="Scene" sandbox="allow-scripts" srcdoc="' +
     source +
     '"></iframe>'
