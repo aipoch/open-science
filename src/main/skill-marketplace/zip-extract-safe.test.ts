@@ -29,6 +29,8 @@ describe('extractSkillFilesFromZip', () => {
   it('extracts single top-level folder archives when SKILL.md is nested one level deep', () => {
     const zip = Buffer.from(
       zipSync({
+        'bio-tool/': new Uint8Array(),
+        'bio-tool/scripts/': new Uint8Array(),
         'bio-tool/SKILL.md': strToU8(validSkillMd),
         'bio-tool/scripts/run.py': strToU8('print(1)')
       })
@@ -37,6 +39,17 @@ describe('extractSkillFilesFromZip', () => {
     const files = extractSkillFilesFromZip(zip)
     expect(files.map((f) => f.relativePath)).toEqual(['SKILL.md', 'scripts/run.py'])
   })
+
+  it.each(['../', '/root/', 'C:/root/', 'dir//', 'a/./', 'a\\b/'])(
+    'rejects unsafe directory entries before skipping them (%s)',
+    (name) => {
+      const zip = Buffer.from(
+        zipSync({ [name]: new Uint8Array(), 'SKILL.md': strToU8(validSkillMd) })
+      )
+      expect(() => listZipEntryPaths(zip)).toThrow(/Unsafe ZIP entry path/)
+      expect(() => extractSkillFilesFromZip(zip)).toThrow(/Unsafe ZIP entry path/)
+    }
+  )
 
   it('extracts a targeted skill using explicit prefix from a Specialist multi-skill archive', () => {
     const zip = Buffer.from(
