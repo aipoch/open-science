@@ -40,8 +40,8 @@ export type GrantedLocalRootsStore = {
   list: () => Promise<GrantedLocalRoot[]>
   // Insert-or-update-by-path: re-granting an already granted path updates its access while keeping
   // the existing id. Returns the stored row.
-  upsertByPath: (root: GrantedLocalRoot) => Promise<GrantedLocalRoot>
-  setAccess: (id: string, access: GrantedLocalRootAccess) => Promise<void>
+  upsertByPath: (root: GrantedLocalRoot, signal?: AbortSignal) => Promise<GrantedLocalRoot>
+  setAccess: (id: string, access: GrantedLocalRootAccess, signal?: AbortSignal) => Promise<void>
   remove: (id: string) => Promise<void>
 }
 
@@ -468,17 +468,21 @@ export class LocalFsService {
         Boolean(recovery)
       )
       const existing = await findExisting()
+      recovery?.signal.throwIfAborted()
       if (existing?.access === request.access) return this.grantSnapshot()
       if (existing) {
-        await store.setAccess(existing.id, request.access)
+        await store.setAccess(existing.id, request.access, recovery?.signal)
       } else {
         // User-created folders and their contents belong to the user, including after revocation.
-        await store.upsertByPath({
-          id: randomUUID(),
-          path: resolvedCandidate,
-          name: basename(resolvedCandidate),
-          access: request.access
-        })
+        await store.upsertByPath(
+          {
+            id: randomUUID(),
+            path: resolvedCandidate,
+            name: basename(resolvedCandidate),
+            access: request.access
+          },
+          recovery?.signal
+        )
       }
       if (request.access === 'ro') this.startRestriction(resolvedCandidate)
       return this.grantSnapshot()
