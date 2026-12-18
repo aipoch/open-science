@@ -4,8 +4,9 @@ import { join } from 'node:path'
 import { z } from 'zod'
 import type { SecureStorageCipher } from './cipher-contract'
 import { readCredentialCiphertexts, verifyCredentialCiphertexts } from './ciphertext-inventory'
+import { credentialSystemCode } from './diagnostic'
 import { CredentialIdentityError } from './identity-contract'
-import { MAX_PROOF_BYTES } from './recovery-inventory'
+import { MAX_PROOF_BYTES, windowsLiveProofFailure } from './recovery-inventory'
 
 type Paths = { configRoot: string; profilePath: string }
 const validationMarker = 'open-science:validated-windows-profile:v1'
@@ -49,7 +50,10 @@ function cookieStoreIdentity(path: string): { directory: string; store: string }
 }
 
 type RecoveryFailureCode =
-  'key-verification-failed' | 'profile-verification-failed' | 'live-proof-failed'
+  | 'key-verification-failed'
+  | 'profile-verification-failed'
+  | 'profile-too-large'
+  | 'profile-invalid-json'
 
 function recoveryFailure(
   code: RecoveryFailureCode = 'profile-verification-failed'
@@ -62,11 +66,23 @@ function recoveryFailure(
 // Chromium updates unrelated Local State fields throughout the session.
 function profileId(profilePath: string): string {
   const path = join(profilePath, 'Local State')
-  if (statSync(path).size > 8 * 1024 * 1024)
+  let contents: string
+  try {
+    if (statSync(path).size > 8 * 1024 * 1024) throw recoveryFailure('profile-too-large')
+    contents = readFileSync(path, 'utf8')
+  } catch (error) {
+    if (error instanceof CredentialIdentityError) throw error
     throw new CredentialIdentityError('windows-profile-key-unavailable', undefined, {
-      code: 'profile-too-large'
+      code: 'profile-read-failed',
+      systemCode: credentialSystemCode(error)
     })
-  const state = JSON.parse(readFileSync(path, 'utf8'))
+  }
+  let state: { os_crypt?: { encrypted_key?: unknown } } | null
+  try {
+    state = JSON.parse(contents)
+  } catch {
+    throw recoveryFailure('profile-invalid-json')
+  }
   const key = state?.os_crypt?.encrypted_key
   if (typeof key !== 'string' || !key) throw recoveryFailure('key-verification-failed')
   return fingerprint(directoryId(profilePath), key)
@@ -94,15 +110,18 @@ export function validateWindowsDesktopProfile(
   }
 }
 
-const proofSchema = z.strictObject({
-  challenge: z.string(),
-  marker: z.string(),
-  profile: z.string(),
-  config: z.string(),
-  sessions: z.array(z.string()),
-  // Optional diagnostic context only. Never grants or denies a store exemption.
-  directories: z.array(z.string()).optional().catch(undefined)
-})
+const fingerprintSchema = z.string().regex(/^[0-9a-f]{64}$/)
+const proofSchema = z
+  .strictObject({
+    challenge: z.string(),
+    marker: z.string(),
+    profile: fingerprintSchema,
+    config: fingerprintSchema,
+    sessions: z.array(fingerprintSchema),
+    // Optional diagnostic context only. Never grants or denies a store exemption.
+    directories: z.array(fingerprintSchema).optional()
+  })
+  .refine(({ directories, sessions }) => !directories || directories.length === sessions.length)
 
 export function createWindowsRecoveryOwner(
   paths: Paths,
@@ -113,6 +132,15 @@ export function createWindowsRecoveryOwner(
   const config = directoryId(paths.configRoot)
   if (directory !== directoryId(paths.profilePath) || (binding.config && binding.config !== config))
     throw recoveryFailure()
+  const verifyBinding = (): void => {
+    try {
+      if (directory === directoryId(paths.profilePath) && config === directoryId(paths.configRoot))
+        return
+    } catch {
+      // An unreadable directory cannot be verified.
+    }
+    throw recoveryFailure()
+  }
   // session-created can precede creation of the partition and its database.
   // Pin each identity on first observation. Never refresh an existing binding.
   const sessions = new Map<string, { directory?: string; store?: string }>()
@@ -129,9 +157,22 @@ export function createWindowsRecoveryOwner(
       }
     },
     prove(challenge) {
-      const profile = profileId(paths.profilePath)
-      if (directory !== directoryId(paths.profilePath) || config !== directoryId(paths.configRoot))
-        throw recoveryFailure()
+      let profile: string
+      try {
+        profile = profileId(paths.profilePath)
+      } catch (error) {
+        if (
+          error instanceof CredentialIdentityError &&
+          error.diagnostic?.code === 'profile-read-failed'
+        ) {
+          verifyBinding()
+          throw windowsLiveProofFailure('profile-read-failed', {
+            systemCode: error.diagnostic.systemCode
+          })
+        }
+        throw error
+      }
+      verifyBinding()
       const stores: string[] = []
       const directories: string[] = []
       for (const [path, session] of sessions) {
@@ -151,9 +192,15 @@ export function createWindowsRecoveryOwner(
       const proof = { challenge, marker, profile, config, sessions: stores }
       const detailed = JSON.stringify({ ...proof, directories })
       // v10 adds a prefix, nonce and tag. Keep the original capacity for large profiles.
-      return encrypt(
+      const plaintext =
         Buffer.byteLength(detailed) + 31 <= MAX_PROOF_BYTES ? detailed : JSON.stringify(proof)
-      )
+      if (Buffer.byteLength(plaintext) + 31 > MAX_PROOF_BYTES)
+        throw windowsLiveProofFailure('proof-too-large')
+      try {
+        return encrypt(plaintext)
+      } catch {
+        throw windowsLiveProofFailure('encrypt-failed')
+      }
     }
   }
 }
@@ -163,40 +210,57 @@ export function readWindowsRecoveryInventory(
   cipher: SecureStorageCipher,
   response: { challenge: string; encrypted: Buffer }
 ): Buffer[] {
-  let proof: z.infer<typeof proofSchema>
-  let failure: RecoveryFailureCode = 'live-proof-failed'
+  // Require authenticated v10 encryption. Legacy DPAPI records do not prove profile-key use.
+  if (response.encrypted.length > MAX_PROOF_BYTES) throw windowsLiveProofFailure('proof-too-large')
+  if (response.encrypted.length <= 31 || response.encrypted.subarray(0, 3).toString() !== 'v10')
+    throw windowsLiveProofFailure('invalid-response')
+  let profile: string
   try {
-    // Require authenticated v10 encryption. Legacy DPAPI records do not prove profile-key use.
-    if (response.encrypted.subarray(0, 3).toString() !== 'v10')
-      throw recoveryFailure('live-proof-failed')
-    failure = 'profile-verification-failed'
-    const profile = profileId(paths.profilePath)
+    profile = profileId(paths.profilePath)
+  } catch (error) {
+    if (error instanceof CredentialIdentityError) throw error
+    throw recoveryFailure()
+  }
+  let plaintext: string
+  try {
+    plaintext = cipher.decryptString(response.encrypted)
+  } catch (error) {
+    if (error instanceof CredentialIdentityError && error.diagnostic) throw error
     // A failed GCM tag alone cannot distinguish a different key from a damaged response.
-    failure = 'live-proof-failed'
-    proof = proofSchema.parse(JSON.parse(cipher.decryptString(response.encrypted)))
-    // The same DPAPI-unwrapped key must decrypt both the live Electron response
-    // and the cold marker, even if both processes have since adopted another key.
-    failure = 'key-verification-failed'
+    throw windowsLiveProofFailure('decrypt-failed')
+  }
+  let proof: z.infer<typeof proofSchema>
+  try {
+    proof = proofSchema.parse(JSON.parse(plaintext))
+  } catch {
+    throw windowsLiveProofFailure('invalid-response')
+  }
+  // The same DPAPI-unwrapped key must decrypt both the live Electron response
+  // and the cold marker, even if both processes have since adopted another key.
+  try {
     const marker = Buffer.from(proof.marker, 'base64')
     if (
+      marker.toString('base64') !== proof.marker ||
       marker.subarray(0, 3).toString() !== 'v10' ||
       cipher.decryptString(marker) !== validationMarker
     )
-      throw recoveryFailure(failure)
-    failure = 'live-proof-failed'
-    if (proof.challenge !== response.challenge) throw recoveryFailure(failure)
-    failure = 'profile-verification-failed'
-    if (proof.profile !== profile || proof.config !== directoryId(paths.configRoot))
-      throw recoveryFailure()
+      throw recoveryFailure('key-verification-failed')
   } catch (error) {
     if (error instanceof CredentialIdentityError && error.diagnostic) throw error
-    throw recoveryFailure(failure)
+    throw recoveryFailure('key-verification-failed')
+  }
+  if (proof.challenge !== response.challenge) throw windowsLiveProofFailure('challenge-mismatch')
+  try {
+    if (proof.profile !== profile || proof.config !== directoryId(paths.configRoot))
+      throw recoveryFailure()
+  } catch {
+    throw recoveryFailure()
   }
   const current = readCredentialCiphertexts(paths, (path) => {
     const identity = cookieStoreIdentity(path)
     if (!identity) return false
     if (proof.sessions.includes(identity.store)) return true
-    if (!proof.directories || proof.directories.length !== proof.sessions.length) return false
+    if (!proof.directories) return false
     return proof.directories.includes(identity.directory) ? 'identity-changed' : 'unrecognized'
   })
   // SQLite snapshots can take time. Reject replacement of the key or either directory mid-scan.

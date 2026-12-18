@@ -1041,6 +1041,354 @@ ${fixtureSource}`
       credentialFailure: { reason: 'native-secret-operation-failed' }
     })
   })
+  it('returns the live-proof failure only after its child exits, without an ownership respawn', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'desktop-launch-live-proof-'))
+    roots.push(root)
+    const entry = join(root, 'failed.cjs')
+    const marker = join(root, 'exit')
+    await writeFile(
+      entry,
+      `
+      const fs = require('node:fs')
+      process.send({ protocolVersion: 1, attemptId: process.env.OPEN_SCIENCE_STARTUP_ATTEMPT,
+        stage: 'credentials', kind: 'failed', code: 'credential-unavailable',
+        reason: 'windows-profile-key-unavailable',
+        diagnostic: { code: 'live-proof-failed', detail: 'encrypt-failed' } })
+      const poll = setInterval(() => {
+        if (fs.existsSync(${JSON.stringify(marker)})) {
+          clearInterval(poll)
+          process.exit(75)
+        }
+      }, 20)
+      `
+    )
+    const failing = Promise.withResolvers<void>()
+    let child: ChildProcess | undefined
+    const settled = vi.fn()
+    const onSpawn = vi.fn((process: ChildProcess) => {
+      child = process
+    })
+    const result = startOrAttachDesktopBackend({
+      configRoot: root,
+      profilePath: root,
+      version: 'test',
+      command: process.execPath,
+      entry,
+      packaged: true,
+      windowsRecoveryProof: () => Buffer.from('synthetic'),
+      timeoutMs: 4_000,
+      onSpawn,
+      onStatus: () => failing.resolve()
+    }).catch((error: unknown) => {
+      settled()
+      return error
+    })
+    await failing.promise
+    await new Promise((resolve) => setTimeout(resolve, 200))
+    expect(child?.exitCode).toBeNull()
+    expect(settled).not.toHaveBeenCalled()
+    await writeFile(marker, '')
+    expect(await result).toMatchObject({
+      stage: 'credentials',
+      canRetry: true,
+      windowsLiveProofAttempt: true,
+      credentialFailure: {
+        reason: 'windows-profile-key-unavailable',
+        diagnostic: { code: 'live-proof-failed', detail: 'encrypt-failed' }
+      }
+    })
+    expect(child?.exitCode).toBe(75)
+    expect(onSpawn).toHaveBeenCalledOnce()
+  })
+
+  it('keeps malformed live-proof startup failure terminal when a retry hint or later status arrives', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'desktop-launch-invalid-proof-'))
+    roots.push(root)
+    const entry = join(root, 'failed.cjs')
+    await writeFile(
+      entry,
+      `
+      const failure = { protocolVersion: 1, attemptId: process.env.OPEN_SCIENCE_STARTUP_ATTEMPT,
+        stage: 'credentials', kind: 'failed', code: 'credential-unavailable',
+        reason: 'windows-profile-key-unavailable',
+        diagnostic: { code: 'live-proof-failed', detail: 'encrypt-failed' } }
+      process.send({ ...failure, retryable: true })
+      process.send(failure)
+      process.exitCode = 1
+      `
+    )
+    const onStatus = vi.fn()
+    await expect(
+      startOrAttachDesktopBackend({
+        configRoot: root,
+        profilePath: root,
+        version: 'test',
+        command: process.execPath,
+        entry,
+        packaged: true,
+        windowsRecoveryProof: () => Buffer.from('synthetic'),
+        timeoutMs: 4_000,
+        onStatus
+      })
+    ).rejects.toMatchObject({
+      stage: 'credentials',
+      credentialFailure: {
+        diagnostic: { code: 'live-proof-failed', detail: 'invalid-response' }
+      }
+    })
+    expect(onStatus).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({
+        diagnostic: { code: 'live-proof-failed', detail: 'invalid-response' }
+      })
+    )
+  })
+
+  it.each([
+    ['malformed', "{ ...request, nonce: 'private-input' }", 'invalid-response'],
+    [
+      'cross-attempt',
+      "{ ...request, attemptId: require('node:crypto').randomUUID() }",
+      'challenge-mismatch'
+    ]
+  ])(
+    'stops a %s child challenge before encryption or a later timeout',
+    async (_, invalid, detail) => {
+      const root = await mkdtemp(join(tmpdir(), 'desktop-launch-invalid-challenge-'))
+      roots.push(root)
+      const entry = join(root, 'failed.cjs')
+      await writeFile(
+        entry,
+        `
+      const attemptId = process.env.OPEN_SCIENCE_STARTUP_ATTEMPT
+      const envelope = { protocolVersion: 1, attemptId }
+      const request = { ...envelope, kind: 'windows-recovery-challenge', nonce: 'a'.repeat(64) }
+      const status = { ...envelope, stage: 'credentials' }
+      process.send({ ...status, kind: 'progress' })
+      process.send(${invalid})
+      process.send(request)
+      process.send({ ...status, kind: 'failed', code: 'credential-unavailable',
+        reason: 'windows-profile-key-unavailable',
+        diagnostic: { code: 'live-proof-failed', detail: 'ipc-timeout' } })
+      setInterval(() => {}, 100)
+      `
+      )
+      const prove = vi.fn(() => Buffer.from('synthetic'))
+      const send = vi.fn(() => true)
+      const onStatus = vi.fn()
+      await expect(
+        startOrAttachDesktopBackend({
+          configRoot: root,
+          profilePath: root,
+          version: 'test',
+          command: process.execPath,
+          entry,
+          packaged: true,
+          windowsRecoveryProof: prove,
+          timeoutMs: 4_000,
+          onSpawn: (child) => {
+            vi.spyOn(child, 'send').mockImplementation(send)
+          },
+          onStatus
+        })
+      ).rejects.toMatchObject({
+        canRetry: false,
+        credentialFailure: { diagnostic: { code: 'live-proof-failed', detail } }
+      })
+      expect(prove).not.toHaveBeenCalled()
+      expect(send).not.toHaveBeenCalled()
+      expect(onStatus).toHaveBeenCalledTimes(2)
+      expect(onStatus.mock.calls[0][0]).toMatchObject({ kind: 'progress' })
+      expect(JSON.stringify(onStatus.mock.calls)).not.toContain('private-input')
+    }
+  )
+
+  it.each([
+    ['decrypt-failed', 'ipc-timeout', ['decrypt-failed']],
+    ['encrypt-failed', 'decrypt-failed', ['encrypt-failed', 'decrypt-failed']],
+    ['encrypt-failed', 'ipc-timeout', ['encrypt-failed', 'invalid-response']]
+  ])('keeps the security failure after %s then %s', async (first, second, recordedDetails) => {
+    const root = await mkdtemp(join(tmpdir(), 'desktop-launch-proof-priority-'))
+    roots.push(root)
+    const entry = join(root, 'failed.cjs')
+    await writeFile(
+      entry,
+      `
+      const failure = { protocolVersion: 1, attemptId: process.env.OPEN_SCIENCE_STARTUP_ATTEMPT,
+        stage: 'credentials', kind: 'failed', code: 'credential-unavailable',
+        reason: 'windows-profile-key-unavailable' }
+      for (const detail of ${JSON.stringify([first, second, second])}) {
+        process.send({ ...failure, diagnostic: { code: 'live-proof-failed', detail } })
+      }
+      process.send({ ...failure, retryable: true })
+      process.exitCode = 1
+      `
+    )
+    const onStatus = vi.fn()
+    await expect(
+      startOrAttachDesktopBackend({
+        configRoot: root,
+        profilePath: root,
+        version: 'test',
+        command: process.execPath,
+        entry,
+        packaged: true,
+        windowsRecoveryProof: () => Buffer.from('synthetic'),
+        timeoutMs: 4_000,
+        onStatus
+      })
+    ).rejects.toMatchObject({
+      credentialFailure: {
+        diagnostic: { code: 'live-proof-failed', detail: recordedDetails.at(-1) }
+      }
+    })
+    expect(onStatus.mock.calls.map(([status]) => status.diagnostic.detail)).toEqual(recordedDetails)
+  })
+
+  it.each([
+    ['classified', '{}', 'decrypt-failed'],
+    ['malformed', '{ retryable: true }', 'invalid-response']
+  ])(
+    'preserves a %s credential failure when the child also emits an IPC error',
+    async (_, extra, detail) => {
+      const root = await mkdtemp(join(tmpdir(), 'desktop-launch-proof-ipc-error-'))
+      roots.push(root)
+      const entry = join(root, 'failed.cjs')
+      await writeFile(
+        entry,
+        `
+      process.send({ protocolVersion: 1, attemptId: process.env.OPEN_SCIENCE_STARTUP_ATTEMPT,
+        stage: 'credentials', kind: 'failed', code: 'credential-unavailable',
+        reason: 'windows-profile-key-unavailable',
+        diagnostic: { code: 'live-proof-failed', detail: 'decrypt-failed' }, ...${extra} })
+      setInterval(() => {}, 100)
+      `
+      )
+      let child: ChildProcess | undefined
+      const ipcError = vi.fn()
+      const error = await startOrAttachDesktopBackend({
+        configRoot: root,
+        profilePath: root,
+        version: 'test',
+        command: process.execPath,
+        entry,
+        packaged: true,
+        windowsRecoveryProof: () => Buffer.from('synthetic'),
+        timeoutMs: 4_000,
+        onSpawn: (process) => {
+          child = process
+          child.once('error', ipcError)
+        },
+        onStatus: () => {
+          child?.disconnect()
+          child?.send({ kind: 'test-send-on-closed-pipe' })
+        }
+      }).catch((error: unknown) => error)
+      expect(ipcError).toHaveBeenCalledExactlyOnceWith(
+        expect.objectContaining({ code: 'ERR_IPC_CHANNEL_CLOSED' })
+      )
+      expect(error).toMatchObject({
+        name: 'DesktopBackendStartupError',
+        canRetry: false,
+        credentialFailure: { diagnostic: { code: 'live-proof-failed', detail } }
+      })
+      expect((error as Error).message).not.toContain('Channel closed')
+      expect(child?.exitCode).toBeNull()
+      expect(child?.signalCode).toBeNull()
+    }
+  )
+
+  it('treats a proof pipe lost before a classified credential failure as unknown', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'desktop-launch-proof-disconnect-'))
+    roots.push(root)
+    const entry = join(root, 'failed.cjs')
+    await writeFile(
+      entry,
+      `
+      process.send({ protocolVersion: 1, attemptId: process.env.OPEN_SCIENCE_STARTUP_ATTEMPT,
+        stage: 'credentials', kind: 'progress' }, () => process.disconnect())
+      process.exitCode = 1
+      `
+    )
+    await expect(
+      startOrAttachDesktopBackend({
+        configRoot: root,
+        profilePath: root,
+        version: 'test',
+        command: process.execPath,
+        entry,
+        packaged: true,
+        windowsRecoveryProof: () => Buffer.from('synthetic'),
+        timeoutMs: 4_000
+      })
+    ).rejects.toMatchObject({
+      canRetry: true,
+      credentialFailure: { diagnostic: { code: 'live-proof-failed', detail: 'unknown' } }
+    })
+  })
+
+  it('preserves a child that has completed credentials when a Windows recovery is canceled', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'desktop-launch-proof-cancel-'))
+    roots.push(root)
+    const entry = join(root, 'fixture.cjs')
+    await writeFile(
+      entry,
+      `
+      for (const stage of ['credentials', 'storage']) {
+        process.send({ protocolVersion: 1, attemptId: process.env.OPEN_SCIENCE_STARTUP_ATTEMPT,
+          stage, kind: 'progress' })
+      }
+      setInterval(() => {}, 100)
+      `
+    )
+    const abort = new AbortController()
+    let child: ChildProcess | undefined
+    await expect(
+      startOrAttachDesktopBackend({
+        configRoot: root,
+        profilePath: root,
+        version: 'test',
+        command: process.execPath,
+        entry,
+        packaged: true,
+        windowsRecoveryProof: () => Buffer.from('synthetic'),
+        timeoutMs: 4_000,
+        signal: abort.signal,
+        onSpawn: (process) => {
+          child = process
+        },
+        onStatus: ({ stage }) => {
+          if (stage === 'storage') abort.abort()
+        }
+      })
+    ).rejects.toMatchObject({ name: 'AbortError' })
+    expect(child?.exitCode).toBeNull()
+    expect(child?.signalCode).toBeNull()
+  })
+
+  it('leaves ownership conflict handling to the controller when a launch may not respawn', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'desktop-launch-no-respawn-'))
+    roots.push(root)
+    const entry = join(root, 'failed.cjs')
+    await writeFile(entry, 'process.exit(75)')
+    const onSpawn = vi.fn()
+    await expect(
+      startOrAttachDesktopBackend({
+        configRoot: root,
+        profilePath: root,
+        version: 'test',
+        command: process.execPath,
+        entry,
+        packaged: true,
+        windowsRecoveryProof: () => Buffer.from('synthetic'),
+        allowOwnershipRespawn: false,
+        terminationDeps: { lockHeld: () => false },
+        timeoutMs: 4_000,
+        onSpawn
+      })
+    ).rejects.toMatchObject({ canRetry: true })
+    expect(onSpawn).toHaveBeenCalledOnce()
+  })
+
   it.each(['wrong-attempt', 'unknown-reason', 'unknown-version'])(
     'ignores %s status instead of displaying untrusted recovery details',
     async (invalid) => {

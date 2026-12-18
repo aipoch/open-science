@@ -1,11 +1,13 @@
-import { afterEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi, type Mock } from 'vitest'
 import {
   assertDesktopRuntimeRestartAllowed,
-  createDesktopRuntimeRecovery
+  createDesktopRuntimeRecovery,
+  RuntimeRecoveryStoppedError
 } from './desktop-runtime-recovery'
 import type { DesktopRuntimeClient } from './desktop-runtime-client'
 import type { ServiceLifetimeRecord } from './local-service-lifetime'
 import { DesktopBackendStartupError } from './backend-startup'
+import type { CredentialDiagnostic } from './credential-identity/diagnostic'
 
 const recoveryLog = vi.hoisted(() => ({ warn: vi.fn(), info: vi.fn() }))
 vi.mock('@aipoch/diagnostics/node', () => ({ createLogger: () => recoveryLog }))
@@ -401,7 +403,7 @@ describe('same-backend desktop recovery', () => {
       recovery.setClosing(true)
     }
   )
-  it('retains and logs the redacted bootstrap cause instead of only attempt-failed', async () => {
+  it('retains the credential classification without logging a raw startup error', async () => {
     const original = client()
     const failure = new DesktopBackendStartupError(
       'Startup failed api_key=private-recovery-key at C:\\private-user\\logs',
@@ -440,11 +442,12 @@ describe('same-backend desktop recovery', () => {
       reason: 'attempt-failed',
       startupStage: 'credentials',
       credentialReason: 'ciphertext-inventory-unavailable',
-      error: { name: 'DesktopBackendStartupError', cause: { code: 'EACCES' } },
+      error: { name: 'DesktopBackendStartupError' },
       credentialDiagnostic: { code: 'inventory-failed', source: 'cookies', systemCode: 'EACCES' }
     })
     expect(recovery.state().diagnostics).not.toContain('private-recovery-key')
     expect(recovery.state().diagnostics).not.toContain('private-user')
+    expect(recovery.state().diagnostics).not.toContain('read denied')
     expect(recoveryLog.warn).toHaveBeenCalledWith(
       'desktop runtime recovery failed',
       expect.objectContaining({ startupStage: 'credentials', error: diagnostics.error })
@@ -805,6 +808,366 @@ describe('reconciliation event buffer', () => {
     expect(deliver).toHaveBeenCalledExactlyOnceWith({
       channel: 'project:created',
       payload: { id: 'p' }
+    })
+  })
+})
+
+describe('Windows live proof recovery', () => {
+  type RecoveryOptions = Parameters<typeof createDesktopRuntimeRecovery>[0]
+
+  function startupFailure(
+    diagnostic: CredentialDiagnostic = { code: 'live-proof-failed', detail: 'encrypt-failed' },
+    options: {
+      canRetry?: boolean
+      liveProof?: boolean
+      stage?: DesktopBackendStartupError['stage']
+    } = {}
+  ): DesktopBackendStartupError {
+    return new DesktopBackendStartupError(
+      'Synthetic raw credential message and path',
+      options.stage ?? 'credentials',
+      options.canRetry ?? true,
+      '/logs',
+      {
+        protocolVersion: 1,
+        attemptId: '84467a64-32a4-40d9-88a7-c509b8bcc923',
+        stage: 'credentials',
+        kind: 'failed',
+        code: 'credential-unavailable',
+        reason: 'windows-profile-key-unavailable',
+        diagnostic
+      },
+      options.liveProof ?? true
+    )
+  }
+
+  function setup(overrides: Partial<RecoveryOptions> = {}): {
+    original: DesktopRuntimeClient
+    replacement: DesktopRuntimeClient
+    alive: Set<number>
+    discover: Mock<NonNullable<RecoveryOptions['discover']>>
+    restart: Mock<NonNullable<RecoveryOptions['restart']>>
+    recovery: ReturnType<typeof createDesktopRuntimeRecovery>
+  } {
+    const original = client()
+    const replacement = client(8)
+    Object.assign(replacement, { runtimeInfo: () => ({ generation: 'replacement' }) })
+    const alive = new Set([replacement.processId()])
+    vi.mocked(isRuntimeProcessAlive).mockImplementation((pid) => alive.has(pid))
+    const discover = vi.fn<NonNullable<RecoveryOptions['discover']>>().mockResolvedValue(undefined)
+    const restart = vi.fn<NonNullable<RecoveryOptions['restart']>>(
+      async (_signal, _authorization, trackLaunch, retryingCredentials) => {
+        if (retryingCredentials)
+          trackLaunch({
+            pid: replacement.processId(),
+            exitCode: null,
+            signalCode: null
+          } as import('node:child_process').ChildProcess)
+        return replacement
+      }
+    )
+    const recovery = createDesktopRuntimeRecovery({
+      client: original,
+      automatic: true,
+      connect: vi.fn(),
+      discover,
+      restart,
+      activate: async (_client, _signal, ready) => ready(),
+      onState: vi.fn(),
+      ...overrides
+    })
+    return { original, replacement, alive, discover, restart, recovery }
+  }
+
+  beforeEach(() => {
+    vi.useFakeTimers()
+    vi.spyOn(process, 'platform', 'get').mockReturnValue('win32')
+    recoveryLog.warn.mockClear()
+    recoveryLog.info.mockClear()
+  })
+
+  afterEach(() => vi.restoreAllMocks())
+
+  it.each([
+    { detail: 'ipc-timeout', elapsedMs: 3000 },
+    { detail: 'ipc-disconnected' },
+    { detail: 'ipc-send-failed' },
+    { detail: 'encrypt-failed' },
+    { detail: 'profile-read-failed', systemCode: 'EBUSY' }
+  ] as const)('schedules one rediscovery and restart after $detail', async (details) => {
+    const { original, discover, restart, recovery } = setup()
+    const diagnostic = { code: 'live-proof-failed', ...details } as const
+    restart.mockRejectedValueOnce(startupFailure(diagnostic))
+    recovery.disconnect(original)
+    await vi.advanceTimersByTimeAsync(249)
+    expect(restart).not.toHaveBeenCalled()
+    await vi.advanceTimersByTimeAsync(1)
+    expect(restart.mock.calls.map(([, , , retry]) => retry)).toEqual([false])
+    expect(discover).not.toHaveBeenCalled()
+    expect(recovery.state().phase).toBe('reconnecting')
+    expect(JSON.parse(recovery.state().diagnostics!)).toMatchObject({
+      credentialDiagnostic: diagnostic,
+      proofRetryCount: 0,
+      crashesInWindow: 1
+    })
+    await vi.advanceTimersByTimeAsync(249)
+    expect(discover).not.toHaveBeenCalled()
+    await vi.advanceTimersByTimeAsync(1)
+    expect(discover).toHaveBeenCalledOnce()
+    expect(restart.mock.calls.map(([, , , retry]) => retry)).toEqual([false, true])
+    expect(discover.mock.invocationCallOrder[0]).toBeLessThan(restart.mock.invocationCallOrder[1])
+    expect(recovery.state()).toMatchObject({
+      phase: 'connected',
+      restartedGeneration: 'replacement'
+    })
+    expect(recoveryLog.info).toHaveBeenCalledExactlyOnceWith('desktop runtime reconnected', {
+      epoch: recovery.state().epoch,
+      proofRetryCount: 1
+    })
+    expect(JSON.stringify(recoveryLog.warn.mock.calls)).not.toContain('Synthetic raw')
+  })
+
+  it.each([
+    { label: 'missing detail', diagnostic: { code: 'live-proof-failed' } },
+    { label: 'unknown detail', diagnostic: { code: 'live-proof-failed', detail: 'unknown' } },
+    { label: 'proof size', diagnostic: { code: 'live-proof-failed', detail: 'proof-too-large' } },
+    {
+      label: 'invalid response',
+      diagnostic: { code: 'live-proof-failed', detail: 'invalid-response' }
+    },
+    {
+      label: 'mismatched challenge',
+      diagnostic: { code: 'live-proof-failed', detail: 'challenge-mismatch' }
+    },
+    { label: 'decryption', diagnostic: { code: 'live-proof-failed', detail: 'decrypt-failed' } },
+    { label: 'Profile identity', diagnostic: { code: 'profile-changed' } },
+    { label: 'key identity', diagnostic: { code: 'key-verification-failed' } },
+    {
+      label: 'Profile access denied',
+      diagnostic: { code: 'live-proof-failed', detail: 'profile-read-failed', systemCode: 'EACCES' }
+    },
+    {
+      label: 'Profile read without a system code',
+      diagnostic: { code: 'live-proof-failed', detail: 'profile-read-failed' }
+    },
+    { label: 'unconfirmed child exit', options: { canRetry: false } },
+    { label: 'no locally requested proof', options: { liveProof: false } },
+    { label: 'wrong stage', options: { stage: 'bootstrap' } }
+  ] as const)('requires explicit recovery after $label', async (input) => {
+    const { original, discover, restart, recovery } = setup()
+    restart.mockRejectedValueOnce(
+      startupFailure(
+        'diagnostic' in input ? input.diagnostic : undefined,
+        'options' in input ? input.options : undefined
+      )
+    )
+    recovery.disconnect(original)
+    await vi.advanceTimersByTimeAsync(20_000)
+    expect(recovery.state()).toMatchObject({
+      phase: 'unavailable',
+      reason: 'credential-recovery-required'
+    })
+    expect(discover).not.toHaveBeenCalled()
+    expect(restart).toHaveBeenCalledOnce()
+  })
+
+  it('does not retry a transient failure during an explicit restart', async () => {
+    const { original, discover, restart, recovery } = setup()
+    restart.mockRejectedValueOnce(startupFailure())
+    recovery.disconnect(original)
+    await recovery.reconnect()
+    await vi.advanceTimersByTimeAsync(20_000)
+    expect(recovery.state().reason).toBe('credential-recovery-required')
+    expect(discover).not.toHaveBeenCalled()
+    expect(restart).toHaveBeenCalledOnce()
+  })
+
+  it.each(['ipc-timeout', 'challenge-mismatch', 'bootstrap'] as const)(
+    'prevents a third launch when the retry fails with %s',
+    async (detail) => {
+      const { original, replacement, discover, restart, recovery } = setup()
+      restart
+        .mockRejectedValueOnce(startupFailure())
+        .mockImplementationOnce(async (_signal, _authorization, trackLaunch) => {
+          trackLaunch({
+            pid: replacement.processId(),
+            exitCode: 1,
+            signalCode: null
+          } as import('node:child_process').ChildProcess)
+          throw detail === 'bootstrap'
+            ? new DesktopBackendStartupError('Exited', 'bootstrap', true, '/logs')
+            : startupFailure({ code: 'live-proof-failed', detail })
+        })
+      recovery.disconnect(original)
+      await vi.advanceTimersByTimeAsync(20_000)
+      expect(recovery.state()).toMatchObject({
+        phase: 'unavailable',
+        reason: detail === 'bootstrap' ? 'startup-not-retryable' : 'credential-recovery-required'
+      })
+      expect(JSON.parse(recovery.state().diagnostics!)).toMatchObject({
+        proofRetryCount: 1,
+        crashesInWindow: 1,
+        ...(detail === 'bootstrap'
+          ? {}
+          : { credentialDiagnostic: { code: 'live-proof-failed', detail } })
+      })
+      expect(recoveryLog.warn.mock.lastCall?.[1]).toMatchObject({ proofRetryCount: 1 })
+      expect(restart.mock.calls.map(([, , , retry]) => retry)).toEqual([false, true])
+      expect(discover).toHaveBeenCalledOnce()
+      expect(recoveryLog.info).not.toHaveBeenCalled()
+    }
+  )
+
+  it.each([true, false])(
+    'attaches a discovered replacement without a second restart (ready: %s)',
+    async (ready) => {
+      const activate = vi.fn<RecoveryOptions['activate']>()
+      const { original, replacement, alive, discover, restart, recovery } = setup({ activate })
+      activate.mockImplementation(async (_client, _signal, announce) => {
+        if (!ready) {
+          alive.delete(replacement.processId())
+          throw new Error('Discovered replacement exited before activation')
+        }
+        announce()
+      })
+      restart.mockRejectedValueOnce(startupFailure())
+      discover.mockResolvedValue(replacement)
+      recovery.disconnect(original)
+      await vi.advanceTimersByTimeAsync(20_000)
+      expect(activate).toHaveBeenCalledOnce()
+      expect(restart).toHaveBeenCalledOnce()
+      expect(discover).toHaveBeenCalledOnce()
+      if (ready) {
+        expect(recovery.state().phase).toBe('connected')
+        expect(recoveryLog.info).toHaveBeenCalledExactlyOnceWith('desktop runtime reconnected', {
+          epoch: recovery.state().epoch
+        })
+      } else {
+        expect(recovery.state().reason).toBe('startup-not-retryable')
+        expect(JSON.parse(recovery.state().diagnostics!)).toMatchObject({ proofRetryCount: 0 })
+      }
+    }
+  )
+
+  it('closes a discovery result from a canceled retry and never launches while closing', async () => {
+    const { original, replacement, discover, restart, recovery } = setup()
+    const discovery = deferred<DesktopRuntimeClient>()
+    discover.mockReturnValue(discovery.promise)
+    restart.mockRejectedValueOnce(startupFailure())
+    recovery.disconnect(original)
+    await vi.advanceTimersByTimeAsync(500)
+    expect(discover).toHaveBeenCalledOnce()
+    recovery.setClosing(true)
+    discovery.resolve(replacement)
+    await vi.advanceTimersByTimeAsync(12_000)
+    expect(discover.mock.calls[0][0].aborted).toBe(true)
+    expect(replacement.close).toHaveBeenCalledOnce()
+    expect(restart).toHaveBeenCalledOnce()
+  })
+
+  it.each([true, false])(
+    'reserves the retry without counting a launch when no child was created (attached: %s)',
+    async (attached) => {
+      const { original, replacement, restart, recovery } = setup()
+      restart.mockRejectedValueOnce(startupFailure()).mockImplementationOnce(async () => {
+        if (attached) return replacement
+        throw new RuntimeRecoveryStoppedError('A stop was committed before launch')
+      })
+      recovery.disconnect(original)
+      await vi.advanceTimersByTimeAsync(20_000)
+      expect(restart.mock.calls.map(([, , , retry]) => retry)).toEqual([false, true])
+      if (attached) {
+        expect(recovery.state().phase).toBe('connected')
+        expect(recoveryLog.info).toHaveBeenCalledExactlyOnceWith('desktop runtime reconnected', {
+          epoch: recovery.state().epoch
+        })
+      } else {
+        expect(recovery.state().reason).toBe('service-stopped')
+        expect(JSON.parse(recovery.state().diagnostics!)).toMatchObject({ proofRetryCount: 0 })
+      }
+    }
+  )
+
+  it('does not turn a rediscovery exception into a later launch opportunity', async () => {
+    const { original, discover, restart, recovery } = setup()
+    restart.mockRejectedValueOnce(startupFailure())
+    discover.mockRejectedValueOnce(new Error('Replacement authentication rejected (403)'))
+    recovery.disconnect(original)
+    await vi.advanceTimersByTimeAsync(20_000)
+    expect(recovery.state().reason).toBe('startup-not-retryable')
+    expect(discover).toHaveBeenCalledOnce()
+    expect(restart).toHaveBeenCalledOnce()
+  })
+
+  it('does not launch again after closing during the one permitted retry', async () => {
+    const { original, replacement, alive, discover, restart, recovery } = setup()
+    const launch = deferred<DesktopRuntimeClient>()
+    const child = {
+      pid: replacement.processId(),
+      exitCode: null as number | null,
+      signalCode: null
+    }
+    restart
+      .mockRejectedValueOnce(startupFailure())
+      .mockImplementationOnce(async (_signal, _authorization, trackLaunch) => {
+        trackLaunch(child as import('node:child_process').ChildProcess)
+        return launch.promise
+      })
+    recovery.disconnect(original)
+    await vi.advanceTimersByTimeAsync(500)
+    expect(restart).toHaveBeenCalledTimes(2)
+    recovery.setClosing(true)
+    launch.resolve(replacement)
+    await vi.advanceTimersByTimeAsync(0)
+    expect(restart.mock.calls[1][0].aborted).toBe(true)
+    expect(replacement.close).toHaveBeenCalledOnce()
+    child.exitCode = 1
+    alive.delete(child.pid)
+    recovery.setClosing(false)
+    await vi.advanceTimersByTimeAsync(12_000)
+    expect(recovery.state().reason).toBe('startup-not-retryable')
+    expect(discover).toHaveBeenCalledTimes(2)
+    expect(restart).toHaveBeenCalledTimes(2)
+  })
+
+  it('does not launch after the first failed attempt and delay have used the recovery deadline', async () => {
+    const { original, discover, restart, recovery } = setup()
+    restart.mockImplementationOnce(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 11_600))
+      throw startupFailure({ code: 'live-proof-failed', detail: 'ipc-timeout' })
+    })
+    recovery.disconnect(original)
+    await vi.advanceTimersByTimeAsync(12_000)
+    expect(recovery.state()).toMatchObject({ phase: 'unavailable', reason: 'recovery-timeout' })
+    expect(JSON.parse(recovery.state().diagnostics!)).toMatchObject({
+      credentialDiagnostic: { code: 'live-proof-failed', detail: 'ipc-timeout' },
+      proofRetryCount: 0,
+      timedOut: true
+    })
+    expect(discover).not.toHaveBeenCalled()
+    expect(restart).toHaveBeenCalledOnce()
+  })
+
+  it('includes readiness of the retry in the original 12 second deadline', async () => {
+    const activate = vi.fn<RecoveryOptions['activate']>(() => new Promise(() => undefined))
+    const { original, replacement, restart, recovery } = setup({ activate })
+    restart.mockImplementationOnce(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 6_000))
+      throw startupFailure({ code: 'live-proof-failed', detail: 'ipc-timeout' })
+    })
+    recovery.disconnect(original)
+    await vi.advanceTimersByTimeAsync(11_999)
+    expect(activate).toHaveBeenCalledOnce()
+    expect(activate.mock.calls[0][1].aborted).toBe(false)
+    await vi.advanceTimersByTimeAsync(1)
+    expect(activate.mock.calls[0][1].aborted).toBe(true)
+    expect(replacement.close).toHaveBeenCalledOnce()
+    expect(restart).toHaveBeenCalledTimes(2)
+    expect(recovery.state().reason).toBe('recovery-timeout')
+    expect(JSON.parse(recovery.state().diagnostics!)).toMatchObject({
+      proofRetryCount: 1,
+      credentialDiagnostic: { code: 'live-proof-failed', detail: 'ipc-timeout' },
+      timedOut: true
     })
   })
 })

@@ -1,6 +1,7 @@
 import { ChildProcess } from 'node:child_process'
 import { EventEmitter } from 'node:events'
 import { afterEach, describe, expect, it, type Mock, vi } from 'vitest'
+import { CredentialIdentityError } from './identity-contract'
 import { CREDENTIAL_INVENTORY_MAX_AGE_MS } from './inventory-handoff'
 import {
   recoveryCredentialInventoryOptions,
@@ -33,30 +34,34 @@ describe('live Windows recovery proof', () => {
   const otherAttemptId = '4f2f5c14-4df5-4d89-a11e-2a7e6bdf3d7d'
   const unavailable = {
     name: 'CredentialIdentityError',
-    reason: 'windows-profile-key-unavailable',
-    diagnostic: { code: 'live-proof-failed' }
+    reason: 'windows-profile-key-unavailable'
   }
+  const proofFailure = (detail: string): object => ({
+    ...unavailable,
+    diagnostic: { code: 'live-proof-failed', detail, elapsedMs: expect.any(Number) }
+  })
+  type Send = (message: object, callback?: (error: Error | null) => void) => boolean
 
   // Keep both IPC endpoints isolated from the Vitest worker's parent pipe.
-  function pipe(): {
+  function pipe(connected = true): {
     child: ChildProcess
     backend: EventEmitter
-    send: Mock<(message: object) => boolean>
-    respond: Mock<(message: object) => boolean>
+    send: Mock<Send>
+    respond: Mock<Send>
   } {
     const child = new ChildProcess()
     const backend = new EventEmitter()
-    const send = vi.fn((message: object) => child.emit('message', message))
+    const send = vi.fn<Send>((message) => child.emit('message', message))
     vi.stubGlobal(
       'process',
       Object.create(process, {
-        connected: { value: true },
+        connected: { value: connected },
         send: { value: send },
         once: { value: backend.once.bind(backend) },
         off: { value: backend.off.bind(backend) }
       })
     )
-    const respond = vi.fn((message: object) => backend.emit('message', message))
+    const respond = vi.fn<Send>((message) => backend.emit('message', message))
     Object.assign(child, { connected: true, send: respond })
     return { child, backend, send, respond }
   }
@@ -90,44 +95,93 @@ describe('live Windows recovery proof', () => {
     expect((await requestWindowsRecoveryProof(attemptId)).challenge).not.toBe(first.challenge)
   })
 
-  it('never encrypts malformed or cross-attempt requests and stops on disconnect', () => {
+  const challenge = {
+    protocolVersion: 1,
+    kind: 'windows-recovery-challenge',
+    attemptId,
+    nonce: 'a'.repeat(64)
+  }
+
+  it.each(['disconnect', 'exit'])('stops the proof listener on %s', (event) => {
     const { child } = pipe()
     const prove = vi.fn()
     serveWindowsRecoveryProof(child, attemptId, prove)
-    const request = {
-      protocolVersion: 1,
-      kind: 'windows-recovery-challenge',
-      attemptId,
-      nonce: 'a'.repeat(64)
-    }
-    child.emit('message', { ...request, attemptId: otherAttemptId })
-    child.emit('message', { ...request, nonce: 'arbitrary plaintext' })
-    child.emit('message', { ...request, extra: true })
-    child.emit('disconnect')
-    child.emit('message', request)
+    child.emit(event)
+    child.emit('message', challenge)
     expect(prove).not.toHaveBeenCalled()
     expect(child.eventNames()).toEqual([])
   })
 
+  it.each([{ attemptId: otherAttemptId }, { nonce: 'arbitrary plaintext' }, { extra: true }])(
+    'stops after rejecting a challenge with %j',
+    (invalidFields) => {
+      const { child, respond } = pipe()
+      const prove = vi.fn()
+      serveWindowsRecoveryProof(child, attemptId, prove)
+      child.emit('message', { ...challenge, ...invalidFields })
+      child.emit('message', challenge)
+      expect(prove).not.toHaveBeenCalled()
+      expect(respond).not.toHaveBeenCalled()
+      expect(child.eventNames()).toEqual([])
+    }
+  )
+
   it('keeps native failure details out of the reply and rejects immediately', async () => {
     const { child, respond } = pipe()
     serveWindowsRecoveryProof(child, attemptId, () => {
-      throw new Error('private detail')
+      throw Object.assign(new Error('private detail'), { code: 'EBUSY' })
     })
-    await expect(requestWindowsRecoveryProof(attemptId)).rejects.toMatchObject(unavailable)
-    expect(respond.mock.calls[0][0]).toMatchObject({ encrypted: null })
+    await expect(requestWindowsRecoveryProof(attemptId)).rejects.toMatchObject(
+      proofFailure('unknown')
+    )
+    expect(respond.mock.calls[0][0]).toMatchObject({
+      diagnostic: { code: 'live-proof-failed', detail: 'unknown' }
+    })
     expect(JSON.stringify(respond.mock.calls)).not.toContain('private detail')
   })
 
   it.each([
-    ['another attempt', { attemptId: otherAttemptId }],
-    ['replayed nonce', { nonce: '0'.repeat(64) }],
-    ['unknown version', { protocolVersion: 2 }],
-    ['extra field', { extra: true }],
-    ['empty proof', { encrypted: '' }],
-    ['noncanonical base64', { encrypted: 'YQ' }],
-    ['oversized proof', { encrypted: Buffer.alloc(16 * 1024 + 1).toString('base64') }]
-  ])('rejects %s and releases the pipe', async (_, fields) => {
+    { code: 'live-proof-failed', detail: 'encrypt-failed' },
+    { code: 'live-proof-failed', detail: 'profile-read-failed', systemCode: 'EBUSY' },
+    { code: 'profile-verification-failed' }
+  ] as const)('preserves the allowlisted owner diagnostic $code $detail', async (diagnostic) => {
+    const { child, backend, respond } = pipe()
+    serveWindowsRecoveryProof(child, attemptId, () => {
+      throw new CredentialIdentityError('windows-profile-key-unavailable', undefined, diagnostic)
+    })
+    await expect(requestWindowsRecoveryProof(attemptId)).rejects.toMatchObject({
+      ...unavailable,
+      diagnostic
+    })
+    expect(respond.mock.calls[0][0]).toHaveProperty('diagnostic', diagnostic)
+    expect(respond.mock.calls[0][0]).not.toHaveProperty('encrypted')
+    expect(backend.eventNames()).toEqual([])
+    expect(child.eventNames()).toEqual([])
+  })
+
+  it.each([
+    { bytes: 0, detail: 'invalid-response' },
+    { bytes: 16 * 1024 + 1, detail: 'proof-too-large' }
+  ])('rejects a $bytes-byte proof at the owner', async ({ bytes, detail }) => {
+    const { child, respond } = pipe()
+    serveWindowsRecoveryProof(child, attemptId, () => Buffer.alloc(bytes))
+    await expect(requestWindowsRecoveryProof(attemptId)).rejects.toMatchObject(proofFailure(detail))
+    expect(respond.mock.calls[0][0]).not.toHaveProperty('encrypted')
+  })
+
+  it.each([
+    ['another attempt', { attemptId: otherAttemptId }, 'challenge-mismatch'],
+    ['replayed nonce', { nonce: '0'.repeat(64) }, 'challenge-mismatch'],
+    ['unknown version', { protocolVersion: 2 }, 'invalid-response'],
+    ['extra field', { extra: true }, 'invalid-response'],
+    ['empty proof', { encrypted: '' }, 'invalid-response'],
+    ['noncanonical base64', { encrypted: 'YQ' }, 'invalid-response'],
+    [
+      'oversized proof',
+      { encrypted: Buffer.alloc(16 * 1024 + 1).toString('base64') },
+      'proof-too-large'
+    ]
+  ])('rejects %s and releases the pipe', async (_, fields, detail) => {
     const { backend, send, respond } = pipe()
     const pending = requestWindowsRecoveryProof(attemptId)
     respond({
@@ -136,22 +190,109 @@ describe('live Windows recovery proof', () => {
       encrypted: 'YQ==',
       ...fields
     })
-    await expect(pending).rejects.toMatchObject(unavailable)
+    await expect(pending).rejects.toMatchObject(proofFailure(detail))
     expect(backend.eventNames()).toEqual([])
   })
 
-  it.each(['disconnect', 'timeout', 'send error'])('fails closed on %s', async (failure) => {
+  const encryptFailure = { code: 'live-proof-failed', detail: 'encrypt-failed' }
+  it.each([
+    [
+      'another attempt',
+      { diagnostic: encryptFailure, attemptId: otherAttemptId },
+      'challenge-mismatch'
+    ],
+    ['replayed nonce', { diagnostic: encryptFailure, nonce: '0'.repeat(64) }, 'challenge-mismatch'],
+    ['old failed proof', { encrypted: null }, 'invalid-response'],
+    ['legacy failure code', { diagnostic: { code: 'live-proof-failed' } }, 'invalid-response'],
+    [
+      'unknown detail',
+      { diagnostic: { ...encryptFailure, detail: 'private native text' } },
+      'invalid-response'
+    ],
+    [
+      'transport detail from owner',
+      { diagnostic: { ...encryptFailure, detail: 'ipc-timeout' } },
+      'invalid-response'
+    ],
+    ['extra success field', { diagnostic: encryptFailure, encrypted: 'YQ==' }, 'invalid-response'],
+    ['peer retry flag', { diagnostic: encryptFailure, retryable: true }, 'invalid-response'],
+    [
+      'nested peer retry flag',
+      { diagnostic: { ...encryptFailure, retryable: true } },
+      'invalid-response'
+    ],
+    [
+      'unrelated system code',
+      { diagnostic: { ...encryptFailure, systemCode: 'EBUSY' } },
+      'invalid-response'
+    ],
+    [
+      'unrecognized system code',
+      {
+        diagnostic: {
+          ...encryptFailure,
+          detail: 'profile-read-failed',
+          systemCode: 'private native text'
+        }
+      },
+      'invalid-response'
+    ]
+  ])('rejects a failure response with %s', async (_, fields, detail) => {
+    const { backend, send, respond } = pipe()
+    const pending = requestWindowsRecoveryProof(attemptId)
+    respond({ ...send.mock.calls[0][0], kind: 'windows-recovery-proof', ...fields })
+    await expect(pending).rejects.toMatchObject(proofFailure(detail))
+    expect(backend.eventNames()).toEqual([])
+  })
+
+  it.each([
+    ['initial disconnect', 'ipc-disconnected'],
+    ['disconnect', 'ipc-disconnected'],
+    ['timeout', 'ipc-timeout'],
+    ['send throw', 'ipc-send-failed'],
+    ['send callback error', 'ipc-send-failed']
+  ])('classifies %s and cleans up on failure', async (failure, detail) => {
     vi.useFakeTimers()
-    const { backend, send } = pipe()
-    if (failure === 'send error')
+    const { backend, send } = pipe(failure !== 'initial disconnect')
+    if (failure === 'send throw')
       send.mockImplementation(() => {
         throw new Error('closed')
       })
+    if (failure === 'send callback error')
+      send.mockImplementation((_, callback) => {
+        callback?.(new Error('closed'))
+        return false
+      })
     const pending = requestWindowsRecoveryProof(attemptId)
     if (failure === 'disconnect') backend.emit('disconnect')
-    if (failure === 'timeout') vi.advanceTimersByTime(3_000)
-    await expect(pending).rejects.toMatchObject(unavailable)
+    if (failure === 'timeout') {
+      vi.advanceTimersByTime(2_999)
+      expect(backend.listenerCount('message')).toBe(1)
+      expect(backend.listenerCount('disconnect')).toBe(1)
+      vi.advanceTimersByTime(1)
+    }
+    await expect(pending).rejects.toMatchObject(proofFailure(detail))
     expect(backend.eventNames()).toEqual([])
     expect(vi.getTimerCount()).toBe(0)
+  })
+
+  it.each([
+    ['ipc-timeout', { encrypted: 'YQ==' }],
+    ['challenge-mismatch', { encrypted: 'YQ==', nonce: '0'.repeat(64) }],
+    ['invalid-response', { encrypted: 'YQ' }]
+  ])('classifies a late response as %s before the timer runs', async (detail, fields) => {
+    const { backend, send, respond } = pipe()
+    const now = vi.spyOn(performance, 'now').mockReturnValue(100)
+    try {
+      const pending = requestWindowsRecoveryProof(attemptId)
+      now.mockReturnValue(3_100)
+      respond({ ...send.mock.calls[0][0], kind: 'windows-recovery-proof', ...fields })
+      await expect(pending).rejects.toMatchObject({
+        diagnostic: { code: 'live-proof-failed', detail, elapsedMs: 3_000 }
+      })
+      expect(backend.eventNames()).toEqual([])
+    } finally {
+      now.mockRestore()
+    }
   })
 })

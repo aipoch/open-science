@@ -12,6 +12,7 @@ import {
 } from './windows-recovery'
 
 const busy = vi.hoisted(() => new Set<string>())
+const profileReadErrors = vi.hoisted(() => new Map<string, string>())
 vi.mock('node:fs', async (original) => {
   const fs = await original<typeof import('node:fs')>()
   return {
@@ -19,6 +20,14 @@ vi.mock('node:fs', async (original) => {
     openSync(path: string, flags: number, mode?: number) {
       if (busy.has(path)) throw Object.assign(new Error('Busy'), { code: 'EBUSY' })
       return fs.openSync(path, flags, mode)
+    },
+    readFileSync(
+      path: Parameters<typeof fs.readFileSync>[0],
+      options?: Parameters<typeof fs.readFileSync>[1]
+    ) {
+      const code = typeof path === 'string' ? profileReadErrors.get(path) : undefined
+      if (code) throw Object.assign(new Error('Local State read failed'), { code })
+      return fs.readFileSync(path, options)
     }
   }
 })
@@ -26,6 +35,7 @@ vi.mock('node:fs', async (original) => {
 const cleanups: (() => void)[] = []
 afterEach(() => {
   busy.clear()
+  profileReadErrors.clear()
   for (const cleanup of cleanups.splice(0).reverse()) cleanup()
 })
 
@@ -195,13 +205,88 @@ it('still checks an inactive partition and stops on a locked unknown cookie stor
 it('rejects a different key at cold validation and at recovery, replay and tampered responses', () => {
   const { paths, cipher, inventory, response } = fixture()
   expect(() => validateWindowsDesktopProfile(paths, inventory, cipher(2))).toThrow()
-  const proofFailure = expect.objectContaining({ diagnostic: { code: 'live-proof-failed' } })
+  const proofFailure = expect.objectContaining({
+    diagnostic: { code: 'live-proof-failed', detail: 'decrypt-failed' }
+  })
   expect(() => readWindowsRecoveryInventory(paths, cipher(2), response)).toThrow(proofFailure)
   expect(() =>
     readWindowsRecoveryInventory(paths, cipher(), { ...response, challenge: 'next' })
-  ).toThrow(expect.objectContaining({ diagnostic: { code: 'live-proof-failed' } }))
+  ).toThrow(
+    expect.objectContaining({
+      diagnostic: { code: 'live-proof-failed', detail: 'challenge-mismatch' }
+    })
+  )
   response.encrypted[14] ^= 1
   expect(() => readWindowsRecoveryInventory(paths, cipher(), response)).toThrow(proofFailure)
+})
+
+it('classifies only the owner encryption call as an encryption failure', () => {
+  const { paths, binding, state } = fixture()
+  const encrypt = vi.fn(() => {
+    throw new Error('synthetic encryption failure')
+  })
+  const owner = createWindowsRecoveryOwner(paths, binding, encrypt)
+  expect(() => owner.prove('next')).toThrow(
+    expect.objectContaining({ diagnostic: { code: 'live-proof-failed', detail: 'encrypt-failed' } })
+  )
+  expect(encrypt).toHaveBeenCalledOnce()
+  encrypt.mockClear()
+  expect(() => owner.prove('x'.repeat(16 * 1024))).toThrow(
+    expect.objectContaining({
+      diagnostic: { code: 'live-proof-failed', detail: 'proof-too-large' }
+    })
+  )
+  writeFileSync(state, 'malformed JSON')
+  expect(() => owner.prove('next')).toThrow(
+    expect.objectContaining({ diagnostic: { code: 'profile-invalid-json' } })
+  )
+  expect(encrypt).not.toHaveBeenCalled()
+})
+
+it.each(['EBUSY', 'EACCES'])(
+  'keeps %s tied to a Local State read of the original profile',
+  (systemCode) => {
+    const { paths, owner, state, localState, cipher, response } = fixture()
+    profileReadErrors.set(state, systemCode)
+    expect(() => owner.prove('next')).toThrow(
+      expect.objectContaining({
+        diagnostic: { code: 'live-proof-failed', detail: 'profile-read-failed', systemCode }
+      })
+    )
+    expect(() => readWindowsRecoveryInventory(paths, cipher(), response)).toThrow(
+      expect.objectContaining({ diagnostic: { code: 'profile-read-failed', systemCode } })
+    )
+    renameSync(paths.profilePath, paths.profilePath + '-old')
+    mkdirSync(paths.profilePath)
+    writeFileSync(state, localState)
+    expect(() => owner.prove('next')).toThrow(
+      expect.objectContaining({ diagnostic: { code: 'profile-verification-failed' } })
+    )
+  }
+)
+
+it('rejects legacy ciphertext and authenticated proof plaintext with malformed fields', () => {
+  const { paths, desktop, cipher, response } = fixture()
+  const original = JSON.parse(desktop.decryptString(response.encrypted))
+  const malformed = [
+    Buffer.from('legacy-proof'),
+    desktop.encryptString('invalid JSON'),
+    desktop.encryptString(JSON.stringify({ ...original, sessions: ['invalid fingerprint'] })),
+    desktop.encryptString(JSON.stringify({ ...original, directories: 'invalid directories' })),
+    desktop.encryptString(JSON.stringify({ ...original, directories: [] }))
+  ]
+  for (const encrypted of malformed)
+    expect(() => readWindowsRecoveryInventory(paths, cipher(), { ...response, encrypted })).toThrow(
+      expect.objectContaining({
+        diagnostic: { code: 'live-proof-failed', detail: 'invalid-response' }
+      })
+    )
+  const encrypted = desktop.encryptString(
+    JSON.stringify({ ...original, marker: original.marker + '\n' })
+  )
+  expect(() => readWindowsRecoveryInventory(paths, cipher(), { ...response, encrypted })).toThrow(
+    expect.objectContaining({ diagnostic: { code: 'key-verification-failed' } })
+  )
 })
 
 it.each(['configRoot', 'profilePath'] as const)(

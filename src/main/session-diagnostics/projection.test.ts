@@ -649,6 +649,48 @@ it('preserves classified runtime credential errors and drops arbitrary reasons',
   ).not.toHaveProperty('diagnostics')
 })
 
+it('exports finite live-proof details and the count only from desktop recovery events', () => {
+  const scope = 'desktop-runtime-recovery'
+  const msg = 'desktop runtime recovery failed'
+  const credentialDiagnostic = { code: 'live-proof-failed', detail: 'ipc-timeout', elapsedMs: 3002 }
+  const credentialReason = 'windows-profile-key-unavailable'
+  const data = {
+    startupFailure: { reason: credentialReason, diagnostic: credentialDiagnostic },
+    proofRetryCount: 1,
+    retryable: true,
+    nonce: 'private-nonce',
+    encrypted: 'private-ciphertext',
+    error: { message: 'private-path' }
+  }
+  expect(projectDiagnosticLog({ scope, msg, data }).diagnostics).toEqual({
+    credentialReason,
+    credentialDiagnostic,
+    proofRetryCount: 1
+  })
+  for (const unsafeDiagnostic of [
+    { ...credentialDiagnostic, detail: 'private-system-error' },
+    { ...credentialDiagnostic, elapsedMs: -1 },
+    { ...credentialDiagnostic, challenge: 'private-challenge' },
+    { ...credentialDiagnostic, retryable: true }
+  ])
+    expect(
+      projectDiagnosticLog({
+        scope,
+        msg,
+        data: {
+          ...data,
+          startupFailure: { reason: credentialReason, diagnostic: unsafeDiagnostic },
+          proofRetryCount: 8
+        }
+      })
+    ).not.toHaveProperty('diagnostics')
+  expect(projectDiagnosticLog({ scope, msg: 'desktop runtime reconnected', data })).toHaveProperty(
+    'diagnostics.proofRetryCount',
+    1
+  )
+  expect(projectDiagnosticLog({ msg, data })).not.toHaveProperty('diagnostics.proofRetryCount')
+})
+
 it('exports original initial startup status records with their launch correlation', () => {
   const reason = 'ciphertext-inventory-unavailable'
   const diagnostic = {
