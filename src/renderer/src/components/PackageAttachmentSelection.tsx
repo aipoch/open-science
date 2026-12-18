@@ -1318,15 +1318,20 @@ export function PackageAttachmentSelection({
         report(t('This selection contains too many items. Choose a smaller folder or fewer files.'))
         return
       }
-      const named = items.map((item) => ({
+      const candidates = items.map((item) => ({
         ...item,
         name: packageAttachmentKey(safePackageAttachmentName(item.file.name))
       }))
-      if (named.some(({ name }) => name === 'attachment.json')) {
+      if (candidates.some(({ name }) => name === 'attachment.json')) {
         report(t('attachment.json is reserved. Rename the file and try again.'))
         return
       }
-      if (named.some(({ name }) => isPackageIntroductionFilename(name))) {
+      const introductions = candidates.filter(({ name }) => isPackageIntroductionFilename(name))
+      if (
+        introductions.some(
+          ({ folders, file }) => !folders?.length || !isPackageIntroductionFilename(file.name)
+        )
+      ) {
         report(
           t(
             'introduction.md and introduction.html are reserved for the package introduction. Use the introduction editor to replace them.'
@@ -1334,11 +1339,32 @@ export function PackageAttachmentSelection({
         )
         return
       }
+      const roots = introductions.filter(({ folders }) => folders?.length === 1)
+      if (new Set(roots.map(({ name }) => name)).size !== roots.length) {
+        report(t('Multiple introductions have the same format. Add one folder at a time.'))
+        return
+      }
+      const chosen = roots.find(({ name }) => name === noteFilename) ?? roots[0]
+      const ignored = roots.find((item) => item !== chosen)
+      const nested = introductions.filter(({ folders = [] }) => folders.length > 1)
+      if (chosen) {
+        const selected = chosen.name === packageIntroductionFilename('html') ? 'html' : 'md'
+        if (!(await replaceIntroduction(chosen.file, selected, signal, report))) return
+        setPreview(false)
+      }
+
+      // Count the replacement once, before allocating any ordinary file slots.
+      const named = candidates.filter(({ name }) => !isPackageIntroductionFilename(name))
       const current = draftRef.current
+      const selected = current.introductionFormat ?? initialFormat
       const regularFiles = ordinaryFiles(current.files)
       const existing = new Set(regularFiles.map(rowKey))
-      const introduction = introductionRow(current, format)
-      const limit = ordinaryLimit(format, introduction?.deleted ? undefined : introduction, current)
+      const introduction = introductionRow(current, selected)
+      const limit = ordinaryLimit(
+        selected,
+        introduction?.deleted ? undefined : introduction,
+        current
+      )
       let usedSlots = regularFiles.length
       const duplicates = new Set<string>()
       let skippedFolder = false
@@ -1411,6 +1437,16 @@ export function PackageAttachmentSelection({
       }
       if (target && next !== current) setReveal({ categoryId: target })
       const messages = [
+        chosen &&
+          ignored &&
+          t('Used {{selected}} and skipped {{skipped}}.', {
+            selected: chosen.file.name,
+            skipped: ignored.file.name
+          }),
+        nested.length &&
+          t('Skipped introductions in subfolders ({{names}}).', {
+            names: [...new Set(nested.map(({ file }) => file.name))].join(', ')
+          }),
         duplicates.size &&
           t('Skipped files already attached ({{names}}).', {
             names: [...duplicates].join(', ')
@@ -1548,8 +1584,8 @@ export function PackageAttachmentSelection({
   const files = useMemo(() => ordinaryFiles(draft.files), [draft.files, ordinaryFiles])
   const atNoteCapacity = files.length >= ordinaryLimit(format)
   const noteCapacityError = noteCapacityRejected && atNoteCapacity
-  const noteCapacityMessage =
-    format === 'md'
+  const noteCapacityMessage = (selected: PackageIntroductionFormat): string =>
+    selected === 'md'
       ? t('Remove a file before adding introduction.md.')
       : t('Remove a file before adding introduction.html.')
   const otherFormat = format === 'md' ? 'html' : 'md'
@@ -1595,86 +1631,96 @@ export function PackageAttachmentSelection({
         setNoteError({ level: 'warning', message: capacityMessage() })
         return
       }
-      memory.remember(current, format)
       if (selected === 'html' && selection.legacyHtmlSource) setPreview(false)
-      setMissingHtmlLink(false)
-      setPositions([0])
-      setLoaded(undefined)
-      setNoteError(undefined)
-      setNoteCapacityRejected(false)
-      // Keep staged IDs referenced so operation cleanup does not discard the inactive draft.
-      const rows = current.files.flatMap((row) => {
-        if (!isIntroduction(row)) return [row]
-        if (row === nextRow) return [{ ...row, deleted: undefined }]
-        return row.pendingId || row.id === storedIntroduction?.id ? [{ ...row, deleted: true }] : []
-      })
-      editIntroduction(nextSource, { ...current, files: rows }, selected)
+      applyIntroduction(current, selected, nextSource)
     })
   }
-  const replaceIntroduction = (file: File): Promise<void> =>
-    runIntake('note', async (signal, report) => {
-      const current = draftRef.current
-      if (file.size && atNoteCapacity) {
-        report(noteCapacityMessage)
-        return
-      }
-      if (
-        file.size >
-        (format === 'html' ? PACKAGE_INTRODUCTION_HTML_MAX_BYTES : MAX_UPLOAD_FILE_BYTES)
-      ) {
-        report(t('The selected file exceeds the upload size limit.'))
-        return
-      }
-      if (format === 'html') {
-        const bytes = await file.arrayBuffer()
-        signal.throwIfAborted()
-        let text: string
-        try {
-          text = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(bytes)
-        } catch {
-          report(t('Choose an HTML file encoded in UTF-8.'))
-          return
-        }
-        setLoaded(undefined)
-        setNoteCapacityRejected(false)
-        setReplacement((n) => n + 1)
-        editIntroduction({ introduction: text }, current)
-        return
-      }
-      const original = introductionRow(current, format)
-      const replacement = file.size ? await stageAttachment(file, noteFilename, signal) : undefined
-      try {
-        signal.throwIfAborted()
-        const uploaded =
-          replacement && file.size <= PACKAGE_NOTE_INLINE_BYTES ? await file.text() : undefined
-        signal.throwIfAborted()
-        const rows = current.files.filter((row) => row !== original)
-        if (replacement) {
-          if (uploaded !== undefined) uploadedText.set(replacement.id, uploaded)
-          rows.push({
-            id: original?.id,
-            pendingId: replacement.id,
-            categoryId: null,
-            originalName: noteFilename,
-            size: replacement.size
-          })
-        } else if (original?.id) {
-          rows.push({ ...original, pendingId: undefined })
-        }
-        if (original?.pendingId) uploadedText.delete(original.pendingId)
-        setPositions([0])
-        setLoaded(undefined)
-        setNoteCapacityRejected(false)
-        editIntroduction(
-          { introduction: replacement ? undefined : '' },
-          { ...current, files: rows }
-        )
-      } catch (error) {
-        if (replacement)
-          await window.api.uploads.deleteUpload({ path: replacement.path }).catch(() => undefined)
-        throw error
-      }
+  const applyIntroduction = (
+    current: PackageAttachmentDraft,
+    selected: PackageIntroductionFormat,
+    source: IntroductionSource
+  ): void => {
+    if (selected !== format) memory.remember(draftRef.current, format)
+    setReplacement((n) => n + 1)
+    setComposing(false)
+    setJump(undefined)
+    setMissingHtmlLink(false)
+    setPositions([0])
+    setLoaded(undefined)
+    setNoteError(undefined)
+    setNoteCapacityRejected(false)
+    // Keep staged IDs referenced so operation cleanup does not discard the inactive draft.
+    const nextRow = introductionRow(current, selected)
+    const rows = current.files.flatMap((row) => {
+      if (!isIntroduction(row)) return [row]
+      if (row === nextRow) return [{ ...row, deleted: undefined }]
+      return row.pendingId || row.id === storedIntroduction?.id ? [{ ...row, deleted: true }] : []
     })
+    editIntroduction(source, { ...current, files: rows }, selected)
+  }
+  const replaceIntroduction = async (
+    file: File,
+    selected: PackageIntroductionFormat,
+    signal: AbortSignal,
+    report: (message: string) => void
+  ): Promise<boolean> => {
+    const current = draftRef.current
+    if (ordinaryFiles(current.files).length + Number(file.size > 0) > ordinaryLimit(selected)) {
+      report(noteCapacityMessage(selected))
+      return false
+    }
+    if (
+      file.size >
+      (selected === 'html' ? PACKAGE_INTRODUCTION_HTML_MAX_BYTES : MAX_UPLOAD_FILE_BYTES)
+    ) {
+      report(t('The selected file exceeds the upload size limit.'))
+      return false
+    }
+    if (selected === 'html') {
+      const bytes = await file.arrayBuffer()
+      signal.throwIfAborted()
+      let text: string
+      try {
+        text = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(bytes)
+      } catch {
+        report(t('Choose an HTML file encoded in UTF-8.'))
+        return false
+      }
+      applyIntroduction(current, selected, { introduction: text })
+      return true
+    }
+    const original = introductionRow(current, selected)
+    const filename = packageIntroductionFilename(selected)
+    const replacement = file.size ? await stageAttachment(file, filename, signal) : undefined
+    try {
+      signal.throwIfAborted()
+      const uploaded =
+        replacement && file.size <= PACKAGE_NOTE_INLINE_BYTES ? await file.text() : undefined
+      signal.throwIfAborted()
+      const rows = current.files.filter((row) => row !== original)
+      if (replacement) {
+        if (uploaded !== undefined) uploadedText.set(replacement.id, uploaded)
+        rows.push({
+          id: original?.id,
+          pendingId: replacement.id,
+          categoryId: null,
+          originalName: filename,
+          size: replacement.size
+        })
+      } else if (original?.id) {
+        rows.push({ ...original, pendingId: undefined })
+      }
+      if (original?.pendingId) uploadedText.delete(original.pendingId)
+      applyIntroduction({ ...current, files: rows }, selected, {
+        introduction: replacement ? undefined : ''
+      })
+      return true
+    } catch (error) {
+      if (replacement)
+        await window.api.uploads.deleteUpload({ path: replacement.path }).catch(() => undefined)
+      throw error
+    }
+  }
   const excludedResources = new Set(draft.excludedResourceKeys)
   const removedResources = new Set(
     draft.files.flatMap((file) => {
@@ -2467,7 +2513,7 @@ export function PackageAttachmentSelection({
                           'Wait for the attachment list to finish updating before copying the prompt.'
                         )
                       : atNoteCapacity
-                        ? noteCapacityMessage
+                        ? noteCapacityMessage(format)
                         : undefined
                   }
                 />
@@ -2535,7 +2581,9 @@ export function PackageAttachmentSelection({
                         setNoteError({ level: 'warning', message: replaceNoteLabel })
                         return
                       }
-                      void replaceIntroduction(file)
+                      void runIntake('note', async (signal, report) => {
+                        await replaceIntroduction(file, format, signal, report)
+                      })
                     }}
                   />
                 </div>
@@ -2592,7 +2640,7 @@ export function PackageAttachmentSelection({
                     id={noteErrorId}
                     role="alert"
                     level="warning"
-                    description={noteCapacityMessage}
+                    description={noteCapacityMessage(format)}
                   />
                 )}
                 {warnEmptyIntroduction && (

@@ -290,6 +290,77 @@ it('blocks both reserved filenames from the regular attachment picker', async ()
   expect(updates).toHaveLength(0)
 })
 
+function folderFile(path: string, content: string | Uint8Array<ArrayBuffer>): File {
+  const file = new File([content], path.split('/').at(-1)!)
+  Object.defineProperty(file, 'webkitRelativePath', { value: path })
+  return file
+}
+
+const pickFolder = (...files: File[]): Promise<void> =>
+  pick('[role="tabpanel"] input[webkitdirectory]', ...files)
+
+it('uses the selected HTML introduction and keeps the previous Markdown draft intact', async () => {
+  const { ui, updates } = await render(savedIndex())
+  const format = ui.getByRole('combobox', { name: 'Introduction format' })
+  await pickFolder(folderFile('First/Introduction.MD', '# Original'))
+  await chooseFormat(format, 'html')
+  await pickFolder(
+    folderFile('Report/introduction.md', '# Ignored'),
+    folderFile('Report/Introduction.HTML', '<p>Results</p>'),
+    folderFile('Report/data.csv', '1,2')
+  )
+  expect(updates.at(-1)).toMatchObject({
+    introductionFormat: 'html',
+    introduction: '<p>Results</p>',
+    categories: [{ name: 'Report' }]
+  })
+  expect(
+    updates
+      .at(-1)
+      ?.files.filter((file) => !file.deleted)
+      .map((file) => file.originalName)
+  ).toEqual(['data.csv'])
+  expect(ui.getByRole('alert').textContent).toContain(
+    'Used Introduction.HTML and skipped introduction.md.'
+  )
+  await chooseFormat(format, 'md')
+  expect(noteText(ui.getByRole('textbox', { name: 'introduction.md' }))).toBe('# Original')
+})
+
+it('leaves the editor alone when two folders supply the same introduction format', async () => {
+  const { ui, updates } = await render(savedIndex())
+  await pickFolder(
+    folderFile('One/introduction.md', '# One'),
+    folderFile('Two/Introduction.MD', '# Two')
+  )
+  expect(ui.getByRole('alert').textContent).toContain('one folder at a time')
+  expect(updates).toHaveLength(0)
+})
+
+it('does not switch format or overwrite the editor when folder HTML is invalid', async () => {
+  const { ui, updates } = await render(introIndex('md'), undefined, undefined, '# Original')
+  await pickFolder(folderFile('Report/introduction.html', Uint8Array.of(0xc3, 0x28)))
+  expect(ui.getByRole('alert').textContent).toContain('encoded in UTF-8')
+  expect(noteText(ui.getByRole('textbox', { name: 'introduction.md' }))).toBe('# Original')
+  expect(updates).toHaveLength(0)
+})
+
+it('reserves the last file slot for the root introduction and skips nested introductions', async () => {
+  const { ui, updates } = await render(savedIndex(PACKAGE_ATTACHMENT_FILE_LIMIT - 1))
+  await pickFolder(
+    folderFile('Report/data.csv', '1,2'),
+    folderFile('Report/notes/introduction.md', '# Nested'),
+    folderFile('Report/introduction.html', '<p>Root</p>')
+  )
+  expect(updates.at(-1)).toMatchObject({
+    introductionFormat: 'html',
+    introduction: '<p>Root</p>',
+    categories: []
+  })
+  expect(ui.getByRole('alert').textContent).toContain('Too many attachments.')
+  expect(ui.getByRole('alert').textContent).toContain('introduction.md')
+})
+
 it('reads an exact-limit HTML replacement as UTF-8 and keeps it through rejected replacements', async () => {
   const { ui, updates, stageLocalFile, packageOperation } = await render(savedIndex())
   const format = ui.getByRole('combobox', { name: 'Introduction format' })
