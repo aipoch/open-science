@@ -475,7 +475,37 @@ describe('LocalFsService granted roots', () => {
     // Manual read-only grant inside dataRoot remains permitted for session diagnostics.
     const [manualRo] = await protectedService.grantRoot({ path: dataChild, access: 'ro' })
     expect(manualRo).toMatchObject({ path: dataChild, access: 'ro' })
+    preflightGrantedRoot.mockClear()
+    await expect(
+      protectedService.setGrantedRootAccess({ id: manualRo.id, access: 'rw' })
+    ).rejects.toThrow(/application data/i)
+    expect(preflightGrantedRoot).not.toHaveBeenCalled()
+    expect(store).toEqual([manualRo])
   })
+
+  it.each(['configRoot', 'dataRoot'])(
+    'rechecks a relocated %s inside the grant mutation',
+    async (key) => {
+      const path = join(home, 'Documents')
+      const [granted] = await grantService.grantRoot({ path, access: 'ro' })
+      let protectedRoots = {}
+      const service = new LocalFsService(
+        storeStub,
+        restrictWrites,
+        preflightGrantedRoot,
+        undefined,
+        undefined,
+        () => protectedRoots
+      )
+      preflightGrantedRoot.mockImplementationOnce(async () => {
+        protectedRoots = { [key]: join(path, 'relocated') }
+      })
+      await expect(service.setGrantedRootAccess({ id: granted.id, access: 'rw' })).rejects.toThrow(
+        /application/i
+      )
+      expect(store).toEqual([granted])
+    }
+  )
 
   it('stops when the filesystem root itself is unavailable', async () => {
     const unavailable = parse(home).root

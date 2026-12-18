@@ -157,6 +157,44 @@ describe('Notebook folder access recovery', () => {
     expect(dialog()).not.toBeNull()
   })
 
+  it('opens manual review for an unprompted frozen shell without replaying it', async () => {
+    const run: NotebookRunRecord = {
+      ...record,
+      endedAt: Date.now() + 60_000,
+      frozenShellContext: {
+        cwd: '/workspace',
+        handoffDir: '/handoff',
+        runtimeRoot: '/runtime',
+        notebookSessionRoot: '/session',
+        inputRoot: '/inputs',
+        protectedDirs: [],
+        environment: {},
+        timeoutMs: 1000,
+        platform: 'linux'
+      }
+    }
+    const render = async (item: NotebookRunRecord): Promise<void> => {
+      await act(async () =>
+        root.render(<NotebookFolderAccessPrompt runsById={new Map([[item.runId, item]])} />)
+      )
+      await flush()
+    }
+    await render(run)
+    expect(document.body.querySelector('[data-testid="grant-folder-access-dialog"]')).toBeNull()
+    await render({
+      ...run,
+      text: {
+        ...run.text,
+        stderr:
+          run.text.stderr +
+          'FOLDER_ACCESS_REVIEW_REQUIRED: Wait for manual folder selection before retrying.'
+      }
+    })
+    expect(document.body.querySelector('[data-testid="grant-folder-access-dialog"]')).not.toBeNull()
+    expect(execute).not.toHaveBeenCalled()
+    expect(grantRoot).not.toHaveBeenCalled()
+  })
+
   it('creates a missing credential directory only after explicit read/write confirmation', async () => {
     listDir.mockRejectedValue(new Error('ENOENT: no such file or directory'))
     await open()
