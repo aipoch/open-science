@@ -2,7 +2,7 @@ import { join } from 'node:path'
 import { mkdir, mkdtemp, readFile, readdir, rename, rm, writeFile } from 'node:fs/promises'
 import * as fsPromises from 'node:fs/promises'
 import { tmpdir } from 'node:os'
-import { execFile, execFileSync, spawn } from 'node:child_process'
+import { execFile, execFileSync, spawn, type ChildProcess } from 'node:child_process'
 import { once } from 'node:events'
 import { randomUUID } from 'node:crypto'
 import { promisify } from 'node:util'
@@ -908,6 +908,85 @@ $raw = & cmd.exe /d /c 'echo sample& echo advisory 1>&2& exit /b 7' 2>$null
         await rm(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 })
       }
     }, 60_000)
+
+    it(
+      'stops a standard supervised PowerShell at spawn using its original Job proof',
+      async () => {
+        const root = await mkdtemp(join(tmpdir(), 'shell-standard-stop-at-spawn-'))
+        const marker = join(root, 'stop-marker')
+        vi.stubEnv('OPEN_SCIENCE_E2E_STORAGE_ROOT', root)
+        const owner = nativeWindowsTestOwner(root)
+        const registry = new ShellProcessOwnershipRegistry(root)
+        const claimed = Promise.withResolvers<ChildProcess>()
+        const beginLaunch = registry.beginLaunch.bind(registry)
+        vi.spyOn(registry, 'beginLaunch').mockImplementation((metadata) => {
+          const launch = beginLaunch(metadata)
+          return {
+            ...launch,
+            claim(child, platform) {
+              try {
+                return launch.claim(child, platform)
+              } finally {
+                claimed.resolve(child)
+              }
+            }
+          }
+        })
+        const proofs: boolean[] = []
+        const wrap = owner.wrap.bind(owner)
+        vi.spyOn(owner, 'wrap').mockImplementation(async (invocation) => {
+          const wrapped = await wrap(invocation)
+          expect(wrapped.args[0]).toBe('supervise')
+          return {
+            ...wrapped,
+            requestProcessTreeTermination: async () => {
+              const proved = await wrapped.requestProcessTreeTermination!()
+              proofs.push(proved)
+              return proved
+            }
+          }
+        })
+        const adapter = new NotebookShellProcessAdapter('win32', owner, registry)
+        try {
+          const running = adapter.execute({
+            ...shellRequest(root),
+            runtimeRoot: join(root, 'runtime'),
+            command:
+              '[IO.File]::WriteAllText((Join-Path (Get-Location) stop-marker), "cell executed")'
+          })
+          const child = await Promise.race([
+            claimed.promise,
+            running.then((result) => {
+              throw new Error(result.stderr)
+            })
+          ])
+          const [owned] = adapter.monitoredProcesses()
+          expect(owned.identity).toBe(child)
+          expect(owned).toMatchObject({ status: 'running', pid: child.pid })
+          expect(owned.lastCell).toBeUndefined()
+          expect(registry.hasReceipts()).toBe(true)
+          const [, result] = await Promise.all([owned.terminate(), running])
+          expect(result).toMatchObject({
+            cancelled: true,
+            exitCode: null,
+            shellCommandState: 'not-submitted'
+          })
+          await expect(readFile(marker, 'utf8')).rejects.toMatchObject({ code: 'ENOENT' })
+          expect(proofs).toEqual([true])
+          expect(adapter.monitoredProcesses()).toEqual([])
+          expect(registry.hasReceipts()).toBe(false)
+        } finally {
+          try {
+            expect(await adapter.shutdown()).toEqual({ reaped: true })
+          } finally {
+            await owner.dispose()
+            vi.unstubAllEnvs()
+            await rm(root, { recursive: true, force: true, maxRetries: 5 })
+          }
+        }
+      },
+      POWERSHELL_TEST_TIMEOUT_MS
+    )
 
     it('cleans up successive PowerShell launches under a directory junction', async () => {
       const root = await mkdtemp(join(tmpdir(), 'shell-junction-'))

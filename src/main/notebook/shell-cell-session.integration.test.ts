@@ -1,5 +1,6 @@
 import type { ChildProcess } from 'node:child_process'
 import * as processTree from '../process-tree'
+import * as windowsProcessTree from '../process-tree-windows'
 import { windowsSupervisedLaunch } from '../../../packages/notebook-network-sandbox/runtime/src/platform/windows-appcontainer'
 import { configureTestRuntimeMetadata } from '../../../test/runtime-metadata'
 import {
@@ -852,9 +853,17 @@ console.log(JSON.stringify(result))
       )
     )
 
-  it.skipIf(!windows).each([false, true])(
-    'stops the targeted Windows Shell at spawn (hold taskkill until interpreter exit: %s)',
-    async (exitFirst) => {
+  it.skipIf(!windows).each([
+    { ordering: 'natural', exitFirst: false, hideProof: false },
+    { ordering: 'interpreter exits first', exitFirst: true, hideProof: false },
+    {
+      ordering: 'interpreter exits first and Job proof is withheld',
+      exitFirst: true,
+      hideProof: true
+    }
+  ])(
+    'stops the targeted Windows Shell at spawn ($ordering)',
+    async ({ exitFirst, hideProof }) => {
       const claimed = Promise.withResolvers<ChildProcess>()
       const childExited = Promise.withResolvers<void>()
       adapter = new NotebookShellProcessAdapter(process.platform, undefined, {
@@ -877,11 +886,15 @@ console.log(JSON.stringify(result))
       const terminateTree = processTree.terminateProcessTree
       const observeTermination = exitFirst
         ? vi.spyOn(processTree, 'terminateProcessTree').mockImplementation(async (...args) => {
-            // Fix the ordering while keeping the real interpreter, pipe callback and taskkill.
-            // The aborted connection closes and PowerShell exits before taskkill can take its snapshot.
+            // The aborted pipe connection makes PowerShell exit before tree cleanup starts.
             if (args[0] === child) await childExited.promise
             return terminateTree(...args)
           })
+        : undefined
+      const jobMembership = hideProof
+        ? vi
+            .spyOn(windowsProcessTree, 'inspectWindowsChildJobProcessIds')
+            .mockReturnValue(undefined)
         : undefined
       try {
         const stopping = owned.terminate().then(
@@ -912,9 +925,25 @@ console.log(JSON.stringify(result))
           expect(retained.identity).toBe(owned.identity)
           await expect(owned.terminate()).rejects.toThrow('SHELL_CLEANUP_INCOMPLETE')
         }
-        expect.soft(stopError).toBeUndefined()
+        if (hideProof) {
+          expect(stopError).toMatchObject({
+            message: expect.stringContaining('SHELL_CLEANUP_INCOMPLETE')
+          })
+          await expect(adapter.execute(fileWritingCell())).resolves.toMatchObject({
+            shellCommandState: 'not-submitted',
+            ownedTreeReaped: false,
+            stopIdentity: owned.identity
+          })
+          await expect(readFile(stopMarker(), 'utf8')).rejects.toMatchObject({ code: 'ENOENT' })
+          jobMembership!.mockRestore()
+          await owned.terminate()
+        } else {
+          expect.soft(stopError).toBeUndefined()
+        }
+        expect(windowsProcessTree.inspectWindowsChildJobProcessIds(child)).toEqual([])
         expect(adapter.monitoredProcesses()).toEqual([])
       } finally {
+        jobMembership?.mockRestore()
         observeTermination?.mockRestore()
       }
     },

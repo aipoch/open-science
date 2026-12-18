@@ -4,6 +4,7 @@ import { NotebookExecutionAdmissionError } from './execution-admission'
 import { ExecutionDeadline } from './execution-deadline'
 import { spawn, type ChildProcess, type ChildProcessWithoutNullStreams } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
+import { once } from 'node:events'
 import { dirname } from 'node:path'
 import { nodeRuntimeEnvironment } from '../node-process-host'
 import { augmentedPathEnv } from '../settings/shell-path'
@@ -39,6 +40,7 @@ import {
 } from '../process-tree'
 import {
   hasVerifiedWindowsProcessTreeMember,
+  inspectWindowsChildJobProcessIds,
   reapWindowsOwnedJob,
   spawnWindowsOwnedProcess
 } from '../process-tree-windows'
@@ -762,19 +764,30 @@ const runShellCommand = (
     const ownershipHost = launchOwnership?.host
     const requestNativeTermination = sandboxed?.requestProcessTreeTermination
     const confirmNativeTermination = sandboxed?.confirmProcessTreeTermination
+    const directPowerShell = !sandboxed && runtimeBinding.kind === 'powershell'
     const windowsJobName =
       platform === 'win32' &&
       process.platform === 'win32' &&
       options.onProcess &&
       runtimeBinding.kind !== 'wsl2-bash' &&
-      requestNativeTermination &&
-      confirmNativeTermination
+      (directPowerShell || (requestNativeTermination && confirmNativeTermination))
         ? `Local\\OpenScience.Notebook.${randomUUID()}`
         : undefined
     let windowsJobReaped = false
     const reapShellJob = async (): Promise<ProcessTreeKillResult> => {
-      if (windowsJobName && (await reapWindowsOwnedJob(windowsJobName).catch(() => false)))
-        windowsJobReaped = true
+      try {
+        if (!windowsJobReaped && windowsJobName && (await reapWindowsOwnedJob(windowsJobName))) {
+          // Direct PowerShell has no supervisor receipt. Verify the original Job handle itself.
+          windowsJobReaped =
+            !directPowerShell || inspectWindowsChildJobProcessIds(child)?.length === 0
+        }
+        // Job accounting can reach zero before the interpreter releases its working directory.
+        if (directPowerShell && windowsJobReaped && child.exitCode === null) {
+          await once(child, 'exit', { signal: AbortSignal.timeout(3_000) })
+        }
+      } catch {
+        return { reaped: false }
+      }
       return { reaped: windowsJobReaped }
     }
     // A fast macOS command can exit before native identity capture. Keep the detached leader alive
@@ -810,7 +823,7 @@ const runShellCommand = (
         windowsHide: true
       }
       if (windowsJobName) {
-        // The outer Job owns the entire launch even if the inner sandbox supervisor exits.
+        // The Job owns the whole launch from before it runs, even after the leader exits.
         child = spawnWindowsOwnedProcess(windowsJobName, executable, args, {
           ...spawnOptions,
           stdio: 'pipe'
@@ -956,22 +969,19 @@ const runShellCommand = (
       let exited = false
       let failed = false
       let nativeTreeReaped = false
-      const windowsProcessControl: WindowsShellProcessControl | undefined =
-        windowsJobName && requestNativeTermination
-          ? {
-              hasLiveProcess: () =>
-                !nativeTreeReaped &&
-                !windowsJobReaped &&
-                hasVerifiedWindowsProcessTreeMember(child),
-              hasReapedProcessTree: () => nativeTreeReaped || windowsJobReaped,
-              forceClose: async () => {
-                if (await requestNativeTermination().catch(() => false)) nativeTreeReaped = true
-                // A Job handle can prove process exit after a supervisor failure. Keep sandbox
-                // cleanup pending until the sandbox supplies its own terminal proof.
-                else if (hasVerifiedWindowsProcessTreeMember(child)) await reapShellJob()
-              }
+      const windowsProcessControl: WindowsShellProcessControl | undefined = windowsJobName
+        ? {
+            hasLiveProcess: () =>
+              !nativeTreeReaped && !windowsJobReaped && hasVerifiedWindowsProcessTreeMember(child),
+            hasReapedProcessTree: () => nativeTreeReaped || windowsJobReaped,
+            forceClose: async () => {
+              if (await requestNativeTermination?.().catch(() => false)) nativeTreeReaped = true
+              // A Job handle can prove process exit after a supervisor failure. Keep sandbox
+              // cleanup pending until the sandbox supplies its own terminal proof.
+              else if (hasVerifiedWindowsProcessTreeMember(child)) await reapShellJob()
             }
-          : undefined
+          }
+        : undefined
 
       const finish = async (
         result: NotebookShellResult,
@@ -1068,8 +1078,12 @@ const runShellCommand = (
             requestTermination = false
           ): Promise<NotebookSandboxCleanupResult> => {
             // Admission can verify the original proof. Only an explicit stop can request it again.
-            if (requestTermination && !nativeTreeReaped && requestNativeTermination) {
-              nativeTreeReaped = await requestNativeTermination().catch(() => false)
+            if (requestTermination && !nativeTreeReaped) {
+              if (requestNativeTermination) {
+                nativeTreeReaped = await requestNativeTermination().catch(() => false)
+              } else if (windowsJobName && directPowerShell) {
+                nativeTreeReaped = (await terminateShellOnTimeout(child, platform)).reaped
+              }
             }
             const outcome =
               nativeTreeReaped && !processesTerminated
@@ -1101,8 +1115,7 @@ const runShellCommand = (
         result: NotebookShellResult,
         cleanupReason: 'cancel' | 'timeout'
       ): void => {
-        // Let the original native supervisor terminate its own Job first. taskkill can kill that
-        // supervisor before it publishes the Job-empty proof, which must remain unknown.
+        // Let the native supervisor prove its Job empty before fallback can terminate it.
         const nativeTeardown = requestNativeTermination
           ? requestNativeTermination().catch(() => false)
           : Promise.resolve(false)
@@ -1268,12 +1281,14 @@ const runShellCommand = (
           return
         }
         void terminateShellOnTimeout(child, platform, options.terminateTree).then(({ reaped }) => {
-          // On Windows, taskkill runs after Node observes the PowerShell exit and can report that
-          // the PID no longer exists. A numeric exit code is authoritative for this normal native
-          // completion; timeout/cancel and WSL guest cleanup retain their stricter ownership checks.
+          // Owned Windows launches must prove the whole Job empty even after the leader exits.
+          // Preserve legacy exit handling for unowned, normally exiting PowerShell invocations.
           const processesTerminated =
             reaped ||
-            (platform === 'win32' && runtimeBinding.kind === 'powershell' && code !== null)
+            (!windowsJobName &&
+              platform === 'win32' &&
+              runtimeBinding.kind === 'powershell' &&
+              code !== null)
           void finish(
             { stdout, stderr, exitCode: code, ...(truncated ? { truncated: true } : {}) },
             'exit',
