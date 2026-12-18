@@ -43,6 +43,23 @@ describe('Notebook folder recovery candidate', () => {
     }
   )
 
+  it.each([String.raw`C:\data folder`, String.raw`\\fixture-host\share\data folder`])(
+    'offers the parent for a missing Python file with repr-escaped separators under %s',
+    (parent) => {
+      const path = parent + String.raw`\missing.csv`
+      const escaped = path.replaceAll('\\', '\\\\')
+      const traceback = `FileNotFoundError: [Errno 2] No such file or directory, open '${escaped}'`
+      const record = run({
+        kernelKind: 'python',
+        text: { ...run().text, stderr: diagnostic(escaped), traceback }
+      })
+      expect(notebookFolderAccessPath(record, 'win32')).toBe(path)
+      expect(notebookFolderAccessDirectoryPath(record, 'win32')).toBe(parent)
+      record.text.traceback = `PermissionError: permission denied, mkdir '${escaped}'`
+      expect(notebookFolderAccessDirectoryPath(record, 'win32')).toBe(path)
+    }
+  )
+
   it.each([
     ['linux', '/fixture/config/settings.json'],
     ['darwin', '/fixture/config with spaces/settings.json'],
