@@ -1,5 +1,7 @@
 import { randomUUID } from 'node:crypto'
+import { DurableJsonRecoveryBarrierError } from '@aipoch/durable-files'
 import { z } from 'zod'
+import type { ApplicationCommandErrorCode } from '../../shared/application-command-contract'
 import {
   OFFICIAL_SKILL_MARKETPLACE_SOURCE_ID,
   type AddSkillMarketplaceSourceRequest,
@@ -21,7 +23,10 @@ import {
   AdapterIntegrityError,
   AdapterNetworkError,
   AdapterValidationError,
+  SourceCredentialUnavailableError,
+  defaultResolveHostAddresses,
   downloadSubscribedSourcePackage,
+  evictSourceAdapterCaches,
   inspectExternalSkillSource,
   loadSubscribedSourceCatalog,
   loadSubscribedSourceDetail
@@ -54,6 +59,38 @@ const DETAIL_CACHE_LIMIT = 128
 const CANDIDATE_TTL_MS = 10 * 60 * 1000
 const MAX_PENDING_CANDIDATES = 20
 const MAX_SUBSCRIBED_SNAPSHOTS = 24
+const REFRESH_MARK_THROTTLE_MS = 60 * 1000
+
+export function classifySkillMarketplaceSourceError(error: unknown): {
+  code: ApplicationCommandErrorCode
+  message: string
+} {
+  if (error instanceof AdapterValidationError || error instanceof z.ZodError) {
+    return {
+      code: 'invalid-command-arguments',
+      message:
+        error instanceof AdapterValidationError
+          ? error.message
+          : 'Invalid Skill Marketplace source request.'
+    }
+  }
+  if (error instanceof SourceCredentialUnavailableError) {
+    return { code: 'settings-credential-unavailable', message: error.message }
+  }
+  if (error instanceof DurableJsonRecoveryBarrierError) {
+    return { code: 'settings-storage-unavailable', message: error.message }
+  }
+  if (
+    error instanceof Error &&
+    /credential storage|keychain|decrypt|encrypt|safeStorage/i.test(error.message)
+  ) {
+    return { code: 'settings-credential-unavailable', message: error.message }
+  }
+  return {
+    code: 'command-failed',
+    message: error instanceof Error ? error.message : 'Skill Marketplace operation failed.'
+  }
+}
 
 const safeDetailId = z
   .string()
@@ -78,7 +115,13 @@ const inspectSourceRequest = z.strictObject({
     ])
     .optional(),
   name: z.string().trim().min(1).max(200).optional(),
-  authToken: z.string().min(1).max(4096).optional()
+  authToken: z
+    .string()
+    .trim()
+    .min(1)
+    .max(4096)
+    .refine((value) => !/[\r\n\0]/.test(value))
+    .optional()
 })
 
 const addSourceRequest = z.strictObject({
@@ -126,6 +169,8 @@ export type SkillMarketplaceServiceOptions = {
   getGitHubFetch?: (tokenOverride?: string) => Promise<FetchLike>
   encryptToken?: (plaintext: string) => string
   decryptToken?: (encrypted: string) => string | undefined
+  enableDnsPreflight?: boolean
+  resolveHostAddresses?: (hostname: string) => Promise<readonly string[]>
 }
 
 type SubscribedSnapshot = {
@@ -150,11 +195,17 @@ function isRemoteSearchSource(kind: StoredSkillMarketplaceSource['kind']): boole
   return kind === 'skillhub' || kind === 'skills-sh'
 }
 
+function isNetworkOrAbortError(error: unknown): boolean {
+  if (error instanceof NetworkError || error instanceof AdapterNetworkError) return true
+  return error instanceof Error && (error.name === 'AbortError' || error.name === 'TimeoutError')
+}
+
 // Owns remote verification; package writes remain in the existing UserSkillRepository transaction.
 export class SkillMarketplaceService {
   private readonly snapshots = new Map<string, MarketplaceRoot>()
   private readonly subscribedSnapshots = new Map<string, SubscribedSnapshot>()
   private readonly retainedSnapshots = new Map<string, number>()
+  private readonly evictedSnapshots = new Set<string>()
   private pending?: Promise<SkillMarketplaceResult<SkillMarketplaceCatalog>>
   private current?: { catalog: SkillMarketplaceCatalog; checkedAt: number }
   private readonly subscribedPending = new Map<
@@ -176,14 +227,36 @@ export class SkillMarketplaceService {
     {
       candidate: SkillMarketplaceSourceCandidate
       source: Omit<StoredSkillMarketplaceSource, 'createdAt'>
+      callerId: string
       expiresAt: number
     }
   >()
+  private readonly sourceGenerations = new Map<string, number>()
+  private readonly lastRefreshedMarkedAt = new Map<string, number>()
 
   constructor(
     private readonly fetch: typeof globalThis.fetch = globalThis.fetch,
     private readonly options: SkillMarketplaceServiceOptions = {}
   ) {}
+
+  private get resolveHostAddresses():
+    | ((hostname: string) => Promise<readonly string[]>)
+    | undefined {
+    return (
+      this.options.resolveHostAddresses ??
+      (this.options.enableDnsPreflight ? defaultResolveHostAddresses : undefined)
+    )
+  }
+
+  private generationFor(sourceId: string): number {
+    return this.sourceGenerations.get(sourceId) ?? 0
+  }
+
+  private bumpSourceGeneration(sourceId: string): number {
+    const next = this.generationFor(sourceId) + 1
+    this.sourceGenerations.set(sourceId, next)
+    return next
+  }
 
   private gitHubFetch(tokenOverride?: string): Promise<FetchLike> {
     return this.options.getGitHubFetch
@@ -196,7 +269,7 @@ export class SkillMarketplaceService {
     for (const [token, entry] of this.pendingCandidates) {
       if (entry.expiresAt <= now) this.pendingCandidates.delete(token)
     }
-    while (this.pendingCandidates.size > MAX_PENDING_CANDIDATES) {
+    while (this.pendingCandidates.size >= MAX_PENDING_CANDIDATES) {
       const oldest = this.pendingCandidates.keys().next().value
       if (!oldest) break
       this.pendingCandidates.delete(oldest)
@@ -209,13 +282,22 @@ export class SkillMarketplaceService {
   }
 
   async inspectSource(
-    request: InspectSkillMarketplaceSourceRequest
+    request: InspectSkillMarketplaceSourceRequest,
+    callerId = 'electron'
   ): Promise<SkillMarketplaceSourceCandidate> {
-    const parsed = inspectSourceRequest.parse(request)
+    if (request.authToken !== undefined && /[\r\n\0]/.test(request.authToken)) {
+      throw new AdapterValidationError('Invalid API token.')
+    }
+    const normalizedToken = request.authToken?.trim()
+    const parsed = inspectSourceRequest.parse({
+      ...request,
+      ...(request.authToken !== undefined ? { authToken: normalizedToken || undefined } : {})
+    })
     const inspected = await inspectExternalSkillSource(parsed, {
       fetch: this.fetch,
       getGitHubFetch: (token) => this.gitHubFetch(token),
-      encryptToken: this.options.encryptToken
+      encryptToken: this.options.encryptToken,
+      resolveHostAddresses: this.resolveHostAddresses
     })
     this.pruneCandidates()
     const candidateToken = randomUUID()
@@ -226,12 +308,16 @@ export class SkillMarketplaceService {
     this.pendingCandidates.set(candidateToken, {
       candidate,
       source: inspected.source,
+      callerId,
       expiresAt: Date.now() + CANDIDATE_TTL_MS
     })
     return structuredClone(candidate)
   }
 
-  async addSource(request: AddSkillMarketplaceSourceRequest): Promise<SkillMarketplaceSourceView> {
+  async addSource(
+    request: AddSkillMarketplaceSourceRequest,
+    callerId = 'electron'
+  ): Promise<SkillMarketplaceSourceView> {
     const parsed = addSourceRequest.parse(request)
     if (!this.options.sourceRepository) {
       throw new Error('Skill Marketplace source repository is unavailable.')
@@ -241,6 +327,19 @@ export class SkillMarketplaceService {
       this.pendingCandidates.delete(parsed.candidateToken)
       throw new AdapterValidationError('Source inspection expired. Inspect the source again.')
     }
+    if (pending.callerId !== callerId) {
+      throw new AdapterValidationError('Source inspection expired. Inspect the source again.')
+    }
+    const existing = await this.options.sourceRepository.get(pending.source.id)
+    if (existing?.keyFingerprint || existing?.publicKey) {
+      if (
+        pending.source.trust !== 'verified' ||
+        pending.source.keyFingerprint !== existing.keyFingerprint ||
+        pending.source.publicKey !== existing.publicKey
+      ) {
+        throw new AdapterIntegrityError('Pinned Marketplace signing key mismatch.')
+      }
+    }
     this.pendingCandidates.delete(parsed.candidateToken)
     const name = parsed.name?.trim() || pending.source.name
     const stored: StoredSkillMarketplaceSource = {
@@ -248,6 +347,7 @@ export class SkillMarketplaceService {
       name,
       createdAt: new Date().toISOString()
     }
+    this.bumpSourceGeneration(stored.id)
     await this.options.sourceRepository.add(stored)
     this.evictSourceCaches(stored.id)
     return toSkillMarketplaceSourceView(stored)
@@ -261,6 +361,7 @@ export class SkillMarketplaceService {
     if (!this.options.sourceRepository) {
       throw new Error('Skill Marketplace source repository is unavailable.')
     }
+    this.bumpSourceGeneration(parsed.sourceId)
     const before = await this.options.sourceRepository.list()
     const exists = before.some((item) => item.id === parsed.sourceId)
     if (exists) {
@@ -272,6 +373,8 @@ export class SkillMarketplaceService {
 
   private evictSourceCaches(sourceId: string): void {
     this.subscribedCurrent.delete(sourceId)
+    this.lastRefreshedMarkedAt.delete(sourceId)
+    evictSourceAdapterCaches(sourceId)
     for (const [key] of this.latestSubscribedByQuery) {
       if (key.startsWith(`${sourceId}\0`)) this.latestSubscribedByQuery.delete(key)
     }
@@ -279,6 +382,8 @@ export class SkillMarketplaceService {
       if (snap.source.id === sourceId) {
         if (!this.retainedSnapshots.has(snapshotId)) {
           this.subscribedSnapshots.delete(snapshotId)
+        } else {
+          this.evictedSnapshots.add(snapshotId)
         }
         for (const detailKey of this.details.keys()) {
           if (detailKey.startsWith(`${snapshotId}/`)) this.details.delete(detailKey)
@@ -300,9 +405,15 @@ export class SkillMarketplaceService {
     } else if (subscribedRoot) {
       if (request.sourceId && subscribedRoot.source.id !== request.sourceId) return
       if (
+        subscribedRoot.source.kind === 'skillhub' ||
+        subscribedRoot.source.kind === 'skills-sh'
+      ) {
+        return
+      }
+      if (
         request.items.some(({ id, version }) => {
           const entry = subscribedRoot.entryMap.get(id)
-          return !entry || entry.version !== version
+          return !entry || entry.version !== version || entry.installable === false
         })
       ) {
         return
@@ -317,8 +428,17 @@ export class SkillMarketplaceService {
       if (released) return
       released = true
       const count = (this.retainedSnapshots.get(snapshotId) ?? 1) - 1
-      if (count) this.retainedSnapshots.set(snapshotId, count)
-      else this.retainedSnapshots.delete(snapshotId)
+      if (count > 0) {
+        this.retainedSnapshots.set(snapshotId, count)
+      } else {
+        this.retainedSnapshots.delete(snapshotId)
+        if (this.evictedSnapshots.delete(snapshotId)) {
+          this.subscribedSnapshots.delete(snapshotId)
+          for (const key of this.details.keys()) {
+            if (key.startsWith(`${snapshotId}/`)) this.details.delete(key)
+          }
+        }
+      }
       this.pruneSnapshots()
     }
   }
@@ -337,6 +457,7 @@ export class SkillMarketplaceService {
       if (!this.retainedSnapshots.has(id)) {
         const removed = this.subscribedSnapshots.get(id)
         this.subscribedSnapshots.delete(id)
+        this.evictedSnapshots.delete(id)
         if (removed && this.latestSubscribedByQuery.get(removed.queryKey) === id) {
           this.latestSubscribedByQuery.delete(removed.queryKey)
         }
@@ -486,20 +607,7 @@ export class SkillMarketplaceService {
           }
         })
       }
-      const subscribed = this.subscribedSnapshots.get(data.snapshotId)
-      return Promise.resolve(
-        subscribed
-          ? {
-              ok: true,
-              value: structuredClone({
-                snapshotId: subscribed.snapshotId,
-                revision: subscribed.revision,
-                entries: subscribed.allEntries,
-                ...subscribed.catalogMeta
-              })
-            }
-          : { ok: false, error: 'snapshot-unavailable' }
-      )
+      return Promise.resolve({ ok: false, error: 'snapshot-unavailable' })
     }
     if (!data.forceRefresh && this.current) {
       return Promise.resolve({
@@ -581,14 +689,19 @@ export class SkillMarketplaceService {
     request: SkillMarketplaceCatalogRequest
   ): Promise<SkillMarketplaceResult<SkillMarketplaceCatalog>> {
     const remoteSearch = isRemoteSearchSource(stored.kind)
+    const generation = this.generationFor(stored.id)
     try {
       const loaded = await loadSubscribedSourceCatalog(stored, request, {
         fetch: this.fetch,
         getGitHubFetch: (token) => this.gitHubFetch(token),
-        decryptToken: this.options.decryptToken
+        decryptToken: this.options.decryptToken,
+        resolveHostAddresses: this.resolveHostAddresses
       })
+      if (this.generationFor(stored.id) !== generation) {
+        return { ok: false, error: 'snapshot-unavailable' }
+      }
 
-      const queryKey = `${stored.id}\0${request.query ?? ''}\0${request.category ?? ''}\0${request.sort ?? ''}`
+      const queryKey = `${stored.id}\0${request.query ?? ''}\0${request.category ?? ''}\0${request.sort ?? ''}\0${request.locale ?? ''}\0${request.pageSize ?? ''}`
       const page = request.page ?? 1
       const previousId = page > 1 ? this.latestSubscribedByQuery.get(queryKey) : undefined
       const previousSnapshot = previousId ? this.subscribedSnapshots.get(previousId) : undefined
@@ -638,14 +751,30 @@ export class SkillMarketplaceService {
         catalogMeta
       }
 
+      const detailPrefix = `${loaded.snapshotId}/${stored.id}/`
+      for (const detailKey of this.details.keys()) {
+        if (detailKey.startsWith(detailPrefix)) this.details.delete(detailKey)
+      }
+      this.evictedSnapshots.delete(loaded.snapshotId)
       this.subscribedSnapshots.delete(loaded.snapshotId)
       this.subscribedSnapshots.set(loaded.snapshotId, snapshot)
       this.latestSubscribedByQuery.set(queryKey, loaded.snapshotId)
       this.pruneSnapshots()
 
-      await this.options.sourceRepository
-        ?.markRefreshed(stored.id, new Date().toISOString())
-        .catch(() => undefined)
+      const now = Date.now()
+      const lastMarked =
+        this.lastRefreshedMarkedAt.get(stored.id) ??
+        (stored.lastRefreshedAt ? Date.parse(stored.lastRefreshedAt) || 0 : 0)
+      if (
+        !stored.lastRefreshedAt ||
+        request.forceRefresh ||
+        (page === 1 && now - lastMarked >= REFRESH_MARK_THROTTLE_MS)
+      ) {
+        this.lastRefreshedMarkedAt.set(stored.id, now)
+        await this.options.sourceRepository
+          ?.markRefreshed(stored.id, new Date(now).toISOString())
+          .catch(() => undefined)
+      }
 
       const catalog: SkillMarketplaceCatalog = {
         snapshotId: loaded.snapshotId,
@@ -656,13 +785,17 @@ export class SkillMarketplaceService {
       if (!remoteSearch) {
         this.subscribedCurrent.set(stored.id, {
           catalog: { ...catalog, entries: allEntries },
-          checkedAt: Date.now(),
+          checkedAt: now,
           snapshotId: loaded.snapshotId
         })
       }
       return { ok: true, value: structuredClone(catalog) }
     } catch (error) {
-      if (error instanceof AdapterNetworkError && !remoteSearch) {
+      if (
+        this.generationFor(stored.id) === generation &&
+        isNetworkOrAbortError(error) &&
+        !remoteSearch
+      ) {
         const cached = this.subscribedCurrent.get(stored.id)
         if (cached && this.subscribedSnapshots.has(cached.snapshotId)) {
           cached.checkedAt = -Infinity
@@ -672,7 +805,7 @@ export class SkillMarketplaceService {
           }
         }
       }
-      return { ok: false, error: error instanceof AdapterNetworkError ? 'network' : 'integrity' }
+      return { ok: false, error: isNetworkOrAbortError(error) ? 'network' : 'integrity' }
     }
   }
 
@@ -728,10 +861,14 @@ export class SkillMarketplaceService {
     this.snapshots.set(snapshotId, root)
     // Bounded, memory-only history lets an open detail survive a catalog refresh.
     this.pruneSnapshots()
-    const catalog = {
+    const catalog: SkillMarketplaceCatalog = {
       snapshotId,
       revision: root.revision,
-      entries: root.skills.map(toMarketplaceEntry)
+      entries: root.skills.map(toMarketplaceEntry),
+      sourceId: OFFICIAL_SKILL_MARKETPLACE_SOURCE_ID,
+      sourceKind: 'official',
+      sourceName: OFFICIAL_SKILL_MARKETPLACE_SOURCE_VIEW.name,
+      sourceTrust: 'official'
     }
     this.current = { catalog, checkedAt: Date.now() }
     return { ok: true, value: structuredClone(catalog) }
@@ -789,7 +926,8 @@ export class SkillMarketplaceService {
             {
               fetch: this.fetch,
               getGitHubFetch: (token) => this.gitHubFetch(token),
-              decryptToken: this.options.decryptToken
+              decryptToken: this.options.decryptToken,
+              resolveHostAddresses: this.resolveHostAddresses
             }
           )
           if (this.subscribedSnapshots.has(snapshotId)) {
@@ -802,10 +940,7 @@ export class SkillMarketplaceService {
         } catch (error) {
           return {
             ok: false,
-            error:
-              error instanceof NetworkError || error instanceof AdapterNetworkError
-                ? 'network'
-                : 'integrity'
+            error: isNetworkOrAbortError(error) ? 'network' : 'integrity'
           }
         }
       })().finally(() => this.pendingDetails.delete(key))
@@ -830,7 +965,7 @@ export class SkillMarketplaceService {
       }
       return { ok: true, value }
     } catch (error) {
-      return { ok: false, error: error instanceof NetworkError ? 'network' : 'integrity' }
+      return { ok: false, error: isNetworkOrAbortError(error) ? 'network' : 'integrity' }
     }
   }
 
@@ -884,7 +1019,7 @@ export class SkillMarketplaceService {
           }
         }
       } catch (error) {
-        return { ok: false, error: error instanceof NetworkError ? 'network' : 'integrity' }
+        return { ok: false, error: isNetworkOrAbortError(error) ? 'network' : 'integrity' }
       }
     }
 
@@ -894,6 +1029,7 @@ export class SkillMarketplaceService {
     }
     const entry = subscribed.entryMap.get(id)
     if (!entry) return { ok: false, error: 'snapshot-unavailable' }
+    if (entry.installable === false) return { ok: false, error: 'integrity' }
     try {
       const pkg = await downloadSubscribedSourcePackage(
         subscribed.source,
@@ -902,7 +1038,8 @@ export class SkillMarketplaceService {
         {
           fetch: this.fetch,
           getGitHubFetch: (token) => this.gitHubFetch(token),
-          decryptToken: this.options.decryptToken
+          decryptToken: this.options.decryptToken,
+          resolveHostAddresses: this.resolveHostAddresses
         },
         cancellation
       )
@@ -911,7 +1048,7 @@ export class SkillMarketplaceService {
       if (error instanceof AdapterValidationError || error instanceof AdapterIntegrityError) {
         return { ok: false, error: 'integrity' }
       }
-      return { ok: false, error: error instanceof AdapterNetworkError ? 'network' : 'integrity' }
+      return { ok: false, error: isNetworkOrAbortError(error) ? 'network' : 'integrity' }
     }
   }
 }

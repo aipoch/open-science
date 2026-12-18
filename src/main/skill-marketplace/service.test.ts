@@ -734,7 +734,7 @@ describe('subscribed Skill Marketplace sources in SkillMarketplaceService', () =
     for (const dir of dirs.splice(0)) rmSync(dir, { recursive: true, force: true })
   })
 
-  it('lists Official, inspects, adds, caches multi-page snapshots, retains batch snapshots, and evicts on remove', async () => {
+  it('lists Official, inspects, adds, caches multi-page snapshots, rejects remote batches, and evicts on remove', async () => {
     const dir = mkdtempSync(join(tmpdir(), 'marketplace-svc-'))
     dirs.push(dir)
     const sourceRepository = new SkillMarketplaceSourceRepository(dir)
@@ -840,8 +840,8 @@ describe('subscribed Skill Marketplace sources in SkillMarketplaceService', () =
       snapshotId: page2.value.snapshotId,
       items: [{ id: 'page1-skill', version: '1.0.0', expectedVersion: null }]
     })
-    expect(release).toBeTypeOf('function')
-    release?.()
+    expect(added.supportsBatch).toBe(false)
+    expect(release).toBeUndefined()
 
     const pkg = await service.download({
       sourceId: added.id,

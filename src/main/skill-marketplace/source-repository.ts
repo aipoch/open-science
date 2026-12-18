@@ -12,6 +12,7 @@ import {
   type SkillMarketplaceSourceTrust,
   type SkillMarketplaceSourceView
 } from '../../shared/skill-marketplace'
+import { parseSafeExternalHttpsUrl } from './protocol'
 
 export type SubscribedSkillMarketplaceSourceKind = Exclude<SkillMarketplaceSourceKind, 'official'>
 export type SubscribedSkillMarketplaceSourceTrust = Exclude<SkillMarketplaceSourceTrust, 'official'>
@@ -46,14 +47,7 @@ const httpsUrlSchema = z
   .string()
   .min(1)
   .max(4096)
-  .refine((value) => {
-    try {
-      const parsed = new URL(value)
-      return parsed.protocol === 'https:' && !parsed.username && !parsed.password
-    } catch {
-      return false
-    }
-  })
+  .refine((value) => Boolean(parseSafeExternalHttpsUrl(value)))
 
 const storedSourceSchema = z
   .strictObject({

@@ -20,9 +20,17 @@ import type {
   RemoveSkillSourceRequest
 } from '../../shared/skill-sources'
 import { z } from 'zod'
-import { defineApplicationCommandContract } from '../../shared/application-command-contract'
+import {
+  ApplicationCommandError,
+  defineApplicationCommandContract
+} from '../../shared/application-command-contract'
 import { parseSettingsSnapshot } from '../../shared/settings-runtime'
-import { requireLocalCaller, requireLocalHumanCaller } from '../caller-context'
+import {
+  requireLocalCaller,
+  requireLocalHumanCaller,
+  type CallerContext
+} from '../caller-context'
+import { classifySkillMarketplaceSourceError } from '../skill-marketplace/service'
 import type { PrivateDestinationRequest } from '../../shared/notebook-network-settings'
 import type {
   AppIconPreview,
@@ -781,6 +789,21 @@ type CoreSettingsApplicationCommandDependencies = Readonly<{
   listAppIconPreviews?: () => AppIconPreview[]
 }>
 
+const runLocalSkillMarketplaceSourceOp = async <T>(
+  callerContext: CallerContext,
+  operation: (callerKey: string) => Promise<T>
+): Promise<T> => {
+  requireLocalHumanCaller(callerContext)
+  const callerKey = `${callerContext.surface}:${callerContext.clientId}`
+  try {
+    return await operation(callerKey)
+  } catch (error) {
+    if (error instanceof ApplicationCommandError) throw error
+    const classified = classifySkillMarketplaceSourceError(error)
+    throw new ApplicationCommandError(classified.code, classified.message)
+  }
+}
+
 const registerCoreSettingsApplicationCommands = (
   registrar: ApplicationCommandRegistrar,
   dependencies: CoreSettingsApplicationCommandDependencies
@@ -944,12 +967,18 @@ const registerCoreSettingsApplicationCommands = (
         dependencies.service.listSkillMarketplace(args[0]),
       'settings:list-skill-marketplace-sources': () =>
         dependencies.service.listSkillMarketplaceSources(),
-      'settings:inspect-skill-marketplace-source': ({ args }) =>
-        dependencies.service.inspectSkillMarketplaceSource(args[0]),
-      'settings:add-skill-marketplace-source': ({ args }) =>
-        dependencies.service.addSkillMarketplaceSource(args[0]),
-      'settings:remove-skill-marketplace-source': ({ args }) =>
-        dependencies.service.removeSkillMarketplaceSource(args[0]),
+      'settings:inspect-skill-marketplace-source': ({ args, callerContext }) =>
+        runLocalSkillMarketplaceSourceOp(callerContext, (callerKey) =>
+          dependencies.service.inspectSkillMarketplaceSource(args[0], callerKey)
+        ),
+      'settings:add-skill-marketplace-source': ({ args, callerContext }) =>
+        runLocalSkillMarketplaceSourceOp(callerContext, (callerKey) =>
+          dependencies.service.addSkillMarketplaceSource(args[0], callerKey)
+        ),
+      'settings:remove-skill-marketplace-source': ({ args, callerContext }) =>
+        runLocalSkillMarketplaceSourceOp(callerContext, () =>
+          dependencies.service.removeSkillMarketplaceSource(args[0])
+        ),
       'settings:get-skill-marketplace-batch': () => dependencies.service.getSkillMarketplaceBatch(),
       'settings:stop-skill-marketplace-batch': ({ args }) =>
         dependencies.service.stopSkillMarketplaceBatch(args[0]),

@@ -14,6 +14,29 @@ import {
 } from './package'
 import { sha256 } from './protocol'
 
+const semverLikePattern = /^v?(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(?:-([0-9A-Za-z.-]+))?(?:\+[0-9A-Za-z.-]+)?$/
+
+function comparePrereleaseIdentifiers(left: string, right: string): number {
+  const leftParts = left.split('.')
+  const rightParts = right.split('.')
+  const count = Math.min(leftParts.length, rightParts.length)
+  for (let index = 0; index < count; index += 1) {
+    const a = leftParts[index]
+    const b = rightParts[index]
+    const aNum = /^\d+$/.test(a)
+    const bNum = /^\d+$/.test(b)
+    if (aNum && bNum) {
+      const diff = BigInt(a) - BigInt(b)
+      if (diff !== 0n) return diff > 0n ? 1 : -1
+    } else if (aNum !== bNum) {
+      return aNum ? -1 : 1
+    } else if (a !== b) {
+      return a < b ? -1 : 1
+    }
+  }
+  return leftParts.length - rightParts.length
+}
+
 function compareStableMarketplaceVersions(offered: string, installed: string): boolean {
   if (
     !skillMarketplaceStableVersionPattern.test(offered) ||
@@ -25,6 +48,30 @@ function compareStableMarketplaceVersions(offered: string, installed: string): b
   const right = installed.split('+')[0].split('.').map(BigInt)
   const different = left.findIndex((value, index) => value !== right[index])
   return different >= 0 && left[different] > right[different]
+}
+
+function compareSubscribedVersions(offered: string, installed: string): boolean {
+  if (!offered || !installed) return false
+  const leftMatch = semverLikePattern.exec(offered)
+  const rightMatch = semverLikePattern.exec(installed)
+  if (leftMatch && rightMatch) {
+    const leftCore = [BigInt(leftMatch[1]), BigInt(leftMatch[2]), BigInt(leftMatch[3])]
+    const rightCore = [BigInt(rightMatch[1]), BigInt(rightMatch[2]), BigInt(rightMatch[3])]
+    for (let index = 0; index < 3; index += 1) {
+      if (leftCore[index] !== rightCore[index]) {
+        return leftCore[index] > rightCore[index]
+      }
+    }
+    const leftPre = leftMatch[4]
+    const rightPre = rightMatch[4]
+    if (!leftPre && !rightPre) return false
+    if (leftPre && !rightPre) return false
+    if (!leftPre && rightPre) return true
+    return comparePrereleaseIdentifiers(leftPre!, rightPre!) > 0
+  }
+  const normalizedLeft = offered.replace(/^v(?=\d)/i, '')
+  const normalizedRight = installed.replace(/^v(?=\d)/i, '')
+  return normalizedLeft !== normalizedRight && offered !== 'latest'
 }
 
 // The historical receipt namespace and wire digest belong to this source, not the Skill repository.
@@ -50,15 +97,7 @@ export function subscribedSourceReleasePolicy(
       subscribedMarketplaceReceiptSchema.omit({ installedContentSha256: true }).parse(value),
     parseReceipt: (value) => subscribedMarketplaceReceiptSchema.parse(value),
     contentDigest: marketplaceContentDigest,
-    isNewerVersion: (offered, installed) => {
-      if (
-        skillMarketplaceStableVersionPattern.test(offered) &&
-        skillMarketplaceStableVersionPattern.test(installed)
-      ) {
-        return compareStableMarketplaceVersions(offered, installed)
-      }
-      return Boolean(offered && installed && offered !== installed && offered !== 'latest')
-    },
+    isNewerVersion: compareSubscribedVersions,
     diffLabel
   }
 }

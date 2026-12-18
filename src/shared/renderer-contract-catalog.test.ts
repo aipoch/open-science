@@ -56,7 +56,7 @@ describe('renderer contract catalog', () => {
     }
   })
 
-  it('exposes Skill Marketplace browsing and installation on Electron, local Web and remote Web', () => {
+  it('exposes Skill Marketplace browsing, installation, and source listing while keeping source mutations local', () => {
     for (const publicPath of [
       'settings.listSkillMarketplace',
       'settings.getSkillMarketplaceDetail',
@@ -64,7 +64,15 @@ describe('renderer contract catalog', () => {
       'settings.startSkillMarketplaceBatch',
       'settings.getSkillMarketplaceBatch',
       'settings.stopSkillMarketplaceBatch',
-      'settings.listSkillMarketplaceSources',
+      'settings.listSkillMarketplaceSources'
+    ]) {
+      expect(
+        RENDERER_CONTRACT_CATALOG.find((contract) => contract.publicPath === publicPath)
+      ).toMatchObject({
+        surfaceInstallation: { electron: 'preload', localWeb: 'web-rpc', remoteWeb: 'web-rpc' }
+      })
+    }
+    for (const publicPath of [
       'settings.inspectSkillMarketplaceSource',
       'settings.addSkillMarketplaceSource',
       'settings.removeSkillMarketplaceSource'
@@ -72,7 +80,11 @@ describe('renderer contract catalog', () => {
       expect(
         RENDERER_CONTRACT_CATALOG.find((contract) => contract.publicPath === publicPath)
       ).toMatchObject({
-        surfaceInstallation: { electron: 'preload', localWeb: 'web-rpc', remoteWeb: 'web-rpc' }
+        surfaceInstallation: {
+          electron: 'preload',
+          localWeb: 'web-rpc',
+          remoteWeb: 'unavailable'
+        }
       })
     }
   })

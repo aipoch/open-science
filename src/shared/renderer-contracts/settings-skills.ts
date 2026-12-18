@@ -98,13 +98,13 @@ export const settingsListSkillMarketplaceContracts = {
   ),
   'settings.inspectSkillMarketplaceSource': callable<
     (request: InspectSkillMarketplaceSourceRequest) => Promise<SkillMarketplaceSourceCandidate>
-  >()('settings', ['settings:inspect-skill-marketplace-source']),
+  >()('settings', ['settings:inspect-skill-marketplace-source', LOCAL_METHOD]),
   'settings.addSkillMarketplaceSource': callable<
     (request: AddSkillMarketplaceSourceRequest) => Promise<SkillMarketplaceSourceView>
-  >()('settings', ['settings:add-skill-marketplace-source']),
+  >()('settings', ['settings:add-skill-marketplace-source', LOCAL_METHOD]),
   'settings.removeSkillMarketplaceSource': callable<
-    (request: RemoveSkillMarketplaceSourceRequest) => Promise<void>
-  >()('settings', ['settings:remove-skill-marketplace-source']),
+    (request: RemoveSkillMarketplaceSourceRequest) => Promise<boolean>
+  >()('settings', ['settings:remove-skill-marketplace-source', LOCAL_METHOD]),
   'settings.listSkillMarketplace': callable<
     (
       request?: SkillMarketplaceCatalogRequest

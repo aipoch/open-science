@@ -36,35 +36,35 @@
   min-width: 0;
 }
 @container (min-width: 38.75rem) {
-  .skill-marketplace-browse-bar {
+  .skill-marketplace-browse-bar[data-has-categories='true'] {
     grid-template-columns: repeat(2, minmax(0, 1fr));
   }
-  .skill-marketplace-browse-bar > [data-slot='skill-marketplace-category-bar'] {
+  .skill-marketplace-browse-bar[data-has-categories='true'] > [data-slot='skill-marketplace-category-bar'] {
     grid-column: 1 / 2;
   }
-  .skill-marketplace-browse-bar > [data-slot='skill-marketplace-search-row'] {
+  .skill-marketplace-browse-bar[data-has-categories='true'] > [data-slot='skill-marketplace-search-row'] {
     grid-column: 2 / 3;
   }
 }
 @container (min-width: 58.5rem) {
-  .skill-marketplace-browse-bar {
+  .skill-marketplace-browse-bar[data-has-categories='true'] {
     grid-template-columns: repeat(3, minmax(0, 1fr));
   }
-  .skill-marketplace-browse-bar > [data-slot='skill-marketplace-category-bar'] {
+  .skill-marketplace-browse-bar[data-has-categories='true'] > [data-slot='skill-marketplace-category-bar'] {
     grid-column: 1 / 3;
   }
-  .skill-marketplace-browse-bar > [data-slot='skill-marketplace-search-row'] {
+  .skill-marketplace-browse-bar[data-has-categories='true'] > [data-slot='skill-marketplace-search-row'] {
     grid-column: 3 / 4;
   }
 }
 @container (min-width: 78.25rem) {
-  .skill-marketplace-browse-bar {
+  .skill-marketplace-browse-bar[data-has-categories='true'] {
     grid-template-columns: repeat(4, minmax(0, 1fr));
   }
-  .skill-marketplace-browse-bar > [data-slot='skill-marketplace-category-bar'] {
+  .skill-marketplace-browse-bar[data-has-categories='true'] > [data-slot='skill-marketplace-category-bar'] {
     grid-column: 1 / 4;
   }
-  .skill-marketplace-browse-bar > [data-slot='skill-marketplace-search-row'] {
+  .skill-marketplace-browse-bar[data-has-categories='true'] > [data-slot='skill-marketplace-search-row'] {
     grid-column: 4 / 5;
   }
 }
@@ -149,7 +149,7 @@
   }
 }
 @media (pointer: coarse) {
-  [data-slot='skill-marketplace'] button:not([role='switch']),
+  [data-slot='skill-marketplace'] button:not([role='switch']):not([data-rail-scroll]),
   [data-slot='skill-marketplace'] input {
     min-height: 2.75rem;
   }

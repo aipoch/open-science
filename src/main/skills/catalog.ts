@@ -748,7 +748,7 @@ class SkillCatalogModule {
     entries: SkillMarketplaceEntry[]
   ): Promise<Record<string, SkillMarketplaceInstallation>> {
     const localSkills = await this.userSkills.list()
-    const localNames = new Set(localSkills.map((skill) => skill.name))
+    const localNames = new Set(localSkills.map((skill) => skill.name.toLowerCase()))
     const reservedNames = await this.bundledSkillNames()
     const takenNames = new Set(
       [...reservedNames, ...localSkills.map((skill) => skill.name)].map((name) =>
@@ -765,7 +765,7 @@ class SkillCatalogModule {
       const policy = isSubscribed ? policyForSkillMarketplaceEntry(entry) : undefined
       if (!SAFE_SKILL_NAME.test(localName) || isReservedSkillName(localName)) {
         installations[entry.id] = { kind: 'conflict', reason: 'invalid-name' }
-      } else if (localNames.has(localName)) {
+      } else if (localNames.has(localName.toLowerCase())) {
         installations[entry.id] = policy
           ? await this.marketplaceInstallation(
               localName,

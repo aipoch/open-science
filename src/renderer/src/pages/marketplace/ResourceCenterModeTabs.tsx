@@ -242,7 +242,6 @@ export const ResourceCatalogToolbar = ({
   activeFilterCount = 0,
   onResetFilters,
   resetFiltersDisabled = false,
-  wideSearch = false,
   className,
   ref,
   ...props
@@ -253,7 +252,6 @@ export const ResourceCatalogToolbar = ({
   activeFilterCount?: number
   onResetFilters?: () => void
   resetFiltersDisabled?: boolean
-  wideSearch?: boolean
 }): React.JSX.Element => {
   const { t } = useTranslation()
   const containerRef = useRef<HTMLDivElement>(null)
@@ -306,18 +304,13 @@ export const ResourceCatalogToolbar = ({
         if (ref) ref.current = element
       }}
       className={cn(
-        '@container flex min-w-0 items-center gap-2 [&_button]:h-8',
-        wideSearch ? 'justify-between' : 'justify-end',
+        '@container flex min-w-0 items-center justify-end gap-2 [&_button]:h-8',
         compact ? 'flex-nowrap' : 'flex-wrap',
         className
       )}
       {...props}
     >
-      <div
-        className={cn('min-w-0 flex-1', wideSearch ? 'basis-44' : 'basis-20 @min-[26rem]:max-w-56')}
-      >
-        {search}
-      </div>
+      <div className="min-w-0 flex-1 basis-20 @min-[26rem]:max-w-56">{search}</div>
       {children ? (
         compact ? (
           <Popover open={open} onOpenChange={setOpen}>
