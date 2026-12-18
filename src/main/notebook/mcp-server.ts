@@ -334,7 +334,7 @@ const buildShellExecuteDoc = (
       : undefined
   const exitCodeContract =
     binding.kind === 'powershell'
-      ? 'Returns { stdout, stderr, exitCode }. UTF-8 host/cmdlet text; native programs must emit UTF-8. Native exit codes preserved; unhandled cmdlet failures return 1. Inspect exitCode.'
+      ? 'Returns { stdout, stderr, exitCode }. UTF-8 host/cmdlet text; native programs must emit UTF-8. Native exit codes are preserved. Unhandled cmdlet failures return 1.'
       : 'Returns { stdout, stderr, exitCode }; non-zero exits do not throw. Inspect exitCode.'
 
   return [
@@ -342,9 +342,9 @@ const buildShellExecuteDoc = (
     ...(platformContract ? [platformContract] : []),
     `Live interpreters share variables, exports, functions and cwd per lane/runtime. A fresh interpreter starts without the previous in-memory state. Commands are never replayed automatically. Data-kernel cwd; TEMP/TMP may vanish. Handoff: ${handoffVariable}, never relative to cwd.`,
     exitCodeContract,
-    'If the user denies approval, stop the requested operation.',
-    'Check status and shellCommandState. A missing receipt has exitCode:null. Verify side effects before repeating a command with a missing receipt. Cleanup diagnostics describe the previous Shell resources.',
-    'Use background:true for independent work. Accepted Runs survive turn end and disconnect; cancel with background_run.',
+    'Stop if approval is denied.',
+    'Missing receipts have null exitCode. Check status and shellCommandState. Verify side effects before retrying. Cleanup concerns the prior Shell.',
+    'Use background:true for independent work. Accepted Runs outlive the turn and connection. Cancel with background_run.',
     'Never detach with &, nohup, setsid, disown, Start-Process, Start-Job or equivalents.',
     'Publish Notebook files by relative filename with `write_artifact_file`. Do not copy them via Shell.',
     'One managed command. Python/R: notebook_execute; JavaScript: repl_execute; installs: manage_packages. Never run analysis scripts, inline code or installers here.'

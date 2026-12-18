@@ -2352,7 +2352,7 @@ describe('bash_execute tool', () => {
     })
     expect(() => schema.parse({})).toThrow()
     expect(Object.keys(tool?.inputSchema ?? {})).toEqual(['command', 'background', 'timeoutMs'])
-    expect(tool?.description).toContain('cancel with background_run')
+    expect(tool?.description).toMatch(/cancel with background_run/iu)
     expect(tool?.description).toContain('nohup')
 
     const receipt = {
@@ -2396,8 +2396,7 @@ describe('bash_execute tool', () => {
       expect(buildShellExecuteDoc({ kind: 'powershell', version: '5.1' })).toContain(
         '`&&` is unavailable'
       )
-      expect(windowsDoc).toContain('cmdlet failure')
-      expect(windowsDoc).toContain('unhandled cmdlet failure')
+      expect(windowsDoc).toMatch(/unhandled cmdlet failures return 1/iu)
       expect(windowsDoc).toContain('native programs must emit UTF-8')
       expect(windowsDoc).toContain('write_artifact_file')
       expect(windowsDoc).toContain('Do not copy them via Shell')
