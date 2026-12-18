@@ -33,7 +33,6 @@
     "resources/skills/3d-assets/scripts/model.mjs",
     "resources/skills/3d-assets/scripts/prepare.mjs",
     "resources/skills/3d-assets/scripts/scene.mjs",
-    "resources/skills/3d-assets/scripts/science.mjs",
     "resources/skills/3d-assets/scripts/spatial.mjs",
     "src/main/skills/3d-assets.test.ts",
     "src/main/skills/user-skill-repository.ts",

@@ -22,25 +22,7 @@ npm run example
 
 Inspect `build/scene.html`. Repeat with `npm run example -- revision-2` for a new output directory. Keep the lockfile with the editable source and use `npm ci --ignore-scripts` to reproduce that environment on a supported platform. Omit installed modules, private inputs and the preview wrapper from delivery. Review any imported source before running a build. If a tool is unavailable, use equivalent checks and state the limitation.
 
-Core model and archive functions accept the caller's libraries. Scene assembly resolves `parse5` from the working copy or accepts its `parse` function as an option. Assembly checks the syntax of each inline scene script after HTML parsing without executing it. Module scripts use the prepared directory’s esbuild installation. Run data conversion and browser bundling from that directory.
-
-## Inspect an export
-
-Use [science.mjs](../scripts/science.mjs) only for an export supplied for this task. It reads native v1 Session or project containers in memory with the Node `tar` library. Check the file size before reading. Use the application's package inspector for archives above 256 MiB compressed or expanded, unsupported features or richer import validation.
-
-```js
-const { inspectScience } = require(path.join(skill, 'scripts', 'science.mjs'))
-const fs = require('node:fs')
-const archive = '<confirmed local .science path>'
-if (fs.statSync(archive).size > 256 * 1024 ** 2) throw new Error('Use the package inspector')
-const bytes = fs.readFileSync(archive)
-const result = await inspectScience(bytes, require('tar'))
-console.log(
-  result.sessions ?? result.inventory.map(({ path, versions }) => [path, versions.map((v) => v.id)])
-)
-```
-
-For several Sessions, match the requested member and call `inspectScience(bytes, require('tar'), member)` again. Respect the selected branch, corrections and recorded omissions. Trace the relevant messages and runs in `result.session` and `result.records` to the inventory Version. Resolve one exact Version with `readVersion(result, versionId)` from the same module. It rejects missing or ambiguous matches. Selected attachment paths are available in `result.attachments`. A digest checks consistency with the inventory. It cannot establish authorship. Never embed the entire archive or history in a preview.
+Scene assembly resolves `parse5` from the working copy or accepts its `parse` function as an option. Assembly checks the syntax of each inline scene script after HTML parsing without executing it. Module scripts use the prepared directory’s esbuild installation. Run data conversion and browser bundling from that directory.
 
 ## Model and inspect
 

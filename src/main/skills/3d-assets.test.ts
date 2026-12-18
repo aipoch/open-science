@@ -1,8 +1,5 @@
-import { createHash } from 'node:crypto'
 import { createRequire } from 'node:module'
 import { join } from 'node:path'
-import { gzipSync } from 'node:zlib'
-import * as tar from 'tar'
 import { expect, it } from 'vitest'
 
 const load = createRequire(import.meta.url)
@@ -105,40 +102,4 @@ it('keeps display precision and multiline fields without importing active notebo
     }
   ]
   expect(notebookPages({ cells }, [0]).map((p: { code: string }) => p.code)).toEqual(['x', '42'])
-})
-
-it('checks native session content before exposing evidence', async () => {
-  const { inspectScience } = load(join(scripts, 'science.mjs'))
-  const files = { 'session.json': '{"session":{"id":"s1"}}', 'records.json': '{}' }
-  const manifest = JSON.stringify({
-    format: 'open-science-session',
-    schemaVersion: 1,
-    requiredFeatures: ['scene-video-film'],
-    inventory: Object.entries(files).map(([path, body]) => ({
-      path,
-      sizeBytes: Buffer.byteLength(body),
-      checksum: createHash('sha256').update(body).digest('hex')
-    }))
-  })
-  function archive(session: string): Buffer {
-    const chunks: Buffer[] = []
-    for (const [path, body] of Object.entries({
-      ...files,
-      'session.json': session,
-      'manifest.json': manifest
-    })) {
-      const header = new tar.Header({ path, type: 'File', size: Buffer.byteLength(body) })
-      header.encode()
-      chunks.push(
-        Buffer.from(header.block!),
-        Buffer.from(body),
-        Buffer.alloc(512 - Buffer.byteLength(body))
-      )
-    }
-    return gzipSync(Buffer.concat([...chunks, Buffer.alloc(1024)]))
-  }
-  expect((await inspectScience(archive(files['session.json']), tar)).session.id).toBe('s1')
-  await expect(
-    inspectScience(archive(files['session.json'].replace('s1', 's2')), tar)
-  ).rejects.toThrow('checksum mismatch')
 })

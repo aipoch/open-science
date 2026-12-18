@@ -22,7 +22,6 @@ export function prepare(target) {
       three: '0.187.0',
       'sculta-3d': '0.4.7',
       esbuild: '0.25.12',
-      tar: '7.5.22',
       papaparse: '5.7.0',
       'styled-exceljs': '0.21.6',
       parse5: '7.3.0'

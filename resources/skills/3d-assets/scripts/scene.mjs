@@ -179,7 +179,7 @@ export function checkScene(plan, previous) {
 }
 
 // Only the explicitly selected evidence goes into the public HTML. Never serialize the
-// full authoring plan, archive, source paths or previous revision into the output.
+// full authoring plan, conversation history, source paths or previous revision into the output.
 export function assemble({ html, plan, previous, labels, credits = [], parse }) {
   checkScene(plan, previous)
   const slot = '<!-- science:reader -->'
