@@ -36,12 +36,19 @@ const inspectTools = (tools: unknown, namespace = ''): boolean => {
   requireEvidence(Array.isArray(tools) && tools.length > 0)
   for (const value of tools) {
     const tool = record(value)
+    requireEvidence(!('defer_loading' in tool) || tool.defer_loading === false)
     if (tool.type === 'namespace') {
       requireEvidence(!namespace && (tool.name === 'functions' || tool.name === 'clock'))
+      requireEvidence(!('description' in tool) || typeof tool.description === 'string')
+      requireEvidence(
+        Object.keys(tool).every((key) =>
+          ['type', 'name', 'description', 'tools', 'defer_loading'].includes(key)
+        )
+      )
       if (inspectTools(tool.tools, tool.name)) foundInput = true
       continue
     }
-    requireEvidence(!('tools' in tool) && !tool.defer_loading)
+    requireEvidence(!('tools' in tool))
     if (tool.type === 'web_search' && !namespace && !tool.name) continue
     requireEvidence(typeof tool.name === 'string')
     if (namespace === 'functions' && tool.type === 'custom' && tool.name === 'exec') {

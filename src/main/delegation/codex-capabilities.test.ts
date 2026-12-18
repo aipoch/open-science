@@ -26,6 +26,16 @@ describe('Codex delegation tool evidence', () => {
     expect(() => inspect({ ...embedded([ask]), additional_tools })).toThrow()
   })
 
+  it('checks namespace metadata before trusting the visible tools', () => {
+    const functions = { type: 'namespace', name: 'functions', description: '', tools: [ask] }
+    const clock = { type: 'namespace', name: 'clock', tools: [{ type: 'function', name: 'sleep' }] }
+    inspect(embedded([functions, clock]))
+    for (const metadata of [{ defer_loading: true }, { defer_loading: null }, { extra: [] }]) {
+      expect(() => inspect(embedded([{ ...functions, ...metadata }, clock]))).toThrow()
+      expect(() => inspect(embedded([functions, { ...clock, ...metadata }]))).toThrow()
+    }
+  })
+
   it('requires a correlated model request and checks both inventory encodings', () => {
     inspect(safe)
     inspect(embedded([{ type: 'namespace', name: 'functions', tools: [ask] }]))
