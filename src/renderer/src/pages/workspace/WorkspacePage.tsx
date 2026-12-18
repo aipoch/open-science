@@ -1952,12 +1952,15 @@ const WorkspaceConversationOwner = ({
     typeof window.api.notebook?.onChanged === 'function' &&
     typeof window.api.compute?.jobsList === 'function' &&
     typeof window.api.compute?.onJobUpdated === 'function'
-  const openComputePreview = (target?: ComputeResourceTarget, onOpened?: () => void): void => {
-    if (!isSessionPersistenceReady || !canOpenProjectCompute) return
-    usePreviewWorkbenchStore
-      .getState()
-      .upsertAndActivateItem(createProjectComputePreviewItem(target), onOpened)
-  }
+  const openComputePreview = useCallback(
+    (target?: ComputeResourceTarget, onOpened?: () => void): void => {
+      if (!isSessionPersistenceReady || !canOpenProjectCompute) return
+      usePreviewWorkbenchStore
+        .getState()
+        .upsertAndActivateItem(createProjectComputePreviewItem(target), onOpened)
+    },
+    [isSessionPersistenceReady, canOpenProjectCompute]
+  )
   const bookmarkSession =
     activeSession && isSessionPersistenceReady && !activeSession.packageOrigin
       ? activeSession

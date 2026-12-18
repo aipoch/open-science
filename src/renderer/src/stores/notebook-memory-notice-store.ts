@@ -4,6 +4,8 @@ import type {
   NotebookMemoryPolicyChangedEvent
 } from '../../../shared/notebook-memory'
 
+type OpenCompute = (onOpened: () => void) => void
+
 type CurrentNotebookTerminal = Readonly<{
   id: string
   projectId: string
@@ -20,6 +22,7 @@ export const useNotebookMemoryNoticeStore = create<{
   terminal?: CurrentNotebookTerminal
   rejectedTerminalId?: string
   pressure?: NotebookMemoryPolicyChangedEvent
+  openCompute?: OpenCompute
   dismissedPressureScopes: string[]
   dismissedRefusalIds: string[]
 }>(() => ({ dismissedPressureScopes: [], dismissedRefusalIds: [] }))
@@ -48,6 +51,14 @@ export const presentNotebookMemoryRejection = (rejection: NotebookMemoryRejected
         ? terminal.id
         : undefined
   })
+}
+
+export const registerPressureCompute = (openCompute: OpenCompute): (() => void) => {
+  useNotebookMemoryNoticeStore.setState({ openCompute })
+  return () => {
+    if (useNotebookMemoryNoticeStore.getState().openCompute === openCompute)
+      useNotebookMemoryNoticeStore.setState({ openCompute: undefined })
+  }
 }
 
 export const registerNotebookMemoryTerminal = (terminal: CurrentNotebookTerminal): (() => void) => {
@@ -105,6 +116,9 @@ export const observeNotebookMemoryPolicy = (event: NotebookMemoryPolicyChangedEv
       ? state.dismissedPressureScopes.filter((entry) => entry !== scope)
       : state.dismissedPressureScopes
   if (state.rejection) recordNotebookMemoryCheck(state.rejection, event.memory)
+  // Keep the first sample as the toast identity while a preview leave guard is pending.
+  // Rejection details above still receive every reading.
+  const sameScope = state.pressure?.memory.executionScope === scope
   useNotebookMemoryNoticeStore.setState({
     dismissedPressureScopes,
     pressure:
@@ -112,8 +126,10 @@ export const observeNotebookMemoryPolicy = (event: NotebookMemoryPolicyChangedEv
       event.memory.status === 'pressured' &&
       event.memory.pressureLevel !== 'normal' &&
       !dismissedPressureScopes.includes(scope)
-        ? event
-        : state.pressure?.memory.executionScope === scope
+        ? sameScope
+          ? state.pressure
+          : event
+        : sameScope
           ? undefined
           : state.pressure
   })

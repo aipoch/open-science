@@ -4373,6 +4373,7 @@
     "Complete authorization in your browser. This dialog will update when sign-in finishes.": "Schließen Sie die Autorisierung im Browser ab. Dieser Dialog wird aktualisiert, sobald die Anmeldung abgeschlossen ist.",
     "Finish later": "Später beenden",
     "{{name}} needs sign-in": "Für {{name}} ist eine Anmeldung erforderlich",
+    "Open Compute": "Rechenressourcen öffnen",
     "Open Connectors": "Konnektoren öffnen",
     "Variable changed after this run": "Variable nach dieser Ausführung geändert",
     "Variable tracking is limited": "Die Variablenverfolgung ist begrenzt",

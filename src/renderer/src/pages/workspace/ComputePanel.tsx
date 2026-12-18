@@ -1,6 +1,39 @@
 import { useId, useState, type ReactNode } from 'react'
 import { ChevronRight, type LucideIcon } from 'lucide-react'
 import { Card } from '@/components/ui/card'
+import { useTranslation } from 'react-i18next'
+import type { NotebookProcessMonitorSnapshot } from '../../../../shared/notebook-process-monitor'
+
+import { formatComputeBytes } from './compute-monitor-presentation'
+
+export function ComputeHostUsage({
+  host
+}: {
+  host?: NotebookProcessMonitorSnapshot['host']
+}): React.JSX.Element {
+  const { t } = useTranslation()
+  return (
+    <>
+      <span className="min-w-0 [overflow-wrap:anywhere]" title={t('CPU usage')}>
+        {t('CPU usage')}{' '}
+        <strong className="ml-1 whitespace-nowrap font-medium tabular-nums text-foreground">
+          {host?.cpuPercent === undefined ? '—' : `${host.cpuPercent.toFixed(1)}%`}
+        </strong>
+      </span>
+      <span
+        className="min-w-0 [overflow-wrap:anywhere]"
+        title={t('System memory, excluding caches')}
+      >
+        {t('Memory usage')}{' '}
+        <strong className="ml-1 whitespace-nowrap font-medium tabular-nums text-foreground">
+          {host
+            ? `${formatComputeBytes(host.memoryUsedBytes)} / ${formatComputeBytes(host.memoryTotalBytes)}`
+            : '—'}
+        </strong>
+      </span>
+    </>
+  )
+}
 
 export function ComputePanel({
   title,
