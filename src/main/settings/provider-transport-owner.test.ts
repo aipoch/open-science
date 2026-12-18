@@ -8,6 +8,7 @@ import { SETTINGS_FILE_VERSION } from '../../shared/settings-runtime'
 import { TEAM_USAGE_SESSION_HEADER } from '../../shared/team'
 
 import type { ProviderRuntimeTarget } from './provider-accounts'
+import { ProviderRuntimeProjectionOwner } from './provider-runtime-projection'
 import {
   BackendRoutePlanner,
   type BackendRoutePlan,
@@ -1644,6 +1645,95 @@ describe('ProviderTransportOwner generations', () => {
     }
     await generation.release()
   })
+
+  it.each([
+    ['deepseek', 'deepseek-flash', true],
+    ['minimax', 'MiniMax-M3', true],
+    ['minimax', 'MiniMax-M4', false],
+    ['bailianplan', 'deepseek-v4.1-flash', false],
+    ['bailianplan', 'deepseek-v4.1-flash-1017', false],
+    [undefined, 'deepseek-v4.1-flash', false]
+  ] as const)(
+    'only offers Film recovery on capable Messages targets: %s / %s',
+    async (vendorId, model, supported) => {
+      const providers = new ProviderRuntimeProjectionOwner()
+      const activeTarget = providers.resolveRuntimeTarget(
+        {
+          id: 'film',
+          name: 'Film',
+          model,
+          ...(vendorId
+            ? { type: 'official', vendorId }
+            : {
+                type: 'custom',
+                baseUrl: 'https://gateway.example',
+                reasoningEffortPreset: 'none-high-max'
+              })
+        },
+        { kind: 'required', model },
+        { id: 'claude-code', supportedApiTypes: ['messages'] }
+      )
+      activeTarget.provider.key = 'test'
+      const plan = new BackendRoutePlanner({ providers }).planBackend({
+        settings: { version: SETTINGS_FILE_VERSION, providers: [] },
+        frameworkId: 'claude-code',
+        target: activeTarget,
+        effortIntent: 'low',
+        conversationSkillImportEnabled: false
+      })
+      const bodies: unknown[] = []
+      const upstream: typeof fetch = async (_, init) => {
+        bodies.push(JSON.parse(String(init?.body)))
+        return Response.json({ content: [], stop_reason: 'max_tokens' })
+      }
+      const owner = new ProviderTransportOwner({
+        createMessagesBridge: (targets, id) => new MessagesBridge(targets, id, upstream)
+      })
+      let targetId: string | undefined
+      const send = async (
+        emptyOutputRecovery: MessagesBridgeTarget['emptyOutputRecovery']
+      ): Promise<void> => {
+        const generation = await owner.acquire({ activeTarget, plan, emptyOutputRecovery })
+        try {
+          const config = generation.providerConfiguration!
+          const result = await fetch(config.baseUrl + '/v1/messages', {
+            method: 'POST',
+            headers: { ...config.headers, 'content-type': 'application/json' },
+            body: JSON.stringify({
+              thinking: { type: 'adaptive' },
+              output_config: { effort: 'low', format: 'kept' }
+            })
+          })
+          expect(await result.json()).toMatchObject({ stop_reason: 'max_tokens' })
+        } finally {
+          await generation.release()
+        }
+      }
+      await send({
+        mode: 'observe',
+        onRequest: (id) => {
+          targetId = id
+        }
+      })
+      if (targetId) {
+        const retry = { mode: 'disable-thinking', targetId } as const
+        await send(retry)
+        await expect(
+          owner.acquire({
+            activeTarget,
+            plan: { ...plan, supportedReasoningEfforts: ['low'] },
+            emptyOutputRecovery: retry
+          })
+        ).rejects.toThrow('recovery')
+      }
+      expect(bodies).toEqual([
+        { model, thinking: { type: 'adaptive' }, output_config: { effort: 'low', format: 'kept' } },
+        ...(supported
+          ? [{ model, thinking: { type: 'disabled' }, output_config: { format: 'kept' } }]
+          : [])
+      ])
+    }
+  )
 
   it('owns Claude bridge credentials, retargeting, bypass aliases, and idempotent release', async () => {
     const bridge = makeMessagesBridge()
