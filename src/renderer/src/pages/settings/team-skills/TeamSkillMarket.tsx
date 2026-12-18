@@ -503,10 +503,7 @@ export function TeamSkillMarket({
         />
       </ResourceCatalogHeader>
       <div data-slot="team-skill-market-controls" className="space-y-3">
-        <div
-          data-slot="team-skill-market-search-row"
-          className="flex min-w-0 items-center gap-2"
-        >
+        <div data-slot="team-skill-market-search-row" className="flex min-w-0 items-center gap-2">
           <div className="min-w-0 flex-1">
             <SettingsSearchInput
               value={query}

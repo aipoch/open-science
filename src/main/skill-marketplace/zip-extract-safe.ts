@@ -99,9 +99,7 @@ function parseCentralDirectory(
     const diskNumber = bytes.readUInt16LE(cursor + 34)
     const creatorOs = bytes.readUInt16LE(cursor + 4) >>> 8
     const mode =
-      creatorOs === 3 || creatorOs === 19
-        ? (bytes.readUInt32LE(cursor + 38) >>> 16) & 0o170000
-        : 0
+      creatorOs === 3 || creatorOs === 19 ? (bytes.readUInt32LE(cursor + 38) >>> 16) & 0o170000 : 0
 
     const next = cursor + 46 + nameLength + extraLength + commentLength
     if (next > centralEnd || diskNumber !== 0) {

@@ -14,7 +14,8 @@ import {
 } from './package'
 import { sha256 } from './protocol'
 
-const semverLikePattern = /^v?(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(?:-([0-9A-Za-z.-]+))?(?:\+[0-9A-Za-z.-]+)?$/
+const semverLikePattern =
+  /^v?(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(?:-([0-9A-Za-z.-]+))?(?:\+[0-9A-Za-z.-]+)?$/
 
 function comparePrereleaseIdentifiers(left: string, right: string): number {
   const leftParts = left.split('.')

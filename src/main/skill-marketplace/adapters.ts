@@ -33,11 +33,7 @@ import {
   normalizeMarketplaceSkillName,
   type SubscribedMarketplacePackage
 } from './package'
-import {
-  isDisallowedIpAddress,
-  parseSafeExternalHttpsUrl,
-  sha256
-} from './protocol'
+import { isDisallowedIpAddress, parseSafeExternalHttpsUrl, sha256 } from './protocol'
 import {
   buildSkillMarketplaceSourceId,
   type StoredSkillMarketplaceSource
@@ -185,9 +181,7 @@ async function readBoundedResponseBytes(
   }
 }
 
-export async function defaultResolveHostAddresses(
-  hostname: string
-): Promise<readonly string[]> {
+export async function defaultResolveHostAddresses(hostname: string): Promise<readonly string[]> {
   try {
     const records = await dnsLookup(hostname, { all: true })
     return records.map((record) => record.address)
@@ -202,11 +196,18 @@ async function verifyResolvedPublicAddress(
   resolveHostAddresses?: (hostname: string) => Promise<readonly string[]>
 ): Promise<void> {
   const resolver =
-    resolveHostAddresses ?? (fetchImpl === globalThis.fetch ? defaultResolveHostAddresses : undefined)
+    resolveHostAddresses ??
+    (fetchImpl === globalThis.fetch ? defaultResolveHostAddresses : undefined)
   if (!resolver) return
-  const host = url.hostname.toLowerCase().replace(/^\[|\]$/g, '').replace(/\.+$/, '')
+  const host = url.hostname
+    .toLowerCase()
+    .replace(/^\[|\]$/g, '')
+    .replace(/\.+$/, '')
   if (ipaddr.isValid(host)) return
   const addresses = await resolver(host)
+  if (!addresses.length) {
+    throw new AdapterNetworkError('Marketplace hostname could not be resolved.')
+  }
   if (addresses.some((address) => isDisallowedIpAddress(address))) {
     throw new AdapterValidationError('Only public HTTPS URLs are supported.')
   }
@@ -244,7 +245,10 @@ export async function safeMarketplaceFetch(
         const location = response.headers?.get('location')
         await response.body?.cancel().catch(() => undefined)
         if (!location || hop === MAX_REDIRECTS) {
-          throw new AdapterNetworkError('Too many redirects from Marketplace source.', response.status)
+          throw new AdapterNetworkError(
+            'Too many redirects from Marketplace source.',
+            response.status
+          )
         }
         let resolvedLocation: string
         try {
@@ -749,10 +753,7 @@ function isValidGitHubOwner(owner: string): boolean {
 
 function isValidGitHubRepo(repo: string): boolean {
   return (
-    repo !== '.' &&
-    repo !== '..' &&
-    !repo.includes('..') &&
-    /^[A-Za-z0-9_.-]{1,100}$/.test(repo)
+    repo !== '.' && repo !== '..' && !repo.includes('..') && /^[A-Za-z0-9_.-]{1,100}$/.test(repo)
   )
 }
 
@@ -1086,7 +1087,10 @@ async function resolveGitHubCommitSha(
   )
   if (!response.ok) {
     if (response.status === 404) throw new AdapterValidationError('GitHub ref not found.')
-    throw new AdapterNetworkError(`Failed to resolve GitHub ref (${response.status}).`, response.status)
+    throw new AdapterNetworkError(
+      `Failed to resolve GitHub ref (${response.status}).`,
+      response.status
+    )
   }
   const payload = (await response.json()) as { sha?: string }
   if (!payload.sha || !/^[a-f0-9]{40}$/i.test(payload.sha)) {
@@ -1268,8 +1272,7 @@ function pruneAndInsertGitHubZipCache(key: string, cached: CachedGitHubZip): voi
   if (cached.bytes.byteLength > MAX_CACHED_GITHUB_ZIP_BYTES) return
   while (
     githubZipCache.size >= MAX_CACHED_GITHUB_ZIPS ||
-    (githubZipCache.size > 0 &&
-      totalBytes + cached.bytes.byteLength > MAX_CACHED_GITHUB_ZIP_BYTES)
+    (githubZipCache.size > 0 && totalBytes + cached.bytes.byteLength > MAX_CACHED_GITHUB_ZIP_BYTES)
   ) {
     const oldestKey = githubZipCache.keys().next().value
     if (!oldestKey) break
@@ -1488,8 +1491,13 @@ async function loadSpecialistReleases(
         throw new AdapterIntegrityError(`Specialist release digest mismatch for ${specialist.id}.`)
       }
       const release = specialistReleaseSchema.parse(parseJsonBytes(bytes))
-      if (release.specialist_id !== specialist.id || release.version !== specialist.latest.version) {
-        throw new AdapterIntegrityError(`Specialist release metadata mismatch for ${specialist.id}.`)
+      if (
+        release.specialist_id !== specialist.id ||
+        release.version !== specialist.latest.version
+      ) {
+        throw new AdapterIntegrityError(
+          `Specialist release metadata mismatch for ${specialist.id}.`
+        )
       }
       return { ok: true as const, value: { specialist, release } }
     } catch (error) {

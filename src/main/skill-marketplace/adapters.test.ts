@@ -39,6 +39,18 @@ function signedEnvelope(payload: Buffer): {
 }
 
 describe('skill marketplace source adapters', () => {
+  it('stops before fetching when DNS returns no addresses or a private address', async () => {
+    const fetchMock = vi.fn<typeof fetch>()
+    for (const addresses of [[], ['8.8.8.8', '127.0.0.1']]) {
+      await expect(
+        safeMarketplaceFetch(fetchMock, 'https://example.com/index.json', {
+          resolveHostAddresses: async () => addresses
+        })
+      ).rejects.toThrow()
+    }
+    expect(fetchMock).not.toHaveBeenCalled()
+  })
+
   it('enforces public HTTPS URLs and strips auth headers on cross-origin redirects', async () => {
     expect(() => assertSafeExternalHttpsUrl('http://example.com/a.json')).toThrow(
       AdapterValidationError
