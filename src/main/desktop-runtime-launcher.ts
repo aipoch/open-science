@@ -644,6 +644,20 @@ async function discoverOrWaitForStop(
   }
 }
 
+async function waitForFailedProofChildExit(child: ChildProcess): Promise<void> {
+  const exited = Promise.withResolvers<void>()
+  const onExit = (): void => exited.resolve()
+  const wait = new AbortController()
+  child.once('exit', onExit)
+  try {
+    // On Windows, taskkill can finish before Node emits the child's exit event.
+    await Promise.race([exited.promise, delay(3_000, undefined, { signal: wait.signal })])
+  } finally {
+    wait.abort()
+    child.off('exit', onExit)
+  }
+}
+
 export async function startOrAttachDesktopBackend(options: {
   configRoot: string
   profilePath: string
@@ -735,6 +749,7 @@ export async function startOrAttachDesktopBackend(options: {
   const startedAt = Date.now()
   let deadline = startedAt + (options.timeoutMs ?? 60_000)
   let invalidRecoveryStatus = false
+  let credentialsCompleted = false
   let credentialWaitGranted = false
   const localProofFailure = (
     detail: 'invalid-response' | 'challenge-mismatch' | 'unknown'
@@ -751,6 +766,21 @@ export async function startOrAttachDesktopBackend(options: {
     windowsLiveProofAttempt && status?.stage === 'credentials' && status.kind !== 'failed'
       ? localProofFailure('unknown')
       : status
+  const rejectedProof = (): boolean =>
+    windowsLiveProofAttempt &&
+    (invalidRecoveryStatus ||
+      (failure !== undefined && failureStatus()?.code === 'credential-unavailable'))
+  const rejectedProofError = (): DesktopBackendStartupError =>
+    new DesktopBackendStartupError(
+      invalidRecoveryStatus
+        ? 'The Windows backend sent an invalid recovery message.'
+        : 'The Windows backend failed during credential startup.',
+      status?.stage ?? 'bootstrap',
+      false,
+      logs,
+      failureStatus(),
+      windowsLiveProofAttempt
+    )
   const isTerminalCredentialFailure = (candidate?: BackendStartupStatus): boolean =>
     candidate?.code === 'credential-unavailable' &&
     (candidate.stage !== 'credentials' || !isTransientWindowsLiveProofFailure(candidate))
@@ -769,6 +799,14 @@ export async function startOrAttachDesktopBackend(options: {
     if (!isTerminalCredentialFailure(status)) publishStatus(localProofFailure(detail))
   }
   const onMessage = (message: unknown): void => {
+    const result = backendStartupStatusSchema.safeParse(message)
+    const next = result.success && result.data.attemptId === attemptId ? result.data : undefined
+    // A valid later stage protects the child even when a failure already owns the diagnostics.
+    if (
+      next &&
+      (next.kind === 'ready' || (next.stage !== 'bootstrap' && next.stage !== 'credentials'))
+    )
+      credentialsCompleted = true
     if (invalidRecoveryStatus) return
     if (windowsLiveProofAttempt) {
       const challenge = readWindowsRecoveryChallenge(message, attemptId)
@@ -777,9 +815,7 @@ export async function startOrAttachDesktopBackend(options: {
         return
       }
     }
-    const result = backendStartupStatusSchema.safeParse(message)
-    if (result.success && result.data.attemptId === attemptId) {
-      const next = result.data
+    if (next) {
       if (
         status?.kind === 'failed' &&
         (!windowsLiveProofAttempt ||
@@ -859,16 +895,16 @@ export async function startOrAttachDesktopBackend(options: {
   child.unref()
   child.channel?.unref()
   const childExited = (): boolean => child.exitCode !== null || child.signalCode !== null
-  const inCredentialStartup = (): boolean =>
-    status?.stage === 'credentials' && !invalidRecoveryStatus && !childExited()
   try {
-    while (Date.now() < deadline) {
+    while (true) {
       options.signal?.throwIfAborted()
       const credentialFailed =
         status?.code === 'credential-unavailable' ||
         ((childExited() || failure !== undefined) &&
           failureStatus()?.code === 'credential-unavailable')
-      if (failure && (!windowsLiveProofAttempt || !credentialFailed)) throw failure
+      if (rejectedProof()) throw rejectedProofError()
+      if (failure) throw failure
+      if (Date.now() >= deadline) break
       if (child.exitCode === 75 && !credentialFailed) {
         // RuntimeOwnershipConflict: another process holds the data directory. Wait for it to either
         // publish a usable endpoint or release the lock, then spawn once more instead of idling.
@@ -907,15 +943,11 @@ export async function startOrAttachDesktopBackend(options: {
         if (windowsLiveProofAttempt && Date.now() >= deadline) break
         return startOrAttachDesktopBackend({ ...options, respawnAttempt: attempt + 1 })
       }
-      if (childExited() || invalidRecoveryStatus || failure)
+      if (childExited())
         throw new DesktopBackendStartupError(
-          invalidRecoveryStatus
-            ? 'The Windows backend sent an invalid recovery message.'
-            : failure
-              ? 'The Windows backend failed during credential startup.'
-              : `Node backend exited during startup (${child.signalCode ?? child.exitCode}). See ${logs}.`,
+          `Node backend exited during startup (${child.signalCode ?? child.exitCode}). See ${logs}.`,
           status?.stage ?? 'bootstrap',
-          childExited(),
+          true,
           logs,
           failureStatus(),
           windowsLiveProofAttempt
@@ -942,30 +974,42 @@ export async function startOrAttachDesktopBackend(options: {
       windowsLiveProofAttempt
     )
   } catch (error) {
-    if (
-      inCredentialStartup() &&
-      (options.signal?.aborted ||
-        (!failure && error instanceof DesktopBackendStartupError && !error.canRetry))
-    ) {
+    const canReapStartupChild = (): boolean =>
+      child.pid !== undefined &&
+      !childExited() &&
+      !credentialsCompleted &&
+      (rejectedProof() ||
+        (status?.stage === 'credentials' &&
+          (options.signal?.aborted ||
+            (!failure && error instanceof DesktopBackendStartupError && !error.canRetry))))
+    if (canReapStartupChild()) {
       // A blocked credential helper must not outlive an abandoned launch attempt.
       const { terminateProcessTree } = await import('./process-tree.js')
       // The child can reach storage and become independently usable while the import settles.
-      if (!inCredentialStartup()) throw error
-      const stopped = await terminateProcessTree(child, 'SIGKILL')
-      if (
-        stopped.reaped &&
-        (!windowsLiveProofAttempt || childExited()) &&
-        error instanceof DesktopBackendStartupError
-      )
-        throw new DesktopBackendStartupError(
-          `Node backend startup timed out. See ${logs}.`,
-          error.stage,
-          true,
-          logs,
-          failureStatus(),
-          windowsLiveProofAttempt
+      if (canReapStartupChild()) {
+        const proofError = rejectedProof() ? rejectedProofError() : undefined
+        const stopped = await terminateProcessTree(child, 'SIGKILL')
+        const terminalProofError = rejectedProof() ? rejectedProofError() : proofError
+        if (terminalProofError) {
+          if (!childExited()) await waitForFailedProofChildExit(child)
+          throw terminalProofError
+        }
+        if (
+          stopped.reaped &&
+          (!windowsLiveProofAttempt || childExited()) &&
+          error instanceof DesktopBackendStartupError
         )
+          throw new DesktopBackendStartupError(
+            `Node backend startup timed out. See ${logs}.`,
+            error.stage,
+            true,
+            logs,
+            failureStatus(),
+            windowsLiveProofAttempt
+          )
+      }
     }
+    if (rejectedProof()) throw rejectedProofError()
     throw error
   } finally {
     if (stopProof) options.signal?.removeEventListener('abort', stopProof)

@@ -1175,6 +1175,7 @@ ${fixtureSource}`
       const prove = vi.fn(() => Buffer.from('synthetic'))
       const send = vi.fn(() => true)
       const onStatus = vi.fn()
+      const onExit = vi.fn()
       await expect(
         startOrAttachDesktopBackend({
           configRoot: root,
@@ -1187,6 +1188,7 @@ ${fixtureSource}`
           timeoutMs: 4_000,
           onSpawn: (child) => {
             vi.spyOn(child, 'send').mockImplementation(send)
+            child.once('exit', onExit)
           },
           onStatus
         })
@@ -1196,6 +1198,7 @@ ${fixtureSource}`
       })
       expect(prove).not.toHaveBeenCalled()
       expect(send).not.toHaveBeenCalled()
+      expect(onExit).toHaveBeenCalledOnce()
       expect(onStatus).toHaveBeenCalledTimes(2)
       expect(onStatus.mock.calls[0][0]).toMatchObject({ kind: 'progress' })
       expect(JSON.stringify(onStatus.mock.calls)).not.toContain('private-input')
@@ -1245,11 +1248,12 @@ ${fixtureSource}`
   })
 
   it.each([
-    ['classified', '{}', 'decrypt-failed'],
-    ['malformed', '{ retryable: true }', 'invalid-response']
+    ['classified', 'decrypt-failed', '{}', 'decrypt-failed'],
+    ['transient', 'encrypt-failed', '{}', 'encrypt-failed'],
+    ['malformed', 'decrypt-failed', '{ retryable: true }', 'invalid-response']
   ])(
     'preserves a %s credential failure when the child also emits an IPC error',
-    async (_, extra, detail) => {
+    async (_, reportedDetail, extra, detail) => {
       const root = await mkdtemp(join(tmpdir(), 'desktop-launch-proof-ipc-error-'))
       roots.push(root)
       const entry = join(root, 'failed.cjs')
@@ -1259,12 +1263,13 @@ ${fixtureSource}`
       process.send({ protocolVersion: 1, attemptId: process.env.OPEN_SCIENCE_STARTUP_ATTEMPT,
         stage: 'credentials', kind: 'failed', code: 'credential-unavailable',
         reason: 'windows-profile-key-unavailable',
-        diagnostic: { code: 'live-proof-failed', detail: 'decrypt-failed' }, ...${extra} })
+        diagnostic: { code: 'live-proof-failed', detail: ${JSON.stringify(reportedDetail)} }, ...${extra} })
       setInterval(() => {}, 100)
       `
       )
       let child: ChildProcess | undefined
       const ipcError = vi.fn()
+      const onExit = vi.fn()
       const error = await startOrAttachDesktopBackend({
         configRoot: root,
         profilePath: root,
@@ -1277,6 +1282,7 @@ ${fixtureSource}`
         onSpawn: (process) => {
           child = process
           child.once('error', ipcError)
+          child.once('exit', onExit)
         },
         onStatus: () => {
           child?.disconnect()
@@ -1292,6 +1298,49 @@ ${fixtureSource}`
         credentialFailure: { diagnostic: { code: 'live-proof-failed', detail } }
       })
       expect((error as Error).message).not.toContain('Channel closed')
+      expect(onExit).toHaveBeenCalledOnce()
+    }
+  )
+
+  it.each(['before', 'after'] as const)(
+    'preserves a child that reports storage %s an invalid recovery message',
+    async (order) => {
+      const root = await mkdtemp(join(tmpdir(), 'desktop-launch-proof-advanced-'))
+      roots.push(root)
+      const entry = join(root, 'fixture.cjs')
+      await writeFile(
+        entry,
+        `
+        const envelope = { protocolVersion: 1, attemptId: process.env.OPEN_SCIENCE_STARTUP_ATTEMPT }
+        process.send({ ...envelope, stage: 'credentials', kind: 'progress' })
+        const invalid = { ...envelope, kind: 'windows-recovery-challenge', nonce: 'malformed' }
+        const storage = { ...envelope, stage: 'storage', kind: 'progress' }
+        for (const message of ${order === 'before' ? '[storage, invalid]' : '[invalid, storage]'})
+          process.send(message)
+        setInterval(() => {}, 100)
+        `
+      )
+      let child: ChildProcess | undefined
+      await expect(
+        startOrAttachDesktopBackend({
+          configRoot: root,
+          profilePath: root,
+          version: 'test',
+          command: process.execPath,
+          entry,
+          packaged: true,
+          windowsRecoveryProof: () => Buffer.from('synthetic'),
+          timeoutMs: 4_000,
+          onSpawn: (process) => {
+            child = process
+          }
+        })
+      ).rejects.toMatchObject({
+        canRetry: false,
+        credentialFailure: {
+          diagnostic: { code: 'live-proof-failed', detail: 'invalid-response' }
+        }
+      })
       expect(child?.exitCode).toBeNull()
       expect(child?.signalCode).toBeNull()
     }
