@@ -1,5 +1,21 @@
 {
   "ownerPaths": [
+    "resources/skills/3d-assets/assets/floor/SOURCES.txt",
+    "resources/skills/3d-assets/assets/floor/floor_diff.webp",
+    "resources/skills/3d-assets/assets/floor/floor_nor_gl.webp",
+    "resources/skills/3d-assets/assets/floor/floor_rough.webp",
+    "resources/skills/3d-assets/assets/meadow/SOURCES.txt",
+    "resources/skills/3d-assets/assets/meadow/meadow.webp",
+    "resources/skills/3d-assets/assets/reader.css",
+    "resources/skills/3d-assets/assets/reader.js",
+    "resources/skills/3d-assets/assets/walnut/SOURCES.txt",
+    "resources/skills/3d-assets/assets/walnut/walnut_diff.webp",
+    "resources/skills/3d-assets/assets/walnut/walnut_nor_gl.webp",
+    "resources/skills/3d-assets/assets/walnut/walnut_rough.webp",
+    "resources/skills/3d-assets/scripts/model.mjs",
+    "resources/skills/3d-assets/scripts/scene.mjs",
+    "resources/skills/3d-assets/scripts/science.mjs",
+    "src/main/skills/3d-assets.test.ts",
     "src/main/skills/user-skill-repository.ts",
     "src/main/skills/conversation-import.test.ts",
     "src/main/skills/conversation-import.ts",
@@ -57,6 +73,7 @@
   "consumerModules": ["settings_service_facade"],
   "testFiles": {
     "owner": [
+      "src/main/skills/3d-assets.test.ts",
       "src/main/skills/user-skill-repository.architecture.test.ts",
       "src/main/skills/env-management-skill.test.ts",
       "src/main/skills/export.test.ts",

@@ -6,7 +6,7 @@ For an object, frame its defining silhouette and leave room for the full travel 
 
 For example, to compare deflection along a loaded beam, open on the span and both supports. Align a movable probe with a measured position. Move the marker and readout together, then let the viewer inspect that sample in the source table. Keep the camera and scale fixed when switching loads. State any vertical exaggeration and leave unsampled intervals visible.
 
-Inspect the blockout from the opening, a second angle and the closest usable view. Check sightlines through openings, clearance during motion and room for controls at narrow widths before refining materials.
+After positioning a perspective camera, aim it at the subject and update any orbit controls before the first render. Inspect the blockout from the opening, a second angle and the closest usable view. Check sightlines through openings, clearance during motion and room for controls at narrow widths before refining materials.
 
 ## Choose geometry from the evidence
 
@@ -31,7 +31,7 @@ Choose light sources that fit the setting. Use fill to reveal dark joints and co
 
 Place each joint on its physical axis. Drive coupled parts from one clock and calculate each pose from the rest transform and absolute time or control value. This keeps pause, reverse scrubbing and Film seeks consistent.
 
-For an exploded view, separate illustrative disassembly from measured operation. Use an independent parent for each removal or hinge motion. For example, this JavaScript moves a latch clear before rotating a lid about a local X pivot. The latch slides in its parent's coordinates. Set the travel and angle from the actual assembly.
+For an exploded view, separate illustrative disassembly from measured operation. Use an independent parent for each removal or hinge motion. Use `cutaway` in [the modeling helper](../scripts/model.mjs) for independent Three.js groups. For a simple rig without a module loader, this JavaScript moves a latch clear before rotating a lid about a local X pivot. The latch slides in its parent's coordinates. Set the travel and angle from the actual assembly.
 
 ```js
 const restX = latch.position.x
