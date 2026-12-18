@@ -68,7 +68,7 @@ const ownerDiagnosticSchema = z.union([
   })
 ])
 const responseSchema = z.union([
-  responseFields.extend({ encrypted: z.string().min(1) }),
+  responseFields.extend({ encrypted: z.string().min(1).max(MAX_ENCODED_PROOF_LENGTH) }),
   responseFields.extend({ diagnostic: ownerDiagnosticSchema })
 ])
 
@@ -198,7 +198,17 @@ export async function requestWindowsRecoveryProof(
     }
     const outcome = await reply.promise
     if ('detail' in outcome) throw fail(outcome.detail)
-    const parsed = responseSchema.safeParse(outcome.message)
+    const message = outcome.message
+    // Keep the size diagnostic for oversized IPC payloads without decoding them.
+    if (
+      message &&
+      typeof message === 'object' &&
+      'encrypted' in message &&
+      typeof message.encrypted === 'string' &&
+      message.encrypted.length > MAX_ENCODED_PROOF_LENGTH
+    )
+      throw fail('proof-too-large')
+    const parsed = responseSchema.safeParse(message)
     if (!parsed.success) throw fail('invalid-response')
     const response = parsed.data
     if (response.attemptId !== attemptId || response.nonce !== nonce)
@@ -211,7 +221,6 @@ export async function requestWindowsRecoveryProof(
         diagnostic.code === 'live-proof-failed' ? { ...diagnostic, ...elapsedFields() } : diagnostic
       )
     }
-    if (response.encrypted.length > MAX_ENCODED_PROOF_LENGTH) throw fail('proof-too-large')
     const encrypted = Buffer.from(response.encrypted, 'base64')
     if (encrypted.length > MAX_PROOF_BYTES) throw fail('proof-too-large')
     if (encrypted.toString('base64') !== response.encrypted) throw fail('invalid-response')

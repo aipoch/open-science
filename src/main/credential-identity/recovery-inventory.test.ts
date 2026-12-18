@@ -4,6 +4,7 @@ import { afterEach, describe, expect, it, type Mock, vi } from 'vitest'
 import { CredentialIdentityError } from './identity-contract'
 import { CREDENTIAL_INVENTORY_MAX_AGE_MS } from './inventory-handoff'
 import {
+  MAX_PROOF_BYTES,
   recoveryCredentialInventoryOptions,
   requestWindowsRecoveryProof,
   serveWindowsRecoveryProof
@@ -30,6 +31,7 @@ describe('recovery credential inventory handoff', () => {
 })
 
 describe('live Windows recovery proof', () => {
+  const maxEncodedLength = 4 * Math.ceil(MAX_PROOF_BYTES / 3)
   const attemptId = 'a64f6d2b-5bc3-41fb-b63b-55ffb43af30b'
   const otherAttemptId = '4f2f5c14-4df5-4d89-a11e-2a7e6bdf3d7d'
   const unavailable = {
@@ -72,7 +74,9 @@ describe('live Windows recovery proof', () => {
   })
 
   it('answers once per child and binds a fresh challenge to the launch', async () => {
-    const encrypted = Buffer.alloc(16 * 1024, 0xff)
+    const encrypted = Buffer.alloc(MAX_PROOF_BYTES, 0xff)
+    const encoded = encrypted.toString('base64')
+    expect(encoded).toHaveLength(maxEncodedLength)
     const prove = vi.fn(() => encrypted)
     const { child, backend, send, respond } = pipe()
     const stop = serveWindowsRecoveryProof(child, attemptId, prove)
@@ -82,6 +86,7 @@ describe('live Windows recovery proof', () => {
       new RegExp(`^open-science:windows-recovery:v1:${attemptId}:[0-9a-f]{64}$`)
     )
     expect(first.encrypted.equals(encrypted)).toBe(true)
+    expect(respond.mock.calls[0][0]).toHaveProperty('encrypted', encoded)
     expect(prove).toHaveBeenCalledWith(first.challenge)
     child.emit('message', send.mock.calls[0][0])
     expect(prove).toHaveBeenCalledOnce()
@@ -161,7 +166,7 @@ describe('live Windows recovery proof', () => {
 
   it.each([
     { bytes: 0, detail: 'invalid-response' },
-    { bytes: 16 * 1024 + 1, detail: 'proof-too-large' }
+    { bytes: MAX_PROOF_BYTES + 1, detail: 'proof-too-large' }
   ])('rejects a $bytes-byte proof at the owner', async ({ bytes, detail }) => {
     const { child, respond } = pipe()
     serveWindowsRecoveryProof(child, attemptId, () => Buffer.alloc(bytes))
@@ -175,12 +180,7 @@ describe('live Windows recovery proof', () => {
     ['unknown version', { protocolVersion: 2 }, 'invalid-response'],
     ['extra field', { extra: true }, 'invalid-response'],
     ['empty proof', { encrypted: '' }, 'invalid-response'],
-    ['noncanonical base64', { encrypted: 'YQ' }, 'invalid-response'],
-    [
-      'oversized proof',
-      { encrypted: Buffer.alloc(16 * 1024 + 1).toString('base64') },
-      'proof-too-large'
-    ]
+    ['noncanonical base64', { encrypted: 'YQ' }, 'invalid-response']
   ])('rejects %s and releases the pipe', async (_, fields, detail) => {
     const { backend, send, respond } = pipe()
     const pending = requestWindowsRecoveryProof(attemptId)
@@ -193,6 +193,23 @@ describe('live Windows recovery proof', () => {
     await expect(pending).rejects.toMatchObject(proofFailure(detail))
     expect(backend.eventNames()).toEqual([])
   })
+
+  it.each([
+    { bytes: MAX_PROOF_BYTES + 1, encodedOverage: 0 },
+    { bytes: MAX_PROOF_BYTES + 2, encodedOverage: 0 },
+    { bytes: MAX_PROOF_BYTES + 3, encodedOverage: 4 }
+  ])(
+    'rejects a $bytes-byte proof with $encodedOverage extra base64 characters',
+    async ({ bytes, encodedOverage }) => {
+      const encrypted = Buffer.alloc(bytes).toString('base64')
+      expect(encrypted).toHaveLength(maxEncodedLength + encodedOverage)
+      const { backend, send, respond } = pipe()
+      const pending = requestWindowsRecoveryProof(attemptId)
+      respond({ ...send.mock.calls[0][0], kind: 'windows-recovery-proof', encrypted })
+      await expect(pending).rejects.toMatchObject(proofFailure('proof-too-large'))
+      expect(backend.eventNames()).toEqual([])
+    }
+  )
 
   const encryptFailure = { code: 'live-proof-failed', detail: 'encrypt-failed' }
   it.each([
