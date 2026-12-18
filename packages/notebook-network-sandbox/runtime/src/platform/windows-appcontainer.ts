@@ -384,8 +384,30 @@ const preflightWindowsFilesystem = async (
   }
 }
 
-// A partial or unreadable receipt is not permission to launch outside AppContainer.
+const pendingConfigurationReads = new Map<string, Promise<boolean>>()
+
 const isWindowsProtectionConfigured = async (
+  hostPath: string,
+  installationId: string,
+  ownershipRoot: string
+): Promise<boolean> => {
+  // Confirming an absent receipt takes a nonblocking, installation-wide native lock.
+  // Queue just these reads so parallel kernel launches each get a fresh admission decision.
+  const read = (): Promise<boolean> =>
+    readWindowsProtectionConfigured(hostPath, installationId, ownershipRoot)
+  const previous = pendingConfigurationReads.get(installationId)
+  const pending = previous ? previous.then(read, read) : read()
+  pendingConfigurationReads.set(installationId, pending)
+  try {
+    return await pending
+  } finally {
+    if (pendingConfigurationReads.get(installationId) === pending)
+      pendingConfigurationReads.delete(installationId)
+  }
+}
+
+// A partial or unreadable receipt is not permission to launch outside AppContainer.
+const readWindowsProtectionConfigured = async (
   hostPath: string,
   installationId: string,
   ownershipRoot: string
