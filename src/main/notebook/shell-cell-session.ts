@@ -84,6 +84,16 @@ const cancelledResult = (): NotebookShellResult => ({
   executionStarted: false
 })
 
+const admissionRefusedResult = (error: NotebookExecutionAdmissionError): NotebookShellResult => ({
+  stdout: '',
+  stderr: error.message,
+  exitCode: null,
+  kernelDispatched: false,
+  executionStarted: false,
+  shellCommandState: 'not-submitted',
+  recovery: error.recovery
+})
+
 const incompleteCleanupEvidence = (
   result: NotebookShellResult | undefined
 ):
@@ -456,15 +466,7 @@ export class ShellCellSession {
     } catch (error) {
       if (request.signal?.aborted) return cancelledResult()
       if (!(error instanceof NotebookExecutionAdmissionError)) throw error
-      return {
-        stdout: '',
-        stderr: error.message,
-        exitCode: null,
-        kernelDispatched: false,
-        executionStarted: false,
-        shellCommandState: 'not-submitted',
-        recovery: error.recovery
-      }
+      return admissionRefusedResult(error)
     }
     const context = (includeGrants: boolean): string =>
       JSON.stringify([
@@ -620,12 +622,19 @@ export class ShellCellSession {
           if (!this.child) return await result
           const probe = launched.memoryProbe
           if (!probe || !hostAdmission?.withExecutionDomain) {
-            this.lifetime.abort()
-            await this.completion
-            throw new NotebookExecutionAdmissionError(
+            if (lifetime.signal.aborted) return await result
+            const error = new NotebookExecutionAdmissionError(
               'NOTEBOOK_MEMORY_UNAVAILABLE',
               'The original WSL execution has no trusted memory sampling capability.'
             )
+            lifetime.abort(new ShellCellTransportError(error.message))
+            const cleanup = await this.completion
+            return {
+              ...(this.closed || request.signal?.aborted
+                ? cancelledResult()
+                : admissionRefusedResult(error)),
+              ...incompleteCleanupEvidence(cleanup)
+            }
           }
           const policy = await createWslExecutionMemoryPolicy(probe, this.configRoot)
           this.executionPolicy = { scope: probe.executionScope, policy }
@@ -694,15 +703,7 @@ export class ShellCellSession {
       // A trusted refusal happens before stdin.write. Preserve the persistent namespace.
       if (!cell.dispatchAttempted && error instanceof NotebookExecutionAdmissionError) {
         if (this.lifetime.signal.aborted || this.processResult) return await result
-        return {
-          stdout: '',
-          stderr: error.message,
-          exitCode: null,
-          kernelDispatched: false,
-          executionStarted: false,
-          shellCommandState: 'not-submitted',
-          recovery: error.recovery
-        }
+        return admissionRefusedResult(error)
       }
       const stopped = this.lifetime.signal.aborted || this.processResult !== undefined
       const diagnostic = error instanceof Error ? error.message : String(error)

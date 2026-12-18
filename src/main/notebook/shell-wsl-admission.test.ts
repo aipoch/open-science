@@ -200,8 +200,9 @@ describe.skipIf(process.platform === 'win32')('WSL Shell owner memory admission'
     h.setAvailable(20)
     const refused = await execute('kept=must-not-run; printf bypass')
     expect(refused).toMatchObject({
-      exitCode: 1,
+      exitCode: null,
       stdout: '',
+      shellCommandState: 'not-submitted',
       kernelDispatched: false,
       executionStarted: false
     })
@@ -241,12 +242,18 @@ describe.skipIf(process.platform === 'win32')('WSL Shell owner memory admission'
       executionAdmission: h.admission()
     })
     expect(first).toMatchObject({
-      exitCode: 1,
+      exitCode: null,
       stdout: '',
+      shellCommandState: 'not-submitted',
       kernelDispatched: false,
       executionStarted: false
     })
     expect(first.stderr).toContain('NOTEBOOK_MEMORY_UNAVAILABLE')
+    expect(first.cancelled).not.toBe(true)
+    expect(first.recovery).toMatchObject({
+      execution: 'not-started',
+      memoryRejectionCode: 'NOTEBOOK_MEMORY_UNAVAILABLE'
+    })
     expect(h.cleanup).toHaveBeenCalledTimes(1)
     expect(h.factory).not.toHaveBeenCalled()
     expect(
@@ -280,16 +287,21 @@ describe.skipIf(process.platform === 'win32')('WSL Shell owner memory admission'
       stdout: '',
       exitCode: null,
       ownedTreeReaped: false,
-      errorCode: 'shell-cleanup-incomplete',
       shellCommandState: 'not-submitted',
-      stopFailure: { stage: 'unknown' }
+      executionStarted: false,
+      stopFailure: { stage: 'process' },
+      recovery: { execution: 'not-started', memoryRejectionCode: 'NOTEBOOK_MEMORY_UNAVAILABLE' }
     })
+    expect(first.stderr).toContain('NOTEBOOK_MEMORY_UNAVAILABLE')
+    expect(first.cancelled).not.toBe(true)
     expect(h.adapter.resources()).toHaveLength(1)
     expect(h.adapter.resources()[0].phase).toBe('cleanup-pending')
     expect(h.factory).not.toHaveBeenCalled()
     expect(await execute()).toMatchObject({
       errorCode: 'shell-cleanup-incomplete',
-      ownedTreeReaped: false
+      ownedTreeReaped: false,
+      shellCommandState: 'not-submitted',
+      stopFailure: { stage: 'process' }
     })
     expect(h.factory).not.toHaveBeenCalled()
     verified = true
