@@ -513,9 +513,10 @@ console.log(JSON.stringify(result))
   }, 30_000)
 
   it.each(['approve', 'cancel'] as const)(
-    'keeps Shell approval time outside the deadline and handles %s after client completion',
+    'keeps Shell approval time outside the deadline and handles %s after a complete command receipt',
     async (decision) => {
       const pending = Promise.withResolvers<void>()
+      const approvalsSettling = vi.fn(() => pending.promise)
       const entered = Promise.withResolvers<void>()
       const cleaning = Promise.withResolvers<void>()
       const releaseCleanup = Promise.withResolvers<void>()
@@ -557,7 +558,7 @@ console.log(JSON.stringify(result))
               })
               return () => undefined
             },
-            waitForNetworkApprovals: () => pending.promise,
+            waitForNetworkApprovals: approvalsSettling,
             networkApprovalRetryRequired: () => !waiting && !controller.signal.aborted,
             cleanup: async () => {
               if (decision === 'cancel') {
@@ -588,25 +589,34 @@ console.log(JSON.stringify(result))
       void run.then(() => {
         settled = true
       })
-      await entered.promise
-      await new Promise((resolve) => setTimeout(resolve, 200))
-      expect(settled).toBe(false)
-      waiting = false
-      if (decision === 'cancel') {
-        controller.abort()
-        try {
+      try {
+        await entered.promise
+        // The command itself takes longer than the deadline while approval pauses it.
+        await vi.waitFor(() => expect(approvalsSettling).toHaveBeenCalledOnce(), { timeout: 5_000 })
+        expect(settled).toBe(false)
+        waiting = false
+        if (decision === 'cancel') {
+          controller.abort()
           await cleaning.promise
           expect(settled).toBe(false)
-        } finally {
           releaseCleanup.resolve()
-        }
-      } else pending.resolve()
-      const result = await run
-      expect(result.stderr).not.toContain('timed out')
-      if (decision === 'cancel') expect(result.cancelled).toBe(true)
-      else {
-        expect(result).toMatchObject({ exitCode: 0, stdout: 'synthetic' })
-        expect(result.stderr).toContain('NETWORK_APPROVAL_RETRY_REQUIRED')
+        } else pending.resolve()
+
+        const result = await run
+        expect(result).toMatchObject({
+          exitCode: 0,
+          stdout: 'synthetic',
+          shellCommandState: 'receipt-complete'
+        })
+        expect(result.stderr).not.toContain('timed out')
+        expect(result.cancelled).not.toBe(true)
+        if (decision === 'approve')
+          expect(result.stderr).toContain('NETWORK_APPROVAL_RETRY_REQUIRED')
+      } finally {
+        pending.resolve()
+        releaseCleanup.resolve()
+        controller.abort()
+        await run
       }
     }
   )
