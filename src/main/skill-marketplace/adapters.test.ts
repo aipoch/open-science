@@ -81,6 +81,48 @@ describe('skill marketplace source adapters', () => {
     )
   })
 
+  it('prevents credentialed redirects from establishing a new source origin during inspect or refresh', async () => {
+    const url = 'https://catalog.example.com/marketplace.json'
+    const fetchMock = vi.fn<typeof fetch>(
+      async (target) =>
+        new Response(null, {
+          status: 302,
+          headers: {
+            location:
+              String(target) === url
+                ? '/same-origin.json'
+                : 'https://other.example.org/marketplace.json'
+          }
+        })
+    )
+    const deps = {
+      fetch: fetchMock,
+      getGitHubFetch: async () => fetchMock,
+      encryptToken: () => 'encrypted',
+      decryptToken: () => 'token'
+    }
+    await expect(inspectExternalSkillSource({ url, authToken: 'token' }, deps)).rejects.toThrow(
+      'different origin'
+    )
+    const stored: StoredSkillMarketplaceSource = {
+      id: 'source',
+      kind: 'openscience-skill-json',
+      url,
+      name: 'Catalog',
+      trust: 'user-approved',
+      authTokenRef: 'encrypted',
+      createdAt: new Date().toISOString()
+    }
+    await expect(
+      loadSubscribedSourceCatalog(stored, { sourceId: stored.id }, deps)
+    ).rejects.toThrow('different origin')
+    expect(fetchMock).toHaveBeenCalledTimes(4)
+    for (const [target, init] of fetchMock.mock.calls) {
+      expect(new URL(String(target)).origin).toBe(new URL(url).origin)
+      expect(new Headers(init?.headers).get('Authorization')).toBe('Bearer token')
+    }
+  })
+
   it('enforces public HTTPS URLs and strips auth headers on cross-origin redirects', async () => {
     expect(() => assertSafeExternalHttpsUrl('http://example.com/a.json')).toThrow(
       AdapterValidationError
