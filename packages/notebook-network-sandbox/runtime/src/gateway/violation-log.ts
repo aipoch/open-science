@@ -9,10 +9,36 @@ const clean = (value: string): string =>
     .trim()
     .slice(0, 1000)
 
-const diagnosticLines = function* (output: string, failure: RegExp): Generator<string> {
+const validDiagnosticPath = (candidate: string): boolean =>
+  /^(?:[A-Za-z]:[\\/]|\\\\[^\\]+\\[^\\]+|\/)/.test(candidate) &&
+  candidate.length <= 1000 &&
+  !/[\u0000-\u001f\u007f]/.test(candidate)
+
+const diagnosticLines = function* (
+  output: string,
+  failure: RegExp
+): Generator<string | { path: string }> {
   for (const line of output.split(/\r?\n/)) {
     // Unicode escapes can also encode the error phrase itself in a JSON message.
     if (!failure.test(line) && !line.includes('\\u')) continue
+    // A CLI can report the failure and its path in separate fields. Decode the
+    // path as data, without treating other fields (such as cwd) as grant targets.
+    if (line.trimStart().startsWith('{')) {
+      try {
+        const record = JSON.parse(line) as Record<string, unknown>
+        if (
+          typeof record.path === 'string' &&
+          validDiagnosticPath(record.path) &&
+          [record.error, record.message].some(
+            (value) => typeof value === 'string' && failure.test(value)
+          )
+        ) {
+          yield { path: record.path }
+        }
+      } catch {
+        // Partial JSON and ordinary prose still use the token scanner below.
+      }
+    }
     // CLI JSON envelopes escape Windows separators. Decode complete JSON strings only;
     // replacing backslashes in ordinary output would corrupt UNC paths and escape sequences.
     // Advance monotonically: an unterminated string must not retry at every escaped quote.
@@ -54,13 +80,12 @@ const diagnosticPaths = (text: string): string[] => {
   for (const match of text.matchAll(tokens)) {
     const quoted = /^["'`]/.test(match[0])
     const candidate = quoted ? match[0].slice(1, -1) : match[0]
-    if (!/^(?:[A-Za-z]:[\\/]|\\\\[^\\]+\\[^\\]+|\/)/.test(candidate)) continue
+    if (!validDiagnosticPath(candidate)) continue
     if (!quoted) {
       // Do not recover a suffix inside another token, or a prefix of an unquoted spaced path.
       if (match.index > 0 && !/[\s:]/.test(text[match.index - 1])) continue
       if (!/^\s*(?::|$)/.test(text.slice(match.index + match[0].length))) continue
     }
-    if (candidate.length > 1000 || /[\u0000-\u001f\u007f]/.test(candidate)) continue
     paths.push(candidate)
   }
   return paths
@@ -70,6 +95,10 @@ const pathsNear = (output: string, failure: string): string[] => {
   const failurePattern = new RegExp(failure, 'i')
   const candidates = new Set<string>()
   for (const line of diagnosticLines(output, failurePattern)) {
+    if (typeof line !== 'string') {
+      candidates.add(line.path)
+      continue
+    }
     const failureMatch = failurePattern.exec(line)
     if (!failureMatch) continue
     const before = diagnosticPaths(line.slice(0, failureMatch.index))
