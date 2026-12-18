@@ -17,24 +17,31 @@ const plugins = import.meta.dirname
 mkdirSync(reports, { recursive: true })
 mkdirSync(root, { recursive: true })
 
-function install(version, sha256) {
-  const zip = join(root, 'v' + version[0] + '.zip')
-  const bin = join(root, version)
-  const url =
-    'https://github.com/anomalyco/opencode/releases/download/v' +
-    version +
-    '/opencode-windows-x64.zip'
+function extract(name, url, sha256, entry) {
+  const zip = join(root, name + '.zip')
   if (!existsSync(zip)) {
     execFileSync('curl.exe', ['-fLsS', '--retry', '3', '--max-time', '240', '-o', zip, url], {
       stdio: 'inherit'
     })
   }
   if (createHash('sha256').update(readFileSync(zip)).digest('hex') !== sha256) {
-    throw new Error('OpenCode archive checksum mismatch. Remove ' + zip + ' and retry ' + url)
+    throw new Error('Archive checksum mismatch. Remove ' + zip + ' and retry ' + url)
   }
+  const bin = join(root, name)
   mkdirSync(bin, { recursive: true })
-  execFileSync('tar.exe', ['-xf', zip, '-C', bin, 'opencode.exe'])
-  const exe = join(bin, 'opencode.exe')
+  execFileSync('tar.exe', ['-xf', zip, '-C', bin, entry])
+  return join(bin, entry)
+}
+
+function install(version, sha256) {
+  const exe = extract(
+    'opencode-' + version,
+    'https://github.com/anomalyco/opencode/releases/download/v' +
+      version +
+      '/opencode-windows-x64.zip',
+    sha256,
+    'opencode.exe'
+  )
   const actual = execFileSync(exe, ['--version'], { encoding: 'utf8', timeout: 15000 }).trim()
   if (actual.replace(/^opencode v/, '') !== version)
     throw new Error('Unexpected OpenCode version: ' + actual)
@@ -44,12 +51,21 @@ function install(version, sha256) {
 
 const v1 = install('1.19.4', '93b899277bd6f68803009e32bf71772ce43c34b18adf1e93b9b4d8780fdf62e5')
 const v2 = install('2.2.7', '91398e0e2c2bc72f6c93dbdae426a0710884ed3277a08558200753c7a995daa8')
+// OpenCode's Skill reader searches PATH before attempting its own archive extraction.
+const rg = extract(
+  'ripgrep-15.1.0',
+  'https://github.com/BurntSushi/ripgrep/releases/download/15.1.0/ripgrep-15.1.0-x86_64-pc-windows-msvc.zip',
+  '124510b94b6baa3380d051fdf4650eaa80a302c876d611e9dba0b2e18d87493a',
+  'ripgrep-15.1.0-x86_64-pc-windows-msvc/rg.exe'
+)
+execFileSync(rg, ['--version'], { stdio: 'inherit' })
 execFileSync('cmd.exe', ['/d', '/c', 'npm ci --ignore-scripts --no-audit --no-fund'], {
   cwd: plugins,
   stdio: 'inherit'
 })
 const env = {
   ...process.env,
+  PATH: dirname(rg) + ';' + process.env.PATH,
   OPENCODE_ACP_PATH: v1,
   OPENCODE_DESKTOP_TEST_PATH: v1,
   OPENCODE_REVIEWER_TEST_PATH: v1,
@@ -145,7 +161,7 @@ check(
         stdio: 'inherit',
         env: {
           ...env,
-          PATH: dirname(v1) + ';' + process.env.PATH,
+          PATH: dirname(v1) + ';' + env.PATH,
           OPEN_SCIENCE_TEST_OPENCODE_DESKTOP: '1',
           OPEN_SCIENCE_TEST_OPENCODE_PROCESSES: '1',
           PLAYWRIGHT_JSON_OUTPUT_NAME: file

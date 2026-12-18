@@ -32,6 +32,7 @@ export function verifyDesktop(report) {
       assert.equal(test.expectedStatus, 'passed', spec.title)
       assert.equal(test.results.at(-1)?.status, 'passed', spec.title)
       passed.push(spec.title)
+      if (test.results.length > 1) console.log('Passed on retry:', spec.title)
     }
   }
   assert.equal(passed.length, 5, 'Expected all five OpenCode desktop journeys')

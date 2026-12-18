@@ -139,7 +139,8 @@ OpenCode, ACP, framework launch, settings, delegation, Notebook, skills, reviewe
 provider packages and desktop fixtures. It restores the Windows E2E setup and runs
 `node scripts/ci/opencode-native/run.mjs`. Select `opencode-native` in the PR Gate manual
 dry-run to exercise the same job. Local Windows runs need the usual E2E build and Windows sandbox
-host. The command provisions both CLIs and plugins without account credentials or path variables.
+host. The command provisions both CLIs, ripgrep for Skill reads and the locked plugins without
+account credentials or path variables.
 
 The checked release digests and isolated plugin lock are test inputs. The 1.x desktop protocol
 exercises the capability probe, Notebook, Skill reads, MCP, uploads, delegation, both Specialist
