@@ -102,7 +102,10 @@ import { InternalWebEventStream, serializeWebEventPayload } from './internal-web
 import { DICTATION_BUSY, DICTATION_TIMEOUT, isDictationChannel } from '../../shared/local-models'
 import { PublicTaskEventStream } from './public-task-event-stream'
 import { TaskApiError, type HeadlessTaskApi } from './task-api'
-import { isAppOwnedNotebookFolderApproval } from '../../shared/acp-permission-contract'
+import {
+  isLocalFolderApproval,
+  withoutLocalFolderApprovals
+} from '../../shared/acp-permission-contract'
 
 const MAX_RPC_BODY_BYTES = 64 * 1024 * 1024
 const BUILTIN_BROWSER_LOGIN_TTL_MS = 60_000
@@ -3701,23 +3704,19 @@ const startWebHttpServer = async (options: WebServerOptions): Promise<RunningWeb
     if (
       remoteProjection &&
       event.channel === 'acp:permission-request' &&
-      isAppOwnedNotebookFolderApproval(event.payload)
+      isLocalFolderApproval(event.payload)
     ) {
       remoteProjection = undefined
+    } else if (remoteProjection && event.channel === 'acp:state') {
+      const payload = withoutLocalFolderApprovals(event.payload)
+      if (payload !== event.payload) remoteProjection = { ...remoteProjection, payload }
     } else if (
       remoteProjection &&
-      event.channel === 'acp:state' &&
-      event.payload.pendingPermissions.some(isAppOwnedNotebookFolderApproval)
+      event.channel === 'acp:event' &&
+      event.payload.some(isLocalFolderApproval)
     ) {
-      remoteProjection = {
-        ...remoteProjection,
-        payload: {
-          ...event.payload,
-          pendingPermissions: event.payload.pendingPermissions.filter(
-            (item) => !isAppOwnedNotebookFolderApproval(item)
-          )
-        }
-      }
+      const payload = event.payload.filter((item) => !isLocalFolderApproval(item))
+      remoteProjection = payload.length ? { ...remoteProjection, payload } : undefined
     }
     if (
       remoteProjection &&
