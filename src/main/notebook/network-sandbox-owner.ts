@@ -929,10 +929,7 @@ class NotebookNetworkSandboxOwner implements NotebookProcessSandbox {
     }
     const coversAuthority = (path: string): boolean => {
       const root = physicalPath(path)
-      return Boolean(
-        authorityRoot &&
-        (isSameOrAncestor(root, authorityRoot) || isSameOrAncestor(authorityRoot, root))
-      )
+      return Boolean(authorityRoot && isSameOrAncestor(root, authorityRoot))
     }
     const insideAuthority = (path: string): boolean => {
       const root = physicalPath(path)
@@ -942,6 +939,12 @@ class NotebookNetworkSandboxOwner implements NotebookProcessSandbox {
       restrictFolders === true
         ? applicableGrantedRoots.filter((root) => !insideAuthority(root.path))
         : applicableGrantedRoots
+
+    // Managed workspaces and command temp directories can live under configRoot.
+    // External grants must never confer write access to its descendants.
+    const writableGrantedPaths = applicableGrantedRoots
+      .filter((root) => root.access === 'rw' && !insideAuthority(root.path))
+      .map((root) => root.path)
 
     const skillReadRoots =
       includeExecutionRoots && this.options.configRoot
@@ -1040,20 +1043,14 @@ class NotebookNetworkSandboxOwner implements NotebookProcessSandbox {
                 ],
                 optionalReadWriteRoots: [
                   ...(invocation.filesystem.optionalReadWriteRoots ?? []),
-                  ...applicableGrantedRoots
-                    .filter((root) => root.access === 'rw')
-                    .map((root) => root.path)
+                  ...writableGrantedPaths
                 ].filter((path) => !coversAuthority(path))
               }
             : {}),
           readWriteRoots: [
             ...invocation.filesystem.readWriteRoots,
             commandTempRoot,
-            ...(nativeWindows
-              ? []
-              : applicableGrantedRoots
-                  .filter((root) => root.access === 'rw')
-                  .map((root) => root.path))
+            ...(nativeWindows ? [] : writableGrantedPaths)
           ].filter((path) => !coversAuthority(path)),
           deniedReadRoots: invocation.filesystem.deniedReadRoots,
           deniedWriteRoots: [
