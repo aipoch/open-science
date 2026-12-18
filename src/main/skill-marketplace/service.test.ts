@@ -734,6 +734,79 @@ describe('subscribed Skill Marketplace sources in SkillMarketplaceService', () =
     for (const dir of dirs.splice(0)) rmSync(dir, { recursive: true, force: true })
   })
 
+  it('pins mutable releases by content and offers updates only on a fresh snapshot', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'marketplace-mutable-'))
+    dirs.push(dir)
+    const sourceRepository = new SkillMarketplaceSourceRepository(dir)
+    const sourceId = 'skillhub-test'
+    await sourceRepository.add({
+      id: sourceId,
+      kind: 'skillhub',
+      name: 'Hub',
+      url: 'https://api.skillhub.cn',
+      trust: 'user-approved',
+      createdAt: new Date().toISOString()
+    })
+    let body = 'First'
+    const fetchMock = vi.fn<typeof fetch>(async (url) => {
+      const target = String(url)
+      if (target.includes('/download?')) {
+        expect(target).not.toContain('version=')
+        return new Response(
+          zipSync({ 'SKILL.md': strToU8('---\nname: mutable\ndescription: Test\n---\n' + body) })
+        )
+      }
+      if (target.endsWith('/skills/mutable'))
+        return Response.json({
+          skill: { slug: 'mutable', displayName: 'Mutable' },
+          latestVersion: { version: '1.0.0' }
+        })
+      if (target.includes('/api/skills?'))
+        return Response.json({
+          code: 0,
+          data: { total: 1, skills: [{ slug: 'mutable', name: 'Mutable' }] }
+        })
+      return new Response('', { status: 404 })
+    })
+    const service = new SkillMarketplaceService(fetchMock, {
+      sourceRepository,
+      installedEntryIds: async () => new Set(['mutable'])
+    })
+    const list = async (): Promise<{
+      sourceId: string
+      id: string
+      snapshotId: string
+      version: string
+    }> => {
+      const result = await service.list({ sourceId })
+      if (!result.ok) throw new Error(result.error)
+      return {
+        sourceId,
+        id: 'mutable',
+        snapshotId: result.value.snapshotId,
+        version: result.value.entries[0].version
+      }
+    }
+    const { version, ...identity } = await list()
+    expect(version).toMatch(/^sha256-[a-f0-9]{64}$/)
+    expect(await service.detail(identity)).toMatchObject({
+      ok: true,
+      value: { entry: { version } }
+    })
+    expect(await service.download(identity)).toMatchObject({
+      ok: true,
+      value: { receipt: { version } }
+    })
+    body = 'Second'
+    expect(await service.download(identity)).toEqual({ ok: false, error: 'snapshot-unavailable' })
+    const { version: nextVersion, ...next } = await list()
+    expect(nextVersion).not.toBe(version)
+    const updated = await service.download(next)
+    if (!updated.ok || !('policy' in updated.value)) throw new Error('Missing release policy')
+    expect(updated.value.policy?.isNewerVersion(nextVersion, version)).toBe(true)
+    expect(updated.value.policy?.isNewerVersion(nextVersion, nextVersion)).toBe(false)
+  })
+
   it('lists Official, inspects, adds, caches multi-page snapshots, rejects remote batches, and evicts on remove', async () => {
     const dir = mkdtempSync(join(tmpdir(), 'marketplace-svc-'))
     dirs.push(dir)
