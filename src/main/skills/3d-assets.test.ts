@@ -105,3 +105,17 @@ it('keeps display precision and multiline fields without importing active notebo
   ]
   expect(notebookPages({ cells }, [0]).map((p: { code: string }) => p.code)).toEqual(['x', '42'])
 })
+
+it('limits evidence before workbook conversion and preserves selected display values', () => {
+  const { delimited, worksheets } = load(join(scripts, 'evidence.mjs'))
+  const XLSX = load('styled-exceljs')
+  const book = XLSX.utils.book_new()
+  XLSX.utils.book_append_sheet(book, XLSX.utils.aoa_to_sheet([['ID'], ['0012']]), 'Data')
+  const bytes = XLSX.write(book, { type: 'buffer', bookType: 'xlsx', compression: true })
+  const selection = [{ name: 'Data', range: 'A1:A2' }]
+  expect(worksheets(bytes, selection)[0].table).toEqual([['ID'], ['0012']])
+  expect(() => worksheets(bytes, [{ name: 'Data', range: 'A1:B60000' }])).toThrow(
+    'smaller valid range'
+  )
+  expect(() => delimited('x'.repeat(32768))).toThrow('display limit')
+})

@@ -24,6 +24,8 @@ Use [evidence.mjs](../scripts/evidence.mjs) in the separate authoring directory.
 - For tables use `table: delimited(csvText)` or `pages: worksheets(bytes, [{name: 'Data', range: 'A1:E48'}])`. Select a header and the minimum required rows. Review formatted values, hidden rows and cached formula results. CSV values remain strings. A workbook without cached results needs a reviewed static export.
 - Give each Notebook or associated source file a record. Use `pages: notebookPages(notebook, [2, 5])` to extract two zero-based cells with plain source, saved text, errors and PNG outputs. Remove credentials and private paths. Review unsupported rich output separately. Never rerun imported code for display.
 
+Check table file size before reading. The helpers accept up to 8 MiB of CSV, TSV or XLSX input and 8 MiB of display text, with up to 100,000 selected cells across ranges and 32,767 characters per cell. XLSX processing also limits the workbook to 512 parts, 32 MiB expanded, and 100,000 rows, cells and shared strings each. For larger sources, prepare a smaller reviewed excerpt with its header, stable identifiers and original Version locator. Report omissions.
+
 For a station that targets one sample, supply the exact first-column key and optional zero-based page in the existing event.
 
 ```js

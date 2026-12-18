@@ -46,7 +46,10 @@ Use the Artifact `versionId` referenced on that branch. Filenames can recur acro
 if ((await host.capabilities()).artifacts) {
   const versionId = '<Version ID from the selected conversation path>'
   const sourcePath = await host.artifactPath(versionId)
-  console.log(await require('node:fs').promises.readFile(sourcePath, 'utf8'))
+  const fs = require('node:fs').promises
+  if ((await fs.stat(sourcePath)).size > 8 * 1024 ** 2)
+    throw new Error('Select a smaller table excerpt')
+  console.log(await fs.readFile(sourcePath, 'utf8'))
 }
 ```
 
