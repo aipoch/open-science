@@ -76,10 +76,12 @@ const storedSourceSchema = z
     createdAt: z.string().datetime(),
     lastRefreshedAt: z.string().datetime().optional()
   })
-  .refine(
-    (source) =>
-      (!source.publicKey && !source.keyFingerprint && !source.keyId) ||
-      Boolean(source.publicKey && source.keyFingerprint && source.keyId)
+  .refine((source) =>
+    source.trust === 'verified'
+      ? (source.kind === 'openscience-skill-json' ||
+          source.kind === 'openscience-specialist-json') &&
+        Boolean(source.publicKey && source.keyFingerprint && source.keyId)
+      : !source.publicKey && !source.keyFingerprint && !source.keyId
   )
 
 const documentSchema = z
