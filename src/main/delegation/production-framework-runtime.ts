@@ -41,8 +41,13 @@ import type {
 import { DelegateIdleBudget, DelegateRuntimePool } from './delegate-runtime-pool'
 import { assertCodexLaunchIsolated } from './codex-execution'
 import { assertPiNativeDelegationDisabled } from './pi-execution'
-import { CODEX_ACP_VERSION, CODEX_VERSION } from '../settings/managed-codex'
-import type { DelegateExecutionInput } from './execution-port'
+import { probeCodexDelegation, type CodexCapabilities } from './codex-capabilities'
+import { DurableDelegatedWorkError } from './durable-delegated-work'
+import type {
+  CertifyDelegateBackend,
+  DelegateExecutionBackendClaim,
+  DelegateExecutionInput
+} from './execution-port'
 import {
   prepareOpenCodeRuntime,
   type PreparedOpenCodeRuntime
@@ -94,12 +99,6 @@ const DELEGATED_CHILD_SYSTEM_PROMPT_APPEND = [
 // window only has to cover the next fan-out of the same configuration.
 const SHARED_RUNTIME_IDLE_MS = 3 * 60 * 1000
 
-// A shared Codex process is audited against the reviewed runtime identities, the same defaults the
-// delegated execution wrapper certifies when no installed identity is supplied.
-const SHARED_CODEX_IDENTITY = Object.freeze({
-  nativeVersion: CODEX_VERSION,
-  adapterVersion: CODEX_ACP_VERSION
-})
 const log = createLogger('delegation:framework-runtime')
 
 type SharedDelegateRuntime = Readonly<{
@@ -110,6 +109,7 @@ type SharedDelegateRuntime = Readonly<{
 
 type SharedDelegateRuntimeConfig = Readonly<{
   backend: ResolvedAgentBackend
+  codexCapabilities?: CodexCapabilities
   home: string
   projectId: string
   sessionId: string
@@ -153,7 +153,8 @@ const sharedDelegateRuntimeKey = (
   session: Readonly<{ projectId: string; sessionId: string }>,
   specialist?: SharedSpecialistScope,
   launchFiles: ReadonlyArray<readonly [string, string]> = [],
-  delegateBatchId?: string
+  delegateBatchId?: string,
+  codexRuntimeKey?: string
 ): string => {
   const args = backend.args ?? []
   // prepareOpenCodeRuntime replaces the 1.x usage listener with a pool-owned one.
@@ -173,6 +174,7 @@ const sharedDelegateRuntimeKey = (
     .update(
       JSON.stringify({
         delegateBatchId,
+        codexRuntimeKey,
         framework: backend.framework.id,
         executablePath: backend.executablePath,
         args: processArgs,
@@ -364,8 +366,12 @@ const createProductionDelegatedFrameworkRuntime = (
                 // The shared process must satisfy the same certification guard as a per-Attempt
                 // launch; the Attempt no longer spawns one to be audited.
                 if (config.frameworkId === 'pi') assertPiNativeDelegationDisabled(spawnInput)
-                else if (config.frameworkId === 'codex')
-                  assertCodexLaunchIsolated(spawnInput, config.home, SHARED_CODEX_IDENTITY)
+                else if (config.frameworkId === 'codex') {
+                  assertCodexLaunchIsolated(spawnInput, config.home)
+                  if (!config.codexCapabilities)
+                    throw new Error('Missing Codex capability evidence.')
+                  config.codexCapabilities.assertCurrent(spawnInput)
+                }
               } else {
                 throw new Error(`Framework ${config.frameworkId} cannot share a delegated runtime.`)
               }
@@ -410,7 +416,10 @@ const createProductionDelegatedFrameworkRuntime = (
                 delegatedRuntimeHome: config.home,
                 registerOpenCodeStoreRelease: (release) => storeReleases.add(release),
                 spawnProcess,
-                spawnAgent: () => backend.framework.spawn({ ...spawnInput, spawnProcess })
+                spawnAgent: () => {
+                  config.codexCapabilities?.assertCurrent(spawnInput)
+                  return backend.framework.spawn({ ...spawnInput, spawnProcess })
+                }
               })
               const value: SharedDelegateRuntime = { runtime, sessions, home: config.home }
               // Pool reuse and cold starts are the inputs for tuning the idle window.
@@ -580,6 +589,29 @@ const createProductionDelegatedFrameworkRuntime = (
       // The exact provider/model is validated by admission's model resolver. This certification hook
       // must not read the process-wide Active model, which may differ from the originating Session.
       const assertProviderAvailable = async (): Promise<void> => undefined
+      // Evidence belongs to a single in-memory model admission, never a version or saved path.
+      const evidence = new WeakMap<ResolvedAgentBackend, CodexCapabilities>()
+      const certifyBackend: CertifyDelegateBackend = async ({ snapshot, backendLease }) => {
+        let claim: DelegateExecutionBackendClaim | undefined
+        try {
+          if (backendLease) claim = backendLease.claim()
+          else {
+            const settings = options.runtime.settingsService
+            if (!settings.resolveAdmittedSubagentBackend)
+              throw new Error('Admitted delegated backend resolution is unavailable.')
+            const backend = await settings.resolveAdmittedSubagentBackend(snapshot)
+            claim = { backend, release: () => releaseResolvedAgentBackendLeases(backend) }
+          }
+          evidence.set(claim.backend, await probeCodexDelegation(claim.backend))
+          return claim
+        } catch {
+          await claim?.release().catch(() => undefined)
+          throw new DurableDelegatedWorkError(
+            'unsupported_framework',
+            'Codex native delegation entry points could not be certified.'
+          )
+        }
+      }
       const prepareScope = async (
         input: DelegateExecutionInput
       ): Promise<PreparedProductionFrameworkScope> => {
@@ -635,6 +667,11 @@ const createProductionDelegatedFrameworkRuntime = (
         let openCodeRuntime: PreparedOpenCodeRuntime | undefined
         let preparedSkills: AcpRuntimeCompositionOptions['preparedSkills']
         try {
+          const codexCapabilities =
+            frameworkId === 'codex'
+              ? (evidence.get(backend) ?? (await probeCodexDelegation(backend)))
+              : undefined
+          codexCapabilities?.assertCurrent(backend)
           await mkdir(runtimeHome, { recursive: true, mode: 0o700 })
           const durable = await options.readSession(input.session)
           const graph = durable && materializeSessionConversationGraph(durable).conversationGraph
@@ -671,12 +708,14 @@ const createProductionDelegatedFrameworkRuntime = (
                   input.session,
                   specialistScope,
                   frameworkId === 'pi' ? await piLaunchFiles(backend) : [],
-                  harnessBatchId
+                  harnessBatchId,
+                  codexCapabilities?.key
                 )
               : undefined
           const sharedConfig = sharedRuntimeKey
             ? {
                 backend,
+                codexCapabilities,
                 home: join(
                   options.dataRoot,
                   'delegation',
@@ -907,6 +946,7 @@ const createProductionDelegatedFrameworkRuntime = (
           if (delegatedSpawn)
             return {
               ...base,
+              codexCapabilities,
               spawn: {
                 ...delegatedSpawn,
                 spawnProcess: (command, args, spawnOptions) =>
@@ -927,7 +967,7 @@ const createProductionDelegatedFrameworkRuntime = (
             return { ...base, sessionSetup: sessionSetup(runtimeBackend) }
           }
           if (sharedRuntimeKey) {
-            if (frameworkId !== 'opencode') return { ...base, sharedRuntimeKey }
+            if (frameworkId !== 'opencode') return { ...base, sharedRuntimeKey, codexCapabilities }
             // The admission audit needs the exact project and overlay configuration, but the pool
             // owns the materialized copy; describe it from the admitted snapshot instead.
             const modelConfig: AgentModelConfig = {
@@ -991,9 +1031,11 @@ const createProductionDelegatedFrameworkRuntime = (
           }
           return {
             async createSession(request) {
+              config.codexCapabilities?.assertCurrent(config.backend)
               pool = getPool()
               shared = await pool.acquire(key, config)
               try {
+                config.codexCapabilities?.assertCurrent(config.backend)
                 const delegate: DelegateSessionContext = {
                   notebook: owned.connection,
                   ...(scope.artifactCurrentRunFile
@@ -1106,6 +1148,7 @@ const createProductionDelegatedFrameworkRuntime = (
       return {
         frameworkId,
         assertProviderAvailable,
+        ...(frameworkId === 'codex' ? { certifyBackend } : {}),
         prepare,
         createRuntime
       }

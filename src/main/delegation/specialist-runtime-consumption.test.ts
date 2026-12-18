@@ -3,7 +3,6 @@ import type { ChildProcessWithoutNullStreams } from 'node:child_process'
 import { describe, expect, it, vi } from 'vitest'
 
 import { opencodeFramework } from '../agent-framework'
-import { CODEX_ACP_VERSION, CODEX_VERSION } from '../settings/managed-codex'
 import type { AcpDelegateRuntime } from './acp-execution'
 import { createClaudeCodeDelegateExecution } from './claude-code-execution'
 import {
@@ -134,7 +133,6 @@ const factories: ReadonlyArray<{
       const requests: Harness['requests'] = []
       const codex = createCodexDelegateExecution({
         capacity: 2,
-        runtime: { nativeVersion: CODEX_VERSION, adapterVersion: CODEX_ACP_VERSION },
         framework: {
           spawn: () => ({ kill: vi.fn() }) as unknown as ChildProcessWithoutNullStreams
         },
@@ -151,6 +149,7 @@ const factories: ReadonlyArray<{
             workspace: { cwd: `/workspace/${delegateInput.frameId}` },
             runtimeHome,
             capability: { revoke: async () => undefined },
+            codexCapabilities: { key: 'fixture', assertCurrent: vi.fn() },
             spawn: {
               executablePath: '/bin/codex-acp',
               args: [],
