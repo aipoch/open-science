@@ -1,6 +1,5 @@
 import { spawn } from 'node:child_process'
-import { mkdtemp, mkdir, rm, writeFile } from 'node:fs/promises'
-import { stageOpenCodePlugins } from '../../../test/opencode-plugins'
+import { mkdtemp, mkdir, realpath, rm, writeFile } from 'node:fs/promises'
 import { createServer } from 'node:http'
 import type { AddressInfo } from 'node:net'
 import { tmpdir } from 'node:os'
@@ -8,6 +7,7 @@ import { dirname, join } from 'node:path'
 import { Readable, Writable } from 'node:stream'
 import * as acp from '@agentclientprotocol/sdk'
 import { expect, it } from 'vitest'
+import { stageOpenCodePlugins } from '../../../test/opencode-plugins'
 
 import { prepareOpenCodeRuntime } from '../delegation/opencode-runtime-preparation'
 import { AgentMcpHttpHost } from '../acp/mcp-http-host'
@@ -21,7 +21,9 @@ const executable = process.env.OPENCODE_ACP_PATH
 it.runIf(executable).each([false, true])(
   'reads an enabled Skill root file and nested reference through native OpenCode (desktop=%s)',
   async (desktop) => {
-    const root = await mkdtemp(join(tmpdir(), 'os skill-reference-'))
+    // Windows runners can expose an 8.3 TEMP alias. Match OpenCode's canonical read paths
+    // when building the fixture's Skill allowlist and protected roots.
+    const root = await realpath(await mkdtemp(join(tmpdir(), 'os skill-reference-')))
     const workspace = join(root, 'workspace')
     const skillDir = join(opencodeConfigDir(root), 'skills', 'os-personal-sci-article-workflow')
     await mkdir(workspace, { recursive: true })
@@ -221,7 +223,7 @@ it.runIf(executable).each([false, true])(
 it.runIf(executable)(
   'isolates native discovery for parallel Main and Specialist processes sharing source documents',
   async () => {
-    const root = await mkdtemp(join(tmpdir(), 'opencode-parallel-skills-'))
+    const root = await realpath(await mkdtemp(join(tmpdir(), 'opencode-parallel-skills-')))
     const workspace = join(root, 'workspace')
     await mkdir(workspace)
     for (const name of ['mcp-genes', 'mcp-orphadata']) {
