@@ -71,7 +71,8 @@ function displayPage({ title, text, code, media, table, cues }) {
   if (
     media != null &&
     (!words(media) ||
-      !/^data:(?:image\/(?:png|jpeg|webp)|video\/(?:mp4|webm));base64,[A-Za-z0-9+/]+=*$/.test(
+      media.slice(media.indexOf(',') + 1).length % 4 !== 0 ||
+      !/^data:(?:image\/(?:png|jpeg|webp)|video\/(?:mp4|webm));base64,[A-Za-z0-9+/]+={0,2}$/.test(
         media
       ))
   )

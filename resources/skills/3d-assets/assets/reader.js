@@ -61,11 +61,30 @@
   const matches = add(list, 'div')
   const history = []
   let video
+  let mediaURL
+  // Treat serialized reader content as data even if the HTML has been edited after assembly.
+  function openMedia(value) {
+    const match =
+      /^data:(image\/(?:png|jpeg|webp)|video\/(?:mp4|webm));base64,([A-Za-z0-9+/]+={0,2})$/.exec(
+        value
+      )
+    if (!match || match[2].length % 4) return
+    const [, type, encoded] = match
+    const bytes = Uint8Array.fromBase64
+      ? Uint8Array.fromBase64(encoded)
+      : Uint8Array.from(atob(encoded), (c) => c.charCodeAt(0))
+    mediaURL = URL.createObjectURL(new Blob([bytes], { type }))
+    return type
+  }
   function remember() {
     if (video) {
       positions.set(video.dataset.key, video.currentTime)
       video.pause()
       video = undefined
+    }
+    if (mediaURL) {
+      URL.revokeObjectURL(mediaURL)
+      mediaURL = undefined
     }
   }
 
@@ -223,22 +242,23 @@
       select.selectedIndex = index
       select.onchange = () => render(section, current, select.selectedIndex)
     }
-    if (page.media?.startsWith('data:video/')) {
+    const mediaType = page.media && openMedia(page.media)
+    if (mediaType?.startsWith('video/')) {
       video = add(article, 'video')
       video.controls = true
-      video.src = page.media
+      video.src = mediaURL
       video.dataset.key = JSON.stringify([current.id, index])
       video.currentTime = positions.get(video.dataset.key) ?? 0
       for (const cue of page.cues ?? [])
         button(article, cue.title, () => {
           video.currentTime = cue.seconds
         })
-    } else if (page.media) {
+    } else if (mediaType) {
       const zoom = button(article, '')
       zoom.className = 'picture'
       const image = add(zoom, 'img')
       image.alt = page.title
-      image.src = page.media
+      image.src = mediaURL
       zoom.onclick = () => image.classList.toggle('zoom')
     }
     if (page.text) add(article, 'p', page.text)
