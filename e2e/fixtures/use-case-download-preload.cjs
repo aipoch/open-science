@@ -47,6 +47,11 @@ if (!process.versions.electron && process.env.OPEN_SCIENCE_E2E_USE_CASE_GATE) {
         '## Field observations\n\nCompare rainfall and river discharge across the field monitoring stations.'
       )
     }
+    if (options?.method === 'HEAD' && resource.endsWith('/attachment/attachment.json')) {
+      appendFileSync(gate + '.probes', resource + '\n')
+      const present = attachmentCase && resource === 'example-1/attachment/attachment.json'
+      return new Response(null, { status: present ? 200 : 403 })
+    }
     const archive = /^example-([1-9]\d*)\/example\.science$/.exec(resource)
     const bytes = archive && packages[Number(archive[1]) - 1]
     if (!bytes) throw new Error(`Unexpected Use Case fixture request for ${resource}`)

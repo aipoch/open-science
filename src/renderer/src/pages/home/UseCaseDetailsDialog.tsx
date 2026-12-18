@@ -1,3 +1,5 @@
+import { useEffect, useState } from 'react'
+import { isRemoteWebSurface } from '@/lib/session-package-capabilities'
 import {
   UseCaseDetailsBody,
   UseCaseDetailsHeader,
@@ -26,6 +28,23 @@ export const UseCaseDetailsDialog = ({
   renderDownloadStatus
 }: Props): React.JSX.Element => {
   const { t } = useTranslation()
+  const { slug, sha256 } = item
+  const [available, setAvailable] = useState<string>()
+  const version = `${slug}:${sha256}`
+  if (available && available !== version) setAvailable(undefined)
+  useEffect(() => {
+    if (isRemoteWebSurface()) return
+    let active = true
+    void window.api.sessions
+      .useCaseHasAttachments(slug)
+      .then((present) => {
+        if (active && present) setAvailable(version)
+      })
+      .catch(() => undefined)
+    return () => {
+      active = false
+    }
+  }, [slug, version])
   const importDialogOpen = usePackageOperationStore((state) => state.open)
   return (
     <Dialog.Root
@@ -37,7 +56,7 @@ export const UseCaseDetailsDialog = ({
       <Dialog.Portal>
         <Dialog.Overlay className={dialogOverlayClassName} />
         <CaseAttachmentDialogContent
-          source={{ kind: 'official', slug: item.slug }}
+          source={available === version ? { kind: 'official', slug } : undefined}
           collapsedSize="h-[min(780px,88svh)] w-[min(960px,calc(100vw-2rem))]"
           onInteractOutside={(event) => {
             // The global import dialog is a sibling portal, not a child of these details.

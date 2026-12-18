@@ -88,7 +88,11 @@ export const TeamCaseDetailsDialog = ({
       <Dialog.Portal>
         <Dialog.Overlay className={dialogOverlayClassName} />
         <CaseAttachmentDialogContent
-          source={open && activeItem ? { kind: 'team', caseId: targetId } : undefined}
+          source={
+            open && activeItem?.summary.features.includes('attachment')
+              ? { kind: 'team', caseId: targetId }
+              : undefined
+          }
           collapsedSize="h-auto w-[min(92vw,42rem)]"
           aria-label={t('team case details')}
           onEscapeKeyDown={(event) => {

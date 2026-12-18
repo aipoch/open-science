@@ -360,6 +360,7 @@ export const WEB_INVOKE_CHANNELS = {
   'sessions.unlinkPdfContext': 'sessions:unlink-pdf-context',
   'sessions.updateArchive': 'sessions:update-archive',
   'sessions.useCaseCatalog': 'sessions:use-case-catalog',
+  'sessions.useCaseHasAttachments': 'sessions:use-case-has-attachments',
   'sessions.useCaseIntroduction': 'sessions:use-case-introduction',
   'settings.addCustomServer': 'settings:add-custom-server',
   'settings.addOnboardingKiloProvider': 'settings:add-onboarding-kilo-provider',
