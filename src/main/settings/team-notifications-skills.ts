@@ -74,14 +74,17 @@ export const readMatchedLocalTeamSkills = async (
 export const resolveTeamSkillChanges = async (
   team: Pick<TeamAccountOwner, 'teamSkill'>,
   matched: readonly MatchedLocalTeamSkill[],
-  signal: AbortSignal
+  signal: AbortSignal,
+  lookupBatch?: (ids: string[]) => Promise<Record<string, unknown>>
 ): Promise<TeamSkillChangeItem[]> => {
   // No matching local team receipts -> empty result, never call POST /api/skills/lookup.
   if (matched.length === 0) return []
 
   const ids = matched.map((entry) => entry.receipt.skillId)
   const remoteMap: Map<string, TeamSkillLookup> = await lookupTeamSkills(ids, async (batch) => {
-    const raw = await team.teamSkill({ kind: 'lookup', ids: batch }, signal)
+    const raw = lookupBatch
+      ? await lookupBatch(batch)
+      : await team.teamSkill({ kind: 'lookup', ids: batch }, signal)
     const parsed = teamSkillResponses.lookup.safeParse(raw)
     if (!parsed.success) {
       throw new TeamApiError('invalid-response', 'The team skill lookup response is invalid.')
