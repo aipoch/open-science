@@ -86,7 +86,7 @@ function rowAttachments(
   attachments: LiteratureAttachmentView[],
   getFormat: LiteratureRendererHost['getPreviewFormatForFile']
 ): {
-  primary?: LiteratureAttachmentView
+  pdfs: LiteratureAttachmentView[]
   tables: LiteratureAttachmentView[]
   images: LiteratureAttachmentView[]
   others: LiteratureAttachmentView[]
@@ -94,28 +94,22 @@ function rowAttachments(
   const tables: LiteratureAttachmentView[] = []
   const images: LiteratureAttachmentView[] = []
   const others: LiteratureAttachmentView[] = []
-  let primary: LiteratureAttachmentView | undefined
-  let unavailablePaper: LiteratureAttachmentView | undefined
+  const pdfs: LiteratureAttachmentView[] = []
   for (const attachment of attachments) {
     const version = attachment.versions[0]
     if (!version) continue
     const format = getFormat({ name: version.filename, mimeType: version.contentType })
-    if (attachment.kind === 'supplementary' && (format === 'csv' || format === 'spreadsheet')) {
+    if (format === 'pdf') {
+      pdfs.push(attachment)
+    } else if (format === 'csv' || format === 'spreadsheet') {
       tables.push(attachment)
-      continue
-    }
-    if (format === 'image' || format === 'tiff') {
+    } else if (format === 'image' || format === 'tiff') {
       images.push(attachment)
-      continue
-    }
-    others.push(attachment)
-    if (attachment.kind === 'fullText' && format === 'pdf') {
-      if (version.availability === 'unavailable') unavailablePaper ??= attachment
-      else primary ??= attachment
+    } else {
+      others.push(attachment)
     }
   }
-  primary ??= unavailablePaper
-  return { primary, tables, images, others: others.filter((file) => file !== primary) }
+  return { pdfs, tables, images, others }
 }
 
 type AttachmentGroup = {
@@ -124,14 +118,17 @@ type AttachmentGroup = {
 }
 
 function AttachmentItems({
+  pdf,
   files,
   onPreview,
   disabled
 }: {
+  pdf: boolean
   files: LiteratureAttachmentView[]
   onPreview: (attachment: LiteratureAttachmentView) => void
   disabled: boolean
 }): React.JSX.Element[] {
+  const { t } = useTranslation()
   const { FileTypeIcon } = useLiteratureHost()
   const labels = files.map((file) => file.versions[0].filename.normalize().replace(/\s+/g, ' '))
   const lastNumber = new Map(labels.map((label) => [label, 0]))
@@ -155,17 +152,24 @@ function AttachmentItems({
           {filename}
           {number > 1 && ` (${number})`}
         </span>
+        {pdf && attachment.kind === 'supplementary' && (
+          <span className="ml-auto shrink-0 pl-2 text-xs text-muted-foreground">
+            {t('Supplement')}
+          </span>
+        )}
       </DropdownMenuItem>
     )
   })
 }
 
 function AttachmentMenu({
+  pdf = false,
   groups,
   total,
   disabled,
   onPreview
 }: {
+  pdf?: boolean
   groups: AttachmentGroup[]
   total: number
   disabled: boolean
@@ -173,7 +177,7 @@ function AttachmentMenu({
 }): React.JSX.Element {
   const { t } = useTranslation()
   const trigger = useRef<HTMLButtonElement>(null)
-  const label = t('Attachments: {{total}}', { total })
+  const label = pdf ? `${t('PDF')} (${total})` : t('Attachments: {{total}}', { total })
   const select = (attachment: LiteratureAttachmentView): void => {
     trigger.current?.focus({ preventScroll: true })
     onPreview(attachment)
@@ -197,14 +201,14 @@ function AttachmentMenu({
               aria-label={label}
               disabled={disabled}
             >
-              <Paperclip className="size-4" aria-hidden="true" />
+              {pdf ? <PdfIcon /> : <Paperclip className="size-4" aria-hidden="true" />}
               {total}
             </Button>
           </DropdownMenuTrigger>
         </TooltipTrigger>
         <TooltipContent>
           <div>{label}</div>
-          {groups.map((group) => `${group.label} (${group.files.length})`).join(' · ')}
+          {!pdf && groups.map((group) => `${group.label} (${group.files.length})`).join(' · ')}
         </TooltipContent>
       </Tooltip>
       <DropdownMenuContent align="end">
@@ -212,7 +216,7 @@ function AttachmentMenu({
           <DropdownMenuGroup key={label} aria-label={label}>
             {index > 0 && <DropdownMenuSeparator />}
             <DropdownMenuLabel>{label}</DropdownMenuLabel>
-            <AttachmentItems files={files} disabled={disabled} onPreview={select} />
+            <AttachmentItems pdf={pdf} files={files} disabled={disabled} onPreview={select} />
           </DropdownMenuGroup>
         ))}
       </DropdownMenuContent>
@@ -291,7 +295,7 @@ export const LiteratureItemRow = memo(function LiteratureItemRow({
   const host = useLiteratureHost()
 
   const { t } = useTranslation()
-  const { primary, tables, images, others } = rowAttachments(entry.attachments, (file) =>
+  const { pdfs, tables, images, others } = rowAttachments(entry.attachments, (file) =>
     host.getPreviewFormatForFile(file)
   )
   const total = tables.length + images.length + others.length
@@ -300,15 +304,19 @@ export const LiteratureItemRow = memo(function LiteratureItemRow({
     actions.current.previewAttachment(entry, attachment)
   const previewButton = (attachment: LiteratureAttachmentView): React.JSX.Element => {
     const version = attachment.versions[0]
-    const isPdf = attachment === primary
+    const isPdf = attachment === pdfs[0]
+    const title =
+      isPdf && attachment.kind === 'supplementary'
+        ? `${version.filename} · ${t('Supplement')}`
+        : version.filename
     return (
-      <LiteratureTextTooltip text={version.filename}>
+      <LiteratureTextTooltip text={title}>
         <Button
           type="button"
           variant="ghost"
           size="sm"
           className="gap-0.5 px-1 text-xs text-primary"
-          aria-label={t('Preview {{title}}', { title: version.filename })}
+          aria-label={t('Preview {{title}}', { title })}
           disabled={previewDisabled || version.availability === 'unavailable'}
           onClick={() => onPreview(attachment)}
         >
@@ -564,16 +572,27 @@ export const LiteratureItemRow = memo(function LiteratureItemRow({
       })}
       <td className="@min-[640px]/literature-results:sticky right-12 z-20 border-l border-transparent bg-inherit @min-[640px]/literature-results:group-data-[overflow-right=true]/journal-scroll:border-border-300/60 px-2 py-2 text-center align-middle before:pointer-events-none before:absolute before:inset-y-0 before:right-full before:w-2 before:bg-linear-to-l before:from-foreground/5 before:to-transparent before:opacity-0 @min-[640px]/literature-results:group-data-[overflow-right=true]/journal-scroll:before:opacity-100">
         <div className="grid grid-cols-2 items-center justify-items-center">
-          {!primary && !total ? (
+          {!pdfs.length && !total ? (
             <span className="col-span-2 text-muted-foreground">—</span>
           ) : (
-            <div>{primary && previewButton(primary)}</div>
+            <div>
+              {pdfs.length === 1 && previewButton(pdfs[0])}
+              {pdfs.length > 1 && (
+                <AttachmentMenu
+                  pdf
+                  groups={[{ label: t('PDF'), files: pdfs }]}
+                  total={pdfs.length}
+                  disabled={previewDisabled}
+                  onPreview={onPreview}
+                />
+              )}
+            </div>
           )}
           {total === 1 && previewButton(tables[0] ?? images[0] ?? others[0])}
           {total > 1 && (
             <AttachmentMenu
               groups={[
-                { label: t('Supplementary tables'), files: tables },
+                { label: t('Tables'), files: tables },
                 { label: t('Images'), files: images },
                 { label: t('Other files'), files: others }
               ].filter((group) => group.files.length)}
