@@ -6389,54 +6389,87 @@ describe('notebook runtime service', () => {
       }
     })
 
-    it('rejects failed Shell process teardown after cancellation without persisting cancelled', async () => {
-      const root = await createStorageRoot()
-      const repository = new NotebookRunRepository(root)
-      const started = createDeferred<void>()
-      const cancellation = new AbortController()
-      const service = new NotebookRuntimeService({
-        memoryPolicy: healthyNotebookMemoryPolicy(),
-        configRoot: root,
-        dataRoot: root,
-        projectId: 'default-project',
-        repository,
-        shellProcess: {
-          execute: async (request) => {
-            await new Promise<void>((resolve) => {
-              if (request.signal?.aborted) resolve()
-              else request.signal?.addEventListener('abort', () => resolve(), { once: true })
-              started.resolve()
-            })
-            return {
-              stdout: '',
-              stderr: 'Shell process cleanup could not be confirmed.',
-              exitCode: null,
-              cancelled: true,
-              errorCode: 'shell-cleanup-incomplete',
-              ownedTreeReaped: false
+    it.each(['cancel', 'timeout'] as const)(
+      'publishes one Shell cleanup-failure record after %s with the original output',
+      async (reason) => {
+        const root = await createStorageRoot()
+        const repository = new NotebookRunRepository(root)
+        const commitTerminalRun = vi.spyOn(repository, 'commitTerminalRun')
+        const started = createDeferred<void>()
+        const cancellation = new AbortController()
+        const stopIdentity = {}
+        const stdout = 'partial stdout'
+        const stderr = 'partial stderr and cleanup failure'
+        const service = new NotebookRuntimeService({
+          memoryPolicy: healthyNotebookMemoryPolicy(),
+          configRoot: root,
+          dataRoot: root,
+          projectId: 'default-project',
+          repository,
+          shellProcess: {
+            execute: async (request) => {
+              if (reason === 'cancel') {
+                await new Promise<void>((resolve) => {
+                  if (request.signal?.aborted) resolve()
+                  else request.signal?.addEventListener('abort', () => resolve(), { once: true })
+                  started.resolve()
+                })
+              }
+              return {
+                stdout,
+                stderr,
+                exitCode: null,
+                ...(reason === 'cancel' ? { cancelled: true } : { timedOut: true }),
+                errorCode: 'shell-cleanup-incomplete',
+                ownedTreeReaped: false,
+                stopIdentity,
+                stopFailure: { stage: 'process' }
+              }
             }
           }
+        })
+        const scope = { sessionId: 'session-1', workspaceCwd: root }
+        const execution = service.executeShell(
+          { ...scope, command: 'long-running' },
+          cancellation.signal
+        )
+        const outcome = execution.catch((error: unknown) => error)
+        try {
+          if (reason === 'cancel') {
+            await Promise.race([started.promise, execution])
+            cancellation.abort()
+            const result = await outcome
+            expect(result).toBeInstanceOf(NotebookExecutionStopError)
+            expect(result).toMatchObject({
+              stop: { stage: 'process', processId: expect.any(String) }
+            })
+          } else {
+            await expect(execution).resolves.toMatchObject({
+              stdout,
+              stderr,
+              exitCode: null,
+              errorCode: 'shell-cleanup-incomplete'
+            })
+          }
+          // Batch 0 characterization: cleanup currently takes precedence over both outcomes.
+          const durable = await repository.findExisting('default-project', scope.sessionId)
+          expect(durable?.runs).toHaveLength(1)
+          expect(durable?.runs[0]).toMatchObject({
+            status: 'failed',
+            exitCode: null,
+            outputs: [
+              { type: 'stream', name: 'stdout', text: stdout },
+              { type: 'stream', name: 'stderr', text: stderr }
+            ]
+          })
+          expect(commitTerminalRun).toHaveBeenCalledOnce()
+        } finally {
+          cancellation.abort()
+          await outcome
+          await service.shutdownAll()
         }
-      })
-      const scope = { sessionId: 'session-1', workspaceCwd: root }
-      const execution = service.executeShell(
-        { ...scope, command: 'long-running' },
-        cancellation.signal
-      )
-      const outcome = execution.catch((error) => error)
-      try {
-        await started.promise
-        cancellation.abort()
-        const result = await outcome
-        const durable = await repository.findExisting('default-project', scope.sessionId)
-        expect(durable?.runs[0]?.status).toBe('failed')
-        expect(result).toBeInstanceOf(NotebookExecutionStopError)
-      } finally {
-        cancellation.abort()
-        await outcome
-        await service.shutdownAll()
       }
-    })
+    )
 
     it('persists running Shell cancellation intent before Stop reaches the process', async () => {
       const root = await createStorageRoot()
