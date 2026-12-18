@@ -81,6 +81,13 @@ export const withComposerSend = (request: AcpPromptRequest, send: ComposerSend):
 export const composerSend = (request: AcpPromptRequest): ComposerSend | undefined =>
   (request as { [composerSendKey]?: ComposerSend })[composerSendKey]
 
+export function withoutComposerSend(request: AcpPromptRequest): AcpPromptRequest {
+  if (!composerSend(request)) return request
+  const copy: AcpPromptRequest & { [composerSendKey]?: ComposerSend } = { ...request }
+  delete copy[composerSendKey]
+  return copy
+}
+
 const log = createLogger('acp-prompt-preparation-owner')
 type SelectBridgeSkills = NonNullable<
   ResolvedAgentBackend['responsesTransportLease']

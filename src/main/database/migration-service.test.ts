@@ -298,64 +298,68 @@ describe('application database migrations', () => {
     if (storageRoot) await rm(storageRoot, { force: true, recursive: true })
   })
 
-  it('adds journal storage to the previous release without changing historical references', async () => {
-    const journalMigrations: readonly MigrationManifestEntry[] = MIGRATION_MANIFEST.filter(
-      ({ id }) => /journal/i.test(id)
-    )
-    expect(journalMigrations.map(({ id }) => id)).toEqual(['0046_journal_attributes'])
-    expect(journalMigrations[0].operations ?? []).toEqual([])
-    expect(
-      journalMigrations[0].statements.every((statement) =>
-        /^CREATE (?:TABLE|(?:UNIQUE )?INDEX)\b/.test(statement.trim())
+  it(
+    'adds journal storage to the previous release without changing historical references',
+    async () => {
+      const journalMigrations: readonly MigrationManifestEntry[] = MIGRATION_MANIFEST.filter(
+        ({ id }) => /journal/i.test(id)
       )
-    ).toBe(true)
-    storageRoot = await mkdtemp(join(tmpdir(), 'journal-schema-upgrade-'))
-    client = createProjectDbClient(storageRoot)
-    await createDatabaseAtReleasedManifest(client)
-    await client.$executeRawUnsafe('DROP TABLE "JournalItemBinding"')
-    await client.$executeRawUnsafe('DROP TABLE "JournalDatasetEntry"')
-    await client.$executeRawUnsafe('DROP TABLE "JournalDataset"')
-    await client.$executeRawUnsafe('DROP TABLE "Journal"')
-    await client.$executeRawUnsafe(
-      `DELETE FROM "_open_science_migrations" WHERE id IN ('0046_journal_attributes', '0047_session_replay', '0048_pdf_annotation_sharing')`
-    )
-    await client.$executeRaw`INSERT INTO "LiteratureItem"
+      expect(journalMigrations.map(({ id }) => id)).toEqual(['0046_journal_attributes'])
+      expect(journalMigrations[0].operations ?? []).toEqual([])
+      expect(
+        journalMigrations[0].statements.every((statement) =>
+          /^CREATE (?:TABLE|(?:UNIQUE )?INDEX)\b/.test(statement.trim())
+        )
+      ).toBe(true)
+      storageRoot = await mkdtemp(join(tmpdir(), 'journal-schema-upgrade-'))
+      client = createProjectDbClient(storageRoot)
+      await createDatabaseAtReleasedManifest(client)
+      await client.$executeRawUnsafe('DROP TABLE "JournalItemBinding"')
+      await client.$executeRawUnsafe('DROP TABLE "JournalDatasetEntry"')
+      await client.$executeRawUnsafe('DROP TABLE "JournalDataset"')
+      await client.$executeRawUnsafe('DROP TABLE "Journal"')
+      await client.$executeRawUnsafe(
+        `DELETE FROM "_open_science_migrations" WHERE id IN ('0046_journal_attributes', '0047_session_replay', '0048_pdf_annotation_sharing')`
+      )
+      await client.$executeRaw`INSERT INTO "LiteratureItem"
       (id, "itemType", title, "containerTitle", "updatedAt")
       VALUES ('synthetic-history', 'journalArticle', 'Independent migration fixture',
         'Imaginary Planetary Review', CURRENT_TIMESTAMP)`
-    const before = await client.literatureItem.findMany({
-      omit: { readingStatus: true, normalizedPersonalNote: true }
-    })
-    await expect(migrateApplicationDatabase(client)).resolves.toMatchObject({
-      applied: [
-        '0046_journal_attributes',
-        '0047_session_replay',
-        '0048_pdf_annotation_sharing',
-        '0049_pascalcase_table_names',
-        '0050_literature_translation',
-        '0051_literature_reading_status',
-        '0052_literature_personal_note_search',
-        '0053_literature_doi_identity',
-        '0054_slurm_job_reliability',
-        '0055_session_discussion_parent',
-        '0056_compute_kubernetes_workspace',
-        '0057_project_optimization_prompt',
-        '0058_session_schedules',
-        '0059_session_history',
-        '0060_image_models',
-        '0061_team_literature_links'
-      ]
-    })
-    expect(
-      await client.literatureItem.findMany({
+      const before = await client.literatureItem.findMany({
         omit: { readingStatus: true, normalizedPersonalNote: true }
       })
-    ).toEqual(before)
-    expect(await client.$queryRawUnsafe('SELECT * FROM "Journal"')).toEqual([])
-    expect(await client.$queryRawUnsafe('SELECT * FROM "JournalDataset"')).toEqual([])
-    expect(await client.$queryRawUnsafe('PRAGMA foreign_key_check')).toEqual([])
-    await expect(migrateApplicationDatabase(client)).resolves.toMatchObject({ applied: [] })
-  })
+      await expect(migrateApplicationDatabase(client)).resolves.toMatchObject({
+        applied: [
+          '0046_journal_attributes',
+          '0047_session_replay',
+          '0048_pdf_annotation_sharing',
+          '0049_pascalcase_table_names',
+          '0050_literature_translation',
+          '0051_literature_reading_status',
+          '0052_literature_personal_note_search',
+          '0053_literature_doi_identity',
+          '0054_slurm_job_reliability',
+          '0055_session_discussion_parent',
+          '0056_compute_kubernetes_workspace',
+          '0057_project_optimization_prompt',
+          '0058_session_schedules',
+          '0059_session_history',
+          '0060_image_models',
+          '0061_team_literature_links'
+        ]
+      })
+      expect(
+        await client.literatureItem.findMany({
+          omit: { readingStatus: true, normalizedPersonalNote: true }
+        })
+      ).toEqual(before)
+      expect(await client.$queryRawUnsafe('SELECT * FROM "Journal"')).toEqual([])
+      expect(await client.$queryRawUnsafe('SELECT * FROM "JournalDataset"')).toEqual([])
+      expect(await client.$queryRawUnsafe('PRAGMA foreign_key_check')).toEqual([])
+      await expect(migrateApplicationDatabase(client)).resolves.toMatchObject({ applied: [] })
+    },
+    WINDOWS_SQLITE_TEST_TIMEOUT_MS
+  )
 
   it('adds empty metadata commit receipts without inventing proof for historical references', async () => {
     storageRoot = await mkdtemp(join(tmpdir(), 'literature-receipt-upgrade-'))

@@ -4889,7 +4889,8 @@ test('validates local resources and exports selected session resources flat', as
   const actionBox = (await importButton.boundingBox())!
   await page.mouse.click(actionBox.x + actionBox.width + 4, actionBox.y + actionBox.height / 2)
   await expect(status).toHaveAttribute('aria-expanded', 'true')
-  await page.mouse.click(actionBox.x + 1, actionBox.y + 1)
+  // Hit the first CSS pixel of the rounded corner, even with fractional button bounds.
+  await page.mouse.click(actionBox.x + 0.5, actionBox.y + 0.5)
   await expect(status).toHaveAttribute('aria-expanded', 'false')
   const captureIsland = async (name: string): Promise<void> => {
     if (process.env.OPEN_SCIENCE_E2E_ATTACHMENT_SCREENSHOTS !== '1') return

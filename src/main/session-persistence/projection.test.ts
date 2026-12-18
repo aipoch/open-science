@@ -218,6 +218,7 @@ describe('Session projection', () => {
   describe('ordinary send begin-turn recovery', { timeout: 60_000 }, () => {
     type Fault =
       | 'prepare-expired'
+      | 'real-prepare-expired'
       | 'cancel-prepare-expired'
       | 'derived-expired'
       | 'prepare-uncertain'
@@ -312,12 +313,8 @@ describe('Session projection', () => {
               if (failures[0] === 'cancel') {
                 failures.shift()
                 abort.abort()
-              } else if (
-                failures[0] === 'prepare-expired' ||
-                failures[0] === 'cancel-prepare-expired'
-              ) {
-                if (failures.shift() === 'cancel-prepare-expired') abort.abort()
-                expect(dispatch).not.toHaveBeenCalled()
+              } else if (failures[0] === 'real-prepare-expired') {
+                failures.shift()
                 await delay(220)
               }
               return row
@@ -339,11 +336,28 @@ describe('Session projection', () => {
       ): Promise<Value> => {
         if (!options) return extended.$transaction(work as never) as Promise<Value>
         expect(options).toEqual({ maxWait: 30_000, timeout: 10_000 })
+        // Inject only after prepare has completed. Throwing here rolls SQLite back while
+        // keeping repeated retries independent of Prisma's retention of closed transactions.
+        const fault = failures[0]
+        if (fault === 'prepare-expired' || fault === 'cancel-prepare-expired') {
+          return extended.$transaction(async (tx) => {
+            await work(tx as Prisma.TransactionClient)
+            failures.shift()
+            if (fault === 'cancel-prepare-expired') abort.abort()
+            expect(dispatch).not.toHaveBeenCalled()
+            throw new Prisma.PrismaClientKnownRequestError(
+              'A commit cannot be executed on an expired transaction.',
+              { code: 'P2028', clientVersion: 'test' }
+            )
+          }, options)
+        }
         // Keep real Prisma/SQLite commit behavior while shortening deliberately expired test
         // transactions only. Production, and fixture setup, retain the normal timeout.
         return extended.$transaction((tx) => work(tx as Prisma.TransactionClient), {
           ...options,
-          ...(failures[0]?.endsWith('-expired') ? { timeout: 150 } : {})
+          ...(fault === 'real-prepare-expired' || fault === 'derived-expired'
+            ? { timeout: 150 }
+            : {})
         })
       }
       const shortened = new Proxy(extended, {
@@ -436,7 +450,7 @@ describe('Session projection', () => {
           markedAt: new Date(1000)
         }
       })
-      h.failures.push('prepare-expired')
+      h.failures.push('real-prepare-expired')
       await expect(h.start()).resolves.not.toHaveProperty('promptPreparationFailure')
       expect(h.attempts).toEqual(['prepare', 'prepare'])
       expect(h.dispatch).toHaveBeenCalledOnce()
