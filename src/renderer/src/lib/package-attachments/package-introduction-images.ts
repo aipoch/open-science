@@ -1,3 +1,5 @@
+import { prepareIntroductionImage } from '../../../../shared/introduction-runtime'
+import { readIntroductionAsset, type IntroductionAssetSource } from './package-introduction-assets'
 import type { PackageAttachmentIndex } from '../../../../shared/package-attachment'
 import { packageAttachmentPreviewPath } from '../../../../shared/package-attachment'
 import { caseAttachmentPreviewPath } from '../../../../shared/case-attachments'
@@ -37,7 +39,7 @@ type IndexedImage = PackageIntroductionAttachment & {
   mimeType: string
 }
 type DraftImage = { file: File; mimeType: string }
-type IntroductionImage = IndexedImage | DraftImage
+type IntroductionImage = IndexedImage | DraftImage | { asset: IntroductionAssetSource }
 
 export type ResolvePackageIntroductionImage = (destination: string) => IntroductionImage | undefined
 
@@ -45,6 +47,10 @@ type ImageIdentity = string | File
 type ReadImage = (image: IntroductionImage, signal: AbortSignal) => Promise<Blob | undefined>
 
 export function introductionImageIdentity(image: IntroductionImage): ImageIdentity {
+  if ('asset' in image) {
+    const { asset } = image
+    return 'file' in asset ? asset.file : JSON.stringify([asset.scope, asset.id, asset.sha256])
+  }
   if ('file' in image) return image.file
   return JSON.stringify(
     image.source === 'packageAttachment'
@@ -55,6 +61,8 @@ export function introductionImageIdentity(image: IntroductionImage): ImageIdenti
 
 async function readImage(image: IntroductionImage, signal: AbortSignal): Promise<Blob> {
   signal.throwIfAborted()
+  if ('asset' in image)
+    return prepareIntroductionImage(await readIntroductionAsset(image.asset, signal))
   if ('file' in image) return image.file.slice(0, image.file.size, image.mimeType)
 
   const { size, mimeType, ...attachment } = image
@@ -88,19 +96,23 @@ export class PackageIntroductionImages {
   private readonly entries = new Map<ImageIdentity, CachedImage>()
   private totalBytes = 0
 
-  constructor(private readonly read: ReadImage = readImage) {}
+  constructor(
+    private readonly read: ReadImage = readImage,
+    private readonly limit = INTRODUCTION_IMAGE_COUNT_LIMIT
+  ) {}
 
   retain(image: IntroductionImage): ImageUse | undefined {
-    const size = 'file' in image ? image.file.size : image.size
+    const size =
+      'asset' in image ? image.asset.size : 'file' in image ? image.file.size : image.size
     if (!Number.isSafeInteger(size) || size <= 0 || size > INTRODUCTION_IMAGE_MAX_BYTES)
       return undefined
-    if (!isPackageIntroductionRasterMime(image.mimeType)) return undefined
+    if (!('asset' in image) && !isPackageIntroductionRasterMime(image.mimeType)) return undefined
 
     const key = introductionImageIdentity(image)
     let entry = this.entries.get(key)
     if (!entry) {
       if (
-        this.entries.size >= INTRODUCTION_IMAGE_COUNT_LIMIT ||
+        this.entries.size >= this.limit ||
         this.totalBytes + size > INTRODUCTION_IMAGE_TOTAL_BYTES
       )
         return undefined
@@ -110,7 +122,12 @@ export class PackageIntroductionImages {
       const blob = Promise.resolve()
         .then(() => (signal.aborted ? undefined : this.read(image, signal)))
         .then((blob) =>
-          !signal.aborted && blob && blob.size > 0 && blob.size <= size ? blob : undefined
+          !signal.aborted &&
+          blob &&
+          blob.size > 0 &&
+          blob.size <= ('asset' in image ? INTRODUCTION_IMAGE_MAX_BYTES : size)
+            ? blob
+            : undefined
         )
         .catch(() => undefined)
       entry = { blob, size, references: 0, controller }

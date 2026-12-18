@@ -1,5 +1,6 @@
 import { MAX_UPLOAD_FILE_BYTES } from '../../shared/uploads'
 import { createHash } from 'node:crypto'
+import { isUtf8 } from 'node:buffer'
 import {
   filterInactivePackageIntroduction,
   getPackageIntroduction,
@@ -10,9 +11,19 @@ import {
   hasPackageResources,
   PACKAGE_ATTACHMENT_LIMIT,
   PACKAGE_ATTACHMENT_FILE_LIMIT,
-  packageAttachmentIndexSchema,
+  PACKAGE_INTRODUCTION_HTML_MAX_BYTES,
+  PACKAGE_HTML_INTRODUCTION_FILENAME,
+  PACKAGE_NOTE_FILENAME,
   type PackageAttachmentIndex
 } from '../../shared/package-attachment'
+import {
+  INTRODUCTION_ASSET_BYTES,
+  INTRODUCTION_ASSET_LIMIT,
+  INTRODUCTION_TOTAL_BYTES,
+  validIntroductionAssets,
+  validIntroductionPath
+} from '../../shared/introduction-assets'
+import { attachmentMembers, decodeAttachmentIndex } from './attachment-archive-index'
 import { z } from 'zod'
 import { createReadStream, createWriteStream, type ReadStream } from 'node:fs'
 import { lstat, mkdir, open, readdir, rm, stat } from 'node:fs/promises'
@@ -30,7 +41,7 @@ import {
 } from '../../shared/session-package'
 import { readFileWithinLimit } from '@aipoch/durable-files'
 import { assertRegularStoragePath as assertPackageSourcePath } from '../artifacts/provenance-storage'
-import { digestFileWithinBudget } from '../bounded-file-io'
+import { digestFileWithinBudget, readFilePageAndDigest } from '../bounded-file-io'
 import { pacedFileTransform } from '../file-io-pacing'
 import { assertPackageCapacity, packageCapacityChecker, packageDiskReserveBytes } from './capacity'
 import { createPackageContentVerifier, fileIdentity } from './materialize'
@@ -67,7 +78,24 @@ const assertPackageCompatibility = (value: unknown): void => {
 
 export const PACKAGE_MAX_JSON_BYTES = 256 * 1024 ** 2
 const MAX_MANIFEST_BYTES = 8 * 1024 ** 2
-const MAX_ENTRIES = 10005 + PACKAGE_ATTACHMENT_LIMIT + PACKAGE_ATTACHMENT_FILE_LIMIT
+const INTRODUCTION_ROOT = 'attachment/introduction/'
+const HTML_ENTRY = INTRODUCTION_ROOT + PACKAGE_HTML_INTRODUCTION_FILENAME
+// Each presentation asset may have up to eight explicitly archived ancestors.
+const MAX_ENTRIES =
+  10005 +
+  PACKAGE_ATTACHMENT_LIMIT +
+  PACKAGE_ATTACHMENT_FILE_LIMIT +
+  2 +
+  9 * INTRODUCTION_ASSET_LIMIT
+function entrySizeLimit(name: string, asset: boolean): number {
+  if (name === HTML_ENTRY) return PACKAGE_INTRODUCTION_HTML_MAX_BYTES
+  if (asset) return INTRODUCTION_ASSET_BYTES
+  if (name === 'manifest.json') return MAX_MANIFEST_BYTES
+  if (name === 'attachment/attachment.json') return PACKAGE_MAX_JSON_BYTES
+  if (name.startsWith('attachment/')) return MAX_UPLOAD_FILE_BYTES
+  return name.endsWith('.json') ? PACKAGE_MAX_JSON_BYTES : PACKAGE_MAX_FILE_BYTES
+}
+
 const ENTRY_PATH =
   /^(manifest\.json|session\.json|records\.json|ro-crate-metadata\.json|README\.md|objects\/[a-f0-9]{64})$/
 const GZIP_HEADER_BYTES = 10
@@ -97,6 +125,7 @@ async function* withPackageGzipComment(chunks: AsyncIterable<Buffer>): AsyncGene
 }
 
 export { assertPackageSourcePath }
+export { archivedAttachmentIndex, archivedAttachmentPath } from './attachment-archive-index'
 
 export const fileChecksum = async (path: string, signal?: AbortSignal): Promise<string> =>
   (await digestFileWithinBudget(path, PACKAGE_MAX_BYTES, signal)).checksum
@@ -108,18 +137,32 @@ const readRawArchivePackageAttachments = async (
   directory: string
 ): Promise<PackageAttachmentIndex> => {
   await assertPackageSourcePath(directory, 'attachment/attachment.json')
-  const index = packageAttachmentIndexSchema.parse(
+  const index = decodeAttachmentIndex(
     await readPackageJson(join(directory, 'attachment', 'attachment.json'))
   )
   if (!index.files.length && !index.resourceReferences?.length)
     throw new Error('Empty session package attachment index.')
-  const names = new Set([
-    'attachment.json',
-    ...index.files.map((file) => file.name.normalize('NFC'))
-  ])
-  const children = await readdir(join(directory, 'attachment'))
-  if (children.length !== names.size || children.some((name) => !names.has(name.normalize('NFC'))))
-    throw new Error('Session package attachment index is incomplete.')
+  // Traverse only declared directories, checking each parent before opening its children.
+  // macOS readdir may return decomposed names for NFC archive entries.
+  const children = new Map<string, Set<string>>([['', new Set(['attachment.json'])]])
+  for (const { archive: path } of attachmentMembers(index)) {
+    let parent = ''
+    for (const segment of path.split('/')) {
+      if (!children.has(parent)) children.set(parent, new Set())
+      children.get(parent)!.add(segment)
+      parent += segment + '/'
+    }
+  }
+  for (const [parent, names] of children) {
+    const entries = await readdir(join(directory, 'attachment', parent), { withFileTypes: true })
+    for (const entry of entries) {
+      const name = entry.name.normalize('NFC')
+      const isDirectory = children.has(parent + name + '/')
+      if (!names.delete(name) || !(isDirectory ? entry.isDirectory() : entry.isFile()))
+        throw new Error('Session package attachment index is incomplete.')
+    }
+    if (names.size) throw new Error('Session package attachment index is incomplete.')
+  }
   return index
 }
 
@@ -139,6 +182,7 @@ export type ArchiveInput = {
   finish: () => Promise<void>
 }
 const htmlFeature = 'attachment-introduction-html-v1'
+const directoryFeature = 'attachment-introduction-directory-v1'
 const hasHtmlIntroduction = (index: PackageAttachmentIndex | null): boolean =>
   index?.introductionFormat === 'html' && Boolean(getPackageIntroduction(index))
 
@@ -147,6 +191,7 @@ export const packageAttachmentFeatures = (
 ): NonNullable<SessionPackageManifest['requiredFeatures']> => {
   if (!index) return []
   const features: NonNullable<SessionPackageManifest['requiredFeatures']> = ['attachment']
+  if (index.introductionAssets) features.push(directoryFeature)
   if (hasHtmlIntroduction(index)) features.push(htmlFeature)
   if (hasPackageResources(index)) features.push('attachment-resources-v1')
   if (hasPackageConnectorArchives(index)) features.push('attachment-connector-zip-v1')
@@ -155,12 +200,31 @@ export const packageAttachmentFeatures = (
   return features
 }
 
-function checkHtmlDeclaration(
-  manifest: SessionPackageManifest,
-  index: PackageAttachmentIndex | null
-): void {
-  if (Boolean(manifest.requiredFeatures?.includes(htmlFeature)) !== hasHtmlIntroduction(index))
+async function declaredAttachments(
+  directory: string,
+  manifest: SessionPackageManifest
+): Promise<PackageAttachmentIndex | null> {
+  const present = await lstat(join(directory, 'attachment')).catch(
+    (error: NodeJS.ErrnoException) => {
+      if (error.code !== 'ENOENT') throw error
+    }
+  )
+  const declared = manifest.requiredFeatures ?? []
+  if (Boolean(present) !== declared.includes('attachment'))
+    throw new Error('Session package attachment declaration is invalid.')
+  const index = present ? await readRawArchivePackageAttachments(directory) : null
+  if (
+    index &&
+    (index.sessionId !== manifest.source.sessionId || index.projectId !== manifest.source.projectId)
+  )
+    throw new Error('Session package attachment ownership mismatch.')
+  const expected = packageAttachmentFeatures(index)
+  if (declared.includes(htmlFeature) !== expected.includes(htmlFeature))
     throw new Error('Session package HTML introduction declaration is invalid.')
+  const actual = declared.filter((feature) => feature.startsWith('attachment'))
+  if (actual.length !== expected.length || expected.some((feature) => !actual.includes(feature)))
+    throw new Error('Session package attachment feature declaration is invalid.')
+  return index
 }
 
 export const writePackageArchive = async (
@@ -207,10 +271,7 @@ export const writePackageArchive = async (
     checksum: await fileChecksum(join(directory, 'manifest.json'), signal)
   })
   for (const entry of manifest.inventory) addEntry(entry)
-  const index = manifest.requiredFeatures?.includes('attachment')
-    ? await readRawArchivePackageAttachments(directory)
-    : null
-  checkHtmlDeclaration(manifest, index)
+  const index = await declaredAttachments(directory, manifest)
   if (index) {
     if (filterInactivePackageIntroduction(index) !== index)
       throw new Error('Session package contains an unselected introduction file.')
@@ -220,8 +281,8 @@ export const writePackageArchive = async (
       sizeBytes: (await stat(join(directory, path))).size,
       checksum: await fileChecksum(join(directory, path), signal)
     })
-    for (const file of index.files)
-      addEntry({ path: 'attachment/' + file.name, sizeBytes: file.size, checksum: file.sha256 })
+    for (const file of attachmentMembers(index))
+      addEntry({ path: 'attachment/' + file.archive, sizeBytes: file.size, checksum: file.sha256 })
   }
   if (entriesByPath.size > MAX_ENTRIES) throw new Error('Session package exceeds the entry limit.')
   const entries = [...entriesByPath.values()]
@@ -282,17 +343,21 @@ export const writePackageArchive = async (
             throw new Error('Invalid or changed package source file.')
           yield entry.header
           source = createReadStream(file, { signal: streamSignal, highWaterMark: 64 * 1024 })
+          const utf8 =
+            entry.path === HTML_ENTRY ? new TextDecoder('utf-8', { fatal: true }) : undefined
           let bytes = 0
           for await (const chunk of source) {
             bytes += chunk.byteLength
             if (bytes > metadata.size)
               throw new Error('Package source file changed during compression.')
+            utf8?.decode(chunk, { stream: true })
             hash?.update(chunk)
             direct?.onChunk(chunk)
             yield chunk
             completedBytes += chunk.byteLength
             onProgress?.({ phase: 'compressing', completedBytes, totalBytes })
           }
+          utf8?.decode()
           if (bytes !== metadata.size)
             throw new Error('Package source file changed during compression.')
           if (hash && hash.digest('hex') !== entry.checksum)
@@ -324,9 +389,8 @@ export const writePackageArchive = async (
   if (archiveHash) onDigest!({ sizeBytes, checksum: archiveHash.digest('hex') })
 }
 
-// Extraction only creates fixed ASCII names in a freshly allocated private directory. Source
-// filenames and storage paths never become tar entry names. Validate the complete manifest before
-// publishing any Project, Session or file authority.
+// Validate attachment paths and quotas before writing, even when the index comes last.
+// Only the final, verified manifest and index may publish any file authority.
 export const readPackageArchive = async (
   path: string,
   directory: string,
@@ -344,8 +408,11 @@ export const readPackageArchive = async (
     await mkdir(directory, { recursive: true, mode: 0o700 })
     const checkCapacity = await packageCapacityChecker(directory, packageDiskReserveBytes)
     const digests = new Map<string, string>()
+    const introductionIdentities = new Map<string, string>()
     const entries = new Set<string>()
     let total = 0
+    let assetBytes = 0
+    let assetCount = 0
     let unknownEntries = false
     let dotSlashMember: string | undefined
     let invalid: Error | undefined
@@ -354,30 +421,44 @@ export const readPackageArchive = async (
     signal?.addEventListener('abort', abort, { once: true })
     if (signal?.aborted) abort()
     let writes = Promise.resolve()
+    // Never follow a pre-existing link below the private extraction root.
+    const created = new Set<string>()
+    const createParents = async (path: string): Promise<void> => {
+      let parent = directory
+      for (const part of path.split('/').slice(0, -1)) {
+        parent = join(parent, part)
+        if (!created.has(parent)) {
+          await mkdir(parent, { mode: 0o700 })
+          created.add(parent)
+        }
+      }
+    }
     const extractor = new Parser({
       strict: true,
       maxMetaEntrySize: MAX_MANIFEST_BYTES,
       filter: (name, entry) => {
         const type = 'type' in entry ? entry.type : undefined
         const isDirectory = type === 'Directory'
-        const limit =
-          name === 'manifest.json'
-            ? MAX_MANIFEST_BYTES
-            : name === 'attachment/attachment.json' ||
-                (!name.startsWith('attachment/') && name.endsWith('.json'))
-              ? PACKAGE_MAX_JSON_BYTES
-              : name.startsWith('attachment/')
-                ? MAX_UPLOAD_FILE_BYTES
-                : PACKAGE_MAX_FILE_BYTES
+        const introduction = name.startsWith(INTRODUCTION_ROOT)
+        const path = name.slice(INTRODUCTION_ROOT.length)
+        const asset =
+          introduction && !isDirectory && name !== HTML_ENTRY && path !== PACKAGE_NOTE_FILENAME
         total += entry.size
+        if (asset) {
+          assetCount++
+          assetBytes += entry.size
+        }
         if (
           entries.has(name) ||
+          (isDirectory && entry.size !== 0) ||
+          assetCount > INTRODUCTION_ASSET_LIMIT ||
+          assetBytes > INTRODUCTION_TOTAL_BYTES ||
           entries.size >= MAX_ENTRIES ||
           (!isDirectory && type !== 'File') ||
           name.length > 2048 ||
           !Number.isSafeInteger(entry.size) ||
           entry.size < 0 ||
-          entry.size > limit ||
+          entry.size > entrySizeLimit(name, asset) ||
           total > PACKAGE_MAX_BYTES
         ) {
           invalid = new Error('Session package contains an unsafe, duplicate or oversized entry.')
@@ -392,13 +473,18 @@ export const readPackageArchive = async (
           return false
         }
         entries.add(name)
+        const introductionDirectory =
+          introduction &&
+          (!path || (path.endsWith('/') && validIntroductionPath(path.slice(0, -1))))
         const attachmentFile =
+          (introduction &&
+            (!asset || validIntroductionAssets([{ path, size: entry.size }], 'html'))) ||
           name === 'attachment/attachment.json' ||
           (name.startsWith('attachment/') &&
             isArchivedPackageAttachmentName(name.slice('attachment/'.length)))
         if (
           isDirectory
-            ? name !== 'objects/' && name !== 'attachment/'
+            ? name !== 'objects/' && name !== 'attachment/' && !introductionDirectory
             : !ENTRY_PATH.test(name) && !attachmentFile
         ) {
           // Never extract unknown entries. Read the manifest before choosing an incompatibility
@@ -416,12 +502,11 @@ export const readPackageArchive = async (
           .then(async () => {
             controller.signal.throwIfAborted()
             const file = join(directory, entry.path)
+            await createParents(entry.path)
             if (entry.type === 'Directory') {
-              await mkdir(file, { recursive: true, mode: 0o700 })
               entry.resume()
               return
             }
-            await mkdir(dirname(file), { recursive: true, mode: 0o700 })
             controller.signal.throwIfAborted()
             const existing = await lstat(file).catch((error: NodeJS.ErrnoException) => {
               if (error.code === 'ENOENT') return undefined
@@ -436,6 +521,14 @@ export const readPackageArchive = async (
               createWriteStream(file, { flags: 'wx', mode: 0o600 }),
               { signal: controller.signal }
             )
+            if (
+              entry.path.startsWith(INTRODUCTION_ROOT) ||
+              entry.path === 'attachment/attachment.json'
+            )
+              introductionIdentities.set(
+                entry.path,
+                fileIdentity(await lstat(file, { bigint: true }))
+              )
             digests.set(entry.path, hash.digest('hex'))
             if (entry.path === 'manifest.json')
               assertPackageCompatibility(
@@ -447,6 +540,10 @@ export const readPackageArchive = async (
             controller.abort(error)
           })
       }
+    })
+    // tar skips unsupported member types (e.g. sparse files) without invoking filter.
+    extractor.on('ignoredEntry', () => {
+      unknownEntries = true
     })
     const compressedHash = onVerified && createHash('sha256')
     let readBytes = 0
@@ -502,6 +599,14 @@ export const readPackageArchive = async (
       digests,
       onVerified ? files : undefined
     )
+    // Validation may spend time on other objects after accepting the streamed digest.
+    // Bind it to the exact extracted introduction before handing off the directory.
+    for (const [member, identity] of introductionIdentities) {
+      signal?.throwIfAborted()
+      await assertPackageSourcePath(directory, member)
+      if (fileIdentity(await lstat(join(directory, member), { bigint: true })) !== identity)
+        throw new Error('Session package introduction changed during import.')
+    }
     if (compressedHash) onVerified!({ checksum: compressedHash.digest('hex'), files })
     completed = true
     return manifest
@@ -530,58 +635,36 @@ export const validatePackageDirectory = async (
   assertPackageCompatibility(rawManifest)
   const manifest = sessionPackageManifestSchema.parse(rawManifest)
   const declared = new Set(['manifest.json', 'objects/'])
-  const attachmentDir = await lstat(join(directory, 'attachment')).catch(
-    (error: NodeJS.ErrnoException) => {
-      if (error.code !== 'ENOENT') throw error
-    }
-  )
-  if (Boolean(attachmentDir) !== Boolean(manifest.requiredFeatures?.includes('attachment')))
-    throw new Error('Session package attachment declaration is invalid.')
-  const extendedCapacity = Boolean(manifest.requiredFeatures?.includes('attachment-capacity-v1'))
-  const index = attachmentDir ? await readRawArchivePackageAttachments(directory) : null
-  checkHtmlDeclaration(manifest, index)
+  const index = await declaredAttachments(directory, manifest)
   if (index) {
-    if (
-      hasPackageConnectorArchives(index) !==
-      Boolean(manifest.requiredFeatures?.includes('attachment-connector-zip-v1'))
-    )
-      throw new Error('Session package Connector archive declaration is invalid.')
-    if (hasExtendedPackageAttachmentCapacity(index) !== extendedCapacity)
-      throw new Error('Session package attachment capacity declaration is invalid.')
-    if (
-      hasPackageResources(index) !==
-      Boolean(manifest.requiredFeatures?.includes('attachment-resources-v1'))
-    )
-      throw new Error('Session package attachment resource declaration is invalid.')
-    if (
-      hasNestedPackageAttachmentFolders(index) !==
-      Boolean(manifest.requiredFeatures?.includes('attachment-folders-v1'))
-    )
-      throw new Error('Session package attachment folder declaration is invalid.')
     declared.add('attachment/')
     declared.add('attachment/attachment.json')
-    for (const file of index.files) {
-      const path = 'attachment/' + file.name
+    for (const file of attachmentMembers(index)) {
+      const path = 'attachment/' + file.archive
+      for (let i = path.indexOf('/'); i >= 0; i = path.indexOf('/', i + 1))
+        declared.add(path.slice(0, i + 1))
       declared.add(path)
       await assertPackageSourcePath(directory, path)
-      const info = await lstat(join(directory, path))
-      if (
-        !info.isFile() ||
-        info.size !== file.size ||
-        (extractedDigests?.get(path) ?? (await fileChecksum(join(directory, path), signal))) !==
-          file.sha256
-      )
+      const source = join(directory, path)
+      const info = await lstat(source)
+      if ((entries && !entries.has(path)) || !info.isFile() || info.size !== file.size)
+        throw new Error('Session package attachment checksum or size mismatch.')
+      let checksum = extractedDigests?.get(path)
+      if (path === HTML_ENTRY) {
+        const html = await readFilePageAndDigest(
+          source,
+          0,
+          PACKAGE_INTRODUCTION_HTML_MAX_BYTES,
+          signal
+        )
+        if (html.truncated || !isUtf8(html.page))
+          throw new Error('Invalid HTML introduction encoding.')
+        checksum = html.checksum
+      }
+      if ((checksum ?? (await fileChecksum(source, signal))) !== file.sha256)
         throw new Error('Session package attachment checksum or size mismatch.')
     }
   }
-  if (!attachmentDir && manifest.requiredFeatures?.includes('attachment-connector-zip-v1'))
-    throw new Error('Session package Connector archive declaration is invalid.')
-  if (!attachmentDir && extendedCapacity)
-    throw new Error('Session package attachment capacity declaration is invalid.')
-  if (!attachmentDir && manifest.requiredFeatures?.includes('attachment-resources-v1'))
-    throw new Error('Session package attachment resource declaration is invalid.')
-  if (!attachmentDir && manifest.requiredFeatures?.includes('attachment-folders-v1'))
-    throw new Error('Session package attachment folder declaration is invalid.')
   // Duplicate inventory paths are valid only as content-dedupe aliases with identical bytes.
   const contentPaths = new Map<
     string,

@@ -1,3 +1,8 @@
+import {
+  INTRODUCTION_ASSET_LIMIT,
+  introductionAssetMime,
+  validIntroductionAssets
+} from './introduction-assets'
 import { z } from 'zod'
 import { MAX_UPLOAD_FILE_BYTES, uploadedAttachmentSchema } from './uploads'
 import { defineApplicationCommandContract } from './application-command-contract'
@@ -182,6 +187,14 @@ const file = z.object({
   addedAt: z.string().datetime({ offset: true }),
   updatedAt: z.string().datetime({ offset: true }).optional()
 })
+const introductionAsset = z.strictObject({
+  path: z.string().max(512),
+  size: file.shape.size,
+  id: file.shape.id,
+  sha256: file.shape.sha256,
+  mimeType: file.shape.mimeType
+})
+export type IntroductionAssetRecord = z.infer<typeof introductionAsset>
 export const packageAttachmentIndexSchema = z
   .object({
     schemaVersion: z.literal(1),
@@ -193,7 +206,8 @@ export const packageAttachmentIndexSchema = z
       .array(category)
       .max(PACKAGE_ATTACHMENT_CATEGORY_LIMIT)
       .refine(validAttachmentCategories),
-    files: z.array(file).max(PACKAGE_ATTACHMENT_FILE_LIMIT + PACKAGE_ATTACHMENT_LIMIT),
+    files: z.array(file).max(PACKAGE_ATTACHMENT_FILE_LIMIT + PACKAGE_ATTACHMENT_LIMIT + 1),
+    introductionAssets: z.array(introductionAsset).max(INTRODUCTION_ASSET_LIMIT).optional(),
     resourceReferences: z.array(packageResourceSchema).max(PACKAGE_ATTACHMENT_LIMIT).optional()
   })
   .refine((index) => {
@@ -203,12 +217,24 @@ export const packageAttachmentIndexSchema = z
       ...index.files.flatMap(({ resource }) => (resource ? [packageResourceKey(resource)] : []))
     ]
     const resourceFiles = index.files.filter((file) => file.resource).length
+    const assets = index.introductionAssets
+    if (
+      assets &&
+      (!validIntroductionAssets(assets, index.introductionFormat ?? 'md') ||
+        !index.files.some(
+          (f) => f.name === packageIntroductionFilename(index.introductionFormat ?? 'md')
+        ) ||
+        index.files.some((f) => packageAttachmentKey(f.name) === 'introduction') ||
+        assets.some((a) => a.mimeType !== introductionAssetMime(a.path)))
+    )
+      return false
     const selectedName = packageIntroductionFilename(index.introductionFormat ?? 'md')
     return (
       new Set(resourceKeys).size === resourceKeys.length &&
       resourceFiles <= PACKAGE_ATTACHMENT_LIMIT &&
-      index.files.length - resourceFiles <= PACKAGE_ATTACHMENT_FILE_LIMIT &&
-      new Set(index.files.map((f) => f.id)).size === index.files.length &&
+      index.files.length - resourceFiles <= PACKAGE_ATTACHMENT_FILE_LIMIT + Number(!!assets) &&
+      new Set([...index.files, ...(assets ?? [])].map((f) => f.id)).size ===
+        index.files.length + (assets?.length ?? 0) &&
       new Set(index.files.map((f) => packageAttachmentKey(f.name))).size === index.files.length &&
       index.files.every((f) => {
         if (packageAttachmentKey(f.name) === selectedName && f.name !== selectedName) return false
@@ -252,7 +278,8 @@ export const hasPackageConnectorArchives = (index: PackageAttachmentIndex): bool
 export const hasNestedPackageAttachmentFolders = (index: PackageAttachmentIndex): boolean =>
   index.categories.some(({ parentId }) => Boolean(parentId))
 export const hasExtendedPackageAttachmentCapacity = (index: PackageAttachmentIndex): boolean =>
-  index.files.filter(({ resource }) => !resource).length > LEGACY_PACKAGE_ATTACHMENT_FILE_LIMIT
+  index.files.filter(({ resource }) => !resource).length >
+  LEGACY_PACKAGE_ATTACHMENT_FILE_LIMIT + Number(!!index.introductionAssets)
 
 // A file with both identifiers is an explicitly confirmed replacement.
 export const packageAttachmentDraftSchema = z
@@ -280,6 +307,16 @@ export const packageAttachmentDraftSchema = z
     introductionFormat: packageIntroductionFormatSchema.optional(),
     introduction: z.string().optional(),
     introductionPages: z.array(packageNotePageSchema).optional(),
+    introductionAssets: z
+      .array(
+        z.strictObject({
+          path: introductionAsset.shape.path,
+          size: introductionAsset.shape.size,
+          pendingId: z.uuid()
+        })
+      )
+      .max(INTRODUCTION_ASSET_LIMIT)
+      .optional(),
     excludedResourceKeys: z
       .array(z.string().max(530))
       .max(5 * PACKAGE_ATTACHMENT_LIMIT)
@@ -292,6 +329,12 @@ export const packageAttachmentDraftSchema = z
       )
       .optional()
   })
+  .refine(
+    ({ introductionAssets, introductionFormat }) =>
+      !introductionAssets ||
+      (validIntroductionAssets(introductionAssets, introductionFormat ?? 'md') &&
+        new Set(introductionAssets.map((a) => a.pendingId)).size === introductionAssets.length)
+  )
   .refine(
     ({ introduction, introductionFormat, introductionPages }) =>
       introductionPages === undefined ||

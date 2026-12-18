@@ -1472,9 +1472,9 @@ test('resizes the centered export dialog and retains the size while editing atta
   await expect(panel).toHaveCount(0)
   const unpacked = testInfo.outputPath('resized-export')
   await readPackageArchive(archive, unpacked)
-  expect(await readFile(join(unpacked, 'attachment', 'introduction.md'), 'utf8')).toBe(
-    'Notes edited after resizing.'
-  )
+  expect(
+    await readFile(join(unpacked, 'attachment', 'introduction', 'introduction.md'), 'utf8')
+  ).toBe('Notes edited after resizing.')
 })
 
 async function openIntroductionExport(
@@ -1590,8 +1590,8 @@ test('imports introductions from dropped folders and exports only the chosen for
   const unpacked = testInfo.outputPath('folder-export')
   await readPackageArchive(archive, unpacked)
   const root = join(unpacked, 'attachment')
-  expect((await readdir(root)).sort()).toEqual(['attachment.json', 'data.csv', 'introduction.md'])
-  expect(await readFile(join(root, 'introduction.md'), 'utf8')).toBe('# Measurements')
+  expect((await readdir(root)).sort()).toEqual(['attachment.json', 'data.csv', 'introduction'])
+  expect(await readFile(join(root, 'introduction/introduction.md'), 'utf8')).toBe('# Measurements')
   expect(await readFile(join(root, 'data.csv'), 'utf8')).toBe('sample,value\nA,12')
 })
 
@@ -2010,12 +2010,10 @@ test('switches introduction formats and saves only the selected HTML draft', asy
   const manifest = await readPackageArchive(archive, unpacked)
   expect(manifest.requiredFeatures).toContain('attachment-introduction-html-v1')
   const root = join(unpacked, 'attachment')
-  const index = JSON.parse(
-    await readFile(join(root, 'attachment.json'), 'utf8')
-  ) as PackageAttachmentIndex
-  expect(index.introductionFormat).toBe('html')
+  const index = JSON.parse(await readFile(join(root, 'attachment.json'), 'utf8'))
+  expect(index.introduction).toMatchObject({ format: 'html', entry: 'introduction.html' })
   expect(await readdir(root)).not.toContain('introduction.md')
-  expect(await readFile(join(root, 'introduction.html'), 'utf8')).toBe(withImage)
+  expect(await readFile(join(root, 'introduction/introduction.html'), 'utf8')).toBe(withImage)
   await dialog.getByRole('button', { name: 'Close', exact: true }).click()
   await open()
   await expect(format).toHaveText('html')
@@ -2756,7 +2754,7 @@ test('commits supplemental files and Markdown only after confirming the package 
   await expect(editor).toHaveValue('Supplemental methods')
   await upload.hover()
   await expect(page.getByRole('tooltip')).toContainText(
-    'Add up to 1000 files to the package, including the introduction.'
+    'Add up to 1000 files to the package, excluding the introduction.'
   )
   await expect(page.getByRole('tooltip')).toContainText(
     'Upload or drop folders to keep up to four folder levels. Files in deeper folders appear directly in the fourth level.'
@@ -4701,7 +4699,7 @@ test('validates local resources and exports selected session resources flat', as
     'attachment.json',
     'fixture-connector.json',
     'fixture-specialist.zip',
-    'introduction.md',
+    'introduction',
     'package-methods.zip'
   ])
   const index = JSON.parse(await readFile(join(attachment, 'attachment.json'), 'utf8'))
@@ -4710,8 +4708,8 @@ test('validates local resources and exports selected session resources flat', as
     { kind: 'skill', id: 'alphafold2', name: 'AlphaFold2' },
     expect.objectContaining({ kind: 'connector', id: 'pubmed' })
   ])
-  expect(index.files).toHaveLength(5)
-  expect(await readFile(join(attachment, 'introduction.md'), 'utf8')).toBe(note)
+  expect(index.files).toHaveLength(4)
+  expect(await readFile(join(attachment, 'introduction/introduction.md'), 'utf8')).toBe(note)
   expect(index.files).toEqual(
     expect.arrayContaining([
       expect.objectContaining({
@@ -5357,7 +5355,154 @@ test('shows large export notes literally across link and fence boundaries while 
   expect(result.content).toBe(expected)
   const unpacked = testInfo.outputPath('unpacked')
   await readPackageArchive(archive, unpacked)
-  expect(await readFile(join(unpacked, 'attachment', 'introduction.md'))).toEqual(
+  expect(await readFile(join(unpacked, 'attachment', 'introduction', 'introduction.md'))).toEqual(
     Buffer.from(expected)
   )
+})
+
+test('round trips an introduction folder with isolated assets and same-name business images', async ({
+  app
+}, testInfo) => {
+  test.setTimeout(120000)
+  const { page, dialog, archive, projectId } = await openIntroductionExport(app, 'Growth study')
+  await page.setViewportSize({ width: 1260, height: 860 })
+  const capture = async (name: string): Promise<void> => {
+    const directory = process.env.INTRODUCTION_EVIDENCE_DIR
+    if (!directory) return
+    await mkdir(directory, { recursive: true })
+    await page.screenshot({ path: join(directory, name + '.png'), animations: 'disabled' })
+  }
+  const folder = testInfo.outputPath('Study guide')
+  const decoration = await sharp(
+    Buffer.from(
+      '<svg xmlns="http://www.w3.org/2000/svg" width="36" height="36"><rect width="36" height="36" rx="8" fill="#12665e"/><path d="M18 28V15Q9 15 8 7Q18 6 18 15Q19 6 29 8Q28 17 18 17" fill="#d9f4bd" stroke="#d9f4bd" stroke-width="2"/></svg>'
+    )
+  )
+    .png()
+    .toBuffer()
+  const chart = await sharp(
+    Buffer.from(
+      '<svg xmlns="http://www.w3.org/2000/svg" width="320" height="100"><rect width="320" height="100" rx="8" fill="#e8f4f1"/><path d="M10 80H310M10 50H310M10 20H310" stroke="#c4d9d6"/><path d="M10 80L60 66L110 68L160 54L210 47L260 28L310 16" stroke="#12665e" stroke-width="4" fill="none"/></svg>'
+    )
+  )
+    .png()
+    .toBuffer()
+  const directory: Record<string, string | Buffer> = {
+    'introduction.html': [
+      '<!doctype html><link rel="stylesheet" href="./styles/main.css">',
+      '<script defer src="./scripts/main.js"></script>',
+      '<header><img alt="Study mark" src="./assets/logo.png"><h1>Growth study</h1></header>',
+      '<main><img alt="Growth curve" src="./logo.png">',
+      '<section><output></output><a href="./logo.png">Open chart</a></section></main>'
+    ].join('\n'),
+    'assets/logo.png': decoration,
+    'styles/main.css': [
+      'body{margin:12px;font:14px system-ui;color:#183832}',
+      'header,main,section{display:flex;align-items:center;gap:12px;flex-wrap:wrap}',
+      'h1{font:600 21px system-ui;margin:0;color:#12665e}',
+      'main{margin-top:12px}main img{max-width:100%}',
+      'section{flex-direction:column;align-items:start;background:url("../assets/logo.png") no-repeat right top;background-size:14px;padding-right:22px}',
+      'a{color:#12665e}'
+    ].join('\n'),
+    'scripts/main.js':
+      'introduction.getAssetText("./data/sample.json").then(value => {document.querySelector("output").textContent = JSON.parse(value).summary})',
+    'data/sample.json': '{"summary":"7 measurements"}'
+  }
+  for (const [relative, data] of Object.entries(directory)) {
+    await mkdir(dirname(join(folder, relative)), { recursive: true })
+    await writeFile(join(folder, relative), data)
+  }
+  const business = testInfo.outputPath('logo.png')
+  await writeFile(business, chart)
+  const files = dialog.getByRole('tabpanel', { name: 'Files', exact: true })
+  await files.locator('input[type=file][multiple]').setInputFiles(business)
+  await expect(files.getByTitle('logo.png', { exact: true })).toBeVisible()
+  await dialog.getByRole('button', { name: 'Introduction options' }).click()
+  const chooser = page.waitForEvent('filechooser')
+  await page.getByRole('menuitem', { name: 'Upload introduction folder' }).click()
+  await (await chooser).setFiles(folder)
+  await expect(dialog.getByRole('textbox', { name: 'introduction.html' })).toHaveValue(
+    String(directory['introduction.html'])
+  )
+  await expect(dialog.getByRole('tab', { name: 'Files' })).toHaveAccessibleDescription('1')
+  const summary = dialog.locator('details summary').filter({ hasText: 'Introduction assets' })
+  await expect(summary).toContainText('4')
+  await summary.click()
+  await expect(dialog.getByText('assets/logo.png', { exact: true })).toBeVisible()
+  await capture('introduction-directory')
+  await summary.click()
+  const frame = (host: Locator): ReturnType<Locator['frameLocator']> =>
+    host.frameLocator('iframe[title="Preview of introduction.html"]').frameLocator('iframe[srcdoc]')
+  const checkGuide = async (host: Locator): Promise<void> => {
+    const guide = frame(host)
+    await expect(guide.getByRole('heading', { name: 'Growth study' })).toHaveCSS(
+      'color',
+      'rgb(18, 102, 94)'
+    )
+    await expect(guide.locator('section')).toHaveCSS('background-image', /blob:/)
+    await expect(guide.locator('output')).toHaveText('7 measurements')
+    const mark = guide.getByRole('img', { name: 'Study mark' })
+    await expect(mark).toHaveJSProperty('naturalWidth', 36)
+    await expect(mark).toHaveJSProperty('tabIndex', -1)
+    await expect(guide.getByRole('link', { name: 'Growth curve' })).toHaveJSProperty(
+      'naturalWidth',
+      320
+    )
+  }
+  await dialog.getByRole('radio', { name: 'Preview', exact: true }).click()
+  await checkGuide(dialog)
+  await capture('introduction-editor')
+  await dialog.getByRole('tab', { name: 'Skills' }).click()
+  await clickIntroductionLink(frame(dialog).getByRole('img', { name: 'Study mark' }))
+  await expect(dialog.getByRole('tab', { name: 'Skills' })).toHaveAttribute('aria-selected', 'true')
+  await clickIntroductionLink(frame(dialog).getByRole('link', { name: 'Growth curve' }))
+  await expect(dialog.getByRole('tab', { name: 'Files' })).toHaveAttribute('aria-selected', 'true')
+  await dialog.getByRole('button', { name: 'Choose save location…', exact: true }).click()
+  await expect(dialog.getByText('Session package exported', { exact: true })).toBeVisible()
+  const unpacked = testInfo.outputPath('directory-export')
+  const manifest = await readPackageArchive(archive, unpacked)
+  expect(manifest.requiredFeatures).toEqual(
+    expect.arrayContaining([
+      'attachment-introduction-directory-v1',
+      'attachment-introduction-html-v1'
+    ])
+  )
+  const root = join(unpacked, 'attachment')
+  const index = JSON.parse(await readFile(join(root, 'attachment.json'), 'utf8'))
+  expect(index).toMatchObject({
+    schemaVersion: 2,
+    files: [{ name: 'logo.png' }],
+    introduction: { format: 'html', entry: 'introduction.html' }
+  })
+  expect(index.files).toHaveLength(1)
+  expect(index.introduction.files).toHaveLength(Object.keys(directory).length)
+  expect(await readFile(join(root, 'logo.png'))).toEqual(chart)
+  for (const [relative, data] of Object.entries(directory)) {
+    const bytes = await readFile(join(root, 'introduction', relative))
+    expect(bytes).toEqual(typeof data === 'string' ? Buffer.from(data) : data)
+    expect(index.introduction.files).toContainEqual(
+      expect.objectContaining({
+        path: relative,
+        size: bytes.length,
+        sha256: createHash('sha256').update(bytes).digest('hex')
+      })
+    )
+  }
+  await dialog.getByRole('button', { name: 'Close', exact: true }).click()
+  await page.evaluate(
+    (projectId) => void window.api.sessions.importPackage({ projectId }),
+    projectId
+  )
+  const importing = page.getByRole('dialog', { name: 'Import Session package', exact: true })
+  await importing.getByRole('button', { name: 'Import', exact: true }).click()
+  await importing.getByRole('button', { name: 'Open imported Session', exact: true }).click()
+  const panel = page.locator('#main-content')
+  await checkGuide(panel)
+  await capture('introduction-imported')
+  await clickIntroductionLink(frame(panel).getByRole('link', { name: 'Open chart' }))
+  await expect(panel.getByRole('img', { name: 'logo.png', exact: true })).toHaveJSProperty(
+    'naturalWidth',
+    320
+  )
+  await capture('introduction-business-image')
 })

@@ -1,5 +1,10 @@
 import { expect, it, vi } from 'vitest'
 import {
+  introductionAssetPath,
+  prepareIntroduction,
+  type IntroductionAsset
+} from '../../../../shared/introduction-runtime'
+import {
   packageAttachmentPreviewPath,
   parsePackageNoteDestination
 } from '../../../../shared/package-attachment'
@@ -164,3 +169,110 @@ it.each([
     expect(resolve).not.toHaveBeenCalled()
   }
 )
+
+const asset = (path: string, mimeType: string, source = 'data'): IntroductionAsset => ({
+  path,
+  mimeType,
+  blob: new Blob([source], { type: mimeType })
+})
+
+it('keeps presentation images separate from same-name business targets, including CSS and dynamic data', async () => {
+  const picture = asset('assets/logo.png', 'image/png')
+  const businessImage = vi.fn(async (destination: string) => ({ destination, blob: picture.blob }))
+  const script = '<script>const sample = \'<img src="a.png">\'</script>'
+  const parts = await prepareIntroduction(
+    script +
+      '<link rel=stylesheet href="./styles/main.css"><script defer src="./scripts/load.js"></script>' +
+      '<style>p{background:url(./assets/logo.png)}</style><i style="background:url(&quot;./assets/logo.png&quot;)"></i>' +
+      '<img src="./assets/logo.png"><img src="./logo.png">',
+    {
+      signal: new AbortController().signal,
+      assets: [
+        picture,
+        asset(
+          'styles/main.css',
+          'text/css',
+          '/*url(fake)*/p{content:"url(fake)";background:url(../assets/logo.png)}@font-face{src:url("./font.woff2")}'
+        ),
+        asset('styles/font.woff2', 'font/woff2'),
+        asset('scripts/load.js', 'text/javascript'),
+        asset('assets/chart.json', 'application/json', '{"data":1}')
+      ],
+      businessImage
+    }
+  )
+  expect(businessImage.mock.calls).toEqual([['./logo.png']])
+  expect(parts).toContainEqual({ destination: './logo.png', blob: picture.blob })
+  expect(parts).toContainEqual(expect.objectContaining({ asset: 'assets/logo.png', as: 'src' }))
+  expect(parts).toContainEqual(expect.objectContaining({ asset: 'scripts/load.js', as: 'src' }))
+  expect(parts).toContainEqual(
+    expect.objectContaining({
+      asset: 'styles/main.css',
+      as: 'href',
+      css: expect.arrayContaining([{ path: 'assets/logo.png' }, { path: 'styles/font.woff2' }])
+    })
+  )
+  expect(parts).toContainEqual(
+    expect.objectContaining({ asset: 'assets/chart.json', text: '{"data":1}' })
+  )
+  expect(parts.filter((part) => typeof part === 'string').join('')).toContain(script)
+})
+
+it.each([
+  '<script src="./business.js"></script>',
+  '<script type="module">import "./scripts/load.js"</script>',
+  '<link rel="stylesheet" href="./styles/missing.css">',
+  '<img src="./assets/missing.png">',
+  '<img src="./assets/%2e%2e/logo.png">',
+  '<style>body{background:url(../assets/logo.png)}</style>',
+  '<style>body{background:url(./logo.png)}</style>',
+  '<style>@import "./styles/main.css"</style>'
+])(
+  'rejects unsupported or missing dependencies before opening business images: %s',
+  async (markup) => {
+    const businessImage = vi.fn(async () => undefined)
+    await expect(
+      prepareIntroduction('<img src="./logo.png">' + markup, {
+        signal: new AbortController().signal,
+        assets: [],
+        businessImage
+      })
+    ).rejects.toThrow()
+    expect(businessImage).not.toHaveBeenCalled()
+  }
+)
+
+it('decodes only once and resolves literal dot segments only from CSS', async () => {
+  expect(introductionAssetPath('./assets/%2520.png')).toBe('assets/%20.png')
+  expect(introductionAssetPath('../assets/e%CC%81.png', 'styles/main.css')).toBe('assets/é.png')
+  for (const path of [
+    './attachment/logo.png',
+    './.resources/skill/id',
+    '%2E%2E/file.png',
+    './../assets/x',
+    '//a/a.png',
+    'assets/%2f.png',
+    'assets/f?x',
+    'assets/f#x',
+    'assets//x'
+  ]) {
+    expect(introductionAssetPath(path)).toBeUndefined()
+  }
+})
+
+it('preserves v1 notes with missing dependencies and strips active request hints in v2', async () => {
+  const signal = new AbortController().signal
+  const businessImage = vi.fn(async () => undefined)
+  const legacy =
+    '<link rel="stylesheet" href="missing.css"><script src="legacy.js"></script><p>Guide</p>'
+  expect(await prepareIntroduction(legacy, { signal, businessImage })).toEqual([legacy])
+  const parts = await prepareIntroduction(
+    '<base href="https://invalid.test/"><meta http-equiv="refresh" content="0;url=https://invalid.test/">' +
+      '<link rel=preload as=script href="https://invalid.test/"><iframe srcdoc="remote" src="remote"></iframe>' +
+      '<picture><source srcset="remote"><img alt="Offline" srcset="remote" src="remote"></picture>',
+    { signal, businessImage, assets: [] }
+  )
+  const html = parts.join('')
+  expect(html).toContain('alt="Offline"')
+  expect(html).not.toMatch(/invalid|remote|srcset|srcdoc|preload|refresh|<base/)
+})

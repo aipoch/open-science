@@ -16,18 +16,21 @@ import {
   type AcquireManagedPreviewRequest
 } from '../../../../../shared/preview-resources'
 import { acquireIntroductionResource } from '@/lib/package-attachments/package-introduction-content'
+import type { IntroductionAssetSource } from '@/lib/package-attachments/package-introduction-assets'
 import { introductionDocumentParts } from '@/lib/package-attachments/package-introduction-document'
 import { Alert } from '@/components/ui/alert'
 
 export function PackageIntroductionFrame({
   content,
   attachmentsKey,
+  assets,
   attachment,
   onOpenLink,
   resolveImage
 }: {
   content: string
   attachmentsKey: number | PackageAttachmentDraft['files']
+  assets?: readonly IntroductionAssetSource[]
   attachment?: PackageIntroductionAttachment
   onOpenLink: (destination: string) => void
   resolveImage?: ResolvePackageIntroductionImage
@@ -43,8 +46,8 @@ export function PackageIntroductionFrame({
     return { source: 'html-draft-frame', path: 'draft.html' }
   }, [path, projectId, sessionId])
   const frameInput = useMemo(
-    () => ({ content, attachmentsKey, request }),
-    [content, attachmentsKey, request]
+    () => ({ content, attachmentsKey, request, assets }),
+    [content, attachmentsKey, request, assets]
   )
   const [result, setResult] = useState<{ frameInput: typeof frameInput; src?: string }>()
   const open = useEffectEvent(onOpenLink)
@@ -55,44 +58,64 @@ export function PackageIntroductionFrame({
     const { signal } = controller
     const nonce = crypto.randomUUID()
     let port: MessagePort | undefined
-    const { content, request } = frameInput
+    const { content, request, assets } = frameInput
+    const fail = (): void => {
+      if (signal.aborted) return
+      controller.abort()
+      port?.close()
+      port = undefined
+      setResult({ frameInput })
+    }
+    const timeout = window.setTimeout(fail, 60000)
+    signal.addEventListener('abort', () => window.clearTimeout(timeout), { once: true })
 
     const receive = (event: MessageEvent): void => {
-      if (event.source !== frame.current?.contentWindow || event.origin !== 'null') return
+      if (
+        signal.aborted ||
+        event.source !== frame.current?.contentWindow ||
+        event.origin !== 'null'
+      )
+        return
       if (!port && event.data === MANAGED_PREVIEW_LOAD_ERROR) {
-        setResult({ frameInput })
+        fail()
         return
       }
       if (port || event.data?.htmlDraftFrame !== nonce || event.ports.length !== 1) return
+      window.removeEventListener('message', receive)
       frame.current?.setAttribute('data-package-introduction', '')
       port = event.ports[0]
       port.onmessage = ({ data }) => {
-        if (data?.phase && Array.isArray(data.types)) {
+        if (signal.aborted) return
+        if (data?.introductionReady === 1) {
+          window.clearTimeout(timeout)
+          return
+        }
+        if (
+          ['dragenter', 'dragover', 'dragleave', 'drop'].includes(data?.phase) &&
+          Array.isArray(data.types)
+        ) {
           frame.current?.dispatchEvent(
             new CustomEvent('package-frame-drag', { bubbles: true, detail: data })
           )
           return
         }
-        if (typeof data === 'string' && parsePackageNoteDestination(data)) open(data)
+        if (typeof data === 'string' && data.length <= 4096 && parsePackageNoteDestination(data))
+          open(data)
       }
       const channel = port
-      // The guest gets image blobs already referenced in the source and no attachment read API.
-      void introductionDocumentParts(content, resolve, signal)
+      // The guest receives the directory and referenced business images, never a read API.
+      void introductionDocumentParts(content, resolve, signal, undefined, assets)
         .then((parts) => {
           if (!signal.aborted) channel.postMessage({ parts })
         })
-        .catch(() => {
-          if (!signal.aborted) setResult({ frameInput })
-        })
+        .catch(fail)
     }
     window.addEventListener('message', receive)
     void acquireIntroductionResource(request, signal)
       .then(({ url }) => {
         if (!signal.aborted) setResult({ frameInput, src: url + '#' + nonce })
       })
-      .catch(() => {
-        if (!signal.aborted) setResult({ frameInput })
-      })
+      .catch(fail)
 
     return () => {
       controller.abort()

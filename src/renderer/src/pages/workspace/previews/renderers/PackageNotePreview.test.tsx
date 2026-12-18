@@ -281,6 +281,35 @@ describe('Package note preview', () => {
     }
   )
 
+  it.each(['rich', 'fallback'])(
+    'renders presentation images without a business action in %s Markdown',
+    async (mode) => {
+      if (mode === 'fallback') failRichMarkdown()
+      const url = vi.spyOn(URL, 'createObjectURL').mockReturnValue('blob:decorative')
+      const revoke = vi.spyOn(URL, 'revokeObjectURL').mockImplementation(() => {})
+      const open = vi.fn(() => true)
+      const asset = {
+        path: 'assets/logo.png',
+        size: 3,
+        mimeType: 'image/png',
+        file: new File(['png'], 'logo.png')
+      }
+      const { unmount } = render(
+        <PackageNoteMarkdown
+          content={'![Logo](./assets/logo.png)\n\n[![Icon](assets/logo.png)](./report.csv)'}
+          assets={[asset]}
+          onOpenLink={open}
+        />
+      )
+      expect((await screen.findByRole('img', { name: 'Logo' })).closest('button')).toBeNull()
+      fireEvent.click(screen.getByRole('img', { name: 'Icon' }))
+      expect(open).toHaveBeenCalledExactlyOnceWith('./report.csv')
+      expect(url).toHaveBeenCalledOnce()
+      unmount()
+      expect(revoke).toHaveBeenCalledExactlyOnceWith('blob:decorative')
+    }
+  )
+
   it('releases a pending image acquisition after the introduction closes', async () => {
     const pending = Promise.withResolvers<{ id: string; size: number; mimeType: string }>()
     acquire.mockReturnValue(pending.promise)

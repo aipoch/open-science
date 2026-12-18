@@ -1,5 +1,8 @@
 {
   "ownerPaths": [
+    "src/shared/introduction-bootstrap.ts",
+    "src/shared/introduction-runtime.ts",
+    "src/renderer/src/lib/package-attachments/package-introduction-assets.ts",
     "src/renderer/src/pages/workspace/previews/PackageAttachmentArchivePreview.tsx",
     "src/renderer/src/pages/workspace/previews/use-package-attachment-preview.ts",
     "src/renderer/src/pages/workspace/previews/PackageAttachmentArchivePreview.test.tsx",
@@ -332,6 +335,9 @@
     "src/renderer/src/lib/package-attachments/package-introduction-document.test.ts"
   ],
   "interfacePaths": [
+    "src/shared/introduction-bootstrap.ts",
+    "src/shared/introduction-runtime.ts",
+    "src/renderer/src/lib/package-attachments/package-introduction-assets.ts",
     "src/renderer/src/pages/workspace/previews/PreviewFallback.tsx",
     "src/renderer/src/pages/workspace/previews/PreviewFileContent.tsx",
     "src/renderer/src/pages/workspace/previews/PreviewInitialPosition.ts",

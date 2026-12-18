@@ -227,6 +227,82 @@ describe('HTML package introduction preview', () => {
     expect(images[0].blob).toMatchObject({ size: image.size, type: image.mimeType })
   })
 
+  it('binds assets to a verified workspace snapshot and stops a stale port after unmount', async () => {
+    const asset = {
+      path: 'assets/chart.json',
+      size: 2,
+      mimeType: 'application/json',
+      id: 'att_asset',
+      sha256: 'e'.repeat(64)
+    }
+    list.mockResolvedValue([{ ...group, index: { ...group.index, introductionAssets: [asset] } }])
+    read.mockImplementation(async ({ attachmentId }) =>
+      encoded(attachmentId === asset.id ? '{}' : html)
+    )
+    const { unmount } = renderIntroduction()
+    const { port } = await connectFrame()
+    expect(read).toHaveBeenCalledWith({
+      projectId: group.index.projectId,
+      sessionId: group.index.sessionId,
+      attachmentId: asset.id,
+      expectedSha256: asset.sha256,
+      maxBytes: 2,
+      encoding: 'base64'
+    })
+    expect(port.postMessage.mock.calls[0][0].parts[0]).toMatchObject({
+      asset: asset.path,
+      as: 'text',
+      text: '{}'
+    })
+    unmount()
+    expect(port.close).toHaveBeenCalledOnce()
+    act(() => port.onmessage({ data: './report.csv' }))
+    expect(screen.queryByRole('alert')).toBeNull()
+  })
+
+  it('rejects an incomplete case asset before author scripts can run', async () => {
+    const { readIntroductionAssets } =
+      await import('@/lib/package-attachments/package-introduction-assets')
+    const asset = {
+      path: 'scripts/main.js',
+      size: 10,
+      mimeType: 'text/javascript',
+      id: 'att_script',
+      sha256: 'a'.repeat(64),
+      scope: { requestId: '3ffb2d10-6582-41cb-9ba2-8f13de3bd50c' }
+    }
+    read.mockResolvedValue({ ...encoded('x'), truncated: true })
+    await expect(readIntroductionAssets([asset], new AbortController().signal)).rejects.toThrow(
+      'Incomplete'
+    )
+    expect(read).toHaveBeenCalledExactlyOnceWith({
+      requestId: asset.scope.requestId,
+      attachmentId: asset.id,
+      expectedSha256: asset.sha256,
+      maxBytes: 10,
+      encoding: 'base64'
+    })
+  })
+
+  it('restricts external SVGs to inert icons', async () => {
+    const { prepareIntroductionImage } =
+      await import('../../../../../../shared/introduction-runtime')
+    const icon = (body: string): Promise<Blob> =>
+      prepareIntroductionImage({
+        path: 'assets/icon.svg',
+        mimeType: 'image/svg+xml',
+        blob: new Blob(['<svg xmlns="http://www.w3.org/2000/svg">' + body + '</svg>'])
+      })
+    expect((await icon('<circle cx="8" cy="8" r="2" fill="#fff"/>')).type).toBe('image/svg+xml')
+    for (const body of [
+      '<script>alert(0)</script>',
+      '<image href="https://invalid.test"/>',
+      '<path onclick="alert(0)"/>',
+      '<path fill="url(https://invalid.test)"/>'
+    ])
+      await expect(icon(body)).rejects.toThrow('Unavailable')
+  })
+
   it('rejects invalid UTF-8 before it reaches the sandbox', async () => {
     read.mockResolvedValue({ content: '/w==', encoding: 'base64', size: 1, truncated: false })
     renderIntroduction()
