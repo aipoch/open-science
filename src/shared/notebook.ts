@@ -474,6 +474,8 @@ export type NotebookRunRecord = {
   // Exact shell capability captured before a shell Run. Optional keeps legacy run.json
   // documents readable without inventing a backend that was never recorded.
   shellRuntime?: ShellRuntimeBinding
+  // Host classification for display-only diagnostics. Never infer grant authority from its absence.
+  managedFolderAccess?: true
   cellId: string
   source: NotebookRunSource
   inputKind?: NotebookRunInputKind

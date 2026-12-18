@@ -126,6 +126,7 @@ export const notebookFolderAccessPath = (
   run: NotebookRunRecord,
   platform: string
 ): string | undefined => {
+  if (run.managedFolderAccess) return undefined
   const stderr = currentAttemptStderr(run.text.stderr)
   // A pipeline or a later command can mask an earlier denial. Only consider a zero exit
   // when the gateway annotation and the command's own diagnostic agree on the path.

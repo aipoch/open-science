@@ -2006,6 +2006,7 @@ class NotebookExecutionOwner {
                 platform: shellRuntimePlatform(runtimeBinding)
               })
               let shellResult: NotebookShellResult | undefined
+              let managedFolderAccess = false
               try {
                 shellResult = await (dispatchBinding && !dispatchBinding.isCurrent()
                   ? Promise.resolve(retiredShellDispatchResult())
@@ -2027,31 +2028,23 @@ class NotebookExecutionOwner {
                 // The OS denial has already ended this attempt. Keep the tool call pending, and
                 // replay at most once only after the user explicitly approves this exact command.
                 // A fresh grantedRoots snapshot makes ShellCellSession rebuild its sandbox.
-                const path =
-                  !blockedMutation &&
-                  interactive &&
-                  !lifecycleSignal.aborted &&
-                  !shellResult.cancelled &&
-                  !shellResult.timedOut &&
-                  shellResult.ownedTreeReaped !== false &&
-                  !shellResult.errorCode &&
-                  shellResult.exitCode !== null
-                    ? notebookFolderAccessPath(
-                        {
-                          ...durableAdmission.run,
-                          status: shellResult.exitCode === 0 ? 'completed' : 'failed',
-                          exitCode: shellResult.exitCode,
-                          outputs: [],
-                          text: {
-                            stdout: shellResult.stdout,
-                            stderr: shellResult.stderr,
-                            traceback: '',
-                            plain: []
-                          }
-                        },
-                        platform
-                      )
-                    : undefined
+                const diagnosticPath = (result: NotebookShellResult): string | undefined =>
+                  notebookFolderAccessPath(
+                    {
+                      ...durableAdmission.run,
+                      status: result.exitCode === 0 ? 'completed' : 'failed',
+                      exitCode: result.exitCode,
+                      outputs: [],
+                      text: {
+                        stdout: result.stdout,
+                        stderr: result.stderr,
+                        traceback: '',
+                        plain: []
+                      }
+                    },
+                    platform
+                  )
+                const path = diagnosticPath(shellResult)
                 // Probing protected app data (such as Notebook inputs) is not a reason
                 // to request an external folder grant, regardless of exit status.
                 const canonicalizeWithAncestor = (targetPath: string): string => {
@@ -2075,22 +2068,40 @@ class NotebookExecutionOwner {
                     canonicalizeWithAncestor(root),
                     platform
                   )
-                const managedProbe =
-                  path &&
-                  [
-                    this.options.storageRoot,
-                    this.options.configRoot,
-                    frozenShellContext.runtimeRoot,
-                    frozenShellContext.inputRoot,
-                    frozenShellContext.notebookSessionRoot
-                  ].some((root) => Boolean(root) && isInsideManagedRoot(path, root))
-                // An untrusted diagnostic must not initiate network share access before consent.
-                const remotePath = platform === 'win32' && path && /^[\\/]{2}/.test(path)
+                // Never resolve a network share from an untrusted diagnostic before consent.
+                const isRemotePath = (candidate: string): boolean =>
+                  platform === 'win32' && /^[\\/]{2}/.test(candidate)
+                const isManagedPath = (candidate: string | undefined): boolean =>
+                  Boolean(
+                    candidate &&
+                    !isRemotePath(candidate) &&
+                    [
+                      this.options.storageRoot,
+                      this.options.configRoot,
+                      frozenShellContext.runtimeRoot,
+                      frozenShellContext.inputRoot,
+                      frozenShellContext.notebookSessionRoot
+                    ].some((root) => Boolean(root) && isInsideManagedRoot(candidate, root))
+                  )
+                managedFolderAccess = isManagedPath(path)
                 const boundedRetryExcerpt = (text: string, maxChars = 4_096): string => {
                   if (!text || text.length <= maxChars) return text
                   return `${text.slice(0, maxChars)}\n…[truncated]\n`
                 }
-                if (path && !remotePath && !managedProbe && this.options.requestFolderAccess) {
+                if (
+                  path &&
+                  !blockedMutation &&
+                  interactive &&
+                  !lifecycleSignal.aborted &&
+                  !shellResult.cancelled &&
+                  !shellResult.timedOut &&
+                  shellResult.ownedTreeReaped !== false &&
+                  !shellResult.errorCode &&
+                  shellResult.exitCode !== null &&
+                  !isRemotePath(path) &&
+                  !managedFolderAccess &&
+                  this.options.requestFolderAccess
+                ) {
                   const first = shellResult
                   let decision: NotebookFolderAccessDecision = 'review-required'
                   let prompted = false
@@ -2130,6 +2141,7 @@ class NotebookExecutionOwner {
                             ...retryRequest,
                             signal: lifecycleSignal
                           })
+                      managedFolderAccess = isManagedPath(diagnosticPath(retried))
                       const firstStarted = first.executionStarted !== false
                       const firstDispatched = first.kernelDispatched !== false
                       const recovery =
@@ -2295,6 +2307,7 @@ class NotebookExecutionOwner {
                 fileEvidence,
                 confirmedReadPaths,
                 exitCode: shellResult.exitCode,
+                ...(managedFolderAccess ? { managedFolderAccess: true as const } : {}),
                 runtimeStatus: shellResult.runtimeStatus,
                 errorCode: shellResult.errorCode,
                 recovery: shellResult.recovery,
