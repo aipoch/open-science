@@ -13,13 +13,15 @@ export const offlinePolicy =
 export function checkEntry(html, parse = createRequire(import.meta.url)('parse5').parse) {
   let surface = false
   let script = false
-  function checkURL(url) {
-    if (url.trim() && !/^(?:data:|#)/i.test(url.trim()))
-      throw new Error('External resource in scene')
+  function checkURL(url, allowFragment) {
+    const value = url.trim()
+    if (/^data:/i.test(value) || (allowFragment && value.startsWith('#'))) return
+    throw new Error('External resource in scene')
   }
   function style(text) {
     if (/@import\b/i.test(text)) throw new Error('Inline all styles')
-    for (const match of text.matchAll(/url\(\s*["']?([^"')]+)["']?\s*\)/gi)) checkURL(match[1])
+    for (const match of text.matchAll(/url\(\s*["']?([^"')]+)["']?\s*\)/gi))
+      checkURL(match[1], true)
   }
   function visit(node, active = true) {
     const tag = node.tagName
@@ -33,7 +35,23 @@ export function checkEntry(html, parse = createRequire(import.meta.url)('parse5'
         (key === 'http-equiv' && value.toLowerCase() === 'refresh')
       )
         throw new Error('Unsupported embedded resource')
-      if (['src', 'href', 'poster', 'action', 'background'].includes(key)) checkURL(value)
+      // A serialized blob URL cannot be reused in a fresh document.
+      if (tag === 'script' && (key === 'src' || key === 'href'))
+        throw new Error('Inline scene scripts before delivery')
+      if (
+        tag === 'link' &&
+        key === 'href' &&
+        node.attrs.some(
+          (attr) => attr.name === 'rel' && /\b(?:stylesheet|modulepreload)\b/i.test(attr.value)
+        )
+      )
+        throw new Error('Inline linked scripts and styles before delivery')
+      if (['src', 'href', 'poster', 'action', 'background'].includes(key)) {
+        const local =
+          key === 'href' &&
+          (node.namespaceURI === 'http://www.w3.org/2000/svg' || tag === 'a' || tag === 'area')
+        checkURL(value, local)
+      }
       if (key === 'style') style(value)
     }
     if (tag === 'style') style(node.childNodes[0]?.value ?? '')

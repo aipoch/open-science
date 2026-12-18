@@ -1,6 +1,7 @@
 import { createHash } from 'node:crypto'
 import { createRequire } from 'node:module'
 import { join } from 'node:path'
+import { gzipSync } from 'node:zlib'
 import * as tar from 'tar'
 import { expect, it } from 'vitest'
 
@@ -50,11 +51,15 @@ it('builds an offline reader with scoped content and rejects stale station links
     'External resource'
   )
   for (const resource of [
+    '<img src="#fragment">',
     '<svg><image xlink:href="https://example.org/image" href="#local"/></svg>',
     '<template><template><img src="https://example.org/image"></template></template>'
   ]) {
     expect(() => assemble({ html: resource + html, plan })).toThrow('External resource')
   }
+  expect(() =>
+    assemble({ html: '<script src="data:text/javascript,draw()"></script>' + html, plan })
+  ).toThrow('Inline scene scripts')
   expect(() => assemble({ html, plan, previous: { ...plan, labId: 'other' } })).toThrow(
     'Different lab identity'
   )
@@ -126,7 +131,7 @@ it('checks native session content before exposing evidence', async () => {
         Buffer.alloc(512 - Buffer.byteLength(body))
       )
     }
-    return Buffer.concat([...chunks, Buffer.alloc(1024)])
+    return gzipSync(Buffer.concat([...chunks, Buffer.alloc(1024)]))
   }
   expect((await inspectScience(archive(files['session.json']), tar)).session.id).toBe('s1')
   await expect(
