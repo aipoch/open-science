@@ -1,4 +1,5 @@
 import { createPublicKey, verify } from 'node:crypto'
+import { lookup as dnsLookup } from 'node:dns/promises'
 import ipaddr from 'ipaddr.js'
 import { z } from 'zod'
 import { parseSkillDocument } from '@aipoch/skills/document'
@@ -32,21 +33,34 @@ import {
   normalizeMarketplaceSkillName,
   type SubscribedMarketplacePackage
 } from './package'
-import { sha256 } from './protocol'
+import {
+  isDisallowedIpAddress,
+  parseSafeExternalHttpsUrl,
+  sha256
+} from './protocol'
 import {
   buildSkillMarketplaceSourceId,
   type StoredSkillMarketplaceSource
 } from './source-repository'
-import { extractSkillFilesFromZip, listZipEntryPaths } from './zip-extract-safe'
+import {
+  extractSkillFilesFromZip,
+  isSafeSkillRelativePath,
+  listZipEntryPaths
+} from './zip-extract-safe'
 
 const MAX_JSON_BYTES = 16 * 1024 * 1024
 const MAX_REDIRECTS = 3
 const SKILLHUB_CATEGORIES_TTL_MS = 30 * 60 * 1000
-const MAX_CACHED_GITHUB_ZIPS = 3
+const MAX_SKILLHUB_CATEGORY_CACHE = 32
+const MAX_CACHED_GITHUB_ZIPS = 2
+const MAX_CACHED_GITHUB_ZIP_BYTES = 64 * 1024 * 1024
 const GITHUB_ZIP_CACHE_TTL_MS = 5 * 60 * 1000
 
 export class AdapterNetworkError extends Error {
-  constructor(message: string) {
+  constructor(
+    message: string,
+    public readonly status?: number
+  ) {
     super(message)
     this.name = 'AdapterNetworkError'
   }
@@ -63,6 +77,13 @@ export class AdapterValidationError extends Error {
   constructor(message: string) {
     super(message)
     this.name = 'AdapterValidationError'
+  }
+}
+
+export class SourceCredentialUnavailableError extends Error {
+  constructor(message: string) {
+    super(message)
+    this.name = 'SourceCredentialUnavailableError'
   }
 }
 
@@ -87,58 +108,38 @@ export type InspectedExternalSourceResult = {
 }
 
 const textDecoder = new TextDecoder('utf-8', { fatal: true })
+const lossyTextDecoder = new TextDecoder('utf-8', { fatal: false })
 
 function decodeUtf8(bytes: Uint8Array): string {
   return textDecoder.decode(bytes)
 }
 
+function decodeUtf8Lossy(bytes: Uint8Array): string {
+  return lossyTextDecoder.decode(bytes)
+}
+
+class AdapterMalformedJsonError extends AdapterIntegrityError {}
+
 function parseJsonBytes(bytes: Uint8Array): unknown {
   return JSON.parse(decodeUtf8(bytes))
 }
 
-function isDisallowedHostname(rawHostname: string): boolean {
-  const hostname = rawHostname
-    .trim()
-    .toLowerCase()
-    .replace(/^\[|\]$/g, '')
-  if (!hostname) return true
-  if (
-    hostname === 'localhost' ||
-    hostname.endsWith('.localhost') ||
-    hostname.endsWith('.local') ||
-    hostname.endsWith('.internal')
-  ) {
-    return true
-  }
-  if (ipaddr.isValid(hostname)) {
-    const parsed = ipaddr.parse(hostname)
-    if (parsed.kind() === 'ipv6') {
-      const ipv6 = parsed as ipaddr.IPv6
-      if (ipv6.isIPv4MappedAddress()) {
-        return ipv6.toIPv4Address().range() !== 'unicast'
-      }
-    }
-    return parsed.range() !== 'unicast'
-  }
-  return false
-}
-
-export function assertSafeExternalHttpsUrl(input: string): URL {
+function isSafeExternalHttpsUrl(input: string): URL {
   let url: URL
   try {
     url = new URL(input)
   } catch {
     throw new AdapterValidationError('Enter a valid HTTPS URL.')
   }
-  if (
-    url.protocol !== 'https:' ||
-    url.username ||
-    url.password ||
-    isDisallowedHostname(url.hostname)
-  ) {
+  const safe = parseSafeExternalHttpsUrl(url.href)
+  if (!safe) {
     throw new AdapterValidationError('Only public HTTPS URLs are supported.')
   }
-  return url
+  return safe
+}
+
+export function assertSafeExternalHttpsUrl(input: string): URL {
+  return isSafeExternalHttpsUrl(input)
 }
 
 async function readBoundedResponseBytes(
@@ -184,6 +185,33 @@ async function readBoundedResponseBytes(
   }
 }
 
+export async function defaultResolveHostAddresses(
+  hostname: string
+): Promise<readonly string[]> {
+  try {
+    const records = await dnsLookup(hostname, { all: true })
+    return records.map((record) => record.address)
+  } catch {
+    return []
+  }
+}
+
+async function verifyResolvedPublicAddress(
+  fetchImpl: typeof globalThis.fetch,
+  url: URL,
+  resolveHostAddresses?: (hostname: string) => Promise<readonly string[]>
+): Promise<void> {
+  const resolver =
+    resolveHostAddresses ?? (fetchImpl === globalThis.fetch ? defaultResolveHostAddresses : undefined)
+  if (!resolver) return
+  const host = url.hostname.toLowerCase().replace(/^\[|\]$/g, '').replace(/\.+$/, '')
+  if (ipaddr.isValid(host)) return
+  const addresses = await resolver(host)
+  if (addresses.some((address) => isDisallowedIpAddress(address))) {
+    throw new AdapterValidationError('Only public HTTPS URLs are supported.')
+  }
+}
+
 export async function safeMarketplaceFetch(
   fetchImpl: typeof globalThis.fetch,
   urlInput: string,
@@ -191,6 +219,7 @@ export async function safeMarketplaceFetch(
     headers?: Record<string, string>
     maxBytes?: number
     signal?: AbortSignal
+    resolveHostAddresses?: (hostname: string) => Promise<readonly string[]>
   } = {}
 ): Promise<{ bytes: Uint8Array; finalUrl: string; status: number }> {
   const signal = options.signal ?? AbortSignal.timeout(20_000)
@@ -199,8 +228,10 @@ export async function safeMarketplaceFetch(
   let currentHeaders: Record<string, string> = { ...(options.headers ?? {}) }
 
   for (let hop = 0; hop <= MAX_REDIRECTS; hop += 1) {
+    await verifyResolvedPublicAddress(fetchImpl, currentUrl, options.resolveHostAddresses)
     let response: Response
     try {
+      signal.throwIfAborted()
       response = await fetchImpl(currentUrl.href, {
         method: 'GET',
         headers: currentHeaders,
@@ -208,47 +239,57 @@ export async function safeMarketplaceFetch(
         redirect: 'manual',
         signal
       })
+
+      if ([301, 302, 303, 307, 308].includes(response.status)) {
+        const location = response.headers?.get('location')
+        await response.body?.cancel().catch(() => undefined)
+        if (!location || hop === MAX_REDIRECTS) {
+          throw new AdapterNetworkError('Too many redirects from Marketplace source.', response.status)
+        }
+        let resolvedLocation: string
+        try {
+          resolvedLocation = new URL(location, currentUrl).href
+        } catch {
+          throw new AdapterValidationError('Invalid redirect URL from Marketplace source.')
+        }
+        const nextUrl = assertSafeExternalHttpsUrl(resolvedLocation)
+        if (nextUrl.origin !== currentUrl.origin) {
+          const sanitized: Record<string, string> = {}
+          for (const [key, value] of Object.entries(currentHeaders)) {
+            const lower = key.toLowerCase()
+            if (lower !== 'authorization' && lower !== 'x-api-key') {
+              sanitized[key] = value
+            }
+          }
+          currentHeaders = sanitized
+        }
+        currentUrl = nextUrl
+        continue
+      }
+
+      if (!response.ok) {
+        await response.body?.cancel().catch(() => undefined)
+        throw new AdapterNetworkError(`Request failed (${response.status}).`, response.status)
+      }
+
+      const bytes = await readBoundedResponseBytes(
+        response,
+        options.maxBytes ?? MAX_JSON_BYTES,
+        signal
+      )
+      return { bytes, finalUrl: currentUrl.href, status: response.status }
     } catch (error) {
-      if (error instanceof AdapterValidationError || error instanceof AdapterIntegrityError) {
+      if (
+        error instanceof AdapterValidationError ||
+        error instanceof AdapterIntegrityError ||
+        error instanceof AdapterNetworkError
+      ) {
         throw error
       }
       throw new AdapterNetworkError(
         error instanceof Error ? error.message : 'Marketplace network request failed.'
       )
     }
-
-    if ([301, 302, 303, 307, 308].includes(response.status)) {
-      const location = response.headers?.get('location')
-      await response.body?.cancel().catch(() => undefined)
-      if (!location || hop === MAX_REDIRECTS) {
-        throw new AdapterNetworkError('Too many redirects from Marketplace source.')
-      }
-      const nextUrl = assertSafeExternalHttpsUrl(new URL(location, currentUrl).href)
-      if (nextUrl.origin !== currentUrl.origin) {
-        const sanitized: Record<string, string> = {}
-        for (const [key, value] of Object.entries(currentHeaders)) {
-          const lower = key.toLowerCase()
-          if (lower !== 'authorization' && lower !== 'x-api-key') {
-            sanitized[key] = value
-          }
-        }
-        currentHeaders = sanitized
-      }
-      currentUrl = nextUrl
-      continue
-    }
-
-    if (!response.ok) {
-      await response.body?.cancel().catch(() => undefined)
-      throw new AdapterNetworkError(`Request failed (${response.status}).`)
-    }
-
-    const bytes = await readBoundedResponseBytes(
-      response,
-      options.maxBytes ?? MAX_JSON_BYTES,
-      signal
-    )
-    return { bytes, finalUrl: currentUrl.href, status: response.status }
   }
   throw new AdapterNetworkError('Redirect limit exceeded.')
 }
@@ -260,6 +301,7 @@ async function fetchJsonSafe(
     headers?: Record<string, string>
     maxBytes?: number
     signal?: AbortSignal
+    resolveHostAddresses?: (hostname: string) => Promise<readonly string[]>
   } = {}
 ): Promise<{ data: unknown; bytes: Uint8Array; finalUrl: string }> {
   const { bytes, finalUrl } = await safeMarketplaceFetch(fetchImpl, url, {
@@ -269,7 +311,7 @@ async function fetchJsonSafe(
   try {
     return { data: parseJsonBytes(bytes), bytes, finalUrl }
   } catch {
-    throw new AdapterIntegrityError('Marketplace returned invalid JSON.')
+    throw new AdapterMalformedJsonError('Marketplace returned invalid JSON.')
   }
 }
 
@@ -281,13 +323,28 @@ const signatureEnvelopeSchema = z.strictObject({
   signature: z.string().min(1).max(1024)
 })
 
+function decodeStrictBase64(value: string): Buffer {
+  const cleaned = value.trim()
+  if (!cleaned || cleaned.length % 4 !== 0 || !/^[A-Za-z0-9+/]+={0,2}$/.test(cleaned)) {
+    throw new AdapterIntegrityError('Marketplace signature contains invalid base64 encoding.')
+  }
+  return Buffer.from(cleaned, 'base64')
+}
+
 function verifyEd25519Envelope(
   rootBytes: Uint8Array,
   signatureBytes: Uint8Array,
   pinned?: { keyId: string; publicKey: string; keyFingerprint: string }
 ): { keyId: string; publicKey: string; keyFingerprint: string } {
-  const envelope = signatureEnvelopeSchema.parse(parseJsonBytes(signatureBytes))
-  const keyFingerprint = sha256(Buffer.from(envelope.public_key, 'base64'))
+  let envelope: z.infer<typeof signatureEnvelopeSchema>
+  try {
+    envelope = signatureEnvelopeSchema.parse(parseJsonBytes(signatureBytes))
+  } catch {
+    throw new AdapterIntegrityError('Marketplace signature envelope is malformed.')
+  }
+  const publicKeyDer = decodeStrictBase64(envelope.public_key)
+  const signatureRaw = decodeStrictBase64(envelope.signature)
+  const keyFingerprint = sha256(publicKeyDer)
   if (
     pinned &&
     (envelope.key_id !== pinned.keyId ||
@@ -299,12 +356,16 @@ function verifyEd25519Envelope(
   let valid = false
   try {
     const publicKey = createPublicKey({
-      key: Buffer.from(envelope.public_key, 'base64'),
+      key: publicKeyDer,
       format: 'der',
       type: 'spki'
     })
-    valid = verify(null, rootBytes, publicKey, Buffer.from(envelope.signature, 'base64'))
-  } catch {
+    if (publicKey.asymmetricKeyType !== 'ed25519') {
+      throw new AdapterIntegrityError('Unsupported Marketplace signing key algorithm.')
+    }
+    valid = verify(null, rootBytes, publicKey, signatureRaw)
+  } catch (error) {
+    if (error instanceof AdapterIntegrityError) throw error
     valid = false
   }
   if (!valid) {
@@ -318,26 +379,36 @@ async function fetchOptionalSignatureVerification(
   manifestUrl: string,
   manifestBytes: Uint8Array,
   signal?: AbortSignal,
-  pinned?: { keyId: string; publicKey: string; keyFingerprint: string }
+  pinned?: { keyId: string; publicKey: string; keyFingerprint: string },
+  headers?: Record<string, string>,
+  resolveHostAddresses?: (hostname: string) => Promise<readonly string[]>
 ): Promise<
   | { trust: 'verified'; keyId: string; publicKey: string; keyFingerprint: string }
   | { trust: 'user-approved' }
 > {
-  const sigUrl = `${manifestUrl}.sig`
+  const sigUrlObj = new URL(manifestUrl)
+  sigUrlObj.pathname = `${sigUrlObj.pathname}.sig`
+  const sigUrl = sigUrlObj.href
   try {
     const sigResponse = await safeMarketplaceFetch(fetchImpl, sigUrl, {
       maxBytes: 16 * 1024,
       signal,
-      headers: { Accept: 'application/json' }
+      headers: { Accept: 'application/json', ...(headers ?? {}) },
+      resolveHostAddresses
     })
     const verified = verifyEd25519Envelope(manifestBytes, sigResponse.bytes, pinned)
     return { trust: 'verified', ...verified }
   } catch (error) {
-    if (error instanceof AdapterIntegrityError) throw error
+    if (error instanceof AdapterIntegrityError || error instanceof AdapterValidationError) {
+      throw error
+    }
     if (pinned) {
       throw new AdapterIntegrityError('Pinned Marketplace signature file is unavailable.')
     }
-    return { trust: 'user-approved' }
+    if (error instanceof AdapterNetworkError && error.status === 404) {
+      return { trust: 'user-approved' }
+    }
+    throw error
   }
 }
 
@@ -363,8 +434,22 @@ const safeRelPath = z
       !value.startsWith('/') &&
       !value.includes('\\') &&
       !value.includes('\0') &&
+      !value.includes('%') &&
+      !value.includes('?') &&
+      !value.includes('#') &&
       value.split('/').every((segment) => Boolean(segment) && segment !== '.' && segment !== '..')
   )
+
+function resolveSafeManifestUrl(relPath: string, baseUrl: string): string {
+  const validated = safeRelPath.parse(relPath)
+  const base = new URL(baseUrl)
+  const resolved = new URL(validated, base)
+  assertSafeExternalHttpsUrl(resolved.href)
+  if (resolved.origin !== base.origin || !resolved.pathname.startsWith(base.pathname)) {
+    throw new AdapterIntegrityError('Marketplace manifest relative path escapes base URL.')
+  }
+  return resolved.href
+}
 
 const openScienceSkillJsonListingSchema = z.object({
   id: z.string().min(1).max(200),
@@ -650,6 +735,59 @@ const wellKnownIndexSchema = z.object({
   )
 })
 
+function encodePathSegments(value: string): string {
+  return value
+    .split('/')
+    .filter(Boolean)
+    .map((segment) => encodeURIComponent(segment))
+    .join('/')
+}
+
+function isValidGitHubOwner(owner: string): boolean {
+  return /^[A-Za-z0-9](?:[A-Za-z0-9-]{0,37}[A-Za-z0-9])?$/.test(owner)
+}
+
+function isValidGitHubRepo(repo: string): boolean {
+  return (
+    repo !== '.' &&
+    repo !== '..' &&
+    !repo.includes('..') &&
+    /^[A-Za-z0-9_.-]{1,100}$/.test(repo)
+  )
+}
+
+function isValidGitRef(ref: string): boolean {
+  if (!ref || ref.length > 255) return false
+  if (
+    ref.startsWith('/') ||
+    ref.endsWith('/') ||
+    ref.startsWith('-') ||
+    ref.endsWith('.lock') ||
+    ref.includes('..') ||
+    ref.includes('//') ||
+    ref.includes('@{') ||
+    /[\s\0\\?%#]/.test(ref)
+  ) {
+    return false
+  }
+  return ref.split('/').every((segment) => Boolean(segment) && segment !== '.' && segment !== '..')
+}
+
+function isValidWellKnownDomain(value: string): boolean {
+  const trimmed = value.trim()
+  if (!trimmed || /[/\\?#\s:@\0]/.test(trimmed)) return false
+  try {
+    const parsed = assertSafeExternalHttpsUrl(`https://${trimmed}`)
+    return parsed.hostname.toLowerCase() === trimmed.toLowerCase().replace(/\.+$/, '')
+  } catch {
+    return false
+  }
+}
+
+function matchesHostDomain(hostname: string, domain: string): boolean {
+  return hostname === domain || hostname.endsWith(`.${domain}`)
+}
+
 const claudePluginMarketplaceSchema = z.object({
   name: z.string().min(1).optional(),
   owner: z
@@ -668,7 +806,7 @@ const claudePluginMarketplaceSchema = z.object({
       z.object({
         name: z.string().min(1),
         description: z.string().optional(),
-        source: z.string().optional(),
+        source: z.union([z.string(), z.record(z.string(), z.unknown())]).optional(),
         category: z.string().optional(),
         skills: z.array(z.string().min(1)).default([])
       })
@@ -710,15 +848,56 @@ type CachedGitHubZip = {
 }
 
 const githubZipCache = new Map<string, CachedGitHubZip>()
+const inFlightGitHubZips = new Map<string, Promise<CachedGitHubZip>>()
+
+const skillHubCategoryCache = new Map<
+  string,
+  { checkedAt: number; categories: { id: string; label: string; labelZh?: string }[] }
+>()
 
 export function clearGitHubArchiveCacheForTest(): void {
   githubZipCache.clear()
+  inFlightGitHubZips.clear()
+}
+
+export function clearSkillHubCategoryCacheForTest(): void {
+  skillHubCategoryCache.clear()
+}
+
+export function evictSourceAdapterCaches(sourceId?: string): void {
+  if (!sourceId) {
+    githubZipCache.clear()
+    skillHubCategoryCache.clear()
+    return
+  }
+  const prefix = `${sourceId}::`
+  for (const key of githubZipCache.keys()) {
+    if (key.startsWith(prefix)) githubZipCache.delete(key)
+  }
+  for (const key of skillHubCategoryCache.keys()) {
+    if (key.startsWith(prefix)) skillHubCategoryCache.delete(key)
+  }
 }
 
 type GitHubAdapterDependencies = {
   fetch: typeof globalThis.fetch
   getGitHubFetch: (tokenOverride?: string) => Promise<FetchLike>
   decryptToken?: (encrypted: string) => string | undefined
+  resolveHostAddresses?: (hostname: string) => Promise<readonly string[]>
+}
+
+function requireSourceToken(
+  source: StoredSkillMarketplaceSource,
+  dependencies: Pick<GitHubAdapterDependencies, 'decryptToken'>
+): string | undefined {
+  if (!source.authTokenRef) return undefined
+  const token = dependencies.decryptToken?.(source.authTokenRef)?.trim()
+  if (!token) {
+    throw new SourceCredentialUnavailableError(
+      'Stored credentials for this Marketplace source are unavailable.'
+    )
+  }
+  return token
 }
 
 async function resolveGitHubFetch(
@@ -737,37 +916,43 @@ function parseGitHubInput(
   const short = /^([^/\s@]+)\/([^/\s@]+)(?:@([^\s]+))?$/.exec(trimmed)
   if (short) {
     const owner = short[1]
-    const repo = short[2].replace(/\.git$/, '')
-    if (/^[A-Za-z0-9][A-Za-z0-9-]*$/.test(owner) && /^[A-Za-z0-9_.-]+$/.test(repo)) {
-      return { owner, repo, ref: short[3] || undefined }
+    const repo = short[2].replace(/\.git$/i, '')
+    const ref = short[3] || undefined
+    if (isValidGitHubOwner(owner) && isValidGitHubRepo(repo) && (!ref || isValidGitRef(ref))) {
+      return { owner, repo, ref }
     }
   }
   const normalizedUrl = /^(?:www\.)?github\.com\//i.test(trimmed) ? `https://${trimmed}` : trimmed
   try {
     const url = new URL(normalizedUrl)
+    const hostname = url.hostname.toLowerCase().replace(/\.+$/, '')
     if (
       url.protocol !== 'https:' ||
-      (url.hostname !== 'github.com' && url.hostname !== 'www.github.com') ||
+      (hostname !== 'github.com' && hostname !== 'www.github.com') ||
+      url.port ||
       url.username ||
       url.password
     ) {
       return null
     }
-    const segments = url.pathname.split('/').filter(Boolean).map(decodeURIComponent)
-    if (segments.length < 2) return null
+    const rawSegments = url.pathname.split('/').filter(Boolean)
+    if (rawSegments.length < 2) return null
+    const segments = rawSegments.map((segment) => decodeURIComponent(segment))
     const owner = segments[0]
-    const repo = segments[1].replace(/\.git$/, '')
-    if (!/^[A-Za-z0-9][A-Za-z0-9-]*$/.test(owner) || !/^[A-Za-z0-9_.-]+$/.test(repo)) {
+    const repo = segments[1].replace(/\.git$/i, '')
+    if (!isValidGitHubOwner(owner) || !isValidGitHubRepo(repo)) {
       return null
     }
     if (segments.length === 2) return { owner, repo }
     const [kind, ref, ...rest] = segments.slice(2)
-    if (!ref) return null
+    if (!ref || !isValidGitRef(ref)) return null
+    const restJoined = rest.join('/')
+    if (rest.length > 0 && !isSafeSkillRelativePath(restJoined)) return null
     if (kind === 'tree') {
-      return { owner, repo, ref, ...(rest.length ? { subpath: rest.join('/') } : {}) }
+      return { owner, repo, ref, ...(rest.length ? { subpath: restJoined } : {}) }
     }
     if (kind === 'blob' && rest.length) {
-      return { owner, repo, ref, blobPath: rest.join('/') }
+      return { owner, repo, ref, blobPath: restJoined }
     }
   } catch {
     return null
@@ -799,7 +984,7 @@ function parseGitSmartHttpRefs(bytes: Uint8Array): {
     if (len < 4 || cursor + len > bytes.length) break
     const lineBytes = bytes.subarray(cursor + 4, cursor + len)
     cursor += len
-    const rawLine = decodeUtf8(lineBytes).replace(/\r?\n$/, '')
+    const rawLine = decodeUtf8Lossy(lineBytes).replace(/\r?\n$/, '')
     if (!rawLine || rawLine.startsWith('#')) continue
 
     const nulIndex = rawLine.indexOf('\0')
@@ -826,17 +1011,22 @@ async function resolveGitHubRefViaSmartHttp(
   requestedRef: string | undefined,
   fetchImpl: typeof globalThis.fetch,
   signal: AbortSignal,
-  authToken?: string
+  authToken?: string,
+  resolveHostAddresses?: (hostname: string) => Promise<readonly string[]>
 ): Promise<{ ref: string; commitSha: string }> {
   const url = `https://github.com/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}.git/info/refs?service=git-upload-pack`
+  const basicAuth = authToken
+    ? Buffer.from(`x-access-token:${authToken}`, 'utf8').toString('base64')
+    : undefined
   const { bytes } = await safeMarketplaceFetch(fetchImpl, url, {
     maxBytes: 2 * 1024 * 1024,
     headers: {
       'User-Agent': 'git/2.40.0',
       Accept: 'application/x-git-upload-pack-advertisement',
-      ...(authToken ? { Authorization: `Bearer ${authToken}` } : {})
+      ...(basicAuth ? { Authorization: `Basic ${basicAuth}` } : {})
     },
-    signal
+    signal,
+    resolveHostAddresses
   })
   const parsed = parseGitSmartHttpRefs(bytes)
   const ref = requestedRef?.trim() || parsed.defaultBranch || 'main'
@@ -868,9 +1058,12 @@ async function resolveGitHubDefaultBranch(
   if (!response.ok) {
     if (response.status === 404) throw new AdapterValidationError('GitHub repository not found.')
     if (isGitHubRateLimitResponse(response) || response.status === 403 || response.status === 429) {
-      throw new AdapterNetworkError(`GitHub API rate limit exceeded (${response.status}).`)
+      throw new AdapterNetworkError(
+        `GitHub API rate limit exceeded (${response.status}).`,
+        response.status
+      )
     }
-    throw new AdapterNetworkError(`GitHub request failed (${response.status}).`)
+    throw new AdapterNetworkError(`GitHub request failed (${response.status}).`, response.status)
   }
   const meta = (await response.json()) as { default_branch?: string }
   return meta.default_branch?.trim() || 'main'
@@ -893,7 +1086,7 @@ async function resolveGitHubCommitSha(
   )
   if (!response.ok) {
     if (response.status === 404) throw new AdapterValidationError('GitHub ref not found.')
-    throw new AdapterNetworkError(`Failed to resolve GitHub ref (${response.status}).`)
+    throw new AdapterNetworkError(`Failed to resolve GitHub ref (${response.status}).`, response.status)
   }
   const payload = (await response.json()) as { sha?: string }
   if (!payload.sha || !/^[a-f0-9]{40}$/i.test(payload.sha)) {
@@ -909,7 +1102,8 @@ async function resolveGitHubCommitShaWithFallback(
   githubFetch: FetchLike,
   plainFetch: typeof globalThis.fetch,
   signal: AbortSignal,
-  authToken?: string
+  authToken?: string,
+  resolveHostAddresses?: (hostname: string) => Promise<readonly string[]>
 ): Promise<string> {
   try {
     return await resolveGitHubCommitSha(owner, repo, ref, githubFetch, signal)
@@ -924,7 +1118,8 @@ async function resolveGitHubCommitShaWithFallback(
         ref,
         plainFetch,
         signal,
-        authToken
+        authToken,
+        resolveHostAddresses
       )
       return resolved.commitSha
     } catch {
@@ -939,22 +1134,40 @@ async function resolveGitHubCommitShaWithFallback(
 }
 
 function normalizePluginSkillPath(rawBase: string | undefined, rawSkill: string): string | null {
-  const base = (rawBase ?? '.')
-    .trim()
+  const trimmedSkill = rawSkill.trim()
+  const trimmedBase = rawBase?.trim()
+  if (
+    /^[a-z][a-z0-9+.-]*:/i.test(trimmedSkill) ||
+    (trimmedBase && /^[a-z][a-z0-9+.-]*:/i.test(trimmedBase))
+  ) {
+    return null
+  }
+  const base = (trimmedBase ?? '.')
     .replace(/\\/g, '/')
     .replace(/^\.\/+/, '')
     .replace(/^\/+|\/+$/g, '')
   const cleanBase = base === '.' ? '' : base
-  const cleanSkill = rawSkill
-    .trim()
+  if (cleanBase && !isSafeSkillRelativePath(cleanBase)) return null
+
+  let cleanSkill = trimmedSkill
     .replace(/\\/g, '/')
     .replace(/^\.\/+/, '')
     .replace(/^\/+|\/+$/g, '')
-  if (!cleanSkill || cleanSkill === '.' || /^[a-z]+:/i.test(cleanSkill)) return null
-  const combined = cleanBase && cleanSkill !== cleanBase ? `${cleanBase}/${cleanSkill}` : cleanSkill
-  const segments = combined.split('/').filter(Boolean)
-  if (segments.length === 0 || segments.some((seg) => seg === '..' || seg === '.')) return null
-  return segments.join('/')
+  if (!cleanSkill || /^[?#%]/.test(cleanSkill)) return null
+  if (/^SKILL\.md$/i.test(cleanSkill)) {
+    cleanSkill = '.'
+  } else if (/\/SKILL\.md$/i.test(cleanSkill)) {
+    cleanSkill = cleanSkill.replace(/\/SKILL\.md$/i, '') || '.'
+  }
+  if (cleanSkill === '.') {
+    return cleanBase || null
+  }
+  if (!isSafeSkillRelativePath(cleanSkill)) return null
+  const combined =
+    cleanBase && cleanSkill !== cleanBase && !cleanSkill.startsWith(`${cleanBase}/`)
+      ? `${cleanBase}/${cleanSkill}`
+      : cleanSkill
+  return isSafeSkillRelativePath(combined) ? combined : null
 }
 
 function extractClaudePluginSkills(
@@ -965,6 +1178,7 @@ function extractClaudePluginSkills(
   const normalizedSubpath = subpath?.replace(/^\/+|\/+$/g, '')
   const skills: Array<{ path: string; name: string; category: string }> = []
   for (const plugin of manifest.plugins) {
+    if (plugin.source !== undefined && typeof plugin.source !== 'string') continue
     const category = plugin.category?.trim() || plugin.name.trim() || 'Other'
     for (const rawSkill of plugin.skills) {
       const normalized = normalizePluginSkillPath(plugin.source, rawSkill)
@@ -993,7 +1207,8 @@ async function fetchClaudePluginMarketplace(
   refOrSha: string,
   fetchImpl: typeof globalThis.fetch,
   signal: AbortSignal,
-  authToken?: string
+  authToken?: string,
+  resolveHostAddresses?: (hostname: string) => Promise<readonly string[]>
 ): Promise<
   | {
       manifest: z.infer<typeof claudePluginMarketplaceSchema>
@@ -1001,21 +1216,68 @@ async function fetchClaudePluginMarketplace(
     }
   | undefined
 > {
-  const url = `https://raw.githubusercontent.com/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/${encodeURIComponent(refOrSha)}/.claude-plugin/marketplace.json`
+  const url = `https://raw.githubusercontent.com/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/${encodePathSegments(refOrSha)}/.claude-plugin/marketplace.json`
   try {
     const { data } = await fetchJsonSafe(fetchImpl, url, {
       maxBytes: 4 * 1024 * 1024,
       headers: authToken ? { Authorization: `Bearer ${authToken}` } : undefined,
-      signal: AbortSignal.any([signal, AbortSignal.timeout(10_000)])
+      signal: AbortSignal.any([signal, AbortSignal.timeout(10_000)]),
+      resolveHostAddresses
     })
     const parsed = claudePluginMarketplaceSchema.safeParse(data)
     if (!parsed.success) return undefined
     const skills = extractClaudePluginSkills(parsed.data)
     if (skills.length === 0) return undefined
     return { manifest: parsed.data, skills }
-  } catch {
+  } catch (error) {
+    if (signal.aborted) throw error
     return undefined
   }
+}
+
+function raceWithAbort<T>(promise: Promise<T>, signal: AbortSignal): Promise<T> {
+  if (signal.aborted) {
+    return Promise.reject(signal.reason ?? new DOMException('Aborted', 'AbortError'))
+  }
+  return new Promise<T>((resolve, reject) => {
+    const onAbort = () => reject(signal.reason ?? new DOMException('Aborted', 'AbortError'))
+    signal.addEventListener('abort', onAbort, { once: true })
+    promise.then(
+      (value) => {
+        signal.removeEventListener('abort', onAbort)
+        resolve(value)
+      },
+      (error) => {
+        signal.removeEventListener('abort', onAbort)
+        reject(error)
+      }
+    )
+  })
+}
+
+function pruneAndInsertGitHubZipCache(key: string, cached: CachedGitHubZip): void {
+  const now = Date.now()
+  let totalBytes = 0
+  for (const [entryKey, entryVal] of githubZipCache) {
+    if (now - entryVal.fetchedAt >= GITHUB_ZIP_CACHE_TTL_MS) {
+      githubZipCache.delete(entryKey)
+    } else {
+      totalBytes += entryVal.bytes.byteLength
+    }
+  }
+  if (cached.bytes.byteLength > MAX_CACHED_GITHUB_ZIP_BYTES) return
+  while (
+    githubZipCache.size >= MAX_CACHED_GITHUB_ZIPS ||
+    (githubZipCache.size > 0 &&
+      totalBytes + cached.bytes.byteLength > MAX_CACHED_GITHUB_ZIP_BYTES)
+  ) {
+    const oldestKey = githubZipCache.keys().next().value
+    if (!oldestKey) break
+    const oldestVal = githubZipCache.get(oldestKey)
+    githubZipCache.delete(oldestKey)
+    totalBytes -= oldestVal?.bytes.byteLength ?? 0
+  }
+  githubZipCache.set(key, cached)
 }
 
 async function downloadGitHubRepoArchive(
@@ -1024,9 +1286,13 @@ async function downloadGitHubRepoArchive(
   commitSha: string,
   fetchImpl: typeof globalThis.fetch,
   signal: AbortSignal,
-  authToken?: string
+  authToken?: string,
+  sourceId?: string,
+  resolveHostAddresses?: (hostname: string) => Promise<readonly string[]>
 ): Promise<CachedGitHubZip> {
-  const key = `${owner.toLowerCase()}/${repo.toLowerCase()}@${commitSha.toLowerCase()}`
+  signal.throwIfAborted()
+  const authDigest = authToken ? sha256(Buffer.from(authToken)).slice(0, 12) : 'anon'
+  const key = `${sourceId ?? '_inspect'}::${owner.toLowerCase()}/${repo.toLowerCase()}@${commitSha.toLowerCase()}#${authDigest}`
   const existing = githubZipCache.get(key)
   if (existing && Date.now() - existing.fetchedAt < GITHUB_ZIP_CACHE_TTL_MS) {
     githubZipCache.delete(key)
@@ -1035,36 +1301,48 @@ async function downloadGitHubRepoArchive(
   }
   if (existing) githubZipCache.delete(key)
 
-  const zipUrl = `https://codeload.github.com/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/zip/${encodeURIComponent(commitSha)}`
-  const { bytes } = await safeMarketplaceFetch(fetchImpl, zipUrl, {
-    maxBytes: limits.maxBundleBytes,
-    headers: {
-      Accept: 'application/zip, application/octet-stream',
-      ...(authToken ? { Authorization: `Bearer ${authToken}` } : {})
-    },
-    signal
-  })
-  const buffer = Buffer.from(bytes)
-  const entryPaths = listZipEntryPaths(buffer)
-  const firstSegment = entryPaths[0]?.split('/')[0] ?? ''
-  const rootFolder =
-    firstSegment && entryPaths.every((entryPath) => entryPath.startsWith(`${firstSegment}/`))
-      ? firstSegment
-      : ''
+  const pending = inFlightGitHubZips.get(key)
+  if (pending) {
+    return raceWithAbort(pending, signal)
+  }
 
-  const cached: CachedGitHubZip = {
-    bytes: buffer,
-    rootFolder,
-    entryPaths,
-    fetchedAt: Date.now()
+  const downloadPromise = (async (): Promise<CachedGitHubZip> => {
+    const zipUrl = `https://codeload.github.com/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/zip/${encodePathSegments(commitSha)}`
+    const { bytes } = await safeMarketplaceFetch(fetchImpl, zipUrl, {
+      maxBytes: limits.maxBundleBytes,
+      headers: {
+        Accept: 'application/zip, application/octet-stream',
+        ...(authToken ? { Authorization: `Bearer ${authToken}` } : {})
+      },
+      signal: AbortSignal.timeout(30_000),
+      resolveHostAddresses
+    })
+    const buffer = Buffer.from(bytes)
+    const entryPaths = listZipEntryPaths(buffer)
+    const firstSegment = entryPaths[0]?.split('/')[0] ?? ''
+    const rootFolder =
+      firstSegment && entryPaths.every((entryPath) => entryPath.startsWith(`${firstSegment}/`))
+        ? firstSegment
+        : ''
+
+    const cached: CachedGitHubZip = {
+      bytes: buffer,
+      rootFolder,
+      entryPaths,
+      fetchedAt: Date.now()
+    }
+    pruneAndInsertGitHubZipCache(key, cached)
+    return cached
+  })()
+
+  inFlightGitHubZips.set(key, downloadPromise)
+  try {
+    return await raceWithAbort(downloadPromise, signal)
+  } finally {
+    if (inFlightGitHubZips.get(key) === downloadPromise) {
+      inFlightGitHubZips.delete(key)
+    }
   }
-  githubZipCache.set(key, cached)
-  while (githubZipCache.size > MAX_CACHED_GITHUB_ZIPS) {
-    const oldest = githubZipCache.keys().next().value
-    if (!oldest) break
-    githubZipCache.delete(oldest)
-  }
-  return cached
 }
 
 async function scanGitHubRepoViaZip(
@@ -1073,7 +1351,9 @@ async function scanGitHubRepoViaZip(
   commitSha: string,
   fetchImpl: typeof globalThis.fetch,
   signal: AbortSignal,
-  authToken?: string
+  authToken?: string,
+  sourceId?: string,
+  resolveHostAddresses?: (hostname: string) => Promise<readonly string[]>
 ): Promise<ScannedSkill[]> {
   const archive = await downloadGitHubRepoArchive(
     owner,
@@ -1081,7 +1361,9 @@ async function scanGitHubRepoViaZip(
     commitSha,
     fetchImpl,
     signal,
-    authToken
+    authToken,
+    sourceId,
+    resolveHostAddresses
   )
   const rootPrefix = archive.rootFolder ? `${archive.rootFolder}/` : ''
   const seenDirs = new Set<string>()
@@ -1115,7 +1397,9 @@ async function extractSkillFilesFromGitHubArchive(
   skillPath: string,
   fetchImpl: typeof globalThis.fetch,
   signal: AbortSignal,
-  authToken?: string
+  authToken?: string,
+  sourceId?: string,
+  resolveHostAddresses?: (hostname: string) => Promise<readonly string[]>
 ): Promise<FetchedSkillFile[]> {
   const archive = await downloadGitHubRepoArchive(
     owner,
@@ -1123,7 +1407,9 @@ async function extractSkillFilesFromGitHubArchive(
     commitSha,
     fetchImpl,
     signal,
-    authToken
+    authToken,
+    sourceId,
+    resolveHostAddresses
   )
   const normalizedPath = skillPath.replace(/^\/+|\/+$/g, '')
   const prefix = normalizedPath
@@ -1179,7 +1465,9 @@ async function loadSpecialistReleases(
   fetchImpl: typeof globalThis.fetch,
   rootUrl: string,
   root: z.infer<typeof specialistJsonRootSchema>,
-  signal: AbortSignal
+  signal: AbortSignal,
+  headers?: Record<string, string>,
+  resolveHostAddresses?: (hostname: string) => Promise<readonly string[]>
 ): Promise<
   Array<{
     specialist: z.infer<typeof specialistJsonRootSchema>['specialists'][number]
@@ -1187,19 +1475,54 @@ async function loadSpecialistReleases(
   }>
 > {
   const baseUrl = new URL('./', rootUrl).href
-  const loaded = await mapWithConcurrency(root.specialists, 6, async (specialist) => {
-    const releaseUrl = new URL(specialist.latest.release.path, baseUrl).href
-    const { bytes } = await safeMarketplaceFetch(fetchImpl, releaseUrl, {
-      maxBytes: 8 * 1024 * 1024,
-      signal,
-      headers: { Accept: 'application/json' }
-    })
-    if (sha256(bytes) !== specialist.latest.release.sha256.toLowerCase()) {
-      throw new AdapterIntegrityError(`Specialist release digest mismatch for ${specialist.id}.`)
+  const settled = await mapWithConcurrency(root.specialists, 6, async (specialist) => {
+    try {
+      const releaseUrl = resolveSafeManifestUrl(specialist.latest.release.path, baseUrl)
+      const { bytes } = await safeMarketplaceFetch(fetchImpl, releaseUrl, {
+        maxBytes: 8 * 1024 * 1024,
+        signal,
+        headers: { Accept: 'application/json', ...(headers ?? {}) },
+        resolveHostAddresses
+      })
+      if (sha256(bytes) !== specialist.latest.release.sha256.toLowerCase()) {
+        throw new AdapterIntegrityError(`Specialist release digest mismatch for ${specialist.id}.`)
+      }
+      const release = specialistReleaseSchema.parse(parseJsonBytes(bytes))
+      if (release.specialist_id !== specialist.id || release.version !== specialist.latest.version) {
+        throw new AdapterIntegrityError(`Specialist release metadata mismatch for ${specialist.id}.`)
+      }
+      return { ok: true as const, value: { specialist, release } }
+    } catch (error) {
+      return { ok: false as const, error }
     }
-    const release = specialistReleaseSchema.parse(parseJsonBytes(bytes))
-    return { specialist, release }
   })
+
+  const integrityFailure = settled.find(
+    (item): item is { ok: false; error: AdapterIntegrityError } =>
+      !item.ok && item.error instanceof AdapterIntegrityError
+  )
+  if (integrityFailure) {
+    throw integrityFailure.error
+  }
+
+  const loaded = settled
+    .filter(
+      (
+        item
+      ): item is {
+        ok: true
+        value: {
+          specialist: z.infer<typeof specialistJsonRootSchema>['specialists'][number]
+          release: z.infer<typeof specialistReleaseSchema>
+        }
+      } => item.ok
+    )
+    .map((item) => item.value)
+
+  if (root.specialists.length > 0 && loaded.length === 0) {
+    const firstFailure = settled.find((item): item is { ok: false; error: unknown } => !item.ok)
+    throw firstFailure?.error ?? new AdapterNetworkError('Failed to load specialist releases.')
+  }
   return loaded
 }
 
@@ -1235,11 +1558,12 @@ function buildSpecialistSkillEntries(
   >()
 
   for (const { specialist, release } of releases) {
-    categoriesSet.add(specialist.display_name)
+    let emitted = 0
     for (const skill of release.skills) {
       const skillName = normalizeMarketplaceSkillName(skill.name || skill.id, skill.id)
       if (seenSkillNames.has(skillName)) continue
       seenSkillNames.add(skillName)
+      emitted += 1
       const entryId = skill.id
       entries.push({
         id: entryId,
@@ -1272,6 +1596,9 @@ function buildSpecialistSkillEntries(
         }
       })
       contexts.set(entryId, { specialist, release, skill, baseUrl })
+    }
+    if (emitted > 0) {
+      categoriesSet.add(specialist.display_name)
     }
   }
   const categories = [...categoriesSet]
@@ -1389,12 +1716,16 @@ function normalizeSkillsShUrl(rawUrl: string): string {
   return `${parsed.origin}${stripped}`
 }
 
-function encodePathSegments(value: string): string {
-  return value
-    .split('/')
-    .filter(Boolean)
-    .map((segment) => encodeURIComponent(segment))
-    .join('/')
+function countUniqueSpecialistSkills(
+  releases: Awaited<ReturnType<typeof loadSpecialistReleases>>
+): number {
+  const seenSkillNames = new Set<string>()
+  for (const { release } of releases) {
+    for (const skill of release.skills) {
+      seenSkillNames.add(normalizeMarketplaceSkillName(skill.name || skill.id, skill.id))
+    }
+  }
+  return seenSkillNames.size
 }
 
 export async function inspectExternalSkillSource(
@@ -1404,14 +1735,15 @@ export async function inspectExternalSkillSource(
   }
 ): Promise<InspectedExternalSourceResult> {
   const signal = AbortSignal.timeout(25_000)
+  const resolveHostAddresses = dependencies.resolveHostAddresses
   const rawInput = request.url?.trim() ?? ''
   if (!rawInput) throw new AdapterValidationError('Enter a Marketplace URL or GitHub repository.')
   const authToken = request.authToken?.trim() || undefined
-  const authTokenRef = authToken
-    ? dependencies.encryptToken
-      ? dependencies.encryptToken(authToken)
-      : authToken
-    : undefined
+  if (authToken && !dependencies.encryptToken) {
+    throw new AdapterValidationError('Secure token storage is unavailable on this device.')
+  }
+  const authTokenRef = authToken ? dependencies.encryptToken!(authToken) : undefined
+  const bearerHeaders = authToken ? { Authorization: `Bearer ${authToken}` } : undefined
 
   // 1. Named shortcuts for SkillHub / skills.sh
   let normalizedInput = rawInput
@@ -1447,7 +1779,8 @@ export async function inspectExternalSkillSource(
             undefined,
             dependencies.fetch,
             signal,
-            authToken
+            authToken,
+            resolveHostAddresses
           )
           ref = resolved.ref
           commitSha = resolved.commitSha
@@ -1466,7 +1799,7 @@ export async function inspectExternalSkillSource(
     ref = await ensureRef()
 
     if (github.blobPath && !isClaudePluginManifestBlob && blobLower?.endsWith('.json')) {
-      normalizedInput = `https://raw.githubusercontent.com/${encodeURIComponent(github.owner)}/${encodeURIComponent(github.repo)}/${encodeURIComponent(ref)}/${github.blobPath}`
+      normalizedInput = `https://raw.githubusercontent.com/${encodeURIComponent(github.owner)}/${encodeURIComponent(github.repo)}/${encodePathSegments(ref)}/${encodePathSegments(github.blobPath)}`
     } else {
       const buildGitHubSourceResult = (
         skillCount: number,
@@ -1509,11 +1842,12 @@ export async function inspectExternalSkillSource(
         !isClaudePluginManifestBlob &&
         (!inferredKind || inferredKind !== 'github')
       ) {
-        const rawMarketplaceUrl = `https://raw.githubusercontent.com/${encodeURIComponent(github.owner)}/${encodeURIComponent(github.repo)}/${encodeURIComponent(ref)}/marketplace.json`
+        const rawMarketplaceUrl = `https://raw.githubusercontent.com/${encodeURIComponent(github.owner)}/${encodeURIComponent(github.repo)}/${encodePathSegments(ref)}/marketplace.json`
         try {
           const { data, bytes } = await fetchJsonSafe(dependencies.fetch, rawMarketplaceUrl, {
-            headers: authToken ? { Authorization: `Bearer ${authToken}` } : undefined,
-            signal
+            headers: bearerHeaders,
+            signal,
+            resolveHostAddresses
           })
           const parsedSkillJson = openScienceSkillJsonRootSchema.safeParse(data)
           if (parsedSkillJson.success) {
@@ -1521,7 +1855,10 @@ export async function inspectExternalSkillSource(
               dependencies.fetch,
               rawMarketplaceUrl,
               bytes,
-              signal
+              signal,
+              undefined,
+              bearerHeaders,
+              resolveHostAddresses
             )
             const name =
               request.name?.trim() ||
@@ -1542,7 +1879,8 @@ export async function inspectExternalSkillSource(
                 ...(sig.trust === 'verified'
                   ? { keyId: sig.keyId, keyFingerprint: sig.keyFingerprint }
                   : {}),
-                skillCount: parsedSkillJson.data.skills.length
+                skillCount: parsedSkillJson.data.skills.length,
+                ...(authToken ? { hasAuthToken: true } : {})
               },
               source: {
                 id,
@@ -1557,7 +1895,8 @@ export async function inspectExternalSkillSource(
                       publicKey: sig.publicKey,
                       keyFingerprint: sig.keyFingerprint
                     }
-                  : {})
+                  : {}),
+                ...(authTokenRef ? { authTokenRef } : {})
               }
             }
           }
@@ -1567,16 +1906,18 @@ export async function inspectExternalSkillSource(
               dependencies.fetch,
               rawMarketplaceUrl,
               bytes,
-              signal
+              signal,
+              undefined,
+              bearerHeaders,
+              resolveHostAddresses
             )
             const releases = await loadSpecialistReleases(
               dependencies.fetch,
               rawMarketplaceUrl,
               parsedSpecialistJson.data,
-              signal
-            )
-            const skillIds = new Set(
-              releases.flatMap(({ release }) => release.skills.map((s) => s.id))
+              signal,
+              bearerHeaders,
+              resolveHostAddresses
             )
             const name =
               request.name?.trim() ||
@@ -1597,7 +1938,8 @@ export async function inspectExternalSkillSource(
                 ...(sig.trust === 'verified'
                   ? { keyId: sig.keyId, keyFingerprint: sig.keyFingerprint }
                   : {}),
-                skillCount: skillIds.size
+                skillCount: countUniqueSpecialistSkills(releases),
+                ...(authToken ? { hasAuthToken: true } : {})
               },
               source: {
                 id,
@@ -1612,7 +1954,8 @@ export async function inspectExternalSkillSource(
                       publicKey: sig.publicKey,
                       keyFingerprint: sig.keyFingerprint
                     }
-                  : {})
+                  : {}),
+                ...(authTokenRef ? { authTokenRef } : {})
               }
             }
           }
@@ -1630,7 +1973,8 @@ export async function inspectExternalSkillSource(
           commitSha ?? ref,
           dependencies.fetch,
           signal,
-          authToken
+          authToken,
+          resolveHostAddresses
         )
         if (pluginMarketplace) {
           const matchingPluginSkills = extractClaudePluginSkills(
@@ -1664,7 +2008,8 @@ export async function inspectExternalSkillSource(
             githubFetch,
             dependencies.fetch,
             signal,
-            authToken
+            authToken,
+            resolveHostAddresses
           ).catch((shaError) => {
             if (isRateLimitErrorMessage(scanError)) {
               throw new AdapterNetworkError(
@@ -1680,7 +2025,9 @@ export async function inspectExternalSkillSource(
             resolvedSha,
             dependencies.fetch,
             signal,
-            authToken
+            authToken,
+            undefined,
+            resolveHostAddresses
           )
         } catch (zipError) {
           if (isRateLimitErrorMessage(scanError)) {
@@ -1706,22 +2053,23 @@ export async function inspectExternalSkillSource(
 
   // 3. Direct HTTPS URL inspection
   const parsedUrl = assertSafeExternalHttpsUrl(normalizedInput)
-  const hostname = parsedUrl.hostname.toLowerCase()
+  const hostname = parsedUrl.hostname.toLowerCase().replace(/\.+$/, '')
 
-  if (inferredKind === 'skillhub' || hostname === 'skillhub.cn' || hostname === 'api.skillhub.cn') {
+  if (inferredKind === 'skillhub' || matchesHostDomain(hostname, 'skillhub.cn')) {
     const baseUrl = normalizeSkillHubUrl(parsedUrl.href)
     const headers: Record<string, string> = authToken ? { 'X-API-Key': authToken } : {}
     const { data } = await fetchJsonSafe(
       dependencies.fetch,
       `${baseUrl}/api/skills?page=1&pageSize=1`,
-      { headers, signal }
+      { headers, signal, resolveHostAddresses }
     )
     const parsed = skillHubListSchema.safeParse(data)
     if (!parsed.success) {
       throw new AdapterIntegrityError('Unexpected response from SkillHub API.')
     }
     const name =
-      request.name?.trim() || (hostname.includes('skillhub.cn') ? 'SkillHub' : parsedUrl.hostname)
+      request.name?.trim() ||
+      (matchesHostDomain(hostname, 'skillhub.cn') ? 'SkillHub' : parsedUrl.hostname)
     const id = buildSkillMarketplaceSourceId('skillhub', baseUrl)
     return {
       candidate: {
@@ -1743,14 +2091,14 @@ export async function inspectExternalSkillSource(
     }
   }
 
-  if (inferredKind === 'skills-sh' || hostname === 'skills.sh' || hostname === 'www.skills.sh') {
+  if (inferredKind === 'skills-sh' || matchesHostDomain(hostname, 'skills.sh')) {
     const baseUrl = normalizeSkillsShUrl(parsedUrl.href)
     let skillCount: number | undefined
     if (authToken) {
       const { data } = await fetchJsonSafe(
         dependencies.fetch,
         `${baseUrl}/api/v1/skills?per_page=1`,
-        { headers: { Authorization: `Bearer ${authToken}` }, signal }
+        { headers: { Authorization: `Bearer ${authToken}` }, signal, resolveHostAddresses }
       )
       const parsed = skillsShV1ListSchema.safeParse(data)
       if (!parsed.success) {
@@ -1759,7 +2107,8 @@ export async function inspectExternalSkillSource(
       skillCount = parsed.data.pagination?.total ?? parsed.data.data.length
     } else {
       const { data } = await fetchJsonSafe(dependencies.fetch, `${baseUrl}/api/skills/all-time/0`, {
-        signal
+        signal,
+        resolveHostAddresses
       })
       const parsed = skillsShPublicListSchema.safeParse(data)
       if (!parsed.success) {
@@ -1768,7 +2117,8 @@ export async function inspectExternalSkillSource(
       skillCount = parsed.data.total ?? parsed.data.skills.length
     }
     const name =
-      request.name?.trim() || (hostname.endsWith('skills.sh') ? 'skills.sh' : parsedUrl.hostname)
+      request.name?.trim() ||
+      (matchesHostDomain(hostname, 'skills.sh') ? 'skills.sh' : parsedUrl.hostname)
     const id = buildSkillMarketplaceSourceId('skills-sh', baseUrl)
     return {
       candidate: {
@@ -1791,22 +2141,26 @@ export async function inspectExternalSkillSource(
   }
 
   // Probe arbitrary HTTPS URL for Open-Science Skill JSON, Specialist JSON, SkillHub, or skills.sh.
-  const candidateUrls = parsedUrl.pathname.endsWith('.json')
+  const candidateUrls = parsedUrl.pathname.toLowerCase().endsWith('.json')
     ? [parsedUrl.href]
-    : [
-        parsedUrl.href,
-        new URL(
-          'marketplace.json',
-          parsedUrl.href.endsWith('/') ? parsedUrl.href : `${parsedUrl.href}/`
-        ).href
-      ]
+    : (() => {
+        const manifestUrl = new URL(parsedUrl.href)
+        manifestUrl.pathname = manifestUrl.pathname.endsWith('/')
+          ? `${manifestUrl.pathname}marketplace.json`
+          : `${manifestUrl.pathname}/marketplace.json`
+        manifestUrl.search = ''
+        manifestUrl.hash = ''
+        return [...new Set([parsedUrl.href, manifestUrl.href])]
+      })()
 
   let lastError: unknown
-  for (const probeUrl of candidateUrls) {
+  for (let index = 0; index < candidateUrls.length; index += 1) {
+    const probeUrl = candidateUrls[index]
     try {
       const { data, bytes, finalUrl } = await fetchJsonSafe(dependencies.fetch, probeUrl, {
-        headers: authToken ? { Authorization: `Bearer ${authToken}` } : undefined,
-        signal
+        headers: bearerHeaders,
+        signal,
+        resolveHostAddresses
       })
 
       const skillJson = openScienceSkillJsonRootSchema.safeParse(data)
@@ -1815,7 +2169,10 @@ export async function inspectExternalSkillSource(
           dependencies.fetch,
           finalUrl,
           bytes,
-          signal
+          signal,
+          undefined,
+          bearerHeaders,
+          resolveHostAddresses
         )
         const name = request.name?.trim() || skillJson.data.marketplace.name || parsedUrl.hostname
         const id = buildSkillMarketplaceSourceId('openscience-skill-json', finalUrl)
@@ -1828,7 +2185,8 @@ export async function inspectExternalSkillSource(
             ...(sig.trust === 'verified'
               ? { keyId: sig.keyId, keyFingerprint: sig.keyFingerprint }
               : {}),
-            skillCount: skillJson.data.skills.length
+            skillCount: skillJson.data.skills.length,
+            ...(authToken ? { hasAuthToken: true } : {})
           },
           source: {
             id,
@@ -1838,7 +2196,8 @@ export async function inspectExternalSkillSource(
             trust: sig.trust,
             ...(sig.trust === 'verified'
               ? { keyId: sig.keyId, publicKey: sig.publicKey, keyFingerprint: sig.keyFingerprint }
-              : {})
+              : {}),
+            ...(authTokenRef ? { authTokenRef } : {})
           }
         }
       }
@@ -1852,15 +2211,19 @@ export async function inspectExternalSkillSource(
           dependencies.fetch,
           finalUrl,
           bytes,
-          signal
+          signal,
+          undefined,
+          bearerHeaders,
+          resolveHostAddresses
         )
         const releases = await loadSpecialistReleases(
           dependencies.fetch,
           finalUrl,
           specialistJson.data,
-          signal
+          signal,
+          bearerHeaders,
+          resolveHostAddresses
         )
-        const skillIds = new Set(releases.flatMap(({ release }) => release.skills.map((s) => s.id)))
         const name =
           request.name?.trim() || specialistJson.data.marketplace.name || parsedUrl.hostname
         const id = buildSkillMarketplaceSourceId('openscience-specialist-json', finalUrl)
@@ -1873,7 +2236,8 @@ export async function inspectExternalSkillSource(
             ...(sig.trust === 'verified'
               ? { keyId: sig.keyId, keyFingerprint: sig.keyFingerprint }
               : {}),
-            skillCount: skillIds.size
+            skillCount: countUniqueSpecialistSkills(releases),
+            ...(authToken ? { hasAuthToken: true } : {})
           },
           source: {
             id,
@@ -1883,7 +2247,8 @@ export async function inspectExternalSkillSource(
             trust: sig.trust,
             ...(sig.trust === 'verified'
               ? { keyId: sig.keyId, publicKey: sig.publicKey, keyFingerprint: sig.keyFingerprint }
-              : {})
+              : {}),
+            ...(authTokenRef ? { authTokenRef } : {})
           }
         }
       }
@@ -1898,29 +2263,31 @@ export async function inspectExternalSkillSource(
           const owner = decodeURIComponent(rawPluginMatch[1])
           const repo = decodeURIComponent(rawPluginMatch[2])
           const rawRef = decodeURIComponent(rawPluginMatch[3])
-          const skills = extractClaudePluginSkills(pluginManifest.data)
-          if (skills.length > 0) {
-            const repoUrl = `https://github.com/${owner}/${repo}`
-            const name = request.name?.trim() || pluginManifest.data.name || `${owner}/${repo}`
-            const id = buildSkillMarketplaceSourceId('github', repoUrl, rawRef)
-            return {
-              candidate: {
-                kind: 'github',
-                name,
-                url: repoUrl,
-                ref: rawRef,
-                trust: 'user-approved',
-                skillCount: skills.length,
-                ...(authToken ? { hasAuthToken: true } : {})
-              },
-              source: {
-                id,
-                kind: 'github',
-                name,
-                url: repoUrl,
-                ref: rawRef,
-                trust: 'user-approved',
-                ...(authTokenRef ? { authTokenRef } : {})
+          if (isValidGitHubOwner(owner) && isValidGitHubRepo(repo) && isValidGitRef(rawRef)) {
+            const skills = extractClaudePluginSkills(pluginManifest.data)
+            if (skills.length > 0) {
+              const repoUrl = `https://github.com/${owner}/${repo}`
+              const name = request.name?.trim() || pluginManifest.data.name || `${owner}/${repo}`
+              const id = buildSkillMarketplaceSourceId('github', repoUrl, rawRef)
+              return {
+                candidate: {
+                  kind: 'github',
+                  name,
+                  url: repoUrl,
+                  ref: rawRef,
+                  trust: 'user-approved',
+                  skillCount: skills.length,
+                  ...(authToken ? { hasAuthToken: true } : {})
+                },
+                source: {
+                  id,
+                  kind: 'github',
+                  name,
+                  url: repoUrl,
+                  ref: rawRef,
+                  trust: 'user-approved',
+                  ...(authTokenRef ? { authTokenRef } : {})
+                }
               }
             }
           }
@@ -1983,10 +2350,11 @@ export async function inspectExternalSkillSource(
         }
       }
     } catch (error) {
-      if (error instanceof AdapterIntegrityError && probeUrl === candidateUrls[0]) {
-        lastError = error
-      } else {
-        lastError = error
+      lastError = error
+      const canFallbackToManifest =
+        index === 0 && candidateUrls.length > 1 && error instanceof AdapterMalformedJsonError
+      if (error instanceof AdapterIntegrityError && !canFallbackToManifest) {
+        throw error
       }
     }
   }
@@ -1997,10 +2365,23 @@ export async function inspectExternalSkillSource(
   throw new AdapterValidationError('The URL does not expose a recognized Skill Marketplace format.')
 }
 
-const skillHubCategoryCache = new Map<
-  string,
-  { checkedAt: number; categories: { id: string; label: string; labelZh?: string }[] }
->()
+function pruneAndSetSkillHubCategoryCache(
+  key: string,
+  categories: { id: string; label: string; labelZh?: string }[]
+): void {
+  const now = Date.now()
+  for (const [entryKey, entryVal] of skillHubCategoryCache) {
+    if (now - entryVal.checkedAt >= SKILLHUB_CATEGORIES_TTL_MS) {
+      skillHubCategoryCache.delete(entryKey)
+    }
+  }
+  while (skillHubCategoryCache.size >= MAX_SKILLHUB_CATEGORY_CACHE) {
+    const oldestKey = skillHubCategoryCache.keys().next().value
+    if (!oldestKey) break
+    skillHubCategoryCache.delete(oldestKey)
+  }
+  skillHubCategoryCache.set(key, { checkedAt: now, categories })
+}
 
 export async function loadSubscribedSourceCatalog(
   source: StoredSkillMarketplaceSource,
@@ -2008,15 +2389,14 @@ export async function loadSubscribedSourceCatalog(
   dependencies: GitHubAdapterDependencies
 ): Promise<LoadedSourceCatalog> {
   const signal = AbortSignal.timeout(25_000)
+  const resolveHostAddresses = dependencies.resolveHostAddresses
 
   switch (source.kind) {
     case 'github': {
       const github = parseGitHubInput(source.url)
       if (!github) throw new AdapterValidationError('Invalid GitHub repository URL.')
       const ref = source.ref ?? github.ref ?? 'main'
-      const token = source.authTokenRef
-        ? dependencies.decryptToken?.(source.authTokenRef)
-        : undefined
+      const token = requireSourceToken(source, dependencies)
       const githubFetch = await resolveGitHubFetch(dependencies, token)
       const commitSha = await resolveGitHubCommitShaWithFallback(
         github.owner,
@@ -2025,7 +2405,8 @@ export async function loadSubscribedSourceCatalog(
         githubFetch,
         dependencies.fetch,
         signal,
-        token
+        token,
+        resolveHostAddresses
       )
       const subpath = source.subpath?.replace(/^\/+|\/+$/g, '')
       const pluginMarketplace = await fetchClaudePluginMarketplace(
@@ -2034,7 +2415,8 @@ export async function loadSubscribedSourceCatalog(
         commitSha,
         dependencies.fetch,
         signal,
-        token
+        token,
+        resolveHostAddresses
       )
 
       let catalogItems: Array<{ path: string; name: string; category?: string }> = []
@@ -2073,7 +2455,9 @@ export async function loadSubscribedSourceCatalog(
               commitSha,
               dependencies.fetch,
               signal,
-              token
+              token,
+              source.id,
+              resolveHostAddresses
             )
           } catch (zipError) {
             if (isRateLimitErrorMessage(scanError)) {
@@ -2094,15 +2478,14 @@ export async function loadSubscribedSourceCatalog(
       }
 
       const enriched = await mapWithConcurrency(catalogItems.slice(0, 60), 8, async (item) => {
-        const encodedDir = item.path
-          ? item.path.split('/').map(encodeURIComponent).join('/') + '/'
-          : ''
-        const rawSkillMdUrl = `https://raw.githubusercontent.com/${encodeURIComponent(github.owner)}/${encodeURIComponent(github.repo)}/${commitSha}/${encodedDir}SKILL.md`
+        const encodedDir = item.path ? `${encodePathSegments(item.path)}/` : ''
+        const rawSkillMdUrl = `https://raw.githubusercontent.com/${encodeURIComponent(github.owner)}/${encodeURIComponent(github.repo)}/${encodePathSegments(commitSha)}/${encodedDir}SKILL.md`
         try {
           const { bytes } = await safeMarketplaceFetch(dependencies.fetch, rawSkillMdUrl, {
             maxBytes: 512 * 1024,
             headers: token ? { Authorization: `Bearer ${token}` } : undefined,
-            signal: AbortSignal.any([signal, AbortSignal.timeout(8000)])
+            signal: AbortSignal.any([signal, AbortSignal.timeout(8000)]),
+            resolveHostAddresses
           })
           const parsed = parseSkillDocument(decodeUtf8(bytes))
           return {
@@ -2112,7 +2495,8 @@ export async function loadSubscribedSourceCatalog(
             version: parsed.metadata?.version?.trim() || commitSha.slice(0, 8),
             license: parsed.metadata?.license?.trim() || 'See repository'
           }
-        } catch {
+        } catch (error) {
+          if (signal.aborted) throw error
           return {
             item,
             displayName: item.name,
@@ -2172,15 +2556,27 @@ export async function loadSubscribedSourceCatalog(
     }
 
     case 'openscience-skill-json': {
+      const token = requireSourceToken(source, dependencies)
+      const authHeaders = token ? { Authorization: `Bearer ${token}` } : undefined
       const { data, bytes, finalUrl } = await fetchJsonSafe(dependencies.fetch, source.url, {
-        signal
+        headers: authHeaders,
+        signal,
+        resolveHostAddresses
       })
       if (source.publicKey && source.keyId && source.keyFingerprint) {
-        await fetchOptionalSignatureVerification(dependencies.fetch, finalUrl, bytes, signal, {
-          keyId: source.keyId,
-          publicKey: source.publicKey,
-          keyFingerprint: source.keyFingerprint
-        })
+        await fetchOptionalSignatureVerification(
+          dependencies.fetch,
+          finalUrl,
+          bytes,
+          signal,
+          {
+            keyId: source.keyId,
+            publicKey: source.publicKey,
+            keyFingerprint: source.keyFingerprint
+          },
+          authHeaders,
+          resolveHostAddresses
+        )
       }
       const root = openScienceSkillJsonRootSchema.parse(data)
       const { entries, contexts } = parseOpenScienceSkillJsonEntries(source, finalUrl, root)
@@ -2199,18 +2595,37 @@ export async function loadSubscribedSourceCatalog(
     }
 
     case 'openscience-specialist-json': {
+      const token = requireSourceToken(source, dependencies)
+      const authHeaders = token ? { Authorization: `Bearer ${token}` } : undefined
       const { data, bytes, finalUrl } = await fetchJsonSafe(dependencies.fetch, source.url, {
-        signal
+        headers: authHeaders,
+        signal,
+        resolveHostAddresses
       })
       if (source.publicKey && source.keyId && source.keyFingerprint) {
-        await fetchOptionalSignatureVerification(dependencies.fetch, finalUrl, bytes, signal, {
-          keyId: source.keyId,
-          publicKey: source.publicKey,
-          keyFingerprint: source.keyFingerprint
-        })
+        await fetchOptionalSignatureVerification(
+          dependencies.fetch,
+          finalUrl,
+          bytes,
+          signal,
+          {
+            keyId: source.keyId,
+            publicKey: source.publicKey,
+            keyFingerprint: source.keyFingerprint
+          },
+          authHeaders,
+          resolveHostAddresses
+        )
       }
       const root = specialistJsonRootSchema.parse(data)
-      const releases = await loadSpecialistReleases(dependencies.fetch, finalUrl, root, signal)
+      const releases = await loadSpecialistReleases(
+        dependencies.fetch,
+        finalUrl,
+        root,
+        signal,
+        authHeaders,
+        resolveHostAddresses
+      )
       const { entries, categories, contexts } = buildSpecialistSkillEntries(
         source,
         finalUrl,
@@ -2227,9 +2642,7 @@ export async function loadSubscribedSourceCatalog(
     }
 
     case 'skillhub': {
-      const token = source.authTokenRef
-        ? dependencies.decryptToken?.(source.authTokenRef)
-        : undefined
+      const token = requireSourceToken(source, dependencies)
       const headers: Record<string, string> = token ? { 'X-API-Key': token } : {}
       const page = Math.max(1, request.page ?? 1)
       const pageSize = Math.min(100, Math.max(1, request.pageSize ?? 36))
@@ -2247,18 +2660,21 @@ export async function loadSubscribedSourceCatalog(
       if (request.query?.trim()) params.set('keyword', request.query.trim())
       if (request.category && request.category !== 'all') params.set('category', request.category)
 
-      const cachedCats = skillHubCategoryCache.get(source.url)
+      const categoryCacheKey = `${source.id}::${source.url}`
+      const cachedCats = skillHubCategoryCache.get(categoryCacheKey)
       const shouldFetchCats =
         !cachedCats || Date.now() - cachedCats.checkedAt >= SKILLHUB_CATEGORIES_TTL_MS
       const [listResult, catsResult] = await Promise.all([
         fetchJsonSafe(dependencies.fetch, `${source.url}/api/skills?${params.toString()}`, {
           headers,
-          signal
+          signal,
+          resolveHostAddresses
         }),
         shouldFetchCats
           ? fetchJsonSafe(dependencies.fetch, `${source.url}/api/v1/categories`, {
               headers,
-              signal
+              signal,
+              resolveHostAddresses
             }).catch(() => undefined)
           : Promise.resolve(undefined)
       ])
@@ -2274,7 +2690,7 @@ export async function loadSubscribedSourceCatalog(
               label: item.nameEn || item.name,
               labelZh: item.name
             }))
-          skillHubCategoryCache.set(source.url, { checkedAt: Date.now(), categories })
+          pruneAndSetSkillHubCategoryCache(categoryCacheKey, categories)
         }
       }
 
@@ -2293,7 +2709,8 @@ export async function loadSubscribedSourceCatalog(
             ? cat.labelZh || cat.label
             : cat.label
           : item.category || 'Other'
-        const version = item.version?.trim() || '1.0.0'
+        const explicitVersion = item.version?.trim()
+        const version = explicitVersion || '1.0.0'
         const publisherName = item.publisher?.name || item.ownerName || 'SkillHub'
         const homepage = safeHttpsOrFallback(item.homepage, source.url)
         const repo = safeHttpsOrFallback(item.upstream_url, homepage)
@@ -2321,7 +2738,12 @@ export async function loadSubscribedSourceCatalog(
           },
           homepageUrl: homepage
         }
-        entryContexts.set(item.slug, { slug: item.slug, version, entry })
+        entryContexts.set(item.slug, {
+          slug: item.slug,
+          version,
+          hasExplicitVersion: Boolean(explicitVersion),
+          entry
+        })
         return entry
       })
 
@@ -2338,7 +2760,9 @@ export async function loadSubscribedSourceCatalog(
             pageSize,
             sortBy,
             request.query ?? '',
-            request.category ?? ''
+            request.category ?? '',
+            request.locale ?? '',
+            entries.map((entry) => [entry.id, entry.version, entry.summary])
           ])
         )
       )
@@ -2359,9 +2783,7 @@ export async function loadSubscribedSourceCatalog(
     }
 
     case 'skills-sh': {
-      const token = source.authTokenRef
-        ? dependencies.decryptToken?.(source.authTokenRef)
-        : undefined
+      const token = requireSourceToken(source, dependencies)
       const headers: Record<string, string> = token ? { Authorization: `Bearer ${token}` } : {}
       const page = Math.max(1, request.page ?? 1)
       const apiPage = page - 1
@@ -2380,7 +2802,7 @@ export async function loadSubscribedSourceCatalog(
           const { data } = await fetchJsonSafe(
             dependencies.fetch,
             `${source.url}/api/v1/skills/search?q=${encodeURIComponent(query)}&limit=${pageSize}`,
-            { headers, signal }
+            { headers, signal, resolveHostAddresses }
           )
           const parsed = skillsShV1ListSchema.parse(data)
           rawItems = parsed.data
@@ -2390,7 +2812,7 @@ export async function loadSubscribedSourceCatalog(
           const { data } = await fetchJsonSafe(
             dependencies.fetch,
             `${source.url}/api/v1/skills?view=${encodeURIComponent(sort)}&page=${apiPage}&per_page=${pageSize}`,
-            { headers, signal }
+            { headers, signal, resolveHostAddresses }
           )
           const parsed = skillsShV1ListSchema.parse(data)
           rawItems = parsed.data
@@ -2402,7 +2824,7 @@ export async function loadSubscribedSourceCatalog(
           const { data } = await fetchJsonSafe(
             dependencies.fetch,
             `${source.url}/api/search?q=${encodeURIComponent(query)}&limit=${pageSize}`,
-            { signal }
+            { signal, resolveHostAddresses }
           )
           const parsed = skillsShPublicListSchema.parse(data)
           rawItems = parsed.skills
@@ -2412,7 +2834,7 @@ export async function loadSubscribedSourceCatalog(
           const { data } = await fetchJsonSafe(
             dependencies.fetch,
             `${source.url}/api/skills/${encodeURIComponent(sort)}/${apiPage}`,
-            { signal }
+            { signal, resolveHostAddresses }
           )
           const parsed = skillsShPublicListSchema.parse(data)
           rawItems = parsed.skills
@@ -2439,11 +2861,14 @@ export async function loadSubscribedSourceCatalog(
         const entryId = (item.id || `${item.source}/${slug}`).trim()
         if (seenIds.has(entryId)) continue
         seenIds.add(entryId)
-        const isGitHubSource = item.source.includes('/')
-        const repoUrl = safeHttpsOrFallback(
-          item.installUrl,
-          isGitHubSource ? `https://github.com/${item.source}` : `https://${item.source}`
-        )
+        const sourceType = item.sourceType ?? (item.source.includes('/') ? 'github' : 'well-known')
+        const isGitHubSource = sourceType === 'github'
+        const fallbackRepo = isGitHubSource
+          ? `https://github.com/${encodePathSegments(item.source)}`
+          : isValidWellKnownDomain(item.source)
+            ? `https://${item.source.trim()}`
+            : source.url
+        const repoUrl = safeHttpsOrFallback(item.installUrl, fallbackRepo)
         const publisherName = isGitHubSource ? item.source.split('/')[0] : item.source
         const homepageUrl = safeHttpsOrFallback(
           item.url,
@@ -2452,7 +2877,7 @@ export async function loadSubscribedSourceCatalog(
         const entry: SkillMarketplaceEntry = {
           id: entryId,
           remoteId: entryId,
-          skillName: normalizeMarketplaceSkillName(slug || item.name, entryId),
+          skillName: normalizeMarketplaceSkillName(slug, slug || entryId),
           sourceId: source.id,
           sourceKind: source.kind,
           sourceName: source.name,
@@ -2472,19 +2897,29 @@ export async function loadSubscribedSourceCatalog(
           entry,
           sourceRepo: item.source,
           slug,
-          sourceType: item.sourceType ?? (isGitHubSource ? 'github' : 'well-known')
+          sourceType
         })
       }
 
       const snapshotId = sha256(
-        Buffer.from(JSON.stringify([source.id, page, sort, query, entries.map((e) => e.id)]))
+        Buffer.from(
+          JSON.stringify([
+            source.id,
+            page,
+            pageSize,
+            sort,
+            query,
+            request.locale ?? '',
+            entries.map((entry) => [entry.id, entry.version, entry.summary])
+          ])
+        )
       )
       return {
         snapshotId,
         revision: snapshotId,
         entries,
         sortOptions: [
-          { id: 'all-time', labelKey: 'All time' },
+          { id: 'all-time', labelKey: 'All-time' },
           { id: 'trending', labelKey: 'Trending' },
           { id: 'hot', labelKey: 'Hot' }
         ],
@@ -2500,6 +2935,21 @@ export async function loadSubscribedSourceCatalog(
   }
 }
 
+function selectMatchedRepoSkill(
+  scanned: ScannedSkill[],
+  slug: string,
+  entryName: string
+): ScannedSkill | undefined {
+  const normalizedSlug = normalizeMarketplaceSkillName(slug)
+  const normalizedName = normalizeMarketplaceSkillName(entryName)
+  return (
+    scanned.find((s) => s.path.split('/').pop()?.toLowerCase() === slug.toLowerCase()) ??
+    scanned.find((s) => normalizeMarketplaceSkillName(s.name) === normalizedSlug) ??
+    scanned.find((s) => normalizeMarketplaceSkillName(s.name) === normalizedName) ??
+    (scanned.length === 1 ? scanned[0] : undefined)
+  )
+}
+
 async function resolveSkillsShPublicGitHubFiles(
   sourceRepo: string,
   slug: string,
@@ -2508,31 +2958,37 @@ async function resolveSkillsShPublicGitHubFiles(
   dependencies: {
     fetch: typeof globalThis.fetch
     getGitHubFetch: () => Promise<FetchLike>
+    resolveHostAddresses?: (hostname: string) => Promise<readonly string[]>
   },
-  signal: AbortSignal
+  signal: AbortSignal,
+  sourceId?: string
 ): Promise<{
   files?: FetchedSkillFile[]
   previewFiles?: string[]
   skillMdText: string
   path: string
 }> {
-  const [owner, repo] = sourceRepo.split('/')
-  if (!owner || !repo) throw new AdapterValidationError('Invalid skills.sh GitHub repository.')
+  const parts = sourceRepo.split('/')
+  if (parts.length !== 2) throw new AdapterValidationError('Invalid skills.sh GitHub repository.')
+  const [owner, repo] = parts
+  if (
+    !isValidGitHubOwner(owner) ||
+    !isValidGitHubRepo(repo) ||
+    !slug ||
+    !isSafeSkillRelativePath(slug)
+  ) {
+    throw new AdapterValidationError('Invalid skills.sh GitHub repository.')
+  }
   const githubFetch = await dependencies.getGitHubFetch()
 
   let resolvedPath: string | undefined
   try {
     const scanned = await scanRepoForSkills({ owner, repo }, githubFetch, { signal })
-    const normalizedSlug = normalizeMarketplaceSkillName(slug)
-    const normalizedName = normalizeMarketplaceSkillName(entryName)
-    const match =
-      scanned.find((s) => s.path.split('/').pop()?.toLowerCase() === slug.toLowerCase()) ??
-      scanned.find((s) => normalizeMarketplaceSkillName(s.name) === normalizedSlug) ??
-      scanned.find((s) => normalizeMarketplaceSkillName(s.name) === normalizedName) ??
-      (scanned.length === 1 ? scanned[0] : undefined)
+    const match = selectMatchedRepoSkill(scanned, slug, entryName)
     if (match) resolvedPath = match.path
-  } catch {
-    // Fall back to direct raw.githubusercontent.com probes when GitHub REST search/rate limit fails.
+  } catch (scanError) {
+    if (signal.aborted) throw scanError
+    // Fall back to raw.githubusercontent.com preview probes or full codeload ZIP below.
   }
 
   if (resolvedPath !== undefined) {
@@ -2545,8 +3001,8 @@ async function resolveSkillsShPublicGitHubFiles(
           skillMdText: decodeUtf8(preview.skillMd),
           path: resolvedPath
         }
-      } catch {
-        // Fall through to raw SKILL.md probe below.
+      } catch (previewError) {
+        if (signal.aborted) throw previewError
       }
     } else {
       try {
@@ -2556,35 +3012,93 @@ async function resolveSkillsShPublicGitHubFiles(
           throw new AdapterIntegrityError('Skill repository is missing SKILL.md.')
         }
         return { files, skillMdText: decodeUtf8(skillMd.content), path: resolvedPath }
-      } catch {
-        // Fall through to raw SKILL.md probe below.
+      } catch (filesError) {
+        if (signal.aborted || filesError instanceof AdapterIntegrityError) throw filesError
       }
     }
+  }
+
+  if (mode === 'files') {
+    let defaultBranch: string
+    try {
+      defaultBranch = await resolveGitHubDefaultBranch(owner, repo, githubFetch, signal)
+    } catch (branchError) {
+      if (branchError instanceof AdapterValidationError || signal.aborted) throw branchError
+      const resolved = await resolveGitHubRefViaSmartHttp(
+        owner,
+        repo,
+        undefined,
+        dependencies.fetch,
+        signal,
+        undefined,
+        dependencies.resolveHostAddresses
+      )
+      defaultBranch = resolved.commitSha
+    }
+    const commitSha = await resolveGitHubCommitShaWithFallback(
+      owner,
+      repo,
+      defaultBranch,
+      githubFetch,
+      dependencies.fetch,
+      signal,
+      undefined,
+      dependencies.resolveHostAddresses
+    )
+    const zipScanned = await scanGitHubRepoViaZip(
+      owner,
+      repo,
+      commitSha,
+      dependencies.fetch,
+      signal,
+      undefined,
+      sourceId,
+      dependencies.resolveHostAddresses
+    )
+    const zipMatch = selectMatchedRepoSkill(zipScanned, slug, entryName)
+    const targetPath = resolvedPath ?? zipMatch?.path
+    if (targetPath === undefined) {
+      throw new AdapterValidationError('Could not locate skill files in the source repository.')
+    }
+    const files = await extractSkillFilesFromGitHubArchive(
+      owner,
+      repo,
+      commitSha,
+      targetPath,
+      dependencies.fetch,
+      signal,
+      undefined,
+      sourceId,
+      dependencies.resolveHostAddresses
+    )
+    const skillMd = files.find((f) => f.relativePath.toLowerCase() === 'skill.md')
+    if (!skillMd) {
+      throw new AdapterIntegrityError('Skill archive is missing SKILL.md.')
+    }
+    return { files, skillMdText: decodeUtf8(skillMd.content), path: targetPath }
   }
 
   const candidatePaths = [
     ...new Set([`skills/${slug}`, `.agents/skills/${slug}`, `.claude/skills/${slug}`, slug, ''])
   ]
   for (const candidatePath of candidatePaths) {
-    const encoded = candidatePath
-      ? candidatePath.split('/').map(encodeURIComponent).join('/') + '/'
-      : ''
+    const encoded = candidatePath ? `${encodePathSegments(candidatePath)}/` : ''
     const rawUrl = `https://raw.githubusercontent.com/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/HEAD/${encoded}SKILL.md`
     try {
       const { bytes } = await safeMarketplaceFetch(dependencies.fetch, rawUrl, {
         maxBytes: 1024 * 1024,
-        signal
+        signal,
+        resolveHostAddresses: dependencies.resolveHostAddresses
       })
       const text = decodeUtf8(bytes)
       parseSkillDocument(text)
       return {
-        files: [{ relativePath: 'SKILL.md', content: Buffer.from(bytes) }],
         previewFiles: ['SKILL.md'],
         skillMdText: text,
         path: candidatePath
       }
-    } catch {
-      // Try next candidate path.
+    } catch (error) {
+      if (signal.aborted) throw error
     }
   }
 
@@ -2595,10 +3109,18 @@ async function resolveSkillsShWellKnownFiles(
   domain: string,
   slug: string,
   fetchImpl: typeof globalThis.fetch,
-  signal: AbortSignal
+  signal: AbortSignal,
+  resolveHostAddresses?: (hostname: string) => Promise<readonly string[]>
 ): Promise<{ files: FetchedSkillFile[]; skillMdText: string }> {
-  const baseUrl = `https://${domain}/.well-known/skills`
-  const { data } = await fetchJsonSafe(fetchImpl, `${baseUrl}/index.json`, { signal })
+  if (!isValidWellKnownDomain(domain)) {
+    throw new AdapterValidationError('Invalid well-known skill host.')
+  }
+  const normalizedDomain = domain.trim().toLowerCase().replace(/\.+$/, '')
+  const baseUrl = `https://${normalizedDomain}/.well-known/skills`
+  const { data } = await fetchJsonSafe(fetchImpl, `${baseUrl}/index.json`, {
+    signal,
+    resolveHostAddresses
+  })
   const index = wellKnownIndexSchema.parse(data)
   const item =
     index.skills.find((s) => s.name.toLowerCase() === slug.toLowerCase()) ??
@@ -2606,19 +3128,38 @@ async function resolveSkillsShWellKnownFiles(
       (s) => normalizeMarketplaceSkillName(s.name) === normalizeMarketplaceSkillName(slug)
     )
   if (!item) throw new AdapterValidationError('Skill not found in well-known index.')
+  if (!isSafeSkillRelativePath(item.name) || item.name.includes('/')) {
+    throw new AdapterIntegrityError('Well-known skill entry name is invalid.')
+  }
   const relPaths = item.files?.length ? item.files : ['SKILL.md']
+  if (relPaths.length > limits.maxFiles) {
+    throw new AdapterIntegrityError(
+      `Well-known skill has too many files (limit ${limits.maxFiles}).`
+    )
+  }
   const files: FetchedSkillFile[] = []
+  const seen = new Set<string>()
   let totalBytes = 0
-  for (const relPath of relPaths.slice(0, limits.maxFiles)) {
+  for (const relPath of relPaths) {
+    if (!isSafeSkillRelativePath(relPath)) {
+      throw new AdapterIntegrityError(`Unsafe relative path in well-known skill: ${relPath}`)
+    }
     if (isAppOwnedSkillRootFile(relPath) || isSkillPackageIgnoredPath(relPath)) continue
+    const targetPath = relPath.toLowerCase() === 'skill.md' ? 'SKILL.md' : relPath
+    const normalizedKey = targetPath.normalize('NFC').toLowerCase()
+    if (seen.has(normalizedKey)) {
+      throw new AdapterIntegrityError(`Duplicate file path in well-known skill: ${targetPath}`)
+    }
+    seen.add(normalizedKey)
     const fileUrl = `${baseUrl}/${encodePathSegments(item.name)}/${encodePathSegments(relPath)}`
     const { bytes } = await safeMarketplaceFetch(fetchImpl, fileUrl, {
       maxBytes: Math.min(limits.maxFileBytes, limits.maxTotalBytes - totalBytes),
-      signal
+      signal,
+      resolveHostAddresses
     })
     totalBytes += bytes.byteLength
     files.push({
-      relativePath: relPath.toLowerCase() === 'skill.md' ? 'SKILL.md' : relPath,
+      relativePath: targetPath,
       content: Buffer.from(bytes)
     })
   }
@@ -2634,13 +3175,12 @@ export async function loadSubscribedSourceDetail(
   dependencies: GitHubAdapterDependencies
 ): Promise<SkillMarketplaceDetail> {
   const signal = AbortSignal.timeout(25_000)
+  const resolveHostAddresses = dependencies.resolveHostAddresses
 
   switch (source.kind) {
     case 'github': {
       const ctx = context as { owner: string; repo: string; commitSha: string; path: string }
-      const token = source.authTokenRef
-        ? dependencies.decryptToken?.(source.authTokenRef)
-        : undefined
+      const token = requireSourceToken(source, dependencies)
       const githubFetch = await resolveGitHubFetch(dependencies, token)
       let skillMdBuffer: Uint8Array | undefined
       let files: string[] = []
@@ -2662,7 +3202,9 @@ export async function loadSubscribedSourceDetail(
             ctx.path,
             dependencies.fetch,
             signal,
-            token
+            token,
+            source.id,
+            resolveHostAddresses
           )
           const skillMd = extracted.find((file) => file.relativePath === 'SKILL.md')
           if (!skillMd) {
@@ -2671,15 +3213,14 @@ export async function loadSubscribedSourceDetail(
           skillMdBuffer = skillMd.content
           files = extracted.map((file) => file.relativePath)
         } catch (zipError) {
-          const encodedDir = ctx.path
-            ? ctx.path.split('/').map(encodeURIComponent).join('/') + '/'
-            : ''
-          const rawUrl = `https://raw.githubusercontent.com/${encodeURIComponent(ctx.owner)}/${encodeURIComponent(ctx.repo)}/${encodeURIComponent(ctx.commitSha)}/${encodedDir}SKILL.md`
+          const encodedDir = ctx.path ? `${encodePathSegments(ctx.path)}/` : ''
+          const rawUrl = `https://raw.githubusercontent.com/${encodeURIComponent(ctx.owner)}/${encodeURIComponent(ctx.repo)}/${encodePathSegments(ctx.commitSha)}/${encodedDir}SKILL.md`
           try {
             const { bytes } = await safeMarketplaceFetch(dependencies.fetch, rawUrl, {
               maxBytes: 1024 * 1024,
               headers: token ? { Authorization: `Bearer ${token}` } : undefined,
-              signal
+              signal,
+              resolveHostAddresses
             })
             skillMdBuffer = bytes
             files = ['SKILL.md']
@@ -2713,10 +3254,16 @@ export async function loadSubscribedSourceDetail(
         listing: z.infer<typeof openScienceSkillJsonListingSchema>
         baseUrl: string
       }
+      const token = requireSourceToken(source, dependencies)
+      const authHeaders = token ? { Authorization: `Bearer ${token}` } : undefined
       let licenseEvidence: { url: string; sha256: string }[] = []
       if (ctx.listing.release?.path) {
-        const releaseUrl = new URL(ctx.listing.release.path, ctx.baseUrl).href
-        const { bytes, data } = await fetchJsonSafe(dependencies.fetch, releaseUrl, { signal })
+        const releaseUrl = resolveSafeManifestUrl(ctx.listing.release.path, ctx.baseUrl)
+        const { bytes, data } = await fetchJsonSafe(dependencies.fetch, releaseUrl, {
+          headers: authHeaders,
+          signal,
+          resolveHostAddresses
+        })
         if (
           ctx.listing.release.sha256 &&
           sha256(bytes) !== ctx.listing.release.sha256.toLowerCase()
@@ -2746,9 +3293,8 @@ export async function loadSubscribedSourceDetail(
     }
 
     case 'skillhub': {
-      const token = source.authTokenRef
-        ? dependencies.decryptToken?.(source.authTokenRef)
-        : undefined
+      const ctx = context as { hasExplicitVersion?: boolean } | undefined
+      const token = requireSourceToken(source, dependencies)
       const headers: Record<string, string> = token ? { 'X-API-Key': token } : {}
       const slug = entry.remoteId ?? entry.id
       const [detailRes, filesRes] = await Promise.allSettled([
@@ -2757,13 +3303,14 @@ export async function loadSubscribedSourceDetail(
           `${source.url}/api/v1/skills/${encodeURIComponent(slug)}`,
           {
             headers,
-            signal
+            signal,
+            resolveHostAddresses
           }
         ),
         fetchJsonSafe(
           dependencies.fetch,
           `${source.url}/api/v1/skills/${encodeURIComponent(slug)}/files`,
-          { headers, signal }
+          { headers, signal, resolveHostAddresses }
         )
       ])
       if (detailRes.status === 'rejected') throw detailRes.reason
@@ -2794,12 +3341,15 @@ export async function loadSubscribedSourceDetail(
         entry.summary && entry.summary !== entry.id
           ? entry.summary
           : parsedDetail.skill.summary_zh || parsedDetail.skill.summary || entry.summary
+      const resolvedVersion = ctx?.hasExplicitVersion
+        ? entry.version
+        : parsedDetail.latestVersion?.version?.trim() || entry.version
       return {
         entry: {
           ...entry,
           displayName: parsedDetail.skill.displayName || entry.displayName,
           summary: updatedSummary,
-          version: parsedDetail.latestVersion?.version || entry.version,
+          version: resolvedVersion,
           ...(parsedDetail.skill.sourceUrl
             ? {
                 source: {
@@ -2826,22 +3376,22 @@ export async function loadSubscribedSourceDetail(
         entry: SkillMarketplaceEntry
         sourceRepo: string
         slug: string
-        sourceType: string
+        sourceType?: string
       }
-      const token = source.authTokenRef
-        ? dependencies.decryptToken?.(source.authTokenRef)
-        : undefined
+      const token = requireSourceToken(source, dependencies)
       if (token) {
         const headers = { Authorization: `Bearer ${token}` }
         const encodedId = encodePathSegments(entry.id)
         const [detailRes, auditRes] = await Promise.allSettled([
           fetchJsonSafe(dependencies.fetch, `${source.url}/api/v1/skills/${encodedId}`, {
             headers,
-            signal
+            signal,
+            resolveHostAddresses
           }),
           fetchJsonSafe(dependencies.fetch, `${source.url}/api/v1/skills/audit/${encodedId}`, {
             headers,
-            signal
+            signal,
+            resolveHostAddresses
           })
         ])
         if (detailRes.status === 'rejected') throw detailRes.reason
@@ -2874,14 +3424,16 @@ export async function loadSubscribedSourceDetail(
         }
       }
 
-      if (ctx.sourceRepo.includes('/')) {
+      const isGitHub = ctx.sourceType ? ctx.sourceType === 'github' : ctx.sourceRepo.includes('/')
+      if (isGitHub) {
         const resolved = await resolveSkillsShPublicGitHubFiles(
           ctx.sourceRepo,
           ctx.slug,
           entry.displayName,
           'preview',
           dependencies,
-          signal
+          signal,
+          source.id
         )
         const parsedMd = parseSkillDocument(resolved.skillMdText)
         return {
@@ -2902,7 +3454,8 @@ export async function loadSubscribedSourceDetail(
         ctx.sourceRepo,
         ctx.slug,
         dependencies.fetch,
-        signal
+        signal,
+        resolveHostAddresses
       )
       const parsedMd = parseSkillDocument(wellKnown.skillMdText)
       return {
@@ -2930,13 +3483,12 @@ export async function downloadSubscribedSourcePackage(
   const deadline = AbortSignal.timeout(60_000)
   const signal = cancellation ? AbortSignal.any([deadline, cancellation]) : deadline
   signal.throwIfAborted()
+  const resolveHostAddresses = dependencies.resolveHostAddresses
 
   switch (source.kind) {
     case 'github': {
       const ctx = context as { owner: string; repo: string; commitSha: string; path: string }
-      const token = source.authTokenRef
-        ? dependencies.decryptToken?.(source.authTokenRef)
-        : undefined
+      const token = requireSourceToken(source, dependencies)
       const githubFetch = await resolveGitHubFetch(dependencies, token)
       let files: FetchedSkillFile[]
       try {
@@ -2955,7 +3507,9 @@ export async function downloadSubscribedSourcePackage(
             ctx.path,
             dependencies.fetch,
             signal,
-            token
+            token,
+            source.id,
+            resolveHostAddresses
           )
         } catch (zipError) {
           if (isRateLimitErrorMessage(fetchError)) {
@@ -2980,12 +3534,23 @@ export async function downloadSubscribedSourcePackage(
         listing: z.infer<typeof openScienceSkillJsonListingSchema>
         baseUrl: string
       }
-      const artifactUrl = new URL(ctx.listing.artifact.path, ctx.baseUrl).href
+      const token = requireSourceToken(source, dependencies)
+      const artifactUrl = resolveSafeManifestUrl(ctx.listing.artifact.path, ctx.baseUrl)
       const { bytes } = await safeMarketplaceFetch(dependencies.fetch, artifactUrl, {
         maxBytes: limits.maxBundleBytes,
         signal,
-        headers: { Accept: 'application/octet-stream' }
+        headers: {
+          Accept: 'application/octet-stream',
+          ...(token ? { Authorization: `Bearer ${token}` } : {})
+        },
+        resolveHostAddresses
       })
+      if (
+        ctx.listing.artifact.bytes !== undefined &&
+        bytes.byteLength !== ctx.listing.artifact.bytes
+      ) {
+        throw new AdapterIntegrityError('Skill artifact byte size mismatch.')
+      }
       if (
         ctx.listing.artifact.sha256 &&
         sha256(bytes) !== ctx.listing.artifact.sha256.toLowerCase()
@@ -3011,24 +3576,39 @@ export async function downloadSubscribedSourcePackage(
         skill: z.infer<typeof specialistReleaseSchema>['skills'][number]
         baseUrl: string
       }
-      const primaryUrl = new URL(ctx.release.artifact.path, ctx.baseUrl).href
-      const urls = [primaryUrl]
+      const token = requireSourceToken(source, dependencies)
+      const primaryUrl = resolveSafeManifestUrl(ctx.release.artifact.path, ctx.baseUrl)
+      const candidates: Array<{ url: string; headers: Record<string, string> }> = [
+        {
+          url: primaryUrl,
+          headers: {
+            Accept: 'application/octet-stream',
+            ...(token ? { Authorization: `Bearer ${token}` } : {})
+          }
+        }
+      ]
       const rawPrefix = /^https:\/\/raw\.githubusercontent\.com\/([^/]+)\/([^/]+)\//.exec(
         ctx.baseUrl
       )
       if (rawPrefix && ctx.release.artifact.github_release) {
-        urls.push(
-          `https://github.com/${rawPrefix[1]}/${rawPrefix[2]}/releases/download/${encodeURIComponent(ctx.release.artifact.github_release.tag)}/${encodeURIComponent(ctx.release.artifact.github_release.asset_name)}`
-        )
+        const ghOwner = decodeURIComponent(rawPrefix[1])
+        const ghRepo = decodeURIComponent(rawPrefix[2])
+        if (isValidGitHubOwner(ghOwner) && isValidGitHubRepo(ghRepo)) {
+          candidates.push({
+            url: `https://github.com/${encodeURIComponent(ghOwner)}/${encodeURIComponent(ghRepo)}/releases/download/${encodeURIComponent(ctx.release.artifact.github_release.tag)}/${encodeURIComponent(ctx.release.artifact.github_release.asset_name)}`,
+            headers: { Accept: 'application/octet-stream' }
+          })
+        }
       }
       let zipBytes: Uint8Array | undefined
       let lastError: unknown
-      for (const candidateUrl of urls) {
+      for (const candidate of candidates) {
         try {
-          const downloaded = await safeMarketplaceFetch(dependencies.fetch, candidateUrl, {
+          const downloaded = await safeMarketplaceFetch(dependencies.fetch, candidate.url, {
             maxBytes: limits.maxBundleBytes,
             signal,
-            headers: { Accept: 'application/octet-stream' }
+            headers: candidate.headers,
+            resolveHostAddresses
           })
           zipBytes = downloaded.bytes
           break
@@ -3037,6 +3617,12 @@ export async function downloadSubscribedSourcePackage(
         }
       }
       if (!zipBytes) throw lastError ?? new AdapterNetworkError('Specialist archive unavailable.')
+      if (
+        ctx.release.artifact.compressed_bytes !== undefined &&
+        zipBytes.byteLength !== ctx.release.artifact.compressed_bytes
+      ) {
+        throw new AdapterIntegrityError('Specialist archive byte size mismatch.')
+      }
       if (sha256(zipBytes) !== ctx.release.artifact.sha256.toLowerCase()) {
         throw new AdapterIntegrityError('Specialist archive SHA-256 mismatch.')
       }
@@ -3049,20 +3635,21 @@ export async function downloadSubscribedSourcePackage(
     }
 
     case 'skillhub': {
-      const token = source.authTokenRef
-        ? dependencies.decryptToken?.(source.authTokenRef)
-        : undefined
+      const ctx = context as { hasExplicitVersion?: boolean } | undefined
+      const token = requireSourceToken(source, dependencies)
       const headers: Record<string, string> = {
         Accept: 'application/octet-stream',
         ...(token ? { 'X-API-Key': token } : {})
       }
       const slug = entry.remoteId ?? entry.id
       const query = new URLSearchParams({ slug })
-      if (entry.version) query.set('version', entry.version)
+      if ((ctx?.hasExplicitVersion ?? true) && entry.version) {
+        query.set('version', entry.version)
+      }
       const { bytes } = await safeMarketplaceFetch(
         dependencies.fetch,
         `${source.url}/api/v1/download?${query.toString()}`,
-        { headers, maxBytes: limits.maxSkillArchiveBytes, signal }
+        { headers, maxBytes: limits.maxSkillArchiveBytes, signal, resolveHostAddresses }
       )
       const files = extractSkillFilesFromZip(Buffer.from(bytes))
       return buildSubscribedPackage(source, entry, files, { slug, version: entry.version })
@@ -3073,40 +3660,46 @@ export async function downloadSubscribedSourcePackage(
         entry: SkillMarketplaceEntry
         sourceRepo: string
         slug: string
-        sourceType: string
+        sourceType?: string
       }
-      const token = source.authTokenRef
-        ? dependencies.decryptToken?.(source.authTokenRef)
-        : undefined
+      const token = requireSourceToken(source, dependencies)
       if (token) {
         const { data } = await fetchJsonSafe(
           dependencies.fetch,
           `${source.url}/api/v1/skills/${encodePathSegments(entry.id)}`,
-          { headers: { Authorization: `Bearer ${token}` }, signal }
+          { headers: { Authorization: `Bearer ${token}` }, signal, resolveHostAddresses }
         )
         const detail = skillsShDetailSchema.parse(data)
         if (!detail.files || detail.files.length === 0) {
           throw new AdapterIntegrityError('Skill snapshot files are unavailable.')
         }
+        if (detail.files.length > limits.maxFiles) {
+          throw new AdapterIntegrityError(
+            `Skill snapshot has too many files (limit ${limits.maxFiles}).`
+          )
+        }
         const files: FetchedSkillFile[] = []
+        const seenPaths = new Set<string>()
         let totalBytes = 0
-        for (const item of detail.files.slice(0, limits.maxFiles)) {
-          const path = item.path.replace(/^\/+/, '')
-          if (
-            !path ||
-            path.includes('..') ||
-            path.includes('\\') ||
-            isAppOwnedSkillRootFile(path) ||
-            isSkillPackageIgnoredPath(path)
-          ) {
+        for (const item of detail.files) {
+          if (!isSafeSkillRelativePath(item.path)) {
+            throw new AdapterIntegrityError(`Unsafe skill file path in snapshot: ${item.path}`)
+          }
+          if (isAppOwnedSkillRootFile(item.path) || isSkillPackageIgnoredPath(item.path)) {
             continue
           }
+          const targetPath = item.path.toLowerCase() === 'skill.md' ? 'SKILL.md' : item.path
+          const normalizedKey = targetPath.normalize('NFC').toLowerCase()
+          if (seenPaths.has(normalizedKey)) {
+            throw new AdapterIntegrityError(`Duplicate file path in snapshot: ${targetPath}`)
+          }
+          seenPaths.add(normalizedKey)
           const content = Buffer.from(item.contents, 'utf8')
           totalBytes += content.length
           if (content.length > limits.maxFileBytes || totalBytes > limits.maxTotalBytes) {
             throw new AdapterIntegrityError('Skill exceeds maximum package size.')
           }
-          files.push({ relativePath: path, content })
+          files.push({ relativePath: targetPath, content })
         }
         const normalized = normalizeSkillMarkdownFile(files)
         if (!normalized.some((f) => f.relativePath === 'SKILL.md')) {
@@ -3119,14 +3712,16 @@ export async function downloadSubscribedSourcePackage(
         })
       }
 
-      if (ctx.sourceRepo.includes('/')) {
+      const isGitHub = ctx.sourceType ? ctx.sourceType === 'github' : ctx.sourceRepo.includes('/')
+      if (isGitHub) {
         const resolved = await resolveSkillsShPublicGitHubFiles(
           ctx.sourceRepo,
           ctx.slug,
           entry.displayName,
           'files',
           dependencies,
-          signal
+          signal,
+          source.id
         )
         return buildSubscribedPackage(source, entry, resolved.files!, {
           id: entry.id,
@@ -3138,7 +3733,8 @@ export async function downloadSubscribedSourcePackage(
         ctx.sourceRepo,
         ctx.slug,
         dependencies.fetch,
-        signal
+        signal,
+        resolveHostAddresses
       )
       return buildSubscribedPackage(source, entry, wellKnown.files, {
         id: entry.id,

@@ -284,8 +284,9 @@ export function SkillMarketplaceBatchControls({
       ) : null}
     </ResourceCatalogActions>
   )
-  const selectionBar = expanded ? (
-    <section
+  const selectionBar =
+    expanded && batchAvailable ? (
+      <section
       aria-label={t('Selected resources')}
       data-slot="skill-marketplace-selection"
       className="-mx-5 -mb-3 mt-3 max-h-[40vh] overflow-y-auto border-t border-primary/20 bg-primary/5 px-5 py-3"

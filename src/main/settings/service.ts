@@ -381,15 +381,17 @@ class SettingsService {
   }
 
   inspectSkillMarketplaceSource(
-    request: InspectSkillMarketplaceSourceRequest
+    request: InspectSkillMarketplaceSourceRequest,
+    callerId?: string
   ): Promise<SkillMarketplaceSourceCandidate> {
-    return this.skillMarketplace.inspectSource(request)
+    return this.skillMarketplace.inspectSource(request, callerId)
   }
 
   addSkillMarketplaceSource(
-    request: AddSkillMarketplaceSourceRequest
+    request: AddSkillMarketplaceSourceRequest,
+    callerId?: string
   ): Promise<SkillMarketplaceSourceView> {
-    return this.skillMarketplace.addSource(request)
+    return this.skillMarketplace.addSource(request, callerId)
   }
 
   removeSkillMarketplaceSource(request: RemoveSkillMarketplaceSourceRequest): Promise<boolean> {
@@ -522,7 +524,7 @@ class SettingsService {
             (value) => !value.includes('\0') && !value.includes('\r') && !value.includes('\n')
           ),
         sourceId: z.string().min(1).max(128).optional(),
-        expectedVersion: z.string().max(128).nullable(),
+        expectedVersion: z.string().min(1).max(128).nullable(),
         updateToken: z.string().uuid().optional()
       })
       .refine(
@@ -723,7 +725,8 @@ class SettingsService {
       sourceRepository: new SkillMarketplaceSourceRepository(this.configRoot),
       getGitHubFetch: (tokenOverride) => this.skills.getAuthenticatedGitHubFetch(tokenOverride),
       encryptToken: (plaintext) => encryptKey(plaintext),
-      decryptToken: (encrypted) => tryDecryptKey(encrypted)
+      decryptToken: (encrypted) => tryDecryptKey(encrypted),
+      enableDnsPreflight: true
     })
     const allocateSettingsIdSequence = createSettingsIdSequence()
     this.runtimeManager = new AgentRuntimeManager({

@@ -1,6 +1,5 @@
 import {
   OFFICIAL_SKILL_MARKETPLACE_SOURCE_ID,
-  type SkillMarketplaceSourceKind,
   type SkillMarketplaceSourceView
 } from '../../shared/skill-marketplace'
 
@@ -22,33 +21,3 @@ export const OFFICIAL_SKILL_MARKETPLACE_SOURCE_VIEW: SkillMarketplaceSourceView 
   remoteSearch: false,
   supportsBatch: true
 }
-
-export const SKILL_MARKETPLACE_PRESET_SOURCES: ReadonlyArray<{
-  id: string
-  kind: Exclude<SkillMarketplaceSourceKind, 'official'>
-  name: string
-  url: string
-  description: string
-}> = [
-  {
-    id: 'preset-skillhub',
-    kind: 'skillhub',
-    name: 'SkillHub',
-    url: 'https://api.skillhub.cn',
-    description: 'Community and enterprise AI skills hub with security reports'
-  },
-  {
-    id: 'preset-skills-sh',
-    kind: 'skills-sh',
-    name: 'skills.sh',
-    url: 'https://skills.sh',
-    description: 'Public agent skills directory and leaderboard'
-  },
-  {
-    id: 'preset-specialist-marketplace',
-    kind: 'openscience-specialist-json',
-    name: 'Open-Science Specialist Skills',
-    url: 'https://statics.aipoch.com/open-science/specialist-marketplace/v1/marketplace.json',
-    description: 'Skills bundled with official Open-Science Specialists'
-  }
-]

@@ -6,6 +6,7 @@ import {
   SKILL_IMPORT_LIMITS as limits,
   type FetchedSkillFile
 } from '@aipoch/skills/sources'
+import { marketplacePath } from './protocol'
 
 const EOCD_SIGNATURE = 0x06054b50
 const CENTRAL_SIGNATURE = 0x02014b50
@@ -18,10 +19,15 @@ type EntryRange = { start: number; end: number }
 type ParsedZipEntry = {
   path: string
   method: number
+  mode: number
   compressedSize: number
   advertisedSize: number
   dataStart: number
   dataEnd: number
+}
+
+export function isSafeSkillRelativePath(path: string): boolean {
+  return marketplacePath.safeParse(path).success
 }
 
 function isUnsafeArchivePath(path: string): boolean {
@@ -48,7 +54,10 @@ function findEocd(bytes: Buffer): number {
   return -1
 }
 
-function parseCentralDirectory(bytes: Buffer): ParsedZipEntry[] {
+function parseCentralDirectory(
+  bytes: Buffer,
+  options: { prefixFilter?: string } = {}
+): ParsedZipEntry[] {
   if (bytes.length > limits.maxBundleBytes) {
     throw new Error('Archive exceeds maximum supported size.')
   }
@@ -73,6 +82,7 @@ function parseCentralDirectory(bytes: Buffer): ParsedZipEntry[] {
   const occupied: EntryRange[] = []
   const localOffsets = new Set<number>()
   const entries: ParsedZipEntry[] = []
+  const prefixWithSlash = options.prefixFilter ? `${options.prefixFilter}/` : undefined
 
   for (let index = 0; index < count; index += 1) {
     if (cursor + 46 > centralEnd || bytes.readUInt32LE(cursor) !== CENTRAL_SIGNATURE) {
@@ -87,8 +97,9 @@ function parseCentralDirectory(bytes: Buffer): ParsedZipEntry[] {
     const commentLength = bytes.readUInt16LE(cursor + 32)
     const localOffset = bytes.readUInt32LE(cursor + 42)
     const diskNumber = bytes.readUInt16LE(cursor + 34)
+    const creatorOs = bytes.readUInt16LE(cursor + 4) >>> 8
     const mode =
-      bytes.readUInt16LE(cursor + 4) >>> 8 === 3
+      creatorOs === 3 || creatorOs === 19
         ? (bytes.readUInt32LE(cursor + 38) >>> 16) & 0o170000
         : 0
 
@@ -97,15 +108,9 @@ function parseCentralDirectory(bytes: Buffer): ParsedZipEntry[] {
       throw new Error('Invalid ZIP central directory entry.')
     }
     const rawName = bytes.subarray(cursor + 46, cursor + 46 + nameLength)
-    const path = decoder.decode(rawName)
     cursor = next
 
-    if (path.endsWith('/')) continue
     if (flags & 0x01) throw new Error('Encrypted ZIP archives are not supported.')
-    if (isUnsafeArchivePath(path)) throw new Error(`Unsafe ZIP entry path: ${path}`)
-    if (path === '__MACOSX' || path.startsWith('__MACOSX/')) continue
-    if (method !== 0 && method !== 8) continue
-    if (mode !== 0 && mode !== 0o100000) continue
 
     if (localOffset + 30 > centralStart || bytes.readUInt32LE(localOffset) !== LOCAL_SIGNATURE) {
       throw new Error('Malformed local ZIP header.')
@@ -120,9 +125,24 @@ function parseCentralDirectory(bytes: Buffer): ParsedZipEntry[] {
     localOffsets.add(localOffset)
     occupied.push({ start: localOffset, end: dataEnd })
 
+    let path: string
+    try {
+      path = decoder.decode(rawName)
+    } catch (decodeError) {
+      if (prefixWithSlash && !Buffer.from(rawName).toString('utf8').startsWith(prefixWithSlash)) {
+        continue
+      }
+      throw decodeError
+    }
+
+    if (path.endsWith('/')) continue
+    if (isUnsafeArchivePath(path)) throw new Error(`Unsafe ZIP entry path: ${path}`)
+    if (path === '__MACOSX' || path.startsWith('__MACOSX/')) continue
+
     entries.push({
       path,
       method,
+      mode,
       compressedSize,
       advertisedSize,
       dataStart,
@@ -144,25 +164,39 @@ function inflateEntry(bytes: Buffer, entry: ParsedZipEntry, remainingBudget: num
     if (data.length > limits.maxFileBytes || data.length > remainingBudget) {
       throw new Error(`ZIP entry ${entry.path} exceeds size limits.`)
     }
+    if (entry.advertisedSize !== data.length) {
+      throw new Error(`ZIP entry ${entry.path} size mismatch.`)
+    }
     return Buffer.from(data)
+  }
+  if (entry.method !== 8) {
+    throw new Error(`Unsupported ZIP compression method for ${entry.path}.`)
   }
   const perFileLimit = Math.min(limits.maxFileBytes, remainingBudget)
   if (entry.advertisedSize > perFileLimit || perFileLimit <= 0) {
     throw new Error(`ZIP entry ${entry.path} exceeds size limits.`)
   }
-  return inflateRawSync(data, { maxOutputLength: perFileLimit })
+  const inflated = inflateRawSync(data, { maxOutputLength: perFileLimit })
+  if (inflated.length !== entry.advertisedSize) {
+    throw new Error(`ZIP entry ${entry.path} size mismatch.`)
+  }
+  return inflated
 }
 
 export function listZipEntryPaths(zipBytes: Buffer): string[] {
-  return parseCentralDirectory(zipBytes).map((entry) => entry.path)
+  return parseCentralDirectory(zipBytes)
+    .filter((entry) => entry.mode === 0 || entry.mode === 0o100000)
+    .map((entry) => entry.path)
 }
 
 export function extractSkillFilesFromZip(
   zipBytes: Buffer,
   options: { prefix?: string } = {}
 ): FetchedSkillFile[] {
-  const entries = parseCentralDirectory(zipBytes)
   let rootPrefix = options.prefix?.replace(/^\/+|\/+$/g, '')
+  const entries = parseCentralDirectory(zipBytes, {
+    prefixFilter: rootPrefix || undefined
+  })
 
   if (rootPrefix === undefined) {
     const manifestCandidates = entries
@@ -180,22 +214,23 @@ export function extractSkillFilesFromZip(
       throw new Error('ZIP archive does not contain a SKILL.md.')
     }
 
-    if (manifestCandidates.includes('')) {
-      rootPrefix = ''
-    } else {
-      // Choose shallowest directory roots; require a single distinct top-level skill root.
-      const sorted = [...new Set(manifestCandidates)].sort(
-        (left, right) =>
-          left.split('/').length - right.split('/').length || left.localeCompare(right)
-      )
-      const shallowest = sorted[0]
-      const shallowDepth = shallowest.split('/').length
-      const sameDepthRoots = sorted.filter((dir) => dir.split('/').length === shallowDepth)
-      if (sameDepthRoots.length > 1) {
-        throw new Error('ZIP archive contains multiple skills.')
-      }
-      rootPrefix = shallowest
+    const candidateSet = new Set(manifestCandidates)
+    const topLevelRoots = [...candidateSet]
+      .filter((dir) => {
+        if (dir === '') return true
+        if (candidateSet.has('')) return false
+        const parts = dir.split('/')
+        for (let length = 1; length < parts.length; length += 1) {
+          if (candidateSet.has(parts.slice(0, length).join('/'))) return false
+        }
+        return true
+      })
+      .sort((left, right) => left.localeCompare(right))
+
+    if (topLevelRoots.length > 1) {
+      throw new Error('ZIP archive contains multiple skills.')
     }
+    rootPrefix = topLevelRoots[0]
   }
 
   const normalizedPrefix = rootPrefix ? `${rootPrefix}/` : ''
@@ -216,6 +251,12 @@ export function extractSkillFilesFromZip(
   let totalBytes = 0
 
   for (const { entry, relativePath } of selected) {
+    if (entry.mode !== 0 && entry.mode !== 0o100000) {
+      throw new Error(`Unsupported file type in skill archive: ${relativePath}`)
+    }
+    if (entry.method !== 0 && entry.method !== 8) {
+      throw new Error(`Unsupported ZIP compression method for ${relativePath}.`)
+    }
     if (relativePath.split('/').length - 1 > limits.maxDepth) {
       throw new Error(`ZIP entry ${relativePath} exceeds directory depth limit.`)
     }
@@ -223,6 +264,9 @@ export function extractSkillFilesFromZip(
       throw new Error(`Skill archive has too many files (limit ${limits.maxFiles}).`)
     }
     const targetPath = relativePath.toLowerCase() === 'skill.md' ? 'SKILL.md' : relativePath
+    if (!isSafeSkillRelativePath(targetPath)) {
+      throw new Error(`Unsafe skill file path in archive: ${targetPath}`)
+    }
     const normalized = targetPath.normalize('NFC').toLowerCase()
     if (seen.has(normalized)) {
       throw new Error(`Duplicate file path in skill archive: ${targetPath}`)

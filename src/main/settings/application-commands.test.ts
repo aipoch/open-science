@@ -372,10 +372,16 @@ describe('Settings core application commands', () => {
       invocation([{ sourceId: 'github-1' }] as const)
     )
     expect(serviceMethod('listSkillMarketplaceSources')).toHaveBeenCalledWith()
-    expect(serviceMethod('inspectSkillMarketplaceSource')).toHaveBeenCalledWith({ url: 'o/r' })
-    expect(serviceMethod('addSkillMarketplaceSource')).toHaveBeenCalledWith({
-      candidateToken: 'tok'
-    })
+    expect(serviceMethod('inspectSkillMarketplaceSource')).toHaveBeenCalledWith(
+      { url: 'o/r' },
+      'web:settings-client'
+    )
+    expect(serviceMethod('addSkillMarketplaceSource')).toHaveBeenCalledWith(
+      {
+        candidateToken: 'tok'
+      },
+      'web:settings-client'
+    )
     expect(serviceMethod('removeSkillMarketplaceSource')).toHaveBeenCalledWith({
       sourceId: 'github-1'
     })

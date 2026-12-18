@@ -6,10 +6,23 @@ export {
 } from '../../../../shared/skill-marketplace'
 export const SKILL_MARKETPLACE_PAGE_SIZE = 36
 
+const CODE_FORGE_HOSTS = new Set([
+  'github.com',
+  'www.github.com',
+  'gitlab.com',
+  'bitbucket.org',
+  'gitee.com',
+  'codeberg.org'
+])
+
 export function skillMarketplaceSourceOwner(item: SkillMarketplaceEntry): string {
   try {
     const parsed = new URL(item.source.repository)
-    return parsed.pathname.split('/').filter(Boolean)[0] || parsed.hostname || item.publisher.name
+    const hostname = parsed.hostname.toLowerCase()
+    if (CODE_FORGE_HOSTS.has(hostname)) {
+      return parsed.pathname.split('/').filter(Boolean)[0] || item.publisher.name || parsed.hostname
+    }
+    return item.publisher.name || parsed.hostname
   } catch {
     return item.publisher.name
   }

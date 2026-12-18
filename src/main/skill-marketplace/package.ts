@@ -55,7 +55,7 @@ export function normalizeMarketplaceSkillName(name: string, fallbackKey?: string
   const normalized = normalizeSkillName(name)
   const candidate = isReservedSkillName(normalized)
     ? `external-${normalized}`.slice(0, 64).replace(/-+$/, '')
-    : normalized
+    : normalized.replace(/-+$/, '')
   if (candidate && SAFE_SKILL_NAME.test(candidate) && isUsableSkillName(candidate)) {
     return candidate
   }

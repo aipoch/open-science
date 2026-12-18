@@ -505,7 +505,7 @@ export function TeamSkillMarket({
       <div data-slot="team-skill-market-controls" className="space-y-3">
         <div
           data-slot="team-skill-market-search-row"
-          className="flex min-w-0 items-center gap-2 [&_button]:h-8"
+          className="flex min-w-0 items-center gap-2"
         >
           <div className="min-w-0 flex-1">
             <SettingsSearchInput
@@ -518,7 +518,7 @@ export function TeamSkillMarket({
               placeholder={t('Search skills…')}
             />
           </div>
-          <div className="flex shrink-0 items-center gap-2">
+          <div className="flex shrink-0 items-center gap-2 [&_button]:h-8">
             <ResourceCatalogActions
               onRefresh={refreshMarket}
               refreshing={pending}
@@ -564,6 +564,7 @@ export function TeamSkillMarket({
             <ResourceCatalogFilter label={t('Category')}>
               <Select
                 value={category || ALL_CATEGORY}
+                disabled={batchActive}
                 onValueChange={(value) => setCategory(value === ALL_CATEGORY ? '' : value)}
               >
                 <SelectTrigger aria-label={t('Category')} className="w-auto min-w-36 text-xs">
@@ -584,6 +585,7 @@ export function TeamSkillMarket({
                 type="button"
                 variant="ghost"
                 size="sm"
+                disabled={batchActive}
                 className="h-8 px-2 text-xs"
                 onClick={() => setCategory('')}
               >
