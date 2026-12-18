@@ -1418,3 +1418,22 @@ it('keeps a legacy introduction filename conflict readable but requires resoluti
   ).rejects.toThrow(/reserved/)
   expect(await readFile(join(dir, note.name), 'utf8')).toBe('Before')
 })
+
+it('preserves legacy HTML rendering on forwarding until the author edits the entry', async () => {
+  const html = '<p>Visible content</p><script src="https://example.invalid/missing.js"></script>'
+  const { root, dir, index } = await fixtureWithIntroduction(html, 'html')
+  const legacy = { ...index, introductionAssets: undefined }
+  await writeFile(join(dir, 'attachment.json'), JSON.stringify(legacy))
+  const dest = join(root, 'forwarded')
+  await snapshotPackageAttachments(root, identity, dest)
+  expect(await readStoredIndex(join(dest, 'attachment'))).toMatchObject({ schemaVersion: 1 })
+  expect(await readFile(join(dest, 'attachment/introduction.html'), 'utf8')).toBe(html)
+  const reopened = new PackageAttachmentStore(root)
+  await reopened.commit(identity, 'edit', htmlDraft(legacy, '<p>Edited</p>'))
+  const edited = join(root, 'edited')
+  await snapshotPackageAttachments(root, identity, edited)
+  expect(await readStoredIndex(join(edited, 'attachment'))).toMatchObject({ schemaVersion: 2 })
+  expect(await readFile(join(edited, 'attachment/introduction/introduction.html'), 'utf8')).toBe(
+    '<p>Edited</p>'
+  )
+})

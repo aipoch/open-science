@@ -924,7 +924,8 @@ export class PackageAttachmentStore {
           }
         } else if (
           !introductionAssets &&
-          files.filter((f) => !f.resource).length > PACKAGE_ATTACHMENT_FILE_LIMIT &&
+          ((entry.name === PACKAGE_HTML_INTRODUCTION_FILENAME && stagedIds.has(entry.id)) ||
+            files.filter((f) => !f.resource).length > PACKAGE_ATTACHMENT_FILE_LIMIT) &&
           !conflict &&
           !files.some((f) => isUnselectedIntroduction(f.name))
         )

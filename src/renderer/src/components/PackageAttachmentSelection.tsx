@@ -2843,7 +2843,7 @@ export function PackageAttachmentSelection({
                 </div>
               </TooltipProvider>
             </div>
-            {notePresent && (
+            {notePresent && assets.length > 0 && (
               <details
                 key={format}
                 className="max-h-[35%] shrink-0 overflow-y-auto rounded-md bg-muted/30 text-xs text-muted-foreground"

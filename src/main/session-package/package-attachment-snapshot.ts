@@ -1,5 +1,3 @@
-import { readFilePageAndDigest } from '../bounded-file-io'
-import { isUtf8 } from 'node:buffer'
 import { archivedAttachmentIndex, attachmentMembers } from './attachment-archive-index'
 import { constants } from 'node:fs'
 import { copyFile, link, mkdir, writeFile } from 'node:fs/promises'
@@ -9,7 +7,6 @@ import {
   filterInactivePackageIntroduction,
   getPackageIntroduction,
   packageAttachmentKey,
-  PACKAGE_INTRODUCTION_HTML_MAX_BYTES,
   PACKAGE_HTML_INTRODUCTION_FILENAME,
   packageAttachmentIndexSchema,
   packageResourceKey,
@@ -116,27 +113,16 @@ export async function snapshotPackageAttachments(
     )
   }
   if (!index.files.length && !index.resourceReferences?.length) return null
-  // Upgrade the selected entry only in the sharing projection. A legacy file
-  // named "introduction" or an oversized old entry still travels losslessly in v1.
+  // Legacy HTML can contain inert external dependencies which the v2 preprocessor
+  // would reject. Only edited HTML is opted into v2 by the store.
   const entry = getPackageIntroduction(index)
   if (
-    entry &&
-    entry.size &&
+    entry?.size &&
+    entry.name !== PACKAGE_HTML_INTRODUCTION_FILENAME &&
     !index.introductionAssets &&
     !index.files.some((file) => packageAttachmentKey(file.name) === 'introduction')
-  ) {
-    if (entry.name !== PACKAGE_HTML_INTRODUCTION_FILENAME) index.introductionAssets = []
-    else if (entry.size <= PACKAGE_INTRODUCTION_HTML_MAX_BYTES) {
-      const path = prepared?.stagedIds.has(entry.id) ? '.incoming/' + entry.id : entry.name
-      await assertRegularStoragePath(source, path)
-      const html = await readFilePageAndDigest(
-        join(source, path),
-        0,
-        PACKAGE_INTRODUCTION_HTML_MAX_BYTES
-      )
-      if (!html.truncated && isUtf8(html.page)) index.introductionAssets = []
-    }
-  }
+  )
+    index.introductionAssets = []
   await copyPackageAttachmentContents(source, join(destination, 'attachment'), index, {
     stagedIds: prepared?.stagedIds
   })
