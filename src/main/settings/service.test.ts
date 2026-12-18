@@ -288,6 +288,7 @@ const createService = (
       resolveNpmBinDirs: () => Promise.resolve([])
     },
     codebuddyDetectDeps: {
+      probe: async () => true,
       env: options.codebuddyDetected ? { PATH: dirname(options.codebuddyDetected.path) } : {},
       homePath: '/home',
       platform: 'linux',
