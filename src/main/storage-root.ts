@@ -4,9 +4,8 @@ import { basename, isAbsolute, join, resolve, sep } from 'node:path'
 
 import { directoryHasFiles } from './storage/location-evidence'
 import { MANAGED_WORKSPACE_OWNERSHIP_DIR } from './storage/managed-workspace-ownership-dir'
-import { MIGRATABLE_DATA_DIRS } from './storage/data-directories'
+import { MIGRATABLE_DATA_DIRS, MIGRATION_MARKER_FILENAME } from './storage/data-directories'
 import { dataLocationIdentity } from './storage/data-location-identity'
-import { MIGRATION_MARKER_FILENAME } from './storage/migration-marker'
 
 import { resolveBootstrapConfigRoot, resolveConfigRootOverride } from './storage/config-root'
 import { DataLocationSelectionError, hasDataRootContent } from './storage/data-location-selection'

@@ -63,6 +63,9 @@ export const RUNTIME_ENVIRONMENT_MANIFESTS_DIR = join(
 )
 export const RUNTIME_ENVIRONMENT_LOCKS_DIR = join('runtime', 'provenance', 'environment-locks')
 
+// A staged data root must not be adopted as an active location.
+export const MIGRATION_MARKER_FILENAME = '.open-science-migration.json'
+
 // Every data-root path a storage move copies, in copy order. The migration engine and the Storage
 // usage estimate of the move size both derive from this one list.
 export const DATA_ROOT_MIGRATION_PATHS = [
