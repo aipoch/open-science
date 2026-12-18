@@ -1,4 +1,48 @@
 // Portable Introduction Runtime v1. No parser, host APIs or external dependencies.
+export const INTRODUCTION_PROTOCOL = { version: 1, capability: 'offline-assets' } as const
+
+export function supportsIntroduction(value: unknown): boolean {
+  if (!value || typeof value !== 'object') return false
+  return (
+    'version' in value &&
+    value.version === INTRODUCTION_PROTOCOL.version &&
+    'capability' in value &&
+    value.capability === INTRODUCTION_PROTOCOL.capability
+  )
+}
+
+// The channel is unique to this view. Never replay requests across generations.
+export function introductionOpens(
+  nonce: string
+): (value: unknown) => { href?: string; fileId?: string } | undefined {
+  let sequence = 0
+  let start = 0
+  let count = 0
+  return (value) => {
+    if (!value || typeof value !== 'object') return
+    const data = value as Record<string, unknown>
+    if (
+      data.nonce !== nonce ||
+      data.version !== INTRODUCTION_PROTOCOL.version ||
+      data.type !== 'open' ||
+      data.sequence !== sequence + 1 ||
+      Object.keys(data).length !== 5
+    )
+      return
+    sequence++
+    const now = performance.now()
+    if (now - start >= 1000) {
+      count = 0
+      start = now
+    }
+    if (++count > 12) return
+    if (typeof data.href === 'string' && data.href.length <= 4096) return { href: data.href }
+    if (typeof data.fileId === 'string' && /^att_[a-zA-Z0-9-]{1,512}$/.test(data.fileId))
+      return { fileId: data.fileId }
+    return
+  }
+}
+
 // Self-contained: this function is also embedded into the opaque guest below.
 export function introductionAssetPath(src: string, fromCSS?: string): string | undefined {
   if (typeof src !== 'string' || src.length > 2048 || /[?#\\:]/u.test(src)) return
@@ -25,7 +69,7 @@ export function introductionAssetPath(src: string, fromCSS?: string): string | u
 
 // The only guest code trusted by the adapter. Build from platform sources and run
 // before document.write so no authored script can capture the private MessagePort.
-export const introductionBootstrap = `(port,parts,web) => {
+export const introductionBootstrap = `(port,parts,web,nonce) => {
   port.onmessage = null;
   const send = port.postMessage.bind(port);
   const close = port.close.bind(port);
@@ -134,7 +178,9 @@ export const introductionBootstrap = `(port,parts,web) => {
         closest(target, 'a,button,[role="button"]')) return;
     return getTarget(imageSrc(target));
   };
-  const openImage = target => send(web ? {fileId:target} : target);
+  let sequence = 0;
+  const request = fields => send({type:'open',version:${INTRODUCTION_PROTOCOL.version},nonce,sequence:++sequence,...fields});
+  const openImage = target => request(web ? {fileId:target} : {href:target});
   document.addEventListener('load', event => {
     const image = event.target;
     const target = imageTarget(image);
@@ -171,7 +217,7 @@ export const introductionBootstrap = `(port,parts,web) => {
         return;
       }
       if (event.isTrusted && href.length <= 4096 && !assetPath(href))
-        send(web ? {href} : href);
+        request({href});
       return;
     }
     const destination = imageTarget(target);
@@ -189,5 +235,5 @@ export const introductionBootstrap = `(port,parts,web) => {
   }
   document.write(html);
   document.close();
-  send(web ? 'ready' : { introductionReady: 1 });
+  send({ introductionReady: ${INTRODUCTION_PROTOCOL.version}, nonce });
 }`

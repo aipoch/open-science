@@ -1,5 +1,10 @@
 import { useEffect, useEffectEvent, useMemo, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
+import {
+  INTRODUCTION_PROTOCOL,
+  introductionOpens,
+  supportsIntroduction
+} from '../../../../../shared/introduction-bootstrap'
 import { HtmlPreviewFrame } from './HtmlPreviewFrame'
 import { PreviewLoadingContent } from './PreviewFallback'
 import type {
@@ -84,9 +89,15 @@ export function PackageIntroductionFrame({
       window.removeEventListener('message', receive)
       frame.current?.setAttribute('data-package-introduction', '')
       port = event.ports[0]
+      if (!supportsIntroduction(event.data)) return fail()
+      const acceptOpen = introductionOpens(nonce)
+      let ready = false
       port.onmessage = ({ data }) => {
         if (signal.aborted) return
-        if (data?.introductionReady === 1) {
+        if (!ready) {
+          if (data?.introductionReady !== INTRODUCTION_PROTOCOL.version || data.nonce !== nonce)
+            return fail()
+          ready = true
           window.clearTimeout(timeout)
           return
         }
@@ -99,14 +110,14 @@ export function PackageIntroductionFrame({
           )
           return
         }
-        if (typeof data === 'string' && data.length <= 4096 && parsePackageNoteDestination(data))
-          open(data)
+        const href = acceptOpen(data)?.href
+        if (href && parsePackageNoteDestination(href)) open(href)
       }
       const channel = port
       // The guest receives the directory and referenced business images, never a read API.
       void introductionDocumentParts(content, resolve, signal, undefined, assets)
         .then((parts) => {
-          if (!signal.aborted) channel.postMessage({ parts })
+          if (!signal.aborted) channel.postMessage({ parts, nonce })
         })
         .catch(fail)
     }

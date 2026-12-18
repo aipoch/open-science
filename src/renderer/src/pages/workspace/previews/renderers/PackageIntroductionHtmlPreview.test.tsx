@@ -83,22 +83,22 @@ function renderIntroduction(surface = 'workspace', size?: number): RenderResult 
 type FramePort = {
   postMessage: Mock<(message: { parts: (string | { blob: Blob })[] }) => void>
   close: Mock<() => void>
-  onmessage: (event: { data: string }) => void
+  onmessage: (event: { data: unknown }) => void
 }
 
-async function connectFrame(): Promise<{ frame: HTMLIFrameElement; port: FramePort }> {
+async function connectFrame(version = 1): Promise<{ frame: HTMLIFrameElement; port: FramePort }> {
   const frame = (await screen.findByTitle('Preview of introduction.html')) as HTMLIFrameElement
   const port: FramePort = {
     postMessage: vi.fn(),
     close: vi.fn(),
-    onmessage: vi.fn<(event: { data: string }) => void>()
+    onmessage: vi.fn<(event: { data: unknown }) => void>()
   }
   await act(async () => {
     window.dispatchEvent(
       new MessageEvent('message', {
         source: frame.contentWindow,
         origin: 'null',
-        data: { htmlDraftFrame: frame.src.split('#')[1] },
+        data: { htmlDraftFrame: frame.src.split('#')[1], version, capability: 'offline-assets' },
         ports: [port as unknown as MessagePort]
       })
     )
@@ -135,6 +135,14 @@ describe('HTML package introduction preview', () => {
     vi.unstubAllGlobals()
   })
 
+  it('withholds document bytes from incompatible adapters', async () => {
+    renderIntroduction()
+    const { port } = await connectFrame(2)
+    expect(port.postMessage).not.toHaveBeenCalled()
+    expect(port.close).toHaveBeenCalledOnce()
+    expect(screen.getByText("HTML couldn't be read for preview")).toBeTruthy()
+  })
+
   it.each(['workspace', 'case', 'local web', 'remote web'])(
     'opens the %s introduction in the ordinary HTML sandbox',
     async (surface) => {
@@ -153,10 +161,16 @@ describe('HTML package introduction preview', () => {
       )
       expect(frame.getAttribute('sandbox')).toBe('allow-scripts')
       expect(frame.getAttribute('referrerpolicy')).toBe('no-referrer')
-      expect(port.postMessage).toHaveBeenCalledExactlyOnceWith({ parts: [html] })
-      act(() => port.onmessage({ data: './missing.png' }))
+      const nonce = frame.src.split('#')[1]
+      expect(port.postMessage).toHaveBeenCalledExactlyOnceWith({ parts: [html], nonce })
+      act(() => port.onmessage({ data: { introductionReady: 1, nonce } }))
+      const data = { type: 'open', sequence: 1, version: 1, nonce, href: './missing.png' }
+      act(() => port.onmessage({ data: { ...data, nonce: 'stale' } }))
+      expect(screen.queryByRole('alert')).toBeNull()
+      act(() => port.onmessage({ data }))
       expect(screen.getByRole('alert').textContent).toContain('could not be found in this package')
       fireEvent.click(screen.getByRole('button', { name: 'Dismiss' }))
+      act(() => port.onmessage({ data }))
       expect(screen.queryByRole('alert')).toBeNull()
       unmount()
       expect(port.close).toHaveBeenCalledOnce()

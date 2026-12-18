@@ -1,4 +1,4 @@
-import { introductionBootstrap } from '../shared/introduction-bootstrap'
+import { introductionBootstrap, INTRODUCTION_PROTOCOL } from '../shared/introduction-bootstrap'
 
 // Offline scene players use nested srcdoc workspaces and load embedded assets through blob URLs.
 export const scenePlayerPolicy =
@@ -12,7 +12,7 @@ const introductionDocument = `<!doctype html><meta charset="utf-8"><script>
   const channel = new MessageChannel();
   const port = channel.port1;
   port.onmessage = ({data}) => {
-    if (Array.isArray(data.parts)) (${introductionBootstrap})(port, data.parts, false);
+    if (Array.isArray(data.parts)) (${introductionBootstrap})(port, data.parts, false, data.nonce);
   };
   parent.postMessage(null, '*', [channel.port2]);
 })();
@@ -27,7 +27,7 @@ export const htmlDraftFrameDocument = Buffer.from(`<!doctype html><meta charset=
   function ready(event) {
     if (event.origin !== 'null' || event.source !== frames[0] || event.ports.length !== 1) return;
     removeEventListener('message', ready);
-    parent.postMessage({ htmlDraftFrame: location.hash.slice(1) }, '*', [event.ports[0]]);
+    parent.postMessage({ htmlDraftFrame: location.hash.slice(1), ...${JSON.stringify(INTRODUCTION_PROTOCOL)} }, '*', [event.ports[0]]);
   }
   addEventListener('message', ready);
 })();
