@@ -576,6 +576,20 @@ const openScienceSkillJsonRootSchema = z.object({
   skills: z.array(openScienceSkillJsonListingSchema).max(5000)
 })
 
+function requireSignedListingDigests(
+  listing: z.infer<typeof openScienceSkillJsonListingSchema>
+): void {
+  if (
+    !listing.artifact.sha256 ||
+    !listing.content_sha256 ||
+    (listing.release && !listing.release.sha256)
+  ) {
+    throw new AdapterIntegrityError(
+      'Signed Marketplace listing is missing required SHA-256 digests.'
+    )
+  }
+}
+
 const openScienceSkillReleaseDetailSchema = z.object({
   skill: z
     .object({
@@ -1938,6 +1952,8 @@ export async function inspectExternalSkillSource(
               bearerHeaders,
               resolveHostAddresses
             )
+            if (sig.trust === 'verified')
+              parsedSkillJson.data.skills.forEach(requireSignedListingDigests)
             const name =
               request.name?.trim() ||
               parsedSkillJson.data.marketplace.name ||
@@ -2254,6 +2270,7 @@ export async function inspectExternalSkillSource(
           bearerHeaders,
           resolveHostAddresses
         )
+        if (sig.trust === 'verified') skillJson.data.skills.forEach(requireSignedListingDigests)
         const name = request.name?.trim() || skillJson.data.marketplace.name || parsedUrl.hostname
         const id = buildSkillMarketplaceSourceId('openscience-skill-json', finalUrl)
         return {
@@ -2659,6 +2676,7 @@ export async function loadSubscribedSourceCatalog(
         )
       }
       const root = openScienceSkillJsonRootSchema.parse(data)
+      if (source.trust === 'verified') root.skills.forEach(requireSignedListingDigests)
       const { entries, contexts } = parseOpenScienceSkillJsonEntries(source, finalUrl, root)
       const revision = root.revision ?? sha256(bytes)
       const snapshotId = sha256(Buffer.from(JSON.stringify([source.id, revision])))
@@ -3615,6 +3633,7 @@ export async function downloadSubscribedSourcePackage(
         baseUrl: string
       }
       const token = requireSourceToken(source, dependencies)
+      if (source.trust === 'verified') requireSignedListingDigests(ctx.listing)
       const artifactUrl = resolveSafeManifestUrl(ctx.listing.artifact.path, ctx.baseUrl)
       const { bytes } = await safeMarketplaceFetch(dependencies.fetch, artifactUrl, {
         maxBytes: limits.maxBundleBytes,

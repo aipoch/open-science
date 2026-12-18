@@ -122,6 +122,67 @@ describe('skill marketplace source adapters', () => {
     expect(seenHeaders[1]?.headers).toEqual({ Accept: 'application/zip' })
   })
 
+  it('binds a verified catalog to the exact artifact and extracted contents', async () => {
+    const url = 'https://example.com/marketplace.json'
+    const content = Buffer.from('---\nname: example\ndescription: Example\n---\nBody\n')
+    const bytes = Buffer.from(zipSync({ 'SKILL.md': content }))
+    const listing = {
+      id: 'example',
+      version: '1.0.0',
+      display_name: 'Example',
+      source: { repository: 'https://github.com/org/repo' },
+      publisher: { name: 'Example' },
+      artifact: { path: 'example.zip', sha256: sha256(bytes) },
+      content_sha256: marketplaceContentDigest([{ relativePath: 'SKILL.md', content }])
+    }
+    const makeSource = (
+      skill: unknown
+    ): {
+      fetch: ReturnType<typeof vi.fn<typeof fetch>>
+      getGitHubFetch: () => Promise<typeof fetch>
+    } => {
+      const manifest = Buffer.from(
+        JSON.stringify({
+          schema_version: 1,
+          protocol: 'openscience-skill-marketplace',
+          marketplace: { id: 'catalog', name: 'Catalog' },
+          skills: [skill]
+        })
+      )
+      const envelope = signedEnvelope(manifest)
+      const fetchMock = vi.fn<typeof fetch>(async (target) => {
+        if (String(target) === url) return new Response(manifest)
+        if (String(target) === url + '.sig')
+          return new Response(new Uint8Array(envelope.signatureJson))
+        return new Response(bytes)
+      })
+      return { fetch: fetchMock, getGitHubFetch: async () => fetchMock }
+    }
+    for (const skill of [
+      { ...listing, artifact: { path: 'example.zip' } },
+      { ...listing, content_sha256: undefined },
+      { ...listing, release: { path: 'release.json' } }
+    ]) {
+      await expect(inspectExternalSkillSource({ url }, makeSource(skill))).rejects.toThrow(
+        'missing required SHA-256'
+      )
+    }
+    const deps = makeSource(listing)
+    const { source } = await inspectExternalSkillSource({ url }, deps)
+    const stored = { ...source, createdAt: new Date().toISOString() }
+    const catalog = await loadSubscribedSourceCatalog(stored, { sourceId: stored.id }, deps)
+    const download = (): ReturnType<typeof downloadSubscribedSourcePackage> =>
+      downloadSubscribedSourcePackage(
+        stored,
+        catalog.entries[0],
+        catalog.entryContexts.get('example'),
+        deps
+      )
+    expect((await download()).receipt.contentSha256).toBe(listing.content_sha256)
+    deps.fetch.mockResolvedValueOnce(new Response('changed'))
+    await expect(download()).rejects.toThrow('artifact SHA-256 mismatch')
+  })
+
   it('inspects, loads, details, and downloads an Open-Science Specialist Marketplace JSON source', async () => {
     const skillMd = '---\nname: bio-aligner\ndescription: Align sequences.\n---\n\nDetails\n'
     const zipBytes = Buffer.from(

@@ -71,6 +71,7 @@ describe('SkillMarketplaceSourceRepository', () => {
   it('serializes pin checks with writes and rejects replacement or downgrade', async () => {
     const { repo } = await createRepo()
     const pinned = sampleSource({
+      kind: 'openscience-skill-json',
       trust: 'verified',
       keyId: 'key-1',
       publicKey: 'cHVi',
@@ -83,6 +84,11 @@ describe('SkillMarketplaceSourceRepository', () => {
     ])
     expect(results.map((result) => result.status)).toEqual(['fulfilled', 'rejected', 'rejected'])
     expect(await repo.list()).toEqual([pinned])
+    await expect(
+      repo.add(
+        sampleSource({ id: 'missing-pin', kind: 'openscience-skill-json', trust: 'verified' })
+      )
+    ).rejects.toThrow()
     await repo.add({ ...pinned, name: 'Renamed' })
     expect((await repo.get(pinned.id))?.name).toBe('Renamed')
   })
