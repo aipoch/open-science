@@ -66,10 +66,29 @@ const diagnosticPathMatches = (text: string, quotedOnly = false): DiagnosticPath
   return paths
 }
 
+// Scope a structured denial to one bounded JSON object. Other fields such as
+// cwd are not evidence of a blocked path.
+const structuredDenial = (text: string): { path: string; messages: string[] } | undefined => {
+  if (text.length > 64 * 1024 || !text.trimStart().startsWith('{')) return undefined
+  try {
+    const record = JSON.parse(text) as Record<string, unknown>
+    if (typeof record.path !== 'string' || record.path.length > 1000) return undefined
+    const denial = new RegExp(permissionFailure, 'i')
+    const messages = [record.error, record.message].filter(
+      (value): value is string => typeof value === 'string' && denial.test(value)
+    )
+    if (messages.length) return { path: record.path, messages }
+  } catch {
+    // Preserve plain-text and partial diagnostics.
+  }
+  return undefined
+}
+
 const rawPermissionPaths = (text: string): string[] => {
   const failurePattern = new RegExp(permissionFailure, 'gi')
-  const paths: string[] = []
-  for (const line of diagnosticLines(text)) {
+  const structured = structuredDenial(text)
+  const paths: string[] = structured ? [structured.path] : []
+  for (const line of diagnosticLines(structured ? structured.messages.join('\n') : text)) {
     const candidates = diagnosticPathMatches(line, true)
     const failures = [...line.matchAll(failurePattern)]
     failures.forEach((_, index) => {
@@ -173,13 +192,15 @@ export const notebookFolderAccessPath = (
     const [path] = paths
     if (!path) return undefined
     const denial = new RegExp(permissionFailure, 'i')
-    const matches = [run.text.stdout, stderr].some((text) =>
-      diagnosticLines(text).some(
+    const matches = [run.text.stdout, stderr.split('<sandbox_violations>', 1)[0]].some((text) => {
+      const structured = structuredDenial(text)
+      if (structured) return diagnosticPath(structured.path) === path
+      return diagnosticLines(text).some(
         (line) =>
           denial.test(line) &&
           diagnosticPathMatches(line).some((candidate) => diagnosticPath(candidate.path) === path)
       )
-    )
+    })
     return matches ? path : undefined
   }
   if (paths.size === 1) return [...paths][0]

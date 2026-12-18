@@ -323,6 +323,14 @@ describe('Notebook filesystem policy', () => {
       expect(log.attach('split', '', undefined, output)).toContain(
         `OPEN_SCIENCE_FILESYSTEM_ACCESS_BLOCKED: ${path} Filesystem`
       )
+      const pretty = JSON.stringify(
+        { error: 'permission denied', cwd: '/workspace', path },
+        null,
+        2
+      )
+      expect(log.attach('pretty', 'CLI warning', undefined, pretty)).toContain(
+        `OPEN_SCIENCE_FILESYSTEM_ACCESS_BLOCKED: ${path} Filesystem`
+      )
       const conflict = JSON.stringify({ path, message: "permission denied, open '/other'" })
       expect(log.attach('ambiguous', conflict)).toContain(
         'OPEN_SCIENCE_FILESYSTEM_ACCESS_BLOCKED Filesystem'
