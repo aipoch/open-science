@@ -2,7 +2,6 @@
   "ownerPaths": [
     "src/renderer/src/components/source-editor/SourceEditor.test.tsx",
     "src/renderer/src/components/source-editor/SourceEditor.tsx",
-    "src/renderer/src/components/source-editor/source-editor.css",
     "src/renderer/src/components/source-editor/test-helpers.ts",
     "src/renderer/src/components/ui/alert-dialog.tsx",
     "src/renderer/src/components/ui/badge.tsx",

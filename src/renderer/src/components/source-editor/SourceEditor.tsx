@@ -13,7 +13,7 @@ import {
 } from '@codemirror/view'
 import { tags } from '@lezer/highlight'
 import { useImperativeHandle, useLayoutEffect, useRef, useState, type Ref } from 'react'
-import './source-editor.css'
+import { cn } from '@/lib/utils'
 
 export type SourceRange = { from: number; to: number }
 export type SourceEditorHandle = {
@@ -55,9 +55,15 @@ const highlighting = syntaxHighlighting(
     { tag: tags.link, textDecoration: 'underline' }
   ])
 )
-const warningMark = Decoration.mark({ class: 'cm-source-warning' })
+const warningMark = Decoration.mark({
+  class:
+    'cm-source-warning rounded-[3px] bg-status-warning-foreground/17 dark:bg-status-warning-dark-foreground/17'
+})
 const marker = new (class extends GutterMarker {
-  elementClass = 'cm-source-warning-line'
+  elementClass = cn(
+    'relative before:absolute before:start-1 before:top-[calc(50%-2px)] before:size-[5px] before:rounded-full',
+    'before:bg-status-warning-foreground dark:before:bg-status-warning-dark-foreground'
+  )
 })()
 
 function decorations(state: EditorState, ranges: readonly SourceRange[]): Extension {
@@ -241,7 +247,16 @@ export function SourceEditor(props: Props): React.JSX.Element {
   })
   return (
     <div
-      className="source-editor size-full min-h-0 overflow-hidden rounded-lg bg-muted/30"
+      className={cn(
+        'source-editor size-full min-h-0 overflow-hidden rounded-lg bg-muted/30 text-[13px] text-foreground',
+        // CodeMirror injects its base styles outside Tailwind's cascade layers.
+        '[&_.cm-editor]:h-full [&_.cm-focused]:keyboard-focus! [&_.cm-focused]:-outline-offset-2! forced-colors:[&_.cm-focused]:outline-[Highlight]!',
+        '[&_.cm-scroller]:overscroll-contain [&_.cm-scroller]:font-mono! [&_.cm-scroller]:leading-[1.7]!',
+        '[&_.cm-content]:py-2! [&_.cm-content]:caret-foreground! [&_.cm-line]:px-2!',
+        '[&_.cm-gutters]:border-0! [&_.cm-gutters]:bg-transparent! [&_.cm-gutters]:text-[12px] [&_.cm-gutters]:text-muted-foreground!',
+        '[&_.cm-lineNumbers_.cm-gutterElement]:min-w-9! [&_.cm-lineNumbers_.cm-gutterElement]:ps-3! [&_.cm-lineNumbers_.cm-gutterElement]:pe-[5px]!',
+        '[&_.cm-activeLine]:bg-foreground/4! [&_.cm-activeLineGutter]:bg-foreground/4!'
+      )}
       ref={host}
     />
   )
