@@ -1,4 +1,4 @@
-import { expect } from '@playwright/test'
+import { expect, type Locator } from '@playwright/test'
 import { mkdir, writeFile } from 'node:fs/promises'
 import { test } from './fixtures/electron-app'
 import { openSettingsPage } from './fixtures/settings-preferences'
@@ -303,6 +303,67 @@ test('accepts OpenCode Go catalog with a real vendor key', async ({ app }, testI
   ).toHaveCount(0)
   await settings.screenshot({ path: `${evidence}/opencode-go-real-refresh.png` })
   await app.captureMainLog('opencode-go-real-acceptance.log')
+})
+
+test('configures Beijing speech presets and selects a saved voice without a paid request', async ({
+  app
+}, testInfo) => {
+  const page = await app.completeOnboarding()
+  await page.evaluate(() => window.api.locale.setPreference({ preference: 'en' }))
+  await page.reload({ waitUntil: 'domcontentloaded' })
+  const settings = await openSettingsPage(page, 'Model')
+  const row = settings.locator('[data-scenario-model="text-to-speech"]')
+  await row.click()
+  const button = (name: string): Locator => settings.getByRole('button', { name, exact: true })
+  const field = (name: string): Locator => settings.getByLabel(name, { exact: true })
+  await button('Speech services').click()
+  for (const vendor of ['bailian', 'volcengine']) {
+    await button('Add speech service').click()
+    await settings.locator(`[data-provider-kind="${vendor}"]`).click()
+    await expect(field('Base URL')).toHaveCount(0)
+    await expect(field('Voice language')).toContainText('Chinese')
+    if (vendor === 'bailian') {
+      await expect(field('Workspace ID')).toHaveAttribute('placeholder', 'llm-xxxxxxxxxxxxxxxx')
+      await field('Region').click()
+      await page.getByRole('option', { name: 'Singapore', exact: true }).click()
+      await field('Workspace ID').fill('llm-singapore')
+      await field('API key').fill('dummy')
+      await field('Region').click()
+      await page.getByRole('option', { name: 'China (Beijing)', exact: true }).click()
+      await expect(field('API key')).toHaveValue('')
+      await field('Workspace ID').fill('llm-beijing')
+      await button('Add voice configuration').click()
+      await expect(field('Model').last()).toContainText('Plus')
+      await field('Voice language').last().click()
+      await page.getByRole('option', { name: 'English', exact: true }).click()
+    } else {
+      await expect(field('Workspace ID')).toHaveCount(0)
+      await expect(field('Model')).toContainText('Seed TTS 3.0')
+    }
+    await field('API key').fill('synthetic-local-test-key')
+    await expect(button('Test voice').first()).toBeEnabled()
+    await page.screenshot({ path: testInfo.outputPath(vendor + '.png') })
+    await button('Save').click()
+    await expect(button('Add speech service')).toBeVisible()
+  }
+  await button('Edit Bailian').click()
+  await expect(field('Region')).toContainText('China (Beijing)')
+  await expect(field('Workspace ID')).toHaveValue('llm-beijing')
+  await button('Cancel').click()
+  await button('Close settings').click()
+  await openSettingsPage(page, 'Model')
+  if ((await row.getAttribute('aria-expanded')) !== 'true') await row.click()
+  const selector = settings.getByRole('combobox', { name: 'Text to speech', exact: true })
+  await expect(selector).toContainText('Local Kokoro')
+  for (const model of [
+    'qwen-audio-3.1-tts-flash',
+    'qwen-audio-3.1-tts-plus',
+    'doubao-seed-tts-3.0'
+  ]) {
+    await selector.click()
+    await page.getByRole('option').filter({ hasText: model }).click()
+    await expect(selector).toContainText(model)
+  }
 })
 
 test('saves a MiniMax voice without activating it or carrying credentials across regions', async ({

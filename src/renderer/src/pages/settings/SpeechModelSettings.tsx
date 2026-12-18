@@ -20,9 +20,15 @@ import { filmLanguageName } from '@/lib/film-language'
 import { useSpeechModels } from './use-speech-models'
 import {
   miniMaxSpeech,
-  miniMaxSpeechRegion,
+  bailianBaseUrl,
+  bailianWorkspace,
+  bailianSpeechRegion,
+  bailianSpeech,
+  volcengineSpeech,
+  speechVendors,
   speechLanguages,
   speechLanguageSchema,
+  type BailianSpeechRegionId,
   type SpeechLanguage
 } from '@aipoch/speech/contracts'
 import type { SpeechServicesView } from '@/lib/settings-navigation'
@@ -38,11 +44,16 @@ import {
 } from '../../../../shared/speech-model-settings'
 import { SettingsFormFooter, SettingsListAddAction, SettingsIconAction } from './SettingsLayout'
 import { useSpeechPreview } from './SpeechServiceTest'
-import { nextChoiceDefaults, voicesFor } from './speech-voice-presets'
+import { editorModels, nextChoiceDefaults, voicesFor } from './speech-voice-presets'
 import { ProviderPicker, SelectedProviderCard } from './ProviderKindPicker'
 import { ModelServiceKey, fieldLabelClassName } from './ModelServiceFields'
 
 type State = ReturnType<typeof useSpeechModels>
+const compactModelNames = new Map([
+  ['qwen-audio-3.1-tts-flash', 'Qwen 3.1 Flash'],
+  ['qwen-audio-3.1-tts-plus', 'Qwen 3.1 Plus'],
+  ['doubao-seed-tts-3.0', 'Seed TTS 3.0']
+])
 export function SpeechSelector({
   state,
   onManage
@@ -197,7 +208,21 @@ export function SpeechServicesPanel({
                 ...hosts,
                 ...miniMaxSpeech.regions.flatMap((region) => region.models)
               ].join('')
-            }
+            },
+            ...[bailianSpeech, volcengineSpeech].map((vendor) => ({
+              key: vendor.id,
+              iconKey: `official:${vendor.id}`,
+              label: vendor.label,
+              category: 'vendor' as const,
+              disabled: false,
+              host: vendor.id === 'bailian' ? vendor.host : new URL(vendor.baseUrl).host,
+              ...(vendor.id === 'bailian' && { regionCount: vendor.regions.length }),
+              searchText: [
+                vendor.id,
+                vendor.id === 'bailian' ? '阿里云百炼qwen' : '火山引擎豆包seed',
+                ...vendor.models
+              ].join('')
+            }))
           ]}
           onSelect={(vendorId) => navigate({ kind: 'speech-service-create', vendorId })}
         />
@@ -269,7 +294,8 @@ export function SpeechServicesPanel({
   )
 }
 
-function MiniMaxVoice({
+function PresetVoice({
+  vendor,
   id,
   base,
   manual,
@@ -277,13 +303,14 @@ function MiniMaxVoice({
   onChange
 }: {
   id: string
+  vendor: SpeechVendorId
   base: string
   manual: boolean
   value: string
   onChange: (value: string, language?: SpeechLanguage) => void
 }): React.JSX.Element {
   const { t } = useTranslation()
-  const voices = voicesFor(base)
+  const voices = voicesFor(base, vendor)
   const preset = voices.find(([voice]) => voice === value)
   return (
     <div className="grid min-w-0 gap-1.5">
@@ -294,7 +321,7 @@ function MiniMaxVoice({
         value={manual ? 'custom' : value}
         onValueChange={(next) => {
           const preset = voices.find(([voice]) => voice === next)
-          onChange(next === 'custom' ? '' : next, preset?.[1])
+          onChange(next === 'custom' ? '' : next, vendor === 'minimax' ? preset?.[1] : undefined)
         }}
       >
         <SelectTrigger
@@ -306,14 +333,16 @@ function MiniMaxVoice({
           <SelectValue placeholder={t('Select')}>
             {manual || !preset
               ? t('Custom voice ID')
-              : `${filmLanguageName(preset[1], t)} · ${value.replace(/^[^_]+_/, '').replaceAll('_', ' ')}`}
+              : vendor === 'minimax'
+                ? `${filmLanguageName(preset[1], t)} · ${value.replace(/^[^_]+_/, '').replaceAll('_', ' ')}`
+                : value}
           </SelectValue>
         </SelectTrigger>
         <SelectContent className="max-w-[var(--radix-select-content-available-width)]">
           {voices.map(([name, lang]) => (
             <SelectItem key={name} value={name} textValue={name}>
               <span className="[overflow-wrap:anywhere]">
-                {name} · {filmLanguageName(lang, t)}
+                {vendor === 'minimax' ? `${name} · ${filmLanguageName(lang, t)}` : name}
               </span>
             </SelectItem>
           ))}
@@ -340,7 +369,17 @@ function SpeechEditor({
   close: () => void
 }): React.JSX.Element {
   const { t } = useTranslation()
-  const miniMax = vendorId === 'minimax'
+  const vendor = vendorId && vendorId !== 'custom' ? speechVendors[vendorId] : undefined
+  const initialBase =
+    vendor?.id === 'minimax'
+      ? vendor.regions[0].baseUrl
+      : vendor?.id === 'volcengine'
+        ? vendor.baseUrl
+        : ''
+  const [workspace, setWorkspace] = useState(() => bailianWorkspace(existing?.baseUrl ?? ''))
+  const [bailianRegion, setBailianRegion] = useState<BailianSpeechRegionId>(
+    () => bailianSpeechRegion(existing?.baseUrl ?? '')?.id ?? 'beijing'
+  )
   const [service, setService] = useState<SpeechService>(() =>
     existing
       ? {
@@ -353,12 +392,12 @@ function SpeechEditor({
       : {
           id: crypto.randomUUID(),
           name: '',
-          ...(miniMax && { vendorId: miniMaxSpeech.id }),
-          baseUrl: miniMax ? miniMaxSpeech.regions[0].baseUrl : '',
+          ...(vendor && { vendorId: vendor.id }),
+          baseUrl: initialBase,
           choices: [
             {
               id: crypto.randomUUID(),
-              ...nextChoiceDefaults(miniMax ? miniMaxSpeech.regions[0].baseUrl : undefined)
+              ...nextChoiceDefaults(initialBase, [], vendor?.id)
             }
           ]
         }
@@ -369,9 +408,9 @@ function SpeechEditor({
   const [replacedVoices, setReplacedVoices] = useState<string[]>([])
   // Keep the input mounted even when a typed ID temporarily matches a preset.
   const [manualIds, setManualIds] = useState<string[]>(() =>
-    miniMax
+    vendor
       ? service.choices
-          .filter((c) => !voicesFor(service.baseUrl).some(([id]) => id === c.voiceId))
+          .filter((c) => !voicesFor(service.baseUrl, vendor.id).some(([id]) => id === c.voiceId))
           .map((c) => c.id)
       : []
   )
@@ -383,7 +422,7 @@ function SpeechEditor({
     existing.baseUrl === base &&
     existing.vendorId === service.vendorId &&
     !clear
-  const savedName = service.name.trim() || (miniMax ? miniMaxSpeech.label : '')
+  const savedName = service.name.trim() || vendor?.label || ''
   const keyAction = key ? { replace: key } : reuse ? 'keep' : 'clear'
   const draft = speechMutationSchema.safeParse({
     kind: 'save',
@@ -397,13 +436,18 @@ function SpeechEditor({
   const keyRequired = !reuse && (!base || customProviderRequiresKey(base))
   const connectionReady = !!base && (!keyRequired || !!key.trim())
   const valid = draft?.kind === 'save' && connectionReady && !duplicateName
-  const nextChoice = nextChoiceDefaults(miniMax ? service.baseUrl : undefined, service.choices)
+  const nextChoice = nextChoiceDefaults(
+    vendor ? service.baseUrl : undefined,
+    service.choices,
+    vendor?.id
+  )
+  const models = vendor ? editorModels(vendor.id, service.baseUrl) : []
   const canAdd = service.choices.length < 32
   let validationError: string | undefined
   if (!draft && !duplicateName) {
-    const missingVoice = service.choices.some((c) => (!miniMax || isManual(c)) && !c.voiceId.trim())
+    const missingVoice = service.choices.some((c) => (!vendor || isManual(c)) && !c.voiceId.trim())
     if (missingVoice) {
-      if (miniMax || existing || service.choices.length > 1 || service.choices[0].modelId.trim())
+      if (vendor || existing || service.choices.length > 1 || service.choices[0].modelId.trim())
         validationError = t('Enter a voice ID for every configuration before saving.')
     } else if (service.choices.every((c) => c.modelId.trim() && c.voiceId.trim())) {
       if (hasDuplicateSpeechChoices(service.choices))
@@ -428,11 +472,11 @@ function SpeechEditor({
     setKey('')
     setClear(false)
     show(false)
-    if (!miniMax) {
+    if (!vendor) {
       update({ ...service, baseUrl })
       return
     }
-    const presets = voicesFor(baseUrl)
+    const presets = voicesFor(baseUrl, vendor.id)
     // Reserve all compatible presets before choosing replacements, including later rows.
     const choices = service.choices.map((c) =>
       !isManual(c) && presets.some(([id]) => id === c.voiceId) ? c : { ...c, voiceId: '' }
@@ -457,6 +501,21 @@ function SpeechEditor({
     }
     setReplacedVoices(replaced)
     update({ ...service, baseUrl, choices })
+  }
+  const changeBailianRegion = (nextRegion: typeof bailianRegion): void => {
+    setBailianRegion(nextRegion)
+    setWorkspace('')
+    setKey('')
+    setClear(false)
+    show(false)
+    setReplacedVoices([])
+    update({
+      ...service,
+      baseUrl: '',
+      choices: service.choices.map((choice) =>
+        isManual(choice) ? { ...choice, voiceId: '' } : choice
+      )
+    })
   }
   const updateChoice = (id: string, patch: Partial<SpeechService['choices'][number]>): void =>
     update({
@@ -484,9 +543,9 @@ function SpeechEditor({
           className="min-h-0 min-w-0 flex-1 space-y-4 overflow-y-auto p-5"
         >
           <SelectedProviderCard
-            iconKey={miniMax ? 'official:minimax' : 'custom'}
-            label={miniMax ? miniMaxSpeech.label : t('Custom HTTP service')}
-            description={miniMax ? undefined : `${t('API format')}: Audio Speech / WAV`}
+            iconKey={vendor ? `official:${vendor.id}` : 'custom'}
+            label={vendor?.label ?? t('Custom HTTP service')}
+            description={vendor ? undefined : `${t('API format')}: Audio Speech / WAV`}
             onChange={onChangeVendor}
             disabled={state.busy}
           />
@@ -496,12 +555,12 @@ function SpeechEditor({
             </Label>
             <Input
               id="speech-name"
-              required={!miniMax}
+              required={!vendor}
               aria-invalid={duplicateName}
               aria-describedby={duplicateName ? 'speech-name-error' : undefined}
               value={service.name}
               maxLength={80}
-              placeholder={miniMax ? miniMaxSpeech.label : undefined}
+              placeholder={vendor?.label}
               onChange={(e) => update({ ...service, name: e.target.value })}
             />
             {duplicateName && (
@@ -510,7 +569,44 @@ function SpeechEditor({
               </p>
             )}
           </div>
-          {miniMax ? (
+          {vendor?.id === 'bailian' && (
+            <>
+              <div className="space-y-1.5">
+                <Label className={fieldLabelClassName} htmlFor="speech-region">
+                  {t('Region')}
+                </Label>
+                <Select value={bailianRegion} onValueChange={changeBailianRegion}>
+                  <SelectTrigger id="speech-region">
+                    <SelectValue />
+                  </SelectTrigger>
+                  <SelectContent>
+                    {bailianSpeech.regions.map((item) => (
+                      <SelectItem key={item.id} value={item.id}>
+                        {item.id === 'beijing' ? t('China (Beijing)') : t('Singapore')}
+                      </SelectItem>
+                    ))}
+                  </SelectContent>
+                </Select>
+              </div>
+              <div className="space-y-1.5">
+                <Label className={fieldLabelClassName} htmlFor="speech-workspace">
+                  {t('Workspace ID')}
+                </Label>
+                <Input
+                  id="speech-workspace"
+                  required
+                  placeholder="llm-xxxxxxxxxxxxxxxx"
+                  value={workspace}
+                  onChange={(e) => {
+                    setWorkspace(e.target.value)
+                    const next = bailianBaseUrl(e.target.value, bailianRegion)
+                    if (next !== service.baseUrl) changeEndpoint(next)
+                  }}
+                />
+              </div>
+            </>
+          )}
+          {vendor?.id === 'minimax' ? (
             <div className="space-y-1.5">
               <Label className={fieldLabelClassName} htmlFor="speech-region">
                 {t('Region')}
@@ -529,27 +625,29 @@ function SpeechEditor({
               </Select>
             </div>
           ) : (
-            <div className="space-y-1.5">
-              <Label className={fieldLabelClassName} htmlFor="speech-url">
-                {t('Base URL')}
-              </Label>
-              <Input
-                id="speech-url"
-                required
-                maxLength={2048}
-                aria-invalid={!!service.baseUrl && !base}
-                placeholder="https://example.test/v1"
-                value={service.baseUrl}
-                onChange={(e) => changeEndpoint(e.target.value)}
-              />
-              <p className="break-all text-xs text-muted-foreground">
-                {base
-                  ? `${base}/audio/speech`
-                  : t(
-                      'Enter a secure base URL without /audio/speech, credentials or query parameters.'
-                    )}
-              </p>
-            </div>
+            !vendor && (
+              <div className="space-y-1.5">
+                <Label className={fieldLabelClassName} htmlFor="speech-url">
+                  {t('Base URL')}
+                </Label>
+                <Input
+                  id="speech-url"
+                  required
+                  maxLength={2048}
+                  aria-invalid={!!service.baseUrl && !base}
+                  placeholder="https://example.test/v1"
+                  value={service.baseUrl}
+                  onChange={(e) => changeEndpoint(e.target.value)}
+                />
+                <p className="break-all text-xs text-muted-foreground">
+                  {base
+                    ? `${base}/audio/speech`
+                    : t(
+                        'Enter a secure base URL without /audio/speech, credentials or query parameters.'
+                      )}
+                </p>
+              </div>
+            )
           )}
           <div className="space-y-1.5">
             <ModelServiceKey
@@ -565,6 +663,16 @@ function SpeechEditor({
                 setKey(value)
               }}
             />
+            {vendor?.id === 'bailian' && (
+              <p className="text-xs text-muted-foreground">
+                {t('Use a workspace ID and API key for the selected region.')}
+              </p>
+            )}
+            {vendor?.id === 'volcengine' && (
+              <p className="text-xs text-muted-foreground">
+                {t('Use a Doubao Speech API key for Beijing, not an Ark API key.')}
+              </p>
+            )}
             {base && !customProviderRequiresKey(base) && (
               <p className="text-xs text-muted-foreground">
                 {t('Local model servers do not require an API key.')}
@@ -590,21 +698,25 @@ function SpeechEditor({
                 <div key={c.id} className="min-w-0 space-y-2">
                   <div className="grid grid-cols-[minmax(0,1fr)_auto] items-end gap-2">
                     <div className="grid min-w-0 items-start gap-2 @min-[24rem]/voices:grid-cols-2 @min-[36rem]/voices:grid-cols-4">
-                      {miniMax && (
+                      {vendor && (
                         <>
                           <div className="grid min-w-0 gap-1.5">
                             <Label className={fieldLabelClassName} htmlFor={`${c.id}-modelId`}>
                               {t('Model')}
                             </Label>
                             <Select
-                              value={supportsSpeechModel(service, c.modelId) ? c.modelId : ''}
+                              value={models.includes(c.modelId) ? c.modelId : ''}
                               onValueChange={(modelId) => updateChoice(c.id, { modelId })}
                             >
                               <SelectTrigger id={`${c.id}-modelId`} className="min-w-0">
-                                <SelectValue placeholder={t('Unavailable')} />
+                                <SelectValue placeholder={t('Unavailable')}>
+                                  {models.includes(c.modelId)
+                                    ? (compactModelNames.get(c.modelId) ?? c.modelId)
+                                    : undefined}
+                                </SelectValue>
                               </SelectTrigger>
                               <SelectContent>
-                                {miniMaxSpeechRegion(service.baseUrl)?.models.map((model) => (
+                                {models.map((model) => (
                                   <SelectItem key={model} value={model}>
                                     {model}
                                   </SelectItem>
@@ -612,7 +724,8 @@ function SpeechEditor({
                               </SelectContent>
                             </Select>
                           </div>
-                          <MiniMaxVoice
+                          <PresetVoice
+                            vendor={vendor.id}
                             id={`${c.id}-voiceId`}
                             base={service.baseUrl}
                             manual={isManual(c)}
@@ -627,7 +740,7 @@ function SpeechEditor({
                           />
                         </>
                       )}
-                      {(miniMax
+                      {(vendor
                         ? (['label'] as const)
                         : (['modelId', 'voiceId', 'label'] as const)
                       ).map((field) => (
@@ -688,7 +801,7 @@ function SpeechEditor({
                       }}
                     />
                   </div>
-                  {miniMax && isManual(c) && (
+                  {vendor && isManual(c) && (
                     <Input
                       aria-label={t('Custom voice ID')}
                       placeholder={t('Voice ID')}
@@ -698,7 +811,7 @@ function SpeechEditor({
                       onChange={(e) => updateChoice(c.id, { voiceId: e.target.value })}
                     />
                   )}
-                  {miniMax && !isManual(c) && !c.voiceId && (
+                  {vendor && !isManual(c) && !c.voiceId && (
                     <p
                       id={`${c.id}-voiceId-error`}
                       role="alert"
@@ -722,7 +835,7 @@ function SpeechEditor({
               disabled={!canAdd}
               onClick={() => {
                 const id = crypto.randomUUID()
-                if (miniMax && !nextChoice.voiceId) setManualIds((ids) => [...ids, id])
+                if (vendor && !nextChoice.voiceId) setManualIds((ids) => [...ids, id])
                 update({
                   ...service,
                   choices: [...service.choices, { id, ...nextChoice }]
@@ -731,7 +844,7 @@ function SpeechEditor({
             >
               {t('Add voice configuration')}
             </SettingsListAddAction>
-            {miniMax && canAdd && !nextChoice.voiceId && (
+            {vendor && canAdd && !nextChoice.voiceId && (
               <p className="text-xs text-muted-foreground">
                 {t(
                   'All curated voice and model combinations are in use. New rows need a custom voice ID.'
@@ -740,7 +853,7 @@ function SpeechEditor({
             )}
           </div>
           <div className="space-y-1 text-xs text-muted-foreground">
-            {(!miniMax || service.choices.some(isManual)) && (
+            {(!vendor || service.choices.some(isManual)) && (
               <p>
                 {t(
                   'Use an existing voice ID from your provider. For a local model, start a compatible server first.'

@@ -7,7 +7,7 @@ import {
   type RemoteSpeechConfig
 } from '@aipoch/speech'
 import { customProviderRequiresKey } from '../../shared/provider-url-policy'
-import { miniMaxSpeech, speechLanguageSchema, type SpeechLanguage } from '@aipoch/speech/contracts'
+import { speechPath, speechLanguageSchema, type SpeechLanguage } from '@aipoch/speech/contracts'
 import {
   speechMutationSchema,
   supportsSpeechModel,
@@ -92,7 +92,8 @@ function speechChoice(
       kind: 'remote-http',
       style: service.vendorId ?? 'audio-speech',
       endpoint:
-        service.baseUrl + (service.vendorId === 'minimax' ? miniMaxSpeech.path : '/audio/speech'),
+        service.baseUrl +
+        (service.vendorId ? speechPath(service.vendorId, choice.voiceId) : '/audio/speech'),
       model: choice.modelId,
       voice: choice.voiceId,
       language
