@@ -376,6 +376,22 @@ describe('renderer argument-shape characterization', () => {
         'settings.installSkillMarketplace',
         'settings:install-skill-marketplace',
         [{ snapshotId: 'a'.repeat(64), id: 'abstract-trimmer', expectedVersion: '1.0.0' }]
+      ],
+      ['settings.listSkillMarketplaceSources', 'settings:list-skill-marketplace-sources', []],
+      [
+        'settings.inspectSkillMarketplaceSource',
+        'settings:inspect-skill-marketplace-source',
+        [{ url: 'o/r' }]
+      ],
+      [
+        'settings.addSkillMarketplaceSource',
+        'settings:add-skill-marketplace-source',
+        [{ candidateToken: 'tok', name: 'Repo' }]
+      ],
+      [
+        'settings.removeSkillMarketplaceSource',
+        'settings:remove-skill-marketplace-source',
+        [{ sourceId: 'github-1' }]
       ]
     ] as const) {
       expect(await invokeElectron(electronApi, path, [...args])).toEqual({ channel, args })

@@ -5,6 +5,8 @@ import type {
   SkillReleaseInstallation
 } from '@aipoch/skills/document'
 
+export const OFFICIAL_SKILL_MARKETPLACE_SOURCE_ID = 'official'
+
 export const skillMarketplaceCategories = [
   'Academic Writing',
   'Data Analysis',
@@ -19,11 +21,76 @@ export const skillMarketplaceRepository = 'https://github.com/aipoch/openscience
 export const skillMarketplaceStableVersionPattern =
   /^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(?:\+[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?$/
 
+export type SkillMarketplaceSourceKind =
+  | 'official'
+  | 'github'
+  | 'openscience-skill-json'
+  | 'openscience-specialist-json'
+  | 'skillhub'
+  | 'skills-sh'
+
+export type SkillMarketplaceSourceTrust = 'official' | 'verified' | 'user-approved'
+
+export type SkillMarketplaceSourceView = {
+  id: string
+  kind: SkillMarketplaceSourceKind
+  name: string
+  url: string
+  ref?: string
+  subpath?: string
+  trust: SkillMarketplaceSourceTrust
+  removable: boolean
+  hasAuthToken?: boolean
+  keyId?: string
+  keyFingerprint?: string
+  remoteSearch?: boolean
+  supportsBatch?: boolean
+  lastRefreshedAt?: string
+}
+
+export type InspectSkillMarketplaceSourceRequest = {
+  url: string
+  kind?: Exclude<SkillMarketplaceSourceKind, 'official'>
+  name?: string
+  authToken?: string
+}
+
+export type SkillMarketplaceSourceCandidate = {
+  candidateToken: string
+  kind: Exclude<SkillMarketplaceSourceKind, 'official'>
+  name: string
+  url: string
+  ref?: string
+  subpath?: string
+  trust: Exclude<SkillMarketplaceSourceTrust, 'official'>
+  keyId?: string
+  keyFingerprint?: string
+  skillCount?: number
+  hasAuthToken?: boolean
+  summary?: string
+}
+
+export type AddSkillMarketplaceSourceRequest = {
+  candidateToken: string
+  name?: string
+}
+
+export type RemoveSkillMarketplaceSourceRequest = {
+  sourceId: string
+}
+
+export type SkillMarketplaceSecurityAudit = {
+  provider: string
+  status: 'pass' | 'warn' | 'fail' | 'unknown'
+  summary?: string
+  reportUrl?: string
+}
+
 export type SkillMarketplaceEntry = {
   id: string
   displayName: string
   summary: string
-  category: (typeof skillMarketplaceCategories)[number]
+  category: string
   version: string
   authors?: { name: string; url?: string }[]
   publisher: { name: string; url: string }
@@ -40,6 +107,22 @@ export type SkillMarketplaceEntry = {
     staticScore?: { score: number; maxScore: number }
     dynamicScore?: { score: number; maxScore: number }
   }
+  sourceId?: string
+  sourceKind?: SkillMarketplaceSourceKind
+  sourceName?: string
+  skillName?: string
+  remoteId?: string
+  installable?: boolean
+  categoryLabel?: string
+  stats?: { downloads?: number; installs?: number; stars?: number }
+  homepageUrl?: string
+  providedBySpecialist?: { id: string; displayName: string; version: string }
+}
+
+export function isSkillMarketplaceEntryInstallable(
+  entry: Pick<SkillMarketplaceEntry, 'version' | 'installable'>
+): boolean {
+  return entry.installable ?? skillMarketplaceStableVersionPattern.test(entry.version)
 }
 
 export type SkillMarketplaceCatalog = {
@@ -51,17 +134,33 @@ export type SkillMarketplaceCatalog = {
   entries: SkillMarketplaceEntry[]
   // App-local projection, never part of the signed publisher catalog.
   installations?: Record<string, SkillMarketplaceInstallation>
+  sourceId?: string
+  sourceKind?: SkillMarketplaceSourceKind
+  sourceName?: string
+  sourceTrust?: SkillMarketplaceSourceTrust
+  categories?: { id: string; label: string; labelZh?: string }[]
+  sortOptions?: { id: string; labelKey: string }[]
+  pagination?: { page: number; pageSize: number; total?: number; hasMore: boolean }
+  notice?: string
 }
 
 export type SkillMarketplaceCatalogRequest = {
   forceRefresh?: boolean
   // Reconcile local installations against this verified snapshot without remote discovery.
   snapshotId?: string
+  sourceId?: string
+  query?: string
+  category?: string
+  sort?: string
+  page?: number
+  pageSize?: number
+  locale?: string
 }
 
 export type SkillMarketplaceDetailRequest = {
   snapshotId: string
   id: string
+  sourceId?: string
   previewUpdate?: boolean
 }
 export type SkillMarketplaceConflictReason = SkillReleaseConflictReason
@@ -75,7 +174,7 @@ export type SkillMarketplaceUpdatePreview = SkillReleaseUpdatePreview & SkillMar
 
 export type SkillMarketplaceInstallRequest = Pick<
   SkillMarketplaceDetailRequest,
-  'snapshotId' | 'id'
+  'snapshotId' | 'id' | 'sourceId'
 > & {
   // null is an explicit first install, a version is an optimistic update precondition.
   expectedVersion: string | null
@@ -100,6 +199,7 @@ export type SkillMarketplaceInstallResult =
 // Memory-only installation jobs; these states are not persisted Skill states.
 export type SkillMarketplaceBatchRequest = {
   snapshotId: string
+  sourceId?: string
   items: { id: string; version: string; expectedVersion: string | null }[]
 }
 export type SkillMarketplaceBatch = Omit<SkillMarketplaceBatchRequest, 'items'> & {
@@ -119,6 +219,11 @@ export type SkillMarketplaceDetail = {
   licenseEvidence: { url: string; sha256: string }[]
   installation?: SkillMarketplaceInstallation
   updatePreview?: SkillMarketplaceUpdatePreview
+  readmeMarkdown?: string
+  files?: string[]
+  securityAudits?: SkillMarketplaceSecurityAudit[]
+  sourceUrl?: string
+  sourceTrust?: SkillMarketplaceSourceTrust
 }
 
 // Transport-safe failures; these are transient browsing results, not installed Skill states.

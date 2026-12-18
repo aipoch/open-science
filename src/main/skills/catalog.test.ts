@@ -34,7 +34,12 @@ import { SettingsRepository } from '../settings/repository'
 import { SettingsDocumentStore } from '../settings/document-store'
 import { SkillCatalogModule } from './catalog'
 import * as skillExport from './export'
-import { marketplaceContentDigest, type MarketplacePackage } from '../skill-marketplace/package'
+import {
+  marketplaceContentDigest,
+  type MarketplacePackage,
+  type SubscribedMarketplacePackage
+} from '../skill-marketplace/package'
+import { policyForSkillMarketplaceEntry } from '../skill-marketplace/installation'
 import { createHash } from 'node:crypto'
 
 const sha256 = (bytes: Uint8Array): string => createHash('sha256').update(bytes).digest('hex')
@@ -1871,4 +1876,89 @@ it('keeps host usage labels in previews and rechecks the opaque revision under t
   expect(
     JSON.parse(await readFile(join(directory, '.specialist-package.json'), 'utf8')).ownerIds
   ).toEqual(['owner-without-profile'])
+})
+
+it('isolates subscribed source receipts per source and flags cross-source collisions as name-taken', async () => {
+  const catalog = await createCatalog()
+  const filesV1 = [
+    {
+      relativePath: 'SKILL.md',
+      content: Buffer.from('---\nname: shared-skill\ndescription: Subscribed\n---\nv1\n')
+    }
+  ]
+  const filesV2 = [
+    {
+      relativePath: 'SKILL.md',
+      content: Buffer.from('---\nname: shared-skill\ndescription: Subscribed\n---\nv2\n')
+    }
+  ]
+  const entrySourceA = {
+    ...marketplaceEntry,
+    id: 'owner/repo/shared-skill',
+    remoteId: 'owner/repo/shared-skill',
+    skillName: 'shared-skill',
+    sourceId: 'github-source-a',
+    sourceKind: 'github' as const,
+    sourceName: 'Source A',
+    version: '1.0.0'
+  }
+  const entrySourceB = {
+    ...entrySourceA,
+    sourceId: 'skillhub-source-b',
+    sourceName: 'Source B',
+    version: '1.0.0'
+  }
+  const pkgV1: SubscribedMarketplacePackage = {
+    files: filesV1,
+    receipt: {
+      sourceId: entrySourceA.sourceId,
+      remoteId: entrySourceA.remoteId,
+      id: 'shared-skill',
+      version: '1.0.0',
+      descriptorSha256: 'a'.repeat(64),
+      contentSha256: marketplaceContentDigest(filesV1)
+    },
+    policy: policyForSkillMarketplaceEntry(entrySourceA)
+  }
+  expect(await catalog.installMarketplace(pkgV1, null)).toMatchObject({
+    id: 'imported-shared-skill',
+    status: 'imported'
+  })
+
+  // Same source offering v2 updates cleanly; different source reports name-taken conflict.
+  const projections = await catalog.marketplaceInstallations([
+    { ...entrySourceA, version: '2.0.0' },
+    entrySourceB
+  ])
+  expect(projections['owner/repo/shared-skill']).toMatchObject({
+    kind: 'conflict',
+    reason: 'name-taken',
+    localSkillId: 'imported-shared-skill'
+  })
+  const sameSourceProjection = await catalog.marketplaceInstallations([
+    { ...entrySourceA, version: '2.0.0' }
+  ])
+  expect(sameSourceProjection['owner/repo/shared-skill']).toMatchObject({
+    kind: 'installed',
+    version: '1.0.0',
+    canUpdate: true,
+    localSkillId: 'imported-shared-skill'
+  })
+
+  const pkgV2: SubscribedMarketplacePackage = {
+    files: filesV2,
+    receipt: {
+      sourceId: entrySourceA.sourceId,
+      remoteId: entrySourceA.remoteId,
+      id: 'shared-skill',
+      version: '2.0.0',
+      descriptorSha256: 'b'.repeat(64),
+      contentSha256: marketplaceContentDigest(filesV2)
+    },
+    policy: policyForSkillMarketplaceEntry(entrySourceA)
+  }
+  expect(await catalog.installMarketplace(pkgV2, '1.0.0')).toMatchObject({
+    id: 'imported-shared-skill',
+    status: 'updated'
+  })
 })

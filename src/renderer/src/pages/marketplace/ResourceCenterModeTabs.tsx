@@ -68,6 +68,7 @@ export const ResourceCatalogHeader = ({
   icon,
   actions,
   children,
+  sourceBar,
   toolbar,
   selectionBar,
   className,
@@ -77,6 +78,7 @@ export const ResourceCatalogHeader = ({
   icon?: ComponentType<{ className?: string }>
   actions?: ReactNode
   children?: ReactNode
+  sourceBar?: ReactNode
   toolbar?: ReactNode
   selectionBar?: ReactNode
   className?: string
@@ -86,47 +88,76 @@ export const ResourceCatalogHeader = ({
     ref={ref}
     className={cn(
       '@container sticky top-0 z-20 -mx-5 -mt-5 mb-4 border-b border-border/60 bg-card px-5 py-3',
+      sourceBar && 'pb-2.5',
       className
     )}
     data-slot="resource-catalog-header"
   >
-    <div
-      className={cn(
-        'grid min-h-10 grid-cols-[minmax(0,1fr)_auto] items-center gap-x-2 gap-y-2',
-        children
-          ? '@min-[26rem]:grid-cols-[auto_minmax(0,1fr)] @min-[48rem]:grid-cols-[auto_auto_minmax(0,1fr)_auto]'
-          : '@min-[48rem]:grid-cols-[auto_minmax(0,1fr)_auto]'
-      )}
-    >
-      <div className="flex min-h-8 min-w-0 items-center">
-        <ResourceHeading title={title} icon={icon} />
-      </div>
-      {children ? (
-        <div className="col-span-2 row-start-2 flex min-h-8 min-w-0 items-center @min-[26rem]:col-span-1 @min-[48rem]:col-start-2 @min-[48rem]:row-start-1 @min-[48rem]:ml-2">
-          {children}
+    {sourceBar || !toolbar ? (
+      <>
+        <div className="flex min-h-10 flex-wrap items-center justify-between gap-x-4 gap-y-2">
+          <div className="flex min-w-0 flex-wrap items-center gap-x-4 gap-y-2">
+            <div className="flex min-h-8 min-w-0 items-center">
+              <ResourceHeading title={title} icon={icon} />
+            </div>
+            {children ? <div className="flex min-h-8 min-w-0 items-center">{children}</div> : null}
+          </div>
+          <div className="flex shrink-0 items-center justify-end gap-2 empty:hidden [&_button]:h-8 @max-[20rem]:[&_button]:w-8 @max-[20rem]:[&_button]:min-w-0 @max-[20rem]:[&_button]:gap-0 @max-[20rem]:[&_button]:px-0 @max-[20rem]:[&_button]:text-[0px] @max-[20rem]:[&_button>svg:not(:first-child)]:hidden">
+            {actions}
+          </div>
         </div>
-      ) : null}
-      {toolbar ? (
-        <div
-          className={cn(
-            'col-span-2 min-w-0 @min-[48rem]:col-span-1 @min-[48rem]:row-start-1',
-            children
-              ? 'row-start-3 @min-[26rem]:col-span-1 @min-[26rem]:col-start-2 @min-[26rem]:row-start-2 @min-[48rem]:col-start-3'
-              : 'row-start-2 @min-[48rem]:col-start-2'
-          )}
-        >
-          {toolbar}
-        </div>
-      ) : null}
+        {sourceBar ? (
+          <div
+            data-slot="resource-catalog-subbar"
+            className={cn(
+              '-mx-5 mt-3 border-t border-border/60 px-5 pt-2.5',
+              toolbar && 'space-y-2.5'
+            )}
+          >
+            {sourceBar}
+            {toolbar ? <div className="min-w-0">{toolbar}</div> : null}
+          </div>
+        ) : null}
+      </>
+    ) : (
       <div
         className={cn(
-          'col-start-2 row-start-1 flex items-center justify-end gap-2 empty:hidden [&_button]:h-8 @max-[20rem]:[&_button]:w-8 @max-[20rem]:[&_button]:min-w-0 @max-[20rem]:[&_button]:gap-0 @max-[20rem]:[&_button]:px-0 @max-[20rem]:[&_button]:text-[0px] @max-[20rem]:[&_button>svg:not(:first-child)]:hidden',
-          children ? '@min-[48rem]:col-start-4' : '@min-[48rem]:col-start-3'
+          'grid min-h-10 grid-cols-[minmax(0,1fr)_auto] items-center gap-x-2 gap-y-2',
+          children
+            ? '@min-[26rem]:grid-cols-[auto_minmax(0,1fr)] @min-[48rem]:grid-cols-[auto_auto_minmax(0,1fr)_auto]'
+            : '@min-[48rem]:grid-cols-[auto_minmax(0,1fr)_auto]'
         )}
       >
-        {actions}
+        <div className="flex min-h-8 min-w-0 items-center">
+          <ResourceHeading title={title} icon={icon} />
+        </div>
+        {children ? (
+          <div className="col-span-2 row-start-2 flex min-h-8 min-w-0 items-center @min-[26rem]:col-span-1 @min-[48rem]:col-start-2 @min-[48rem]:row-start-1 @min-[48rem]:ml-2">
+            {children}
+          </div>
+        ) : null}
+        {toolbar ? (
+          <div
+            className={cn(
+              'col-span-2 min-w-0 @min-[48rem]:col-span-1 @min-[48rem]:row-start-1',
+              children
+                ? 'row-start-3 @min-[26rem]:col-span-1 @min-[26rem]:col-start-2 @min-[26rem]:row-start-2 @min-[48rem]:col-start-3'
+                : 'row-start-2 @min-[48rem]:col-start-2'
+            )}
+          >
+            {toolbar}
+          </div>
+        ) : null}
+        <div
+          className={cn(
+            'col-start-2 row-start-1 flex items-center justify-end gap-2 empty:hidden [&_button]:h-8 @max-[20rem]:[&_button]:w-8 @max-[20rem]:[&_button]:min-w-0 @max-[20rem]:[&_button]:gap-0 @max-[20rem]:[&_button]:px-0 @max-[20rem]:[&_button]:text-[0px] @max-[20rem]:[&_button>svg:not(:first-child)]:hidden',
+            children ? '@min-[48rem]:col-start-4' : '@min-[48rem]:col-start-3'
+          )}
+        >
+          {actions}
+        </div>
       </div>
-    </div>
+    )}
     {selectionBar}
   </header>
 )
@@ -211,6 +242,7 @@ export const ResourceCatalogToolbar = ({
   activeFilterCount = 0,
   onResetFilters,
   resetFiltersDisabled = false,
+  wideSearch = false,
   className,
   ref,
   ...props
@@ -221,6 +253,7 @@ export const ResourceCatalogToolbar = ({
   activeFilterCount?: number
   onResetFilters?: () => void
   resetFiltersDisabled?: boolean
+  wideSearch?: boolean
 }): React.JSX.Element => {
   const { t } = useTranslation()
   const containerRef = useRef<HTMLDivElement>(null)
@@ -273,13 +306,18 @@ export const ResourceCatalogToolbar = ({
         if (ref) ref.current = element
       }}
       className={cn(
-        '@container flex min-w-0 items-center justify-end gap-2 [&_button]:h-8',
+        '@container flex min-w-0 items-center gap-2 [&_button]:h-8',
+        wideSearch ? 'justify-between' : 'justify-end',
         compact ? 'flex-nowrap' : 'flex-wrap',
         className
       )}
       {...props}
     >
-      <div className="min-w-0 flex-1 basis-20 @min-[26rem]:max-w-56">{search}</div>
+      <div
+        className={cn('min-w-0 flex-1', wideSearch ? 'basis-44' : 'basis-20 @min-[26rem]:max-w-56')}
+      >
+        {search}
+      </div>
       {children ? (
         compact ? (
           <Popover open={open} onOpenChange={setOpen}>

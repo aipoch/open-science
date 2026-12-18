@@ -7,7 +7,9 @@ import {
 import type { SpecialistListItem } from '../../shared/specialist'
 import { lstat, readdir, realpath } from 'node:fs/promises'
 import { homedir } from 'node:os'
-import type { MarketplacePackage } from '../skill-marketplace/package'
+import { OFFICIAL_SKILL_MARKETPLACE_SOURCE_ID } from '../../shared/skill-marketplace'
+import { policyForSkillMarketplaceEntry } from '../skill-marketplace/installation'
+import type { AnyMarketplacePackage } from '../skill-marketplace/package'
 import type {
   SkillMarketplaceEntry,
   SkillMarketplaceInstallation
@@ -247,7 +249,15 @@ class SkillCatalogModule {
     )
   }
 
-  private async authenticatedGitHubFetch(): Promise<FetchLike> {
+  async getAuthenticatedGitHubFetch(tokenOverride?: string): Promise<FetchLike> {
+    return this.authenticatedGitHubFetch(tokenOverride)
+  }
+
+  private async authenticatedGitHubFetch(tokenOverride?: string): Promise<FetchLike> {
+    const trimmed = tokenOverride?.trim()
+    if (trimmed) {
+      return createAuthenticatedGitHubFetch(this.githubFetch, trimmed)
+    }
     const settings = await this.options.repository.getSettings()
     return createAuthenticatedGitHubFetch(this.githubFetch, tryDecryptKey(settings.githubTokenRef))
   }
@@ -711,14 +721,24 @@ class SkillCatalogModule {
     id: string,
     version: string,
     reservedNames?: string[],
-    localSkills?: readonly BundledSkill[]
+    localSkills?: readonly BundledSkill[],
+    policy?: SkillReleasePolicy
   ): Promise<SkillMarketplaceInstallation> {
-    const installation = await this.userSkills.marketplaceInstallation(
-      id,
-      version,
-      reservedNames ?? (await this.bundledSkillNames()),
-      localSkills
-    )
+    const resolvedReservedNames = reservedNames ?? (await this.bundledSkillNames())
+    const installation = policy
+      ? await this.userSkills.marketplaceInstallation(
+          id,
+          version,
+          resolvedReservedNames,
+          localSkills,
+          policy
+        )
+      : await this.userSkills.marketplaceInstallation(
+          id,
+          version,
+          resolvedReservedNames,
+          localSkills
+        )
     return installation.kind === 'installed'
       ? { ...installation, localSkillId: installation.localSkillId ?? `imported-${id}` }
       : installation
@@ -738,16 +758,24 @@ class SkillCatalogModule {
     const installations: Record<string, SkillMarketplaceInstallation> = {}
     // Only local candidates need content hashing; catalog size must not multiply full disk scans.
     for (const entry of entries) {
-      if (!SAFE_SKILL_NAME.test(entry.id) || isReservedSkillName(entry.id)) {
+      const localName = entry.skillName ?? entry.id
+      const isSubscribed = Boolean(
+        entry.sourceId && entry.sourceId !== OFFICIAL_SKILL_MARKETPLACE_SOURCE_ID
+      )
+      const policy = isSubscribed ? policyForSkillMarketplaceEntry(entry) : undefined
+      if (!SAFE_SKILL_NAME.test(localName) || isReservedSkillName(localName)) {
         installations[entry.id] = { kind: 'conflict', reason: 'invalid-name' }
-      } else if (localNames.has(entry.id)) {
-        installations[entry.id] = await this.marketplaceInstallation(
-          entry.id,
-          entry.version,
-          reservedNames,
-          localSkills
-        )
-      } else if (takenNames.has(entry.id)) {
+      } else if (localNames.has(localName)) {
+        installations[entry.id] = policy
+          ? await this.marketplaceInstallation(
+              localName,
+              entry.version,
+              reservedNames,
+              localSkills,
+              policy
+            )
+          : await this.marketplaceInstallation(localName, entry.version, reservedNames, localSkills)
+      } else if (takenNames.has(localName.toLowerCase())) {
         installations[entry.id] = { kind: 'conflict', reason: 'name-taken' }
       }
     }
@@ -755,7 +783,7 @@ class SkillCatalogModule {
   }
 
   async installMarketplace(
-    pkg: MarketplacePackage,
+    pkg: AnyMarketplacePackage,
     expectedVersion: string | null,
     updateToken?: string
   ): Promise<Pick<ImportSkillResult, 'id' | 'status'> & { refreshFailed?: boolean }> {
@@ -770,7 +798,7 @@ class SkillCatalogModule {
   }
 
   installMarketplacePackage(
-    pkg: MarketplacePackage,
+    pkg: AnyMarketplacePackage,
     expectedVersion: string | null,
     updateToken?: string
   ): ReturnType<UserSkillRepository['installMarketplace']> {
@@ -820,7 +848,9 @@ class SkillCatalogModule {
     return JSON.stringify(await this.marketplaceImpact(id, ownerIds))
   }
 
-  async previewMarketplaceUpdate(pkg: MarketplacePackage): Promise<SkillMarketplaceUpdatePreview> {
+  async previewMarketplaceUpdate(
+    pkg: AnyMarketplacePackage
+  ): Promise<SkillMarketplaceUpdatePreview> {
     const reservedNames = await this.bundledSkillNames()
     let impact: SkillMarketplaceUpdateImpact | undefined
     const preview = await this.userSkills.previewMarketplaceUpdate(

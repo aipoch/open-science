@@ -1,13 +1,15 @@
 import { createHash } from 'node:crypto'
 import { inflateRawSync } from 'node:zlib'
 import { z } from 'zod'
+import { isReservedSkillName, normalizeSkillName, SAFE_SKILL_NAME } from '@aipoch/skills'
+import type { SkillReleasePolicy } from '@aipoch/skills/sources'
 import { skillMarketplaceStableVersionPattern } from '../../shared/skill-marketplace'
 import {
   isAppOwnedSkillRootFile,
   isSkillPackageIgnoredPath,
   SKILL_IMPORT_LIMITS as limits
 } from '@aipoch/skills/sources'
-import { parseSkillDocument } from '@aipoch/skills/document'
+import { isUsableSkillName, parseSkillDocument } from '@aipoch/skills/document'
 import type { FetchedSkillFile } from '@aipoch/skills/sources'
 import { marketplacePath, sha256 } from './protocol'
 
@@ -28,9 +30,39 @@ export const marketplaceReceiptSchema = z.strictObject({
   installedContentSha256: hash
 })
 export type MarketplaceReceipt = z.infer<typeof marketplaceReceiptSchema>
+export const subscribedMarketplaceReceiptSchema = z.strictObject({
+  sourceId: z.string().min(1).max(128),
+  remoteId: z.string().min(1).max(512),
+  id: z.string().regex(SAFE_SKILL_NAME).refine(isUsableSkillName),
+  version: z.string().min(1).max(128),
+  descriptorSha256: hash,
+  contentSha256: hash,
+  installedContentSha256: hash
+})
+export type SubscribedMarketplaceReceipt = z.infer<typeof subscribedMarketplaceReceiptSchema>
+export type SubscribedMarketplacePackage = {
+  files: FetchedSkillFile[]
+  receipt: Omit<SubscribedMarketplaceReceipt, 'installedContentSha256'>
+  policy?: SkillReleasePolicy
+}
 export type MarketplacePackage = {
   files: FetchedSkillFile[]
   receipt: Omit<MarketplaceReceipt, 'installedContentSha256'>
+}
+export type AnyMarketplacePackage = MarketplacePackage | SubscribedMarketplacePackage
+
+export function normalizeMarketplaceSkillName(name: string, fallbackKey?: string): string {
+  const normalized = normalizeSkillName(name)
+  const candidate = isReservedSkillName(normalized)
+    ? `external-${normalized}`.slice(0, 64).replace(/-+$/, '')
+    : normalized
+  if (candidate && SAFE_SKILL_NAME.test(candidate) && isUsableSkillName(candidate)) {
+    return candidate
+  }
+  if (fallbackKey) {
+    return `skill-${sha256(Buffer.from(fallbackKey)).slice(0, 12)}`
+  }
+  return 'skill'
 }
 
 // Protocol v1 hashes exact UTF-8 path bytes and contents, with unsigned 64-bit length framing.

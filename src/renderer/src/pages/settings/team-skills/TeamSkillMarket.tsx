@@ -29,7 +29,6 @@ import {
   ResourceCatalogActions,
   ResourceCatalogFilter,
   ResourceCatalogHeader,
-  ResourceCatalogToolbar,
   ResourceCenterModeTabs
 } from '../../marketplace/ResourceCenterModeTabs'
 import { ResourceDetailActions, ResourceDetailHeader } from '../../marketplace/ResourceDetailLayout'
@@ -40,6 +39,7 @@ import {
 } from '../../marketplace/ResourceMarketplaceIdentity'
 import { ResourceTagBadges, ResourceTagMenu, ResourceTagSummary } from '../ResourceTagControls'
 import { SettingsSearchInput } from '../SettingsSearchInput'
+import { SkillMarketplaceSourceIcon } from '../SkillMarketplaceSourceBar'
 import { SkillMarketplaceUpdateDialog } from '../SkillMarketplaceUpdateDialog'
 import { useTeamSkillApi, useTeamSkillContext } from './team-skill-api'
 import {
@@ -491,59 +491,82 @@ export function TeamSkillMarket({
             </Button>
           ) : undefined)
         }
+        sourceBar={sourceSwitch}
         selectionBar={selectionBar}
-        toolbar={
-          <ResourceCatalogToolbar
-            activeFilterCount={category ? 1 : 0}
-            onResetFilters={() => setCategory('')}
-            search={
-              <SettingsSearchInput
-                value={query}
-                disabled={batchActive}
-                onChange={(event) => {
-                  setQuery(
-                    Array.from(event.target.value.replaceAll('\0', '')).slice(0, 200).join('')
-                  )
-                }}
-                aria-label={t('Search skills')}
-                placeholder={t('Search skills…')}
-              />
-            }
-            trailing={
+      >
+        <ResourceCenterModeTabs
+          count={installedCount}
+          value="marketplace"
+          onChange={(value) => {
+            if (value === 'installed') onInstalledTab()
+          }}
+        />
+      </ResourceCatalogHeader>
+      <div data-slot="team-skill-market-controls" className="space-y-3">
+        <div
+          data-slot="team-skill-market-search-row"
+          className="flex min-w-0 items-center gap-2 [&_button]:h-8"
+        >
+          <div className="min-w-0 flex-1">
+            <SettingsSearchInput
+              value={query}
+              disabled={batchActive}
+              onChange={(event) => {
+                setQuery(Array.from(event.target.value.replaceAll('\0', '')).slice(0, 200).join(''))
+              }}
+              aria-label={t('Search skills')}
+              placeholder={t('Search skills…')}
+            />
+          </div>
+          <div className="flex shrink-0 items-center gap-2">
+            <ResourceCatalogActions
+              onRefresh={refreshMarket}
+              refreshing={pending}
+              refreshDisabled={batchActive}
+              items={
+                batchMode
+                  ? [
+                      {
+                        label: t('Exit selection'),
+                        onSelect: exitBatchMode,
+                        disabled: batchActive
+                      }
+                    ]
+                  : [{ label: t('Batch manage'), onSelect: () => setBatchMode(true) }]
+              }
+            />
+          </div>
+        </div>
+        <div
+          data-slot="team-skill-market-meta-bar"
+          className="flex flex-wrap items-center justify-between gap-x-4 gap-y-2 pt-0.5"
+        >
+          <div className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1 text-xs text-muted-foreground">
+            {data ? (
               <>
-                {data ? (
-                  <p role="status" className="ml-auto text-xs tabular-nums text-muted-foreground">
-                    {t('Results: {{results}} / {{total}}', {
-                      results: data.items.length,
-                      total: data.total
-                    })}
-                  </p>
-                ) : null}
-                <ResourceCatalogActions
-                  onRefresh={refreshMarket}
-                  refreshing={pending}
-                  refreshDisabled={batchActive}
-                  items={
-                    batchMode
-                      ? [
-                          {
-                            label: t('Exit selection'),
-                            onSelect: exitBatchMode,
-                            disabled: batchActive
-                          }
-                        ]
-                      : [{ label: t('Batch manage'), onSelect: () => setBatchMode(true) }]
-                  }
-                />
+                <p role="status" className="font-medium tabular-nums text-foreground">
+                  {t('Results: {{results}} / {{total}}', {
+                    results: data.items.length,
+                    total: data.total
+                  })}
+                </p>
+                <span aria-hidden="true" className="text-border">
+                  ·
+                </span>
               </>
-            }
-          >
+            ) : null}
+            <span className="inline-flex min-w-0 max-w-60 items-center gap-1 text-xs text-muted-foreground">
+              <SkillMarketplaceSourceIcon kind="team" className="size-3" />
+              <span className="truncate">{t('Team')}</span>
+            </span>
+          </div>
+          <div className="flex flex-wrap items-center gap-x-3 gap-y-2">
             <ResourceCatalogFilter label={t('Category')}>
               <Select
                 value={category || ALL_CATEGORY}
                 onValueChange={(value) => setCategory(value === ALL_CATEGORY ? '' : value)}
               >
-                <SelectTrigger aria-label={t('Category')} className="w-44">
+                <SelectTrigger aria-label={t('Category')} className="w-auto min-w-36 text-xs">
                   <span className="truncate">{selectedCategoryLabel}</span>
                 </SelectTrigger>
                 <SelectContent>
@@ -556,20 +579,20 @@ export function TeamSkillMarket({
                 </SelectContent>
               </Select>
             </ResourceCatalogFilter>
-          </ResourceCatalogToolbar>
-        }
-      >
-        <div className="flex flex-wrap items-center gap-3">
-          <ResourceCenterModeTabs
-            count={installedCount}
-            value="marketplace"
-            onChange={(value) => {
-              if (value === 'installed') onInstalledTab()
-            }}
-          />
-          {sourceSwitch}
+            {category ? (
+              <Button
+                type="button"
+                variant="ghost"
+                size="sm"
+                className="h-8 px-2 text-xs"
+                onClick={() => setCategory('')}
+              >
+                {t('Reset filters')}
+              </Button>
+            ) : null}
+          </div>
         </div>
-      </ResourceCatalogHeader>
+      </div>
       {categoryError ? <TeamSkillErrorNotice error={categoryError} /> : null}
       {failure ? <TeamSkillErrorNotice error={failure} /> : null}
       {installError ? <TeamSkillErrorNotice error={installError} /> : null}
