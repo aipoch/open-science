@@ -17,7 +17,6 @@ export function SkillMarketplaceBatchControls({
   expanded,
   onOpen,
   onExit,
-  onManageSources,
   batchAvailable = true,
   onRefresh,
   refreshing = false,
@@ -38,7 +37,6 @@ export function SkillMarketplaceBatchControls({
   expanded: boolean
   onOpen: () => void
   onExit: () => void
-  onManageSources?: () => void
   batchAvailable?: boolean
   onRefresh?: () => void
   refreshing?: boolean
@@ -258,18 +256,9 @@ export function SkillMarketplaceBatchControls({
       onRefresh={onRefresh}
       refreshing={refreshing}
       refreshDisabled={expanded && selectionLocked}
-      items={
-        expanded
-          ? [{ label: t('Exit selection'), onSelect: onExit, disabled: pending }]
-          : [
-              ...(batchAvailable ? [{ label: t('Batch manage'), onSelect: onOpen }] : []),
-              ...(onManageSources
-                ? [{ label: t('Manage Marketplace sources'), onSelect: onManageSources }]
-                : [])
-            ]
-      }
+      onSelectMultiple={!expanded && batchAvailable && !active ? onOpen : undefined}
     >
-      {active && !expanded ? (
+      {active && !expanded && batchAvailable ? (
         <Button variant="ghost" size="sm" onClick={onOpen}>
           <LoaderCircle
             className="size-3.5 animate-spin motion-reduce:animate-none"

@@ -108,3 +108,34 @@ export const SettingsSearchInput = ({
     </div>
   )
 }
+
+export function SettingsSearchForm({
+  onSearch,
+  className,
+  ...props
+}: SettingsSearchInputProps & { onSearch: () => void }): React.JSX.Element {
+  const { t } = useTranslation()
+  return (
+    <form
+      role="search"
+      className="flex h-8 min-w-0 flex-1 items-center rounded-lg border border-input pr-1 transition-colors has-[:focus-visible]:border-ring has-[:focus-visible]:ring-3 has-[:focus-visible]:ring-ring/50 dark:bg-input/30"
+      onSubmit={(event) => {
+        event.preventDefault()
+        if (!props.disabled) onSearch()
+      }}
+    >
+      <SettingsSearchInput
+        {...props}
+        className={cn('h-7 border-0 focus-visible:ring-0 dark:bg-transparent', className)}
+      />
+      <Button
+        type="submit"
+        size="xs"
+        className="h-6! shrink-0 bg-primary/10 px-3 text-primary hover:bg-primary/15"
+        disabled={props.disabled}
+      >
+        {t('Search')}
+      </Button>
+    </form>
+  )
+}

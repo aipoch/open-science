@@ -1,26 +1,23 @@
 import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react'
 import { useTranslation } from 'react-i18next'
 import {
-  Check,
-  ChevronDown,
   ChevronLeft,
   ChevronRight,
   GitBranch,
   Globe,
   Layers,
   LayoutGrid,
-  Plus,
-  Settings2,
+  Settings,
   Users
 } from 'lucide-react'
 import { Button } from '@/components/ui/button'
 import {
-  DropdownMenu,
-  DropdownMenuContent,
-  DropdownMenuItem,
-  DropdownMenuSeparator,
-  DropdownMenuTrigger
-} from '@/components/ui/dropdown-menu'
+  Select,
+  SelectTrigger,
+  SelectContent,
+  SelectItem,
+  SelectValue
+} from '@/components/ui/select'
 import { cn } from '@/lib/utils'
 import type { SkillMarketplaceSourceKind } from '../../../../shared/skill-marketplace'
 
@@ -70,13 +67,11 @@ const EDGE_THRESHOLD_PX = 1
 function HorizontalScrollRail({
   activeKey,
   itemCount,
-  onOverflowChange,
   children,
   className
 }: {
   activeKey?: string
   itemCount: number
-  onOverflowChange?: (overflowing: boolean) => void
   children: ReactNode
   className?: string
 }): React.JSX.Element {
@@ -93,11 +88,10 @@ function HorizontalScrollRail({
     const end = maxScroll <= EDGE_THRESHOLD_PX || rail.scrollLeft >= maxScroll - EDGE_THRESHOLD_PX
     const fade = maxScroll <= EDGE_THRESHOLD_PX ? 'none' : start ? 'right' : end ? 'left' : 'both'
     if (rail.dataset.scrollFade !== fade) rail.dataset.scrollFade = fade
-    onOverflowChange?.(maxScroll > EDGE_THRESHOLD_PX)
     setEdges((current) =>
       current.start === start && current.end === end ? current : { start, end }
     )
-  }, [onOverflowChange])
+  }, [])
 
   useEffect(() => {
     const rail = railRef.current
@@ -239,110 +233,45 @@ export function SkillMarketplaceSourceBar({
   disabled?: boolean
 }): React.JSX.Element | null {
   const { t } = useTranslation()
-  const [overflowing, setOverflowing] = useState(false)
-
   if (!showSourceGroup && !onManageSources) return null
 
-  const showAllSourcesMenu = showSourceGroup && overflowing
-
+  const active = items.find((item) => item.id === activeId)
   return (
     <div data-slot="skill-marketplace-source-bar" className="flex min-w-0 items-center gap-2">
       {showSourceGroup ? (
-        <HorizontalScrollRail
-          activeKey={activeId}
-          itemCount={items.length}
-          onOverflowChange={setOverflowing}
-        >
-          <div
-            role="group"
+        <Select value={activeId} onValueChange={onSelect} disabled={disabled}>
+          <SelectTrigger
             aria-label={t('Marketplace source')}
-            className="inline-flex items-center gap-0.5 rounded-lg border border-border/70 bg-muted/60 p-0.5"
+            title={active?.label}
+            className="w-60 min-w-0 text-xs"
           >
-            {items.map((item) => {
-              const selected = item.id === activeId
-              return (
-                <button
-                  key={item.id}
-                  type="button"
-                  aria-pressed={selected}
-                  data-active={selected || undefined}
-                  disabled={disabled || item.disabled}
-                  title={item.label}
-                  onClick={() => onSelect(item.id)}
-                  className={cn(
-                    'inline-flex h-7 max-w-44 shrink-0 cursor-pointer items-center gap-1.5 rounded-md px-2.5 text-xs font-medium whitespace-nowrap transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:-outline-offset-2 disabled:cursor-not-allowed disabled:opacity-50',
-                    selected
-                      ? 'bg-card text-foreground shadow-xs ring-1 ring-border/50'
-                      : 'text-muted-foreground hover:text-foreground'
-                  )}
-                >
-                  <SkillMarketplaceSourceIcon kind={item.kind} />
-                  <span className="truncate">{item.label}</span>
-                  {item.badge}
-                </button>
-              )
-            })}
-          </div>
-        </HorizontalScrollRail>
-      ) : (
-        <div className="min-w-0 flex-1" />
-      )}
-      <div className="flex shrink-0 items-center gap-1.5">
-        {showAllSourcesMenu ? (
-          <DropdownMenu>
-            <DropdownMenuTrigger asChild>
-              <Button
-                type="button"
-                variant="outline"
-                size="sm"
-                disabled={disabled}
-                data-slot="skill-marketplace-all-sources"
-                title={t('All sources')}
-                className="h-8 gap-1 px-2.5 text-xs"
+            {active ? <SkillMarketplaceSourceIcon kind={active.kind} /> : null}
+            <span className="min-w-0 flex-1 text-left">
+              <SelectValue />
+            </span>
+          </SelectTrigger>
+          <SelectContent align="start">
+            {items.map((item) => (
+              <SelectItem
+                key={item.id}
+                value={item.id}
+                disabled={item.disabled}
+                textValue={item.label}
+                icon={<SkillMarketplaceSourceIcon kind={item.kind} />}
+                className="text-xs"
               >
-                <span className="tabular-nums">
-                  {t('All ({{total}})', { total: items.length })}
+                <span className="inline-flex max-w-64 items-center gap-1.5 align-middle">
+                  <span className="truncate" title={item.label}>
+                    {item.label}
+                  </span>
+                  {item.badge}
                 </span>
-                <ChevronDown className="size-3.5 text-muted-foreground" aria-hidden="true" />
-              </Button>
-            </DropdownMenuTrigger>
-            <DropdownMenuContent align="end" className="w-60">
-              {items.map((item) => {
-                const selected = item.id === activeId
-                return (
-                  <DropdownMenuItem
-                    key={item.id}
-                    disabled={item.disabled}
-                    onSelect={() => onSelect(item.id)}
-                    className="gap-2"
-                  >
-                    <SkillMarketplaceSourceIcon
-                      kind={item.kind}
-                      className="text-muted-foreground"
-                    />
-                    <span className="min-w-0 flex-1 truncate">{item.label}</span>
-                    {item.badge}
-                    {selected ? (
-                      <Check className="size-3.5 shrink-0 text-primary" aria-hidden="true" />
-                    ) : null}
-                  </DropdownMenuItem>
-                )
-              })}
-              {onManageSources ? (
-                <>
-                  <DropdownMenuSeparator />
-                  <DropdownMenuItem onSelect={onManageSources} className="gap-2">
-                    <Settings2
-                      className="size-3.5 shrink-0 text-muted-foreground"
-                      aria-hidden="true"
-                    />
-                    <span>{t('Manage Marketplace sources')}</span>
-                  </DropdownMenuItem>
-                </>
-              ) : null}
-            </DropdownMenuContent>
-          </DropdownMenu>
-        ) : null}
+              </SelectItem>
+            ))}
+          </SelectContent>
+        </Select>
+      ) : null}
+      <div className="ml-auto shrink-0">
         {onManageSources ? (
           <Button
             ref={sourcesTriggerRef}
@@ -353,7 +282,7 @@ export function SkillMarketplaceSourceBar({
             onClick={onManageSources}
             className="h-8"
           >
-            <Plus className="size-3.5" aria-hidden="true" />
+            <Settings className="size-3.5" aria-hidden="true" />
             {t('Manage sources')}
           </Button>
         ) : null}

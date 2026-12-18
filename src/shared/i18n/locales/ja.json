@@ -9694,6 +9694,7 @@
     "All curated voice and model combinations are in use. New rows need a custom voice ID.": "厳選された音声とモデルの組み合わせはすべて使用済みです。新しい行にはカスタム音声 ID が必要です。",
     "This model, voice and language combination is already in use.": "このモデル、音声、言語の組み合わせはすでに使用されています。",
     "A speech service with this name already exists.": "この名前の音声サービスはすでに存在します。",
+<<<<<<< HEAD
     "{{count}} unread announcements_other": "未読のお知らせ {{count}}件",
     "Team updates": "チームの更新",
     "Message categories": "メッセージカテゴリ",
@@ -9726,6 +9727,8 @@
     "New team skill uploaded": "新しいチームスキルがアップロードされました",
     "New team case shared": "新しいチームケースが共有されました",
     "All ({{total}})": "すべて（{{total}}）",
+=======
+>>>>>>> 71fd5895b (refactor(skill-marketplace): simplify source selection and search controls)
     "Could not load Marketplace sources.": "マーケットプレイスのソースを読み込めませんでした。",
     "Recommended sources": "推奨ソース",
     "GitHub repository": "GitHub リポジトリ",
@@ -9736,7 +9739,6 @@
     "Verified signature": "署名検証済み",
     "Subpath": "サブパス",
     "API token configured": "API トークン設定済み",
-    "All sources": "すべてのソース",
     "Scroll left": "左へスクロール",
     "Scroll right": "右へスクロール",
     "Inspecting…": "確認中…",

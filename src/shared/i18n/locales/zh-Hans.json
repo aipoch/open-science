@@ -9694,6 +9694,7 @@
     "All curated voice and model combinations are in use. New rows need a custom voice ID.": "预设的音色与模型组合已全部使用，新增配置需填写自定义音色 ID。",
     "This model, voice and language combination is already in use.": "已存在相同的模型、音色和语言配置。",
     "A speech service with this name already exists.": "已存在同名语音服务。",
+<<<<<<< HEAD
     "{{count}} unread announcements_other": "{{count}} 条未读公告",
     "Team updates": "团队动态",
     "Message categories": "消息分类",
@@ -9726,6 +9727,8 @@
     "New team skill uploaded": "团队上传了新技能",
     "New team case shared": "团队共享了新案例",
     "All ({{total}})": "全部（{{total}}）",
+=======
+>>>>>>> 71fd5895b (refactor(skill-marketplace): simplify source selection and search controls)
     "Could not load Marketplace sources.": "无法加载市场源。",
     "Recommended sources": "推荐源",
     "GitHub repository": "GitHub 仓库",
@@ -9736,7 +9739,6 @@
     "Verified signature": "签名已验证",
     "Subpath": "子路径",
     "API token configured": "已配置 API 令牌",
-    "All sources": "全部来源",
     "Scroll left": "向左滚动",
     "Scroll right": "向右滚动",
     "Inspecting…": "正在检查…",

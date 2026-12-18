@@ -83,6 +83,20 @@ afterEach(async () => {
   vi.unstubAllGlobals()
 })
 
+const select = async (label: string, value: string): Promise<void> => {
+  const trigger = container.querySelector<HTMLElement>(`[role="combobox"][aria-label="${label}"]`)!
+  await act(async () =>
+    trigger.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }))
+  )
+  const option = [...document.querySelectorAll<HTMLElement>('[role="option"]')].find((node) =>
+    node.textContent?.startsWith(value)
+  )
+  expect(option).toBeDefined()
+  await act(async () => option!.click())
+  // Finish Radix's asynchronous focus restoration before the next simulated action.
+  await vi.waitFor(() => expect(document.activeElement).toBe(trigger))
+}
+
 describe('Skill Marketplace', () => {
   const detailView: SkillMarketplaceView = {
     kind: 'marketplace-detail',
@@ -116,21 +130,6 @@ describe('Skill Marketplace', () => {
     const event = new MouseEvent(type, { bubbles: true })
     Object.defineProperty(event, 'pointerType', { value: pointerType })
     await act(async () => target.dispatchEvent(event))
-  }
-  const select = async (label: string, value: string): Promise<void> => {
-    const trigger = container.querySelector<HTMLElement>(
-      `[role="combobox"][aria-label="${label}"]`
-    )!
-    await act(async () =>
-      trigger.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }))
-    )
-    const option = [...document.querySelectorAll<HTMLElement>('[role="option"]')].find((node) =>
-      node.textContent?.startsWith(value)
-    )
-    expect(option).toBeDefined()
-    await act(async () => option!.click())
-    // Finish Radix's asynchronous focus restoration before the next simulated action.
-    await vi.waitFor(() => expect(document.activeElement).toBe(trigger))
   }
   const clickCategoryChip = async (label: string): Promise<void> => {
     const categoryBar = container.querySelector('[data-slot="skill-marketplace-category-bar"]')
@@ -620,10 +619,8 @@ describe('Skill Marketplace', () => {
     await click('Load more')
     container.scrollTop = 840
     container.dispatchEvent(new Event('scroll'))
-    await act(async () => {
-      fireEvent.keyDown(container.querySelector('[aria-label="More actions"]')!, { key: 'Enter' })
-    })
-    await click('Batch manage', document.body)
+    expect(container.querySelector('[aria-label="More actions"]')).toBeNull()
+    await click('Select multiple')
     expect(onNavigate).toHaveBeenLastCalledWith({ kind: 'marketplace-batch' })
     await render({ kind: 'marketplace-batch' })
     expect(container.scrollTop).toBe(0)
@@ -1846,7 +1843,15 @@ describe('Skill Marketplace multi-source management', () => {
     const onNavigate = vi.fn()
     const renderView = async (view: SkillMarketplaceView): Promise<void> => {
       await act(async () => {
-        root.render(<SkillMarketplace view={view} onNavigate={onNavigate} />)
+        root.render(
+          <SkillMarketplace
+            view={view}
+            onNavigate={onNavigate}
+            renderAddAction={(onAddSource) =>
+              onAddSource && <button onClick={onAddSource}>Add source</button>
+            }
+          />
+        )
       })
     }
 
@@ -1861,16 +1866,15 @@ describe('Skill Marketplace multi-source management', () => {
     await act(async () => sourcesButton.click())
     expect(onNavigate).toHaveBeenCalledWith({ kind: 'marketplace-sources' })
 
-    // Open sources drawer, verify Add source opens a separate modal dialog, then add SkillHub preset
     await renderView({ kind: 'marketplace-sources' })
     const dialog = document.body.querySelector('[role="dialog"]')!
     expect(dialog.textContent).toContain('Open-Science Official')
-    expect(document.body.querySelector('#skill-marketplace-source-form')).toBeNull()
-
-    const addSourceBtn = [...dialog.querySelectorAll('button')].find((b) =>
-      b.textContent?.includes('Add source')
+    expect(dialog.textContent).not.toContain('Add source')
+    expect(dialog.textContent).not.toContain('Recommended sources')
+    await renderView({ kind: 'marketplace' })
+    const addSourceBtn = [...container.querySelectorAll('button')].find(
+      (b) => b.textContent === 'Add source'
     )!
-    expect(addSourceBtn).toBeTruthy()
     await act(async () => addSourceBtn.click())
     const addModal = document.body.querySelector(
       '[data-slot="skill-marketplace-add-source-dialog"]'
@@ -1886,13 +1890,30 @@ describe('Skill Marketplace multi-source management', () => {
     expect(
       document.body.querySelector('[data-slot="skill-marketplace-add-source-dialog"]')
     ).toBeNull()
-    expect(document.body.contains(dialog)).toBe(true)
+    expect(document.body.contains(dialog)).toBe(false)
+    await act(async () => addSourceBtn.click())
 
-    const skillHubPreset = [...dialog.querySelectorAll('button')].find((b) =>
-      b.textContent?.includes('SkillHub')
-    )!
+    const token = document.querySelector<HTMLInputElement>('[aria-label="Optional API token"]')!
+    const url = document.querySelector<HTMLInputElement>('#skill-marketplace-source-url')!
+    await act(async () => {
+      fireEvent.change(url, { target: { value: 'https://example.org/private.json' } })
+      fireEvent.change(token, { target: { value: 'test-private-token' } })
+    })
+    expect(token.value).toBe('test-private-token')
+    await act(async () => {
+      fireEvent.change(url, { target: { value: 'https://example.net/catalog.json' } })
+    })
+    expect(token.value).toBe('')
+    await act(async () => {
+      fireEvent.change(token, { target: { value: 'test-other-token' } })
+    })
+    expect(token.value).toBe('test-other-token')
+    const skillHubPreset = [
+      ...document.querySelectorAll<HTMLButtonElement>('#skill-marketplace-source-form button')
+    ].find((b) => b.textContent?.includes('SkillHub'))!
     await act(async () => skillHubPreset.click())
-    expect(inspectSource).toHaveBeenCalledWith({ url: 'https://api.skillhub.cn' })
+    expect(token.value).toBe('')
+    expect(inspectSource).toHaveBeenCalledExactlyOnceWith({ url: 'https://api.skillhub.cn' })
     const presetModal = document.body.querySelector(
       '[data-slot="skill-marketplace-add-source-dialog"]'
     )!
@@ -1913,6 +1934,18 @@ describe('Skill Marketplace multi-source management', () => {
 
     await renderView({ kind: 'marketplace' })
     expect(container.textContent).toContain('Bio Finder')
+
+    const search = container.querySelector<HTMLInputElement>('[aria-label="Search skills"]')!
+    await act(async () => {
+      fireEvent.change(search, { target: { value: 'bio' } })
+    })
+    const submit = search.form!.querySelector<HTMLButtonElement>('button[type="submit"]')!
+    expect(submit.textContent).toBe('Search')
+    await act(async () => submit.click())
+    expect(list).toHaveBeenLastCalledWith(expect.objectContaining({ query: 'bio', page: 1 }))
+    expect(document.activeElement).toBe(
+      container.querySelector('[data-slot="skill-marketplace-meta-bar"]')
+    )
 
     // Page 2 network failure keeps Page 1 card and allows retry
     const loadMoreBtn = (): HTMLButtonElement =>
@@ -1980,7 +2013,10 @@ describe('Skill Marketplace multi-source management', () => {
           root.render(<SkillMarketplace view={{ kind: 'marketplace' }} onNavigate={vi.fn()} />)
         })
         expect(listSources).toHaveBeenCalled()
-        expect(container.textContent).toContain('Read-only catalog')
+        await select('Marketplace source', 'Read-only catalog')
+        expect(container.querySelector('[aria-label="Marketplace source"]')?.textContent).toBe(
+          'Read-only catalog'
+        )
         expect(container.textContent).not.toContain('Manage sources')
         await act(async () => {
           root.render(
@@ -1995,7 +2031,7 @@ describe('Skill Marketplace multi-source management', () => {
     }
   )
 
-  it('handles many sources in a horizontal rail with quick-jump overflow menu, category pills, and card metadata', async () => {
+  it('switches sources from a dropdown and keeps filters alongside search above the result count', async () => {
     const officialSource: SkillMarketplaceSourceView = {
       id: 'official',
       kind: 'official',
@@ -2061,51 +2097,20 @@ describe('Skill Marketplace multi-source management', () => {
       root.render(<SkillMarketplace view={{ kind: 'marketplace' }} onNavigate={vi.fn()} />)
     })
 
-    // All 7 sources sit in the horizontal rail alongside scroll controls and Manage sources trigger.
-    const sourceGroup = container.querySelector('[role="group"][aria-label="Marketplace source"]')!
-    expect(sourceGroup.querySelectorAll('button')).toHaveLength(7)
-    expect(container.querySelector('button[aria-label="Scroll left"]')).not.toBeNull()
-    expect(container.querySelector('button[aria-label="Scroll right"]')).not.toBeNull()
-    expect(
-      [...container.querySelectorAll('button')].find((b) => b.textContent === 'Manage sources')
-    ).toBeTruthy()
-
-    // No redundant filter popover or duplicate Category combobox in Plan A browse mode, and
-    // the overflow quick-jump menu stays hidden until the rail genuinely overflows.
-    expect(container.querySelector('button[aria-label="Filters"]')).toBeNull()
+    const sourceSelect = container.querySelector(
+      '[role="combobox"][aria-label="Marketplace source"]'
+    )!
+    expect(sourceSelect.textContent).toBe('Official')
+    expect(container.textContent).toContain('Manage sources')
     expect(container.querySelector('[role="combobox"][aria-label="Category"]')).toBeNull()
-    expect(container.querySelector('[data-slot="skill-marketplace-all-sources"]')).toBeNull()
-
-    // Simulate horizontal overflow so the quick-jump "All (7)" menu and right scroll button activate.
-    const rail = container.querySelector<HTMLElement>(
-      '[data-slot="skill-marketplace-source-bar"] .scroll-fade-x'
-    )!
-    expect(rail).not.toBeNull()
-    Object.defineProperty(rail, 'scrollWidth', { configurable: true, value: 720 })
-    Object.defineProperty(rail, 'clientWidth', { configurable: true, value: 360 })
-    await act(async () => {
-      rail.dispatchEvent(new Event('scroll'))
-    })
-    expect(
-      container.querySelector('button[aria-label="Scroll right"]')?.getAttribute('aria-disabled')
-    ).toBe('false')
-    const allSourcesBtn = container.querySelector<HTMLButtonElement>(
-      '[data-slot="skill-marketplace-all-sources"]'
-    )!
-    expect(allSourcesBtn).not.toBeNull()
-    expect(allSourcesBtn.textContent).toBe('All (7)')
-    await act(async () => {
-      fireEvent.keyDown(allSourcesBtn, { key: 'Enter' })
-    })
-    const sixthItem = [...document.body.querySelectorAll<HTMLElement>('[role="menuitem"]')].find(
-      (node) => node.textContent?.includes('Custom Source 6')
-    )!
-    expect(sixthItem).toBeDefined()
-    await act(async () => sixthItem.click())
+    await select('Marketplace source', 'Custom Source 6')
+    expect(sourceSelect.textContent).toBe('Custom Source 6')
+    expect(container.querySelector('[aria-label="More actions"]')).toBeNull()
+    expect(container.textContent).not.toContain('Select multiple')
+    expect(container.textContent).toContain('Manage sources')
     expect(list).toHaveBeenCalledWith(expect.objectContaining({ sourceId: 'github-6' }))
 
-    // Plan A hierarchy: sticky header stops after Source bar; active-source controls share a
-    // responsive browse bar (Category chips left, Search & actions right) above Meta/Status/Sort -> Cards.
+    const searchRow = container.querySelector('[data-slot="skill-marketplace-search-row"]')!
     const header = container.querySelector('[data-slot="resource-catalog-header"]')!
     const sourceBar = container.querySelector('[data-slot="skill-marketplace-source-bar"]')!
     const browseBar = container.querySelector('[data-slot="skill-marketplace-browse-bar"]')!
@@ -2135,11 +2140,13 @@ describe('Skill Marketplace multi-source management', () => {
       metaBar.compareDocumentPosition(firstCard) & Node.DOCUMENT_POSITION_FOLLOWING
     ).toBeTruthy()
     expect(metaBar.textContent).toContain('Results: 2 / 2')
-    expect(metaBar.textContent).toContain('Custom Source 6')
+    expect(metaBar.textContent).not.toContain('Custom Source 6')
+    expect(searchRow.contains(searchInput)).toBe(true)
+    expect(searchRow.contains(refreshButton)).toBe(true)
     expect(
-      metaBar.querySelector('[role="combobox"][aria-label="Installation status"]')
+      searchRow.querySelector('[role="combobox"][aria-label="Installation status"]')
     ).not.toBeNull()
-    expect(metaBar.querySelector('[role="combobox"][aria-label="Sort by"]')).not.toBeNull()
+    expect(searchRow.querySelector('[role="combobox"][aria-label="Sort by"]')).not.toBeNull()
 
     // Clicking a Category chip filters cards, updates meta-bar count, and exposes Reset filters.
     const dataChip = [...categoryBar.querySelectorAll('button')].find((b) =>
@@ -2151,7 +2158,7 @@ describe('Skill Marketplace multi-source management', () => {
     expect(dataChip.getAttribute('aria-pressed')).toBe('true')
     expect(metaBar.textContent).toContain('Results: 1 / 2')
     expect(
-      [...metaBar.querySelectorAll('button')].some((b) => b.textContent === 'Reset filters')
+      [...searchRow.querySelectorAll('button')].some((b) => b.textContent === 'Reset filters')
     ).toBe(true)
 
     // Card metadata strip shows monospace version pill, formatted stats, and active source badge.
