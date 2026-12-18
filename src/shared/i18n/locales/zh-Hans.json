@@ -6357,6 +6357,7 @@
     "Saving the message before sending timed out.": "发送前保存消息超时。",
     "Your draft is in the message box below. Wait until Send again is available.": "草稿还在下方输入框里。请稍等，直到可以点击“重新发送”。",
     "Review your draft below, then select Send again.": "确认下方草稿的内容后，点击“重新发送”。",
+    "Session changed during prompt preparation.": "准备提示词时，会话发生了变化。",
     "Session storage is not ready.": "会话存储尚未就绪。",
     "Owned Skills are bundled by default. Featured Skills are referenced by name. Check other Skills to include their files.": "默认打包此专家拥有的技能。精选技能按名称引用。勾选其他技能可将其文件加入包中。",
     "Unbundled Skills remain referenced": "未打包的技能仍保留引用",

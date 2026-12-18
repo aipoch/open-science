@@ -18,6 +18,7 @@ import {
   setTurnOutcome,
   normalizeDelegationPolicy
 } from '../../../shared/session-persistence'
+import { i18next } from '../i18n'
 import { sessionExportLocked, usePackageOperationStore } from './package-operation-store'
 import { resolvePendingBindingBaseline } from './session-actionability'
 import {
@@ -739,7 +740,7 @@ export const createSessionMessageGraphOwner = <
     if (baseline && existingAuthority) {
       const decision = resolvePendingBindingBaseline(existingAuthority, baseline)
       if (decision === 'mismatch' || decision === 'reload-newer')
-        throw new Error('Session changed during prompt preparation.')
+        throw new Error(i18next.t('Session changed during prompt preparation.'))
       if (decision === 'use-existing') baseline = toPersistedSession(existingAuthority)
     }
     // Publish tagged append/start intent before the newly bound Session becomes savable.

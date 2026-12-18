@@ -1037,7 +1037,8 @@ const startPendingPrompt = (
               : undefined
       })
       try {
-        if (decision === 'mismatch') throw new Error('Session changed during prompt preparation.')
+        if (decision === 'mismatch')
+          throw new Error(i18next.t('Session changed during prompt preparation.'))
         if (decision === 'reload-newer' && target) {
           // Stop cannot bind against the older snapshot or wait for the history read.
           attempt.bindForCancellation = retainCancelledDraftOwner
