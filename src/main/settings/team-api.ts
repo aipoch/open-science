@@ -1288,14 +1288,17 @@ export class TeamApi {
           if (done) break
           armWatchdog()
           buffer += decoder.decode(value, { stream: true })
-          if (buffer.length > SSE_MAX_LINE_BUFFER_CHARS) {
-            throw new TeamApiError('invalid-response', 'The team sync stream frame is oversized.')
-          }
           let start = 0
           for (let i = 0; i < buffer.length; i += 1) {
             const ch = buffer.charCodeAt(i)
             if (ch === 10 || ch === 13) {
               if (ch === 13 && i + 1 === buffer.length) break
+              if (i - start > SSE_MAX_LINE_BUFFER_CHARS) {
+                throw new TeamApiError(
+                  'invalid-response',
+                  'The team sync stream frame is oversized.'
+                )
+              }
               processLine(buffer.slice(start, i))
               if (ch === 13 && buffer.charCodeAt(i + 1) === 10) {
                 i += 1
@@ -1306,8 +1309,14 @@ export class TeamApi {
           if (start > 0) {
             buffer = buffer.slice(start)
           }
+          if (buffer.length > SSE_MAX_LINE_BUFFER_CHARS) {
+            throw new TeamApiError('invalid-response', 'The team sync stream frame is oversized.')
+          }
         }
         buffer += decoder.decode()
+        if (buffer.length > SSE_MAX_LINE_BUFFER_CHARS) {
+          throw new TeamApiError('invalid-response', 'The team sync stream frame is oversized.')
+        }
         if (buffer.length > 0) {
           processLine(buffer.replace(/\r?\n$/, ''))
           processLine('')

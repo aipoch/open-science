@@ -1158,10 +1158,15 @@ export class TeamNotificationSyncService {
 
   private enterDisabledState(nextStatus: 'disabled' | 'unsupported'): void {
     this.stream.stop()
+    this.clearPollTimer()
+    this.clearCoalesceTimer()
     this.clearExpiryTimer()
     this.status = nextStatus
     this.syncError = false
     this.backoffStep = 0
+    this.rerunPending = false
+    this.forceAnnouncementRefresh = false
+    this.forceSkillRefresh = false
     this.skillsEnabled = false
     this.knownAnnouncementRevision = undefined
     this.knownSkillsRevision = undefined
@@ -1180,6 +1185,9 @@ export class TeamNotificationSyncService {
     this.skillBaselineEstablished = false
     this.latestNotice = undefined
     this.emitSnapshot()
+    if (!this.syncing) {
+      this.scheduleNextPoll()
+    }
   }
 
   private handleTerminalAuthError(error: unknown): boolean {

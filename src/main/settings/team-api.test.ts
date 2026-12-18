@@ -1088,7 +1088,10 @@ describe('Team API notifications and SSE sync', () => {
     expect(onSync).toHaveBeenCalledTimes(2)
   })
 
-  it('rejects non-event-stream SSE responses, 429 Retry-After, and oversized SSE frames', async () => {
+  it('rejects non-event-stream SSE responses, 429 Retry-After, and oversized SSE lines while accepting >64 KiB multi-frame chunks', async () => {
+    const manyValidFramesChunk = `${': ping\n'.repeat(10_000)}event: sync\n\n`
+    expect(manyValidFramesChunk.length).toBeGreaterThan(64 * 1024)
+
     const fetchMock = vi
       .fn<typeof fetch>()
       .mockResolvedValueOnce(jsonResponse(200, { ok: true }))
@@ -1098,7 +1101,9 @@ describe('Team API notifications and SSE sync', () => {
           headers: { 'content-type': 'application/json', 'retry-after': '30' }
         })
       )
+      .mockResolvedValueOnce(sseStreamResponse([manyValidFramesChunk]))
       .mockResolvedValueOnce(sseStreamResponse(['a'.repeat(65 * 1024)]))
+      .mockResolvedValueOnce(sseStreamResponse([`${'a'.repeat(65 * 1024)}\n`]))
 
     const api = new TeamApi({ fetch: fetchMock })
     const handlers = { onReady: vi.fn(), onSync: vi.fn() }
@@ -1115,6 +1120,15 @@ describe('Team API notifications and SSE sync', () => {
       code: 'rate-limited',
       status: 429,
       retryAfterMs: 30_000
+    })
+    await expect(
+      api.streamTeamNotifications(SERVER, 'tok_1', handlers, signal)
+    ).resolves.toBeUndefined()
+    expect(handlers.onSync).toHaveBeenCalledTimes(1)
+    await expect(
+      api.streamTeamNotifications(SERVER, 'tok_1', handlers, signal)
+    ).rejects.toMatchObject({
+      code: 'invalid-response'
     })
     await expect(
       api.streamTeamNotifications(SERVER, 'tok_1', handlers, signal)

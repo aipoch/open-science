@@ -1262,4 +1262,68 @@ describe('TeamNotificationSyncService', () => {
 
     h.service.dispose()
   })
+
+  it('clears ready-state poll timers and schedules the 30-minute probe when disabled outside sync', async () => {
+    const h = makeHarness(tempRoot)
+
+    let streamReject: ((reason?: unknown) => void) | undefined
+    const conditionalSync = vi.fn().mockResolvedValueOnce({
+      notModified: false as const,
+      etag: '"v1"',
+      sync: {
+        enabled: true,
+        server_time: '2026-12-16T08:00:00Z',
+        announcement_revision: '1',
+        skills_revision: '1',
+        skills_enabled: false
+      }
+    })
+    const streamNotifications = vi.fn().mockImplementationOnce(
+      async (_serverUrl, _token, handlers) =>
+        await new Promise<void>((_resolve, reject) => {
+          streamReject = reject
+          handlers.onReady()
+        })
+    )
+
+    Object.assign(h.api, {
+      syncTeamNotificationsConditional: conditionalSync,
+      streamTeamNotifications: streamNotifications
+    })
+    h.api.listTeamAnnouncements.mockResolvedValueOnce({
+      announcement_revision: '1',
+      server_time: '2026-12-16T08:00:00Z',
+      unread_count: 0,
+      next_expiry_at: null,
+      next_cursor: null,
+      items: []
+    })
+
+    h.setView(makeAuthenticatedView())
+    await vi.advanceTimersByTimeAsync(1)
+    expect(conditionalSync).toHaveBeenCalledTimes(1)
+    expect(h.service.getSnapshot().status).toBe('ready')
+
+    // Stream reports NOTIFICATIONS_DISABLED while the 10-minute ready poll timer is armed.
+    streamReject?.(
+      new TeamApiError('server-error', 'Notifications disabled', 503, 'NOTIFICATIONS_DISABLED')
+    )
+    await vi.advanceTimersByTimeAsync(1)
+    expect(h.service.getSnapshot().status).toBe('disabled')
+
+    // The old 10-minute ready timer must have been cleared: no probe after 20 minutes.
+    conditionalSync.mockResolvedValue({
+      notModified: false as const,
+      etag: '"v2"',
+      sync: { enabled: false }
+    })
+    await vi.advanceTimersByTimeAsync(20 * 60_000)
+    expect(conditionalSync).toHaveBeenCalledTimes(1)
+
+    // Around 30 minutes (random=0.5 -> exact 30m), the disabled probe runs once.
+    await vi.advanceTimersByTimeAsync(10 * 60_000 + 1_000)
+    expect(conditionalSync).toHaveBeenCalledTimes(2)
+
+    h.service.dispose()
+  })
 })
