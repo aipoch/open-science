@@ -687,7 +687,10 @@ export class AgentBackendResolver {
               settings.codex?.nativePath
             )
           : framework.id === 'codebuddy'
-            ? await this.runtime.resolveCodeBuddyExecutable(settings.codebuddyPath)
+            ? await this.runtime.resolveCodeBuddyExecutable(
+                settings.codebuddyPath,
+                target.provider.codeBuddySite
+              )
             : framework.id === 'pi'
               ? await this.runtime.resolvePiExecutable?.()
               : await this.runtime.resolveOpencodeExecutable(settings.opencodePath)

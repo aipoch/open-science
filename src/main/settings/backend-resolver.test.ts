@@ -2317,6 +2317,7 @@ describe('AgentBackendResolver bridge predicates', () => {
       sessionModelRequired: true,
       env: { CODEBUDDY_INTERNET_ENVIRONMENT: 'internal' }
     })
+    expect(harness.runtime.resolveCodeBuddyExecutable).toHaveBeenCalledWith(undefined, 'internal')
     expect(backend.env).not.toHaveProperty('CODEBUDDY_BASE_URL')
     const root = join(tmpdir(), 'review-internal')
     const reviewer = await harness.resolver.resolveExplicitTarget(
@@ -2350,6 +2351,7 @@ describe('AgentBackendResolver bridge predicates', () => {
       reasoningEffort: 'high'
     })
 
+    expect(harness.runtime.resolveCodeBuddyExecutable).toHaveBeenCalledWith(undefined, undefined)
     expect(harness.runtime.prepareAgentSkillDiscovery).toHaveBeenCalledWith(
       expect.any(Object),
       join('/storage', 'codebuddy', 'skill-runtime', '.claude'),

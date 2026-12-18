@@ -359,6 +359,7 @@
         "src/main/settings/claude-install.ts",
         "src/main/settings/codebuddy-auth.ts",
         "src/main/settings/codebuddy-detect.ts",
+        "src/main/settings/codebuddy-probe.ts",
         "src/main/settings/codebuddy-profile.ts",
         "src/main/settings/codex-auth.ts",
         "src/main/settings/codex-harness-auth.ts",

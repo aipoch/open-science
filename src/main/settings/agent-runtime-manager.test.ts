@@ -1,6 +1,16 @@
 import { createHash } from 'node:crypto'
 import { execFileSync } from 'node:child_process'
-import { chmod, mkdir, mkdtemp, readFile, readdir, rename, rm, writeFile } from 'node:fs/promises'
+import {
+  chmod,
+  link,
+  mkdir,
+  mkdtemp,
+  readFile,
+  readdir,
+  rename,
+  rm,
+  writeFile
+} from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { dirname, join, posix } from 'node:path'
 import { Readable } from 'node:stream'
@@ -444,7 +454,7 @@ describe('AgentRuntimeManager', () => {
     const deps = { ...createOpencodeDeps(inventory), resolveNpmBinDirs }
     manager = createManager({
       opencodeDetectDeps: deps,
-      codebuddyDetectDeps: deps,
+      codebuddyDetectDeps: { ...deps, probe: async () => true },
       codexDetectDeps: {
         ...createCodexDeps(inventory, managedAdapterPath, managedCodexPath),
         managedAdapterPath: undefined,
@@ -1080,16 +1090,27 @@ describe('AgentRuntimeManager', () => {
     }
   )
 
-  it('rejects and clears a cached CodeBuddy runtime outside the pinned version', async () => {
-    const codebuddyPath = posix.join('/detected', 'codebuddy')
+  it.runIf(process.env.CODEBUDDY_TEST_PATH)(
+    'checks an installed CodeBuddy with a local model and no subscription login',
+    async () => {
+      const path = process.env.CODEBUDDY_TEST_PATH!
+      await expect(manager.resolveCodeBuddyExecutable(path, 'internal')).resolves.toBe(path)
+    },
+    30_000
+  )
+
+  it('keeps an unavailable CodeBuddy path and its last version until removal', async () => {
+    const codebuddyPath = join(storageRoot, 'saved-codebuddy')
+    await writeFile(codebuddyPath, '', { mode: 0o755 })
     await repository.setCodeBuddyInfo(codebuddyPath, '2.139.0')
     await repository.setAgentFramework('codebuddy')
     manager = createManager({
       codebuddyDetectDeps: {
-        env: { PATH: posix.dirname(codebuddyPath) },
+        probe: async () => false,
+        env: {},
         homePath: '/home',
         platform: 'linux',
-        isExecutable: (candidate) => Promise.resolve(candidate === codebuddyPath),
+        isExecutable: async (candidate) => candidate === codebuddyPath,
         getVersion: () => Promise.resolve('2.139.0'),
         resolveNpmBinDirs: () => Promise.resolve([])
       }
@@ -1099,9 +1120,44 @@ describe('AgentRuntimeManager', () => {
       agentFrameworkId: 'codebuddy',
       runtime: { found: false }
     })
+    await manager.detectCodeBuddy()
+    expect(await repository.getSettings()).toMatchObject({
+      codebuddyPath,
+      codebuddyVersion: '2.139.0'
+    })
+    await rm(codebuddyPath)
+    await manager.detectCodeBuddy()
     const updated = await repository.getSettings()
     expect(updated.codebuddyPath).toBeUndefined()
     expect(updated.codebuddyVersion).toBeUndefined()
+  })
+
+  it('never retries a mismatched managed shim or its PATH alias as an external CLI', async () => {
+    const dir = managedCodeBuddyDir(storageRoot)
+    const shim = join(dir, process.platform === 'win32' ? 'codebuddy.cmd' : 'codebuddy')
+    const alias = join(storageRoot, process.platform === 'win32' ? 'cbc.cmd' : 'cbc')
+    await mkdir(dir, { recursive: true })
+    await writeFile(shim, '', { mode: 0o755 })
+    await link(shim, alias)
+    const probe = vi.fn().mockResolvedValue(true)
+    const getVersion = vi.fn().mockResolvedValue('9.0.0')
+    manager = createManager({
+      codebuddyDetectDeps: {
+        ...createOpencodeDeps(inventory),
+        platform: process.platform,
+        env: { PATH: storageRoot },
+        isExecutable: async (path) => path === shim || path === alias,
+        probe,
+        getVersion
+      }
+    })
+    await expect(manager.resolveCodeBuddyExecutable(shim)).rejects.toThrow(
+      'CodeBuddy executable not found'
+    )
+    expect(getVersion).toHaveBeenCalledTimes(2)
+    getVersion.mockResolvedValue(CODEBUDDY_VERSION)
+    await expect(manager.resolveCodeBuddyExecutable(shim)).resolves.toBe(shim)
+    expect(probe).not.toHaveBeenCalled()
   })
 
   it('keeps a supported CodeBuddy executable outside discovery paths', async () => {
@@ -1113,14 +1169,18 @@ describe('AgentRuntimeManager', () => {
         env: {},
         homePath: '/home',
         platform: 'linux',
-        isExecutable: async () => false,
-        getVersion: async (candidate) => (candidate === savedPath ? CODEBUDDY_VERSION : undefined),
+        isExecutable: async (candidate) => candidate === savedPath,
+        probe: async () => true,
+        getVersion: async () => '9.0.0',
         resolveNpmBinDirs: async () => []
       }
     })
 
     await manager.detectCodeBuddy()
-    expect((await repository.getSettings()).codebuddyPath).toBe(savedPath)
+    expect(await repository.getSettings()).toMatchObject({
+      codebuddyPath: savedPath,
+      codebuddyVersion: '9.0.0'
+    })
   })
 
   it('revalidates a saved CodeBuddy executable before launching it', async () => {
@@ -1128,24 +1188,27 @@ describe('AgentRuntimeManager', () => {
     await mkdir(dirname(savedPath), { recursive: true })
     await writeFile(savedPath, '#!/bin/sh\n')
     await chmod(savedPath, 0o755)
-    const getVersion = vi.fn(async (candidate: string) =>
-      candidate === savedPath ? '2.139.0' : undefined
-    )
+    await repository.setCodeBuddyInfo(savedPath, CODEBUDDY_VERSION)
+    const probe = vi.fn().mockResolvedValueOnce(true).mockResolvedValue(false)
     manager = createManager({
       codebuddyDetectDeps: {
-        env: {},
-        homePath: '/home',
-        platform: 'linux',
-        isExecutable: async () => false,
-        getVersion,
-        resolveNpmBinDirs: async () => []
+        ...createOpencodeDeps(inventory),
+        isExecutable: async (candidate) => candidate === savedPath,
+        getVersion: async () => CODEBUDDY_VERSION,
+        probe
       }
     })
-
-    await expect(manager.resolveCodeBuddyExecutable(savedPath)).rejects.toThrow(
+    await manager.checkEnvironment()
+    const providers: ProviderPreflightAccess = {
+      resolveProviderApiEndpoints: () => [],
+      resolveActiveModel: () => undefined,
+      isProviderKeyUsable: async () => false
+    }
+    expect((await manager.getPreflight(providers)).codebuddyReady).toBe(false)
+    await expect(manager.resolveCodeBuddyExecutable(savedPath, 'external')).rejects.toThrow(
       'CodeBuddy executable not found'
     )
-    expect(getVersion).toHaveBeenCalledWith(savedPath, undefined)
+    expect(probe).toHaveBeenLastCalledWith(savedPath, 'external', expect.any(AbortSignal))
   })
 
   it('preserves cached runtime records when live detection misses but their paths still exist', async () => {
