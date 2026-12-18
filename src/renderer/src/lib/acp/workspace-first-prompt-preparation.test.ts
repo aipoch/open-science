@@ -89,7 +89,8 @@ const runtime = (): {
 const mainBoundary = (
   pause?: 'seed' | 'prepare',
   publish = true,
-  failPrepare = false
+  failPrepare = false,
+  caller?: AbortSignal
 ): {
   waiting: ReturnType<typeof gate>
   saveSession: ReturnType<typeof vi.fn<SessionPersistenceApi['saveSession']>>
@@ -120,7 +121,11 @@ const mainBoundary = (
         expect(
           candidate.conversationGraph?.messages.some(({ id }) => id === command.message.id)
         ).toBe(true)
-    const applied = owner.apply(authority, sanitizeSessionConversationCommands(commands, candidate))
+    const applied = owner.apply(
+      authority,
+      sanitizeSessionConversationCommands(commands, candidate),
+      caller
+    )
     const saved = {
       ...applied,
       revision: (authority.revision ?? 0) + 1,
@@ -171,6 +176,15 @@ afterEach(() => {
 })
 const flush = async (): Promise<void> => {
   for (let i = 0; i < 150; i++) await Promise.resolve()
+}
+const stagedNote = {
+  id: 'upload-one',
+  sessionId: '.pending',
+  name: 'note.txt',
+  originalName: 'note.txt',
+  path: '/pending/note.txt',
+  size: 5,
+  mimeType: 'text/plain'
 }
 const input = { text: 'First message', projectId: 'project', cwd: '/workspace' }
 
@@ -664,6 +678,180 @@ describe('first prompt preparation boundaries', () => {
       expect(Object.values(useWorkspaceOperationErrors.getState().errors)).toEqual([])
     }
   )
+
+  it.each(['older', 'same', 'newer', 'unavailable', 'upload', 'stop', 'mismatch'])(
+    'binds only complete first-prompt content when the catalog is %s',
+    async (scenario) => {
+      const main = mainBoundary(undefined, scenario !== 'stop', false, new AbortController().signal)
+      const save = main.saveSession.getMockImplementation()!
+      const reading = gate()
+      const load = vi.fn(async () => {
+        const saved = main.read()!
+        if (scenario === 'stop') {
+          reading.resolve()
+          await main.waiting.promise
+        }
+        return scenario === 'unavailable' || scenario === 'upload'
+          ? undefined
+          : { ...saved, revision: saved.revision! + 1 }
+      })
+      window.api.sessions.loadOne = load
+      main.saveSession.mockImplementation(async (candidate, options) => {
+        const saved = await save(candidate, options)
+        if (options?.conversationCommands?.some(({ kind }) => kind === 'prepare-prompt')) {
+          if (scenario === 'stop') useSessionStore.getState().upsertPersistedSession(saved)
+          const delta = scenario === 'older' ? -1 : scenario === 'same' ? 0 : 1
+          useSessionStore.setState(({ sessions }) => ({
+            sessions: sessions.map((session) =>
+              session.id === saved.id
+                ? {
+                    ...session,
+                    projectId: scenario === 'mismatch' ? 'other-project' : session.projectId,
+                    contentLoaded: scenario === 'mismatch' ? undefined : false,
+                    revision: saved.revision! + delta
+                  }
+                : session
+            )
+          }))
+        }
+        return saved
+      })
+      const agent = runtime()
+      const rejected = vi.fn()
+      const withUpload = scenario === 'upload' || scenario === 'stop'
+      if (withUpload) {
+        Object.assign(window.api, {
+          uploads: {
+            finalizeSession: async () => [
+              {
+                ...stagedNote,
+                sessionId: 'bound-session',
+                path: '/durable/note.txt',
+                versionId: 'version-one'
+              }
+            ]
+          }
+        })
+      }
+      const stopped = vi.fn()
+      const sending = sendWorkspaceMessage(
+        agent,
+        {
+          ...input,
+          attachments: withUpload ? [stagedNote] : [],
+          onPreparationCancelled: stopped,
+          onPreparationRejected: rejected
+        },
+        {
+          awaitPendingPreparation: true
+        }
+      )
+      if (scenario === 'stop') {
+        await reading.promise
+        const pendingId = useSessionStore.getState().sessions.find((s) => s.isPending)!.id
+        try {
+          await cancelWorkspaceRun(agent, pendingId)
+          await flush()
+          const { sessions, selectedSessionId } = useSessionStore.getState()
+          expect(sessions.map((s) => s.id)).toEqual(['bound-session'])
+          expect(selectedSessionId).toBe('bound-session')
+          expect(sessions[0].contentLoaded).not.toBe(false)
+          expect(sessions[0].promptPreparation).toBeUndefined()
+          expect(stopped).toHaveBeenCalledExactlyOnceWith('bound-session', [
+            expect.objectContaining({ id: stagedNote.id, sessionId: 'bound-session' })
+          ])
+          expect(projectSessionActionability(sessions[0]).actions.startTurn.allowed).toBe(true)
+        } finally {
+          main.waiting.resolve()
+          await sending
+          await flush()
+        }
+        expect(agent.sendPrompt).not.toHaveBeenCalled()
+        expect(main.deleteSession).not.toHaveBeenCalled()
+        expect(main.read()?.promptPreparation).toBeUndefined()
+        return
+      }
+      await sending
+      await flush()
+      expect(load).toHaveBeenCalledTimes(
+        ['newer', 'unavailable', 'upload'].includes(scenario) ? 1 : 0
+      )
+      if (scenario === 'upload' || scenario === 'unavailable') {
+        expect(agent.sendPrompt).not.toHaveBeenCalled()
+        expect(main.deleteSession).not.toHaveBeenCalled()
+        expect(rejected).toHaveBeenCalledOnce()
+        expect(main.read()?.promptPreparation).toBeUndefined()
+        expect(useSessionStore.getState().sessions.map((s) => s.id)).toEqual(['bound-session'])
+        const [, sessionId, attachments] = rejected.mock.calls[0]
+        expect(sessionId).toBe('bound-session')
+        if (withUpload) expect(attachments).toMatchObject([{ id: stagedNote.id, sessionId }])
+        else expect(attachments).toBeUndefined()
+        main.saveSession.mockImplementation(save)
+        await sendWorkspaceMessage(
+          agent,
+          { ...input, sessionId, attachments },
+          { awaitPromptAdmission: true }
+        )
+        expect(agent.createSession).toHaveBeenCalledOnce()
+        expect(agent.sendPrompt).toHaveBeenCalledOnce()
+        return
+      }
+      if (scenario === 'mismatch') {
+        expect(
+          main.saveSession.mock.calls.every(([session]) => session.projectId === input.projectId)
+        ).toBe(true)
+        expect(rejected).toHaveBeenCalledOnce()
+        expect(agent.sendPrompt).not.toHaveBeenCalled()
+        expect(main.deleteSession).not.toHaveBeenCalled()
+        expect(main.read()?.promptPreparation).toBeUndefined()
+        expect(useSessionStore.getState().sessions.find((s) => s.isPending)).toMatchObject({
+          status: 'idle',
+          pendingRetryable: true,
+          pendingDiagnosticSessionId: 'bound-session',
+          activeRun: undefined
+        })
+      } else {
+        expect(agent.sendPrompt).toHaveBeenCalledOnce()
+        expect(main.read()?.messages.map((m) => m.content)).toEqual([input.text])
+      }
+    }
+  )
+
+  it('withdraws an unbound first prompt and cleans up its empty session on binding failure', async () => {
+    const main = mainBoundary()
+    const agent = runtime()
+    const rejected = vi.fn()
+    const { bindPendingSession } = useSessionStore.getState()
+    useSessionStore.setState({
+      bindPendingSession: () => {
+        throw new Error('Binding failed')
+      }
+    })
+    try {
+      await sendWorkspaceMessage(
+        agent,
+        { ...input, onPreparationRejected: rejected },
+        {
+          awaitPendingPreparation: true
+        }
+      )
+      await flush()
+      expect(rejected).toHaveBeenCalledWith('Binding failed', expect.any(String), undefined)
+      expect(agent.sendPrompt).not.toHaveBeenCalled()
+      expect(main.deleteSession).toHaveBeenCalledOnce()
+      expect(useSessionStore.getState().sessions).toMatchObject([
+        {
+          isPending: true,
+          status: 'idle',
+          pendingRetryable: true,
+          activeRun: undefined,
+          pendingBindingSessionId: undefined
+        }
+      ])
+    } finally {
+      useSessionStore.setState({ bindPendingSession })
+    }
+  })
 
   it('reports a known preparation error before unbound deletion finishes', async () => {
     const main = mainBoundary(undefined, true, true)
@@ -1170,16 +1358,7 @@ it('keeps a stopped bound prompt withdrawn during late save publication and pend
 it('restores staged uploads immediately and retries late finalized uploads under the same owner', async () => {
   const main = mainBoundary()
   const finalizing = gate()
-  const staged = {
-    draftReceipt: 'signed-recovery-receipt',
-    id: 'upload-one',
-    sessionId: '.pending',
-    name: 'note.txt',
-    originalName: 'note.txt',
-    path: '/pending/note.txt',
-    size: 5,
-    mimeType: 'text/plain'
-  }
+  const staged = { ...stagedNote, draftReceipt: 'signed-recovery-receipt' }
   const finalized = {
     ...staged,
     sessionId: 'bound-session',
@@ -1347,15 +1526,6 @@ it.each(['finalize', 'policy'] as const)(
   async (stage) => {
     mainBoundary()
     const failure = new Error('Original preparation failure')
-    const staged = {
-      id: 'upload-one',
-      sessionId: '.pending',
-      name: 'note.txt',
-      originalName: 'note.txt',
-      path: '/pending/note.txt',
-      size: 5,
-      mimeType: 'text/plain'
-    }
     const finalizeSession = vi.fn(async () => {
       throw failure
     })
@@ -1372,7 +1542,7 @@ it.each(['finalize', 'policy'] as const)(
         agent,
         {
           ...input,
-          attachments: [staged],
+          attachments: [stagedNote],
           onPreparationRejected: rejected,
           ...(stage === 'policy' ? { delegationPolicy: 'deny' as const } : {})
         },
@@ -1383,7 +1553,7 @@ it.each(['finalize', 'policy'] as const)(
     expect(rejected).toHaveBeenCalledExactlyOnceWith(
       'Original preparation failure',
       'bound-session',
-      [staged]
+      [stagedNote]
     )
     expect(useWorkspaceOperationErrors.getState().errors['bound-session']).toBe(
       'Original preparation failure'

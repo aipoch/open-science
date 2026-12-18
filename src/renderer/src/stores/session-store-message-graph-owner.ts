@@ -19,6 +19,7 @@ import {
   normalizeDelegationPolicy
 } from '../../../shared/session-persistence'
 import { sessionExportLocked, usePackageOperationStore } from './package-operation-store'
+import { resolvePendingBindingBaseline } from './session-actionability'
 import {
   captureSessionConversationIntents,
   pendingSessionConversationCommands
@@ -705,6 +706,7 @@ export const createSessionMessageGraphOwner = <
       isPending: false,
       pendingRetryable: undefined,
       pendingBindingSessionId: undefined,
+      pendingDiagnosticSessionId: undefined,
       ...(pendingSession.conversationGraph
         ? {
             conversationGraph: rebindConversationGraphSessionId(
@@ -731,15 +733,23 @@ export const createSessionMessageGraphOwner = <
       wslSetup,
       updatedAt: Date.now()
     }
+    // Validate the snapshot before publishing any intents. A catalog row has no history.
+    const existingAuthority = state.sessions.find((candidate) => candidate.id === sessionId)
+    let baseline = preparationBaseline
+    if (baseline && existingAuthority) {
+      const decision = resolvePendingBindingBaseline(existingAuthority, baseline)
+      if (decision === 'mismatch' || decision === 'reload-newer')
+        throw new Error('Session changed during prompt preparation.')
+      if (decision === 'use-existing') baseline = toPersistedSession(existingAuthority)
+    }
     // Publish tagged append/start intent before the newly bound Session becomes savable.
     captureSessionConversationIntents(preparationBaseline, boundSession, 'start-run', preparationId)
     // Main's seed/prepare notification can hydrate the durable identity before createSession binds
     // this pending one. Apply our exact submission intents to that latest authority, preserving
     // concurrent history and metadata, then publish one canonical Session identity.
-    const existingAuthority = state.sessions.find((candidate) => candidate.id === sessionId)
-    if (preparationBaseline) {
+    if (baseline) {
       const authority = applySessionConversationCommands(
-        existingAuthority ? toPersistedSession(existingAuthority) : preparationBaseline,
+        baseline,
         pendingSessionConversationCommands(sessionId)
       )
       boundSession = {

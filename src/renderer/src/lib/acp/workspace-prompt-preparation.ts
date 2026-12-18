@@ -176,6 +176,15 @@ export const confirmUnacknowledgedPromptStop = async (
     throw new Error('Session storage did not confirm the stopped preparation.')
   discardPreparedSessionConversationIntents(check.sessionId, check.id)
   confirmStoppedPreparation(check.id, authority)
+  // The acknowledgement can arrive before the read that Stop interrupted.
+  const store = useSessionStore.getState()
+  const current = store.sessions.find(({ id }) => id === check.sessionId)
+  if (
+    current?.contentLoaded === false &&
+    current.projectId === check.projectId &&
+    (current.revision ?? 0) <= (authority.revision ?? 0)
+  )
+    store.upsertPersistedSession(authority)
 }
 
 // Check the exact write receipt before releasing the preparation. Keep saved messages for retries with the same ID.
@@ -230,12 +239,19 @@ export const rollbackWorkspacePrompt = async (
   preserveSubmittedMessage = false
 ): Promise<boolean> => {
   discardPreparedSessionConversationIntents(preparation.sessionId, preparation.id)
-  const source = useSessionStore.getState().sessions.find(({ id }) => id === preparation.sessionId)
+  const source = useSessionStore
+    .getState()
+    .sessions.find(
+      ({ id, projectId }) =>
+        id === preparation.sessionId && projectId === preparation.authority.projectId
+    )
   const authority = await observeSendAttemptWait(
     startWorkspaceStoragePhase(preparation.sendAttempt, preparation.authority, 'rollback-prompt'),
     () =>
       saveSessionInOrder(
-        source ? toPersistedSession(source) : preparation.authority,
+        source && source.contentLoaded !== false
+          ? toPersistedSession(source)
+          : preparation.authority,
         undefined,
         undefined,
         {
