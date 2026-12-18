@@ -39,6 +39,12 @@ it('builds an offline reader with scoped content and rejects stale station links
   expect(() => assemble({ html: '<img src="https://example.org/image">' + html, plan })).toThrow(
     'External resource'
   )
+  for (const resource of [
+    '<svg><image xlink:href="https://example.org/image" href="#local"/></svg>',
+    '<template><template><img src="https://example.org/image"></template></template>'
+  ]) {
+    expect(() => assemble({ html: resource + html, plan })).toThrow('External resource')
+  }
   expect(() => assemble({ html, plan, previous: { ...plan, labId: 'other' } })).toThrow(
     'Different lab identity'
   )

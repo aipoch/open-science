@@ -18,28 +18,34 @@ export function checkEntry(html, parse = createRequire(import.meta.url)('parse5'
     if (/@import\b/i.test(text)) throw new Error('Inline all styles')
     for (const match of text.matchAll(/url\(\s*["']?([^"')]+)["']?\s*\)/gi)) checkURL(match[1])
   }
-  function visit(node) {
+  function visit(node, active = true) {
     const tag = node.tagName
-    const attrs = Object.fromEntries((node.attrs ?? []).map((a) => [a.name, a.value]))
-    if (
-      ['base', 'iframe', 'object', 'embed'].includes(tag) ||
-      attrs.srcset ||
-      attrs['http-equiv']?.toLowerCase() === 'refresh'
-    )
+    if (['base', 'iframe', 'object', 'embed'].includes(tag))
       throw new Error('Unsupported embedded resource')
-    for (const key of ['src', 'href', 'poster', 'action', 'background'])
-      if (attrs[key]) checkURL(attrs[key])
-    if (attrs.style) style(attrs.style)
+    // parse5 can expose both href and xlink:href with the same local name.
+    for (const { name, value } of node.attrs ?? []) {
+      const key = name.slice(name.lastIndexOf(':') + 1).toLowerCase()
+      if (
+        (key === 'srcset' && value) ||
+        (key === 'http-equiv' && value.toLowerCase() === 'refresh')
+      )
+        throw new Error('Unsupported embedded resource')
+      if (['src', 'href', 'poster', 'action', 'background'].includes(key)) checkURL(value)
+      if (key === 'style') style(value)
+    }
     if (tag === 'style') style(node.childNodes[0]?.value ?? '')
-    if (tag === 'canvas' || tag === 'svg') surface = true
+    if (active && (tag === 'canvas' || tag === 'svg')) surface = true
+    const type = node.attrs?.find((attr) => attr.name === 'type')?.value
     if (
+      active &&
       tag === 'script' &&
-      (!attrs.type ||
-        ['module', 'text/javascript', 'application/javascript'].includes(attrs.type)) &&
+      (!type || ['module', 'text/javascript', 'application/javascript'].includes(type)) &&
       node.childNodes[0]?.value.trim()
     )
       script = true
-    for (const child of node.childNodes ?? []) visit(child)
+    for (const child of node.childNodes ?? []) visit(child, active)
+    // Check embedded resources without counting inert templates as the live scene.
+    if (node.content) visit(node.content, false)
   }
   visit(parse(html))
   if (!surface || !script) throw new Error('Expected an inline scene script and canvas or SVG')

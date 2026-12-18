@@ -21,16 +21,25 @@ const features = new Set([
   'web-search-operations-v1'
 ])
 
+// Mirror MAX_ENTRIES in src/main/session-package/archive.ts in the standalone projection.
+// Native entries plus the attachment and attachment-file allowances.
+const maxEntries = 10_005 + 50 + 1_000
+
 // Inject the host's tar module because the projected skill has no node_modules.
 function readMembers(bytes, tar, limit) {
   return new Promise((resolve, reject) => {
     const files = new Map()
     let total = 0
+    let entries = 0
     const parser = new tar.Parser({ strict: true, maxMetaEntrySize: 1024 * 1024 })
     parser.on('error', reject)
     parser.on('end', () => resolve(files))
     parser.on('entry', (entry) => {
       const { path, type, size } = entry
+      if (++entries > maxEntries) {
+        parser.abort(new Error('Session package exceeds the entry limit'))
+        return
+      }
       if (type === 'Directory') return entry.resume()
       total += size
       if (
@@ -38,7 +47,6 @@ function readMembers(bytes, tar, limit) {
         !Number.isSafeInteger(size) ||
         size < 0 ||
         total > limit ||
-        files.size >= 10008 ||
         files.has(path) ||
         !path ||
         path.includes('\\') ||
