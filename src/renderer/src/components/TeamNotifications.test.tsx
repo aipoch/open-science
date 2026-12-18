@@ -665,4 +665,100 @@ describe('NotificationBell Team tab & TeamNotificationLiveToast', () => {
     expect(container.querySelector('script')).toBeNull()
     expect(document.querySelector('script')).toBeNull()
   })
+
+  it('clears pending markRead state on success so subsequent revocation still verifies and closes the dialog', async () => {
+    const onClose = vi.fn()
+    const getDetail = vi
+      .fn()
+      .mockResolvedValueOnce({
+        ok: true as const,
+        announcement: {
+          id: 'ann_p1',
+          title: 'Page 1 Unread Notice',
+          body: 'Still present after optimistic markRead.',
+          priority: 'normal' as const,
+          publisher: 'Team Admin',
+          published_at: '2026-12-16T08:00:00Z',
+          expires_at: null,
+          read_at: null
+        }
+      })
+      .mockResolvedValueOnce({
+        ok: false as const,
+        code: 'not-found' as const
+      })
+
+    const markRead = vi.fn().mockImplementation(async () => {
+      // Simulate real main-process optimistic update: item stays in snapshot.announcements.
+      useTeamNotificationsStore.setState((current) => ({
+        snapshot: {
+          ...current.snapshot,
+          revision: 2,
+          unreadAnnouncementCount: 0,
+          announcements: current.snapshot.announcements.map((item) =>
+            item.id === 'ann_p1' ? { ...item, read_at: '2026-12-16T08:01:00Z' } : item
+          )
+        }
+      }))
+      return { ok: true as const, id: 'ann_p1', readAt: '2026-12-16T08:01:00Z' }
+    })
+
+    useTeamNotificationsStore.setState({
+      hydrated: true,
+      getDetail,
+      markRead,
+      snapshot: {
+        ...EMPTY_TEAM_NOTIFICATION_SNAPSHOT,
+        revision: 1,
+        status: 'ready',
+        connectionKey: 'conn_1',
+        announcementRevision: '5',
+        unreadAnnouncementCount: 1,
+        hasMoreAnnouncements: true,
+        announcements: [
+          {
+            id: 'ann_p1',
+            title: 'Page 1 Unread Notice',
+            priority: 'normal',
+            publisher: 'Team Admin',
+            published_at: '2026-12-16T08:00:00Z',
+            expires_at: null,
+            read_at: null
+          }
+        ]
+      }
+    })
+
+    render(
+      <TeamAnnouncementDetailDialog
+        announcementId="ann_p1"
+        connectionKey="conn_1"
+        onClose={onClose}
+      />
+    )
+
+    await waitFor(() => {
+      expect(markRead).toHaveBeenCalledWith('ann_p1')
+      expect(screen.getByText('Still present after optimistic markRead.')).toBeTruthy()
+    })
+    expect(getDetail).toHaveBeenCalledTimes(1)
+    expect(onClose).not.toHaveBeenCalled()
+
+    // Later revocation removes ann_p1 and bumps announcementRevision while more pages still exist.
+    // Pending markRead state must already be cleared so the first revocation check is not skipped.
+    useTeamNotificationsStore.setState((current) => ({
+      snapshot: {
+        ...current.snapshot,
+        revision: 3,
+        announcementRevision: '6',
+        hasMoreAnnouncements: true,
+        announcements: []
+      }
+    }))
+
+    await waitFor(() => {
+      expect(getDetail).toHaveBeenCalledTimes(2)
+      expect(onClose).toHaveBeenCalledTimes(1)
+    })
+  })
 })

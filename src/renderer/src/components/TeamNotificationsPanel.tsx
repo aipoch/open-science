@@ -526,6 +526,17 @@ const TeamAnnouncementDetailDialogBody = ({
       if (requestEpochRef.current !== epoch) return
       setMarkReadBusy(false)
       if (result.ok) {
+        const latestSnapshot = useTeamNotificationsStore.getState().snapshot
+        if (
+          pendingOwnMarkReadRef.current &&
+          latestSnapshot.status === 'ready' &&
+          latestSnapshot.connectionKey === connectionKey &&
+          latestSnapshot.hasMoreAnnouncements &&
+          !latestSnapshot.announcements.some((item) => item.id === id)
+        ) {
+          verifiedRevisionRef.current = latestSnapshot.announcementRevision
+        }
+        pendingOwnMarkReadRef.current = false
         setDetail((current) =>
           current && current.id === id ? { ...current, read_at: result.readAt } : current
         )
@@ -538,7 +549,7 @@ const TeamAnnouncementDetailDialogBody = ({
       }
       setMarkReadFailed(true)
     },
-    [markRead]
+    [connectionKey, markRead]
   )
 
   const fetchAnnouncementDetail = useCallback(
@@ -567,6 +578,7 @@ const TeamAnnouncementDetailDialogBody = ({
   const loadAnnouncement = useCallback(
     async (id: string): Promise<void> => {
       const epoch = ++requestEpochRef.current
+      pendingOwnMarkReadRef.current = false
       setLoading(true)
       setDetail(undefined)
       setLoadError(undefined)
@@ -578,9 +590,11 @@ const TeamAnnouncementDetailDialogBody = ({
 
   useEffect(() => {
     const epoch = ++requestEpochRef.current
+    pendingOwnMarkReadRef.current = false
     void fetchAnnouncementDetail(announcementId, epoch)
     return () => {
       requestEpochRef.current += 1
+      pendingOwnMarkReadRef.current = false
     }
   }, [announcementId, fetchAnnouncementDetail])
 
