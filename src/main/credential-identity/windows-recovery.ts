@@ -270,7 +270,8 @@ export function readWindowsRecoveryInventory(
       proof.config !== directoryId(paths.configRoot)
     )
       throw recoveryFailure()
-  } catch {
+  } catch (error) {
+    if (error instanceof CredentialIdentityError) throw error
     throw recoveryFailure()
   }
   return current

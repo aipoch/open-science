@@ -3,7 +3,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 import { afterEach, expect, it, vi } from 'vitest'
-import { readCredentialCiphertexts } from './ciphertext-inventory'
+import * as ciphertextInventory from './ciphertext-inventory'
 import { createNodeSecureStorageCipher } from './node-cipher'
 import {
   createWindowsRecoveryOwner,
@@ -78,7 +78,7 @@ function fixture() {
   }
   const desktop = cipher()
   const file = addCookies(profilePath, desktop.encryptString('cookie'))
-  const inventory = readCredentialCiphertexts(paths)
+  const inventory = ciphertextInventory.readCredentialCiphertexts(paths)
   const binding = validateWindowsDesktopProfile(paths, inventory, desktop)
   const owner = createWindowsRecoveryOwner(paths, binding, desktop.encryptString)
   owner.trackSession(profilePath)
@@ -93,7 +93,7 @@ it('recovers past one minute with locked live sessions and re-reads changed appl
   busy.add(addCookies(partition, desktop.encryptString('preview')))
   owner.trackSession(partition)
   busy.add(file)
-  expect(() => readCredentialCiphertexts(paths)).toThrow(
+  expect(() => ciphertextInventory.readCredentialCiphertexts(paths)).toThrow(
     expect.objectContaining({
       diagnostic: expect.objectContaining({
         source: 'cookies',
@@ -264,6 +264,44 @@ it.each(['EBUSY', 'EACCES'])(
     )
   }
 )
+
+it.each([
+  {
+    label: 'a busy Local State file',
+    diagnostic: { code: 'profile-read-failed', systemCode: 'EBUSY' }
+  },
+  {
+    label: 'denied Local State access',
+    diagnostic: { code: 'profile-read-failed', systemCode: 'EACCES' }
+  },
+  { label: 'invalid JSON', diagnostic: { code: 'profile-invalid-json' } },
+  { label: 'a different profile key', diagnostic: { code: 'profile-verification-failed' } }
+] as const)('rejects $label after reading the inventory', ({ diagnostic }) => {
+  const { paths, cipher, response, state } = fixture()
+  const child = cipher()
+  const readInventory = ciphertextInventory.readCredentialCiphertexts
+  const scan = vi
+    .spyOn(ciphertextInventory, 'readCredentialCiphertexts')
+    .mockImplementationOnce((...args) => {
+      const current = readInventory(...args)
+      if (diagnostic.code === 'profile-read-failed') {
+        profileReadErrors.set(state, diagnostic.systemCode)
+      } else if (diagnostic.code === 'profile-invalid-json') {
+        writeFileSync(state, 'malformed JSON')
+      } else {
+        writeFileSync(state, JSON.stringify({ os_crypt: { encrypted_key: 'different key' } }))
+      }
+      return current
+    })
+  try {
+    expect(() => readWindowsRecoveryInventory(paths, child, response)).toThrow(
+      expect.objectContaining({ reason: 'windows-profile-key-unavailable', diagnostic })
+    )
+    expect(scan).toHaveBeenCalledOnce()
+  } finally {
+    scan.mockRestore()
+  }
+})
 
 it('rejects legacy ciphertext and authenticated proof plaintext with malformed fields', () => {
   const { paths, desktop, cipher, response } = fixture()

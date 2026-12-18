@@ -67,6 +67,7 @@ const ownerDiagnosticSchema = z.union([
     ])
   })
 ])
+type OwnerDiagnostic = z.infer<typeof ownerDiagnosticSchema>
 const responseSchema = z.union([
   responseFields.extend({ encrypted: z.string().min(1).max(MAX_ENCODED_PROOF_LENGTH) }),
   responseFields.extend({ diagnostic: ownerDiagnosticSchema })
@@ -109,7 +110,8 @@ const recoveryChallenge = (attemptId: string, nonce: string): string =>
 export function serveWindowsRecoveryProof(
   child: ChildProcess,
   attemptId: string,
-  prove: WindowsRecoveryProof
+  prove: WindowsRecoveryProof,
+  onFailure?: (diagnostic: OwnerDiagnostic) => void
 ): () => void {
   const stop = (): void => {
     child.off('message', onMessage)
@@ -123,7 +125,7 @@ export function serveWindowsRecoveryProof(
     stop()
     if (typeof request === 'string' || !child.connected) return
     const { nonce } = request
-    let result: { encrypted: string } | { diagnostic: z.infer<typeof ownerDiagnosticSchema> }
+    let result: { encrypted: string } | { diagnostic: OwnerDiagnostic }
     try {
       const proof = prove(recoveryChallenge(attemptId, nonce))
       if (!Buffer.isBuffer(proof) || !proof.length)
@@ -144,6 +146,7 @@ export function serveWindowsRecoveryProof(
           : { code: 'live-proof-failed', detail: 'unknown' }
       }
     }
+    if ('diagnostic' in result) onFailure?.(result.diagnostic)
     try {
       child.send({ ...request, kind: 'windows-recovery-proof', ...result }, () => {
         /* The child may have disconnected. */

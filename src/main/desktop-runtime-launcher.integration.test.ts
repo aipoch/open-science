@@ -36,6 +36,8 @@ import {
 } from './desktop-runtime-launcher'
 import { connectDesktopRuntime, type DesktopRuntimeClient } from './desktop-runtime-client'
 import { createDesktopRuntimeRecovery } from './desktop-runtime-recovery'
+import { CredentialIdentityError } from './credential-identity/identity-contract'
+import { MAX_PROOF_BYTES } from './credential-identity/recovery-inventory'
 import { buildMacosServiceLauncher } from '../../scripts/build-macos-service-launcher.mjs'
 import { resolveElectronProfile } from './storage/electron-profile'
 const children = vi.hoisted(() => [] as ChildProcess[])
@@ -1204,6 +1206,72 @@ ${fixtureSource}`
       expect(JSON.stringify(onStatus.mock.calls)).not.toContain('private-input')
     }
   )
+
+  it.each([
+    { label: 'profile verification', ownerFailure: { code: 'profile-verification-failed' } },
+    { label: 'key verification', ownerFailure: { code: 'key-verification-failed' } },
+    {
+      label: 'oversized proof',
+      ownerFailure: { code: 'live-proof-failed', detail: 'proof-too-large' }
+    },
+    { label: 'no owner failure', ownerFailure: undefined }
+  ] as const)('classifies a dropped proof reply with $label', async ({ ownerFailure }) => {
+    const root = await mkdtemp(join(tmpdir(), 'desktop-launch-dropped-proof-'))
+    roots.push(root)
+    const entry = join(root, 'failed.cjs')
+    await writeFile(
+      entry,
+      `
+      const envelope = { protocolVersion: 1, attemptId: process.env.OPEN_SCIENCE_STARTUP_ATTEMPT }
+      const status = { ...envelope, stage: 'credentials' }
+      process.send({ ...status, kind: 'progress' })
+      process.send({ ...envelope, kind: 'windows-recovery-challenge', nonce: 'a'.repeat(64) })
+      setTimeout(() => {
+        process.send({ ...status, kind: 'failed', code: 'credential-unavailable',
+          reason: 'windows-profile-key-unavailable',
+          diagnostic: { code: 'live-proof-failed', detail: 'ipc-timeout' } },
+          () => process.exit(75))
+      }, 50)
+      `
+    )
+    const prove = vi.fn(() => {
+      if (!ownerFailure) return Buffer.from('synthetic')
+      if (ownerFailure.code === 'live-proof-failed') return Buffer.alloc(MAX_PROOF_BYTES + 1)
+      throw new CredentialIdentityError('windows-profile-key-unavailable', undefined, ownerFailure)
+    })
+    const dropReply = vi.fn(() => true)
+    const onExit = vi.fn()
+    const onSpawn = vi.fn((child: ChildProcess) => {
+      vi.spyOn(child, 'send').mockImplementation(dropReply)
+      child.once('exit', onExit)
+    })
+    const onStatus = vi.fn()
+    const diagnostic = ownerFailure ?? { code: 'live-proof-failed', detail: 'ipc-timeout' }
+    await expect(
+      startOrAttachDesktopBackend({
+        configRoot: root,
+        profilePath: root,
+        version: 'test',
+        command: process.execPath,
+        entry,
+        packaged: true,
+        windowsRecoveryProof: prove,
+        timeoutMs: 4_000,
+        onSpawn,
+        onStatus
+      })
+    ).rejects.toMatchObject({
+      stage: 'credentials',
+      canRetry: true,
+      windowsLiveProofAttempt: true,
+      credentialFailure: { diagnostic }
+    })
+    expect(onStatus).toHaveBeenLastCalledWith(expect.objectContaining({ diagnostic }))
+    expect(prove).toHaveBeenCalledOnce()
+    expect(dropReply).toHaveBeenCalledOnce()
+    expect(onSpawn).toHaveBeenCalledOnce()
+    expect(onExit).toHaveBeenCalledExactlyOnceWith(75, null)
+  })
 
   it.each([
     ['decrypt-failed', 'ipc-timeout', ['decrypt-failed']],

@@ -752,7 +752,7 @@ export async function startOrAttachDesktopBackend(options: {
   let credentialsCompleted = false
   let credentialWaitGranted = false
   const localProofFailure = (
-    detail: 'invalid-response' | 'challenge-mismatch' | 'unknown'
+    diagnostic: NonNullable<BackendStartupStatus['diagnostic']>
   ): BackendStartupStatus => ({
     protocolVersion: 1,
     attemptId,
@@ -760,11 +760,11 @@ export async function startOrAttachDesktopBackend(options: {
     kind: 'failed',
     code: 'credential-unavailable',
     reason: 'windows-profile-key-unavailable',
-    diagnostic: { code: 'live-proof-failed', detail }
+    diagnostic
   })
   const failureStatus = (): BackendStartupStatus | undefined =>
     windowsLiveProofAttempt && status?.stage === 'credentials' && status.kind !== 'failed'
-      ? localProofFailure('unknown')
+      ? localProofFailure({ code: 'live-proof-failed', detail: 'unknown' })
       : status
   const rejectedProof = (): boolean =>
     windowsLiveProofAttempt &&
@@ -796,7 +796,8 @@ export async function startOrAttachDesktopBackend(options: {
     // The startup pipe belongs to this launch. Preserve an already known security failure.
     invalidRecoveryStatus = true
     stopProof?.()
-    if (!isTerminalCredentialFailure(status)) publishStatus(localProofFailure(detail))
+    if (!isTerminalCredentialFailure(status))
+      publishStatus(localProofFailure({ code: 'live-proof-failed', detail }))
   }
   const onMessage = (message: unknown): void => {
     const result = backendStartupStatusSchema.safeParse(message)
@@ -880,7 +881,16 @@ export async function startOrAttachDesktopBackend(options: {
     child.on('message', onMessage)
     options.onSpawn?.(child)
     if (options.windowsRecoveryProof) {
-      stopProof = serveWindowsRecoveryProof(child, attemptId, options.windowsRecoveryProof)
+      stopProof = serveWindowsRecoveryProof(
+        child,
+        attemptId,
+        options.windowsRecoveryProof,
+        (diagnostic) => {
+          // Keep a terminal owner failure even if the child misses the reply.
+          const next = localProofFailure(diagnostic)
+          if (isTerminalCredentialFailure(next)) publishStatus(next)
+        }
+      )
       options.signal?.addEventListener('abort', stopProof, { once: true })
       if (options.signal?.aborted) stopProof()
     }
