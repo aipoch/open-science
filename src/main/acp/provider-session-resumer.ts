@@ -843,7 +843,7 @@ export class AcpProviderSessionResumer {
     }
     const decision = this.policy.decide({
       appSessionId: request.sessionId,
-      providerSessionId: persistedProviderSessionId ?? request.sessionId,
+      providerSessionId: persistedProviderSessionId,
       previousFrameworkId: affinity?.frameworkId ?? request.previousFrameworkId,
       currentFrameworkId: backend.framework.id,
       previousBackendId: affinity?.backendId ?? request.previousBackendId,
