@@ -52,15 +52,20 @@ const POWERSHELL_TEST_TIMEOUT_MS = POWERSHELL_PROCESS_TIMEOUT_MS + 5_000
 // independent of machine PowerShell startup speed, network access, and AppContainer installation.
 const fixtureSandbox = (
   root: string,
-  code: string,
+  code: string | ((pipeName: string) => string),
   observe?: (event: Record<string, unknown>) => void
 ): NotebookProcessSandbox => ({
   wrap: async (invocation) => {
+    const controlPipe = typeof code === 'function' ? invocation.windowsShellControlPipe : undefined
+    if (typeof code === 'function' && (!controlPipe || !invocation.superviseProcessTree))
+      throw new Error('The fixture requires a supervised Shell control pipe')
+    const workload = typeof code === 'string' ? code : code(controlPipe!)
     const launch = invocation.superviseProcessTree
       ? windowsSupervisedLaunch({
           executable: process.execPath,
-          args: ['-e', code],
+          args: ['-e', workload],
           command: '',
+          windowsShellControlPipe: controlPipe,
           cwd: root,
           env: { ...invocation.env, TEMP: root },
           gatewayPort: 1,
@@ -73,7 +78,7 @@ const fixtureSandbox = (
           ),
           ownershipRoot: root
         })
-      : { argv: [process.execPath, '-e', code], env: invocation.env }
+      : { argv: [process.execPath, '-e', workload], env: invocation.env }
     return {
       executable: launch.argv[0],
       args: launch.argv.slice(1),
@@ -107,8 +112,34 @@ const fixtureSandbox = (
   }
 })
 
+// The supervised Node fixture stands in for the interpreter. Read the real frame before
+// exiting, without emitting either PowerShell receipt marker.
+const FIXTURE_SHELL_COMMAND = 'short-lived command'
+
+const fixtureAfterShellFrame =
+  (code: string) =>
+  (pipeName: string): string => `
+const fs = require('node:fs');
+const pipe = fs.openSync(${JSON.stringify(`\\\\.\\pipe\\${pipeName}`)}, 'r');
+const chunk = Buffer.alloc(4096);
+let frame = '';
+try {
+  while (!frame.includes('\\n')) {
+    const count = fs.readSync(pipe, chunk);
+    if (!count) throw new Error('Shell closed the control pipe before writing a frame');
+    frame += chunk.toString('ascii', 0, count);
+  }
+} finally {
+  fs.closeSync(pipe);
+}
+const command = ${JSON.stringify(Buffer.from(FIXTURE_SHELL_COMMAND).toString('base64'))};
+if (!Buffer.from(frame, 'base64').toString('utf8').includes(command))
+  throw new Error('Expected the Shell command frame');
+${code}
+`
+
 const shellRequest = (root: string): NotebookShellProcessRequest => ({
-  command: 'short-lived command',
+  command: FIXTURE_SHELL_COMMAND,
   runId: 'notebook-run-short-process',
   cwd: root,
   handoffDir: root,
@@ -1735,7 +1766,9 @@ describe.runIf(process.platform === 'win32')('Windows notebook shell integration
     },
     60_000
   )
+})
 
+describe.runIf(process.platform === 'win32')('Windows notebook Shell without protection', () => {
   it.each([undefined, '0'])(
     'preserves the Shell workload Node-mode environment: %s',
     async (nodeMode) => {
@@ -1744,15 +1777,23 @@ describe.runIf(process.platform === 'win32')('Windows notebook shell integration
         const registry = new ShellProcessOwnershipRegistry(root)
         const adapter = new NotebookShellProcessAdapter(
           'win32',
-          fixtureSandbox(root, 'process.stdout.write(process.env.ELECTRON_RUN_AS_NODE ?? "unset")'),
+          fixtureSandbox(
+            root,
+            fixtureAfterShellFrame(
+              'process.stdout.write(process.env.ELECTRON_RUN_AS_NODE ?? "unset")'
+            )
+          ),
           registry
         )
         const result = await adapter.execute({
           ...shellRequest(root),
           environment: { ...process.env, ELECTRON_RUN_AS_NODE: nodeMode }
         })
-        expect(result.stdout).toBe(nodeMode ?? 'unset')
-        expect(result.exitCode).toBe(0)
+        expect(result).toMatchObject({
+          stdout: nodeMode ?? 'unset',
+          exitCode: null,
+          shellCommandState: 'receipt-missing'
+        })
         expect(registry.hasReceipts()).toBe(false)
       } finally {
         await rm(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 })
@@ -1840,7 +1881,7 @@ describe.runIf(process.platform === 'win32')('Windows notebook shell integration
       const registry = new ShellProcessOwnershipRegistry(root)
       const adapter = new NotebookShellProcessAdapter(
         'win32',
-        fixtureSandbox(root, 'process.stdout.write("finished")'),
+        fixtureSandbox(root, fixtureAfterShellFrame('process.stdout.write("finished")')),
         registry
       )
       try {
@@ -1860,7 +1901,7 @@ describe.runIf(process.platform === 'win32')('Windows notebook shell integration
         expect(result).toMatchObject({
           stdout: 'finished',
           exitCode: null,
-          shellCommandState: 'not-submitted'
+          shellCommandState: 'receipt-missing'
         })
         expect(result.stderr).toContain('Shell interpreter exited')
         expect(registry.hasReceipts()).toBe(false)
@@ -1994,7 +2035,7 @@ ${ending === 'exit' ? '' : 'setInterval(() => {}, 1000);'}
       const registry = new ShellProcessOwnershipRegistry(root)
       const adapter = new NotebookShellProcessAdapter(
         'win32',
-        fixtureSandbox(root, code, observe),
+        fixtureSandbox(root, fixtureAfterShellFrame(code), observe),
         registry
       )
       const controller = new AbortController()
@@ -2033,7 +2074,8 @@ ${ending === 'exit' ? '' : 'setInterval(() => {}, 1000);'}
         })
         expect(result.errorCode, diagnostic).toBeUndefined()
         expect(result.ownedTreeReaped).not.toBe(false)
-        if (ending === 'exit') expect(result.exitCode).toBe(0)
+        if (ending === 'exit')
+          expect(result).toMatchObject({ exitCode: null, shellCommandState: 'receipt-missing' })
         if (ending === 'timeout')
           expect(result.stderr).toContain(`timed out after ${POWERSHELL_PROCESS_TIMEOUT_MS}ms`)
         if (ending === 'cancel') expect(result.cancelled).toBe(true)
@@ -2055,7 +2097,10 @@ ${ending === 'exit' ? '' : 'setInterval(() => {}, 1000);'}
     async () => {
       const root = await mkdtemp(join(tmpdir(), 'shell-cleanup-retry-'))
       const registry = new ShellProcessOwnershipRegistry(root)
-      const sandbox = fixtureSandbox(root, 'process.stdout.write("finished")')
+      const sandbox = fixtureSandbox(
+        root,
+        fixtureAfterShellFrame('process.stdout.write("finished")')
+      )
       const outcomes: boolean[] = []
       const adapter = new NotebookShellProcessAdapter(
         'win32',
@@ -2097,7 +2142,11 @@ ${ending === 'exit' ? '' : 'setInterval(() => {}, 1000);'}
   it('retains the receipt when the native termination proof cannot be verified', async () => {
     const root = await mkdtemp(join(tmpdir(), 'shell-missing-proof-'))
     const registry = new ShellProcessOwnershipRegistry(root)
-    const sandbox = fixtureSandbox(root, 'process.exit(0)')
+    const sandbox = fixtureSandbox(
+      root,
+      fixtureAfterShellFrame('process.stdout.write("frame read")')
+    )
+    let proofAvailable = false
     const adapter = new NotebookShellProcessAdapter(
       'win32',
       {
@@ -2107,11 +2156,13 @@ ${ending === 'exit' ? '' : 'setInterval(() => {}, 1000);'}
             ...wrapped,
             confirmProcessTreeTermination: async () => {
               // Reap the real fixture but model an unreadable proof at the existing system port.
-              await wrapped.confirmProcessTreeTermination?.()
-              return false
+              const confirmed = await wrapped.confirmProcessTreeTermination?.()
+              return proofAvailable && confirmed === true
             },
-            requestProcessTreeTermination: async () => false,
-            confirmProcessState: async () => 'termination-unknown' as const
+            requestProcessTreeTermination: async () =>
+              proofAvailable && (await wrapped.requestProcessTreeTermination?.()) === true,
+            confirmProcessState: async () =>
+              (proofAvailable && (await wrapped.confirmProcessState?.())) || 'termination-unknown'
           }
         }
       },
@@ -2120,24 +2171,37 @@ ${ending === 'exit' ? '' : 'setInterval(() => {}, 1000);'}
     try {
       const result = await adapter.execute(shellRequest(root))
       expect(result).toMatchObject({
+        stdout: 'frame read',
         exitCode: null,
-        shellCommandState: 'not-submitted',
-        ownedTreeReaped: false
+        shellCommandState: 'receipt-missing',
+        ownedTreeReaped: false,
+        stopFailure: { stage: 'process' }
       })
       expect(registry.hasReceipts()).toBe(true)
+      const [target] = adapter.monitoredProcesses()
+      expect(target.identity).toBe(result.stopIdentity)
+      await expect(target.terminate(false)).rejects.toThrow('SHELL_CLEANUP_INCOMPLETE')
+      expect(adapter.monitoredProcesses()[0]?.identity).toBe(target.identity)
+      expect(registry.hasReceipts()).toBe(true)
     } finally {
-      await rm(root, { recursive: true, force: true })
+      proofAvailable = true
+      await adapter.monitoredProcesses()[0]?.terminate(false)
+      await expect(adapter.shutdown()).resolves.toEqual({ reaped: true })
+      expect(registry.hasReceipts()).toBe(false)
+      await rm(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 })
     }
   })
 
-  it('preserves multi-chunk output from a normally exiting supervised command', async () => {
+  it('preserves multi-chunk output after the supervised interpreter exits without a receipt', async () => {
     const root = await mkdtemp(join(tmpdir(), 'shell-supervised-output-'))
     const registry = new ShellProcessOwnershipRegistry(root)
     const adapter = new NotebookShellProcessAdapter(
       'win32',
       fixtureSandbox(
         root,
-        'process.stdout.write("x".repeat(256 * 1024)); process.stderr.write("y".repeat(12 * 1024))'
+        fixtureAfterShellFrame(
+          'process.stdout.write("x".repeat(256 * 1024)); process.stderr.write("y".repeat(12 * 1024))'
+        )
       ),
       registry
     )
@@ -2146,9 +2210,10 @@ ${ending === 'exit' ? '' : 'setInterval(() => {}, 1000);'}
       expect(result).toMatchObject({
         stdout: 'x'.repeat(256 * 1024),
         stderr:
-          'y'.repeat(12 * 1024) + '\nShell interpreter exited before the command was submitted.',
+          'y'.repeat(12 * 1024) +
+          '\nShell interpreter exited before the command receipt was complete.',
         exitCode: null,
-        shellCommandState: 'not-submitted'
+        shellCommandState: 'receipt-missing'
       })
       expect(result.truncated).not.toBe(true)
       expect(registry.hasReceipts()).toBe(false)
