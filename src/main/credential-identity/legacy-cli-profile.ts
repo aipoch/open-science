@@ -1,4 +1,4 @@
-import { existsSync, realpathSync } from 'node:fs'
+import { lstatSync, opendirSync, realpathSync } from 'node:fs'
 import { join, relative } from 'node:path'
 import {
   acquireCredentialBootstrapLease,
@@ -59,6 +59,25 @@ export function selectWindowsDesktopProfile(
   return selectProfile(options, true)
 }
 
+// Only skip the extra Desktop probe when the historical profile is absent or
+// demonstrably empty. A missing Local State alone can be temporary.
+function isAbsentOrEmptyProfile(path: string): boolean {
+  try {
+    const entry = lstatSync(path, { throwIfNoEntry: false })
+    if (!entry) return true
+    if (!entry.isDirectory()) return false
+    const dir = opendirSync(path, { bufferSize: 1 })
+    try {
+      return dir.readSync() === null
+    } finally {
+      dir.closeSync()
+    }
+  } catch {
+    // An inconclusive probe must leave normal credential validation in control.
+    return false
+  }
+}
+
 function selectProfile(
   options: DefaultCliProfileOptions,
   desktop: boolean
@@ -88,7 +107,7 @@ function selectProfile(
     return unchanged
 
   const legacy = join(options.configRoot, 'electron-profile')
-  if (desktop && !existsSync(legacy)) return unchanged
+  if (desktop && isAbsentOrEmptyProfile(legacy)) return unchanged
   const configurationCiphertexts = readConfigurationCredentialCiphertexts(options.configRoot)
   // A stale CLI directory or unrelated browser cookies cannot establish a shared key binding.
   if (!configurationCiphertexts.length) return unchanged

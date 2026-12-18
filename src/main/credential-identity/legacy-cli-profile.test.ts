@@ -141,6 +141,26 @@ function selected(): ReturnType<typeof selectDefaultCliCredentialProfile> {
   return selectDefaultCliCredentialProfile(options)
 }
 
+it('skips the extra Desktop credential check for an empty historical CLI directory', () => {
+  keyAt(options.profilePath, desktopKey)
+  settings(desktopKey)
+  mkdirSync(legacy)
+  expect(selectWindowsDesktopProfile(options)).toEqual({ profilePath: options.profilePath })
+  expect(validateWindowsProfileKey).not.toHaveBeenCalled()
+  expect(createNodeSecureStorageCipher).not.toHaveBeenCalled()
+})
+
+it('keeps Desktop validation for an incomplete historical CLI directory', () => {
+  keyAt(options.profilePath, desktopKey)
+  settings(legacyKey)
+  mkdirSync(legacy)
+  save(join(legacy, 'Local State.tmp'), 'pending')
+  expect(() => selectWindowsDesktopProfile(options)).toThrow(
+    expect.objectContaining({ reason: 'windows-profile-key-unavailable' })
+  )
+  expect(existsSync(join(legacy, 'Local State'))).toBe(false)
+})
+
 it('verifies a running historical CLI profile for Desktop and retains its evidence', () => {
   keyAt(options.profilePath, desktopKey)
   keyAt(legacy, legacyKey)
