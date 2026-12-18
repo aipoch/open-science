@@ -17,6 +17,7 @@ import { describe, expect, it } from 'vitest'
 import { macosGroupsForPlan } from './classify-pr-changes.mjs'
 import { evaluatePrGate } from './evaluate-pr-gate.mjs'
 import { loadModuleImpactManifest } from './load-module-impact.mjs'
+import { verifyContracts, verifyDesktop } from './opencode-native/verify.mjs'
 
 type Step = {
   'continue-on-error'?: boolean
@@ -777,6 +778,7 @@ describe('PR Gate workflow', () => {
             'windows-e2e',
             'windows-e2e-mainline',
             'windows-process',
+            'opencode-native',
             'windows-notebook-runtime',
             'linux-notebook-isolation',
             'e2e',
@@ -813,6 +815,7 @@ describe('PR Gate workflow', () => {
       plan: '${{ steps.classify.outputs.plan }}',
       windows_e2e_grep: '${{ steps.windows_mainline.outputs.grep }}',
       windows_e2e_groups: '${{ steps.windows_mainline.outputs.groups }}',
+      opencode_native: '${{ steps.opencode.outputs.required }}',
       portable_matrix: '${{ steps.portable_matrix.outputs.matrix }}',
       package_sources: '${{ steps.portable_matrix.outputs.package_sources }}',
       fixture_packages: '${{ steps.portable_matrix.outputs.fixture_packages }}'
@@ -1107,6 +1110,8 @@ describe('PR Gate workflow', () => {
           PACKAGE_SOURCE_RESULT: 'skipped',
           UPDATE_OCCUPANCY_REQUIRED: 'false',
           UPDATE_OCCUPANCY_RESULT: 'skipped',
+          OPENCODE_REQUIRED: 'false',
+          OPENCODE_RESULT: 'skipped',
           EVENT_NAME: 'pull_request',
           PR_GATE_PLAN: planJson,
           PR_GATE_NEEDS: needsJson,
@@ -1146,6 +1151,7 @@ describe('PR Gate workflow', () => {
       plan: '${{ steps.classify.outputs.plan }}',
       windows_e2e_grep: '${{ steps.windows_mainline.outputs.grep }}',
       windows_e2e_groups: '${{ steps.windows_mainline.outputs.groups }}',
+      opencode_native: '${{ steps.opencode.outputs.required }}',
       portable_matrix: '${{ steps.portable_matrix.outputs.matrix }}',
       package_sources: '${{ steps.portable_matrix.outputs.package_sources }}',
       fixture_packages: '${{ steps.portable_matrix.outputs.fixture_packages }}'
@@ -1759,7 +1765,7 @@ describe('PR Gate workflow', () => {
       )
       if (platform === 'windows') {
         expect(producer.if).toBe(
-          "${{ needs.preflight.result == 'success' && contains(fromJSON(needs.preflight.outputs.plan).bundles, 'windows_e2e') }}"
+          "${{ needs.preflight.result == 'success' && (contains(fromJSON(needs.preflight.outputs.plan).bundles, 'windows_e2e') || needs.preflight.outputs.opencode_native == 'true') }}"
         )
         expect(consumer.if).toBe(
           "${{ !cancelled() && needs.preflight.result == 'success' && contains(fromJSON(needs.preflight.outputs.plan).bundles, 'windows_e2e') && needs.windows_e2e_setup.result == 'success' }}"
@@ -1911,6 +1917,20 @@ describe('PR Gate workflow', () => {
     expect(windowsRuns?.some((run) => run?.includes('test:e2e:accessibility'))).toBe(false)
   })
 
+  it('requires native OpenCode execution even when a runner reports success with skips', () => {
+    const job = workflow.jobs.opencode_native
+    expect(job.needs).toEqual(['preflight', 'windows_e2e_setup'])
+    expect(job.if).toBe("${{ needs.preflight.outputs.opencode_native == 'true' }}")
+    expect(job.steps?.at(-2)?.run).toBe('node scripts/ci/opencode-native/run.mjs')
+    expect(workflow.jobs.gate.needs).toContain('opencode_native')
+    const files = { probe: 1 }
+    expect(() => verifyContracts({ testResults: [] }, files)).toThrow(/probe/)
+    const pending = { title: 'native probe', status: 'pending' }
+    const testResults = [{ name: '/src/main/probe.test.ts', assertionResults: [pending] }]
+    expect(() => verifyContracts({ testResults }, files)).toThrow(/native probe/)
+    expect(() => verifyDesktop({ suites: [] })).toThrow(/five/)
+  })
+
   it('selects Windows mainline groups with trusted base policy on every entry point', () => {
     const job = workflow.jobs.windows_e2e
     expect(job.env!.E2E_GREP).toBe('@pr-mainline-${{ matrix.group }}(?:\\s|$)')
@@ -2037,6 +2057,7 @@ describe('PR Gate workflow', () => {
       ['policy', 'e2e_functional_windows', 'e2e_workspace_windows', 'e2e_browser_windows']
     ],
     ['windows-process', ['policy', 'windows_core'], ['policy', 'windows_runtime']],
+    ['opencode-native', ['policy'], ['policy']],
     ['windows-notebook-runtime', ['policy', 'windows_core'], ['policy', 'windows_runtime']],
     ['linux-notebook-isolation', ['policy', 'linux_runtime'], ['policy', 'linux_runtime']]
   ])(
@@ -2805,11 +2826,15 @@ it.each(['failure', 'cancelled', 'skipped', ''])(
           PACKAGE_SOURCE_RESULT: 'success',
           UPDATE_OCCUPANCY_REQUIRED: 'true',
           UPDATE_OCCUPANCY_RESULT: 'success',
+          OPENCODE_REQUIRED: 'true',
+          OPENCODE_RESULT: 'success',
           ...extra
         }
       }).status
     expect(run({})).toBe(0)
     expect(run({ UPDATE_OCCUPANCY_RESULT: outcome })).toBe(1)
+    expect(run({ OPENCODE_RESULT: outcome })).toBe(1)
+    expect(run({ OPENCODE_REQUIRED: 'false', OPENCODE_RESULT: 'skipped' })).toBe(0)
     expect(run({ UPDATE_OCCUPANCY_REQUIRED: 'false', UPDATE_OCCUPANCY_RESULT: 'skipped' })).toBe(0)
     expect(run({ RUNTIME_RESULT: outcome })).toBe(1)
     expect(run({ PACKAGE_RESULT: outcome })).toBe(1)

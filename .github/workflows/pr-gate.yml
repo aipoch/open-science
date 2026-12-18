@@ -23,6 +23,7 @@ on:
           - windows-e2e
           - windows-e2e-mainline
           - windows-process
+          - opencode-native
           - windows-notebook-runtime
           - linux-notebook-isolation
           - e2e
@@ -57,6 +58,7 @@ jobs:
       plan: ${{ steps.classify.outputs.plan }}
       windows_e2e_grep: ${{ steps.windows_mainline.outputs.grep }}
       windows_e2e_groups: ${{ steps.windows_mainline.outputs.groups }}
+      opencode_native: ${{ steps.opencode.outputs.required }}
       portable_matrix: ${{ steps.portable_matrix.outputs.matrix }}
       package_sources: ${{ steps.portable_matrix.outputs.package_sources }}
       fixture_packages: ${{ steps.portable_matrix.outputs.fixture_packages }}
@@ -182,6 +184,11 @@ jobs:
             plan='{"schemaVersion":1,"mode":"selective","roots":["module_registration"],"lanes":["policy","docs","format","lint","typecheck_node","typecheck_web","interface_contracts","i18n"],"bundles":["policy","static"],"reasonChains":["workflow_dispatch static -> both static groups and registration contracts"]}'
             echo "plan=$plan" >> "$GITHUB_OUTPUT"
             echo "lanes=$(node -e 'console.log(JSON.stringify(JSON.parse(process.argv[1]).lanes))' "$plan")" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          if [[ "$EVENT_NAME" == "workflow_dispatch" && "$DRY_RUN_MODE" == "opencode-native" ]]; then
+            echo 'plan={"schemaVersion":1,"mode":"selective","roots":["manual:opencode-native"],"lanes":["policy"],"bundles":["policy"],"reasonChains":["focused Windows OpenCode integration"]}' >> "$GITHUB_OUTPUT"
+            echo 'lanes=["policy"]' >> "$GITHUB_OUTPUT"
             exit 0
           fi
           if [[ "$EVENT_NAME" == "workflow_dispatch" && "$DRY_RUN_MODE" == "update-occupancy" ]]; then
@@ -424,6 +431,30 @@ jobs:
           appendFileSync(process.env.GITHUB_STEP_SUMMARY, `\n- Separate package source shards: ${packageSources}\n`)
           appendFileSync(process.env.GITHUB_STEP_SUMMARY, `\n### Portable runners\n\n- ${reason}\n`)
           NODE
+
+      - name: Select native OpenCode integration
+        id: opencode
+        shell: bash
+        env:
+          BASE_SHA: ${{ steps.revisions.outputs.base }}
+          HEAD_SHA: ${{ steps.revisions.outputs.head }}
+          MODE: ${{ fromJSON(steps.classify.outputs.plan).mode }}
+          DRY_RUN_MODE: ${{ inputs.dry_run || 'classified' }}
+        run: |
+          set -euo pipefail
+          required=false
+          if [[ "$DRY_RUN_MODE" == opencode-native ]]; then
+            required=true
+          elif [[ "$DRY_RUN_MODE" == classified ]]; then
+            # Include both ends of moves. Only inspect Git paths, never execute candidate code.
+            if [[ "$MODE" == full ]] || ! git diff --quiet --no-renames "$BASE_SHA" "$HEAD_SHA" -- \
+              ':(icase)*opencode*' src/main/{acp,agent-framework,delegation,settings,notebook,skills,side-chat,reviewer}/ \
+              src/shared/agent-framework-id.ts packages/{notebook-network-sandbox,providers}/ e2e/fixtures/; then
+              required=true
+            fi
+          fi
+          echo "required=$required" >> "$GITHUB_OUTPUT"
+          echo "Native OpenCode integration required: $required" >> "$GITHUB_STEP_SUMMARY"
 
       - name: Select Windows mainline journeys
         id: windows_mainline
@@ -1197,7 +1228,7 @@ jobs:
 
   windows_notebook_runtime:
     needs: preflight
-    if: ${{ needs.preflight.result == 'success' && ((contains(fromJSON(needs.preflight.outputs.plan).lanes, 'windows_runtime') && inputs.dry_run != 'windows-process') || contains(fromJSON(needs.preflight.outputs.plan).bundles, 'windows_e2e')) }}
+    if: ${{ needs.preflight.result == 'success' && ((contains(fromJSON(needs.preflight.outputs.plan).lanes, 'windows_runtime') && inputs.dry_run != 'windows-process') || contains(fromJSON(needs.preflight.outputs.plan).bundles, 'windows_e2e') || needs.preflight.outputs.opencode_native == 'true') }}
     uses: ./.github/workflows/windows-notebook-runtime.yml
 
   windows_core:
@@ -1774,7 +1805,7 @@ jobs:
   windows_e2e_setup:
     name: Prepare Windows E2E
     needs: [preflight, windows_notebook_runtime]
-    if: ${{ needs.preflight.result == 'success' && contains(fromJSON(needs.preflight.outputs.plan).bundles, 'windows_e2e') }}
+    if: ${{ needs.preflight.result == 'success' && (contains(fromJSON(needs.preflight.outputs.plan).bundles, 'windows_e2e') || needs.preflight.outputs.opencode_native == 'true') }}
     runs-on: windows-latest
     timeout-minutes: 20
     outputs:
@@ -1818,6 +1849,38 @@ jobs:
           retention-days: 1
           compression-level: 0
           if-no-files-found: error
+
+  opencode_native:
+    name: Native OpenCode integration
+    needs: [preflight, windows_e2e_setup]
+    if: ${{ needs.preflight.outputs.opencode_native == 'true' }}
+    runs-on: windows-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7
+        with:
+          node-version: ${{ needs.windows_e2e_setup.outputs.node_version }}
+          package-manager-cache: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          artifact-ids: ${{ needs.windows_e2e_setup.outputs.artifact_id }}
+          path: ${{ runner.temp }}/e2e-setup/
+          merge-multiple: true
+      - name: Restore E2E setup
+        shell: bash
+        run: node scripts/ci/e2e-setup-snapshot.mjs restore "$RUNNER_TEMP/e2e-setup"
+      - name: Run native OpenCode contracts and desktop journeys
+        run: node scripts/ci/opencode-native/run.mjs
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        if: ${{ always() }}
+        with:
+          name: opencode-native-results
+          path: test-results/opencode-native/*.json
+          if-no-files-found: error
+          retention-days: 5
 
   windows_e2e:
     name: Windows mainline E2E (${{ matrix.group }})
@@ -1944,6 +2007,7 @@ jobs:
     if: ${{ always() }}
     needs:
       - update_occupancy
+      - opencode_native
       - preflight
       - registration
       - policy
@@ -1987,13 +2051,15 @@ jobs:
           RUNTIME_REQUIRED: ${{ contains(fromJSON(needs.preflight.outputs.plan).bundles, 'static') && (contains(fromJSON(needs.preflight.outputs.plan).lanes, 'cli_sdk') || contains(fromJSON(needs.preflight.outputs.plan).lanes, 'runtime_bundle') || fromJSON(needs.preflight.outputs.plan).mode == 'full') }}
           UPDATE_OCCUPANCY_REQUIRED: ${{ inputs.dry_run == 'update-occupancy' || ((github.event_name == 'pull_request' || github.event_name == 'merge_group' || inputs.dry_run == 'classified' || !inputs.dry_run) && (fromJSON(needs.preflight.outputs.plan).mode == 'full' || contains(fromJSON(needs.preflight.outputs.plan).lanes, 'update_occupancy_source') || contains(fromJSON(needs.preflight.outputs.plan).lanes, 'windows_runtime') || contains(fromJSON(needs.preflight.outputs.plan).lanes, 'cli_sdk'))) }}
           UPDATE_OCCUPANCY_RESULT: ${{ needs.update_occupancy.result }}
+          OPENCODE_REQUIRED: ${{ needs.preflight.outputs.opencode_native }}
+          OPENCODE_RESULT: ${{ needs.opencode_native.result }}
           RUNTIME_RESULT: ${{ needs.runtime_checks.result }}
           PACKAGE_RESULT: ${{ needs.package_verification.result }}
           PACKAGE_SOURCE_REQUIRED: ${{ needs.preflight.outputs.package_sources }}
           PACKAGE_SOURCE_RESULT: ${{ needs.package_source.result }}
           PREFLIGHT_RESULT: ${{ needs.preflight.result }}
           REGISTRATION_RESULT: ${{ needs.registration.result }}
-          PR_GATE_NEEDS: '{"update_occupancy":{"result":"${{ needs.update_occupancy.result }}"},"registration":{"result":"${{ needs.registration.result }}"},"preflight":{"result":"${{ needs.preflight.result }}"},"policy":{"result":"${{ needs.policy.result }}"},"static":{"result":"${{ needs.static.result }}"},"runtime_checks":{"result":"${{ needs.runtime_checks.result }}"},"package_verification":{"result":"${{ needs.package_verification.result }}"},"package_source":{"result":"${{ needs.package_source.result }}"},"unit":{"result":"${{ needs.unit.result }}"},"linux_runtime":{"result":"${{ needs.linux_runtime.result }}"},"windows_core":{"result":"${{ needs.windows_core.result }}"},"macos_e2e":{"result":"${{ needs.macos_e2e.result }}"},"windows_e2e_setup":{"result":"${{ needs.windows_e2e_setup.result }}"},"windows_e2e":{"result":"${{ needs.windows_e2e.result }}"}}'
+          PR_GATE_NEEDS: '{"opencode_native":{"result":"${{ needs.opencode_native.result }}"},"update_occupancy":{"result":"${{ needs.update_occupancy.result }}"},"registration":{"result":"${{ needs.registration.result }}"},"preflight":{"result":"${{ needs.preflight.result }}"},"policy":{"result":"${{ needs.policy.result }}"},"static":{"result":"${{ needs.static.result }}"},"runtime_checks":{"result":"${{ needs.runtime_checks.result }}"},"package_verification":{"result":"${{ needs.package_verification.result }}"},"package_source":{"result":"${{ needs.package_source.result }}"},"unit":{"result":"${{ needs.unit.result }}"},"linux_runtime":{"result":"${{ needs.linux_runtime.result }}"},"windows_core":{"result":"${{ needs.windows_core.result }}"},"macos_e2e":{"result":"${{ needs.macos_e2e.result }}"},"windows_e2e_setup":{"result":"${{ needs.windows_e2e_setup.result }}"},"windows_e2e":{"result":"${{ needs.windows_e2e.result }}"}}'
         run: |
           set -euo pipefail
           if [[ "$PREFLIGHT_RESULT" != "success" ]]; then
@@ -2002,6 +2068,10 @@ jobs:
           fi
           if [[ "$REGISTRATION_RESULT" != "success" ]]; then
             echo "Impact registration ended with $REGISTRATION_RESULT" >&2
+            exit 1
+          fi
+          if [[ "$OPENCODE_REQUIRED" != "false" && "$OPENCODE_RESULT" != "success" ]]; then
+            echo "Native OpenCode integration ended with $OPENCODE_RESULT" >&2
             exit 1
           fi
           if [[ "$UPDATE_OCCUPANCY_REQUIRED" == "true" && "$UPDATE_OCCUPANCY_RESULT" != "success" ]]; then

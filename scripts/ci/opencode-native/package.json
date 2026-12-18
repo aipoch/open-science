@@ -1,0 +1,7 @@
+{
+  "name": "opencode-native-fixture",
+  "private": true,
+  "dependencies": {
+    "@opencode-ai/plugin": "1.19.4"
+  }
+}
