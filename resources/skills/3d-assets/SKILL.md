@@ -3,6 +3,12 @@ name: 3d-assets
 description: Create or revise editable 3D assets and interactive scenes from the current Session's conversation, figures, data, and Notebook results.
 ---
 
+## Define the asset
+
+Identify what the viewer should be able to see, measure or operate. A request for a reusable part can be satisfied by the part itself. For a research space, choose the setting and the first action from the work performed in the Session. Follow the requested style and language, preserving source titles, identifiers and units.
+
+Separate emphasis from scope. “Start at Figure 2” sets the opening view. “Show only Figure 2” limits the exhibits, readers and embedded material. “Change only the lighting” preserves the evidence, layout and controls.
+
 ## Read evidence from the current Session
 
 Start with the visible request, corrections and attachments. For earlier evidence, use the Host SDK in `repl_execute`. If the invoking Frame IDs are missing, inspect the Frame catalog:
@@ -13,12 +19,17 @@ if ((await host.capabilities()).frames) {
 }
 ```
 
-Match the Session and Frame to the visible conversation. For more results, pass `nextCursor` as `cursor`. If the match is ambiguous, stay with the visible evidence. Substitute the confirmed IDs below. The first read defaults to the Frame's active Branch. Pass the invoking `branchId` when known.
+Confirm the Session and Frame against the invoking context. Page the catalog with `nextCursor` as `cursor` if needed. Titles alone can match other conversations. If the context is ambiguous, stay with visible evidence.
+
+Use the invoking Branch on the first read when known. Omit `branchId` only when the Frame's active Branch is the intended path. Keep the returned Branch fixed as you follow `previousCursor` back to the relevant source or correction.
 
 ```js
 const sessionId = '<confirmed Session ID>'
 const frameId = '<confirmed Frame ID>'
-const page = await host.frames.get(frameId, { sessionId })
+const page = await host.frames.get(frameId, {
+  sessionId,
+  branchId: '<confirmed Branch ID>'
+})
 console.log(page.transcript)
 const before = page.transcript.previousCursor
 if (before) {
@@ -41,7 +52,9 @@ Use images visible in the conversation directly. For an image with a confirmed A
 
 ## Build the scene
 
-Use [Scene production](references/scene-production.md) for scale, geometry, materials, lighting and camera placement. When revising a scene, start from its editable source and match its reference views.
+For a revision, open the editable Version referenced on this Branch, including any subsequent manual changes the user selected. Compare the existing views and evidence links before editing. If the base is missing or competing edits affect the same part, resolve that gap before replacing work. Patch the affected geometry, data and readers together. Retain unrelated parts, camera poses, controls and Film layer names.
+
+Use [Scene production](references/scene-production.md) to choose a representation, build the visible details and check the closest reachable view. For each data-driven feature, keep the source Version and row, cell or figure locator beside its binding in the editable source. Mark inferred dimensions and illustrative motion. Ask for missing evidence only when it blocks the requested result.
 
 For exhibits that let the viewer inspect figures, tables, papers or Notebook results, use [Research readers](references/readers.md) to connect each exhibit to its source.
 
@@ -63,4 +76,6 @@ For a small, self-contained scene, pass the complete HTML to `write_artifact_fil
 
 For a scene assembled on disk, pass `source: { kind: 'localPath', path: scenePath }` and the producing run's ID as `producerRunId`.
 
-If the editable source is separate from the preview, deliver it as an additional Artifact. Apply the [acceptance checks](references/acceptance.md) to the published preview and its requested interactions.
+If the editable source is separate, deliver it as an additional Artifact with the build command and dependency versions needed to reproduce the preview. Keep third-party notices with the assets they cover.
+
+Apply the [acceptance checks](references/acceptance.md) to the published preview. Report what changed, which sources support it, what you observed and any gaps in verification.
