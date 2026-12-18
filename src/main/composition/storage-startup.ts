@@ -1,11 +1,9 @@
-import { runtimeMetadata } from '../runtime-metadata'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import type { ApplicationEvents } from '../application-events'
 import { type DiagnosticOperation } from '@aipoch/diagnostics/node'
 import { createLogger, diagnosticErrorFields, errorLogFields } from '@aipoch/diagnostics/node'
 import { removeMicromambaCacheForRoot } from '@aipoch/environment'
-import { certifyNativeShell } from '../notebook/native-shell-certification'
 import { NotebookNetworkSandboxOwner } from '../notebook/network-sandbox-owner'
 import { removeNotebookWorkloadCache } from '@aipoch/environment'
 import { createNotificationInboxController } from '../notifications/notification-inbox-controller'
@@ -30,8 +28,6 @@ import {
   runDataRootStartupRecovery
 } from '../storage/migration-state'
 import { isDataRootMissing } from '../storage/path-presence'
-import { runPackagedWsl2RestartCertification } from '../wsl/wsl2-packaged-restart-certification'
-import { wsl2BashPreviewStatus } from '../wsl/wsl2-preview-gate'
 
 // Scratch is normally removed by its creator's finally block; a crash or forced exit skips it.
 // The config and data roots are owned exclusively by this host for its lifetime, and the shared
@@ -61,14 +57,12 @@ export async function composeStorageStartup({
   networkProxyRuntime,
   notebookNetworkSandbox,
   settingsService,
-  headless,
   composition
 }: {
   applicationEvents: ApplicationEvents
   networkProxyRuntime: NetworkProxyRuntime
   notebookNetworkSandbox: NotebookNetworkSandboxOwner
   settingsService: SettingsService
-  headless: boolean
   composition: DiagnosticOperation
 }): Promise<{
   storedSettings: import('../settings/types').StoredSettings
@@ -80,23 +74,6 @@ export async function composeStorageStartup({
   const storedSettings = await settingsService.getStoredSettings()
   const storageLog = createLogger('storage')
   await networkProxyRuntime.apply(storedSettings.networkProxy)
-  await certifyNativeShell({
-    appPackaged: runtimeMetadata().packaged,
-    headless,
-    storageRoot: resolveConfigRoot(),
-    environment: process.env,
-    processSandbox: notebookNetworkSandbox
-  })
-  await runPackagedWsl2RestartCertification({
-    appPackaged: runtimeMetadata().packaged,
-    headless,
-    platform: process.platform,
-    arch: process.arch,
-    previewAvailable: wsl2BashPreviewStatus().available,
-    storageRoot: resolveConfigRoot(),
-    environment: process.env,
-    processSandbox: notebookNetworkSandbox
-  })
   // Prime the data-root cache from settings before any data repository is constructed below. A change
   // to this value only takes effect after a restart, so reading it once here is sufficient.
   initDataRoot(storedSettings.dataRoot, storedSettings.onboardingCompletedAt)
