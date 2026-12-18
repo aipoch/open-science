@@ -22,6 +22,7 @@ import {
   Download,
   Info,
   Ellipsis,
+  Globe,
   MessagesSquare,
   Pencil,
   Plus,
@@ -384,13 +385,15 @@ const SkillsPanel = ({
       return [{ skill, usages, owners }]
     })
   }, [filter, query, skills, specialistFilter, specialistItems, tagAssignments, tagFilter, t])
-  const addAction = (
+  const addTriggerRef = useRef<HTMLButtonElement>(null)
+  const renderAddAction = (onAddSource?: () => void): React.JSX.Element => (
     <DropdownMenu>
       <DropdownMenuTrigger asChild>
         <Button
           size="sm"
           variant="outline"
           className="min-w-36 shrink-0 whitespace-nowrap"
+          ref={addTriggerRef}
           data-settings-anchor="skills.add"
         >
           <Plus data-icon="inline-start" aria-hidden="true" />
@@ -426,6 +429,15 @@ const SkillsPanel = ({
             canImportInstalledSkills ? () => onNavigate({ kind: 'import-agent-home' }) : undefined
           }
         />
+        {onAddSource ? (
+          <>
+            <DropdownMenuSeparator />
+            <DropdownMenuItem className="gap-2.5" onSelect={onAddSource}>
+              <Globe className="size-4 shrink-0" aria-hidden="true" />
+              {t('Add source')}
+            </DropdownMenuItem>
+          </>
+        ) : null}
       </DropdownMenuContent>
     </DropdownMenu>
   )
@@ -440,7 +452,8 @@ const SkillsPanel = ({
         localRevisionKey={marketplaceRevision}
         onInstallationChanged={onMarketplaceChanged}
         view={view}
-        addAction={addAction}
+        renderAddAction={renderAddAction}
+        addTriggerRef={addTriggerRef}
         onNavigate={onNavigate}
         onImportFromGitHub={() => onNavigate({ kind: 'import' })}
         onManageLocal={(id) => {
@@ -539,7 +552,7 @@ const SkillsPanel = ({
       <ResourceCatalogHeader
         icon={ScrollText}
         title={t('Skills')}
-        actions={addAction}
+        actions={renderAddAction()}
         toolbar={
           <ResourceCatalogToolbar
             onResetFilters={() => {

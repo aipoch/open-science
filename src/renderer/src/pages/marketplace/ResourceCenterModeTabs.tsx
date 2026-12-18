@@ -9,7 +9,14 @@ import {
   type ComponentType
 } from 'react'
 import { Tabs } from 'radix-ui'
-import { ChevronDown, Ellipsis, LoaderCircle, RefreshCw, SlidersHorizontal } from 'lucide-react'
+import {
+  ChevronDown,
+  Ellipsis,
+  ListChecks,
+  LoaderCircle,
+  RefreshCw,
+  SlidersHorizontal
+} from 'lucide-react'
 import { Popover, PopoverPanel, PopoverTrigger } from '@/components/ui/popover'
 import { Button } from '@/components/ui/button'
 import {
@@ -364,14 +371,16 @@ export const ResourceCatalogActions = ({
   onRefresh,
   refreshing = false,
   refreshDisabled = false,
-  items,
+  items = [],
+  onSelectMultiple,
   menuTriggerRef,
   children
 }: {
   onRefresh?: () => void
   refreshing?: boolean
   refreshDisabled?: boolean
-  items: readonly { label: string; onSelect: () => void; disabled?: boolean }[]
+  onSelectMultiple?: () => void
+  items?: readonly { label: string; onSelect: () => void; disabled?: boolean }[]
   menuTriggerRef?: React.Ref<HTMLButtonElement>
   children?: ReactNode
 }): React.JSX.Element => {
@@ -392,6 +401,12 @@ export const ResourceCatalogActions = ({
             className={cn('size-4', refreshing && 'animate-spin motion-reduce:animate-none')}
             aria-hidden="true"
           />
+        </Button>
+      ) : null}
+      {onSelectMultiple ? (
+        <Button variant="ghost" size="sm" onClick={onSelectMultiple}>
+          <ListChecks className="size-3.5" aria-hidden="true" />
+          {t('Select multiple')}
         </Button>
       ) : null}
       {items.length > 0 ? (

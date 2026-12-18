@@ -6,7 +6,10 @@ import { ResourceDetailActions, ResourceDetailHeader } from '../marketplace/Reso
 import { ScrollText } from 'lucide-react'
 import type { SkillMarketplaceView } from '../../lib/settings-navigation'
 import { SkillMarketplaceUpdateDialog } from './SkillMarketplaceUpdateDialog'
-import { SkillMarketplaceSourcesDialog } from './SkillMarketplaceSourcesDialog'
+import {
+  SkillMarketplaceSourcesDialog,
+  SkillMarketplaceAddSourceDialog
+} from './SkillMarketplaceSourcesDialog'
 import {
   SkillMarketplaceCategoryBar,
   SkillMarketplaceSourceBar,
@@ -47,7 +50,7 @@ import {
   SelectValue
 } from '@/components/ui/select'
 import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from '@/components/ui/tooltip'
-import { SettingsSearchInput } from './SettingsSearchInput'
+import { SettingsSearchForm } from './SettingsSearchInput'
 import { SkillMarketplaceBatchControls, type MarketplaceBatchMode } from './SkillMarketplaceBatch'
 import {
   ResourceCatalogHeader,
@@ -645,8 +648,11 @@ function MarketplaceInstallControls({
 export function SkillMarketplace(
   props: Omit<
     Parameters<typeof OfficialSkillMarketplace>[0],
-    'sourceSwitch' | 'activeSource' | 'onManageSources' | 'sourcesDialog' | 'onExitBatch'
-  >
+    'sourceSwitch' | 'activeSource' | 'sourcesDialog' | 'addAction'
+  > & {
+    renderAddAction?: (onAddSource?: () => void) => React.ReactNode
+    addTriggerRef?: React.RefObject<HTMLButtonElement | null>
+  }
 ): React.JSX.Element {
   const { t } = useTranslation()
   const connection = useTeamSkillConnection()
@@ -663,6 +669,7 @@ export function SkillMarketplace(
   const [activeSourceId, setActiveSourceId] = useState<string>(OFFICIAL_SKILL_MARKETPLACE_SOURCE_ID)
   const [source, setSource] = useState({ connection, team: false, intentKey: 0 })
   const [teamBatchActive, setTeamBatchActive] = useState(false)
+  const [addingSource, setAddingSource] = useState(false)
   const sourcesTriggerRef = useRef<HTMLButtonElement>(null)
 
   const loadSources = useCallback(
@@ -801,28 +808,41 @@ export function SkillMarketplace(
     />
   ) : undefined
 
-  return showTeam ? (
-    <TeamSkillMarket
-      key={connection}
-      sourceSwitch={sourceSwitch}
-      addAction={props.addAction}
-      onImportFromGitHub={props.onImportFromGitHub}
-      onInstalled={props.onInstallationChanged}
-      localRevisionKey={props.localRevisionKey}
-      onManageLocal={props.onManageLocal}
-      onInstalledTab={() => props.onManageLocal?.()}
-      onBatchActiveChange={setTeamBatchActive}
-    />
-  ) : (
-    <OfficialSkillMarketplace
-      {...props}
-      activeSource={activeSource}
-      sourceSwitch={sourceSwitch}
-      onManageSources={
-        sourcesManageable ? () => props.onNavigate({ kind: 'marketplace-sources' }) : undefined
-      }
-      sourcesDialog={sourcesDialog}
-    />
+  const canAddSource =
+    sourcesManageable && props.view.kind === 'marketplace' && !(showTeam && teamBatchActive)
+  const addAction = props.renderAddAction?.(canAddSource ? () => setAddingSource(true) : undefined)
+  return (
+    <>
+      {showTeam ? (
+        <TeamSkillMarket
+          key={connection}
+          sourceSwitch={sourceSwitch}
+          addAction={addAction}
+          onImportFromGitHub={props.onImportFromGitHub}
+          onInstalled={props.onInstallationChanged}
+          localRevisionKey={props.localRevisionKey}
+          onManageLocal={props.onManageLocal}
+          onInstalledTab={() => props.onManageLocal?.()}
+          onBatchActiveChange={setTeamBatchActive}
+        />
+      ) : (
+        <OfficialSkillMarketplace
+          {...props}
+          addAction={addAction}
+          activeSource={activeSource}
+          sourceSwitch={sourceSwitch}
+          sourcesDialog={sourcesDialog}
+        />
+      )}
+      {addingSource && canAddSource ? (
+        <SkillMarketplaceAddSourceDialog
+          sources={sources}
+          onClose={() => setAddingSource(false)}
+          onSourcesChanged={loadSources}
+          returnFocusTo={props.addTriggerRef}
+        />
+      ) : null}
+    </>
   )
 }
 
@@ -836,7 +856,6 @@ function OfficialSkillMarketplace({
   onManageLocal,
   sourceSwitch,
   activeSource,
-  onManageSources,
   sourcesDialog
 }: {
   view: SkillMarketplaceView
@@ -848,7 +867,6 @@ function OfficialSkillMarketplace({
   onImportFromGitHub?: () => void
   sourceSwitch?: React.ReactNode
   activeSource: SkillMarketplaceSourceView
-  onManageSources?: () => void
   sourcesDialog?: React.ReactNode
 }): React.JSX.Element {
   const { t, i18n } = useTranslation()
@@ -864,6 +882,7 @@ function OfficialSkillMarketplace({
   )
   const heading = useRef<HTMLHeadingElement>(null)
   const surface = useRef<HTMLDivElement>(null)
+  const resultsRef = useRef<HTMLParagraphElement>(null)
   const listScrollTop = useRef(0)
   const appendedFrom = useRef<number | undefined>(undefined)
   const restoreFocus = useRef(false)
@@ -1449,6 +1468,19 @@ function OfficialSkillMarketplace({
     isRemoteSearch && catalog?.ok && catalog.value.pagination?.total !== undefined
       ? catalog.value.pagination.total
       : modeItems.length
+  const searchForm = (
+    <SettingsSearchForm
+      aria-label={t('Search skills')}
+      placeholder={t('Search skills…')}
+      value={query}
+      disabled={isBatch && batchBusy}
+      onChange={(event) => resetFilter(setQuery, event.target.value)}
+      onSearch={() => {
+        if (isRemoteSearch) setDebouncedQuery(query)
+        resultsRef.current?.focus()
+      }}
+    />
+  )
   const renderCatalogToolbar = (toolbarActions: React.ReactNode): React.JSX.Element => (
     <ResourceCatalogToolbar
       onResetFilters={() => {
@@ -1461,7 +1493,12 @@ function OfficialSkillMarketplace({
       data-batch={isBatch || undefined}
       trailing={
         <>
-          <p role="status" className="ml-auto text-xs tabular-nums text-muted-foreground">
+          <p
+            ref={resultsRef}
+            tabIndex={-1}
+            role="status"
+            className="ml-auto text-xs tabular-nums text-muted-foreground"
+          >
             {refreshing ? (
               <LoaderCircle
                 className="mr-2 inline size-3 animate-spin motion-reduce:animate-none"
@@ -1476,15 +1513,7 @@ function OfficialSkillMarketplace({
           {toolbarActions}
         </>
       }
-      search={
-        <SettingsSearchInput
-          aria-label={t('Search skills')}
-          placeholder={t('Search skills…')}
-          value={query}
-          disabled={isBatch && batchBusy}
-          onChange={(event) => resetFilter(setQuery, event.target.value)}
-        />
-      }
+      search={searchForm}
     >
       <ResourceCatalogFilter label={t('Category')}>
         <Select
@@ -1568,7 +1597,6 @@ function OfficialSkillMarketplace({
         expanded={isBatch}
         onOpen={() => onNavigate({ kind: 'marketplace-batch' })}
         onExit={() => onNavigate({ kind: 'marketplace' })}
-        onManageSources={onManageSources}
         batchAvailable={activeSource.supportsBatch !== false}
         onRefresh={
           view.kind !== 'marketplace-detail'
@@ -1641,7 +1669,7 @@ function OfficialSkillMarketplace({
               <div data-slot="skill-marketplace-active-source-controls" className="space-y-3">
                 <div
                   data-slot="skill-marketplace-browse-bar"
-                  className="skill-marketplace-browse-bar"
+                  className="skill-marketplace-browse-bar @container"
                 >
                   {availableCategories.length > 0 ? (
                     <SkillMarketplaceCategoryBar
@@ -1653,110 +1681,95 @@ function OfficialSkillMarketplace({
                   ) : null}
                   <div
                     data-slot="skill-marketplace-search-row"
-                    className="flex min-w-0 items-center gap-2 [&_button]:h-8"
+                    className="grid min-w-0 grid-cols-1 items-start gap-3 @min-[54rem]:grid-cols-2"
                   >
-                    <div className="min-w-0 flex-1">
-                      <SettingsSearchInput
-                        aria-label={t('Search skills')}
-                        placeholder={t('Search skills…')}
-                        value={query}
-                        onChange={(event) => resetFilter(setQuery, event.target.value)}
-                      />
-                    </div>
-                    <div className="flex shrink-0 items-center gap-2">{toolbarActions}</div>
-                  </div>
-                </div>
-                <div
-                  data-slot="skill-marketplace-meta-bar"
-                  className="flex flex-wrap items-center justify-between gap-x-4 gap-y-2 pt-0.5"
-                >
-                  <div className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1 text-xs text-muted-foreground">
-                    <p role="status" className="font-medium tabular-nums text-foreground">
-                      {refreshing ? (
-                        <LoaderCircle
-                          className="mr-1.5 inline size-3 animate-spin motion-reduce:animate-none"
-                          aria-label={t('Loading…')}
-                        />
+                    {searchForm}
+                    <div className="flex min-w-0 flex-wrap items-center gap-2 @min-[54rem]:justify-end [&_[data-slot=resource-catalog-filter]]:gap-2">
+                      {installations ? (
+                        <ResourceCatalogFilter label={t('Installation status')}>
+                          <Select
+                            value={statusFilter}
+                            onValueChange={(value) => resetFilter(setStatusFilter, value)}
+                          >
+                            <SelectTrigger
+                              aria-label={t('Installation status')}
+                              className="w-auto min-w-24 text-xs"
+                            >
+                              <span className="truncate">
+                                {statusFilter === 'all'
+                                  ? t('All')
+                                  : statusFilter === 'installed'
+                                    ? t('Installed')
+                                    : t('Update available')}
+                              </span>
+                            </SelectTrigger>
+                            <SelectContent>
+                              <SelectItem value="all">{t('All')}</SelectItem>
+                              <SelectItem value="installed">{t('Installed')}</SelectItem>
+                              <SelectItem value="updates">{t('Update available')}</SelectItem>
+                            </SelectContent>
+                          </Select>
+                        </ResourceCatalogFilter>
                       ) : null}
-                      {t('Results: {{results}} / {{total}}', {
-                        results: matches.length,
-                        total: totalCount
-                      })}
-                    </p>
-                    <span aria-hidden="true" className="text-border">
-                      ·
-                    </span>
-                    <span className="inline-flex min-w-0 max-w-60 items-center gap-1 text-xs text-muted-foreground">
-                      <SkillMarketplaceSourceIcon kind={activeSource.kind} className="size-3" />
-                      <span className="truncate">
-                        {isOfficial ? t('Official') : activeSource.name}
-                      </span>
-                    </span>
-                  </div>
-                  <div className="flex flex-wrap items-center gap-x-3 gap-y-2">
-                    {installations ? (
-                      <ResourceCatalogFilter label={t('Installation status')}>
+                      <ResourceCatalogFilter label={t('Sort by')}>
                         <Select
-                          value={statusFilter}
-                          onValueChange={(value) => resetFilter(setStatusFilter, value)}
+                          value={sort}
+                          onValueChange={(value) => resetFilter(setSort, value, false)}
                         >
                           <SelectTrigger
-                            aria-label={t('Installation status')}
+                            aria-label={t('Sort by')}
                             className="w-auto min-w-28 text-xs"
                           >
-                            <span className="truncate">
-                              {statusFilter === 'all'
-                                ? t('All')
-                                : statusFilter === 'installed'
-                                  ? t('Installed')
-                                  : t('Update available')}
-                            </span>
+                            <SelectValue />
                           </SelectTrigger>
                           <SelectContent>
-                            <SelectItem value="all">{t('All')}</SelectItem>
-                            <SelectItem value="installed">{t('Installed')}</SelectItem>
-                            <SelectItem value="updates">{t('Update available')}</SelectItem>
+                            {availableSorts.map((option) => (
+                              <SelectItem key={option.id} value={option.id}>
+                                {option.label}
+                              </SelectItem>
+                            ))}
                           </SelectContent>
                         </Select>
                       </ResourceCatalogFilter>
-                    ) : null}
-                    <ResourceCatalogFilter label={t('Sort by')}>
-                      <Select
-                        value={sort}
-                        onValueChange={(value) => resetFilter(setSort, value, false)}
-                      >
-                        <SelectTrigger
-                          aria-label={t('Sort by')}
-                          className="w-auto min-w-32 text-xs"
+                      {activeFilterCount > 0 ? (
+                        <Button
+                          type="button"
+                          variant="ghost"
+                          size="sm"
+                          className="h-8 px-2 text-xs"
+                          onClick={() => {
+                            resetFilter(setCategory, 'all')
+                            resetFilter(setStatusFilter, 'all')
+                            resetFilter(setSort, defaultSort, false)
+                          }}
                         >
-                          <SelectValue />
-                        </SelectTrigger>
-                        <SelectContent>
-                          {availableSorts.map((option) => (
-                            <SelectItem key={option.id} value={option.id}>
-                              {option.label}
-                            </SelectItem>
-                          ))}
-                        </SelectContent>
-                      </Select>
-                    </ResourceCatalogFilter>
-                    {activeFilterCount > 0 ? (
-                      <Button
-                        type="button"
-                        variant="ghost"
-                        size="sm"
-                        className="h-8 px-2 text-xs"
-                        onClick={() => {
-                          resetFilter(setCategory, 'all')
-                          resetFilter(setStatusFilter, 'all')
-                          resetFilter(setSort, defaultSort, false)
-                        }}
-                      >
-                        {t('Reset filters')}
-                      </Button>
-                    ) : null}
+                          {t('Reset filters')}
+                        </Button>
+                      ) : null}
+                      <div className="flex shrink-0 items-center gap-2 [&_button]:h-8">
+                        {toolbarActions}
+                      </div>
+                    </div>
                   </div>
                 </div>
+                <p
+                  ref={resultsRef}
+                  tabIndex={-1}
+                  data-slot="skill-marketplace-meta-bar"
+                  role="status"
+                  className="pt-0.5 text-xs font-medium tabular-nums text-foreground"
+                >
+                  {refreshing ? (
+                    <LoaderCircle
+                      className="mr-1.5 inline size-3 animate-spin motion-reduce:animate-none"
+                      aria-label={t('Loading…')}
+                    />
+                  ) : null}
+                  {t('Results: {{results}} / {{total}}', {
+                    results: matches.length,
+                    total: totalCount
+                  })}
+                </p>
               </div>
             ) : null}
             {view.kind !== 'marketplace-detail' ? (
