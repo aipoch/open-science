@@ -200,7 +200,11 @@ export async function probeCodeBuddy(
     const child = framework.spawn({
       executablePath,
       args: config.args ?? [],
-      env: { ...isolatedEnvironment(root), ...config.env }
+      env: {
+        ...isolatedEnvironment(root),
+        ...config.env,
+        ...(site ? { CODEBUDDY_INTERNET_ENVIRONMENT: site } : {})
+      }
     })
     const failure = Promise.withResolvers<never>()
     const abort = (): void => failure.reject(signal.reason)
