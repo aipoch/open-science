@@ -102,9 +102,12 @@ function displayRecord(row) {
   return { id, section, source, links, ...displayPage(row) }
 }
 
-function binding(plan, row) {
+function evidenceDigest(plan, row) {
   const source = plan.sources?.find((item) => item.id === row.sourceId)
-  return [row.source, row.sourceId, source?.versionId, source?.locator, row.section]
+  // Hash the same ordered display fields used in the reader, excluding private authoring notes.
+  return sha256(
+    JSON.stringify([row.sourceId, source?.versionId, source?.locator, displayRecord(row)])
+  )
 }
 
 export function checkScene(plan, previous) {
@@ -155,7 +158,7 @@ export function checkScene(plan, previous) {
       const next = evidence.get(row.id)
       if (
         next &&
-        JSON.stringify(binding(previous, row)) !== JSON.stringify(binding(plan, next)) &&
+        evidenceDigest(previous, row) !== evidenceDigest(plan, next) &&
         !words(plan.corrections?.evidence?.[row.id])
       )
         throw new Error('Unexplained evidence change: ' + row.id)

@@ -64,6 +64,8 @@ it('builds an offline reader with scoped content and rejects stale station links
   expect(() => assemble({ html, plan, previous: { ...plan, labId: 'other' } })).toThrow(
     'Different lab identity'
   )
+  const changed = { ...plan, evidence: [{ ...plan.evidence[0], text: 'Corrected measurement' }] }
+  expect(() => assemble({ html, plan: changed, previous: plan })).toThrow('Unexplained evidence')
   const previous = { ...plan, sources: [{ ...plan.sources[0], versionId: 'v5' }] }
   expect(() => assemble({ html, plan, previous })).toThrow('Unexplained evidence')
   expect(

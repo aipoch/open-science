@@ -1,5 +1,6 @@
 {
   "ownerPaths": [
+    "resources/skills/3d-assets/SKILL.md",
     "resources/skills/3d-assets/assets/floor/SOURCES.txt",
     "resources/skills/3d-assets/assets/floor/floor_diff.webp",
     "resources/skills/3d-assets/assets/floor/floor_nor_gl.webp",
@@ -23,10 +24,16 @@
     "resources/skills/3d-assets/example/build.mjs",
     "resources/skills/3d-assets/example/index.html",
     "resources/skills/3d-assets/example/view.mjs",
+    "resources/skills/3d-assets/references/acceptance.md",
+    "resources/skills/3d-assets/references/cases.md",
+    "resources/skills/3d-assets/references/film-frames.md",
     "resources/skills/3d-assets/references/quality/distance.webp",
     "resources/skills/3d-assets/references/quality/fittings.webp",
     "resources/skills/3d-assets/references/quality/plant.webp",
     "resources/skills/3d-assets/references/quality/room.webp",
+    "resources/skills/3d-assets/references/readers.md",
+    "resources/skills/3d-assets/references/scene-production.md",
+    "resources/skills/3d-assets/references/tools.md",
     "resources/skills/3d-assets/scripts/delivery.mjs",
     "resources/skills/3d-assets/scripts/evidence.mjs",
     "resources/skills/3d-assets/scripts/foliage.mjs",
