@@ -153,11 +153,6 @@ describe('production application command wiring', () => {
     callBefore('composeSessionSurfaces({', 'composeNotebookSurfaces({')
   })
 
-  it('installs folder grant tracking before packaged shell certification', () => {
-    callBefore('composeManagedFiles({', 'await certifyNativeShell(')
-    callBefore('composeManagedFiles({', 'await runPackagedWsl2RestartCertification(')
-  })
-
   it('installs Office preview once with shared resources between managed preview and environment', () => {
     const source = domainCompact('notebook-surfaces')
     expect(source).toContain(
@@ -854,6 +849,58 @@ async function startDesktopTestRuntime(
   })
   return { result, moduleRecords, events, phase }
 }
+
+it('runs headless shell probes after grant setup and before resolving artifact sessions', async () => {
+  const configRoot = await mkdtemp(resolve(tmpdir(), 'headless-certification-'))
+  const native = vi.spyOn(
+    await import('./notebook/native-shell-certification'),
+    'certifyNativeShell'
+  )
+  const wsl = vi.spyOn(
+    await import('./wsl/wsl2-packaged-restart-certification'),
+    'runPackagedWsl2RestartCertification'
+  )
+  onTestFinished(async () => {
+    native.mockRestore()
+    wsl.mockRestore()
+    await rm(configRoot, { recursive: true, force: true })
+  })
+  vi.mocked(composeManagedFiles).mockClear()
+  const notebookNetworkSandbox = { wrap: vi.fn() }
+  const session = { projectId: 'project', sessionId: 'session' }
+  const { result, moduleRecords } = await startDesktopTestRuntime(
+    {
+      configRoot,
+      notebookNetworkSandbox,
+      createDeferredRecovery: () => ({ start: vi.fn(), dispose: vi.fn() }),
+      journalAttributes: { dispose: vi.fn() },
+      findSessionAfterCatalogHydration: async () => session,
+      sessionRepository: { findArtifactSessions: async () => [session] }
+    },
+    { headless: true }
+  )
+  for (const probe of [native, wsl]) {
+    expect(probe).toHaveBeenCalledOnce()
+    expect(probe).toHaveBeenCalledAfter(vi.mocked(composeManagedFiles))
+    expect(probe).toHaveBeenCalledWith(
+      expect.objectContaining({
+        headless: true,
+        storageRoot: configRoot,
+        processSandbox: notebookNetworkSandbox
+      })
+    )
+  }
+  try {
+    for (const record of moduleRecords) await record.start?.()
+    const { taskControls } = result
+    const [owner] = await taskControls.findArtifactSessions!('artifact')
+    expect(await taskControls.findSessionAfterCatalogHydration!(owner.sessionId)).toEqual(session)
+  } finally {
+    for (const record of [...moduleRecords].reverse()) {
+      if (record.name !== 'session-schedules') await record.dispose?.()
+    }
+  }
+})
 
 it.each(['compatible', 'cleanup-only', 'empty'] as const)(
   'exposes and disposes dictation services for a %s catalog',
