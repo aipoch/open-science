@@ -1786,12 +1786,13 @@ it('hides app-owned notebook folder approvals from remote callers and rejects re
     title: 'Read file',
     options: [{ optionId: 'allow-once', name: 'Allow once', kind: 'allow_once' }]
   }
+  const regularEvent = { kind: 'permission', raw: regularPermission }
   const snapshot = {
     connected: true,
     revision: 1,
     sessionIds: ['session-1'],
     pendingPermissions: [folderPermission, regularPermission],
-    events: []
+    events: [{ kind: 'permission', raw: folderPermission }, regularEvent]
   }
   const respondToPermission = vi.fn(async () => ({
     connected: true,
@@ -1828,12 +1829,14 @@ it('hides app-owned notebook folder approvals from remote callers and rejects re
       pendingPermissions: unknown[]
     }
     expect(localState.pendingPermissions).toHaveLength(2)
+    expect(localState).toMatchObject({ events: snapshot.events })
 
     const remoteState = (await composition.remoteWeb.invoke(
       'acp:get-state',
       invocation('remote')
     )) as { pendingPermissions: unknown[] }
     expect(remoteState.pendingPermissions).toEqual([regularPermission])
+    expect(remoteState).toMatchObject({ events: [regularEvent] })
 
     const remoteConnect = (await composition.remoteWeb.invoke('acp:connect', {
       ...invocation('remote'),
@@ -1848,6 +1851,13 @@ it('hides app-owned notebook folder approvals from remote callers and rejects re
       })
     ).rejects.toThrow()
     expect(respondToPermission).not.toHaveBeenCalled()
+    snapshot.pendingPermissions = [regularPermission]
+    await expect(
+      composition.remoteWeb.invoke('acp:get-state', invocation('remote'))
+    ).resolves.toMatchObject({
+      events: [regularEvent]
+    })
+    expect(snapshot.events).toHaveLength(2)
   } finally {
     await composition.dispose()
   }

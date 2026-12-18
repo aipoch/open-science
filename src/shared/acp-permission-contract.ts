@@ -135,6 +135,48 @@ export function isAppOwnedNotebookFolderApproval(value: unknown): value is {
   )
 }
 
+// Remote projections must also withhold partial cards and retained permission
+// events. A settled request may no longer be present in pendingPermissions.
+const hasFolderApproval = (value: unknown): boolean =>
+  value !== null &&
+  typeof value === 'object' &&
+  'appOwned' in value &&
+  value.appOwned === true &&
+  'rawInput' in value &&
+  value.rawInput !== null &&
+  typeof value.rawInput === 'object' &&
+  'notebookFolderApproval' in value.rawInput
+
+export const isLocalFolderApproval = (value: unknown): boolean =>
+  hasFolderApproval(value) ||
+  (value !== null &&
+    typeof value === 'object' &&
+    'kind' in value &&
+    value.kind === 'permission' &&
+    'raw' in value &&
+    hasFolderApproval(value.raw))
+
+export const withoutLocalFolderApprovals = <
+  T extends { pendingPermissions: readonly AcpPermissionRequest[]; events?: readonly unknown[] }
+>(
+  state: T
+): T => {
+  const pending = state.pendingPermissions.some(isLocalFolderApproval)
+  const retained = state.events?.some(isLocalFolderApproval)
+  if (!pending && !retained) return state
+  return {
+    ...state,
+    ...(pending
+      ? {
+          pendingPermissions: state.pendingPermissions.filter(
+            (item) => !isLocalFolderApproval(item)
+          )
+        }
+      : {}),
+    ...(retained ? { events: state.events?.filter((item) => !isLocalFolderApproval(item)) } : {})
+  }
+}
+
 export type PendingNotebookReview =
   | { kind: 'code'; runId: string }
   | {

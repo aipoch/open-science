@@ -2683,7 +2683,26 @@ describe('startWebHttpServer', () => {
       options: [{ optionId: 'allow-once', name: 'Allow once', kind: 'allow_once' }]
     }
 
+    const folderEvent = {
+      id: 'local-only',
+      timestamp: 1,
+      level: 'info' as const,
+      kind: 'permission' as const,
+      permissionRequestId: folderPermission.requestId,
+      sessionId: folderPermission.sessionId,
+      text: folderPermission.title,
+      raw: folderPermission
+    }
+    const regularEvent = {
+      ...folderEvent,
+      id: 'visible',
+      permissionRequestId: regularPermission.requestId,
+      raw: regularPermission
+    }
+    let replay: WebSocket | undefined
     try {
+      applicationEvents.publish('acp:event', [folderEvent])
+      applicationEvents.publish('acp:event', [folderEvent, regularEvent])
       applicationEvents.publish('acp:permission-request', folderPermission)
       applicationEvents.publish('acp:state', {
         status: 'connected',
@@ -2695,7 +2714,7 @@ describe('startWebHttpServer', () => {
         contextUsageBySession: {},
         promptInFlight: false,
         promptInFlightSessionIds: [],
-        events: []
+        events: [folderEvent, regularEvent]
       })
       await vi.waitFor(() =>
         expect(
@@ -2709,7 +2728,22 @@ describe('startWebHttpServer', () => {
         (frame) => frame.kind === 'event' && frame.channel === 'acp:state'
       ) as { payload: { pendingPermissions: unknown[] } }
       expect(stateFrame.payload.pendingPermissions).toEqual([regularPermission])
+      expect(stateFrame.payload).toMatchObject({ events: [regularEvent] })
+      expect(
+        frames.filter((frame) => frame.channel === 'acp:event').map((frame) => frame.payload)
+      ).toEqual([[regularEvent]])
+      expect(JSON.stringify(frames)).not.toContain('/fixture/external')
+      replay = new WebSocket(url, { headers: { 'x-test-principal': 'remote-principal' } })
+      const replayed: unknown[] = []
+      replay.on('message', (data) => replayed.push(JSON.parse(data.toString())))
+      await vi.waitFor(() =>
+        expect(replayed).toEqual([
+          ...frames.filter((frame) => frame.kind === 'event'),
+          expect.objectContaining({ kind: 'ready', latestSequence: 2 })
+        ])
+      )
     } finally {
+      replay?.close()
       socket.close()
     }
   })

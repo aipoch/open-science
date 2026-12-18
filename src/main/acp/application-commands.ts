@@ -40,7 +40,10 @@ import {
   requireLocalHumanCaller,
   type CallerContext
 } from '../caller-context'
-import { isAppOwnedNotebookFolderApproval } from '../../shared/acp-permission-contract'
+import {
+  isAppOwnedNotebookFolderApproval,
+  withoutLocalFolderApprovals
+} from '../../shared/acp-permission-contract'
 import { withNotebookUserOperation } from '../notebook/execution-intent'
 import { z } from 'zod'
 import type { AcpHandlerWorkflows } from './handler-workflows'
@@ -370,26 +373,11 @@ const withResponseAdmission = <Result>(
     : operation()
 
 const filterRemoteFolderPermissions = <
-  T extends {
-    pendingPermissions: readonly import('../../shared/acp-permission-contract').AcpPermissionRequest[]
-  }
+  T extends Pick<AcpStateUpdate, 'pendingPermissions' | 'events'>
 >(
   state: T,
   callerContext: CallerContext
-): T => {
-  if (
-    callerContext.location !== 'remote' ||
-    !state.pendingPermissions.some(isAppOwnedNotebookFolderApproval)
-  ) {
-    return state
-  }
-  return {
-    ...state,
-    pendingPermissions: state.pendingPermissions.filter(
-      (item) => !isAppOwnedNotebookFolderApproval(item)
-    )
-  }
-}
+): T => (callerContext.location === 'remote' ? withoutLocalFolderApprovals(state) : state)
 
 const stateCommand = (
   operation: Promise<AcpStateUpdate>,
