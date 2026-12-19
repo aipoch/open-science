@@ -2,6 +2,7 @@ import { createReadStream, type Dirent } from 'node:fs'
 import { lstat, readFile, readdir, readlink, rm, stat, writeFile } from 'node:fs/promises'
 import { createHash, randomUUID } from 'node:crypto'
 import { join, relative } from 'node:path'
+import { MIGRATION_MARKER_FILENAME } from './data-directories'
 import {
   needsWslNpmMigration,
   npmMigrationPath,
@@ -11,7 +12,7 @@ import {
 
 // Sentinel file in a staged data root. Commit/discard gates validate it before treating a copied
 // target as a committed location or deleting its staging data. Keep these helpers Electron-free.
-export const MIGRATION_MARKER_FILENAME = '.open-science-migration.json'
+export { MIGRATION_MARKER_FILENAME }
 
 export type MigrationInventory = {
   dirs: string[]

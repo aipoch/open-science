@@ -120,6 +120,16 @@ it.each(['flag', 'config-env', 'storage-env', 'explicit-default'] as const)(
   }
 )
 
+it('keeps the packaged Windows default profile when CLI passes its default root explicitly', async () => {
+  const configRoot = resolveBootstrapConfigRoot(home, true, {})
+  const env = await captureChildEnvironment(true, { configRoot })
+  expect(env.OPEN_SCIENCE_CONFIG_ROOT).toBe(configRoot)
+  const options = { appData: home, home, configRoot, packaged: true, platform: 'win32' as const }
+  expect(resolveElectronProfile({ ...options, env })).toBe(
+    resolveElectronProfile({ ...options, env: {} })
+  )
+})
+
 it('preserves an explicit desktop profile even with a custom config root', async () => {
   const profile = join(root, 'selected profile')
   const configRoot = join(root, 'custom config')

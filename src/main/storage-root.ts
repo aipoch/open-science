@@ -4,7 +4,7 @@ import { basename, isAbsolute, join, resolve, sep } from 'node:path'
 
 import { directoryHasFiles } from './storage/location-evidence'
 import { MANAGED_WORKSPACE_OWNERSHIP_DIR } from './storage/managed-workspace-ownership-dir'
-import { MIGRATABLE_DATA_DIRS } from './storage/data-directories'
+import { MIGRATABLE_DATA_DIRS, MIGRATION_MARKER_FILENAME } from './storage/data-directories'
 import { dataLocationIdentity } from './storage/data-location-identity'
 
 import { resolveBootstrapConfigRoot, resolveConfigRootOverride } from './storage/config-root'
@@ -87,6 +87,59 @@ const isPathInsideOrEqual = (parent: string, child: string): boolean => {
     : child.startsWith(prefix)
 }
 
+// Before onboarding, a packaged Windows CLI could store uploads under the explicit
+// default config root. A later launch without the flag shares the same project database.
+const unconfiguredDefault = (): string => {
+  const fallback = computeDefaultDataRoot()
+  if (
+    process.platform !== 'win32' ||
+    !runtimeMetadata().packaged ||
+    process.env.OPEN_SCIENCE_E2E_STORAGE_ROOT?.trim()
+  )
+    return fallback
+  const home = runtimeMetadata().homePath
+  const config = resolveConfigRoot()
+  if (!samePath(resolve(config), resolveBootstrapConfigRoot(home, true, {}))) return fallback
+
+  const desktop = dataRootForParent(home)
+  const alternate = samePath(fallback, desktop) ? dataRootForParent(config) : desktop
+  const candidates = [fallback, alternate]
+  // Validate the fallback before taking the shortcut for a missing alternate.
+  for (const root of candidates) {
+    const entry = lstatSync(root, { throwIfNoEntry: false })
+    if (!entry) {
+      if (root === alternate) return fallback
+      continue
+    }
+    if (
+      !entry.isDirectory() ||
+      lstatSync(join(root, MIGRATION_MARKER_FILENAME), { throwIfNoEntry: false })
+    )
+      throw new DataLocationSelectionError(
+        `Cannot verify existing data locations. Select or recover the original folder before restarting:\n${root}`
+      )
+  }
+  return populatedRoot(candidates) ?? fallback
+}
+
+const populatedRoot = (candidates: string[]): string | undefined => {
+  const physicalLocations = new Set<string>()
+  const populated = candidates.filter((root) => {
+    if (!MIGRATABLE_DATA_DIRS.some((dir) => directoryHasFiles(join(root, dir)))) return false
+    const physicalPath = dataLocationIdentity(root)
+    if (physicalLocations.has(physicalPath)) return false
+    physicalLocations.add(physicalPath)
+    return true
+  })
+  // Releases with the same settings schema used different implicit roots. Neither copy
+  // is authoritative when both contain data; persisting either would hide the other.
+  if (populated.length > 1)
+    throw new DataLocationSelectionError(
+      `Multiple data locations exist. Select or recover the original data folder before restarting:\n${populated.join('\n')}`
+    )
+  return populated[0]
+}
+
 // Relocatable data root. Cached once at startup from settings (a change requires a restart), so this
 // stays a synchronous pure getter for every downstream consumer.
 let cachedDataRoot: string | undefined
@@ -126,25 +179,11 @@ const initDataRoot = (settingsDataRoot: unknown, onboardingCompletedAt?: number)
           ]
         : [])
     ]
-    const physicalLocations = new Set<string>()
-    const populated = candidates.filter((root) => {
-      if (!MIGRATABLE_DATA_DIRS.some((dir) => directoryHasFiles(join(root, dir)))) return false
-      const physicalPath = dataLocationIdentity(root)
-      if (physicalLocations.has(physicalPath)) return false
-      physicalLocations.add(physicalPath)
-      return true
-    })
-    // Releases with the same settings schema used different implicit roots. Neither copy
-    // is authoritative when both contain data; persisting either would hide the other.
-    if (populated.length > 1)
-      throw new DataLocationSelectionError(
-        `Multiple data locations exist. Select or recover the original data folder before restarting:\n${populated.join('\n')}`
-      )
-    return populated[0] ?? (legacyUsedConfig ? configRoot : homeDefault)
+    return populatedRoot(candidates) ?? (legacyUsedConfig ? configRoot : homeDefault)
   }
   cachedDataRoot =
     configuredDataRoot ??
-    (onboardingCompletedAt !== undefined ? legacyDefault() : computeDefaultDataRoot())
+    (onboardingCompletedAt !== undefined ? legacyDefault() : unconfiguredDefault())
 }
 
 // Before initDataRoot has run (early callers, tests), fall back to computeDefaultDataRoot()

@@ -1,12 +1,15 @@
 import { lstatSync, statSync } from 'node:fs'
-import { dirname, isAbsolute, join, normalize } from 'node:path'
-import { resolveConfigRootOverride } from './config-root'
+import { homedir } from 'node:os'
+import { dirname, isAbsolute, join, normalize, relative } from 'node:path'
+import { resolveBootstrapConfigRoot, resolveConfigRootOverride } from './config-root'
 export { resolveBootstrapConfigRoot } from './config-root'
 
 export type ProfileLocationOptions = {
   appData: string
   configRoot: string
   packaged: boolean
+  home?: string
+  platform?: NodeJS.Platform
   env?: NodeJS.ProcessEnv
 }
 
@@ -47,7 +50,16 @@ export const resolveElectronProfile = (options: ProfileLocationOptions): string 
     if (!isAbsolute(explicit)) throw new Error('OPEN_SCIENCE_USER_DATA must be an absolute path.')
     return validateProfilePath(normalize(explicit))
   }
-  if (resolveConfigRootOverride(options.packaged, env)) {
+  const override = resolveConfigRootOverride(options.packaged, env)
+  // A CLI/MCP spelling of the packaged Windows default must not mint a second key
+  // for shared settings. Keep the override itself intact: it also selects the data root.
+  if (
+    override &&
+    ((options.platform ?? process.platform) !== 'win32' ||
+      !options.packaged ||
+      env.OPEN_SCIENCE_E2E_STORAGE_ROOT?.trim() ||
+      relative(resolveBootstrapConfigRoot(options.home ?? homedir(), true, {}), override) !== '')
+  ) {
     return validateProfilePath(join(options.configRoot, 'electron-profile'))
   }
   const suffix = options.packaged ? '' : ' (DEV)'
