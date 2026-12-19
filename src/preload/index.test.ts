@@ -750,6 +750,7 @@ describe('preload bridge — public surface inventory', () => {
       'sessions.unlinkPdfContext',
       'sessions.updateArchive',
       'sessions.useCaseCatalog',
+      'sessions.useCaseHasAttachments',
       'sessions.useCaseIntroduction',
       'settings.addCustomServer',
       'settings.addOnboardingKiloProvider',

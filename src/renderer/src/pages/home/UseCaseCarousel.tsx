@@ -695,6 +695,7 @@ export const UseCaseCarousel = ({
       )}
       {!inlineDetails && source === 'official' && browser && selected && (
         <UseCaseDetailsDialog
+          key={`${selected.slug}:${selected.sha256}`}
           item={selected}
           introductions={introductions}
           opener={browser.opener}

@@ -295,6 +295,7 @@ const REMOTE_LOCAL_ONLY_CHANNELS: GroupedInventory = {
     'org-case-import',
     'org-cases-list',
     'use-case-catalog',
+    'use-case-has-attachments',
     'use-case-introduction'
   ],
   runtime: [
