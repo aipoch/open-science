@@ -4438,6 +4438,7 @@
     "Queued message moved to the composer for editing.": "El mensaje en cola se trasladó al editor de mensajes para editarlo.",
     "Stopping the current run before sending the queued message.": "Deteniendo la ejecución actual antes de enviar el mensaje en cola.",
     "Sending the queued message into the current run.": "Enviando el mensaje en cola a la ejecución actual.",
+    "Sends after this run": "Se enviará al terminar esta ejecución",
     "Queued message will send after the current run finishes.": "El mensaje en cola se enviará después de que finalice la ejecución actual.",
     "Category breakdown is unavailable for this run.": "El desglose de categorías no está disponible para esta ejecución.",
     "Category breakdown is unavailable for this snapshot.": "El desglose de categorías no está disponible para esta instantánea.",

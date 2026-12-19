@@ -4438,6 +4438,7 @@
     "Queued message moved to the composer for editing.": "Message en file d'attente déplacé vers la zone de saisie pour modification.",
     "Stopping the current run before sending the queued message.": "Arrêt de l'exécution en cours avant l'envoi du message en file d'attente.",
     "Sending the queued message into the current run.": "Envoi du message en file d'attente dans l'exécution en cours.",
+    "Sends after this run": "Envoi à la fin de cette exécution",
     "Queued message will send after the current run finishes.": "Le message en file d'attente sera envoyé une fois l'exécution en cours terminée.",
     "Category breakdown is unavailable for this run.": "La répartition par catégorie n’est pas disponible pour cette exécution.",
     "Category breakdown is unavailable for this snapshot.": "La répartition par catégorie n'est pas disponible pour cet instantané.",

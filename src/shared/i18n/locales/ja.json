@@ -4151,6 +4151,7 @@
     "Queued message moved to the composer for editing.": "キュー内のメッセージは編集のためにコンポーザーに移動しました。",
     "Stopping the current run before sending the queued message.": "キュー内のメッセージを送信する前に、現在の実行を停止します。",
     "Sending the queued message into the current run.": "キュー内のメッセージを現在の実行に送信しています。",
+    "Sends after this run": "今回の実行後に送信",
     "Queued message will send after the current run finishes.": "キュー内のメッセージは現在の実行が終わった後に送信されます。",
     "Category breakdown is unavailable for this run.": "この実行ではカテゴリの内訳は利用できません。",
     "Category breakdown is unavailable for this snapshot.": "このスナップショットではカテゴリの内訳は利用できません。",
