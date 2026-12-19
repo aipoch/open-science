@@ -2398,20 +2398,38 @@ class AcpRuntimeCoordinator {
   }
 
   async steerFollowUp(request: AcpSteerFollowUpRequest): Promise<AcpSteerFollowUpResult> {
+    let dispatched = false
+    try {
+      return await this.admitFollowUp(request, (runtime, isCurrent) => {
+        dispatched = true
+        return runtime.steerFollowUp(request, isCurrent)
+      })
+    } catch (error) {
+      if (dispatched) throw error
+      log.info('native follow-up admission refused', { sessionId: request.sessionId })
+      return { injected: false, reason: 'prompt-required' }
+    }
+  }
+
+  private async admitFollowUp(
+    request: AcpSteerFollowUpRequest,
+    send: (runtime: AcpRuntime, isCurrent: () => boolean) => Promise<AcpSteerFollowUpResult>
+  ): Promise<AcpSteerFollowUpResult> {
     this.assertPromptAdmissionOpen()
     const owner = this.findRuntimeForSession(request.sessionId)
-    const capturedTurn = owner?.captureBuiltInSteeringTurn(request.sessionId)
+    if (!owner) return { injected: false, reason: 'no-live-turn' }
+    const capturedTurn = owner.captureSteeringTurn(request.sessionId)
     await this.waitForInitialization()
     this.assertPromptAdmissionOpen()
     await this.promptAdmissionGuard?.(request.sessionId)
     this.assertPromptAdmissionOpen()
     const dispatch = (): Promise<AcpSteerFollowUpResult> => {
-      const runtime = this.runtimeForSession(request.sessionId)
-      if (capturedTurn && (runtime !== owner || !capturedTurn()))
+      const runtime = this.findRuntimeForSession(request.sessionId)
+      if (runtime !== owner || !capturedTurn())
         return Promise.resolve({ injected: false, reason: 'no-live-turn' })
       const isCurrent = (): boolean => {
         if (this.findRuntimeForSession(request.sessionId) !== runtime) return false
-        if (capturedTurn && !capturedTurn()) return false
+        if (!capturedTurn()) return false
         const expected = request.agentTarget
         if (!expected) return true
         const actual = this.runtimeTargets.get(runtime)
@@ -2431,7 +2449,7 @@ class AcpRuntimeCoordinator {
         )
       }
       if (!isCurrent()) return Promise.resolve({ injected: false, reason: 'prompt-required' })
-      return runtime.steerFollowUp(request, isCurrent)
+      return send(runtime, isCurrent)
     }
     return this.promptDispatchAdmissionGuard
       ? this.promptDispatchAdmissionGuard(request.sessionId, dispatch, true)

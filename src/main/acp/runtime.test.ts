@@ -276,6 +276,28 @@ type FakePromptContext = {
 }
 
 // Starts an in-memory fake agent that can create sessions, stream replies, and close sessions.
+const steeringProvenance = (
+  promptMessageId: string
+): NonNullable<AcpPromptRequest['provenanceContext']> => ({
+  promptMessageId,
+  agentFrameId: 'frame',
+  messageBranchId: 'branch',
+  runtimeSegmentId: 'segment'
+})
+
+const createSteeringSessions = (): RuntimeSessionOwner => {
+  const sessions = new RuntimeSessionOwner({
+    loadSession: async () => undefined,
+    mutateSession: vi.fn(),
+    finalizeArtifacts: async () => []
+  })
+  vi.spyOn(sessions, 'begin').mockResolvedValue({} as PersistedChatSession)
+  vi.spyOn(sessions, 'canSteer').mockResolvedValue(true)
+  vi.spyOn(sessions, 'admitSteering').mockReturnValue('live')
+  vi.spyOn(sessions, 'commitTerminal').mockImplementation(async (event, publish) => publish(event))
+  return sessions
+}
+
 const startFakeAgent = (
   process: FakeAgentProcess,
   sessionIds: string[],
@@ -23702,6 +23724,7 @@ describe('ACP runtime session management', () => {
       appVersion: 'test',
       callbacks: { onEvent: (event) => events.push(event) },
       defaultCwd: '/workspace',
+      runtimeSessions: createSteeringSessions(),
       inlineImageBudgetBytes: (await prepareModelImageData(imageBytes)).data.length,
       resolveBackend: () => ({
         framework: { ...opencodeFramework, spawn: () => asAgentProcess(process) },
@@ -23731,7 +23754,7 @@ describe('ACP runtime session management', () => {
       sessionId: session.sessionId,
       text: 'Start',
       attachments: [initial],
-      provenanceContext: { promptMessageId: 'original-prompt' }
+      provenanceContext: steeringProvenance('original-prompt')
     })
     try {
       await started.promise
@@ -23757,7 +23780,7 @@ describe('ACP runtime session management', () => {
         expect(steering).toEqual([])
         expect(commit).not.toHaveBeenCalled()
 
-        await runtime.sendPrompt(request)
+        await runtime.sendPrompt({ ...request, provenanceContext: steeringProvenance('retry') })
         expect(receivedPrompts.at(-1)).toContainEqual(
           expect.objectContaining({ type: 'image', ...(await prepareModelImageData(imageBytes)) })
         )
@@ -23851,13 +23874,18 @@ describe('ACP runtime session management', () => {
       ]
     })
     const runtime = new AcpRuntime({
+      runtimeSessions: createSteeringSessions(),
       appVersion: '0.1.0',
       defaultCwd: '/workspace',
       spawnAgent: () => asAgentProcess(process)
     })
 
     const session = await runtime.createSession({ cwd: '/workspace' })
-    const prompt = runtime.sendPrompt({ sessionId: session.sessionId, text: 'request permission' })
+    const prompt = runtime.sendPrompt({
+      sessionId: session.sessionId,
+      text: 'request permission',
+      provenanceContext: steeringProvenance('permission')
+    })
     await vi.waitFor(() => expect(runtime.getSnapshot().pendingPermissions).toHaveLength(1))
 
     const result = await runtime.steerFollowUp({
@@ -35996,6 +36024,7 @@ it.each([false, true])(
     const rpc = new NotebookLocalRpcServer(service, { transport: 'tcp' })
     let current: Awaited<ReturnType<typeof rpc.issueSessionConnection>> | undefined
     const runtime = new AcpRuntime({
+      runtimeSessions: createSteeringSessions(),
       appVersion: 'test',
       defaultCwd: root,
       resolveBackend: () => ({
@@ -36064,7 +36093,10 @@ it.each([false, true])(
           {
             sessionId: session.sessionId,
             text: 'Analyze with independent calls.',
-            provenanceContext: { promptMessageId: 'loop-user' }
+            provenanceContext: {
+              ...steeringProvenance('loop-user'),
+              agentFrameId: `root-frame-${session.sessionId}`
+            }
           },
           { assertCurrent: () => undefined }
         )

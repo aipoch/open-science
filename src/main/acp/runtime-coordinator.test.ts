@@ -121,7 +121,7 @@ const createFakeRuntime = (options: {
   requestProviderReconnect: ReturnType<typeof vi.fn>
   sendPrompt: ReturnType<typeof vi.fn>
   sendAppContinuation: ReturnType<typeof vi.fn>
-  captureBuiltInSteeringTurn: ReturnType<typeof vi.fn>
+  captureSteeringTurn: ReturnType<typeof vi.fn>
   steerFollowUp: ReturnType<typeof vi.fn>
   steerSideChatAdvisory: ReturnType<typeof vi.fn>
   applyReasoningEffortChange: ReturnType<typeof vi.fn>
@@ -282,7 +282,7 @@ const createFakeRuntime = (options: {
     }
   }
   const sendPrompt = vi.fn(runPrompt)
-  const captureBuiltInSteeringTurn = vi.fn<() => (() => boolean) | undefined>()
+  const captureSteeringTurn = vi.fn<() => () => boolean>(() => () => true)
   const steerFollowUp = vi.fn(async () => ({
     injected: true as const,
     transport: 'acp-steering' as const,
@@ -353,7 +353,7 @@ const createFakeRuntime = (options: {
     sendPrompt,
     sendApplicationPrompt,
     sendAppContinuation,
-    captureBuiltInSteeringTurn,
+    captureSteeringTurn,
     steerFollowUp,
     steerSideChatAdvisory,
     withPromptAdmission: vi.fn(async (work: () => Promise<unknown>) => work()),
@@ -410,7 +410,7 @@ const createFakeRuntime = (options: {
     requestProviderReconnect,
     sendPrompt,
     sendAppContinuation,
-    captureBuiltInSteeringTurn,
+    captureSteeringTurn,
     steerFollowUp,
     steerSideChatAdvisory,
     applyReasoningEffortChange,
@@ -6505,7 +6505,7 @@ describe('AcpRuntimeCoordinator', () => {
     )
   })
 
-  it('refuses native follow-up when prompt admission rejects', async () => {
+  it('distinguishes rejected follow-up admission from a lost dispatch reply', async () => {
     let createdRuntime!: ReturnType<typeof createFakeRuntime>
     const coordinator = new AcpRuntimeCoordinator((callbacks) => {
       createdRuntime = createFakeRuntime({
@@ -6520,9 +6520,38 @@ describe('AcpRuntimeCoordinator', () => {
       throw new Error('Close Side chat before sending a message to Main.')
     })
 
-    await expect(
+    const steer = (): ReturnType<typeof coordinator.steerFollowUp> =>
       coordinator.steerFollowUp({ sessionId: session.sessionId, text: 'focus on tests' })
-    ).rejects.toThrow(/Close Side chat/)
+    const refused = { injected: false, reason: 'prompt-required' }
+    await expect(steer()).resolves.toEqual(refused)
+    coordinator.setPromptAdmissionGuard(async () => {})
+    coordinator.setPromptDispatchAdmissionGuard(async () => {
+      throw new Error('Session is being deleted')
+    })
+    await expect(steer()).resolves.toEqual(refused)
+    expect(createdRuntime.steerFollowUp).not.toHaveBeenCalled()
+    coordinator.setPromptDispatchAdmissionGuard(async (_, dispatch) => dispatch())
+    createdRuntime.steerFollowUp.mockRejectedValueOnce(new Error('Lost reply'))
+    await expect(steer()).rejects.toThrow('Lost reply')
+    expect(createdRuntime.steerFollowUp).toHaveBeenCalledOnce()
+  })
+
+  it('does not steer a Session acquired only during guarded admission', async () => {
+    let createdRuntime!: ReturnType<typeof createFakeRuntime>
+    const coordinator = new AcpRuntimeCoordinator((callbacks) => {
+      createdRuntime = createFakeRuntime({
+        frameworkId: 'codebuddy',
+        sessionIds: ['session-1'],
+        callbacks
+      })
+      return createdRuntime.runtime
+    })
+    const admission = createDeferred<void>()
+    coordinator.setPromptAdmissionGuard(async () => admission.promise)
+    const followUp = coordinator.steerFollowUp({ sessionId: 'session-1', text: 'focus' })
+    await coordinator.createSession({ cwd: '/workspace' })
+    admission.resolve()
+    await expect(followUp).resolves.toEqual({ injected: false, reason: 'no-live-turn' })
     expect(createdRuntime.steerFollowUp).not.toHaveBeenCalled()
   })
 
@@ -6540,7 +6569,7 @@ describe('AcpRuntimeCoordinator', () => {
     const admission = createDeferred<void>()
     const entered = createDeferred<void>()
     let currentTurn = 'original'
-    createdRuntime.captureBuiltInSteeringTurn.mockImplementation(() => {
+    createdRuntime.captureSteeringTurn.mockImplementation(() => {
       const captured = currentTurn
       return () => currentTurn === captured
     })

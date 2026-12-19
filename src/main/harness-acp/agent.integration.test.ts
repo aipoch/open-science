@@ -886,7 +886,11 @@ it.each(['received', 'lost', 'only RPC lost', 'no model evidence'] as const)(
     const store = createJournalAgentStore({ directory: join(f.directory, 'checkpoints') })
     const turnToken = 'active-workspace-turn'
     const transcript: string[] = []
-    const live = { turnToken, signal: new AbortController().signal }
+    const live = {
+      turnToken,
+      promptMessageId: 'baseline-prompt',
+      signal: new AbortController().signal
+    }
     const publishUserMessage = vi.fn(({ text }: { text: string }) => transcript.push(text))
     let droppedReply: unknown
     const connection =
@@ -901,6 +905,7 @@ it.each(['received', 'lost', 'only RPC lost', 'no model evidence'] as const)(
             }
           } as never)
     const workflow = new AcpNativeFollowUpWorkflow({
+      runtimeSessions: { canSteer: async () => true, admitSteering: () => 'live' },
       connection: () => connection,
       capabilities: () => retainInitializeCapabilities(f.initialization),
       frameworkId: () => 'open-science-agent',
@@ -985,7 +990,11 @@ it.each(['received', 'lost', 'only RPC lost', 'no model evidence'] as const)(
     expect(after.inbox).toEqual([])
     if (reply !== 'lost') {
       expect(publishUserMessage).toHaveBeenCalledExactlyOnceWith(
-        expect.objectContaining({ sessionId: 'workspace-session', text })
+        expect.objectContaining({
+          sessionId: 'workspace-session',
+          text,
+          steeringOrigin: { promptMessageId: live.promptMessageId, executionId: turnToken }
+        })
       )
       expect(transcript.slice(0, 3)).toEqual(['Baseline answer', text, 'Corrected answer'])
     } else expect(publishUserMessage).not.toHaveBeenCalled()

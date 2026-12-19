@@ -1582,6 +1582,55 @@ const performSendWorkspaceMessage = async (
       rearmExistingStableMessage = true
     }
     if (input.requireExistingSession && !session) return undefined
+    if (
+      session?.runtimeTranscriptOwner === 'main' &&
+      session.activeRun &&
+      !runtime.state.promptInFlightSessionIds.includes(sessionId) &&
+      !existingStableMessage
+    ) {
+      const promptId = session.activeRun.promptMessageId
+      const followUp = session.messages.findLast(
+        (message) => message.role === 'user' && message.responseToMessageId === promptId
+      )
+      if (followUp) {
+        const activeBranch = (graph: ChatSession['conversationGraph']): string | undefined =>
+          graph?.frames.find(({ id }) => id === graph.activeFrameId)?.activeBranchId
+        const branch = activeBranch(session.conversationGraph)
+        const settled = Promise.withResolvers<void>()
+        const unsubscribe = useSessionStore.subscribe(({ sessions }) => {
+          if (sessions.find(({ id }) => id === sessionId)?.activeRun?.promptMessageId !== promptId)
+            settled.resolve()
+        })
+        const signal = attempt.stopStorage.signal
+        const stop = (): void => settled.resolve()
+        signal.addEventListener('abort', stop, { once: true })
+        try {
+          await waitForWorkspaceSendStorage(
+            {
+              operation: 'flush-before-send',
+              sessionId,
+              projectId: session.projectId,
+              promptMessageId: submissionMessageId
+            },
+            settled.promise,
+            attempt.trace
+          )
+        } catch (error) {
+          reportWorkspaceOperationError(sessionId, errorMessage(error))
+          return undefined
+        } finally {
+          unsubscribe()
+          signal.removeEventListener('abort', stop)
+        }
+        if (lifecycle.isCurrent?.() === false) return undefined
+        session = useSessionStore.getState().sessions.find((item) => item.id === sessionId)
+        if (
+          !session?.messages.some(({ id }) => id === followUp.id) ||
+          activeBranch(session.conversationGraph) !== branch
+        )
+          return undefined
+      }
+    }
     if (!canAdmitExistingWorkspacePrompt(runtime.state, input)) return undefined
     if (session?.delegationPolicyAuthorityPending) {
       try {
