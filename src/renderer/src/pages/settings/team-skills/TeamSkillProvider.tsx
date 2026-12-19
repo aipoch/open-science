@@ -274,8 +274,10 @@ export function TeamSkillProvider({
     [scope]
   )
   const openTeamMarket = useCallback(
-    (skillId?: string) => {
-      if (scope) setMarketIntent({ key: ++nextMarketIntentKey.current, skillId })
+    (skillId?: string): boolean => {
+      if (!scope) return false
+      setMarketIntent({ key: ++nextMarketIntentKey.current, skillId })
+      return true
     },
     [scope]
   )

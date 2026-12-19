@@ -61,6 +61,7 @@ export async function composeSessionFoundation({
         .registeredHelperCatalog()
         .refresh()
         .then(() => {
+          settingsService.handleLocalSkillsChangedForTeamNotifications()
           broadcastToRenderers('skills:catalog-changed', undefined)
           return runtimeRef.current?.requestSkillsReload()
         })
