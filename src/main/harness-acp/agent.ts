@@ -499,6 +499,9 @@ export function createHarnessAcpAgent(
   }>()
   const store = createJournalAgentStore({
     directory: join(directory, 'checkpoints'),
+    // Host-owned local checkpoint directory: avoid O(N^2) warm re-hashing on long sessions,
+    // falling back to full SHA-256 verification on metadata changes and cold restores.
+    warmReadVerification: 'stat',
     onLockWait: ({ sessionId, ...event }) => {
       void sessionId
       const trace = checkpointLockTrace.getStore()

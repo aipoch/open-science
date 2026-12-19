@@ -72,7 +72,7 @@ export { createMemoryAgentStore } from './memory-store'
 export { createJsonFileAgentStore } from './file-store'
 export type { JsonFileAgentStoreOptions } from './file-store'
 export { createJournalAgentStore } from './journal-store'
-export type { JournalAgentStoreOptions } from './journal-store'
+export type { JournalAgentStoreOptions, JournalWarmReadVerification } from './journal-store'
 export type { AgentSession } from './session'
 export type {
   Json,
