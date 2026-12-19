@@ -4219,6 +4219,8 @@ test('keeps attachment tabs and rows visually consistent', async ({ app }) => {
     await expect(skillsTab).toHaveCSS('font-weight', '500')
     await expect(skillsTab).not.toHaveCSS('color', primary)
     const fileUpload = filesPanel.getByRole('button', { name: 'Upload files', exact: true })
+    // Read the shared base color instead of the hover color left by the upload interaction.
+    await page.mouse.move(0, 0)
     const colors = await fileUpload.evaluate((element) => {
       const { backgroundColor, color } = getComputedStyle(element)
       return { backgroundColor, color }
