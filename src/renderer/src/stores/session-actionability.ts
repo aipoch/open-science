@@ -111,6 +111,31 @@ export const isSessionWaitReason = (status: string): status is SessionWaitReason
   status === 'waiting-for-user' ||
   status === 'waiting-plan-approval'
 
+export const pendingBindingTarget = (session: ChatSession): string | undefined =>
+  session.isPending ? session.pendingBindingSessionId : undefined
+
+export const pendingBindingSessionIds = (sessions: readonly ChatSession[]): Set<string> => {
+  const ids = new Set<string>()
+  for (const session of sessions) {
+    const target = pendingBindingTarget(session)
+    if (target) ids.add(target)
+  }
+  return ids
+}
+
+// Decide again at publication because the catalog may change during a history read.
+export const resolvePendingBindingBaseline = (
+  existing: ChatSession | undefined,
+  prepared: PersistedChatSession
+): 'use-existing' | 'use-prepared' | 'reload-newer' | 'mismatch' => {
+  if (!existing) return 'use-prepared'
+  if (existing.projectId !== prepared.projectId || existing.id !== prepared.id) return 'mismatch'
+  const current = existing.revision ?? 0
+  const baseline = prepared.revision ?? 0
+  if (existing.contentLoaded === false) return current > baseline ? 'reload-newer' : 'use-prepared'
+  return current >= baseline ? 'use-existing' : 'use-prepared'
+}
+
 export const sessionAwaitsHistoryReplay = (
   session: Pick<SessionInteractionSource, 'isPending' | 'pendingHistoryReplay'> | undefined
 ): boolean => Boolean(session?.isPending || session?.pendingHistoryReplay)
