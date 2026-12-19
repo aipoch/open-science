@@ -521,20 +521,24 @@ const readTeamProtocols = (model: Record<string, unknown>): string[] => {
   ]
 }
 
-const parseRetryAfterMs = (rawHeader: string | null, nowMs: number): number | undefined => {
+const parseRetryAfterMs = (
+  rawHeader: string | null,
+  nowMs: number,
+  ceilingMs = 300_000
+): number | undefined => {
   if (!rawHeader) return undefined
   const value = rawHeader.trim()
   if (!value) return undefined
   if (/^[0-9]+$/u.test(value)) {
     const seconds = Number.parseInt(value, 10)
     if (Number.isFinite(seconds) && seconds >= 0) {
-      return Math.min(300_000, Math.max(1_000, seconds * 1_000))
+      return Math.min(ceilingMs, Math.max(1_000, seconds * 1_000))
     }
   }
   const timestamp = Date.parse(value)
   if (!Number.isFinite(timestamp)) return undefined
   const delta = timestamp - nowMs
-  return Math.min(300_000, Math.max(1_000, delta))
+  return Math.min(ceilingMs, Math.max(1_000, delta))
 }
 
 const errorCodeFrom = (status: number, body: unknown): { code: TeamErrorCode; reason?: string } => {
@@ -1462,7 +1466,8 @@ export class TeamApi {
     response: Response,
     text: string,
     message: string,
-    includeDetails = false
+    includeDetails = false,
+    retryAfterCeilingMs?: number
   ): TeamApiError {
     let parsed: unknown
     try {
@@ -1496,7 +1501,7 @@ export class TeamApi {
     }
     const retryAfterMs =
       response.status === 429
-        ? parseRetryAfterMs(response.headers.get('retry-after'), this.now())
+        ? parseRetryAfterMs(response.headers.get('retry-after'), this.now(), retryAfterCeilingMs)
         : undefined
     return new TeamApiError(code, message, response.status, reason, details, retryAfterMs)
   }
@@ -1530,7 +1535,9 @@ export class TeamApi {
           options.signal
         )
         if (!response.ok) {
-          throw this.buildHttpError(response, text, 'The team request failed.', true)
+          // Token rotation has its own deadline. Never shorten it to the notification poll cap.
+          const retryCeiling = url.endsWith('/oauth/token') ? Number.MAX_SAFE_INTEGER : undefined
+          throw this.buildHttpError(response, text, 'The team request failed.', true, retryCeiling)
         }
         if (!text && options.allowEmpty) return {}
         try {

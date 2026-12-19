@@ -105,6 +105,21 @@ describe('Team API client', () => {
     await pending
   })
 
+  it('preserves the full token endpoint Retry-After beyond the notification poll cap', async () => {
+    const api = new TeamApi({
+      fetch: vi.fn<typeof fetch>().mockResolvedValue(
+        new Response('{}', {
+          status: 429,
+          headers: { 'Retry-After': '600' }
+        })
+      )
+    })
+    await expect(api.refreshToken(SERVER, 'rt_old')).rejects.toMatchObject({
+      code: 'rate-limited',
+      retryAfterMs: 600_000
+    })
+  })
+
   it('treats invalid_grant on refresh as an expired sign-in', async () => {
     const fetchMock = vi
       .fn<typeof fetch>()

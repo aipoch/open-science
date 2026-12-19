@@ -437,40 +437,58 @@ describe('Team account owner', () => {
     })
   })
 
-  it('preserves stored credentials when token refresh hits a transient server or network outage and recovers once reachable', async () => {
+  it.each([
+    new TeamApiError('timeout', 'Lost refresh response'),
+    new TeamApiError('network', 'Connection reset'),
+    new TeamApiError('server-error', 'Bad gateway', 502)
+  ])('does not replay a refresh token after an ambiguous $code failure', async (error) => {
     const dir = await createRoot()
     await seedSettings(dir)
     const api = createApi()
+    api.refreshToken.mockRejectedValue(error)
+    const { owner, credentials } = await createOwner(dir, api)
+    await seedSession(credentials, { tokenExpiresAt: Date.now() - 1_000 })
+
+    await owner.initialize()
+    expect(owner.getView().state).toBe('expired')
+    expect(await credentials.readSession()).toBeUndefined()
+    await owner.check()
+    expect(api.refreshToken).toHaveBeenCalledTimes(1)
+  })
+
+  it('shares the token endpoint Retry-After across restore, checks and forced refresh', async () => {
+    const dir = await createRoot()
+    await seedSettings(dir)
+    const api = createApi()
+    let now = Date.now()
     api.refreshToken
-      .mockRejectedValueOnce(new TeamApiError('server-error', 'bad gateway', 502))
-      .mockRejectedValueOnce(new TeamApiError('network', 'server offline'))
+      .mockRejectedValueOnce(
+        new TeamApiError('rate-limited', 'Wait', 429, 'RATE_LIMITED', undefined, 60_000)
+      )
       .mockResolvedValueOnce({
         accessToken: 'at_recovered',
         refreshToken: 'rt_recovered',
         expiresIn: 900,
-        tokenExpiresAt: Date.now() + 900_000
+        tokenExpiresAt: now + 900_000
       })
-    const { owner } = await createOwner(dir, api)
-    const credentials = new TeamCredentialStore(dir)
-    await seedSession(credentials, { tokenExpiresAt: Date.now() - 1_000 })
+    const { owner, credentials } = await createOwner(dir, api, { now: () => now })
+    await seedSession(credentials, { tokenExpiresAt: now - 1_000 })
 
-    // Startup restore while server returns 502 must stay unreachable (not expired) and keep session.
     await owner.initialize()
     expect(owner.getView().state).toBe('unreachable')
     expect(await credentials.readSession()).toMatchObject({ refreshToken: 'rt_1' })
-
-    // A second transient network failure during getAccessToken must still preserve credentials.
-    await expect(owner.getAccessToken()).rejects.toMatchObject({ code: 'network' })
-    expect(owner.getView().state).toBe('unreachable')
-    expect(await credentials.readSession()).toMatchObject({ refreshToken: 'rt_1' })
-
-    // Once the server restarts, check() refreshes automatically without requiring a browser re-login.
-    const recovered = await owner.check()
-    expect(recovered.state).toBe('authenticated')
-    expect(await credentials.readSession()).toMatchObject({
-      accessToken: 'at_recovered',
-      refreshToken: 'rt_recovered'
+    now += 15_000
+    await owner.check()
+    await expect(owner.getAccessToken(true)).rejects.toMatchObject({
+      status: 429,
+      retryAfterMs: 45_000
     })
+    expect(api.refreshToken).toHaveBeenCalledTimes(1)
+
+    now += 45_000
+    expect((await owner.check()).state).toBe('authenticated')
+    expect(api.refreshToken).toHaveBeenCalledTimes(2)
+    expect(await credentials.readSession()).toMatchObject({ refreshToken: 'rt_recovered' })
   })
 
   it('removes the Team provider on logout and restores the previous personal model', async () => {
