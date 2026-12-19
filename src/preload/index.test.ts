@@ -120,6 +120,10 @@ type PreloadApi = {
     listSkillSources: () => unknown
     addSkillSource: (request: unknown) => unknown
     removeSkillSource: (request: unknown) => unknown
+    listSkillMarketplaceSources: () => unknown
+    inspectSkillMarketplaceSource: (request: unknown) => unknown
+    addSkillMarketplaceSource: (request: unknown) => unknown
+    removeSkillMarketplaceSource: (request: unknown) => unknown
     previewGitHubSkill: (request: unknown) => unknown
     previewAgentHomeSkill: (request: unknown) => unknown
     exportSkill: (request: unknown) => unknown
@@ -753,6 +757,7 @@ describe('preload bridge — public surface inventory', () => {
       'sessions.useCaseIntroduction',
       'settings.addCustomServer',
       'settings.addOnboardingKiloProvider',
+      'settings.addSkillMarketplaceSource',
       'settings.addSkillSource',
       'settings.authenticateCustomServer',
       'settings.authenticateDeviceCredential',
@@ -801,6 +806,7 @@ describe('preload bridge — public surface inventory', () => {
       'settings.importSkill',
       'settings.importSkillZip',
       'settings.importSkillZipBatch',
+      'settings.inspectSkillMarketplaceSource',
       'settings.installClaude',
       'settings.installCodeBuddy',
       'settings.installCodex',
@@ -825,6 +831,7 @@ describe('preload bridge — public surface inventory', () => {
       'settings.listConnectors',
       'settings.listDeviceCredentials',
       'settings.listSkillMarketplace',
+      'settings.listSkillMarketplaceSources',
       'settings.listSkillSources',
       'settings.listSkills',
       'settings.loginIsolatedClaude',
@@ -860,6 +867,7 @@ describe('preload bridge — public surface inventory', () => {
       'settings.removeDeviceCredential',
       'settings.removeGitHubToken',
       'settings.removeNotebookNetwork',
+      'settings.removeSkillMarketplaceSource',
       'settings.removeSkillSource',
       'settings.replayConnectorApproval',
       'settings.replayPendingConnectorApprovals',
@@ -1996,6 +2004,30 @@ const cases: ForwardingCase[] = [
     invoke: (a) => a.settings.removeSkillSource({ id: 'saved' }),
     channel: 'settings:remove-skill-source',
     args: [{ id: 'saved' }]
+  },
+  {
+    name: 'settings.listSkillMarketplaceSources',
+    invoke: (a) => a.settings.listSkillMarketplaceSources(),
+    channel: 'settings:list-skill-marketplace-sources',
+    args: []
+  },
+  {
+    name: 'settings.inspectSkillMarketplaceSource',
+    invoke: (a) => a.settings.inspectSkillMarketplaceSource({ url: 'o/r' }),
+    channel: 'settings:inspect-skill-marketplace-source',
+    args: [{ url: 'o/r' }]
+  },
+  {
+    name: 'settings.addSkillMarketplaceSource',
+    invoke: (a) => a.settings.addSkillMarketplaceSource({ candidateToken: 'tok' }),
+    channel: 'settings:add-skill-marketplace-source',
+    args: [{ candidateToken: 'tok' }]
+  },
+  {
+    name: 'settings.removeSkillMarketplaceSource',
+    invoke: (a) => a.settings.removeSkillMarketplaceSource({ sourceId: 'github-1' }),
+    channel: 'settings:remove-skill-marketplace-source',
+    args: [{ sourceId: 'github-1' }]
   },
   // command-line launcher install/uninstall/status
   {

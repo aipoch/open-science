@@ -1,0 +1,34 @@
+{
+  "ownerPaths": [
+    "src/main/skill-marketplace/adapters.ts",
+    "src/main/skill-marketplace/adapters.test.ts",
+    "src/main/skill-marketplace/source-repository.ts",
+    "src/main/skill-marketplace/source-repository.test.ts",
+    "src/main/skill-marketplace/zip-extract-safe.ts",
+    "src/main/skill-marketplace/zip-extract-safe.test.ts",
+    "src/main/skill-marketplace/source-url.ts",
+    "src/main/skill-marketplace/source-package.ts"
+  ],
+  "interfacePaths": [
+    "src/main/skill-marketplace/adapters.ts",
+    "src/main/skill-marketplace/source-repository.ts",
+    "src/main/skill-marketplace/source-package.ts"
+  ],
+  "consumerModules": ["skill_marketplace", "settings_service_facade"],
+  "testFiles": {
+    "owner": [
+      "src/main/skill-marketplace/adapters.test.ts",
+      "src/main/skill-marketplace/source-repository.test.ts",
+      "src/main/skill-marketplace/zip-extract-safe.test.ts"
+    ],
+    "contract": ["src/main/skill-marketplace/service.test.ts"],
+    "consumer": [
+      "src/main/settings/application-commands.test.ts",
+      "src/main/settings/service.test.ts",
+      "src/renderer/src/pages/settings/SkillMarketplace.render.test.tsx"
+    ]
+  },
+  "capabilityOverlays": ["windows_sensitive", "e2e_regressions", "e2e_delegation"],
+  "fallbackCapability": "main_runtime",
+  "fullTestReason": "Multi-source marketplace adapters, encrypted source persistence, and bounded ZIP extraction expand the reviewed skill_marketplace source boundary; retain full validation until the expanded boundary is reviewed and reclassified."
+}

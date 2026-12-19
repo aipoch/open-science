@@ -88,6 +88,10 @@ const expectedChannels = [
   'settings:list-connectors',
   'settings:list-skills',
   'settings:list-skill-marketplace',
+  'settings:list-skill-marketplace-sources',
+  'settings:inspect-skill-marketplace-source',
+  'settings:add-skill-marketplace-source',
+  'settings:remove-skill-marketplace-source',
   'settings:get-skill-marketplace-batch',
   'settings:stop-skill-marketplace-batch',
   'settings:get-skill-marketplace-detail',
@@ -325,6 +329,61 @@ describe('Settings core application commands', () => {
     expect(serviceMethod('getSkillMarketplaceDetail')).toHaveBeenCalledWith(request)
     expect(serviceMethod('listSkillMarketplace')).toHaveBeenCalledWith({
       snapshotId: request.snapshotId
+    })
+  })
+  it('dispatches Skill Marketplace source management commands to the service', async () => {
+    const { dependencies, serviceMethod } = createDependencies()
+    const router = createApplicationCommandRouter()
+    registerCoreSettingsApplicationCommands(router.registrar, dependencies)
+    serviceMethod('listSkillMarketplaceSources').mockResolvedValue([])
+    serviceMethod('inspectSkillMarketplaceSource').mockResolvedValue({
+      candidateToken: 'tok',
+      kind: 'github',
+      name: 'Repo',
+      url: 'https://github.com/o/r',
+      trust: 'user-approved'
+    })
+    serviceMethod('addSkillMarketplaceSource').mockResolvedValue({
+      id: 'github-1',
+      kind: 'github',
+      name: 'Repo',
+      url: 'https://github.com/o/r',
+      trust: 'user-approved',
+      removable: true
+    })
+    serviceMethod('removeSkillMarketplaceSource').mockResolvedValue(true)
+
+    await expect(
+      router.dispatcher.invoke(
+        settingsCoreApplicationCommands.listSkillMarketplaceSources,
+        invocation([])
+      )
+    ).resolves.toEqual([])
+    await router.dispatcher.invoke(
+      settingsCoreApplicationCommands.inspectSkillMarketplaceSource,
+      invocation([{ url: 'o/r' }] as const)
+    )
+    await router.dispatcher.invoke(
+      settingsCoreApplicationCommands.addSkillMarketplaceSource,
+      invocation([{ candidateToken: 'tok' }] as const)
+    )
+    await router.dispatcher.invoke(
+      settingsCoreApplicationCommands.removeSkillMarketplaceSource,
+      invocation([{ sourceId: 'github-1' }] as const)
+    )
+    expect(serviceMethod('listSkillMarketplaceSources')).toHaveBeenCalledWith()
+    expect(serviceMethod('inspectSkillMarketplaceSource')).toHaveBeenCalledWith(
+      { url: 'o/r' },
+      'web:settings-client'
+    )
+    expect(serviceMethod('addSkillMarketplaceSource')).toHaveBeenCalledWith(
+      {
+        candidateToken: 'tok'
+      },
+      'web:settings-client'
+    )
+    expect(serviceMethod('removeSkillMarketplaceSource')).toHaveBeenCalledWith({
+      sourceId: 'github-1'
     })
   })
   it('routes model refresh through the runtime workflow before publishing the snapshot', async () => {
