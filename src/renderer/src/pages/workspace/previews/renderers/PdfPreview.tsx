@@ -3447,6 +3447,8 @@ const PdfReaderContent = ({
           back: [...history.back, { anchor, zoom, rendition }].slice(-50),
           forward: []
         }))
+      // Updating reading history also runs layout restoration. The link now owns the viewport.
+      viewportAnchorRef.current = undefined
       scrollToPage(destination.pageNumber)
       pendingLinkRef.current = { destination, translated, sourcePageNumber, centerAnchor }
       scrollRef.current?.focus({ preventScroll: true })

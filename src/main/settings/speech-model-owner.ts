@@ -7,9 +7,10 @@ import {
   type RemoteSpeechConfig
 } from '@aipoch/speech'
 import { customProviderRequiresKey } from '../../shared/provider-url-policy'
-import { speechLanguageSchema, type SpeechLanguage } from '@aipoch/speech/contracts'
+import { miniMaxSpeech, speechLanguageSchema, type SpeechLanguage } from '@aipoch/speech/contracts'
 import {
   speechMutationSchema,
+  supportsSpeechModel,
   speechTestSchema,
   speechLabel,
   type SpeechSnapshot,
@@ -46,6 +47,7 @@ const snapshot = (settings: StoredSettings): SpeechSnapshot => ({
   revision: settings.speechRevision ?? 'initial',
   services: (settings.speechServices ?? []).map((service) => ({
     id: service.id,
+    ...(service.vendorId && { vendorId: service.vendorId }),
     name: service.name,
     baseUrl: service.baseUrl,
     choices: service.choices,
@@ -61,7 +63,10 @@ function draftService(
 ): StoredSpeechService {
   const { key, service } = request
   const old = settings.speechServices?.find((s) => s.id === service.id)
-  const saved = old?.baseUrl === service.baseUrl && key === 'keep' ? old : undefined
+  const saved =
+    old?.baseUrl === service.baseUrl && old.vendorId === service.vendorId && key === 'keep'
+      ? old
+      : undefined
   const result = {
     ...service,
     ...(typeof key === 'object'
@@ -79,13 +84,15 @@ function speechChoice(
 ): { label: string; speech: RemoteSpeechConfig & { language: SpeechLanguage } } | undefined {
   const choice = service.choices.find((c) => c.id === choiceId)
   const language = speechLanguageSchema.safeParse(choice?.language).data
-  if (!choice || !language || !configured(service)) return
+  if (!choice || !language || !configured(service) || !supportsSpeechModel(service, choice.modelId))
+    return
   return {
     label: speechLabel(service, choice),
     speech: {
       kind: 'remote-http',
-      style: 'audio-speech',
-      endpoint: `${service.baseUrl}/audio/speech`,
+      style: service.vendorId ?? 'audio-speech',
+      endpoint:
+        service.baseUrl + (service.vendorId === 'minimax' ? miniMaxSpeech.path : '/audio/speech'),
       model: choice.modelId,
       voice: choice.voiceId,
       language
@@ -176,6 +183,7 @@ export class SpeechModelOwner {
           if (
             binding?.serviceId === next.id &&
             (old?.baseUrl !== next.baseUrl ||
+              old.vendorId !== next.vendorId ||
               !next.choices.some((c) => c.id === current.filmSpeech?.choiceId))
           )
             binding = undefined
@@ -221,7 +229,11 @@ export class SpeechModelOwner {
       const message = error instanceof Error ? error.message : ''
       if (/HTTP (401|403)|API key|credential|keychain/i.test(message))
         return { ok: false, code: 'credentials' }
-      if (/HTTP (400|404|422)/.test(message)) return { ok: false, code: 'configuration' }
+      if (/HTTP (400|404|422)|speech configuration rejected/.test(message))
+        return { ok: false, code: 'configuration' }
+      if (/HTTP 429|rate limited/.test(message)) return { ok: false, code: 'rate-limit' }
+      if (/HTTP 402|quota exceeded/.test(message)) return { ok: false, code: 'quota' }
+      if (/timed out/.test(message)) return { ok: false, code: 'timeout' }
       return { ok: false, code: /WAV|audio|too large/i.test(message) ? 'audio' : 'service' }
     } finally {
       if (this.previews.get(client)?.controller === controller) this.previews.delete(client)

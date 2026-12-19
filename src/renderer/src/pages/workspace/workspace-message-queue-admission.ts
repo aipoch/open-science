@@ -14,7 +14,7 @@ import type {
   MessageQueueError,
   MessageQueueItem
 } from './composer-contract'
-import { docToArtifactRefs } from './composer/composer-doc'
+import { docToMessageParts } from './composer/composer-doc'
 import { MESSAGE_QUEUE_ANNOUNCEMENTS } from './workspace-message-queue-announcement'
 import {
   WorkspaceMessageQueueOwner,
@@ -144,7 +144,10 @@ const queuedItemHasPayload = (item: MessageQueueItem): boolean =>
   item.attachmentCount > 0 ||
   (item.snapshot?.annotations?.length ?? 0) > 0 ||
   item.forcedSkillIds.length > 0 ||
-  Boolean(item.snapshot && docToArtifactRefs(item.snapshot.doc).length > 0) ||
+  Boolean(
+    item.snapshot &&
+    docToMessageParts(item.snapshot.doc).some((part) => part.type !== 'text' || part.text.trim())
+  ) ||
   Boolean(item.snapshot?.pdfContext)
 
 const isQueueLiveTurn = (session: ChatSession | undefined): boolean =>

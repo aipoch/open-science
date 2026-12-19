@@ -23,6 +23,7 @@ import type {
   DurableDelegateResult
 } from './delegated-work-record-types'
 import type {
+  CertifyDelegateBackend,
   DelegateExecution,
   DelegateMessageAcceptanceEvidence,
   DelegatePermissionResponse,
@@ -298,6 +299,7 @@ type DurableDelegatedWork = Readonly<{
 
 type CreateDurableDelegatedWorkOptions = Readonly<{
   execution: DelegateExecution
+  certifyBackend?: CertifyDelegateBackend
   records: DelegatedWorkDurableRecords
   assertAvailable?: (caller: AuthenticatedDelegateCaller) => Promise<void> | void
   resolveExecutionModel: (

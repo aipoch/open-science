@@ -33,6 +33,30 @@ it('keeps failure/recovery evidence while excluding unrequested code and researc
   expect(result).not.toHaveProperty('executionCodeCoverage')
 })
 
+it('includes recognized Shell receipt states and cleanup stages in Notebook diagnostics', () => {
+  const scope = { projectId: 'p', sessionId: 's' }
+  const result = projectDiagnosticNotebook(
+    {
+      ...scope,
+      runs: [
+        { shellCommandState: 'not-submitted' },
+        { shellCommandState: 'receipt-missing', shellCleanupFailure: 'process' },
+        { shellCommandState: 'receipt-complete', shellCleanupFailure: 'files' },
+        { shellCommandState: 'arbitrary-content', shellCleanupFailure: 'arbitrary-content' },
+        { status: 'completed' }
+      ]
+    },
+    scope
+  )
+  expect(result.runs).toEqual([
+    { shellCommandState: 'not-submitted' },
+    { shellCommandState: 'receipt-missing', shellCleanupFailure: 'process' },
+    { shellCommandState: 'receipt-complete', shellCleanupFailure: 'files' },
+    {},
+    { status: 'completed' }
+  ])
+})
+
 it('rejects a misplaced document and counts omitted historical runs', () => {
   expect(() =>
     projectDiagnosticNotebook(

@@ -37,7 +37,7 @@ import type { SessionPackageManifest, SessionPackageRequest } from '../../shared
 import type { PersistedChatSession } from '../../shared/session-persistence'
 import { createUploadVersionReference, parseUploadVersionReference } from '../../shared/uploads'
 import { canonicalJson, sha256, type CanonicalJson } from '../artifacts/provenance-canonical'
-import { reproductionRecipes } from '../artifacts/reproducibility-host'
+import { matchingReproductionRecipes } from '../artifacts/reproducibility-host'
 import { validatePackageLiterature } from './literature'
 import { packageLiteratureSchema } from './literature-contract'
 import { validatePackagePdfNotes } from './pdf-notes'
@@ -954,10 +954,8 @@ export const prepareNativeImport = async (
       ['evidenceJson', 'evidenceChecksum', 'evidenceStorageKey']
     ]) {
       if (typeof row[jsonKey] !== 'string') continue
-      const value = mapReferences(JSON.parse(row[jsonKey]), identities) as Record<
-        string,
-        CanonicalJson
-      >
+      const original = JSON.parse(row[jsonKey])
+      const value = mapReferences(original, identities) as Record<string, CanonicalJson>
       if (jsonKey === 'evidenceJson') {
         const evidence =
           value as unknown as import('../../shared/artifact-provenance').ArtifactVersionEvidence
@@ -993,11 +991,15 @@ export const prepareNativeImport = async (
           }
           snapshot.analysisRevision = { ...fields, revisionId: sha256(canonicalJson(fields)) }
         }
-        if (snapshot.reproducibilityRecipe && snapshot.provenanceGraph)
-          snapshot.reproducibilityRecipe = reproductionRecipes.sealArtifactReproducibilityRecipe({
+        if (snapshot.reproducibilityRecipe && snapshot.provenanceGraph) {
+          // Remap identities, but keep the path convention used by the recorded script.
+          const recipes = matchingReproductionRecipes(original.reproducibilityRecipe, original)
+          if (!recipes) throw new Error('Invalid source reproduction recipe.')
+          snapshot.reproducibilityRecipe = recipes.sealArtifactReproducibilityRecipe({
             ...snapshot,
             provenanceGraph: snapshot.provenanceGraph
           })
+        }
       }
       if (
         jsonKey === 'evidenceJson' &&

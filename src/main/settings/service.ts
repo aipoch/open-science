@@ -721,7 +721,8 @@ class SettingsService {
       userClaudeDir: this.userClaudeDir,
       userCodexDir,
       allocateSettingsIdSequence,
-      resolveCodeBuddyExecutable: (path) => this.runtimeManager.resolveCodeBuddyExecutable(path),
+      resolveCodeBuddyExecutable: (path, site, signal) =>
+        this.runtimeManager.resolveCodeBuddyExecutable(path, site, signal),
       resolveCodexExecutable: async (adapterPath, nativePath, prepareForHarness) => {
         if (
           prepareForHarness ||

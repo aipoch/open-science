@@ -1,17 +1,7 @@
 import { createHash, randomUUID } from 'node:crypto'
 import { createReadStream } from 'node:fs'
 import { chmod, lstat, mkdir, readdir, realpath, rm } from 'node:fs/promises'
-import {
-  basename,
-  dirname,
-  extname,
-  isAbsolute,
-  join,
-  posix,
-  relative,
-  resolve,
-  sep
-} from 'node:path'
+import { dirname, isAbsolute, join, posix, relative, resolve, sep } from 'node:path'
 
 import {
   MAX_NOTEBOOK_INPUT_FILENAME_BYTES,
@@ -19,7 +9,11 @@ import {
   type NotebookPromptInput,
   type NotebookRunInputFile
 } from '../../shared/notebook'
-import { toSafeUploadFilename } from '../uploads/storage-helpers'
+import {
+  legacyUploadFilename,
+  toSafeUploadFilename,
+  withUploadFilenameSuffix
+} from '../uploads/storage-helpers'
 import { publishNoReplace } from '../uploads/atomic-no-replace-publisher'
 import { getNotebookDataRoot, getNotebookSessionRoot } from './repository'
 
@@ -41,27 +35,12 @@ const isMissingFileError = (error: unknown): boolean =>
   'code' in error &&
   (error as NodeJS.ErrnoException).code === 'ENOENT'
 
-const takeUtf8Bytes = (text: string, limit: number): string => {
-  let result = ''
-  let bytes = 0
-  for (const character of text) {
-    const size = Buffer.byteLength(character)
-    if (bytes + size > limit) break
-    result += character
-    bytes += size
-  }
-  return result
-}
-
 const inputFilename = (
   filename: string,
   checksum: string,
   fullChecksum = false,
   versionId?: string
 ): string => {
-  const safeName = toSafeUploadFilename(filename)
-  const extension = extname(safeName)
-  const stem = basename(safeName, extension)
   if (versionId) {
     const digest = createHash('sha256')
       .update(versionId)
@@ -69,44 +48,60 @@ const inputFilename = (
       .update(checksum)
       .digest('hex')
     const suffix = `-${fullChecksum ? digest : digest.slice(0, 24)}`
-    const boundedExtension = takeUtf8Bytes(extension, 32)
-    const boundedStem = takeUtf8Bytes(
-      stem,
-      MAX_NOTEBOOK_INPUT_FILENAME_BYTES - Buffer.byteLength(boundedExtension) - suffix.length
-    )
-    return `${boundedStem}${suffix}${boundedExtension}`
+    return withUploadFilenameSuffix(filename, suffix, MAX_NOTEBOOK_INPUT_FILENAME_BYTES, 32)
   }
   const suffix = `-${checksum.slice(0, fullChecksum ? checksum.length : 12)}`
-  const maxStemBytes =
-    MAX_NOTEBOOK_INPUT_FILENAME_BYTES - Buffer.byteLength(extension) - suffix.length
-  return `${stem.slice(0, maxStemBytes)}${suffix}${extension}`
+  return withUploadFilenameSuffix(filename, suffix, MAX_NOTEBOOK_INPUT_FILENAME_BYTES)
 }
 
 const notebookPromptInputPath = (
   filename: string,
   checksum: string,
   fullChecksum = false
-): string => posix.join(NOTEBOOK_INPUTS_DIR, inputFilename(filename, checksum, fullChecksum))
+): string =>
+  posix.join(
+    NOTEBOOK_INPUTS_DIR,
+    inputFilename(toSafeUploadFilename(filename), checksum, fullChecksum)
+  )
+
+// Reproduce the exact pre-Unicode recipe path, including its original stem budget.
+// Only for checking sealed evidence. New inputs use the bounded Unicode path above.
+const legacyRecipeInputPath = (filename: string, checksum: string): string => {
+  const name = legacyUploadFilename(filename)
+  const extension = posix.extname(name)
+  const suffix = '-' + checksum.slice(0, 12)
+  const stem = posix
+    .basename(name, extension)
+    .slice(0, MAX_NOTEBOOK_INPUT_FILENAME_BYTES - extension.length - suffix.length)
+  return posix.join(NOTEBOOK_INPUTS_DIR, stem + suffix + extension)
+}
+
+const inputVersionKey = (
+  input: Pick<NotebookRunInputFile, 'sourceKind' | 'inputFileVersionId'>
+): string => `${input.sourceKind}\0${input.inputFileVersionId}`
 
 const notebookPromptInputPaths = (
   input: Pick<NotebookRunInputFile, 'filename' | 'checksum' | 'sourceKind' | 'inputFileVersionId'>
 ): string[] => {
-  const paths = [notebookPromptInputPath(input.filename, input.checksum)]
-  if (input.sourceKind === 'upload-version') {
-    paths.push(
-      posix.join(
-        NOTEBOOK_INPUTS_DIR,
-        inputFilename(input.filename, input.checksum, false, input.inputFileVersionId)
+  const paths = new Set<string>()
+  // Previously recorded runs may still reference the ASCII-only working copy.
+  for (const name of new Set([
+    toSafeUploadFilename(input.filename),
+    legacyUploadFilename(input.filename)
+  ])) {
+    const add = (full: boolean, versionId?: string): void => {
+      paths.add(
+        posix.join(NOTEBOOK_INPUTS_DIR, inputFilename(name, input.checksum, full, versionId))
       )
-    )
-    paths.push(
-      posix.join(
-        NOTEBOOK_INPUTS_DIR,
-        inputFilename(input.filename, input.checksum, true, input.inputFileVersionId)
-      )
-    )
+    }
+    add(false)
+    if (input.sourceKind === 'upload-version') {
+      add(false, input.inputFileVersionId)
+      add(true, input.inputFileVersionId)
+    }
+    add(true)
   }
-  return paths
+  return [...paths]
 }
 
 const resolveTrustedDirectory = async (
@@ -263,9 +258,10 @@ const materializeNotebookPromptInputFile = async (
     request.versionDistinctUploadPaths && request.input.sourceKind === 'upload-version'
       ? request.input.inputFileVersionId
       : undefined
+  const name = toSafeUploadFilename(request.input.filename)
   const candidates = [
-    inputFilename(request.input.filename, request.input.checksum, false, versionId),
-    inputFilename(request.input.filename, request.input.checksum, true, versionId)
+    inputFilename(name, request.input.checksum, false, versionId),
+    inputFilename(name, request.input.checksum, true, versionId)
   ]
 
   for (const candidate of candidates) {
@@ -366,6 +362,8 @@ const removeNotebookPromptInput = async (request: {
 export {
   deleteNotebookProjectPromptInputs,
   deleteNotebookSessionPromptInputs,
+  inputVersionKey,
+  legacyRecipeInputPath,
   materializeNotebookPromptInput,
   materializeNotebookPromptInputFile,
   notebookPromptInputPath,

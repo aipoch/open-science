@@ -7775,6 +7775,7 @@ describe('session store public contract', () => {
       'src/renderer/src/pages/workspace/ConversationPanel.tsx',
       'src/renderer/src/pages/workspace/ConversationPicker.tsx',
       'src/renderer/src/pages/workspace/DeleteSessionDialog.tsx',
+      'src/renderer/src/pages/workspace/NotebookMemoryNoticeBridge.tsx',
       'src/renderer/src/pages/workspace/NotebookPreview.tsx',
       'src/renderer/src/pages/workspace/NotebookResourcePanel.tsx',
       'src/renderer/src/pages/workspace/PreviewFileSurface.tsx',

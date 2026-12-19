@@ -1,5 +1,7 @@
-import { useEffect, useRef, useState } from 'react'
+import { lazy, Suspense, useEffect, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
+import { useNavigationStore } from '@/stores/navigation-store'
+import { useSessionStore } from '@/stores/session-store'
 import { ActionToast } from '@/components/ActionToast'
 import { Alert } from '@/components/ui/alert'
 import { Button } from '@/components/ui/button'
@@ -18,9 +20,12 @@ import {
   observeNotebookMemoryPolicy,
   presentNotebookMemoryRejection,
   recordNotebookMemoryCheck,
+  registerPressureCompute,
   useNotebookMemoryNoticeStore
 } from '@/stores/notebook-memory-notice-store'
 import type { ComputeResourceTarget } from '@/stores/preview-workbench-contract'
+import { ComputeHostUsage } from './ComputePanel'
+import type { NotebookProcessMonitorSnapshot } from '../../../../shared/notebook-process-monitor'
 import type { NotebookMemoryRejectedEvent } from '../../../../shared/notebook-memory'
 import { WEB_CALLER_LOCATION_ATTRIBUTE } from '../../../../shared/web-caller-location'
 
@@ -185,6 +190,12 @@ export const NotebookMemoryNoticeBridge = ({
       ? terminal.retry
       : undefined
   useEffect(() => window.api.notebook?.onMemoryRejected?.(presentNotebookMemoryRejection), [])
+
+  // The global toast outlives the workspace that owns Compute and its preview leave guards.
+  useEffect(() => {
+    if (!onManage) return
+    return registerPressureCompute((onOpened) => onManage(undefined, onOpened))
+  }, [onManage])
 
   const memory = latestCheck ?? rejection?.memory
   const polling = useRef(false)
@@ -398,19 +409,118 @@ export const NotebookMemoryNoticeBridge = ({
   )
 }
 
+const LocalMonitor = lazy(() =>
+  import('./ComputeProcessMonitor').then(({ ComputeProcessMonitor }) => ({
+    default: ComputeProcessMonitor
+  }))
+)
+
+function HomeComputePanel(): React.JSX.Element {
+  const sessions = useSessionStore((state) => state.sessions)
+  const openSession = useNavigationStore((state) => state.openSession)
+  return (
+    <LocalMonitor
+      sessionTitles={new Map(sessions.map(({ id, title }) => [id, title]))}
+      openSession={(projectId, sessionId) => openSession(projectId, sessionId, 'user')}
+    />
+  )
+}
+
+function canReadLocalMonitor(): boolean {
+  return (
+    document.documentElement.getAttribute(WEB_CALLER_LOCATION_ATTRIBUTE) !== 'remote' &&
+    typeof window.api.notebook?.getProcessMonitor === 'function'
+  )
+}
+
+function PressureUsage(): React.JSX.Element | null {
+  const [host, setHost] = useState<NotebookProcessMonitorSnapshot['host']>()
+  useEffect(() => {
+    if (!canReadLocalMonitor()) return
+    let active = true
+    // The toast needs a single sample. Ongoing refresh belongs to the Compute panel.
+    const sample = async (): Promise<void> => {
+      try {
+        const snapshot = await window.api.notebook.getProcessMonitor({ sourceIds: [] })
+        if (active) setHost(snapshot.host)
+      } catch {
+        // Keep the warning and its actions available when sampling fails.
+      }
+    }
+    void sample()
+    return () => {
+      active = false
+    }
+  }, [])
+  return host ? (
+    <span className="flex flex-wrap gap-x-4 gap-y-1">
+      <ComputeHostUsage host={host} />
+    </span>
+  ) : null
+}
+
+// Home has no project preview. Only mount the local monitor after an explicit request.
+export function HomeComputeBridge(): React.JSX.Element | null {
+  const { t } = useTranslation()
+  const [open, setOpen] = useState(false)
+  useEffect(() => {
+    if (!canReadLocalMonitor()) return
+    return registerPressureCompute((onOpened) => {
+      setOpen(true)
+      onOpened()
+    })
+  }, [])
+  if (!open) return null
+  return (
+    <Dialog.Root open={open} onOpenChange={setOpen}>
+      <Dialog.Portal>
+        <Dialog.Overlay className={dialogOverlayClassName} />
+        <Dialog.Content
+          aria-describedby={undefined}
+          className="fixed inset-y-0 right-0 flex w-full flex-col border-l border-border bg-card pt-[var(--windows-titlebar-height,0px)] text-foreground shadow-dialog outline-none sm:w-[min(46rem,calc(100vw-4rem))]"
+        >
+          <header className={dialogHeaderClassName}>
+            <Dialog.Title className={dialogTitleClassName}>{t('Compute')}</Dialog.Title>
+            <Dialog.Close asChild>
+              <Button variant="ghost" size="sm">
+                {t('Close')}
+              </Button>
+            </Dialog.Close>
+          </header>
+          <div className="@container/compute min-h-0 flex-1 overflow-y-auto p-4">
+            <Suspense fallback={t('Loading…')}>
+              <HomeComputePanel />
+            </Suspense>
+          </div>
+        </Dialog.Content>
+      </Dialog.Portal>
+    </Dialog.Root>
+  )
+}
+
 // Render in the shared bottom stack, never in the workspace's height-constrained grid.
 export const NotebookMemoryPressureNotice = (): React.JSX.Element | null => {
   const { t } = useTranslation()
   useEffect(() => window.api.notebook?.onMemoryPolicyChanged?.(observeNotebookMemoryPolicy), [])
   const pressure = useNotebookMemoryNoticeStore((state) => state.pressure)
   const rejection = useNotebookMemoryNoticeStore((state) => state.rejection)
+  const openCompute = useNotebookMemoryNoticeStore((state) => state.openCompute)
   if (!pressure || rejection) return null
+  const handleOpenCompute = (): void => {
+    openCompute?.(() => {
+      if (useNotebookMemoryNoticeStore.getState().pressure === pressure)
+        dismissNotebookMemoryPressure()
+    })
+  }
   return (
     <div data-bottom-notice className="pointer-events-auto">
       <ActionToast
         key={pressure.memory.executionScope}
         title={t('System memory is under pressure')}
         level="warning"
+        compactMeta={<PressureUsage />}
+        actionLabel={t('Open Compute')}
+        onAction={openCompute ? handleOpenCompute : undefined}
         dismissLabel={t('Close')}
         onDismiss={dismissNotebookMemoryPressure}
         autoDismissMs={6000}

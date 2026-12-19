@@ -792,6 +792,7 @@ describe('SettingsService provider facade', () => {
         ok: true,
         providerSetup: { providerId, model: request.model, active: false }
       })
+      expect(runtime).toHaveBeenCalledWith('/fixture/codebuddy', site, expect.any(AbortSignal))
       expect(codeBuddyAuthProbe).toHaveBeenCalledWith(
         '/fixture/codebuddy',
         dir,

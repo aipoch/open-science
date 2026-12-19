@@ -9,6 +9,7 @@
     "packages/speech/src/kokoro-duration.ts",
     "packages/speech/src/kokoro.test.ts",
     "packages/speech/src/kokoro.ts",
+    "packages/speech/src/minimax.ts",
     "packages/speech/src/remote-speech.test.ts",
     "packages/speech/src/remote-speech.ts",
     "packages/speech/src/runtime-assets.json",

@@ -1,5 +1,6 @@
 import { createHash } from 'node:crypto'
-import type { SpeechLanguage, SpeechSynthesizer } from './contracts.js'
+import { miniMaxBody, miniMaxWav } from './minimax.js'
+import { miniMaxSpeech, type SpeechLanguage, type SpeechSynthesizer } from './contracts.js'
 import { decodeWav, MAX_WAV_BYTES } from './wav.js'
 
 /**
@@ -7,11 +8,12 @@ import { decodeWav, MAX_WAV_BYTES } from './wav.js'
  *
  * - `audio-speech`: OpenAI-compatible synthesis endpoint receiving
  *   `{ model, input, voice, response_format }` and returning raw WAV bytes.
+ * - `minimax`: synchronous T2A v2 with hex-encoded WAV audio.
  * - `chat-completions`: OpenAI-compatible chat endpoint carrying the spoken text in an
  *   `assistant` message with `audio: { format, voice }`, returning JSON whose
  *   `choices[0].message.audio.data` holds base64 WAV (the Xiaomi MiMo TTS shape).
  */
-export type RemoteSpeechStyle = 'audio-speech' | 'chat-completions'
+export type RemoteSpeechStyle = 'audio-speech' | 'chat-completions' | 'minimax'
 
 export type RemoteSpeechConfig = {
   kind: 'remote-http'
@@ -109,6 +111,16 @@ const parseEndpoint = (endpoint: string): URL => {
 
 /** Cache identity shared with exported artifacts. Only the protocol and digest are public. */
 export const remoteSpeechIdentity = (config: RemoteSpeechConfig): string => {
+  if (
+    config.style === 'minimax' &&
+    (!miniMaxSpeech.regions.some(
+      ({ baseUrl, models }) =>
+        config.endpoint === baseUrl + miniMaxSpeech.path &&
+        models.some((model) => model === config.model)
+    ) ||
+      !config.voice?.trim())
+  )
+    throw new Error('Invalid MiniMax speech configuration')
   const url = parseEndpoint(config.endpoint)
   const endpoint = `${url.origin}${url.pathname}${url.search}`
   // JSON.stringify over a string array is injective: element boundaries stay explicit, so
@@ -134,18 +146,20 @@ const buildRequest = (
   cancel?: AbortSignal
 ): { url: string; init: RequestInit & { signal: AbortSignal } } => {
   const body =
-    config.style === 'audio-speech'
-      ? {
-          model: config.model,
-          input: text,
-          ...(config.voice ? { voice: config.voice } : {}),
-          response_format: 'wav'
-        }
-      : {
-          model: config.model,
-          messages: [{ role: 'assistant', content: text }],
-          audio: { format: 'wav', ...(config.voice ? { voice: config.voice } : {}) }
-        }
+    config.style === 'minimax'
+      ? miniMaxBody(config.model, config.voice, text)
+      : config.style === 'audio-speech'
+        ? {
+            model: config.model,
+            input: text,
+            ...(config.voice ? { voice: config.voice } : {}),
+            response_format: 'wav'
+          }
+        : {
+            model: config.model,
+            messages: [{ role: 'assistant', content: text }],
+            audio: { format: 'wav', ...(config.voice ? { voice: config.voice } : {}) }
+          }
   return {
     url: config.endpoint,
     init: {
@@ -228,6 +242,8 @@ export const createRemoteSpeechSynthesizer = (
   // Keep the validated destination and voice used for identity stable across segments.
   const config = { ...input }
   const identity = remoteSpeechIdentity(config)
+  if (config.style === 'minimax' && !config.apiKey?.trim())
+    throw new Error('MiniMax API key required')
   const { fetch: transport = fetch, signal, maxResponseBytes = MAX_WAV_BYTES } = deps ?? {}
   if (
     config.timeoutMs !== undefined &&
@@ -270,7 +286,9 @@ export const createRemoteSpeechSynthesizer = (
     }
     // A custom transport may resolve even after its caller has left.
     checkCancellation(init.signal)
-    if (config.style === 'chat-completions') {
+    if (config.style === 'minimax') {
+      bytes = miniMaxWav(bytes)
+    } else if (config.style === 'chat-completions') {
       let payload: { choices?: { message?: { audio?: { data?: unknown } } }[] } | undefined
       try {
         payload = JSON.parse(new TextDecoder().decode(bytes))

@@ -319,9 +319,43 @@ gate('notebook capability certification (E2E)', () => {
     expect(ok.exitCode).toBe(0)
     evidence('bash echo', { stdout: ok.stdout.trim(), exitCode: ok.exitCode })
 
-    const fail = await viaMcp<NotebookShellResult>(h.env, 'executeShell', { command: 'exit 7' })
-    expect(fail.exitCode).toBe(7)
+    const shell = (command: string): Promise<NotebookShellResult> =>
+      viaMcp<NotebookShellResult>(h.env, 'executeShell', { command })
+    const windows = process.platform === 'win32'
+    const fail = await shell(
+      windows
+        ? '$certMarker = "alive"; cmd.exe /d /c "exit /b 7"'
+        : 'certMarker=alive; sh -c "exit 7"'
+    )
+    expect(fail).toMatchObject({
+      status: 'failed',
+      exitCode: 7,
+      shellCommandState: 'receipt-complete'
+    })
     evidence('bash non-zero exit', fail.exitCode)
+    const marker = windows ? 'Write-Output "state=$certMarker"' : 'echo "state=${certMarker-}"'
+    expect((await shell(marker)).stdout.trim()).toBe('state=alive')
+    const exited = await shell(
+      windows
+        ? '[IO.File]::WriteAllText((Join-Path $env:OPEN_SCIENCE_HANDOFF_DIR "explicit.txt"), "saved"); echo before; exit 7'
+        : 'printf saved > "$OPEN_SCIENCE_HANDOFF_DIR/explicit.txt"; echo before; exit 7'
+    )
+    expect(exited).toMatchObject({
+      status: 'failed',
+      exitCode: null,
+      shellCommandState: 'receipt-missing',
+      stdout: expect.stringContaining('before')
+    })
+    expect((await shell(marker)).stdout.trim()).toBe('state=')
+    const document = await new NotebookRunRepository(h.storageRoot).findExisting(PROJECT, SESSION)
+    const run = document?.runs.find((item) => item.runId === exited.runId)
+    expect(run?.workingFiles).toContainEqual(
+      expect.objectContaining({
+        createdByRunId: exited.runId,
+        generationId: expect.any(String),
+        checksum: expect.any(String)
+      })
+    )
   }, 30_000)
 
   it('6a. TRUST BOUNDARY: python has no host and no connector RPC env; repl in the same session does', async () => {

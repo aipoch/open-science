@@ -698,6 +698,8 @@ describe('notebook local RPC server', () => {
     const root = await createStorageRoot()
     const started = createDeferred()
     const failStop = createDeferred()
+    // Exercise the Shell result callback while retaining the existing thrown-error cases.
+    const returnsShellResult = method === 'executeShell' && timing === 'during-clear'
     const stopError = new NotebookExecutionStopError(
       undefined,
       method === 'executeShell'
@@ -714,10 +716,21 @@ describe('notebook local RPC server', () => {
         ? {
             shellProcess: {
               prepareEnvironment: async () => ({}),
-              execute: async () => {
+              execute: async ({ signal }) => {
                 started.resolve()
                 await failStop.promise
-                throw stopError
+                if (!returnsShellResult) throw stopError
+                expect(signal?.aborted).toBe(true)
+                return {
+                  stdout: 'partial output',
+                  stderr: '',
+                  exitCode: null,
+                  cancelled: true,
+                  shellCommandState: 'receipt-missing',
+                  ownedTreeReaped: false,
+                  stopFailure: { stage: 'network' },
+                  temporaryCleanupId: 'original-shell-cleanup'
+                }
               }
             }
           }
@@ -811,11 +824,29 @@ describe('notebook local RPC server', () => {
         await closing
       }
       const clearing = server.clearArtifactTurnBinding('session-1', 'turn-1')
-      const rejected = expect(clearing).rejects.toBe(stopError)
+      const rejected = returnsShellResult
+        ? expect(clearing).rejects.toMatchObject({
+            name: 'NotebookExecutionStopError',
+            stop: { stage: 'network', temporaryCleanupId: 'original-shell-cleanup' }
+          })
+        : expect(clearing).rejects.toBe(stopError)
       failStop.resolve()
       await rejected
       if (timing === 'during-close') {
         await expect(pending).rejects.toMatchObject({ cause: expect.any(Error) })
+      } else if (returnsShellResult) {
+        await expect(pending).resolves.toMatchObject({
+          status: 200,
+          body: {
+            result: {
+              status: 'cancelled',
+              stdout: 'partial output',
+              exitCode: null,
+              shellCommandState: 'receipt-missing',
+              shellCleanupFailure: 'network'
+            }
+          }
+        })
       } else {
         await expect(pending).resolves.toEqual({
           status: 500,

@@ -1,4 +1,5 @@
 import type { ImageVendorId } from '../../../shared/image-model-settings'
+import type { SpeechVendorId } from '../../../shared/speech-model-settings'
 import type { ComputeAccountProvider } from '../../../shared/compute-accounts'
 import type {
   EnvironmentCheckId,
@@ -130,7 +131,7 @@ export type SpecialistMarketplaceView =
 
 export type SpeechServicesView =
   | { kind: 'speech-services' }
-  | { kind: 'speech-service-create' }
+  | { kind: 'speech-service-create'; vendorId?: SpeechVendorId | 'custom' }
   | { kind: 'speech-service-edit'; serviceId: string }
 
 export type ImageServicesView =

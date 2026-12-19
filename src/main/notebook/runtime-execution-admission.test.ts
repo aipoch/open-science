@@ -468,7 +468,8 @@ it.each(['repl', 'python', 'r', 'shell'] as const)(
       kernelDispatched: false,
       executionStarted: false,
       recovery: { execution: 'not-started', retryAfter: 'runtime-ready' },
-      ...(surface === 'shell' ? { exitCode: 1 } : { status: 'failed' })
+      status: 'failed',
+      ...(surface === 'shell' ? { exitCode: null, shellCommandState: 'not-submitted' } : {})
     })
     expect(execute).not.toHaveBeenCalled()
     const state = await runtime.state(request)
@@ -477,7 +478,8 @@ it.each(['repl', 'python', 'r', 'shell'] as const)(
       status: 'failed',
       kernelDispatched: false,
       executionStarted: false,
-      recovery: { execution: 'not-started', memoryRejectionCode: 'NOTEBOOK_MEMORY_PRESSURE' }
+      recovery: { execution: 'not-started', memoryRejectionCode: 'NOTEBOOK_MEMORY_PRESSURE' },
+      ...(surface === 'shell' ? { exitCode: null, shellCommandState: 'not-submitted' } : {})
     })
     expect(state.environments.some((environment) => environment.status === 'running')).toBe(false)
   }

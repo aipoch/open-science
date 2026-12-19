@@ -133,8 +133,9 @@ export const hasNativeFollowUpPayload = (input: {
   text: string
   hasAttachments?: boolean
   hasForcedSkills?: boolean
+  hasReferences?: boolean
 }): boolean =>
-  Boolean(input.text.trim()) || Boolean(input.hasAttachments) || Boolean(input.hasForcedSkills)
+  Boolean(input.text.trim() || input.hasAttachments || input.hasForcedSkills || input.hasReferences)
 
 export const resolveNativeFollowUpRoute = (input: {
   advertisedSteering: boolean
@@ -144,6 +145,7 @@ export const resolveNativeFollowUpRoute = (input: {
   text: string
   hasAttachments?: boolean
   hasForcedSkills?: boolean
+  hasReferences?: boolean
 }): NativeFollowUpRoute => {
   if (!hasNativeFollowUpPayload(input)) {
     return Object.freeze({ transport: 'unsupported', reason: 'empty-text' })
@@ -184,8 +186,10 @@ export const buildCodeBuddySteerParams = (
 ): CodeBuddySteerParams =>
   Object.freeze({ sessionId, contentBlocks: Object.freeze([...contentBlocks]) })
 
-export const parseCodeBuddySteer = (result: unknown): boolean =>
-  recordValue(result)?.steered === true
+export const parseCodeBuddySteer = (result: unknown): boolean | undefined => {
+  const steered = recordValue(result)?.steered
+  return typeof steered === 'boolean' ? steered : undefined
+}
 
 const dataUrl = (mimeType: string, data: string): string => `data:${mimeType};base64,${data}`
 

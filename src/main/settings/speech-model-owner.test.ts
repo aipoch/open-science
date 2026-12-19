@@ -4,6 +4,7 @@ import { join } from 'node:path'
 import { tmpdir } from 'node:os'
 import { afterEach, beforeEach, it, expect, vi } from 'vitest'
 import { encodeWav, remoteSpeechIdentity } from '@aipoch/speech'
+import { miniMaxSpeech } from '@aipoch/speech/contracts'
 import { SettingsRepository } from './repository'
 import { fetchSpeech, SpeechModelOwner } from './speech-model-owner'
 import { netFetchStandard } from '../network-fetch'
@@ -154,6 +155,141 @@ it('requires explicit binding and isolates revisions, destinations and credentia
   }
   await expect(fresh.mutate({ ...changed, key: 'keep' })).rejects.toThrow('key')
   expect((await fresh.mutate(changed)).binding).toBeUndefined()
+})
+
+it('persists and resolves a MiniMax service without treating it as custom Audio Speech', async () => {
+  const owner = new SpeechModelOwner(repo, async (_url, init) => {
+    const body = JSON.parse(String(init?.body))
+    expect(body.model).toBe('speech-2.8-hd')
+    expect(body.voice_setting.voice_id).toBe('Chinese (Mandarin)_News_Anchor')
+    return new Response(
+      JSON.stringify({
+        base_resp: { status_code: 0 },
+        data: { status: 2, audio: encodeWav(new Float32Array([0.2, -0.2]), 24000).toString('hex') }
+      })
+    )
+  })
+  const mini = {
+    ...service,
+    name: 'MiniMax voices',
+    vendorId: miniMaxSpeech.id,
+    baseUrl: miniMaxSpeech.regions[0].baseUrl,
+    choices: [
+      {
+        id: randomUUID(),
+        modelId: 'speech-2.8-hd',
+        voiceId: 'Chinese (Mandarin)_News_Anchor',
+        language: 'zh' as const
+      }
+    ]
+  }
+  const saved = await owner.mutate({
+    kind: 'save',
+    revision: 'initial',
+    service: mini,
+    key: save.key
+  })
+  expect(saved.services[0]).toMatchObject({
+    vendorId: 'minimax',
+    baseUrl: 'https://api.minimax.cn/v1'
+  })
+  await owner.mutate({
+    kind: 'bind',
+    revision: saved.revision,
+    binding: { serviceId: mini.id, choiceId: mini.choices[0].id }
+  })
+  const fresh = new SpeechModelOwner(new SettingsRepository(dir))
+  const resolved = await fresh.resolve()
+  expect(resolved).toMatchObject({
+    kind: 'external',
+    speech: {
+      style: 'minimax',
+      endpoint: 'https://api.minimax.cn/v1/t2a_v2',
+      model: 'speech-2.8-hd',
+      voice: 'Chinese (Mandarin)_News_Anchor',
+      language: 'zh'
+    }
+  })
+  const preview = await owner.test('mini-client', {
+    revision: (await owner.snapshot()).revision,
+    service: mini,
+    key: save.key,
+    choiceId: mini.choices[0].id,
+    requestId: randomUUID()
+  })
+  expect(preview.ok).toBe(true)
+  const revision = (await fresh.snapshot()).revision
+  const changed = {
+    ...save,
+    revision,
+    service: { ...mini, baseUrl: miniMaxSpeech.regions[1].baseUrl }
+  }
+  await expect(fresh.mutate({ ...changed, key: 'keep' })).rejects.toThrow('key')
+  expect((await fresh.mutate(changed)).binding).toBeUndefined()
+})
+it.each([
+  [1001, 'timeout'],
+  [1002, 'rate-limit'],
+  [1004, 'credentials'],
+  [1008, 'quota'],
+  [2013, 'configuration'],
+  [20132, 'configuration']
+] as const)(
+  'classifies MiniMax preview error %i without forwarding provider messages',
+  async (status_code, code) => {
+    const owner = new SpeechModelOwner(repo, async () =>
+      Response.json({ base_resp: { status_code, status_msg: 'private' } })
+    )
+    const mini = {
+      ...service,
+      vendorId: miniMaxSpeech.id,
+      baseUrl: miniMaxSpeech.regions[0].baseUrl,
+      choices: service.choices.map((c) => ({ ...c, modelId: 'speech-2.8-turbo' }))
+    }
+    const result = await owner.test('client', {
+      revision: 'initial',
+      service: mini,
+      key: save.key,
+      choiceId: binding.choiceId,
+      requestId: randomUUID()
+    })
+    expect(result).toEqual({ ok: false, code })
+  }
+)
+it('keeps unknown stored MiniMax models on disk but never binds, previews or resolves them', async () => {
+  const send = vi.fn()
+  const owner = new SpeechModelOwner(repo, send)
+  const mini = {
+    ...service,
+    vendorId: miniMaxSpeech.id,
+    baseUrl: miniMaxSpeech.regions[0].baseUrl,
+    choices: service.choices.map((c) => ({ ...c, modelId: 'speech-2.8-hd' }))
+  }
+  await expect(
+    owner.mutate({ ...save, service: { ...mini, baseUrl: service.baseUrl } })
+  ).rejects.toThrow('Invalid')
+  const saved = await owner.mutate({ ...save, service: mini })
+  const { revision } = await owner.mutate({ kind: 'bind', binding, revision: saved.revision })
+  const path = join(dir, 'settings.json')
+  const doc = JSON.parse(await readFile(path, 'utf8'))
+  mini.choices[1].modelId = 'future-model'
+  doc.speechServices[0].choices = mini.choices
+  await writeFile(path, JSON.stringify(doc))
+  await repo.setLocalePreference('en')
+  expect(JSON.parse(await readFile(path, 'utf8')).speechServices).toEqual(doc.speechServices)
+  expect(await owner.resolve()).toEqual({ kind: 'unavailable' })
+  expect(await owner.selection()).toEqual({ kind: 'unavailable' })
+  await expect(owner.mutate({ kind: 'bind', binding, revision })).rejects.toThrow('unavailable')
+  expect(
+    await owner.test('test', {
+      revision,
+      service: mini,
+      key: 'keep',
+      choiceId: binding.choiceId,
+      requestId: randomUUID()
+    })
+  ).toEqual({ ok: false, code: 'configuration' })
+  expect(send).not.toHaveBeenCalled()
 })
 it('probes one fixed sentence, without saving or disclosing the key to another endpoint', async () => {
   const fetch = vi.fn(

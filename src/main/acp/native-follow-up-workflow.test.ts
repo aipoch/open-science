@@ -13,12 +13,14 @@ import { SideChatRelayOwner } from './side-chat-relay-owner'
 import { HARNESS_STEERING_RECEIPT } from '../harness-acp/config'
 
 const published: NativeFollowUpUserMessage[] = []
+const steeringOrigin = { promptMessageId: 'prompt-live', executionId: 'turn-1' }
 
 type FetchImpl = (input: RequestInfo | URL, init?: RequestInit) => Promise<Response>
 
 const createWorkflow = (
   overrides: {
     advertised?: boolean
+    missingOwner?: boolean
     livePrompt?: boolean | (() => boolean)
     sideChatInteraction?: () => boolean
     pendingPermission?: boolean | (() => boolean)
@@ -49,6 +51,9 @@ const createWorkflow = (
   return {
     request,
     workflow: new AcpNativeFollowUpWorkflow({
+      runtimeSessions: overrides.missingOwner
+        ? undefined
+        : { canSteer: async () => true, admitSteering: () => 'live' },
       connection: () =>
         ({
           agent: { request }
@@ -194,6 +199,82 @@ describe('AcpNativeFollowUpWorkflow', () => {
     expect(published).toEqual([])
   })
 
+  it('refuses a user follow-up without Main admission before preparation', async () => {
+    const prepareFollowUp = vi.fn()
+    const { workflow, request } = createWorkflow({ missingOwner: true, prepareFollowUp })
+    await expect(workflow.steerFollowUp({ sessionId: 'app-1', text: 'B' })).resolves.toEqual({
+      injected: false,
+      reason: 'no-live-turn'
+    })
+    expect(prepareFollowUp).not.toHaveBeenCalled()
+    expect(request).not.toHaveBeenCalled()
+    expect(published).toEqual([])
+  })
+
+  it('prepares a skill from parts alone', async () => {
+    const prepareFollowUp = vi.fn(async () => ({
+      prompt: [{ type: 'text' as const, text: 'Use Research' }]
+    }))
+    const { workflow } = createWorkflow({ prepareFollowUp })
+    const parts = [{ type: 'skill' as const, id: 'research', name: 'Research' }]
+    const result = await workflow.steerFollowUp({ sessionId: 'app-1', text: '', parts })
+    expect(result.injected).toBe(true)
+    expect(prepareFollowUp).toHaveBeenCalledWith(
+      expect.objectContaining({ forcedSkillIds: ['research'], parts }),
+      expect.anything()
+    )
+  })
+
+  it.each([408, 409, 500, 502])('holds uncertain OpenCode HTTP %s deliveries', async (status) => {
+    const { workflow } = createWorkflow({
+      frameworkId: 'opencode',
+      advertised: false,
+      openCodeHttp: true,
+      fetchImpl: vi.fn<FetchImpl>(async () => new Response('', { status }))
+    })
+    await expect(
+      workflow.steerFollowUp({ sessionId: 'app-1', text: 'steer' })
+    ).resolves.toMatchObject({
+      injected: false,
+      reason: 'delivery-unconfirmed'
+    })
+    expect(published).toEqual([])
+  })
+
+  it.each([400, 401, 403, 404, 405, 422])('keeps OpenCode HTTP %s retryable', async (status) => {
+    const { workflow } = createWorkflow({
+      frameworkId: 'opencode',
+      advertised: false,
+      openCodeHttp: true,
+      fetchImpl: vi.fn<FetchImpl>(async () => new Response('', { status }))
+    })
+    await expect(workflow.steerFollowUp({ sessionId: 'app-1', text: 'steer' })).resolves.toEqual({
+      injected: false,
+      reason: 'dispatch-failed'
+    })
+    expect(published).toEqual([])
+  })
+
+  it.each([
+    [409, '', 'dispatch-failed'],
+    [502, '{"_tag":"SkillLoadError","skill":"demo","message":"failed"}', 'dispatch-failed'],
+    [502, '{"_tag":"GatewayError"}', 'delivery-unconfirmed'],
+    [502, '<html>Bad Gateway</html>', 'delivery-unconfirmed'],
+    [502, '', 'delivery-unconfirmed']
+  ] as const)('classifies OpenCode v2 HTTP %s with body %s', async (status, body, reason) => {
+    const { workflow } = createWorkflow({
+      frameworkId: 'opencode',
+      advertised: false,
+      openCodeHttp: true,
+      openCodeVersion: 2,
+      fetchImpl: vi.fn<FetchImpl>(async () => new Response(body, { status }))
+    })
+    await expect(
+      workflow.steerFollowUp({ sessionId: 'app-1', text: 'steer' })
+    ).resolves.toMatchObject({ injected: false, reason })
+    expect(published).toEqual([])
+  })
+
   it('steers into the OpenCode 2.x inbox without starting a second runner', async () => {
     const commitImageBudget = vi.fn()
     const fetchImpl = vi.fn<FetchImpl>(async (url, init) => {
@@ -256,7 +337,11 @@ describe('AcpNativeFollowUpWorkflow', () => {
       advertised: false,
       openCodeHttp: true,
       fetchImpl,
-      livePromptTurn: () => ({ turnToken: 'turn-1', signal: turn.signal }),
+      livePromptTurn: () => ({
+        turnToken: 'turn-1',
+        promptMessageId: 'prompt-live',
+        signal: turn.signal
+      }),
       prepareFollowUp: () =>
         new Promise((resolve) => {
           finishPreparation = resolve
@@ -286,7 +371,11 @@ describe('AcpNativeFollowUpWorkflow', () => {
         })
     )
     const { workflow, request } = createWorkflow({
-      livePromptTurn: () => ({ turnToken: 'turn-1', signal: turn.signal }),
+      livePromptTurn: () => ({
+        turnToken: 'turn-1',
+        promptMessageId: 'prompt-live',
+        signal: turn.signal
+      }),
       prepareTurnInputs,
       prepareFollowUp: async () => ({
         prompt: [{ type: 'text', text: 'see file' }],
@@ -316,7 +405,11 @@ describe('AcpNativeFollowUpWorkflow', () => {
     const turn = new AbortController()
     let fail!: (error: Error) => void
     const { workflow, request } = createWorkflow({
-      livePromptTurn: () => ({ turnToken: 'turn-1', signal: turn.signal }),
+      livePromptTurn: () => ({
+        turnToken: 'turn-1',
+        promptMessageId: 'prompt-live',
+        signal: turn.signal
+      }),
       prepareFollowUp: () =>
         new Promise((_resolve, reject) => {
           fail = reject
@@ -398,7 +491,11 @@ describe('AcpNativeFollowUpWorkflow', () => {
     )
     let token = 'turn-a'
     const { workflow, request } = createWorkflow({
-      livePromptTurn: () => ({ turnToken: token, signal: new AbortController().signal }),
+      livePromptTurn: () => ({
+        turnToken: token,
+        promptMessageId: 'prompt-live',
+        signal: new AbortController().signal
+      }),
       prepareFollowUp: () => pending
     })
     const sending = workflow.steerFollowUp({ sessionId: 'session-1', text: 'queued intent' })
@@ -406,6 +503,18 @@ describe('AcpNativeFollowUpWorkflow', () => {
     finish({ prompt: [{ type: 'text', text: 'queued intent' }] })
     expect(await sending).toMatchObject({ injected: false })
     expect(request).not.toHaveBeenCalled()
+  })
+
+  it('does not dispatch without a reliable prompt identity', async () => {
+    const { workflow, request } = createWorkflow({
+      livePromptTurn: () => ({ turnToken: 'turn-1', signal: new AbortController().signal })
+    })
+    await expect(workflow.steerFollowUp({ sessionId: 'app-1', text: 'queued' })).resolves.toEqual({
+      injected: false,
+      reason: 'no-live-turn'
+    })
+    expect(request).not.toHaveBeenCalled()
+    expect(published).toEqual([])
   })
 
   it('injects advertised ACP steering without opening a second prompt', async () => {
@@ -427,7 +536,7 @@ describe('AcpNativeFollowUpWorkflow', () => {
       expect.objectContaining({ cancellationSignal: expect.any(AbortSignal) })
     )
     expect(published).toEqual([
-      { sessionId: 'app-1', messageId: 'message-steer-1', text: 'focus on tests' }
+      { sessionId: 'app-1', messageId: 'message-steer-1', text: 'focus on tests', steeringOrigin }
     ])
   })
 
@@ -454,7 +563,7 @@ describe('AcpNativeFollowUpWorkflow', () => {
       expect.objectContaining({ cancellationSignal: expect.any(AbortSignal) })
     )
     expect(published).toEqual([
-      { sessionId: 'app-1', messageId: 'message-steer-1', text: 'focus on tests' }
+      { sessionId: 'app-1', messageId: 'message-steer-1', text: 'focus on tests', steeringOrigin }
     ])
   })
 
@@ -579,20 +688,19 @@ describe('AcpNativeFollowUpWorkflow', () => {
     expect(published).toEqual([])
   })
 
-  it('treats startedNewTurn as injected because the adapter consumed the prompt', async () => {
-    const { workflow } = createWorkflow({
+  it('holds a consumed startedNewTurn for reconciliation without publishing on the old turn', async () => {
+    const { workflow, request } = createWorkflow({
       request: vi.fn(async () => ({ outcome: 'startedNewTurn' }))
     })
     await expect(
       workflow.steerFollowUp({ sessionId: 'app-1', text: 'focus on tests' })
     ).resolves.toEqual({
-      injected: true,
-      transport: 'acp-steering',
-      messageId: 'message-steer-1'
+      injected: false,
+      reason: 'delivery-unconfirmed',
+      source: 'transport'
     })
-    expect(published).toEqual([
-      { sessionId: 'app-1', messageId: 'message-steer-1', text: 'focus on tests' }
-    ])
+    expect(request).toHaveBeenCalledOnce()
+    expect(published).toEqual([])
   })
 
   it('injects prepared attachment and skill blocks on advertised steering', async () => {
@@ -770,6 +878,50 @@ describe('AcpNativeFollowUpWorkflow', () => {
     expect(close).toHaveBeenCalledOnce()
   })
 
+  it.each([
+    { parts: undefined },
+    { parts: [{ type: 'skill' as const, id: 'research', name: '' }] },
+    { parts: [{ type: 'text' as const, text: '  ' }] }
+  ])('refuses a prepared skill prompt without recoverable content: $parts', async ({ parts }) => {
+    const close = vi.fn()
+    const { request, workflow } = createWorkflow({
+      prepareFollowUp: async () => ({ prompt: [{ type: 'text', text: 'Use Research' }], close })
+    })
+    await expect(
+      workflow.steerFollowUp({ sessionId: 'app-1', text: '', forcedSkillIds: ['research'], parts })
+    ).resolves.toEqual({ injected: false, reason: 'empty-text' })
+    expect(request).not.toHaveBeenCalled()
+    expect(published).toEqual([])
+    expect(close).toHaveBeenCalledOnce()
+  })
+
+  it('refuses an attachment-only prompt if preparation produced no immutable version', async () => {
+    const { request, workflow } = createWorkflow({
+      prepareFollowUp: async () => ({
+        prompt: [{ type: 'text', text: 'See notes.md' }],
+        uploads: []
+      })
+    })
+    await expect(
+      workflow.steerFollowUp({
+        sessionId: 'app-1',
+        text: '',
+        attachments: [
+          {
+            id: 'pending',
+            sessionId: '.pending',
+            name: 'notes.md',
+            originalName: 'notes.md',
+            path: '/tmp/notes.md',
+            size: 12
+          }
+        ]
+      })
+    ).resolves.toEqual({ injected: false, reason: 'empty-text' })
+    expect(request).not.toHaveBeenCalled()
+    expect(published).toEqual([])
+  })
+
   it('does not persist unfinalized attachments that session save cannot recover', async () => {
     const { workflow } = createWorkflow()
     await expect(
@@ -796,6 +948,7 @@ describe('AcpNativeFollowUpWorkflow', () => {
     expect(published[0]).toEqual({
       sessionId: 'app-1',
       messageId: 'message-steer-1',
+      steeringOrigin,
       text: 'see file'
     })
   })
@@ -914,7 +1067,7 @@ describe('AcpNativeFollowUpWorkflow', () => {
     expect(published).toEqual([])
   })
 
-  it('refuses OpenCode v2 inbox admission that never lands in the ACP session', async () => {
+  it('holds OpenCode v2 inbox admission that never lands in the ACP session', async () => {
     const fetchImpl = vi.fn<FetchImpl>(
       async () =>
         ({
@@ -938,21 +1091,21 @@ describe('AcpNativeFollowUpWorkflow', () => {
     })
     await expect(
       workflow.steerFollowUp({ sessionId: 'app-1', text: 'http-steer' })
-    ).resolves.toEqual({ injected: false, reason: 'dispatch-failed' })
+    ).resolves.toEqual({ injected: false, reason: 'delivery-unconfirmed', source: 'transport' })
     expect(published).toEqual([])
   })
 
-  it('refuses an empty steering success instead of treating it as injected', async () => {
+  it('holds an empty steering success instead of treating it as injected', async () => {
     const { workflow } = createWorkflow({
       request: vi.fn(async () => ({}))
     })
     await expect(
       workflow.steerFollowUp({ sessionId: 'app-1', text: 'focus on tests' })
-    ).resolves.toEqual({ injected: false, reason: 'unrecognized-success' })
+    ).resolves.toEqual({ injected: false, reason: 'delivery-unconfirmed', source: 'transport' })
     expect(published).toEqual([])
   })
 
-  it('refuses ACP steering that never replies and does not persist a user message', async () => {
+  it('holds ACP steering that never replies and does not persist a user message', async () => {
     const request = vi.fn(() => new Promise(() => undefined))
     const close = vi.fn()
     const { workflow } = createWorkflow({
@@ -965,7 +1118,7 @@ describe('AcpNativeFollowUpWorkflow', () => {
     })
     await expect(
       workflow.steerFollowUp({ sessionId: 'app-1', text: 'focus on tests' })
-    ).resolves.toEqual({ injected: false, reason: 'dispatch-failed' })
+    ).resolves.toEqual({ injected: false, reason: 'delivery-unconfirmed', source: 'transport' })
     expect(published).toEqual([])
     expect(close).toHaveBeenCalledOnce()
   })
@@ -1146,7 +1299,11 @@ describe('AcpNativeFollowUpWorkflow', () => {
       prepareTurnInputs,
       livePromptTurn: () =>
         liveTurnToken
-          ? { turnToken: liveTurnToken, signal: new AbortController().signal }
+          ? {
+              turnToken: liveTurnToken,
+              promptMessageId: 'prompt-live',
+              signal: new AbortController().signal
+            }
           : undefined,
       request: vi.fn(async () => {
         liveTurnToken = ''
@@ -1172,7 +1329,9 @@ describe('AcpNativeFollowUpWorkflow', () => {
     expect(commit).not.toHaveBeenCalled()
     // The accepted message names the prepared inputs, so they stay for the provider's later reads.
     expect(discard).not.toHaveBeenCalled()
-    expect(published).toEqual([{ sessionId: 'app-1', messageId: 'message-steer-1', text: 'late' }])
+    expect(published).toEqual([
+      { sessionId: 'app-1', messageId: 'message-steer-1', text: 'late', steeringOrigin }
+    ])
   })
 
   it('keeps accepted OpenCode upload steering scoped to the original turn after it ends', async () => {
@@ -1237,7 +1396,9 @@ describe('AcpNativeFollowUpWorkflow', () => {
     const { workflow } = createWorkflow({
       request,
       livePromptTurn: () =>
-        controller.signal.aborted ? undefined : { turnToken: 'turn-1', signal: controller.signal }
+        controller.signal.aborted
+          ? undefined
+          : { turnToken: 'turn-1', promptMessageId: 'prompt-live', signal: controller.signal }
     })
     await expect(
       workflow.steerFollowUp({ sessionId: 'app-1', text: 'focus on tests' })
@@ -1248,7 +1409,7 @@ describe('AcpNativeFollowUpWorkflow', () => {
     })
     expect(cancellationSignal?.aborted).toBe(false)
     expect(published).toEqual([
-      { sessionId: 'app-1', messageId: 'message-steer-1', text: 'focus on tests' }
+      { sessionId: 'app-1', messageId: 'message-steer-1', text: 'focus on tests', steeringOrigin }
     ])
   })
 
@@ -1296,7 +1457,7 @@ describe('AcpNativeFollowUpWorkflow', () => {
     const { workflow } = createWorkflow({
       frameworkId: 'codebuddy',
       advertised: false,
-      request: vi.fn(async () => ({ injected: false })),
+      request: vi.fn(async () => ({ steered: false })),
       prepareTurnInputs: async () => ({ inputs: [], commit, discard }),
       prepareFollowUp: notebookFollowUp
     })
@@ -1311,8 +1472,15 @@ describe('AcpNativeFollowUpWorkflow', () => {
   it.each([
     {
       name: 'unknown ACP outcome',
-      reason: 'unknown-outcome',
       overrides: () => ({ request: vi.fn(async () => ({ outcome: 'queued' })) })
+    },
+    {
+      name: 'missing CodeBuddy steered field',
+      overrides: () => ({
+        frameworkId: 'codebuddy' as const,
+        advertised: false,
+        request: vi.fn(async () => ({ injected: false }))
+      })
     },
     {
       name: 'dispatch failure',
@@ -1327,31 +1495,32 @@ describe('AcpNativeFollowUpWorkflow', () => {
         fetchImpl: vi.fn<FetchImpl>(async () => new Response('', { status: 500 }))
       })
     }
-  ])(
-    'keeps prepared notebook inputs after an uncertain $name',
-    async ({ overrides, reason = 'dispatch-failed' }) => {
-      const commit = vi.fn()
-      const discard = vi.fn(async () => undefined)
-      const { workflow } = createWorkflow({
-        ...overrides(),
-        prepareTurnInputs: async () => ({ inputs: [], commit, discard }),
-        prepareFollowUp: notebookFollowUp
-      })
-      await expect(
-        workflow.steerFollowUp({ sessionId: 'app-1', text: 'see file' })
-      ).resolves.toEqual({ injected: false, reason })
-      expect(discard).not.toHaveBeenCalled()
-      expect(commit).not.toHaveBeenCalled()
-      expect(published).toEqual([])
-    }
-  )
+  ])('keeps prepared notebook inputs after an uncertain $name', async ({ overrides }) => {
+    const commit = vi.fn()
+    const discard = vi.fn(async () => undefined)
+    const { workflow } = createWorkflow({
+      ...overrides(),
+      prepareTurnInputs: async () => ({ inputs: [], commit, discard }),
+      prepareFollowUp: notebookFollowUp
+    })
+    await expect(workflow.steerFollowUp({ sessionId: 'app-1', text: 'see file' })).resolves.toEqual(
+      { injected: false, reason: 'delivery-unconfirmed', source: 'transport' }
+    )
+    expect(discard).not.toHaveBeenCalled()
+    expect(commit).not.toHaveBeenCalled()
+    expect(published).toEqual([])
+  })
 
   it('discards prepared notebook inputs when the live prompt changes during preparation', async () => {
     let liveTurnToken = 'turn-1'
     const commit = vi.fn()
     const discard = vi.fn()
     const { workflow, request } = createWorkflow({
-      livePromptTurn: () => ({ turnToken: liveTurnToken, signal: new AbortController().signal }),
+      livePromptTurn: () => ({
+        turnToken: liveTurnToken,
+        promptMessageId: 'prompt-live',
+        signal: new AbortController().signal
+      }),
       prepareTurnInputs: async () => {
         liveTurnToken = 'turn-2'
         return { inputs: [], commit, discard }

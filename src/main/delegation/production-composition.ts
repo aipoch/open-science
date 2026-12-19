@@ -34,6 +34,7 @@ import {
 } from './durable-delegated-work'
 import type {
   DelegatedExecutionModelAdmission,
+  CertifyDelegateBackend,
   DelegateExecution,
   DelegateMessageAcceptanceEvidence
 } from './execution-port'
@@ -54,6 +55,7 @@ const log = createLogger('delegation:composition')
 type CertifiedSessionFramework = Readonly<{
   frameworkId: AgentFrameworkId
   execution: DelegateExecution
+  certifyBackend?: CertifyDelegateBackend
   assertAvailable(): Promise<void> | void
 }>
 
@@ -332,6 +334,7 @@ const createProductionDelegatedWorkComposition = (
         }
       },
       assertAvailable: framework.assertAvailable,
+      certifyBackend: framework.certifyBackend,
       resolveSpecialist: options.resolveSpecialist,
       resolveSpecialistReference: options.resolveSpecialistReference,
       validateInput: (identity) => workspace.validateInput(identity, key),

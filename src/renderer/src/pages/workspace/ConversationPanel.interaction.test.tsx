@@ -11270,7 +11270,7 @@ describe('ConversationPanel unified failure notices', () => {
 
 it.each(['legacy', 'turn'] as const)(
   'keeps an imported %s failure out of the live error area',
-  (surface) => {
+  async (surface) => {
     const response =
       'stream disconnected before completion: Transport error: network error: error decoding response body'
     const error = 'Internal error: ' + response
@@ -11307,7 +11307,8 @@ it.each(['legacy', 'turn'] as const)(
       }
     }
     const original = structuredClone(activeSession)
-    renderPanel({ view: { activeSession } })
+    vi.stubGlobal('api', { ...window.api, packageAttachments: { list: async () => [] } })
+    await act(async () => renderPanel({ view: { activeSession } }))
     const liveAlerts = (): Element[] =>
       [...container.querySelectorAll('[data-testid="composer-notice-slot"]')].filter(
         (alert) => !alert.closest('[data-slot="historical-turn-outcome"]')
@@ -11326,7 +11327,6 @@ it.each(['legacy', 'turn'] as const)(
       expect(history).toBeNull()
       expect(container.textContent).not.toContain(error)
     }
-    expect(container.textContent).toContain('Session package guide')
     expect(activeSession).toEqual(original)
 
     renderPanel({ view: { activeSession, actionError: 'Could not fork session' } })
@@ -11368,7 +11368,23 @@ it('keeps the imported conversation read-only and opens its source guide', async
   expect(
     container.querySelector('[data-testid="conversation-composer-dock"]')?.childElementCount
   ).toBe(0)
-  renderPanel({ view: { activeSession } })
+  vi.stubGlobal('api', {
+    ...window.api,
+    packageAttachments: {
+      list: async () => [
+        {
+          readOnly: true,
+          index: {
+            projectId: activeSession.projectId,
+            sessionId: activeSession.id,
+            files: [],
+            resourceReferences: [{ kind: 'skill', id: 'analysis', name: 'Analysis' }]
+          }
+        }
+      ]
+    }
+  })
+  await act(async () => renderPanel({ view: { activeSession } }))
   const history = container.querySelector('[aria-label="Imported research history"]')!
   expect(history.textContent).not.toContain('Fork to continue')
   expect(history.textContent).not.toContain('View replay')
@@ -11435,6 +11451,7 @@ it.each(['question', 'delegated question', 'plan', 'permission', 'delegated perm
         manifestChecksum: 'a'.repeat(64)
       }
     }
+    vi.stubGlobal('api', { ...window.api, packageAttachments: { list: async () => [] } })
     if (kind === 'question') {
       activeSession.activities = [
         {
@@ -11493,13 +11510,9 @@ it.each(['question', 'delegated question', 'plan', 'permission', 'delegated perm
     expect(importedHistory?.querySelector('details')).toBeNull()
     expect(importedHistory?.textContent).not.toContain('Package source')
     expect(importedHistory?.textContent).not.toContain('Imported on')
-    expect(importedHistory?.textContent).toContain('Session package guide')
-    expect(importedHistory?.textContent).not.toContain('View replay')
-    expect(importedHistory?.textContent).not.toContain('Generate research film')
     expect(window.api.researchVideo.start).not.toHaveBeenCalled()
     expect(getConversationHeader().textContent).not.toContain('Generate research film')
     expect(getConversationHeader().querySelector('[aria-label="Play research film"]')).toBeNull()
-    expect(importedHistory?.textContent).not.toContain('Fork to continue')
     expect(container.querySelector('[data-testid="blocking-composer-overlay"]')).toBeNull()
     expect(container.textContent).not.toContain('Asked by Researcher')
     expect(

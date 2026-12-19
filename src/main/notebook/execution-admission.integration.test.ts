@@ -222,7 +222,12 @@ it.skipIf(process.platform === 'win32')(
         }
       }
     })
-    expect(result).toMatchObject({ exitCode: 1, recovery: { execution: 'not-started' } })
+    expect(result).toMatchObject({
+      exitCode: null,
+      shellCommandState: 'not-submitted',
+      executionStarted: false,
+      recovery: { execution: 'not-started' }
+    })
     expect((await shell.execute({ ...request, command: 'printf %s "$saved"' })).stdout).toBe('41')
   }
 )

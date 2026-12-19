@@ -462,6 +462,7 @@ const createDurableDelegatedWork = (
       throw new DurableDelegatedWorkError('capacity', toErrorMessage(error))
     }
     const attemptId = createId('attempt')
+    let continuationClaim: DelegateExecutionBackendClaim | undefined
     const command: DurableMessageCommand = { ...draft, continuationAttemptId: attemptId }
     let committed = false
     const abort = async (
@@ -488,10 +489,12 @@ const createDurableDelegatedWork = (
           ])
         }
       } finally {
+        await continuationClaim?.release().catch(() => undefined)
         await reservation.releaseAll()
       }
     }
     try {
+      continuationClaim = await options.certifyBackend?.({ snapshot: executionModel })
       await assertTurnOpen(caller)
       await options.records.continueChild({
         frameId: child.frameId,
@@ -526,7 +529,7 @@ const createDurableDelegatedWork = (
             reservation.slotIds[0],
             command.text.trim(),
             true,
-            undefined,
+            continuationClaim,
             caller.permissionPrompts,
             notebookExecutionIntent(caller)
           ),
@@ -831,6 +834,10 @@ const createDurableDelegatedWork = (
     const executionModel = executionModelAdmission.snapshot
     let admissions: ReturnType<typeof admissionPolicy.buildChildren>
     try {
+      // Probe once per batch, before creating durable children. The lease retains the
+      // same backend object for all subsequent Attempt claims.
+      const certified = await options.certifyBackend?.(executionModelAdmission)
+      await certified?.release()
       admissions = admissionPolicy.buildChildren(
         requests,
         resolvedAgents,

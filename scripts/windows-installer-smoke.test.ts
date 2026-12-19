@@ -195,7 +195,9 @@ describe('Windows installer smoke plan', () => {
       })
       expect(result?.code, result?.stderr).toBe(0)
       expect(result?.stdout).toBe(directory)
-    }
+    },
+    // Cold PowerShell startup can exceed the Windows shard's 60s budget under load.
+    120_000
   )
 
   it.skipIf(process.platform !== 'win32')(

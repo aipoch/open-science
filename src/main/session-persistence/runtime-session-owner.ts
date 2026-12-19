@@ -1267,6 +1267,101 @@ export class RuntimeSessionOwner {
     return this.flush(sessionId, promptMessageId)
   }
 
+  private steeringTurn(
+    sessionId: string,
+    promptMessageId: string,
+    executionId: string
+  ): Turn | undefined {
+    const turn = this.turns.get(turnKey(sessionId, promptMessageId))
+    if (turn?.scope.executionId !== executionId || this.now() < turn.runStartedAt) return
+    for (const other of this.turns.values()) {
+      if (
+        other !== turn &&
+        other.scope.sessionId === sessionId &&
+        other.runStartedAt >= turn.runStartedAt
+      )
+        return
+    }
+    return turn
+  }
+
+  async canSteer(
+    sessionId: string,
+    promptMessageId: string,
+    executionId: string
+  ): Promise<boolean> {
+    const turn = this.steeringTurn(sessionId, promptMessageId, executionId)
+    if (!turn || turn.terminalObserved) return false
+    const latest = await this.dependencies.loadSession(turn.scope)
+    return (
+      this.steeringTurn(sessionId, promptMessageId, executionId) === turn &&
+      !turn.terminalObserved &&
+      latest?.activeRun?.promptMessageId === promptMessageId &&
+      latest.activeRun.startedAt === turn.runStartedAt &&
+      this.steeringBranchMatches(latest, turn.scope)
+    )
+  }
+
+  private steeringBranchMatches(
+    session: PersistedChatSession,
+    scope: RuntimeSessionTurnScope
+  ): boolean {
+    const graph = session.conversationGraph
+    return (
+      graph?.activeFrameId === scope.agentFrameId &&
+      graph.frames.find(({ id }) => id === scope.agentFrameId)?.activeBranchId ===
+        scope.messageBranchId
+    )
+  }
+
+  admitSteering(
+    event: AcpRuntimeEvent
+  ): 'live' | 'unconfirmed' | Promise<'committed' | 'unconfirmed'> {
+    const { sessionId, promptMessageId, promptExecutionId } = event
+    if (!sessionId || !promptMessageId || !promptExecutionId) return 'unconfirmed'
+    const turn = this.steeringTurn(sessionId, promptMessageId, promptExecutionId)
+    if (!turn) return 'unconfirmed'
+    if (!turn.terminalObserved) return 'live'
+    return this.commitLateSteering(turn, event)
+  }
+
+  private async commitLateSteering(
+    turn: Turn,
+    event: AcpRuntimeEvent
+  ): Promise<'committed' | 'unconfirmed'> {
+    const { scope } = turn
+    const { sessionId, promptMessageId, executionId } = scope
+    try {
+      const signal = AbortSignal.timeout(TERMINAL_CONTINUATION_WAIT_BUDGET_MS)
+      await this.waitForTerminalWrites(sessionId, signal)
+      const saved = await this.waitForStorage(
+        this.mutateSession(scope, 'flush-events', (latest) => {
+          signal.throwIfAborted()
+          if (
+            this.steeringTurn(sessionId, promptMessageId, executionId) !== turn ||
+            latest.activeRun ||
+            latest.runtimeTranscriptLastRun?.promptMessageId !== promptMessageId ||
+            latest.runtimeTranscriptLastRun.startedAt !== turn.runStartedAt ||
+            !this.steeringBranchMatches(latest, scope)
+          )
+            return latest
+          assertScopeMatchesSession(scope, latest, false, turn.promptRuntimeSegmentId)
+          return applyRuntimeSessionEvents(latest, scope, [event])
+        }),
+        signal,
+        Date.now() + TERMINAL_CONTINUATION_WAIT_BUDGET_MS
+      )
+      return saved.messages.some(
+        (message) =>
+          message.id === event.messageId && message.responseToMessageId === promptMessageId
+      )
+        ? 'committed'
+        : 'unconfirmed'
+    } catch {
+      return 'unconfirmed'
+    }
+  }
+
   accept(event: AcpRuntimeEvent): void {
     if (!event.sessionId || !event.promptMessageId || event.publicationOwner === 'main') return
     // Thought chunks are private reasoning and are intentionally excluded from the durable

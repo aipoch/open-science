@@ -17,7 +17,7 @@ import {
 } from './deterministic-execution'
 import { DelegateMessagePreAcceptanceError } from './execution-port'
 import { createAcpDelegateExecution } from './acp-execution'
-import { opencodeFramework } from '../agent-framework'
+import { codexFramework, opencodeFramework } from '../agent-framework'
 import {
   createInMemoryDelegatedWorkRecords,
   type AuthenticatedDelegateCaller,
@@ -4272,9 +4272,13 @@ describe('durable delegated work', () => {
       originMessageId: caller.originMessageId
     })
     const workspaceFrames: string[] = []
+    const backend = { framework: codexFramework, executablePath: '/adapter', env: {} }
+    const release = vi.fn(async () => undefined)
+    const certifyBackend = vi.fn(async () => ({ backend, release }))
     const work = createDurableDelegatedWork({
       execution,
       records,
+      certifyBackend,
       resolveExecutionModel: async () => ({
         snapshot: {
           frameworkId: 'codex',
@@ -4311,6 +4315,11 @@ describe('durable delegated work', () => {
         children: [{ frameId, status: 'completed' }]
       })
 
+    certifyBackend.mockRejectedValueOnce(new Error('probe failed'))
+    await expect(
+      work.sendMessage({ ...caller, toolInvocationId: 'blocked-continuation' }, frameId, 'blocked')
+    ).rejects.toThrow('probe failed')
+    expect((await records.snapshot()).records[0].attempts).toHaveLength(1)
     const continued = await work.sendMessage(
       { ...caller, permissionPrompts: 'none', toolInvocationId: 'continuation-call' },
       frameId,
@@ -4331,6 +4340,7 @@ describe('durable delegated work', () => {
       frameId,
       task: 'Check a counterexample',
       continuation: true,
+      executionBackend: backend,
       executionModel: {
         providerId: 'stable-provider',
         model: 'stable-model',

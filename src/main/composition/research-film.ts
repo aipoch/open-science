@@ -243,7 +243,7 @@ export async function composeResearchFilm({
   }
   // Every authoring/review call retains the same frozen source, including parallel scenes.
   // Count additional physical calls across correction passes without persisting retry state.
-  const disableThinking = new WeakSet<ResearchVideoSessionSource>()
+  const disableThinking = new WeakMap<ResearchVideoSessionSource, string>()
   const automaticRetries = new WeakMap<ResearchVideoSessionSource, number>()
   const inferResearchVideo = async (
     source: ResearchVideoSessionSource,
@@ -309,18 +309,27 @@ export async function composeResearchFilm({
         target.frameworkId === 'claude-code' && phase !== 'replay' && phase !== 'scene-video'
           ? filmAuthoringBudgets[phase]
           : undefined
+      let recoverableTargetId: string | undefined
+      const targetId = disableThinking.get(source)
       const emptyOutputRecovery = observedBudget
-        ? disableThinking.has(source)
-          ? ('disable-thinking' as const)
-          : ('observe' as const)
+        ? targetId
+          ? { mode: 'disable-thinking' as const, targetId }
+          : {
+              mode: 'observe' as const,
+              onRequest: (id?: string) => {
+                recoverableTargetId = id
+              }
+            }
         : undefined
       const authoringBudget = observedBudget && {
         ...observedBudget,
         firstTextTimeoutMs:
-          emptyOutputRecovery === 'disable-thinking' ? 180_000 : observedBudget.firstTextTimeoutMs
+          emptyOutputRecovery?.mode === 'disable-thinking'
+            ? 180_000
+            : observedBudget.firstTextTimeoutMs
       }
       const fields = {
-        ...(emptyOutputRecovery && { emptyOutputRecovery }),
+        ...(emptyOutputRecovery && { emptyOutputRecovery: emptyOutputRecovery.mode }),
         ...authoringBudget,
         ...currentFilmAttempt(),
         requestId,
@@ -405,7 +414,7 @@ export async function composeResearchFilm({
                   : (providerFailure?.category ??
                     (status !== undefined && status >= 500 ? 'service' : undefined))
             const animationFirstTextTimeout =
-              emptyOutputRecovery === 'disable-thinking' &&
+              emptyOutputRecovery?.mode === 'disable-thinking' &&
               phase === 'animation' &&
               fields.animationFile !== undefined &&
               error instanceof RestrictedInferenceError &&
@@ -529,11 +538,11 @@ export async function composeResearchFilm({
       } catch (error) {
         signal.throwIfAborted()
         if (
-          emptyOutputRecovery === 'observe' &&
+          recoverableTargetId &&
           error instanceof ResearchFilmIncompleteError &&
           error.noContent
         ) {
-          disableThinking.add(source)
+          disableThinking.set(source, recoverableTargetId)
           filmLog.info('film model empty response recovery', fields)
           continue
         }
