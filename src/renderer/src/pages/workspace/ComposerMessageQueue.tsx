@@ -4,7 +4,10 @@
  */
 /* Hallmark · pre-emit critique: P5 H5 E5 S5 R5 V5 */
 import {
+  Check,
   CircleAlert,
+  Clock3,
+  Copy,
   ChevronDown,
   GripVertical,
   ListOrdered,
@@ -20,6 +23,8 @@ import { useTranslation } from 'react-i18next'
 
 import { cn } from '@/lib/utils'
 import { Alert } from '@/components/ui/alert'
+import { Button } from '@/components/ui/button'
+import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from '@/components/ui/tooltip'
 
 import type { MessageQueueError } from './composer-contract'
 import { MESSAGE_QUEUE_ANNOUNCEMENTS } from './workspace-message-queue-announcement'
@@ -46,7 +51,7 @@ type PointerDrag = {
 }
 
 const queueActionClassName =
-  'relative flex h-7 shrink-0 items-center justify-center rounded-md px-1.5 text-[11px] font-medium text-text-300 transition-colors duration-150 ease-out hover:bg-bg-200 hover:text-text-000 active:translate-y-px focus-visible:outline-none focus-visible:ring-[3px] focus-visible:ring-ring/50 disabled:cursor-not-allowed disabled:opacity-50 motion-reduce:active:translate-y-0 [@media(pointer:coarse)]:min-h-11 [@media(pointer:coarse)]:min-w-11'
+  'rounded-md text-text-300 hover:bg-bg-200 hover:text-text-000 focus-visible:-outline-offset-2 [@media(pointer:coarse)]:min-h-11 [@media(pointer:coarse)]:min-w-11'
 const queueTriggerClassName =
   'relative flex h-7 shrink-0 items-center gap-1.5 rounded-md px-2 text-[12px] font-medium text-text-100 transition-colors duration-150 ease-out hover:bg-bg-300 hover:text-text-000 active:translate-y-px focus-visible:outline-none focus-visible:ring-[3px] focus-visible:ring-ring/50 motion-reduce:active:translate-y-0 [@media(pointer:coarse)]:min-h-11 [@media(pointer:coarse)]:min-w-11'
 
@@ -109,33 +114,166 @@ const queueAnnouncementText = (t: TFunction, announcement: string): string => {
   return ''
 }
 
-const UnconfirmedDeliveryNotice = ({ text }: { text: string }): React.JSX.Element => {
+const QueueAction = ({
+  label,
+  hint = label,
+  children,
+  ...props
+}: React.ComponentProps<typeof Button> & { label: string; hint?: string }): React.JSX.Element => (
+  <Tooltip>
+    <TooltipTrigger asChild>
+      <Button
+        type="button"
+        variant="ghost"
+        size="icon-sm"
+        aria-label={label}
+        {...props}
+        className={cn(queueActionClassName, props.className)}
+      >
+        {children}
+      </Button>
+    </TooltipTrigger>
+    <TooltipContent>{hint}</TooltipContent>
+  </Tooltip>
+)
+
+type QueueActionsProps = {
+  item: ComposerMessageQueueProps['items'][number]
+  index: number
+  actions: ComposerMessageQueueProps['actions']
+}
+
+const QueueSendActions = ({ item, index, actions }: QueueActionsProps): React.JSX.Element => {
   const { t } = useTranslation()
+  const busy = item.phase === 'sending' || item.phase === 'interrupting'
+  const label =
+    item.phase === 'interrupting' ? t('Stopping…') : busy ? t('Sending…') : t('Send now')
+  // Only acknowledge a local click. Reopening the queue must not replay old feedback.
+  const [attempt, setAttempt] = useState(0)
+  const deferred = item.phase === 'queued' && item.deferredUntilIdle
+  useEffect(() => {
+    if (!attempt || !deferred) return
+    const timer = window.setTimeout(() => setAttempt(0), 3000)
+    return () => window.clearTimeout(timer)
+  }, [attempt, deferred])
+
+  return (
+    <>
+      {attempt > 0 && deferred ? (
+        <span
+          aria-hidden="true"
+          className="mr-1 flex items-center gap-1 text-xs text-muted-foreground"
+        >
+          <Clock3 className="size-3.5" />
+          <span className="hidden @min-[30rem]/queue:inline">{t('Sends after this run')}</span>
+        </span>
+      ) : null}
+      <QueueAction
+        label={label}
+        size="sm"
+        className="gap-1.5 px-1.5 text-xs"
+        disabled={busy}
+        aria-busy={busy || undefined}
+        onClick={() => {
+          setAttempt((value) => value + 1)
+          void actions.sendNow(item.id)
+        }}
+      >
+        {busy ? (
+          <Loader2
+            className="size-3.5 animate-spin motion-reduce:animate-none"
+            aria-hidden="true"
+          />
+        ) : (
+          <Send className="size-3.5" aria-hidden="true" />
+        )}
+        <span className="hidden @min-[24rem]/queue:inline">{label}</span>
+      </QueueAction>
+      <QueueAction
+        label={t('Edit queued message {{index}}', { index: index + 1 })}
+        hint={t('Edit queued message')}
+        disabled={busy}
+        onClick={() => actions.edit(item.id)}
+      >
+        <Pencil className="size-3.5" aria-hidden="true" />
+      </QueueAction>
+    </>
+  )
+}
+
+const QueueRowActions = ({ item, index, actions }: QueueActionsProps): React.JSX.Element => {
+  const { t } = useTranslation()
+  const unconfirmed = item.error?.kind === 'delivery-unconfirmed'
   const [copyStatus, setCopyStatus] = useState<'copied' | 'failed'>()
+  const copied = copyStatus === 'copied'
+  const copyLabel = copied ? t('Copied') : t('Copy message')
+  useEffect(() => {
+    if (!copied) return
+    const timer = window.setTimeout(() => setCopyStatus(undefined), 2000)
+    return () => window.clearTimeout(timer)
+  }, [copied])
+
   const copy = async (): Promise<void> => {
     try {
-      await navigator.clipboard.writeText(text)
+      await navigator.clipboard.writeText(item.text)
       setCopyStatus('copied')
     } catch {
       setCopyStatus('failed')
     }
   }
   return (
-    <Alert
-      level="warning"
-      variant="inline"
-      data-queue-error
-      description={t('Could not confirm delivery. Check the conversation before sending again.')}
-      actions={{ primary: { label: t('Copy message'), onClick: () => void copy() } }}
-    >
-      <p role="status">
-        {copyStatus === 'copied'
-          ? t('Copied')
-          : copyStatus === 'failed'
-            ? t('Could not copy details. Select the text and copy it manually.')
-            : null}
-      </p>
-    </Alert>
+    <>
+      <div className="flex items-center justify-end gap-0.5">
+        {unconfirmed ? (
+          item.text.trim() ? (
+            <QueueAction
+              label={copyLabel}
+              size="sm"
+              className="px-1.5 text-xs"
+              onClick={() => void copy()}
+            >
+              <span key={copyLabel} className="button-feedback gap-1.5">
+                {copied ? (
+                  <Check className="size-3.5" aria-hidden="true" />
+                ) : (
+                  <Copy className="size-3.5" aria-hidden="true" />
+                )}
+                <span className="hidden @min-[24rem]/queue:inline">{copyLabel}</span>
+              </span>
+            </QueueAction>
+          ) : null
+        ) : (
+          <QueueSendActions item={item} index={index} actions={actions} />
+        )}
+        <QueueAction
+          label={t('Remove queued message {{index}}', { index: index + 1 })}
+          hint={t('Remove queued message')}
+          disabled={item.phase === 'sending' || item.phase === 'interrupting'}
+          onClick={() => actions.remove(item.id)}
+        >
+          <Trash2 className="size-3.5" aria-hidden="true" />
+        </QueueAction>
+      </div>
+      {unconfirmed ? (
+        <Alert
+          level="warning"
+          variant="inline"
+          data-queue-error
+          className="col-span-full gap-0 px-1 text-xs leading-5"
+          description={t(
+            'Could not confirm delivery. Check the conversation before sending again.'
+          )}
+        >
+          <p role="status" className={copyStatus === 'failed' ? undefined : 'sr-only'}>
+            {copied
+              ? t('Copied')
+              : copyStatus === 'failed'
+                ? t('Could not copy details. Select the text and copy it manually.')
+                : null}
+          </p>
+        </Alert>
+      ) : null}
+    </>
   )
 }
 
@@ -259,7 +397,7 @@ const ComposerMessageQueueContent = ({
   if (items.length === 0 && removed.length === 0) return null
 
   return (
-    <>
+    <TooltipProvider>
       {removed.map((item) => (
         <Alert
           level={item.unavailable ? 'warning' : 'info'}
@@ -285,7 +423,10 @@ const ComposerMessageQueueContent = ({
         />
       ))}
       {expanded ? (
-        <section className="border-b border-border-200" aria-label={t('Message queue')}>
+        <section
+          className="@container/queue border-b border-border-200"
+          aria-label={t('Message queue')}
+        >
           <ol ref={listRef} id="composer-message-queue-list" className="max-h-36 overflow-y-auto">
             {items.map((item, index) => {
               const unconfirmed = item.error?.kind === 'delivery-unconfirmed'
@@ -334,15 +475,11 @@ const ComposerMessageQueueContent = ({
                   data-testid="composer-queue-item"
                 >
                   {items.length > 1 ? (
-                    <button
-                      type="button"
+                    <QueueAction
                       disabled={busy}
-                      className={cn(
-                        queueActionClassName,
-                        'w-7 touch-none cursor-grab px-0 select-none active:cursor-grabbing'
-                      )}
-                      aria-label={t('Reorder queued message {{index}}', { index: index + 1 })}
-                      title={t('Drag or use arrow keys to reorder')}
+                      className="touch-none cursor-grab select-none active:cursor-grabbing"
+                      label={t('Reorder queued message {{index}}', { index: index + 1 })}
+                      hint={t('Drag or use arrow keys to reorder')}
                       onPointerCancel={finishDrag}
                       onPointerDown={(event) => {
                         if (event.isPrimary === false || event.button !== 0) return
@@ -366,7 +503,7 @@ const ComposerMessageQueueContent = ({
                       }}
                     >
                       <GripVertical className="size-3.5" strokeWidth={2} aria-hidden="true" />
-                    </button>
+                    </QueueAction>
                   ) : null}
 
                   <div className="min-w-0 overflow-hidden px-1">
@@ -386,9 +523,7 @@ const ComposerMessageQueueContent = ({
                         {t('Attachments: {{count}}', { count: item.attachmentCount })}
                       </p>
                     ) : null}
-                    {unconfirmed ? (
-                      <UnconfirmedDeliveryNotice text={item.text} />
-                    ) : failure ? (
+                    {failure ? (
                       <div className="text-[11px] leading-4 text-status-warning-foreground dark:text-status-warning-dark-foreground">
                         {failure.detail ? (
                           <details>
@@ -407,65 +542,9 @@ const ComposerMessageQueueContent = ({
                           <p data-queue-error>{failure.message}</p>
                         )}
                       </div>
-                    ) : item.deferredUntilIdle ? (
-                      <p className="mt-0.5 text-[11px] leading-4 text-text-300">
-                        {t('Queued message will send after the current run finishes.')}
-                      </p>
                     ) : null}
                   </div>
-
-                  <div className="flex items-center justify-end gap-0.5">
-                    <button
-                      type="button"
-                      className={cn(queueActionClassName, 'gap-1 whitespace-nowrap')}
-                      disabled={busy || unconfirmed}
-                      aria-busy={busy || undefined}
-                      aria-label={
-                        item.phase === 'interrupting'
-                          ? t('Stopping…')
-                          : item.phase === 'sending'
-                            ? t('Sending…')
-                            : t('Send now')
-                      }
-                      onClick={() => void actions.sendNow(item.id)}
-                    >
-                      {busy ? (
-                        <Loader2
-                          className="size-3.5 animate-spin motion-reduce:animate-none"
-                          aria-hidden="true"
-                        />
-                      ) : (
-                        <Send className="size-3.5" strokeWidth={2} aria-hidden="true" />
-                      )}
-                      <span className="hidden whitespace-nowrap sm:inline">
-                        {item.phase === 'interrupting'
-                          ? t('Stopping…')
-                          : item.phase === 'sending'
-                            ? t('Sending…')
-                            : t('Send now')}
-                      </span>
-                    </button>
-                    <button
-                      type="button"
-                      className={cn(queueActionClassName, 'w-7 px-0')}
-                      disabled={busy || unconfirmed}
-                      aria-label={t('Edit queued message {{index}}', { index: index + 1 })}
-                      title={t('Edit queued message')}
-                      onClick={() => actions.edit(item.id)}
-                    >
-                      <Pencil className="size-3.5" strokeWidth={2} aria-hidden="true" />
-                    </button>
-                    <button
-                      type="button"
-                      className={cn(queueActionClassName, 'w-7 px-0')}
-                      disabled={busy}
-                      aria-label={t('Remove queued message {{index}}', { index: index + 1 })}
-                      title={t('Remove queued message')}
-                      onClick={() => actions.remove(item.id)}
-                    >
-                      <Trash2 className="size-3.5" strokeWidth={2} aria-hidden="true" />
-                    </button>
-                  </div>
+                  <QueueRowActions item={item} index={index} actions={actions} />
                 </li>
               )
             })}
@@ -476,7 +555,7 @@ const ComposerMessageQueueContent = ({
       <span className="sr-only" aria-live="polite">
         {queueAnnouncementText(t, announcement)}
       </span>
-    </>
+    </TooltipProvider>
   )
 }
 

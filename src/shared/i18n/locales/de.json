@@ -4010,6 +4010,7 @@
     "Queued message moved to the composer for editing.": "Die in der Warteschlange befindliche Nachricht wurde zur Bearbeitung an den Composer verschoben.",
     "Stopping the current run before sending the queued message.": "Die aktuelle Ausführung wird gestoppt, bevor die Nachricht aus der Warteschlange gesendet wird.",
     "Sending the queued message into the current run.": "Senden der in der Warteschlange befindlichen Nachricht in die aktuelle Ausführung.",
+    "Sends after this run": "Versand nach diesem Lauf",
     "Queued message will send after the current run finishes.": "Die Nachricht aus der Warteschlange wird nach Abschluss der aktuellen Ausführung gesendet.",
     "Category breakdown is unavailable for this run.": "Für diese Ausführung ist keine Aufschlüsselung nach Kategorien verfügbar.",
     "Category breakdown is unavailable for this snapshot.": "Für diesen Schnappschuss ist keine Aufschlüsselung nach Kategorien verfügbar.",

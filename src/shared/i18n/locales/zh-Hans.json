@@ -4244,6 +4244,7 @@
     "Queued message moved to the composer for editing.": "排队消息已移至输入框以供编辑。",
     "Stopping the current run before sending the queued message.": "正在停止当前运行，随后发送排队消息。",
     "Sending the queued message into the current run.": "正在将排队消息发送到当前运行。",
+    "Sends after this run": "本轮结束后发送",
     "Queued message will send after the current run finishes.": "排队消息将在当前运行结束后发送。",
     "Category breakdown is unavailable for this run.": "无法获取此次运行的分类明细。",
     "Category breakdown is unavailable for this snapshot.": "无法获取此快照的分类明细。",
