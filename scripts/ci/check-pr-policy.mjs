@@ -1,29 +1,12 @@
 /* eslint-disable @typescript-eslint/explicit-function-return-type */
 
 import { execFileSync } from 'node:child_process'
-import { appendFileSync } from 'node:fs'
+import { appendFileSync, realpathSync } from 'node:fs'
 import { resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
 import { parseNameStatus } from './classify-pr-changes.mjs'
-
-const allowedTypes = [
-  'feat',
-  'fix',
-  'docs',
-  'style',
-  'refactor',
-  'perf',
-  'test',
-  'build',
-  'ci',
-  'chore',
-  'revert'
-]
-
-const subjectPattern = new RegExp(
-  `^(${allowedTypes.join('|')})\\([a-z][A-Za-z0-9-]*\\)!?: [a-z][^\\r\\n]*$`
-)
+import { subjectPattern, validateCommitSubject } from './commit-conventions.mjs'
 
 const databaseSchemaPaths = new Set([
   'prisma/schema.prisma',
@@ -336,10 +319,7 @@ export function checkPrPolicy({
   }
   if (scope !== 'title' && eventName === 'pull_request') {
     for (const [index, subject] of commitSubjects.entries()) {
-      if (!subjectPattern.test(subject)) violations.push({ kind: 'commit', subject })
-      if (/\)!:/.test(subject) && !/^BREAKING CHANGE:\s+\S.*$/m.test(commitMessages[index] ?? '')) {
-        violations.push({ kind: 'breaking-change-footer', subject })
-      }
+      violations.push(...validateCommitSubject(subject, commitMessages[index] ?? ''))
     }
   }
 
@@ -499,8 +479,19 @@ export function runPrPolicyCli(environment = process.env) {
   return result
 }
 
-const isDirectExecution =
-  process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)
+function realpathOrNull(target) {
+  try {
+    return realpathSync(target)
+  } catch {
+    return null
+  }
+}
+
+// Compare real paths: Node resolves symlinks for import.meta.url but leaves argv[1] as typed, so a
+// symlinked invocation would otherwise skip this policy check and report success by doing nothing.
+const moduleRealPath = realpathOrNull(fileURLToPath(import.meta.url))
+const invokedRealPath = process.argv[1] ? realpathOrNull(resolve(process.argv[1])) : null
+const isDirectExecution = moduleRealPath !== null && moduleRealPath === invokedRealPath
 
 if (isDirectExecution) {
   try {

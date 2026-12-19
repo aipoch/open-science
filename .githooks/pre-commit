@@ -1,0 +1,31 @@
+#!/bin/sh
+set -eu
+
+# Fast path: only commits that touch the i18n locale catalog need the guard.
+# The leading ":/" anchors the pathspec to the repo root, so the check still matches
+# when the hook is run from a subdirectory.
+staged=$(git diff --cached --name-only --diff-filter=ACMR -- ":/src/shared/i18n/locales/")
+if [ -z "$staged" ]; then
+  exit 0
+fi
+
+repo_root=$(git rev-parse --show-toplevel)
+cd "$repo_root"
+
+# Resolve the local binary once instead of letting npx re-resolve packages per commit.
+vitest_bin="$repo_root/node_modules/.bin/vitest"
+if [ -x "$vitest_bin" ]; then
+  run_vitest() { "$vitest_bin" "$@"; }
+elif [ -f "$repo_root/node_modules/vitest/vitest.mjs" ]; then
+  # npm bin shims lose their exec bit in some shells (Git Bash on Windows).
+  run_vitest() { node "$repo_root/node_modules/vitest/vitest.mjs" "$@"; }
+else
+  echo "pre-commit: dependencies are not installed (no local vitest under $repo_root/node_modules) - run 'npm install', or 'git commit --no-verify' to skip this check." >&2
+  exit 1
+fi
+
+if ! run_vitest run src/renderer/src/i18n/resources.test.ts; then
+  echo "pre-commit: i18n catalog guard failed - see the vitest output above." >&2
+  echo "pre-commit: fix the locale catalog, or override with 'git commit --no-verify'." >&2
+  exit 1
+fi
