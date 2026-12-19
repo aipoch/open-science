@@ -19,3 +19,17 @@ list `POST /v1/t2a_v2` on `api.minimax.cn` and `api.minimax.io` respectively. Bo
 The presets are a subset of each speech catalog. Do not derive the URL from a chat or image
 provider, or retry on another host: this could send credentials and narration to a different
 region or bill the same text twice.
+
+## Beijing streaming presets
+
+- [Bailian](https://help.aliyun.com/zh/model-studio/qwen-audio-tts-http-api) uses the selected
+  Beijing or Singapore workspace endpoint and bearer key. Request SSE for Qwen Audio 3.1 Flash or
+  Plus. Only `output.finish_reason: stop` completes the request, not a sentence boundary. Ignore
+  audio URLs.
+- [Volcengine](https://docs.volcengine.com/docs/doubao-voice/seed-tts-3-0-http-streaming?lang=zh)
+  uses a Doubao Speech API key and a voice-specific path for Seed TTS 3.0. Require a successful
+  `final` JSONL event. Never reuse an Ark model key or endpoint implicitly.
+
+Both adapters decode ordered base64 chunks as mono 24 kHz PCM16. Only the complete sample is
+returned to previews or film generation. This does not enable streaming playback or expose a new
+CLI/MCP operation. The user configures credentials and explicitly selects a voice in Settings.

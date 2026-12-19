@@ -1,5 +1,10 @@
 import { z } from 'zod'
-import { miniMaxSpeechRegion, miniMaxSpeech, speechLanguageSchema } from '@aipoch/speech/contracts'
+import {
+  speechModels,
+  validCloudVoice,
+  speechLanguageSchema,
+  type SpeechVendorId
+} from '@aipoch/speech/contracts'
 import { getCustomProviderBaseUrlError } from './provider-url-policy'
 
 const token = z
@@ -18,7 +23,7 @@ const voiceId = z
   .max(128)
   .regex(/^[^\p{Cc}]+$/u)
   .refine((value) => !/^data:/i.test(value))
-export type SpeechVendorId = typeof miniMaxSpeech.id
+export type { SpeechVendorId }
 export function hasDuplicateSpeechChoices(
   choices: readonly { modelId: string; voiceId: string; language: string }[]
 ): boolean {
@@ -43,7 +48,7 @@ export const speechBaseUrl = z
 export const speechServiceRecordSchema = z
   .strictObject({
     id: z.uuid(),
-    vendorId: z.literal(miniMaxSpeech.id).optional(),
+    vendorId: z.enum(['minimax', 'bailian', 'volcengine']).optional(),
     name: label,
     baseUrl: speechBaseUrl,
     choices: z
@@ -60,8 +65,9 @@ export const speechServiceRecordSchema = z
       .max(32)
   })
   .refine(({ vendorId, baseUrl, choices }) =>
-    vendorId === 'minimax'
-      ? !!miniMaxSpeechRegion(baseUrl)
+    vendorId
+      ? speechModels(vendorId, baseUrl).length > 0 &&
+        choices.every((c) => validCloudVoice(vendorId, c.voiceId))
       : choices.every((c) => token.safeParse(c.voiceId).success)
   )
   .refine(
@@ -83,10 +89,7 @@ export function supportsSpeechModel(
   { vendorId, baseUrl }: Pick<SpeechServiceRecord, 'vendorId' | 'baseUrl'>,
   modelId: string
 ): boolean {
-  return (
-    !vendorId ||
-    (vendorId === 'minimax' && !!miniMaxSpeechRegion(baseUrl)?.models.some((id) => id === modelId))
-  )
+  return !vendorId || speechModels(vendorId, baseUrl).includes(modelId)
 }
 export type SpeechServiceRecord = z.infer<typeof speechServiceRecordSchema>
 export const speechBindingSchema = z.strictObject({ serviceId: z.uuid(), choiceId: z.uuid() })
