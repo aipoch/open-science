@@ -8,7 +8,7 @@ import { z } from 'zod'
 import {
   createPlanDocumentV1,
   formatPlanSchemaIssue,
-  generatePlanContentToolSchema,
+  generatePlanContentSchema,
   isPlanCommandErrorCode,
   resolvePlanToolDecision,
   PlanCommandError,
@@ -28,19 +28,28 @@ import { PLAN_MCP_SERVER_ARG } from '../mcp-server-args'
 
 const PLAN_MCP_SERVER_NAME = 'open-science-plan'
 
+const INVALID_PLAN_GUIDANCE =
+  'Retry generate_plan once with exactly one shape. To create a Plan, send task_summary, phases, desired_outputs, and feasibility, and omit decision and approve. To approve or reject the pending Plan, send only decision:"approved" or decision:"rejected". Legacy approve:true is accepted only as the decision shape, including alongside decision for legacy compatibility. Do not repeat the mixed request.'
+
+const planDecisionSchema = z
+  .enum(['approved', 'rejected'], { error: formatPlanSchemaIssue })
+  .describe(
+    'A final explicit user decision for the pending Plan. Approved permits execution and rejected ends the Plan.'
+  )
+const legacyApproveSchema = z
+  .literal(true, { error: formatPlanSchemaIssue })
+  .describe('Legacy spelling for decision:"approved" when decision is absent.')
+
+export const generatePlanDecisionToolSchema = z.strictObject({
+  decision: planDecisionSchema.optional(),
+  approve: legacyApproveSchema.optional()
+})
+
 const generatePlanToolSchema = z.strictObject(
   {
-    decision: z
-      .enum(['approved', 'rejected'], { error: formatPlanSchemaIssue })
-      .describe(
-        'A final explicit user decision for the pending Plan. Takes precedence over legacy approve. Approved permits execution and rejected ends the Plan.'
-      )
-      .optional(),
-    approve: z
-      .literal(true, { error: formatPlanSchemaIssue })
-      .describe('Legacy spelling for decision:"approved" when decision is absent.')
-      .optional(),
-    ...generatePlanContentToolSchema.shape
+    decision: planDecisionSchema.optional(),
+    approve: legacyApproveSchema.optional(),
+    ...generatePlanContentSchema.partial().shape
   },
   { error: formatPlanSchemaIssue }
 )
@@ -135,9 +144,6 @@ const OUTCOME_UNCONFIRMED_GUIDANCE =
   'Stop automatic retries. Do not assume the operation failed or repeat it until later Session Plan context confirms whether it took effect. Do not repeat confirmed writes; report unresolved state for application recovery.'
 const AUTHENTICATION_REJECTED_GUIDANCE =
   "Do not retry automatically or bypass the rejection. Report it so Open-Science can refresh this Session's Plan capability; retry only after the application provides a fresh capability."
-const INVALID_PLAN_GUIDANCE =
-  'When the message names a field or shape, correct only that and call generate_plan again with complete Plan content or decision alone. Otherwise do not retry; follow the message.'
-
 const boundedRedactedMessage = (message: string): string => {
   const redacted = redactSensitiveText(message)
   return redacted.length <= 2048 ? redacted : `${redacted.slice(0, 2018)}… [message truncated]`
@@ -392,7 +398,7 @@ const createPlanMcpServer = (handler: PlanMcpHandler): ModelContextProtocolServe
     {
       title: 'Generate or decide Session Plan',
       description:
-        'Create a complete Session Plan for review, or record the user\'s explicit decision on the pending Plan. Use exactly one shape: (1) generation with task_summary, phases, desired_outputs, and feasibility; or (2) decision-only with decision:"approved" or decision:"rejected". Legacy decision-only approve:true remains accepted. Each step should state the work, concrete deliverable or finding, and completion check. A distinct new Plan supersedes the current Plan. When the current Plan needs revision, submit the complete revised Plan for fresh review. Do not regenerate merely to report progress or recover a transport failure. Generation waits for review: kind:plan remains pending, kind:decision records approval or rejection, and kind:feedback is an ordinary user Message. Never infer approval from ambiguous or conditional feedback. A timeout or disconnect neither approves the Plan nor proves submission failed; wait for later Plan context instead of resubmitting or executing steps. Repair every reported validation path. A deliveryWarning means the decision committed but handoff is unconfirmed; preserve its identities and follow the warning without repeating the decision.',
+        'Create a complete Session Plan for review, or record the user\'s explicit decision on the pending Plan. Use exactly one shape. For generation, send task_summary, phases, desired_outputs, and feasibility only. For a decision, send decision:"approved" or decision:"rejected" only. Legacy approve:true is accepted only in the decision shape. Never combine Plan content with decision or approve. Each step should state the work, concrete deliverable or finding, and completion check. A distinct new Plan supersedes the current Plan. When the current Plan needs revision, submit the complete revised Plan for fresh review. Do not regenerate merely to report progress or recover a transport failure. Generation waits for review: kind:plan remains pending, kind:decision records approval or rejection, and kind:feedback is an ordinary user Message. Never infer approval from ambiguous or conditional feedback. A timeout or disconnect neither approves the Plan nor proves submission failed; wait for later Plan context instead of resubmitting or executing steps. Repair every reported validation path. A deliveryWarning means the decision committed but handoff is unconfirmed; preserve its identities and follow the warning without repeating the decision.',
       inputSchema: generatePlanToolSchema
     },
     async ({ decision, approve, task_summary, phases, desired_outputs, feasibility }, extra) => {
@@ -408,7 +414,7 @@ const createPlanMcpServer = (handler: PlanMcpHandler): ModelContextProtocolServe
             if (hasContent) {
               throw new PlanCommandError(
                 'invalid-plan',
-                'A Plan decision cannot be combined with Plan content.'
+                'Plan content cannot be combined with decision or approve.'
               )
             }
             const result =

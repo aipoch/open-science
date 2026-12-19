@@ -6,7 +6,7 @@ import {
 } from '../../shared/session-plan/contract'
 import { NOTEBOOK_RPC_TOOLS } from '../notebook/mcp-server'
 import { requestSkillImportToolSchema } from '../skills/mcp-server'
-import { generatePlanToolSchema } from '../session-plan/plan-mcp-server'
+import { generatePlanDecisionToolSchema } from '../session-plan/plan-mcp-server'
 
 export type AutoOperationDecision =
   | { kind: 'allow_once'; reason: string }
@@ -35,7 +35,7 @@ const notebookSchema = (name: string): z.ZodObject<z.ZodRawShape> => {
 const backgroundRunSchema = notebookSchema('background_run')
 const environmentSchema = notebookSchema('manage_environments')
 const skillImportSchema = z.strictObject(requestSkillImportToolSchema)
-const planDecisionSchema = generatePlanToolSchema.pick({ decision: true, approve: true })
+const planDecisionSchema = generatePlanDecisionToolSchema
 
 // This classification removes only the outer card. Run ownership and the existing Plan/Skill
 // confirmation services remain authoritative, and no result here creates a durable grant.

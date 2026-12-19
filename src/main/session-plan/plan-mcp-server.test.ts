@@ -1447,10 +1447,13 @@ describe('Session Plan MCP server', () => {
     expect(generateTool).toBeDefined()
     expect(generateTool?.description).toMatch(/^Create a complete Session Plan for review/)
     expect(generateTool?.description).toContain(
-      'generation with task_summary, phases, desired_outputs, and feasibility'
+      'For generation, send task_summary, phases, desired_outputs, and feasibility only'
     )
     expect(generateTool?.description).toContain(
-      'decision-only with decision:"approved" or decision:"rejected"'
+      'For a decision, send decision:"approved" or decision:"rejected" only'
+    )
+    expect(generateTool?.description).toContain(
+      'Never combine Plan content with decision or approve'
     )
     expect(generateTool?.description).toContain('distinct new Plan supersedes the current Plan')
     expect(generateTool?.description).toContain('current Plan needs revision')
@@ -1517,7 +1520,8 @@ describe('Session Plan MCP server', () => {
       arguments: {
         task_summary: '',
         phases: [{ name: 'Analysis', delegations: [] }],
-        desired_outputs: []
+        desired_outputs: [],
+        feasibility: { confidence: 'high', rationale: 'Inputs are available.' }
       }
     })
     expect(malformed).toMatchObject({ isError: true })
@@ -1555,8 +1559,17 @@ describe('Session Plan MCP server', () => {
   })
 
   it('returns tagged-union and domain failures as structured MCP errors', async () => {
+    const generate = vi.fn().mockResolvedValue({
+      changed: true,
+      projection: {
+        approval: 'pending',
+        lifecycle: 'awaiting_approval',
+        revision: 1,
+        stepStates: {}
+      }
+    })
     const server = createPlanMcpServer({
-      generate: vi.fn(),
+      generate,
       approve: vi.fn(),
       reject: vi.fn(),
       updateStepStatus: vi.fn(async () => {
@@ -1569,16 +1582,17 @@ describe('Session Plan MCP server', () => {
 
     const mixed = await client.callTool({
       name: 'generate_plan',
-      arguments: { approve: true, task_summary: 'Do both shapes' }
+      arguments: { ...planGenerationArguments([VALID_PHASE]), approve: true }
     })
     expect(mixed).toMatchObject({ isError: true })
     expect(JSON.parse((mixed as { content: Array<{ text: string }> }).content[0].text)).toEqual({
       error: {
         code: 'invalid-plan',
-        message: 'A Plan decision cannot be combined with Plan content.',
+        message: 'Plan content cannot be combined with decision or approve.',
         guidance: INVALID_PLAN_GUIDANCE
       }
     })
+    expect(generate).not.toHaveBeenCalled()
 
     const stale = await client.callTool({
       name: 'update_step_status',

@@ -230,10 +230,11 @@ describe('Auto operation completeness against real tool registrations', () => {
         'notebook/mcp-server.ts':
           '9800540e5b5f0c6e1c1bcbd87aebb23a3da8079551ba86fa6083f0a80c011bf8',
 
-        // Reviewed: explicit decisions take precedence over legacy approval and still reach
-        // the existing Plan authorization checks. Decisions mixed with Plan content are rejected.
+        // Reviewed: explicit decisions take precedence over legacy approval for decision-only
+        // calls. Mixed model payloads are rejected with structured correction guidance and cannot
+        // implicitly approve or regenerate a Plan.
         'session-plan/plan-mcp-server.ts':
-          'b855d00999c97ace5f7b319bc973232a15542f133f25a48afe95bb65eaef2c66',
+          '36941b6863d3fe5681da42e5bf8f42b1bcdba40716fcebbfca6babc7d9a702cd',
         // Reviewed: import errors carry codes and next steps; the schema and preview handoff are unchanged.
         'skills/mcp-server.ts': '75e23698e0b11be9919ae224e1516ba82241aa703a20ae29c50448c35ce1d8da',
         // Reviewed: strict shared inputs enter the host-owned route. Search sends queries to
@@ -253,7 +254,7 @@ describe('Auto operation completeness against real tool registrations', () => {
       sharedContracts: {
         activityDeclaration: '1739b6cfadd2912aa53f4d11bf69d908da37d5f822476a998b928e9de7ddffdc',
         literatureDiscovery: '3ded9eab859b472f0d20d7a232c8971a517f3b493db318efb0a07753278fdee6',
-        planSchema: 'c2ad11adc69debd0b7bc3ef591f1b6f4f7b50f3a80e7ecb35158788878dbe002',
+        planSchema: '13749d2e00ae3bcfe3242ee21e3e50b96839ec0bf314c96da0e6748c964a2e14',
         // Reviewed: the MCP handler and Auto classifier share explicit-decision precedence.
         planValidation: '5aec4540357ad278d0f7a836a67a3f275a5a8a08a30718521f5d13fc11a3f72c',
         // Reviewed: strict search/fetch inputs reject provider, network and replay options.
