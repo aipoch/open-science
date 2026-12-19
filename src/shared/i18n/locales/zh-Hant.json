@@ -261,6 +261,13 @@
     "Wait for the application handoff to finish before transferring research.": "請等待應用程式交接完成後再傳輸研究內容。"
   },
   "renderer": {
+    "Folder access required": "需要資料夾存取權限",
+    "Grant and retry": "授權並重試",
+    "Grant read/write access and retry this command once in a restarted Shell. Earlier side effects may be repeated. Access applies across Sessions until revoked in Files.": "授權後，命令列會重新啟動，並重新執行此命令一次。先前完成的操作可能會重複。所有工作階段都能讀寫此資料夾，直到你在「檔案」中撤銷授權。",
+    "This folder does not exist and will be created.": "此資料夾不存在，將會建立。",
+    "Create and grant folder": "建立資料夾並授權",
+    "Create this folder and grant read/write access? The folder and its files remain on this computer after access is revoked.": "建立此資料夾並授予讀寫權限？撤銷存取權限後，資料夾及其檔案仍會保留在這部電腦上。",
+    "Select Read & write to allow changes or create a missing folder.": "選擇「讀寫」以允許變更或建立缺失的資料夾。",
     "This permanently deletes the attachment from this Session.": "這會從此工作階段永久刪除附件。",
     "Session package guide": "會話套件導覽",
     "Session package guide · {{title}}": "會話套件導覽 · {{title}}",

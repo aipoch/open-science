@@ -102,6 +102,10 @@ import { InternalWebEventStream, serializeWebEventPayload } from './internal-web
 import { DICTATION_BUSY, DICTATION_TIMEOUT, isDictationChannel } from '../../shared/local-models'
 import { PublicTaskEventStream } from './public-task-event-stream'
 import { TaskApiError, type HeadlessTaskApi } from './task-api'
+import {
+  isLocalFolderApproval,
+  withoutLocalFolderApprovals
+} from '../../shared/acp-permission-contract'
 
 const MAX_RPC_BODY_BYTES = 64 * 1024 * 1024
 const BUILTIN_BROWSER_LOGIN_TTL_MS = 60_000
@@ -3675,10 +3679,12 @@ const startWebHttpServer = async (options: WebServerOptions): Promise<RunningWeb
       }
       const permissions = !livenessSockets.has(socket)
       const localCredentials = !externalAuthorization && url.searchParams.get('credentials') === '1'
+      const localPermissions = permissions && !externalAuthorization
       if (permissions || localCredentials)
         releaseApprovalPresence = options.permissionApprovalPresence?.acquire(
           permissions,
-          localCredentials
+          localCredentials,
+          localPermissions
         )
     }
     if (socket.readyState === WebSocket.OPEN) sockets.add(socket)
@@ -3695,6 +3701,23 @@ const startWebHttpServer = async (options: WebServerOptions): Promise<RunningWeb
       : undefined
     let remoteProjection =
       projection && remoteEventChannels.has(projection.channel) ? projection : undefined
+    if (
+      remoteProjection &&
+      event.channel === 'acp:permission-request' &&
+      isLocalFolderApproval(event.payload)
+    ) {
+      remoteProjection = undefined
+    } else if (remoteProjection && event.channel === 'acp:state') {
+      const payload = withoutLocalFolderApprovals(event.payload)
+      if (payload !== event.payload) remoteProjection = { ...remoteProjection, payload }
+    } else if (
+      remoteProjection &&
+      event.channel === 'acp:event' &&
+      event.payload.some(isLocalFolderApproval)
+    ) {
+      const payload = event.payload.filter((item) => !isLocalFolderApproval(item))
+      remoteProjection = payload.length ? { ...remoteProjection, payload } : undefined
+    }
     if (
       remoteProjection &&
       event.channel === 'sessions:package-operation-changed' &&

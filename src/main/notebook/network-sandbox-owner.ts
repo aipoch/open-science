@@ -27,7 +27,7 @@ import {
   writeFile
 } from 'node:fs/promises'
 import { homedir, tmpdir } from 'node:os'
-import { basename, isAbsolute, join, resolve, sep } from 'node:path'
+import { basename, isAbsolute, join, resolve } from 'node:path'
 import { performance } from 'node:perf_hooks'
 import { setTimeout as delay } from 'node:timers/promises'
 import { assertProcessTreeSupport, terminateProcessTree } from '../process-tree'
@@ -372,6 +372,7 @@ const protectedWriteRoots = (readWriteRoots: readonly string[]): string[] =>
     join(homedir(), '.gitconfig'),
     join(homedir(), '.ssh'),
     join(homedir(), '.aws'),
+    join(homedir(), '.gnupg'),
     join(homedir(), '.config', 'git'),
     ...readWriteRoots.map((root) => join(root, '.git'))
   ].filter(existsSync)
@@ -658,12 +659,17 @@ class NotebookNetworkSandboxOwner implements NotebookProcessSandbox {
   async preflightGrantedRoot(
     path: string,
     access: GrantedLocalRootAccess,
-    requestedPath?: string
+    requestedPath?: string,
+    options?: { signal?: AbortSignal; scope?: 'target' | 'tree' }
   ): Promise<void> {
+    const signal = options?.signal
+    const scope = options?.scope ?? 'tree'
+    signal?.throwIfAborted()
     if (this.platform !== 'win32') return
     // WSL2 grants use guest-side bubblewrap and must not depend on native helper readiness.
     if (wslUncDistro(path)) return
     if (!(await this.windowsProtectionConfigured())) return
+    signal?.throwIfAborted()
     const filesystem = {
       readOnlyRoots: [path],
       readWriteRoots: access === 'rw' ? [path] : [],
@@ -677,9 +683,10 @@ class NotebookNetworkSandboxOwner implements NotebookProcessSandbox {
       ]
     }
     await this.getOrCreateSandbox().preflightGrantedRoot(path, access, requestedPath, {
+      ...(signal ? { signal } : {}),
       filesystem,
       // A grant is persisted once; report protected descendants now rather than on every command.
-      scope: 'tree'
+      scope
     })
   }
 
@@ -888,13 +895,24 @@ class NotebookNetworkSandboxOwner implements NotebookProcessSandbox {
     const authorityRoot = this.options.configRoot
       ? physicalPath(this.options.configRoot)
       : undefined
-    const coversAuthority = (path: string): boolean => {
-      const root = physicalPath(path)
-      return Boolean(
-        authorityRoot &&
-        (authorityRoot === root || authorityRoot.startsWith(root.endsWith(sep) ? root : root + sep))
+    const coversAuthority = (path: string): boolean =>
+      Boolean(
+        authorityRoot && localDirectoryContains(physicalPath(path), authorityRoot, this.platform)
       )
-    }
+    const insideAuthority = (path: string): boolean =>
+      Boolean(
+        authorityRoot && localDirectoryContains(authorityRoot, physicalPath(path), this.platform)
+      )
+    const readableGrantedRoots =
+      restrictFolders === true
+        ? applicableGrantedRoots.filter((root) => !insideAuthority(root.path))
+        : applicableGrantedRoots
+
+    // Managed workspaces and command temp directories can live under configRoot.
+    // External grants must never confer write access to its descendants.
+    const writableGrantedPaths = applicableGrantedRoots
+      .filter((root) => root.access === 'rw' && !insideAuthority(root.path))
+      .map((root) => root.path)
 
     const skillReadRoots =
       includeExecutionRoots && this.options.configRoot
@@ -981,32 +999,26 @@ class NotebookNetworkSandboxOwner implements NotebookProcessSandbox {
             ...(invocation.target?.kind === 'wsl2' || this.platform === 'win32'
               ? []
               : environmentPathRoots(env, this.platform)),
-            ...(nativeWindows ? [] : applicableGrantedRoots.map((root) => root.path)),
+            ...(nativeWindows ? [] : readableGrantedRoots.map((root) => root.path)),
             ...(this.trustBundle ? [this.trustBundle.path] : [])
           ],
           ...(nativeWindows
             ? {
                 optionalReadOnlyRoots: [
                   ...(invocation.filesystem.optionalReadOnlyRoots ?? []),
-                  ...applicableGrantedRoots.map((root) => root.path),
+                  ...readableGrantedRoots.map((root) => root.path),
                   ...environmentPathRoots(env, this.platform)
                 ],
                 optionalReadWriteRoots: [
                   ...(invocation.filesystem.optionalReadWriteRoots ?? []),
-                  ...applicableGrantedRoots
-                    .filter((root) => root.access === 'rw')
-                    .map((root) => root.path)
+                  ...writableGrantedPaths
                 ].filter((path) => !coversAuthority(path))
               }
             : {}),
           readWriteRoots: [
             ...invocation.filesystem.readWriteRoots,
             commandTempRoot,
-            ...(nativeWindows
-              ? []
-              : applicableGrantedRoots
-                  .filter((root) => root.access === 'rw')
-                  .map((root) => root.path))
+            ...(nativeWindows ? [] : writableGrantedPaths)
           ].filter((path) => !coversAuthority(path)),
           deniedReadRoots: invocation.filesystem.deniedReadRoots,
           deniedWriteRoots: [

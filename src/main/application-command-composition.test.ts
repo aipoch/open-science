@@ -1639,3 +1639,107 @@ it('shares citation lookup capacity with callers that omit the request ID', asyn
     await composition.dispose()
   }
 })
+
+it('hides app-owned notebook folder approvals from remote callers and rejects remote responses', async () => {
+  const folderPermission = {
+    requestId: 'folder-1',
+    sessionId: 'session-1',
+    toolCallId: 'app-approval:folder-1',
+    title: 'Folder access required',
+    appOwned: true as const,
+    rawInput: {
+      notebookFolderApproval: {
+        path: '/fixture/external',
+        command: 'fixture-cli login',
+        access: 'rw' as const,
+        createDirectory: false
+      }
+    },
+    options: [
+      { optionId: 'grant-and-retry', name: 'Grant and retry', kind: 'allow_once', scope: 'once' },
+      { optionId: 'deny', name: 'Deny', kind: 'reject_once' }
+    ]
+  }
+  const regularPermission = {
+    requestId: 'tool-1',
+    sessionId: 'session-1',
+    toolCallId: 'call-1',
+    title: 'Read file',
+    options: [{ optionId: 'allow-once', name: 'Allow once', kind: 'allow_once' }]
+  }
+  const regularEvent = { kind: 'permission', raw: regularPermission }
+  const snapshot = {
+    connected: true,
+    revision: 1,
+    sessionIds: ['session-1'],
+    pendingPermissions: [folderPermission, regularPermission],
+    events: [{ kind: 'permission', raw: folderPermission }, regularEvent]
+  }
+  const respondToPermission = vi.fn(async () => ({
+    connected: true,
+    sessionIds: ['session-1'],
+    pendingPermissions: []
+  }))
+  const composition = createApplicationCommandComposition({
+    ...dependencies(),
+    acp: {
+      runtime: {
+        getSnapshot: () => snapshot,
+        connect: vi.fn(async () => ({
+          status: 'connected',
+          revision: 1,
+          cwd: '/workspace',
+          sessionIds: ['session-1'],
+          pendingPermissions: snapshot.pendingPermissions,
+          permissionProfiles: {},
+          permissionGrants: {},
+          contextUsageBySession: {},
+          promptInFlight: false,
+          promptInFlightSessionIds: []
+        })),
+        respondToPermission
+      },
+      workflows: {}
+    } as never
+  })
+  try {
+    const localState = (await composition.localWeb.invoke(
+      'acp:get-state',
+      invocation('local')
+    )) as {
+      pendingPermissions: unknown[]
+    }
+    expect(localState.pendingPermissions).toHaveLength(2)
+    expect(localState).toMatchObject({ events: snapshot.events })
+
+    const remoteState = (await composition.remoteWeb.invoke(
+      'acp:get-state',
+      invocation('remote')
+    )) as { pendingPermissions: unknown[] }
+    expect(remoteState.pendingPermissions).toEqual([regularPermission])
+    expect(remoteState).toMatchObject({ events: [regularEvent] })
+
+    const remoteConnect = (await composition.remoteWeb.invoke('acp:connect', {
+      ...invocation('remote'),
+      args: [{}]
+    })) as { result: { pendingPermissions: unknown[] } }
+    expect(remoteConnect.result.pendingPermissions).toEqual([regularPermission])
+
+    await expect(
+      composition.remoteWeb.invoke('acp:respond-permission', {
+        ...invocation('remote'),
+        args: [{ requestId: 'folder-1', optionId: 'grant-and-retry' }]
+      })
+    ).rejects.toThrow()
+    expect(respondToPermission).not.toHaveBeenCalled()
+    snapshot.pendingPermissions = [regularPermission]
+    await expect(
+      composition.remoteWeb.invoke('acp:get-state', invocation('remote'))
+    ).resolves.toMatchObject({
+      events: [regularEvent]
+    })
+    expect(snapshot.events).toHaveLength(2)
+  } finally {
+    await composition.dispose()
+  }
+})

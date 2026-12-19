@@ -2154,6 +2154,7 @@ const WorkspaceConversationOwner = ({
         submissions={conversationSubmissions}
         view={{
           activeSession,
+          isPresentationActive: isPreviewPresentationActive,
           sessionLoadError: activeSessionLoadError ? t(activeSessionLoadError) : undefined,
           onRetrySessionLoad:
             activeSession && activeSessionLoadError && retrySessionLoad

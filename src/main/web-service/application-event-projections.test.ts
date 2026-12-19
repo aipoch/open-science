@@ -254,4 +254,32 @@ describe('application event projections', () => {
     expect(projectPublicTaskEvent(activity, resolveRun)).toBeUndefined()
     expect(projectWebRendererEvent(permission)?.payload).toBe(card)
   })
+
+  it('omits app-owned notebook folder approval requests from public Task events', () => {
+    const folderCard = {
+      sessionId: activeRun.sessionId,
+      requestId: 'folder-1',
+      toolCallId: 'app-approval:folder-1',
+      title: 'Folder access required',
+      appOwned: true as const,
+      rawInput: {
+        notebookFolderApproval: {
+          path: '/Users/fixture/.config/fixture-cli',
+          createDirectory: false,
+          access: 'rw' as const,
+          command: 'fixture-cli login',
+          runId: activeRun.runId
+        }
+      },
+      options: [
+        { optionId: 'grant-and-retry', kind: 'allow_once', name: 'Grant and retry' },
+        { optionId: 'deny', kind: 'reject_once', name: 'Deny' }
+      ]
+    }
+    const permission: ApplicationEvent = {
+      channel: 'acp:permission-request',
+      payload: folderCard
+    }
+    expect(projectPublicTaskEvent(permission, () => activeRun)).toBeUndefined()
+  })
 })

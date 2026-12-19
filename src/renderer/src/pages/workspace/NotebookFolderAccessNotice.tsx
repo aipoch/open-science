@@ -2,12 +2,16 @@ import { useContext, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { Alert } from '@/components/ui/alert'
 import { useGrantedFoldersStore } from '@/stores/granted-folders-store'
-import { effectiveLocalRoot, localDirectoryContains } from '../../../../shared/local-fs'
+import { isRemoteWebSurface } from '../../lib/session-package-capabilities'
+import {
+  effectiveLocalRoot,
+  localDirectoryContains,
+  sameLocalDirectory
+} from '../../../../shared/local-fs'
 import { NotebookFolderContext } from './notebook-folder-context'
 import type { NotebookRunRecord } from '../../../../shared/notebook'
-import { useNotebookNetworkStatus } from '../settings/use-notebook-network-status'
 import { GrantFolderAccessDialog, type FolderGrantResult } from './GrantFolderAccessDialog'
-import { notebookFolderAccessPath } from './notebook-folder-access'
+import { notebookFolderAccessDirectoryPath } from './notebook-folder-access'
 
 const FolderAccessAction = ({
   path,
@@ -15,15 +19,13 @@ const FolderAccessAction = ({
 }: {
   path: string
   shell: boolean
-}): React.JSX.Element | null => {
+}): React.JSX.Element => {
   const { t } = useTranslation()
   const [open, setOpen] = useState(false)
   const [result, setResult] = useState<FolderGrantResult>()
   const roots = useGrantedFoldersStore((state) => state.roots)
-  const status = useNotebookNetworkStatus()
   const access = useContext(NotebookFolderContext)
-  if (status.kind !== 'ready') return null
-  const platform = window.api.platform
+  const platform = window.api?.platform ?? ''
   const current = roots.find((item) => item.id === result?.root.id)
   const granted =
     current &&
@@ -66,21 +68,20 @@ const FolderAccessAction = ({
       <Alert
         variant="inline"
         level={updated && writable ? 'success' : 'warning'}
-        description={
-          <>
-            <div>{message}</div>
-            <p className="break-all font-mono text-xs">{path}</p>
-          </>
-        }
-        actions={{
-          primary: writable
+        description={message}
+        actions={
+          writable
             ? undefined
             : {
-                label: t('Grant folder access'),
-                onClick: () => setOpen(true)
+                primary: {
+                  label: t('Grant folder access'),
+                  onClick: () => setOpen(true)
+                }
               }
-        }}
-      />
+        }
+      >
+        <p className="select-text break-all font-mono text-xs">{path}</p>
+      </Alert>
       <GrantFolderAccessDialog
         open={open}
         onOpenChange={setOpen}
@@ -97,13 +98,110 @@ export const NotebookFolderAccessNotice = ({
 }: {
   run: NotebookRunRecord
 }): React.JSX.Element | null => {
-  const path = notebookFolderAccessPath(run, window.api?.platform ?? '')
-  if (!path || !window.api?.localFs) return null
+  if (typeof window === 'undefined' || isRemoteWebSurface() || !window.api?.localFs) return null
+  const path = notebookFolderAccessDirectoryPath(run, window.api.platform ?? '')
+  if (!path) return null
   return (
     <FolderAccessAction
       key={`${run.runId}:${path}`}
       path={path}
       shell={run.kernelKind === 'bash'}
+    />
+  )
+}
+
+const isEligibleLiveRun = (
+  run: NotebookRunRecord,
+  mountedAt: number,
+  dismissed: ReadonlySet<string>
+): boolean => {
+  if (
+    run.source !== 'agent' ||
+    (run.endedAt ?? run.startedAt) < mountedAt ||
+    dismissed.has(run.runId) ||
+    /FOLDER_ACCESS_(?:APPROVED|DENIED):/.test(run.text.stderr)
+  ) {
+    return false
+  }
+  // A native Shell with a frozen context has already applied the host's prompt
+  // policy. Only fall back when that host requested manual review.
+  if (run.frozenShellContext && !run.text.stderr.includes('FOLDER_ACCESS_REVIEW_REQUIRED:')) {
+    return false
+  }
+  return true
+}
+
+function liveFolderCandidate(
+  runsById: ReadonlyMap<string, NotebookRunRecord>,
+  mountedAt: number,
+  dismissed: ReadonlySet<string>
+): { path: string; runId: string } | undefined {
+  const platform = window.api?.platform ?? ''
+  let latest: { path: string; runId: string; timestamp: number } | undefined
+  for (const run of runsById.values()) {
+    if (!isEligibleLiveRun(run, mountedAt, dismissed)) continue
+    const path = notebookFolderAccessDirectoryPath(run, platform)
+    // Opening the picker probes its initial path. Leave network shares behind
+    // the explicit inline action to avoid a connection triggered by tool output.
+    if (!path || (platform === 'win32' && /^[\\/]{2}/.test(path))) continue
+    const timestamp = run.endedAt ?? run.startedAt
+    if (!latest || timestamp >= latest.timestamp) {
+      latest = { path, runId: run.runId, timestamp }
+    }
+  }
+  return latest ? { path: latest.path, runId: latest.runId } : undefined
+}
+
+// Observe the live Session independently of tool row expansion. A broker decision is
+// final for this run, even when its diagnostics remain visible in the transcript.
+export const NotebookFolderAccessPrompt = ({
+  runsById,
+  isPresentationActive = true
+}: {
+  runsById: ReadonlyMap<string, NotebookRunRecord>
+  isPresentationActive?: boolean
+}): React.JSX.Element | null => {
+  const [mountedAt] = useState(Date.now)
+  const [dismissed, setDismissed] = useState<ReadonlySet<string>>(() => new Set())
+  const [locked, setLocked] = useState<{ path: string; runId: string } | null>(null)
+  const localAvailable =
+    typeof window !== 'undefined' && !isRemoteWebSurface() && Boolean(window.api?.localFs)
+  const validLocked =
+    locked && !dismissed.has(locked.runId) && runsById.has(locked.runId) ? locked : null
+  const candidate = localAvailable ? liveFolderCandidate(runsById, mountedAt, dismissed) : undefined
+  const active = validLocked ?? (isPresentationActive ? candidate : undefined)
+
+  if (locked !== validLocked) {
+    setLocked(validLocked)
+  } else if (!validLocked && isPresentationActive && candidate) {
+    setLocked(candidate)
+  }
+
+  if (!localAvailable || !active) return null
+  return (
+    <GrantFolderAccessDialog
+      key={active.runId}
+      open={isPresentationActive}
+      initialPath={active.path}
+      onGranted={() => {
+        const platform = window.api?.platform ?? ''
+        const matchingRunIds = [active.runId]
+        for (const run of runsById.values()) {
+          if (!isEligibleLiveRun(run, mountedAt, dismissed)) continue
+          const runPath = notebookFolderAccessDirectoryPath(run, platform)
+          if (runPath && sameLocalDirectory(runPath, active.path, platform)) {
+            matchingRunIds.push(run.runId)
+          }
+        }
+        setDismissed((previous) => new Set([...previous, ...matchingRunIds]))
+        setLocked(null)
+      }}
+      onOpenChange={(open) => {
+        if (!open) {
+          setDismissed((previous) => new Set([...previous, active.runId]))
+          setLocked(null)
+        }
+      }}
     />
   )
 }

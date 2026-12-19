@@ -2486,6 +2486,28 @@ class AcpRuntime {
           !this.sessionInteractions.isCancellationAccepted(scope)
       )
     }
+    if (
+      input.rawInput !== null &&
+      typeof input.rawInput === 'object' &&
+      !Array.isArray(input.rawInput) &&
+      'notebookFolderApproval' in input.rawInput &&
+      input.rawInput.notebookFolderApproval &&
+      typeof input.rawInput.notebookFolderApproval === 'object'
+    ) {
+      const scope = this.sessionInteractions.current(input.sessionId)
+      if (
+        scope?.kind !== 'prompt' ||
+        scope.permissionPrompts === 'none' ||
+        this.sessionInteractions.isCancellationAccepted(scope)
+      )
+        return undefined
+      const folderApproval = input.rawInput.notebookFolderApproval as { projectId?: unknown }
+      if (
+        typeof folderApproval.projectId === 'string' &&
+        this.sessionEnvironment.projectId(input.sessionId) !== folderApproval.projectId
+      )
+        return undefined
+    }
     return this.permissionContext.requestAppPermission(input)
   }
 

@@ -9,6 +9,8 @@ import { afterEach, beforeAll, describe, expect, it, vi, type Mock } from 'vites
 import { NotebookBackgroundRunError } from '../../shared/notebook'
 import { resourceActivity } from '../resource-diagnostics/activity'
 import { NotebookExecutionStopError } from '../../shared/notebook-execution-error'
+import { NotebookExecutionAdmissionError } from './execution-admission'
+import type { NotebookFolderAccessDecision } from './process-sandbox'
 import { EnvironmentLeaseManager } from '@aipoch/environment'
 import { markTrustedNotebookBindingPermissionPrompts } from './runtime-binding-admission'
 import { directNotebookExecutionScope } from './direct-execution-approval'
@@ -5123,6 +5125,327 @@ describe('notebook runtime service', () => {
       })
       expect(execute).not.toHaveBeenCalled()
     })
+
+    it('parks a background shell command on folder denial and preserves retry stdout', async () => {
+      const root = await createStorageRoot()
+      const path = '/Users/fixture/.config/fixture-cli/user-access-token.txt'
+      const url = 'https://auth.example.com/authorize?token=fixture_key'
+      const login = {
+        authorization_pending: true,
+        authorized: false,
+        browser_opened: false,
+        link_url: url
+      }
+      const execute = vi
+        .fn<NotebookShellProcess['execute']>()
+        .mockResolvedValueOnce({
+          stdout: JSON.stringify({
+            ok: false,
+            message: `EPERM: operation not permitted, open '${path}'`
+          }),
+          stderr: `<sandbox_violations>\nOPEN_SCIENCE_FILESYSTEM_ACCESS_BLOCKED: ${path} Filesystem access failed; native permissions, read-only mounts, or the sandbox may be responsible.\n</sandbox_violations>`,
+          exitCode: 0
+        })
+        .mockResolvedValue({
+          stdout: JSON.stringify(login),
+          stderr: '',
+          exitCode: 0
+        })
+      const service = new NotebookRuntimeService({
+        memoryPolicy: healthyNotebookMemoryPolicy(),
+        configRoot: root,
+        dataRoot: root,
+        projectId: 'default-project',
+        repository: new NotebookRunRepository(root),
+        shellProcess: { execute },
+        platform: 'darwin',
+        backgroundExecutionEnabled: true
+      })
+      liveShellServices.push(service)
+      const approval = vi.fn(async () => 'approved' as const)
+      service.setFolderAccessApproval(approval)
+      const request = {
+        sessionId: 'background-login',
+        workspaceCwd: root,
+        executionInvocationId: 'login',
+        command: 'fixture-cli login --json 2>&1 | grep -v UNDICI'
+      }
+      const receipt = await service.executeShellBackground(request)
+      await service.waitForBackgroundRun(receipt.runId)
+      expect(approval).toHaveBeenCalledExactlyOnceWith(
+        expect.objectContaining({ path, command: request.command })
+      )
+      expect(execute).toHaveBeenCalledTimes(2)
+      expect(execute.mock.calls[1][0].command).toBe(request.command)
+      const { run } = await service.getBackgroundRun({ ...request, runId: receipt.runId })
+      expect(JSON.parse(run!.text.stdout)).toEqual(login)
+    })
+
+    it.each(['approve', 'deny', 'cancel', 'fail-again'] as const)(
+      'parks filesystem failures and handles %s without an unapproved replay',
+      async (decision) => {
+        const root = await createStorageRoot()
+        const configRoot = join(root, 'app')
+        const dataRoot = join(root, 'data')
+        await Promise.all([configRoot, dataRoot].map((dir) => mkdir(dir, { recursive: true })))
+        const path = join(root, 'external', 'fixture-cli')
+        const failure = {
+          stdout: 'first-attempt\n',
+          stderr: `EPERM: operation not permitted, mkdir '${path}'`,
+          exitCode: 1
+        }
+        const execute = vi
+          .fn<NotebookShellProcess['execute']>()
+          .mockResolvedValueOnce(failure)
+          .mockResolvedValue(
+            decision === 'fail-again' ? failure : { stdout: 'token-saved', stderr: '', exitCode: 0 }
+          )
+        let granted = false
+        const service = new NotebookRuntimeService({
+          memoryPolicy: healthyNotebookMemoryPolicy(),
+          configRoot,
+          dataRoot,
+          projectId: 'default-project',
+          repository: new NotebookRunRepository(dataRoot),
+          shellProcess: { execute },
+          platform: 'linux',
+          getGrantedLocalRoots: async () =>
+            granted ? [{ id: 'grant', name: 'fixture-cli', path, access: 'rw' }] : []
+        })
+        liveShellServices.push(service)
+        const waiting = Promise.withResolvers<void>()
+        const approval = Promise.withResolvers<NotebookFolderAccessDecision>()
+        const approve = vi.fn(async () => {
+          waiting.resolve()
+          return approval.promise
+        })
+        service.setFolderAccessApproval(approve)
+        const abort = new AbortController()
+        const request = {
+          sessionId: 'folder-session',
+          workspaceCwd: dataRoot,
+          command: 'fixture-cli login',
+          executionInvocationId: 'login'
+        }
+        let settled = false
+        const pending = service.executeShell(request, abort.signal).then((result) => {
+          settled = true
+          return result
+        })
+        await waiting.promise
+        expect(settled).toBe(false)
+        expect(execute).toHaveBeenCalledTimes(1)
+        if (decision === 'cancel') abort.abort(new Error('user stopped'))
+        granted = decision === 'approve' || decision === 'fail-again'
+        approval.resolve(granted ? 'approved' : 'denied')
+        const result = await pending
+        expect(result.stderr).toContain(failure.stderr)
+        expect(execute).toHaveBeenCalledTimes(granted ? 2 : 1)
+        expect(approve).toHaveBeenCalledOnce()
+        if (decision === 'cancel') {
+          expect(result.exitCode).toBeNull()
+          expect(result.runId).toBeTruthy()
+          const stored = await new NotebookRunRepository(dataRoot).readSessionRun(
+            'default-project',
+            'folder-session',
+            result.runId!
+          )
+          expect(stored?.status).toBe('cancelled')
+        }
+        if (granted) {
+          expect(execute.mock.calls[1][0].grantedRoots).toEqual([
+            { id: 'grant', name: 'fixture-cli', path, access: 'rw' }
+          ])
+          expect(result.stderr).toContain('FOLDER_ACCESS_APPROVED')
+          expect(result.exitCode).toBe(decision === 'approve' ? 0 : 1)
+          expect((await service.executeShell(request)).runId).toBe(result.runId)
+          expect(execute).toHaveBeenCalledTimes(2)
+        }
+      }
+    )
+
+    it('blocks folder recovery unconditionally for managed roots even on nonzero exit codes', async () => {
+      const root = await createStorageRoot()
+      const configRoot = join(root, 'app')
+      const dataRoot = join(root, 'data')
+      await Promise.all([configRoot, dataRoot].map((dir) => mkdir(dir, { recursive: true })))
+      const managedTarget = join(configRoot, 'secrets')
+      const execute = vi.fn<NotebookShellProcess['execute']>().mockResolvedValue({
+        stdout: '',
+        stderr: `EPERM: operation not permitted, mkdir '${managedTarget}'`,
+        exitCode: 1
+      })
+      const service = new NotebookRuntimeService({
+        memoryPolicy: healthyNotebookMemoryPolicy(),
+        configRoot,
+        dataRoot,
+        projectId: 'default-project',
+        repository: new NotebookRunRepository(dataRoot),
+        shellProcess: { execute },
+        platform: 'linux'
+      })
+      liveShellServices.push(service)
+      const approve = vi.fn(async () => 'approved' as const)
+      service.setFolderAccessApproval(approve)
+
+      const result = await service.executeShell({
+        sessionId: 'managed-probe-session',
+        workspaceCwd: dataRoot,
+        command: 'ls'
+      })
+
+      const stored = await new NotebookRunRepository(dataRoot).readSessionRun(
+        'default-project',
+        'managed-probe-session',
+        result.runId!
+      )
+      expect(stored?.managedFolderAccess).toBe(true)
+      expect(stored?.text.stderr).toContain(managedTarget)
+
+      expect(approve).not.toHaveBeenCalled()
+      expect(result.stderr).not.toContain('FOLDER_ACCESS_')
+    })
+
+    it('handles retry admission errors, oversized excerpts, and ineligible decisions safely', async () => {
+      const root = await createStorageRoot()
+      const configRoot = join(root, 'app')
+      const dataRoot = join(root, 'data')
+      await Promise.all([configRoot, dataRoot].map((dir) => mkdir(dir, { recursive: true })))
+      const path = join(root, 'external', 'fixture-cli')
+      const largeStdout = 'O'.repeat(6_000)
+      const largeStderr = `${'E'.repeat(6_000)}\nEPERM: operation not permitted, mkdir '${path}'`
+      const execute = vi
+        .fn<NotebookShellProcess['execute']>()
+        .mockResolvedValueOnce({ stdout: largeStdout, stderr: largeStderr, exitCode: 1 })
+        .mockResolvedValueOnce({ stdout: '{"ok":true}', stderr: 'retry stderr', exitCode: 0 })
+      const service = new NotebookRuntimeService({
+        memoryPolicy: healthyNotebookMemoryPolicy(),
+        configRoot,
+        dataRoot,
+        projectId: 'default-project',
+        repository: new NotebookRunRepository(dataRoot),
+        shellProcess: { execute },
+        platform: 'linux',
+        getGrantedLocalRoots: async () => [{ id: 'grant', name: 'fixture-cli', path, access: 'rw' }]
+      })
+      liveShellServices.push(service)
+      service.setFolderAccessApproval(vi.fn(async () => 'approved' as const))
+      const boundedResult = await service.executeShell({
+        sessionId: 'bounded-session',
+        workspaceCwd: dataRoot,
+        command: 'fixture-cli bounded'
+      })
+      expect(boundedResult.truncated).toBe(true)
+      expect(boundedResult.stdout).toBe('{"ok":true}')
+      expect(boundedResult.stderr).toContain('…[truncated]')
+      expect(boundedResult.stderr).toContain('FOLDER_ACCESS_APPROVED:')
+
+      const prepare = vi
+        .fn<NonNullable<NotebookShellProcess['prepare']>>()
+        .mockResolvedValueOnce({
+          execute: async () => ({
+            stdout: '',
+            stderr: `EPERM: operation not permitted, mkdir '${path}'`,
+            exitCode: 1
+          }),
+          dispose: () => undefined
+        })
+        .mockRejectedValueOnce(
+          new NotebookExecutionAdmissionError('NOTEBOOK_MEMORY_PRESSURED', 'pressured')
+        )
+      const admissionService = new NotebookRuntimeService({
+        memoryPolicy: healthyNotebookMemoryPolicy(),
+        configRoot,
+        dataRoot,
+        projectId: 'default-project',
+        repository: new NotebookRunRepository(dataRoot),
+        shellProcess: { execute: vi.fn(), prepare },
+        platform: 'linux'
+      })
+      liveShellServices.push(admissionService)
+      admissionService.setFolderAccessApproval(vi.fn(async () => 'approved' as const))
+      const admissionFailureResult = await admissionService.executeShell({
+        sessionId: 'admission-session',
+        workspaceCwd: dataRoot,
+        command: 'fixture-cli admission'
+      })
+      expect(admissionFailureResult.exitCode).toBe(1)
+      expect(admissionFailureResult.stderr).toContain('retry did not start')
+      expect(admissionFailureResult.recovery).toMatchObject({ execution: 'may-have-run' })
+
+      const ineligibleService = new NotebookRuntimeService({
+        memoryPolicy: healthyNotebookMemoryPolicy(),
+        configRoot,
+        dataRoot,
+        projectId: 'default-project',
+        repository: new NotebookRunRepository(dataRoot),
+        shellProcess: {
+          execute: vi.fn(async () => ({
+            stdout: '',
+            stderr: `EPERM: operation not permitted, mkdir '${path}'`,
+            exitCode: 1
+          }))
+        },
+        platform: 'linux'
+      })
+      liveShellServices.push(ineligibleService)
+      ineligibleService.setFolderAccessApproval(vi.fn(async () => 'ineligible' as const))
+      const ineligibleResult = await ineligibleService.executeShell({
+        sessionId: 'ineligible-session',
+        workspaceCwd: dataRoot,
+        command: 'fixture-cli ineligible'
+      })
+      expect(ineligibleResult.stderr).not.toContain('FOLDER_ACCESS_DENIED')
+      expect(ineligibleResult.stderr).not.toContain('FOLDER_ACCESS_REVIEW_REQUIRED')
+    })
+
+    it.each(['cleanup', 'cancelled', 'timeout', 'no-prompts', 'direct', 'success'] as const)(
+      'does not request filesystem recovery for %s',
+      async (reason) => {
+        const root = await createStorageRoot()
+        const execute = vi.fn<NotebookShellProcess['execute']>().mockResolvedValue({
+          stdout: '',
+          stderr: `EPERM: operation not permitted, mkdir '${join(root, 'external')}'`,
+          exitCode: reason === 'success' ? 0 : 1,
+          ...(reason === 'cleanup' ? { ownedTreeReaped: false } : {}),
+          ...(reason === 'cancelled' ? { cancelled: true } : {}),
+          ...(reason === 'timeout' ? { timedOut: true as const } : {})
+        })
+        const service = new NotebookRuntimeService({
+          memoryPolicy: healthyNotebookMemoryPolicy(),
+          configRoot: root,
+          dataRoot: root,
+          projectId: 'default-project',
+          repository: new NotebookRunRepository(root),
+          shellProcess: { execute },
+          platform: 'linux'
+        })
+        liveShellServices.push(service)
+        const approve = vi.fn(async () => 'approved' as const)
+        service.setFolderAccessApproval(approve)
+        const input = {
+          sessionId: 'folder-session',
+          workspaceCwd: root,
+          command: 'fixture-cli login'
+        }
+        const request =
+          reason === 'no-prompts'
+            ? markTrustedNotebookBindingPermissionPrompts(input, 'none')
+            : input
+        if (reason === 'direct') {
+          await directNotebookExecutionScope.run(
+            {
+              branchId: 'external',
+              approve: async () => false,
+              assertActiveBranch: async () => {}
+            },
+            () => service.executeShell(request)
+          )
+        } else await service.executeShell(request)
+        expect(approve).not.toHaveBeenCalled()
+        expect(execute).toHaveBeenCalledOnce()
+      }
+    )
 
     it('routes one admitted call through the shell process port and preserves its public result', async () => {
       const root = await createStorageRoot()
