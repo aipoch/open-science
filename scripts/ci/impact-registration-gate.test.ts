@@ -92,6 +92,8 @@ describe('fixed impact-registration gate', () => {
               REGISTRATION_RESULT: result,
               UPDATE_OCCUPANCY_REQUIRED: 'false',
               UPDATE_OCCUPANCY_RESULT: 'skipped',
+              OPENCODE_REQUIRED: 'false',
+              OPENCODE_RESULT: 'skipped',
               RUNTIME_REQUIRED: 'false',
               PACKAGE_RESULT: 'success',
               PACKAGE_SOURCE_REQUIRED: 'false',

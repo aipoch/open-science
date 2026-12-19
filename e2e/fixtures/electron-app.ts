@@ -1,4 +1,5 @@
 import { CODEBUDDY_VERSION } from '../../src/main/settings/codebuddy-install'
+import { stageOpenCodePlugins } from '../../test/opencode-plugins'
 import {
   observeFixtureService,
   cleanupObservedFixtureService,
@@ -1140,6 +1141,9 @@ class ElectronAppHarness implements ElectronApp {
     )
     try {
       await mkdir(harness.roots.storageRoot, { recursive: true })
+      if (process.env.OPEN_SCIENCE_TEST_OPENCODE_DESKTOP === '1') {
+        await stageOpenCodePlugins(harness.roots.storageRoot)
+      }
       if (process.env.OPEN_SCIENCE_WINDOWS_APPCONTAINER_CERT === '1') {
         await writeFile(join(testRoot, 'outside-granted-roots.txt'), 'isolation witness', 'utf8')
       }

@@ -132,6 +132,24 @@ PR and queue business E2E rely on one Playwright retry to absorb single-attempt 
 merged E2E summary reports retry-passed tests, and scheduled Source Regression keeps
 `--fail-on-flaky-tests`.
 
+### Native OpenCode integration
+
+PR Gate and merge groups require the Windows x64 OpenCode job for full plans and changes to
+OpenCode, ACP, framework launch, settings, delegation, Notebook, skills, reviewer, side chat,
+provider packages and desktop fixtures. It restores the Windows E2E setup and runs
+`node scripts/ci/opencode-native/run.mjs`. Select `opencode-native` in the PR Gate manual
+dry-run to exercise the same job. Local Windows runs need the usual E2E build and Windows sandbox
+host. The command provisions both CLIs, ripgrep for Skill reads and the locked plugins without
+account credentials or path variables.
+
+The checked release digests and isolated plugin lock are test inputs. The 1.x desktop protocol
+exercises the capability probe, Notebook, Skill reads, MCP, uploads, delegation, both Specialist
+model routes and five Electron journeys. The 2.x contracts exercise the public adapter, Team
+receipts and imported Skill loading. Reviewer stop runs on both, length recovery on 1.x only.
+Model responses use loopback fixtures. Check the job summary and `opencode-native-results`
+JSON reports for executed cases. Missing, skipped or unsuccessful required cases fail the job.
+Ordinary portable runs can still omit native fixtures and do not certify these contracts.
+
 ### CodeQL
 
 GitHub default setup uses [codeql-config.yml](../.github/codeql/codeql-config.yml)

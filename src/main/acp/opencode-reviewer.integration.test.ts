@@ -1,4 +1,5 @@
 import { execFileSync, spawn } from 'node:child_process'
+import { stageOpenCodePlugins } from '../../../test/opencode-plugins'
 import { randomUUID } from 'node:crypto'
 import { mkdir, mkdtemp, realpath, rm, writeFile } from 'node:fs/promises'
 import { createServer, type Server } from 'node:http'
@@ -170,6 +171,7 @@ it.runIf(executablePath).for(['stop', 'length'] as const)(
     })
     let usagePort: number | undefined
     if (major === 1) {
+      await stageOpenCodePlugins(root)
       const reservation = createServer()
       usagePort = await listen(reservation)
       await close(reservation)
