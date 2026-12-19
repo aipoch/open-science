@@ -20,7 +20,7 @@ import {
   literatureItemInputSchema,
   type LiteratureCatalogCommand
 } from '@aipoch/literature-library/contracts'
-import { useState } from 'react'
+import { useState, useSyncExternalStore } from 'react'
 import { createRoot } from 'react-dom/client'
 
 initI18n('en')
@@ -238,6 +238,7 @@ if (previewCase === 'new-conversation') {
     })
   } as unknown as Window['api']['pdfAnnotations']
 }
+const noopSubscribe = (): (() => void) => () => undefined
 export const NewConversationPdfPreview = (): React.JSX.Element => {
   const [snapshot, setSnapshot] = useState('')
   const composer = useWorkspaceComposerController({
@@ -262,6 +263,11 @@ export const NewConversationPdfPreview = (): React.JSX.Element => {
     supportsImageInput: true,
     uploads: window.api.uploads
   })
+  const doc = useSyncExternalStore(
+    composer.view.subscribeDoc ?? noopSubscribe,
+    composer.view.getDoc ?? (() => composer.view.doc),
+    composer.view.getDoc ?? (() => composer.view.doc)
+  )
   return (
     <main className="flex h-screen bg-background text-foreground">
       <section className="flex w-1/2 flex-col p-8" aria-label="New conversation">
@@ -283,7 +289,7 @@ export const NewConversationPdfPreview = (): React.JSX.Element => {
             onRemove={composer.actions.removeAnnotation}
           />
           <ComposerEditor
-            doc={composer.view.doc}
+            doc={doc}
             onDocChange={composer.actions.changeDoc}
             onSubmit={() => setSnapshot(JSON.stringify(composer.lifecycle.captureSend()))}
             onPaste={() => {}}

@@ -4,7 +4,11 @@ import { literatureItemInputSchema } from '@aipoch/literature-library/item'
 import { act, createElement, StrictMode } from 'react'
 import { createRoot } from 'react-dom/client'
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { configureComposerDraftStorage, revokeComposerDraftStorage } from './composer-draft-storage'
+import {
+  configureComposerDraftStorage,
+  flushComposerDrafts,
+  revokeComposerDraftStorage
+} from './composer-draft-storage'
 
 import type { CustomizePrefillIntent, WslSupportPrefillIntent } from '@/stores/navigation-store'
 import {
@@ -214,6 +218,7 @@ const mounted: Array<ReturnType<typeof renderController>> = []
 const originalApi = window.api
 
 afterEach(() => {
+  vi.useRealTimers()
   for (const hook of mounted.splice(0)) hook.unmount()
   usePreviewWorkbenchStore.setState(createInitialPreviewWorkbenchState())
   window.api = originalApi
@@ -637,90 +642,112 @@ describe('workspace composer controller', () => {
   })
 
   it('keeps a draft editable without republishing the same storage failure on every render', () => {
-    configureComposerDraftStorage('scope')
-    const hook = renderController()
-    mounted.push(hook)
-    using storage = vi.spyOn(Storage.prototype, 'setItem').mockImplementation(() => {
-      throw new Error('Storage unavailable')
-    })
-    act(() => hook.result.current.actions.changeDoc(textDoc('unsent draft')))
-    expect(hook.result.current.view.error).toBe(
-      'Draft storage is unavailable. Copy your draft before leaving this page.'
-    )
-    expect(storage).toHaveBeenCalled()
-    const validationSnapshot = hook.result.current.view.errorProviderValidations
-    act(() => hook.result.current.actions.changeDoc(textDoc('updated draft')))
-    expect(hook.result.current.view.doc).toEqual(textDoc('updated draft'))
-    expect(hook.result.current.view.errorProviderValidations).toBe(validationSnapshot)
+    vi.useFakeTimers()
+    try {
+      configureComposerDraftStorage('scope')
+      const hook = renderController()
+      mounted.push(hook)
+      using storage = vi
+        .spyOn(Object.getPrototypeOf(sessionStorage), 'setItem')
+        .mockImplementation(() => {
+          throw new Error('Storage unavailable')
+        })
+      act(() => hook.result.current.actions.changeDoc(textDoc('unsent draft')))
+      expect(hook.result.current.view.error).toBeNull()
+      act(() => vi.advanceTimersByTime(400))
+      expect(hook.result.current.view.error).toBe(
+        'Draft storage is unavailable. Copy your draft before leaving this page.'
+      )
+      expect(storage).toHaveBeenCalled()
+      const validationSnapshot = hook.result.current.view.errorProviderValidations
+      act(() => hook.result.current.actions.changeDoc(textDoc('updated draft')))
+      act(() => vi.advanceTimersByTime(400))
+      expect(hook.result.current.view.doc).toEqual(textDoc('updated draft'))
+      expect(hook.result.current.view.errorProviderValidations).toBe(validationSnapshot)
+    } finally {
+      vi.useRealTimers()
+    }
   })
 
   it('restores an active scratch from a new provider after reload and removes sent drafts', () => {
-    configureComposerDraftStorage('scope')
-    const first = renderController(uploads(), undefined, [
-      { id: 'old', messageId: 'old', doc: textDoc('old prompt') }
-    ])
-    act(() => first.result.current.actions.changeDoc(textDoc('unsent long draft')))
-    act(() => first.result.current.actions.addAnnotation(annotation()))
-    act(() => first.result.current.actions.navigateHistory('previous'))
-    const saved = sessionStorage.getItem('open-science-composer-drafts-v1')!
-    first.unmount()
-    sessionStorage.setItem('open-science-composer-drafts-v1', saved)
-    configureComposerDraftStorage('scope')
-    const reloaded = renderController()
-    expect(reloaded.result.current.view.doc).toEqual(textDoc('unsent long draft'))
-    expect(reloaded.result.current.view.annotations).toEqual([annotation()])
-    const snapshot = reloaded.result.current.lifecycle.captureSend()
-    act(() => reloaded.result.current.lifecycle.clearDraft(snapshot.draftKey, snapshot.version))
-    reloaded.unmount()
-    configureComposerDraftStorage('scope')
-    const afterSend = renderController()
-    mounted.push(afterSend)
-    expect(afterSend.result.current.view.doc).toEqual(emptyDoc)
+    vi.useFakeTimers()
+    try {
+      configureComposerDraftStorage('scope')
+      const first = renderController(uploads(), undefined, [
+        { id: 'old', messageId: 'old', doc: textDoc('old prompt') }
+      ])
+      act(() => first.result.current.actions.changeDoc(textDoc('unsent long draft')))
+      act(() => first.result.current.actions.addAnnotation(annotation()))
+      act(() => first.result.current.actions.navigateHistory('previous'))
+      act(() => vi.advanceTimersByTime(400))
+      const saved = sessionStorage.getItem('open-science-composer-drafts-v1')!
+      first.unmount()
+      sessionStorage.setItem('open-science-composer-drafts-v1', saved)
+      configureComposerDraftStorage('scope')
+      const reloaded = renderController()
+      expect(reloaded.result.current.view.doc).toEqual(textDoc('unsent long draft'))
+      expect(reloaded.result.current.view.annotations).toEqual([annotation()])
+      const snapshot = reloaded.result.current.lifecycle.captureSend()
+      act(() => reloaded.result.current.lifecycle.clearDraft(snapshot.draftKey, snapshot.version))
+      reloaded.unmount()
+      configureComposerDraftStorage('scope')
+      const afterSend = renderController()
+      mounted.push(afterSend)
+      expect(afterSend.result.current.view.doc).toEqual(emptyDoc)
+    } finally {
+      vi.useRealTimers()
+    }
   })
 
   it('revalidates completed attachments after provider recreation while retaining interrupted file notices', async () => {
-    configureComposerDraftStorage('scope')
-    const file = {
-      id: 'f',
-      sessionId: '.pending',
-      name: 'finished.txt',
-      originalName: 'finished.txt',
-      path: '/pending/f',
-      size: 4,
-      draftReceipt: 'receipt'
-    }
-    const staging = deferred<UploadedAttachment>()
-    const first = renderController(
-      uploads(
-        vi
-          .fn()
-          .mockResolvedValueOnce(file)
-          .mockImplementationOnce(() => staging.promise)
+    vi.useFakeTimers()
+    try {
+      configureComposerDraftStorage('scope')
+      const file = {
+        id: 'f',
+        sessionId: '.pending',
+        name: 'finished.txt',
+        originalName: 'finished.txt',
+        path: '/pending/f',
+        size: 4,
+        draftReceipt: 'receipt'
+      }
+      const staging = deferred<UploadedAttachment>()
+      const first = renderController(
+        uploads(
+          vi
+            .fn()
+            .mockResolvedValueOnce(file)
+            .mockImplementationOnce(() => staging.promise)
+        )
       )
-    )
-    act(() => first.result.current.actions.changeDoc(textDoc('keep text')))
-    act(() => first.result.current.actions.stageFiles([new File(['done'], 'finished.txt')]))
-    await flushAsyncWork()
-    act(() => first.result.current.actions.stageFiles([new File(['wait'], 'pending.txt')]))
-    await flushAsyncWork()
-    const saved = sessionStorage.getItem('open-science-composer-drafts-v1')!
-    first.unmount()
-    sessionStorage.setItem('open-science-composer-drafts-v1', saved)
-    configureComposerDraftStorage('scope')
-    window.api = {
-      ...originalApi,
-      uploads: { ...originalApi?.uploads, recoverDraft: vi.fn().mockResolvedValue(file) }
-    } as Window['api']
-    const restored = renderController()
-    mounted.push(restored)
-    expect(restored.result.current.view.attachments).toEqual([])
-    await flushAsyncWork()
-    expect(window.api.uploads.recoverDraft).toHaveBeenCalledWith({ receipt: 'receipt' })
-    expect(restored.result.current.view.attachments).toEqual([file])
-    expect(restored.result.current.view.transfers).toEqual([
-      expect.objectContaining({ name: 'pending.txt', status: 'error' })
-    ])
-    expect(restored.result.current.view.doc).toEqual(textDoc('keep text'))
+      act(() => first.result.current.actions.changeDoc(textDoc('keep text')))
+      act(() => first.result.current.actions.stageFiles([new File(['done'], 'finished.txt')]))
+      await flushAsyncWork()
+      act(() => first.result.current.actions.stageFiles([new File(['wait'], 'pending.txt')]))
+      await flushAsyncWork()
+      act(() => vi.advanceTimersByTime(400))
+      const saved = sessionStorage.getItem('open-science-composer-drafts-v1')!
+      first.unmount()
+      sessionStorage.setItem('open-science-composer-drafts-v1', saved)
+      configureComposerDraftStorage('scope')
+      window.api = {
+        ...originalApi,
+        uploads: { ...originalApi?.uploads, recoverDraft: vi.fn().mockResolvedValue(file) }
+      } as Window['api']
+      const restored = renderController()
+      mounted.push(restored)
+      expect(restored.result.current.view.attachments).toEqual([])
+      await flushAsyncWork()
+      expect(window.api.uploads.recoverDraft).toHaveBeenCalledWith({ receipt: 'receipt' })
+      expect(restored.result.current.view.attachments).toEqual([file])
+      expect(restored.result.current.view.transfers).toEqual([
+        expect.objectContaining({ name: 'pending.txt', status: 'error' })
+      ])
+      expect(restored.result.current.view.doc).toEqual(textDoc('keep text'))
+    } finally {
+      vi.useRealTimers()
+    }
   })
 
   it('DF-01 retains both conversation drafts and annotations after route remount', () => {
@@ -4535,6 +4562,205 @@ describe('workspace composer controller', () => {
     })
 
     expect(loadSkills).toHaveBeenCalledOnce()
+  })
+
+  it('skips draft persistence on unrelated re-renders and batches debounced rapid typing', () => {
+    vi.useFakeTimers()
+    try {
+      configureComposerDraftStorage('scope')
+      using setItem = vi.spyOn(Object.getPrototypeOf(sessionStorage), 'setItem')
+      const hook = renderController()
+      mounted.push(hook)
+      expect(setItem).not.toHaveBeenCalled()
+
+      // Park session-a and switch to session-b so multiple drafts exist.
+      act(() => hook.result.current.actions.changeDoc(textDoc('parked draft')))
+      act(() => vi.advanceTimersByTime(400))
+      expect(setItem).toHaveBeenCalledTimes(1)
+      hook.selectDraft('session-b')
+      setItem.mockClear()
+
+      // Unrelated re-render on the same draft key must perform 0 storage writes.
+      hook.selectDraft('session-b')
+      expect(setItem).not.toHaveBeenCalled()
+
+      // 10 rapid typing updates perform 0 storage writes during typing, then 1 batched write.
+      for (let i = 1; i <= 10; i += 1) {
+        act(() => hook.result.current.actions.changeDoc(textDoc('a'.repeat(i))))
+      }
+      expect(setItem).not.toHaveBeenCalled()
+      act(() => vi.advanceTimersByTime(400))
+      expect(setItem).toHaveBeenCalledTimes(1)
+      expect(sessionStorage.getItem('open-science-composer-drafts-v1')).toContain('aaaaaaaaaa')
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('flushes pending debounced drafts synchronously on draft switch, pagehide, beforeunload, flushComposerDrafts, and unmount', () => {
+    vi.useFakeTimers()
+    try {
+      configureComposerDraftStorage('scope')
+      using setItem = vi.spyOn(Object.getPrototypeOf(sessionStorage), 'setItem')
+      const hook = renderController()
+      mounted.push(hook)
+
+      // 1. Draft switch flushes immediately.
+      act(() => hook.result.current.actions.changeDoc(textDoc('flush on switch')))
+      expect(setItem).not.toHaveBeenCalled()
+      hook.selectDraft('session-b')
+      expect(setItem).toHaveBeenCalledTimes(1)
+      expect(sessionStorage.getItem('open-science-composer-drafts-v1')).toContain('flush on switch')
+
+      // 2. pagehide flushes immediately.
+      setItem.mockClear()
+      act(() => hook.result.current.actions.changeDoc(textDoc('flush on pagehide')))
+      expect(setItem).not.toHaveBeenCalled()
+      act(() => {
+        window.dispatchEvent(new Event('pagehide'))
+      })
+      expect(setItem).toHaveBeenCalledTimes(1)
+      expect(sessionStorage.getItem('open-science-composer-drafts-v1')).toContain(
+        'flush on pagehide'
+      )
+
+      // 3. beforeunload flushes immediately.
+      setItem.mockClear()
+      act(() => hook.result.current.actions.changeDoc(textDoc('flush on beforeunload')))
+      expect(setItem).not.toHaveBeenCalled()
+      act(() => {
+        window.dispatchEvent(new Event('beforeunload'))
+      })
+      expect(setItem).toHaveBeenCalledTimes(1)
+      expect(sessionStorage.getItem('open-science-composer-drafts-v1')).toContain(
+        'flush on beforeunload'
+      )
+
+      // 4. flushComposerDrafts() flushes immediately.
+      setItem.mockClear()
+      act(() => hook.result.current.actions.changeDoc(textDoc('flush via api')))
+      expect(setItem).not.toHaveBeenCalled()
+      const flushed = flushComposerDrafts()
+      expect(flushed.text).toContain('flush via api')
+      expect(setItem).toHaveBeenCalledTimes(1)
+
+      // 5. Unmount flushes immediately.
+      setItem.mockClear()
+      act(() => hook.result.current.actions.changeDoc(textDoc('flush on unmount')))
+      expect(setItem).not.toHaveBeenCalled()
+      hook.unmount()
+      expect(setItem).toHaveBeenCalledTimes(1)
+      expect(sessionStorage.getItem('open-science-composer-drafts-v1')).toContain(
+        'flush on unmount'
+      )
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('isolates sequential non-empty doc edits from re-rendering the controller host while notifying subscribers', () => {
+    let renderCount = 0
+    const container = document.createElement('div')
+    const root = createRoot(container)
+    const result = {
+      current: undefined as unknown as ReturnType<typeof useWorkspaceComposerController>
+    }
+    const Harness = (): null => {
+      renderCount += 1
+      result.current = useWorkspaceComposerController({
+        currentDraftKey: 'session-a',
+        newConversationDraftKey: 'new:project',
+        activeProjectId: 'project',
+        pendingCustomizePrefill: undefined,
+        onCustomizePrefillApplied: vi.fn(),
+        historyEntries: [],
+        activeSession: { id: 'session-a', projectId: 'project' },
+        historyPolicy: {
+          catalogSkillIds: new Set(),
+          allowedSkillIds: undefined,
+          skillCatalogReady: true,
+          refreshSkillCatalog: false,
+          specialistCatalogReady: true,
+          specialistId: undefined,
+          loadSkills: vi.fn().mockResolvedValue(undefined),
+          loadSpecialists: vi.fn().mockResolvedValue(undefined)
+        },
+        canStageAttachments: true,
+        supportsImageInput: true,
+        uploads: uploads()
+      })
+      return null
+    }
+
+    try {
+      act(() =>
+        root.render(createElement(WorkspaceComposerDraftsProvider, null, createElement(Harness)))
+      )
+      const listener = vi.fn()
+      const unsubscribe = result.current.view.subscribeDoc?.(listener)
+      const initialRenders = renderCount
+
+      // Empty -> non-empty flips coarse boundary (triggers 1 re-render).
+      act(() => result.current.actions.changeDoc(textDoc('a')))
+      expect(renderCount).toBe(initialRenders + 1)
+      expect(listener).toHaveBeenCalledTimes(1)
+
+      // Characters 2..10 must NOT re-render the host, while still updating view.doc & notifying subscribeDoc.
+      const rendersAfterFirstChar = renderCount
+      for (let i = 2; i <= 10; i += 1) {
+        act(() => result.current.actions.changeDoc(textDoc('a'.repeat(i))))
+        expect(renderCount, `at i=${i}`).toBe(rendersAfterFirstChar)
+      }
+      expect(listener).toHaveBeenCalledTimes(10)
+      expect(docToText(result.current.view.doc)).toBe('aaaaaaaaaa')
+
+      // Crossing back to empty flips coarse boundary (triggers 1 re-render).
+      act(() => result.current.actions.changeDoc(emptyDoc))
+      expect(renderCount).toBe(rendersAfterFirstChar + 1)
+      unsubscribe?.()
+    } finally {
+      act(() => root.unmount())
+    }
+  })
+
+  it('persists transfer removal when asynchronous transfer cancellation finishes after the debounce window', async () => {
+    vi.useFakeTimers()
+    try {
+      configureComposerDraftStorage('scope')
+      const stageDeferred = deferred<UploadedAttachment>()
+      const abortDeferred = deferred<void>()
+      const customUploads = uploads(vi.fn(() => stageDeferred.promise))
+      customUploads.abortTransfer = vi.fn(() => abortDeferred.promise)
+
+      const hook = renderController(customUploads)
+      mounted.push(hook)
+
+      act(() =>
+        hook.result.current.actions.stageFiles([
+          new File(['data'], 'slow-cancel.txt', { type: 'text/plain' })
+        ])
+      )
+      expect(hook.result.current.view.transfers).toHaveLength(1)
+
+      act(() => hook.result.current.actions.cancelTransfer(hook.result.current.view.transfers[0]))
+
+      // Initial debounce flushes while abortTransfer is still pending (transfer persisted as cancelling).
+      act(() => vi.advanceTimersByTime(400))
+      expect(sessionStorage.getItem('open-science-composer-drafts-v1')).toContain('slow-cancel.txt')
+
+      // Switch drafts before abortTransfer resolves to also exercise parked-draft persistence.
+      hook.selectDraft('session-b')
+
+      abortDeferred.resolve(undefined)
+      await flushAsyncWork()
+
+      act(() => vi.advanceTimersByTime(400))
+      expect(sessionStorage.getItem('open-science-composer-drafts-v1') ?? '').not.toContain(
+        'slow-cancel.txt'
+      )
+    } finally {
+      vi.useRealTimers()
+    }
   })
 })
 

@@ -214,7 +214,6 @@ export const useWorkspaceSessionDiscussion = ({
   }, [
     composer.actions,
     composer.lifecycle,
-    composer.view.doc,
     draftKey,
     editable,
     pending,
