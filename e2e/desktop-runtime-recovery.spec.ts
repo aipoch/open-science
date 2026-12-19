@@ -22,6 +22,82 @@ import { createProjectViaUi, homeNewProjectButton } from './fixtures/project'
 
 type RuntimeOwner = { pid: number; port: number; generation: string }
 
+type LiveProofScenario = 'control' | 'encrypt once' | 'encrypt twice' | 'timeout once'
+const syntheticProofError = 'synthetic-live-proof-exception-must-not-be-logged'
+
+type LiveProofObservation = {
+  pid: number
+  launchedAt: number
+  challengeAt?: number
+  exitedAt?: number
+  previousExited: boolean
+}
+
+function observeLiveProof(
+  { safeStorage }: typeof import('electron'),
+  { scenario, marker }: { scenario: LiveProofScenario; marker: string }
+): void {
+  // The Electron debugger is the only injection surface. All credential checks still run in
+  // the ordinary Node backend, and only the reply for the selected challenge is affected.
+  const attempts: LiveProofObservation[] = []
+  const ids = new Set<string>()
+  const nonces = new Set<string>()
+  let encryptions = 0
+  Reflect.set(globalThis, 'liveProofObservation', () => ({
+    attempts,
+    encryptions,
+    distinctAttempts: ids.size,
+    distinctNonces: nonces.size
+  }))
+  const encrypt = safeStorage.encryptString.bind(safeStorage)
+  safeStorage.encryptString = (plaintext) => {
+    if (plaintext.startsWith('{"challenge":"open-science:windows-recovery:v1:')) {
+      encryptions++
+      if (scenario === 'encrypt twice' || (scenario === 'encrypt once' && encryptions === 1))
+        throw new Error(marker)
+    }
+    return encrypt(plaintext)
+  }
+
+  const { ChildProcess } = process.getBuiltinModule('node:child_process')!
+  const prototype = ChildProcess.prototype as import('node:child_process').ChildProcess & {
+    spawn(options: unknown): number
+  }
+  const spawn = prototype.spawn
+  prototype.spawn = function (options: unknown): number {
+    const previous = attempts.at(-1)
+    const previousExited = previous === undefined || previous.exitedAt !== undefined
+    const result = spawn.call(this, options)
+    const pid = this.pid
+    if (!pid || !this.spawnargs.includes('--desktop') || !this.spawnargs.includes('--serve'))
+      return result
+    const observation: LiveProofObservation = { pid, launchedAt: Date.now(), previousExited }
+    attempts.push(observation)
+    this.on('message', (message: unknown) => {
+      const request = message as { kind?: string; attemptId?: string; nonce?: string } | null
+      if (request?.kind !== 'windows-recovery-challenge' || !request.attemptId || !request.nonce)
+        return
+      observation.challengeAt = Date.now()
+      ids.add(request.attemptId)
+      nonces.add(request.nonce)
+      if (scenario === 'timeout once' && attempts.length === 1) {
+        const send = this.send
+        this.send = ((message: { kind?: string }, ...args: unknown[]) => {
+          if (message.kind === 'windows-recovery-proof') {
+            this.send = send
+            return true
+          }
+          return Reflect.apply(send, this, [message, ...args])
+        }) as typeof send
+      }
+    })
+    this.once('exit', () => {
+      observation.exitedAt = Date.now()
+    })
+    return result
+  }
+}
+
 const processHasExited = (pid: number): boolean => {
   try {
     process.kill(pid, 0)
@@ -119,6 +195,222 @@ async function waitForFixtureBackend(server: ChildProcess, storageRoot: string):
     )
     .toBe(true)
 }
+
+test.describe('Windows isolated live proof', () => {
+  test.skip(process.platform !== 'win32', 'Requires native Windows Chromium and DPAPI')
+
+  for (const scenario of ['control', 'encrypt once', 'encrypt twice', 'timeout once'] as const) {
+    // eslint-disable-next-line no-empty-pattern
+    test(scenario, async ({}, testInfo) => {
+      const root = await mkdtemp(join(tmpdir(), 'windows-live-proof-with spaces-'))
+      const roots = {
+        storageRoot: join(root, 'storage'),
+        userDataRoot: join(root, 'profile'),
+        fakeAgentBinRoot: join(root, 'bin'),
+        fakeRemoteItRoot: join(root, 'remote'),
+        fakeRemoteItState: join(root, 'remote-state.json')
+      }
+      await mkdir(roots.storageRoot)
+      const env = {
+        ...launchEnvironment(roots.storageRoot),
+        OPEN_SCIENCE_USER_DATA: roots.userDataRoot
+      }
+      const server = spawn(
+        process.execPath,
+        [resolve('out/backend/index.cjs'), '--development', '--serve=0'],
+        { env, stdio: 'ignore' }
+      )
+      let app: ElectronApplication | undefined
+      try {
+        await waitForFixtureBackend(server, roots.storageRoot)
+        app = await launchOpenScience(roots, false, false, roots.fakeRemoteItRoot, 'hidden', false)
+        const page = await app.firstWindow()
+        await expect
+          .poll(() => page.evaluate(() => window.api?.databaseStartup.getState()), {
+            timeout: 60_000
+          })
+          .toMatchObject({ phase: 'ready' })
+        await page.evaluate(() => window.api.locale.setPreference({ preference: 'en' }))
+        const getState = (): Promise<DesktopRuntimeRecoveryState> =>
+          page.evaluate(() => window.api.desktopRuntime!.getState())
+        await expect.poll(getState).toMatchObject({ phase: 'connected' })
+        const before = await getState()
+        const readOwner = async (): Promise<RuntimeOwner> =>
+          JSON.parse(await readFile(join(roots.storageRoot, 'runtime-owner.json'), 'utf8'))
+        const owner = await readOwner()
+        expect(owner.pid).toBe(server.pid)
+        await app.evaluate(async ({ safeStorage, session }) => {
+          if (!safeStorage.isEncryptionAvailable()) throw new Error('DPAPI is unavailable')
+          await session.defaultSession.cookies.set({
+            url: 'https://fixture.invalid/',
+            name: 'live-proof-fixture',
+            value: 'synthetic-cookie-value',
+            expirationDate: Math.floor(Date.now() / 1000) + 3600
+          })
+          await session.defaultSession.cookies.flushStore()
+        })
+        await app.evaluate(observeLiveProof, { scenario, marker: syntheticProofError })
+        const logPath = join(roots.userDataRoot, 'desktop-logs', 'main.log')
+        const originalLog = await readFile(logPath)
+        const startedAt = Date.now()
+        expect(server.kill('SIGKILL')).toBe(true)
+        let after: DesktopRuntimeRecoveryState | undefined
+        await expect
+          .poll(
+            async () => {
+              after = await getState()
+              return (
+                after.epoch > before.epoch && ['unavailable', 'connected'].includes(after.phase)
+              )
+            },
+            { timeout: 20_000, intervals: [50, 100, 200] }
+          )
+          .toBe(true)
+        const elapsedMs = Date.now() - startedAt
+        const proof = (await app.evaluate(() =>
+          Reflect.get(globalThis, 'liveProofObservation')()
+        )) as {
+          attempts: LiveProofObservation[]
+          encryptions: number
+          distinctAttempts: number
+          distinctNonces: number
+        }
+        const replacement = after?.phase === 'connected' ? await readOwner() : undefined
+        // Desktop publishes state before the asynchronous log sink necessarily drains.
+        const terminalLog =
+          after?.phase === 'connected'
+            ? 'desktop runtime reconnected'
+            : `"reason":"${after?.reason}"`
+        let log = ''
+        await expect
+          .poll(async () => {
+            log = (await readFile(logPath)).subarray(originalLog.length).toString('utf8')
+            return log.includes(terminalLog)
+          })
+          .toBe(true)
+        const logLines = log.split(/(?<=\n)/)
+        const credentialLines = logLines.filter((line) => line.includes('live-proof-failed'))
+        const reconnectLines = logLines.filter((line) =>
+          line.includes('desktop runtime reconnected')
+        )
+        const diagnostic = JSON.parse(after?.diagnostics ?? '{}')
+        const proofDetails = ['encrypt-failed', 'ipc-timeout'].filter((detail) =>
+          credentialLines.some((line) => line.includes(`"detail":"${detail}"`))
+        )
+        const proofElapsedMs = credentialLines
+          .filter((line) => line.includes('backend recovery startup status'))
+          .map((line) => JSON.parse(line).data?.startupFailure?.diagnostic?.elapsedMs)
+          .filter((value): value is number => Number.isInteger(value))
+        const reconnectReportedRetry = reconnectLines.some((line) =>
+          line.includes('"proofRetryCount":1')
+        )
+        const evidence = {
+          scenario,
+          elapsedMs,
+          originalPid: owner.pid,
+          originalRuntimeGeneration: before.generation,
+          replacementPid: replacement?.pid,
+          replacementRuntimeGeneration: after?.restartedGeneration,
+          phase: after?.phase,
+          reason: after?.reason,
+          crashesInWindow: diagnostic.crashesInWindow,
+          proofRetryCount: diagnostic.proofRetryCount,
+          attempts: proof.attempts.map(
+            ({ pid, launchedAt, challengeAt, exitedAt, previousExited }) => ({
+              pid,
+              launchMs: launchedAt - startedAt,
+              challengeMs: challengeAt === undefined ? undefined : challengeAt - startedAt,
+              exitMs: exitedAt === undefined ? undefined : exitedAt - startedAt,
+              previousExited
+            })
+          ),
+          encryptions: proof.encryptions,
+          distinctAttempts: proof.distinctAttempts,
+          distinctNonces: proof.distinctNonces,
+          logBytes: Buffer.byteLength(log),
+          proofDetails,
+          proofElapsedMs,
+          reconnectReportedRetry,
+          credentialLogLineBytes: credentialLines.map((line) => Buffer.byteLength(line)),
+          reconnectLogLineBytes: reconnectLines.map((line) => Buffer.byteLength(line))
+        }
+        // The attachment deliberately excludes raw log lines and all proof material.
+        await testInfo.attach('windows-live-proof-evidence', {
+          body: JSON.stringify(evidence, null, 2),
+          contentType: 'application/json'
+        })
+        console.log('Windows live proof', JSON.stringify(evidence))
+
+        const count = scenario === 'control' ? 1 : 2
+        expect(proof).toMatchObject({
+          encryptions: count,
+          distinctAttempts: count,
+          distinctNonces: count
+        })
+        expect(proof.attempts).toHaveLength(count)
+        expect(new Set([owner.pid, ...proof.attempts.map(({ pid }) => pid)]).size).toBe(count + 1)
+        expect(proof.attempts.every(({ previousExited }) => previousExited)).toBe(true)
+        expect(elapsedMs).toBeLessThan(13_000)
+        if (scenario === 'timeout once') {
+          const firstProof = proof.attempts[0]
+          expect(firstProof.exitedAt! - firstProof.challengeAt!).toBeGreaterThanOrEqual(2_900)
+          expect(proofElapsedMs[0]).toBeGreaterThanOrEqual(2_900)
+        }
+        expect(log).not.toContain(syntheticProofError)
+        expect(log).not.toContain('synthetic-cookie-value')
+        expect(after?.diagnostics ?? '').not.toContain(syntheticProofError)
+        for (const text of [...credentialLines, after?.diagnostics ?? '']) {
+          expect(text).not.toMatch(/open-science:windows-recovery|"(?:nonce|encrypted)"/)
+          expect(text).not.toContain('windows-live-proof-with spaces-')
+        }
+
+        if (scenario === 'encrypt twice') {
+          expect(after).toMatchObject({
+            phase: 'unavailable',
+            reason: 'credential-recovery-required'
+          })
+          expect(diagnostic).toMatchObject({
+            crashesInWindow: 1,
+            credentialReason: 'windows-profile-key-unavailable',
+            proofRetryCount: 1,
+            credentialDiagnostic: { code: 'live-proof-failed', detail: 'encrypt-failed' }
+          })
+          expect(proof.attempts.every(({ exitedAt }) => exitedAt !== undefined)).toBe(true)
+          expect(credentialLines.at(-1)).toContain('"proofRetryCount":1')
+          expect(reconnectLines).toHaveLength(0)
+          const surface = page.getByTestId('local-service-recovery')
+          await expect(surface.getByRole('heading', { name: 'Could not reconnect' })).toBeVisible()
+          await expect(surface.getByRole('button', { name: 'Quit and reopen' })).toBeVisible()
+          await expect(surface.getByRole('button', { name: 'Retry', exact: true })).toHaveCount(0)
+          return
+        }
+        expect(reconnectLines).toHaveLength(1)
+        if (scenario === 'control') {
+          expect(credentialLines).toHaveLength(0)
+          expect(reconnectReportedRetry).toBe(false)
+        } else {
+          expect(proofDetails).toEqual([
+            scenario === 'timeout once' ? 'ipc-timeout' : 'encrypt-failed'
+          ])
+          expect(reconnectReportedRetry).toBe(true)
+        }
+        expect(after).toMatchObject({ phase: 'connected', restartedGeneration: expect.any(String) })
+        expect(after?.restartedGeneration).toBe(after?.generation)
+        expect(after?.generation).not.toBe(before.generation)
+        expect(replacement?.generation).not.toBe(owner.generation)
+        expect(replacement?.pid).toBe(proof.attempts.at(-1)?.pid)
+        expect(
+          await app.evaluate(async ({ session }) => {
+            const cookies = await session.defaultSession.cookies.get({ name: 'live-proof-fixture' })
+            return cookies[0]?.value
+          })
+        ).toBe('synthetic-cookie-value')
+      } finally {
+        await cleanupRecoveryFixture({ app, server, env, root, storageRoot: roots.storageRoot })
+      }
+    })
+  }
+})
 
 // Uses the actual Electron main process and private pipe; no application test IPC is installed.
 for (const borrowed of [false, true])
@@ -1025,8 +1317,9 @@ test('Windows reconnects twice with active Cookie stores after the cold inventor
     for (const crash of [0, 1]) {
       const before = await getState()
       expect(before.phase).toBe('connected')
-      const killed =
-        crash === 0 ? server.kill('SIGKILL') : await killReplacement((await readOwner()).pid)
+      const crashedPid = (await readOwner()).pid
+      const crashStartedAt = Date.now()
+      const killed = crash === 0 ? server.kill('SIGKILL') : await killReplacement(crashedPid)
       expect(killed).toBe(true)
       if (crash === 0) {
         await expect(
@@ -1049,10 +1342,13 @@ test('Windows reconnects twice with active Cookie stores after the cold inventor
           { timeout: 25_000 }
         )
         .toBe(true)
+      const elapsedMs = Date.now() - crashStartedAt
       states.push({
         previousGeneration: before.generation,
         generation: (await getState()).generation,
-        replacementPid: (await readOwner()).pid
+        crashedPid,
+        replacementPid: (await readOwner()).pid,
+        elapsedMs
       })
       expect(
         await page.evaluate(
@@ -1095,7 +1391,11 @@ test('Windows reconnects twice with active Cookie stores after the cold inventor
     expect(newProvider).not.toBe(provider)
 
     // A third real backend crash reaches the configured crash limit.
-    expect(await killReplacement((await readOwner()).pid)).toBe(true)
+    const thirdCrashedPid = (await readOwner()).pid
+    const thirdCrashAt = Date.now()
+    expect(await killReplacement(thirdCrashedPid)).toBe(true)
+    await expect.poll(getState).toMatchObject({ phase: 'unavailable', reason: 'crash-limit' })
+    const crashLimitElapsedMs = Date.now() - thirdCrashAt
     await expect(
       surface.getByRole('heading', { name: 'Could not reconnect', exact: true })
     ).toBeVisible()
@@ -1105,6 +1405,19 @@ test('Windows reconnects twice with active Cookie stores after the cold inventor
     await screenshot('could-not-reconnect-en')
     const failure = await getState()
     expect(failure.reason).toBe('crash-limit')
+    const { crashesInWindow } = JSON.parse(failure.diagnostics ?? '{}')
+    expect(crashesInWindow).toBe(3)
+    console.log(
+      'Windows crash limit',
+      JSON.stringify({
+        recoveries: states,
+        thirdCrashedPid,
+        phase: failure.phase,
+        reason: failure.reason,
+        crashesInWindow,
+        elapsedMs: crashLimitElapsedMs
+      })
+    )
     // Inject a renderer conflict using the quit handshake and its real request ID.
     await page.evaluate(() => {
       window.api.sessions.onFlushRequest!(({ requestId }) => {

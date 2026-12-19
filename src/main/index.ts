@@ -1571,7 +1571,7 @@ async function startDesktop(): Promise<void> {
         )
         return intent?.stopping && intent.generation === generation ? intent : undefined
       },
-      restart: async (signal, authorization, onSpawn) => {
+      restart: async (signal, authorization, onSpawn, credentialRetry) => {
         await verifyRecoveryIntent(signal, authorization)
         const config = client!.runtimeInfo().startupOptions
         launch = await startOrAttachDesktopBackend({
@@ -1586,6 +1586,7 @@ async function startDesktop(): Promise<void> {
           ...recoveryCredentials(),
           beforeLaunch: () => verifyRecoveryIntent(signal, authorization),
           timeoutMs: 10_000,
+          allowOwnershipRespawn: !credentialRetry,
           args: [
             `--credential-store=${config.credentialStore}`,
             `--serve=${config.port}`,

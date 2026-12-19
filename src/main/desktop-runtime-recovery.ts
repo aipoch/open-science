@@ -1,7 +1,10 @@
 import { isRuntimeProcessAlive } from './runtime-stop-confirmation'
 import { createLogger } from '@aipoch/diagnostics/node'
 import { DesktopBackendStartupError } from './backend-startup'
-import { classifyCredentialFailure } from './credential-identity/diagnostic'
+import {
+  classifyCredentialFailure,
+  isTransientWindowsLiveProofFailure
+} from './credential-identity/diagnostic'
 import { projectDiagnosticError } from './session-diagnostics/detail'
 import { setTimeout as delay } from 'node:timers/promises'
 import type { ChildProcess } from 'node:child_process'
@@ -12,6 +15,7 @@ import type { DesktopRuntimeRecoveryState } from '../shared/desktop-runtime-reco
 const log = createLogger('desktop-runtime-recovery')
 const deadlineReached = new Error('Desktop recovery deadline reached.')
 type TrackLaunch = (child: ChildProcess) => void
+type CredentialFailure = ReturnType<typeof classifyCredentialFailure>
 
 export class RuntimeRecoveryStoppedError extends Error {
   constructor(
@@ -55,7 +59,8 @@ export function createDesktopRuntimeRecovery(options: {
   restart?(
     signal: AbortSignal,
     authorization: ServiceLifetimeRecord | undefined,
-    trackLaunch: TrackLaunch
+    trackLaunch: TrackLaunch,
+    credentialRetry: boolean
   ): Promise<DesktopRuntimeClient>
 }): {
   state(): DesktopRuntimeRecoveryState
@@ -96,13 +101,17 @@ export function createDesktopRuntimeRecovery(options: {
         operation: string
         error: ReturnType<typeof projectDiagnosticError>
         startupStage?: DesktopBackendStartupError['stage']
-        startupFailure?: ReturnType<typeof classifyCredentialFailure>
+        startupFailure?: CredentialFailure
       }
     | undefined
   let startupChild: ChildProcess | undefined
   let launchBlocked = false
-  const trackLaunch: TrackLaunch = (child) => {
-    if (child.pid !== undefined) startupChild = child
+  let credentialRetry: 'pending' | 'spent' | 'skipped' | undefined
+  let proofRetryCount: 0 | 1 = 0
+  const trackLaunch = (child: ChildProcess, retriedCredentials = false): void => {
+    if (child.pid === undefined) return
+    startupChild = child
+    if (retriedCredentials) proofRetryCount = 1
   }
   const startupChildExited = (): boolean =>
     startupChild !== undefined &&
@@ -122,7 +131,10 @@ export function createDesktopRuntimeRecovery(options: {
       reason: stopReason ?? (timedOut ? 'recovery-timeout' : 'attempt-failed'),
       timedOut,
       crashesInWindow: crashes.length,
-      ...attemptFailure
+      ...attemptFailure,
+      ...(credentialRetry || startupFailure?.diagnostic?.code === 'live-proof-failed'
+        ? { proofRetryCount }
+        : {})
     }
     log.warn('desktop runtime recovery failed', {
       ...diagnostics,
@@ -228,6 +240,7 @@ export function createDesktopRuntimeRecovery(options: {
         void restartAuthorization?.catch(() => undefined)
         stopped = false
         crashes = []
+        if (credentialRetry === 'pending') credentialRetry = 'skipped'
         if (!launchBlocked && !startupChild) lastFailure = undefined
         roundDeadline = Date.now() + (options.timeoutMs ?? 30_000)
       }
@@ -266,18 +279,29 @@ export function createDesktopRuntimeRecovery(options: {
             : undefined
           checkDeadline()
           const connection = (async () => {
-            if (launchBlocked || startupChild) {
+            if (launchBlocked || startupChild || (automatic && credentialRetry === 'pending')) {
               operation = 'discover'
               const found = await options.discover?.(controller.signal, authorization)
               if (found) return found
               checkDeadline()
               // An empty owner file can also mean the child has not published it yet.
               // Only observed child exit can permit a fresh launch after a discovery miss.
-              if (!startupChildExited() || (automatic && launchBlocked)) return undefined
-              startupChild = undefined
-              launchBlocked = false
+              if (launchBlocked || startupChild) {
+                if (!startupChildExited() || (automatic && launchBlocked)) return undefined
+                startupChild = undefined
+                launchBlocked = false
+              }
             }
             const restarting = !childAlive()
+            if (!restarting && credentialRetry === 'pending') credentialRetry = 'skipped'
+            if (
+              automatic &&
+              restarting &&
+              (credentialRetry === 'spent' || credentialRetry === 'skipped')
+            ) {
+              stopped = true
+              return undefined
+            }
             if (restarting && crashedGeneration !== generation) {
               crashedGeneration = generation
               crashes = crashes.filter((time) => Date.now() - time < 300_000)
@@ -290,7 +314,14 @@ export function createDesktopRuntimeRecovery(options: {
               )
             if (restarting && options.restart) {
               operation = 'restart'
-              return options.restart(controller.signal, authorization, trackLaunch)
+              const retryingCredentials = automatic && credentialRetry === 'pending'
+              if (retryingCredentials) credentialRetry = 'spent'
+              return options.restart(
+                controller.signal,
+                authorization,
+                retryingCredentials ? (child) => trackLaunch(child, true) : trackLaunch,
+                retryingCredentials
+              )
             }
             operation = 'connect'
             if (!automatic && options.repair) {
@@ -317,13 +348,16 @@ export function createDesktopRuntimeRecovery(options: {
           pendingCandidate = candidate
           checkDeadline()
           if (!candidate) {
-            publishFailure(false)
+            publishFailure(false, stopped ? 'startup-not-retryable' : undefined)
             return state
           }
           const candidatePid = candidate.processId()
           const candidateGeneration = candidate.runtimeInfo().generation
           const replacement = candidatePid !== processId || candidateGeneration !== generation
           const discovered = operation === 'discover'
+          // An authenticated replacement closes the launch opportunity for this disconnect.
+          // Readiness may still require another connection within the same round.
+          if (discovered && credentialRetry === 'pending') credentialRetry = 'skipped'
           const mayReplace =
             operation === 'restart' ||
             discovered ||
@@ -365,6 +399,9 @@ export function createDesktopRuntimeRecovery(options: {
           candidate = undefined
           roundDeadline = 0
           lastFailure = undefined
+          const retriedCredentials = automatic && proofRetryCount === 1
+          credentialRetry = undefined
+          proofRetryCount = 0
           publish({
             ...state,
             phase: 'connected',
@@ -377,17 +414,40 @@ export function createDesktopRuntimeRecovery(options: {
           pendingRestartedGeneration = undefined
           restartAuthorization = undefined
           try {
-            log.info('desktop runtime reconnected', { epoch: state.epoch })
+            log.info('desktop runtime reconnected', {
+              epoch: state.epoch,
+              ...(retriedCredentials ? { proofRetryCount: 1 } : {})
+            })
           } catch {
             // A diagnostic must not turn a successful reconnect into a failed attempt.
           }
         } catch (error) {
           const startup = error instanceof DesktopBackendStartupError ? error : undefined
-          if ((operation === 'restart' || operation === 'repair') && startup) {
+          const launchFailed = operation === 'restart' || operation === 'repair'
+          if (launchFailed && startup) {
             if (startup.canRetry) startupChild = undefined
             else launchBlocked = true
           }
           const credential = startup?.credentialFailure
+          const startupFailure = credential
+            ? classifyCredentialFailure(credential.reason, credential.diagnostic)
+            : undefined
+          const windowsCredentialFailure =
+            process.platform === 'win32' && launchFailed ? startupFailure : undefined
+          if (
+            windowsCredentialFailure &&
+            automatic &&
+            operation === 'restart' &&
+            credentialRetry === undefined &&
+            options.discover &&
+            startup?.canRetry &&
+            startup.windowsLiveProofAttempt &&
+            startup.stage === 'credentials' &&
+            !controller.signal.aborted &&
+            isTransientWindowsLiveProofFailure(windowsCredentialFailure)
+          ) {
+            credentialRetry = 'pending'
+          }
           // A final deadline cancellation must not erase the preceding concrete failure.
           if (!(
             controller.signal.aborted &&
@@ -401,28 +461,24 @@ export function createDesktopRuntimeRecovery(options: {
               failureGeneration: generation,
               failurePid: processId,
               operation,
-              error: projectDiagnosticError(error),
+              error: startupFailure
+                ? { name: 'DesktopBackendStartupError' }
+                : projectDiagnosticError(error),
               ...(startup ? { startupStage: startup.stage } : {}),
-              ...(credential
-                ? {
-                    startupFailure: classifyCredentialFailure(
-                      credential.reason,
-                      credential.diagnostic
-                    )
-                  }
-                : {})
+              ...(startupFailure ? { startupFailure } : {})
             }
           }
-          const credentialRecoveryRequired =
-            process.platform === 'win32' &&
-            (operation === 'restart' || operation === 'repair') &&
-            credential !== undefined
+          const credentialRetryFailed =
+            automatic &&
+            !controller.signal.aborted &&
+            ((operation === 'restart' && credentialRetry === 'spent') ||
+              (operation === 'discover' && credentialRetry === 'pending'))
           const stopReason =
             error instanceof RuntimeRecoveryStoppedError
               ? error.reason
-              : credentialRecoveryRequired
+              : windowsCredentialFailure && credentialRetry !== 'pending'
                 ? 'credential-recovery-required'
-                : launchBlocked && !options.discover
+                : credentialRetryFailed || (launchBlocked && !options.discover)
                   ? 'startup-not-retryable'
                   : undefined
           if (stopReason) stopped = true

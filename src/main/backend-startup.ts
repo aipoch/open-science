@@ -34,7 +34,8 @@ export class DesktopBackendStartupError extends Error {
     readonly stage: BackendStartupStatus['stage'],
     readonly canRetry: boolean,
     readonly logs: string,
-    status?: BackendStartupStatus
+    status?: BackendStartupStatus,
+    readonly windowsLiveProofAttempt = false
   ) {
     super(message)
     this.name = 'DesktopBackendStartupError'

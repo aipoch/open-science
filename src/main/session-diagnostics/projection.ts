@@ -669,6 +669,14 @@ export function projectDiagnosticLog(
   }
   const isDesktopRecoveryFailure =
     source.scope === 'desktop-runtime-recovery' && source.msg === 'desktop runtime recovery failed'
+  let liveProofFailure = false
+  if (source.scope === 'desktop-runtime-recovery') {
+    if (
+      (isDesktopRecoveryFailure && (data.proofRetryCount === 0 || data.proofRetryCount === 1)) ||
+      (source.msg === 'desktop runtime reconnected' && data.proofRetryCount === 1)
+    )
+      diagnostic.proofRetryCount = data.proofRetryCount
+  }
   if (
     isDesktopRecoveryFailure ||
     (source.scope === 'desktop-bootstrap' &&
@@ -676,12 +684,13 @@ export function projectDiagnosticLog(
         source.msg === 'backend recovery startup status')) ||
     (source.scope === 'node-runtime' && source.msg === 'startup failed')
   ) {
-    const credential = credentialFailureClassificationSchema.safeParse(
+    const startupFailure =
       data.startupFailure ??
-        (isDesktopRecoveryFailure
-          ? { reason: data.credentialReason, diagnostic: data.credentialDiagnostic }
-          : undefined)
-    )
+      (isDesktopRecoveryFailure
+        ? { reason: data.credentialReason, diagnostic: data.credentialDiagnostic }
+        : undefined)
+    liveProofFailure = object(object(startupFailure).diagnostic).code === 'live-proof-failed'
+    const credential = credentialFailureClassificationSchema.safeParse(startupFailure)
     if (credential.success) {
       diagnostic.credentialReason = credential.data.reason
       if (credential.data.diagnostic) diagnostic.credentialDiagnostic = credential.data.diagnostic
@@ -810,6 +819,11 @@ export function projectDiagnosticLog(
       options
     )
     if (projectedError) diagnostic.error = projectedError
+  }
+  if (liveProofFailure) {
+    delete diagnostic.error
+    delete diagnostic.details
+    delete diagnostic.retryable
   }
   if (Object.keys(diagnostic).length) result.diagnostics = diagnostic
   return result
