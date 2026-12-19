@@ -488,8 +488,17 @@ const NotificationBellContent = ({
   useEffect(() => {
     if (!open || effectiveTab !== 'team' || !showTeamTab) return
     if (teamSnapshot.unseenSkillChangeKeys.length === 0) return
-    runNotificationTask(() => ackTeamSkillChanges(teamSnapshot.unseenSkillChangeKeys))
-  }, [ackTeamSkillChanges, effectiveTab, open, showTeamTab, teamSnapshot.unseenSkillChangeKeys])
+    runNotificationTask(() =>
+      ackTeamSkillChanges(teamSnapshot.unseenSkillChangeKeys, teamSnapshot.connectionKey)
+    )
+  }, [
+    ackTeamSkillChanges,
+    effectiveTab,
+    open,
+    showTeamTab,
+    teamSnapshot.connectionKey,
+    teamSnapshot.unseenSkillChangeKeys
+  ])
 
   useEffect(() => {
     const openFromLiveToast = (event: Event): void => {

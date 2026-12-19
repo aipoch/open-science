@@ -108,7 +108,9 @@ export type TeamNotificationStatus = 'idle' | 'ready' | 'disabled' | 'unsupporte
 export type TeamNotificationSnapshot = Readonly<{
   revision: number
   status: TeamNotificationStatus
+  // Opaque identity including the login generation, echoed by actions on this snapshot.
   connectionKey: string
+  serverClockOffsetMs?: number
   serverUrl?: string
   orgId?: string
   accountId?: string

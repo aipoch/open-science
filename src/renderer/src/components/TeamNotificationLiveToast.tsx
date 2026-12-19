@@ -68,7 +68,7 @@ const openTeamNotificationTarget = (notice: TeamNotificationNotice): void => {
         .openResourceCenter('notification', { resource: 'skills', teamMarketplace: true }, () => {
           const store = useTeamNotificationsStore.getState()
           if (store.snapshot.unseenSkillChangeKeys.length > 0) {
-            void store.ackSkillChanges(store.snapshot.unseenSkillChangeKeys)
+            void store.ackSkillChanges(store.snapshot.unseenSkillChangeKeys, notice.connectionKey)
           }
         })
       return

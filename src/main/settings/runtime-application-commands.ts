@@ -252,17 +252,17 @@ const settingsRuntimeApplicationCommands = Object.freeze({
   >('settings:team-notifications-load-more'),
   teamNotificationsGetDetail: defineApplicationCommand<
     'settings:team-notifications-detail',
-    readonly [id: string],
+    readonly [id: string, connectionKey: string],
     TeamAnnouncementDetailResult
   >('settings:team-notifications-detail'),
   teamNotificationsMarkRead: defineApplicationCommand<
     'settings:team-notifications-mark-read',
-    readonly [id: string],
+    readonly [id: string, connectionKey: string],
     TeamAnnouncementMarkReadResult
   >('settings:team-notifications-mark-read'),
   teamNotificationsAckSkillChanges: defineApplicationCommand<
     'settings:team-notifications-ack-skills',
-    readonly [keys: readonly string[]],
+    readonly [keys: readonly string[], connectionKey: string],
     TeamNotificationSnapshot
   >('settings:team-notifications-ack-skills'),
   teamNotificationsNotifyOnline: defineApplicationCommand<
@@ -511,26 +511,29 @@ const registerRuntimeSettingsApplicationCommands = (
         requireLocalCaller(callerContext, 'settings:team-notifications-load-more')
         return dependencies.team.loadMoreTeamAnnouncements()
       },
-      'settings:team-notifications-detail': ({ callerContext, args: [id] }) => {
+      'settings:team-notifications-detail': ({ callerContext, args: [id, connectionKey] }) => {
         requireLocalCaller(callerContext, 'settings:team-notifications-detail')
         if (typeof id !== 'string' || !id.trim()) {
           return { ok: false as const, code: 'not-found' as const }
         }
-        return dependencies.team.getTeamAnnouncementDetail(id)
+        return dependencies.team.getTeamAnnouncementDetail(id, connectionKey)
       },
-      'settings:team-notifications-mark-read': ({ callerContext, args: [id] }) => {
+      'settings:team-notifications-mark-read': ({ callerContext, args: [id, connectionKey] }) => {
         requireLocalCaller(callerContext, 'settings:team-notifications-mark-read')
         if (typeof id !== 'string' || !id.trim()) {
           return { ok: false as const, code: 'not-found' as const }
         }
-        return dependencies.team.markTeamAnnouncementRead(id)
+        return dependencies.team.markTeamAnnouncementRead(id, connectionKey)
       },
-      'settings:team-notifications-ack-skills': ({ callerContext, args: [keys] }) => {
+      'settings:team-notifications-ack-skills': ({
+        callerContext,
+        args: [keys, connectionKey]
+      }) => {
         requireLocalCaller(callerContext, 'settings:team-notifications-ack-skills')
         const validKeys = Array.isArray(keys)
           ? keys.filter((entry): entry is string => typeof entry === 'string' && entry.length > 0)
           : []
-        return dependencies.team.acknowledgeTeamSkillChanges(validKeys)
+        return dependencies.team.acknowledgeTeamSkillChanges(validKeys, connectionKey)
       },
       'settings:team-notifications-online': ({ callerContext }) => {
         requireLocalCaller(callerContext, 'settings:team-notifications-online')

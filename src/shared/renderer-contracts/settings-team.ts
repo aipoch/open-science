@@ -59,13 +59,13 @@ export const settingsTeamContracts = {
     ['settings:team-notifications-load-more', LOCAL]
   ),
   'settings.teamNotificationsGetDetail': callable<
-    (id: string) => Promise<TeamAnnouncementDetailResult>
+    (id: string, connectionKey: string) => Promise<TeamAnnouncementDetailResult>
   >()('settings', ['settings:team-notifications-detail', LOCAL]),
   'settings.teamNotificationsMarkRead': callable<
-    (id: string) => Promise<TeamAnnouncementMarkReadResult>
+    (id: string, connectionKey: string) => Promise<TeamAnnouncementMarkReadResult>
   >()('settings', ['settings:team-notifications-mark-read', LOCAL]),
   'settings.teamNotificationsAckSkillChanges': callable<
-    (keys: readonly string[]) => Promise<TeamNotificationSnapshot>
+    (keys: readonly string[], connectionKey: string) => Promise<TeamNotificationSnapshot>
   >()('settings', ['settings:team-notifications-ack-skills', LOCAL]),
   'settings.teamNotificationsNotifyOnline': callable<() => Promise<void>>()('settings', [
     'settings:team-notifications-online',

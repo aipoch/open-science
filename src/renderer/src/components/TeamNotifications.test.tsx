@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { EMPTY_TEAM_NOTIFICATION_SNAPSHOT } from '../../../shared/team-notifications'
@@ -154,7 +154,10 @@ describe('NotificationBell Team tab & TeamNotificationLiveToast', () => {
     // Switch to Team tab -> acknowledges unseen skill dots without marking announcements read.
     fireEvent.click(screen.getByRole('tab', { name: /Team/i }))
     await waitFor(() => {
-      expect(ackSkillChanges).toHaveBeenCalledWith(['update:skl_1:1.3.0', 'removed:skl_2:removed'])
+      expect(ackSkillChanges).toHaveBeenCalledWith(
+        ['update:skl_1:1.3.0', 'removed:skl_2:removed'],
+        useTeamNotificationsStore.getState().snapshot.connectionKey
+      )
     })
     expect(markRead).not.toHaveBeenCalled()
     expect(screen.queryByRole('button', { name: /Mark all read/i })).toBeNull()
@@ -162,8 +165,14 @@ describe('NotificationBell Team tab & TeamNotificationLiveToast', () => {
     // Click announcement -> fetches detail and marks read once displayed.
     fireEvent.click(screen.getByText('Notice 1'))
     await waitFor(() => {
-      expect(getDetail).toHaveBeenCalledWith('ann_1')
-      expect(markRead).toHaveBeenCalledWith('ann_1')
+      expect(getDetail).toHaveBeenCalledWith(
+        'ann_1',
+        useTeamNotificationsStore.getState().snapshot.connectionKey
+      )
+      expect(markRead).toHaveBeenCalledWith(
+        'ann_1',
+        useTeamNotificationsStore.getState().snapshot.connectionKey
+      )
     })
     expect(screen.getByText(/First paragraph\./)).toBeTruthy()
     fireEvent.click(screen.getAllByRole('button', { name: /Close/i })[0])
@@ -223,6 +232,94 @@ describe('NotificationBell Team tab & TeamNotificationLiveToast', () => {
     })
     expect(screen.getByText('New team updates')).toBeTruthy()
     expect(screen.getByText('Important Notice')).toBeTruthy()
+  })
+
+  it('does not mark a broadcast read after the user switches accounts during a navigation prompt', async () => {
+    let confirmNavigation: (() => void) | undefined
+    useNavigationStore.setState({
+      openResourceCenter: (_origin, _intent, afterNavigate) => {
+        confirmNavigation = afterNavigate
+        return false
+      }
+    })
+    const markRead = vi.fn()
+    useTeamNotificationsStore.setState({
+      markRead,
+      snapshot: {
+        ...EMPTY_TEAM_NOTIFICATION_SNAPSHOT,
+        status: 'ready',
+        connectionKey: 'account-a#1',
+        announcements: [
+          {
+            id: 'broadcast',
+            kind: 'skill_uploaded',
+            title: 'New team workflow',
+            priority: 'normal',
+            publisher: 'Admin',
+            published_at: '2026-12-16T08:00:00Z',
+            expires_at: null,
+            read_at: null
+          }
+        ]
+      }
+    })
+    render(<NotificationBell />)
+    fireEvent.click(screen.getByRole('button', { name: /Messages/i }))
+    fireEvent.click(screen.getByRole('tab', { name: /Team/i }))
+    fireEvent.click(screen.getByText('New team workflow'))
+    expect(confirmNavigation).toBeDefined()
+    act(() => {
+      useTeamNotificationsStore.setState(({ snapshot }) => ({
+        snapshot: { ...snapshot, connectionKey: 'account-b#2' }
+      }))
+    })
+    await act(async () => confirmNavigation?.())
+    expect(markRead).not.toHaveBeenCalled()
+  })
+
+  it('closes an expired detail even when the revision is unchanged and there are more pages', async () => {
+    const onClose = vi.fn()
+    const serverNow = Date.parse('2026-12-16T08:00:00Z')
+    const row = {
+      id: 'a',
+      title: 'Expiring',
+      priority: 'normal' as const,
+      publisher: 'Admin',
+      published_at: '2026-12-16T07:00:00Z',
+      expires_at: new Date(serverNow + 60_000).toISOString(),
+      read_at: '2026-12-16T07:01:00Z'
+    }
+    const getDetail = vi
+      .fn()
+      .mockResolvedValue({ ok: true, announcement: { ...row, body: 'Temporary body' } })
+    useTeamNotificationsStore.setState({
+      getDetail,
+      snapshot: {
+        ...EMPTY_TEAM_NOTIFICATION_SNAPSHOT,
+        status: 'ready',
+        connectionKey: 'login',
+        serverClockOffsetMs: serverNow - Date.now(),
+        announcementRevision: '8',
+        announcements: [row],
+        hasMoreAnnouncements: true
+      }
+    })
+    render(
+      <TeamAnnouncementDetailDialog announcementId="a" connectionKey="login" onClose={onClose} />
+    )
+    await screen.findByText('Temporary body')
+    expect(onClose).not.toHaveBeenCalled()
+    act(() => {
+      useTeamNotificationsStore.setState(({ snapshot }) => ({
+        snapshot: {
+          ...snapshot,
+          revision: 2,
+          announcements: [],
+          serverClockOffsetMs: serverNow + 61_000 - Date.now()
+        }
+      }))
+    })
+    expect(onClose).toHaveBeenCalledTimes(1)
   })
 
   it('keeps Page 2+ announcement detail dialog open when markRead refreshes Page 1, and closes on later revocation', async () => {
@@ -323,7 +420,7 @@ describe('NotificationBell Team tab & TeamNotificationLiveToast', () => {
     // without firing a redundant second detail fetch for our own markRead revision bump.
     fireEvent.click(screen.getByText('Page 2 Notice'))
     await waitFor(() => {
-      expect(markRead).toHaveBeenCalledWith('ann_25')
+      expect(markRead).toHaveBeenCalledWith('ann_25', connKey)
       expect(getDetail).toHaveBeenCalledTimes(1)
     })
     expect(screen.getByText('Detailed body on page two.')).toBeTruthy()
@@ -473,7 +570,7 @@ describe('NotificationBell Team tab & TeamNotificationLiveToast', () => {
     allowNavigation = true
     fireEvent.click(screen.getByText('New team skill: Sample Workflow Skill'))
 
-    expect(markRead).toHaveBeenCalledWith('ann_skill_new')
+    expect(markRead).toHaveBeenCalledWith('ann_skill_new', 'conn_1')
     expect(openResourceCenter).toHaveBeenLastCalledWith(
       'notification',
       {
@@ -487,7 +584,7 @@ describe('NotificationBell Team tab & TeamNotificationLiveToast', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Messages, unread team updates' }))
     fireEvent.click(screen.getByText('New team case: Sample Shared Study'))
 
-    expect(markRead).toHaveBeenCalledWith('ann_case_new')
+    expect(markRead).toHaveBeenCalledWith('ann_case_new', 'conn_1')
     expect(openResourceCenter).toHaveBeenLastCalledWith(
       'notification',
       {
@@ -738,7 +835,7 @@ describe('NotificationBell Team tab & TeamNotificationLiveToast', () => {
     )
 
     await waitFor(() => {
-      expect(markRead).toHaveBeenCalledWith('ann_p1')
+      expect(markRead).toHaveBeenCalledWith('ann_p1', 'conn_1')
       expect(screen.getByText('Still present after optimistic markRead.')).toBeTruthy()
     })
     expect(getDetail).toHaveBeenCalledTimes(1)

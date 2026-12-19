@@ -39,7 +39,6 @@ const BLOCKING_ERROR_CODES = new Set([
 
 type SessionIdentity = Readonly<{
   scopeKey: string
-  connectionKey: string
   serverUrl: string
   orgId: string
   accountId: string
@@ -178,7 +177,7 @@ export class TeamNotificationSyncService {
   private latestNotice: TeamNotificationNotice | undefined
 
   // Scheduling, refresh tracking, and persistent cooldown deadlines.
-  private backoffStep = 0
+  private failureBackoff: { scopeKey: string; retryAtMs: number; step: number } | undefined
   private rateLimitCooldown: RateLimitCooldown | undefined
   private restForbiddenUntilMs = 0
   private restForbiddenStep = 0
@@ -294,6 +293,7 @@ export class TeamNotificationSyncService {
     this.localCatalogSeq += 1
     if (!this.session || this.status !== 'ready' || !this.skillsEnabled) return
     this.localCatalogDirty = true
+    if (this.getDesktopActivity().suspended) return
     if (this.syncing) {
       this.rerunPending = true
       return
@@ -398,7 +398,7 @@ export class TeamNotificationSyncService {
         this.loadedExtraAnnouncementPages = false
       }
       cyclesRun += 1
-      await this.runSyncCycle()
+      await this.runSyncCycle('manual')
 
       if (!this.isActiveEpoch(active, startEpoch)) {
         return this.snapshot
@@ -461,6 +461,14 @@ export class TeamNotificationSyncService {
       if (!this.syncing) {
         this.scheduleSyncAt(earliestAt)
       }
+      return this.snapshot
+    }
+    const expiry = parseIsoMs(this.nextExpiryAt)
+    if (expiry !== undefined && this.estimatedServerNowMs() >= expiry) {
+      // The old cursor cannot be used while the replacement first page is pending.
+      this.announcementDirty = true
+      this.committedEtag = undefined
+      this.scheduleCoalescedSync(0)
       return this.snapshot
     }
     const cursor = this.nextCursor
@@ -557,11 +565,14 @@ export class TeamNotificationSyncService {
     return this.snapshot
   }
 
-  async getAnnouncementDetail(id: string): Promise<TeamAnnouncementDetailResult> {
+  async getAnnouncementDetail(
+    id: string,
+    connectionKey: string
+  ): Promise<TeamAnnouncementDetailResult> {
     const active = this.session
     const opEpoch = this.stateEpoch
     const signal = this.operationController?.signal
-    if (this.disposed || !active || this.status !== 'ready') {
+    if (!active || !this.canAccessSnapshot(connectionKey)) {
       return { ok: false, code: 'session-changed' }
     }
     if (this.earliestSyncAtMs() > this.now()) {
@@ -617,11 +628,14 @@ export class TeamNotificationSyncService {
     }
   }
 
-  async markAnnouncementRead(id: string): Promise<TeamAnnouncementMarkReadResult> {
+  async markAnnouncementRead(
+    id: string,
+    connectionKey: string
+  ): Promise<TeamAnnouncementMarkReadResult> {
     const active = this.session
     const opEpoch = this.stateEpoch
     const signal = this.operationController?.signal
-    if (this.disposed || !active || this.status !== 'ready') {
+    if (!active || !this.canAccessSnapshot(connectionKey)) {
       return { ok: false, code: 'session-changed' }
     }
     if (this.earliestSyncAtMs() > this.now()) {
@@ -691,8 +705,11 @@ export class TeamNotificationSyncService {
     }
   }
 
-  acknowledgeSkillChanges(keys: readonly string[]): TeamNotificationSnapshot {
-    if (this.disposed || !this.session || keys.length === 0) return this.snapshot
+  acknowledgeSkillChanges(
+    keys: readonly string[],
+    connectionKey: string
+  ): TeamNotificationSnapshot {
+    if (!this.canAccessSnapshot(connectionKey) || keys.length === 0) return this.snapshot
     let changed = false
     for (const key of keys) {
       if (typeof key === 'string' && key && !this.seenSkillChangeKeys.has(key)) {
@@ -711,6 +728,7 @@ export class TeamNotificationSyncService {
     this.disposed = true
     this.authBlockedCooldown = undefined
     this.rateLimitCooldown = undefined
+    this.failureBackoff = undefined
     this.stream.reset()
     this.unsubscribeActivity()
     this.resetForSession(undefined, false)
@@ -724,11 +742,20 @@ export class TeamNotificationSyncService {
     const generation = this.team.getConnectionGeneration()
     return {
       scopeKey: `${connectionKey}#${generation}`,
-      connectionKey,
       serverUrl: view.serverUrl,
       orgId: view.orgId,
       accountId: view.accountId
     }
+  }
+
+  // Actions can arrive after a navigation prompt or an IPC delay, even after a new login.
+  private canAccessSnapshot(connectionKey: string): boolean {
+    return (
+      !this.disposed &&
+      this.status === 'ready' &&
+      this.session?.scopeKey === connectionKey &&
+      this.resolveSession(this.team.getView())?.scopeKey === connectionKey
+    )
   }
 
   private isSameSession(target: SessionIdentity): boolean {
@@ -758,9 +785,13 @@ export class TeamNotificationSyncService {
       if (view.state !== 'unreachable') {
         this.authBlockedCooldown = undefined
         this.rateLimitCooldown = undefined
+        this.failureBackoff = undefined
         this.stream.reset()
       }
       return
+    }
+    if (this.failureBackoff && this.failureBackoff.scopeKey !== nextSession.scopeKey) {
+      this.failureBackoff = undefined
     }
     if (this.session && this.session.scopeKey !== nextSession.scopeKey) {
       this.stream.reset()
@@ -795,6 +826,11 @@ export class TeamNotificationSyncService {
         ? this.authBlockedCooldown.retryAtMs
         : 0
     return Math.max(rateLimitUntilMs, this.restForbiddenUntilMs, authBlockUntilMs)
+  }
+
+  // Only automatic work waits for transient failures. Manual refresh still honors server limits.
+  private earliestAutoSyncAtMs(): number {
+    return Math.max(this.earliestSyncAtMs(), this.failureBackoff?.retryAtMs ?? 0)
   }
 
   private runRateLimitedNotificationRequest<T>(
@@ -876,7 +912,6 @@ export class TeamNotificationSyncService {
     this.announcementBaselineFloorMs = undefined
     this.skillBaselineEstablished = false
     this.latestNotice = undefined
-    this.backoffStep = 0
     if (next && this.rateLimitCooldown && this.rateLimitCooldown.scopeKey !== next.scopeKey) {
       this.rateLimitCooldown = undefined
     }
@@ -974,7 +1009,7 @@ export class TeamNotificationSyncService {
     }
     const clampedDelayMs = Math.max(
       0,
-      Math.round(Math.max(delayMs, this.earliestSyncAtMs() - this.now()))
+      Math.round(Math.max(delayMs, this.earliestAutoSyncAtMs() - this.now()))
     )
     const targetAtMs = this.now() + clampedDelayMs
     // Never replace an already-scheduled earlier coalesced sync (e.g. an 80ms SSE wakeup) with a
@@ -1021,7 +1056,7 @@ export class TeamNotificationSyncService {
     }
     const delayMs = Math.max(
       0,
-      Math.round(Math.max(baseDelayMs, this.earliestSyncAtMs() - this.now()))
+      Math.round(Math.max(baseDelayMs, this.earliestAutoSyncAtMs() - this.now()))
     )
     this.pollScheduledAtMs = this.now() + delayMs
     this.pollTimer = setTimeout(() => {
@@ -1063,6 +1098,9 @@ export class TeamNotificationSyncService {
   private handleExpiryReached(): void {
     if (this.disposed || !this.session || this.status !== 'ready') return
     const nowServerMs = this.estimatedServerNowMs()
+    // Ignore late pages even if the expired item was on a page we never loaded.
+    this.loadedExtraAnnouncementPages = false
+    this.announcementMutationSeq += 1
     let expiredCount = 0
     let expiredUnreadCount = 0
     this.announcements = this.announcements.filter((item) => {
@@ -1075,7 +1113,6 @@ export class TeamNotificationSyncService {
       return true
     })
     if (expiredCount > 0) {
-      this.announcementMutationSeq += 1
       this.unreadAnnouncementCount = Math.max(0, this.unreadAnnouncementCount - expiredUnreadCount)
       this.emitSnapshot()
     }
@@ -1084,16 +1121,15 @@ export class TeamNotificationSyncService {
     this.scheduleCoalescedSync(0)
   }
 
-  private async runSyncCycle(): Promise<void> {
+  private async runSyncCycle(trigger: 'automatic' | 'manual' = 'automatic'): Promise<void> {
     const active = this.session
     if (this.disposed || !active || this.syncing || this.getDesktopActivity().suspended) return
     if (this.localSkillCheckInFlight) {
       this.rerunPending = true
       return
     }
-    // Enforce persistent rate-limit and 403 cooldown deadlines at the single execution gate so no
-    // pre-scheduled timer, SSE wakeup, foreground resume, or rerun can fire early.
-    const earliestAt = this.earliestSyncAtMs()
+    // Recheck deadlines in case a failure occurred after the timer was armed.
+    const earliestAt = trigger === 'manual' ? this.earliestSyncAtMs() : this.earliestAutoSyncAtMs()
     if (earliestAt > this.now()) {
       this.clearCoalesceTimer()
       this.scheduleSyncAt(earliestAt)
@@ -1163,8 +1199,7 @@ export class TeamNotificationSyncService {
         if (expiryCrossed) {
           const expectedRevision = this.knownAnnouncementRevision
           const result = await this.fetchFirstAnnouncementPage(active, opEpoch, cycleSignal, {
-            refreshSeq: cycleRefreshSeq,
-            rejectOlderThanRevision: expectedRevision
+            refreshSeq: cycleRefreshSeq
           })
           if (!this.isActiveEpoch(active, opEpoch)) return
           if (!result.ok) {
@@ -1179,8 +1214,7 @@ export class TeamNotificationSyncService {
           } else if (result.skipped) {
             this.announcementDirty = true
             this.committedEtag = undefined
-            this.syncError = false
-            this.backoffStep = 0
+            this.clearSyncFailure()
             this.rerunPending = true
           } else {
             const revisionMatched =
@@ -1195,8 +1229,7 @@ export class TeamNotificationSyncService {
             }
             if (revisionMatched) {
               this.clearRestForbiddenOnSuccess()
-              this.syncError = false
-              this.backoffStep = 0
+              this.clearSyncFailure()
               if (candidateEtag) {
                 this.committedEtag = candidateEtag
               }
@@ -1206,14 +1239,12 @@ export class TeamNotificationSyncService {
               // announcements dirty so the next poll reconciles cleanly.
               this.committedEtag = undefined
               this.announcementDirty = true
-              this.syncError = false
-              this.backoffStep = 0
+              this.clearSyncFailure()
             }
           }
         } else {
           this.clearRestForbiddenOnSuccess()
-          this.syncError = false
-          this.backoffStep = 0
+          this.clearSyncFailure()
           if (candidateEtag) {
             this.committedEtag = candidateEtag
           }
@@ -1282,7 +1313,7 @@ export class TeamNotificationSyncService {
       if (shouldFetchAnnouncements) {
         const result = await this.fetchFirstAnnouncementPage(active, opEpoch, cycleSignal, {
           refreshSeq: cycleRefreshSeq,
-          rejectOlderThanRevision: this.knownAnnouncementRevision
+          syncRevision: sync.announcement_revision
         })
         if (!this.isActiveEpoch(active, opEpoch)) return
         announcementsOk = result.ok
@@ -1371,16 +1402,14 @@ export class TeamNotificationSyncService {
       if (fullyApplied) {
         this.clearRestForbiddenOnSuccess()
         this.committedEtag = candidateEtag
-        this.syncError = false
-        this.backoffStep = 0
+        this.clearSyncFailure()
         this.lastSyncedAt = sync.server_time
         this.clearExpiredRateLimit()
       } else if (announcementsOk && !skillsOk && skillsForbiddenOnly) {
         // Skill-scoped generic 403 must NOT throttle announcement polling or block SSE connect.
         // Keep skillDirty=true and omit candidateEtag while announcements remain healthy.
         this.committedEtag = undefined
-        this.syncError = false
-        this.backoffStep = 0
+        this.clearSyncFailure()
         this.lastSyncedAt = sync.server_time
         this.clearExpiredRateLimit()
         if (announcementsSkipped) {
@@ -1406,8 +1435,7 @@ export class TeamNotificationSyncService {
         }
       } else {
         this.committedEtag = undefined
-        this.syncError = false
-        this.backoffStep = 0
+        this.clearSyncFailure()
         if (announcementsSkipped || skillsSkipped) {
           this.rerunPending = true
         }
@@ -1465,7 +1493,7 @@ export class TeamNotificationSyncService {
     active: SessionIdentity,
     opEpoch: number,
     signal: AbortSignal,
-    options?: { refreshSeq?: number; rejectOlderThanRevision?: string }
+    options?: { refreshSeq?: number; syncRevision?: string }
   ): Promise<ResourceFetchResult> {
     const preWaitMs = this.earliestSyncAtMs() - this.now()
     if (preWaitMs > 0) {
@@ -1487,15 +1515,23 @@ export class TeamNotificationSyncService {
         this.announcementDirty = true
         return { ok: true, skipped: true }
       }
-      if (isOlderNumericRevision(page.announcement_revision, options?.rejectOlderThanRevision)) {
-        // Refuse to regress already-applied newer announcements to an older revision.
-        this.announcementDirty = true
-        this.committedEtag = undefined
-        return { ok: true, revisionMismatch: true }
+      if (isOlderNumericRevision(page.announcement_revision, this.knownAnnouncementRevision)) {
+        // Only matching reads from /sync and the list can confirm a server rollback.
+        // A lone stale page (including 304 and 409 recovery) cannot replace newer data.
+        if (page.announcement_revision !== options?.syncRevision) {
+          this.announcementDirty = true
+          this.committedEtag = undefined
+          return { ok: true, revisionMismatch: true }
+        }
+        this.announcementBaselineEstablished = false
+        this.knownImportantAnnouncementIds.clear()
+        this.latestNotice = undefined
       }
       this.announcementMutationSeq += 1
+      // Cursors are also bound to the earliest expiry, even when the revision is unchanged.
       const canPreserveLoadedPages =
         this.loadedExtraAnnouncementPages &&
+        this.nextExpiryAt === page.next_expiry_at &&
         this.knownAnnouncementRevision !== undefined &&
         this.knownAnnouncementRevision === page.announcement_revision
       if (canPreserveLoadedPages) {
@@ -1567,9 +1603,7 @@ export class TeamNotificationSyncService {
       this.scheduleCoalescedSync(waitMs)
       return
     }
-    const res = await this.fetchFirstAnnouncementPage(active, opEpoch, signal, {
-      rejectOlderThanRevision: this.knownAnnouncementRevision
-    })
+    const res = await this.fetchFirstAnnouncementPage(active, opEpoch, signal)
     if (!this.isActiveEpoch(active, opEpoch)) return
     if (!res.ok) {
       if (res.terminal) return
@@ -1590,19 +1624,18 @@ export class TeamNotificationSyncService {
       this.scheduleCoalescedSync(COALESCE_DELAY_MS)
       return
     }
+    // Recovering a page after a 409 does not establish that /sync has recovered.
     if (res.revisionMismatch) {
       // Refused to regress to an older revision on 409 recovery: keep announcements dirty,
       // invalidate ETag, and reconcile on the normal (non-10m) poll interval.
       this.announcementDirty = true
       this.committedEtag = undefined
       this.syncError = false
-      this.backoffStep = 0
       this.emitSnapshot()
       this.scheduleNextPoll()
       return
     }
     this.syncError = false
-    this.backoffStep = 0
     this.evaluateNotices({
       evaluateAnnouncements: true,
       evaluateSkills: false
@@ -1620,11 +1653,12 @@ export class TeamNotificationSyncService {
       !signal ||
       signal.aborted ||
       this.status !== 'ready' ||
+      this.getDesktopActivity().suspended ||
       !this.skillsEnabled
     ) {
       return
     }
-    const globalWaitMs = this.earliestSyncAtMs() - this.now()
+    const globalWaitMs = this.earliestAutoSyncAtMs() - this.now()
     if (globalWaitMs > 0) {
       this.localCatalogDirty = true
       this.scheduleCoalescedSync(globalWaitMs)
@@ -1737,11 +1771,15 @@ export class TeamNotificationSyncService {
     const startCatalogSeq = this.localCatalogSeq
     const effectiveRefreshSeq = options.refreshSeq ?? this.refreshRequestSeq
     try {
+      if (this.getDesktopActivity().suspended) {
+        this.localCatalogDirty = true
+        return { ok: true, skipped: true }
+      }
       const matched = await readMatchedLocalTeamSkills(this.skills, active.serverUrl, active.orgId)
       if (!this.isActiveEpoch(active, opEpoch) || signal.aborted) {
         return { ok: false, terminal: true }
       }
-      if (this.localCatalogSeq !== startCatalogSeq) {
+      if (this.getDesktopActivity().suspended || this.localCatalogSeq !== startCatalogSeq) {
         this.localCatalogDirty = true
         this.rerunPending = true
         return { ok: true, skipped: true }
@@ -1751,6 +1789,10 @@ export class TeamNotificationSyncService {
       // and post-401 auth-refresh retry (both after local disk reads and between 100-item chunks).
       const nextChanges = await resolveTeamSkillChanges(this.team, matched, signal, (batch) =>
         this.runRateLimitedNotificationRequest(active, opEpoch, signal, (api, serverUrl, token) => {
+          if (this.getDesktopActivity().suspended) {
+            this.localCatalogDirty = true
+            throw new TeamApiError('cancelled', 'Skill lookup suspended.')
+          }
           const batchSkillWaitMs = this.skillForbiddenUntilMs - this.now()
           if (batchSkillWaitMs > 0) {
             throw new CooldownDeferredError(batchSkillWaitMs)
@@ -1895,7 +1937,7 @@ export class TeamNotificationSyncService {
     this.noticeSequence += 1
     this.latestNotice = {
       id: `${this.session.scopeKey}:${this.noticeSequence}`,
-      connectionKey: this.session.connectionKey,
+      connectionKey: this.session.scopeKey,
       importantAnnouncementCount: newImportant.length,
       newSkillCount: 0,
       newCaseCount: 0,
@@ -1935,8 +1977,7 @@ export class TeamNotificationSyncService {
 
     this.status = nextStatus
     this.syncing = false
-    this.syncError = false
-    this.backoffStep = 0
+    this.clearSyncFailure()
     this.skillForbiddenUntilMs = 0
     this.skillForbiddenStep = 0
     this.rerunPending = false
@@ -2078,13 +2119,25 @@ export class TeamNotificationSyncService {
     return delayMs
   }
 
+  private clearSyncFailure(): void {
+    this.syncError = false
+    this.failureBackoff = undefined
+  }
+
   private recordFailureDelay(retryAfterMs?: number): number {
     if (retryAfterMs !== undefined && Number.isFinite(retryAfterMs) && retryAfterMs > 0) {
       return this.recordRateLimit(retryAfterMs)
     }
-    const index = Math.min(this.backoffStep, BACKOFF_SCHEDULE_MS.length - 1)
-    this.backoffStep = Math.min(this.backoffStep + 1, BACKOFF_SCHEDULE_MS.length - 1)
-    return jittered(BACKOFF_SCHEDULE_MS[index], this.random)
+    const step = this.failureBackoff?.step ?? 0
+    const delayMs = jittered(BACKOFF_SCHEDULE_MS[step], this.random)
+    if (this.session) {
+      this.failureBackoff = {
+        scopeKey: this.session.scopeKey,
+        retryAtMs: this.now() + delayMs,
+        step: Math.min(step + 1, BACKOFF_SCHEDULE_MS.length - 1)
+      }
+    }
+    return delayMs
   }
 
   private clearPollTimer(): void {
@@ -2124,7 +2177,8 @@ export class TeamNotificationSyncService {
       : {
           revision,
           status: this.status,
-          connectionKey: this.session.connectionKey,
+          connectionKey: this.session.scopeKey,
+          serverClockOffsetMs: this.serverClockOffsetMs,
           serverUrl: this.session.serverUrl,
           orgId: this.session.orgId,
           accountId: this.session.accountId,

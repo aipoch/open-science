@@ -98,6 +98,7 @@ type TestHarness = {
     >
   }
   teamSkill: ReturnType<typeof vi.fn>
+  readLocalSkills: ReturnType<typeof vi.fn>
   onAuthBlocked: ReturnType<typeof vi.fn<() => void>>
   onRecoverUnreachable: ReturnType<typeof vi.fn<() => void>>
   snapshots: TeamNotificationSnapshot[]
@@ -143,6 +144,7 @@ const makeHarness = (
       >()
   }
   const teamSkill = vi.fn()
+  const readLocalSkills = vi.fn(async () => localSkills)
 
   const service = new TeamNotificationSyncService({
     team: {
@@ -157,7 +159,7 @@ const makeHarness = (
       teamSkill
     },
     skills: {
-      organizationLocalSkills: async () => localSkills
+      organizationLocalSkills: readLocalSkills
     },
     getDesktopActivity: () => activity,
     subscribeDesktopActivity: (listener) => {
@@ -178,6 +180,7 @@ const makeHarness = (
     service,
     api,
     teamSkill,
+    readLocalSkills,
     onAuthBlocked,
     onRecoverUnreachable,
     snapshots,
@@ -211,6 +214,125 @@ describe('TeamNotificationSyncService', () => {
   afterEach(() => {
     vi.useRealTimers()
     rmSync(tempRoot, { recursive: true, force: true })
+  })
+
+  const syncState = (revision: string, skillsEnabled = false): TeamSyncResponse => ({
+    enabled: true,
+    server_time: '2026-12-16T08:00:00Z',
+    announcement_revision: revision,
+    skills_revision: '0',
+    skills_enabled: skillsEnabled
+  })
+
+  const announcementPage = (revision: string, id: string): TeamAnnouncementListResponse => ({
+    announcement_revision: revision,
+    server_time: '2026-12-16T08:00:00Z',
+    unread_count: 1,
+    next_expiry_at: null,
+    next_cursor: null,
+    items: [
+      {
+        id,
+        title: id,
+        priority: 'important',
+        publisher: 'Admin',
+        published_at: '2026-12-16T07:00:00Z',
+        expires_at: null,
+        read_at: null
+      }
+    ]
+  })
+
+  it('rejects a delayed read for another account or an earlier login of the same account', async () => {
+    const h = makeHarness(tempRoot)
+    h.api.syncTeamNotifications.mockResolvedValue(syncState('1'))
+    h.api.listTeamAnnouncements.mockResolvedValue(announcementPage('1', 'broadcast'))
+    h.setView(makeAuthenticatedView())
+    await vi.advanceTimersByTimeAsync(10)
+    const original = h.service.getSnapshot().connectionKey
+    for (const accountId of ['usr_2', 'usr_1']) {
+      h.setView(makeAuthenticatedView({ accountId }), 2)
+      await vi.advanceTimersByTimeAsync(10)
+      expect(h.service.getSnapshot().status).toBe('ready')
+      expect(await h.service.markAnnouncementRead('broadcast', original)).toEqual({
+        ok: false,
+        code: 'session-changed'
+      })
+      expect(h.api.markTeamAnnouncementRead).not.toHaveBeenCalled()
+    }
+    h.service.dispose()
+  })
+
+  it('accepts a rollback only when sync and the new first page agree, and seeds a silent baseline', async () => {
+    const h = makeHarness(tempRoot)
+    h.api.syncTeamNotifications
+      .mockResolvedValueOnce(syncState('50'))
+      .mockResolvedValue(syncState('4'))
+    h.api.listTeamAnnouncements
+      .mockResolvedValueOnce(announcementPage('50', 'old'))
+      .mockResolvedValueOnce(announcementPage('3', 'stale'))
+      .mockResolvedValueOnce(announcementPage('4', 'restored'))
+    h.setView(makeAuthenticatedView())
+    await vi.advanceTimersByTimeAsync(10_010)
+    expect(h.service.getSnapshot().announcementRevision).toBe('50')
+    const snapshot = await h.service.refresh()
+    expect(snapshot.announcementRevision).toBe('4')
+    expect(snapshot.announcements.map((item) => item.id)).toEqual(['restored'])
+    expect(snapshot.notice).toBeUndefined()
+    h.service.dispose()
+  })
+
+  it('replaces a stale pagination cursor when an unseen announcement expires without a revision bump', async () => {
+    const h = makeHarness(tempRoot)
+    const boundary = '2026-12-16T08:00:02Z'
+    h.api.syncTeamNotifications.mockResolvedValue(syncState('3'))
+    h.api.listTeamAnnouncements
+      .mockResolvedValueOnce({
+        ...announcementPage('3', 'a'),
+        next_cursor: 'p2',
+        next_expiry_at: boundary
+      })
+      .mockResolvedValueOnce({
+        ...announcementPage('3', 'b'),
+        next_cursor: 'p3-before-expiry',
+        next_expiry_at: boundary
+      })
+      .mockResolvedValueOnce({
+        ...announcementPage('3', 'a'),
+        server_time: '2026-12-16T08:00:03Z',
+        next_cursor: 'p2-new'
+      })
+      .mockResolvedValueOnce(announcementPage('3', 'b'))
+    h.setView(makeAuthenticatedView())
+    await vi.advanceTimersByTimeAsync(10)
+    await h.service.loadMoreAnnouncements()
+    await vi.advanceTimersByTimeAsync(2_500)
+    await h.service.loadMoreAnnouncements()
+    expect(h.api.listTeamAnnouncements.mock.calls[3]?.[2]?.cursor).toBe('p2-new')
+    expect(h.service.getSnapshot().announcements.map((item) => item.id)).toEqual(['a', 'b'])
+    h.service.dispose()
+  })
+
+  it('defers skill catalog lookups during suspend and reconciles once on resume', async () => {
+    const h = makeHarness(tempRoot)
+    h.api.syncTeamNotifications.mockResolvedValue(syncState('1', true))
+    h.api.listTeamAnnouncements.mockResolvedValue(announcementPage('1', 'a'))
+    h.setView(makeAuthenticatedView())
+    await vi.advanceTimersByTimeAsync(10)
+    h.readLocalSkills.mockClear()
+    h.setActivity({ foreground: false, suspended: true })
+    h.setLocalSkills([createSkillDir(tempRoot, 'abc', makeReceipt('skl_a', 'abc'))])
+    h.teamSkill.mockResolvedValue({ items: [] })
+    h.service.handleLocalSkillsChanged()
+    h.service.handleLocalSkillsChanged()
+    await vi.advanceTimersByTimeAsync(10_000)
+    expect(h.readLocalSkills).not.toHaveBeenCalled()
+    expect(h.teamSkill).not.toHaveBeenCalled()
+    h.setActivity({ foreground: true, suspended: false })
+    await vi.advanceTimersByTimeAsync(200)
+    await vi.waitFor(() => expect(h.teamSkill).toHaveBeenCalledTimes(1))
+    expect(h.api.syncTeamNotifications).toHaveBeenCalledTimes(2)
+    h.service.dispose()
   })
 
   it('initializes silently on login even with revision 0 and skips skill lookup when no receipts match', async () => {
@@ -339,7 +461,10 @@ describe('TeamNotificationSyncService', () => {
     expect(afterRetry.skillChanges.find((c) => c.skillId === 'skl_101')?.kind).toBe('removed')
 
     // Acknowledging clears unseen dot while keeping update/removed items in the list.
-    h.service.acknowledgeSkillChanges(afterRetry.unseenSkillChangeKeys)
+    h.service.acknowledgeSkillChanges(
+      afterRetry.unseenSkillChangeKeys,
+      h.service.getSnapshot().connectionKey
+    )
     expect(h.service.getSnapshot().hasBadgeDot).toBe(false)
     expect(h.service.getSnapshot().skillChanges).toHaveLength(2)
 
@@ -493,7 +618,10 @@ describe('TeamNotificationSyncService', () => {
     expect(h.service.getSnapshot().hasMoreAnnouncements).toBe(false)
     expect(h.service.getSnapshot().unreadAnnouncementCount).toBe(1)
 
-    const markResult = await h.service.markAnnouncementRead('ann_1')
+    const markResult = await h.service.markAnnouncementRead(
+      'ann_1',
+      h.service.getSnapshot().connectionKey
+    )
     expect(markResult).toEqual({ ok: true, id: 'ann_1', readAt: '2026-12-16T08:00:10Z' })
     expect(h.service.getSnapshot().unreadAnnouncementCount).toBe(0)
     expect(h.service.getSnapshot().announcements[0]?.read_at).toBe('2026-12-16T08:00:10Z')
@@ -1325,6 +1453,116 @@ describe('TeamNotificationSyncService', () => {
     h.service.dispose()
   })
 
+  it('keeps /sync backoff across repeated successful SSE reconnects during a 503 outage', async () => {
+    const h = makeHarness(tempRoot)
+    const sync = vi
+      .fn()
+      .mockResolvedValueOnce({
+        notModified: false,
+        etag: '"v1"',
+        sync: {
+          enabled: true,
+          server_time: '2026-12-16T08:00:00Z',
+          announcement_revision: '1',
+          skills_revision: '0',
+          skills_enabled: false
+        }
+      })
+      .mockRejectedValue(new TeamApiError('server-error', 'Unavailable', 503))
+    h.api.listTeamAnnouncements.mockResolvedValue({
+      announcement_revision: '1',
+      server_time: '2026-12-16T08:00:00Z',
+      unread_count: 0,
+      next_expiry_at: null,
+      next_cursor: null,
+      items: []
+    })
+    const stream = vi.fn(
+      (_url: string, _token: string, handlers: { onReady: () => void }) =>
+        new Promise<void>((_resolve, reject) => {
+          handlers.onReady()
+          setTimeout(() => reject(new TeamApiError('network', 'Stream dropped')), 1_000)
+        })
+    )
+    Object.assign(h.api, {
+      syncTeamNotificationsConditional: sync,
+      streamTeamNotifications: stream
+    })
+
+    h.setView(makeAuthenticatedView())
+    // Initial sync succeeds. The first ready reconciliation fails at 80ms.
+    await vi.advanceTimersByTimeAsync(29_200)
+    expect(stream).toHaveBeenCalledTimes(10)
+    expect(sync).toHaveBeenCalledTimes(2)
+    expect(h.service.getSnapshot().syncError).toBe(true)
+
+    // Each ready coinciding with a retry must produce only one request.
+    await vi.advanceTimersByTimeAsync(879)
+    expect(sync).toHaveBeenCalledTimes(2)
+    await vi.advanceTimersByTimeAsync(1)
+    expect(sync).toHaveBeenCalledTimes(3)
+    await vi.advanceTimersByTimeAsync(59_999)
+    expect(sync).toHaveBeenCalledTimes(3)
+    sync.mockResolvedValueOnce({ notModified: true, etag: '"v1"' })
+    await vi.advanceTimersByTimeAsync(1)
+    expect(sync).toHaveBeenCalledTimes(4)
+    expect(h.service.getSnapshot().syncError).toBe(false)
+    h.service.dispose()
+  })
+
+  it('allows manual refresh during network backoff and resumes automatic sync on success', async () => {
+    const h = makeHarness(tempRoot)
+    h.api.syncTeamNotifications
+      .mockRejectedValueOnce(new TeamApiError('network', 'Offline'))
+      .mockResolvedValue({
+        enabled: true,
+        server_time: '2026-12-16T08:00:00Z',
+        announcement_revision: '1',
+        skills_revision: '0',
+        skills_enabled: false
+      })
+    h.api.listTeamAnnouncements.mockResolvedValue({
+      announcement_revision: '1',
+      server_time: '2026-12-16T08:00:00Z',
+      unread_count: 0,
+      next_expiry_at: null,
+      next_cursor: null,
+      items: []
+    })
+
+    h.setView(makeAuthenticatedView())
+    await vi.advanceTimersByTimeAsync(10)
+    h.service.notifyOnline()
+    await vi.advanceTimersByTimeAsync(200)
+    expect(h.api.syncTeamNotifications).toHaveBeenCalledTimes(1)
+
+    const snapshot = await h.service.refresh()
+    expect(h.api.syncTeamNotifications).toHaveBeenCalledTimes(2)
+    expect(snapshot.syncError).toBe(false)
+    h.service.notifyOnline()
+    await vi.advanceTimersByTimeAsync(200)
+    expect(h.api.syncTeamNotifications).toHaveBeenCalledTimes(3)
+    h.service.dispose()
+  })
+
+  it('preserves failure backoff across temporary disconnects but isolates accounts', async () => {
+    const h = makeHarness(tempRoot)
+    h.api.syncTeamNotifications.mockRejectedValue(new TeamApiError('server-error', 'Down', 503))
+    h.setView(makeAuthenticatedView())
+    await vi.advanceTimersByTimeAsync(10)
+    expect(h.api.syncTeamNotifications).toHaveBeenCalledTimes(1)
+
+    h.setView({ state: 'unreachable', serverUrl: 'https://team.example.com' })
+    h.setView(makeAuthenticatedView())
+    await vi.advanceTimersByTimeAsync(1_000)
+    expect(h.api.syncTeamNotifications).toHaveBeenCalledTimes(1)
+
+    h.setView(makeAuthenticatedView({ accountId: 'usr_2' }))
+    await vi.advanceTimersByTimeAsync(10)
+    expect(h.api.syncTeamNotifications).toHaveBeenCalledTimes(2)
+    h.service.dispose()
+  })
+
   it('clears ready-state poll timers and schedules the 30-minute probe when disabled outside sync', async () => {
     const h = makeHarness(tempRoot)
 
@@ -1803,7 +2041,10 @@ describe('TeamNotificationSyncService', () => {
     h.api.getTeamAnnouncement.mockRejectedValueOnce(
       new TeamApiError('server-error', 'disabled', 503, 'NOTIFICATIONS_DISABLED')
     )
-    const detail = await h.service.getAnnouncementDetail('ann_old')
+    const detail = await h.service.getAnnouncementDetail(
+      'ann_old',
+      h.service.getSnapshot().connectionKey
+    )
     expect(detail.ok).toBe(false)
     expect(h.service.getSnapshot().status).toBe('disabled')
     expect(h.service.getSnapshot().hasBadgeDot).toBe(false)
@@ -2419,7 +2660,10 @@ describe('TeamNotificationSyncService', () => {
       expires_at: null,
       read_at: null
     })
-    const detail = await h.service.getAnnouncementDetail('ann_survives_skill_403')
+    const detail = await h.service.getAnnouncementDetail(
+      'ann_survives_skill_403',
+      h.service.getSnapshot().connectionKey
+    )
     expect(detail.ok).toBe(true)
 
     // During the 30s skill-forbidden window, announcement polling continues at normal 10s cadence
@@ -2566,11 +2810,17 @@ describe('TeamNotificationSyncService', () => {
     expect(h.teamSkill).toHaveBeenCalledTimes(1)
 
     // Direct detail/markRead/loadMore calls during 429 cooldown must also short-circuit without HTTP calls.
-    const detailBlocked = await h.service.getAnnouncementDetail('ann_1')
+    const detailBlocked = await h.service.getAnnouncementDetail(
+      'ann_1',
+      h.service.getSnapshot().connectionKey
+    )
     expect(detailBlocked).toEqual({ ok: false, code: 'unavailable' })
     expect(h.api.getTeamAnnouncement).not.toHaveBeenCalled()
 
-    const markBlocked = await h.service.markAnnouncementRead('ann_1')
+    const markBlocked = await h.service.markAnnouncementRead(
+      'ann_1',
+      h.service.getSnapshot().connectionKey
+    )
     expect(markBlocked).toEqual({ ok: false, code: 'unavailable' })
     expect(h.api.markTeamAnnouncementRead).not.toHaveBeenCalled()
 
@@ -2643,11 +2893,11 @@ describe('TeamNotificationSyncService', () => {
     // Trigger local skill recheck (disk read #2 hangs), then getAnnouncementDetail hits 429 (45s).
     serviceB.handleLocalSkillsChanged()
     expect(diskReadCalls).toBe(2)
-    await serviceB.getAnnouncementDetail('ann_x')
+    await serviceB.getAnnouncementDetail('ann_x', serviceB.getSnapshot().connectionKey)
     expect(getTeamAnnouncement).toHaveBeenCalledTimes(1)
 
     // Repeating getAnnouncementDetail at 0ms must NOT fire a second request.
-    await serviceB.getAnnouncementDetail('ann_x')
+    await serviceB.getAnnouncementDetail('ann_x', serviceB.getSnapshot().connectionKey)
     expect(getTeamAnnouncement).toHaveBeenCalledTimes(1)
 
     // Now disk read #2 finishes — post-read 429 gate must block teamSkill lookup!
@@ -2835,7 +3085,7 @@ describe('TeamNotificationSyncService', () => {
     await vi.waitFor(() => {
       expect(resolveSkippedPage).toBeDefined()
     })
-    await h.service.markAnnouncementRead('ann_2')
+    await h.service.markAnnouncementRead('ann_2', h.service.getSnapshot().connectionKey)
     resolveSkippedPage?.({
       announcement_revision: '2',
       server_time: '2026-12-16T08:00:20Z',
@@ -2973,7 +3223,7 @@ describe('TeamNotificationSyncService', () => {
     h.api.getTeamAnnouncement.mockRejectedValueOnce(
       new TeamApiError('server-error', 'disabled', 503, 'NOTIFICATIONS_DISABLED')
     )
-    await h.service.getAnnouncementDetail('ann_1')
+    await h.service.getAnnouncementDetail('ann_1', h.service.getSnapshot().connectionKey)
     expect(h.service.getSnapshot().status).toBe('disabled')
 
     // Old stream #1 rejects with 429 (60s) right as stream #2 starts after recovery.
@@ -3249,7 +3499,7 @@ describe('TeamNotificationSyncService', () => {
     h.api.getTeamAnnouncement.mockRejectedValueOnce(
       new TeamApiError('rate-limited', 'detail 429', 429, 'RATE_LIMITED', undefined, 60_000)
     )
-    await h.service.getAnnouncementDetail('ann_any')
+    await h.service.getAnnouncementDetail('ann_any', h.service.getSnapshot().connectionKey)
 
     // Now batch 1 resolves -> batch 2 MUST be blocked by the active 61s 429 deadline!
     resolveBatch1?.({ items: [] })
@@ -3349,11 +3599,17 @@ describe('TeamNotificationSyncService', () => {
     })
 
     await vi.advanceTimersByTimeAsync(10)
-    const detailAPromise = serviceB.getAnnouncementDetail('ann_a')
+    const detailAPromise = serviceB.getAnnouncementDetail(
+      'ann_a',
+      serviceB.getSnapshot().connectionKey
+    )
     await vi.waitFor(() => {
       expect(releaseTokenRefresh).toBeDefined()
     })
-    const detailBResult = await serviceB.getAnnouncementDetail('ann_b')
+    const detailBResult = await serviceB.getAnnouncementDetail(
+      'ann_b',
+      serviceB.getSnapshot().connectionKey
+    )
     expect(detailBResult.ok).toBe(false)
     expect(getTeamAnnouncement).toHaveBeenCalledTimes(2)
 
@@ -3413,7 +3669,7 @@ describe('TeamNotificationSyncService', () => {
     h.api.getTeamAnnouncement.mockRejectedValueOnce(
       new TeamApiError('rate-limited', 'slow down', 429, 'RATE_LIMITED', undefined, 60_000)
     )
-    await h.service.getAnnouncementDetail('ann_1')
+    await h.service.getAnnouncementDetail('ann_1', h.service.getSnapshot().connectionKey)
 
     // In-flight /sync #2 fails with 403 SEAT_REQUIRED (30s backoff) and account check re-publishes authenticated.
     rejectSync2?.(new TeamApiError('seat-required', 'seat required', 403, 'SEAT_REQUIRED'))
@@ -3524,7 +3780,7 @@ describe('TeamNotificationSyncService', () => {
       }
       if (listCall === 3) {
         // Trigger concurrent markAnnouncementRead during Cycle 2 announcement fetch -> skips rev 3.
-        await h.service.markAnnouncementRead('ann_1')
+        await h.service.markAnnouncementRead('ann_1', h.service.getSnapshot().connectionKey)
         return {
           announcement_revision: '3',
           server_time: '2026-12-16T08:00:06Z',
@@ -3576,7 +3832,7 @@ describe('TeamNotificationSyncService', () => {
 
     // Part B: 5 consecutive read conflicts exhaust bounded refresh attempts and surface syncError=true.
     h.api.listTeamAnnouncements.mockImplementation(async () => {
-      await h.service.markAnnouncementRead('ann_1')
+      await h.service.markAnnouncementRead('ann_1', h.service.getSnapshot().connectionKey)
       return {
         announcement_revision: '4',
         server_time: '2026-12-16T08:00:10Z',
@@ -3770,7 +4026,7 @@ describe('TeamNotificationSyncService', () => {
     h.api.getTeamAnnouncement.mockRejectedValueOnce(
       new TeamApiError('seat-required', 'seat required', 403, 'SEAT_REQUIRED')
     )
-    await h.service.getAnnouncementDetail('ann_1')
+    await h.service.getAnnouncementDetail('ann_1', h.service.getSnapshot().connectionKey)
     await vi.advanceTimersByTimeAsync(35_000)
     expect(h.service.getSnapshot().status).toBe('ready')
     expect(streamTeamNotifications).toHaveBeenCalledTimes(1)
@@ -3837,7 +4093,7 @@ describe('TeamNotificationSyncService', () => {
       if (skillCall === 2) {
         // Cycle 1 of refresh(): announcements already succeeded (rev 2); now markAnnouncementRead
         // runs while skills are still in flight, re-dirtying announcements!
-        await h.service.markAnnouncementRead('ann_1')
+        await h.service.markAnnouncementRead('ann_1', h.service.getSnapshot().connectionKey)
       }
       return { items: [] }
     })
@@ -4340,7 +4596,7 @@ describe('TeamNotificationSyncService', () => {
     expect(h.service.getSnapshot().hasMoreAnnouncements).toBe(true)
 
     // Mark page-1 item read -> starts background first-page sync (call #2, hangs in flight).
-    await h.service.markAnnouncementRead('ann_p1')
+    await h.service.markAnnouncementRead('ann_p1', h.service.getSnapshot().connectionKey)
     await vi.advanceTimersByTimeAsync(10)
     expect(resolveInFlightPage1).toBeDefined()
 

@@ -415,24 +415,42 @@ const registerSettingsIpcHandlers = ({
   )
   ipcMainHandle('settings:team-notifications-refresh', () => service.refreshTeamNotifications())
   ipcMainHandle('settings:team-notifications-load-more', () => service.loadMoreTeamAnnouncements())
-  ipcMainHandle('settings:team-notifications-detail', (_event, id: unknown) => {
-    if (typeof id !== 'string' || !id.trim()) {
-      return { ok: false as const, code: 'not-found' as const }
+  ipcMainHandle(
+    'settings:team-notifications-detail',
+    (_event, id: unknown, connectionKey: unknown) => {
+      if (typeof id !== 'string' || !id.trim()) {
+        return { ok: false as const, code: 'not-found' as const }
+      }
+      return service.getTeamAnnouncementDetail(
+        id,
+        typeof connectionKey === 'string' ? connectionKey : ''
+      )
     }
-    return service.getTeamAnnouncementDetail(id)
-  })
-  ipcMainHandle('settings:team-notifications-mark-read', (_event, id: unknown) => {
-    if (typeof id !== 'string' || !id.trim()) {
-      return { ok: false as const, code: 'not-found' as const }
+  )
+  ipcMainHandle(
+    'settings:team-notifications-mark-read',
+    (_event, id: unknown, connectionKey: unknown) => {
+      if (typeof id !== 'string' || !id.trim()) {
+        return { ok: false as const, code: 'not-found' as const }
+      }
+      return service.markTeamAnnouncementRead(
+        id,
+        typeof connectionKey === 'string' ? connectionKey : ''
+      )
     }
-    return service.markTeamAnnouncementRead(id)
-  })
-  ipcMainHandle('settings:team-notifications-ack-skills', (_event, keys: unknown) => {
-    const validKeys = Array.isArray(keys)
-      ? keys.filter((entry): entry is string => typeof entry === 'string' && entry.length > 0)
-      : []
-    return service.acknowledgeTeamSkillChanges(validKeys)
-  })
+  )
+  ipcMainHandle(
+    'settings:team-notifications-ack-skills',
+    (_event, keys: unknown, connectionKey: unknown) => {
+      const validKeys = Array.isArray(keys)
+        ? keys.filter((entry): entry is string => typeof entry === 'string' && entry.length > 0)
+        : []
+      return service.acknowledgeTeamSkillChanges(
+        validKeys,
+        typeof connectionKey === 'string' ? connectionKey : ''
+      )
+    }
+  )
   ipcMainHandle('settings:team-notifications-online', () => {
     service.notifyTeamNotificationsOnline()
   })

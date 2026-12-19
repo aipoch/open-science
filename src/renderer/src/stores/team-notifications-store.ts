@@ -13,9 +13,9 @@ type TeamNotificationsStore = {
   hydrate: () => Promise<void>
   refresh: () => Promise<void>
   loadMore: () => Promise<void>
-  getDetail: (id: string) => Promise<TeamAnnouncementDetailResult>
-  markRead: (id: string) => Promise<TeamAnnouncementMarkReadResult>
-  ackSkillChanges: (keys: readonly string[]) => Promise<void>
+  getDetail: (id: string, connectionKey: string) => Promise<TeamAnnouncementDetailResult>
+  markRead: (id: string, connectionKey: string) => Promise<TeamAnnouncementMarkReadResult>
+  ackSkillChanges: (keys: readonly string[], connectionKey: string) => Promise<void>
   listen: () => () => void
 }
 
@@ -66,11 +66,11 @@ export const useTeamNotificationsStore = create<TeamNotificationsStore>((set) =>
       }
     },
 
-    getDetail: async (id) => {
+    getDetail: async (id, connectionKey) => {
       const fn = window.api?.settings?.teamNotificationsGetDetail
       if (!fn) return { ok: false, code: 'unavailable' }
       try {
-        return await fn(id)
+        return await fn(id, connectionKey)
       } catch (error) {
         return {
           ok: false,
@@ -80,11 +80,11 @@ export const useTeamNotificationsStore = create<TeamNotificationsStore>((set) =>
       }
     },
 
-    markRead: async (id) => {
+    markRead: async (id, connectionKey) => {
       const fn = window.api?.settings?.teamNotificationsMarkRead
       if (!fn) return { ok: false, code: 'unavailable' }
       try {
-        return await fn(id)
+        return await fn(id, connectionKey)
       } catch (error) {
         return {
           ok: false,
@@ -94,12 +94,12 @@ export const useTeamNotificationsStore = create<TeamNotificationsStore>((set) =>
       }
     },
 
-    ackSkillChanges: async (keys) => {
+    ackSkillChanges: async (keys, connectionKey) => {
       if (keys.length === 0) return
       const fn = window.api?.settings?.teamNotificationsAckSkillChanges
       if (!fn) return
       try {
-        const snapshot = await fn(keys)
+        const snapshot = await fn(keys, connectionKey)
         applySnapshot(snapshot)
       } catch {
         // Ignore transient bridge errors; unseen state remains safe in main process.

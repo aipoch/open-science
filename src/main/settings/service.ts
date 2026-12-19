@@ -2088,16 +2088,25 @@ class SettingsService {
     return this.teamNotifications.loadMoreAnnouncements()
   }
 
-  getTeamAnnouncementDetail(id: string): Promise<TeamAnnouncementDetailResult> {
-    return this.teamNotifications.getAnnouncementDetail(id)
+  getTeamAnnouncementDetail(
+    id: string,
+    connectionKey: string
+  ): Promise<TeamAnnouncementDetailResult> {
+    return this.teamNotifications.getAnnouncementDetail(id, connectionKey)
   }
 
-  markTeamAnnouncementRead(id: string): Promise<TeamAnnouncementMarkReadResult> {
-    return this.teamNotifications.markAnnouncementRead(id)
+  markTeamAnnouncementRead(
+    id: string,
+    connectionKey: string
+  ): Promise<TeamAnnouncementMarkReadResult> {
+    return this.teamNotifications.markAnnouncementRead(id, connectionKey)
   }
 
-  acknowledgeTeamSkillChanges(keys: readonly string[]): TeamNotificationSnapshot {
-    return this.teamNotifications.acknowledgeSkillChanges(keys)
+  acknowledgeTeamSkillChanges(
+    keys: readonly string[],
+    connectionKey: string
+  ): TeamNotificationSnapshot {
+    return this.teamNotifications.acknowledgeSkillChanges(keys, connectionKey)
   }
 
   notifyTeamNotificationsOnline(): void {

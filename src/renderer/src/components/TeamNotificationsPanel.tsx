@@ -180,6 +180,14 @@ export const TeamNotificationsPanel = ({
   const hasSkills = snapshot.skillsEnabled && snapshot.skillChanges.length > 0
 
   const handleOpenNotificationItem = (item: TeamAnnouncementSummary): void => {
+    const afterNavigate = (): void => {
+      const current = useTeamNotificationsStore.getState().snapshot
+      if (current.status !== 'ready' || current.connectionKey !== snapshot.connectionKey) return
+      onClosePanel()
+      if (item.read_at === null) {
+        runNotificationTask(() => markRead(item.id, snapshot.connectionKey))
+      }
+    }
     const kind = item.kind ?? 'announcement'
     if (kind === 'skill_uploaded') {
       openResourceCenter(
@@ -189,12 +197,7 @@ export const TeamNotificationsPanel = ({
           teamMarketplace: true,
           ...(item.target_id ? { teamSkillId: item.target_id } : {})
         },
-        () => {
-          onClosePanel()
-          if (item.read_at === null) {
-            runNotificationTask(() => markRead(item.id))
-          }
-        }
+        afterNavigate
       )
       return
     }
@@ -206,12 +209,7 @@ export const TeamNotificationsPanel = ({
           teamSource: true,
           ...(item.target_id ? { teamCaseId: item.target_id } : {})
         },
-        () => {
-          onClosePanel()
-          if (item.read_at === null) {
-            runNotificationTask(() => markRead(item.id))
-          }
-        }
+        afterNavigate
       )
       return
     }
@@ -522,7 +520,7 @@ const TeamAnnouncementDetailDialogBody = ({
       setMarkReadBusy(true)
       setMarkReadFailed(false)
       pendingOwnMarkReadRef.current = true
-      const result = await markRead(id)
+      const result = await markRead(id, connectionKey)
       if (requestEpochRef.current !== epoch) return
       setMarkReadBusy(false)
       if (result.ok) {
@@ -554,7 +552,7 @@ const TeamAnnouncementDetailDialogBody = ({
 
   const fetchAnnouncementDetail = useCallback(
     async (id: string, epoch: number): Promise<void> => {
-      const result = await getDetail(id)
+      const result = await getDetail(id, connectionKey)
       if (requestEpochRef.current !== epoch) return
       setLoading(false)
       if (!result.ok) {
@@ -572,7 +570,7 @@ const TeamAnnouncementDetailDialogBody = ({
         void sendMarkRead(id, epoch)
       }
     },
-    [getDetail, sendMarkRead]
+    [connectionKey, getDetail, sendMarkRead]
   )
 
   const loadAnnouncement = useCallback(
@@ -597,6 +595,24 @@ const TeamAnnouncementDetailDialogBody = ({
       pendingOwnMarkReadRef.current = false
     }
   }, [announcementId, fetchAnnouncementDetail])
+
+  // Natural expiry does not advance the announcement revision. An open detail may also
+  // have fallen off the loaded pages, so give it its own deadline using the server clock.
+  useEffect(() => {
+    const expiresAt = parseTimestamp(detail?.expires_at)
+    if (expiresAt === undefined) return
+    let timer: ReturnType<typeof setTimeout> | undefined
+    const checkExpiry = (): void => {
+      const remaining = expiresAt - (Date.now() + (snapshot.serverClockOffsetMs ?? 0))
+      if (remaining <= 0) {
+        onCloseRef.current()
+        return
+      }
+      timer = setTimeout(checkExpiry, Math.min(remaining, 86_400_000))
+    }
+    checkExpiry()
+    return () => clearTimeout(timer)
+  }, [detail?.expires_at, snapshot.serverClockOffsetMs])
 
   const detailLoaded = detail !== undefined
 
@@ -631,7 +647,7 @@ const TeamAnnouncementDetailDialogBody = ({
     }
     verifiedRevisionRef.current = snapshot.announcementRevision
     let cancelled = false
-    void getDetail(announcementId).then((result) => {
+    void getDetail(announcementId, connectionKey).then((result) => {
       if (cancelled) return
       if (!result.ok && (result.code === 'not-found' || result.code === 'session-changed')) {
         onCloseRef.current()
