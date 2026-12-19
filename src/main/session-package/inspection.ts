@@ -136,7 +136,10 @@ export const inspectSessionPackage = async (
     const hasReadme = Boolean(getPackageIntroduction(index))
     result.packageAttachments = {
       count,
-      size: files.reduce((total, file) => total + file.size, 0),
+      size: [...files, ...(index.introductionAssets ?? [])].reduce(
+        (total, file) => total + file.size,
+        0
+      ),
       hasReadme,
       ...(hasReadme && { introductionFormat: getPackageIntroductionFormat(index) })
     }

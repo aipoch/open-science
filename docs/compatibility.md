@@ -20,10 +20,25 @@ credentials available. They do not guarantee identical model responses, third-pa
 availability, scientific conclusions or byte-for-byte reproduction of an analysis.
 
 A `.science` package can include either `introduction.md` or `introduction.html`.
-The `introductionFormat` field in `attachment/attachment.json` defaults to `md`.
-Only a selected, present HTML introduction requires `attachment-introduction-html-v1`.
-Older clients prompt for an update. For an unmarked HTML preview build, keep the original
-and re-export from its source session with an updated client. HTML runs in a sandbox up to 8 MiB.
+Version 2 of `attachment/attachment.json` records one entry and its presentation assets in
+`introduction.files` with relative paths, MIME types, byte sizes and SHA-256 digests.
+The files live under `attachment/introduction/`. The package declares
+`attachment-introduction-directory-v1` and, for HTML, `attachment-introduction-html-v1`.
+Publish compatible case readers and the extractor before releasing this writer. Older clients
+prompt for an update. The outer package version stays unchanged.
+
+Use `./assets/logo.png` for a presentation image, `./logo.png` for a business attachment and
+`./.resources/skill/abc` for a Skill. Encode each URL component separately. Markdown accepts
+presentation images. HTML also supports local stylesheets, WOFF2 fonts, classic scripts, JSON
+and plain text. Use `await introduction.getAssetUrl('./assets/logo.png')` for an image or
+`await introduction.getAssetText('./assets/chart.json')` for JSON or text. The viewer supplies
+the runtime inside a sandbox. Bundle dependencies offline. CSS URLs resolve from the stylesheet.
+HTML is limited to 8 MiB. Up to 256 assets may occupy 8 MiB each and 64 MiB combined.
+
+The reader also accepts flat v1 indexes, where `introductionFormat` defaults to `md`.
+An unchanged legacy entry that cannot migrate retains v1 on export. An unmarked HTML file
+remains inactive until the author explicitly selects it. Packages without an introduction
+continue to use v1.
 
 ## Version and deprecation rules
 

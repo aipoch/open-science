@@ -350,7 +350,8 @@ it.each(['disk', 'team', 'post-upload publication'] as const)(
       const snapshot = join(root, 'snapshot')
       await snapshotPackageAttachments(root, request, snapshot, [], request, prepared)
       expect(
-        (await readFile(join(snapshot, 'attachment/introduction.html'), 'utf8')) === html
+        (await readFile(join(snapshot, 'attachment/introduction/introduction.html'), 'utf8')) ===
+          html
       ).toBe(true)
       if (!teamDelivery) throw deliveryError
       return writeArchive(archive)
@@ -631,5 +632,52 @@ it('keeps the admitted export policy when a concurrent desktop export is rejecte
   } finally {
     release()
     await desktop.close()
+  }
+})
+
+it('releases superseded introduction uploads while retaining the other format until cancellation', async () => {
+  const { root, previous, createExportDesktop } = await attachmentExportFixture('Before')
+  const desktop = createExportDesktop()
+  const exporting = desktop.export(request)
+  try {
+    await vi.waitFor(() => expect(desktop.operations.snapshot?.state).toBe('awaiting-selection'))
+    const operationId = desktop.operations.snapshot!.id
+    const update = async (introductionFormat: 'md' | 'html'): Promise<string> => {
+      const pendingId = randomUUID()
+      const path = join(root, pendingId)
+      await writeFile(path, 'image')
+      await recordPackageAttachmentTransfer(`pkg-${operationId}-${randomUUID()}`, {
+        id: pendingId,
+        sessionId: '.pending',
+        path,
+        name: 'logo.png',
+        originalName: 'logo.png',
+        size: 5
+      })
+      await desktop.respond({
+        action: 'update-attachment-draft',
+        operationId,
+        draft: {
+          ...packageAttachmentDraftFromIndex(previous),
+          introductionFormat,
+          introduction: 'Sample',
+          introductionAssets: [{ pendingId, path: 'assets/logo.png', size: 5 }]
+        }
+      })
+      return path
+    }
+    const first = await update('md')
+    const html = await update('html')
+    expect(await readFile(first, 'utf8')).toBe('image')
+    const next = await update('md')
+    await expect(stat(first)).rejects.toMatchObject({ code: 'ENOENT' })
+    expect(await readFile(html, 'utf8')).toBe('image')
+    await desktop.respond({ action: 'cancel', operationId })
+    await exporting
+    for (const path of [html, next])
+      await expect(stat(path)).rejects.toMatchObject({ code: 'ENOENT' })
+  } finally {
+    await desktop.close()
+    await exporting.catch(() => undefined)
   }
 })

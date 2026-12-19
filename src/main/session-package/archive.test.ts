@@ -1,4 +1,5 @@
 import {
+  archivedAttachmentIndex,
   packageAttachmentFeatures,
   readArchivePackageAttachments,
   readPackageArchive,
@@ -7,14 +8,20 @@ import {
   PACKAGE_REQUIRES_UPDATE
 } from './archive'
 import { mkdir, mkdtemp, open, readFile, readdir, rm, stat, writeFile } from 'node:fs/promises'
+import { renameSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { tmpdir } from 'node:os'
+import { gunzipSync } from 'node:zlib'
 import { Header, Pax, c } from 'tar'
 import { afterEach, expect, it, vi } from 'vitest'
 import { SessionPackageService } from './service'
+import { decodeAttachmentIndex } from './attachment-archive-index'
 import { withPackageTransfer } from './transfer'
 import { withFileIoPacing } from '../file-io-pacing'
-import { packageInventoryEntrySchema } from '../../shared/session-package'
+import {
+  packageInventoryEntrySchema,
+  sessionPackagePreviewSchema
+} from '../../shared/session-package'
 import {
   compactLaneViews,
   indexPortableEvidence,
@@ -488,6 +495,17 @@ afterEach(async () => {
 it.each([
   { path: './manifest.json', type: 'File', size: 0 },
   { path: '../escaped', type: 'File', size: 0 },
+  { path: 'attachment/introduction/../outside.png', type: 'File', size: 0 },
+  {
+    path: 'attachment/introduction/assets/x.js',
+    type: 'SymbolicLink',
+    linkpath: 'session.json',
+    size: 0
+  },
+  { path: 'attachment/introduction/assets/x.js', type: 'File', size: 8 * 1024 ** 2 + 1 },
+  { path: 'attachment/introduction/introduction.html', type: 'File', size: 8 * 1024 ** 2 + 1 },
+  { path: 'attachment/introduction/.resources/x.png', type: 'File', size: 0 },
+  { path: 'attachment/introduction/styles/%2e%2e/x.css', type: 'File', size: 0 },
   { path: '/absolute', type: 'File', size: 0 },
   { path: `objects/${'a'.repeat(64)}`, type: 'SymbolicLink', linkpath: '../../escaped', size: 0 },
   { path: `objects/${'a'.repeat(64)}`, type: 'Link', linkpath: 'session.json', size: 0 },
@@ -831,4 +849,259 @@ it('round trips an attachment index containing only resource references', async 
   expect(await readPackageArchive(archive, extracted)).toEqual(manifest)
   expect(await readdir(join(extracted, 'attachment'))).toEqual(['attachment.json'])
   expect(await readFile(join(extracted, 'attachment', 'attachment.json'), 'utf8')).toEqual(index)
+})
+
+const directoryFeature = 'attachment-introduction-directory-v1'
+const htmlFeature = 'attachment-introduction-html-v1'
+type IntroductionMember = { path: string; size: number; sha256: string; mimeType: string }
+async function introductionArchiveFixture(format: 'md' | 'html'): Promise<
+  Awaited<ReturnType<typeof attachmentArchiveFixture>> & {
+    wire: { introduction: { format: string; entry: string; files: IntroductionMember[] } }
+    indexPath: string
+    introduction: string
+    repack: () => Promise<string>
+  }
+> {
+  const requiredFeatures = ['attachment', directoryFeature]
+  if (format === 'html') requiredFeatures.push(htmlFeature)
+  const { directory, manifest } = await attachmentArchiveFixture(requiredFeatures)
+  const { projectId, sessionId } = manifest.source
+  const introduction = join(directory, 'attachment/introduction')
+  await mkdir(introduction)
+  const member = async (
+    path: string,
+    bytes: string,
+    mimeType: string
+  ): Promise<IntroductionMember> => {
+    await writeFile(join(introduction, path), bytes)
+    return { path, size: Buffer.byteLength(bytes), sha256: sha256(bytes), mimeType }
+  }
+  const entry =
+    format === 'html'
+      ? await member('introduction.html', '<h1>Notes</h1>', 'text/html')
+      : await member('introduction.md', '# Notes', 'text/markdown')
+  const files = [entry]
+  if (format === 'html') {
+    await mkdir(join(introduction, 'assets'))
+    files.push(await member('assets/测量 10%.json', '{"n":1}', 'application/json'))
+  }
+  const wire = {
+    schemaVersion: 2,
+    projectId,
+    sessionId,
+    revision: 2,
+    categories: [],
+    files: [],
+    introduction: { format, entry: entry.path, files }
+  }
+  const indexPath = join(directory, 'attachment/attachment.json')
+  await writeFile(indexPath, JSON.stringify(wire))
+  const repack = async (): Promise<string> => {
+    const file = join(directory, 'incoming.science')
+    await c({ cwd: directory, file, gzip: true }, [
+      'manifest.json',
+      ...manifest.inventory.map(({ path }) => path),
+      'attachment'
+    ])
+    return file
+  }
+  return { directory, manifest, wire, indexPath, introduction, repack }
+}
+
+it.each(['md', 'html'] as const)(
+  'round trips a %s introduction directory without business files',
+  async (format) => {
+    const { directory, manifest, wire, repack } = await introductionArchiveFixture(format)
+    const extracted = join(directory, 'extracted')
+    expect(await readPackageArchive(await repack(), extracted)).toEqual(manifest)
+    const index = await readArchivePackageAttachments(extracted)
+    expect(index).toMatchObject({
+      introductionFormat: format,
+      files: [{ name: wire.introduction.entry, id: expect.stringMatching(/^att_[a-zA-Z0-9-]+$/) }],
+      introductionAssets: wire.introduction.files.slice(1)
+    })
+    expect(packageAttachmentFeatures(index)).toEqual(
+      format === 'html'
+        ? ['attachment', directoryFeature, htmlFeature]
+        : ['attachment', directoryFeature]
+    )
+    expect(archivedAttachmentIndex(index)).toEqual(wire)
+    const archive = join(directory, 'export.science')
+    await writePackageArchive(extracted, archive)
+    const final = join(directory, 'final')
+    await readPackageArchive(archive, final)
+    expect(await readArchivePackageAttachments(final)).toEqual(index)
+    for (const member of wire.introduction.files)
+      expect(sha256(await readFile(join(final, 'attachment/introduction', member.path)))).toBe(
+        member.sha256
+      )
+  }
+)
+
+it('rejects a special introduction member skipped by the tar parser', async () => {
+  const { directory, repack } = await introductionArchiveFixture('html')
+  const header = Buffer.alloc(512)
+  new Header({
+    path: 'attachment/introduction/assets/skipped.txt',
+    type: 'SparseFile',
+    size: 0
+  }).encode(header)
+  const archive = join(directory, 'special.science')
+  await writeFile(archive, Buffer.concat([header, gunzipSync(await readFile(await repack()))]))
+  await expect(readPackageArchive(archive, join(directory, 'special'))).rejects.toThrow(/unsafe/)
+})
+
+it('rejects an extracted introduction asset replaced after streaming and before publication', async () => {
+  const { directory, repack } = await introductionArchiveFixture('html')
+  const extracted = join(directory, 'replaced')
+  const asset = join(extracted, 'attachment/introduction/assets/测量 10%.json')
+  const verified = vi.fn()
+  let replaced = false
+  const read = readPackageArchive(
+    await repack(),
+    extracted,
+    undefined,
+    (progress) => {
+      if (replaced || progress.importStage !== 'verify-archive') return
+      renameSync(asset, join(directory, 'original.json'))
+      writeFileSync(asset, '{"n":2}')
+      replaced = true
+    },
+    verified
+  )
+  await expect(read).rejects.toThrow(/changed during import/)
+  expect(replaced).toBe(true)
+  expect(verified).not.toHaveBeenCalled()
+  await expect(stat(asset)).rejects.toMatchObject({ code: 'ENOENT' })
+})
+
+it('rejects equal-size changes and undeclared descendants in an introduction directory', async () => {
+  const { directory, introduction, repack } = await introductionArchiveFixture('html')
+  await writeFile(join(introduction, 'assets/测量 10%.json'), '{"n":2}')
+  await expect(readPackageArchive(await repack(), join(directory, 'bad'))).rejects.toThrow(
+    /checksum/
+  )
+  await expect(writePackageArchive(directory, join(directory, 'bad.science'))).rejects.toThrow(
+    /mismatch/
+  )
+  await writeFile(join(introduction, 'assets/测量 10%.json'), '{"n":1}')
+  await mkdir(join(introduction, 'unused'))
+  await expect(validatePackageDirectory(directory)).rejects.toThrow(/incomplete/)
+  await rm(join(introduction, 'unused'), { recursive: true })
+  await writeFile(join(introduction, 'assets/extra.txt'), 'extra')
+  await expect(readPackageArchive(await repack(), join(directory, 'extra'))).rejects.toThrow(
+    /incomplete/
+  )
+})
+
+it('rejects non-UTF-8 HTML in an introduction directory even when its checksum matches', async () => {
+  const { directory, introduction, wire, indexPath, repack } =
+    await introductionArchiveFixture('html')
+  const invalid = Buffer.from([0x80])
+  const entry = wire.introduction.files[0]
+  await writeFile(join(introduction, entry.path), invalid)
+  entry.size = invalid.length
+  entry.sha256 = sha256(invalid)
+  await writeFile(indexPath, JSON.stringify(wire))
+  await expect(readPackageArchive(await repack(), join(directory, 'bad-utf8'))).rejects.toThrow(
+    /encoding|UTF-8/i
+  )
+  await expect(writePackageArchive(directory, join(directory, 'invalid.science'))).rejects.toThrow(
+    /encoding|UTF-8/i
+  )
+})
+
+it('checks introduction directory declarations, owner and portable metadata on input and output', async () => {
+  const { directory, manifest, indexPath, wire } = await introductionArchiveFixture('html')
+  const manifestPath = join(directory, 'manifest.json')
+  const reject = async (): Promise<void> => {
+    await expect(validatePackageDirectory(directory)).rejects.toThrow()
+    await expect(
+      writePackageArchive(directory, join(directory, 'invalid.science'))
+    ).rejects.toThrow()
+  }
+  for (const requiredFeatures of [
+    ['attachment', htmlFeature],
+    ['attachment', directoryFeature],
+    [directoryFeature, htmlFeature]
+  ]) {
+    await writeFile(manifestPath, JSON.stringify({ ...manifest, requiredFeatures }))
+    await reject()
+  }
+  await writeFile(manifestPath, JSON.stringify(manifest))
+  const { introduction } = wire
+  const [entry, asset] = introduction.files
+  for (const patch of [
+    { sessionId: 'other' },
+    { introductionFormat: 'html' },
+    { introductionAssets: [] },
+    { introduction: { ...introduction, entry: asset.path } },
+    ...[
+      [asset],
+      [entry, entry, asset],
+      [entry, { ...asset, id: 'att_asset' }],
+      [entry, { ...asset, mimeType: 'text/html' }],
+      [{ ...entry, mimeType: 'text/plain' }, asset]
+    ].map((files) => ({ introduction: { ...introduction, files } }))
+  ]) {
+    await writeFile(indexPath, JSON.stringify({ ...wire, ...patch }))
+    await reject()
+  }
+})
+
+it('rejects new introduction fields in a flat v1 wire index', async () => {
+  const { directory } = await attachmentArchiveFixture(['attachment', 'attachment-resources-v1'])
+  for (const patch of [{ introduction: {} }, { introductionAssets: [] }]) {
+    await writeFile(
+      join(directory, 'attachment/attachment.json'),
+      JSON.stringify({
+        schemaVersion: 1,
+        projectId: 'project',
+        sessionId: 'session',
+        revision: 1,
+        categories: [],
+        files: [],
+        resourceReferences: [{ kind: 'connector', id: 'pubmed', name: 'PubMed' }],
+        ...patch
+      })
+    )
+    await expect(validatePackageDirectory(directory)).rejects.toThrow()
+  }
+})
+
+it('keeps introduction identifiers and file slots separate from business files', async () => {
+  const { wire } = await introductionArchiveFixture('html')
+  const decoded = decodeAttachmentIndex(wire)
+  const entry = decoded.files[0]
+  const asset = decoded.introductionAssets![0]
+  const files = Array.from({ length: 1001 }, (_, i) => ({
+    ...entry,
+    id: i === 0 ? entry.id : i === 1 ? asset.id : 'att_file-' + i,
+    name: i + '.txt',
+    originalName: i + '.txt'
+  }))
+  const full = decodeAttachmentIndex({ ...wire, files: files.slice(0, 1000) })
+  expect(full.files).toHaveLength(1001)
+  expect(full.files[1000].id).not.toEqual(entry.id)
+  expect(full.introductionAssets![0].id).not.toEqual(asset.id)
+  expect(
+    packageAttachmentFeatures(decodeAttachmentIndex({ ...wire, files: files.slice(0, 50) }))
+  ).not.toContain('attachment-capacity-v1')
+  expect(packageAttachmentFeatures(full)).toContain('attachment-capacity-v1')
+  expect(() => decodeAttachmentIndex({ ...wire, files })).toThrow()
+  const legacy = {
+    schemaVersion: 1,
+    projectId: 'project',
+    sessionId: 'session',
+    revision: 1,
+    categories: [],
+    files
+  }
+  expect(() => decodeAttachmentIndex(legacy)).toThrow()
+})
+
+it('allows 1101 preview items only with the additional introduction slot', () => {
+  const count = sessionPackagePreviewSchema.shape.packageAttachments.unwrap().shape.count
+  expect(count.safeParse(1101).success).toBe(true)
+  expect(count.safeParse(1102).success).toBe(false)
 })

@@ -1,3 +1,4 @@
+import { attachmentMembers } from './package-attachment-snapshot'
 import { constants } from 'node:fs'
 import { lstat, open, rename, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
@@ -34,7 +35,13 @@ const logger = createLogger('case-attachments')
 
 type Authority = Pick<ApplicationCallerLease, 'signal' | 'isCurrent'>
 type Result = Awaited<ReturnType<CaseAttachmentApi['open']>>
-type FileEntry = { path: string; sha256: string; identity: string; mimeType?: string }
+type FileEntry = {
+  asset: boolean
+  path: string
+  sha256: string
+  identity: string
+  mimeType?: string
+}
 type Run = {
   controller: AbortController
   check: () => void
@@ -139,12 +146,14 @@ export class CaseAttachmentPreviews {
         const attachments = join(directory, 'attachment')
         await rename(join(extracted, 'attachment'), attachments)
         await rm(extracted, { recursive: true, force: true })
-        for (const file of index.files) {
+        const assetIds = new Set(index.introductionAssets?.map(({ id }) => id))
+        for (const file of attachmentMembers(index)) {
           check()
-          const path = join(attachments, file.name)
+          const path = join(attachments, file.archive)
           const stat = await lstat(path, { bigint: true })
           if (!stat.isFile() || stat.size !== BigInt(file.size)) throw unavailable()
           run.files.set(file.id, {
+            asset: assetIds.has(file.id),
             path,
             sha256: file.sha256,
             identity: fileIdentity(stat),
@@ -187,7 +196,7 @@ export class CaseAttachmentPreviews {
   }
 
   async read(ownerId: number, request: CaseAttachmentReadRequest): Promise<ArtifactPreviewResult> {
-    const lease = await this.openFileForRequest(ownerId, request)
+    const lease = await this.openFileForRequest(ownerId, request, true)
     try {
       return await readBoundedManagedFilePreviewLease(
         lease,
@@ -240,11 +249,13 @@ export class CaseAttachmentPreviews {
 
   private async openFileForRequest(
     ownerId: number,
-    request: Pick<CaseAttachmentReadRequest, 'requestId' | 'attachmentId' | 'expectedSha256'>
+    request: Pick<CaseAttachmentReadRequest, 'requestId' | 'attachmentId' | 'expectedSha256'>,
+    allowAsset = false
   ): Promise<ManagedPreviewTrustedLease> {
     const run = this.runs.get(this.key(ownerId, request))
     const file = run?.files.get(request.attachmentId)
-    if (!run?.ready || file?.sha256 !== request.expectedSha256) throw unavailable()
+    if (!run?.ready || (file?.asset && !allowAsset) || file?.sha256 !== request.expectedSha256)
+      throw unavailable()
     run.check()
     this.touch(run)
     run.readers += 1

@@ -83,22 +83,22 @@ function renderIntroduction(surface = 'workspace', size?: number): RenderResult 
 type FramePort = {
   postMessage: Mock<(message: { parts: (string | { blob: Blob })[] }) => void>
   close: Mock<() => void>
-  onmessage: (event: { data: string }) => void
+  onmessage: (event: { data: unknown }) => void
 }
 
-async function connectFrame(): Promise<{ frame: HTMLIFrameElement; port: FramePort }> {
+async function connectFrame(version = 1): Promise<{ frame: HTMLIFrameElement; port: FramePort }> {
   const frame = (await screen.findByTitle('Preview of introduction.html')) as HTMLIFrameElement
   const port: FramePort = {
     postMessage: vi.fn(),
     close: vi.fn(),
-    onmessage: vi.fn<(event: { data: string }) => void>()
+    onmessage: vi.fn<(event: { data: unknown }) => void>()
   }
   await act(async () => {
     window.dispatchEvent(
       new MessageEvent('message', {
         source: frame.contentWindow,
         origin: 'null',
-        data: { htmlDraftFrame: frame.src.split('#')[1] },
+        data: { htmlDraftFrame: frame.src.split('#')[1], version, capability: 'offline-assets' },
         ports: [port as unknown as MessagePort]
       })
     )
@@ -135,6 +135,14 @@ describe('HTML package introduction preview', () => {
     vi.unstubAllGlobals()
   })
 
+  it('withholds document bytes from incompatible adapters', async () => {
+    renderIntroduction()
+    const { port } = await connectFrame(2)
+    expect(port.postMessage).not.toHaveBeenCalled()
+    expect(port.close).toHaveBeenCalledOnce()
+    expect(screen.getByText("HTML couldn't be read for preview")).toBeTruthy()
+  })
+
   it.each(['workspace', 'case', 'local web', 'remote web'])(
     'opens the %s introduction in the ordinary HTML sandbox',
     async (surface) => {
@@ -153,10 +161,16 @@ describe('HTML package introduction preview', () => {
       )
       expect(frame.getAttribute('sandbox')).toBe('allow-scripts')
       expect(frame.getAttribute('referrerpolicy')).toBe('no-referrer')
-      expect(port.postMessage).toHaveBeenCalledExactlyOnceWith({ parts: [html] })
-      act(() => port.onmessage({ data: './missing.png' }))
+      const nonce = frame.src.split('#')[1]
+      expect(port.postMessage).toHaveBeenCalledExactlyOnceWith({ parts: [html], nonce })
+      act(() => port.onmessage({ data: { introductionReady: 1, nonce } }))
+      const data = { type: 'open', sequence: 1, version: 1, nonce, href: './missing.png' }
+      act(() => port.onmessage({ data: { ...data, nonce: 'stale' } }))
+      expect(screen.queryByRole('alert')).toBeNull()
+      act(() => port.onmessage({ data }))
       expect(screen.getByRole('alert').textContent).toContain('could not be found in this package')
       fireEvent.click(screen.getByRole('button', { name: 'Dismiss' }))
+      act(() => port.onmessage({ data }))
       expect(screen.queryByRole('alert')).toBeNull()
       unmount()
       expect(port.close).toHaveBeenCalledOnce()
@@ -225,6 +239,82 @@ describe('HTML package introduction preview', () => {
     expect(images).toHaveLength(33)
     expect(new Set(images).size).toBe(1)
     expect(images[0].blob).toMatchObject({ size: image.size, type: image.mimeType })
+  })
+
+  it('binds assets to a verified workspace snapshot and stops a stale port after unmount', async () => {
+    const asset = {
+      path: 'assets/chart.json',
+      size: 2,
+      mimeType: 'application/json',
+      id: 'att_asset',
+      sha256: 'e'.repeat(64)
+    }
+    list.mockResolvedValue([{ ...group, index: { ...group.index, introductionAssets: [asset] } }])
+    read.mockImplementation(async ({ attachmentId }) =>
+      encoded(attachmentId === asset.id ? '{}' : html)
+    )
+    const { unmount } = renderIntroduction()
+    const { port } = await connectFrame()
+    expect(read).toHaveBeenCalledWith({
+      projectId: group.index.projectId,
+      sessionId: group.index.sessionId,
+      attachmentId: asset.id,
+      expectedSha256: asset.sha256,
+      maxBytes: 2,
+      encoding: 'base64'
+    })
+    expect(port.postMessage.mock.calls[0][0].parts[0]).toMatchObject({
+      asset: asset.path,
+      as: 'text',
+      text: '{}'
+    })
+    unmount()
+    expect(port.close).toHaveBeenCalledOnce()
+    act(() => port.onmessage({ data: './report.csv' }))
+    expect(screen.queryByRole('alert')).toBeNull()
+  })
+
+  it('rejects an incomplete case asset before author scripts can run', async () => {
+    const { readIntroductionAssets } =
+      await import('@/lib/package-attachments/package-introduction-assets')
+    const asset = {
+      path: 'scripts/main.js',
+      size: 10,
+      mimeType: 'text/javascript',
+      id: 'att_script',
+      sha256: 'a'.repeat(64),
+      scope: { requestId: '3ffb2d10-6582-41cb-9ba2-8f13de3bd50c' }
+    }
+    read.mockResolvedValue({ ...encoded('x'), truncated: true })
+    await expect(readIntroductionAssets([asset], new AbortController().signal)).rejects.toThrow(
+      'Incomplete'
+    )
+    expect(read).toHaveBeenCalledExactlyOnceWith({
+      requestId: asset.scope.requestId,
+      attachmentId: asset.id,
+      expectedSha256: asset.sha256,
+      maxBytes: 10,
+      encoding: 'base64'
+    })
+  })
+
+  it('restricts external SVGs to inert icons', async () => {
+    const { prepareIntroductionImage } =
+      await import('../../../../../../shared/introduction-runtime')
+    const icon = (body: string): Promise<Blob> =>
+      prepareIntroductionImage({
+        path: 'assets/icon.svg',
+        mimeType: 'image/svg+xml',
+        blob: new Blob(['<svg xmlns="http://www.w3.org/2000/svg">' + body + '</svg>'])
+      })
+    expect((await icon('<circle cx="8" cy="8" r="2" fill="#fff"/>')).type).toBe('image/svg+xml')
+    for (const body of [
+      '<script>alert(0)</script>',
+      '<image href="https://invalid.test"/>',
+      '<path onclick="alert(0)"/>',
+      '<path fill="url(https://invalid.test)"/>'
+    ])
+      await expect(icon(body)).rejects.toThrow('Unavailable')
   })
 
   it('rejects invalid UTF-8 before it reaches the sandbox', async () => {

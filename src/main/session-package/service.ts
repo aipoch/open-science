@@ -4,6 +4,7 @@ import { readPackageConnectorTemplate } from './package-connector-template'
 import { PackageAttachmentStore } from './package-attachment-store'
 import {
   snapshotPackageAttachments,
+  attachmentMembers,
   copyPackageAttachmentContents,
   type PreparedAttachmentSnapshot
 } from './package-attachment-snapshot'
@@ -1344,8 +1345,10 @@ export class SessionPackageService {
       index: NonNullable<typeof attachmentIndex>,
       projection: WebEvidenceProjection | undefined
     ): Promise<void> => {
-      for (const file of [undefined, ...index.files]) {
-        const location = `attachment/${file?.name ?? 'attachment.json'}`
+      const business = new Map(index.files.map((file) => [file.id, file]))
+      for (const member of [undefined, ...attachmentMembers(index)]) {
+        const file = member && business.get(member.id)
+        const location = `attachment/${member?.archive ?? 'attachment.json'}`
         const path = join(directory, location)
         if (file && isPackageConnectorArchive(file)) {
           // Apply the JSON sharing checks to the actual template inside the new ZIP envelope.
@@ -1763,6 +1766,7 @@ export class SessionPackageService {
               feature !== 'attachment-resources-v1' &&
               feature !== 'attachment-connector-zip-v1' &&
               feature !== 'attachment-introduction-html-v1' &&
+              feature !== 'attachment-introduction-directory-v1' &&
               feature !== 'attachment-folders-v1' &&
               feature !== 'attachment-capacity-v1'
           )
@@ -3364,12 +3368,12 @@ export class SessionPackageService {
               )
             )
               throw error
-            for (const file of existing.files) {
+            for (const file of attachmentMembers(existing)) {
               await assertPackageSourcePath(
                 root,
-                `${entry.scope}/${projectId}/${sessionId}/${file.name}`
+                `${entry.scope}/${projectId}/${sessionId}/${file.local}`
               )
-              if ((await fileChecksum(join(directory, file.name), this.signal)) !== file.sha256)
+              if ((await fileChecksum(join(directory, file.local), this.signal)) !== file.sha256)
                 throw error
             }
             await rm(temporary, { recursive: true })

@@ -71,10 +71,14 @@ export function createPackageAttachmentDraftSave<T>(
   return queue
 }
 
-export type IntroductionSource = Pick<PackageAttachmentDraft, 'introduction' | 'introductionPages'>
+export type IntroductionSource = Pick<
+  PackageAttachmentDraft,
+  'introduction' | 'introductionPages' | 'introductionAssets'
+>
 export class PackageIntroductionEditor {
   readonly sources: Partial<Record<PackageIntroductionFormat, IntroductionSource>> = {}
   readonly uploadedText = new Map<string, string>()
+  readonly uploadedAssets = new Map<string, File>()
   readonly uploadedImages = new Map<string, File>()
   private confirmed?: { id: string; text: string }
   private measured?: { text: string; bytes: number }
@@ -100,8 +104,14 @@ export class PackageIntroductionEditor {
     format: PackageIntroductionFormat,
     restoredId?: string
   ): void {
-    const { introduction, introductionPages } = draft
-    this.sources[format] = { introduction, introductionPages }
+    const { introduction, introductionPages, introductionAssets } = draft
+    const previous = this.sources[format]?.introductionAssets
+    if (previous && previous !== introductionAssets) {
+      const retained = new Set(introductionAssets?.map((asset) => asset.pendingId))
+      for (const { pendingId } of previous)
+        if (!retained.has(pendingId)) this.uploadedAssets.delete(pendingId)
+    }
+    this.sources[format] = { introduction, introductionPages, introductionAssets }
     this.current = draft
     if (restoredId && introduction) this.confirmed = { id: restoredId, text: introduction }
   }

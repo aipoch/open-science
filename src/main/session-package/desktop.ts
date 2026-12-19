@@ -202,6 +202,7 @@ const safeFailureMessages = new Set([
 // the bytes reviewed in the confirmation before import or external save.
 export class SessionPackageDesktop {
   readonly operations: SessionPackageOperation
+  private introductionUploads?: { operationId: string; md: string[]; html: string[] }
   private pendingFiles: NativeImportFile[] = []
   private activeFile?: NativeImportFile
   private sensitiveReview?: {
@@ -874,7 +875,19 @@ export class SessionPackageDesktop {
         ...(previous?.resourceUploads?.map((f) => f.pendingId) ?? [])
       ]
       const result = this.operations.respond(request)
+      // Switching formats parks the other draft. Only a replacement within
+      // the same format retires its previous directory.
+      const format =
+        request.draft.introductionFormat ??
+        getPackageIntroductionFormat(this.operations.snapshot?.summary?.packageAttachments?.index)
+      if (this.introductionUploads?.operationId !== request.operationId)
+        this.introductionUploads = { operationId: request.operationId, md: [], html: [] }
+      before.push(...this.introductionUploads[format])
+      this.introductionUploads[format] =
+        request.draft.introductionAssets?.map((a) => a.pendingId) ?? []
       const after = new Set([
+        ...this.introductionUploads.md,
+        ...this.introductionUploads.html,
         ...request.draft.files.map((f) => f.pendingId),
         ...(request.draft.resourceUploads?.map((f) => f.pendingId) ?? [])
       ])
@@ -2020,6 +2033,8 @@ export class SessionPackageDesktop {
               await preparedAttachments?.discard()
             } finally {
               release?.()
+              if (this.introductionUploads?.operationId === attachmentOperationId)
+                this.introductionUploads = undefined
               await discardPackageAttachmentTransfers(attachmentOperationId)
             }
           }

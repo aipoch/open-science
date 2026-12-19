@@ -1,3 +1,8 @@
+import { useMemo } from 'react'
+import {
+  indexedIntroductionAssets,
+  type IntroductionAssetSource
+} from './package-introduction-assets'
 import {
   getPackageIntroduction,
   isPackageIntroductionFilename,
@@ -44,6 +49,7 @@ export function resolveIntroductionImage(
 
 export type PackageIntroductionReader = {
   revision?: number
+  assets?: readonly IntroductionAssetSource[]
   size?: number
   onOpenLink: (destination: string) => boolean
   resolveImage?: ResolvePackageIntroductionImage
@@ -65,12 +71,19 @@ export function usePackageIntroduction(
   const { groups, error, pending } = usePackageAttachments(
     candidate && item.source === 'packageAttachment' ? item.projectId : undefined
   )
-  if (!candidate) return
-  if (item.source === 'caseAttachment') return caseReader ?? 'unavailable'
-  if (pending) return 'loading'
   const group = groups.find(
     ({ index }) => index.projectId === item.projectId && index.sessionId === item.sessionId
   )
+  // Attachment list refreshes recreate the same rows on focus. Keep the running page until
+  // its scoped asset records (including each digest) actually change.
+  const records = group && JSON.stringify(indexedIntroductionAssets(group.index))
+  const assets = useMemo<IntroductionAssetSource[] | undefined>(
+    () => (records ? JSON.parse(records) : undefined),
+    [records]
+  )
+  if (!candidate) return
+  if (item.source === 'caseAttachment') return caseReader ?? 'unavailable'
+  if (pending) return 'loading'
   const file = group?.index.files.find(
     (file) => packageAttachmentPreviewPath(file.id, file.sha256) === item.path
   )
@@ -81,6 +94,7 @@ export function usePackageIntroduction(
 
   return {
     revision: group.index.revision,
+    assets,
     size: file.size,
     onOpenLink(destination) {
       const target = resolvePackageNoteLink(group.index, destination)

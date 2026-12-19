@@ -263,3 +263,36 @@ describe('portable package attachments', () => {
     expect(resolvePackageNoteLink(index, './introduction.md')).toBeUndefined()
   })
 })
+
+it('isolates introduction paths from business aliases and file/directory collisions', () => {
+  const assets = (paths: string[], format = 'html'): boolean =>
+    packageAttachmentDraftSchema.safeParse({
+      baseRevision: 0,
+      files: [],
+      categories: [],
+      introductionFormat: format,
+      introductionAssets: paths.map((path, i) => ({
+        path,
+        size: 5,
+        pendingId: 'a77906a0-9385-4e06-ae50-7209b20ad6c' + i
+      }))
+    }).success
+  expect(assets(['icons/图标.svg', 'styles/a.css', 'data/values.json'])).toBe(true)
+  expect(assets(['icons/a.png'], 'md')).toBe(true)
+  expect(assets(['styles/a.css'], 'md')).toBe(false)
+  for (const path of [
+    'logo.png',
+    '../file.jpg',
+    'x/.env.txt',
+    'x/../a.svg',
+    'attachment/a.css',
+    '.resources/a.png',
+    'a/b.html',
+    'x/%2f/x.png',
+    'x/CON.js'
+  ]) {
+    expect(assets([path]), path).toBe(false)
+  }
+  expect(assets(['x/logo.png', 'X/LOGO.PNG'])).toBe(false)
+  expect(assets(['x/a.png', 'x/a.png/icon.png'])).toBe(false)
+})
