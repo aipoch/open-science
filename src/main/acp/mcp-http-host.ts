@@ -988,11 +988,23 @@ class AgentMcpHttpHost {
           httpSession.capabilityRevision !== registered?.revisions?.[kind])) ||
       (kind === 'notebook' && registered?.notebookRoute?.token !== routeToken) ||
       (kind === 'plan' && registered?.planRouteToken !== routeToken)
+    // Notebook and Plan refreshes can be rolled back while an existing client keeps its
+    // Mcp-Session-Id. Keep that retained transport parked while the replacement route is active,
+    // so the same session can resume if the previous route is restored. Requests to the superseded
+    // URL still return unavailable below and never reach the old server during the replacement.
+    const rollbackableRouteSession =
+      httpSession !== undefined &&
+      ((kind === 'notebook' && registered?.notebookRoute?.token !== routeToken) ||
+        (kind === 'plan' && registered?.planRouteToken !== routeToken))
     if (revoked && server && !cancellationRequest) {
-      if (httpSession) this.httpSessions.delete(httpSession.id)
-      await server.close()
-      if (httpSession) await httpSession.transport.close()
-      server = undefined
+      if (rollbackableRouteSession) {
+        server = undefined
+      } else {
+        if (httpSession) this.httpSessions.delete(httpSession.id)
+        await server.close()
+        if (httpSession) await httpSession.transport.close()
+        server = undefined
+      }
     }
 
     if (server && !httpSession) {
