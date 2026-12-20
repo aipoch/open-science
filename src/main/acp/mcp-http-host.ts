@@ -100,6 +100,7 @@ const CANCELLABLE_TOOL_KINDS: ReadonlySet<ServerKind> = new Set([
   'literature',
   'web'
 ])
+const HTTP_MCP_SESSION_IDLE_TIMEOUT_MS = 10 * 60_000
 
 // The per-session environment registered for each kind, used to build its MCP server.
 type SessionEntry = {
@@ -135,6 +136,9 @@ type HttpMcpSession = {
   send: NonNullable<StreamableHTTPServerTransport['send']>
   requestContexts: Map<string, HttpMcpRequestContext>
   sendHandlers: Map<string, NonNullable<StreamableHTTPServerTransport['send']>>
+  activeRequests: number
+  lastActivityAt: number
+  idleTimer?: ReturnType<typeof setTimeout>
 }
 
 type HttpMcpRequestContext = {
@@ -282,6 +286,30 @@ class AgentMcpHttpHost {
 
   private bumpCapabilityRevision(entry: SessionEntry, kind: ServerKind): void {
     entry.revisions = { ...entry.revisions, [kind]: randomUUID() }
+  }
+
+  private touchHttpSession(session: HttpMcpSession): void {
+    session.lastActivityAt = Date.now()
+    if (session.idleTimer) clearTimeout(session.idleTimer)
+    const expire = (): void => {
+      if (this.httpSessions.get(session.id) !== session) return
+      const remaining = HTTP_MCP_SESSION_IDLE_TIMEOUT_MS - (Date.now() - session.lastActivityAt)
+      if (session.activeRequests > 0 || remaining > 0) {
+        session.idleTimer = setTimeout(expire, Math.max(remaining, 1))
+        session.idleTimer.unref?.()
+        return
+      }
+      this.forgetHttpSession(session)
+      void Promise.allSettled([session.transport.close(), session.server.close()])
+    }
+    session.idleTimer = setTimeout(expire, HTTP_MCP_SESSION_IDLE_TIMEOUT_MS)
+    session.idleTimer.unref?.()
+  }
+
+  private forgetHttpSession(session: HttpMcpSession): void {
+    if (session.idleTimer) clearTimeout(session.idleTimer)
+    session.idleTimer = undefined
+    if (this.httpSessions.get(session.id) === session) this.httpSessions.delete(session.id)
   }
 
   constructor(
@@ -685,9 +713,9 @@ class AgentMcpHttpHost {
       this.toolRequests.delete(key)
       active.response.destroy()
     }
-    for (const [id, session] of this.httpSessions) {
+    for (const session of this.httpSessions.values()) {
       if (session.routingId !== routingId || session.kind !== kind) continue
-      this.httpSessions.delete(id)
+      this.forgetHttpSession(session)
       void Promise.allSettled([session.transport.close(), session.server.close()])
     }
   }
@@ -707,9 +735,9 @@ class AgentMcpHttpHost {
       this.toolRequests.delete(key)
       active.response.destroy()
     }
-    for (const [id, session] of this.httpSessions) {
+    for (const session of this.httpSessions.values()) {
       if (session.routingId !== routingId) continue
-      this.httpSessions.delete(id)
+      this.forgetHttpSession(session)
       void Promise.allSettled([session.transport.close(), session.server.close()])
     }
   }
@@ -725,6 +753,7 @@ class AgentMcpHttpHost {
     const httpSessions = [...this.httpSessions.values()]
     this.httpSessions.clear()
     for (const session of httpSessions) {
+      this.forgetHttpSession(session)
       void Promise.allSettled([session.transport.close(), session.server.close()])
     }
     for (const response of this.readingToolRequests.keys()) response.destroy()
@@ -908,6 +937,11 @@ class AgentMcpHttpHost {
         ? request.headers['mcp-session-id']
         : undefined
     const httpSession = requestedSessionId ? this.httpSessions.get(requestedSessionId) : undefined
+    let trackedSession = httpSession
+    if (trackedSession) {
+      trackedSession.activeRequests += 1
+      this.touchHttpSession(trackedSession)
+    }
     let server = httpSession?.server ?? (await this.buildServer(kind, routingId, routeToken))
     // A route token names one published URL. After a credential refresh the agent's new client may
     // reuse request IDs while the old URL's call is still settling; keep their cancellations apart.
@@ -1000,7 +1034,7 @@ class AgentMcpHttpHost {
       if (rollbackableRouteSession) {
         server = undefined
       } else {
-        if (httpSession) this.httpSessions.delete(httpSession.id)
+        if (httpSession) this.forgetHttpSession(httpSession)
         await server.close()
         if (httpSession) await httpSession.transport.close()
         server = undefined
@@ -1015,10 +1049,12 @@ class AgentMcpHttpHost {
     // Long-running Notebook/Plan/Image calls need SSE to deliver progress while work is pending.
     // Every route keeps one in-memory transport per MCP session. This is still one HTTP host
     // process, while satisfying clients that send follow-up requests with Mcp-Session-Id.
+    let registerRetainedSession: ((sessionId: string) => void) | undefined
     const transport =
       httpSession?.transport ??
       new StreamableHTTPServerTransport({
         sessionIdGenerator: httpSession || isInitializationRequest ? randomUUID : undefined,
+        onsessioninitialized: (sessionId) => registerRetainedSession?.(sessionId),
         enableJsonResponse: kind !== 'notebook' && kind !== 'plan' && kind !== 'image'
       })
     let retainedSession = Boolean(httpSession)
@@ -1028,7 +1064,7 @@ class AgentMcpHttpHost {
         if (!id) return
         const retained = this.httpSessions.get(id)
         if (!retained || retained.transport !== transport) return
-        this.httpSessions.delete(id)
+        this.forgetHttpSession(retained)
         await retained.server.close()
       }
       const sessionCloseTransport = transport as StreamableHTTPServerTransportWithSessionClose
@@ -1047,6 +1083,30 @@ class AgentMcpHttpHost {
       httpSession?.sendHandlers ??
       new Map<string, NonNullable<StreamableHTTPServerTransport['send']>>()
     const baseSend = httpSession?.send ?? transport.send.bind(transport)
+    const retainSession = (sessionId: string): void => {
+      if (this.httpSessions.has(sessionId) || !server || !registered) return
+      const session: HttpMcpSession = {
+        id: sessionId,
+        kind,
+        routingId,
+        routeToken,
+        capabilityRevision: registered.revisions?.[kind],
+        registration: registered,
+        server,
+        transport,
+        receive: baseReceive!,
+        send: baseSend,
+        requestContexts,
+        sendHandlers,
+        activeRequests: 1,
+        lastActivityAt: Date.now()
+      }
+      this.httpSessions.set(sessionId, session)
+      trackedSession = session
+      retainedSession = true
+      this.touchHttpSession(session)
+    }
+    if (!httpSession) registerRetainedSession = retainSession
     try {
       if (!httpSession) {
         if (server) await server.connect(transport)
@@ -1308,21 +1368,7 @@ class AgentMcpHttpHost {
       }
       await transport.handleRequest(request, response, body)
       if (!httpSession && server && registered && transport.sessionId) {
-        this.httpSessions.set(transport.sessionId, {
-          id: transport.sessionId,
-          kind,
-          routingId,
-          routeToken,
-          capabilityRevision: registered.revisions?.[kind],
-          registration: registered,
-          server,
-          transport,
-          receive: baseReceive!,
-          send: baseSend,
-          requestContexts,
-          sendHandlers
-        })
-        retainedSession = true
+        retainSession(transport.sessionId)
       }
     } catch (error) {
       this.readingToolRequests.delete(response)
@@ -1339,6 +1385,11 @@ class AgentMcpHttpHost {
         })
       }
     } finally {
+      if (trackedSession) {
+        trackedSession.activeRequests = Math.max(0, trackedSession.activeRequests - 1)
+        if (this.httpSessions.get(trackedSession.id) === trackedSession)
+          this.touchHttpSession(trackedSession)
+      }
       if (!retainedSession && !httpSession) {
         await Promise.allSettled([transport.close(), server?.close()])
       }

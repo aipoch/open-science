@@ -557,6 +557,46 @@ describe('AgentMcpHttpHost', () => {
     }
   })
 
+  it('registers an HTTP session before the initialize request finishes', async () => {
+    host = new AgentMcpHttpHost()
+    host.registerWeb('initialize-race', { fetchPage: vi.fn() })
+    const { token } = await host.ensureStarted()
+    const release = Promise.withResolvers<void>()
+    const handle = StreamableHTTPServerTransport.prototype.handleRequest
+    let holdFirstSession = true
+    const transportSpy = vi
+      .spyOn(StreamableHTTPServerTransport.prototype, 'handleRequest')
+      .mockImplementation(async function (this: StreamableHTTPServerTransport, ...args) {
+        const result = await handle.call(this, ...args)
+        if (holdFirstSession && this.sessionId) {
+          holdFirstSession = false
+          await release.promise
+        }
+        return result
+      })
+    let postRequests = 0
+    const client = new Client({ name: 'initialize-race', version: '1' })
+    try {
+      await client.connect(
+        new StreamableHTTPClientTransport(new URL(host.urlFor('web', 'initialize-race')), {
+          requestInit: { headers: { authorization: `Bearer ${token}` } },
+          fetch: async (url, init) => {
+            if (init?.method === 'POST') postRequests += 1
+            return fetch(url, init)
+          }
+        })
+      )
+      const listed = client.listTools()
+      await vi.waitFor(() => expect(postRequests).toBeGreaterThan(1))
+      release.resolve()
+      await expect(listed).resolves.toMatchObject({ tools: [{ name: 'web_fetch' }] })
+    } finally {
+      release.resolve()
+      transportSpy.mockRestore()
+      await client.close()
+    }
+  })
+
   it('persists a single bounded search envelope and reads its receipt without another provider request', async () => {
     root = await mkdtemp(join(tmpdir(), 'web-search-receipt-'))
     host = new AgentMcpHttpHost({ receiptDirectory: join(root, 'receipts') })
