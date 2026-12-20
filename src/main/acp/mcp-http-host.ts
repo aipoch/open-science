@@ -294,8 +294,15 @@ class AgentMcpHttpHost {
     const expire = (): void => {
       if (this.httpSessions.get(session.id) !== session) return
       const remaining = HTTP_MCP_SESSION_IDLE_TIMEOUT_MS - (Date.now() - session.lastActivityAt)
-      if (session.activeRequests > 0 || remaining > 0) {
-        session.idleTimer = setTimeout(expire, Math.max(remaining, 1))
+      if (session.activeRequests > 0) {
+        if (remaining > 0) {
+          session.idleTimer = setTimeout(expire, remaining)
+          session.idleTimer.unref?.()
+        } else session.idleTimer = undefined
+        return
+      }
+      if (remaining > 0) {
+        session.idleTimer = setTimeout(expire, remaining)
         session.idleTimer.unref?.()
         return
       }
