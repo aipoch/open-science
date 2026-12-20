@@ -240,7 +240,10 @@ class AgentMcpHttpHost {
       response: ServerResponse
     }
   >()
-  private readonly pendingWebCancellations = new Map<string, (respond: boolean) => Promise<void>>()
+  private readonly pendingWebCancellations = new Map<
+    string,
+    { cancel: (respond: boolean) => Promise<void> }
+  >()
   private readonly pendingCancellationIds = new Set<string>()
 
   // Keep cancellations only for POSTs already arriving; never retain unknown IDs for future calls.
@@ -254,6 +257,12 @@ class AgentMcpHttpHost {
       cancellationBytes: number
     }
   >()
+
+  private async settlePendingWebCancellation(key: string, respond: boolean): Promise<void> {
+    const pending = this.pendingWebCancellations.get(key)
+    if (!pending) return
+    await pending.cancel(respond)
+  }
 
   constructor(
     options: {
@@ -932,12 +941,10 @@ class AgentMcpHttpHost {
       server = undefined
     }
 
-    if (this.receipts && server && !httpSession) {
-      server.server.registerCapabilities({ experimental: { [HARNESS_RECEIPTS]: {} } })
-    }
-    if (server) {
-      const capabilities = server.server.getCapabilities()
-      if (capabilities.tools) delete capabilities.tools.listChanged
+    if (server && !httpSession) {
+      if (this.receipts)
+        server.server.registerCapabilities({ experimental: { [HARNESS_RECEIPTS]: {} } })
+      server.server.registerCapabilities({ tools: { listChanged: false } })
     }
     // Long-running Notebook/Plan/Image calls need SSE to deliver progress while work is pending.
     // Every route keeps one in-memory transport per MCP session. This is still one HTTP host
@@ -974,16 +981,14 @@ class AgentMcpHttpHost {
                 pending.caller === caller &&
                 pending.cancelledIds.has(JSON.stringify(message.id))
             )
-            const pendingCancellation =
-              cancelUndispatchedWebCall ?? this.pendingWebCancellations.get(requestKey)
             if (
               cancelledWhileReading ||
               this.pendingCancellationIds.has(requestKey) ||
               (webReceiptCurrent && !webReceiptCurrent())
             ) {
               this.pendingCancellationIds.delete(requestKey)
-              if (pendingCancellation) {
-                void pendingCancellation(true).catch((error) => {
+              if (this.pendingWebCancellations.has(requestKey)) {
+                void this.settlePendingWebCancellation(requestKey, true).catch((error) => {
                   log.error('MCP Web cancellation receipt failed', { error })
                   response.destroy()
                 })
@@ -1119,6 +1124,7 @@ class AgentMcpHttpHost {
           }
           await this.receipts.begin(scope, query)
           const send = transport.send.bind(transport)
+          const cancellationKey = JSON.stringify([kind, caller, body.id])
           if (webHandler?.cancelUndispatched) {
             const cancel = webHandler.cancelUndispatched
             cancelUndispatchedWebCall = async (respond) => {
@@ -1130,15 +1136,19 @@ class AgentMcpHttpHost {
               if (!current()) response.destroy()
               else await send({ jsonrpc: '2.0', id: body.id, result })
             }
-            const cancellationKey = JSON.stringify([kind, caller, body.id])
-            this.pendingWebCancellations.set(cancellationKey, cancelUndispatchedWebCall)
+            this.pendingWebCancellations.set(cancellationKey, {
+              cancel: cancelUndispatchedWebCall
+            })
             response.once('close', () => {
-              if (this.pendingWebCancellations.get(cancellationKey) === cancelUndispatchedWebCall)
+              if (
+                this.pendingWebCancellations.get(cancellationKey)?.cancel ===
+                cancelUndispatchedWebCall
+              )
                 this.pendingWebCancellations.delete(cancellationKey)
             })
           }
           if (kind === 'web' && (!current() || response.destroyed)) {
-            await cancelUndispatchedWebCall?.(false)
+            await this.settlePendingWebCancellation(cancellationKey, false)
             if (response.destroyed) return
           }
           if (!current()) throw new Error('Tool receipt scope was revoked')
