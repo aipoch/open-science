@@ -129,6 +129,18 @@ type HttpMcpSession = {
   server: ModelContextProtocolServer
   transport: StreamableHTTPServerTransport
   receive?: NonNullable<StreamableHTTPServerTransport['onmessage']>
+  send: NonNullable<StreamableHTTPServerTransport['send']>
+  requestContexts: Map<string, HttpMcpRequestContext>
+  sendHandlers: Map<string, NonNullable<StreamableHTTPServerTransport['send']>>
+}
+
+type HttpMcpRequestContext = {
+  routingId: string
+  kind: ServerKind
+  caller: string
+  response: ServerResponse
+  receive: NonNullable<StreamableHTTPServerTransport['onmessage']>
+  webReceiptCurrent?: () => boolean
 }
 
 const RECEIPT_AUTHORITY_KEYS = {
@@ -1012,92 +1024,129 @@ class AgentMcpHttpHost {
       }
     }
 
-    let webReceiptCurrent: (() => boolean) | undefined
     let cancelUndispatchedWebCall: ((respond: boolean) => Promise<void>) | undefined
     let baseReceive = httpSession?.receive ?? transport.onmessage
+    const requestContexts = httpSession?.requestContexts ?? new Map<string, HttpMcpRequestContext>()
+    const sendHandlers =
+      httpSession?.sendHandlers ??
+      new Map<string, NonNullable<StreamableHTTPServerTransport['send']>>()
+    const baseSend = httpSession?.send ?? transport.send.bind(transport)
     try {
       if (!httpSession) {
         if (server) await server.connect(transport)
         else await transport.start()
         baseReceive = transport.onmessage
-      }
-      // A stateful session may receive cancellation while its original tools/call request is
-      // still inside the receipt claim. Keep that request's dispatcher installed so the later
-      // tools/call sees the cancellation marker and can settle the undispatched receipt.
-      if (CANCELLABLE_TOOL_KINDS.has(kind) && (!cancellationRequest || !httpSession)) {
-        const receive = baseReceive
-        transport.onmessage = (message, extra) => {
-          const readingRequest = this.readingToolRequests.get(response)
-          const isCancellation = CancelledNotificationSchema.safeParse(message).success
-          if (!isCancellation) this.readingToolRequests.delete(response)
-          let cancellationHandled = false
-          if (receive && isJSONRPCRequest(message) && message.method === 'tools/call') {
-            const requestKey = JSON.stringify([kind, caller, message.id])
-            const cancelledWhileReading =
-              readingRequest?.kind === kind &&
-              readingRequest.caller === caller &&
-              readingRequest.cancelledIds.has(JSON.stringify(message.id))
-            if (cancelledWhileReading || (webReceiptCurrent && !webReceiptCurrent())) {
-              if (this.pendingWebCancellations.has(requestKey)) {
-                void this.settlePendingWebCancellation(requestKey, true).catch((error) => {
-                  log.error('MCP Web cancellation receipt failed', { error })
-                  response.destroy()
+
+        if (CANCELLABLE_TOOL_KINDS.has(kind)) {
+          const receive = baseReceive
+          transport.onmessage = (message, extra) => {
+            const requestContext =
+              isJSONRPCRequest(message) && message.method === 'tools/call'
+                ? requestContexts.get(JSON.stringify(message.id))
+                : undefined
+            const readingRequest = requestContext
+              ? this.readingToolRequests.get(requestContext.response)
+              : undefined
+            const isCancellation = CancelledNotificationSchema.safeParse(message).success
+            if (!isCancellation && requestContext)
+              this.readingToolRequests.delete(requestContext.response)
+            let cancellationHandled = false
+            if (requestContext && isJSONRPCRequest(message) && message.method === 'tools/call') {
+              const requestKey = JSON.stringify([kind, caller, message.id])
+              const cancelledWhileReading =
+                readingRequest?.kind === kind &&
+                readingRequest.caller === caller &&
+                readingRequest.cancelledIds.has(JSON.stringify(message.id))
+              if (
+                cancelledWhileReading ||
+                (requestContext.webReceiptCurrent && !requestContext.webReceiptCurrent())
+              ) {
+                if (this.pendingWebCancellations.has(requestKey)) {
+                  void this.settlePendingWebCancellation(requestKey, true).catch((error) => {
+                    log.error('MCP Web cancellation receipt failed', { error })
+                    requestContext.response.destroy()
+                  })
+                } else requestContext.response.end()
+                return
+              }
+              if (this.toolRequests.has(requestKey)) {
+                writeJson(requestContext.response, 409, {
+                  error: 'Duplicate active MCP tool request id.'
                 })
-              } else response.end()
-              return
-            }
-            const key = requestKey
-            if (this.toolRequests.has(key)) {
-              writeJson(response, 409, { error: 'Duplicate active MCP tool request id.' })
-              return
-            }
-            const active = { routingId, kind, caller, receive, response }
-            this.toolRequests.set(key, active)
-            response.once('close', () => {
-              if (this.toolRequests.get(key) === active) this.toolRequests.delete(key)
-            })
-          } else {
-            const cancellation = CancelledNotificationSchema.safeParse(message)
-            if (cancellation.success) {
-              const id = JSON.stringify(cancellation.data.params.requestId)
-              for (const [pendingResponse, pending] of this.readingToolRequests) {
-                if (
-                  pending.kind !== kind ||
-                  pending.caller !== caller ||
-                  pending.cancelledIds.has(id)
-                )
-                  continue
-                pending.cancellationBytes += Buffer.byteLength(id)
-                if (pending.cancellationBytes > this.requestBytes) {
-                  // Bound cancellation buffering by the same budget as the incoming body.
-                  this.readingToolRequests.delete(pendingResponse)
-                  pendingResponse.destroy()
-                } else {
-                  pending.cancelledIds.add(id)
+                return
+              }
+              const active = {
+                routingId,
+                kind,
+                caller,
+                receive,
+                response: requestContext.response
+              }
+              this.toolRequests.set(requestKey, active)
+              requestContext.response.once('close', () => {
+                if (this.toolRequests.get(requestKey) === active)
+                  this.toolRequests.delete(requestKey)
+              })
+            } else {
+              const cancellation = CancelledNotificationSchema.safeParse(message)
+              if (cancellation.success) {
+                const id = JSON.stringify(cancellation.data.params.requestId)
+                for (const [pendingResponse, pending] of this.readingToolRequests) {
+                  if (
+                    pending.kind !== kind ||
+                    pending.caller !== caller ||
+                    pending.cancelledIds.has(id)
+                  )
+                    continue
+                  pending.cancellationBytes += Buffer.byteLength(id)
+                  if (pending.cancellationBytes > this.requestBytes) {
+                    this.readingToolRequests.delete(pendingResponse)
+                    pendingResponse.destroy()
+                  } else pending.cancelledIds.add(id)
+                }
+                const key = JSON.stringify([kind, caller, cancellation.data.params.requestId])
+                const active = this.toolRequests.get(key)
+                if (active) {
+                  active.receive(message, extra)
+                  cancellationHandled = true
+                  if (this.toolRequests.get(key) === active) this.toolRequests.delete(key)
+                  active.response.end()
                 }
               }
-              const key = JSON.stringify([kind, caller, cancellation.data.params.requestId])
-              const active = this.toolRequests.get(key)
-              if (active) {
-                active.receive(message, extra)
-                cancellationHandled = true
-                // Cancelled MCP handlers intentionally send no result. End the original POST
-                // as well so its transport, server, and route entry can be released.
-                if (this.toolRequests.get(key) === active) this.toolRequests.delete(key)
-                active.response.end()
-              }
             }
+            if (!cancellationHandled) receive?.(message, extra)
           }
-          if (!cancellationHandled) receive?.(message, extra)
+        }
+      }
+      if (!httpSession) {
+        const send = baseSend
+        transport.send = async (message, options) => {
+          const id = 'id' in message ? JSON.stringify(message.id) : undefined
+          const handler = id ? sendHandlers.get(id) : undefined
+          if (handler && id && 'result' in message) return handler(message, options)
+          return send(message, options)
         }
       }
       if (server && isJSONRPCRequest(body) && body.method === 'tools/call') {
         const key = JSON.stringify([kind, caller, body.id])
-        if (this.toolRequests.has(key)) {
+        const id = JSON.stringify(body.id)
+        if (this.toolRequests.has(key) || requestContexts.has(id)) {
           if (!httpSession && server) await Promise.allSettled([transport.close(), server.close()])
           writeJson(response, 409, { error: 'Duplicate active MCP tool request id.' })
           return
         }
+        const context: HttpMcpRequestContext = {
+          routingId,
+          kind,
+          caller,
+          response,
+          receive: baseReceive
+        }
+        requestContexts.set(id, context)
+        response.once('close', () => {
+          if (requestContexts.get(id) === context) requestContexts.delete(id)
+          sendHandlers.delete(id)
+        })
       }
       // A retired URL retains only cancellation authority for its own outstanding POSTs.
       // The SDK still validates the HTTP headers and JSON-RPC envelope before delivery.
@@ -1121,9 +1170,9 @@ class AgentMcpHttpHost {
           route.listed = true
           this.notebookDiscovery.emit(route.token)
         }
-        const send = transport.send.bind(transport)
-        transport.send = async (message, options) => {
-          await send(message, options)
+        const id = JSON.stringify(body.id)
+        sendHandlers.set(id, async (message, options) => {
+          await baseSend(message, options)
           if (
             'result' in message &&
             message.id === body.id &&
@@ -1133,7 +1182,8 @@ class AgentMcpHttpHost {
             if (response.writableFinished) listed()
             else response.once('finish', listed)
           }
-        }
+          if ('result' in message && message.id === body.id) sendHandlers.delete(id)
+        })
       }
       if (this.receipts && isJSONRPCRequest(body)) {
         const scope = registered?.receiptScopes?.[kind]
@@ -1167,10 +1217,11 @@ class AgentMcpHttpHost {
           const webHandler = kind === 'web' ? registered?.web?.handler : undefined
           if (kind === 'web') {
             if (!current()) throw new Error('Tool receipt scope was revoked')
-            webReceiptCurrent = current
+            const requestContext = requestContexts.get(JSON.stringify(body.id))
+            if (requestContext) requestContext.webReceiptCurrent = current
           }
           await this.receipts.begin(scope, query)
-          const send = transport.send.bind(transport)
+          const send = baseSend
           const cancellationKey = JSON.stringify([kind, caller, body.id])
           if (webHandler?.cancelUndispatched) {
             const cancel = webHandler.cancelUndispatched
@@ -1199,7 +1250,8 @@ class AgentMcpHttpHost {
             if (response.destroyed) return
           }
           if (!current()) throw new Error('Tool receipt scope was revoked')
-          transport.send = async (message, options) => {
+          const id = JSON.stringify(body.id)
+          sendHandlers.set(id, async (message, options) => {
             if ('id' in message && message.id === body.id && 'result' in message) {
               if (kind === 'web') {
                 const assertCurrent = (): void => {
@@ -1222,17 +1274,20 @@ class AgentMcpHttpHost {
                     handler
                   )
                   if (!receipt.result) throw error
+                  sendHandlers.delete(id)
                   return send({ ...message, result: receipt.result }, options)
                 }
                 assertCurrent()
                 const result = (await handler?.receiptCommitted?.(message.result)) ?? message.result
                 assertCurrent()
+                sendHandlers.delete(id)
                 return send({ ...message, result }, options)
               }
               await this.receipts!.complete(scope, query, message.result)
+              sendHandlers.delete(id)
             }
             await send(message, options)
-          }
+          })
         }
       }
       await transport.handleRequest(request, response, body)
@@ -1246,7 +1301,10 @@ class AgentMcpHttpHost {
           registration: registered,
           server,
           transport,
-          receive: baseReceive
+          receive: baseReceive,
+          send: baseSend,
+          requestContexts,
+          sendHandlers
         })
         retainedSession = true
       }
