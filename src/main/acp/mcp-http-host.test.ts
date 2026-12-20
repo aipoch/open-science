@@ -2303,6 +2303,33 @@ describe('AgentMcpHttpHost', () => {
     }
   })
 
+  it('does not let a request on another route close a retained MCP session', async () => {
+    host = new AgentMcpHttpHost()
+    const { token } = await host.ensureStarted()
+    host.registerWeb('first', { fetchPage: vi.fn() })
+    host.registerWeb('second', { fetchPage: vi.fn() })
+    let sessionId: string | undefined
+    const client = await connectWeb(host, {
+      route: 'first',
+      fetchImpl: async (input, init) => {
+        const response = await fetch(input, init)
+        sessionId ??= response.headers.get('mcp-session-id') ?? undefined
+        return response
+      }
+    })
+    expect(sessionId).toBeTruthy()
+
+    const mismatchedDelete = await fetch(host.urlFor('web', 'second'), {
+      method: 'DELETE',
+      headers: {
+        authorization: `Bearer ${token}`,
+        'mcp-session-id': sessionId!
+      }
+    })
+    expect(mismatchedDelete.status).toBe(404)
+    expect(await client.listTools()).toBeDefined()
+  })
+
   it('rejects requests without the bearer token', async () => {
     host = new AgentMcpHttpHost()
     const { endpoint } = await host.ensureStarted()

@@ -964,6 +964,15 @@ class AgentMcpHttpHost {
       writeJson(response, 404, { error: 'Unknown MCP session.' })
       return
     }
+    const sessionMatchesRoute =
+      !httpSession ||
+      (httpSession.kind === kind &&
+        httpSession.routingId === routingId &&
+        httpSession.routeToken === routeToken)
+    if (httpSession && !sessionMatchesRoute) {
+      writeJson(response, 404, { error: 'MCP session does not belong to this route.' })
+      return
+    }
     let trackedSession = httpSession
     if (trackedSession) {
       trackedSession.activeRequests += 1
@@ -1212,8 +1221,7 @@ class AgentMcpHttpHost {
               ? this.readingToolRequests.get(requestContext.response)
               : undefined
             const isCancellation = CancelledNotificationSchema.safeParse(message).success
-            if (!isCancellation && requestContext)
-              this.readingToolRequests.delete(requestContext.response)
+            if (!isCancellation) this.readingToolRequests.delete(response)
             let cancellationHandled = false
             if (requestContext && isJSONRPCRequest(message) && message.method === 'tools/call') {
               const requestKey = JSON.stringify([kind, caller, message.id])
