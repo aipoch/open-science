@@ -53,17 +53,17 @@
 
 > Dieses Dokument ist eine Übersetzung der englischen `README.md`. Bei Abweichungen ist die [englische Version](../../README.md) maßgeblich.
 
-### 💡 AIPOCH Open-Science v1.4.5 — Neuerungen
+### 💡 AIPOCH Open-Science v1.4.6 — Neuerungen
 
-_17. Dezember 2026_
+_20. Dezember 2026_
 
-- **Eine gemeinsame Team-Literaturbibliothek**: Teilen Sie Referenzen, PDFs und KI-Übersichten mit Ihrem Team, synchronisieren Sie Journaldatensätze und CSL-Zitationsstile, und speichern Sie Team-Einträge in Ihrer persönlichen Bibliothek.
-- **Umfangreichere Einführungen für `.science`-Pakete**: Fügen Sie eine interaktive HTML-Einführung hinzu, sortieren Sie Anhangskategorien per Ziehen um, und öffnen Sie importierte Pakete in einem eigenen Übersichtstab im Arbeitsbereich.
-- **Mehrsprachige Narration für Forschungsfilme**: Verbinden Sie einen externen Sprachsynthese-Dienst, um Filme auf Englisch, Chinesisch, Japanisch, Französisch, Spanisch, Deutsch, Koreanisch oder Russisch zu vertönen.
-- **Übergabe an den integrierten Browser für Agenten**: Externe Agenten können Open-Science direkt im integrierten Browser eines Hosts öffnen — über einen kurzlebigen Einmallink.
-- **Schnellere Abläufe bei Literatur und Sitzungen**: Wählen Sie mit Umschaltklick einen Bereich von Referenzen aus, wiederholen Sie fehlgeschlagene Stapelsuchen einzeln, und behalten Sie die genauen Upload-Versionen bei Wiederholungsversuchen und Bearbeitungen bei.
+- **Team-Updates in Ihrem Nachrichtencenter**: Lesen Sie Team-Ankündigungen, lassen Sie sich über neue Team-Fähigkeiten und geteilte Team-Fälle benachrichtigen und sehen Sie Aktualisierungen oder Entfernungen für Ihre installierten Team-Fähigkeiten mit Echtzeit-Synchronisierung.
+- **Offline-3D-Assetszenen**: Nutzen Sie JavaScript-Tools in der integrierten Fähigkeit 3D Assets, um bearbeitbare, eigenständige HTML-Szenen aus Abbildungen, Daten und Notebook-Ergebnissen Ihrer Sitzung zu erstellen.
+- **MiniMax-Narrationsvoreinstellungen**: Konfigurieren Sie Stimmen von Speech 2.8 HD oder Turbo für die Regionen China oder Global, um Forschungsfilme in acht Sprachen zu vertönen.
+- **Anhangsvorschauen aus der Literaturliste**: Öffnen Sie PDFs direkt und durchstöbern Sie Nicht-PDF-Anhänge, gruppiert nach Tabellen, Bildern und weiteren Dateien.
+- **Flüssigere Pakete und Ordnerberechtigungen**: Importieren Sie Einführungen aus Anhangsordnern, ziehen Sie `.science`-Pakete überall im Arbeitsbereich hinein und widerrufen oder beschränken Sie den Ordnerzugriff, ohne laufende Notebooks zu unterbrechen.
 
-[Vollständige Versionshinweise v1.4.5](https://github.com/aipoch/open-science/releases/tag/v1.4.5)
+[Vollständige Versionshinweise v1.4.6](https://github.com/aipoch/open-science/releases/tag/v1.4.6)
 
 <a id="share-your-research"></a>
 
