@@ -1220,8 +1220,6 @@ class AgentMcpHttpHost {
             const readingRequest = requestContext
               ? this.readingToolRequests.get(requestContext.response)
               : undefined
-            const isCancellation = CancelledNotificationSchema.safeParse(message).success
-            if (!isCancellation) this.readingToolRequests.delete(response)
             let cancellationHandled = false
             if (requestContext && isJSONRPCRequest(message) && message.method === 'tools/call') {
               const requestKey = JSON.stringify([kind, caller, message.id])
@@ -1473,6 +1471,7 @@ class AgentMcpHttpHost {
         }
       }
       await transport.handleRequest(request, response, body)
+      if (!cancellationRequest) this.readingToolRequests.delete(response)
       if (!httpSession && server && registered && transport.sessionId) {
         retainSession(transport.sessionId)
       }
