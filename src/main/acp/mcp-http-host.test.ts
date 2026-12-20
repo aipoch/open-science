@@ -511,6 +511,52 @@ describe('AgentMcpHttpHost', () => {
     expect(transport).toHaveBeenCalledOnce()
   })
 
+  it('routes retained Web session calls through the rebound handler', async () => {
+    root = await mkdtemp(join(tmpdir(), 'web-rebind-session-'))
+    host = new AgentMcpHttpHost()
+    const firstTransport = vi.fn(async () => ({
+      body: Buffer.from('First owner'),
+      contentType: 'text/plain',
+      finalUrl: 'https://example.org/first'
+    }))
+    const secondTransport = vi.fn(async () => ({
+      body: Buffer.from('Second owner'),
+      contentType: 'text/plain',
+      finalUrl: 'https://example.org/second'
+    }))
+    const firstService = new WebService({
+      store: new WebSnapshotStore(join(root, 'first')),
+      transport: firstTransport
+    })
+    const secondService = new WebService({
+      store: new WebSnapshotStore(join(root, 'second')),
+      transport: secondTransport
+    })
+    host.registerWeb('rebind-session', {
+      fetchPage: (input, context) => firstService.fetch('session', input, context)
+    })
+    const client = await connectWeb(host, { route: 'rebind-session' })
+    try {
+      await callWeb(client, {
+        invocationId: 'first-call',
+        name: 'web_fetch',
+        arguments: { url: 'https://example.org/first' }
+      })
+      host.rebindWeb('rebind-session', {
+        fetchPage: (input, context) => secondService.fetch('session', input, context)
+      })
+      await callWeb(client, {
+        invocationId: 'second-call',
+        name: 'web_fetch',
+        arguments: { url: 'https://example.org/second' }
+      })
+      expect(firstTransport).toHaveBeenCalledOnce()
+      expect(secondTransport).toHaveBeenCalledOnce()
+    } finally {
+      await client.close()
+    }
+  })
+
   it('persists a single bounded search envelope and reads its receipt without another provider request', async () => {
     root = await mkdtemp(join(tmpdir(), 'web-search-receipt-'))
     host = new AgentMcpHttpHost({ receiptDirectory: join(root, 'receipts') })

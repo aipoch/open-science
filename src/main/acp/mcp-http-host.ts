@@ -797,10 +797,27 @@ class AgentMcpHttpHost {
       return createHostMessageMcpServer(entry.hostMessage)
     }
 
-    if (kind === 'web')
-      return entry.web && routeToken === entry.web.token
-        ? createWebMcpServer(entry.web.handler)
-        : undefined
+    if (kind === 'web') {
+      if (!entry.web || routeToken !== entry.web.token) return undefined
+      const initialHandler = entry.web.handler
+      const currentHandler = (): WebMcpHandler => {
+        const current = this.sessions.get(routingId)?.web
+        if (!current || current.token !== routeToken) throw new Error('Web route is unavailable.')
+        return current.handler
+      }
+      return createWebMcpServer({
+        fetchPage: (input, context) => currentHandler().fetchPage(input, context),
+        ...(initialHandler.search
+          ? {
+              search: (input, context) => {
+                const search = currentHandler().search
+                if (!search) throw new Error('Web search route is unavailable.')
+                return search(input, context)
+              }
+            }
+          : {})
+      })
+    }
     if (kind === 'literature') {
       if (!entry.literature) return undefined
       const { createLiteratureMcpServer } = await import('../literature/mcp-server')
@@ -977,6 +994,23 @@ class AgentMcpHttpHost {
         sessionIdGenerator: httpSession || isInitializationRequest ? randomUUID : undefined,
         enableJsonResponse: kind !== 'notebook' && kind !== 'plan' && kind !== 'image'
       })
+    let retainedSession = Boolean(httpSession)
+    if (!httpSession) {
+      const closeRetainedSession = async (sessionId?: string): Promise<void> => {
+        const id = sessionId ?? transport.sessionId
+        if (!id) return
+        const retained = this.httpSessions.get(id)
+        if (!retained || retained.transport !== transport) return
+        this.httpSessions.delete(id)
+        await retained.server.close()
+      }
+      transport.onsessionclosed = (sessionId) => closeRetainedSession(sessionId)
+      const previousOnClose = transport.onclose
+      transport.onclose = () => {
+        previousOnClose?.()
+        void closeRetainedSession()
+      }
+    }
 
     let webReceiptCurrent: (() => boolean) | undefined
     let cancelUndispatchedWebCall: ((respond: boolean) => Promise<void>) | undefined
@@ -1214,10 +1248,7 @@ class AgentMcpHttpHost {
           transport,
           receive: baseReceive
         })
-      }
-      if (request.method === 'DELETE' && requestedSessionId && httpSession) {
-        this.httpSessions.delete(requestedSessionId)
-        await httpSession.server.close()
+        retainedSession = true
       }
     } catch (error) {
       this.readingToolRequests.delete(response)
@@ -1232,6 +1263,10 @@ class AgentMcpHttpHost {
         writeJson(response, error instanceof ResourceBudgetExceededError ? 413 : 500, {
           error: error instanceof Error ? error.message : String(error)
         })
+      }
+    } finally {
+      if (!retainedSession && !httpSession) {
+        await Promise.allSettled([transport.close(), server?.close()])
       }
     }
   }
