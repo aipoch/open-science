@@ -597,6 +597,42 @@ describe('AgentMcpHttpHost', () => {
     }
   })
 
+  it('does not retain a replaced Web route during initialization', async () => {
+    host = new AgentMcpHttpHost()
+    host.registerWeb('initialization-replacement', { fetchPage: vi.fn() })
+    const { token } = await host.ensureStarted()
+    const started = Promise.withResolvers<void>()
+    const release = Promise.withResolvers<void>()
+    const handle = StreamableHTTPServerTransport.prototype.handleRequest
+    const transportSpy = vi
+      .spyOn(StreamableHTTPServerTransport.prototype, 'handleRequest')
+      .mockImplementation(async function (this: StreamableHTTPServerTransport, ...args) {
+        const body = args[2] as { method?: string } | undefined
+        if (body?.method === 'initialize') {
+          started.resolve()
+          await release.promise
+        }
+        return handle.call(this, ...args)
+      })
+    const client = new Client({ name: 'initialization-replacement', version: '1' })
+    try {
+      const connecting = client.connect(
+        new StreamableHTTPClientTransport(
+          new URL(host.urlFor('web', 'initialization-replacement')),
+          { requestInit: { headers: { authorization: `Bearer ${token}` } } }
+        )
+      )
+      await started.promise
+      host.registerWeb('initialization-replacement', { fetchPage: vi.fn() })
+      release.resolve()
+      await expect(connecting).rejects.toThrow()
+    } finally {
+      release.resolve()
+      transportSpy.mockRestore()
+      await client.close().catch(() => undefined)
+    }
+  })
+
   it('persists a single bounded search envelope and reads its receipt without another provider request', async () => {
     root = await mkdtemp(join(tmpdir(), 'web-search-receipt-'))
     host = new AgentMcpHttpHost({ receiptDirectory: join(root, 'receipts') })

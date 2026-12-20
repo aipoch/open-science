@@ -992,11 +992,22 @@ class AgentMcpHttpHost {
     // routing. Its backend handler continues to authorize the actual operation.
     const caller = JSON.stringify([routingId, routeToken ?? url.searchParams.get('client')])
     const registeredCapabilityRevision = registered?.revisions?.[kind]
+    const registeredRouteAuthority =
+      kind === 'web'
+        ? registered?.web?.token
+        : kind === 'literature'
+          ? registered?.literature?.token
+          : kind === 'library'
+            ? registered?.library?.token
+            : undefined
     const registrationStillCurrent = (): boolean => {
       const current = this.sessions.get(routingId)
       return (
         current === registered &&
         current?.revisions?.[kind] === registeredCapabilityRevision &&
+        (kind !== 'web' || current?.web?.token === registeredRouteAuthority) &&
+        (kind !== 'literature' || current?.literature?.token === registeredRouteAuthority) &&
+        (kind !== 'library' || current?.library?.token === registeredRouteAuthority) &&
         (kind !== 'notebook' || current?.notebookRoute?.token === routeToken) &&
         (kind !== 'plan' || current?.planRouteToken === routeToken)
       )
