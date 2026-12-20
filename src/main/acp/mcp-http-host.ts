@@ -1035,8 +1035,10 @@ class AgentMcpHttpHost {
           Array.from(this.toolRequests.values()).some(matchesCaller) ||
           Array.from(this.readingToolRequests.values()).some(matchesCaller)
         )
-      )
+      ) {
+        releaseTrackedSession()
         return unavailable()
+      }
     }
 
     const [{ StreamableHTTPServerTransport }, { CancelledNotificationSchema, isJSONRPCRequest }] =
@@ -1073,11 +1075,16 @@ class AgentMcpHttpHost {
         response.setHeader('connection', 'close')
         response.once('finish', () => request.destroy())
         writeJson(response, 413, { error: error.message })
+        releaseTrackedSession()
         return
       }
+      releaseTrackedSession()
       throw error
     }
-    if (response.destroyed) return
+    if (response.destroyed) {
+      releaseTrackedSession()
+      return
+    }
     const isInitializationRequest = isJSONRPCRequest(body) && body.method === 'initialize'
     const cancellationRequest = CancelledNotificationSchema.safeParse(body).success
     const revoked =
