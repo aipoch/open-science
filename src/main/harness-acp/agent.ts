@@ -60,6 +60,7 @@ import {
   HARNESS_OWNER,
   harnessCheckpointLockOperationSchema,
   harnessOwnerSchema,
+  isHarnessSessionId,
   harnessConfigSchema,
   type HarnessConfig
 } from './config'
@@ -539,7 +540,7 @@ export function createHarnessAcpAgent(
     resume: boolean
   ): Promise<void> => {
     if (!config || disposed) throw new Error('Built-in Agent is not authenticated')
-    if (!/^[a-f0-9-]{36}$/.test(id) || !isAbsolute(params.cwd))
+    if (!isHarnessSessionId(id) || !isAbsolute(params.cwd))
       throw new Error('Invalid session identity')
     if (entries.has(id) || opening.has(id)) throw new Error('Session already attached')
     opening.add(id)

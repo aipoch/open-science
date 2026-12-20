@@ -609,7 +609,10 @@ const WorkspaceConversationOwner = ({
   const [isProjectDownloadOpen, setIsProjectDownloadOpen] = useState(false)
   const [diagnosticSession, setDiagnosticSession] = useState<SessionDiagnosticIdentity>()
   const openDiagnostics = (session: ChatSession): void =>
-    setDiagnosticSession({ projectId: session.projectId, sessionId: session.id })
+    setDiagnosticSession({
+      projectId: session.projectId,
+      sessionId: session.pendingBindingSessionId ?? session.pendingDiagnosticSessionId ?? session.id
+    })
   const [checkSession, setCheckSession] = useState<ChatSession>()
   const [artifactFinalizationRetry, setArtifactFinalizationRetry] = useState<{
     sessionId: string

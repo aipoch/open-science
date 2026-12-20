@@ -1,6 +1,7 @@
 export const SEND_ATTEMPT_PHASES = [
   'send',
   'bind-session',
+  'bind-pending-session',
   'hydrate-session',
   'resume-session',
   'create-session',
@@ -58,6 +59,8 @@ export type SendAttemptResult =
   'started' | 'completed' | 'failed' | 'timed-out' | 'cancelled' | 'late-result' | 'slow'
 export type SendAttemptMode = 'new-session' | 'existing-session' | 'branch-to-new-session'
 export type SendAttemptDetail =
+  | 'reload-newer-summary'
+  | 'use-prepared-snapshot'
   | 'reuse-live'
   | 'resume-required'
   | 'session/load'
@@ -135,6 +138,8 @@ export const readSendAttemptEvent = (value: unknown): SendAttemptEvent | undefin
       !['new-session', 'existing-session', 'branch-to-new-session'].includes(event.mode)) ||
     (event.detail !== undefined &&
       ![
+        'reload-newer-summary',
+        'use-prepared-snapshot',
         'reuse-live',
         'resume-required',
         'session/load',

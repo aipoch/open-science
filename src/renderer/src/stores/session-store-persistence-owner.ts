@@ -297,6 +297,7 @@ export const toPersistedSession = (
     isPending,
     pendingRetryable,
     pendingBindingSessionId,
+    pendingDiagnosticSessionId,
     firstPromptDraft,
     wslSetup,
     delegationPolicyAuthorityPending,
@@ -336,6 +337,7 @@ export const toPersistedSession = (
   void pendingRetryable
   void firstPromptDraft
   void pendingBindingSessionId
+  void pendingDiagnosticSessionId
   void wslSetup
   void delegationPolicyAuthorityPending
   void unsavedTitle
@@ -637,6 +639,7 @@ const withTransientSessionState = (
     pendingRetryable: source.pendingRetryable,
     firstPromptDraft: source.firstPromptDraft,
     pendingBindingSessionId: source.pendingBindingSessionId,
+    pendingDiagnosticSessionId: source.pendingDiagnosticSessionId,
     wslSetup: source.wslSetup,
     needsStartupRecovery: source.needsStartupRecovery,
     interrupted: source.interrupted ?? hydrated.interrupted,
