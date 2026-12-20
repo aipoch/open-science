@@ -312,6 +312,21 @@ class AgentMcpHttpHost {
     if (this.httpSessions.get(session.id) === session) this.httpSessions.delete(session.id)
   }
 
+  private restoreHttpRouteSessions(
+    kind: 'notebook' | 'plan',
+    routingId: string,
+    routeToken: string,
+    registration: SessionEntry
+  ): void {
+    for (const session of this.httpSessions.values()) {
+      if (session.kind !== kind || session.routingId !== routingId) continue
+      if (session.routeToken !== routeToken) continue
+      session.registration = registration
+      session.capabilityRevision = registration.revisions?.[kind]
+      this.touchHttpSession(session)
+    }
+  }
+
   constructor(
     options: {
       token?: string
@@ -437,6 +452,8 @@ class AgentMcpHttpHost {
       current.notebook = previousEnvironment
       current.notebookRoute = previousRoute
       this.notebookDiscovery.emit(route.token)
+      if (previousRoute)
+        this.restoreHttpRouteSessions('notebook', routingId, previousRoute.token, current)
     }
   }
 
@@ -510,6 +527,7 @@ class AgentMcpHttpHost {
         restored.plan = previousPlan
         restored.planRouteToken = previousRouteToken
         this.sessions.set(routingId, restored)
+        this.restoreHttpRouteSessions('plan', routingId, previousRouteToken, restored)
       }
     }
   }
@@ -737,6 +755,7 @@ class AgentMcpHttpHost {
     }
     for (const session of this.httpSessions.values()) {
       if (session.routingId !== routingId) continue
+      if (session.kind === 'notebook' || session.kind === 'plan') continue
       this.forgetHttpSession(session)
       void Promise.allSettled([session.transport.close(), session.server.close()])
     }
@@ -937,12 +956,36 @@ class AgentMcpHttpHost {
         ? request.headers['mcp-session-id']
         : undefined
     const httpSession = requestedSessionId ? this.httpSessions.get(requestedSessionId) : undefined
+    if (requestedSessionId && !httpSession) {
+      writeJson(response, 404, { error: 'Unknown MCP session.' })
+      return
+    }
     let trackedSession = httpSession
     if (trackedSession) {
       trackedSession.activeRequests += 1
       this.touchHttpSession(trackedSession)
     }
-    let server = httpSession?.server ?? (await this.buildServer(kind, routingId, routeToken))
+    const releaseTrackedSession = (): void => {
+      if (!trackedSession) return
+      trackedSession.activeRequests = Math.max(0, trackedSession.activeRequests - 1)
+      if (this.httpSessions.get(trackedSession.id) === trackedSession)
+        this.touchHttpSession(trackedSession)
+    }
+    if (request.method === 'DELETE' && httpSession) {
+      this.forgetHttpSession(httpSession)
+      await Promise.allSettled([httpSession.transport.close(), httpSession.server.close()])
+      releaseTrackedSession()
+      response.writeHead(200)
+      response.end()
+      return
+    }
+    let server: ModelContextProtocolServer | undefined
+    try {
+      server = httpSession?.server ?? (await this.buildServer(kind, routingId, routeToken))
+    } catch (error) {
+      releaseTrackedSession()
+      throw error
+    }
     // A route token names one published URL. After a credential refresh the agent's new client may
     // reuse request IDs while the old URL's call is still settling; keep their cancellations apart.
     // A Session-scoped tool without a route token has a publication ID for cancellation
@@ -1396,11 +1439,7 @@ class AgentMcpHttpHost {
         })
       }
     } finally {
-      if (trackedSession) {
-        trackedSession.activeRequests = Math.max(0, trackedSession.activeRequests - 1)
-        if (this.httpSessions.get(trackedSession.id) === trackedSession)
-          this.touchHttpSession(trackedSession)
-      }
+      releaseTrackedSession()
       if (!retainedSession && !httpSession) {
         await Promise.allSettled([transport.close(), server?.close()])
       }
