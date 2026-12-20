@@ -2113,6 +2113,74 @@ describe('AgentMcpHttpHost', () => {
     }
   })
 
+  it('does not retain cancellation state after a non-tool request body completes', async () => {
+    host = new AgentMcpHttpHost()
+    const { token } = await host.ensureStarted()
+    const saveToInbox = vi.fn(async () => ({ results: [] }))
+    host.registerLiteratureLibrary('cancel-ping', {
+      searchLibrary: vi.fn(),
+      readAbstract: vi.fn(),
+      readPdf: vi.fn(),
+      saveToInbox,
+      resolveSaveReferences: vi.fn(async () => [])
+    })
+    const url = host.urlFor('library', 'cancel-ping')
+    const headers = {
+      authorization: `Bearer ${token}`,
+      'content-type': 'application/json',
+      accept: 'application/json, text/event-stream'
+    }
+    const body = JSON.stringify({ jsonrpc: '2.0', id: 71, method: 'ping' })
+    let finish!: () => void
+    const pending = new Promise<void>((resolve, reject) => {
+      const request = httpRequest(
+        url,
+        { method: 'POST', headers: { ...headers, expect: '100-continue' } },
+        (response) => {
+          response.resume()
+          response.on('end', resolve)
+        }
+      )
+      request.on('error', reject)
+      request.on('continue', () => {
+        request.write(body.slice(0, -1))
+        finish = () => request.end(body.slice(-1))
+      })
+    })
+    try {
+      await vi.waitFor(() => expect(finish).toBeTypeOf('function'))
+      const cancelled = await fetch(url, {
+        method: 'POST',
+        headers,
+        body: JSON.stringify({
+          jsonrpc: '2.0',
+          method: 'notifications/cancelled',
+          params: { requestId: 71 }
+        })
+      })
+      expect(cancelled.status).toBe(202)
+      finish()
+      await pending
+
+      const response = await fetch(url, {
+        method: 'POST',
+        headers,
+        body: JSON.stringify({
+          jsonrpc: '2.0',
+          id: 71,
+          method: 'tools/call',
+          params: { name: 'save_to_inbox', arguments: { refs: ['doi:10.1234/ping'] } }
+        })
+      })
+      expect(response.status).toBe(200)
+      await response.text()
+      expect(saveToInbox).toHaveBeenCalledOnce()
+    } finally {
+      if (finish) finish()
+      await pending.catch(() => undefined)
+    }
+  })
+
   it('rejects requests without the bearer token', async () => {
     host = new AgentMcpHttpHost()
     const { endpoint } = await host.ensureStarted()
@@ -2124,6 +2192,25 @@ describe('AgentMcpHttpHost', () => {
     })
 
     expect(response.status).toBe(401)
+  })
+
+  it('invalidates a retained HTTP session when its capability is replaced', async () => {
+    host = new AgentMcpHttpHost()
+    const { token } = await host.ensureStarted()
+    host.registerHostMessage('replace-session', { sendMessage: vi.fn() })
+    const client = new Client({ name: 'replacement-test', version: '1' })
+    await client.connect(
+      new StreamableHTTPClientTransport(new URL(host.urlFor('host-message', 'replace-session')), {
+        requestInit: { headers: { authorization: `Bearer ${token}` } }
+      })
+    )
+    try {
+      expect((await client.listTools()).tools).toHaveLength(1)
+      host.registerHostMessage('replace-session', { sendMessage: vi.fn() })
+      await expect(client.listTools()).rejects.toThrow()
+    } finally {
+      await client.close()
+    }
   })
 
   it('rejects an authenticated request body above the host budget', async () => {

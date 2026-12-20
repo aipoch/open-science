@@ -100,6 +100,7 @@ const CANCELLABLE_TOOL_KINDS: ReadonlySet<ServerKind> = new Set([
 
 // The per-session environment registered for each kind, used to build its MCP server.
 type SessionEntry = {
+  revisions?: Partial<Record<ServerKind, string>>
   receiptScopes?: Partial<Record<ServerKind, string>>
   callerIds?: Partial<Record<ServerKind, string>>
   skills?: SkillRuntimeEnvironment
@@ -123,6 +124,7 @@ type HttpMcpSession = {
   kind: ServerKind
   routingId: string
   routeToken?: string
+  capabilityRevision?: string
   registration: SessionEntry
   server: ModelContextProtocolServer
   transport: StreamableHTTPServerTransport
@@ -244,7 +246,6 @@ class AgentMcpHttpHost {
     string,
     { cancel: (respond: boolean) => Promise<void> }
   >()
-  private readonly pendingCancellationIds = new Set<string>()
 
   // Keep cancellations only for POSTs already arriving; never retain unknown IDs for future calls.
   private readonly readingToolRequests = new Map<
@@ -262,6 +263,10 @@ class AgentMcpHttpHost {
     const pending = this.pendingWebCancellations.get(key)
     if (!pending) return
     await pending.cancel(respond)
+  }
+
+  private bumpCapabilityRevision(entry: SessionEntry, kind: ServerKind): void {
+    entry.revisions = { ...entry.revisions, [kind]: randomUUID() }
   }
 
   constructor(
@@ -362,6 +367,7 @@ class AgentMcpHttpHost {
   registerArtifact(routingId: string, environment: ArtifactMcpEnvironment): void {
     const entry = this.sessions.get(routingId) ?? {}
     entry.artifact = environment
+    this.bumpCapabilityRevision(entry, 'artifact')
     this.publishToolClient('artifact', routingId, entry)
   }
 
@@ -369,6 +375,7 @@ class AgentMcpHttpHost {
     this.cancelToolRoute('image', routingId)
     const entry = this.sessions.get(routingId) ?? {}
     entry.image = environment
+    this.bumpCapabilityRevision(entry, 'image')
     this.publishToolClient('image', routingId, entry)
   }
 
@@ -407,6 +414,7 @@ class AgentMcpHttpHost {
   registerSkillImport(routingId: string, environment: SkillImportMcpEnvironment): void {
     const entry = this.sessions.get(routingId) ?? {}
     entry.skillImport = environment
+    this.bumpCapabilityRevision(entry, 'skill-import')
     this.publishToolClient('skill-import', routingId, entry)
   }
 
@@ -466,6 +474,7 @@ class AgentMcpHttpHost {
   registerHostMessage(routingId: string, handler: HostMessageMcpHandler): void {
     const entry = this.sessions.get(routingId) ?? {}
     entry.hostMessage = handler
+    this.bumpCapabilityRevision(entry, 'host-message')
     this.sessions.set(routingId, entry)
   }
 
@@ -493,6 +502,13 @@ class AgentMcpHttpHost {
       )
         this.notebookDiscovery.emit(restored.notebookRoute.token)
       Object.assign(restored, snapshot)
+      if (
+        kind === 'artifact' ||
+        kind === 'image' ||
+        kind === 'skill-import' ||
+        kind === 'host-message'
+      )
+        this.bumpCapabilityRevision(restored, kind)
       if (callerId) restored.callerIds = { ...restored.callerIds, [kind]: callerId }
       if (scope) restored.receiptScopes = { ...restored.receiptScopes, [kind]: scope }
       this.sessions.set(routingId, restored)
@@ -592,6 +608,7 @@ class AgentMcpHttpHost {
       token,
       server: () => create(() => this.sessions.get(routingId)?.schedule?.token === token)
     }
+    this.bumpCapabilityRevision(entry, 'schedule')
     this.sessions.set(routingId, entry)
     return this.urlFor('schedule', routingId) + '?token=' + encodeURIComponent(token)
   }
@@ -604,6 +621,7 @@ class AgentMcpHttpHost {
     return () => {
       const restored = this.sessions.get(routingId) ?? {}
       restored.schedule = schedule
+      this.bumpCapabilityRevision(restored, 'schedule')
       if (scope) restored.receiptScopes = { ...restored.receiptScopes, schedule: scope }
       this.sessions.set(routingId, restored)
     }
@@ -613,10 +631,14 @@ class AgentMcpHttpHost {
     const entry = this.sessions.get(routingId) ?? {}
     const token = Symbol('pptx')
     entry.pptx = { handler, token }
+    this.bumpCapabilityRevision(entry, 'pptx')
     this.sessions.set(routingId, entry)
     return () => {
       const current = this.sessions.get(routingId)
-      if (current?.pptx?.token === token) delete current.pptx
+      if (current?.pptx?.token === token) {
+        delete current.pptx
+        this.bumpCapabilityRevision(current, 'pptx')
+      }
     }
   }
 
@@ -692,7 +714,6 @@ class AgentMcpHttpHost {
     }
     for (const response of this.readingToolRequests.keys()) response.destroy()
     this.readingToolRequests.clear()
-    this.pendingCancellationIds.clear()
     this.pendingWebCancellations.clear()
     for (const active of this.toolRequests.values()) active.response.destroy()
     this.toolRequests.clear()
@@ -931,7 +952,8 @@ class AgentMcpHttpHost {
         (httpSession.registration !== registered ||
           httpSession.kind !== kind ||
           httpSession.routingId !== routingId ||
-          httpSession.routeToken !== routeToken)) ||
+          httpSession.routeToken !== routeToken ||
+          httpSession.capabilityRevision !== registered?.revisions?.[kind])) ||
       (kind === 'notebook' && registered?.notebookRoute?.token !== routeToken) ||
       (kind === 'plan' && registered?.planRouteToken !== routeToken)
     if (revoked && server && !cancellationRequest) {
@@ -971,22 +993,17 @@ class AgentMcpHttpHost {
       if (CANCELLABLE_TOOL_KINDS.has(kind) && (!cancellationRequest || !httpSession)) {
         const receive = baseReceive
         transport.onmessage = (message, extra) => {
-          this.readingToolRequests.delete(response)
+          const readingRequest = this.readingToolRequests.get(response)
+          const isCancellation = CancelledNotificationSchema.safeParse(message).success
+          if (!isCancellation) this.readingToolRequests.delete(response)
           let cancellationHandled = false
           if (receive && isJSONRPCRequest(message) && message.method === 'tools/call') {
             const requestKey = JSON.stringify([kind, caller, message.id])
-            const cancelledWhileReading = Array.from(this.readingToolRequests.values()).some(
-              (pending) =>
-                pending.kind === kind &&
-                pending.caller === caller &&
-                pending.cancelledIds.has(JSON.stringify(message.id))
-            )
-            if (
-              cancelledWhileReading ||
-              this.pendingCancellationIds.has(requestKey) ||
-              (webReceiptCurrent && !webReceiptCurrent())
-            ) {
-              this.pendingCancellationIds.delete(requestKey)
+            const cancelledWhileReading =
+              readingRequest?.kind === kind &&
+              readingRequest.caller === caller &&
+              readingRequest.cancelledIds.has(JSON.stringify(message.id))
+            if (cancelledWhileReading || (webReceiptCurrent && !webReceiptCurrent())) {
               if (this.pendingWebCancellations.has(requestKey)) {
                 void this.settlePendingWebCancellation(requestKey, true).catch((error) => {
                   log.error('MCP Web cancellation receipt failed', { error })
@@ -1023,15 +1040,11 @@ class AgentMcpHttpHost {
                   pendingResponse.destroy()
                 } else {
                   pending.cancelledIds.add(id)
-                  this.pendingCancellationIds.add(
-                    JSON.stringify([kind, caller, cancellation.data.params.requestId])
-                  )
                 }
               }
               const key = JSON.stringify([kind, caller, cancellation.data.params.requestId])
               const active = this.toolRequests.get(key)
               if (active) {
-                this.pendingCancellationIds.delete(key)
                 active.receive(message, extra)
                 cancellationHandled = true
                 // Cancelled MCP handlers intentionally send no result. End the original POST
@@ -1195,6 +1208,7 @@ class AgentMcpHttpHost {
           kind,
           routingId,
           routeToken,
+          capabilityRevision: registered.revisions?.[kind],
           registration: registered,
           server,
           transport,
