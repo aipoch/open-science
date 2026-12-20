@@ -573,6 +573,10 @@ class AgentMcpHttpHost {
       if (callerId) restored.callerIds = { ...restored.callerIds, [kind]: callerId }
       if (scope) restored.receiptScopes = { ...restored.receiptScopes, [kind]: scope }
       this.sessions.set(routingId, restored)
+      if (kind === 'notebook' && snapshot.notebookRoute)
+        this.restoreHttpRouteSessions('notebook', routingId, snapshot.notebookRoute.token, restored)
+      if (kind === 'plan' && snapshot.planRouteToken)
+        this.restoreHttpRouteSessions('plan', routingId, snapshot.planRouteToken, restored)
     }
   }
 
