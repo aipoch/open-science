@@ -3,7 +3,10 @@
 import { act, cleanup, renderHook } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
-import { SESSION_SIZE_LIMIT_ERROR_CODE } from '../../../../shared/session-persistence'
+import {
+  materializeSessionConversationGraph,
+  SESSION_SIZE_LIMIT_ERROR_CODE
+} from '../../../../shared/session-persistence'
 import { createInitialSessionState, useSessionStore } from '../../stores/session-store'
 
 const respondToWorkspaceElicitation = vi.hoisted(() => vi.fn())
@@ -271,6 +274,7 @@ it('restores a Main-owned durable question after its live request disappears', (
     status: 'running' as const,
     runtimeTranscriptOwner: 'main' as const,
     interactionState: { permission: false, elicitation: false, plan: false },
+    liveInteractionState: { permission: false, elicitation: false },
     activeRun: { promptMessageId: 'prompt-1', startedAt: 1 },
     messages: [],
     createdAt: 1,
@@ -299,4 +303,178 @@ it('restores a Main-owned durable question after its live request disappears', (
   expect(pendingWorkspaceElicitations(session)).toMatchObject([
     { requestId: 'choice-1', sessionId: 'main-session', toolCallId: 'choice-tool' }
   ])
+})
+
+it('does not restore a Main-owned durable question for an observer projection', () => {
+  const session = {
+    id: 'observer-main-session',
+    projectId: 'project',
+    title: 'Research',
+    cwd: '/workspace',
+    status: 'running' as const,
+    runtimeTranscriptOwner: 'main' as const,
+    interactionState: { permission: false, elicitation: false, plan: false },
+    liveInteractionState: {
+      permission: false,
+      elicitation: false,
+      presentationOnly: true as const
+    },
+    activeRun: { promptMessageId: 'prompt-1', startedAt: 1 },
+    messages: [],
+    createdAt: 1,
+    updatedAt: 1,
+    activities: [
+      {
+        id: 'choice-tool',
+        kind: 'tool' as const,
+        title: 'Choose',
+        status: 'in_progress' as const,
+        promptMessageId: 'prompt-1',
+        eventIds: [],
+        sortIndex: 1,
+        createdAt: 1,
+        updatedAt: 1,
+        elicitation: {
+          message: 'Choose an approach',
+          fields: [],
+          state: 'pending' as const,
+          durable: { kind: 'agent-user-choice' as const, requestId: 'choice-1' }
+        }
+      }
+    ]
+  }
+
+  expect(pendingWorkspaceElicitations(session)).toEqual([])
+})
+
+it.each(['idle', 'error'] as const)(
+  'does not restore a stale Main-owned durable question while the session is %s',
+  (status) => {
+    const session = {
+      id: `main-${status}-session`,
+      projectId: 'project',
+      title: 'Research',
+      cwd: '/workspace',
+      status,
+      runtimeTranscriptOwner: 'main' as const,
+      interactionState: { permission: false, elicitation: false, plan: false },
+      messages: [
+        {
+          id: 'prompt-1',
+          role: 'user' as const,
+          content: 'Start',
+          status: 'complete' as const,
+          eventIds: [],
+          createdAt: 1,
+          updatedAt: 1
+        }
+      ],
+      ...(status === 'error' ? { error: 'Turn failed.' } : {}),
+      createdAt: 1,
+      updatedAt: 1,
+      activities: [
+        {
+          id: 'choice-tool',
+          kind: 'tool' as const,
+          title: 'Choose',
+          status: 'in_progress' as const,
+          promptMessageId: 'prompt-1',
+          eventIds: [],
+          sortIndex: 1,
+          createdAt: 1,
+          updatedAt: 1,
+          elicitation: {
+            message: 'Choose an approach',
+            fields: [],
+            state: 'pending' as const,
+            durable: { kind: 'agent-user-choice' as const, requestId: 'choice-1' }
+          }
+        }
+      ]
+    }
+
+    expect(pendingWorkspaceElicitations(session)).toEqual([])
+  }
+)
+
+it('does not restore a Main-owned durable question while the running session is recovering', () => {
+  const session = {
+    id: 'main-recovering-session',
+    projectId: 'project',
+    title: 'Research',
+    cwd: '/workspace',
+    status: 'running' as const,
+    runtimeTranscriptOwner: 'main' as const,
+    interactionState: { permission: false, elicitation: false, plan: false },
+    resumeRecovery: { kind: 'resume-required' as const, cause: 'app-restart' as const },
+    activeRun: { promptMessageId: 'prompt-1', startedAt: 1 },
+    messages: [],
+    createdAt: 1,
+    updatedAt: 1,
+    activities: [
+      {
+        id: 'choice-tool',
+        kind: 'tool' as const,
+        title: 'Choose',
+        status: 'in_progress' as const,
+        promptMessageId: 'prompt-1',
+        eventIds: [],
+        sortIndex: 1,
+        createdAt: 1,
+        updatedAt: 1,
+        elicitation: {
+          message: 'Choose an approach',
+          fields: [],
+          state: 'pending' as const,
+          durable: { kind: 'agent-user-choice' as const, requestId: 'choice-1' }
+        }
+      }
+    ]
+  }
+
+  expect(pendingWorkspaceElicitations(session)).toEqual([])
+})
+
+it('keeps a Main-owned historical branch question out of the composer', () => {
+  const session = {
+    id: 'main-history-session',
+    projectId: 'project',
+    title: 'Research',
+    cwd: '/workspace',
+    status: 'running' as const,
+    runtimeTranscriptOwner: 'main' as const,
+    interactionState: { permission: false, elicitation: false, plan: false },
+    liveInteractionState: { permission: false, elicitation: false },
+    activeRun: { promptMessageId: 'prompt-1', startedAt: 1 },
+    messages: [],
+    createdAt: 1,
+    updatedAt: 1,
+    activities: [
+      {
+        id: 'choice-tool',
+        kind: 'tool' as const,
+        title: 'Choose',
+        status: 'in_progress' as const,
+        promptMessageId: 'prompt-1',
+        eventIds: [],
+        sortIndex: 1,
+        createdAt: 1,
+        updatedAt: 1,
+        elicitation: {
+          message: 'Choose an approach',
+          fields: [],
+          state: 'pending' as const,
+          durable: {
+            kind: 'agent-user-choice' as const,
+            requestId: 'choice-1',
+            promptMessageId: 'prompt-1',
+            provenanceContext: { promptMessageId: 'prompt-1', messageBranchId: 'branch-old' }
+          }
+        }
+      }
+    ]
+  }
+  const conversationGraph = materializeSessionConversationGraph(session).conversationGraph
+
+  expect(pendingWorkspaceElicitations({ ...session, conversationGraph })).toEqual([])
 })

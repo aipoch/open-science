@@ -27,29 +27,7 @@ const pendingWorkspaceElicitations = (
   session: ChatSession | undefined
 ): PendingElicitationRequest[] => {
   if (!session || session.packageOrigin) return []
-  const activities = session.activities ?? []
-  const hasCurrentDurableElicitation = activities.some((activity) => {
-    const elicitation = activity.elicitation
-    return (
-      elicitation &&
-      (elicitation.state === 'pending' ||
-        elicitation.continuationRecovery ||
-        (elicitation.continuationPending &&
-          (elicitation.state === 'answered' || elicitation.state === 'declined'))) &&
-      elicitation.durable &&
-      isCurrentSavedQuestion(session, activity)
-    )
-  })
-  // Main owns the durable transcript. If its live request disappears before the activity event
-  // arrives, the current durable question is still authoritative and must recover the composer.
-  // Observer projections and historical activities remain gated by the live or waiting state.
-  const waiting =
-    session.liveInteractionState?.elicitation ||
-    ((session.status === 'waiting-for-user' || session.status === 'waiting-permission') &&
-      session.interactionState?.elicitation !== false) ||
-    (session.runtimeTranscriptOwner === 'main' && hasCurrentDurableElicitation)
-  if (!waiting) return []
-  return activities.flatMap((activity) => {
+  const requests = (session.activities ?? []).flatMap((activity) => {
     const elicitation = activity.elicitation
     return elicitation &&
       (elicitation.state === 'pending' ||
@@ -70,6 +48,22 @@ const pendingWorkspaceElicitations = (
         ]
       : []
   })
+  // A recorded pending projection can outlive its request. Only a live wait, a recoverable
+  // Session wait, or Main's current durable question while its live request is lost may reserve
+  // the composer. Observer projections and running/idle/error history cannot.
+  const mainDurableRecovery =
+    session.runtimeTranscriptOwner === 'main' &&
+    session.status === 'running' &&
+    session.liveInteractionState?.presentationOnly !== true &&
+    !session.error &&
+    !session.resumeRecovery &&
+    requests.length > 0
+  const waiting =
+    session.liveInteractionState?.elicitation ||
+    ((session.status === 'waiting-for-user' || session.status === 'waiting-permission') &&
+      session.interactionState?.elicitation !== false) ||
+    mainDurableRecovery
+  return waiting ? requests : []
 }
 
 const createWorkspaceElicitationRuntime = async (): Promise<WorkspaceElicitationRuntime> => ({
