@@ -56,6 +56,9 @@ import {
 
 type StreamableHTTPServerTransport =
   import('@modelcontextprotocol/sdk/server/streamableHttp.js').StreamableHTTPServerTransport
+type StreamableHTTPServerTransportWithSessionClose = StreamableHTTPServerTransport & {
+  onsessionclosed?: (sessionId: string) => void
+}
 
 const log = createLogger('mcp-http-host')
 
@@ -1016,7 +1019,8 @@ class AgentMcpHttpHost {
         this.httpSessions.delete(id)
         await retained.server.close()
       }
-      transport.onsessionclosed = (sessionId) => closeRetainedSession(sessionId)
+      const sessionCloseTransport = transport as StreamableHTTPServerTransportWithSessionClose
+      sessionCloseTransport.onsessionclosed = (sessionId) => closeRetainedSession(sessionId)
       const previousOnClose = transport.onclose
       transport.onclose = () => {
         previousOnClose?.()
@@ -1079,7 +1083,7 @@ class AgentMcpHttpHost {
                 routingId,
                 kind,
                 caller,
-                receive,
+                receive: receive!,
                 response: requestContext.response
               }
               this.toolRequests.set(requestKey, active)
@@ -1140,7 +1144,7 @@ class AgentMcpHttpHost {
           kind,
           caller,
           response,
-          receive: baseReceive
+          receive: baseReceive!
         }
         requestContexts.set(id, context)
         response.once('close', () => {
@@ -1301,7 +1305,7 @@ class AgentMcpHttpHost {
           registration: registered,
           server,
           transport,
-          receive: baseReceive,
+          receive: baseReceive!,
           send: baseSend,
           requestContexts,
           sendHandlers
