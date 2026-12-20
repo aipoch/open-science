@@ -948,6 +948,16 @@ class AgentMcpHttpHost {
     // A Session-scoped tool without a route token has a publication ID for cancellation
     // routing. Its backend handler continues to authorize the actual operation.
     const caller = JSON.stringify([routingId, routeToken ?? url.searchParams.get('client')])
+    const registeredCapabilityRevision = registered?.revisions?.[kind]
+    const registrationStillCurrent = (): boolean => {
+      const current = this.sessions.get(routingId)
+      return (
+        current === registered &&
+        current?.revisions?.[kind] === registeredCapabilityRevision &&
+        (kind !== 'notebook' || current?.notebookRoute?.token === routeToken) &&
+        (kind !== 'plan' || current?.planRouteToken === routeToken)
+      )
+    }
 
     const unavailable = (): void =>
       writeJson(response, 404, {
@@ -1084,13 +1094,14 @@ class AgentMcpHttpHost {
       new Map<string, NonNullable<StreamableHTTPServerTransport['send']>>()
     const baseSend = httpSession?.send ?? transport.send.bind(transport)
     const retainSession = (sessionId: string): void => {
-      if (this.httpSessions.has(sessionId) || !server || !registered) return
+      if (this.httpSessions.has(sessionId) || !server || !registered || !registrationStillCurrent())
+        return
       const session: HttpMcpSession = {
         id: sessionId,
         kind,
         routingId,
         routeToken,
-        capabilityRevision: registered.revisions?.[kind],
+        capabilityRevision: registeredCapabilityRevision,
         registration: registered,
         server,
         transport,
