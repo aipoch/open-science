@@ -1152,8 +1152,11 @@ class AgentMcpHttpHost {
       new Map<string, NonNullable<StreamableHTTPServerTransport['send']>>()
     const baseSend = httpSession?.send ?? transport.send.bind(transport)
     const retainSession = (sessionId: string): void => {
-      if (this.httpSessions.has(sessionId) || !server || !registered || !registrationStillCurrent())
+      if (this.httpSessions.has(sessionId) || !server || !registered) return
+      if (!registrationStillCurrent()) {
+        response.destroy()
         return
+      }
       const session: HttpMcpSession = {
         id: sessionId,
         kind,
@@ -1185,6 +1188,15 @@ class AgentMcpHttpHost {
         if (CANCELLABLE_TOOL_KINDS.has(kind)) {
           const receive = baseReceive
           transport.onmessage = (message, extra) => {
+            if (
+              isInitializationRequest &&
+              isJSONRPCRequest(message) &&
+              message.method === 'initialize' &&
+              !registrationStillCurrent()
+            ) {
+              response.destroy()
+              return
+            }
             const requestContext =
               isJSONRPCRequest(message) && message.method === 'tools/call'
                 ? requestContexts.get(JSON.stringify(message.id))
@@ -1260,6 +1272,16 @@ class AgentMcpHttpHost {
               }
             }
             if (!cancellationHandled) receive?.(message, extra)
+          }
+        }
+        if (!CANCELLABLE_TOOL_KINDS.has(kind) && isInitializationRequest) {
+          const receive = baseReceive
+          transport.onmessage = (message, extra) => {
+            if (!registrationStillCurrent()) {
+              response.destroy()
+              return
+            }
+            receive?.(message, extra)
           }
         }
       }
