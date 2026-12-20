@@ -27,14 +27,29 @@ const pendingWorkspaceElicitations = (
   session: ChatSession | undefined
 ): PendingElicitationRequest[] => {
   if (!session || session.packageOrigin) return []
-  // A recorded pending projection can outlive its request. Only a live wait or a
-  // recoverable Session wait may reserve the composer; running/idle history cannot.
+  const activities = session.activities ?? []
+  const hasCurrentDurableElicitation = activities.some((activity) => {
+    const elicitation = activity.elicitation
+    return (
+      elicitation &&
+      (elicitation.state === 'pending' ||
+        elicitation.continuationRecovery ||
+        (elicitation.continuationPending &&
+          (elicitation.state === 'answered' || elicitation.state === 'declined'))) &&
+      elicitation.durable &&
+      isCurrentSavedQuestion(session, activity)
+    )
+  })
+  // Main owns the durable transcript. If its live request disappears before the activity event
+  // arrives, the current durable question is still authoritative and must recover the composer.
+  // Observer projections and historical activities remain gated by the live or waiting state.
   const waiting =
     session.liveInteractionState?.elicitation ||
     ((session.status === 'waiting-for-user' || session.status === 'waiting-permission') &&
-      session.interactionState?.elicitation !== false)
+      session.interactionState?.elicitation !== false) ||
+    (session.runtimeTranscriptOwner === 'main' && hasCurrentDurableElicitation)
   if (!waiting) return []
-  return (session.activities ?? []).flatMap((activity) => {
+  return activities.flatMap((activity) => {
     const elicitation = activity.elicitation
     return elicitation &&
       (elicitation.state === 'pending' ||
