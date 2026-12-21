@@ -2265,15 +2265,7 @@ function OfficialSkillMarketplace({
                               catalog?.ok &&
                               installations &&
                               isSkillMarketplaceEntryInstallable(item) ? (
-                                item.version === 'latest' ? (
-                                  <Button
-                                    variant="outline"
-                                    size="sm"
-                                    onClick={() => openDetail(item)}
-                                  >
-                                    {t('View details')}
-                                  </Button>
-                                ) : installation?.kind !== 'conflict' ? (
+                                item.version !== 'latest' && installation?.kind !== 'conflict' ? (
                                   <MarketplaceInstallControls
                                     compact
                                     entry={item}

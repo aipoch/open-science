@@ -700,7 +700,7 @@ describe('skill marketplace source adapters', () => {
       if (target === 'https://skills.sh/api/skills/all-time/0') {
         return new Response(
           JSON.stringify({
-            total: 2,
+            total: 3,
             hasMore: true,
             skills: [
               {
@@ -714,6 +714,12 @@ describe('skill marketplace source adapters', () => {
                 skillId: 'web-helper',
                 name: 'web-helper',
                 installs: 40
+              },
+              {
+                source: 'other.example.org',
+                skillId: 'web-helper',
+                name: 'web-helper',
+                installs: 20
               }
             ]
           })
@@ -759,7 +765,7 @@ describe('skill marketplace source adapters', () => {
     expect(publicInspected.candidate).toMatchObject({
       kind: 'skills-sh',
       url: 'https://skills.sh',
-      skillCount: 2
+      skillCount: 3
     })
     const publicStored: StoredSkillMarketplaceSource = {
       ...publicInspected.source,
@@ -770,7 +776,8 @@ describe('skill marketplace source adapters', () => {
       { sourceId: publicStored.id },
       { fetch: fetchMock, getGitHubFetch: async () => fetchMock }
     )
-    expect(catalog.entries).toHaveLength(2)
+    expect(catalog.entries).toHaveLength(3)
+    expect(catalog.entries[1].skillName).not.toBe(catalog.entries[2].skillName)
     expect(catalog.pagination?.hasMore).toBe(true)
 
     const detailGitHub = await loadSubscribedSourceDetail(

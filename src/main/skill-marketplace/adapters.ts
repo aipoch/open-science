@@ -3012,6 +3012,17 @@ export async function loadSubscribedSourceCatalog(
 
       const entryContexts = new Map<string, unknown>()
       const seenIds = new Set<string>()
+      const skillNameCounts = new Map<string, number>()
+      for (const item of rawItems) {
+        if (item.isDuplicate) continue
+        const slug = (item.slug || item.skillId || item.name).trim()
+        const entryId = (item.id || `${item.source}/${slug}`).trim()
+        if (seenIds.has(entryId)) continue
+        seenIds.add(entryId)
+        const baseSkillName = normalizeMarketplaceSkillName(slug, slug || entryId)
+        skillNameCounts.set(baseSkillName, (skillNameCounts.get(baseSkillName) ?? 0) + 1)
+      }
+      seenIds.clear()
       const entries: SkillMarketplaceEntry[] = []
       for (const item of rawItems) {
         if (item.isDuplicate) continue
@@ -3028,6 +3039,14 @@ export async function loadSubscribedSourceCatalog(
             : source.url
         const repoUrl = safeHttpsOrFallback(item.installUrl, fallbackRepo)
         const publisherName = isGitHubSource ? item.source.split('/')[0] : item.source
+        const baseSkillName = normalizeMarketplaceSkillName(slug, slug || entryId)
+        const skillName =
+          (skillNameCounts.get(baseSkillName) ?? 0) > 1
+            ? normalizeMarketplaceSkillName(
+                `${baseSkillName}-${sha256(Buffer.from(entryId)).slice(0, 10)}`,
+                entryId
+              )
+            : baseSkillName
         const homepageUrl = safeHttpsOrFallback(
           item.url,
           `${source.url}/${encodePathSegments(entryId)}`
@@ -3035,7 +3054,7 @@ export async function loadSubscribedSourceCatalog(
         const entry: SkillMarketplaceEntry = {
           id: entryId,
           remoteId: entryId,
-          skillName: normalizeMarketplaceSkillName(slug, slug || entryId),
+          skillName,
           sourceId: source.id,
           sourceKind: source.kind,
           sourceName: source.name,
