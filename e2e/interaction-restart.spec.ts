@@ -18,6 +18,36 @@ const scenarios = [
   { action: 'permission-deny', restart: true }
 ] as const
 
+for (const dataset of ['Alpha', 'Beta']) {
+  test(`answers a live form with dataset ${dataset}`, async ({ app }, testInfo) => {
+    await app.completeOnboarding()
+    const page = await app.configureFakeAgent()
+    await createProjectViaUi(page, 'Live form')
+    await submitPromptViaUi(page, 'Ask which dataset to analyze.')
+    const pending = () =>
+      page.evaluate(async () =>
+        (await window.api.acp.getState()).pendingElicitations?.find(
+          (request) => request.toolCallId === 'e2e-live-dataset'
+        )
+      )
+    await expect.poll(pending).toMatchObject({
+      requestId: expect.any(String),
+      fields: [{ id: 'dataset', kind: 'single-select' }]
+    })
+    expect((await pending())?.durable).toBeUndefined()
+    const option = page.getByRole('radio', { name: `Dataset ${dataset}` })
+    await expect(option).toHaveCount(1)
+    await page.getByText(`Dataset ${dataset}`, { exact: true }).click()
+    await expect(option).toBeChecked()
+    await page.screenshot({ path: testInfo.outputPath('selection.png') })
+    await page.getByRole('button', { name: 'Continue', exact: true }).click()
+    await expect(page.getByText(`Analyzing dataset ${dataset.toLowerCase()}.`)).toBeVisible()
+    await expect.poll(pending).toBeUndefined()
+    await expect(page.getByRole('textbox', { name: 'Ask anything' })).toBeVisible()
+    await page.screenshot({ path: testInfo.outputPath('answered.png') })
+  })
+}
+
 for (const transition of ['live', 'restart', 'crash'] as const) {
   test(`keeps native questions answerable after ${transition}`, async ({ app }, testInfo) => {
     test.setTimeout(180_000)
