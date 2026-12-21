@@ -1,3 +1,4 @@
+import inputSource from '../notebook/mcp-inputs.ts?opencode'
 import { modelFacingAppMcpToolName } from './app-mcp-names'
 import {
   NOTEBOOK_MCP_SERVER_NAME,
@@ -43,7 +44,7 @@ export function buildOpenCodeNotebookPlugin(description: string): string {
     'import { tool } from "@opencode-ai/plugin"',
     'const endpoint = process.env[' + JSON.stringify(notebookRouteEndpointEnv) + ']',
     'const token = process.env[' + JSON.stringify(notebookRouteTokenEnv) + ']',
-    'const args = tool.schema.record(tool.schema.string(), tool.schema.any())',
+    inputSource,
     'export const managedNotebook = async () => {',
     '  if (!endpoint || !token) throw new Error("Missing managed Notebook connection")',
     '  const invoke = async (ctx, notebookTool, input, turn) => {',
@@ -64,7 +65,7 @@ export function buildOpenCodeNotebookPlugin(description: string): string {
       [
         '    ' + JSON.stringify(tool.name) + ':tool({',
         '      description:' + JSON.stringify(tool.description) + ',',
-        '      args,',
+        '      args: notebook.notebookInputs[' + JSON.stringify(tool.notebookName) + '],',
         '      async execute(input, ctx) {',
         '        const first = await invoke(ctx,' + JSON.stringify(tool.notebookName) + ',input)',
         ...(managedNotebookApprovalTools.has(tool.notebookName)

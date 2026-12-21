@@ -2,6 +2,7 @@ import type { ChildProcessWithoutNullStreams } from 'node:child_process'
 import { join } from 'node:path'
 
 import { describe, expect, it, vi } from 'vitest'
+import { z } from 'zod'
 
 import {
   OPENCODE_NOTEBOOK_CHECK_COMMAND,
@@ -10,7 +11,11 @@ import {
   createOpencodeFramework,
   opencodeFramework
 } from './opencode'
-import { buildOpenCodeNotebookPlugin } from './opencode-notebook-plugin'
+import {
+  buildOpenCodeNotebookPlugin,
+  notebookRouteEndpointEnv,
+  notebookRouteTokenEnv
+} from './opencode-notebook-plugin'
 import { desktopToolsPlugin } from './opencode-desktop-plugin'
 import { modelFacingAppMcpToolName } from './app-mcp-names'
 import { NOTEBOOK_RPC_TOOLS, WSL_SETUP_RPC_TOOLS } from '../notebook/mcp-server'
@@ -23,15 +28,138 @@ const reviewerTools = [
   'open-science-reviewer_submit_findings'
 ]
 
-it('generates the complete managed Notebook tool catalog without desktop interception', () => {
+type NotebookCatalog = Record<
+  string,
+  {
+    description: string
+    args: z.ZodRawShape
+    execute(input: unknown, ctx: unknown): Promise<unknown>
+  }
+>
+
+async function notebookCatalog(invoke = vi.fn()): Promise<NotebookCatalog> {
   const notebook = buildOpenCodeNotebookPlugin('repl description')
-  for (const tool of [...NOTEBOOK_RPC_TOOLS, ...WSL_SETUP_RPC_TOOLS])
-    expect(notebook).toContain(
-      JSON.stringify(modelFacingAppMcpToolName('opencode', 'open-science-notebook', tool.name))
+  const tool = Object.assign((definition: unknown) => definition, { schema: z })
+  const managed = new Function(
+    'tool',
+    'fetch',
+    'process',
+    notebook.replace(/^import .*\n/, '').replace('export const managedNotebook =', 'return')
+  )(tool, invoke, {
+    env: { [notebookRouteEndpointEnv]: 'test', [notebookRouteTokenEnv]: 'test' },
+    platform: process.platform
+  })
+  return (await managed()).tool
+}
+
+function checkNotebookCatalog(catalog: NotebookCatalog): void {
+  const original = [...NOTEBOOK_RPC_TOOLS, ...WSL_SETUP_RPC_TOOLS]
+  expect(Object.keys(catalog)).toHaveLength(original.length)
+  for (const definition of original) {
+    const name = modelFacingAppMcpToolName('opencode', 'open-science-notebook', definition.name)
+    const entry = catalog[name]
+    expect(entry?.args, name).toBeTypeOf('object')
+    expect(Object.keys(entry.args).sort(), name).toEqual(Object.keys(definition.inputSchema).sort())
+    expect(entry.description).toBe(
+      definition.name === 'repl_execute' ? 'repl description' : definition.description
     )
-  expect(notebook).toContain('tool:notebookTool')
-  expect(notebook).toContain('ask_user_question')
+    expect(z.toJSONSchema(z.object(entry.args), { io: 'input' }), name).toEqual(
+      z.toJSONSchema(z.object(definition.inputSchema), { io: 'input' })
+    )
+  }
+}
+
+it('publishes every Notebook input contract to OpenCode without desktop interception', async () => {
+  const catalog = await notebookCatalog()
+  checkNotebookCatalog(catalog)
   expect(desktopToolsPlugin()).not.toContain('open_science_notebook_')
+
+  // Simulate a stale bundle after the MCP contract gains a field.
+  const shell =
+    catalog[modelFacingAppMcpToolName('opencode', 'open-science-notebook', 'bash_execute')]
+  shell.args = { command: shell.args.command, background: shell.args.background }
+  expect(() => checkNotebookCatalog(catalog)).toThrow(/bash_execute/)
+})
+
+it('preserves parsing, defaults and refinements when loaded by the plugin SDK', async () => {
+  const catalog = await notebookCatalog()
+  const question = (label: string): unknown => ({
+    questions: [{ question: 'Choose', options: [{ label: 'A' }, { label }] }]
+  })
+  const analysis = {
+    scope: 'project',
+    durability: 'cross-session',
+    evidence: 'user-stated',
+    subject: 'x',
+    reason: 'y'
+  }
+  const cases: [string, unknown, boolean][] = [
+    ['bash_execute', { command: 'pwd' }, true],
+    ['bash_execute', { command: 4 }, false],
+    ['bash_execute', { command: 'pwd', timeoutMs: 0 }, false],
+    ['repl_execute', { code: '1', extra: true }, true],
+    ['repl_execute', { code: '1', timeoutMs: 1_815_000 }, true],
+    ['repl_execute', { code: '1', timeoutMs: 50 }, true],
+    ['notebook_execute', { code: '1', language: 'r', kernelSkillIds: ['x'] }, true],
+    ['notebook_execute', { code: '1', language: 'js' }, false],
+    ['notebook_execute', { code: '1', kernelSkillIds: [''] }, false],
+    ['search_memories', { query: ' ' + 'x'.repeat(4000) + ' ' }, true],
+    ['search_memories', { query: 'x'.repeat(4001) }, false],
+    ['search_memories', { query: '  ' }, false],
+    ['remember_memory', { content: 'text', analysis }, true],
+    ['remember_memory', { content: 'text', analysis: { ...analysis, extra: true } }, false],
+    ['ask_user_question', question(' B '), true],
+    ['ask_user_question', question(' A '), false],
+    ['ask_user_question', question(' '), false],
+    ['list_authorized_directories', {}, true]
+  ]
+  for (const [name, input, valid] of cases) {
+    const schema = NOTEBOOK_RPC_TOOLS.find((tool) => tool.name === name)!.inputSchema
+    const entry = catalog[modelFacingAppMcpToolName('opencode', 'open-science-notebook', name)]
+    const actual = z.object(entry.args).safeParse(input)
+    expect(actual.success, name).toBe(valid)
+    expect(actual.data, name).toEqual(z.object(schema).safeParse(input).data)
+  }
+})
+
+it.each([
+  ['bash_execute', { command: '  pwd  ', background: true, timeoutMs: 3000 }],
+  ['notebook_execute', { code: '#'.repeat(40_000), language: 'python' }],
+  ['repl_execute', { code: 'return 1' }]
+] as const)('forwards %s unchanged across approval and preserves results', async (name, input) => {
+  const invoke = vi
+    .fn()
+    .mockResolvedValueOnce(Response.json({ turn: 't' }))
+    .mockResolvedValueOnce(
+      Response.json({
+        content: [
+          { type: 'text', text: 'done' },
+          { type: 'image', mimeType: 'image/png', data: 'aQ==' }
+        ]
+      })
+    )
+    .mockResolvedValueOnce(Response.json({ content: [{ type: 'text', text: 'already allowed' }] }))
+    .mockResolvedValueOnce(
+      Response.json({ isError: true, content: [{ type: 'text', text: 'failed' }] })
+    )
+  const catalog = await notebookCatalog(invoke)
+  const entry = catalog[modelFacingAppMcpToolName('opencode', 'open-science-notebook', name)]
+  const ctx = { sessionID: 's', callID: 'c', ask: vi.fn() }
+  await expect(entry.execute(input, ctx)).resolves.toMatchObject({
+    title: name,
+    output: 'done',
+    attachments: [{ type: 'file', mime: 'image/png', url: 'data:image/png;base64,aQ==' }]
+  })
+  const request = { sessionID: 's', callID: 'c', tool: name, arguments: input }
+  expect(invoke.mock.calls.map(([, opts]) => JSON.parse(opts.body))).toEqual([
+    request,
+    { ...request, turn: 't' }
+  ])
+  expect(ctx.ask).toHaveBeenCalledTimes(1)
+  await expect(entry.execute(input, ctx)).resolves.toBe('already allowed')
+  await expect(entry.execute(input, ctx)).rejects.toThrow('failed')
+  expect(ctx.ask).toHaveBeenCalledTimes(1)
+  expect(invoke).toHaveBeenCalledTimes(4)
 })
 
 it('generates a 2.x plugin that exposes app MCP identities without changing foreign servers', async () => {

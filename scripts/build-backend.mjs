@@ -8,6 +8,7 @@ import {
   missingOptionalDependencies
 } from './backend-dependencies.mjs'
 import { context } from 'esbuild'
+import { bundleNotebookInputs } from './bundle-notebook-inputs.mjs'
 import { fileURLToPath } from 'node:url'
 import { existsSync } from 'node:fs'
 import { mkdir, readFile, readdir, rm, writeFile } from 'node:fs/promises'
@@ -140,6 +141,14 @@ export async function createBackendBuilder({
               plugin.onResolve({ filter: /\?raw$/ }, ({ path, resolveDir }) => ({
                 path: resolve(resolveDir, path.slice(0, -4)),
                 namespace: 'raw-resource'
+              }))
+              plugin.onResolve({ filter: /\?opencode$/ }, ({ path, resolveDir }) => ({
+                path: resolve(resolveDir, path.split('?')[0]),
+                namespace: 'opencode'
+              }))
+              plugin.onLoad({ filter: /.*/, namespace: 'opencode' }, async ({ path }) => ({
+                ...(await bundleNotebookInputs(path)),
+                loader: 'text'
               }))
               plugin.onLoad({ filter: /.*/, namespace: 'raw-resource' }, async ({ path }) => ({
                 contents: await readFile(path, 'utf8'),
