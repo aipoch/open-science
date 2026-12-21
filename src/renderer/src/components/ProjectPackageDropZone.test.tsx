@@ -363,6 +363,9 @@ it.each(['blur', 'dragend', 'drop'])('clears the destination-free overlay on %s'
   render(<ProjectPackageDropZone canImport data-testid="home" />)
   fireEvent.dragEnter(screen.getByTestId('home'), { dataTransfer: { types: ['Files'] } })
   expect(screen.getByText('Drop a .science file to import')).toBeTruthy()
+  expect(
+    screen.getByTestId('home-package-overlay').querySelector('.lucide-science-package')
+  ).not.toBeNull()
   fireEvent(type === 'blur' ? window : document, new Event(type, { bubbles: true }))
   expect(screen.queryByText('Drop a .science file to import')).toBeNull()
 })
