@@ -502,7 +502,7 @@ describe('skill marketplace source adapters', () => {
           JSON.stringify({
             code: 0,
             data: {
-              total: 1,
+              total: 2,
               skills: [
                 {
                   slug: 'hub-skill',
@@ -513,6 +513,13 @@ describe('skill marketplace source adapters', () => {
                   version: '1.2.3',
                   downloads: 500,
                   stars: 25
+                },
+                {
+                  slug: 'hub-skill',
+                  category: 'other',
+                  name: 'Duplicate Hub Skill',
+                  description: 'Duplicate',
+                  version: '9.9.9'
                 }
               ]
             }
@@ -581,6 +588,8 @@ describe('skill marketplace source adapters', () => {
         decryptToken: (s) => s.replace(/^enc:/, '')
       }
     )
+    expect(catalog.entries).toHaveLength(1)
+    expect(catalog.entryContexts).toHaveLength(1)
     expect(catalog.entries[0]).toMatchObject({
       id: 'hub-skill',
       summary: '中文简介',

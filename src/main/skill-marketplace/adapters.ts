@@ -2841,7 +2841,10 @@ export async function loadSubscribedSourceCatalog(
       const catLookup = new Map(categories.map((cat) => [cat.id, cat]))
 
       const entryContexts = new Map<string, unknown>()
-      const entries: SkillMarketplaceEntry[] = parsedList.data.skills.map((item) => {
+      const uniqueSkills = parsedList.data.skills.filter(
+        (item, index, all) => all.findIndex((candidate) => candidate.slug === item.slug) === index
+      )
+      const entries: SkillMarketplaceEntry[] = uniqueSkills.map((item) => {
         const summary = isZh
           ? item.description_zh || item.description || item.slug
           : item.description || item.description_zh || item.slug
@@ -2891,9 +2894,7 @@ export async function loadSubscribedSourceCatalog(
 
       const total = parsedList.data.total
       const hasMore =
-        typeof total === 'number'
-          ? page * pageSize < total
-          : parsedList.data.skills.length >= pageSize
+        typeof total === 'number' ? page * pageSize < total : uniqueSkills.length >= pageSize
       const snapshotId = sha256(
         Buffer.from(
           JSON.stringify([
