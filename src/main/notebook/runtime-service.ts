@@ -212,7 +212,7 @@ import { NotebookSessionRegistry } from './session-registry'
 import { detachedShellMechanism } from './shell-detachment-policy.windows-posix'
 import type { NotebookShellProcess } from './shell-process'
 import { NotebookShellProcessAdapter } from './shell-process'
-import type { NotebookShellResult } from './shell-process-contract'
+import type { NotebookShellDispatchBinding, NotebookShellResult } from './shell-process-contract'
 import { ShellProcessOwnershipRegistry } from './shell-process-ownership.windows-posix'
 import { defaultShellRuntimeBinding, shellRuntimePlatform } from './shell-runtime'
 import type { NotebookExecutionStopError } from '../../shared/notebook-execution-error'
@@ -715,6 +715,20 @@ class NotebookRuntimeService {
       this.options.shellRuntimeBinding ??
       defaultShellRuntimeBinding(this.options.platform)
     return binding.kind === 'wsl2-bash' ? 'windows:host' : undefined
+  }
+
+  private captureShellDispatch(
+    request: ExecuteShellRequest
+  ): NotebookShellDispatchBinding | undefined {
+    return this.shellProcess.captureDispatch?.({
+      projectId: resolveProjectId(request, this.options.projectId),
+      sessionId: request.sessionId,
+      laneKey: notebookLaneKey(this.sessionLifecycle.laneForRequest(request)),
+      runtimeBinding:
+        request.shellRuntime ??
+        this.options.shellRuntimeBinding ??
+        defaultShellRuntimeBinding(this.options.platform)
+    })
   }
 
   private async admitExecutionRequest<
@@ -1939,15 +1953,20 @@ class NotebookRuntimeService {
         request.force === undefined &&
         request.comment === undefined &&
         this.processMonitor.stoppedSourceIds(new Set([request.id])).length === 0 &&
-        !this.processMonitor.hasResource(request.id) &&
-        (await this.options.processSandbox?.retryConfirmedShellFileCleanup?.({
+        !this.processMonitor.hasResource(request.id)
+      ) {
+        const cleaned = await this.options.processSandbox?.retryConfirmedShellFileCleanup?.({
           id: request.notebookCleanupId,
           projectId: request.projectId,
           sessionId: request.sessionId
-        }))
-      ) {
-        await this.processMonitor.confirmStopped(request.notebookCleanupId, request)
-        return
+        })
+        // A background retry can consume the cleanup record while the stop request waits.
+        if (await this.processMonitor.wasConfirmedStopped(request.notebookCleanupId, request))
+          return
+        if (cleaned) {
+          await this.processMonitor.confirmStopped(request.notebookCleanupId, request)
+          return
+        }
       }
       await this.processMonitor.terminateRequest(request)
     } finally {
@@ -2985,18 +3004,24 @@ class NotebookRuntimeService {
         'Background execution must use the background admission path.'
       )
     }
-    request = await this.admitExecutionRequest(request, signal, this.shellMemoryScope(request))
-    return this.sessionLifecycle.runProjectOperation(request, async (deletionSignal) => {
-      assertNotebookCodeWithinLimit(request.command)
-      const session = await this.sessionLifecycle.ensure(request)
-      return this.executionOwner.executeShell(
-        session,
-        request,
-        signal ? AbortSignal.any([signal, deletionSignal]) : deletionSignal,
-        undefined,
-        onStopFailure
-      )
-    })
+    const dispatchBinding = this.captureShellDispatch(request)
+    try {
+      request = await this.admitExecutionRequest(request, signal, this.shellMemoryScope(request))
+      return await this.sessionLifecycle.runProjectOperation(request, async (deletionSignal) => {
+        assertNotebookCodeWithinLimit(request.command)
+        const session = await this.sessionLifecycle.ensure(request)
+        return this.executionOwner.executeShell(
+          session,
+          request,
+          signal ? AbortSignal.any([signal, deletionSignal]) : deletionSignal,
+          undefined,
+          onStopFailure,
+          dispatchBinding
+        )
+      })
+    } finally {
+      dispatchBinding?.release()
+    }
   }
 
   async executeShellBackground(
@@ -3018,6 +3043,7 @@ class NotebookRuntimeService {
     transportSignal?.throwIfAborted()
     assertNotebookCodeWithinLimit(request.command)
     const controller = new AbortController()
+    const dispatchBinding = this.captureShellDispatch(request)
     const cancelBeforeReceipt = (): void => controller.abort(transportSignal?.reason)
     transportSignal?.addEventListener('abort', cancelBeforeReceipt, { once: true })
     try {
@@ -3027,6 +3053,7 @@ class NotebookRuntimeService {
         this.shellMemoryScope(request)
       )
     } catch (error) {
+      dispatchBinding?.release()
       transportSignal?.removeEventListener('abort', cancelBeforeReceipt)
       throw error
     }
@@ -3062,10 +3089,15 @@ class NotebookRuntimeService {
               })
             }
             resolveReceipt(this.backgroundReceipt(projectId, backgroundRequest.sessionId, admitted))
-          }
+          },
+          undefined,
+          dispatchBinding
         )
       })
-      .finally(() => transportSignal?.removeEventListener('abort', cancelBeforeReceipt))
+      .finally(() => {
+        dispatchBinding?.release()
+        transportSignal?.removeEventListener('abort', cancelBeforeReceipt)
+      })
     completion.catch((error) => {
       if (!admittedRunId) {
         rejectReceipt(
