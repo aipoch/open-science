@@ -970,6 +970,33 @@ describe('skill marketplace source adapters', () => {
     }
   )
 
+  it('aborts subscribed downloads when the source lifetime expires', async () => {
+    const source: StoredSkillMarketplaceSource = {
+      id: 'expired-source',
+      kind: 'github',
+      name: 'Tools',
+      url: 'https://github.com/acme/tools',
+      trust: 'user-approved',
+      createdAt: new Date().toISOString()
+    }
+    const sourceController = new AbortController()
+    sourceController.abort()
+    const fetchMock = vi.fn<typeof fetch>()
+    await expect(
+      downloadSubscribedSourcePackage(
+        source,
+        { ...marketplaceEntry, id: 'demo', skillName: 'demo' },
+        { owner: 'acme', repo: 'tools', commitSha: 'b'.repeat(40), path: 'demo' },
+        {
+          fetch: fetchMock,
+          getGitHubFetch: async () => fetchMock,
+          sourceSignal: sourceController.signal
+        }
+      )
+    ).rejects.toThrow()
+    expect(fetchMock).not.toHaveBeenCalled()
+  })
+
   it('falls back to codeload ZIP for standard SKILL.md repos on rate limit and honors per-source GitHub authToken', async () => {
     const commitSha = 'e'.repeat(40)
     const pktLine = (payload: string): Buffer => {
