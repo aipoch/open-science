@@ -3137,6 +3137,28 @@ describe('ProviderAccountsModule', () => {
     }
   )
 
+  it('only discovers non-loopback HTTP gateway drafts with explicit local access', async () => {
+    const draft = { type: 'custom' as const, baseUrl: 'http://gateway.test/v1', key: 'fixture' }
+    const http = vi.fn().mockResolvedValue(Response.json({ data: [{ id: 'model-a' }] }))
+    vi.stubGlobal('fetch', http)
+    expect(await module.refreshProviderModels({ draft })).toMatchObject({
+      ok: false,
+      category: 'bad-url'
+    })
+    expect(http).not.toHaveBeenCalled()
+    const result = await module.refreshProviderModels({ draft, allowInsecureHttp: true })
+    expect(result).toMatchObject({ ok: true, models: ['model-a'] })
+    expect(result.draftToken).toBeUndefined()
+    expect(http).toHaveBeenCalledWith(
+      'http://gateway.test/v1/models',
+      expect.objectContaining({
+        method: 'GET',
+        redirect: 'manual'
+      })
+    )
+    expect((await repository.getSettings()).providers).toHaveLength(0)
+  })
+
   it('keeps the complete saved catalog when a cursor page lacks its end marker', async () => {
     await module.upsertProvider({
       id: 'anthropic',

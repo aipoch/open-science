@@ -457,7 +457,9 @@ const registerSettingsIpcHandlers = ({
   ipcMainHandle(
     'settings:refresh-provider-models',
     (_event, request: RefreshProviderModelsRequest) =>
-      snapshotCommits.projectAfter(workflows.runtime.refreshProviderModels(request))
+      snapshotCommits.projectAfter(
+        workflows.runtime.refreshProviderModels({ ...request, allowInsecureHttp: true })
+      )
   )
   ipcMainHandle('settings:add-onboarding-kilo-provider', () =>
     snapshotCommits.currentSnapshotAfter(service.addOnboardingKiloProvider())

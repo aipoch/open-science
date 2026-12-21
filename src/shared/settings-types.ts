@@ -629,6 +629,8 @@ export type SaveValidatedProviderResult = {
 // Request to refresh a saved provider's model list from the vendor's live API (fills the bundled
 // catalog with the account's current models).
 export type RefreshProviderModelsRequest = {
+  /** Main-owned capability for explicit discovery from a local caller. */
+  allowInsecureHttp?: boolean
   providerId?: string
   draft?: ProviderDraft
   expectedConfigRevision?: number

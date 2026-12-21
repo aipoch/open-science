@@ -336,13 +336,19 @@ describe('Settings core application commands', () => {
       ...dependencies,
       runtime: { refreshProviderModels, saveValidatedProvider: vi.fn() }
     })
-    await expect(
-      router.dispatcher.invoke(
-        settingsCoreApplicationCommands.refreshProviderModels,
-        invocation([{ providerId: 'provider-1' }])
-      )
-    ).resolves.toEqual(result)
-    expect(refreshProviderModels).toHaveBeenCalledWith({ providerId: 'provider-1' })
+    for (const location of ['local', 'remote'] as const) {
+      const request = { providerId: 'provider-1', allowInsecureHttp: location === 'remote' }
+      await expect(
+        router.dispatcher.invoke(
+          settingsCoreApplicationCommands.refreshProviderModels,
+          invocation([request] as const, location)
+        )
+      ).resolves.toEqual(result)
+      expect(refreshProviderModels).toHaveBeenLastCalledWith({
+        providerId: 'provider-1',
+        allowInsecureHttp: location === 'local'
+      })
+    }
     expect(serviceMethod('refreshProviderModels')).not.toHaveBeenCalled()
   })
 
@@ -571,7 +577,8 @@ describe('Settings core application commands', () => {
     })
     expect(serviceMethod('previewSkillZip')).toHaveBeenCalledWith({ dataBase64: 'AA==' })
     expect(serviceMethod('refreshProviderModels')).toHaveBeenCalledWith({
-      providerId: 'provider-1'
+      providerId: 'provider-1',
+      allowInsecureHttp: false
     })
     expect(serviceMethod('scanRepoSkills')).toHaveBeenCalledWith({ repo: 'org/repo' })
     expect(serviceMethod('setReviewerModel')).toHaveBeenCalledWith({ mode: 'inherit' })

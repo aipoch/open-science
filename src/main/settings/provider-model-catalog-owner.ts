@@ -81,7 +81,7 @@ export class ProviderModelCatalogOwner {
           provider.vendorId,
           provider.region,
           provider.localPresetId,
-          provider.localPresetId ? provider.baseUrl?.trim() : undefined,
+          provider.type === 'custom' ? provider.baseUrl?.trim() : undefined,
           Object.entries(provider.catalogParameters ?? {}).sort(),
           key ?? ''
         ])
@@ -116,19 +116,22 @@ export class ProviderModelCatalogOwner {
     return result.baseline
   }
 
-  private async refreshLocalDraft(
+  private async refreshCustomDraft(
     draft: ProviderDraft,
-    stored: StoredProvider | undefined
+    stored: StoredProvider | undefined,
+    allowInsecureHttp: boolean
   ): Promise<RefreshProviderModelsResult> {
     const baseUrl = draft.baseUrl?.trim()
-    if (!baseUrl || getCustomProviderBaseUrlError(baseUrl))
+    if (!baseUrl || getCustomProviderBaseUrlError(baseUrl, { allowInsecureHttp }))
       return { ok: false, category: 'bad-url', code: 'unsupported' }
 
     const modelsUrl = resolveLocalModelDiscoveryUrl(baseUrl)
     if (!modelsUrl) return { ok: false, category: 'bad-url', code: 'unsupported' }
 
     const savedKey =
-      stored && sameProviderCredentialScope(stored, { ...draft, baseUrl })
+      stored &&
+      (draft.localPresetId || stored.baseUrl?.trim() === baseUrl) &&
+      sameProviderCredentialScope(stored, { ...draft, baseUrl })
         ? this.resolveProvider(stored).key
         : undefined
     const key = draft.key?.trim() || savedKey
@@ -159,7 +162,7 @@ export class ProviderModelCatalogOwner {
         url: modelsUrl,
         ...(catalogOptions ? { options: catalogOptions } : {})
       }
-    }).listModels({ limits: PROVIDER_RESOURCE_LIMITS })
+    }).listModels({ limits: PROVIDER_RESOURCE_LIMITS, allowInsecureHttp })
     if (this.generations.get(identity) !== generation) {
       log.debug('Discarded superseded local model discovery result', {
         providerId: stored?.id,
@@ -220,6 +223,8 @@ export class ProviderModelCatalogOwner {
       }
     }
     const models = catalog.models.map(({ id }) => id)
+    // Generic gateways import selected IDs only. Never persist their candidate snapshot.
+    if (!localPresetId) return { ok: true, category: 'ok', models, catalog, catalogStatus }
     for (const [token, value] of this.drafts)
       if (value.expiresAt < Date.now()) this.drafts.delete(token)
     if (this.drafts.size >= 32) this.drafts.delete(this.drafts.keys().next().value!)
@@ -373,8 +378,8 @@ export class ProviderModelCatalogOwner {
       request.expectedConfigRevision !== (stored?.configRevision ?? 0)
     )
       return { ok: false, category: 'unknown', code: 'stale' }
-    if (draft?.type === 'custom' && isLocalProviderPresetId(draft.localPresetId))
-      return this.refreshLocalDraft(draft, stored)
+    if (draft?.type === 'custom')
+      return this.refreshCustomDraft(draft, stored, request.allowInsecureHttp === true)
     if (!draft && stored?.type === 'custom' && isLocalProviderPresetId(stored.localPresetId))
       return this.refreshSavedLocal(stored)
     if (draft && draft.type !== 'official')

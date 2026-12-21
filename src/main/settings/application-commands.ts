@@ -955,9 +955,12 @@ const registerCoreSettingsApplicationCommands = (
         requireLocalCaller(callerContext, 'settings:open-wsl-terminal')
         return dependencies.service.openWslTerminal(args[0])
       },
-      'settings:refresh-provider-models': ({ args }) =>
+      'settings:refresh-provider-models': ({ args, callerContext }) =>
         dependencies.snapshotCommits.projectAfter(
-          dependencies.runtime.refreshProviderModels(args[0])
+          dependencies.runtime.refreshProviderModels({
+            ...args[0],
+            allowInsecureHttp: callerContext.location === 'local'
+          })
         ),
       'settings:list-skill-sources': () => dependencies.service.listSkillSources(),
       'settings:add-skill-source': ({ args }) => dependencies.service.addSkillSource(args[0]),

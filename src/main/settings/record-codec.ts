@@ -434,21 +434,20 @@ export const sanitizeProvider = (value: unknown): StoredProvider | undefined => 
     resolveLocalModelCatalogOptions(localPresetId)?.allowEmpty
   )
   if (type === 'custom') {
-    if (localPresetId) {
-      provider.localPresetId = localPresetId
-      // Preserve an explicit empty list when sync confirms no models, avoiding fallback to a stale default.
-      const models = decodeLocalProviderModels(value.localModels, modelCatalog?.models.length === 0)
-      if (models) {
-        provider.localModels = normalizeLocalModelReasoningOverrides(
-          provider.localPresetId,
-          models,
-          modelCatalog !== undefined
-        )
-        provider.model = selectConfiguredModelId(
-          provider.model,
-          models.map(({ id }) => id)
-        )
-      }
+    if (localPresetId) provider.localPresetId = localPresetId
+    // Only a synchronized local preset can explicitly have no models.
+    const models = decodeLocalProviderModels(
+      value.localModels,
+      Boolean(localPresetId && modelCatalog?.models.length === 0)
+    )
+    if (models) {
+      provider.localModels = localPresetId
+        ? normalizeLocalModelReasoningOverrides(localPresetId, models, modelCatalog !== undefined)
+        : models
+      provider.model = selectConfiguredModelId(
+        provider.model,
+        models.map(({ id }) => id)
+      )
     }
     if (maxInputTokens !== undefined) provider.maxInputTokens = maxInputTokens
     if (maxOutputTokens !== undefined) provider.maxOutputTokens = maxOutputTokens

@@ -1193,7 +1193,7 @@ class ProviderAccountsModule {
         resolveLocalModelCatalogOptions(provider.localPresetId)?.allowEmpty === true &&
         provider.modelCatalog?.models.length === 0
       let model = request.model?.trim() || existing?.model
-      if (provider.localPresetId) {
+      if (provider.localPresetId || request.localModels !== undefined || existing?.localModels) {
         const models =
           request.localModels === undefined
             ? existing?.localModels
@@ -1202,7 +1202,7 @@ class ProviderAccountsModule {
           throw new Error('Enter a valid local model list.')
         if (models) {
           provider.localModels =
-            request.localModels === undefined
+            !provider.localPresetId || request.localModels === undefined
               ? models
               : normalizeLocalModelReasoningOverrides(provider.localPresetId, models, true)
           model = selectConfiguredModelId(

@@ -970,6 +970,10 @@ describe('settings IPC handlers', () => {
         return { ok: true, category: 'ok', models: provider.models }
       })
       await invoke('settings:refresh-provider-models', { providerId: 'p1' })
+      expect(service.refreshProviderModels).toHaveBeenCalledWith({
+        providerId: 'p1',
+        allowInsecureHttp: true
+      })
       expect(resolveProviderEffectiveModel(provider, undefined)).toBe('claude-opus-4-6')
       expect(onActiveProviderChanged).not.toHaveBeenCalled()
     }
