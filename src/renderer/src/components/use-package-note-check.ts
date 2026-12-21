@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from 'react'
+import { useEffect, useMemo, useState } from 'react'
 import type { PackageIntroductionFormat, PackageNotePage } from '../../../shared/package-attachment'
 import {
   matchReferences,
@@ -124,6 +124,7 @@ export function usePackageNoteCheck({
   const [attempt, retry] = useState(0)
   const [result, setResult] = useState<Result>()
   const [source, setSource] = useState<{ reader: ReadPage; pages: PackageNotePage[] | null }>()
+  const [checking, setChecking] = useState(false)
   const active = enabled && !!(size || text)
   const oversized = size > maxSize || text.length > maxSize
   const load = active && !oversized && size > 0
@@ -150,7 +151,6 @@ export function usePackageNoteCheck({
 
   const pages = load && source?.reader === readPage ? source.pages : undefined
   const previous = active && result?.documentId === documentId ? result : undefined
-  const lastId = useRef<string>(undefined)
   useEffect(() => {
     if (!active || oversized || composing || (size && !pages)) return
     let worker: Worker | undefined
@@ -164,6 +164,7 @@ export function usePackageNoteCheck({
     const finish = (data: Reference[] | 'limit' | null, ranges: Result['pages'] = []): void => {
       if (done) return
       stop()
+      setChecking(false)
       setResult({
         documentId,
         text,
@@ -174,6 +175,7 @@ export function usePackageNoteCheck({
       })
     }
     const run = (): void => {
+      setChecking(true)
       try {
         const doc = pages ? pageDocument(pages, edits) : { text, pages: [] }
         if (doc.text.length > maxSize) return finish('limit')
@@ -188,10 +190,12 @@ export function usePackageNoteCheck({
         finish(null)
       }
     }
-    const timer = window.setTimeout(run, lastId.current === documentId ? 300 : 0)
-    lastId.current = documentId
+    // Keep the editor quiet while the user is typing. The loading indicator is
+    // enabled only when this timer expires and the actual check starts.
+    const timer = window.setTimeout(run, 300)
     return () => {
       stop()
+      setChecking(false)
       window.clearTimeout(timer)
     }
   }, [active, oversized, composing, size, pages, documentId, text, edits, format, attempt])
@@ -199,17 +203,18 @@ export function usePackageNoteCheck({
   const current = previous && previous.text === text && previous.edits === edits && !composing
   const failure =
     active && (oversized ? 'limit' : pages === null ? 'transient' : current && previous.failure)
-  const checking = active && !failure && !current
+  const isChecking = active && !failure && !current && checking
   const issues = useMemo(
-    () => (previous && !failure ? matchReferences(previous.refs, files) : []),
-    [previous, files, failure]
+    () => (previous && current && !failure ? matchReferences(previous.refs, files) : []),
+    [previous, current, files, failure]
   )
   const diagnostics = useMemo(
-    () => pageDiagnostics(checking ? [] : issues, previous?.pages ?? [], offset),
-    [checking, issues, previous, offset]
+    () => pageDiagnostics(isChecking ? [] : issues, previous?.pages ?? [], offset),
+    [isChecking, issues, previous, offset]
   )
   const [split, setSplit] = useState<{ offset: number; issues: NoteIssue[] }>()
-  if (split && (checking || offset !== split.offset || issues !== split.issues)) setSplit(undefined)
+  if (split && (isChecking || offset !== split.offset || issues !== split.issues))
+    setSplit(undefined)
   return {
     ...diagnostics,
     locate(location) {
@@ -220,7 +225,7 @@ export function usePackageNoteCheck({
     splitLink: !!split,
     dismissSplitLink: () => setSplit(undefined),
     issues,
-    checking,
+    checking: isChecking,
     failed: !!failure,
     retry:
       failure === 'transient'

@@ -1705,6 +1705,45 @@ it('keeps checks advisory, rejects stale results and jumps from preview into the
   expect(document.activeElement).toBe(editor())
 })
 
+it('debounces note checks, clears old warnings, and keeps one request for continuous edits', async () => {
+  vi.useFakeTimers()
+  onTestFinished(() => {
+    vi.useRealTimers()
+  })
+  const workers: MockWorker[] = []
+  class MockWorker {
+    onmessage?: (event: { data: unknown }) => void
+    postMessage(): void {
+      workers.push(this)
+    }
+    terminate = vi.fn()
+  }
+  vi.stubGlobal('Worker', MockWorker)
+  const { ui } = await render(introIndex('md'), undefined, undefined, '[old](old.txt)')
+  const editor = (): HTMLElement => ui.getByRole('textbox', { name: 'introduction.md' })
+
+  await act(async () => vi.advanceTimersByTimeAsync(299))
+  expect(workers).toHaveLength(0)
+  expect(ui.queryByLabelText('Checking local attachment links')).toBeNull()
+  await act(async () => vi.advanceTimersByTimeAsync(1))
+  expect(workers).toHaveLength(1)
+  workers[0].onmessage?.({ data: [{ path: 'old.txt', from: 7, to: 14, line: 1, column: 8 }] })
+  await act(async () => undefined)
+  expect(ui.getByRole('button', { name: /local resource/i })).toBeTruthy()
+
+  await act(async () => changeNote(editor(), '[new](new.txt)'))
+  expect(ui.queryByRole('button', { name: /local resource/i })).toBeNull()
+  expect(ui.queryByLabelText('Checking local attachment links')).toBeNull()
+  await act(async () => vi.advanceTimersByTimeAsync(299))
+  expect(workers).toHaveLength(1)
+  await act(async () => changeNote(editor(), '[newer](newer.txt)'))
+  await act(async () => vi.advanceTimersByTimeAsync(299))
+  expect(workers).toHaveLength(1)
+  await act(async () => vi.advanceTimersByTimeAsync(1))
+  expect(workers).toHaveLength(2)
+  expect(ui.getByLabelText('Checking local attachment links')).toBeTruthy()
+})
+
 function stubParsingWorker(): Mock<typeof parseReferences> {
   const parsed = vi.fn(parseReferences)
   vi.stubGlobal(

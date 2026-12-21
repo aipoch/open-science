@@ -16,6 +16,7 @@ export function NoteCheckIndicator({ checking }: { checking: boolean }): React.J
             <TooltipTrigger asChild>
               <span
                 role="status"
+                aria-live="polite"
                 tabIndex={0}
                 aria-label={t('Checking local attachment links')}
                 className="block text-muted-foreground"
