@@ -16,10 +16,17 @@ const introductionDocument = `<!doctype html><meta charset="utf-8"><script>
   const urls = new Map();
   const requested = new Set();
   const send = port.postMessage.bind(port);
+  const preserveImageGeometry = image => {
+    if (!image?.naturalWidth || !image.naturalHeight) return;
+    if (!image.hasAttribute('width')) image.setAttribute('width', String(image.naturalWidth));
+    if (!image.hasAttribute('height')) image.setAttribute('height', String(image.naturalHeight));
+  };
   const releaseImage = id => {
     const image = imageById.get(id);
     const url = urls.get(id);
     if (url) {
+      // Keep the intrinsic dimensions after dropping src so scroll position does not jump.
+      preserveImageGeometry(image);
       URL.revokeObjectURL(url);
       urls.delete(id);
       image?.removeAttribute('src');
@@ -103,6 +110,8 @@ const introductionDocument = `<!doctype html><meta charset="utf-8"><script>
         if (data?.type === 'package-image-response' && typeof data.id === 'string') {
           const image = imageById.get(data.id);
           if (!image || !requested.has(data.id) || !(data.blob instanceof Blob)) return;
+          const previousUrl = urls.get(data.id);
+          if (previousUrl) URL.revokeObjectURL(previousUrl);
           const url = URL.createObjectURL(data.blob);
           urls.set(data.id, url);
           image.src = url;

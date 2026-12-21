@@ -2,6 +2,9 @@ import type { PackageAttachmentIndex } from '../../../../shared/package-attachme
 import { packageAttachmentPreviewPath } from '../../../../shared/package-attachment'
 import { caseAttachmentPreviewPath } from '../../../../shared/case-attachments'
 import {
+  INTRODUCTION_IMAGE_ACTIVE_BYTES,
+  INTRODUCTION_IMAGE_MAX_CONCURRENT_READS,
+  INTRODUCTION_IMAGE_SAFE_PREVIEW_BYTES,
   INTRODUCTION_IMAGE_SAFE_SOURCE_BYTES,
   isPackageIntroductionRasterMime,
   readIntroductionRasterBlob
@@ -55,12 +58,13 @@ async function readImage(image: IntroductionImage, signal: AbortSignal): Promise
   signal.throwIfAborted()
   if ('file' in image) return image.file.slice(0, image.file.size, image.mimeType)
 
-  const { size, mimeType, ...attachment } = image
+  const { size: sourceSize, mimeType, ...attachment } = image
+  if (!Number.isSafeInteger(sourceSize) || sourceSize <= 0)
+    throw new Error('Invalid introduction image source.')
   const api = window.api.previewResources
   const resource = await api.acquire({ ...attachment, mimeType, imagePreview: true })
   try {
     signal.throwIfAborted()
-    if (resource.size !== size) throw new Error('Introduction image changed while reading.')
     return await readIntroductionRasterBlob(resource, signal)
   } finally {
     await api.release({ resourceId: resource.id }).catch(() => undefined)
@@ -77,14 +81,82 @@ type CachedImage = {
   blob: Promise<Blob | undefined>
   references: number
   controller: AbortController
+  activeBytes: number
   url?: string
+}
+
+type WaitingRead = {
+  signal: AbortSignal
+  resolve: (admitted: boolean) => void
+  onAbort: () => void
 }
 
 // Each open introduction shares pending reads and URLs across its image references.
 export class PackageIntroductionImages {
   private readonly entries = new Map<ImageIdentity, CachedImage>()
+  private activeBytes = 0
+  private activeReads = 0
+  private readonly waitingReads: WaitingRead[] = []
 
   constructor(private readonly read: ReadImage = readImage) {}
+
+  private acquireReadSlot(signal: AbortSignal): Promise<boolean> {
+    if (signal.aborted) return Promise.resolve(false)
+    if (this.activeReads < INTRODUCTION_IMAGE_MAX_CONCURRENT_READS) {
+      this.activeReads++
+      return Promise.resolve(true)
+    }
+    return new Promise((resolve) => {
+      const waiting: WaitingRead = {
+        signal,
+        resolve,
+        onAbort: () => {
+          const index = this.waitingReads.indexOf(waiting)
+          if (index >= 0) this.waitingReads.splice(index, 1)
+          resolve(false)
+        }
+      }
+      signal.addEventListener('abort', waiting.onAbort, { once: true })
+      this.waitingReads.push(waiting)
+    })
+  }
+
+  private releaseReadSlot(): void {
+    this.activeReads--
+    while (this.waitingReads.length) {
+      const waiting = this.waitingReads.shift()!
+      waiting.signal.removeEventListener('abort', waiting.onAbort)
+      if (waiting.signal.aborted) continue
+      this.activeReads++
+      waiting.resolve(true)
+      return
+    }
+  }
+
+  private async readWithBudget(
+    image: IntroductionImage,
+    signal: AbortSignal,
+    entry: CachedImage
+  ): Promise<Blob | undefined> {
+    if (!(await this.acquireReadSlot(signal))) return undefined
+    try {
+      if (signal.aborted) return undefined
+      const blob = await this.read(image, signal)
+      if (
+        signal.aborted ||
+        !blob ||
+        blob.size <= 0 ||
+        blob.size > INTRODUCTION_IMAGE_SAFE_PREVIEW_BYTES ||
+        this.activeBytes + blob.size > INTRODUCTION_IMAGE_ACTIVE_BYTES
+      )
+        return undefined
+      entry.activeBytes = blob.size
+      this.activeBytes += blob.size
+      return blob
+    } finally {
+      this.releaseReadSlot()
+    }
+  }
 
   retain(image: IntroductionImage): ImageUse | undefined {
     const size = 'file' in image ? image.file.size : image.size
@@ -97,13 +169,8 @@ export class PackageIntroductionImages {
     if (!entry) {
       const controller = new AbortController()
       const { signal } = controller
-      const blob = Promise.resolve()
-        .then(() => (signal.aborted ? undefined : this.read(image, signal)))
-        .then((blob) =>
-          !signal.aborted && blob && blob.size > 0 && blob.size <= size ? blob : undefined
-        )
-        .catch(() => undefined)
-      entry = { blob, references: 0, controller }
+      entry = { blob: Promise.resolve(undefined), references: 0, controller, activeBytes: 0 }
+      entry.blob = this.readWithBudget(image, signal, entry).catch(() => undefined)
       this.entries.set(key, entry)
     }
 
@@ -122,6 +189,8 @@ export class PackageIntroductionImages {
         if (--cached.references > 0) return
         this.entries.delete(key)
         cached.controller.abort()
+        this.activeBytes -= cached.activeBytes
+        cached.activeBytes = 0
         if (cached.url) URL.revokeObjectURL(cached.url)
       }
     }

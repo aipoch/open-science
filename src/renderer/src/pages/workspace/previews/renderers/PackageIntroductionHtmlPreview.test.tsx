@@ -258,6 +258,39 @@ describe('HTML package introduction preview', () => {
     expect(acquire).toHaveBeenCalledTimes(acquireCount)
   })
 
+  it('accepts a transformed image preview whose bytes differ from the source', async () => {
+    const image = { ...file, id: 'att_plot', name: 'plot.png', mimeType: 'image/png', size: 4 }
+    const path = packageAttachmentPreviewPath(image.id, image.sha256)
+    read.mockResolvedValue(encoded('<img src="plot.png">'))
+    list.mockResolvedValue([{ ...group, index: { ...group.index, files: [file, image] } }])
+    acquire.mockResolvedValueOnce(frameResource).mockResolvedValueOnce({
+      id: 'image',
+      size: 6,
+      mimeType: image.mimeType
+    })
+    readRange.mockResolvedValue({ begin: 0, end: 6, total: 6, data: new Uint8Array(6) })
+
+    renderIntroduction()
+    const { port } = await connectFrame()
+    act(() => port.onmessage({ data: { type: 'package-image-request', id: 'image-0' } }))
+    await act(async () => {})
+
+    expect(acquire).toHaveBeenCalledWith({
+      ...workspaceAttachment,
+      path,
+      mimeType: image.mimeType,
+      imagePreview: true
+    })
+    expect(readRange).toHaveBeenCalledExactlyOnceWith({ resourceId: 'image', begin: 0, end: 6 })
+    expect(port.postMessage).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        type: 'package-image-response',
+        id: 'image-0',
+        blob: expect.objectContaining({ size: 6 })
+      })
+    )
+  })
+
   it('rejects invalid UTF-8 before it reaches the sandbox', async () => {
     read.mockResolvedValue({ content: '/w==', encoding: 'base64', size: 1, truncated: false })
     renderIntroduction()

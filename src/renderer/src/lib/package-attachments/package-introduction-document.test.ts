@@ -4,6 +4,7 @@ import {
   parsePackageNoteDestination
 } from '../../../../shared/package-attachment'
 import { introductionDocumentParts } from './package-introduction-document'
+import { INTRODUCTION_IMAGE_ACTIVE_BYTES } from './package-introduction-content'
 import {
   PackageIntroductionImages,
   type ResolvePackageIntroductionImage
@@ -90,6 +91,28 @@ it('retains more images than the old count and aggregate budgets', async () => {
   await Promise.all(uses.map((use) => use!.blob))
   expect(read).toHaveBeenCalledTimes(40)
   uses.forEach((use) => use!.release())
+})
+
+it('releases active preview bytes before admitting another image', async () => {
+  const read = vi.fn(async () => {
+    const blob = new Blob(['png'], { type: 'image/png' })
+    Object.defineProperty(blob, 'size', { value: INTRODUCTION_IMAGE_ACTIVE_BYTES / 2 })
+    return blob
+  })
+  const images = new PackageIntroductionImages(read)
+  const first = images.retain(indexedImage('first.png', 1))!
+  const second = images.retain(indexedImage('second.png', 1))!
+  const third = images.retain(indexedImage('third.png', 1))!
+
+  await expect(first.blob).resolves.toBeInstanceOf(Blob)
+  await expect(second.blob).resolves.toBeInstanceOf(Blob)
+  await expect(third.blob).resolves.toBeUndefined()
+
+  first.release()
+  const retry = images.retain(indexedImage('retry.png', 1))!
+  await expect(retry.blob).resolves.toBeInstanceOf(Blob)
+  second.release()
+  retry.release()
 })
 
 it.each([

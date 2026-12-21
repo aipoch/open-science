@@ -12,9 +12,12 @@ import {
 
 export { PACKAGE_INTRODUCTION_HTML_MAX_BYTES } from '../../../../shared/package-attachment'
 
-// Runtime guard for one renderer-owned image source. It is deliberately separate from the
+// Runtime guards for renderer-owned image sources. They are deliberately separate from the
 // product-facing introduction budget, which no longer limits image count or aggregate bytes.
 export const INTRODUCTION_IMAGE_SAFE_SOURCE_BYTES = 64 * 1024 * 1024
+export const INTRODUCTION_IMAGE_SAFE_PREVIEW_BYTES = 64 * 1024 * 1024
+export const INTRODUCTION_IMAGE_ACTIVE_BYTES = 128 * 1024 * 1024
+export const INTRODUCTION_IMAGE_MAX_CONCURRENT_READS = 4
 const rasterMimeTypes = new Set([
   'image/png',
   'image/jpeg',
@@ -130,9 +133,9 @@ export async function readIntroductionRasterBlob(
   if (
     !isPackageIntroductionRasterMime(mimeType) ||
     !size ||
-    size > INTRODUCTION_IMAGE_SAFE_SOURCE_BYTES
+    size > INTRODUCTION_IMAGE_SAFE_PREVIEW_BYTES
   )
-    throw new Error('Invalid introduction image.')
+    throw new Error('Invalid introduction image preview.')
   const PREVIEW_READ_CHUNK_BYTES = 1024 * 1024
   const bytes = new Uint8Array(size)
   for (let begin = 0; begin < size; begin += PREVIEW_READ_CHUNK_BYTES) {

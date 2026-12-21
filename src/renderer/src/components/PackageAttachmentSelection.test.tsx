@@ -739,7 +739,7 @@ it.each([true, false])(
 it('marks supported nonempty images for on-demand preview and includes selected resources', async () => {
   const write = mockPromptClipboard()
   const index = savedIndex(6)
-  const max = 8 * 1024 * 1024
+  const max = 64 * 1024 * 1024
   const rows = [
     ['plot #1.png', 'image/png', max],
     ['plot #1 (2).png', 'image/png', max + 1],
@@ -774,7 +774,7 @@ it('marks supported nonempty images for on-demand preview and includes selected 
     .map((line) => JSON.parse(line))
   expect(items.map((item) => item.inlineImage)).toEqual([
     true,
-    true,
+    false,
     false,
     false,
     false,
