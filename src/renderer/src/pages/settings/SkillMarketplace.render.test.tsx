@@ -1911,7 +1911,14 @@ describe('Skill Marketplace multi-source management', () => {
     const skillHubPreset = [
       ...document.querySelectorAll<HTMLButtonElement>('#skill-marketplace-source-form button')
     ].find((b) => b.textContent?.includes('SkillHub'))!
-    await act(async () => skillHubPreset.click())
+    expect(skillHubPreset).toBeUndefined()
+    await act(async () => {
+      fireEvent.change(url, { target: { value: 'https://api.skillhub.cn' } })
+      const inspect = document.querySelector<HTMLButtonElement>(
+        '[data-slot="skill-marketplace-add-source-dialog"] button[type="submit"]'
+      )!
+      inspect.click()
+    })
     expect(token.value).toBe('')
     expect(inspectSource).toHaveBeenCalledExactlyOnceWith({ url: 'https://api.skillhub.cn' })
     const presetModal = document.body.querySelector(

@@ -36,7 +36,6 @@ type PresetSource = {
 }
 
 const PRESET_SOURCES: readonly PresetSource[] = [
-  { id: 'preset-skillhub', url: 'https://api.skillhub.cn', kind: 'skillhub' },
   { id: 'preset-skills-sh', url: 'https://skills.sh', kind: 'skills-sh' },
   {
     id: 'preset-specialist-json',
