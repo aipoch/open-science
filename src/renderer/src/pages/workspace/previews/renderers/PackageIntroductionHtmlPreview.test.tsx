@@ -10,8 +10,10 @@ import {
   packageAttachmentPreviewPath,
   type PackageAttachmentGroup
 } from '../../../../../../shared/package-attachment'
+import { introductionBootstrap } from '../../../../../../shared/introduction-bootstrap'
 import { WEB_CALLER_LOCATION_ATTRIBUTE } from '../../../../../../shared/web-caller-location'
 import { WEB_EVENT_SURFACE_ATTRIBUTE } from '../../../../../../shared/web-event-connection'
+import { introductionFrameTimeoutMs } from '../PackageIntroductionFrame'
 import { PackageIntroductionHtmlPreview } from './PackageIntroductionHtmlPreview'
 
 const html = '\ufeff<!doctype html><h1>实验</h1><script>document.title = "Loaded"</script>'
@@ -239,6 +241,112 @@ describe('HTML package introduction preview', () => {
     expect(images).toHaveLength(33)
     expect(new Set(images).size).toBe(1)
     expect(images[0].blob).toMatchObject({ size: image.size, type: image.mimeType })
+  })
+
+  it('materializes font URLs before stylesheet CSS in a real iframe bootstrap', async () => {
+    const iframe = document.createElement('iframe')
+    document.body.append(iframe)
+    const created = new Map<string, Blob>()
+    let sequence = 0
+    const createObjectURL = (blob: Blob): string => {
+      const url = `blob:introduction-${++sequence}`
+      created.set(url, blob)
+      return url
+    }
+    const urlApi = { createObjectURL, revokeObjectURL: vi.fn() }
+    const port = { postMessage: vi.fn(), close: vi.fn(), onmessage: null }
+    const font = new Blob(['font'], { type: 'font/woff2' })
+    const stylesheet = new Blob(['@font-face{}'], { type: 'text/css' })
+    const parts = [
+      '<link rel="stylesheet" ',
+      {
+        asset: 'styles/main.css',
+        blob: stylesheet,
+        as: 'href',
+        css: ['@font-face{font-family:demo;src:', { path: 'styles/font.woff2' }, '}']
+      },
+      '">',
+      { asset: 'styles/font.woff2', blob: font, as: 'font' }
+    ]
+    const window = iframe.contentWindow as Window & {
+      __introductionParts?: typeof parts
+      __introductionPort?: typeof port
+    }
+    Object.defineProperty(window, 'URL', { value: urlApi, configurable: true })
+    window.__introductionParts = parts
+    window.__introductionPort = port
+    ;(window as Window & { eval: (code: string) => unknown }).eval(
+      `(${introductionBootstrap})(window.__introductionPort, window.__introductionParts, true, 'nonce')`
+    )
+
+    const stylesheetEntry = [...created.entries()].find(([, blob]) => blob.type === 'text/css')
+    const fontUrl = [...created.entries()].find(([, blob]) => blob === font)?.[0]
+    expect(fontUrl).toMatch(/^blob:introduction-/)
+    expect(stylesheetEntry).toBeDefined()
+    expect(await stylesheetEntry![1].text()).toContain(`url(${fontUrl})`)
+    expect(await stylesheetEntry![1].text()).not.toContain('undefined')
+    expect(iframe.contentDocument?.querySelector('link')?.getAttribute('href')).toBe(
+      stylesheetEntry![0]
+    )
+    expect(port.postMessage).toHaveBeenCalledWith({ introductionReady: 1, nonce: 'nonce' })
+    iframe.remove()
+  })
+
+  it('keeps a multi-resource preview alive with bounded slow reads', async () => {
+    const assets = Array.from({ length: 32 }, (_, index) => ({
+      path: `assets/${index}.json`,
+      size: 2,
+      mimeType: 'application/json',
+      id: `att_asset_${index}`,
+      sha256: `${index.toString(16).padStart(2, '0')}`.repeat(32)
+    }))
+    list.mockResolvedValue([{ ...group, index: { ...group.index, introductionAssets: assets } }])
+    let active = 0
+    let peak = 0
+    read.mockImplementation(async ({ attachmentId }) => {
+      if (attachmentId === file.id) return encoded(html)
+      active++
+      peak = Math.max(peak, active)
+      await new Promise((resolve) => window.setTimeout(resolve, 40))
+      active--
+      return encoded('{}')
+    })
+
+    renderIntroduction()
+    const { port } = await connectFrame()
+    await vi.waitFor(() => expect(port.postMessage).toHaveBeenCalledOnce(), { timeout: 2_000 })
+    expect(peak).toBeLessThanOrEqual(8)
+    expect(screen.queryByText("HTML couldn't be read for preview")).toBeNull()
+    expect(introductionFrameTimeoutMs(assets.length)).toBeGreaterThan(60_000)
+  })
+
+  it('stops starting asset reads after cancellation', async () => {
+    const assets = Array.from({ length: 16 }, (_, index) => ({
+      path: `assets/${index}.json`,
+      size: 2,
+      mimeType: 'application/json',
+      id: `att_cancel_${index}`,
+      sha256: 'b'.repeat(64)
+    }))
+    const { readIntroductionAssets } =
+      await import('@/lib/package-attachments/package-introduction-assets')
+    const controller = new AbortController()
+    const pending: Array<() => void> = []
+    read.mockImplementation(
+      () =>
+        new Promise((resolve) => {
+          pending.push(() => resolve(encoded('{}')))
+        })
+    )
+    const task = readIntroductionAssets(
+      assets.map((asset) => ({ ...asset, scope: { requestId: 'request-1' } })),
+      controller.signal
+    )
+    await vi.waitFor(() => expect(read).toHaveBeenCalledTimes(8))
+    controller.abort()
+    pending.forEach((resolve) => resolve())
+    await expect(task).rejects.toThrow()
+    expect(read).toHaveBeenCalledTimes(8)
   })
 
   it('binds assets to a verified workspace snapshot and stops a stale port after unmount', async () => {

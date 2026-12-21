@@ -21,9 +21,25 @@ import {
   type AcquireManagedPreviewRequest
 } from '../../../../../shared/preview-resources'
 import { acquireIntroductionResource } from '@/lib/package-attachments/package-introduction-content'
-import type { IntroductionAssetSource } from '@/lib/package-attachments/package-introduction-assets'
+import {
+  INTRODUCTION_ASSET_READ_CONCURRENCY,
+  type IntroductionAssetSource
+} from '@/lib/package-attachments/package-introduction-assets'
 import { introductionDocumentParts } from '@/lib/package-attachments/package-introduction-document'
 import { Alert } from '@/components/ui/alert'
+
+const INTRODUCTION_FRAME_TIMEOUT_MS = 60_000
+const INTRODUCTION_FRAME_TIMEOUT_MAX_MS = 5 * 60_000
+
+// Exported for the slow multi-asset preview regression test.
+// eslint-disable-next-line react-refresh/only-export-components
+export function introductionFrameTimeoutMs(assetCount: number): number {
+  const batches = Math.ceil(assetCount / INTRODUCTION_ASSET_READ_CONCURRENCY)
+  return Math.min(
+    INTRODUCTION_FRAME_TIMEOUT_MAX_MS,
+    INTRODUCTION_FRAME_TIMEOUT_MS + batches * 5_000
+  )
+}
 
 export function PackageIntroductionFrame({
   content,
@@ -71,7 +87,7 @@ export function PackageIntroductionFrame({
       port = undefined
       setResult({ frameInput })
     }
-    const timeout = window.setTimeout(fail, 60000)
+    const timeout = window.setTimeout(fail, introductionFrameTimeoutMs(assets?.length ?? 0))
     signal.addEventListener('abort', () => window.clearTimeout(timeout), { once: true })
 
     const receive = (event: MessageEvent): void => {

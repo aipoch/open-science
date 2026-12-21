@@ -83,6 +83,12 @@ export const introductionBootstrap = `(port,parts,web,nonce) => {
     if (!urls.has(key)) urls.set(key, URL.createObjectURL(blob));
     return urls.get(key);
   };
+  // CSS can reference a font or image before its part appears in the document.
+  // Establish every private media URL before resolving stylesheet dependencies.
+  parts.forEach(part => {
+    if (typeof part !== 'string' && (part.as === 'image' || part.as === 'font'))
+      urlFor(part.asset, part.blob);
+  });
   const html = parts.map(part => {
     if (typeof part === 'string') return part;
     if (!part.asset) {

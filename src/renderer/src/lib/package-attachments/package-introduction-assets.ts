@@ -14,6 +14,7 @@ import {
 } from '../../../../shared/introduction-runtime'
 
 type IndexedAsset = NonNullable<PackageAttachmentIndex['introductionAssets']>[number]
+export const INTRODUCTION_ASSET_READ_CONCURRENCY = 8
 export type IntroductionAssetSource =
   | { path: string; size: number; mimeType: string; file: File }
   | (IndexedAsset & { scope: { projectId: string; sessionId: string } | { requestId: string } })
@@ -70,9 +71,27 @@ export async function readIntroductionAssets(
   signal: AbortSignal
 ): Promise<IntroductionAsset[]> {
   if (!validIntroductionAssets(assets, 'html')) throw new Error('Invalid introduction assets.')
-  const data: IntroductionAsset[] = []
-  // Keep large binary IPC reads serial. Check cancellation before requesting the next asset.
-  for (const asset of assets) data.push(await readIntroductionAsset(asset, signal))
+  const data = new Array<IntroductionAsset>(assets.length)
+  let next = 0
+  let failed = false
+  let firstError: unknown
+  const worker = async (): Promise<void> => {
+    while (!failed) {
+      const index = next++
+      if (index >= assets.length) return
+      try {
+        data[index] = await readIntroductionAsset(assets[index], signal)
+      } catch (error) {
+        failed = true
+        firstError = error
+        return
+      }
+    }
+  }
+  const workerCount = Math.min(INTRODUCTION_ASSET_READ_CONCURRENCY, assets.length)
+  await Promise.all(Array.from({ length: workerCount }, worker))
+  if (failed) throw firstError
+  signal.throwIfAborted()
   return data
 }
 
