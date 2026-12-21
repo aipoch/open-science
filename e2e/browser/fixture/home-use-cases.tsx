@@ -92,6 +92,7 @@ const nativeApi = {
       if (!response.ok) throw new Error('Catalog unavailable')
       return parseUseCases(await response.json())
     },
+    useCaseHasAttachments: async () => false,
     useCaseIntroduction: async (slug) => {
       const response = await fetch(new URL(`${slug}/intro.md`, USE_CASE_MANIFEST_URL))
       if (!response.ok) throw new Error('Introduction unavailable')
