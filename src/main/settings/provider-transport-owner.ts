@@ -34,9 +34,9 @@ import {
   type AgentModelCatalogEntry,
   type AgentProviderConfiguration,
   type ResolvedAgentBackend
-} from '../agent-framework'
+} from '../agent-framework/types'
 import { resolveResponsesBaseUrl } from '../agent-framework/codex'
-import { opencodeTransportProviderId } from '../agent-framework/opencode'
+import { opencodeTransportProviderId } from '../agent-framework/opencode-transport-provider'
 import { piModelId } from '../agent-framework/pi'
 import { netFetchStandard } from '../network-fetch'
 import { MessagesBridge, type MessagesBridgeTarget } from './messages-bridge'
