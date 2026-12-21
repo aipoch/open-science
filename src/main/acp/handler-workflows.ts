@@ -46,6 +46,7 @@ import type { AcpBackendGenerationView } from './backend-generation-owner'
 import type { AcpCreateSessionWorkflow } from './create-session-workflow'
 import { continueInterruptedTurn, SAVE_AS_SKILL_PROMPT } from './interrupted-turn-continuation'
 import { buildSaveAsSkillHistoryReplay } from './save-as-skill-history'
+import { isLocalSessionBranch } from '../../shared/session-branch-source'
 import { freshSessionAttachment } from './session-agent-target'
 import { bindResumeRequestToProject } from './session-project-binding'
 
@@ -667,19 +668,20 @@ const createAcpHandlerWorkflows = (
             detached && bound.providerSessionId === undefined
               ? await interruptedTurnSessions?.loadSession(projectId, request.sessionId)
               : undefined
-          const pendingFork =
-            storedSession?.forkOrigin && storedSession.pendingHistoryReplay?.kind === 'all'
+          const pendingBranch =
+            storedSession?.pendingHistoryReplay?.kind === 'all' &&
+            (storedSession.forkOrigin || isLocalSessionBranch(storedSession))
               ? storedSession
               : undefined
           // Main can persist the first attachment before the renderer receives the binding.
           const attached = await runtime.resumeSession({
             ...bound,
-            ...(pendingFork && {
-              previousFrameworkId: pendingFork.agentFrameworkId,
-              previousBackendId: pendingFork.agentBackendId,
-              providerSessionId: pendingFork.providerSessionId,
-              providerContinuityToken: pendingFork.providerContinuityToken,
-              ...(pendingFork.providerSessionId === undefined && {
+            ...(pendingBranch && {
+              previousFrameworkId: pendingBranch.agentFrameworkId,
+              previousBackendId: pendingBranch.agentBackendId,
+              providerSessionId: pendingBranch.providerSessionId,
+              providerContinuityToken: pendingBranch.providerContinuityToken,
+              ...(pendingBranch.providerSessionId === undefined && {
                 [freshSessionAttachment]: true
               })
             })

@@ -1346,7 +1346,8 @@ class AcpPromptTurnWorkflow {
   }
 
   private activeSession(sessionId: string): ActiveSession | undefined {
-    return this.options.registry.lookup(sessionId)?.attachment?.session
+    const entry = this.options.registry.lookup(sessionId)
+    return entry?.deleting ? undefined : entry?.attachment?.session
   }
 
   private assertSessionIdle(sessionId: string): void {

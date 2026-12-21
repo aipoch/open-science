@@ -352,7 +352,11 @@ const createHarness = (options: HarnessOptions = {}): ResumerHarness => {
         mayRenewAfterConnectionSetup: true,
         blockStartup: false
       }),
-    capabilities: { provision, isWslSetupSession: options.isWslSetupSession },
+    capabilities: {
+      provision,
+      revokeSession: vi.fn(),
+      isWslSetupSession: options.isWslSetupSession
+    },
     capabilityPolicy: options.capabilityPolicy ?? CURRENT_PRIMARY_SESSION_CAPABILITY_POLICY,
     configurator: { configure, configurePermissionProfile },
     adopter: { adopt },
@@ -550,6 +554,58 @@ describe('AcpProviderSessionResumer', () => {
       acp.methods.agent.session.resume
     ])
     expect(harness.providerSession.dispose).not.toHaveBeenCalled()
+  })
+
+  it('blocks a cold Codex branch resume before contacting an occupied thread', async () => {
+    const providerSessionId = '019abcde-1234-7000-8000-000000000001'
+    const h = createHarness({
+      attached: true,
+      initialBackend: codexResponsesBackend,
+      providerSessionId
+    })
+
+    await expect(h.resume({ sessionId: 'branch-local-sample', providerSessionId })).rejects.toThrow(
+      'collision'
+    )
+
+    expect(h.request).not.toHaveBeenCalled()
+    expect(h.registry.resolveAppSessionId(providerSessionId)).toBe('stable-app-session')
+    expect(h.registry.isIdentityClaimed('branch-local-sample')).toBe(false)
+  })
+
+  it('never contacts a thread claimed by another session after a failed archive', async () => {
+    const h = createHarness({
+      attached: true,
+      initialBackend: codexResponsesBackend,
+      providerSessionId: '019abcde-1234-7000-8000-000000000001'
+    })
+    const writer = h.registry.lookup('stable-app-session')!.attachment!
+    h.registry.detach(writer, { failedDeletionEpoch: 1 })
+    const other = h.registry.reserve({ sessionIds: [writer.providerSessionId] })
+    if (other.collision) throw other.collision
+    try {
+      await expect(h.resume({ projectId: 'old-project' })).rejects.toThrow('collision')
+      expect(h.request).not.toHaveBeenCalled()
+    } finally {
+      other.reservation.release()
+    }
+  })
+
+  it('retires a Codex writer after an unconfirmed Notebook close without sending another turn', async () => {
+    const harness = createHarness({ attached: true, initialBackend: codexResponsesBackend })
+    harness.request.mockRejectedValueOnce(new Error('close failed'))
+    await expect(
+      harness.refreshNotebookConnection({
+        sessionId: 'stable-app-session',
+        cwd: '/workspace',
+        mcpServers: [],
+        assertCurrent: () => undefined
+      })
+    ).rejects.toThrow('close failed')
+    expect(harness.registry.entries(true)).toHaveLength(0)
+    expect(harness.providerSession.dispose).toHaveBeenCalledOnce()
+    expect(harness.request).toHaveBeenCalledOnce()
+    expect(harness.adopt).not.toHaveBeenCalled()
   })
 
   it('detaches a closed writer when Notebook resume fails so retry can recover it', async () => {

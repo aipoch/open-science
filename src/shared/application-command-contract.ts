@@ -80,6 +80,7 @@ export const APPLICATION_COMMAND_ERROR_CODES = [
   'session-package-invalid-archive',
   'session-package-operation-conflict',
   'session-package-review-unavailable',
+  'session-in-use',
   'session-revision-conflict',
   'SESSION_RUNTIME_WRITER_LOST',
   'csl-file-too-large',
@@ -197,6 +198,7 @@ export const acpSessionAdmissionIpcResult = async <T>(
       (error.code === MODEL_HTTP_DESTINATION_NOT_ALLOWED ||
         error.code === CODEX_SESSION_PROVIDER_MISMATCH ||
         error.code === CODEX_HISTORY_REPLAY_DESTINATION_CHANGED ||
+        error.code === 'session-in-use' ||
         error.code === 'session-revision-conflict')
     )
       return { ok: false, error: toApplicationCommandErrorEnvelope(error) }

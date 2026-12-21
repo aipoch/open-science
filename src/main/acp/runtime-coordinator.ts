@@ -2508,6 +2508,16 @@ class AcpRuntimeCoordinator {
     })
   }
 
+  private pendingDeletionRuntime(sessionId: string): AcpRuntime | undefined {
+    return Array.from(this.runtimes).find((runtime) =>
+      runtime.hasPendingProviderDeletion(sessionId)
+    )
+  }
+
+  pendingDeletionProjectId(sessionId: string): string | undefined {
+    return this.pendingDeletionRuntime(sessionId)?.liveSessionProjectId(sessionId)
+  }
+
   async deleteSession(request: AcpDeleteSessionRequest): Promise<AcpRuntimeState> {
     this.preparedElicitationContinuations.delete(request.sessionId)
     const queuedResume = this.sessionResumeOperations.get(request.sessionId)
@@ -2517,7 +2527,12 @@ class AcpRuntimeCoordinator {
     this.teardownCallbacks.onSessionDeleteStarted?.(request.sessionId)
     this.activePromptRequests.delete(request.sessionId)
     this.pendingResumeReconciliations.delete(request.sessionId)
-    const runtime = this.runtimeForSession(request.sessionId)
+    // A failed archive releases live routing. Only explicit deletion may find that
+    // detached owner again, and a newly attached generation always takes precedence.
+    const runtime =
+      this.findRuntimeForSession(request.sessionId) ??
+      this.pendingDeletionRuntime(request.sessionId) ??
+      this.getActiveRuntime()
     const ownedBeforeDelete = this.sessionRuntimes.get(request.sessionId) === runtime
     try {
       await this.delegatedWork?.deleteSession(request.sessionId)
@@ -3330,7 +3345,7 @@ class AcpRuntimeCoordinator {
   private bindSessionRuntime(sessionId: string, runtime: AcpRuntime): void {
     // An idle release may have removed active ownership while another runtime still has affinity.
     for (const candidate of this.runtimes) {
-      if (candidate !== runtime) candidate.clearFreshMainContext(sessionId)
+      if (candidate !== runtime) candidate.supersedeSessionAffinity(sessionId)
     }
     this.sessionWriterTransfers.delete(sessionId)
     this.setSessionRuntime(sessionId, runtime)

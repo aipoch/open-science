@@ -7416,22 +7416,14 @@ describe('workspace agent message sending', () => {
       specialistId: 'specialist-b'
     })
 
-    expect(branched).toEqual({
-      sessionId: 'branched-session',
-      messageId: firstAnswer?.messageId
-    })
-    expect(runtime.createSession).toHaveBeenCalledWith(
-      '/workspace/project',
-      'project-1',
-      'ask',
-      'specialist-b',
-      undefined,
-      true
-    )
+    const childId = branched?.sessionId
+    expect(childId).toMatch(/^branch-/)
+    expect(branched?.messageId).toBe(firstAnswer?.messageId)
+    expect(runtime.createSession).not.toHaveBeenCalled()
     expect(runtime.sendPrompt).not.toHaveBeenCalled()
     expect(saveSession).toHaveBeenCalledWith(
       expect.objectContaining({
-        id: 'branched-session',
+        id: childId,
         status: 'idle',
         agentFrameworkId: 'codex',
         agentBackendId: 'codex:shared',
@@ -7445,10 +7437,10 @@ describe('workspace agent message sending', () => {
         ]
       })
     )
-    expect(setDelegationPolicy).toHaveBeenCalledWith('project-1', 'branched-session', 'deny')
-    expect(useSessionStore.getState().selectedSessionId).toBe('branched-session')
+    expect(setDelegationPolicy).toHaveBeenCalledWith('project-1', childId, 'deny')
+    expect(useSessionStore.getState().selectedSessionId).toBe(childId)
     expect(useSessionStore.getState().sessions[0]).toMatchObject({
-      id: 'branched-session',
+      id: childId,
       revision: 5,
       delegationPolicy: 'deny',
       delegationPolicyAuthorityPending: undefined
@@ -7469,9 +7461,12 @@ describe('workspace agent message sending', () => {
       content: 'The original analysis is complete.'
     })
     useSessionStore.getState().finishRun('source-session')
-    const created = createDeferred<{ sessionId: string; cwd?: string }>()
-    const saveSession = vi.fn(async (session: PersistedChatSession, options?: SaveSessionOptions) =>
-      acknowledgeTestSessionCommands(session, options)
+    const created = createDeferred<void>()
+    const saveSession = vi.fn(
+      async (session: PersistedChatSession, options?: SaveSessionOptions) => {
+        await created.promise
+        return acknowledgeTestSessionCommands(session, options)
+      }
     )
     vi.stubGlobal('window', {
       api: {
@@ -7480,7 +7475,7 @@ describe('workspace agent message sending', () => {
     })
     const runtime = {
       state: createSnapshot(['source-session']),
-      createSession: vi.fn(() => created.promise),
+      createSession: vi.fn(),
       resumeSession: vi.fn(),
       resetSessionContext: vi.fn(),
       deleteSession: vi.fn(),
@@ -7492,8 +7487,10 @@ describe('workspace agent message sending', () => {
       branchSourceMessageId: firstAnswer?.messageId ?? '',
       text: ''
     })
-    await vi.waitFor(() => expect(runtime.createSession).toHaveBeenCalledOnce())
-    const pending = useSessionStore.getState().sessions.find((session) => session.isPending)
+    await vi.waitFor(() => expect(saveSession).toHaveBeenCalledOnce())
+    const pending = useSessionStore
+      .getState()
+      .sessions.find((session) => session.id.startsWith('branch-'))
     expect(pending).toBeDefined()
     if (!pending) throw new Error('Expected a pending branched Session')
 
@@ -7507,12 +7504,12 @@ describe('workspace agent message sending', () => {
       'Inspect the original data',
       'The original analysis is complete.'
     ])
-    expect(runtime.createSession).toHaveBeenCalledOnce()
+    expect(runtime.createSession).not.toHaveBeenCalled()
     expect(runtime.sendPrompt).not.toHaveBeenCalled()
 
-    created.resolve({ sessionId: 'branched-session', cwd: '/workspace/project' })
+    created.resolve()
     await expect(branchPromise).resolves.toEqual({
-      sessionId: 'branched-session',
+      sessionId: pending.id,
       messageId: firstAnswer?.messageId
     })
   })

@@ -709,7 +709,8 @@ class AcpRuntime {
   }
 
   private activeSessionFor(appSessionId: string): ActiveSession | undefined {
-    return this.sessionRegistry.lookup(appSessionId)?.attachment?.session
+    const entry = this.sessionRegistry.lookup(appSessionId)
+    return entry?.deleting ? undefined : entry?.attachment?.session
   }
 
   private activeSessionEntries(): Array<readonly [string, ActiveSession]> {
@@ -1317,8 +1318,8 @@ class AcpRuntime {
     return this.sessionRegistry.lookup(sessionId)?.aggregate.snapshot().frameworkId
   }
 
-  clearFreshMainContext(sessionId: string): void {
-    this.sessionRegistry.lookup(sessionId)?.aggregate.clearFreshMainContext()
+  supersedeSessionAffinity(sessionId: string): void {
+    this.sessionRegistry.supersedeSessionAffinity(sessionId)
   }
 
   // Invokes the framework's own context compaction command on the attached agent session. The
@@ -2180,7 +2181,10 @@ class AcpRuntime {
     )
   }
 
-  // Closes the agent-side session when supported, then removes local routing state.
+  hasPendingProviderDeletion(sessionId: string): boolean {
+    return this.sessionRegistry.lookup(sessionId)?.pendingDeletion !== undefined
+  }
+
   async deleteSession(request: AcpDeleteSessionRequest): Promise<AcpStateSnapshot> {
     this.planContinuations.clearRetry(request.sessionId)
     this.sessionPlanWorkflow.sessionDeleted(request.sessionId)

@@ -68,7 +68,7 @@ type SessionDeletionFailureReason = Extract<SessionDeletionResult, { status: 'fa
 type SessionDeleteDialogState = {
   session: ChatSession
   isDeleting: boolean
-  error: SessionDeletionFailureReason | 'unknown' | null
+  error: SessionDeletionFailureReason | 'detached' | 'unknown' | null
 }
 type SpecialistSendIntent = {
   draftSpecialistId: string | null | undefined
@@ -333,7 +333,8 @@ const useWorkspaceSessionController = ({
             ? {
                 ...current,
                 isDeleting: false,
-                error: result.reason
+                error:
+                  result.reason === 'runtime' && result.runtimeDetached ? 'detached' : result.reason
               }
             : current
         )

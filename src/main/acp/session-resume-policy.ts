@@ -25,6 +25,7 @@ type AcpSessionResumeFailureContext = Readonly<{
   currentFrameworkId: AgentFrameworkId
   currentModelRoute?: AgentModelRoute
   providerSessionIdPersisted: boolean
+  providerSessionId?: string
   effectiveCodexProviderId?: string
 }>
 
@@ -60,6 +61,7 @@ type AcpSessionResumeDecision =
 
 type AcpSessionResumeAdoptableFailureReason =
   | 'codex-rollout-not-found'
+  | 'codex-session-archived'
   | 'resource-not-found-code'
   | 'session-not-found-message'
   | 'session-service-failure'
@@ -403,6 +405,18 @@ class AcpSessionResumePolicy {
 
     const details = readProperty(data.value, 'details')
     if (!details.readable) return authoritativeFailure('uninspectable-error')
+    // A successful archive can outlive its deletion deadline. Only the requested
+    // thread may be replaced, and the archived copy must stay untouched.
+    const id = context?.providerSessionId
+    if (
+      context?.currentFrameworkId === 'codex' &&
+      id &&
+      isCodexProviderSessionId(id) &&
+      details.value ===
+        `session ${id} is archived. Run \`codex unarchive ${id}\` to unarchive it first.`
+    ) {
+      return adoptableFailure('codex-session-archived')
+    }
     // The installed Codex adapter wraps this native response in Internal error. Keep the exact
     // shape distinct: Specialist switching may replace this missing history, but must not turn
     // opaque provider failures or arbitrary "failed to resume" messages into automatic resets.

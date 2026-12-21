@@ -11,7 +11,10 @@ import {
   resolveActiveConversationMessages
 } from '../../../shared/conversation-graph'
 import { DEFAULT_PERMISSION_PROFILE } from '../../../shared/permission-profiles'
-import { createSessionBranchSource } from '../../../shared/session-branch-source'
+import {
+  createLocalBranchId,
+  createSessionBranchSource
+} from '../../../shared/session-branch-source'
 import { applySessionConversationCommands } from '../../../shared/session-conversation-command'
 import {
   resolveTurnOutcome,
@@ -589,7 +592,7 @@ export const createSessionMessageGraphOwner = <
     } = snapshot
 
     const now = Date.now()
-    const sessionId = createPendingSessionId()
+    const sessionId = sourceMessage ? createLocalBranchId() : createPendingSessionId()
     const userMessage = sourceMessage
       ? undefined
       : {

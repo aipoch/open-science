@@ -1,6 +1,7 @@
 import { DEFAULT_AGENT_FRAMEWORK_ID } from '../../../../shared/agent-framework-id'
 import { classifyFailure } from '../../../../shared/failure/classify'
 import { i18next } from '../../i18n'
+import { errorDetail } from '../error-detail'
 import type { AcpStateSnapshot } from '../../../../shared/acp'
 import type { AcpMessageImage } from '../../../../shared/acp-image-contract'
 import type { PermissionProfileId } from '../../../../shared/permission-profiles'
@@ -237,7 +238,7 @@ const getResumeFailureMessage = (error: unknown): string => {
       ? i18next.t('This conversation uses a different connection mode')
       : i18next.t('This conversation uses a different setup')
   }
-  const message = error instanceof Error ? error.message : String(error)
+  const message = errorDetail(error) ?? String(error)
 
   const failure = classifyFailure({ origin: 'operation', code: 'resume-operation', text: message })
   if (failure.reason === 'session/previous-execution-active')
