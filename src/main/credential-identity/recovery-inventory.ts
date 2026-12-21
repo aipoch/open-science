@@ -3,7 +3,7 @@ import { randomBytes } from 'node:crypto'
 import { z } from 'zod'
 import { CredentialIdentityError } from './identity-contract'
 import { CREDENTIAL_INVENTORY_MAX_AGE_MS } from './inventory-handoff'
-import { windowsCredentialDiagnosticSchema } from './diagnostic'
+import { systemCodeSchema, windowsCredentialDiagnosticSchema } from './diagnostic'
 
 export type CredentialInventoryLaunchOptions = {
   credentialInventory?: readonly Buffer[]
@@ -56,19 +56,7 @@ const proofSchema = challengeSchema.extend({
         'live-proof-failed',
         'unknown'
       ]),
-      systemCode: z
-        .enum([
-          'EACCES',
-          'EPERM',
-          'EBUSY',
-          'ENOENT',
-          'EIO',
-          'EMFILE',
-          'ENFILE',
-          'ETIMEDOUT',
-          'UNKNOWN'
-        ])
-        .optional(),
+      systemCode: systemCodeSchema.optional(),
       osStatus: z.number().int().min(0).max(0xffffffff).optional()
     })
     .optional()

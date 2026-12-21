@@ -137,6 +137,22 @@ describe('live Windows recovery proof', () => {
     })
   })
 
+  it('preserves every shared system-code classification across the proof reply', async () => {
+    const { child, respond } = pipe()
+    serveWindowsRecoveryProof(child, attemptId, () => {
+      throw new CredentialIdentityError('windows-profile-key-unavailable', undefined, {
+        code: 'profile-read-failed',
+        systemCode: 'EISDIR'
+      })
+    })
+    await expect(requestWindowsRecoveryProof(attemptId)).rejects.toMatchObject({
+      diagnostic: { code: 'profile-read-failed', systemCode: 'EISDIR' }
+    })
+    expect(respond.mock.calls[0][0]).toMatchObject({
+      failure: { code: 'profile-read-failed', systemCode: 'EISDIR' }
+    })
+  })
+
   it.each([
     ['another attempt', { attemptId: otherAttemptId }],
     ['replayed nonce', { nonce: '0'.repeat(64) }],
