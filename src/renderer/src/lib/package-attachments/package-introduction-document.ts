@@ -7,13 +7,16 @@ import {
   type Token
 } from 'parse5'
 import { parsePackageNoteDestination } from '../../../../shared/package-attachment'
-import {
-  introductionImageIdentity,
-  PackageIntroductionImages,
-  type ResolvePackageIntroductionImage
+import type {
+  ResolvePackageIntroductionImage,
+  IntroductionImage
 } from './package-introduction-images'
 
-type ImagePart = { blob: Blob; destination: string }
+export type IntroductionImagePart = {
+  id: string
+  destination: string
+  image: IntroductionImage
+}
 const INITIAL_NODE_LIMIT = 10_000
 
 class IntroductionTokenizer extends Tokenizer {
@@ -34,9 +37,8 @@ class IntroductionTokenizer extends Tokenizer {
 export async function introductionDocumentParts(
   content: string,
   resolveImage: ResolvePackageIntroductionImage,
-  signal: AbortSignal,
-  images = new PackageIntroductionImages()
-): Promise<(string | ImagePart)[]> {
+  signal: AbortSignal
+): Promise<(string | IntroductionImagePart)[]> {
   signal.throwIfAborted()
   // Bound parse5 allocations before traversing the tree. Text and document nodes are counted
   // separately during traversal because parse5 can merge them without allocating a node.
@@ -87,37 +89,18 @@ export async function introductionDocumentParts(
   }
   // The HTML parser may reorder nodes inside malformed tables; offsets refer to the source.
   sources.sort((a, b) => a.startOffset - b.startOffset)
-  const parts: (string | ImagePart)[] = []
-  const byIdentity = new Map<ReturnType<typeof introductionImageIdentity>, ImagePart | undefined>()
-  const releases: Array<() => void> = []
-  const releaseImages = (): void => {
-    for (const release of releases) release()
+  const parts: (string | IntroductionImagePart)[] = []
+  let imageId = 0
+  let offset = 0
+  for (const { startOffset, endOffset, destination } of sources) {
+    signal.throwIfAborted()
+    parts.push(content.slice(offset, startOffset))
+    offset = endOffset
+    if (!destination) continue
+    const image = resolveImage(destination)
+    if (!image) continue
+    parts.push({ id: `image-${imageId++}`, destination, image })
   }
-  signal.addEventListener('abort', releaseImages, { once: true })
-  try {
-    let offset = 0
-    for (const { startOffset, endOffset, destination } of sources) {
-      signal.throwIfAborted()
-      parts.push(content.slice(offset, startOffset))
-      offset = endOffset
-      if (!destination) continue
-      const image = resolveImage(destination)
-      if (!image) continue
-      const identity = introductionImageIdentity(image)
-      if (!byIdentity.has(identity)) {
-        const lease = images.retain(image)
-        if (lease) releases.push(lease.release)
-        const blob = await lease?.blob
-        signal.throwIfAborted()
-        byIdentity.set(identity, blob ? { blob, destination } : undefined)
-      }
-      const part = byIdentity.get(identity)
-      if (part) parts.push(part)
-    }
-    parts.push(content.slice(offset))
-    return parts
-  } finally {
-    signal.removeEventListener('abort', releaseImages)
-    releaseImages()
-  }
+  parts.push(content.slice(offset))
+  return parts
 }

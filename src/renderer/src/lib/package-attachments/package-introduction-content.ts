@@ -12,9 +12,9 @@ import {
 
 export { PACKAGE_INTRODUCTION_HTML_MAX_BYTES } from '../../../../shared/package-attachment'
 
-export const INTRODUCTION_IMAGE_COUNT_LIMIT = 32
-export const INTRODUCTION_IMAGE_TOTAL_BYTES = 64 * 1024 * 1024
-export const INTRODUCTION_IMAGE_MAX_BYTES = 8 * 1024 * 1024
+// Runtime guard for one renderer-owned image source. It is deliberately separate from the
+// product-facing introduction budget, which no longer limits image count or aggregate bytes.
+export const INTRODUCTION_IMAGE_SAFE_SOURCE_BYTES = 64 * 1024 * 1024
 const rasterMimeTypes = new Set([
   'image/png',
   'image/jpeg',
@@ -29,8 +29,7 @@ export function introductionImageMimeType(
   size: number,
   storedMime?: string
 ): string | undefined {
-  if (!Number.isSafeInteger(size) || size <= 0 || size > INTRODUCTION_IMAGE_MAX_BYTES)
-    return undefined
+  if (!Number.isSafeInteger(size) || size <= 0) return undefined
   const mime = imageAttachmentMimeType(name, storedMime)
   return mime && isPackageIntroductionRasterMime(mime) ? mime : undefined
 }
@@ -128,7 +127,11 @@ export async function readIntroductionRasterBlob(
   { id, size, mimeType }: { id: string; size: number; mimeType: string },
   signal: AbortSignal
 ): Promise<Blob> {
-  if (!isPackageIntroductionRasterMime(mimeType) || !size || size > INTRODUCTION_IMAGE_MAX_BYTES)
+  if (
+    !isPackageIntroductionRasterMime(mimeType) ||
+    !size ||
+    size > INTRODUCTION_IMAGE_SAFE_SOURCE_BYTES
+  )
     throw new Error('Invalid introduction image.')
   const PREVIEW_READ_CHUNK_BYTES = 1024 * 1024
   const bytes = new Uint8Array(size)

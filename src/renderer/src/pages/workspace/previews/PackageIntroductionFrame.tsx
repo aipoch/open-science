@@ -17,6 +17,7 @@ import {
 } from '../../../../../shared/preview-resources'
 import { acquireIntroductionResource } from '@/lib/package-attachments/package-introduction-content'
 import { introductionDocumentParts } from '@/lib/package-attachments/package-introduction-document'
+import { PackageIntroductionImages } from '@/lib/package-attachments/package-introduction-images'
 import { Alert } from '@/components/ui/alert'
 
 export function PackageIntroductionFrame({
@@ -55,6 +56,9 @@ export function PackageIntroductionFrame({
     const { signal } = controller
     const nonce = crypto.randomUUID()
     let port: MessagePort | undefined
+    const images = new PackageIntroductionImages()
+    const imageById = new Map<string, ReturnType<NonNullable<ResolvePackageIntroductionImage>>>()
+    const leases = new Map<string, ReturnType<PackageIntroductionImages['retain']>>()
     const { content, request } = frameInput
 
     const receive = (event: MessageEvent): void => {
@@ -66,7 +70,35 @@ export function PackageIntroductionFrame({
       if (port || event.data?.htmlDraftFrame !== nonce || event.ports.length !== 1) return
       frame.current?.setAttribute('data-package-introduction', '')
       port = event.ports[0]
-      port.onmessage = ({ data }) => {
+      const channel = port
+      channel.onmessage = ({ data }) => {
+        if (signal.aborted || port !== channel) return
+        if (data?.type === 'package-image-request' && typeof data.id === 'string') {
+          const image = imageById.get(data.id)
+          if (!image || leases.has(data.id)) return
+          const lease = images.retain(image)
+          if (!lease) {
+            channel.postMessage({ type: 'package-image-error', id: data.id })
+            return
+          }
+          leases.set(data.id, lease)
+          void lease.blob.then((blob) => {
+            if (signal.aborted || leases.get(data.id) !== lease) return
+            if (!blob) {
+              lease.release()
+              leases.delete(data.id)
+              channel.postMessage({ type: 'package-image-error', id: data.id })
+              return
+            }
+            channel.postMessage({ type: 'package-image-response', id: data.id, blob })
+          })
+          return
+        }
+        if (data?.type === 'package-image-release' && typeof data.id === 'string') {
+          leases.get(data.id)?.release()
+          leases.delete(data.id)
+          return
+        }
         if (data?.phase && Array.isArray(data.types)) {
           frame.current?.dispatchEvent(
             new CustomEvent('package-frame-drag', { bubbles: true, detail: data })
@@ -75,11 +107,14 @@ export function PackageIntroductionFrame({
         }
         if (typeof data === 'string' && parsePackageNoteDestination(data.trim())) open(data.trim())
       }
-      const channel = port
-      // The guest gets image blobs already referenced in the source and no attachment read API.
       void introductionDocumentParts(content, resolve, signal)
         .then((parts) => {
-          if (!signal.aborted) channel.postMessage({ parts })
+          const wireParts = parts.map((part) => {
+            if (typeof part === 'string') return part
+            imageById.set(part.id, part.image)
+            return { id: part.id, destination: part.destination }
+          })
+          if (!signal.aborted) channel.postMessage({ parts: wireParts })
         })
         .catch(() => {
           if (!signal.aborted) setResult({ frameInput })
@@ -96,6 +131,8 @@ export function PackageIntroductionFrame({
 
     return () => {
       controller.abort()
+      for (const lease of leases.values()) lease?.release()
+      leases.clear()
       window.removeEventListener('message', receive)
       port?.close()
     }

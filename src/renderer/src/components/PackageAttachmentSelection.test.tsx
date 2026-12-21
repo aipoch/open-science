@@ -736,7 +736,7 @@ it.each([true, false])(
   }
 )
 
-it('marks only supported nonempty images within the preview limit and includes selected resources', async () => {
+it('marks supported nonempty images for on-demand preview and includes selected resources', async () => {
   const write = mockPromptClipboard()
   const index = savedIndex(6)
   const max = 8 * 1024 * 1024
@@ -774,7 +774,7 @@ it('marks only supported nonempty images within the preview limit and includes s
     .map((line) => JSON.parse(line))
   expect(items.map((item) => item.inlineImage)).toEqual([
     true,
-    false,
+    true,
     false,
     false,
     false,
@@ -792,10 +792,8 @@ it('marks only supported nonempty images within the preview limit and includes s
   })
   expect(items.at(-1).name).toBe('Analysis')
   expect(prompt).not.toContain('Excluded')
-  expect(prompt).toContain('32 distinct images')
-  expect(prompt).toContain('64 MiB')
-  expect(prompt).toContain('8 MiB')
-  expect(prompt.split('\n').at(-1)).toContain('image limits')
+  expect(prompt).toContain('Images are loaded on demand.')
+  expect(prompt).toContain('preview behavior')
 })
 
 it('uses English labels for non-ASCII file and resource names without changing link targets', async () => {

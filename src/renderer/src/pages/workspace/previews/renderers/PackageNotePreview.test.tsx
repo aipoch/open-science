@@ -327,7 +327,7 @@ describe('Package note preview', () => {
       projectId: group.index.projectId,
       sessionId: group.index.sessionId,
       path: plotPath,
-      maxBytes: plot.size,
+      imagePreview: true,
       mimeType: plot.mimeType
     })
     const imageLink = screen.getByRole('link', { name: 'Verified chart' })

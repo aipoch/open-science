@@ -4,6 +4,7 @@ import {
   useEffect,
   useEffectEvent,
   useMemo,
+  useRef,
   useState,
   type ComponentProps,
   type ReactNode
@@ -125,6 +126,8 @@ function PackageNoteImage({
   const image = source ? resolveImage?.(source) : undefined
   const { t } = useTranslation()
   const identity = image && introductionImageIdentity(image)
+  const container = useRef<HTMLSpanElement>(null)
+  const [visible, setVisible] = useState(() => typeof IntersectionObserver === 'undefined')
   const [loaded, setLoaded] = useState<{
     images: PackageIntroductionImages
     identity: typeof identity
@@ -133,6 +136,18 @@ function PackageNoteImage({
   const [failed, setFailed] = useState<string>()
   const retain = useEffectEvent(() => image && images.retain(image))
   useEffect(() => {
+    const element = container.current
+    if (!element) return
+    if (typeof IntersectionObserver === 'undefined') return
+    const observer = new IntersectionObserver(
+      ([entry]) => setVisible(entry.isIntersecting || element.contains(document.activeElement)),
+      { rootMargin: '256px' }
+    )
+    observer.observe(element)
+    return () => observer.disconnect()
+  }, [])
+  useEffect(() => {
+    if (!visible) return
     const lease = retain()
     if (!lease) return
     void lease.blob
@@ -142,10 +157,11 @@ function PackageNoteImage({
       })
       .catch(() => undefined)
     return lease.release
-  }, [identity, images])
+  }, [identity, images, visible])
 
-  const url = loaded?.images === images && loaded.identity === identity ? loaded.url : undefined
-  if (!url || url === failed) return <span>{label || t('Image unavailable')}</span>
+  const url =
+    visible && loaded?.images === images && loaded.identity === identity ? loaded.url : undefined
+  if (!url || url === failed) return <span ref={container}>{label || t('Image unavailable')}</span>
   const node = (
     <img
       src={url}
@@ -155,11 +171,16 @@ function PackageNoteImage({
       onError={() => setFailed(url)}
     />
   )
-  if (!source || inAuthorLink || inFallbackLink) return node
   return (
-    <PackageNoteLink destination={source} imageLabel={label || source}>
-      {node}
-    </PackageNoteLink>
+    <span ref={container}>
+      {!source || inAuthorLink || inFallbackLink ? (
+        node
+      ) : (
+        <PackageNoteLink destination={source} imageLabel={label || source}>
+          {node}
+        </PackageNoteLink>
+      )}
+    </span>
   )
 }
 

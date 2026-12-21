@@ -10,22 +10,37 @@ const introductionDocument = `<!doctype html><meta charset="utf-8"><script>
   const channel = new MessageChannel();
   const port = channel.port1;
   let initialized = false;
+  let observeImages = () => {};
+  const imageById = new Map();
+  const destinations = new Map();
+  const urls = new Map();
+  const requested = new Set();
+  const send = port.postMessage.bind(port);
+  const releaseImage = id => {
+    const image = imageById.get(id);
+    const url = urls.get(id);
+    if (url) {
+      URL.revokeObjectURL(url);
+      urls.delete(id);
+      image?.removeAttribute('src');
+    }
+    if (requested.delete(id)) send({ type: 'package-image-release', id });
+  };
+  const requestImage = id => {
+    if (!imageById.has(id) || requested.has(id)) return;
+    requested.add(id);
+    send({ type: 'package-image-request', id });
+  };
   port.onmessage = ({ data }) => {
     if (!initialized && Array.isArray(data.parts)) {
       initialized = true;
       document.open();
-      const urls = new Map();
-      const destinations = new Map();
       const html = data.parts.map(part => {
         if (typeof part === 'string') return part;
-        if (!urls.has(part)) {
-          const url = URL.createObjectURL(part.blob);
-          urls.set(part, url);
-          destinations.set(url, part.destination);
-        }
-        return 'src="' + urls.get(part) + '"';
+        imageById.set(part.id, undefined);
+        destinations.set(part.id, part.destination);
+        return 'data-open-science-image-id="' + part.id + '"';
       }).join('');
-      const send = port.postMessage.bind(port);
       // An out-of-process frame can own the entire native drag. Capture its
       // browser FileList before authored scripts run, through the private port.
       // Never accept a path, a synthetic event, or a request from page script.
@@ -63,7 +78,39 @@ const introductionDocument = `<!doctype html><meta charset="utf-8"><script>
       }
       const imageDestination = image => {
         if (image.tagName !== 'IMG' || !image.naturalWidth || image.closest('a,button,[role="button"]')) return;
-        return destinations.get(image.currentSrc);
+        return destinations.get(image.dataset.openScienceImageId);
+      };
+      const images = () => Array.from(document.querySelectorAll('img[data-open-science-image-id]'));
+      const observer = typeof IntersectionObserver === 'function'
+        ? new IntersectionObserver(entries => {
+            for (const entry of entries) {
+              const id = entry.target.dataset.openScienceImageId;
+              if (!id) continue;
+              if (entry.isIntersecting) requestImage(id);
+              else releaseImage(id);
+            }
+          }, { rootMargin: '256px' })
+        : undefined;
+      observeImages = () => {
+        for (const image of images()) {
+          const id = image.dataset.openScienceImageId;
+          imageById.set(id, image);
+          if (observer) observer.observe(image);
+          else requestImage(id);
+        }
+      };
+      port.onmessage = ({ data }) => {
+        if (data?.type === 'package-image-response' && typeof data.id === 'string') {
+          const image = imageById.get(data.id);
+          if (!image || !requested.has(data.id) || !(data.blob instanceof Blob)) return;
+          const url = URL.createObjectURL(data.blob);
+          urls.set(data.id, url);
+          image.src = url;
+          return;
+        }
+        if (data?.type === 'package-image-error' && typeof data.id === 'string') {
+          requested.delete(data.id);
+        }
       };
       document.addEventListener('load', event => {
         const image = event.target;
@@ -94,6 +141,7 @@ const introductionDocument = `<!doctype html><meta charset="utf-8"><script>
       }, true);
       document.write(html);
       document.close();
+      observeImages();
     }
   };
   parent.postMessage(null, '*', [channel.port2]);

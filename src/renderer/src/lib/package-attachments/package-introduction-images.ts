@@ -2,9 +2,7 @@ import type { PackageAttachmentIndex } from '../../../../shared/package-attachme
 import { packageAttachmentPreviewPath } from '../../../../shared/package-attachment'
 import { caseAttachmentPreviewPath } from '../../../../shared/case-attachments'
 import {
-  INTRODUCTION_IMAGE_COUNT_LIMIT,
-  INTRODUCTION_IMAGE_MAX_BYTES,
-  INTRODUCTION_IMAGE_TOTAL_BYTES,
+  INTRODUCTION_IMAGE_SAFE_SOURCE_BYTES,
   isPackageIntroductionRasterMime,
   readIntroductionRasterBlob
 } from './package-introduction-content'
@@ -37,7 +35,7 @@ type IndexedImage = PackageIntroductionAttachment & {
   mimeType: string
 }
 type DraftImage = { file: File; mimeType: string }
-type IntroductionImage = IndexedImage | DraftImage
+export type IntroductionImage = IndexedImage | DraftImage
 
 export type ResolvePackageIntroductionImage = (destination: string) => IntroductionImage | undefined
 
@@ -59,7 +57,7 @@ async function readImage(image: IntroductionImage, signal: AbortSignal): Promise
 
   const { size, mimeType, ...attachment } = image
   const api = window.api.previewResources
-  const resource = await api.acquire({ ...attachment, mimeType, maxBytes: size })
+  const resource = await api.acquire({ ...attachment, mimeType, imagePreview: true })
   try {
     signal.throwIfAborted()
     if (resource.size !== size) throw new Error('Introduction image changed while reading.')
@@ -77,34 +75,26 @@ type ImageUse = {
 
 type CachedImage = {
   blob: Promise<Blob | undefined>
-  size: number
   references: number
   controller: AbortController
   url?: string
 }
 
-// Each open introduction has its own budget and shares pending reads and URLs across its images.
+// Each open introduction shares pending reads and URLs across its image references.
 export class PackageIntroductionImages {
   private readonly entries = new Map<ImageIdentity, CachedImage>()
-  private totalBytes = 0
 
   constructor(private readonly read: ReadImage = readImage) {}
 
   retain(image: IntroductionImage): ImageUse | undefined {
     const size = 'file' in image ? image.file.size : image.size
-    if (!Number.isSafeInteger(size) || size <= 0 || size > INTRODUCTION_IMAGE_MAX_BYTES)
+    if (!Number.isSafeInteger(size) || size <= 0 || size > INTRODUCTION_IMAGE_SAFE_SOURCE_BYTES)
       return undefined
     if (!isPackageIntroductionRasterMime(image.mimeType)) return undefined
 
     const key = introductionImageIdentity(image)
     let entry = this.entries.get(key)
     if (!entry) {
-      if (
-        this.entries.size >= INTRODUCTION_IMAGE_COUNT_LIMIT ||
-        this.totalBytes + size > INTRODUCTION_IMAGE_TOTAL_BYTES
-      )
-        return undefined
-
       const controller = new AbortController()
       const { signal } = controller
       const blob = Promise.resolve()
@@ -113,9 +103,8 @@ export class PackageIntroductionImages {
           !signal.aborted && blob && blob.size > 0 && blob.size <= size ? blob : undefined
         )
         .catch(() => undefined)
-      entry = { blob, size, references: 0, controller }
+      entry = { blob, references: 0, controller }
       this.entries.set(key, entry)
-      this.totalBytes += size
     }
 
     const cached = entry
@@ -132,7 +121,6 @@ export class PackageIntroductionImages {
         released = true
         if (--cached.references > 0) return
         this.entries.delete(key)
-        this.totalBytes -= cached.size
         cached.controller.abort()
         if (cached.url) URL.revokeObjectURL(cached.url)
       }

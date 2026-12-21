@@ -81,9 +81,9 @@ function renderIntroduction(surface = 'workspace', size?: number): RenderResult 
 }
 
 type FramePort = {
-  postMessage: Mock<(message: { parts: (string | { blob: Blob })[] }) => void>
+  postMessage: Mock<(message: unknown) => void>
   close: Mock<() => void>
-  onmessage: (event: { data: string }) => void
+  onmessage: (event: { data: unknown }) => void
 }
 
 async function connectFrame(): Promise<{ frame: HTMLIFrameElement; port: FramePort }> {
@@ -91,7 +91,7 @@ async function connectFrame(): Promise<{ frame: HTMLIFrameElement; port: FramePo
   const port: FramePort = {
     postMessage: vi.fn(),
     close: vi.fn(),
-    onmessage: vi.fn<(event: { data: string }) => void>()
+    onmessage: vi.fn<(event: { data: unknown }) => void>()
   }
   await act(async () => {
     window.dispatchEvent(
@@ -191,7 +191,7 @@ describe('HTML package introduction preview', () => {
     }
   )
 
-  it('sends one verified image Blob for 33 package path aliases', async () => {
+  it('loads one verified image only after the sandbox requests it', async () => {
     const image = { ...file, id: 'att_plot', name: 'plot.png', mimeType: 'image/png', size: 4 }
     const path = packageAttachmentPreviewPath(image.id, image.sha256)
     const aliases = ['plot.png', './plot.png', 'attachment/plot.png', './attachment/plot.png']
@@ -211,20 +211,51 @@ describe('HTML package introduction preview', () => {
     })
     readRange.mockResolvedValue({ begin: 0, end: 4, total: 4, data: new Uint8Array(4) })
 
-    renderIntroduction()
+    const rendered = renderIntroduction()
     const { port } = await connectFrame()
+    expect(acquire.mock.calls).toEqual([[draftFrame]])
+    expect(port.postMessage).toHaveBeenCalledOnce()
+    const { parts } = port.postMessage.mock.calls[0][0] as { parts: unknown[] }
+    const imageParts = parts.filter((part) => typeof part !== 'string') as {
+      id: string
+      destination: string
+    }[]
+    expect(imageParts).toHaveLength(33)
+    expect(new Set(imageParts.map(({ id }) => id)).size).toBe(33)
+    expect(imageParts[0]).toEqual({ id: 'image-0', destination: 'plot.png' })
+    expect(imageParts[1]).toEqual({ id: 'image-1', destination: './plot.png' })
+
+    act(() => port.onmessage({ data: { type: 'package-image-request', id: 'image-0' } }))
+    act(() => port.onmessage({ data: { type: 'package-image-request', id: 'image-1' } }))
+    await act(async () => {})
     expect(acquire.mock.calls).toEqual([
       [draftFrame],
-      [{ ...workspaceAttachment, path, maxBytes: image.size, mimeType: image.mimeType }]
+      [{ ...workspaceAttachment, path, mimeType: image.mimeType, imagePreview: true }]
     ])
     expect(readRange).toHaveBeenCalledExactlyOnceWith({ resourceId: 'image', begin: 0, end: 4 })
-    expect(release).toHaveBeenCalledExactlyOnceWith({ resourceId: 'image' })
-    expect(port.postMessage).toHaveBeenCalledOnce()
-    const { parts } = port.postMessage.mock.calls[0][0]
-    const images = parts.filter((part) => typeof part !== 'string')
-    expect(images).toHaveLength(33)
-    expect(new Set(images).size).toBe(1)
-    expect(images[0].blob).toMatchObject({ size: image.size, type: image.mimeType })
+    expect(
+      port.postMessage.mock.calls.filter(
+        ([message]) =>
+          typeof message === 'object' &&
+          message !== null &&
+          'type' in message &&
+          message.type === 'package-image-response'
+      )
+    ).toHaveLength(2)
+    expect(port.postMessage).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        type: 'package-image-response',
+        id: 'image-1',
+        blob: expect.any(Blob)
+      })
+    )
+    act(() => port.onmessage({ data: { type: 'package-image-release', id: 'image-0' } }))
+    act(() => port.onmessage({ data: { type: 'package-image-release', id: 'image-1' } }))
+    expect(release).toHaveBeenCalledWith({ resourceId: 'image' })
+    const acquireCount = acquire.mock.calls.length
+    rendered.unmount()
+    act(() => port.onmessage({ data: { type: 'package-image-request', id: 'image-2' } }))
+    expect(acquire).toHaveBeenCalledTimes(acquireCount)
   })
 
   it('rejects invalid UTF-8 before it reaches the sandbox', async () => {

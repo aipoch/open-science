@@ -22,12 +22,11 @@ const indexedImage = (
 })
 
 it.each(['staged', 'stored'] as const)(
-  'reuses one %s image across equivalent paths and preserves author markup',
+  'emits one %s image reference per equivalent path and preserves author markup',
   async (source) => {
     const prefix =
       '<!doctype html><style>@media print { body { color: blue } }</style><script>const example = \'<img src="invalid">\'</script>'
     const blob = new Blob(['png'], { type: 'image/png' })
-    const read = vi.fn(async () => blob)
     const content =
       prefix +
       '<IMG SRC="  a%20b.png "><img alt="again" src="./a%20b.png"><img src="attachment/a%20b.png"><img src="./attachment/a%20b.png"><img src="data:image/png;base64,AAAA">'
@@ -41,26 +40,23 @@ it.each(['staged', 'stored'] as const)(
           ? { file, mimeType: blob.type }
           : indexedImage(packageAttachmentPreviewPath('att_figure', 'a'.repeat(64)), blob.size)
       },
-      new AbortController().signal,
-      new PackageIntroductionImages(read)
+      new AbortController().signal
     )
-    const image = { blob, destination: 'a%20b.png' }
     expect(parts).toEqual([
       prefix + '<IMG ',
-      image,
+      { id: 'image-0', destination: 'a%20b.png', image: expect.anything() },
       '><img alt="again" ',
-      image,
+      { id: 'image-1', destination: './a%20b.png', image: expect.anything() },
       '><img ',
-      image,
+      { id: 'image-2', destination: 'attachment/a%20b.png', image: expect.anything() },
       '><img ',
-      image,
+      { id: 'image-3', destination: './attachment/a%20b.png', image: expect.anything() },
       '><img src="data:image/png;base64,AAAA">'
     ])
-    expect(read).toHaveBeenCalledTimes(1)
   }
 )
 
-it('keeps the verified package image on high-DPI displays', async () => {
+it('keeps one package image reference on high-DPI displays', async () => {
   const file = new File(['png'], 'plot.png', { type: 'image/png' })
   const parts = await introductionDocumentParts(
     '<img srcset="https://example.org/plot.png 2x" src="plot.png" alt="Plot">',
@@ -70,43 +66,55 @@ it('keeps the verified package image on high-DPI displays', async () => {
   expect(parts).toEqual([
     '<img ',
     ' ',
-    { blob: expect.any(Blob), destination: 'plot.png' },
+    { id: 'image-0', destination: 'plot.png', image: expect.anything() },
     ' alt="Plot">'
   ])
 })
 
-it('retains alt text for unavailable attachments and stops at the introduction image limit', async () => {
-  const read = vi.fn(async () => undefined)
+it('keeps trying distinct package images after the old introduction image limit', async () => {
   const parts = await introductionDocumentParts(
     Array.from({ length: 33 }, (_, i) => '<img alt="figure" src="./' + i + '.png">').join(''),
     (path) => indexedImage(path, 1),
-    new AbortController().signal,
-    new PackageIntroductionImages(read)
+    new AbortController().signal
   )
-  expect(parts.join('')).toBe('<img alt="figure" >'.repeat(33))
-  expect(read).toHaveBeenCalledTimes(32)
+  expect(parts.filter((part) => typeof part !== 'string')).toHaveLength(33)
+})
+
+it('retains more images than the old count and aggregate budgets', async () => {
+  const read = vi.fn(async () => new Blob(['png'], { type: 'image/png' }))
+  const images = new PackageIntroductionImages(read)
+  const uses = Array.from({ length: 40 }, (_, index) =>
+    images.retain(indexedImage(`figure-${index}.png`, 8 * 1024 * 1024))
+  )
+  expect(uses.every(Boolean)).toBe(true)
+  await Promise.all(uses.map((use) => use!.blob))
+  expect(read).toHaveBeenCalledTimes(40)
+  uses.forEach((use) => use!.release())
 })
 
 it.each([
-  [1, 32],
-  [8 * 1024 * 1024, 8]
-])('counts unique %i-byte images and reuses them after reaching the limit', async (size, count) => {
-  const read = vi.fn(async () => new Blob(['x']))
-  const parts = await introductionDocumentParts(
-    '<img src="oversized.png">' +
-      '<img src="0.png">'.repeat(33) +
-      Array.from({ length: count }, (_, i) => '<img src="' + (i + 1) + '.png">').join('') +
-      '<img src="./attachment/0.png">',
-    (path) =>
-      indexedImage(path.split('/').at(-1)!, path === 'oversized.png' ? 8 * 1024 * 1024 + 1 : size),
-    new AbortController().signal,
-    new PackageIntroductionImages(read)
-  )
-  const images = parts.filter((part) => typeof part !== 'string')
-  expect(images).toHaveLength(33 + count)
-  expect(images.at(-1)).toBe(images[0])
-  expect(read).toHaveBeenCalledTimes(count)
-})
+  [1, 40],
+  [8 * 1024 * 1024, 16]
+])(
+  'counts unique %i-byte images and reuses them without an introduction budget',
+  async (size, count) => {
+    const parts = await introductionDocumentParts(
+      '<img src="oversized.png">' +
+        '<img src="0.png">'.repeat(33) +
+        Array.from({ length: count }, (_, i) => '<img src="' + (i + 1) + '.png">').join('') +
+        '<img src="./attachment/0.png">',
+      (path) =>
+        indexedImage(
+          path.split('/').at(-1)!,
+          path === 'oversized.png' ? 8 * 1024 * 1024 + 1 : size
+        ),
+      new AbortController().signal
+    )
+    const images = parts.filter((part) => typeof part !== 'string')
+    expect(images).toHaveLength(35 + count)
+    expect(images[1]).toMatchObject({ id: 'image-1' })
+  }
+)
 
 it('preserves image offsets after a large script, including with malformed table markup', async () => {
   const prefix =
@@ -127,7 +135,7 @@ it('preserves image offsets after a large script, including with malformed table
   expect(resolve.mock.calls).toEqual([['plot.png']])
   expect(parts).toEqual([
     prefix,
-    { blob: expect.any(Blob), destination: 'plot.png' },
+    { id: 'image-0', destination: 'plot.png', image: expect.anything() },
     ' ',
     '><tr><td>end'
   ])
