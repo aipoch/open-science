@@ -72,12 +72,14 @@ export function bailianBaseUrl(
 export function bailianSpeechRegion(
   baseUrl: string
 ): (typeof bailianSpeech.regions)[number] | undefined {
-  let hostname: string
+  let url: URL
   try {
-    hostname = new URL(baseUrl).hostname
+    url = new URL(baseUrl)
   } catch {
     return undefined
   }
+  if (url.pathname !== '/' || url.search || url.hash) return undefined
+  const hostname = url.hostname
   return bailianSpeech.regions.find(
     (region) => hostname.endsWith(`.${region.host}`) && hostname !== region.host
   )

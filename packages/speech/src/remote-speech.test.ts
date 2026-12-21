@@ -106,6 +106,14 @@ describe('streaming speech presets', () => {
       expect(() => createRemoteSpeechSynthesizer({ ...config, ...patch })).toThrow()
     }
   })
+  it('rejects Bailian workspace URLs with an extra path', () => {
+    expect(() =>
+      createRemoteSpeechSynthesizer({
+        ...bailian,
+        endpoint: bailian.endpoint.replace('/api/v1/', '/other/api/v1/')
+      })
+    ).toThrow('Bailian')
+  })
   it('enforces response limits and cancels a pending stream', async () => {
     const send = async (): Promise<Response> => new Response(chunk + stop)
     await expect(
