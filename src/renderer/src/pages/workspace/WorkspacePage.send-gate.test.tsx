@@ -42,6 +42,7 @@ import {
   useWorkspaceOperationErrors
 } from '@/lib/acp/workspace-operation-error'
 import { resetSessionPersistenceWriteFailuresForTests } from '@/lib/session-persistence/session-persistence'
+import type { PendingElicitationRequest } from '../../../../shared/elicitation'
 import type { ReviewWithChecks } from '../../../../shared/reviewer'
 import type { ActivePlanProjection } from '../../../../shared/session-plan/contract'
 
@@ -60,6 +61,7 @@ const runtime = vi.hoisted(() => ({
     (typeof import('@/lib/acp/useWorkspaceAgentRuntime'))['useWorkspaceAgentRuntime']
   >['sessionCleanups'],
   retrySessionCleanup: vi.fn().mockResolvedValue(undefined),
+  pendingElicitations: [] as PendingElicitationRequest[],
   promptInFlightSessionIds: [] as string[],
   sendPreparationInFlightSessionIds: [] as string[],
   nativeContextCompactionSessionIds: ['sess-a'] as string[],
@@ -89,6 +91,7 @@ vi.mock('@/lib/acp/useWorkspaceAgentRuntime', () => ({
     retrySessionCleanup: runtime.retrySessionCleanup,
     actionError: runtime.actionError,
     pendingPermissions: [],
+    pendingElicitations: runtime.pendingElicitations,
     promptInFlightSessionIds: runtime.promptInFlightSessionIds,
     sendPreparationInFlightSessionIds: runtime.sendPreparationInFlightSessionIds,
     nativeContextCompactionSessionIds: runtime.nativeContextCompactionSessionIds,
@@ -230,6 +233,7 @@ describe('WorkspacePage send gate while compacting', () => {
       selectedSessionId: 'sess-a'
     })
     vi.clearAllMocks()
+    runtime.pendingElicitations = []
     runtime.actionError = null
     runtime.sessionCleanups = {}
     useWorkspaceOperationErrors.setState({
@@ -639,6 +643,36 @@ describe('WorkspacePage send gate while compacting', () => {
       useSessionStore.getState().finishRun('sess-a')
     })
     expect(conversationProps.conversation.availability.submit).toBe(true)
+  })
+
+  it('forwards a live question without saved activity and clears it when answered', async () => {
+    runtime.pendingElicitations = [
+      {
+        requestId: 'request-17',
+        sessionId: 'sess-a',
+        toolCallId: 'tool-dataset',
+        message: 'Choose a dataset',
+        fields: [
+          {
+            id: 'dataset',
+            label: 'Dataset',
+            kind: 'single-select',
+            required: true,
+            options: [
+              { value: 'alpha', label: 'Alpha' },
+              { value: 'beta', label: 'Beta' }
+            ]
+          }
+        ]
+      }
+    ]
+    useSessionStore.getState().setElicitationPending('sess-a', true)
+    await renderPage()
+    expect(conversationProps.elicitation.requests).toEqual(runtime.pendingElicitations)
+
+    runtime.pendingElicitations = []
+    await act(async () => useSessionStore.getState().setElicitationPending('sess-a', false))
+    expect(conversationProps.elicitation.requests).toEqual([])
   })
 
   it('allows sending on a branch with only another branch’s pending question', async () => {

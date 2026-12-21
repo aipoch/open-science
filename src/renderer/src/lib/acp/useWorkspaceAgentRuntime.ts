@@ -16,7 +16,8 @@ import {
   type AcpSaveAsSkillRequest,
   type AcpSteerFollowUpRequest,
   type AcpSteerFollowUpResult,
-  type DelegatedWorkUnavailableReason
+  type DelegatedWorkUnavailableReason,
+  type PendingElicitationRequest
 } from '../../../../shared/acp'
 import type {
   AcpPermissionGrant,
@@ -172,6 +173,7 @@ type WorkspaceAgentRuntime = {
   actionError: string | null
   isConnecting: boolean
   pendingPermissions: AcpPermissionRequest[]
+  pendingElicitations: PendingElicitationRequest[]
   permissionProfiles: Record<string, SessionPermissionProfileState>
   permissionGrants: Record<string, AcpPermissionGrant[]>
   contextUsageBySession: Record<string, AcpContextUsage>
@@ -719,6 +721,7 @@ const useOwnedWorkspaceAgentRuntime = (
     actionErrorCode: runtime.actionErrorCode,
     isConnecting: runtime.isConnecting,
     pendingPermissions: visiblePendingPermissions,
+    pendingElicitations: runtime.state.pendingElicitations ?? [],
     permissionProfiles: runtime.state.permissionProfiles,
     permissionGrants: runtime.state.permissionGrants,
     contextUsageBySession: runtime.state.contextUsageBySession,

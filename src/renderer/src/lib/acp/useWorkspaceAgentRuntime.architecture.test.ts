@@ -489,6 +489,7 @@ const hookKeys = [
   'clearActionError',
   'isConnecting',
   'pendingPermissions',
+  'pendingElicitations',
   'permissionProfiles',
   'permissionGrants',
   'contextUsageBySession',

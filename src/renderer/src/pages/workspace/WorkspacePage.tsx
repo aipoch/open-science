@@ -64,10 +64,7 @@ import type { NotebookSessionReference } from '../../../../shared/notebook'
 import type { PermissionProfileId } from '../../../../shared/permission-profiles'
 import { useWorkspaceAgentRuntime } from '@/lib/acp/useWorkspaceAgentRuntime'
 import { useWorkspaceOperationErrors } from '@/lib/acp/workspace-operation-error'
-import {
-  pendingWorkspaceElicitations,
-  useWorkspaceElicitation
-} from '@/lib/acp/useWorkspaceElicitation'
+import { useWorkspaceElicitation } from '@/lib/acp/useWorkspaceElicitation'
 import { usePreviewPersistence } from '@/lib/preview-persistence/preview-persistence'
 import type { SessionWriteIssue } from '@/lib/session-persistence/session-write-recovery'
 import {
@@ -631,6 +628,7 @@ const WorkspaceConversationOwner = ({
     actionError,
     clearActionError,
     pendingPermissions,
+    pendingElicitations,
     permissionProfiles,
     permissionGrants,
     contextUsageBySession,
@@ -988,10 +986,6 @@ const WorkspaceConversationOwner = ({
         activeSession?.conversationGraph
       ),
     [activeSession?.conversationGraph, activeSession?.id, pendingPermissions]
-  )
-  const visibleElicitationRequests = useMemo(
-    () => pendingWorkspaceElicitations(activeSession),
-    [activeSession]
   )
   const visibleCredentialRequests = useMemo(
     () =>
@@ -2204,7 +2198,7 @@ const WorkspaceConversationOwner = ({
           clearGrants: clearActivePermissionGrants
         }}
         elicitation={{
-          requests: visibleElicitationRequests,
+          requests: pendingElicitations,
           respond: respondToElicitation
         }}
         agentControls={{
