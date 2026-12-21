@@ -1,8 +1,42 @@
 import { expect, type Page } from '@playwright/test'
 import { test } from './fixtures/electron-app'
+import { submitPromptViaUi } from './fixtures/conversation'
 import { createProject, openProjectSession, sendPrompt } from './certification/helpers'
 
 test.use({ channel: process.env.OPEN_SCIENCE_E2E_BROWSER_CHANNEL })
+
+test('retrying a live form from a Web observer clears the desktop question', async ({
+  app,
+  page: observer
+}) => {
+  await app.completeOnboarding()
+  const desktop = await app.configureFakeAgent()
+  await desktop.evaluate(() =>
+    window.api.settings.setSessionDetailsModel({ configuration: { mode: 'disabled' } })
+  )
+  await createProject(desktop, 'Shared question')
+  const prompt = 'Ask which dataset to analyze.'
+  await submitPromptViaUi(desktop, prompt)
+  const beta = (page: Page) => page.getByRole('radio', { name: 'Dataset Beta' })
+  await expect(beta(desktop)).toHaveCount(1)
+  await observer.goto(await app.authenticatedWebUrl())
+  await openProjectSession(observer, 'Shared question', prompt)
+  await observer.getByText('Dataset Beta', { exact: true }).click()
+  await observer.route('**/rpc/acp%3Arespond-elicitation', (route) => route.abort(), { times: 1 })
+  const submit = observer.getByRole('button', { name: 'Continue', exact: true })
+  await submit.click()
+  await expect(
+    observer.getByText('Could not confirm that your response was submitted.')
+  ).toBeVisible()
+  await expect(beta(observer)).toBeChecked()
+  await expect(beta(desktop)).toHaveCount(1)
+  await submit.click()
+  for (const page of [desktop, observer]) {
+    await expect(page.getByText('Analyzing dataset beta.')).toBeVisible()
+    await expect(beta(page)).toHaveCount(0)
+    await expect(page.getByRole('textbox', { name: 'Ask anything' })).toBeVisible()
+  }
+})
 
 test('Web observers receive runtime history without saving it, and retain explicit interaction', async ({
   app,
