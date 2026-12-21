@@ -124,14 +124,28 @@ it
     }
     const waitingForRoots = Promise.withResolvers<void>()
     const returnRoots = Promise.withResolvers<void>()
+    const waitingForAdmission = Promise.withResolvers<void>()
+    const returnAdmission = Promise.withResolvers<void>()
     let pauseNextRootLookup = false
+    let pauseNextAdmission = false
+    const memoryPolicy = healthyNotebookMemoryPolicy()
     const service = new NotebookRuntimeService({
       configRoot: root,
       dataRoot: root,
       projectId: scopeA.projectId,
       shellConcurrencyLimit: 2,
       shellBackgroundExecutionEnabled: true,
-      memoryPolicy: healthyNotebookMemoryPolicy(),
+      memoryPolicy: {
+        ...memoryPolicy,
+        getState: async (request) => {
+          if (pauseNextAdmission) {
+            pauseNextAdmission = false
+            waitingForAdmission.resolve()
+            await returnAdmission.promise
+          }
+          return memoryPolicy.getState(request)
+        }
+      },
       processSandbox: owner,
       shellRuntimeBinding: shellRuntime,
       getGrantedLocalRoots: async () => {
@@ -295,6 +309,7 @@ it
 
     onTestFinished(async () => {
       returnRoots.resolve()
+      returnAdmission.resolve()
       const errors: unknown[] = []
       for (const cleanup of [
         () => releaseLock?.(),
@@ -387,7 +402,7 @@ it
       scenario === 'file-lock' ? 5_000 : 2_000
     )
     const queued: string[] = []
-    let delayed: ReturnType<typeof shell> | undefined
+    const delayed: Array<ReturnType<typeof shell>> = []
     if (scenario === 'file-lock') {
       await expect.poll(() => readFile(marker, 'utf8').catch(() => '')).toBe(pid + ';')
       for (const command of [
@@ -401,14 +416,21 @@ it
       expect(
         (await readRuns()).filter((run) => queued.includes(run.runId)).map((run) => run.status)
       ).toEqual(['queued', 'queued'])
-      pauseNextRootLookup = true
-      delayed = shell(
-        a,
-        'old-request-after-late-lookup',
-        '[IO.File]::AppendAllText(' + powershellQuote(marker) + ', "late;")'
-      )
-      void delayed.catch(() => undefined)
-      await waitingForRoots.promise
+      for (const [label, waiting] of [
+        ['roots', waitingForRoots.promise],
+        ['memory-admission', waitingForAdmission.promise]
+      ] as const) {
+        pauseNextRootLookup = label === 'roots'
+        pauseNextAdmission = label === 'memory-admission'
+        const request = shell(
+          a,
+          'old-request-after-' + label,
+          '[IO.File]::AppendAllText(' + powershellQuote(marker) + ', "late;")'
+        )
+        void request.catch(() => undefined)
+        delayed.push(request)
+        await waiting
+      }
     }
     const result = await originalRun
     const facts = {
@@ -493,12 +515,15 @@ it
       })
       replacements.push(Number(String(next.stdout).split('/')[0]))
       await expectLock()
-      if (client === a && delayed) {
+      if (client === a && delayed.length) {
         returnRoots.resolve()
-        expect(await delayed).toMatchObject({
-          status: 'cancelled',
-          shellCommandState: 'not-submitted'
-        })
+        returnAdmission.resolve()
+        for (const result of await Promise.all(delayed)) {
+          expect(result).toMatchObject({
+            status: 'cancelled',
+            shellCommandState: 'not-submitted'
+          })
+        }
       }
     }
     expect(new Set([pid, ...replacements]).size).toBe(4)

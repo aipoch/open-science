@@ -1953,15 +1953,20 @@ class NotebookRuntimeService {
         request.force === undefined &&
         request.comment === undefined &&
         this.processMonitor.stoppedSourceIds(new Set([request.id])).length === 0 &&
-        !this.processMonitor.hasResource(request.id) &&
-        (await this.options.processSandbox?.retryConfirmedShellFileCleanup?.({
+        !this.processMonitor.hasResource(request.id)
+      ) {
+        const cleaned = await this.options.processSandbox?.retryConfirmedShellFileCleanup?.({
           id: request.notebookCleanupId,
           projectId: request.projectId,
           sessionId: request.sessionId
-        }))
-      ) {
-        await this.processMonitor.confirmStopped(request.notebookCleanupId, request)
-        return
+        })
+        // A background retry can consume the cleanup record while the stop request waits.
+        if (await this.processMonitor.wasConfirmedStopped(request.notebookCleanupId, request))
+          return
+        if (cleaned) {
+          await this.processMonitor.confirmStopped(request.notebookCleanupId, request)
+          return
+        }
       }
       await this.processMonitor.terminateRequest(request)
     } finally {
