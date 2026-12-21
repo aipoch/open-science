@@ -50,6 +50,8 @@ for (const dataset of ['Alpha', 'Beta']) {
     expect(request.durable).toBeUndefined()
     const option = page.getByRole('radio', { name: `Dataset ${dataset}` })
     await expect(option).toHaveCount(1)
+    await page.getByText(`Dataset ${dataset}`, { exact: true }).click()
+    await expect(option).toBeChecked()
     if (dataset === 'Beta') {
       const { sessionId, requestId } = request
       await page.getByRole('button', { name: 'New', exact: true }).click()
@@ -73,10 +75,9 @@ for (const dataset of ['Alpha', 'Beta']) {
         sessionId
       )
       await expect(option).toHaveCount(1)
+      await expect(option).toBeChecked()
       expect(await pending()).toMatchObject({ sessionId, requestId })
     }
-    await page.getByText(`Dataset ${dataset}`, { exact: true }).click()
-    await expect(option).toBeChecked()
     await page.screenshot({ path: testInfo.outputPath('selection.png') })
     await page.getByRole('button', { name: 'Continue', exact: true }).click()
     await expect(page.getByText(`Analyzing dataset ${dataset.toLowerCase()}.`)).toBeVisible()

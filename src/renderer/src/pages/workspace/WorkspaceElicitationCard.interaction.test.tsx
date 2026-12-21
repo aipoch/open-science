@@ -2245,6 +2245,43 @@ describe('elicitation reported input regressions', () => {
     })
   })
 
+  it('validates both selection limits after restoring an unfinished ordinary form', async () => {
+    const fields: ElicitationField[] = [
+      {
+        id: 'tags',
+        label: 'Tags',
+        kind: 'multi-select',
+        required: true,
+        minItems: 2,
+        maxItems: 2,
+        options: ['a', 'b', 'c'].map((value) => ({ label: value, value }))
+      }
+    ]
+    const onRespond = vi.fn().mockResolvedValue(undefined)
+    await act(async () =>
+      root.render(
+        <WorkspaceElicitationCard
+          elicitation={{ message: request.message, fields, state: 'pending' }}
+          request={{ ...request, fields }}
+          editDraft={{
+            requestId: request.requestId,
+            activeQuestionIndex: 0,
+            values: { tags: ['b'] }
+          }}
+          onRespond={onRespond}
+        />
+      )
+    )
+    const [a, b, c] = container.querySelectorAll<HTMLInputElement>('input[type="checkbox"]')
+    expect(b.checked).toBe(true)
+    expect(button('Continue').disabled).toBe(true)
+    await act(async () => a.click())
+    expect(button('Continue').disabled).toBe(false)
+    await act(async () => c.click())
+    expect(button('Continue').disabled).toBe(true)
+    expect(onRespond).not.toHaveBeenCalled()
+  })
+
   it.each([20, undefined])('EL-02 edits a date-time with maxLength %s', async (maxLength) => {
     const field: ElicitationField = {
       id: 'time',

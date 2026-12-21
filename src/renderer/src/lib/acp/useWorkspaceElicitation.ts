@@ -7,9 +7,14 @@ import type {
   AcpStateSnapshot,
   ElicitationResponse
 } from '../../../../shared/acp'
+import {
+  DesktopRuntimeDisconnectedError,
+  DesktopRuntimeWriteNotSubmittedError
+} from '../../../../shared/desktop-runtime-recovery'
 import type { PermissionProfileId } from '../../../../shared/permission-profiles'
 import { isSessionSizeLimitError } from '../../../../shared/session-persistence'
 import { useSessionStore } from '../../stores/session-store'
+import { getAcpRuntimeSnapshotScope } from './runtime-snapshot-revision-owner'
 import type { WorkspaceSessionRuntimeSelection } from './useWorkspaceAgentRuntime'
 import {
   respondToWorkspaceElicitation,
@@ -20,8 +25,7 @@ import {
   useWorkspaceElicitationFailures
 } from './workspace-operation-error'
 
-const createWorkspaceElicitationRuntime = async (): Promise<WorkspaceElicitationRuntime> => ({
-  state: await window.api.acp.getState(),
+const sessionCommands = {
   resumeSession: (
     sessionId: AcpResumeSessionRequest['sessionId'],
     cwd: AcpResumeSessionRequest['cwd'],
@@ -63,13 +67,28 @@ const createWorkspaceElicitationRuntime = async (): Promise<WorkspaceElicitation
       projectId,
       permissionProfile,
       memoryEnabled
-    }),
-  respondToElicitation: async (response) => {
-    const commandResponse = (await window.api.acp.respondToElicitation(response)) as
-      AcpStateCommandResponse | AcpStateSnapshot
-    return 'result' in commandResponse ? commandResponse.result : commandResponse
+    })
+} satisfies Pick<WorkspaceElicitationRuntime, 'resumeSession' | 'resetSessionContext'>
+
+const createWorkspaceElicitationRuntime = async (): Promise<WorkspaceElicitationRuntime> => {
+  const scope = getAcpRuntimeSnapshotScope()
+  const state = await window.api.acp.getState()
+  if (scope !== getAcpRuntimeSnapshotScope()) throw new DesktopRuntimeWriteNotSubmittedError()
+
+  return {
+    state,
+    ...sessionCommands,
+    respondToElicitation: async (response) => {
+      if (scope !== getAcpRuntimeSnapshotScope()) throw new DesktopRuntimeWriteNotSubmittedError()
+      const commandResponse = (await window.api.acp.respondToElicitation(response)) as
+        AcpStateCommandResponse | AcpStateSnapshot
+      if (scope !== getAcpRuntimeSnapshotScope()) throw new DesktopRuntimeDisconnectedError()
+      return 'result' in commandResponse
+        ? { ...commandResponse.result, revision: commandResponse.revision }
+        : commandResponse
+    }
   }
-})
+}
 
 const useWorkspaceElicitation = (
   resolveSessionRuntimeSelection: (sessionId: string) => WorkspaceSessionRuntimeSelection,

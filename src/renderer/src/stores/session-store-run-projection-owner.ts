@@ -14,7 +14,7 @@ import type { ElicitationAnswer, PendingElicitationRequest } from '../../../shar
 import type { AcpModelCallUsage, AcpTurnTokenUsage } from '../../../shared/acp-usage-contract'
 import {
   MAX_ELICITATION_MESSAGE_CHARS,
-  MAX_ELICITATION_MULTI_SELECT_VALUES,
+  isValidElicitationValue,
   resolveAgentUserChoiceQuestions
 } from '../../../shared/elicitation'
 import type {
@@ -597,14 +597,14 @@ export const createSessionRunProjectionOwner = <
           request?.sessionId === sessionId &&
           request.toolCallId === activityId &&
           request.requestId === requestId
-        const fields = projection?.fields ?? (matchesRequest ? request.fields : undefined)
+        if (request && !matchesRequest) return
+        const fields = request?.fields ?? projection?.fields
         if (!fields || draft.requestId !== requestId) return
         const questions = resolveAgentUserChoiceQuestions(fields)
         if (
-          !questions ||
           !Number.isInteger(draft.activeQuestionIndex) ||
           draft.activeQuestionIndex < 0 ||
-          draft.activeQuestionIndex >= questions.length
+          draft.activeQuestionIndex >= (questions?.length ?? 1)
         )
           return
         drafts[activityId] = {
@@ -612,19 +612,29 @@ export const createSessionRunProjectionOwner = <
           values: Object.fromEntries(
             fields.map((field) => {
               const value = draft.values[field.id]
-              return [
-                field.id,
-                typeof value === 'string'
-                  ? value.slice(0, MAX_ELICITATION_MESSAGE_CHARS)
-                  : Array.isArray(value)
-                    ? value.slice(0, MAX_ELICITATION_MULTI_SELECT_VALUES)
-                    : value &&
-                        typeof value === 'object' &&
-                        value.status === 'skipped' &&
-                        questions.some((question) => question.choiceField.id === field.id)
-                      ? { status: 'skipped' as const }
-                      : undefined
-              ]
+              if (
+                value &&
+                typeof value === 'object' &&
+                !Array.isArray(value) &&
+                value.status === 'skipped' &&
+                questions?.some((question) => question.choiceField.id === field.id)
+              )
+                return [field.id, { status: 'skipped' as const }]
+              // Keep unfinished inputs editable. Submission still checks all field constraints.
+              if (field.kind === 'text' && typeof value === 'string')
+                return [field.id, value.slice(0, MAX_ELICITATION_MESSAGE_CHARS)]
+              if (field.kind === 'number' || field.kind === 'integer')
+                return [field.id, Number.isFinite(value) ? value : undefined]
+              if (field.kind === 'multi-select') {
+                const options = { ...field, minItems: undefined, maxItems: undefined }
+                return [
+                  field.id,
+                  isValidElicitationValue(options, value) && Array.isArray(value)
+                    ? [...value]
+                    : undefined
+                ]
+              }
+              return [field.id, isValidElicitationValue(field, value) ? value : undefined]
             })
           )
         }

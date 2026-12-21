@@ -508,7 +508,7 @@ const WorkspaceElicitationCard = ({
   // Capture edits without confirming a question or emitting an Agent response. The callback can
   // change on store updates; only local input/navigation changes should publish another snapshot.
   const publishEditDraft = useEffectEvent(() => {
-    if (!readOnly && request && choiceQuestions && elicitation.state === 'pending') {
+    if (!readOnly && request && elicitation.state === 'pending') {
       onEditDraftChange?.({
         requestId: request.requestId,
         values,

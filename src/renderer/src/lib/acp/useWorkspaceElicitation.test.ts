@@ -3,11 +3,17 @@
 import { act, cleanup, renderHook } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
+import { toAcpStateCommandResponse } from '../../../../shared/acp'
 import {
   materializeSessionConversationGraph,
   SESSION_SIZE_LIMIT_ERROR_CODE
 } from '../../../../shared/session-persistence'
+import { useDesktopRuntimeRecoveryStore } from '../../stores/desktop-runtime-recovery-store'
 import { createInitialSessionState, useSessionStore } from '../../stores/session-store'
+import {
+  resetWorkspaceRuntimeEventOwnerForTests,
+  syncWorkspaceInteractionStateFromSnapshot
+} from './workspace-runtime-event-owner'
 
 const respondToWorkspaceElicitation = vi.hoisted(() => vi.fn())
 
@@ -44,6 +50,92 @@ describe('createWorkspaceElicitationRuntime', () => {
   })
 
   afterEach(cleanup)
+
+  it('clears a live question using the revision on the Main command response', async () => {
+    const runtimeModule = await vi.importActual<typeof import('./workspace-elicitation-runtime')>(
+      './workspace-elicitation-runtime'
+    )
+    const sessionId = 'session-1'
+    const request = {
+      sessionId,
+      requestId: 'choice',
+      toolCallId: 'tool',
+      message: 'Choose',
+      fields: []
+    }
+    const initial = {
+      revision: 1,
+      status: 'connected' as const,
+      cwd: '/workspace',
+      sessionIds: [sessionId],
+      events: [],
+      pendingPermissions: [],
+      pendingElicitations: [request],
+      permissionProfiles: {},
+      permissionGrants: {},
+      contextUsageBySession: {},
+      promptInFlight: false,
+      promptInFlightSessionIds: []
+    }
+    useSessionStore.setState({
+      ...createInitialSessionState(),
+      sessions: [
+        {
+          id: sessionId,
+          projectId: 'project',
+          title: 'Question',
+          cwd: initial.cwd,
+          status: 'running',
+          messages: [],
+          createdAt: 1,
+          updatedAt: 1
+        }
+      ]
+    })
+    vi.mocked(window.api.acp.getState).mockResolvedValueOnce(initial)
+    vi.mocked(window.api.acp.respondToElicitation).mockResolvedValueOnce(
+      toAcpStateCommandResponse({ ...initial, revision: 2, pendingElicitations: [] })
+    )
+    const pending = (): boolean | undefined =>
+      useSessionStore.getState().sessions[0].interactionState?.elicitation
+    try {
+      syncWorkspaceInteractionStateFromSnapshot(initial)
+      expect(pending()).toBe(true)
+      await runtimeModule.respondToWorkspaceElicitation(await createWorkspaceElicitationRuntime(), {
+        requestId: request.requestId,
+        action: 'decline'
+      })
+      expect(pending()).toBe(false)
+      expect(syncWorkspaceInteractionStateFromSnapshot(initial)).toBe(false)
+    } finally {
+      resetWorkspaceRuntimeEventOwnerForTests()
+      useSessionStore.setState(createInitialSessionState())
+    }
+  })
+
+  it('rejects an in-flight reply from a replaced service and prevents resubmission', async () => {
+    const { generation } = useDesktopRuntimeRecoveryStore.getState()
+    useDesktopRuntimeRecoveryStore.setState({ generation: 'first' })
+    try {
+      const runtime = await createWorkspaceElicitationRuntime()
+      const respond = vi.mocked(window.api.acp.respondToElicitation)
+      respond.mockImplementationOnce(async () => {
+        useDesktopRuntimeRecoveryStore.setState({ generation: 'replacement' })
+        return { revision: 99, result: runtime.state }
+      })
+      const answer = { requestId: 'choice', action: 'decline' as const }
+      await expect(runtime.respondToElicitation(answer)).rejects.toMatchObject({
+        code: 'desktop-runtime-disconnected'
+      })
+      await expect(runtime.respondToElicitation(answer)).rejects.toMatchObject({
+        code: 'desktop-runtime-not-submitted'
+      })
+      expect(respond).toHaveBeenCalledOnce()
+    } finally {
+      useDesktopRuntimeRecoveryStore.setState({ generation })
+      resetWorkspaceRuntimeEventOwnerForTests()
+    }
+  })
 
   it('forwards a disabled conversation Memory preference through resume and reset', async () => {
     const runtime = await createWorkspaceElicitationRuntime()
