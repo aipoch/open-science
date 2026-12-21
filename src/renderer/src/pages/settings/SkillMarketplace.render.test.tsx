@@ -98,6 +98,30 @@ const select = async (label: string, value: string): Promise<void> => {
 }
 
 describe('Skill Marketplace', () => {
+  it('opens details before installing a mutable latest entry', async () => {
+    const latestEntry = { ...entries[0], version: 'latest' }
+    list.mockResolvedValueOnce({
+      ok: true,
+      value: { ...marketplaceCatalog, entries: [latestEntry], installations: {} }
+    })
+    const onNavigate = vi.fn()
+    await act(async () => {
+      root.render(<SkillMarketplace view={{ kind: 'marketplace' }} onNavigate={onNavigate} />)
+    })
+    const detailsButton = [...container.querySelectorAll<HTMLButtonElement>('button')].find(
+      (button) => button.textContent === 'View details'
+    )
+    expect(detailsButton).toBeDefined()
+    await act(async () => detailsButton!.click())
+    expect(onNavigate).toHaveBeenCalledWith(
+      expect.objectContaining({
+        kind: 'marketplace-detail',
+        id: latestEntry.id,
+        snapshotId: marketplaceCatalog.snapshotId
+      })
+    )
+  })
+
   const detailView: SkillMarketplaceView = {
     kind: 'marketplace-detail',
     id: marketplaceEntry.id,
