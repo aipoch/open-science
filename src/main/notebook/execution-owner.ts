@@ -73,7 +73,12 @@ import {
   buildShellEnv,
   type NotebookShellProcess
 } from './shell-process'
-import { hasIncompleteShellCleanup, type NotebookShellResult } from './shell-process-contract'
+import {
+  hasIncompleteShellCleanup,
+  retiredShellDispatchResult,
+  type NotebookShellDispatchBinding,
+  type NotebookShellResult
+} from './shell-process-contract'
 import {
   captureShellRuntimeBinding,
   defaultShellRuntimeBinding,
@@ -1643,7 +1648,8 @@ class NotebookExecutionOwner {
     request: ExecuteShellRequest,
     signal?: AbortSignal,
     onAdmitted?: (run: NotebookRunRecord) => void,
-    onStopFailure?: (error: NotebookExecutionStopError) => void
+    onStopFailure?: (error: NotebookExecutionStopError) => void,
+    dispatchBinding?: NotebookShellDispatchBinding
   ): Promise<NotebookShellResult> {
     const runtimeBinding = captureShellRuntimeBinding(
       request.shellRuntime ?? this.shellRuntimeBinding
@@ -1992,20 +1998,22 @@ class NotebookExecutionOwner {
               })
               let shellResult: NotebookShellResult | undefined
               try {
-                shellResult = await (blockedMutation
-                  ? Promise.resolve<NotebookShellResult>({
-                      stdout: '',
-                      stderr: `MANAGED_RUNTIME_MUTATION_BLOCKED: ${blockedMutation.message}`,
-                      exitCode: null,
-                      shellCommandState: 'not-submitted',
-                      executionStarted: false
-                    })
-                  : preparedShell
-                    ? preparedShell.execute(lifecycleSignal)
-                    : this.shellProcess.execute({
-                        ...shellProcessRequest,
-                        signal: lifecycleSignal
-                      }))
+                shellResult = await (dispatchBinding && !dispatchBinding.isCurrent()
+                  ? Promise.resolve(retiredShellDispatchResult())
+                  : blockedMutation
+                    ? Promise.resolve<NotebookShellResult>({
+                        stdout: '',
+                        stderr: `MANAGED_RUNTIME_MUTATION_BLOCKED: ${blockedMutation.message}`,
+                        exitCode: null,
+                        shellCommandState: 'not-submitted',
+                        executionStarted: false
+                      })
+                    : preparedShell
+                      ? preparedShell.execute(lifecycleSignal)
+                      : this.shellProcess.execute({
+                          ...shellProcessRequest,
+                          signal: lifecycleSignal
+                        }))
               } finally {
                 // An interpreter can exit without a command receipt after writing files.
                 const exitedWithoutReceipt =

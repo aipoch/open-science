@@ -140,6 +140,11 @@ const sameCleanupDomain = (left: NotebookSandboxTarget, right: NotebookSandboxTa
 const cleanupComplete = (result: NotebookSandboxCleanupResult): boolean =>
   result.processesTerminated && result.networkClosed && result.temporaryResourcesRemoved
 
+const isTransientFileDeletion = (error: unknown): boolean =>
+  ['EBUSY', 'EMFILE', 'ENFILE', 'ENOTEMPTY', 'EPERM', 'EACCES'].includes(
+    (error as NodeJS.ErrnoException)?.code ?? ''
+  )
+
 export const runRAccessProbe = async (
   invocation: NotebookSandboxedSpawn,
   cwd: string,
@@ -318,6 +323,7 @@ type ConfirmedShellFileCleanup = {
   root?: CommandFileIdentity
   receipt?: CommandFileIdentity
   content?: string
+  detached?: true
 }
 
 const commandFileIdentity = ({ dev, ino, birthtimeMs }: Stats): CommandFileIdentity => ({
@@ -451,6 +457,7 @@ class NotebookNetworkSandboxOwner implements NotebookProcessSandbox {
     Map<NotebookCommandRuntime, Set<string>>
   >()
   private readonly pendingTemporaryRoots = new Map<string, string>()
+  private readonly confirmedFileCleanups = new Map<string, Promise<unknown>>()
   private readonly retainedCommandRoots = new Map<string, RetainedCommandRoot>()
   private commandCreationQueue: Promise<void> = Promise.resolve()
   private commandRootsScanned = false
@@ -1406,6 +1413,20 @@ class NotebookNetworkSandboxOwner implements NotebookProcessSandbox {
         )
         const backendComplete =
           sandboxCleanup.status === 'fulfilled' && cleanupComplete(sandboxCleanup.value)
+        const releaseShellProcessOwnership = cleanupOutcome?.releaseShellProcessOwnership
+        const canDetachFiles =
+          nativeWindows &&
+          windowsProtectionRequired === false &&
+          windowsProcessKind === 'shell' &&
+          Boolean(invocation.windowsShellControlPipe && invocation.superviseProcessTree) &&
+          Boolean(wrapped.processTreeProof) &&
+          cleanupOutcome?.processesTerminated === true &&
+          cleanupOutcome?.processState === 'started-and-reaped' &&
+          releaseShellProcessOwnership !== undefined &&
+          sandboxCleanup.status === 'fulfilled' &&
+          sandboxCleanup.value.processState === 'started-and-reaped' &&
+          backendComplete &&
+          Boolean(retained?.root && retained.receipt && retained.content && this.options.configRoot)
         if (backendComplete && epoch && this.liveFolderAccess.get(epoch) === access) {
           this.liveFolderAccess.delete(epoch)
         }
@@ -1418,18 +1439,57 @@ class NotebookNetworkSandboxOwner implements NotebookProcessSandbox {
         const resumableFileCleanup =
           backendComplete &&
           invocation.runtime === 'bash' &&
-          cleanupReason === 'cancel' &&
+          (canDetachFiles || cleanupReason === 'cancel') &&
           this.options.configRoot
             ? await this.captureShellFileCleanup(commandTempRoot, receipt, retained).catch(
                 () => undefined
               )
             : undefined
-        const temporaryCleanup = backendComplete
-          ? await this.removeCommandTemporaryRoot(commandTempRoot, receipt, retained).then(
+        let temporaryCleanup = backendComplete
+          ? await this.removeCommandTemporaryRoot(commandTempRoot, receipt, retained, {
+              lastAttempt: canDetachFiles && resumableFileCleanup ? 0 : undefined
+            }).then(
               () => ({ status: 'fulfilled' as const }),
               (error) => ({ status: 'rejected' as const, reason: error })
             )
           : { status: 'rejected' as const, reason: new Error('Backend cleanup incomplete.') }
+        let detachedCleanupId: string | undefined
+        await waitForNetworkApprovals()
+        if (
+          canDetachFiles &&
+          resumableFileCleanup &&
+          temporaryCleanup.status === 'rejected' &&
+          isTransientFileDeletion(temporaryCleanup.reason)
+        ) {
+          const evidence = { ...resumableFileCleanup, detached: true as const }
+          try {
+            releaseShellProcessOwnership?.()
+            detachedCleanupId = await this.recordShellFileCleanup(
+              invocation,
+              evidence,
+              commandTempRoot
+            )
+          } catch (error) {
+            this.log.warn(
+              'could not release the original Shell receipt',
+              diagnosticErrorFields(error)
+            )
+          }
+          if (detachedCleanupId) {
+            this.continueDetachedShellFileCleanup(detachedCleanupId, commandTempRoot, evidence)
+          } else {
+            // Keep the original cleanup fence if the file owner could not publish its evidence.
+            temporaryCleanup = await this.removeCommandTemporaryRoot(
+              commandTempRoot,
+              receipt,
+              retained,
+              { firstAttempt: 1 }
+            ).then(
+              () => ({ status: 'fulfilled' as const }),
+              (error) => ({ status: 'rejected' as const, reason: error })
+            )
+          }
+        }
         if (temporaryCleanup.status === 'fulfilled') {
           this.pendingTemporaryRoots.delete(commandTempRoot)
         }
@@ -1461,14 +1521,15 @@ class NotebookNetworkSandboxOwner implements NotebookProcessSandbox {
             sandboxCleanup.value.temporaryResourcesRemoved &&
             temporaryCleanup.status === 'fulfilled'
         }
-        await waitForNetworkApprovals()
         const temporaryCleanupId =
-          deletionError && resumableFileCleanup
+          detachedCleanupId ??
+          (deletionError && resumableFileCleanup
             ? await this.recordShellFileCleanup(invocation, resumableFileCleanup, commandTempRoot)
-            : undefined
+            : undefined)
         const result: NotebookSandboxCleanupResult = {
           ...facts,
           ...(temporaryCleanupId ? { temporaryCleanupId } : {}),
+          ...(detachedCleanupId ? { fileCleanupDetached: true } : {}),
           ...(deletionError && typeof deletionError.path === 'string'
             ? { temporaryCleanupPath: deletionError.path }
             : {})
@@ -1494,7 +1555,7 @@ class NotebookNetworkSandboxOwner implements NotebookProcessSandbox {
       })()
       cleanupPromise = cleanupPromise.then(
         (result) => {
-          if (cleanupComplete(result)) {
+          if (cleanupComplete(result) || result.fileCleanupDetached) {
             this.pendingCommandCleanups.delete(pendingCleanup)
           } else {
             this.pendingCommandCleanups.add(pendingCleanup)
@@ -2470,6 +2531,7 @@ class NotebookNetworkSandboxOwner implements NotebookProcessSandbox {
       results.some(
         (result) =>
           !cleanupComplete(result) &&
+          !result.fileCleanupDetached &&
           !(
             this.platform === 'darwin' &&
             target.kind === 'native' &&
@@ -2586,9 +2648,19 @@ class NotebookNetworkSandboxOwner implements NotebookProcessSandbox {
     receipt: string,
     retained:
       | (ConfirmedShellFileCleanup & { blocked?: boolean })
-      | undefined = this.retainedCommandRoots.get(root)
+      | undefined = this.retainedCommandRoots.get(root),
+    {
+      firstAttempt = 0,
+      lastAttempt = 5,
+      detached = false
+    }: {
+      firstAttempt?: number
+      lastAttempt?: number
+      detached?: boolean
+    } = {}
   ): Promise<void> {
-    for (let attempt = 0; ; attempt++) {
+    for (let attempt = firstAttempt; ; attempt++) {
+      if (attempt > 0) await delay(200 * attempt, undefined, { ref: !detached })
       try {
         if (retained) await this.validateRetainedCommandRoot(root, receipt, retained)
         await rm(root, { recursive: true, force: true })
@@ -2602,15 +2674,8 @@ class NotebookNetworkSandboxOwner implements NotebookProcessSandbox {
         // fs.rm's transient error codes; process/network cleanup must already have succeeded.
         // EACCES joins the list because Node's fs.rm retries omit it, which hosted Windows
         // runners can surface for a recently exited probe cwd.
-        if (
-          this.platform !== 'win32' ||
-          attempt >= 5 ||
-          !['EBUSY', 'EMFILE', 'ENFILE', 'ENOTEMPTY', 'EPERM', 'EACCES'].includes(
-            (error as NodeJS.ErrnoException)?.code ?? ''
-          )
-        )
+        if (this.platform !== 'win32' || attempt >= lastAttempt || !isTransientFileDeletion(error))
           throw error
-        await delay(200 * (attempt + 1))
       }
     }
   }
@@ -2656,7 +2721,7 @@ class NotebookNetworkSandboxOwner implements NotebookProcessSandbox {
     try {
       // Only the sandbox owner can publish evidence after process and network cleanup completes.
       await writeDurableJsonFile(
-        join(this.options.configRoot, 'notebook-file-cleanup', `${id}.json`),
+        this.shellFileCleanupRecord(id),
         JSON.stringify({ projectId, sessionId, ...evidence })
       )
       return id
@@ -2664,6 +2729,39 @@ class NotebookNetworkSandboxOwner implements NotebookProcessSandbox {
       this.log.warn('could not retain Notebook file cleanup evidence', diagnosticErrorFields(error))
       return undefined
     }
+  }
+
+  private shellFileCleanupRecord(id: string): string {
+    return join(this.options.configRoot!, 'notebook-file-cleanup', `${id}.json`)
+  }
+
+  private continueDetachedShellFileCleanup(
+    id: string,
+    root: string,
+    evidence: ConfirmedShellFileCleanup
+  ): void {
+    // From here on, neither startup reconciliation nor disposal owns this root.
+    this.pendingTemporaryRoots.delete(root)
+    this.retainedCommandRoots.delete(root)
+    void this.runConfirmedFileCleanup(id, () =>
+      this.removeConfirmedShellFiles(id, root, evidence, true)
+    ).catch((error: unknown) => {
+      this.log.warn('detached Notebook file cleanup incomplete', {
+        id,
+        ...diagnosticErrorFields(error)
+      })
+    })
+  }
+
+  private runConfirmedFileCleanup<T>(id: string, cleanup: () => Promise<T>): Promise<T> {
+    const current = (this.confirmedFileCleanups.get(id) ?? Promise.resolve())
+      .catch(() => undefined)
+      .then(cleanup)
+      .finally(() => {
+        if (this.confirmedFileCleanups.get(id) === current) this.confirmedFileCleanups.delete(id)
+      })
+    this.confirmedFileCleanups.set(id, current)
+    return current
   }
 
   async retryConfirmedShellFileCleanup({
@@ -2676,11 +2774,21 @@ class NotebookNetworkSandboxOwner implements NotebookProcessSandbox {
     sessionId: string
   }): Promise<boolean> {
     if (!COMMAND_TEMP_ID.test(id) || !this.options.configRoot) return false
+    return this.runConfirmedFileCleanup(id, () =>
+      this.retryShellFileCleanup(id, projectId, sessionId)
+    )
+  }
+
+  private async retryShellFileCleanup(
+    id: string,
+    projectId: string,
+    sessionId: string
+  ): Promise<boolean> {
     const root = join(this.commandTemporaryRoot(), `command-${id}`)
     // The in-process owner remains responsible while it still has the original capability.
     if (this.pendingTemporaryRoots.has(root)) return false
     const record = await readDurableJsonFile(
-      join(this.options.configRoot, 'notebook-file-cleanup', `${id}.json`),
+      this.shellFileCleanupRecord(id),
       (contents): ConfirmedShellFileCleanup => {
         const evidence = JSON.parse(contents)
         if (
@@ -2699,9 +2807,30 @@ class NotebookNetworkSandboxOwner implements NotebookProcessSandbox {
       { maxBytes: 16_384 }
     )
     if (record.status === 'missing') return false
-    const evidence = record.value
-    await this.removeCommandTemporaryRoot(root, `${root}.receipt`, evidence)
+    await this.removeConfirmedShellFiles(id, root, record.value)
     return true
+  }
+
+  private async removeConfirmedShellFiles(
+    id: string,
+    root: string,
+    evidence: ConfirmedShellFileCleanup,
+    background = false
+  ): Promise<void> {
+    const recordPath = this.shellFileCleanupRecord(id)
+    const recordIdentity = evidence.detached ? await lstat(recordPath) : undefined
+    if (recordIdentity && !recordIdentity.isFile())
+      throw new Error('Notebook file cleanup evidence is not a regular file.')
+    await this.removeCommandTemporaryRoot(root, `${root}.receipt`, evidence, {
+      firstAttempt: background ? 1 : 0,
+      detached: background
+    })
+    if (!recordIdentity) return
+    const currentRecord = await statCommandFile(recordPath)
+    if (!currentRecord) return
+    if (!currentRecord.isFile() || !sameFileIdentity(recordIdentity, currentRecord))
+      throw new Error('Notebook file cleanup evidence identity changed.')
+    await rm(recordPath, { force: true })
   }
 
   private async validateRetainedCommandRoot(
