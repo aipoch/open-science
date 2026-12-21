@@ -133,7 +133,7 @@ export function ScheduleExamples({
       icon: ChartNoAxesCombined,
       name: t('Capture work experience as a reusable capability'),
       message: t(
-        'Find recurring, stable, effective work in this week’s project conversations and tasks. Reuse an existing skill when possible, otherwise create and save a new personal skill, then report its name, use cases, and a reusable command.'
+        'Find recurring, stable, effective work in this week’s project conversations and tasks. Reuse an existing capability when possible, otherwise create and save a new personal capability, then report its name, use cases, and a reusable command.'
       ),
       rule: { kind: 'weekly', weekdays: [5], time: '17:00', timeZone }
     }
