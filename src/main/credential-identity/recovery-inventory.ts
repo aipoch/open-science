@@ -46,15 +46,21 @@ const proofSchema = challengeSchema.extend({
     .max(4 * Math.ceil(MAX_PROOF_BYTES / 3))
     .nullable(),
   failure: z
-    .enum([
-      'profile-read-failed',
-      'profile-too-large',
-      'profile-invalid-json',
-      'key-verification-failed',
-      'profile-verification-failed',
-      'live-proof-failed',
-      'unknown'
-    ])
+    .object({
+      code: z.enum([
+        'profile-read-failed',
+        'profile-too-large',
+        'profile-invalid-json',
+        'key-verification-failed',
+        'profile-verification-failed',
+        'live-proof-failed',
+        'unknown'
+      ]),
+      systemCode: z
+        .enum(['EACCES', 'EPERM', 'EBUSY', 'ENOENT', 'EIO', 'EMFILE', 'ENFILE', 'ETIMEDOUT', 'UNKNOWN'])
+        .optional(),
+      osStatus: z.number().int().min(0).max(0xffffffff).optional()
+    })
     .optional()
 })
 
@@ -80,13 +86,18 @@ export function serveWindowsRecoveryProof(
     const { nonce } = request.data
     let encrypted: string | null = null
     let failure:
-      | 'profile-read-failed'
-      | 'profile-too-large'
-      | 'profile-invalid-json'
-      | 'key-verification-failed'
-      | 'profile-verification-failed'
-      | 'live-proof-failed'
-      | 'unknown'
+      | {
+          code:
+            | 'profile-read-failed'
+            | 'profile-too-large'
+            | 'profile-invalid-json'
+            | 'key-verification-failed'
+            | 'profile-verification-failed'
+            | 'live-proof-failed'
+            | 'unknown'
+          systemCode?: string
+          osStatus?: number
+        }
       | undefined
     try {
       const proof = prove(recoveryChallenge(attemptId, nonce))
@@ -96,19 +107,22 @@ export function serveWindowsRecoveryProof(
       if (error instanceof CredentialIdentityError) {
         const parsed = windowsCredentialDiagnosticSchema.safeParse(error.diagnostic)
         if (parsed.success) {
-          failure = [
+          const code = [
             'profile-read-failed',
             'profile-too-large',
             'profile-invalid-json',
             'key-verification-failed',
             'profile-verification-failed',
             'live-proof-failed'
-          ].includes(parsed.data.code)
-            ? parsed.data.code
-            : 'unknown'
+          ].includes(parsed.data.code) ? parsed.data.code : 'unknown'
+          failure = {
+            code,
+            ...(parsed.data.systemCode ? { systemCode: parsed.data.systemCode } : {}),
+            ...(parsed.data.osStatus !== undefined ? { osStatus: parsed.data.osStatus } : {})
+          }
         }
       } else {
-        failure = 'unknown'
+        failure = { code: 'unknown' }
       }
     }
     try {
@@ -148,7 +162,9 @@ export async function requestWindowsRecoveryProof(
     if (response.attemptId !== attemptId || response.nonce !== nonce) throw new Error()
     if (response.failure) {
       throw new CredentialIdentityError('windows-profile-key-unavailable', undefined, {
-        code: response.failure
+        code: response.failure.code,
+        ...(response.failure.systemCode ? { systemCode: response.failure.systemCode } : {}),
+        ...(response.failure.osStatus !== undefined ? { osStatus: response.failure.osStatus } : {})
       })
     }
     if (response.encrypted === null) throw new Error()

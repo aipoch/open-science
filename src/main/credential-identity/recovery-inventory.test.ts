@@ -133,9 +133,8 @@ describe('live Windows recovery proof', () => {
     })
     expect(respond.mock.calls[0][0]).toMatchObject({
       encrypted: null,
-      failure: 'profile-read-failed'
+      failure: { code: 'profile-read-failed', systemCode: 'EBUSY' }
     })
-    expect(JSON.stringify(respond.mock.calls)).not.toContain('EBUSY')
   })
 
   it.each([
