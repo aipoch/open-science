@@ -57,7 +57,17 @@ const proofSchema = challengeSchema.extend({
         'unknown'
       ]),
       systemCode: z
-        .enum(['EACCES', 'EPERM', 'EBUSY', 'ENOENT', 'EIO', 'EMFILE', 'ENFILE', 'ETIMEDOUT', 'UNKNOWN'])
+        .enum([
+          'EACCES',
+          'EPERM',
+          'EBUSY',
+          'ENOENT',
+          'EIO',
+          'EMFILE',
+          'ENFILE',
+          'ETIMEDOUT',
+          'UNKNOWN'
+        ])
         .optional(),
       osStatus: z.number().int().min(0).max(0xffffffff).optional()
     })
@@ -107,14 +117,15 @@ export function serveWindowsRecoveryProof(
       if (error instanceof CredentialIdentityError) {
         const parsed = windowsCredentialDiagnosticSchema.safeParse(error.diagnostic)
         if (parsed.success) {
-          const code = [
-            'profile-read-failed',
-            'profile-too-large',
-            'profile-invalid-json',
-            'key-verification-failed',
-            'profile-verification-failed',
-            'live-proof-failed'
-          ].includes(parsed.data.code) ? parsed.data.code : 'unknown'
+          const code =
+            parsed.data.code === 'profile-read-failed' ||
+            parsed.data.code === 'profile-too-large' ||
+            parsed.data.code === 'profile-invalid-json' ||
+            parsed.data.code === 'key-verification-failed' ||
+            parsed.data.code === 'profile-verification-failed' ||
+            parsed.data.code === 'live-proof-failed'
+              ? parsed.data.code
+              : 'unknown'
           failure = {
             code,
             ...(parsed.data.systemCode ? { systemCode: parsed.data.systemCode } : {}),
@@ -161,8 +172,9 @@ export async function requestWindowsRecoveryProof(
     const response = proofSchema.parse(await reply.promise)
     if (response.attemptId !== attemptId || response.nonce !== nonce) throw new Error()
     if (response.failure) {
+      const code = response.failure.code === 'unknown' ? 'live-proof-failed' : response.failure.code
       throw new CredentialIdentityError('windows-profile-key-unavailable', undefined, {
-        code: response.failure.code,
+        code,
         ...(response.failure.systemCode ? { systemCode: response.failure.systemCode } : {}),
         ...(response.failure.osStatus !== undefined ? { osStatus: response.failure.osStatus } : {})
       })
