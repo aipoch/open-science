@@ -20,25 +20,20 @@ credentials available. They do not guarantee identical model responses, third-pa
 availability, scientific conclusions or byte-for-byte reproduction of an analysis.
 
 A `.science` package can include either `introduction.md` or `introduction.html`.
-Version 2 of `attachment/attachment.json` records one entry and its presentation assets in
-`introduction.files` with relative paths, MIME types, byte sizes and SHA-256 digests.
-The files live under `attachment/introduction/`. The package declares
-`attachment-introduction-directory-v1` and, for HTML, `attachment-introduction-html-v1`.
-Publish compatible case readers and the extractor before releasing this writer. Older clients
-prompt for an update. The outer package version stays unchanged.
+Version 2 records the entry and its presentation assets in `introduction.files`, under
+`attachment/introduction/`, with relative paths and integrity metadata. It declares
+`attachment-introduction-directory-v1` and, when HTML is selected,
+`attachment-introduction-html-v1`. Release compatible readers and the extractor first. Older
+clients prompt for an update, while the outer package version stays unchanged.
 
-Use `./assets/logo.png` for a presentation image, `./logo.png` for a business attachment and
-`./.resources/skill/abc` for a Skill. Encode each URL component separately. Markdown accepts
-presentation images. HTML also supports local stylesheets, WOFF2 fonts, classic scripts, JSON
-and plain text. Use `await introduction.getAssetUrl('./assets/logo.png')` for an image or
-`await introduction.getAssetText('./assets/chart.json')` for JSON or text. The viewer supplies
-the runtime inside a sandbox. Bundle dependencies offline. CSS URLs resolve from the stylesheet.
-HTML is limited to 8 MiB. Up to 256 assets may occupy 8 MiB each and 64 MiB combined.
+Use `./assets/...` for presentation assets, `./...` for business attachments and
+`./.resources/...` for Skills. Markdown accepts presentation images. HTML uses the sandboxed
+offline runtime for local CSS, WOFF2 fonts, scripts, JSON and text, within the existing size and
+asset limits.
 
-The reader also accepts flat v1 indexes, where `introductionFormat` defaults to `md`.
-An unchanged legacy entry that cannot migrate retains v1 on export. An unmarked HTML file
-remains inactive until the author explicitly selects it. Packages without an introduction
-continue to use v1.
+Flat v1 indexes remain supported and default `introductionFormat` to `md`. Unchanged legacy
+entries stay v1 on export, unselected HTML remains inactive, and packages without an introduction
+keep v1 behavior.
 
 ## Version and deprecation rules
 
