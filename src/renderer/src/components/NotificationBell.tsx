@@ -28,9 +28,15 @@ import { useNotificationInboxStore } from '@/stores/notification-inbox-store'
 import { useProjectStore } from '@/stores/project-store'
 import { useSessionStore } from '@/stores/session-store'
 import { useSettingsStore } from '@/stores/settings-store'
+import { useTeamNotificationsStore } from '@/stores/team-notifications-store'
 import { Alert } from '@/components/ui/alert'
 import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from './ui/tooltip'
 import { NotificationErrorBoundary } from './NotificationErrorBoundary'
+import {
+  TeamAnnouncementDetailDialog,
+  TeamNotificationsPanel,
+  TeamNotificationsRefreshButton
+} from './TeamNotificationsPanel'
 import { NotificationEventIcon } from './NotificationEventIcon'
 import {
   notificationEventToneClasses,
@@ -241,17 +247,28 @@ const NotificationBellContent = ({
     return labels[unit]
   }
   const [open, setOpen] = useState(false)
+  const [activeTab, setActiveTab] = useState<'tasks' | 'team'>('tasks')
+  const [selectedAnnouncement, setSelectedAnnouncement] = useState<{
+    id: string
+    connectionKey: string
+  }>()
   const isMobile = useMediaQuery(MOBILE_MESSAGE_CENTER_QUERY)
   const rootRef = useRef<HTMLDivElement>(null)
   const triggerRef = useRef<HTMLButtonElement>(null)
   const panelRef = useRef<HTMLDivElement>(null)
+  const tasksTabRef = useRef<HTMLButtonElement>(null)
+  const teamTabRef = useRef<HTMLButtonElement>(null)
   const wasOpenRef = useRef(false)
+  const suppressRestoreFocusRef = useRef(false)
   const previousIsMobileRef = useRef(isMobile)
   const [position, setPosition] = useState<CSSProperties>({
     left: VIEWPORT_MARGIN,
     top: VIEWPORT_MARGIN
   })
   const panelId = useId()
+  const tasksTabId = `${panelId}-tab-tasks`
+  const teamTabId = `${panelId}-tab-team`
+  const tabpanelId = `${panelId}-tabpanel`
   const items = useNotificationInboxStore((state) => state.items)
   const unreadCount = useNotificationInboxStore((state) => state.unreadCount)
   const status = useNotificationInboxStore((state) => state.status)
@@ -260,6 +277,13 @@ const NotificationBellContent = ({
   const markAllRead = useNotificationInboxStore((state) => state.markAllRead)
   const markAllReadPending = useNotificationInboxStore((state) => state.markAllReadPending)
   const markAllReadError = useNotificationInboxStore((state) => state.markAllReadError)
+  const teamSnapshot = useTeamNotificationsStore((state) => state.snapshot)
+  const refreshTeam = useTeamNotificationsStore((state) => state.refresh)
+  const ackTeamSkillChanges = useTeamNotificationsStore((state) => state.ackSkillChanges)
+  const showTeamTab = teamSnapshot.status === 'ready'
+  const effectiveTab: 'tasks' | 'team' = showTeamTab ? activeTab : 'tasks'
+  const activeAnnouncement = showTeamTab ? selectedAnnouncement : undefined
+  const showBellDot = unreadCount > 0 || (showTeamTab && teamSnapshot.hasBadgeDot)
   const sessions = useSessionStore((state) => state.sessions)
   const projects = useProjectStore((state) => state.projects)
   const groups = presentNotificationInbox(items, sessions, projects)
@@ -364,9 +388,16 @@ const NotificationBellContent = ({
   }, [align, isMobile, side])
 
   useLayoutEffect(() => {
-    if (!open) return
-    if (!isMobile) updatePanelPosition()
-  }, [isMobile, open, updatePanelPosition])
+    if (!open || isMobile) return
+    updatePanelPosition()
+    const panel = panelRef.current
+    if (!panel || typeof ResizeObserver === 'undefined') return
+    const observer = new ResizeObserver(() => {
+      updatePanelPosition()
+    })
+    observer.observe(panel)
+    return () => observer.disconnect()
+  }, [effectiveTab, isMobile, open, updatePanelPosition])
 
   useEffect(() => {
     const becameMobile = isMobile && !previousIsMobileRef.current
@@ -421,38 +452,74 @@ const NotificationBellContent = ({
     }
 
     const trigger = triggerRef.current
-    const returnFocusTarget =
-      trigger?.isConnected && !trigger.closest('[inert], [aria-hidden="true"]')
-        ? trigger
-        : Array.from(
-            document.querySelectorAll<HTMLElement>('[data-notification-bell-trigger="true"]')
-          ).find(isVisibleNotificationBell)
+    const triggerStyle = trigger ? window.getComputedStyle(trigger) : undefined
+    const triggerRestorable =
+      Boolean(trigger?.isConnected) &&
+      !trigger?.closest('[inert], [aria-hidden="true"]') &&
+      triggerStyle?.display !== 'none' &&
+      triggerStyle?.visibility !== 'hidden'
+    const returnFocusTarget = triggerRestorable
+      ? trigger
+      : Array.from(
+          document.querySelectorAll<HTMLElement>('[data-notification-bell-trigger="true"]')
+        ).find(isVisibleNotificationBell)
     returnFocusTarget?.focus()
+  }, [])
+
+  const closeSelectedAnnouncement = useCallback((): void => {
+    setSelectedAnnouncement(undefined)
   }, [])
 
   useEffect(() => {
     if (open) {
       wasOpenRef.current = true
+      suppressRestoreFocusRef.current = false
       return
     }
-    if (open || !wasOpenRef.current) return
+    if (!wasOpenRef.current) return
     wasOpenRef.current = false
+    if (suppressRestoreFocusRef.current) {
+      suppressRestoreFocusRef.current = false
+      return
+    }
     restoreFocus()
   }, [isMobile, open, restoreFocus])
+
+  useEffect(() => {
+    if (!open || effectiveTab !== 'team' || !showTeamTab) return
+    if (teamSnapshot.unseenSkillChangeKeys.length === 0) return
+    runNotificationTask(() =>
+      ackTeamSkillChanges(teamSnapshot.unseenSkillChangeKeys, teamSnapshot.connectionKey)
+    )
+  }, [
+    ackTeamSkillChanges,
+    effectiveTab,
+    open,
+    showTeamTab,
+    teamSnapshot.connectionKey,
+    teamSnapshot.unseenSkillChangeKeys
+  ])
 
   useEffect(() => {
     const openFromLiveToast = (event: Event): void => {
       const trigger = triggerRef.current
       if (!trigger || !isVisibleNotificationBell(trigger)) return
-      const requestedBellId = (event as CustomEvent<OpenNotificationCenterDetail>).detail?.bellId
-      if (requestedBellId && requestedBellId !== panelId) return
+      const detail = (event as CustomEvent<OpenNotificationCenterDetail>).detail
+      if (detail?.bellId && detail.bellId !== panelId) return
+      const openingTeam = detail?.tab === 'team' && showTeamTab
+      if (openingTeam) {
+        setActiveTab('team')
+      } else if (detail?.tab === 'tasks') {
+        setActiveTab('tasks')
+      }
       setOpen(true)
+      window.dispatchEvent(new Event(NOTIFICATION_CENTER_OPENED_EVENT))
       onOpen?.()
-      runNotificationTask(refresh)
+      runNotificationTask(openingTeam ? refreshTeam : refresh)
     }
     window.addEventListener(OPEN_NOTIFICATION_CENTER_EVENT, openFromLiveToast)
     return () => window.removeEventListener(OPEN_NOTIFICATION_CENTER_EVENT, openFromLiveToast)
-  }, [onOpen, panelId, refresh])
+  }, [onOpen, panelId, refresh, refreshTeam, showTeamTab])
 
   useEffect(() => {
     if (!open) return
@@ -532,7 +599,9 @@ const NotificationBellContent = ({
             aria-label={
               unreadCount > 0
                 ? t('Messages, {{count}} unread', { count: unreadCount })
-                : t('Messages, no unread messages')
+                : showTeamTab && teamSnapshot.hasBadgeDot
+                  ? t('Messages, unread team updates')
+                  : t('Messages, no unread messages')
             }
             aria-expanded={open}
             aria-controls={panelId}
@@ -557,7 +626,7 @@ const NotificationBellContent = ({
               aria-hidden="true"
               onAnimationEnd={() => setRingSequence(undefined)}
             />
-            {unreadCount > 0 ? (
+            {showBellDot ? (
               <span
                 key={`dot-${dotPopSequence ?? 'idle'}`}
                 className={cn(
@@ -601,6 +670,7 @@ const NotificationBellContent = ({
                 trapped={isMobile}
                 onUnmountAutoFocus={(event) => {
                   event.preventDefault()
+                  if (suppressRestoreFocusRef.current) return
                   if (wasOpenRef.current) restoreFocus()
                 }}
               >
@@ -632,104 +702,212 @@ const NotificationBellContent = ({
                         {t('Messages')}
                       </div>
                       <div className={cn('text-text-100', isMobile ? 'text-xs' : 'text-[11px]')}>
-                        {unreadCount > 0
-                          ? t('{{count}} unread', { count: unreadCount })
-                          : t('All caught up')}
+                        {effectiveTab === 'team'
+                          ? teamSnapshot.unreadAnnouncementCount > 0
+                            ? t('{{count}} unread announcements', {
+                                count: teamSnapshot.unreadAnnouncementCount,
+                                defaultValue_one: '{{count}} unread announcement'
+                              })
+                            : t('Team updates')
+                          : unreadCount > 0
+                            ? t('{{count}} unread', { count: unreadCount })
+                            : t('All caught up')}
                       </div>
                     </div>
                   </div>
-                  <button
-                    type="button"
-                    disabled={unreadCount === 0 || markAllReadPending}
-                    aria-busy={markAllReadPending}
-                    onClick={() => runNotificationTask(markAllRead)}
-                    className={cn(
-                      'inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded-md px-2 text-text-100 transition-colors duration-150 ease-out hover:bg-bg-300 hover:text-text-000 active:bg-bg-300 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 focus-visible:ring-offset-bg-000 disabled:cursor-default disabled:opacity-40',
-                      isMobile ? 'h-11 text-sm' : 'h-8 text-xs'
-                    )}
-                  >
-                    {markAllReadPending ? (
-                      <LoaderCircle className="size-3.5 animate-spin" aria-hidden="true" />
-                    ) : (
-                      <CheckCheck className="size-3.5" strokeWidth={2} aria-hidden="true" />
-                    )}
-                    {t('Mark all read')}
-                  </button>
+                  {effectiveTab === 'team' ? (
+                    <TeamNotificationsRefreshButton isMobile={isMobile} />
+                  ) : (
+                    <button
+                      type="button"
+                      disabled={unreadCount === 0 || markAllReadPending}
+                      aria-busy={markAllReadPending}
+                      onClick={() => runNotificationTask(markAllRead)}
+                      className={cn(
+                        'inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded-md px-2 text-text-100 transition-colors duration-150 ease-out hover:bg-bg-300 hover:text-text-000 active:bg-bg-300 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 focus-visible:ring-offset-bg-000 disabled:cursor-default disabled:opacity-40',
+                        isMobile ? 'h-11 text-sm' : 'h-8 text-xs'
+                      )}
+                    >
+                      {markAllReadPending ? (
+                        <LoaderCircle className="size-3.5 animate-spin" aria-hidden="true" />
+                      ) : (
+                        <CheckCheck className="size-3.5" strokeWidth={2} aria-hidden="true" />
+                      )}
+                      {t('Mark all read')}
+                    </button>
+                  )}
                 </div>
 
+                {showTeamTab ? (
+                  <div
+                    role="tablist"
+                    aria-label={t('Message categories')}
+                    onKeyDown={(event) => {
+                      let next: 'tasks' | 'team' | undefined
+                      if (event.key === 'ArrowRight' || event.key === 'ArrowLeft') {
+                        next = effectiveTab === 'tasks' ? 'team' : 'tasks'
+                      } else if (event.key === 'Home') {
+                        next = 'tasks'
+                      } else if (event.key === 'End') {
+                        next = 'team'
+                      }
+                      if (!next) return
+                      event.preventDefault()
+                      setActiveTab(next)
+                      ;(next === 'team' ? teamTabRef : tasksTabRef).current?.focus()
+                    }}
+                    className="flex shrink-0 items-center gap-1 border-b border-border-200/60 px-3 py-1.5"
+                  >
+                    <button
+                      ref={tasksTabRef}
+                      id={tasksTabId}
+                      type="button"
+                      role="tab"
+                      aria-selected={effectiveTab === 'tasks'}
+                      aria-controls={tabpanelId}
+                      tabIndex={effectiveTab === 'tasks' ? 0 : -1}
+                      onClick={() => setActiveTab('tasks')}
+                      className={cn(
+                        'inline-flex items-center gap-1.5 rounded-md px-2.5 py-1 text-xs font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring',
+                        effectiveTab === 'tasks'
+                          ? 'bg-bg-300 text-text-000'
+                          : 'text-text-100 hover:bg-bg-200 hover:text-text-000'
+                      )}
+                    >
+                      <span>{t('Tasks')}</span>
+                      {unreadCount > 0 ? (
+                        <span className="rounded-full bg-destructive/15 px-1.5 text-[10px] font-semibold tabular-nums text-destructive">
+                          {unreadCount}
+                        </span>
+                      ) : null}
+                    </button>
+                    <button
+                      ref={teamTabRef}
+                      id={teamTabId}
+                      type="button"
+                      role="tab"
+                      aria-selected={effectiveTab === 'team'}
+                      aria-controls={tabpanelId}
+                      tabIndex={effectiveTab === 'team' ? 0 : -1}
+                      onClick={() => setActiveTab('team')}
+                      className={cn(
+                        'inline-flex items-center gap-1.5 rounded-md px-2.5 py-1 text-xs font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring',
+                        effectiveTab === 'team'
+                          ? 'bg-bg-300 text-text-000'
+                          : 'text-text-100 hover:bg-bg-200 hover:text-text-000'
+                      )}
+                    >
+                      <span>{t('Team')}</span>
+                      {teamSnapshot.hasBadgeDot ? (
+                        <>
+                          <span
+                            className="size-1.5 rounded-full bg-destructive"
+                            aria-hidden="true"
+                          />
+                          <span className="sr-only"> ({t('New team updates')})</span>
+                        </>
+                      ) : null}
+                    </button>
+                  </div>
+                ) : null}
+
                 <div
+                  id={showTeamTab ? tabpanelId : undefined}
+                  role={showTeamTab ? 'tabpanel' : undefined}
+                  aria-labelledby={
+                    showTeamTab ? (effectiveTab === 'team' ? teamTabId : tasksTabId) : undefined
+                  }
                   className={cn(
                     'overflow-y-auto p-1.5',
                     isMobile ? 'min-h-0 flex-1 px-2 py-2' : 'max-h-[min(28rem,70vh)]'
                   )}
                 >
-                  {markAllReadError ? (
-                    <Alert
-                      level="warning"
-                      role="alert"
-                      title={t('Could not mark messages as read.')}
-                      actions={{
-                        primary: {
-                          label: t('Retry'),
-                          onClick: () => runNotificationTask(markAllRead),
-                          loading: markAllReadPending
-                        }
+                  {effectiveTab === 'team' ? (
+                    <TeamNotificationsPanel
+                      panelId={panelId}
+                      isMobile={isMobile}
+                      relativeTime={relativeTime}
+                      onClosePanel={() => setOpen(false)}
+                      onOpenAnnouncement={(item) => {
+                        suppressRestoreFocusRef.current = true
+                        setOpen(false)
+                        setSelectedAnnouncement({
+                          id: item.id,
+                          connectionKey: teamSnapshot.connectionKey
+                        })
                       }}
                     />
-                  ) : null}
-                  {status === 'error' ? (
-                    <Alert
-                      level="warning"
-                      role="alert"
-                      title={t('Messages could not be loaded.')}
-                      description={
-                        items.length > 0 ? t('Showing previously loaded messages.') : undefined
-                      }
-                      actions={{
-                        primary: {
-                          label: t('Retry'),
-                          onClick: () => runNotificationTask(refresh)
-                        }
-                      }}
-                    />
-                  ) : null}
-                  {items.length === 0 ? (
-                    <div className="px-3 py-10 text-center text-sm text-text-100">
-                      {status === 'error'
-                        ? null
-                        : status === 'idle' || status === 'loading'
-                          ? t('Loading messages…')
-                          : t('No messages yet.')}
-                    </div>
                   ) : (
-                    groups.map((group) => (
-                      <section key={group.key} aria-labelledby={`${panelId}-${group.key}`}>
-                        <div
-                          id={`${panelId}-${group.key}`}
-                          className={cn(
-                            'sticky z-10 bg-bg-000 pb-0.5 pt-1.5 text-[10px] font-semibold uppercase tracking-wide text-text-100',
-                            isMobile ? '-mx-2 -top-2 px-[18px]' : '-mx-1.5 -top-1.5 px-4'
-                          )}
-                        >
-                          {t(group.label)}
+                    <>
+                      {markAllReadError ? (
+                        <Alert
+                          level="warning"
+                          role="alert"
+                          title={t('Could not mark messages as read.')}
+                          actions={{
+                            primary: {
+                              label: t('Retry'),
+                              onClick: () => runNotificationTask(markAllRead),
+                              loading: markAllReadPending
+                            }
+                          }}
+                        />
+                      ) : null}
+                      {status === 'error' ? (
+                        <Alert
+                          level="warning"
+                          role="alert"
+                          title={t('Messages could not be loaded.')}
+                          description={
+                            items.length > 0 ? t('Showing previously loaded messages.') : undefined
+                          }
+                          actions={{
+                            primary: {
+                              label: t('Retry'),
+                              onClick: () => runNotificationTask(refresh)
+                            }
+                          }}
+                        />
+                      ) : null}
+                      {items.length === 0 ? (
+                        <div className="px-3 py-10 text-center text-sm text-text-100">
+                          {status === 'error'
+                            ? null
+                            : status === 'idle' || status === 'loading'
+                              ? t('Loading messages…')
+                              : t('No messages yet.')}
                         </div>
-                        {group.items.map((presented) => {
-                          return (
-                            <NotificationErrorBoundary
-                              key={presented.notification.id}
-                              surface="row"
+                      ) : (
+                        groups.map((group) => (
+                          <section key={group.key} aria-labelledby={`${panelId}-${group.key}`}>
+                            <div
+                              id={`${panelId}-${group.key}`}
+                              className={cn(
+                                'sticky z-10 bg-bg-000 pb-0.5 pt-1.5 text-[10px] font-semibold uppercase tracking-wide text-text-100',
+                                isMobile ? '-mx-2 -top-2 px-[18px]' : '-mx-1.5 -top-1.5 px-4'
+                              )}
                             >
-                              <NotificationRow
-                                presented={presented}
-                                isMobile={isMobile}
-                                relativeTime={relativeTime}
-                                openItem={openItem}
-                              />
-                            </NotificationErrorBoundary>
-                          )
-                        })}
-                      </section>
-                    ))
+                              {t(group.label)}
+                            </div>
+                            {group.items.map((presented) => {
+                              return (
+                                <NotificationErrorBoundary
+                                  key={presented.notification.id}
+                                  surface="row"
+                                >
+                                  <NotificationRow
+                                    presented={presented}
+                                    isMobile={isMobile}
+                                    relativeTime={relativeTime}
+                                    openItem={openItem}
+                                  />
+                                </NotificationErrorBoundary>
+                              )
+                            })}
+                          </section>
+                        ))
+                      )}
+                    </>
                   )}
                 </div>
               </FocusScope>
@@ -737,6 +915,12 @@ const NotificationBellContent = ({
             document.body
           )
         : null}
+      <TeamAnnouncementDetailDialog
+        announcementId={activeAnnouncement?.id}
+        connectionKey={activeAnnouncement?.connectionKey ?? ''}
+        onClose={closeSelectedAnnouncement}
+        onRestoreFocus={restoreFocus}
+      />
     </div>
   )
 }

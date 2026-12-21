@@ -899,6 +899,19 @@
       "capabilities": ["desktop_e2e_unit_readers"]
     },
     {
+      "id": "desktop_e2e_reader_codebuddy_detection",
+      "role": "overlay",
+      "paths": [
+        "e2e/fixtures/fake-opencode.mjs",
+        "e2e/fixtures/kernel-fence.mjs",
+        "e2e/fixtures/macos-acceptance.mjs",
+        "e2e/fixtures/research-analysis.mjs",
+        "e2e/fixtures/upload-manifest.mjs"
+      ],
+      "tests": ["src/main/settings/codebuddy-detect.test.ts"],
+      "capabilities": ["desktop_e2e_unit_readers"]
+    },
+    {
       "id": "desktop_e2e_reader_session_revision",
       "role": "overlay",
       "paths": ["e2e/fixtures/session-revision-retry.ts"],

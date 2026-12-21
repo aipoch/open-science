@@ -34,6 +34,31 @@ test.beforeEach(async ({ app }) => {
   await expect(app.page.locator('html')).toHaveAttribute('lang', 'en')
 })
 
+// CodeMirror only renders the viewport. Copy through a private DataTransfer so tests
+// can assert the entire page without reading or changing the system clipboard.
+async function selectedSource(editor: Locator): Promise<string> {
+  return editor.evaluate((element) => {
+    const clipboardData = new DataTransfer()
+    element.dispatchEvent(
+      new ClipboardEvent('copy', { clipboardData, bubbles: true, cancelable: true })
+    )
+    return clipboardData.getData('text/plain').replace(/\r\n/g, '\n')
+  })
+}
+async function pageSource(editor: Locator): Promise<string> {
+  await editor.press('ControlOrMeta+a')
+  return selectedSource(editor)
+}
+function visibleSource(editor: Locator): Promise<string> {
+  return editor
+    .locator('.cm-line')
+    .evaluateAll((lines) => lines.map((line) => line.textContent).join('\n'))
+}
+async function fillSource(editor: Locator, text: string): Promise<void> {
+  await editor.press('ControlOrMeta+a')
+  await editor.page().keyboard.insertText(text)
+}
+
 async function startFixtureExport(page: Page, projectId: string, sessionId: string): Promise<void> {
   await page.evaluate(
     async (identity) => {
@@ -1453,7 +1478,7 @@ test('resizes the centered export dialog and retains the size while editing atta
   const manualHeight = (await bounds()).height
   await attachments.click()
   const editor = panel.getByRole('textbox', { name: 'introduction.md', exact: true })
-  await editor.fill('Notes edited after resizing.')
+  await fillSource(editor, 'Notes edited after resizing.')
   await expect.poll(async () => (await bounds()).height).toBeCloseTo(manualHeight, 0)
   await expectCentered(1200, 860)
   const body = panel.locator('[data-workflow-body]')
@@ -1550,7 +1575,7 @@ test('imports introductions from dropped folders and exports only the chosen for
   const format = dialog.getByRole('combobox', { name: 'Introduction format' })
   const md = dialog.getByRole('textbox', { name: 'introduction.md', exact: true })
   const html = dialog.getByRole('textbox', { name: 'introduction.html', exact: true })
-  await md.fill('# Previous draft')
+  await fillSource(md, '# Previous draft')
   const cdp = await page.context().newCDPSession(page)
   const dropFolder = async (name: string, contents: Record<string, string>): Promise<void> => {
     const folder = testInfo.outputPath(name)
@@ -1565,18 +1590,18 @@ test('imports introductions from dropped folders and exports only the chosen for
   }
   try {
     await dropFolder('Report', { 'introduction.html': '<h1>Results</h1>' })
-    await expect(html).toHaveValue('<h1>Results</h1>')
+    await expect.poll(() => visibleSource(html)).toBe('<h1>Results</h1>')
     await expect(format).toHaveText('html')
     await dialog.screenshot({ path: testInfo.outputPath('folder-html.png') })
     await dropFolder('Notes', { 'introduction.md': '# Notes' })
-    await expect(md).toHaveValue('# Notes')
+    await expect.poll(() => visibleSource(md)).toBe('# Notes')
     await expect(format).toHaveText('md')
     await dropFolder('Measurements', {
       'introduction.html': '<h1>Skipped</h1>',
       'introduction.md': '# Measurements',
       'data.csv': 'sample,value\nA,12'
     })
-    await expect(md).toHaveValue('# Measurements')
+    await expect.poll(() => visibleSource(md)).toBe('# Measurements')
     await expect(files.getByRole('alert')).toHaveText(
       'Used introduction.md and skipped introduction.html.'
     )
@@ -1603,18 +1628,20 @@ test('copies attachment links for an agent from the introduction help', async ({
   const uploadedName = '实验数据 01.csv'
   const capturePrompt = async (format: 'md' | 'html', text: string): Promise<void> => {
     const field = page.getByRole('textbox', { name: 'introduction.' + format, exact: true })
-    await field.fill(text)
-    await field.evaluate((editor) => editor.scrollTo(0, 0))
-    await field.screenshot({
+    const editor = page.locator('.source-editor').filter({ has: field })
+    await fillSource(field, text)
+    await field.press('ControlOrMeta+Home')
+    await editor.screenshot({
       path: testInfo.outputPath('attachment-prompt-examples-' + format + '.png'),
       animations: 'disabled'
     })
-    await field.evaluate((editor) => editor.scrollTo(0, editor.scrollHeight))
-    await field.screenshot({
+    await field.press('ControlOrMeta+End')
+    await editor.screenshot({
       path: testInfo.outputPath('attachment-prompt-list-' + format + '.png'),
       animations: 'disabled'
     })
-    await field.fill('')
+    await field.press('ControlOrMeta+a')
+    await field.press('Backspace')
   }
   // Hold the second browser transfer after the first file has entered the draft.
   await page.evaluate(() => {
@@ -1845,7 +1872,7 @@ test('opens duplicate image names and a large linked image from the copied promp
     )
     .join('<br>')
   await page.keyboard.press('Escape')
-  await dialog.getByRole('textbox', { name: 'introduction.html' }).fill(html)
+  await fillSource(dialog.getByRole('textbox', { name: 'introduction.html' }), html)
   await dialog.getByRole('button', { name: 'Choose save location…' }).click()
   await expect(dialog.getByText('Session package exported', { exact: true })).toBeVisible()
   await dialog.getByRole('button', { name: 'Close', exact: true }).click()
@@ -1902,7 +1929,7 @@ test('switches introduction formats and saves only the selected HTML draft', asy
   await expect(page.getByRole('dialog', { name: 'Help for introduction.md' })).toContainText(
     'Only the selected introduction file (introduction.md) is included in the exported package.'
   )
-  await mdEditor.fill('# Methods draft')
+  await fillSource(mdEditor, '# Methods draft')
   await expect(page.getByRole('dialog', { name: 'Help for introduction.md' })).toBeHidden()
   await format.press('Enter')
   await expect(page.getByRole('option', { name: 'md', exact: true })).toBeFocused()
@@ -1917,7 +1944,7 @@ test('switches introduction formats and saves only the selected HTML draft', asy
   )
   await page.screenshot({ path: testInfo.outputPath('html-help.png') })
   await page.keyboard.press('Escape')
-  await expect(htmlEditor).toHaveValue('')
+  await expect.poll(() => visibleSource(htmlEditor)).toBe('')
   await expect(dialog.getByText(/without an introduction/)).toBeVisible()
 
   const uploadFiles = page.waitForEvent('filechooser')
@@ -1954,17 +1981,15 @@ test('switches introduction formats and saves only the selected HTML draft', asy
     mimeType: 'text/html',
     buffer: Buffer.from(htmlDraft)
   })
-  await expect(htmlEditor).toHaveValue(htmlDraft)
+  await expect.poll(() => visibleSource(htmlEditor)).toBe(htmlDraft)
   await htmlEditor.focus()
-  await htmlEditor.evaluate((field: HTMLTextAreaElement) =>
-    field.setSelectionRange(field.value.length, field.value.length)
-  )
+  await htmlEditor.press('ControlOrMeta+End')
   await htmlEditor.pressSequentially(' @fig')
   const image = dialog.getByRole('option', { name: /Insert attachment image/ })
   await expect(image).toBeVisible()
   await image.click()
   const withImage = `${htmlDraft} <img src="./figure%20%26%20chart.png" alt="figure &amp; chart.png">`
-  await expect(htmlEditor).toHaveValue(withImage)
+  await expect.poll(() => visibleSource(htmlEditor)).toBe(withImage)
   await dialog.getByRole('radio', { name: 'Preview', exact: true }).click()
   const previewFrame = dialog
     .frameLocator('iframe[title="Preview of introduction.html"]')
@@ -2017,7 +2042,7 @@ test('switches introduction formats and saves only the selected HTML draft', asy
   await dialog.getByRole('button', { name: 'Close', exact: true }).click()
   await open()
   await expect(format).toHaveText('html')
-  await expect(htmlEditor).toHaveValue(withImage)
+  await expect.poll(() => visibleSource(htmlEditor)).toBe(withImage)
   await dialog.getByRole('radio', { name: 'Preview', exact: true }).click()
   await expect(inlineImage).toHaveJSProperty('naturalWidth', 1)
   await expect(previewFrame.getByRole('button', { name: 'Calculate' })).toBeVisible()
@@ -2356,10 +2381,14 @@ test('package guide: opens the imported HTML chart, reuses moved tabs and reopen
   } = await openIntroductionExport(app, reportTitle, 'legacy-report', html)
   const format = editor.getByRole('combobox', { name: 'Introduction format' })
   await expect(format).toHaveText('md')
-  await expect(editor.getByRole('textbox', { name: 'introduction.md' })).toHaveValue('')
+  await expect
+    .poll(() => visibleSource(editor.getByRole('textbox', { name: 'introduction.md' })))
+    .toBe('')
   await format.click()
   await page.getByRole('option', { name: 'html', exact: true }).click()
-  await expect(editor.getByRole('textbox', { name: 'introduction.html' })).toHaveValue(html)
+  const source = editor.getByRole('textbox', { name: 'introduction.html' })
+  await expect.poll(() => pageSource(source)).toBe(html)
+  await source.press('ControlOrMeta+Home')
   await expect(editor.locator('iframe')).toHaveCount(0)
   const png = testInfo.outputPath('figure.png')
   await sharp(
@@ -2660,11 +2689,11 @@ test('commits supplemental files and Markdown only after confirming the package 
     await page.mouse.up()
   }
   await page.setViewportSize({ width: 1200, height: 800 })
-  await editor.fill('Methods draft')
+  await fillSource(editor, 'Methods draft')
   await attachments.click()
   await expect(editor).toBeHidden()
   await attachments.click()
-  await expect(editor).toHaveValue('Methods draft')
+  await expect.poll(() => visibleSource(editor)).toBe('Methods draft')
   await expectAttachmentsAtTop()
   await expect
     .poll(async () => Math.abs((await editor.boundingBox())!.height - editorBounds.height))
@@ -2683,7 +2712,7 @@ test('commits supplemental files and Markdown only after confirming the package 
   expect(noteChooser.isMultiple()).toBe(false)
   expect(await noteChooser.element().getAttribute('accept')).toBe('.md')
   await noteChooser.setFiles(notePath)
-  await expect(editor).toHaveValue('Supplemental methods')
+  await expect.poll(() => visibleSource(editor)).toBe('Supplemental methods')
   if (process.env.OPEN_SCIENCE_E2E_ATTACHMENT_SCREENSHOTS === '1') {
     const invalidChooser = page.waitForEvent('filechooser')
     await replaceNote.click()
@@ -2728,7 +2757,7 @@ test('commits supplemental files and Markdown only after confirming the package 
       .filter({ hasText: 'Check the selected files and try again.' })
     await expectAlertSurface(page, uploadFailure, 'error')
     await uploadFailure.scrollIntoViewIfNeeded()
-    await expect(editor).toHaveValue('Supplemental methods')
+    await expect.poll(() => visibleSource(editor)).toBe('Supplemental methods')
     await dialog.screenshot({ path: testInfo.outputPath('note-editor-upload-failure.png') })
     await uploadFailure.getByRole('button', { name: 'Dismiss', exact: true }).click()
   }
@@ -2751,7 +2780,7 @@ test('commits supplemental files and Markdown only after confirming the package 
   )
   await source.click()
   await expect(source).toBeChecked()
-  await expect(editor).toHaveValue('Supplemental methods')
+  await expect.poll(() => visibleSource(editor)).toBe('Supplemental methods')
   await upload.hover()
   await expect(page.getByRole('tooltip')).toContainText(
     'Add up to 1000 files to the package, excluding the introduction.'
@@ -3094,7 +3123,7 @@ test('commits supplemental files and Markdown only after confirming the package 
     await page.mouse.click(x, exportBounds.y + exportBounds.height * 0.8)
     await expect(categoryOptions).toBeHidden()
     await expect(discardDraft).toBeHidden()
-    await expect(editor).toHaveValue('Supplemental methods')
+    await expect.poll(() => visibleSource(editor)).toBe('Supplemental methods')
   }
   await moveCategory.click()
   await expect(selectedCategory).toBeVisible()
@@ -3282,6 +3311,8 @@ test('commits supplemental files and Markdown only after confirming the package 
 test('permanently removes a saved attachment as soon as removal is confirmed', async ({
   app
 }, testInfo) => {
+  // This journey performs two exports, each allowed to take up to 60 seconds on Windows CI.
+  test.setTimeout(600_000)
   const first = await app.completeOnboarding()
   const projectId = await first.evaluate(
     async () => (await window.api.projects.create({ name: 'Attachment deletion' })).id
@@ -3312,7 +3343,9 @@ test('permanently removes a saved attachment as soon as removal is confirmed', a
   ])
   await expect(dialog.getByTitle('results.csv', { exact: true })).toBeVisible()
   await save.click()
-  await expect(dialog.getByText('Session package exported', { exact: true })).toBeVisible()
+  await expect(dialog.getByText('Session package exported', { exact: true })).toBeVisible({
+    timeout: 60_000
+  })
   await dialog.getByRole('button', { name: 'Close', exact: true }).click()
 
   const { original, copy } = await page.evaluate(async (request) => {
@@ -3381,7 +3414,9 @@ test('permanently removes a saved attachment as soon as removal is confirmed', a
   })
 
   await save.click()
-  await expect(dialog.getByText('Session package exported', { exact: true })).toBeVisible()
+  await expect(dialog.getByText('Session package exported', { exact: true })).toBeVisible({
+    timeout: 60_000
+  })
   const unpacked = await app.createTestDirectory('after-attachment-removal')
   await readPackageArchive(archive, unpacked)
   expect((await readdir(join(unpacked, 'attachment'))).sort()).toEqual([
@@ -4217,6 +4252,8 @@ test('keeps attachment tabs and rows visually consistent', async ({ app }) => {
     await expect(skillsTab).toHaveCSS('font-weight', '500')
     await expect(skillsTab).not.toHaveCSS('color', primary)
     const fileUpload = filesPanel.getByRole('button', { name: 'Upload files', exact: true })
+    // Read the shared base color instead of a hover color left by the upload interaction.
+    await filesTab.hover()
     const colors = await fileUpload.evaluate((element) => {
       const { backgroundColor, color } = getComputedStyle(element)
       return { backgroundColor, color }
@@ -4630,34 +4667,36 @@ test('validates local resources and exports selected session resources flat', as
 
   const editor = dialog.getByRole('textbox', { name: 'introduction.md', exact: true })
   const picker = dialog.getByRole('listbox', { name: 'Insert attachment link' })
-  await editor.fill('Data: @')
+  await fillSource(editor, 'Data: @')
   await expect(picker.getByRole('option', { name: /omit-methods/ })).toHaveCount(0)
   await expect(picker.getByRole('option', { name: /Data \[A\]/ })).toBeVisible()
-  await editor.fill('Data: !@')
+  await fillSource(editor, 'Data: !@')
   await editor.press('Escape')
   await expect(picker).toBeHidden()
   await expect(dialog).toBeVisible()
   await editor.pressSequentially('Data')
   await editor.press('Enter')
   const dataLink = 'Data: \\![Data \\[A\\] (1)#%.csv](./Data%20%5BA%5D%20%281%29%23%25.csv)'
-  await expect(editor).toHaveValue(dataLink)
-  await editor.fill(dataLink + '\n\nSkill: @package-me')
+  await expect.poll(() => visibleSource(editor)).toBe(dataLink)
+  await fillSource(editor, dataLink + '\n\nSkill: @package-me')
   await picker.getByRole('option', { name: /package-methods/ }).click()
   await expect(editor).toBeFocused()
-  await expect(editor).toHaveValue(
-    /Skill: \[package-methods\]\(\.\/\.resources\/skill\/local-[\da-f-]+\)$/
-  )
-  await editor.fill((await editor.inputValue()) + '\n\nConnector: @pubmed')
+  await expect
+    .poll(() => visibleSource(editor))
+    .toMatch(/Skill: \[package-methods\]\(\.\/\.resources\/skill\/local-[\da-f-]+\)$/)
+  await fillSource(editor, (await visibleSource(editor)) + '\n\nConnector: @pubmed')
   await editor.press('Enter')
-  await expect(editor).toHaveValue(/Connector: \[PubMed\]\(\.\/\.resources\/connector\/pubmed\)$/i)
+  await expect
+    .poll(() => visibleSource(editor))
+    .toMatch(/Connector: \[PubMed\]\(\.\/\.resources\/connector\/pubmed\)$/i)
   const note =
-    (await editor.inputValue()) +
+    (await visibleSource(editor)) +
     '\n\n[Handwritten](Data%20%5BA%5D%20%281%29%23%25.csv)' +
     (process.env.OPEN_SCIENCE_E2E_ATTACHMENT_SCREENSHOTS === '1'
       ? '\n\nThe attachment contains the original station measurements.'.repeat(48)
       : '') +
     '\n\n[Missing](../Data%20%5BA%5D%20%281%29%23%25.csv)'
-  await editor.fill(note)
+  await fillSource(editor, note)
 
   await dialog.getByRole('radio', { name: 'Preview', exact: true }).click()
   const notePreview = dialog.getByRole('region', { name: 'Preview' })
@@ -4795,7 +4834,7 @@ test('validates local resources and exports selected session resources flat', as
   await expectDuplicateSkipped(skills, 'package-methods', repackedSkill)
   await savedSkill.uncheck()
   await filesTab.click()
-  await expect(editor).toHaveValue(note)
+  await expect.poll(() => visibleSource(editor)).toBe(note)
   await filesPanel.getByRole('button', { name: 'New category', exact: true }).click()
   await filesPanel.getByRole('textbox', { name: 'Category', exact: true }).fill('Data')
   await filesPanel.getByRole('button', { name: 'Confirm', exact: true }).click()
@@ -5116,6 +5155,44 @@ test('validates local resources and exports selected session resources flat', as
   }
 })
 
+async function captureIntroductionReview(page: Page, testInfo: TestInfo): Promise<void> {
+  await page.emulateMedia({ colorScheme: 'light' })
+  await page.evaluate(() => window.api.locale.setPreference({ preference: 'zh-Hans' }))
+  const source = page.getByRole('textbox', { name: 'introduction.html' })
+  await fillSource(
+    source,
+    [
+      '<h1>海草床蓝碳储量调查</h1>',
+      '<p>样点分布与采样记录</p>',
+      '<img src="/Users/lin/plots/sites.png" alt="样点分布图">',
+      '<a href="./samples.csv">采样数据</a>',
+      '<h2>复核材料</h2>',
+      '<a href="./protocol.pdf">野外调查手册</a>',
+      '<p>请按手册中的方法复核原始记录。</p>',
+      '<a href="./protocol.pdf">下载手册</a>'
+    ].join('\n')
+  )
+  const banner = page.getByRole('button', { name: /2 个本地资源需检查/ })
+  await expect(banner).toContainText('3 处引用可能失效')
+  await page.screenshot({ path: testInfo.outputPath('zh-collapsed.png') })
+  await banner.click()
+  await expect(page.getByRole('button', { name: '第 8 行' })).toBeVisible()
+  await page.screenshot({ path: testInfo.outputPath('zh-details.png') })
+  await page.getByRole('button', { name: '第 8 行' }).click()
+  await expect.poll(() => selectedSource(source)).toBe('./protocol.pdf')
+  await page.screenshot({ path: testInfo.outputPath('zh-selected.png') })
+  await source.press('ControlOrMeta+End')
+  await source.press('Enter')
+  await Promise.all([
+    source.pressSequentially('<p>Survey methods and results</p>', { delay: 100 }),
+    (async (): Promise<void> => {
+      await page.getByRole('status', { name: '正在检查本地附件链接' }).hover()
+      await expect(page.getByRole('tooltip')).toHaveText('正在检查本地附件链接')
+      await page.screenshot({ path: testInfo.outputPath('zh-checking.png') })
+    })()
+  ])
+}
+
 test.describe('attachment note picker', () => {
   test.beforeEach(async ({ app }) => {
     const first = await app.completeOnboarding()
@@ -5138,7 +5215,7 @@ test.describe('attachment note picker', () => {
     const sha256 = createHash('sha256').update('data').digest('hex')
     const names = [
       ...Array.from({ length: 8 }, (_, index) => `before-${index}.txt`),
-      ...Array.from({ length: 10 }, (_, index) => `keep0${index}.txt`),
+      ...Array.from({ length: 20 }, (_, index) => `keep${String(index).padStart(2, '0')}.txt`),
       'measurements-east.csv',
       'measurements-west.csv'
     ]
@@ -5162,29 +5239,108 @@ test.describe('attachment note picker', () => {
     await page.getByRole('button', { name: 'Attachments', exact: true }).click()
   })
 
-  test('undoes and redoes a mention as a native edit without losing earlier typing', async ({
+  test('checks local introduction links and jumps from preview without blocking export', async ({
+    app
+  }, testInfo) => {
+    const page = app.page
+    const screenshots = process.env.OPEN_SCIENCE_E2E_ATTACHMENT_SCREENSHOTS === '1'
+    const dialog = page.getByRole('dialog', { name: 'Export Session package', exact: true })
+    const editor = dialog.getByRole('textbox', { name: 'introduction.md' })
+    const status = dialog.getByRole('button', { name: /Local resources to check/ })
+    const details = page.getByRole('dialog', { name: 'Local attachment links' })
+    const note = [
+      '# Sample measurements',
+      '',
+      '[Data](./samples.csv)',
+      '[Figure](/tmp/figure.png)',
+      '[Reference](https://example.org)',
+      '[Data again](./samples.csv)'
+    ].join('\n')
+    await fillSource(editor, note)
+    await expect(status).toHaveAttribute('aria-expanded', 'false')
+    await expect(status).toContainText('Links that may fail (3)')
+    await expect(dialog.getByRole('button', { name: 'Choose save location…' })).toBeEnabled()
+    if (screenshots) await dialog.screenshot({ path: testInfo.outputPath('collapsed.png') })
+    const before = await editor.boundingBox()
+    await status.click()
+    await expect(details.getByRole('button', { name: 'Line 6' })).toBeVisible()
+    await expect(editor).toHaveCount(1)
+    expect((await editor.boundingBox())!.y).toBeCloseTo(before!.y, 0)
+    await expect(page.getByRole('tooltip')).toHaveCount(0)
+    if (screenshots) await page.screenshot({ path: testInfo.outputPath('details.png') })
+    await page.keyboard.press('Escape')
+    await expect(status).toBeFocused()
+    await dialog.getByRole('radio', { name: 'Preview' }).click()
+    await status.click()
+    await details.getByRole('button', { name: 'Line 4' }).click()
+    await expect(editor).toBeFocused()
+    await expect.poll(() => selectedSource(editor)).toBe('/tmp/figure.png')
+    if (screenshots) await dialog.screenshot({ path: testInfo.outputPath('jump.png') })
+    await editor.pressSequentially('@keep01')
+    await editor.press('Enter')
+    await expect
+      .poll(() => visibleSource(editor))
+      .toBe(note.replace('/tmp/figure.png', './keep01.txt'))
+    await expect(status).toContainText('Links that may fail (2)')
+    await dialog
+      .locator('input[type=file][multiple]')
+      .setInputFiles({ name: 'samples.csv', mimeType: 'text/csv', buffer: Buffer.from('a,b') })
+    await expect(status).toHaveCount(0)
+    if (screenshots) await dialog.screenshot({ path: testInfo.outputPath('resolved.png') })
+    await page.emulateMedia({ colorScheme: 'dark' })
+    await dialog.getByRole('combobox', { name: 'Introduction format' }).click()
+    await page.getByRole('option', { name: 'html', exact: true }).click()
+    const html = dialog.getByRole('textbox', { name: 'introduction.html' })
+    await fillSource(
+      html,
+      '<h1>Methods</h1>\n<img src="./plot.png" alt="Figure">\n<a href="file:///tmp/raw.csv">Data</a>'
+    )
+    await expect(status).toContainText('Links that may fail (2)')
+    await status.click()
+    await expect(details.getByRole('button', { name: 'Line 2' })).toBeVisible()
+    if (screenshots) await page.screenshot({ path: testInfo.outputPath('html-dark.png') })
+    await details.getByRole('button', { name: 'Line 3' }).click()
+    await expect.poll(() => selectedSource(html)).toBe('file:///tmp/raw.csv')
+    await html.pressSequentially('@keep01')
+    await html.press('Enter')
+    await expect.poll(() => visibleSource(html)).toContain('<a href="./keep01.txt">Data</a>')
+    if (screenshots) await captureIntroductionReview(page, testInfo)
+  })
+
+  test('undoes and redoes a mention as a single edit without losing earlier typing', async ({
     app
   }) => {
     const editor = app.page.getByRole('textbox', { name: 'introduction.md' })
     await editor.pressSequentially('Earlier text')
-    await editor.evaluate((field: HTMLTextAreaElement) => field.setSelectionRange(0, 0))
+    await editor.press('ControlOrMeta+Home')
     await app.page.keyboard.insertText('!@keep01 ')
-    await expect(editor).toHaveValue('!@keep01 Earlier text')
+    await expect.poll(() => visibleSource(editor)).toBe('!@keep01 Earlier text')
     await editor.press('Enter')
     const inserted = String.raw`\![keep01.txt](./keep01.txt)`
-    await expect(editor).toHaveValue(inserted + 'Earlier text')
+    await expect.poll(() => visibleSource(editor)).toBe(inserted + 'Earlier text')
     await expect
-      .poll(() => editor.evaluate((field: HTMLTextAreaElement) => field.selectionStart))
+      .poll(() =>
+        editor.evaluate((field) => {
+          const range = document.createRange()
+          range.selectNodeContents(field)
+          const selection = window.getSelection()!
+          range.setEnd(selection.focusNode!, selection.focusOffset)
+          return range.toString().length
+        })
+      )
       .toBe(inserted.length)
 
+    await app.page.getByRole('radio', { name: 'Preview', exact: true }).click()
+    await app.page.getByRole('radio', { name: 'Source', exact: true }).click()
+    await editor.focus()
     await editor.press('ControlOrMeta+z')
-    await expect(editor).toHaveValue('!@keep01 Earlier text')
+    await expect.poll(() => visibleSource(editor)).toBe('!@keep01 Earlier text')
     await editor.press('ControlOrMeta+z')
-    await expect(editor).toHaveValue('Earlier text')
+    await expect.poll(() => visibleSource(editor)).toBe('Earlier text')
     await editor.press('ControlOrMeta+Shift+z')
-    await expect(editor).toHaveValue('!@keep01 Earlier text')
+    await expect.poll(() => visibleSource(editor)).toBe('!@keep01 Earlier text')
     await editor.press('ControlOrMeta+Shift+z')
-    await expect(editor).toHaveValue(inserted + 'Earlier text')
+    await expect.poll(() => visibleSource(editor)).toBe(inserted + 'Earlier text')
   })
 
   test('keeps the active mention visible when it moves or the picker shrinks', async ({ app }) => {
@@ -5210,8 +5366,9 @@ test.describe('attachment note picker', () => {
     for (let index = 0; index < 3; index++) await editor.press('ArrowDown')
     await expect(selected).toHaveAccessibleName('keep04.txt Files')
     const height = (await picker.boundingBox())!.height
-    await editor.evaluate((field: HTMLTextAreaElement) => {
-      field.style.height = '90px'
+    await editor.evaluate((field) => {
+      const host = field.closest<HTMLElement>('.source-editor')!.parentElement!
+      host.style.flex = '0 0 90px'
     })
     await expect
       .poll(async () => (await picker.boundingBox())?.height ?? Infinity)
@@ -5223,10 +5380,10 @@ test.describe('attachment note picker', () => {
     })
     await expect.poll(fullyVisible).toBe(false)
     await editor.press('Enter')
-    await expect(editor).toHaveValue('@keep')
+    await expect.poll(() => visibleSource(editor)).toBe('@keep')
     await expect.poll(fullyVisible).toBe(true)
     await editor.press('Enter')
-    await expect(editor).toHaveValue('[keep04.txt](./keep04.txt)')
+    await expect.poll(() => visibleSource(editor)).toBe('[keep04.txt](./keep04.txt)')
   })
 
   test('shows each same-name file target in the option and its accessible name', async ({
@@ -5241,10 +5398,12 @@ test.describe('attachment note picker', () => {
       await expect(option.getByText(fileName, { exact: true })).toBeVisible()
     }
     await picker.getByRole('option', { name: /measurements-west\.csv/ }).click()
-    await expect(editor).toHaveValue('[measurements.csv](./measurements-west.csv)')
+    await expect
+      .poll(() => visibleSource(editor))
+      .toBe('[measurements.csv](./measurements-west.csv)')
     await expect(editor).toBeFocused()
     await editor.press('ControlOrMeta+z')
-    await expect(editor).toHaveValue('@measurements')
+    await expect.poll(() => visibleSource(editor)).toBe('@measurements')
   })
 })
 
@@ -5288,7 +5447,7 @@ test('shows large export notes literally across link and fence boundaries while 
   const preview = dialog.getByRole('region', { name: 'Preview', exact: true })
   const previewMode = dialog.getByRole('radio', { name: 'Preview', exact: true })
   const sourceMode = dialog.getByRole('radio', { name: 'Source', exact: true })
-  await editor.fill('[Results](./results.csv)')
+  await fillSource(editor, '[Results](./results.csv)')
   await previewMode.click()
   await expect(preview.getByRole('link', { name: 'Results' })).toBeVisible()
   await sourceMode.click()
@@ -5301,7 +5460,7 @@ test('shows large export notes literally across link and fence boundaries while 
   const secondPage =
     secondPageStart + 'b'.repeat(pageBytes - Buffer.byteLength(secondPageStart) - 1) + '\n'
   const fencedExample = '[Fenced example](./results.csv)'
-  const remainingPages = fencedExample + '\n```\n\n' + 'c'.repeat(600000)
+  const remainingPages = fencedExample + '\n```\n\n[Missing](./absent.txt)\n' + 'c'.repeat(600000)
   const noteChooserPromise = page.waitForEvent('filechooser')
   await dialog
     .getByRole('button', {
@@ -5317,11 +5476,20 @@ test('shows large export notes literally across link and fence boundaries while 
   })
   const next = dialog.getByRole('button', { name: 'Next page' })
   const previous = dialog.getByRole('button', { name: 'Previous page' })
-  await expect(editor).toHaveValue(firstPage)
+  await expect.poll(() => pageSource(editor)).toBe(firstPage)
+  const status = dialog.getByRole('button', { name: /Local resources to check/ })
+  await expect(status).toContainText('Links that may fail (1)')
+  await status.click()
+  await page.getByRole('button', { name: 'Line 10', exact: true }).click()
+  await expect.poll(() => selectedSource(editor)).toBe('./absent.txt')
+  await previous.click()
+  await expect.poll(() => pageSource(editor)).toBe(secondPage)
+  await previous.click()
+  await expect.poll(() => pageSource(editor)).toBe(firstPage)
   await next.click()
-  await expect(editor).toHaveValue(secondPage)
+  await expect.poll(() => pageSource(editor)).toBe(secondPage)
   await next.click()
-  await expect(editor).toHaveValue(remainingPages.slice(0, pageBytes))
+  await expect.poll(() => pageSource(editor)).toBe(remainingPages.slice(0, pageBytes))
   await previewMode.click()
   await expect(preview).toBeVisible()
   await expect(preview.getByRole('link', { name: 'Fenced example' })).toHaveCount(0)
@@ -5332,9 +5500,9 @@ test('shows large export notes literally across link and fence boundaries while 
   await expect(preview).toContainText(linkStart)
   await next.click()
   await sourceMode.click()
-  await expect(editor).toHaveValue(secondPage)
+  await expect.poll(() => pageSource(editor)).toBe(secondPage)
   const editedPage = secondPageStart + 'Edited fence content\n'
-  await editor.fill(editedPage)
+  await fillSource(editor, editedPage)
   await dialog.getByRole('button', { name: 'Choose save location…' }).click()
   await expect(dialog.getByText('Session package exported', { exact: true })).toBeVisible({
     timeout: 30000

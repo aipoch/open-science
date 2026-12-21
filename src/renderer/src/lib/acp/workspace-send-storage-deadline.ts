@@ -78,7 +78,7 @@ export async function waitForWorkspaceSendStorage<Result>(
 // A slow acknowledgement still belongs to the original send. Stop and transport errors own
 // cancellation and recovery respectively; the observation timer never settles the write.
 export async function observeInteractiveSendStorage<Result>(
-  phase: SessionSendStorageOperation,
+  phase: SessionSendStorageOperation | 'hydrate-session',
   work: Promise<Result>,
   {
     trace,

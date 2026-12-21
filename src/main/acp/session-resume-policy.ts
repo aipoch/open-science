@@ -6,6 +6,7 @@ import {
 } from '../../shared/application-command-contract'
 import type { AgentFrameworkId } from '../../shared/settings'
 import type { AgentModelRoute, ResolvedAgentBackend } from '../agent-framework'
+import { isHarnessSessionId } from '../harness-acp/config'
 
 type AcpSessionResumePolicyInput = Readonly<{
   appSessionId: string
@@ -31,6 +32,7 @@ type AcpSessionResumeFailureContext = Readonly<{
 type AcpSessionResumeAdoptionReason =
   | 'framework-changed'
   | 'backend-changed'
+  | 'harness-app-session-id-incompatible'
   | 'codex-provider-session-id-incompatible'
   | 'opencode-provider-session-id-incompatible-with-claude'
   | 'resume-capability-not-advertised'
@@ -242,9 +244,6 @@ const hasNoStructuredErrorData = (value: unknown): boolean => {
   }
 }
 
-// ARD-04 intentionally adds this pure policy without a production caller. ARD-20 exclusively owns
-// the Runtime cutover once its transaction seams exist; integrating here would violate the serialized
-// hot-file boundary. Session ownership, protocol calls, and replay stay with those transactions.
 class AcpSessionResumePolicy {
   decide(input: AcpSessionResumePolicyInput): AcpSessionResumeDecision {
     const providerSessionId = input.providerSessionId ?? input.appSessionId
@@ -286,6 +285,22 @@ class AcpSessionResumePolicy {
       return Object.freeze({
         action: 'adopt',
         reason: 'provider-continuity-lost',
+        appSessionId: input.appSessionId,
+        providerSessionId,
+        contextReset: true
+      })
+    }
+
+    // Legacy records can lack a provider binding. Only an inferred ID may be discarded here;
+    // an explicit binding must still go through the Agent's checkpoint and ownership checks.
+    if (
+      input.currentFrameworkId === 'open-science-agent' &&
+      input.providerSessionId === undefined &&
+      !isHarnessSessionId(input.appSessionId)
+    ) {
+      return Object.freeze({
+        action: 'adopt',
+        reason: 'harness-app-session-id-incompatible',
         appSessionId: input.appSessionId,
         providerSessionId,
         contextReset: true

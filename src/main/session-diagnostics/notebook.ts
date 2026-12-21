@@ -227,6 +227,20 @@ export function projectDiagnosticNotebook(
       if (typeof run[key] === 'string' && /^[a-z][a-z-]{0,50}$/.test(run[key]))
         projected[key] = diagnosticText(run[key], options, 50)
     }
+    const { shellCommandState, shellCleanupFailure } = run
+    if (
+      shellCommandState === 'not-submitted' ||
+      shellCommandState === 'receipt-missing' ||
+      shellCommandState === 'receipt-complete'
+    )
+      projected.shellCommandState = shellCommandState
+    if (
+      shellCleanupFailure === 'process' ||
+      shellCleanupFailure === 'network' ||
+      shellCleanupFailure === 'files' ||
+      shellCleanupFailure === 'unknown'
+    )
+      projected.shellCleanupFailure = shellCleanupFailure
     if (typeof run.kernelDispatched === 'boolean') projected.kernelDispatched = run.kernelDispatched
     if (typeof run.truncated === 'boolean') projected.truncated = run.truncated
     if (typeof run.cancellationReason === 'string')

@@ -109,7 +109,9 @@ export function CaseAttachmentDialogContent({
   const [activeRequest, setRequest] = useState<RequestState>()
   const request = activeRequest?.scope === scope ? activeRequest : undefined
   if (activeRequest && !request) setRequest(undefined)
-  const requestId = request?.requestId
+  // A published index can outlive the attachments in a replacement package.
+  const empty = request?.load.status === 'ready' && !request.load.index
+  const requestId = empty ? undefined : request?.requestId
   const restoreFileId = request?.restoreFileId
   const expanded = Boolean(requestId)
   const load = request?.load
@@ -322,7 +324,7 @@ export function CaseAttachmentDialogContent({
           minSize={wide ? '25%' : undefined}
           className={cn('flex min-h-0 flex-col', stackedTouchAction)}
         >
-          {source && (
+          {source && !empty && (
             <PackageAttachmentBannerView
               index={index}
               expanded={expanded}

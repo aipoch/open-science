@@ -69,6 +69,23 @@ export class UseCaseCatalog {
         }))
   }
 
+  async hasAttachments(slug: string): Promise<boolean> {
+    await this.loaded
+    if (!this.items.some((item) => item.slug === slug)) return false
+    const url = new URL(`${slug}/attachment/attachment.json`, USE_CASE_MANIFEST_URL)
+    try {
+      const response = await fetch(url.href, {
+        method: 'HEAD',
+        redirect: 'error',
+        signal: AbortSignal.timeout(5000)
+      })
+      return response.status === 200
+    } catch {
+      // A failed probe hides the optional preview until the next visit.
+      return false
+    }
+  }
+
   async introduction(slug: string): Promise<string | null> {
     await this.loaded
     const item = this.items.find((entry) => entry.slug === slug)

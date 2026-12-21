@@ -1061,7 +1061,12 @@ const openMainWindow = async (
   windowMode: E2eWindowMode,
   onFirstReady?: (page: Page) => Promise<void>
 ): Promise<Page> => {
-  const page = await application.firstWindow()
+  // Windows runners can spend the same startup budget used by renderer readiness before
+  // creating the first BrowserWindow. Keep Playwright's event wait aligned with that budget
+  // instead of failing at its 30-second default.
+  const page = await application.firstWindow({
+    timeout: process.platform === 'win32' ? 180_000 : 30_000
+  })
   if (process.env.OPEN_SCIENCE_E2E_USE_CASE_GATE) {
     await page.route('https://statics.aipoch.com/open-science/usecases/**/cover.png', (route) =>
       route.fulfill({
@@ -2734,7 +2739,10 @@ const test = base.extend<{ app: ElectronApp; windowMode: E2eWindowMode }>({
       }
       if (bodyError !== undefined) throw bodyError
     },
-    process.platform === 'win32' ? { timeout: 240_000 } : {}
+    // Windows startup can consume 180 seconds before the first window and another
+    // 180 seconds while renderer readiness completes. Leave room for fixture setup
+    // around those two bounded phases instead of expiring at 240 seconds.
+    process.platform === 'win32' ? { timeout: 420_000 } : {}
   ]
 })
 

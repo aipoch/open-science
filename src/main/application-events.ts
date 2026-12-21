@@ -17,6 +17,7 @@ import type { MemoryChangedEvent } from '../shared/memory'
 import type { NotebookAvailableEvent, NotebookChangedEvent } from '../shared/notebook'
 import type { NotificationInboxChanged } from '../shared/notifications'
 import type { TeamCaseDownloadSnapshot } from '../shared/team-cases'
+import type { TeamNotificationSnapshot } from '../shared/team-notifications'
 import type {
   PdfAnnotationsChangedEvent,
   PdfNativeAnnotationImportProgress
@@ -111,6 +112,7 @@ export type ApplicationEventMap = {
   'settings:connector-runtime-changed': undefined
   'settings:install-log': ClaudeInstallEvent
   'settings:changed': SettingsSnapshot
+  'settings:team-notifications-changed': TeamNotificationSnapshot
   'settings:wsl-setup-changed': WslSetupStatus
   'storage:migrate-progress': MigrationProgress
   'reviewer:updated': ReviewUpdateEvent

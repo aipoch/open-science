@@ -295,6 +295,7 @@ const REMOTE_LOCAL_ONLY_CHANNELS: GroupedInventory = {
     'org-case-import',
     'org-cases-list',
     'use-case-catalog',
+    'use-case-has-attachments',
     'use-case-introduction'
   ],
   runtime: [
@@ -390,6 +391,13 @@ const REMOTE_LOCAL_ONLY_CHANNELS: GroupedInventory = {
     'set-notebook-folder-restriction-enabled',
     'set-project-files-filter',
     'switch-local-shell-to-powershell',
+    'team-notifications-ack-skills',
+    'team-notifications-detail',
+    'team-notifications-load-more',
+    'team-notifications-mark-read',
+    'team-notifications-online',
+    'team-notifications-refresh',
+    'team-notifications-snapshot',
     'test-classification',
     'test-image-model',
     'test-speech-model',

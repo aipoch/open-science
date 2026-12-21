@@ -13,6 +13,7 @@ export const harnessEntryPath = (backendEntryPath: string): string =>
     ? join(dirname(backendEntryPath), HARNESS_ENTRY_FILE)
     : backendEntryPath
 export const HARNESS_AUTH_METHOD = 'open-science-agent'
+export const isHarnessSessionId = (id: string): boolean => /^[a-f0-9-]{36}$/.test(id)
 export const HARNESS_INSTRUCTIONS = 'open-science-agent/instructions'
 export const HARNESS_TOOL_LESS = 'open-science-agent/tool-less'
 export const HARNESS_OWNER = 'open-science-agent/owner'

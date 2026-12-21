@@ -99,6 +99,11 @@ export const useCaseCatalogContract = defineApplicationCommandContract(
 )
 
 // Only catalog identities cross the boundary; callers cannot supply an arbitrary fetch URL.
+export const useCaseHasAttachmentsContract = defineApplicationCommandContract(
+  z.tuple([useCaseSourceSchema.shape.useCase]),
+  z.boolean()
+)
+
 export const useCaseIntroductionContract = defineApplicationCommandContract(
   z.tuple([useCaseSourceSchema.shape.useCase]),
   z

@@ -8,8 +8,8 @@ for suspected vulnerabilities; do not add undisclosed exploit details here.
 
 ## Review baseline
 
-The register below was reviewed against source and documentation at [`v1.4.4`](https://github.com/aipoch/open-science/tree/v1.4.4)
-(commit `e63ea574d`, application version **1.4.4**) on **2026-12-17**. Each entry's scope applies to that
+The register below was reviewed against source and documentation at [`v1.4.5`](https://github.com/aipoch/open-science/tree/v1.4.5)
+(commit `82fe6d484`, application version **1.4.5**) on **2026-12-20**. Each entry's scope applies to that
 baseline unless it records its own; historical affected ranges and later fixes must be established
 separately. Independent packages retain their own versions. This review does not constitute new
 runtime testing, a security certification, or a claim that every release/platform combination has
@@ -21,7 +21,7 @@ entry that covers a feature added after that baseline names the release it was r
 links that release's notes. **Documented boundary** means the limitation remains relevant at this
 baseline, not that a fix is scheduled. **Verification gap** means the stated assurance has not been
 established by this review. Release-specific changes belong in the
-[release notes](../release-notes/1.4.4/en.md).
+[release notes](../release-notes/1.4.5/en.md).
 
 ## Source risk detection is bounded
 
@@ -130,7 +130,7 @@ established by this review. Release-specific changes belong in the
 
 - **Scope / status:** Research film generation, 3D scene videos, local and external speech services,
   web export, paired-browser playback, and film generation started by a script or an external agent,
-  reviewed against the **v1.4.5** sources on **2026-12-17**; documented boundary.
+  reviewed against the **v1.4.6** sources on **2026-12-20**; documented boundary.
 - **Trigger and impact:** A film is prepared from a recorded conversation branch; it does not
   re-execute the work and it adds no new evidence. The scene is taken from the conversation that is
   visible at that moment, so the branch that ends up in the film is the one you were looking at
@@ -139,7 +139,10 @@ established by this review. Release-specific changes belong in the
   voice. The default voice (**Local Kokoro · English**) synthesizes on the machine after a one-time
   model download. An external Audio Speech-compatible service receives the narration text over
   HTTPS — or HTTP on the local machine — and rejects redirects; previews send a sample text, and
-  the service may charge. Language detection and bilingual subtitles depend on the writing model.
+  the service may charge. With the **MiniMax** presets (**China** or **Global**), narration text
+  goes to the selected region's endpoint; switching regions preserves compatible voices, clears
+  region-specific credentials and private voice IDs, and never retries a request against the other
+  region automatically. Language detection and bilingual subtitles depend on the writing model.
   Changing the voice later does not re-narrate existing films. A script or an external agent can
   start a film for a branch and export the finished player or video, so the branch it names and the
   export it writes matter as much as they do in the desktop app. Playback in a paired browser runs
@@ -151,17 +154,17 @@ established by this review. Release-specific changes belong in the
   verification records with it. Name the branch explicitly when a script or an agent starts a film,
   and check the exported file before sharing it. Prepare the first export on a connected machine, and
   review the exported player before sharing it. Before selecting an external speech service, review
-  its endpoint, account policy, and pricing.
+  its endpoint, region, account policy, and pricing.
 - **Details:** [Research use](usage-scope.md#research-judgment-and-high-consequence-uses),
   [data recipients](security.md#data-recipients), and the
-  [v1.4.5 release notes](../release-notes/1.4.5/en.md).
+  [v1.4.6 release notes](../release-notes/1.4.6/en.md).
 
 ## An imported session package is material, not authority
 
 - **Scope / status:** Agent-driven `.science` package import, fork and export through the command
   line and MCP, the supplemental attachments a package can carry, the resource folders a package can
   carry, Markdown or sandboxed HTML introductions, and a package pasted from the clipboard, reviewed
-  against the **v1.4.5** sources on **2026-12-17**; documented boundary.
+  against the **v1.4.6** sources on **2026-12-20**; documented boundary.
 - **Trigger and impact:** An agent can now import a package into a profile on your request. The
   package text is research material: receiving it does not authorize installing software, signing
   in, forking, running code, exporting data, or uploading files. The imported session is read-only,
@@ -177,10 +180,10 @@ established by this review. Release-specific changes belong in the
   anything; a resource that already exists on the machine is reported with its version before the
   import overwrites it, and a local edit that the import would replace is refused. Literal
   credential values in an exported Connector are replaced with placeholders and have to be
-  re-entered after the import. A package pasted from the clipboard is imported rather than
-  attached, so it arrives the same way a dropped package does. The import copies no provider,
-  model, API key, or OAuth session into the receiving profile, and an installation that predates a
-  package feature may not read it.
+  re-entered after the import. A package pasted from the clipboard or dropped onto a workspace pane
+  is imported rather than attached, so it arrives the same way a dropped package does. The import
+  copies no provider, model, API key, or OAuth session into the receiving profile, and an
+  installation that predates a package feature may not read it.
 - **Precautions:** Check a package's origin before handing it to an agent, keep the sending
   installation's provider and credentials out of the receiving profile, approve a fork before the
   agent continues the work, check the destination project the import asks for, review the
@@ -188,24 +191,31 @@ established by this review. Release-specific changes belong in the
   any other extension you install, and check the compatibility policy when a package is meant for an
   older installation.
 - **Details:** [Public interfaces](compatibility.md#public-interfaces) and the
-  [v1.4.5 release notes](../release-notes/1.4.5/en.md).
+  [v1.4.6 release notes](../release-notes/1.4.6/en.md).
 
 ## Extensions and remote work retain their granted authority
 
-- **Scope / status:** Skills, Specialist packages, MCP servers, environment installers, SSH/Slurm jobs,
-  and jobs on user-connected Kubernetes, Hugging Face Jobs, Modal, and Ray targets;
-  documented boundary.
+- **Scope / status:** Skills (including the built-in 3D Assets skill and its standalone offline HTML
+  scenes), Specialist packages, MCP servers, environment installers, SSH/Slurm jobs, and jobs on
+  user-connected Kubernetes, Hugging Face Jobs, Modal, and Ray targets, reviewed against the
+  **v1.4.6** sources on **2026-12-20**; documented boundary.
 - **Trigger and impact:** Imported instructions can influence tool use; executable components and
   remote scripts can modify data or consume resources within their process/account permissions.
-  Source integrity or schema validation does not establish harmless behavior. Disconnecting a client
-  or stopping observation does not establish that a remote job has stopped.
+  Source integrity or schema validation does not establish harmless behavior. A standalone 3D scene
+  exported by the 3D Assets skill is an HTML document that runs inline JavaScript and renders only
+  the evidence bundled into it; CSV inputs are capped at 8 MiB (32 MiB expanded for XLSX), and the
+  offline policy is enforced on both preview and delivered HTML, but opening an untrusted scene still
+  executes its scripts in your browser. Disconnecting a client or stopping observation does not
+  establish that a remote job has stopped.
 - **Precautions:** Review sources and updates, limit credentials and writable data, set resource
-  budgets, and confirm remote termination and cleanup separately. For cloud jobs, check the
-  target, command, resources, and outputs in the per-job approval.
+  budgets, and confirm remote termination and cleanup separately. Open a standalone 3D scene only
+  when you trust its author, and review its published exhibits before sharing. For cloud jobs, check
+  the target, command, resources, and outputs in the per-job approval.
 - **Details:** [Extension and automation precautions](usage-scope.md#extensions-remote-access-and-automation)
   and [Compute safety](../packages/compute/README.md#safety-and-integration). Skills published by
   your team are covered in
-  [Team skills are extensions from your team](#team-skills-are-extensions-from-your-team).
+  [Team skills are extensions from your team](#team-skills-are-extensions-from-your-team), and the
+  [v1.4.6 release notes](../release-notes/1.4.6/en.md).
 
 ## Scheduled tasks run unattended with project-granted authority
 
@@ -320,16 +330,21 @@ established by this review. Release-specific changes belong in the
 ## A shared agent process serves one project
 
 - **Scope / status:** The agent process shared between conversations of one project, the OpenCode
-  workers shared across permission profiles, the reviewer workers that are shared, and the side
-  chats that release their process while idle, reviewed against the **v1.4.5** sources on
-  **2026-12-17**; documented boundary.
+  workers shared across permission profiles, the reviewer workers that are shared, runtime capability
+  probes for OpenCode, CodeBuddy, and Codex, and the side chats that release their process while idle,
+  reviewed against the **v1.4.6** sources on **2026-12-20**; documented boundary.
 - **Trigger and impact:** Conversations in the same project can run on one agent process when their
   setup matches; compatible OpenCode main sessions can share one worker even when their permission
-  profiles differ. While a permission change is pending, the stricter of the current and requested
+  profiles differ. Before sharing an OpenCode worker, launching an external CodeBuddy CLI, or
+  admitting a Codex delegation, Open-Science runs an isolated probe against a synthetic local
+  loopback model to verify tool inventory and permission behavior; unrecognized tool shapes fail
+  closed, and file-identity checks reduce replacement races without making OS path-based execution
+  atomic. While a permission change is pending, the stricter of the current and requested
   profiles applies, and a rejected change restores the committed one. Every desktop tool call from a
   shared process passes a local admission check on the loopback interface with a single-use ticket,
   and managed OpenCode file reads are bound to the active session, turn, and call ID and rechecked
-  before approval is released. The file open after the final check is not atomic, and not every
+  before approval is released; admitted managed Skill package paths can be read through the same
+  gateway. The file open after the final check is not atomic, and not every
   provider-internal tool call passes through the desktop broker. Credentials stay in the desktop app
   and are re-selected for each turn, so one conversation does not receive another conversation's
   credentials. A side chat that has been idle for ten minutes releases its process and comes back
@@ -339,7 +354,7 @@ established by this review. Release-specific changes belong in the
   access differently once it moves to a project of its own.
 - **Details:** [Agent actions and permissions](security.md#agent-actions-and-permissions),
   [local data and credentials](security.md#local-data-and-credentials), and the
-  [v1.4.5 release notes](../release-notes/1.4.5/en.md).
+  [v1.4.6 release notes](../release-notes/1.4.6/en.md).
 
 ## Sharing with a team uploads to the team server
 
@@ -361,6 +376,42 @@ established by this review. Release-specific changes belong in the
 - **Details:** [Data recipients](security.md#data-recipients),
   [sharing precautions](usage-scope.md#sharing-and-reporting), and the
   [v1.4.5 release notes](../release-notes/1.4.5/en.md).
+
+## Revoking a folder grant does not stop running kernels
+
+- **Scope / status:** Shared folder grants in the desktop app, switching a grant to read-only, and
+  revoking a grant while Notebooks are running, reviewed against the **v1.4.6** sources on
+  **2026-12-20**; documented boundary.
+- **Trigger and impact:** Revoking a shared folder or narrowing it to read-only saves immediately
+  and applies to new kernels, Shell commands, and package jobs, including queued work that starts a
+  new environment. A cell that reuses an already-running kernel keeps that kernel's permissions, so
+  an affected Notebook can continue to create, modify, or delete files until it is restarted. On
+  Windows protected mode, a file handle already open for writing may remain writable until closed;
+  in macOS and Linux restricted mode, existing kernels keep their previous access until restarted.
+  Standard mode follows the host OS account's permissions. The app warns you when a Notebook may
+  retain write access and offers **Restart this Notebook** when it is idle.
+- **Precautions:** Restart each affected idle Notebook from the Notebook toolbar after revoking or
+  narrowing a folder grant; restarting clears live variables and loaded packages while preserving
+  saved files and outputs. Do not rely on revocation alone to stop an active write.
+- **Details:** [Code and Notebook execution](security.md#code-and-notebook-execution) and the
+  [v1.4.6 release notes](../release-notes/1.4.6/en.md).
+
+## Team announcements and resource notices come from your team server
+
+- **Scope / status:** The desktop/web message center's **Team** tab, team announcement bodies, new
+  Team Skill and shared Team Case notices, and installed Team Skill update or removal indicators,
+  reviewed against the **v1.4.6** sources on **2026-12-20**; documented boundary.
+- **Trigger and impact:** Announcements are published by your team administrators and synced from
+  your team server over conditional polling and a real-time event stream. Bodies render as sanitized
+  Markdown with raw HTML disabled; external images load only over HTTPS without a referrer, and
+  links open in a separate tab with `noopener noreferrer`. Notification state is held in memory for
+  the active Team session rather than persisted locally. Team servers that do not support the sync
+  or stream endpoints are marked unsupported without affecting other Team features. A removal notice
+  for an installed Team Skill does not delete your local copy.
+- **Precautions:** Review an announcement's external links before opening them, and review a Team
+  Skill's changes before confirming an update. Sign out of Team on a shared machine.
+- **Details:** [Data recipients](security.md#data-recipients) and the
+  [v1.4.6 release notes](../release-notes/1.4.6/en.md).
 
 ## Your granted folders reach the model as context
 

@@ -3,6 +3,7 @@ import { act, createElement } from 'react'
 import { createLinearConversationGraph } from '../../../../shared/conversation-graph'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, describe, expect, it, vi } from 'vitest'
+import { RequestError } from '@agentclientprotocol/sdk'
 
 import { AcpNativeFollowUpWorkflow } from '../../../../main/acp/native-follow-up-workflow'
 import type { AcpSteerFollowUpResult } from '../../../../shared/acp'
@@ -1364,8 +1365,7 @@ describe('workspace message queue controller', () => {
     })
   })
 
-  it('surfaces a resume failure after Send now of a queued attachment when native follow-up never replies', async () => {
-    const resumeError = 'Agent session resume failed: reply was never sent'
+  it('retains a queued attachment without resending when the renderer loses the reply', async () => {
     const attachment = {
       id: 'upload-1',
       sessionId: 'session-a',
@@ -1376,15 +1376,7 @@ describe('workspace message queue controller', () => {
       size: 12
     }
     let currentSession = session()
-    const sendMessage = vi.fn(async () => {
-      currentSession = {
-        ...session('error'),
-        error: resumeError,
-        failure: { category: 'internal' as const, diagnostics: {} },
-        updatedAt: currentSession.updatedAt + 1
-      }
-      return undefined
-    })
+    const sendMessage = vi.fn()
     const input = options(currentSession, {
       getSession: () => currentSession,
       runtime: {
@@ -1424,15 +1416,14 @@ describe('workspace message queue controller', () => {
       )
     })
 
-    await vi.waitFor(() => expect(sendMessage).toHaveBeenCalledOnce())
-    await vi.waitFor(() =>
-      expect(hook.result.current.items[0]).toMatchObject({
-        text: 'Draw a pie chart',
-        attachmentCount: 1,
-        phase: 'error',
-        error: { kind: 'send', detail: resumeError }
-      })
-    )
+    expect(hook.result.current.items[0]).toMatchObject({
+      text: 'Draw a pie chart',
+      attachmentCount: 1,
+      phase: 'error',
+      error: { kind: 'delivery-unconfirmed' }
+    })
+    expect(sendMessage).not.toHaveBeenCalled()
+    expect(input.runtime.steerFollowUp).toHaveBeenCalledOnce()
     expect(input.runtime.cancelRun).not.toHaveBeenCalled()
   })
 
@@ -2659,10 +2650,132 @@ describe('workspace message queue controller', () => {
 })
 
 describe('Send now with the native follow-up lifecycle', () => {
+  it('steers a session reference without accompanying text', async () => {
+    const steerFollowUp = vi.fn(async () => ({
+      injected: false as const,
+      reason: 'prompt-required' as const
+    }))
+    const hook = renderController(
+      options(session(), {
+        runtime: { sendMessage: vi.fn(), cancelRun: vi.fn(), steerFollowUp }
+      })
+    )
+    mounted.push(hook)
+    const item = admission('')
+    const part = { type: 'session' as const, sessionId: 'session-b', title: 'Notes' }
+    act(() =>
+      hook.result.current.lifecycle.enqueue({
+        ...item,
+        snapshot: { ...item.snapshot, doc: { nodes: [part] } }
+      })
+    )
+    await act(async () => hook.result.current.actions.sendNow(hook.result.current.items[0].id))
+    expect(steerFollowUp).toHaveBeenCalledWith(expect.objectContaining({ parts: [part] }))
+  })
+
+  it.each([
+    ['not advertised', 'retry'],
+    ['method not found', 'retry'],
+    ['invalid params', 'retry'],
+    ['CodeBuddy refusal', 'retry'],
+    ['promptRequired', 'retry'],
+    ['injected', 'accepted'],
+    ['startedNewTurn', 'hold'],
+    ['lost outcome', 'hold'],
+    ['publication failure', 'hold']
+  ] as const)('handles %s after a stop or natural completion', async (reply, action) => {
+    for (const stopped of [true, false]) {
+      const agentFrameworkId = reply === 'CodeBuddy refusal' ? 'codebuddy' : 'claude-code'
+      let currentSession: ChatSession = { ...session('running'), agentFrameworkId }
+      const turn = new AbortController()
+      const request = vi.fn(async () => {
+        if (reply === 'method not found') throw RequestError.methodNotFound('_session/steering')
+        if (reply === 'invalid params') throw RequestError.invalidParams()
+        if (reply === 'CodeBuddy refusal') return { steered: false }
+        if (reply === 'lost outcome') return {}
+        return { outcome: reply === 'publication failure' ? 'injected' : reply }
+      })
+      const publishUserMessage = vi.fn(() => {
+        if (reply === 'publication failure') throw new Error('Local save failed')
+      })
+      const workflow = new AcpNativeFollowUpWorkflow({
+        runtimeSessions: { canSteer: async () => true, admitSteering: () => 'live' },
+        connection: () => ({ agent: { request } }) as never,
+        capabilities: () => ({
+          close: true,
+          delete: true,
+          resume: true,
+          steering: reply !== 'not advertised' && agentFrameworkId !== 'codebuddy'
+        }),
+        frameworkId: () => agentFrameworkId,
+        openCodeUsageApi: () => undefined,
+        activeProviderSessionId: () => 'provider-1',
+        hasLivePrompt: () => currentSession.status === 'running',
+        hasPendingPermission: () => false,
+        livePrompt: () => ({ turnToken: 'turn-1', signal: turn.signal, promptMessageId: 'A' }),
+        sessionCwd: () => '/workspace',
+        publishUserMessage
+      })
+      const sendMessage = vi.fn(async () => ({ sessionId: 'session-a', messageId: 'sent' }))
+      const input = options(currentSession, {
+        getSession: () => currentSession,
+        runtime: {
+          sendMessage,
+          cancelRun: vi.fn(),
+          steerFollowUp: (request) => workflow.steerFollowUp(request)
+        }
+      })
+      const hook = renderController(input)
+      mounted.push(hook)
+      act(() =>
+        hook.result.current.lifecycle.enqueue({ ...admission('B'), session: currentSession })
+      )
+      const id = hook.result.current.items[0].id
+      await act(async () => hook.result.current.actions.sendNow(id))
+      expect(sendMessage).not.toHaveBeenCalled()
+      expect(input.runtime.cancelRun).not.toHaveBeenCalled()
+      if (action === 'retry') {
+        expect(hook.result.current.items).toMatchObject([{ id, text: 'B', phase: 'queued' }])
+      } else if (action === 'hold') {
+        act(() =>
+          hook.result.current.lifecycle.enqueue({ ...admission('C'), session: currentSession })
+        )
+      } else {
+        expect(hook.result.current.items).toEqual([])
+      }
+      if (stopped) turn.abort()
+      workflow.releaseTurn('session-a', 'turn-1')
+      currentSession = { ...currentSession, status: 'idle' }
+      for (const updatedAt of [2, 3]) {
+        currentSession = { ...currentSession, updatedAt }
+        await act(async () => {
+          hook.rerender({ ...input, activeSession: currentSession, promptInFlightSessionIds: [] })
+        })
+      }
+      if (action === 'hold') {
+        expect(hook.result.current.items).toMatchObject([
+          { id, text: 'B', phase: 'error', error: { kind: 'delivery-unconfirmed' } },
+          { text: 'C', phase: 'queued' }
+        ])
+      }
+      expect(request).toHaveBeenCalledTimes(reply === 'not advertised' ? 0 : 1)
+      expect(publishUserMessage).toHaveBeenCalledTimes(
+        reply === 'injected' || reply === 'publication failure' ? 1 : 0
+      )
+      if (action === 'retry') {
+        expect(sendMessage).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ text: 'B' }))
+      } else {
+        expect(sendMessage).not.toHaveBeenCalled()
+      }
+    }
+  })
+
   it.each([
     ['open-science-agent', 'lost reply', true],
     ['open-science-agent', 'explicit refusal', false],
-    ['claude-code', 'lost reply', false]
+    ['claude-code', 'lost reply', true],
+    ['claude-code', 'missing reason', true],
+    ['claude-code', 'missing message ID', true]
   ] as const)(
     'handles a %s renderer %s when the live run becomes idle',
     async (agentFrameworkId, reply, holdsMessage) => {
@@ -2690,6 +2803,10 @@ describe('Send now with the native follow-up lifecycle', () => {
       hook.rerender({ ...input, activeSession: currentSession, promptInFlightSessionIds: [] })
       await act(async () => {
         if (reply === 'lost reply') response.reject(new Error('Web RPC response lost'))
+        else if (reply === 'missing reason')
+          response.resolve({ injected: false } as AcpSteerFollowUpResult)
+        else if (reply === 'missing message ID')
+          response.resolve({ injected: true } as AcpSteerFollowUpResult)
         else response.resolve({ injected: false, reason: 'prompt-required' })
         await sending
       })
@@ -2720,6 +2837,7 @@ describe('Send now with the native follow-up lifecycle', () => {
     })
     const publishUserMessage = vi.fn()
     const workflow = new AcpNativeFollowUpWorkflow({
+      runtimeSessions: { canSteer: async () => true, admitSteering: () => 'live' },
       connection: () => ({ agent: { request } }) as never,
       capabilities: () => ({ close: true, delete: true, resume: true, steering: true }),
       frameworkId: () => 'open-science-agent',
@@ -2727,7 +2845,11 @@ describe('Send now with the native follow-up lifecycle', () => {
       activeProviderSessionId: () => 'provider-1',
       hasLivePrompt: () => currentSession.status === 'running',
       hasPendingPermission: () => false,
-      livePrompt: () => ({ turnToken: 'turn-1', signal: new AbortController().signal }),
+      livePrompt: () => ({
+        turnToken: 'turn-1',
+        signal: new AbortController().signal,
+        promptMessageId: 'message-a'
+      }),
       sessionCwd: () => '/workspace',
       publishUserMessage
     })
@@ -2784,6 +2906,7 @@ describe('Send now with the native follow-up lifecycle', () => {
     const close = vi.fn()
     const request = vi.fn(async () => ({ outcome: 'injected' }))
     const workflow = new AcpNativeFollowUpWorkflow({
+      runtimeSessions: { canSteer: async () => true, admitSteering: () => 'live' },
       connection: () => ({ agent: { request } }) as never,
       capabilities: () => ({ close: true, delete: true, resume: true, steering: true }),
       frameworkId: () => 'claude-code',
@@ -2791,7 +2914,11 @@ describe('Send now with the native follow-up lifecycle', () => {
       activeProviderSessionId: () => 'provider-1',
       hasLivePrompt: () => currentSession.status === 'running',
       hasPendingPermission: () => false,
-      livePrompt: () => ({ turnToken: 'turn-1', signal: turn.signal }),
+      livePrompt: () => ({
+        turnToken: 'turn-1',
+        signal: turn.signal,
+        promptMessageId: 'message-a'
+      }),
       sessionCwd: () => '/workspace',
       publishUserMessage: vi.fn(),
       prepareFollowUp: () =>

@@ -95,6 +95,7 @@ export class TeamAccountOwner {
   private refreshState:
     { promise: Promise<string>; generation: number; serverUrl: string } | undefined
   private refreshGeneration = 0
+  private refreshRetryAtMs = 0
   private callPointsCache = new Map<string, { amount: number; expiresAt: number }>()
   private callPointsInFlight = new Map<
     string,
@@ -451,9 +452,6 @@ export class TeamAccountOwner {
     return view
   }
 
-  // Resolves a live bearer token for the provider bridges. Refreshes are strictly single-flight and
-  // never retried after a failure: the server rotates refresh tokens and a duplicate request can
-  // revoke the whole client session, so a failed refresh means "sign in again".
   async listCases(query: ListTeamCasesQuery = {}, signal?: AbortSignal): Promise<TeamCasesPage> {
     return this.withAuthorizedCaseRequest(signal, (serverUrl, accessToken) =>
       this.api.listCases(serverUrl, accessToken, query, signal)
@@ -554,6 +552,19 @@ export class TeamAccountOwner {
   ): Promise<Record<string, unknown>> {
     return this.withAuthorizedCaseRequest(signal, (serverUrl, accessToken) =>
       this.api.teamSkill(serverUrl, accessToken, request, signal)
+    )
+  }
+
+  getConnectionGeneration(): number {
+    return this.refreshGeneration
+  }
+
+  teamNotifications<T>(
+    execute: (api: TeamApi, serverUrl: string, accessToken: string) => Promise<T>,
+    signal?: AbortSignal
+  ): Promise<T> {
+    return this.withAuthorizedCaseRequest(signal, (serverUrl, accessToken) =>
+      execute(this.api, serverUrl, accessToken)
     )
   }
 
@@ -686,6 +697,17 @@ export class TeamAccountOwner {
     ) {
       return this.refreshState.promise
     }
+    const waitMs = this.refreshRetryAtMs - this.now()
+    if (waitMs > 0) {
+      throw new TeamApiError(
+        'rate-limited',
+        'Team token refresh is rate limited.',
+        429,
+        'RATE_LIMITED',
+        undefined,
+        waitMs
+      )
+    }
     const pending = this.refreshAccessToken(generation, expected)
     this.refreshState = { promise: pending, generation, serverUrl: expected }
     try {
@@ -766,9 +788,13 @@ export class TeamAccountOwner {
       ) {
         throw new TeamApiError('unauthorized', 'The team connection changed. Sign in again.')
       }
-      // A failed refresh for the current connection (including a lost response) requires a fresh
-      // browser sign-in. A stale refresh must not clear a newer session.
-      this.expire(error instanceof TeamApiError ? error.code : 'unauthorized', generation)
+      // Lab rejects 429 before rotation. A lost response (including a gateway failure) can
+      // follow a committed rotation, and replaying that token revokes the whole session.
+      if (error instanceof TeamApiError && error.status === 429 && error.code === 'rate-limited') {
+        this.refreshRetryAtMs = this.now() + (error.retryAfterMs ?? 30_000)
+        throw error
+      }
+      await this.expire(error instanceof TeamApiError ? error.code : 'unauthorized', generation)
       throw new TeamApiError('unauthorized', 'Sign in to team again.')
     }
   }
@@ -1022,6 +1048,7 @@ export class TeamAccountOwner {
 
   private advanceConnectionGeneration(): void {
     this.refreshGeneration += 1
+    this.refreshRetryAtMs = 0
     this.resetCallPointsCache()
   }
 

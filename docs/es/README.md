@@ -53,17 +53,17 @@
 
 > Este documento es una traducción del `README.md` en inglés. En caso de discrepancia, prevalece la [versión en inglés](../../README.md).
 
-### 💡 AIPOCH Open-Science v1.4.5 — Novedades
+### 💡 AIPOCH Open-Science v1.4.6 — Novedades
 
-_17 de diciembre de 2026_
+_20 de diciembre de 2026_
 
-- **Una biblioteca de literatura compartida por el equipo**: comparta referencias, PDF y descripciones generales con IA con su equipo, sincronice conjuntos de datos de revistas y estilos de cita CSL, y guarde elementos del equipo en su biblioteca personal.
-- **Introducciones más ricas para paquetes `.science`**: añada una introducción HTML interactiva, arrastre las categorías de archivos adjuntos para reordenarlas y abra los paquetes importados en una pestaña dedicada de guía del espacio de trabajo.
-- **Narración multilingüe para películas de investigación**: conecte un servicio externo de síntesis de voz para narrar películas en inglés, chino, japonés, francés, español, alemán, coreano o ruso.
-- **Apertura en el navegador integrado para agentes**: los agentes externos pueden abrir Open-Science directamente en el navegador integrado de un host con un enlace de un solo uso y corta duración.
-- **Flujos de trabajo de literatura y sesiones más rápidos**: haga clic con Mayús para seleccionar un rango de referencias, reintente por separado los elementos fallidos de las búsquedas por lotes y conserve las versiones exactas de las subidas al reintentar y editar.
+- **Actualizaciones del equipo en su centro de mensajes**: lea los anuncios del equipo, reciba notificaciones sobre nuevas habilidades del equipo y casos del equipo compartidos, y consulte las actualizaciones o eliminaciones de sus habilidades del equipo instaladas con sincronización en tiempo real.
+- **Escenas de recursos 3D sin conexión**: utilice herramientas de JavaScript en la habilidad integrada 3D Assets para crear escenas HTML editables y autónomas a partir de las figuras, los datos y los resultados del Notebook de su sesión.
+- **Ajustes predefinidos de narración con MiniMax**: configure voces Speech 2.8 HD o Turbo para las regiones de China o Global para narrar películas de investigación en ocho idiomas.
+- **Previsualización de archivos adjuntos desde la lista de literatura**: abra los PDF directamente y explore los archivos adjuntos que no son PDF agrupados en tablas, imágenes y otros archivos.
+- **Paquetes y permisos de carpetas más fluidos**: importe introducciones desde carpetas de archivos adjuntos, suelte paquetes `.science` en cualquier parte del espacio de trabajo y revoque o restrinja el acceso a carpetas sin interrumpir los Notebooks en ejecución.
 
-[Notas completas v1.4.5](https://github.com/aipoch/open-science/releases/tag/v1.4.5)
+[Notas completas v1.4.6](https://github.com/aipoch/open-science/releases/tag/v1.4.6)
 
 <a id="share-your-research"></a>
 

@@ -143,6 +143,8 @@ export class CaseAttachmentPreviews {
         check()
         if (!manifest.requiredFeatures?.includes('attachment')) return { index: null }
         const index = await readArchivePackageAttachments(extracted)
+        // Filtering an inactive legacy introduction can leave no visible entries.
+        if (!index.files.length && !index.resourceReferences?.length) return { index: null }
         const attachments = join(directory, 'attachment')
         await rename(join(extracted, 'attachment'), attachments)
         await rm(extracted, { recursive: true, force: true })

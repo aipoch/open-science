@@ -77,6 +77,8 @@ export type ChatSession = Omit<
   pendingRetryable?: true
   // Renderer-only identity of the durable seed while the optimistic Session is being prepared.
   pendingBindingSessionId?: string
+  // Diagnostic lookup only. Never use this ID to resume or delete a failed attempt.
+  pendingDiagnosticSessionId?: string
   // Transient presentation hint returned from Main's durable WSL setup binding. It carries no
   // authority and is refreshed from startup summaries and create/resume responses rather than
   // persisted by renderer.

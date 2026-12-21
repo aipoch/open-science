@@ -43,6 +43,8 @@ type NotebookRunTerminalResult = {
   exitCode?: number | null
   runtimeStatus?: NotebookRunRecord['shellRuntimeStatus']
   errorCode?: NotebookRunRecord['shellErrorCode']
+  shellCommandState?: NotebookRunRecord['shellCommandState']
+  shellCleanupFailure?: NotebookRunRecord['shellCleanupFailure']
   recovery?: NotebookRunRecord['recovery']
   workingFiles?: NotebookWorkingFile[]
   fileEvidence?: ExecutionFileEvidenceSummary
@@ -314,7 +316,9 @@ class NotebookRunTerminalizationOwner {
       cwdAfter: queuedRun.cwdBefore,
       outputs: [],
       kernelDispatched: false,
-      ...(queuedRun.kernelKind === 'bash' ? { exitCode: null } : {})
+      ...(queuedRun.kernelKind === 'bash'
+        ? { exitCode: null, shellCommandState: 'not-submitted' as const, executionStarted: false }
+        : {})
     })
     const result = await this.options.repository.transitionRun({
       projectId: session.projectId,
@@ -509,6 +513,12 @@ class NotebookRunTerminalizationOwner {
       ...(limitedResult.exitCode !== undefined ? { exitCode: limitedResult.exitCode } : {}),
       ...(limitedResult.runtimeStatus ? { shellRuntimeStatus: limitedResult.runtimeStatus } : {}),
       ...(limitedResult.errorCode ? { shellErrorCode: limitedResult.errorCode } : {}),
+      ...(limitedResult.shellCommandState
+        ? { shellCommandState: limitedResult.shellCommandState }
+        : {}),
+      ...(limitedResult.shellCleanupFailure
+        ? { shellCleanupFailure: limitedResult.shellCleanupFailure }
+        : {}),
       ...(limitedResult.recovery ? { recovery: limitedResult.recovery } : {}),
       environmentCapture,
       ...(limitedResult.environmentLock ? { environmentLock: limitedResult.environmentLock } : {}),

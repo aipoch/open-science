@@ -1,9 +1,14 @@
+export type DesktopActivityState = Readonly<{ foreground: boolean; suspended: boolean }>
+
 // Event-driven activity only: observing this state must never poll the OS or start a timer.
 export class ResourceActivity {
   private foreground = false
   private suspended = false
   private work = 0
   private readonly listeners = new Set<() => void>()
+  private readonly desktopListeners = new Set<
+    (state: DesktopActivityState, previous: DesktopActivityState) => void
+  >()
 
   get state(): Readonly<{ sampling: boolean; suspended: boolean }> {
     return {
@@ -12,11 +17,36 @@ export class ResourceActivity {
     }
   }
 
+  get desktopState(): DesktopActivityState {
+    return {
+      foreground: this.foreground,
+      suspended: this.suspended
+    }
+  }
+
   setDesktop(state: { foreground: boolean; suspended: boolean }): void {
+    const previous = this.desktopState
     this.change(() => {
       this.foreground = state.foreground
       this.suspended = state.suspended
     })
+    const next = this.desktopState
+    if (previous.foreground !== next.foreground || previous.suspended !== next.suspended) {
+      for (const listener of this.desktopListeners) {
+        try {
+          listener(next, previous)
+        } catch {
+          // Desktop lifecycle observers must not affect each other.
+        }
+      }
+    }
+  }
+
+  subscribeDesktop(
+    listener: (state: DesktopActivityState, previous: DesktopActivityState) => void
+  ): () => void {
+    this.desktopListeners.add(listener)
+    return () => this.desktopListeners.delete(listener)
   }
 
   begin(): () => void {

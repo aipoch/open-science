@@ -47,6 +47,7 @@
     "src/shared/provider-url-policy.ts",
     "src/shared/codebuddy-subscription.ts",
     "src/shared/team.ts",
+    "src/shared/team-notifications.ts",
     "src/shared/team-skills.ts",
     "src/shared/team.test.ts",
     "src/shared/provider-network-authorization.test.ts",
@@ -90,6 +91,7 @@
     "src/shared/runtime-startup.ts",
     "src/shared/provider-url-policy.ts",
     "src/shared/team.ts",
+    "src/shared/team-notifications.ts",
     "src/shared/team-skills.ts",
     "src/shared/provider-network-authorization.ts"
   ],

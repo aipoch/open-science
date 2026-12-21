@@ -1,10 +1,5 @@
 import { useEffect, useEffectEvent, useMemo, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
-import {
-  INTRODUCTION_PROTOCOL,
-  introductionOpens,
-  supportsIntroduction
-} from '../../../../../shared/introduction-bootstrap'
 import { HtmlPreviewFrame } from './HtmlPreviewFrame'
 import { PreviewLoadingContent } from './PreviewFallback'
 import type {
@@ -21,37 +16,18 @@ import {
   type AcquireManagedPreviewRequest
 } from '../../../../../shared/preview-resources'
 import { acquireIntroductionResource } from '@/lib/package-attachments/package-introduction-content'
-import {
-  INTRODUCTION_ASSET_READ_CONCURRENCY,
-  type IntroductionAssetSource
-} from '@/lib/package-attachments/package-introduction-assets'
 import { introductionDocumentParts } from '@/lib/package-attachments/package-introduction-document'
 import { Alert } from '@/components/ui/alert'
-
-const INTRODUCTION_FRAME_TIMEOUT_MS = 60_000
-const INTRODUCTION_FRAME_TIMEOUT_MAX_MS = 5 * 60_000
-
-// Exported for the slow multi-asset preview regression test.
-// eslint-disable-next-line react-refresh/only-export-components
-export function introductionFrameTimeoutMs(assetCount: number): number {
-  const batches = Math.ceil(assetCount / INTRODUCTION_ASSET_READ_CONCURRENCY)
-  return Math.min(
-    INTRODUCTION_FRAME_TIMEOUT_MAX_MS,
-    INTRODUCTION_FRAME_TIMEOUT_MS + batches * 5_000
-  )
-}
 
 export function PackageIntroductionFrame({
   content,
   attachmentsKey,
-  assets,
   attachment,
   onOpenLink,
   resolveImage
 }: {
   content: string
   attachmentsKey: number | PackageAttachmentDraft['files']
-  assets?: readonly IntroductionAssetSource[]
   attachment?: PackageIntroductionAttachment
   onOpenLink: (destination: string) => void
   resolveImage?: ResolvePackageIntroductionImage
@@ -67,8 +43,8 @@ export function PackageIntroductionFrame({
     return { source: 'html-draft-frame', path: 'draft.html' }
   }, [path, projectId, sessionId])
   const frameInput = useMemo(
-    () => ({ content, attachmentsKey, request, assets }),
-    [content, attachmentsKey, request, assets]
+    () => ({ content, attachmentsKey, request }),
+    [content, attachmentsKey, request]
   )
   const [result, setResult] = useState<{ frameInput: typeof frameInput; src?: string }>()
   const open = useEffectEvent(onOpenLink)
@@ -79,70 +55,44 @@ export function PackageIntroductionFrame({
     const { signal } = controller
     const nonce = crypto.randomUUID()
     let port: MessagePort | undefined
-    const { content, request, assets } = frameInput
-    const fail = (): void => {
-      if (signal.aborted) return
-      controller.abort()
-      port?.close()
-      port = undefined
-      setResult({ frameInput })
-    }
-    const timeout = window.setTimeout(fail, introductionFrameTimeoutMs(assets?.length ?? 0))
-    signal.addEventListener('abort', () => window.clearTimeout(timeout), { once: true })
+    const { content, request } = frameInput
 
     const receive = (event: MessageEvent): void => {
-      if (
-        signal.aborted ||
-        event.source !== frame.current?.contentWindow ||
-        event.origin !== 'null'
-      )
-        return
+      if (event.source !== frame.current?.contentWindow || event.origin !== 'null') return
       if (!port && event.data === MANAGED_PREVIEW_LOAD_ERROR) {
-        fail()
+        setResult({ frameInput })
         return
       }
       if (port || event.data?.htmlDraftFrame !== nonce || event.ports.length !== 1) return
-      window.removeEventListener('message', receive)
       frame.current?.setAttribute('data-package-introduction', '')
       port = event.ports[0]
-      if (!supportsIntroduction(event.data)) return fail()
-      const acceptOpen = introductionOpens(nonce)
-      let ready = false
       port.onmessage = ({ data }) => {
-        if (signal.aborted) return
-        if (!ready) {
-          if (data?.introductionReady !== INTRODUCTION_PROTOCOL.version || data.nonce !== nonce)
-            return fail()
-          ready = true
-          window.clearTimeout(timeout)
-          return
-        }
-        if (
-          ['dragenter', 'dragover', 'dragleave', 'drop'].includes(data?.phase) &&
-          Array.isArray(data.types)
-        ) {
+        if (data?.phase && Array.isArray(data.types)) {
           frame.current?.dispatchEvent(
             new CustomEvent('package-frame-drag', { bubbles: true, detail: data })
           )
           return
         }
-        const href = acceptOpen(data)?.href
-        if (href && parsePackageNoteDestination(href)) open(href)
+        if (typeof data === 'string' && parsePackageNoteDestination(data.trim())) open(data.trim())
       }
       const channel = port
-      // The guest receives the directory and referenced business images, never a read API.
-      void introductionDocumentParts(content, resolve, signal, undefined, assets)
+      // The guest gets image blobs already referenced in the source and no attachment read API.
+      void introductionDocumentParts(content, resolve, signal)
         .then((parts) => {
-          if (!signal.aborted) channel.postMessage({ parts, nonce })
+          if (!signal.aborted) channel.postMessage({ parts })
         })
-        .catch(fail)
+        .catch(() => {
+          if (!signal.aborted) setResult({ frameInput })
+        })
     }
     window.addEventListener('message', receive)
     void acquireIntroductionResource(request, signal)
       .then(({ url }) => {
         if (!signal.aborted) setResult({ frameInput, src: url + '#' + nonce })
       })
-      .catch(fail)
+      .catch(() => {
+        if (!signal.aborted) setResult({ frameInput })
+      })
 
     return () => {
       controller.abort()
