@@ -298,8 +298,8 @@ it.each([true, false])(
       '[data-settings-anchor="skills.add"]'
     )!
     openRadixMenu(trigger)
-    const item = [...document.querySelectorAll<HTMLElement>('[role="menuitem"]')].find(
-      (el) => el.textContent === 'Add source'
+    const item = [...document.querySelectorAll<HTMLElement>('[role="menuitem"]')].find((el) =>
+      el.textContent?.startsWith('Add source')
     )
     expect(Boolean(item)).toBe(writable)
     if (!item) return

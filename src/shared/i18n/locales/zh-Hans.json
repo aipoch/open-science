@@ -8488,6 +8488,7 @@
     "Resource source": "资源来源",
     "Exit selection": "退出选择",
     "Add source": "添加来源",
+    "Add GitHub, SkillHub, or marketplace sources": "添加 GitHub、SkillHub 或其他技能市场来源",
     "Source URL": "来源地址",
     "Branch or tag": "分支或标签",
     "Use a public GitHub repository or branch URL that publishes a Specialist Marketplace catalog.": "使用发布专家市场目录的公开 GitHub 仓库或分支链接。",
@@ -9694,7 +9695,6 @@
     "All curated voice and model combinations are in use. New rows need a custom voice ID.": "预设的音色与模型组合已全部使用，新增配置需填写自定义音色 ID。",
     "This model, voice and language combination is already in use.": "已存在相同的模型、音色和语言配置。",
     "A speech service with this name already exists.": "已存在同名语音服务。",
-<<<<<<< HEAD
     "{{count}} unread announcements_other": "{{count}} 条未读公告",
     "Team updates": "团队动态",
     "Message categories": "消息分类",
@@ -9726,9 +9726,6 @@
     "New team case: {{name}}": "新团队案例：{{name}}",
     "New team skill uploaded": "团队上传了新技能",
     "New team case shared": "团队共享了新案例",
-    "All ({{total}})": "全部（{{total}}）",
-=======
->>>>>>> 71fd5895b (refactor(skill-marketplace): simplify source selection and search controls)
     "Could not load Marketplace sources.": "无法加载市场源。",
     "Recommended sources": "推荐源",
     "GitHub repository": "GitHub 仓库",

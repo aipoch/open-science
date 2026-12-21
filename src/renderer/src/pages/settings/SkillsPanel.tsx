@@ -433,8 +433,13 @@ const SkillsPanel = ({
           <>
             <DropdownMenuSeparator />
             <DropdownMenuItem className="gap-2.5" onSelect={onAddSource}>
-              <Globe className="size-4 shrink-0" aria-hidden="true" />
-              {t('Add source')}
+              <Globe className="mt-0.5 size-4 shrink-0" aria-hidden="true" />
+              <span className="flex min-w-0 flex-col">
+                <span>{t('Add source')}</span>
+                <span className="text-xs text-muted-foreground">
+                  {t('Add GitHub, SkillHub, or marketplace sources')}
+                </span>
+              </span>
             </DropdownMenuItem>
           </>
         ) : null}

@@ -8662,6 +8662,7 @@
     "Resource source": "Ressourcenherkunft",
     "Exit selection": "Auswahl beenden",
     "Add source": "Quelle hinzufügen",
+    "Add GitHub, SkillHub, or marketplace sources": "GitHub-, SkillHub- oder Marktplatzquellen hinzufügen",
     "Source URL": "Quell-URL",
     "Branch or tag": "Branch oder Tag",
     "Use a public GitHub repository or branch URL that publishes a Specialist Marketplace catalog.": "Verwenden Sie die URL eines öffentlichen GitHub-Repositorys oder Branches, das einen Spezialisten-Marktplatzkatalog veröffentlicht.",
@@ -9889,7 +9890,6 @@
     "All curated voice and model combinations are in use. New rows need a custom voice ID.": "Alle kuratierten Kombinationen aus Stimme und Modell sind belegt. Neue Einträge benötigen eine benutzerdefinierte Stimmen-ID.",
     "This model, voice and language combination is already in use.": "Diese Kombination aus Modell, Stimme und Sprache wird bereits verwendet.",
     "A speech service with this name already exists.": "Ein Sprachdienst mit diesem Namen existiert bereits.",
-<<<<<<< HEAD
     "{{count}} unread announcements_one": "{{count}} ungelesene Ankündigung",
     "{{count}} unread announcements_other": "{{count}} ungelesene Ankündigungen",
     "Team updates": "Team-Updates",
@@ -9922,9 +9922,6 @@
     "New team case: {{name}}": "Neuer Team-Fall: {{name}}",
     "New team skill uploaded": "Neue Team-Fähigkeit hochgeladen",
     "New team case shared": "Neuer Team-Fall geteilt",
-    "All ({{total}})": "Alle ({{total}})",
-=======
->>>>>>> 71fd5895b (refactor(skill-marketplace): simplify source selection and search controls)
     "Could not load Marketplace sources.": "Marktplatzquellen konnten nicht geladen werden.",
     "Recommended sources": "Empfohlene Quellen",
     "GitHub repository": "GitHub-Repository",

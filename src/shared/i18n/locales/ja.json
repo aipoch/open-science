@@ -8488,6 +8488,7 @@
     "Resource source": "リソースの提供元",
     "Exit selection": "選択モードを終了",
     "Add source": "ソースを追加",
+    "Add GitHub, SkillHub, or marketplace sources": "GitHub、SkillHub、またはマーケットプレイスのソースを追加",
     "Source URL": "ソース URL",
     "Branch or tag": "ブランチまたはタグ",
     "Use a public GitHub repository or branch URL that publishes a Specialist Marketplace catalog.": "スペシャリストのマーケットプレイスカタログを公開している GitHub リポジトリまたはブランチの URL を使用してください。",
@@ -9694,7 +9695,6 @@
     "All curated voice and model combinations are in use. New rows need a custom voice ID.": "厳選された音声とモデルの組み合わせはすべて使用済みです。新しい行にはカスタム音声 ID が必要です。",
     "This model, voice and language combination is already in use.": "このモデル、音声、言語の組み合わせはすでに使用されています。",
     "A speech service with this name already exists.": "この名前の音声サービスはすでに存在します。",
-<<<<<<< HEAD
     "{{count}} unread announcements_other": "未読のお知らせ {{count}}件",
     "Team updates": "チームの更新",
     "Message categories": "メッセージカテゴリ",
@@ -9726,9 +9726,6 @@
     "New team case: {{name}}": "新しいチームケース: {{name}}",
     "New team skill uploaded": "新しいチームスキルがアップロードされました",
     "New team case shared": "新しいチームケースが共有されました",
-    "All ({{total}})": "すべて（{{total}}）",
-=======
->>>>>>> 71fd5895b (refactor(skill-marketplace): simplify source selection and search controls)
     "Could not load Marketplace sources.": "マーケットプレイスのソースを読み込めませんでした。",
     "Recommended sources": "推奨ソース",
     "GitHub repository": "GitHub リポジトリ",
