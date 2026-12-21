@@ -8,6 +8,12 @@ Anywhere in the renderer that needs a quick edit, short explanation, or confirma
 
 Persistent panels such as the image-edit composer can share `popoverPanelSurfaceClassName` and render `PopoverPanelFooter` as the final child of the panel, below its scrollable body.
 
+## SourceEditor
+
+Use [SourceEditor](../src/renderer/src/components/source-editor/SourceEditor.tsx) for multiline source documents that need line numbers, history, range navigation or syntax highlighting. Lazy-load the consuming editor. Pass a stable `documentId` per editing session, echo accepted edits in `value`, and return `false` from `onChange` to reject an edit. A new document or external text replacement resets history. Ranges use zero-based UTF-16 offsets in LF-normalized text. Line numbers start at `firstLine` (default 1). Wrapping and line numbers are always on. Keep the view mounted across temporary preview switches to preserve selection, scroll and keyboard undo/redo. Use `selectRange` for navigation.
+
+Supply an accessible name through `contentAttributes`. Keep persistence, validation, completion UI and file access in the caller. Continue using `Textarea` for ordinary form fields.
+
 ## SplitButton
 
 For a primary action with a separate dropdown arrow, use [`SplitButton`](../src/renderer/src/components/ui/split-button.tsx). Keep options, permissions, and effects in the caller. [Composition and keyboard behavior](design.md#splitbutton)

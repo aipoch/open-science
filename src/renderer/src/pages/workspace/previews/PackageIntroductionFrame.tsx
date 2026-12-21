@@ -73,7 +73,7 @@ export function PackageIntroductionFrame({
           )
           return
         }
-        if (typeof data === 'string' && parsePackageNoteDestination(data)) open(data)
+        if (typeof data === 'string' && parsePackageNoteDestination(data.trim())) open(data.trim())
       }
       const channel = port
       // The guest gets image blobs already referenced in the source and no attachment read API.
