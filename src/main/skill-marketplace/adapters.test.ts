@@ -467,6 +467,32 @@ describe('skill marketplace source adapters', () => {
       skillCount: 1
     })
 
+    const jsonBlobFetch = vi.fn<typeof fetch>(async (url) => {
+      if (String(url).endsWith('/marketplace.json')) {
+        return Response.json({
+          schema_version: 1,
+          protocol: 'openscience-skill-marketplace',
+          marketplace: { id: 'hosted', name: 'Hosted Marketplace' },
+          skills: [
+            {
+              id: 'hosted-skill',
+              version: '1.0.0',
+              display_name: 'Hosted Skill',
+              source: { repository: 'https://github.com/octo/skills' },
+              publisher: { name: 'Octo' },
+              artifact: { path: 'skills/hosted-skill.zip' }
+            }
+          ]
+        })
+      }
+      return new Response('', { status: 404 })
+    })
+    const jsonBlob = await inspectExternalSkillSource(
+      { url: 'https://github.com/octo/skills/blob/main/marketplace.json' },
+      { fetch: jsonBlobFetch, getGitHubFetch: async () => githubFetch }
+    )
+    expect(jsonBlob.candidate.kind).toBe('openscience-skill-json')
+
     const stored: StoredSkillMarketplaceSource = {
       ...inspected.source,
       createdAt: '2026-12-01T00:00:00.000Z'

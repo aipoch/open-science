@@ -1893,7 +1893,7 @@ export async function inspectExternalSkillSource(
     const blobLower = github.blobPath?.toLowerCase()
     const isClaudePluginManifestBlob = blobLower === '.claude-plugin/marketplace.json'
     const blobSkillSubpath =
-      github.blobPath && !isClaudePluginManifestBlob
+      github.blobPath && !blobLower?.endsWith('.json')
         ? (() => {
             if (!blobLower || !blobLower.endsWith('skill.md')) {
               throw new AdapterValidationError(
