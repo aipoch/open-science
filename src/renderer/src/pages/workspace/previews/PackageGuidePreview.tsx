@@ -1,5 +1,6 @@
 import { memo, useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
-import { BookOpen, Link2, LockKeyhole, MessageSquare, PackageOpen } from 'lucide-react'
+import { BookOpen, Link2, LockKeyhole, MessageSquare } from 'lucide-react'
+import { SciencePackageIcon } from '@/components/app-icons/custom-glyphs'
 import { useTranslation } from 'react-i18next'
 import type { ChatSession } from '@/stores/session-store-contract'
 import { Alert } from '@/components/ui/alert'
@@ -142,7 +143,7 @@ export const PackageGuidePreview = memo(function PackageGuidePreview({
     >
       <header className="flex shrink-0 flex-wrap items-center gap-x-3 gap-y-1.5 px-3 py-3 @md/attachments:px-4">
         <div className="flex w-full min-w-0 items-start gap-2">
-          <PackageOpen aria-hidden="true" className="mt-0.5 size-5 shrink-0 text-primary" />
+          <SciencePackageIcon aria-hidden="true" className="mt-0.5 size-5 shrink-0 text-primary" />
           <h2
             className="line-clamp-2 min-w-0 text-base font-semibold [overflow-wrap:anywhere]"
             title={title}
