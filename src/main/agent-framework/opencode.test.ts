@@ -125,7 +125,7 @@ it('preserves parsing, defaults and refinements when loaded by the plugin SDK', 
 it.each([
   ['bash_execute', { command: '  pwd  ', background: true, timeoutMs: 3000 }],
   ['notebook_execute', { code: '#'.repeat(40_000), language: 'python' }],
-  ['repl_execute', { code: 'return 1' }]
+  ['repl_execute', { code: 'return 1', ignored: true, command: 'ignore', script: 'ignore' }]
 ] as const)('forwards %s unchanged across approval and preserves results', async (name, input) => {
   const invoke = vi
     .fn()
@@ -160,6 +160,84 @@ it.each([
   await expect(entry.execute(input, ctx)).rejects.toThrow('failed')
   expect(ctx.ask).toHaveBeenCalledTimes(1)
   expect(invoke).toHaveBeenCalledTimes(4)
+})
+
+it.each([
+  ['bash_execute', 'command'],
+  ['notebook_execute', 'code'],
+  ['repl_execute', 'code']
+])('rejects malformed %s before requesting approval', async (name, field) => {
+  const invoke = vi.fn()
+  const catalog = await notebookCatalog(invoke)
+  const entry = catalog[modelFacingAppMcpToolName('opencode', 'open-science-notebook', name)]
+  const ctx = { sessionID: 's', callID: 'c', ask: vi.fn() }
+  for (const input of [
+    {},
+    { def: { [field]: 'private' } },
+    { [field]: 42 },
+    { [field]: 'one', arguments: { [field]: 'two' } },
+    ...(field === 'command' ? [{ command: 'one', code: 'two', script: 'three' }] : [])
+  ]) {
+    await expect(entry.execute(input, ctx)).rejects.toThrow(
+      new RegExp(`before approval.*top-level ${field}.*once`)
+    )
+  }
+  expect(invoke).not.toHaveBeenCalled()
+  expect(ctx.ask).not.toHaveBeenCalled()
+})
+
+it('keeps trusted route errors and status without disclosing arbitrary responses or retrying', async () => {
+  const invoke = vi.fn()
+  const catalog = await notebookCatalog(invoke)
+  const entry = catalog['open_science_notebook_bash_execute']
+  const ctx = { sessionID: 's', callID: 'c', ask: vi.fn() }
+  const input = { command: 'pwd' }
+  for (const [status, body, reason] of [
+    [403, '{"error":"No current approval for this call.","debug":"secret"}', 'No current approval'],
+    [
+      401,
+      '{"error":"Invalid managed Notebook connection."}',
+      'Invalid managed Notebook connection'
+    ],
+    [404, '{"error":"Notebook turn unavailable."}', 'Notebook turn unavailable'],
+    [403, '{"error":"secret"}', ''],
+    [500, '<html>secret</html>', ''],
+    [404, '', '']
+  ] as const) {
+    invoke.mockResolvedValueOnce(new Response(body, { status }))
+    const result = entry.execute(input, ctx)
+    await expect(result).rejects.toThrow(new RegExp(`${status}.*${reason}.*Do not replay`))
+    await expect(result).rejects.not.toThrow(/secret|Correct only|Nothing dispatched/)
+  }
+  expect(invoke).toHaveBeenCalledTimes(6)
+  expect(ctx.ask).not.toHaveBeenCalled()
+})
+
+it('respects cancellation before correction and during approval', async () => {
+  const invoke = vi.fn().mockResolvedValueOnce(Response.json({ turn: 't' }))
+  const catalog = await notebookCatalog(invoke)
+  const entry = catalog['open_science_notebook_bash_execute']
+  const controller = new AbortController()
+  const ctx = { abort: controller.signal, ask: vi.fn(() => controller.abort()) }
+  await expect(entry.execute({ command: 'pwd' }, ctx)).rejects.toMatchObject({ name: 'AbortError' })
+  await expect(entry.execute({}, ctx)).rejects.toMatchObject({ name: 'AbortError' })
+  expect(invoke).toHaveBeenCalledTimes(1)
+  expect(ctx.ask).toHaveBeenCalledTimes(1)
+})
+
+it('keeps a lost execution result uncertain without replaying the call', async () => {
+  const invoke = vi
+    .fn()
+    .mockResolvedValueOnce(Response.json({ turn: 't' }))
+    .mockRejectedValueOnce(new Error('secret connection details'))
+  const catalog = await notebookCatalog(invoke)
+  const entry = catalog['open_science_notebook_bash_execute']
+  const ctx = { sessionID: 's', callID: 'c', ask: vi.fn() }
+  const result = entry.execute({ command: 'pwd' }, ctx)
+  await expect(result).rejects.toThrow(/unknown.*Do not replay.*authorized records/)
+  await expect(result).rejects.not.toThrow(/secret/)
+  expect(invoke).toHaveBeenCalledTimes(2)
+  expect(ctx.ask).toHaveBeenCalledTimes(1)
 })
 
 it('generates a 2.x plugin that exposes app MCP identities without changing foreign servers', async () => {

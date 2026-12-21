@@ -143,13 +143,16 @@ export async function createBackendBuilder({
                 namespace: 'raw-resource'
               }))
               plugin.onResolve({ filter: /\?opencode$/ }, ({ path, resolveDir }) => ({
-                path: resolve(resolveDir, path.split('?')[0]),
-                namespace: 'opencode'
+                path: resolve(resolveDir, path),
+                namespace: 'raw-resource'
               }))
-              plugin.onLoad({ filter: /.*/, namespace: 'opencode' }, async ({ path }) => ({
-                ...(await bundleNotebookInputs(path)),
-                loader: 'text'
-              }))
+              plugin.onLoad(
+                { filter: /\?opencode$/, namespace: 'raw-resource' },
+                async ({ path }) => ({
+                  ...(await bundleNotebookInputs(path.split('?')[0])),
+                  loader: 'text'
+                })
+              )
               plugin.onLoad({ filter: /.*/, namespace: 'raw-resource' }, async ({ path }) => ({
                 contents: await readFile(path, 'utf8'),
                 loader: 'text',
