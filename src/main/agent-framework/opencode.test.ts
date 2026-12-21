@@ -60,14 +60,33 @@ function checkNotebookCatalog(catalog: NotebookCatalog): void {
     const entry = catalog[name]
     expect(entry?.args, name).toBeTypeOf('object')
     expect(Object.keys(entry.args).sort(), name).toEqual(Object.keys(definition.inputSchema).sort())
-    expect(entry.description).toBe(
-      definition.name === 'repl_execute' ? 'repl description' : definition.description
-    )
+    const sharedShell = definition.name === 'bash_execute' && process.platform === 'win32'
+    if (!sharedShell)
+      expect(entry.description).toBe(
+        definition.name === 'repl_execute' ? 'repl description' : definition.description
+      )
+    const expected = sharedShell
+      ? {
+          ...definition.inputSchema,
+          command: definition.inputSchema.command.describe(
+            'Use the command syntax specified for this Session.'
+          )
+        }
+      : definition.inputSchema
     expect(z.toJSONSchema(z.object(entry.args), { io: 'input' }), name).toEqual(
-      z.toJSONSchema(z.object(definition.inputSchema), { io: 'input' })
+      z.toJSONSchema(z.object(expected), { io: 'input' })
     )
   }
 }
+
+it.runIf(process.platform === 'win32')(
+  'leaves the shared Shell dialect to the Session binding',
+  async () => {
+    const shell = (await notebookCatalog()).open_science_notebook_bash_execute
+    expect(shell.description).not.toMatch(/Windows PowerShell 5.1|Target PowerShell/)
+    expect(shell.description).toContain('Stop if approval is denied')
+  }
+)
 
 it('publishes every Notebook input contract to OpenCode without desktop interception', async () => {
   const catalog = await notebookCatalog()

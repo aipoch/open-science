@@ -1,6 +1,7 @@
 import inputSource from '../notebook/mcp-inputs.ts?opencode'
 import { modelFacingAppMcpToolName } from './app-mcp-names'
 import {
+  buildShellExecuteDoc,
   NOTEBOOK_MCP_SERVER_NAME,
   NOTEBOOK_RPC_TOOLS,
   WSL_SETUP_RPC_TOOLS
@@ -36,8 +37,13 @@ const managedNotebookApprovalTools = new Set([
 // Loaded explicitly for the verified managed process. Only the authenticated host has the
 // session-specific MCP client and the approved code. Neither appears in this plugin file.
 export function buildOpenCodeNotebookPlugin(description: string): string {
+  // A shared Windows process can serve PowerShell and WSL Sessions simultaneously.
+  const sharedShell = process.platform === 'win32'
   const tools = managedNotebookTools.map((tool) => ({
     ...tool,
+    ...(sharedShell && tool.notebookName === 'bash_execute'
+      ? { description: buildShellExecuteDoc(null) }
+      : {}),
     ...(tool.notebookName === 'repl_execute' ? { description } : {})
   }))
   return [
@@ -45,21 +51,30 @@ export function buildOpenCodeNotebookPlugin(description: string): string {
     'const endpoint = process.env[' + JSON.stringify(notebookRouteEndpointEnv) + ']',
     'const token = process.env[' + JSON.stringify(notebookRouteTokenEnv) + ']',
     inputSource,
+    ...(sharedShell
+      ? [
+          'const shell = notebook.notebookInputs.bash_execute',
+          'shell.command = shell.command.describe("Use the command syntax specified for this Session.")'
+        ]
+      : []),
     'export const managedNotebook = async () => {',
     '  if (!endpoint || !token) throw new Error("Missing managed Notebook connection")',
-    '  const invoke = async (ctx, notebookTool, input, turn) => {',
+    '  const validateExecution = (ctx, notebookTool, input) => {',
     '    ctx.abort?.throwIfAborted()',
     '    const field = notebookTool === "bash_execute" ? "command" :',
     '      notebookTool === "notebook_execute" || notebookTool === "repl_execute" ? "code" : null',
     // ACP unwraps object-valued arguments and previews code before command. Neither
     // may override the execution field that the model supplies to this plugin.
-    '    if (!turn && field) {',
+    '    if (field) {',
     '      const nested = input?.arguments',
     '      const wrapped = nested && typeof nested === "object" && !Array.isArray(nested)',
     '      const conflicting = field === "command" && typeof input?.code === "string" && input.code !== input.command',
     '      if (wrapped || conflicting || !notebook.notebookInputs[notebookTool][field].safeParse(input?.[field]).success)',
     '        throw new Error("Invalid input before approval. Nothing dispatched. Provide one unambiguous top-level " + field + " string without an arguments wrapper. Correct only the format once per goal with a new call. Ask the user for missing task details. If still blocked, report progress and stop. Never retry after cancellation or denial.")',
     '    }',
+    '  }',
+    '  const invoke = async (ctx, notebookTool, input, turn) => {',
+    '    ctx.abort?.throwIfAborted()',
     '    const guidance = " Do not replay. Check existing authorized records. Reuse confirmed results, report known failures, or pause if uncertain."',
     '    const unknown = () => {',
     '      ctx.abort?.throwIfAborted()',
@@ -99,6 +114,7 @@ export function buildOpenCodeNotebookPlugin(description: string): string {
         '      description:' + JSON.stringify(tool.description) + ',',
         '      args: notebook.notebookInputs[' + JSON.stringify(tool.notebookName) + '],',
         '      async execute(input, ctx) {',
+        '        validateExecution(ctx,' + JSON.stringify(tool.notebookName) + ',input)',
         '        const first = await invoke(ctx,' + JSON.stringify(tool.notebookName) + ',input)',
         ...(managedNotebookApprovalTools.has(tool.notebookName)
           ? [

@@ -161,27 +161,31 @@ const REPL_EXECUTE_DOC = [
 ].join('\n')
 
 // Stateless shell contract, embedded as the bash_execute description so the agent always sees it.
-// The tool name is retained for backward compatibility, but Windows deliberately runs PowerShell.
+// A shared plugin has no single binding. Each Session supplies its own runtime instruction.
 const buildShellExecuteDoc = (
-  runtime: NodeJS.Platform | ShellRuntimeBinding = process.platform
+  runtime: NodeJS.Platform | ShellRuntimeBinding | null = process.platform
 ): string => {
   const binding = typeof runtime === 'string' ? defaultShellRuntimeBinding(runtime) : runtime
-  const agentContract = shellRuntimeAgentContract(binding)
-  const handoffVariable =
-    binding.kind === 'powershell' ? '$env:OPEN_SCIENCE_HANDOFF_DIR' : '$OPEN_SCIENCE_HANDOFF_DIR'
+  const handoffVariable = !binding
+    ? 'the OPEN_SCIENCE_HANDOFF_DIR environment variable'
+    : binding.kind === 'powershell'
+      ? '$env:OPEN_SCIENCE_HANDOFF_DIR'
+      : '$OPEN_SCIENCE_HANDOFF_DIR'
   const platformContract =
-    binding.kind === 'powershell'
+    binding?.kind === 'powershell'
       ? binding.version === '5.1'
         ? 'Windows PowerShell 5.1: aliases are not POSIX utilities; `&&` is unavailable. Chain dependent commands with `if ($?) { ... }`.'
         : 'Target PowerShell 7.6; aliases are not POSIX utilities. Use PowerShell syntax and inspect native program exit codes.'
       : undefined
   const exitCodeContract =
-    binding.kind === 'powershell'
+    binding?.kind === 'powershell'
       ? 'Returns { stdout, stderr, exitCode }. UTF-8 host/cmdlet text; native programs must emit UTF-8. Native exit codes are preserved. Unhandled cmdlet failures return 1.'
       : 'Returns { stdout, stderr, exitCode }; non-zero exits do not throw. Inspect exitCode.'
 
   return [
-    agentContract.executionDescription,
+    binding
+      ? shellRuntimeAgentContract(binding).executionDescription
+      : 'Run one command in the shared workspace using the shell specified for this Session.',
     ...(platformContract ? [platformContract] : []),
     `Live interpreters share variables, exports, functions and cwd per lane/runtime. A fresh interpreter starts without the previous in-memory state. Commands are never replayed automatically. Data-kernel cwd; TEMP/TMP may vanish. Handoff: ${handoffVariable}, never relative to cwd.`,
     exitCodeContract,
