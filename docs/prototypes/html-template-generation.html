@@ -1,0 +1,287 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>HTML 模板生成 · 高保真交互原型</title>
+<style>
+:root {
+  --background: #fafaf8;
+  --foreground: #202321;
+  --card: #ffffff;
+  --muted: #f1f1ed;
+  --muted-foreground: #696c67;
+  --border: rgba(32,35,33,.12);
+  --border-strong: rgba(32,35,33,.22);
+  --primary: #16756f;
+  --primary-deep: #0f5d58;
+  --primary-soft: #e3f3ef;
+  --primary-ink: #064f4a;
+  --warning: #a56410;
+  --warning-soft: #fff5dc;
+  --success: #22734a;
+  --success-soft: #e6f5ea;
+  --danger: #ab4a42;
+  --danger-soft: #fdecea;
+  --shadow-card: 0 1px 2px rgba(20,25,23,.04), 0 8px 28px rgba(20,25,23,.06);
+  --shadow-dialog: 0 22px 80px rgba(16,29,27,.22);
+  --radius: 12px;
+}
+* { box-sizing: border-box; }
+html, body { margin: 0; min-height: 100%; background: var(--background); color: var(--foreground); font-family: Inter, ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif; }
+body { font-size: 14px; line-height: 1.45; }
+button, input, textarea { font: inherit; }
+button { cursor: pointer; }
+button:focus-visible, input:focus-visible, textarea:focus-visible { outline: 3px solid rgba(22,117,111,.24); outline-offset: 2px; }
+.app { min-height: 980px; display: grid; grid-template-columns: 244px minmax(700px, 1fr) 310px; background: #f7f7f3; }
+.sidebar { border-right: 1px solid var(--border); background: #f3f3ef; padding: 20px 14px; display:flex; flex-direction:column; gap: 22px; }
+.brand { display:flex; align-items:center; gap: 10px; padding: 0 9px; font-weight: 650; letter-spacing: -.02em; }
+.brand-mark { width: 30px; height: 30px; border-radius: 9px; background: var(--primary); color:#fff; display:grid; place-items:center; font-size: 16px; box-shadow: inset 0 0 0 1px rgba(255,255,255,.18); }
+.brand small { display:block; font-size: 11px; font-weight:500; color:var(--muted-foreground); margin-top: 1px; letter-spacing: 0; }
+.nav-label { font-size: 11px; color: var(--muted-foreground); padding: 0 10px; margin-bottom: 4px; }
+.nav { display:grid; gap:4px; }
+.nav button { border: 0; background: transparent; display:flex; align-items:center; gap:10px; padding: 9px 10px; border-radius: 8px; color: #555b56; text-align:left; }
+.nav button:hover { background: rgba(255,255,255,.72); }
+.nav button.active { background: #fff; color: var(--primary-ink); box-shadow: 0 1px 3px rgba(20,25,23,.06); font-weight:600; }
+.nav-icon { width:18px; text-align:center; font-size: 15px; }
+.sidebar-foot { margin-top:auto; border-top:1px solid var(--border); padding: 14px 9px 0; color:var(--muted-foreground); font-size:12px; }
+.workspace { min-width:0; display:flex; flex-direction:column; background: var(--background); }
+.topbar { height: 60px; display:flex; align-items:center; justify-content:space-between; padding: 0 24px; border-bottom:1px solid var(--border); background: rgba(250,250,248,.92); backdrop-filter: blur(10px); }
+.breadcrumb { display:flex; gap:8px; align-items:center; color:var(--muted-foreground); font-size:13px; }
+.breadcrumb strong { color:var(--foreground); font-weight:600; }
+.top-actions { display:flex; gap:8px; align-items:center; }
+.icon-btn, .ghost-btn { border:1px solid var(--border); background:#fff; color:#535854; border-radius:8px; padding:7px 10px; }
+.icon-btn { width:32px; height:32px; padding:0; display:grid; place-items:center; }
+.ghost-btn:hover, .icon-btn:hover { border-color: var(--border-strong); background: #fbfbf9; }
+.main { padding: 22px 24px 38px; overflow:auto; }
+.page-head { display:flex; justify-content:space-between; align-items:flex-start; margin-bottom: 18px; }
+.page-head h1 { margin:0; font-size:20px; letter-spacing:-.03em; font-weight:650; }
+.page-head p { margin:5px 0 0; color:var(--muted-foreground); font-size:13px; }
+.mode-pill { display:inline-flex; align-items:center; gap:7px; background:#ecf6f2; color:var(--primary-ink); padding:5px 9px; border-radius:999px; font-size:12px; font-weight:600; }
+.mode-dot { width:6px; height:6px; background:var(--primary); border-radius:50%; }
+.editor-card { border:1px solid var(--border); border-radius: 13px; background:var(--card); box-shadow: var(--shadow-card); overflow:hidden; min-height: 616px; }
+.editor-toolbar { min-height:54px; display:flex; justify-content:space-between; align-items:center; gap:12px; padding: 10px 14px; border-bottom:1px solid var(--border); }
+.toolbar-left, .toolbar-right { display:flex; align-items:center; gap:7px; }
+.tool-btn { border:1px solid transparent; background:transparent; color:#646964; padding:7px 9px; border-radius:7px; display:flex; align-items:center; gap:7px; font-size:12px; }
+.tool-btn:hover { background:var(--muted); color:var(--foreground); }
+.tool-btn.primary { border-color:rgba(22,117,111,.25); color:var(--primary-ink); background:var(--primary-soft); font-weight:600; }
+.tool-btn.primary:hover { background:#d4ece6; }
+.tool-sep { height:22px; width:1px; background:var(--border); margin:0 2px; }
+.editor-body { display:grid; grid-template-columns:minmax(0, 1fr) 305px; min-height:560px; }
+.source-pane { min-width:0; border-right:1px solid var(--border); background:#fbfbfa; display:flex; flex-direction:column; }
+.pane-tabs { display:flex; align-items:center; justify-content:space-between; border-bottom:1px solid var(--border); padding: 0 14px; height:43px; }
+.tabs { display:flex; gap:16px; height:100%; align-items:center; }
+.tab { height:100%; display:flex; align-items:center; border:0; background:transparent; color:var(--muted-foreground); font-size:12px; position:relative; padding:0; }
+.tab.active { color:var(--foreground); font-weight:600; }
+.tab.active:after { content:""; position:absolute; left:0; right:0; bottom:-1px; height:2px; background:var(--primary); border-radius:2px 2px 0 0; }
+.preview-badge { color:var(--success); background:var(--success-soft); border-radius:999px; padding:4px 8px; font-size:11px; font-weight:600; }
+.code-area { padding: 20px 21px; font-family: "SFMono-Regular", Consolas, monospace; font-size:12px; line-height:1.75; color:#3d4640; overflow:auto; }
+.line { display:grid; grid-template-columns: 30px 1fr; }
+.line-no { color:#b6bbb6; text-align:right; padding-right:11px; user-select:none; }
+.tag { color:#0c746d; } .attr { color:#a25a16; } .str { color:#7961a7; } .comment { color:#909893; }
+.render-pane { background:#f1f4f0; padding: 16px; position:relative; overflow:hidden; }
+.render-frame { background:#fff; border:1px solid rgba(26,45,39,.13); border-radius:10px; height:100%; overflow:hidden; box-shadow:0 8px 26px rgba(28,46,39,.06); }
+.mock-site { height:100%; padding:24px; background: linear-gradient(160deg,#ecf7f1 0%,#fff 48%,#e8f1ff 100%); position:relative; overflow:hidden; }
+.mock-orb { position:absolute; width:180px;height:180px;border-radius:50%; right:-48px; top:-56px; background:rgba(31,144,131,.16); }
+.mock-orb.two { width:90px;height:90px; right:74px; top:108px; background:rgba(90,147,219,.18); }
+.mock-kicker { color:#16756f; font-size:10px; font-weight:700; letter-spacing:.08em; }
+.mock-site h2 { font-size:24px; line-height:1.1; letter-spacing:-.05em; max-width: 180px; margin: 14px 0 10px; }
+.mock-site p { font-size:11px; color:#64736d; max-width:210px; }
+.mock-cta { display:inline-block; background:#16756f; color:#fff; font-size:10px; padding:7px 11px; border-radius:7px; margin-top:10px; }
+.preview-note { position:absolute; bottom:15px; left:16px; right:16px; background:rgba(255,255,255,.82); border:1px solid rgba(22,117,111,.18); border-radius:8px; padding:8px 10px; color:#52615c; font-size:11px; }
+.template-panel { margin: 0 14px 14px; border:1px solid rgba(22,117,111,.22); background:linear-gradient(180deg,#f4fbf8,#fff); border-radius:11px; padding: 14px; animation: reveal .28s ease both; box-shadow:0 8px 24px rgba(22,117,111,.06); }
+@keyframes reveal { from { opacity:0; transform:translateY(-5px); } to { opacity:1; transform:translateY(0); } }
+.panel-head { display:flex; justify-content:space-between; align-items:flex-start; margin-bottom:12px; }
+.panel-head h3 { margin:0; font-size:13px; }
+.panel-head p { margin:3px 0 0; color:var(--muted-foreground); font-size:11px; }
+.panel-close { border:0; background:transparent; color:var(--muted-foreground); font-size:18px; line-height:1; }
+.template-card { display:grid; grid-template-columns:118px 1fr auto; gap:13px; align-items:center; padding:10px; border:1px solid var(--border); border-radius:9px; background:#fff; }
+.thumb { height:72px; border-radius:7px; position:relative; overflow:hidden; background:linear-gradient(135deg,#153e47,#2b9180 53%,#d9f1d9); }
+.thumb:before { content:""; position:absolute; width:74px;height:74px;border:1px solid rgba(255,255,255,.46);border-radius:50%;right:-7px;top:-19px; box-shadow:0 0 0 12px rgba(255,255,255,.08), 0 0 0 24px rgba(255,255,255,.06); }
+.thumb:after { content:"3D LAB"; position:absolute; left:10px; bottom:9px; color:#fff; font-weight:700; font-size:11px; letter-spacing:.05em; }
+.template-title { font-weight:650; font-size:12px; }
+.template-meta { margin-top:4px; color:var(--muted-foreground); font-size:11px; }
+.template-tags { display:flex; gap:5px; margin-top:7px; flex-wrap:wrap; }
+.tag-pill { background:var(--muted); color:#666d67; padding:3px 6px; border-radius:999px; font-size:10px; }
+.card-actions { display:flex; flex-direction:column; gap:6px; align-items:stretch; }
+.small-btn { border:1px solid var(--border); background:#fff; color:#4d5550; border-radius:7px; padding:6px 9px; font-size:11px; white-space:nowrap; }
+.small-btn.primary { border-color:var(--primary); background:var(--primary); color:#fff; }
+.small-btn.primary:hover { background:var(--primary-deep); }
+.status-strip { margin: 0 14px 14px; border-radius:8px; padding:8px 10px; display:flex; gap:8px; align-items:center; background:var(--success-soft); color:var(--success); font-size:11px; }
+.status-icon { width:18px;height:18px;border-radius:50%;background:var(--success);color:#fff;display:grid;place-items:center;font-size:11px; }
+.side-panel { background:#f7f7f3; padding:16px; display:flex; flex-direction:column; gap:12px; }
+.side-section { background:#fff; border:1px solid var(--border); border-radius:10px; padding:13px; }
+.side-section h3 { margin:0 0 9px; font-size:12px; }
+.side-kv { display:flex; justify-content:space-between; gap:8px; color:var(--muted-foreground); font-size:11px; padding:5px 0; border-bottom:1px solid rgba(32,35,33,.06); }
+.side-kv:last-child { border-bottom:0; padding-bottom:0; }
+.side-kv strong { color:var(--foreground); font-weight:600; }
+.progress-mini { margin-top:10px; height:6px; background:#e9ece8; border-radius:99px; overflow:hidden; }
+.progress-mini span { display:block; height:100%; width:66%; background:var(--primary); border-radius:99px; }
+.event { display:grid; grid-template-columns:16px 1fr; gap:7px; margin:9px 0; font-size:11px; color:#626862; }
+.event-dot { width:8px; height:8px; margin-top:4px; border-radius:50%; background:var(--primary); box-shadow:0 0 0 3px var(--primary-soft); }
+.event.pending .event-dot { background:#c8cbc7; box-shadow:none; }
+.alert-inline { background:var(--warning-soft); border:1px solid #efd9a6; color:#85570f; border-radius:8px; padding:9px 10px; font-size:11px; line-height:1.45; }
+.alert-inline strong { display:block; color:#744a09; margin-bottom:3px; }
+.flow-wrap { grid-column:1 / -1; border-top:1px solid var(--border); background:#f5f6f2; padding: 18px 24px 24px; }
+.flow-head { display:flex; justify-content:space-between; align-items:baseline; margin-bottom:12px; }
+.flow-head h2 { font-size:14px; margin:0; }
+.flow-head span { font-size:11px; color:var(--muted-foreground); }
+.flow { display:flex; align-items:stretch; gap:8px; overflow:auto; padding:3px 2px 8px; }
+.flow-node { min-width:150px; background:#fff; border:1px solid var(--border); border-radius:9px; padding:10px; position:relative; cursor:pointer; transition:.2s ease; }
+.flow-node:hover { border-color:rgba(22,117,111,.4); transform:translateY(-1px); }
+.flow-node.active { border-color:rgba(22,117,111,.6); box-shadow:0 0 0 3px rgba(22,117,111,.1); }
+.flow-node.pending { border-style:dashed; background:#fafbf8; }
+.flow-node .num { font-size:10px; color:var(--primary); font-weight:700; }
+.flow-node h4 { margin:4px 0 3px; font-size:11px; }
+.flow-node p { margin:0; color:var(--muted-foreground); font-size:10px; line-height:1.35; }
+.flow-arrow { align-self:center; color:#9ba49e; font-size:18px; }
+.flow-detail { display:none; margin-top:10px; border:1px solid rgba(22,117,111,.18); border-radius:8px; background:#fff; padding:10px 12px; color:#5f6862; font-size:11px; }
+.flow-detail.visible { display:block; animation:reveal .2s ease both; }
+.flow-detail strong { color:var(--foreground); }
+.change-list { display:grid; grid-template-columns:repeat(2, minmax(0, 1fr)); gap:7px; margin-top:12px; }
+.change-item { display:flex; gap:7px; align-items:flex-start; color:#5d655f; font-size:10px; }
+.change-id { flex:0 0 auto; color:var(--primary-ink); background:var(--primary-soft); border-radius:5px; padding:2px 5px; font-weight:700; }
+.toast { position:fixed; bottom:20px; right:22px; background:#20312e; color:#fff; border-radius:8px; padding:10px 13px; font-size:12px; box-shadow:var(--shadow-dialog); opacity:0; transform:translateY(8px); pointer-events:none; transition:.25s ease; z-index:20; }
+.toast.show { opacity:1; transform:translateY(0); }
+.dialog-backdrop { display:none; position:fixed; inset:0; background:rgba(21,29,26,.46); z-index:10; align-items:center; justify-content:center; padding:38px; }
+.dialog-backdrop.open { display:flex; animation:fade .18s ease both; }
+@keyframes fade { from { opacity:0; } to { opacity:1; } }
+.dialog { width:min(980px, 94vw); height:620px; background:#fff; border-radius:14px; box-shadow:var(--shadow-dialog); overflow:hidden; display:flex; flex-direction:column; animation:dialog-in .23s ease both; }
+@keyframes dialog-in { from { opacity:0; transform:translateY(12px) scale(.98); } to { opacity:1; transform:translateY(0) scale(1); } }
+.dialog-head { display:flex; justify-content:space-between; align-items:center; padding:15px 18px; border-bottom:1px solid var(--border); }
+.dialog-head h2 { margin:0; font-size:15px; }
+.dialog-head p { margin:3px 0 0; color:var(--muted-foreground); font-size:11px; }
+.dialog-body { display:grid; grid-template-columns: 1fr 290px; min-height:0; flex:1; }
+.dialog-preview { padding:18px; background:#eef1ed; display:flex; align-items:center; justify-content:center; }
+.preview-large { width:100%; height:100%; max-height:520px; background:#fff; border-radius:10px; overflow:hidden; border:1px solid var(--border); box-shadow:0 8px 28px rgba(20,25,23,.1); }
+.preview-large .mock-site { padding:42px; }
+.preview-large .mock-site h2 { font-size:42px; max-width:380px; margin-top:26px; }
+.preview-large .mock-site p { font-size:14px; max-width:420px; }
+.preview-large .mock-cta { font-size:13px; padding:10px 15px; margin-top:18px; }
+.dialog-side { border-left:1px solid var(--border); padding:19px; display:flex; flex-direction:column; }
+.dialog-side h3 { margin:0 0 5px; font-size:15px; }
+.dialog-side .lead { color:var(--muted-foreground); font-size:12px; margin:0 0 16px; }
+.detail-list { display:grid; gap:11px; margin:0; padding:0; list-style:none; }
+.detail-list li { display:flex; gap:8px; align-items:flex-start; font-size:12px; color:#5d655f; }
+.detail-list b { color:var(--primary); font-size:12px; }
+.dialog-side .spacer { flex:1; }
+.dialog-footer { display:flex; justify-content:flex-end; gap:8px; padding-top:14px; }
+.generation-overlay { display:none; position:absolute; inset:0; z-index:5; background:rgba(250,250,248,.94); backdrop-filter: blur(3px); padding:34px 36px; }
+.generation-overlay.open { display:flex; flex-direction:column; animation:reveal .25s ease both; }
+.gen-top { display:flex; justify-content:space-between; align-items:flex-start; }
+.gen-top h2 { margin:0; font-size:18px; letter-spacing:-.025em; }
+.gen-top p { margin:5px 0 0; color:var(--muted-foreground); font-size:12px; }
+.gen-lock { display:flex; align-items:center; gap:6px; font-size:11px; color:#7b6550; background:#fff5e8; border:1px solid #eed9b9; padding:6px 9px; border-radius:7px; }
+.gen-grid { display:grid; grid-template-columns:1fr 270px; gap:18px; margin-top:24px; min-height:0; flex:1; }
+.gen-progress-card { background:#fff; border:1px solid var(--border); border-radius:11px; padding:18px; box-shadow:var(--shadow-card); }
+.gen-progress-card h3 { margin:0; font-size:13px; }
+.progress-bar { height:8px; background:#e8ede9; border-radius:99px; overflow:hidden; margin:18px 0 9px; }
+.progress-bar span { display:block; height:100%; width:42%; background:linear-gradient(90deg,#16756f,#55bca4); border-radius:99px; transition:width .5s ease; }
+.progress-meta { display:flex; justify-content:space-between; color:var(--muted-foreground); font-size:11px; }
+.stage-list { display:grid; gap:5px; margin-top:20px; }
+.stage { display:flex; align-items:center; gap:9px; padding:8px 9px; border-radius:7px; color:#68706a; font-size:11px; }
+.stage.active { background:var(--primary-soft); color:var(--primary-ink); font-weight:600; }
+.stage.done { color:var(--success); }
+.stage-dot { width:8px;height:8px;border-radius:50%; background:#c7cec9; flex:none; }
+.stage.active .stage-dot { background:var(--primary); box-shadow:0 0 0 3px rgba(22,117,111,.13); }
+.stage.done .stage-dot { background:var(--success); }
+.gen-side { display:flex; flex-direction:column; gap:10px; }
+.gen-side .side-section { box-shadow:none; }
+.candidate { display:flex; justify-content:space-between; align-items:center; margin-top:9px; padding:8px 9px; border-radius:7px; background:#f6f7f4; font-size:11px; }
+.candidate .good { color:var(--success); font-weight:600; }
+.candidate.bad { background:var(--danger-soft); color:var(--danger); }
+.candidate.bad .good { color:var(--danger); }
+.gen-bottom { display:flex; justify-content:space-between; align-items:center; margin-top:15px; }
+.gen-bottom .muted { color:var(--muted-foreground); font-size:11px; }
+.followup { display:none; margin-top:18px; border:1px solid rgba(22,117,111,.25); border-radius:10px; background:#fff; padding:13px; }
+.followup.open { display:block; animation:reveal .25s ease both; }
+.followup label { display:block; font-size:12px; font-weight:600; margin-bottom:7px; }
+.followup-row { display:flex; gap:8px; }
+.followup textarea { flex:1; min-height:60px; resize:vertical; border:1px solid var(--border-strong); border-radius:8px; padding:9px; color:var(--foreground); }
+.followup button { align-self:flex-end; }
+.main-shell { position:relative; min-height:0; }
+@media (max-width: 1180px) { .app { grid-template-columns: 220px minmax(650px,1fr); } .side-panel { display:none; } }
+@media (max-width: 820px) { .app { display:block; } .sidebar { display:none; } .topbar { padding:0 15px; } .main { padding:15px; } .editor-body { grid-template-columns:1fr; } .render-pane { display:none; } .dialog-body { grid-template-columns:1fr; overflow:auto; } .dialog-side { border-left:0; border-top:1px solid var(--border); } .gen-grid { grid-template-columns:1fr; } .change-list { grid-template-columns:1fr; } }
+</style>
+</head>
+<body>
+<div class="app">
+  <aside class="sidebar" aria-label="工作区导航">
+    <div class="brand"><div class="brand-mark">✦</div><div>Open Science<small>package workspace</small></div></div>
+    <div><div class="nav-label">工作区</div><nav class="nav">
+      <button><span class="nav-icon">⌂</span>概览</button>
+      <button class="active"><span class="nav-icon">▣</span>Introduction</button>
+      <button><span class="nav-icon">◈</span>Artifacts</button>
+      <button><span class="nav-icon">◌</span>资源检查</button>
+    </nav></div>
+    <div><div class="nav-label">当前包</div><nav class="nav">
+      <button><span class="nav-icon">◇</span>course-3d-lab</button>
+      <button><span class="nav-icon">↗</span>发布预览</button>
+    </nav></div>
+    <div class="sidebar-foot">本地原型 · 状态仅保存在当前页面<br/>设计变更共 8 项</div>
+  </aside>
+
+  <main class="workspace">
+    <header class="topbar"><div class="breadcrumb"><span>Packages</span><span>/</span><strong>course-3d-lab</strong><span>/</span><strong>Introduction</strong></div><div class="top-actions"><button class="icon-btn" title="帮助">?</button><button class="icon-btn" title="设置">⚙</button><button class="ghost-btn" onclick="showToast('已保存当前草稿')">保存草稿</button></div></header>
+    <div class="main-shell">
+      <section class="main">
+        <div class="page-head"><div><h1>Introduction 编辑</h1><p>用模板快速生成包介绍页，并在预览中持续校验资源链接。</p></div><div class="mode-pill"><span class="mode-dot"></span>HTML 模式</div></div>
+        <article class="editor-card" aria-label="Introduction 编辑器">
+          <div class="editor-toolbar"><div class="toolbar-left"><button class="tool-btn" title="撤销">↶</button><button class="tool-btn" title="重做">↷</button><span class="tool-sep"></span><button class="tool-btn" title="格式化">格式化</button><button class="tool-btn" title="资源链接检查">检查链接</button><span class="tool-sep"></span><button class="tool-btn primary" id="templateEntry" title="从模板生成 Introduction 页面">✦ 应用模板</button></div><div class="toolbar-right"><button class="tool-btn" title="全屏">⛶</button><button class="tool-btn" title="更多">•••</button></div></div>
+          <div id="templatePanel" class="template-panel" hidden><div class="panel-head"><div><h3>选择一个模板</h3><p>模板会基于当前会话的资源生成可编辑的 HTML 页面。</p></div><button class="panel-close" id="closePanel" aria-label="关闭模板列表">×</button></div><div class="template-card"><div class="thumb" aria-label="course-3d-lab 模板缩略图"></div><div><div class="template-title">Course 3D Lab</div><div class="template-meta">实验课程展示页 · v2.0.3 · 4.6 MB</div><div class="template-tags"><span class="tag-pill">HTML</span><span class="tag-pill">3D 教学</span><span class="tag-pill">可预览</span></div></div><div class="card-actions"><button class="small-btn" id="previewTemplate">预览模板</button><button class="small-btn primary" id="useTemplate">使用此模板</button></div></div></div>
+          <div id="readyStrip" class="status-strip" hidden><span class="status-icon">✓</span><span>模板已应用，预览已更新。资源链接检查通过。</span></div>
+          <div class="editor-body">
+            <section class="source-pane"><div class="pane-tabs"><div class="tabs"><button class="tab active" data-tab="source">源码</button><button class="tab" data-tab="preview">预览</button></div><span class="preview-badge">实时预览</span></div><div class="code-area" id="sourceView"><div class="line"><span class="line-no">1</span><span><span class="comment">&lt;!-- generated by Course 3D Lab --&gt;</span></span></div><div class="line"><span class="line-no">2</span><span><span class="tag">&lt;main</span> <span class="attr">class</span>=<span class="str">"course-hero"</span><span class="tag">&gt;</span></span></div><div class="line"><span class="line-no">3</span><span>&nbsp;&nbsp;<span class="tag">&lt;p</span> <span class="attr">class</span>=<span class="str">"eyebrow"</span><span class="tag">&gt;</span>OPEN SCIENCE LAB<span class="tag">&lt;/p&gt;</span></span></div><div class="line"><span class="line-no">4</span><span>&nbsp;&nbsp;<span class="tag">&lt;h1&gt;</span>Build a living 3D lesson<span class="tag">&lt;/h1&gt;</span></span></div><div class="line"><span class="line-no">5</span><span>&nbsp;&nbsp;<span class="tag">&lt;p&gt;</span>把课程资源组织成可探索的实验空间。<span class="tag">&lt;/p&gt;</span></span></div><div class="line"><span class="line-no">6</span><span>&nbsp;&nbsp;<span class="tag">&lt;img</span> <span class="attr">src</span>=<span class="str">"assets/lab-hero.webp"</span> <span class="attr">alt</span>=<span class="str">"3D lab preview"</span> <span class="tag">/&gt;</span></span></div><div class="line"><span class="line-no">7</span><span>&nbsp;&nbsp;<span class="tag">&lt;a</span> <span class="attr">href</span>=<span class="str">"#start"</span> <span class="attr">class</span>=<span class="str">"button"</span><span class="tag">&gt;</span>开始探索<span class="tag">&lt;/a&gt;</span></span></div><div class="line"><span class="line-no">8</span><span><span class="tag">&lt;/main&gt;</span></span></div><div class="line"><span class="line-no">9</span><span>&nbsp;</span></div><div class="line"><span class="line-no">10</span><span><span class="comment">/* waiting for your next instruction */</span></span></div></div><div class="render-pane" id="previewView" hidden><div class="render-frame"><div class="mock-site"><div class="mock-orb"></div><div class="mock-orb two"></div><div class="mock-kicker">OPEN SCIENCE LAB</div><h2>Build a living 3D lesson</h2><p>把课程资源组织成可探索的实验空间。</p><span class="mock-cta">开始探索</span><div class="preview-note">实时渲染 · 上一个有效候选已提交</div></div></div></div></section>
+            <aside class="side-panel"><div class="side-section"><h3>生成上下文</h3><div class="side-kv"><span>模板</span><strong>Course 3D Lab</strong></div><div class="side-kv"><span>会话资源</span><strong>12 个文件</strong></div><div class="side-kv"><span>输出目录</span><strong>Introduction/</strong></div><div class="side-kv"><span>版本</span><strong>v2.0.3</strong></div></div><div class="side-section"><h3>最近活动</h3><div class="event"><span class="event-dot"></span><span>已加载模板目录与缩略图</span></div><div class="event"><span class="event-dot"></span><span>已通过轻量 HTML 语法检查</span></div><div class="event pending"><span class="event-dot"></span><span>等待下一次生成或调整</span></div></div><div class="alert-inline"><strong>链接检查策略</strong>只在候选内容稳定后运行。失败候选会被丢弃，不会覆盖当前预览。</div></aside>
+          </div>
+        </article>
+      </section>
+
+      <section class="flow-wrap"><div class="flow-head"><h2>交互路径与状态</h2><span>点击节点查看该状态的设计意图</span></div><div class="flow" id="flow"><div class="flow-node active" data-detail="入口保持在 HTML 工具栏中，tooltip 明确说明会读取当前会话资源并生成页面。"><span class="num">#1</span><h4>HTML 模式入口</h4><p>工具栏应用模板</p></div><span class="flow-arrow">›</span><div class="flow-node" data-detail="模板列表使用 PopoverPanel 语义，卡片只展示 catalog.json 提供的元数据。"><span class="num">#2</span><h4>模板列表</h4><p>查看版本与资源范围</p></div><span class="flow-arrow">›</span><div class="flow-node" data-detail="大弹窗承载完整预览。当前模板没有独立 preview.html 时，使用 thumbnail.png 作为安全预览。"><span class="num">#3</span><h4>大弹窗预览</h4><p>确认后再开始生成</p></div><span class="flow-arrow">›</span><div class="flow-node" data-detail="开始后编辑器锁定，状态面板实时显示阶段与进度。用户仍可在源码和预览之间切换。"><span class="num">#4</span><h4>生成中</h4><p>编辑器只读</p></div><span class="flow-arrow">›</span><div class="flow-node pending" data-detail="决策点：候选通过语法与资源检查后才进入预览缓冲区。失败候选被静默丢弃。"><span class="num">#5</span><h4>候选校验</h4><p>等待检查结果</p></div><span class="flow-arrow">›</span><div class="flow-node" data-detail="通过校验的候选提交为当前有效渲染版本，旧版本保留以便回退。"><span class="num">#6</span><h4>预览提交</h4><p>更新到渲染器</p></div><span class="flow-arrow">›</span><div class="flow-node pending" data-detail="决策点：链接检查报告可修复时进入一次内部修复轮次，最多 2 次。"><span class="num">#7</span><h4>链接修复</h4><p>按反馈再生成</p></div><span class="flow-arrow">›</span><div class="flow-node" data-detail="最终 HTML 与 assets 在目录级适配器中一次性提交，避免出现半成品目录。"><span class="num">#8</span><h4>原子提交</h4><p>完成并可追加提示词</p></div></div><div class="flow-detail" id="flowDetail"><strong>当前节点</strong> <span id="flowDetailText">入口保持在 HTML 工具栏中，tooltip 明确说明会读取当前会话资源并生成页面。</span></div><div class="change-list"><div class="change-item"><span class="change-id">#1</span><span>新增“应用模板”工具栏入口与说明性 tooltip</span></div><div class="change-item"><span class="change-id">#2</span><span>模板列表和内容展示区使用动效展开</span></div><div class="change-item"><span class="change-id">#3</span><span>大弹窗预览模板，确认后进入生成</span></div><div class="change-item"><span class="change-id">#4</span><span>生成中锁定编辑器并保留预览切换</span></div><div class="change-item"><span class="change-id">#5</span><span>候选双缓冲，失败内容不覆盖当前预览</span></div><div class="change-item"><span class="change-id">#6</span><span>资源链接检测结果在生成状态中可见</span></div><div class="change-item"><span class="change-id">#7</span><span>支持最多两轮自动修复，再接受附加提示词</span></div><div class="change-item"><span class="change-id">#8</span><span>最终 HTML 与 assets 目录原子提交</span></div></div></section>
+    </div>
+  </main>
+
+  <aside class="side-panel" style="border-left:1px solid var(--border); padding:20px 16px; background:#f3f3ef"><div class="side-section"><h3>设计决策</h3><div class="side-kv"><span>入口</span><strong>HTML 工具栏</strong></div><div class="side-kv"><span>预览</span><strong>大弹窗</strong></div><div class="side-kv"><span>生成</span><strong>临时会话</strong></div><div class="side-kv"><span>提交</span><strong>目录原子写入</strong></div></div><div class="side-section"><h3>状态说明</h3><div class="event"><span class="event-dot"></span><span>绿色状态代表已提交到渲染器的有效候选</span></div><div class="event"><span class="event-dot" style="background:#c08a2d;box-shadow:0 0 0 3px #fff1d3"></span><span>琥珀提示代表当前候选正在检查</span></div><div class="event"><span class="event-dot" style="background:#c8cbc7;box-shadow:none"></span><span>虚线节点代表尚未做出决策</span></div></div><div class="side-section"><h3>演示提示</h3><p style="margin:0;color:var(--muted-foreground);font-size:11px;line-height:1.6">点击“应用模板”打开列表。预览模板会打开大弹窗。使用模板后进入生成状态，可切换源码与预览并推进模拟进度。</p></div></aside>
+</div>
+
+<div class="dialog-backdrop" id="dialogBackdrop" role="dialog" aria-modal="true" aria-labelledby="dialogTitle"><div class="dialog"><div class="dialog-head"><div><h2 id="dialogTitle">模板预览</h2><p>Course 3D Lab · v2.0.3 · 适配 Introduction HTML</p></div><button class="icon-btn" id="closeDialog" aria-label="关闭预览">×</button></div><div class="dialog-body"><div class="dialog-preview"><div class="preview-large"><div class="mock-site"><div class="mock-orb"></div><div class="mock-orb two"></div><div class="mock-kicker">OPEN SCIENCE LAB</div><h2>Build a living 3D lesson</h2><p>把课程资源组织成可探索的实验空间，并让每个实验步骤都拥有清晰的上下文。</p><span class="mock-cta">开始探索</span><div class="preview-note">模板预览 · 此时尚未读取当前会话资源</div></div></div></div><div class="dialog-side"><h3>Course 3D Lab</h3><p class="lead">一套面向实验课程的内容展示模板，适合把 session 资源组织成有层次的介绍页。</p><ul class="detail-list"><li><b>✓</b><span>支持包内图片和附件的相对路径替换</span></li><li><b>✓</b><span>保留模板动效和响应式布局</span></li><li><b>✓</b><span>生成后可继续输入调整提示词</span></li><li><b>◌</b><span>生成时会运行资源链接检测</span></li></ul><div class="spacer"></div><div class="dialog-footer"><button class="ghost-btn" id="cancelDialog">返回列表</button><button class="small-btn primary" id="dialogUse">使用此模板</button></div></div></div></div></div>
+
+<div class="generation-overlay" id="generationOverlay"><div class="gen-top"><div><h2>正在生成 Introduction</h2><p>模板会读取当前会话资源，并在通过检查后更新预览。</p></div><div class="gen-lock">⌁ 编辑器已锁定 · 仍可切换预览</div></div><div class="gen-grid"><div class="gen-progress-card"><h3 id="genStageTitle">正在整理模板资源</h3><div class="progress-bar"><span id="progressBar"></span></div><div class="progress-meta"><span id="progressMeta">读取 catalog.json 与 session 资源</span><strong id="progressPercent">42%</strong></div><div class="stage-list"><div class="stage active" data-stage="0"><span class="stage-dot"></span>准备临时会话与模板目录</div><div class="stage" data-stage="1"><span class="stage-dot"></span>替换模板资源并生成 HTML</div><div class="stage" data-stage="2"><span class="stage-dot"></span>轻量语法检查</div><div class="stage" data-stage="3"><span class="stage-dot"></span>运行资源链接检测</div><div class="stage" data-stage="4"><span class="stage-dot"></span>提交有效候选到预览</div></div><div class="gen-bottom"><span class="muted" id="genHint">候选内容会先进入缓冲区</span><button class="small-btn primary" id="advanceGeneration">继续演示</button></div></div><div class="gen-side"><div class="side-section"><h3>候选版本</h3><div class="candidate"><span>candidate-01</span><span class="good">已通过</span></div><div class="candidate bad"><span>candidate-02</span><span class="good">已丢弃</span></div><div class="candidate"><span>candidate-03</span><span class="good">检查中</span></div></div><div class="side-section"><h3>当前策略</h3><div class="side-kv"><span>更新方式</span><strong>双缓冲</strong></div><div class="side-kv"><span>自动修复</span><strong>最多 2 轮</strong></div><div class="side-kv"><span>会话</span><strong>临时，不入列表</strong></div></div><div class="alert-inline" id="genAlert"><strong>安全渲染</strong>如果链接或语法检查失败，保持上一个有效预览，用户不会看到闪烁的错误页面。</div></div></div><div class="followup" id="followup"><label for="followupInput">继续调整页面</label><div class="followup-row"><textarea id="followupInput" placeholder="例如：把课程亮点改成三列，并优先展示 assets/ 下的实验图片"></textarea><button class="small-btn primary" id="sendFollowup">发送调整</button></div></div></div>
+<div class="toast" id="toast">已完成</div>
+<script>
+const $ = (id) => document.getElementById(id)
+const panel = $('templatePanel')
+const dialog = $('dialogBackdrop')
+const overlay = $('generationOverlay')
+let progressStep = 0
+const stages = [
+  ['正在整理模板资源','读取 catalog.json 与 session 资源','42%','候选内容会先进入缓冲区'],
+  ['正在生成页面结构','已完成资源映射，写入 introduction.html','63%','正在等待语法检查'],
+  ['正在运行语法检查','HTML 结构有效，准备检查资源链接','78%','发现一个候选资源需要复核'],
+  ['正在检测资源链接','candidate-02 已丢弃，保留上一个有效预览','88%','等待 main 资源链接检测结果'],
+  ['已提交有效候选','预览已更新，目录可以原子提交','100%','可以继续追加提示词']
+]
+function showToast(message) { const toast=$('toast'); toast.textContent=message; toast.classList.add('show'); clearTimeout(window.toastTimer); window.toastTimer=setTimeout(()=>toast.classList.remove('show'),2200) }
+$('templateEntry').onclick = () => { panel.hidden = !panel.hidden; if (!panel.hidden) showToast('模板列表已打开') }
+$('closePanel').onclick = () => panel.hidden = true
+$('previewTemplate').onclick = () => dialog.classList.add('open')
+$('cancelDialog').onclick = () => dialog.classList.remove('open')
+$('closeDialog').onclick = () => dialog.classList.remove('open')
+dialog.onclick = (e) => { if (e.target === dialog) dialog.classList.remove('open') }
+function startGeneration() { dialog.classList.remove('open'); panel.hidden = true; overlay.classList.add('open'); progressStep=0; updateGeneration(); showToast('已进入生成模式') }
+$('useTemplate').onclick = startGeneration
+$('dialogUse').onclick = startGeneration
+function updateGeneration() {
+  const [title,meta,pct,hint] = stages[progressStep]
+  $('genStageTitle').textContent=title; $('progressMeta').textContent=meta; $('progressPercent').textContent=pct; $('progressBar').style.width=pct; $('genHint').textContent=hint
+  document.querySelectorAll('.stage').forEach((el,i)=>{el.classList.toggle('active', i===progressStep); el.classList.toggle('done', i<progressStep)})
+  if (progressStep === stages.length-1) { $('advanceGeneration').textContent='生成完成'; $('advanceGeneration').disabled=true; $('advanceGeneration').style.opacity='.6'; $('followup').classList.add('open'); $('genAlert').innerHTML='<strong>可以继续调整</strong>已完成目录级原子提交。附加提示词会携带本轮生成上下文发起下一轮。'; $('readyStrip').hidden=false; showToast('模板生成完成，预览已更新') }
+}
+$('advanceGeneration').onclick = () => { if (progressStep < stages.length-1) { progressStep++; updateGeneration(); if(progressStep===3) showToast('检测到失败候选，已静默丢弃') } }
+$('sendFollowup').onclick = () => { const input=$('followupInput'); if(!input.value.trim()){showToast('请输入调整内容'); input.focus(); return} progressStep=1; $('followup').classList.remove('open'); $('advanceGeneration').disabled=false; $('advanceGeneration').style.opacity='1'; updateGeneration(); showToast('已携带上下文发起新一轮调整') }
+document.querySelectorAll('.tab').forEach(tab=>tab.onclick=()=>{document.querySelectorAll('.tab').forEach(t=>t.classList.remove('active')); tab.classList.add('active'); const preview=tab.dataset.tab==='preview'; $('sourceView').hidden=preview; $('previewView').hidden=!preview; showToast(preview?'已切换到预览':'已切换到源码')})
+document.querySelectorAll('.flow-node').forEach(node=>node.onclick=()=>{document.querySelectorAll('.flow-node').forEach(n=>n.classList.remove('active')); node.classList.add('active'); $('flowDetail').classList.add('visible'); $('flowDetailText').textContent=node.dataset.detail })
+window.addEventListener('keydown', (e)=>{ if(e.key==='Escape'){dialog.classList.remove('open')} })
+</script>
+</body>
+</html>
