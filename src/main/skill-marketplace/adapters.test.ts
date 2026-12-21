@@ -457,6 +457,16 @@ describe('skill marketplace source adapters', () => {
       trust: 'user-approved'
     })
 
+    const blobInspected = await inspectExternalSkillSource(
+      { url: 'https://github.com/octo/skills/blob/main/skills/paper-notes/SKILL.md' },
+      { fetch: plainFetch, getGitHubFetch: async () => githubFetch }
+    )
+    expect(blobInspected.candidate).toMatchObject({
+      kind: 'github',
+      subpath: 'skills/paper-notes',
+      skillCount: 1
+    })
+
     const stored: StoredSkillMarketplaceSource = {
       ...inspected.source,
       createdAt: '2026-12-01T00:00:00.000Z'

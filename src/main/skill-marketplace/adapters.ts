@@ -1892,6 +1892,19 @@ export async function inspectExternalSkillSource(
     const githubFetch = await resolveGitHubFetch(dependencies, authToken)
     const blobLower = github.blobPath?.toLowerCase()
     const isClaudePluginManifestBlob = blobLower === '.claude-plugin/marketplace.json'
+    const blobSkillSubpath =
+      github.blobPath && !isClaudePluginManifestBlob
+        ? (() => {
+            if (!blobLower || !blobLower.endsWith('skill.md')) {
+              throw new AdapterValidationError(
+                'GitHub blob URLs must point to SKILL.md or marketplace.json.'
+              )
+            }
+            const parent = github.blobPath.slice(0, github.blobPath.lastIndexOf('/'))
+            return parent || '.'
+          })()
+        : undefined
+    const requestedSubpath = github.subpath ?? blobSkillSubpath
     let ref = github.ref
     let commitSha: string | undefined
 
@@ -1935,7 +1948,7 @@ export async function inspectExternalSkillSource(
         skillCount: number,
         manifestName?: string
       ): InspectedExternalSourceResult => {
-        const subpath = github.subpath?.replace(/^\/+|\/+$/g, '')
+        const subpath = requestedSubpath?.replace(/^\/+|\/+$/g, '')
         const repoUrl = `https://github.com/${github.owner}/${github.repo}`
         const name =
           request.name?.trim() ||
@@ -1968,7 +1981,7 @@ export async function inspectExternalSkillSource(
       }
 
       if (
-        !github.subpath &&
+        !requestedSubpath &&
         !isClaudePluginManifestBlob &&
         (!inferredKind || inferredKind !== 'github')
       ) {
@@ -2097,7 +2110,7 @@ export async function inspectExternalSkillSource(
         }
       }
 
-      const subpath = github.subpath?.replace(/^\/+|\/+$/g, '')
+      const subpath = requestedSubpath?.replace(/^\/+|\/+$/g, '')
       if (!inferredKind || inferredKind === 'github') {
         const pluginMarketplace = await fetchClaudePluginMarketplace(
           github.owner,

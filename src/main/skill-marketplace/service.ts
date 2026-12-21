@@ -953,7 +953,7 @@ export class SkillMarketplaceService {
       pending = (async (): Promise<SkillMarketplaceResult<SkillMarketplaceDetail>> => {
         try {
           if (isRemoteSearchSource(subscribed.source.kind) && entry.version === 'latest') {
-            const resolved = await this.download({ snapshotId, sourceId, id })
+            const resolved = await this.download({ snapshotId, sourceId, id }, undefined, true)
             if (!resolved.ok) return resolved
           }
           const value = await loadSubscribedSourceDetail(
@@ -1013,7 +1013,8 @@ export class SkillMarketplaceService {
 
   async download(
     request: SkillMarketplaceDetailRequest,
-    cancellation?: AbortSignal
+    cancellation?: AbortSignal,
+    allowMutableResolution = false
   ): Promise<SkillMarketplaceResult<AnyMarketplacePackage>> {
     const parsed = detailRequest.safeParse(request)
     if (!parsed.success) return { ok: false, error: 'snapshot-unavailable' }
@@ -1072,6 +1073,13 @@ export class SkillMarketplaceService {
     const entry = subscribed.entryMap.get(id)
     if (!entry) return { ok: false, error: 'snapshot-unavailable' }
     if (entry.installable === false) return { ok: false, error: 'integrity' }
+    if (
+      isRemoteSearchSource(subscribed.source.kind) &&
+      entry.version === 'latest' &&
+      !allowMutableResolution
+    ) {
+      return { ok: false, error: 'snapshot-unavailable' }
+    }
     const generation = this.generationFor(subscribed.source.id)
     const lifetime = this.sourceLifetime(subscribed.source.id)
     try {

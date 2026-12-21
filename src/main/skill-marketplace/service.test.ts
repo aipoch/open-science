@@ -841,7 +841,7 @@ describe('subscribed Skill Marketplace sources in SkillMarketplaceService', () =
     })
     const service = new SkillMarketplaceService(fetchMock, {
       sourceRepository,
-      installedEntryIds: async () => new Set(['mutable'])
+      installedEntryIds: async () => new Set()
     })
     const list = async (): Promise<{
       sourceId: string
@@ -858,12 +858,16 @@ describe('subscribed Skill Marketplace sources in SkillMarketplaceService', () =
         version: result.value.entries[0].version
       }
     }
-    const { version, ...identity } = await list()
-    expect(version).toMatch(/^sha256-[a-f0-9]{64}$/)
-    expect(await service.detail(identity)).toMatchObject({
+    const { version: listedVersion, ...identity } = await list()
+    expect(listedVersion).toBe('latest')
+    const directInstall = await service.download(identity)
+    expect(directInstall).toEqual({ ok: false, error: 'snapshot-unavailable' })
+    const detail = await service.detail(identity)
+    expect(detail).toMatchObject({
       ok: true,
-      value: { entry: { version } }
+      value: { entry: { version: expect.stringMatching(/^sha256-[a-f0-9]{64}$/) } }
     })
+    const version = detail.ok ? detail.value.entry.version : ''
     expect(await service.download(identity)).toMatchObject({
       ok: true,
       value: { receipt: { version } }
@@ -871,11 +875,19 @@ describe('subscribed Skill Marketplace sources in SkillMarketplaceService', () =
     body = 'Second'
     expect(await service.download(identity)).toEqual({ ok: false, error: 'snapshot-unavailable' })
     const { version: nextVersion, ...next } = await list()
-    expect(nextVersion).not.toBe(version)
+    expect(nextVersion).toBe('latest')
+    expect(await service.download(next)).toEqual({ ok: false, error: 'snapshot-unavailable' })
+    const nextDetail = await service.detail(next)
+    expect(nextDetail).toMatchObject({
+      ok: true,
+      value: { entry: { version: expect.stringMatching(/^sha256-[a-f0-9]{64}$/) } }
+    })
+    const pinnedNextVersion = nextDetail.ok ? nextDetail.value.entry.version : ''
     const updated = await service.download(next)
     if (!updated.ok || !('policy' in updated.value)) throw new Error('Missing release policy')
-    expect(updated.value.policy?.isNewerVersion(nextVersion, version)).toBe(true)
-    expect(updated.value.policy?.isNewerVersion(nextVersion, nextVersion)).toBe(false)
+    expect(pinnedNextVersion).not.toBe(version)
+    expect(updated.value.policy?.isNewerVersion(pinnedNextVersion, version)).toBe(true)
+    expect(updated.value.policy?.isNewerVersion(pinnedNextVersion, pinnedNextVersion)).toBe(false)
   })
 
   it('lists Official, inspects, adds, caches multi-page snapshots, rejects remote batches, and evicts on remove', async () => {
