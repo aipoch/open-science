@@ -109,13 +109,16 @@ it
     }
     const issued = new Set<string>()
     const errors: string[] = []
+    const modelToolSchemas: Record<string, unknown>[] = []
     const model = createServer(async (req, res) => {
       try {
         const chunks = []
         for await (const chunk of req) chunks.push(chunk)
         const body = JSON.parse(Buffer.concat(chunks).toString()) as {
           messages: { role: string; content: unknown }[]
-          tools?: { function: { name: string } }[]
+          tools?: {
+            function: { name: string; parameters: Record<string, unknown> }
+          }[]
           model: string
         }
         const lastUser = body.messages?.filter((m) => m.role === 'user').at(-1)
@@ -125,21 +128,29 @@ it
         if (isPrompt) {
           if (!issued.has(marker)) {
             issued.add(marker)
-            const name = body.tools!.find((t) => t.function.name.endsWith('repl_execute'))!.function
-              .name
+            const declaration = body.tools!.find((t) =>
+              t.function.name.endsWith('repl_execute')
+            )!.function
+            modelToolSchemas.push(declaration.parameters)
+            const properties = declaration.parameters.properties as
+              Record<string, { type?: string }> | undefined
             delta = {
               role: 'assistant',
-              tool_calls: [
-                {
-                  index: 0,
-                  id: 'call_' + marker,
-                  type: 'function',
-                  function: {
-                    name,
-                    arguments: JSON.stringify({ code: codes[marker] })
+              ...(properties?.code?.type === 'string'
+                ? {
+                    tool_calls: [
+                      {
+                        index: 0,
+                        id: 'call_' + marker,
+                        type: 'function',
+                        function: {
+                          name: declaration.name,
+                          arguments: JSON.stringify({ code: codes[marker] })
+                        }
+                      }
+                    ]
                   }
-                }
-              ]
+                : { content: 'Notebook tool declaration has no string code field.' })
             }
           } else {
             delta = { role: 'assistant', content: 'done' }
@@ -368,6 +379,16 @@ it
         })
       )
       expect(errors).toEqual([])
+      expect(modelToolSchemas).toHaveLength(2)
+      for (const schema of modelToolSchemas) {
+        expect(schema.properties).toMatchObject({
+          code: { type: 'string' },
+          background: { type: 'boolean' },
+          timeoutMs: { type: 'integer', default: expect.any(Number) }
+        })
+        expect(schema.properties).not.toHaveProperty('def')
+        expect(schema.required).toEqual(['code'])
+      }
       expect(children).toHaveLength(mode === 'managed' ? 1 : 2)
       expect(decisionsSeen).toHaveLength(2)
       expect(authorizations).toHaveLength(2)
