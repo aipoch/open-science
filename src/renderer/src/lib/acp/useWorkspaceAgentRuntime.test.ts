@@ -1,3 +1,4 @@
+import { AcpElicitationOwner } from '../../../../main/acp/elicitation-owner'
 import { createAcpHandlerWorkflows } from '../../../../main/acp/handler-workflows'
 import { completeRuntimeAttachmentRecovery } from '../../../../main/session-persistence/runtime-attachment-recovery'
 import { visibleProjectSessions } from '../../pages/workspace/visible-project-sessions'
@@ -1953,56 +1954,101 @@ describe('workspace durable elicitation', () => {
     expect(useSessionStore.getState().sessions[0].status).toBe('waiting-permission')
   })
 
-  it('keeps waiting for a remaining live form after answering another question', async () => {
-    useSessionStore.getState().setElicitationPending('session-choice-1', true)
-    const response = {
-      requestId: 'choice-1',
-      action: 'accept' as const,
-      answers: [{ fieldId: 'question_0', value: 'Minimal' }],
-      request: {
-        requestId: 'choice-1',
-        sessionId: 'session-choice-1',
-        toolCallId: 'tool-choice-1',
-        message: 'Choose an approach',
-        fields: [{ id: 'question_0', label: 'Approach', kind: 'text' as const }]
-      }
+  it('waits for the next live form until the last answer reaches the Agent', async () => {
+    const sessionId = 'session-choice-1'
+    const dataset = {
+      requestId: 'dataset-1',
+      sessionId,
+      toolCallId: 'tool-dataset',
+      message: 'Which dataset?',
+      fields: [{ id: 'dataset', label: 'Dataset', kind: 'text' as const }]
     }
-    const continued = {
-      ...createSnapshot(['session-choice-1']),
+    const period = {
+      requestId: 'period-1',
+      sessionId,
+      toolCallId: 'tool-period',
+      message: 'Which period?',
+      fields: [{ id: 'period', label: 'Period', kind: 'text' as const }]
+    }
+    const running = {
+      ...createSnapshot([sessionId]),
       promptInFlight: true,
-      promptInFlightSessionIds: ['session-choice-1'],
-      agentPromptInFlightSessionIds: ['session-choice-1'],
-      pendingElicitations: [
-        {
-          requestId: 'generic-form-1',
-          sessionId: 'session-choice-1',
-          toolCallId: 'generic-form-tool-1',
-          message: 'Provide additional input',
-          fields: [{ id: 'detail', label: 'Detail', kind: 'text' as const }]
-        }
-      ]
+      promptInFlightSessionIds: [sessionId],
+      agentPromptInFlightSessionIds: [sessionId]
     }
+    const continued = { ...running, pendingElicitations: [period] }
+    const respondToElicitation = vi
+      .fn()
+      .mockResolvedValueOnce(continued)
+      .mockResolvedValueOnce(running)
+    const runtime = {
+      state: { ...running, pendingElicitations: [dataset] },
+      resumeSession: vi.fn(),
+      respondToElicitation
+    }
+    syncWorkspaceElicitationState([dataset])
 
-    await respondToWorkspaceElicitation(
-      {
-        state: createSnapshot(['session-choice-1']),
-        resumeSession: vi.fn(),
-        respondToElicitation: vi.fn().mockResolvedValue(continued)
-      },
-      response
-    )
-
+    await respondToWorkspaceElicitation(runtime, {
+      requestId: dataset.requestId,
+      action: 'accept',
+      answers: [{ fieldId: 'dataset', value: 'beta' }]
+    })
     expect(useSessionStore.getState().sessions[0]).toMatchObject({
       status: 'waiting-for-user',
+      interactionState: { elicitation: true },
       agentPromptInFlight: true,
       awaitingFirstAgentOutput: true
     })
 
-    syncWorkspaceElicitationState([])
+    await respondToWorkspaceElicitation(
+      { ...runtime, state: continued },
+      {
+        requestId: period.requestId,
+        action: 'accept',
+        answers: [{ fieldId: 'period', value: 'monthly' }]
+      }
+    )
     expect(useSessionStore.getState().sessions[0].status).toBe('running')
   })
 
-  it('does not revive prompt ownership from a stale elicitation response', async () => {
+  it.each(['cancel', 'decline'] as const)('ends a live form once on %s', async (action) => {
+    const sessionId = 'session-choice-1'
+    const owner = new AcpElicitationOwner({ onProjection: vi.fn() })
+    const result = owner.request(
+      {
+        mode: 'form',
+        sessionId: 'agent-session',
+        toolCallId: 'tool-dataset',
+        message: 'Which dataset?',
+        requestedSchema: {
+          type: 'object',
+          properties: { dataset: { type: 'string', title: 'Dataset' } }
+        }
+      },
+      { sessionId }
+    )
+    const pendingElicitations = owner.getPendingRequests()
+    syncWorkspaceElicitationState(pendingElicitations)
+    const response = { requestId: pendingElicitations[0].requestId, action }
+    await respondToWorkspaceElicitation(
+      {
+        state: { ...createSnapshot([sessionId]), pendingElicitations },
+        resumeSession: vi.fn(),
+        respondToElicitation: async (answer) => {
+          owner.respond(answer)
+          return { ...createSnapshot([sessionId]), pendingElicitations: owner.getPendingRequests() }
+        }
+      },
+      response
+    )
+
+    await expect(result).resolves.toEqual({ action })
+    expect(owner.getPendingRequests()).toEqual([])
+    expect(useSessionStore.getState().sessions[0].status).toBe('idle')
+    expect(() => owner.respond(response)).toThrow('Unknown structured input request')
+  })
+
+  it('keeps a settled live form closed when its response arrives after stop', async () => {
     const request = {
       requestId: 'choice-1',
       sessionId: 'session-choice-1',
@@ -2018,6 +2064,7 @@ describe('workspace durable elicitation', () => {
     const responseSnapshot = {
       ...createSnapshot(['session-choice-1']),
       revision: 2,
+      pendingElicitations: [request],
       promptInFlight: true,
       promptInFlightSessionIds: ['session-choice-1'],
       agentPromptInFlightSessionIds: ['session-choice-1']
@@ -2040,8 +2087,7 @@ describe('workspace durable elicitation', () => {
       {
         requestId: request.requestId,
         action: 'accept',
-        answers: [{ fieldId: 'question_0', value: 'Minimal' }],
-        request
+        answers: [{ fieldId: 'question_0', value: 'Minimal' }]
       }
     )
     await vi.waitFor(() => expect(respondToElicitation).toHaveBeenCalledOnce())
@@ -2053,6 +2099,7 @@ describe('workspace durable elicitation', () => {
     await responsePromise
 
     expect(useSessionStore.getState().sessions[0]).toMatchObject({
+      interactionState: { elicitation: false },
       agentPromptInFlight: undefined,
       awaitingFirstAgentOutput: undefined
     })
@@ -2528,7 +2575,18 @@ describe('workspace durable elicitation', () => {
       frameworkId: 'codex',
       backendId: 'codex:provider-2'
     })
-    const respondToElicitation = vi.fn().mockResolvedValue(createSnapshot([session.id]))
+    const respondToElicitation = vi.fn().mockResolvedValue({
+      ...createSnapshot([session.id]),
+      pendingElicitations: [
+        {
+          requestId: 'follow-up',
+          sessionId: session.id,
+          toolCallId: 'tool-follow-up',
+          message: 'Provide additional input',
+          fields: [{ id: 'detail', label: 'Detail', kind: 'text' }]
+        }
+      ]
+    })
     const onSendPreparationStateChange = vi.fn()
     const persistedRevision = createDeferred<void>()
     const flushPersistence = vi.fn(() => persistedRevision.promise)
@@ -2662,6 +2720,7 @@ describe('workspace durable elicitation', () => {
       'The old answer path'
     )
     const revised = useSessionStore.getState().sessions[0]
+    expect(revised.interactionState?.elicitation).toBe(true)
     expect(revised.messages.map((message) => message.content)).toEqual([
       'Build something',
       'Question preamble'

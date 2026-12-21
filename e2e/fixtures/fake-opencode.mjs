@@ -2677,10 +2677,36 @@ if (process.argv.includes('--version')) {
               required: ['dataset']
             }
           })
-          reply =
-            response.action === 'accept'
-              ? `Analyzing dataset ${response.content.dataset}.`
-              : `Dataset selection: ${response.action}.`
+          if (response.action !== 'accept') {
+            reply = `Dataset selection: ${response.action}.`
+          } else if (prompt.includes('Then ask for the period.')) {
+            const period = await context.client.request(acp.methods.client.elicitation.create, {
+              mode: 'form',
+              sessionId: context.params.sessionId,
+              toolCallId: 'e2e-live-period',
+              message: 'How should I group the data?',
+              requestedSchema: {
+                type: 'object',
+                properties: {
+                  period: {
+                    type: 'string',
+                    title: 'Period',
+                    oneOf: [
+                      { const: 'monthly', title: 'Monthly' },
+                      { const: 'yearly', title: 'Yearly' }
+                    ]
+                  }
+                },
+                required: ['period']
+              }
+            })
+            reply =
+              period.action === 'accept'
+                ? `Analyzing dataset ${response.content.dataset} ${period.content.period}.`
+                : `Period selection: ${period.action}.`
+          } else {
+            reply = `Analyzing dataset ${response.content.dataset}.`
+          }
         } else if (
           prompt.includes('Ask a restart verification question. Include four questions.')
         ) {

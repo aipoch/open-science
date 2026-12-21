@@ -2080,6 +2080,50 @@ describe('WorkspaceElicitationCard generic ACP form', () => {
     })
   })
 
+  it('submits a live selection once per attempt and preserves it for retry', async () => {
+    const live = {
+      ...request,
+      fields: [{ ...fields[0], id: 'skill', required: true }]
+    }
+    const onRespond = vi
+      .fn()
+      .mockRejectedValueOnce(new Error('Bridge unavailable'))
+      .mockResolvedValue(undefined)
+    await act(async () =>
+      root.render(
+        <WorkspaceElicitationCard
+          elicitation={{ message: live.message, fields: live.fields, state: 'pending' }}
+          request={live}
+          onRespond={onRespond}
+        />
+      )
+    )
+    const option = container.querySelector<HTMLInputElement>('input[value="clinical"]')!
+    await act(async () => option.click())
+    const submit = container.querySelector<HTMLButtonElement>('button[type="submit"]')!
+    const doubleClick = async (): Promise<void> => {
+      await act(async () => {
+        submit.click()
+        submit.click()
+      })
+    }
+    const answer = {
+      requestId: live.requestId,
+      action: 'accept',
+      answers: [{ fieldId: 'skill', value: 'clinical' }]
+    }
+
+    await doubleClick()
+    expect(onRespond.mock.calls).toEqual([[answer]])
+    expect(container.querySelector('[role="alert"]')?.textContent).toContain(
+      'Could not confirm that your response was submitted.'
+    )
+    expect(option.checked).toBe(true)
+    await doubleClick()
+    expect(onRespond.mock.calls).toEqual([[answer], [answer]])
+    expect(container.querySelector('[role="alert"]')).toBeNull()
+  })
+
   it('keeps non-question form fields on the generic submit path', async () => {
     const onRespond = vi.fn().mockResolvedValue(undefined)
     const genericFields = [

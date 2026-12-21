@@ -594,3 +594,43 @@ test('cancels an active provider turn on ordinary quit and resumes it after rest
     )
     .toBe('idle')
 })
+
+test('delivers consecutive live answers to the same Agent turn', async ({ app }) => {
+  await app.completeOnboarding()
+  const page = await app.configureFakeAgent()
+  await createProjectViaUi(page, 'Monthly analysis')
+  await submitPromptViaUi(page, 'Ask which dataset to analyze. Then ask for the period.')
+  const composer = page.getByRole('textbox', { name: 'Ask anything' })
+  const proceed = page.getByRole('button', { name: 'Continue', exact: true })
+  await page.getByText('Dataset Beta', { exact: true }).click()
+  await proceed.click()
+
+  const monthly = page.getByRole('radio', { name: 'Monthly' })
+  await expect(monthly).toBeVisible()
+  await expect(page.getByRole('radio', { name: 'Dataset Beta' })).toHaveCount(0)
+  await expect(composer).toBeHidden()
+  await page.getByText('Monthly', { exact: true }).click()
+  await expect(monthly).toBeChecked()
+  await proceed.click()
+
+  await expect(page.getByText('Analyzing dataset beta monthly.')).toBeVisible()
+  await expect(monthly).toHaveCount(0)
+  await expect(composer).toBeVisible()
+  await expect(composer).toBeEditable()
+})
+
+test('returns decline to the Agent when a live dataset question is skipped', async ({ app }) => {
+  await app.completeOnboarding()
+  const page = await app.configureFakeAgent()
+  await createProjectViaUi(page, 'Skip dataset')
+  await submitPromptViaUi(page, 'Ask which dataset to analyze.')
+  const option = page.getByRole('radio', { name: 'Dataset Beta' })
+  await expect(option).toBeVisible()
+  await page.getByRole('button', { name: 'Skip', exact: true }).click()
+
+  await expect(page.getByText('Dataset selection: decline.')).toBeVisible()
+  await expect(option).toHaveCount(0)
+  const composer = page.getByRole('textbox', { name: 'Ask anything' })
+  await expect(composer).toBeVisible()
+  await expect(composer).toBeEditable()
+})
