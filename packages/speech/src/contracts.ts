@@ -31,8 +31,24 @@ export function miniMaxSpeechRegion(
 }
 
 const bailianSpeechRegions = [
-  { id: 'beijing', label: 'China (Beijing)', host: 'cn-beijing.maas.aliyuncs.com' },
-  { id: 'singapore', label: 'Singapore', host: 'ap-southeast-1.maas.aliyuncs.com' }
+  {
+    id: 'beijing',
+    label: 'China (Beijing)',
+    host: 'cn-beijing.maas.aliyuncs.com',
+    models: ['qwen-audio-3.1-tts-flash', 'qwen-audio-3.1-tts-plus']
+  },
+  {
+    id: 'singapore',
+    label: 'Singapore',
+    host: 'ap-southeast-1.maas.aliyuncs.com',
+    models: ['qwen-audio-3.1-tts-flash', 'qwen-audio-3.1-tts-plus']
+  },
+  {
+    id: 'frankfurt',
+    label: 'Germany (Frankfurt)',
+    host: 'eu-central-1.maas.aliyuncs.com',
+    models: ['qwen-audio-3.1-tts-flash']
+  }
 ] as const
 
 export const bailianSpeech = {
@@ -41,7 +57,7 @@ export const bailianSpeech = {
   host: bailianSpeechRegions[0].host,
   regions: bailianSpeechRegions,
   path: '/api/v1/services/audio/tts/SpeechSynthesizer',
-  models: ['qwen-audio-3.1-tts-flash', 'qwen-audio-3.1-tts-plus']
+  models: [...new Set(bailianSpeechRegions.flatMap((region) => region.models))]
 } as const
 
 export type BailianSpeechRegionId = (typeof bailianSpeechRegions)[number]['id']
@@ -97,7 +113,7 @@ export function speechModels(vendor: SpeechVendorId, base: string): readonly str
     case 'minimax':
       return miniMaxSpeechRegion(base)?.models ?? []
     case 'bailian':
-      return bailianSpeechRegion(base) && bailianWorkspace(base) ? bailianSpeech.models : []
+      return bailianSpeechRegion(base)?.models ?? []
     case 'volcengine':
       return base === volcengineSpeech.baseUrl ? volcengineSpeech.models : []
   }

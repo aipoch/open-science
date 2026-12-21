@@ -1,5 +1,7 @@
 import {
   miniMaxSpeechRegion,
+  bailianSpeechRegion,
+  bailianSpeech,
   speechVendors,
   type SpeechVendorId,
   type SpeechLanguage
@@ -36,18 +38,28 @@ export function voicesFor(
 }
 
 // The workspace may still be empty while editing a Bailian service.
-export function editorModels(vendor: SpeechVendorId, base: string): readonly string[] {
-  return vendor === 'minimax'
-    ? (miniMaxSpeechRegion(base)?.models ?? [])
-    : speechVendors[vendor].models
+export function editorModels(
+  vendor: SpeechVendorId,
+  base: string,
+  bailianRegion = 'beijing'
+): readonly string[] {
+  if (vendor === 'minimax') return miniMaxSpeechRegion(base)?.models ?? []
+  if (vendor === 'bailian')
+    return (
+      bailianSpeechRegion(base)?.models ??
+      bailianSpeech.regions.find((region) => region.id === bailianRegion)?.models ??
+      bailianSpeech.models
+    )
+  return speechVendors[vendor].models
 }
 
 export function nextChoiceDefaults(
   base?: string,
   choices: SpeechService['choices'] = [],
-  vendor: SpeechVendorId | undefined = base && miniMaxSpeechRegion(base) ? 'minimax' : undefined
+  vendor: SpeechVendorId | undefined = base && miniMaxSpeechRegion(base) ? 'minimax' : undefined,
+  bailianRegion = 'beijing'
 ): Omit<SpeechService['choices'][number], 'id'> {
-  const models = vendor ? editorModels(vendor, base ?? '') : []
+  const models = vendor ? editorModels(vendor, base ?? '', bailianRegion) : []
   if (vendor) {
     for (const [voiceId, language] of voicesFor(base ?? '', vendor)) {
       const modelId = models.find(

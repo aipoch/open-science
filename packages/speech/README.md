@@ -23,9 +23,9 @@ region or bill the same text twice.
 ## Beijing streaming presets
 
 - [Bailian](https://help.aliyun.com/zh/model-studio/qwen-audio-tts-http-api) uses the selected
-  Beijing or Singapore workspace endpoint and bearer key. Request SSE for Qwen Audio 3.1 Flash or
-  Plus. Only `output.finish_reason: stop` completes the request, not a sentence boundary. Ignore
-  audio URLs.
+  Beijing, Singapore, or Frankfurt workspace endpoint and bearer key. Qwen Audio 3.1 Flash is
+  available in all three configured regions; Plus is only listed for Beijing and Singapore. Only
+  `output.finish_reason: stop` completes the request, not a sentence boundary. Ignore audio URLs.
 - [Volcengine](https://docs.volcengine.com/docs/doubao-voice/seed-tts-3-0-http-streaming?lang=zh)
   uses a Doubao Speech API key and a voice-specific path for Seed TTS 3.0. Require a successful
   `final` JSONL event. Never reuse an Ark model key or endpoint implicitly.

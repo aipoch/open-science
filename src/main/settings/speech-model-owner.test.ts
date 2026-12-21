@@ -171,6 +171,12 @@ it.each([
     '/api/v1/services/audio/tts/SpeechSynthesizer'
   ],
   [
+    'bailian',
+    'https://llm-n9tdz8eokgkk7gga.eu-central-1.maas.aliyuncs.com',
+    'qwen-audio-3.1-tts-flash',
+    '/api/v1/services/audio/tts/SpeechSynthesizer'
+  ],
+  [
     'volcengine',
     'https://voice.cn-beijing.volces.com',
     'doubao-seed-tts-3.0',

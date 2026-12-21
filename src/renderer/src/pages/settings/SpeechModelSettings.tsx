@@ -406,6 +406,7 @@ function SpeechEditor({
   const [visible, show] = useState(false)
   const [clear, setClear] = useState(false)
   const [replacedVoices, setReplacedVoices] = useState<string[]>([])
+  const [replacedModels, setReplacedModels] = useState<string[]>([])
   // Keep the input mounted even when a typed ID temporarily matches a preset.
   const [manualIds, setManualIds] = useState<string[]>(() =>
     vendor
@@ -439,9 +440,12 @@ function SpeechEditor({
   const nextChoice = nextChoiceDefaults(
     vendor ? service.baseUrl : undefined,
     service.choices,
-    vendor?.id
+    vendor?.id,
+    bailianRegion
   )
-  const models = vendor ? editorModels(vendor.id, service.baseUrl) : []
+  const models = vendor
+    ? editorModels(vendor.id, service.baseUrl, vendor.id === 'bailian' ? bailianRegion : undefined)
+    : []
   const canAdd = service.choices.length < 32
   let validationError: string | undefined
   if (!draft && !duplicateName) {
@@ -509,12 +513,18 @@ function SpeechEditor({
     setClear(false)
     show(false)
     setReplacedVoices([])
+    const nextModels = editorModels('bailian', '', nextRegion)
+    const replaced: string[] = []
+    const choices = service.choices.map((choice) => {
+      if (nextModels.includes(choice.modelId)) return choice
+      replaced.push(choice.id)
+      return { ...choice, modelId: nextModels[0] ?? choice.modelId }
+    })
+    setReplacedModels(replaced)
     update({
       ...service,
       baseUrl: '',
-      choices: service.choices.map((choice) =>
-        isManual(choice) ? { ...choice, voiceId: '' } : choice
-      )
+      choices: choices.map((choice) => (isManual(choice) ? { ...choice, voiceId: '' } : choice))
     })
   }
   const updateChoice = (id: string, patch: Partial<SpeechService['choices'][number]>): void =>
@@ -582,7 +592,11 @@ function SpeechEditor({
                   <SelectContent>
                     {bailianSpeech.regions.map((item) => (
                       <SelectItem key={item.id} value={item.id}>
-                        {item.id === 'beijing' ? t('China (Beijing)') : t('Singapore')}
+                        {item.id === 'beijing'
+                          ? t('China (Beijing)')
+                          : item.id === 'singapore'
+                            ? t('Singapore')
+                            : t('Germany (Frankfurt)')}
                       </SelectItem>
                     ))}
                   </SelectContent>
@@ -824,6 +838,13 @@ function SpeechEditor({
                     <p role="status" className="text-xs text-muted-foreground">
                       {t(
                         'The previous voice is unavailable in this region. A voice in the same language was selected.'
+                      )}
+                    </p>
+                  )}
+                  {replacedModels.includes(c.id) && (
+                    <p role="status" className="text-xs text-muted-foreground">
+                      {t(
+                        'The previous model is unavailable in this region. A compatible model was selected.'
                       )}
                     </p>
                   )}

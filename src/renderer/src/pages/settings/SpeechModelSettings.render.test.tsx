@@ -327,6 +327,24 @@ it('switches Bailian regions and uses a placeholder without validating the works
   expect(workspace.value).toBe('')
   expect(key.value).toBe('')
 })
+it('limits Bailian Frankfurt to Flash and downgrades an existing Plus choice', async () => {
+  cleanup()
+  render(
+    <SpeechServicesPanel
+      view={{ kind: 'speech-service-create', vendorId: 'bailian' }}
+      navigate={navigate}
+    />
+  )
+  const region = await screen.findByLabelText('Region')
+  const model = screen.getByLabelText('Model')
+  fireEvent.click(model)
+  fireEvent.click(await screen.findByRole('option', { name: 'qwen-audio-3.1-tts-plus' }))
+  fireEvent.click(region)
+  fireEvent.click(await screen.findByRole('option', { name: /^Germany \(Frankfurt\)$/ }))
+  expect(model.textContent).toContain('Qwen 3.1 Flash')
+  expect(model.textContent).not.toContain('Plus')
+  expect(screen.getByRole('status').textContent).toContain('previous model is unavailable')
+})
 it('names a duplicate service conflict instead of showing a generic warning', async () => {
   cleanup()
   load.mockResolvedValueOnce({
