@@ -88,10 +88,7 @@ import {
   createSessionPlanPreviewItem,
   usePreviewWorkbenchStore
 } from '@/stores/preview-workbench-store'
-import {
-  isCurrentQuestionBranch,
-  projectSessionActionability
-} from '@/stores/session-actionability'
+import { isCurrentSavedQuestion, projectSessionActionability } from '@/stores/session-actionability'
 import { useSessionStore } from '@/stores/session-store'
 import type { ChatSession } from '@/stores/session-store-contract'
 import { useSettingsStore } from '@/stores/settings-store'
@@ -1463,14 +1460,17 @@ const ConversationPanel = ({
   // with a question that is waiting for an answer. A projection without a live request is
   // actionable only when its durable context can reconstruct that request.
   const livePendingElicitationRequest = sessionPendingElicitations.find((request) => {
-    if (
-      !activeSession ||
-      !isCurrentQuestionBranch(activeSession, request.toolCallId, request.durable)
-    )
-      return false
-    const state = sessionActivities.find((activity) => activity.id === request.toolCallId)
-      ?.elicitation?.state
-    return state === undefined || state === 'pending'
+    if (!activeSession) return false
+    const activity = sessionActivities.find(({ id }) => id === request.toolCallId)
+    if (activity?.elicitation && activity.elicitation.state !== 'pending') return false
+    return isCurrentSavedQuestion(activeSession, {
+      id: request.toolCallId,
+      promptMessageId: activity?.promptMessageId,
+      elicitation: {
+        state: 'pending',
+        durable: request.durable ?? activity?.elicitation?.durable
+      }
+    })
   })
   const pendingElicitationRequest: PendingElicitationRequest | undefined =
     livePendingElicitationRequest ?? pendingWorkspaceElicitations(activeSession)[0]
@@ -1501,7 +1501,7 @@ const ConversationPanel = ({
               }
             : {})
         }
-      : !pendingElicitationActivity && pendingElicitationRequest
+      : pendingElicitationRequest
         ? {
             message: pendingElicitationRequest.message,
             fields: pendingElicitationRequest.fields,
@@ -1526,11 +1526,7 @@ const ConversationPanel = ({
             : undefined,
         elicitationPending: pendingElicitation
           ? true
-          : sessionPendingElicitations.length &&
-              sessionPendingElicitations.every(
-                (request) =>
-                  !isCurrentQuestionBranch(activeSession, request.toolCallId, request.durable)
-              )
+          : sessionPendingElicitations.length
             ? false
             : undefined,
         planPending:
@@ -2722,7 +2718,7 @@ const ConversationPanel = ({
                             }
                             onEditDraftChange={
                               activeSession &&
-                              pendingElicitationActivity &&
+                              pendingElicitationActivity?.elicitation?.state === 'pending' &&
                               pendingElicitationRequest
                                 ? (draft) =>
                                     setElicitationEditDraft(
