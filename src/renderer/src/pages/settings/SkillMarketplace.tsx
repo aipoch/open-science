@@ -2264,6 +2264,7 @@ function OfficialSkillMarketplace({
                               !isBatch &&
                               catalog?.ok &&
                               installations &&
+                              item.version !== 'latest' &&
                               isSkillMarketplaceEntryInstallable(item) &&
                               installation?.kind !== 'conflict' ? (
                                 <MarketplaceInstallControls

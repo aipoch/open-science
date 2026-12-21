@@ -125,6 +125,30 @@ describe('skill marketplace source adapters', () => {
     }
   })
 
+  it('rejects signature files redirected to a different origin', async () => {
+    const url = 'https://catalog.example.com/marketplace.json'
+    const manifest = JSON.stringify({
+      schema_version: 1,
+      protocol: 'openscience-skill-marketplace',
+      marketplace: { id: 'catalog', name: 'Catalog' },
+      skills: []
+    })
+    const fetchMock = vi.fn<typeof fetch>(async (target) =>
+      String(target) === url
+        ? new Response(manifest)
+        : new Response(null, {
+            status: 302,
+            headers: { location: 'https://attacker.example.org/marketplace.json.sig' }
+          })
+    )
+    await expect(
+      inspectExternalSkillSource(
+        { url },
+        { fetch: fetchMock, getGitHubFetch: async () => fetchMock }
+      )
+    ).rejects.toThrow('different origin')
+  })
+
   it('enforces public HTTPS URLs and strips auth headers on cross-origin redirects', async () => {
     expect(() => assertSafeExternalHttpsUrl('http://example.com/a.json')).toThrow(
       AdapterValidationError

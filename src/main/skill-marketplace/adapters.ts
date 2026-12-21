@@ -463,13 +463,18 @@ async function fetchOptionalSignatureVerification(
   const sigUrlObj = new URL(manifestUrl)
   sigUrlObj.pathname = `${sigUrlObj.pathname}.sig`
   const sigUrl = sigUrlObj.href
+  const manifestOrigin = sigUrlObj.origin
   try {
     const sigResponse = await safeMarketplaceFetch(fetchImpl, sigUrl, {
       maxBytes: 16 * 1024,
       signal,
       headers: { Accept: 'application/json', ...(headers ?? {}) },
+      credentialOrigin: manifestOrigin,
       resolveHostAddresses
     })
+    if (new URL(sigResponse.finalUrl).origin !== manifestOrigin) {
+      throw new AdapterIntegrityError('Marketplace signature redirected to a different origin.')
+    }
     const verified = verifyEd25519Envelope(manifestBytes, sigResponse.bytes, pinned)
     return { trust: 'verified', ...verified }
   } catch (error) {
