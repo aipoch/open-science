@@ -7,6 +7,7 @@ import {
   requestWindowsRecoveryProof,
   serveWindowsRecoveryProof
 } from './recovery-inventory'
+import { CredentialIdentityError } from './identity-contract'
 
 describe('recovery credential inventory handoff', () => {
   it('reuses a fresh pre-Chromium snapshot for backend recovery', () => {
@@ -117,6 +118,24 @@ describe('live Windows recovery proof', () => {
     await expect(requestWindowsRecoveryProof(attemptId)).rejects.toMatchObject(unavailable)
     expect(respond.mock.calls[0][0]).toMatchObject({ encrypted: null })
     expect(JSON.stringify(respond.mock.calls)).not.toContain('private detail')
+  })
+
+  it('returns an allowlisted proof failure classification for diagnosis', async () => {
+    const { child, respond } = pipe()
+    serveWindowsRecoveryProof(child, attemptId, () => {
+      throw new CredentialIdentityError('windows-profile-key-unavailable', undefined, {
+        code: 'profile-read-failed',
+        systemCode: 'EBUSY'
+      })
+    })
+    await expect(requestWindowsRecoveryProof(attemptId)).rejects.toMatchObject({
+      diagnostic: { code: 'profile-read-failed' }
+    })
+    expect(respond.mock.calls[0][0]).toMatchObject({
+      encrypted: null,
+      failure: 'profile-read-failed'
+    })
+    expect(JSON.stringify(respond.mock.calls)).not.toContain('EBUSY')
   })
 
   it.each([

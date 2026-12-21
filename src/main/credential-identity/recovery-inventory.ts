@@ -3,6 +3,7 @@ import { randomBytes } from 'node:crypto'
 import { z } from 'zod'
 import { CredentialIdentityError } from './identity-contract'
 import { CREDENTIAL_INVENTORY_MAX_AGE_MS } from './inventory-handoff'
+import { windowsCredentialDiagnosticSchema } from './diagnostic'
 
 export type CredentialInventoryLaunchOptions = {
   credentialInventory?: readonly Buffer[]
@@ -43,6 +44,18 @@ const proofSchema = challengeSchema.extend({
     .string()
     .min(1)
     .max(4 * Math.ceil(MAX_PROOF_BYTES / 3))
+    .nullable(),
+  failure: z
+    .enum([
+      'profile-read-failed',
+      'profile-too-large',
+      'profile-invalid-json',
+      'key-verification-failed',
+      'profile-verification-failed',
+      'live-proof-failed',
+      'unknown'
+    ])
+    .optional()
 })
 
 // Both ends construct the same fixed-format plaintext. Never encrypt arbitrary IPC input.
@@ -66,14 +79,40 @@ export function serveWindowsRecoveryProof(
     if (!child.connected) return
     const { nonce } = request.data
     let encrypted: string | null = null
+    let failure:
+      | 'profile-read-failed'
+      | 'profile-too-large'
+      | 'profile-invalid-json'
+      | 'key-verification-failed'
+      | 'profile-verification-failed'
+      | 'live-proof-failed'
+      | 'unknown'
+      | undefined
     try {
       const proof = prove(recoveryChallenge(attemptId, nonce))
       if (proof.length && proof.length <= MAX_PROOF_BYTES) encrypted = proof.toString('base64')
-    } catch {
-      // Signal failure immediately without forwarding any native error details.
+    } catch (error) {
+      // Preserve the classified failure for diagnostics without forwarding native details.
+      if (error instanceof CredentialIdentityError) {
+        const parsed = windowsCredentialDiagnosticSchema.safeParse(error.diagnostic)
+        if (parsed.success) {
+          failure = [
+            'profile-read-failed',
+            'profile-too-large',
+            'profile-invalid-json',
+            'key-verification-failed',
+            'profile-verification-failed',
+            'live-proof-failed'
+          ].includes(parsed.data.code)
+            ? parsed.data.code
+            : 'unknown'
+        }
+      } else {
+        failure = 'unknown'
+      }
     }
     try {
-      child.send({ ...request.data, kind: 'windows-recovery-proof', encrypted }, () => {
+      child.send({ ...request.data, kind: 'windows-recovery-proof', encrypted, failure }, () => {
         /* The child may have disconnected. */
       })
     } catch {
@@ -107,11 +146,18 @@ export async function requestWindowsRecoveryProof(
     })
     const response = proofSchema.parse(await reply.promise)
     if (response.attemptId !== attemptId || response.nonce !== nonce) throw new Error()
+    if (response.failure) {
+      throw new CredentialIdentityError('windows-profile-key-unavailable', undefined, {
+        code: response.failure
+      })
+    }
+    if (response.encrypted === null) throw new Error()
     const encrypted = Buffer.from(response.encrypted, 'base64')
     if (encrypted.length > MAX_PROOF_BYTES || encrypted.toString('base64') !== response.encrypted)
       throw new Error()
     return { challenge: recoveryChallenge(attemptId, nonce), encrypted }
-  } catch {
+  } catch (error) {
+    if (error instanceof CredentialIdentityError && error.diagnostic) throw error
     throw new CredentialIdentityError('windows-profile-key-unavailable', undefined, {
       code: 'live-proof-failed'
     })
