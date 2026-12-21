@@ -3284,6 +3284,8 @@ test('commits supplemental files and Markdown only after confirming the package 
 test('permanently removes a saved attachment as soon as removal is confirmed', async ({
   app
 }, testInfo) => {
+  // This journey performs two exports, each allowed to take up to 60 seconds on Windows CI.
+  test.setTimeout(600_000)
   const first = await app.completeOnboarding()
   const projectId = await first.evaluate(
     async () => (await window.api.projects.create({ name: 'Attachment deletion' })).id
@@ -3314,7 +3316,9 @@ test('permanently removes a saved attachment as soon as removal is confirmed', a
   ])
   await expect(dialog.getByTitle('results.csv', { exact: true })).toBeVisible()
   await save.click()
-  await expect(dialog.getByText('Session package exported', { exact: true })).toBeVisible()
+  await expect(dialog.getByText('Session package exported', { exact: true })).toBeVisible({
+    timeout: 60_000
+  })
   await dialog.getByRole('button', { name: 'Close', exact: true }).click()
 
   const { original, copy } = await page.evaluate(async (request) => {
@@ -3383,7 +3387,9 @@ test('permanently removes a saved attachment as soon as removal is confirmed', a
   })
 
   await save.click()
-  await expect(dialog.getByText('Session package exported', { exact: true })).toBeVisible()
+  await expect(dialog.getByText('Session package exported', { exact: true })).toBeVisible({
+    timeout: 60_000
+  })
   const unpacked = await app.createTestDirectory('after-attachment-removal')
   await readPackageArchive(archive, unpacked)
   expect((await readdir(join(unpacked, 'attachment'))).sort()).toEqual([
@@ -4219,8 +4225,8 @@ test('keeps attachment tabs and rows visually consistent', async ({ app }) => {
     await expect(skillsTab).toHaveCSS('font-weight', '500')
     await expect(skillsTab).not.toHaveCSS('color', primary)
     const fileUpload = filesPanel.getByRole('button', { name: 'Upload files', exact: true })
-    // Read the shared base color instead of the hover color left by the upload interaction.
-    await page.mouse.move(0, 0)
+    // Read the shared base color instead of a hover color left by the upload interaction.
+    await filesTab.hover()
     const colors = await fileUpload.evaluate((element) => {
       const { backgroundColor, color } = getComputedStyle(element)
       return { backgroundColor, color }
@@ -5142,7 +5148,7 @@ test.describe('attachment note picker', () => {
     const sha256 = createHash('sha256').update('data').digest('hex')
     const names = [
       ...Array.from({ length: 8 }, (_, index) => `before-${index}.txt`),
-      ...Array.from({ length: 10 }, (_, index) => `keep0${index}.txt`),
+      ...Array.from({ length: 20 }, (_, index) => `keep${String(index).padStart(2, '0')}.txt`),
       'measurements-east.csv',
       'measurements-west.csv'
     ]
