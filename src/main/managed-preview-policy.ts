@@ -14,19 +14,29 @@ const introductionDocument = `<!doctype html><meta charset="utf-8"><script>
   const imageById = new Map();
   const destinations = new Map();
   const urls = new Map();
+  const placeholderStyles = new Map();
   const requested = new Set();
   const send = port.postMessage.bind(port);
-  const preserveImageGeometry = image => {
-    if (!image?.naturalWidth || !image.naturalHeight) return;
+  const preserveImageGeometry = (id, image) => {
+    if (!image || placeholderStyles.has(id)) return;
+    placeholderStyles.set(id, image.getAttribute('style'));
+    const rect = image.getBoundingClientRect();
+    if (rect.width > 0 && rect.height > 0) {
+      image.style.width = rect.width + 'px';
+      image.style.height = rect.height + 'px';
+      return;
+    }
+    if (!image.naturalWidth || !image.naturalHeight) return;
     if (!image.hasAttribute('width')) image.setAttribute('width', String(image.naturalWidth));
     if (!image.hasAttribute('height')) image.setAttribute('height', String(image.naturalHeight));
+    image.style.aspectRatio = image.naturalWidth + ' / ' + image.naturalHeight;
   };
   const releaseImage = id => {
     const image = imageById.get(id);
     const url = urls.get(id);
     if (url) {
       // Keep the intrinsic dimensions after dropping src so scroll position does not jump.
-      preserveImageGeometry(image);
+      preserveImageGeometry(id, image);
       URL.revokeObjectURL(url);
       urls.delete(id);
       image?.removeAttribute('src');
@@ -112,6 +122,12 @@ const introductionDocument = `<!doctype html><meta charset="utf-8"><script>
           if (!image || !requested.has(data.id) || !(data.blob instanceof Blob)) return;
           const previousUrl = urls.get(data.id);
           if (previousUrl) URL.revokeObjectURL(previousUrl);
+          if (placeholderStyles.has(data.id)) {
+            const style = placeholderStyles.get(data.id);
+            if (style === null) image.removeAttribute('style');
+            else image.setAttribute('style', style);
+            placeholderStyles.delete(data.id);
+          }
           const url = URL.createObjectURL(data.blob);
           urls.set(data.id, url);
           image.src = url;
