@@ -344,6 +344,7 @@ it('limits Bailian Frankfurt to Flash and downgrades an existing Plus choice', a
   expect(model.textContent).toContain('Qwen 3.1 Flash')
   expect(model.textContent).not.toContain('Plus')
   expect(screen.getByRole('status').textContent).toContain('previous model is unavailable')
+  expect(screen.getByLabelText('Custom voice ID')).toBeTruthy()
 })
 it('names a duplicate service conflict instead of showing a generic warning', async () => {
   cleanup()

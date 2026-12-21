@@ -28,9 +28,13 @@ const sharedVoices = [
 
 export function voicesFor(
   base: string,
-  vendor: SpeechVendorId
+  vendor: SpeechVendorId,
+  bailianRegion = 'beijing'
 ): readonly (readonly [string, SpeechLanguage])[] {
-  if (vendor === 'bailian') return [['longanhuan_v3.1', 'zh']]
+  if (vendor === 'bailian') {
+    const region = bailianSpeechRegion(base)?.id ?? bailianRegion
+    return region === 'frankfurt' ? [] : [['longanhuan_v3.1', 'zh']]
+  }
   if (vendor === 'volcengine') return [['multi_female_tuanzi_v3_uranus_bigtts', 'zh']]
   return miniMaxSpeechRegion(base)?.id === 'china'
     ? [...domesticVoices, ...sharedVoices]
@@ -61,7 +65,7 @@ export function nextChoiceDefaults(
 ): Omit<SpeechService['choices'][number], 'id'> {
   const models = vendor ? editorModels(vendor, base ?? '', bailianRegion) : []
   if (vendor) {
-    for (const [voiceId, language] of voicesFor(base ?? '', vendor)) {
+    for (const [voiceId, language] of voicesFor(base ?? '', vendor, bailianRegion)) {
       const modelId = models.find(
         (model) =>
           !choices.some(

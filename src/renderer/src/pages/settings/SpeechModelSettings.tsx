@@ -411,7 +411,10 @@ function SpeechEditor({
   const [manualIds, setManualIds] = useState<string[]>(() =>
     vendor
       ? service.choices
-          .filter((c) => !voicesFor(service.baseUrl, vendor.id).some(([id]) => id === c.voiceId))
+          .filter(
+            (c) =>
+              !voicesFor(service.baseUrl, vendor.id, bailianRegion).some(([id]) => id === c.voiceId)
+          )
           .map((c) => c.id)
       : []
   )
@@ -480,7 +483,7 @@ function SpeechEditor({
       update({ ...service, baseUrl })
       return
     }
-    const presets = voicesFor(baseUrl, vendor.id)
+    const presets = voicesFor(baseUrl, vendor.id, bailianRegion)
     // Reserve all compatible presets before choosing replacements, including later rows.
     const choices = service.choices.map((c) =>
       !isManual(c) && presets.some(([id]) => id === c.voiceId) ? c : { ...c, voiceId: '' }
@@ -515,16 +518,24 @@ function SpeechEditor({
     setReplacedVoices([])
     const nextModels = editorModels('bailian', '', nextRegion)
     const replaced: string[] = []
+    const presets = voicesFor('', 'bailian', nextRegion)
     const choices = service.choices.map((choice) => {
       if (nextModels.includes(choice.modelId)) return choice
       replaced.push(choice.id)
       return { ...choice, modelId: nextModels[0] ?? choice.modelId }
     })
+    const cleared = choices.map((choice) =>
+      presets.some(([voiceId]) => voiceId === choice.voiceId) ? choice : { ...choice, voiceId: '' }
+    )
+    setManualIds((ids) => [
+      ...ids.filter((id) => cleared.some((choice) => choice.id === id && choice.voiceId)),
+      ...cleared.filter((choice) => !choice.voiceId).map((choice) => choice.id)
+    ])
     setReplacedModels(replaced)
     update({
       ...service,
       baseUrl: '',
-      choices: choices.map((choice) => (isManual(choice) ? { ...choice, voiceId: '' } : choice))
+      choices: cleared
     })
   }
   const updateChoice = (id: string, patch: Partial<SpeechService['choices'][number]>): void =>

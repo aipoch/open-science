@@ -114,6 +114,12 @@ describe('streaming speech presets', () => {
       })
     ).toThrow('Bailian')
   })
+  it.each([
+    'http://ws-demo.cn-beijing.maas.aliyuncs.com/api/v1/services/audio/tts/SpeechSynthesizer',
+    'https://ws-demo.cn-beijing.maas.aliyuncs.com:8443/api/v1/services/audio/tts/SpeechSynthesizer'
+  ])('rejects insecure or non-default Bailian endpoints: %s', (endpoint) => {
+    expect(() => createRemoteSpeechSynthesizer({ ...bailian, endpoint })).toThrow('Bailian')
+  })
   it('enforces response limits and cancels a pending stream', async () => {
     const send = async (): Promise<Response> => new Response(chunk + stop)
     await expect(

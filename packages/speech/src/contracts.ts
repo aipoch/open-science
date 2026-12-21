@@ -94,7 +94,8 @@ export function bailianSpeechRegion(
   } catch {
     return undefined
   }
-  if (url.pathname !== '/' || url.search || url.hash) return undefined
+  if (url.protocol !== 'https:' || url.port || url.pathname !== '/' || url.search || url.hash)
+    return undefined
   const hostname = url.hostname
   return bailianSpeech.regions.find(
     (region) => hostname.endsWith(`.${region.host}`) && hostname !== region.host
