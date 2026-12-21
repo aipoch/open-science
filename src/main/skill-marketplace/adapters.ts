@@ -3637,7 +3637,10 @@ export async function downloadSubscribedSourcePackage(
   cancellation?: AbortSignal
 ): Promise<DownloadedSourcePackage> {
   const deadline = AbortSignal.timeout(60_000)
-  const signal = cancellation ? AbortSignal.any([deadline, cancellation]) : deadline
+  const signals = [deadline]
+  if (dependencies.sourceSignal) signals.push(dependencies.sourceSignal)
+  if (cancellation) signals.push(cancellation)
+  const signal = signals.length === 1 ? deadline : AbortSignal.any(signals)
   signal.throwIfAborted()
   const resolveHostAddresses = dependencies.resolveHostAddresses
 
