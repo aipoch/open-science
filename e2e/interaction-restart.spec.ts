@@ -1,5 +1,6 @@
 import { expect } from '@playwright/test'
 import { test } from './fixtures/electron-app'
+import type { PendingElicitationRequest } from '../src/shared/acp'
 import type { PersistedChatSession } from '../src/shared/session-persistence'
 import type { SessionPermissionRuntimeContext } from '../src/shared/session-runtime-context'
 import type { NotebookRunRecord } from '../src/shared/notebook'
@@ -24,7 +25,7 @@ for (const dataset of ['Alpha', 'Beta']) {
     const page = await app.configureFakeAgent()
     await createProjectViaUi(page, 'Live form')
     await submitPromptViaUi(page, 'Ask which dataset to analyze.')
-    const pending = () =>
+    const pending = (): Promise<PendingElicitationRequest | undefined> =>
       page.evaluate(async () =>
         (await window.api.acp.getState()).pendingElicitations?.find(
           (request) => request.toolCallId === 'e2e-live-dataset'
@@ -34,9 +35,33 @@ for (const dataset of ['Alpha', 'Beta']) {
       requestId: expect.any(String),
       fields: [{ id: 'dataset', kind: 'single-select' }]
     })
-    expect((await pending())?.durable).toBeUndefined()
+    const request = await pending()
+    if (!request) throw new Error('The live dataset request disappeared before selection')
+    expect(request.durable).toBeUndefined()
     const option = page.getByRole('radio', { name: `Dataset ${dataset}` })
     await expect(option).toHaveCount(1)
+    if (dataset === 'Beta') {
+      const { sessionId, requestId } = request
+      await page.getByRole('button', { name: 'New', exact: true }).click()
+      await expect(page.getByRole('heading', { name: 'New conversation' })).toBeVisible()
+      await expect(page.getByTestId('elicitation-composer')).toHaveCount(0)
+      await submitPromptViaUi(page, 'Draft a paper outline.')
+      await expect(
+        page.getByText('Deterministic reply: Summarize the deterministic fixture.', { exact: true })
+      ).toBeVisible()
+      await expect(page.getByTestId('elicitation-composer')).toHaveCount(0)
+
+      await page
+        .getByRole('navigation', { name: 'Sessions' })
+        .locator(`[data-session-id="${sessionId}"] [data-slot="session-open-button"]`)
+        .click()
+      await expect(page.getByTestId('workspace-file-drop-zone')).toHaveAttribute(
+        'data-session-id',
+        sessionId
+      )
+      await expect(option).toHaveCount(1)
+      expect(await pending()).toMatchObject({ sessionId, requestId })
+    }
     await page.getByText(`Dataset ${dataset}`, { exact: true }).click()
     await expect(option).toBeChecked()
     await page.screenshot({ path: testInfo.outputPath('selection.png') })
