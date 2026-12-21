@@ -296,6 +296,7 @@ export function SpeechServicesPanel({
 
 function PresetVoice({
   vendor,
+  bailianRegion,
   id,
   base,
   manual,
@@ -304,13 +305,14 @@ function PresetVoice({
 }: {
   id: string
   vendor: SpeechVendorId
+  bailianRegion?: BailianSpeechRegionId
   base: string
   manual: boolean
   value: string
   onChange: (value: string, language?: SpeechLanguage) => void
 }): React.JSX.Element {
   const { t } = useTranslation()
-  const voices = voicesFor(base, vendor)
+  const voices = voicesFor(base, vendor, bailianRegion)
   const preset = voices.find(([voice]) => voice === value)
   return (
     <div className="grid min-w-0 gap-1.5">
@@ -751,6 +753,7 @@ function SpeechEditor({
                           </div>
                           <PresetVoice
                             vendor={vendor.id}
+                            bailianRegion={vendor.id === 'bailian' ? bailianRegion : undefined}
                             id={`${c.id}-voiceId`}
                             base={service.baseUrl}
                             manual={isManual(c)}

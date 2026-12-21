@@ -346,6 +346,20 @@ it('limits Bailian Frankfurt to Flash and downgrades an existing Plus choice', a
   expect(screen.getByRole('status').textContent).toContain('previous model is unavailable')
   expect(screen.getByLabelText('Custom voice ID')).toBeTruthy()
 })
+it('does not show a Beijing voice preset before a Frankfurt workspace is entered', async () => {
+  cleanup()
+  render(
+    <SpeechServicesPanel
+      view={{ kind: 'speech-service-create', vendorId: 'bailian' }}
+      navigate={navigate}
+    />
+  )
+  const region = await screen.findByLabelText('Region')
+  fireEvent.click(region)
+  fireEvent.click(await screen.findByRole('option', { name: /^Germany \(Frankfurt\)$/ }))
+  expect(screen.getByLabelText('Voice').textContent).toContain('Custom voice ID')
+  expect(screen.queryByText('longanhuan_v3.1')).toBeNull()
+})
 it('names a duplicate service conflict instead of showing a generic warning', async () => {
   cleanup()
   load.mockResolvedValueOnce({
