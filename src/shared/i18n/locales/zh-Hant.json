@@ -2842,6 +2842,7 @@
     "Reset runtime": "重設執行環境",
     "Reset layout": "重設排列",
     "Reset zoom": "重設縮放",
+    "Zoom percentage": "縮放百分比",
     "Resize left panel": "調整左側面板大小",
     "Resize notebook and terminal": "調整 Notebook 與終端大小",
     "Resize attachments panel": "調整附件面板高度",

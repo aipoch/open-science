@@ -2841,6 +2841,7 @@
     "Reset runtime": "Restablecer entorno de ejecución",
     "Reset layout": "Restablecer la disposición",
     "Reset zoom": "Restablecer zoom",
+    "Zoom percentage": "Porcentaje de zoom",
     "Resize left panel": "Cambiar tamaño del panel izquierdo",
     "Resize notebook and terminal": "Cambiar tamaño Notebook y terminal",
     "Resize attachments panel": "Cambiar la altura del panel de archivos adjuntos",

@@ -2841,6 +2841,7 @@
     "Reset runtime": "Réinitialiser l'environnement d'exécution",
     "Reset layout": "Réinitialiser la disposition",
     "Reset zoom": "Réinitialiser le zoom",
+    "Zoom percentage": "Pourcentage de zoom",
     "Resize left panel": "Redimensionner le panneau de gauche",
     "Resize notebook and terminal": "Redimensionner Notebook et le terminal",
     "Resize attachments panel": "Ajuster la hauteur du panneau des pièces jointes",

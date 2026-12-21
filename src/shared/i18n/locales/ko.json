@@ -2761,6 +2761,7 @@
     "Reset runtime": "런타임 재설정",
     "Reset layout": "배치 초기화",
     "Reset zoom": "확대/축소 재설정",
+    "Zoom percentage": "확대/축소 비율",
     "Resize left panel": "왼쪽 패널 크기 조정",
     "Resize notebook and terminal": "Notebook 및 터미널 크기 조정",
     "Resize attachments panel": "첨부 파일 패널 높이 조정",
