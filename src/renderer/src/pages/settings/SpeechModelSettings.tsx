@@ -296,7 +296,6 @@ export function SpeechServicesPanel({
 
 function PresetVoice({
   vendor,
-  bailianRegion,
   id,
   base,
   manual,
@@ -305,14 +304,13 @@ function PresetVoice({
 }: {
   id: string
   vendor: SpeechVendorId
-  bailianRegion?: BailianSpeechRegionId
   base: string
   manual: boolean
   value: string
   onChange: (value: string, language?: SpeechLanguage) => void
 }): React.JSX.Element {
   const { t } = useTranslation()
-  const voices = voicesFor(base, vendor, bailianRegion)
+  const voices = voicesFor(base, vendor)
   const preset = voices.find(([voice]) => voice === value)
   return (
     <div className="grid min-w-0 gap-1.5">
@@ -413,10 +411,7 @@ function SpeechEditor({
   const [manualIds, setManualIds] = useState<string[]>(() =>
     vendor
       ? service.choices
-          .filter(
-            (c) =>
-              !voicesFor(service.baseUrl, vendor.id, bailianRegion).some(([id]) => id === c.voiceId)
-          )
+          .filter((c) => !voicesFor(service.baseUrl, vendor.id).some(([id]) => id === c.voiceId))
           .map((c) => c.id)
       : []
   )
@@ -485,7 +480,7 @@ function SpeechEditor({
       update({ ...service, baseUrl })
       return
     }
-    const presets = voicesFor(baseUrl, vendor.id, bailianRegion)
+    const presets = voicesFor(baseUrl, vendor.id)
     // Reserve all compatible presets before choosing replacements, including later rows.
     const choices = service.choices.map((c) =>
       !isManual(c) && presets.some(([id]) => id === c.voiceId) ? c : { ...c, voiceId: '' }
@@ -520,7 +515,7 @@ function SpeechEditor({
     setReplacedVoices([])
     const nextModels = editorModels('bailian', '', nextRegion)
     const replaced: string[] = []
-    const presets = voicesFor('', 'bailian', nextRegion)
+    const presets = voicesFor('', 'bailian')
     const choices = service.choices.map((choice) => {
       if (nextModels.includes(choice.modelId)) return choice
       replaced.push(choice.id)
@@ -753,7 +748,6 @@ function SpeechEditor({
                           </div>
                           <PresetVoice
                             vendor={vendor.id}
-                            bailianRegion={vendor.id === 'bailian' ? bailianRegion : undefined}
                             id={`${c.id}-voiceId`}
                             base={service.baseUrl}
                             manual={isManual(c)}

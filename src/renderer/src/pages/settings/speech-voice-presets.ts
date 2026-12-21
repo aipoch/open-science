@@ -25,17 +25,27 @@ const sharedVoices = [
   ['Korean_CalmLady', 'ko'],
   ['Russian_ReliableMan', 'ru']
 ] as const
+const volcengineVoices = [
+  ['multi_female_tuanzi_v3_uranus_bigtts', 'zh'],
+  ['multi_female_zhixingnv_v3_uranus_bigtts', 'zh'],
+  ['multi_male_taocheng_v3_uranus_bigtts', 'zh'],
+  ['multi_male_m191_v3_uranus_bigtts', 'zh']
+] as const
+const bailianVoices = [
+  ['longanhuan_v3.1', 'zh'],
+  ['longanlingxin_v3.1', 'zh'],
+  ['xunanchuan_v3.1', 'zh'],
+  ['longanfengyue_v3.1', 'zh']
+] as const
 
 export function voicesFor(
   base: string,
-  vendor: SpeechVendorId,
-  bailianRegion = 'beijing'
+  vendor: SpeechVendorId
 ): readonly (readonly [string, SpeechLanguage])[] {
   if (vendor === 'bailian') {
-    const region = bailianSpeechRegion(base)?.id ?? bailianRegion
-    return region === 'frankfurt' ? [] : [['longanhuan_v3.1', 'zh']]
+    return bailianVoices
   }
-  if (vendor === 'volcengine') return [['multi_female_tuanzi_v3_uranus_bigtts', 'zh']]
+  if (vendor === 'volcengine') return volcengineVoices
   return miniMaxSpeechRegion(base)?.id === 'china'
     ? [...domesticVoices, ...sharedVoices]
     : sharedVoices
@@ -65,7 +75,7 @@ export function nextChoiceDefaults(
 ): Omit<SpeechService['choices'][number], 'id'> {
   const models = vendor ? editorModels(vendor, base ?? '', bailianRegion) : []
   if (vendor) {
-    for (const [voiceId, language] of voicesFor(base ?? '', vendor, bailianRegion)) {
+    for (const [voiceId, language] of voicesFor(base ?? '', vendor)) {
       const modelId = models.find(
         (model) =>
           !choices.some(

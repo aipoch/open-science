@@ -306,6 +306,47 @@ it.each(['bailian', 'volcengine'] as const)(
     expect(screen.queryByLabelText('Custom voice ID')).toBeNull()
   }
 )
+it('offers four Seed TTS 3.0 voice presets with male and female options', async () => {
+  cleanup()
+  render(
+    <SpeechServicesPanel
+      view={{ kind: 'speech-service-create', vendorId: 'volcengine' }}
+      navigate={navigate}
+    />
+  )
+  const voice = await screen.findByLabelText('Voice')
+  fireEvent.click(voice)
+  for (const voiceId of [
+    'multi_female_tuanzi_v3_uranus_bigtts',
+    'multi_female_zhixingnv_v3_uranus_bigtts',
+    'multi_male_taocheng_v3_uranus_bigtts',
+    'multi_male_m191_v3_uranus_bigtts'
+  ]) {
+    expect(screen.getByRole('option', { name: voiceId })).toBeTruthy()
+  }
+})
+it('offers the four confirmed Bailian voice presets in Frankfurt', async () => {
+  cleanup()
+  render(
+    <SpeechServicesPanel
+      view={{ kind: 'speech-service-create', vendorId: 'bailian' }}
+      navigate={navigate}
+    />
+  )
+  const region = await screen.findByLabelText('Region')
+  fireEvent.click(region)
+  fireEvent.click(await screen.findByRole('option', { name: /^Germany \(Frankfurt\)$/ }))
+  const voice = screen.getByLabelText('Voice')
+  fireEvent.click(voice)
+  for (const voiceId of [
+    'longanhuan_v3.1',
+    'longanlingxin_v3.1',
+    'xunanchuan_v3.1',
+    'longanfengyue_v3.1'
+  ]) {
+    expect(screen.getByRole('option', { name: voiceId })).toBeTruthy()
+  }
+})
 it('switches Bailian regions and uses a placeholder without validating the workspace format', async () => {
   cleanup()
   render(
@@ -344,9 +385,9 @@ it('limits Bailian Frankfurt to Flash and downgrades an existing Plus choice', a
   expect(model.textContent).toContain('Qwen 3.1 Flash')
   expect(model.textContent).not.toContain('Plus')
   expect(screen.getByRole('status').textContent).toContain('previous model is unavailable')
-  expect(screen.getByLabelText('Custom voice ID')).toBeTruthy()
+  expect(screen.getByLabelText('Voice').textContent).toContain('longanhuan_v3.1')
 })
-it('does not show a Beijing voice preset before a Frankfurt workspace is entered', async () => {
+it('shows the confirmed Bailian voice presets before a Frankfurt workspace is entered', async () => {
   cleanup()
   render(
     <SpeechServicesPanel
@@ -357,8 +398,8 @@ it('does not show a Beijing voice preset before a Frankfurt workspace is entered
   const region = await screen.findByLabelText('Region')
   fireEvent.click(region)
   fireEvent.click(await screen.findByRole('option', { name: /^Germany \(Frankfurt\)$/ }))
-  expect(screen.getByLabelText('Voice').textContent).toContain('Custom voice ID')
-  expect(screen.queryByText('longanhuan_v3.1')).toBeNull()
+  expect(screen.getByLabelText('Voice').textContent).toContain('longanhuan_v3.1')
+  expect(screen.queryByDisplayValue('Custom voice ID')).toBeNull()
 })
 it('names a duplicate service conflict instead of showing a generic warning', async () => {
   cleanup()
