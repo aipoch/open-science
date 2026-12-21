@@ -1954,6 +1954,25 @@ describe('workspace durable elicitation', () => {
     expect(useSessionStore.getState().sessions[0].status).toBe('waiting-permission')
   })
 
+  it('drops an early choice draft when the live request is replaced before its tool arrives', () => {
+    const sessionId = 'session-choice-1'
+    const request = {
+      sessionId,
+      requestId: 'first',
+      toolCallId: 'tool',
+      message: 'Choose',
+      fields: []
+    }
+    syncWorkspaceElicitationState([request])
+    const session = useSessionStore.getState().sessions[0]
+    const draft = { requestId: 'first', activeQuestionIndex: 0, values: { question_0: 'Beta' } }
+    useSessionStore.setState({ sessions: [{ ...session, elicitationEditDrafts: { tool: draft } }] })
+    syncWorkspaceElicitationState([request])
+    expect(useSessionStore.getState().sessions[0].elicitationEditDrafts?.tool).toEqual(draft)
+    syncWorkspaceElicitationState([{ ...request, requestId: 'next' }])
+    expect(useSessionStore.getState().sessions[0].elicitationEditDrafts?.tool).toBeUndefined()
+  })
+
   it('waits for the next live form until the last answer reaches the Agent', async () => {
     const sessionId = 'session-choice-1'
     const dataset = {

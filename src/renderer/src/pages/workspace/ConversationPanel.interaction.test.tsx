@@ -3310,16 +3310,29 @@ describe('ConversationPanel composer intake', () => {
       )
       textarea.dispatchEvent(new Event('input', { bubbles: true }))
     })
-    expect(useSessionStore.getState().sessions[0].elicitationEditDrafts).toBeUndefined()
+    const switchAwayAndBack = (): void => {
+      renderPanel({
+        view: { activeSession: { ...session, id: 'writing', liveInteractionState: undefined } }
+      })
+      show()
+      expect(
+        container.querySelector<HTMLTextAreaElement>('[aria-label="Type your own answer"]')?.value
+      ).toBe('Written before activity')
+    }
+    switchAwayAndBack()
     await act(async () =>
-      useSessionStore.setState({ sessions: [{ ...session, activities: [datasetTool] }] })
+      useSessionStore.setState({
+        sessions: [{ ...useSessionStore.getState().sessions[0], activities: [datasetTool] }]
+      })
     )
     show()
+    switchAwayAndBack()
+    const currentTextarea = container.querySelector('[aria-label="Type your own answer"]')
     await act(async () =>
       useSessionStore.setState({
         sessions: [
           {
-            ...session,
+            ...useSessionStore.getState().sessions[0],
             activities: [
               {
                 ...datasetTool,
@@ -3337,7 +3350,9 @@ describe('ConversationPanel composer intake', () => {
     )
     show()
     expect(container.querySelectorAll('[data-testid="elicitation-composer"]')).toHaveLength(1)
-    expect(container.querySelector('textarea[aria-label="Type your own answer"]')).toBe(textarea)
+    expect(container.querySelector('textarea[aria-label="Type your own answer"]')).toBe(
+      currentTextarea
+    )
     expect(
       useSessionStore.getState().sessions[0].elicitationEditDrafts?.[request.toolCallId]?.values
         .question_1_custom
@@ -3818,6 +3833,73 @@ describe('ConversationPanel composer intake', () => {
     expect(container.querySelector('[data-testid="elicitation-composer"]')).toBeNull()
     expect(document.body.querySelector('[role="dialog"]')).toBeNull()
     expectComposerCoveredByBlockingOverlay()
+  })
+
+  it('restores the draft and queue after permission, credential, live question and plan', () => {
+    const session: ChatSession = {
+      ...analysisSession,
+      messages: planOriginMessages(),
+      activeRun: { promptMessageId: 'interaction-1', startedAt: 1 },
+      status: 'waiting-plan-approval',
+      activePlanProjection: {
+        ...completedPlanProjection,
+        approval: 'pending',
+        lifecycle: 'awaiting_approval'
+      }
+    }
+    const composer = { view: { doc: docFromText('Keep this draft') } }
+    const conversation = {
+      queue: {
+        items: [{ id: 'later', text: 'Analyze next', attachmentCount: 0, phase: 'queued' as const }]
+      }
+    }
+    const credential = {
+      id: 'credential-1',
+      credentialId: 'openalex',
+      connector: 'literature',
+      method: 'openalex_search_works',
+      sessionId: session.id
+    } as const
+    const lanes = ['permission', 'credential', 'elicitation', 'plan']
+    for (const lane of lanes) {
+      renderPanel({
+        composer,
+        conversation,
+        view: {
+          activeSession: lane === 'plan' ? { ...session, liveInteractionState: undefined } : session
+        },
+        permissions: {
+          requests: lane === 'permission' ? [{ requestId: 'permission-1' } as never] : [],
+          credentialRequests: lane === 'permission' || lane === 'credential' ? [credential] : []
+        },
+        elicitation: { requests: lane === 'plan' ? [] : [datasetRequest] }
+      })
+      expect(
+        lanes.filter((name) => container.querySelector('[data-testid="' + name + '-composer"]'))
+      ).toEqual([lane])
+      expectComposerCoveredByBlockingOverlay()
+    }
+    renderPanel({
+      composer,
+      conversation,
+      view: {
+        activeSession: {
+          ...session,
+          status: 'idle',
+          activeRun: undefined,
+          activePlanProjection: undefined,
+          liveInteractionState: undefined
+        }
+      }
+    })
+    expect(getComposerForm().hasAttribute('inert')).toBe(false)
+    expect(getComposerEditor().textContent).toBe('Keep this draft')
+    act(() =>
+      container.querySelector<HTMLButtonElement>('[data-testid="composer-queue-trigger"]')!.click()
+    )
+    expect(container.querySelector('[data-testid="composer-queue-item"]')?.textContent).toContain(
+      'Analyze next'
+    )
   })
 
   it('serializes a pending question ahead of Plan approval in the shared blocking lane', () => {

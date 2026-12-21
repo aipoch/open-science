@@ -744,6 +744,30 @@ describe('WorkspacePage send gate while compacting', () => {
         { sessionId: active.id }
       )
     ).toBe(false)
+
+    runtime.pendingElicitations = [
+      {
+        sessionId: active.id,
+        requestId: 'other',
+        toolCallId: 'ask-other',
+        message: 'Other question',
+        fields: []
+      }
+    ]
+    await act(async () =>
+      conversationProps.composer.actions.changeDoc(textDoc('Still on the active branch'))
+    )
+    expect.soft(conversationProps.conversation.availability.submit).toBe(true)
+    expect(
+      canAdmitExistingWorkspacePrompt(
+        {
+          pendingPermissions: [],
+          pendingElicitations: runtime.pendingElicitations,
+          promptInFlightSessionIds: []
+        },
+        { sessionId: active.id }
+      )
+    ).toBe(true)
   })
 
   it('blocks further sends after an active Session exceeds the storage limit', async () => {

@@ -5,14 +5,11 @@ import type {
   AcpSessionAgentTarget,
   AcpStateCommandResponse,
   AcpStateSnapshot,
-  ElicitationResponse,
-  PendingElicitationRequest
+  ElicitationResponse
 } from '../../../../shared/acp'
 import type { PermissionProfileId } from '../../../../shared/permission-profiles'
 import { isSessionSizeLimitError } from '../../../../shared/session-persistence'
-import { isCurrentSavedQuestion } from '../../stores/session-actionability'
 import { useSessionStore } from '../../stores/session-store'
-import type { ChatSession } from '../../stores/session-store-contract'
 import type { WorkspaceSessionRuntimeSelection } from './useWorkspaceAgentRuntime'
 import {
   respondToWorkspaceElicitation,
@@ -22,49 +19,6 @@ import {
   reportWorkspaceElicitationFailure,
   useWorkspaceElicitationFailures
 } from './workspace-operation-error'
-
-const pendingWorkspaceElicitations = (
-  session: ChatSession | undefined
-): PendingElicitationRequest[] => {
-  if (!session || session.packageOrigin) return []
-  const requests = (session.activities ?? []).flatMap((activity) => {
-    const elicitation = activity.elicitation
-    return elicitation &&
-      (elicitation.state === 'pending' ||
-        elicitation.continuationRecovery ||
-        (elicitation.continuationPending &&
-          (elicitation.state === 'answered' || elicitation.state === 'declined'))) &&
-      elicitation.durable &&
-      isCurrentSavedQuestion(session, activity)
-      ? [
-          {
-            requestId: elicitation.durable.requestId,
-            sessionId: session.id,
-            toolCallId: activity.id,
-            message: elicitation.message,
-            fields: elicitation.fields,
-            durable: elicitation.durable
-          }
-        ]
-      : []
-  })
-  // A recorded pending projection can outlive its request. Only a live wait, a recoverable
-  // Session wait, or Main's current durable question while its live request is lost may reserve
-  // the composer. Observer projections and running/idle/error history cannot.
-  const mainDurableRecovery =
-    session.runtimeTranscriptOwner === 'main' &&
-    session.status === 'running' &&
-    session.liveInteractionState?.presentationOnly !== true &&
-    !session.error &&
-    !session.resumeRecovery &&
-    requests.length > 0
-  const waiting =
-    session.liveInteractionState?.elicitation ||
-    ((session.status === 'waiting-for-user' || session.status === 'waiting-permission') &&
-      session.interactionState?.elicitation !== false) ||
-    mainDurableRecovery
-  return waiting ? requests : []
-}
 
 const createWorkspaceElicitationRuntime = async (): Promise<WorkspaceElicitationRuntime> => ({
   state: await window.api.acp.getState(),
@@ -185,7 +139,8 @@ const useWorkspaceElicitation = (
 
 export {
   createWorkspaceElicitationRuntime,
-  pendingWorkspaceElicitations,
   useWorkspaceElicitation,
   useWorkspaceElicitationFailures
 }
+
+export { pendingWorkspaceElicitations } from '../../stores/session-actionability'

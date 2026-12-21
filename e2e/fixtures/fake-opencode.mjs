@@ -2707,6 +2707,8 @@ if (process.argv.includes('--version')) {
           } else {
             reply = `Analyzing dataset ${response.content.dataset}.`
           }
+        } else if (prompt.lastIndexOf('你好？') > prompt.lastIndexOf('Monthly, please.')) {
+          reply = 'Monthly or yearly?'
         } else if (
           prompt.includes('Ask a restart verification question. Include four questions.')
         ) {

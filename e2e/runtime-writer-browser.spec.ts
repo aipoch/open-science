@@ -1,4 +1,4 @@
-import { expect, type Page } from '@playwright/test'
+import { expect, type Locator, type Page } from '@playwright/test'
 import { test } from './fixtures/electron-app'
 import { submitPromptViaUi } from './fixtures/conversation'
 import { createProject, openProjectSession, sendPrompt } from './certification/helpers'
@@ -17,7 +17,7 @@ test('retrying a live form from a Web observer clears the desktop question', asy
   await createProject(desktop, 'Shared question')
   const prompt = 'Ask which dataset to analyze.'
   await submitPromptViaUi(desktop, prompt)
-  const beta = (page: Page) => page.getByRole('radio', { name: 'Dataset Beta' })
+  const beta = (page: Page): Locator => page.getByRole('radio', { name: 'Dataset Beta' })
   await expect(beta(desktop)).toHaveCount(1)
   await observer.goto(await app.authenticatedWebUrl())
   await openProjectSession(observer, 'Shared question', prompt)

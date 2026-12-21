@@ -32,8 +32,18 @@ for (const dataset of ['Alpha', 'Beta']) {
         )
       )
     await expect.poll(pending).toMatchObject({
-      requestId: expect.any(String),
-      fields: [{ id: 'dataset', kind: 'single-select' }]
+      requestId: expect.stringMatching(/\S/),
+      message: 'Which dataset should I analyze?',
+      fields: [
+        {
+          id: 'dataset',
+          kind: 'single-select',
+          options: [
+            { label: 'Dataset Alpha', value: 'alpha' },
+            { label: 'Dataset Beta', value: 'beta' }
+          ]
+        }
+      ]
     })
     const request = await pending()
     if (!request) throw new Error('The live dataset request disappeared before selection')
@@ -45,7 +55,10 @@ for (const dataset of ['Alpha', 'Beta']) {
       await page.getByRole('button', { name: 'New', exact: true }).click()
       await expect(page.getByRole('heading', { name: 'New conversation' })).toBeVisible()
       await expect(page.getByTestId('elicitation-composer')).toHaveCount(0)
-      await submitPromptViaUi(page, 'Draft a paper outline.')
+      await submitPromptViaUi(page, '你好？')
+      await expect(page.getByText('Monthly or yearly?', { exact: true })).toBeVisible()
+      await expect(page.getByTestId('elicitation-composer')).toHaveCount(0)
+      await submitPromptViaUi(page, 'Monthly, please.')
       await expect(
         page.getByText('Deterministic reply: Summarize the deterministic fixture.', { exact: true })
       ).toBeVisible()

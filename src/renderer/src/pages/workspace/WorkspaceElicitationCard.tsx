@@ -507,9 +507,6 @@ const WorkspaceElicitationCard = ({
 
   // Capture edits without confirming a question or emitting an Agent response. The callback can
   // change on store updates; only local input/navigation changes should publish another snapshot.
-  // Requests can render before their activity is available to own the draft. Publish the current
-  // local edits once that correlation arrives, without depending on the callback's identity.
-  const canSaveEditDraft = !readOnly && onEditDraftChange !== undefined
   const publishEditDraft = useEffectEvent(() => {
     if (!readOnly && request && choiceQuestions && elicitation.state === 'pending') {
       onEditDraftChange?.({
@@ -521,7 +518,7 @@ const WorkspaceElicitationCard = ({
   })
   useEffect(() => {
     publishEditDraft()
-  }, [values, activeChoiceIndex, canSaveEditDraft])
+  }, [values, activeChoiceIndex, readOnly])
 
   const respond = async (response: ElicitationResponse): Promise<boolean> => {
     if (readOnly || !onRespond || responding.current) return false

@@ -99,6 +99,7 @@ import {
 } from '@/stores/preview-workbench-store'
 import {
   projectSessionActionability,
+  resolveWorkspaceElicitation,
   resolveRootPermissionPending,
   sessionAwaitsHistoryReplay
 } from '@/stores/session-actionability'
@@ -1001,6 +1002,8 @@ const WorkspaceConversationOwner = ({
         rootPermissionPending:
           pendingInteractionFactsBySession.get(activeSession.id)?.rootPermissionPending ||
           resolveRootPermissionPending(pendingPermissions, activeSession.id),
+        elicitationPending: resolveWorkspaceElicitation(activeSession, pendingElicitations)
+          .elicitationPending,
         credentialPending: visibleCredentialRequests.length > 0,
         presentedWaitReason: pendingInteractionFactsBySession.get(activeSession.id)
           ?.rootPermissionPending

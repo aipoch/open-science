@@ -10,7 +10,7 @@ import {
 } from '../../../shared/conversation-graph'
 
 import { resolveRuntimeToolActivityId } from '../../../shared/runtime-tool-identity'
-import type { ElicitationAnswer } from '../../../shared/acp'
+import type { ElicitationAnswer, PendingElicitationRequest } from '../../../shared/acp'
 import type { AcpModelCallUsage, AcpTurnTokenUsage } from '../../../shared/acp-usage-contract'
 import {
   MAX_ELICITATION_MESSAGE_CHARS,
@@ -159,7 +159,8 @@ export type SessionRunProjectionActions = {
     sessionId: string,
     activityId: string,
     requestId: string,
-    draft: ElicitationEditDraft | undefined
+    draft: ElicitationEditDraft | undefined,
+    request?: PendingElicitationRequest
   ) => void
   setElicitationDraftAnswers: (
     sessionId: string,
@@ -584,20 +585,21 @@ export const createSessionRunProjectionOwner = <
       }))
     },
 
-    setElicitationEditDraft: (sessionId, activityId, requestId, draft) => {
+    setElicitationEditDraft: (sessionId, activityId, requestId, draft, request) => {
       const session = get().sessions.find((item) => item.id === sessionId)
-      const activity = session?.activities?.find((item) => item.id === activityId)
-      if (
-        !session ||
-        activity?.elicitation?.state !== 'pending' ||
-        (activity.elicitation.durable && activity.elicitation.durable.requestId !== requestId) ||
-        (draft && draft.requestId !== requestId)
-      )
-        return
-      if (!draft && session.elicitationEditDrafts?.[activityId]?.requestId !== requestId) return
+      if (!session) return
       const drafts = { ...session.elicitationEditDrafts }
       if (draft) {
-        const questions = resolveAgentUserChoiceQuestions(activity.elicitation.fields)
+        const projection = session.activities?.find((item) => item.id === activityId)?.elicitation
+        if (projection && projection.state !== 'pending') return
+        if (projection?.durable && projection.durable.requestId !== requestId) return
+        const matchesRequest =
+          request?.sessionId === sessionId &&
+          request.toolCallId === activityId &&
+          request.requestId === requestId
+        const fields = projection?.fields ?? (matchesRequest ? request.fields : undefined)
+        if (!fields || draft.requestId !== requestId) return
+        const questions = resolveAgentUserChoiceQuestions(fields)
         if (
           !questions ||
           !Number.isInteger(draft.activeQuestionIndex) ||
@@ -608,7 +610,7 @@ export const createSessionRunProjectionOwner = <
         drafts[activityId] = {
           ...draft,
           values: Object.fromEntries(
-            activity.elicitation.fields.map((field) => {
+            fields.map((field) => {
               const value = draft.values[field.id]
               return [
                 field.id,
@@ -626,7 +628,10 @@ export const createSessionRunProjectionOwner = <
             })
           )
         }
-      } else delete drafts[activityId]
+      } else {
+        if (drafts[activityId]?.requestId !== requestId) return
+        delete drafts[activityId]
+      }
       setSessionState((state) => ({
         sessions: projectSession(state.sessions, sessionId, (current) => ({
           ...current,
