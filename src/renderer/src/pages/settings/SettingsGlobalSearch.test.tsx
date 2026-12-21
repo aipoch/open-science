@@ -473,3 +473,13 @@ describe('SettingsGlobalSearch', () => {
     expect(css).toMatch(/@keyframes settings-search-highlight-out/)
   })
 })
+
+it('finds browser preferences and application backups separately from pairing', () => {
+  expect(SETTINGS_SEARCH_INDEX).toContainEqual(
+    expect.objectContaining({
+      panel: 'browser',
+      labelKey: 'Built-in browser',
+      keywords: expect.stringContaining('backup')
+    })
+  )
+})

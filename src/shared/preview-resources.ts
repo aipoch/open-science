@@ -19,6 +19,8 @@ export const VIDEO_PREVIEW_MIME_BY_EXTENSION: ReadonlyMap<string, string> = new 
 ])
 
 type ManagedPreviewPresentation = {
+  // User-supplied, transient resources. Never stored in preview history.
+  browserZip?: string
   mimeType?: string
   maxBytes?: number
   // Owner-authorized original bytes, served as an opaque download.
@@ -27,13 +29,25 @@ type ManagedPreviewPresentation = {
   imagePreview?: boolean | 'thumbnail'
 }
 
+export type BrowserFiles = {
+  entry: string
+  versionId: string
+  files: { path: string; fileId: string; versionId: string }[]
+}
+
 type AcquireManagedVersionPreviewRequest = ManagedPreviewPresentation & {
+  browserFiles?: BrowserFiles
   projectId: string
   fileId: string
   versionId?: string
   // Live image-tool output only; the Host must resolve an exact owned generation receipt.
   imageGenerationSessionId?: string
 } & ({ source: 'artifact' } | { source: 'upload' })
+
+export type IntroductionInput = {
+  browserAsset?: { mime: string; data: string }
+  browserDocument?: { html: string; assets: { id: string; path: string }[] }
+}
 
 type AcquirePathPreviewRequest = ManagedPreviewPresentation & {
   path: string
@@ -43,17 +57,18 @@ type AcquirePathPreviewRequest = ManagedPreviewPresentation & {
     | { source: 'compute-output' }
     | { source: 'notebook-input' }
     | { source: 'literature' }
-    | { source: 'local' }
-    | { source: 'packageAttachment'; introductionFrame?: true }
+    | { source: 'local'; browserRootId?: string }
+    | ({ source: 'packageAttachment'; introductionFrame?: true } & IntroductionInput)
     | { source: 'caseAttachment'; projectId?: never; sessionId?: never }
     | { source: 'staged-edit' }
-    | { source: 'html-draft-frame'; path: 'draft.html' }
+    | ({ source: 'html-draft-frame'; path: 'draft.html' } & IntroductionInput)
   )
 
 export type AcquireManagedPreviewRequest =
   AcquireManagedVersionPreviewRequest | AcquirePathPreviewRequest
 
 export type ManagedPreviewResource = {
+  application?: { id: string; path: string; introduction?: true; launch?: string }
   sceneFilmPlayer?: true
   id: string
   url: string

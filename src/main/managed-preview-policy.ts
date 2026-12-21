@@ -1,3 +1,4 @@
+export const browserApplicationHeader = 'x-open-science-application'
 // Offline scene players use nested srcdoc workspaces and load embedded assets through blob URLs.
 export const scenePlayerPolicy =
   "default-src 'none'; script-src 'unsafe-inline' data: blob:; style-src 'unsafe-inline'; img-src data: blob:; font-src data:; media-src data: blob:; connect-src data: blob:; worker-src blob:; base-uri 'none'; form-action 'none'; frame-src about:"
@@ -82,3 +83,133 @@ export const htmlDraftFrameDocument = Buffer.from(`<!doctype html><meta charset=
 <iframe title="introduction.html" sandbox="allow-scripts" referrerpolicy="no-referrer" srcdoc="${introductionDocument
   .replaceAll('&', '&amp;')
   .replaceAll('"', '&quot;')}"></iframe>`)
+
+// This adapter is installed only on an isolated browser profile. The shared HTTP route
+// remains sandboxed, including direct visits from an authenticated Web client.
+export async function serveBrowserApplication(
+  request: Request,
+  binding: { origin: string; applicationId: string; resourceId: string },
+  fetchPreview: (request: Request) => Promise<Response>
+): Promise<Response> {
+  const missing = (): Response => new Response(null, { status: 404 })
+  const url = new URL(request.url)
+  if (
+    !['GET', 'HEAD'].includes(request.method) ||
+    url.username ||
+    url.password ||
+    url.protocol + '//' + url.host !== binding.origin ||
+    !/^[a-f0-9]{64}$/.test(binding.applicationId) ||
+    !/^[a-z0-9-]+$/.test(binding.resourceId)
+  )
+    return missing()
+  const headers = new Headers()
+  const range = request.headers.get('range')
+  if (range) headers.set('range', range)
+  const response = await fetchPreview(
+    new Request('open-science-preview://' + binding.resourceId + url.pathname + url.search, {
+      method: request.method,
+      headers,
+      signal: request.signal
+    })
+  )
+  if (!response.ok || response.headers.get(browserApplicationHeader) !== binding.applicationId) {
+    await response.body?.cancel()
+    return missing()
+  }
+  const outgoing = new Headers({
+    'referrer-policy': 'no-referrer',
+    'cross-origin-resource-policy': 'same-origin'
+  })
+  for (const name of [
+    'content-type',
+    'content-length',
+    'cache-control',
+    'x-content-type-options',
+    'accept-ranges',
+    'content-range'
+  ]) {
+    const value = response.headers.get(name)
+    if (value) outgoing.set(name, value)
+  }
+  return new Response(response.body, { status: response.status, headers: outgoing })
+}
+
+// Installed in an isolated world. No bridge object, resource handle, token or
+// application API is exposed to the authored page. Do not start a navigation
+// for a package selection: the document must remain interactive on return.
+export function observeApplication(prefix: string, introduction: boolean): string {
+  return String.raw`(() => {
+   if(window!==top)return
+   const send=value=>console.info(${JSON.stringify(prefix)}+value)
+   window.navigation?.addEventListener('currententrychange',event=>{
+     if(event.navigationType==='push')send('branch')
+   })
+   function chapter(event){
+     if (!event.isTrusted || event.defaultPrevented || event.button>1) return
+     const anchor=event.composedPath().find(el=>el instanceof HTMLAnchorElement)
+     if(!anchor || !anchor.href.startsWith(location.protocol+'//'+location.host+'/') || anchor.hasAttribute('download'))return
+     const modified=event.metaKey||event.ctrlKey||event.button===1
+     if(!modified && anchor.target.toLowerCase()!=='_blank')return
+     event.preventDefault()
+     send((modified&&!event.shiftKey?'background:':'chapter:')+anchor.pathname+anchor.search+anchor.hash)
+   }
+   window.addEventListener('click',chapter)
+   window.addEventListener('auxclick',chapter)
+   function film(duration) {
+     if (!document.querySelector('meta[name="open-science-research-video"][content="1"]')) return
+     send('film:'+(Number(duration)||0))
+   }
+   window.addEventListener('message',e=>{
+     if(e.source===window && e.data?.type==='open-science-research-video-ready')film(e.data.duration)
+   })
+   const ready=()=>film(document.querySelector('#controls input[type=range]')?.max)
+   if(document.readyState==='loading')document.addEventListener('DOMContentLoaded',ready)
+   else ready()
+   if(!${introduction})return
+   const imageLink = image => image.tagName === 'IMG' && image.naturalWidth &&
+       !image.closest('a,button,[role=button]') && image.getAttribute('data-package-link')
+   function prepare(image){
+     if(!imageLink(image))return
+     image.tabIndex=0
+     image.style.cursor='pointer'
+     image.setAttribute('role','link')
+   }
+   document.addEventListener('load',e=>prepare(e.target),true)
+   for(const image of document.images)prepare(image)
+   function activate(event) {
+     if ((event.type==='keydown' && (event.key!=='Enter'||event.repeat))) return
+     const anchor=event.target.closest?.('a[href]')
+     const value=anchor?anchor.getAttribute('href'):imageLink(event.target)
+     if(!value || !/^(?:\.\/)?(?:attachment\/)?(?:[^\/:?#]+|\.resources\/[^/]+\/[^/]+)$/.test(value)) return
+     event.preventDefault()
+     if(event.isTrusted)send('link:'+value)
+   }
+   document.addEventListener('click',activate,true)
+   document.addEventListener('keydown',activate,true)
+
+ })()`
+}
+
+export function applicationMessage(
+  prefix: string,
+  message: string
+):
+  | { type: 'branch' }
+  | { type: 'chapter'; path: string; background: boolean }
+  | { type: 'attachment'; destination: string }
+  | { type: 'film-ready'; duration?: number }
+  | undefined {
+  if (message.length > 8192 || !message.startsWith(prefix)) return
+  const data = message.slice(prefix.length)
+  if (data === 'branch') return { type: 'branch' }
+  if (data.startsWith('chapter:/') || data.startsWith('background:/'))
+    return {
+      type: 'chapter',
+      path: data.slice(data.indexOf(':') + 1),
+      background: data.startsWith('background:')
+    }
+  if (data.startsWith('link:')) return { type: 'attachment', destination: data.slice(5) }
+  if (!data.startsWith('film:')) return
+  const duration = Number(data.slice(5))
+  return { type: 'film-ready', duration: duration > 0 && duration <= 3600 ? duration : undefined }
+}

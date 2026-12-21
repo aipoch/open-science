@@ -26,6 +26,7 @@ import type { PreviewDownloadVersionContext } from './previews/preview-runtime-c
 
 type ManagedVersionMode = 'view' | 'edit' | 'diff'
 type ManagedVersionWorkflow = {
+  acceptHtmlUpdate?: () => void
   identity: ManagedFileIdentity | undefined
   inspect: ManagedFileVersionInspectResult | undefined
   inspectLoading: boolean
@@ -78,6 +79,15 @@ const useManagedVersionWorkflow = ({
     key: string
     error: { code?: string; message?: string }
   }>()
+  // An inspected head can change while the user is filling a form. Keep the
+  // displayed Version (including its download and annotation bindings) until
+  // explicit acceptance. Never retain an inspection's source text here.
+  type Displayed = { key: string; version: ManagedFileVersionInspectResult['versions'][number] }
+  const [displayed, setDisplayed] = useState<Displayed>()
+  const liveHtmlKey =
+    item.format === 'html' && !item.selectedVersionId && item.managedFileId
+      ? JSON.stringify([projectId, item.source, item.managedFileId, item.id])
+      : undefined
   const [refresh, setRefresh] = useState(0)
   const refreshGeneration = useRef(0)
   const refreshInspect = useCallback(() => {
@@ -225,8 +235,21 @@ const useManagedVersionWorkflow = ({
             nextVersion: undefined
           }
         : undefined)
+  const latest =
+    initialNavigationInspect?.selectedVersion ??
+    initialNavigationInspect?.versions.find(
+      (v) => v.id === initialNavigationInspect.selectedVersionId
+    )
+  const waiting =
+    liveHtmlKey && displayed?.key === liveHtmlKey && latest && displayed.version.id !== latest.id
+      ? displayed.version
+      : undefined
   const navigationInspect = initialNavigationInspect
-    ? { ...initialNavigationInspect, versions: history.versions }
+    ? {
+        ...initialNavigationInspect,
+        versions: history.versions,
+        ...(waiting ? { selectedVersionId: waiting.id, selectedVersion: waiting } : {})
+      }
     : undefined
   // Keep Cancel/Stop comparing available during refresh, without granting stale write authority.
   const controlsInspect =
@@ -292,6 +315,16 @@ const useManagedVersionWorkflow = ({
           return leaveDiffMode()
         }
         setInspectFailure(undefined)
+        const version =
+          result.value.selectedVersion ??
+          result.value.versions.find((v) => v.id === result.value.selectedVersionId)
+        setDisplayed((previous) =>
+          liveHtmlKey && version
+            ? previous?.key === liveHtmlKey
+              ? previous
+              : { key: liveHtmlKey, version }
+            : undefined
+        )
         setStoredInspect({ key: requestKey, value: result.value })
         if (!result.value.canDiff && !isSourceTextVersion(result.value)) leaveDiffMode()
         else if (!result.value.canDiff) setDiff({})
@@ -315,7 +348,15 @@ const useManagedVersionWorkflow = ({
     return () => {
       active = false
     }
-  }, [identity, item.selectedVersionId, requestKey, refresh, resetDiff, uploadPublicationPending])
+  }, [
+    identity,
+    item.selectedVersionId,
+    requestKey,
+    refresh,
+    resetDiff,
+    uploadPublicationPending,
+    liveHtmlKey
+  ])
 
   useEffect(() => {
     if (mode !== 'diff' || !identity || !requestKey || !inspect?.canDiff) return
@@ -349,6 +390,10 @@ const useManagedVersionWorkflow = ({
     inspectError,
     uploadPublicationPending,
     navigationInspect,
+    acceptHtmlUpdate:
+      waiting && liveHtmlKey && latest
+        ? () => setDisplayed({ key: liveHtmlKey, version: latest })
+        : undefined,
     controlsInspect,
     // Navigation may survive a refresh; comparison content belongs to one confirmed inspection.
     diffResult: inspect && diff.key === requestKey ? diff.result : undefined,

@@ -572,6 +572,17 @@ describe('window navigation policy', () => {
     createMainWindow()
     const window = lastWindow!
 
+    for (const [url, allowed] of [
+      ['file:///app/index.html', true],
+      ['https://outside.invalid/', false]
+    ] as const) {
+      const full = vi.fn()
+      permissionRequestHandler?.(window.webContents, 'fullscreen', full, {
+        isMainFrame: true,
+        requestingUrl: url
+      })
+      expect(full).toHaveBeenCalledWith(allowed)
+    }
     const trustedDecision = vi.fn()
     permissionRequestHandler?.(window.webContents, 'clipboard-sanitized-write', trustedDecision, {
       isMainFrame: true,

@@ -530,7 +530,7 @@ const attachmentPreviewSchema = z.discriminatedUnion('status', [
   z.strictObject({ status: z.literal('invalid'), kind: packageResourceKindSchema }),
   z.strictObject({
     status: z.literal('archive'),
-    kind: packageResourceKindSchema,
+    kind: z.union([packageResourceKindSchema, z.literal('html')]),
     reused: z.boolean(),
     entry: archiveMemberPathSchema,
     members: z.array(

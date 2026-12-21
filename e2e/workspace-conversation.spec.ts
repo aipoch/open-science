@@ -1,3 +1,4 @@
+import { createServer } from 'node:http'
 import { expect } from '@playwright/test'
 import { Client } from '@modelcontextprotocol/sdk/client/index.js'
 import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js'
@@ -861,63 +862,16 @@ test('previews and opens an Agent HTTPS source link in the isolated preview tab'
   const sourceProgress = page.locator('[data-source-preview-progress]')
   const sourceSkeleton = page.locator('[data-source-preview-skeleton]')
   expect(await sourceFrame.evaluate((element) => element.tagName)).toBe('WEBVIEW')
-  const sourceHeader = page.locator('[data-source-preview-header]')
-  const sourceHeaderTitle = sourceHeader.locator('[data-source-preview-header-title]')
-  const sourceHeaderUrl = sourceHeader.locator('[data-source-preview-header-url]')
-  const sourceHeaderButtons = sourceHeader.locator('button')
-  await expect(sourceHeader.locator('.lucide-link-2')).toHaveCount(0)
-  await expect(sourceHeaderButtons).toHaveCount(2)
-  await expect(sourceHeaderButtons.nth(0)).toHaveAttribute(
-    'data-source-preview-header-external',
-    ''
-  )
-  await expect(sourceHeaderButtons.nth(1)).toHaveAttribute('data-source-preview-header-close', '')
-  await expect(sourceHeaderTitle).toHaveText('Fixture study')
-  await expect(
-    sourceHeaderUrl.getByText('https://citation.example/paper', { exact: true })
-  ).toBeVisible()
-  const sourceHeaderVisuals = await sourceHeader.evaluate((header) => {
-    const title = header.querySelector<HTMLElement>('[data-source-preview-header-title]')
-    const url = header.querySelector<HTMLElement>('[data-source-preview-header-url]')
-    const externalButton = header.querySelector<HTMLElement>(
-      '[data-source-preview-header-external]'
-    )
-    const closeButton = header.querySelector<HTMLElement>('[data-source-preview-header-close]')
-    const externalIcon = header.querySelector<SVGElement>(
-      '[data-source-preview-header-external-icon]'
-    )
-    if (!title || !url || !externalButton || !closeButton || !externalIcon) {
-      throw new Error('Source header layout is incomplete')
-    }
-    const headerRect = header.getBoundingClientRect()
-    const titleRect = title.getBoundingClientRect()
-    const externalButtonRect = externalButton.getBoundingClientRect()
-    const closeButtonRect = closeButton.getBoundingClientRect()
-    return {
-      titleColor: getComputedStyle(title).color,
-      urlColor: getComputedStyle(url).color,
-      actionColor: getComputedStyle(externalButton).color,
-      closeColor: getComputedStyle(closeButton).color,
-      externalButtonWidth: externalButtonRect.width,
-      externalButtonHeight: externalButtonRect.height,
-      closeButtonWidth: closeButtonRect.width,
-      closeButtonHeight: closeButtonRect.height,
-      externalIconWidth: externalIcon.getBoundingClientRect().width,
-      actionTopOffset: externalButtonRect.top - headerRect.top,
-      actionTitleTopDelta: Math.abs(externalButtonRect.top - titleRect.top)
-    }
-  })
-  expect(sourceHeaderVisuals.titleColor).not.toBe(sourceHeaderVisuals.urlColor)
-  expect(sourceHeaderVisuals.actionColor).toBe(sourceHeaderVisuals.closeColor)
-  expect(sourceHeaderVisuals.actionColor).not.toBe(sourceHeaderVisuals.titleColor)
-  expect(sourceHeaderVisuals.externalButtonWidth).toBe(24)
-  expect(sourceHeaderVisuals.externalButtonHeight).toBe(24)
-  expect(sourceHeaderVisuals.closeButtonWidth).toBe(24)
-  expect(sourceHeaderVisuals.closeButtonHeight).toBe(24)
-  expect(sourceHeaderVisuals.externalIconWidth).toBe(12)
-  expect(sourceHeaderVisuals.actionTopOffset).toBeCloseTo(4, 0)
-  expect(sourceHeaderVisuals.actionTitleTopDelta).toBeLessThanOrEqual(1)
-  const sourcePanel = page.getByRole('tabpanel').filter({ has: sourceFrame })
+  const sourceHeader = page.locator('[data-browser-navigation]:visible')
+  const sourceHeaderUrl = sourceHeader.getByRole('textbox', { name: 'URL' })
+  await expect(sourceHeaderUrl).toHaveValue('https://citation.example/paper')
+  await expect(sourceHeader.getByRole('button', { name: 'Back', exact: true })).toBeDisabled()
+  await expect(sourceHeader.getByRole('button', { name: 'Forward', exact: true })).toBeDisabled()
+  await expect(page.locator('[data-browser-file-tools]')).toHaveCount(0)
+  await expect(sourceHeader.getByRole('button', { name: 'More browser actions' })).toBeVisible()
+  await expect(sourceHeader.getByRole('button', { name: /Close preview/ })).toBeVisible()
+  expect((await sourceHeader.boundingBox())!.height).toBeCloseTo(40, 0)
+  const sourcePanel = page.getByRole('tabpanel').filter({ has: sourceHeader })
   const sourceIslandVisuals = await sourcePanel.evaluate((panel) => {
     const parent = panel.parentElement
     if (!parent) throw new Error('Source preview island has no layout parent')
@@ -1143,7 +1097,7 @@ test('previews and opens an Agent HTTPS source link in the isolated preview tab'
   // Use real Chromium same-document navigations; IPC injection cannot verify this adapter.
   const sourceDocument = nativePage.locator('body')
   for (const operation of ['anchor', 'push', 'replace', 'back', 'forward']) {
-    const previousUrl = await sourceHeaderUrl.textContent()
+    const previousUrl = await sourceHeaderUrl.inputValue()
     await sourceDocument.evaluate((_body, action) => {
       if (action === 'anchor') location.hash = 'methods'
       else if (action === 'push') history.pushState({}, '', '?section=results')
@@ -1152,7 +1106,7 @@ test('previews and opens an Agent HTTPS source link in the isolated preview tab'
       else history.forward()
     }, operation)
     await expect.poll(() => sourceDocument.evaluate(() => location.href)).not.toBe(previousUrl)
-    await expect(sourceHeaderUrl).toHaveText(await sourceDocument.evaluate(() => location.href))
+    await expect(sourceHeaderUrl).toHaveValue(await sourceDocument.evaluate(() => location.href))
     await expect(sourceSkeleton).toHaveCount(0)
     await expect(sourceProgress).toHaveCount(0)
     await expect(sourceFrame).toHaveAttribute('data-source-url', 'https://citation.example/paper')
@@ -1179,7 +1133,7 @@ test('previews and opens an Agent HTTPS source link in the isolated preview tab'
   await expect(sourceFrame).toBeVisible()
   expect(sourceDocumentRequestCount).toBe(1)
 
-  await sourcePanel.locator('[data-source-preview-header-close]').click()
+  await sourcePanel.getByRole('button', { name: /Close preview/ }).click()
   await expect(sourceFrame).toHaveCount(0)
   await expect.poll(() => nativePage.isClosed()).toBe(true)
   await sourceLink.focus()
@@ -1221,8 +1175,8 @@ test('previews and opens an Agent HTTPS source link in the isolated preview tab'
   await expect(closingFindPage.locator('#find-overlay-count')).toHaveText('1 / 1')
   await page
     .getByRole('tabpanel')
-    .filter({ has: reopenedSourceFrame })
-    .locator('[data-source-preview-header-close]')
+    .filter({ has: sourceHeader })
+    .getByRole('button', { name: /Close preview/ })
     .click()
   await expect(reopenedSourceFrame).toHaveCount(0)
   await expect.poll(() => reopenedNativePage.isClosed()).toBe(true)
@@ -1290,18 +1244,31 @@ test('shows the Electron failure reason when a source request fails', async ({ a
   await sourceError.getByRole('button', { name: 'Try again' }).click()
   await expect.poll(() => sourceDocumentRequestCount).toBe(2)
   await expect(sourceError).toContainText('ERR_CONNECTION_REFUSED (-102)')
-  await page.context().route('https://citation.example/paper', (route) =>
-    route.fulfill({
-      status: 302,
-      headers: { location: 'http://blocked.example/paper' }
-    })
-  )
-  await sourceError.getByRole('button', { name: 'Try again' }).click()
-  await expect(sourceError).toContainText(
-    'The link leads to an address that cannot be opened in the sidebar.'
-  )
-  await expect(page.locator('[data-source-preview-skeleton]')).toHaveCount(0)
-  await expect(page.locator('[data-source-preview-progress]')).toHaveCount(0)
+  const redirected = createServer((_req, res) => {
+    res.setHeader('Content-Type', 'text/html')
+    res.end('<h1>Redirected source</h1>')
+  })
+  await new Promise<void>((resolve) => redirected.listen(0, '127.0.0.1', resolve))
+  try {
+    const endpoint = redirected.address()
+    if (!endpoint || typeof endpoint === 'string') throw new Error('Missing redirect port')
+    const destination = 'http://127.0.0.1:' + endpoint.port + '/paper'
+    await page.context().route('https://citation.example/paper', (route) =>
+      route.fulfill({
+        status: 302,
+        headers: { location: destination }
+      })
+    )
+    await sourceError.getByRole('button', { name: 'Try again' }).click()
+    await expect(
+      page.locator('[data-browser-navigation]:visible').getByRole('textbox')
+    ).toHaveValue(destination)
+    await expect(sourceError).toHaveCount(0)
+    await expect(page.locator('[data-source-preview-skeleton]')).toHaveCount(0)
+    await expect(page.locator('[data-source-preview-progress]')).toHaveCount(0)
+  } finally {
+    redirected.close()
+  }
 })
 
 test('archives a completed session from its mobile sidebar actions', async ({ app }, testInfo) => {

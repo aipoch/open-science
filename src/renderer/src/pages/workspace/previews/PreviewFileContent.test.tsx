@@ -1,4 +1,5 @@
 // @vitest-environment jsdom
+import { ActionMenuProvider } from '@/components/action-menu'
 import { act, useState } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
@@ -174,12 +175,30 @@ async function chooseVideoResolution(button: HTMLButtonElement, label = '720p'):
 describe('PreviewFileContent', () => {
   let container: HTMLDivElement
   let root: Root
+  type Listener = Parameters<NonNullable<Window['api']['sourcePreview']>['onBrowserEvent']>[0]
+  const listeners = new Set<Listener>()
+  async function filmReady(element: HTMLElement, duration?: number): Promise<void> {
+    const guest = element.querySelector('webview')!
+    const guestId = element === container ? 7 : 8
+    Object.assign(guest, { getWebContentsId: () => guestId })
+    await act(async () => {
+      for (const notify of listeners) notify({ type: 'film-ready', guestId, duration })
+    })
+  }
 
   beforeEach(() => {
     container = document.createElement('div')
     document.body.appendChild(container)
     restorePdbLayoutMocks = undefined
+    listeners.clear()
     window.api = {
+      sourcePreview: {
+        onContextMenu: vi.fn(),
+        onBrowserEvent: (notify: Listener) => {
+          listeners.add(notify)
+          return () => listeners.delete(notify)
+        }
+      },
       artifacts: {
         openFile: vi.fn().mockResolvedValue(undefined),
         readPreview: vi.fn().mockResolvedValue({
@@ -211,7 +230,10 @@ describe('PreviewFileContent', () => {
       researchVideoExportProgress: vi.fn(async () => null),
       exportResearchVideo: vi.fn(async () => ({ canceled: false })),
       cancelResearchVideoExport: vi.fn(async () => {}),
-      acquire: vi.fn(transport.acquire),
+      acquire: vi.fn(async (request: Parameters<typeof transport.acquire>[0]) => {
+        const resource = await transport.acquire(request)
+        return { ...resource, application: { id: 'a'.repeat(64), path: 'report.html' } }
+      }),
       readRange: vi.fn(),
       release: vi.fn(transport.release)
     }
@@ -699,15 +721,7 @@ describe('PreviewFileContent', () => {
       await renderFile(
         createFileItem({ format: 'html', name: 'player.html', projectId: 'project-1' })
       )
-      const frame = container.querySelector('iframe')!
-      await act(async () =>
-        window.dispatchEvent(
-          new MessageEvent('message', {
-            data: { type: 'open-science-research-video-ready', duration },
-            source: frame.contentWindow
-          })
-        )
-      )
+      await filmReady(container, duration)
       const button = [...container.querySelectorAll('button')].find(
         (button) => button.textContent === 'Render video (MP4)'
       )!
@@ -745,14 +759,7 @@ describe('PreviewFileContent', () => {
     await renderFile(
       createFileItem({ format: 'html', name: 'player.html', projectId: 'project-1' })
     )
-    await act(async () =>
-      window.dispatchEvent(
-        new MessageEvent('message', {
-          data: { type: 'open-science-research-video-ready', duration: 81.2 },
-          source: container.querySelector('iframe')!.contentWindow
-        })
-      )
-    )
+    await filmReady(container, 81.2)
     const render = [...container.querySelectorAll('button')].find(
       (button) => button.textContent === 'Render video (MP4)'
     )!
@@ -861,15 +868,7 @@ describe('PreviewFileContent', () => {
     )
     expect(button()).toBeUndefined()
     expect(container.querySelector('[aria-label="Save shareable HTML"]')).toBeNull()
-    const frame = container.querySelector('iframe')!
-    await act(async () =>
-      window.dispatchEvent(
-        new MessageEvent('message', {
-          data: { type: 'open-science-research-video-ready' },
-          source: frame.contentWindow
-        })
-      )
-    )
+    await filmReady(container)
     expect(button()).toBeDefined()
     expect(container.querySelector('[aria-label="Save shareable HTML"]')).not.toBeNull()
     const oldProgress = Promise.withResolvers<{ phase: 'encoding'; startedAt: number }>()
@@ -928,17 +927,15 @@ describe('PreviewFileContent', () => {
         />
       )
     )
-    expect(window.api.previewResources.cancelResearchVideoExport).toHaveBeenCalledTimes(2)
-    await act(async () =>
-      window.dispatchEvent(
-        new MessageEvent('message', {
-          data: { type: 'open-science-research-video-ready' },
-          source: container.querySelector('iframe')!.contentWindow
-        })
-      )
-    )
+    // Switching away must not cancel an accepted export or revoke its source early.
+    expect(window.api.previewResources.cancelResearchVideoExport).toHaveBeenCalledTimes(1)
+    expect(window.api.previewResources.release).not.toHaveBeenCalledWith({
+      resourceId: 'resource-1'
+    })
+    await filmReady(container)
     expect(button()).toBeDefined()
     await act(async () => finish())
+    expect(window.api.previewResources.release).toHaveBeenCalledWith({ resourceId: 'resource-1' })
     expect(button()).toBeDefined()
   })
 
@@ -955,14 +952,7 @@ describe('PreviewFileContent', () => {
         selectedVersionId: source === 'local' ? undefined : 'version-2'
       })
       await renderFile(item)
-      await act(async () =>
-        window.dispatchEvent(
-          new MessageEvent('message', {
-            data: { type: 'open-science-research-video-ready' },
-            source: container.querySelector('iframe')!.contentWindow
-          })
-        )
-      )
+      await filmReady(container)
       const button = container.querySelector<HTMLButtonElement>(
         '[aria-label="Save shareable HTML"]'
       )!
@@ -986,7 +976,7 @@ describe('PreviewFileContent', () => {
       )
       expect(button.textContent).toBe('Saved')
       expect(window.api.previewResources.exportResearchVideo).not.toHaveBeenCalled()
-      expect(container.querySelector('iframe')).not.toBeNull()
+      expect(container.querySelector('webview')).not.toBeNull()
     }
   )
 
@@ -1002,14 +992,7 @@ describe('PreviewFileContent', () => {
       await renderFile(
         createFileItem({ format: 'html', name: 'player.html', projectId: 'project-1' })
       )
-      await act(async () =>
-        window.dispatchEvent(
-          new MessageEvent('message', {
-            data: { type: 'open-science-research-video-ready' },
-            source: container.querySelector('iframe')!.contentWindow
-          })
-        )
-      )
+      await filmReady(container)
       const button = (text: string): HTMLButtonElement | undefined =>
         [...container.querySelectorAll('button')].find((button) => button.textContent === text)
       const switchMode = async (label: string): Promise<void> => {
@@ -1051,7 +1034,8 @@ describe('PreviewFileContent', () => {
         expect(window.api.previewResources.release).not.toHaveBeenCalledWith(request)
       }
       await act(async () => finish())
-      expect(window.api.previewResources.release).toHaveBeenCalledWith(request)
+      expect(window.api.previewResources.release).not.toHaveBeenCalledWith(request)
+      expect(container.querySelector('webview')).not.toBeNull()
       expect(button('Render video (MP4)')).toBeUndefined()
       expect(button('Cancel')).toBeUndefined()
       if (outcome === 'fail') expect(container.textContent).toContain('Encoding failed')
@@ -1089,14 +1073,7 @@ describe('PreviewFileContent', () => {
     await renderFile(
       createFileItem({ format: 'html', name: 'player.html', projectId: 'project-1' })
     )
-    await act(async () =>
-      window.dispatchEvent(
-        new MessageEvent('message', {
-          data: { type: 'open-science-research-video-ready' },
-          source: container.querySelector('iframe')!.contentWindow
-        })
-      )
-    )
+    await filmReady(container)
     const button = (text: string): HTMLButtonElement =>
       [...container.querySelectorAll('button')].find((button) => button.textContent === text)!
     vi.mocked(window.api.previewResources.exportResearchVideo).mockResolvedValueOnce({
@@ -1128,14 +1105,7 @@ describe('PreviewFileContent', () => {
           />
         )
       )
-      await act(async () =>
-        window.dispatchEvent(
-          new MessageEvent('message', {
-            data: { type: 'open-science-research-video-ready' },
-            source: other.querySelector('iframe')!.contentWindow
-          })
-        )
-      )
+      await filmReady(other)
       const otherButton = (text: string): HTMLButtonElement =>
         [...other.querySelectorAll('button')].find((entry) => entry.textContent === text)!
       vi.mocked(window.api.previewResources.exportResearchVideo).mockResolvedValueOnce({
@@ -1175,7 +1145,7 @@ describe('PreviewFileContent', () => {
       { onAddAnnotation: vi.fn(() => undefined) }
     )
 
-    expect(container.querySelector('iframe')).not.toBeNull()
+    expect(container.querySelector('webview')).not.toBeNull()
     expect(container.querySelector('[data-preview-text-annotation-surface="true"]')).toBeNull()
 
     await act(async () => {
@@ -1789,46 +1759,67 @@ describe('PreviewFileContent', () => {
     expect(container.querySelector('[aria-label="Structure preview of large.mol"]')).toBeNull()
   })
 
-  it.each([
-    ['open-science-preview://film/player.html', 'allow-scripts allow-same-origin'],
-    ['/preview/film/player.html', 'allow-scripts']
-  ])('embeds a published scene film in the existing panel at %s', async (url, sandbox) => {
-    vi.mocked(window.api.previewResources.acquire).mockResolvedValueOnce({
-      id: 'film',
-      url,
-      size: 300,
-      version: 1,
-      mimeType: 'text/html',
-      sceneFilmPlayer: true
-    })
-    await renderFile(createFileItem({ format: 'html', name: 'player.html' }))
-    const frame = container.querySelector('iframe')
-    expect(frame?.getAttribute('src')).toBe(url)
-    expect(frame?.getAttribute('sandbox')).toBe(sandbox)
-    expect(container.textContent).toContain('Render video (MP4)')
-    expect(frame?.hasAttribute('allowfullscreen')).toBe(true)
-    expect(registerPreviewFrameSpy).toHaveBeenLastCalledWith(
-      expect.objectContaining({ frameUrl: url, enabled: true })
-    )
+  it.each(['open-science-preview://film/player.html', '/preview/film/player.html'])(
+    'keeps published Film %s in the bound browser without exposing its resource URL',
+    async (url) => {
+      const hosted = url.startsWith('/')
+      if (hosted) document.documentElement.dataset.browserClient = 'test'
+      try {
+        vi.mocked(window.api.previewResources.acquire).mockResolvedValueOnce({
+          id: 'film',
+          url,
+          size: 300,
+          version: 1,
+          mimeType: 'text/html',
+          sceneFilmPlayer: true,
+          application: { id: 'a'.repeat(64), path: 'player.html' }
+        })
+        await renderFile(createFileItem({ format: 'html', name: 'player.html' }))
+        expect(container.querySelector('iframe')).toBeNull()
+        expect(container.querySelector(hosted ? '[data-hosted-browser]' : 'webview')).not.toBeNull()
+        expect(
+          container.querySelector<HTMLInputElement>('[data-browser-navigation] input')?.value
+        ).toBe('player.html')
+        expect(container.textContent).toContain('Render video (MP4)')
+        expect(registerPreviewFrameSpy).not.toHaveBeenCalled()
+      } finally {
+        delete document.documentElement.dataset.browserClient
+      }
+    }
+  )
+
+  it('routes the selected search HTML into the file browser', async () => {
+    document.documentElement.dataset.browserClient = 'test'
+    try {
+      vi.mocked(window.api.previewResources.acquire).mockResolvedValueOnce({
+        id: 'r',
+        url: 'about:blank',
+        size: 1,
+        version: 1,
+        mimeType: 'text/html',
+        application: { id: 'a'.repeat(64), path: 'report.html' }
+      })
+      await renderFile(createFileItem({ format: 'html', name: 'report.html' }), {
+        presentation: 'search'
+      })
+      expect(container.querySelector('[data-browser-surface]')).not.toBeNull()
+    } finally {
+      delete document.documentElement.dataset.browserClient
+    }
   })
 
-  it('renders HTML from a managed stream inside a script sandbox', async () => {
+  it('renders a managed HTML stream in an isolated browser without a renderer-side document', async () => {
     await renderFile(createFileItem({ format: 'html', name: 'report.html' }))
-
-    const iframe = container.querySelector('iframe')
-    expect(iframe).not.toBeNull()
-    expect(iframe?.getAttribute('sandbox')).toBe('allow-scripts')
-    expect(iframe?.getAttribute('referrerpolicy')).toBe('no-referrer')
-    expect(iframe?.getAttribute('src')).toBe('open-science-preview://resource-1/file-1')
-    expect(iframe?.hasAttribute('srcdoc')).toBe(false)
-    expect(window.api.artifacts.readPreview).not.toHaveBeenCalled()
-    expect(registerPreviewFrameSpy).toHaveBeenLastCalledWith(
-      expect.objectContaining({
-        frameUrl: 'open-science-preview://resource-1/file-1',
-        enabled: true,
-        frameRef: expect.objectContaining({ current: iframe })
-      })
+    expect(container.querySelector('iframe')).toBeNull()
+    const guest = container.querySelector('webview')
+    expect(guest?.getAttribute('partition')).toBe('persist:open-science-app-' + 'a'.repeat(64))
+    expect(guest?.getAttribute('src')).toBe(
+      'open-science-preview://app-' + 'a'.repeat(64) + '/report.html'
     )
+    expect(guest?.hasAttribute('preload')).toBe(false)
+    expect(guest?.hasAttribute('nodeintegration')).toBe(false)
+    expect(window.api.artifacts.readPreview).not.toHaveBeenCalled()
+    expect(window.api.sourcePreview?.onContextMenu).toHaveBeenCalled()
   })
 
   it.each(['artifact', 'upload'] as const)(
@@ -1874,25 +1865,17 @@ describe('PreviewFileContent', () => {
     }
   )
 
-  it('falls back when the managed HTML URL cannot be loaded', async () => {
+  it('keeps source available without loading an unbound HTML capability', async () => {
+    vi.mocked(window.api.previewResources.acquire).mockResolvedValueOnce({
+      id: 'unbound',
+      url: 'open-science-preview://example/document',
+      version: 1,
+      size: 25,
+      mimeType: 'text/html'
+    })
     await renderFile(createFileItem({ format: 'html', name: 'report.html' }))
-    const iframe = container.querySelector('iframe')
-
-    await act(async () => {
-      window.dispatchEvent(
-        new MessageEvent('message', {
-          data: 'open-science-preview-load-error',
-          source: iframe?.contentWindow ?? null
-        })
-      )
-    })
-
-    expect(container.querySelector('iframe')).toBeNull()
+    expect(container.querySelector('iframe,webview')).toBeNull()
     expect(container.textContent).toContain("HTML couldn't be read for preview")
-    expect(window.api.previewResources.release).toHaveBeenCalledWith({
-      resourceId: 'resource-1'
-    })
-
     await act(async () => {
       container.querySelector<HTMLButtonElement>('[aria-label="Show HTML source"]')?.click()
       await Promise.resolve()
@@ -1914,6 +1897,7 @@ describe('PreviewFileContent', () => {
     await renderFile(createFileItem({ format: 'html', name: 'report.html' }))
 
     vi.mocked(window.api.artifacts.readPreview).mockClear()
+    const originalGuest = container.querySelector('webview')!
 
     await act(async () => {
       container.querySelector<HTMLButtonElement>('[aria-label="Show HTML source"]')?.click()
@@ -1922,9 +1906,92 @@ describe('PreviewFileContent', () => {
     expect(container.querySelector('[data-testid="source-line-number"]')?.textContent).toBe('1')
     expect(container.textContent).toContain('<h1>Report</h1>')
     expect(window.api.artifacts.readPreview).toHaveBeenCalledTimes(1)
-    expect(registerPreviewFrameSpy).toHaveBeenLastCalledWith(
-      expect.objectContaining({ frameUrl: '', enabled: false })
+    expect(registerPreviewFrameSpy).not.toHaveBeenCalled()
+    expect(container.querySelector('webview')).toBe(originalGuest)
+    expect(originalGuest.isConnected).toBe(true)
+    expect(originalGuest.closest('[hidden]')).not.toBeNull()
+  })
+
+  it('retains the original guest and the forward branch across failed handoff and targeted maintenance', async () => {
+    root = createRoot(container)
+    await act(async () =>
+      root.render(
+        <ActionMenuProvider>
+          <PreviewFileContent item={createFileItem({ format: 'html', name: 'report.html' })} />
+        </ActionMenuProvider>
+      )
     )
+    const file = container.querySelector('webview')!
+    const emit = async (event: Parameters<Listener>[0]): Promise<void> => {
+      await act(async () => {
+        for (const notify of [...listeners]) notify(event)
+      })
+    }
+    const attach = (guest: Element, guestId: number): void => {
+      Object.assign(guest, { getWebContentsId: () => guestId })
+    }
+    const click = async (name: string): Promise<void> => {
+      await act(async () => getByRole(container, 'button', { name }).click())
+    }
+    attach(file, 1)
+    const url = file.getAttribute('src')!
+    const entry = { url, title: 'Course' }
+    await emit({ type: 'history', guestId: 1, index: 1, entries: [entry, entry] })
+    expect(getByRole(container, 'button', { name: 'Back' }).hasAttribute('disabled')).toBe(false)
+    await emit({ type: 'history', guestId: 1, index: 0, entries: [entry] })
+    const site = 'https://paper.test/'
+    await emit({ type: 'open-web', guestId: 1, url: site })
+    const paper = container.querySelectorAll('webview')[1]
+    attach(paper, 2)
+    await act(async () =>
+      paper.dispatchEvent(
+        Object.assign(new Event('did-frame-navigate'), { isMainFrame: true, url: site })
+      )
+    )
+    await emit({ type: 'history', guestId: 2, index: 0, entries: [{ url: site, title: 'Paper' }] })
+    await emit({
+      type: 'history',
+      guestId: 1,
+      index: 0,
+      entries: [{ ...entry, url: url + '#deferred' }]
+    })
+    expect(paper.isConnected).toBe(true)
+    await click('Back')
+    // A replacement updates this entry without creating a branch.
+    await emit({
+      type: 'history',
+      guestId: 1,
+      index: 0,
+      entries: [{ ...entry, url: url + '#replacement' }]
+    })
+    expect(paper.isConnected).toBe(true)
+    await emit({ type: 'open-web', guestId: 1, url: 'https://offline.test/' })
+    const failed = container.querySelectorAll('webview')[2]
+    await act(async () =>
+      failed.dispatchEvent(
+        Object.assign(new Event('did-fail-load'), { isMainFrame: true, errorCode: -102 })
+      )
+    )
+    await click('Back')
+    expect(paper.isConnected).toBe(true)
+    expect(failed.isConnected).toBe(false)
+    await click('Forward')
+    expect(paper.closest('[hidden]')).toBeNull()
+    await click('Back')
+    const { notifyMaintenance } = await import('./browser-maintenance')
+    await act(async () => notifyMaintenance('https://paper.test'))
+    expect(paper.isConnected).toBe(false)
+    expect(file.isConnected).toBe(true)
+    expect(file.closest('[hidden]')).toBeNull()
+    await click('Forward')
+    expect(container.textContent).toContain('Page stopped for data management.')
+    await act(async () =>
+      getByRole(container.querySelector('[data-browser-navigation]')!, 'button', {
+        name: 'Reload'
+      }).click()
+    )
+    expect(container.textContent).not.toContain('Page stopped for data management.')
+    expect(container.querySelector('webview')).toBe(file)
   })
 
   it('renders FASTA previews as plain text with line numbers', async () => {

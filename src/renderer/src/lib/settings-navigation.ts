@@ -157,6 +157,7 @@ export type SettingsPanelId =
   | 'network'
   | 'runtimes'
   | 'team'
+  | 'browser'
   | 'remote-control'
 
 export type NetworkView = { kind: 'list' | 'mirror' | 'proxy' | 'domains' }

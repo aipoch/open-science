@@ -21,6 +21,8 @@ import type {
 
 export type PreviewCapabilityId =
   | 'add-to-chat'
+  | 'follow-link'
+  | 'new-link-tab'
   | 'open-source'
   | 'copy-source-url'
   | 'pdf-context'
@@ -43,6 +45,8 @@ export type PreviewMenuRecipeEntry = ActionMenuRecipeEntry<PreviewCapabilityId>
 
 export const PREVIEW_CAPABILITY_CATALOG: Record<PreviewCapabilityId, ActionMenuDefinition> = {
   'add-to-chat': { labelKey: 'Add to chat', icon: PackagePlus },
+  'follow-link': { labelKey: 'Open link', icon: Link },
+  'new-link-tab': { labelKey: 'Open in new tab', icon: ExternalLink },
   'open-source': { labelKey: 'Open source in browser', icon: ExternalLink },
   'copy-source-url': { labelKey: 'Copy link', icon: Link },
   'pdf-context': { labelKey: 'Read with agent', icon: BookOpen },
@@ -90,6 +94,12 @@ export const MANAGED_PDF_PREVIEW_MENU_RECIPE: readonly PreviewMenuRecipeEntry[] 
   { kind: 'action', action: 'pdf-add-to-literature' },
   { kind: 'separator' },
   ...MANAGED_PREVIEW_MENU_RECIPE
+]
+
+export const BROWSER_LINK_MENU_RECIPE: readonly PreviewMenuRecipeEntry[] = [
+  { kind: 'action', action: 'new-link-tab' },
+  { kind: 'action', action: 'follow-link' },
+  { kind: 'action', action: 'copy-source-url' }
 ]
 
 export const SOURCE_PREVIEW_MENU_RECIPE: readonly PreviewMenuRecipeEntry[] = [

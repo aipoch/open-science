@@ -95,6 +95,13 @@ const SETTINGS_SEARCH_INDEX: ReadonlyArray<SettingsSearchEntry> = [
     keywords: 'trusted unsafe networks http https ip ipv4 ipv6 localhost hostname port intranet'
   },
   {
+    id: 'browser.preferences',
+    panel: 'browser',
+    labelKey: 'Built-in browser',
+    keywords: 'HTML bookmarks history sites cookies storage cache backup restore zoom',
+    searchLabels: ['HTML app data', 'Browsing history', 'Bookmarks', 'Website data']
+  },
+  {
     id: 'remote-control.app-access',
     panel: 'remote-control',
     labelKey: 'App access',

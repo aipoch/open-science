@@ -1,4 +1,14 @@
-import { mkdir, mkdtemp, open, readFile, rename, rm, symlink, writeFile } from 'node:fs/promises'
+import {
+  mkdir,
+  mkdtemp,
+  open,
+  readFile,
+  realpath,
+  rename,
+  rm,
+  symlink,
+  writeFile
+} from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
@@ -62,6 +72,15 @@ describe('managed preview protocol', () => {
     await expect(resources.acquire(3, request)).rejects.toThrow('Session unavailable.')
     await expect(resources.acquire(3, request)).rejects.toThrow()
     const frame = await resources.acquire(3, request)
+    const draft = await resources.acquire(3, {
+      source: 'html-draft-frame',
+      projectId: 'p',
+      sessionId: 's',
+      path: 'draft.html'
+    })
+    expect(frame.application?.id).toMatch(/^[a-f0-9]{64}$/)
+    expect(draft.application?.id).toBeTruthy()
+    expect(draft.application?.id).not.toBe(frame.application?.id)
     expect(openPackageAttachment).toHaveBeenLastCalledWith(request)
     expect(close).toHaveBeenCalledTimes(2)
     const handle = createManagedPreviewProtocolHandler(resources)
@@ -325,6 +344,7 @@ describe('managed preview protocol', () => {
         })
         const published = sessionId === 'published-session'
         expect(!!resource.sceneFilmPlayer).toBe(published)
+        expect(resource.application?.path).toBe('player.html')
         for (const isolatedDesktopOrigin of [true, false]) {
           const handle = createManagedPreviewProtocolHandler(resources, undefined, {
             isolatedDesktopOrigin
@@ -370,7 +390,11 @@ describe('managed preview protocol', () => {
 
     const response = await handle(request)
 
-    expect(resources.resolveProtocolResource).toHaveBeenCalledWith('resource-1')
+    expect(resources.resolveProtocolResource).toHaveBeenCalledWith(
+      'resource-1',
+      false,
+      '/plot.html'
+    )
     expect(fetchFile).toHaveBeenCalledWith('/managed/plot.html', request)
     expect(response.status).toBe(200)
     expect(response.headers.get('content-type')).toBe('Text/HTML; Charset=UTF-8')
@@ -923,4 +947,324 @@ describe('managed preview protocol', () => {
     await expect(drain()).rejects.toThrow(/inode changed mid-stream/i)
     expect(fileHandle.close).toHaveBeenCalled()
   })
+})
+
+describe('HTML application resource boundaries', () => {
+  it('serves only the chosen course root at a stable origin and revokes relative requests with the grant', async () => {
+    const dir = await realpath(await mkdtemp(join(tmpdir(), 'html-course-')))
+    const root = join(dir, 'course')
+    let granted = true
+    const resources = new (await import('./managed-preview-resources')).ManagedPreviewResources({
+      resolvePath: async (_, req) => req.path,
+      resolveGrantedRoot: async (id) => (id === 'course' && granted ? root : undefined)
+    })
+    try {
+      await mkdir(join(root, 'pages'), { recursive: true })
+      await mkdir(join(root, '素材'))
+      await writeFile(join(root, 'pages', '首页.html'), '<a href="chapter.htm">chapter</a>')
+      await writeFile(join(root, 'pages', 'chapter.htm'), '<b>next</b>')
+      await writeFile(join(root, '素材', 'data 1.json'), '0123456789')
+      await writeFile(join(root, 'theme.css'), 'body {color:green}')
+      await writeFile(join(root, 'chart.mjs'), 'export default 42')
+      await writeFile(join(dir, 'private.json'), 'outside')
+      await symlink(join(dir, 'private.json'), join(root, 'escape.json'))
+      const openPage = (
+        name: string,
+        projectId = 'p',
+        browserRootId: string | undefined = 'course'
+      ): ReturnType<typeof resources.acquire> =>
+        resources.acquire(9, {
+          source: 'local',
+          projectId,
+          path: join(root, 'pages', name),
+          browserRootId
+        })
+      const a = await openPage('首页.html'),
+        b = await openPage('chapter.htm'),
+        again = await openPage('首页.html')
+      expect(a.application?.id).toMatch(/^[a-f0-9]{64}$/)
+      expect(a.application?.id).toBe(b.application?.id)
+      expect(a.application).toEqual(again.application)
+      expect(a.id).not.toBe(again.id)
+      expect(a.application?.path).toBe('pages/首页.html')
+      expect((await openPage('首页.html', 'other')).application?.id).not.toBe(a.application?.id)
+      const handle = createManagedPreviewProtocolHandler(resources)
+      const read = (path: string, headers?: HeadersInit): Promise<Response> =>
+        handle(new Request(new URL(path, a.url), { headers }))
+      const chapter = await read('chapter.htm#anchor')
+      expect(chapter.headers.get('x-open-science-application')).toBe(a.application?.id)
+      expect(chapter.headers.get('content-security-policy')).toContain('sandbox')
+      expect((await read(a.url)).headers.get('x-open-science-application')).toBe(a.application?.id)
+      expect(await chapter.text()).toBe('<b>next</b>')
+      expect((await read('../chart.mjs?cache=1')).headers.get('content-type')).toMatch(/javascript/)
+      expect(await (await read('../theme.css')).text()).toBe('body {color:green}')
+      const range = await read('../素材/data 1.json?x=1', { range: 'bytes=2-4' })
+      expect(range.status).toBe(206)
+      expect(await range.text()).toBe('234')
+      for (const path of [
+        '../escape.json',
+        '../../private.json',
+        '../%2e%2e%2fprivate.json',
+        'missing.js',
+        '../.env',
+        '../%5cprivate.json'
+      ])
+        expect((await read(path)).status).toBe(404)
+      const independent = await resources.acquire(9, {
+        source: 'local',
+        projectId: 'p',
+        path: join(root, 'pages', '首页.html')
+      })
+      expect(independent.application?.id).not.toBe(a.application?.id)
+      expect((await handle(new Request(new URL('chapter.htm', independent.url)))).status).toBe(404)
+      granted = false
+      expect((await read('chapter.htm')).status).toBe(404)
+      expect((await read(a.url)).status).toBe(404)
+      resources.release(9, { resourceId: a.id })
+      granted = true
+      expect((await read(a.url)).status).toBe(404)
+    } finally {
+      resources.releaseOwner(9)
+      await rm(dir, { force: true, recursive: true })
+    }
+  })
+  it('resolves ZIP neighbours from the same indexed archive and rejects expired members', async () => {
+    const prefix = 'att_course:' + 'c'.repeat(64)
+    const readMember = vi.fn(async ({ path }: { path: string }) => {
+      if (!path.startsWith(prefix + '/') || path.endsWith('missing.css')) throw new Error()
+      const bytes = Buffer.from(path)
+      return {
+        path,
+        size: bytes.length,
+        versionToken: 1,
+        snapshot: { dev: 1n, ino: 2n, mtimeNs: 1n },
+        verifyUnchanged: async () => {},
+        close: async () => {},
+        read: async (b: Buffer, o: number, l: number, p: number) => ({
+          bytesRead: bytes.copy(b, o, p, p + l)
+        })
+      }
+    })
+    const resources = new (await import('./managed-preview-resources')).ManagedPreviewResources({
+      resolvePath: vi.fn(),
+      openPackageAttachment: readMember as never
+    })
+    const input = {
+      source: 'packageAttachment',
+      projectId: 'course',
+      sessionId: 's',
+      path: prefix + '/目录/one.html'
+    } as const
+    const a = await resources.acquire(1, input)
+    const b = await resources.acquire(1, { ...input, path: prefix + '/目录/two.html' })
+    expect(a.application?.id).toBeTruthy()
+    expect(a.application).toMatchObject({ id: b.application?.id, path: '目录/one.html' })
+    const handle = createManagedPreviewProtocolHandler(resources)
+    const read = (path: string): Promise<Response> =>
+      handle(new Request(new URL(path, a.url)), true)
+    expect(await (await read('../图片 1.png')).text()).toBe(prefix + '/图片 1.png')
+    expect((await read('../missing.css')).status).toBe(404)
+    resources.releaseOwner(1)
+    expect((await read('../图片 1.png')).status).toBe(404)
+  })
+  it('keeps the current logical file stable, isolates old versions and pins supplementary files to their versions', async () => {
+    const latest = vi.fn()
+    const version = vi.fn(
+      async (_source: string, { fileId, versionId }: { fileId: string; versionId: string }) => {
+        const data = Buffer.from(versionId)
+        return {
+          path: '/private/bytes',
+          size: data.length,
+          versionToken: 1,
+          snapshot: { ino: 1n, dev: 1n, mtimeNs: 1n },
+          logicalFile: { currentVersionId: 'now' },
+          version: { id: versionId, filename: fileId + '.html' },
+          verifyUnchanged: async () => {},
+          close: async () => {},
+          read: async (b: Buffer, o: number, l: number, p: number) => ({
+            bytesRead: data.copy(b, o, p, p + l)
+          })
+        }
+      }
+    )
+    const resources = new (await import('./managed-preview-resources')).ManagedPreviewResources({
+      resolvePath: vi.fn(),
+      openLatestManagedFile: latest,
+      extractBrowserZip: (await import('@aipoch/skills/sources')).extractZipLenient,
+      openManagedFileVersion: version as never
+    })
+    const input = {
+      source: 'upload',
+      fileId: 'lesson',
+      projectId: 'p',
+      mimeType: 'text/html',
+      versionId: 'now'
+    } as const
+    const current = await resources.acquire(2, input)
+    const old = await resources.acquire(2, { ...input, versionId: 'old' })
+    expect(old.application?.id).toBeTruthy()
+    expect(old.application?.id).not.toBe(current.application?.id)
+    expect(
+      (await resources.acquire(2, { ...input, purpose: 'download' })).application
+    ).toBeUndefined()
+    const handle = createManagedPreviewProtocolHandler(resources)
+    expect((await handle(new Request(new URL('data.json', old.url)))).status).toBe(404)
+    const { zipSync } = await import('fflate')
+    const browserZip = Buffer.from(
+      zipSync({
+        'site/lesson.html': Buffer.from('must not replace original'),
+        'site/lesson 2.html': Buffer.from('next'),
+        'style.css': Buffer.from('body{}')
+      })
+    ).toString('base64')
+    const mounted = await resources.acquire(2, { ...input, browserZip })
+    expect(mounted.application).toMatchObject({
+      id: current.application?.id,
+      path: 'site/lesson.html'
+    })
+    expect(await (await handle(new Request(mounted.url))).text()).toBe('now')
+    expect(await (await handle(new Request(new URL('../style.css', mounted.url)))).text()).toBe(
+      'body{}'
+    )
+    expect(await (await handle(new Request(new URL('lesson 2.html', mounted.url)))).text()).toBe(
+      'next'
+    )
+    expect((await handle(new Request(new URL('lesson 2.html', old.url)))).status).toBe(404)
+    await expect(resources.acquire(2, { ...input, browserZip: 'bad' })).rejects.toThrow()
+    const generated = new (await import('./managed-preview-resources')).ManagedPreviewResources({
+      resolvePath: vi.fn(),
+      openManagedFileVersion: version as never,
+      generatedFiles: async () => [
+        { path: 'chart.js', fileId: 'sibling', versionId: 'as-published' }
+      ]
+    })
+    const report = await generated.acquire(2, { ...input, source: 'artifact' })
+    const published = createManagedPreviewProtocolHandler(generated)
+    expect(await (await published(new Request(new URL('chart.js', report.url)))).text()).toBe(
+      'as-published'
+    )
+    const augmented = await resources.acquire(2, {
+      ...input,
+      browserFiles: {
+        entry: 'pages/lesson.html',
+        versionId: 'now',
+        files: [{ path: 'data.json', fileId: 'data', versionId: 'v1' }]
+      }
+    })
+    expect(await (await handle(new Request(new URL('../data.json', augmented.url)))).text()).toBe(
+      'v1'
+    )
+    expect(latest).not.toHaveBeenCalled()
+    await expect(
+      resources.acquire(2, {
+        ...input,
+        versionId: 'old',
+        browserFiles: { entry: 'pages/lesson.html', versionId: 'now', files: [] }
+      })
+    ).rejects.toThrow()
+    resources.releaseOwner(2)
+  })
+})
+
+it('opens interactive responses only for the verified application in a dedicated guest', async () => {
+  const { serveBrowserApplication } = await import('./managed-preview-policy')
+  const id = 'a'.repeat(64)
+  const origin = 'open-science-preview://app-' + id
+  const read = vi.fn(
+    async () =>
+      new Response('page', {
+        headers: {
+          'x-open-science-application': id,
+          'content-security-policy': 'sandbox',
+          'access-control-allow-origin': '*',
+          'set-cookie': 'secret=never'
+        }
+      })
+  )
+  const req = new Request(origin + '/index.html?key=2')
+  const serve = (request: Request, applicationId = id): Promise<Response> =>
+    serveBrowserApplication(request, { origin, applicationId, resourceId: 'resource-id' }, read)
+  const result = await serve(req)
+  expect(result.status).toBe(200)
+  expect(await result.text()).toBe('page')
+  expect(read).toHaveBeenCalledWith(
+    expect.objectContaining({ url: 'open-science-preview://resource-id/index.html?key=2' })
+  )
+  for (const name of [
+    'content-security-policy',
+    'access-control-allow-origin',
+    'set-cookie',
+    'x-open-science-application'
+  ])
+    expect(result.headers.has(name)).toBe(false)
+  expect((await serve(new Request('open-science-preview://other/index.html'))).status).toBe(404)
+  expect((await serve(new Request(req, { method: 'POST' }))).status).toBe(404)
+  expect(read).toHaveBeenCalledTimes(1)
+  expect((await serve(req, 'b'.repeat(64))).status).toBe(404)
+})
+
+it('keeps local app storage across rename and atomic saves without merging copies or projects', async () => {
+  const dir = await realpath(await mkdtemp(join(tmpdir(), 'app-identity-')))
+  const { ManagedPreviewResources } = await import('./managed-preview-resources')
+  const identity = async (name: string, projectId = 'p'): Promise<string | undefined> => {
+    const resources = new ManagedPreviewResources({
+      resolvePath: async (_, req) => req.path,
+      browserIdentityRoot: dir
+    })
+    const result = await resources.acquire(9, { source: 'local', projectId, path: join(dir, name) })
+    return result.application?.id
+  }
+  try {
+    await writeFile(join(dir, 'a.html'), 'hi')
+    const first = await identity('a.html')
+    expect(first).toMatch(/^[0-9a-f]{64}$/)
+    await rename(join(dir, 'a.html'), join(dir, 'b.html'))
+    expect(await identity('b.html')).toBe(first)
+    await writeFile(join(dir, 'tmp'), 'changed')
+    await rename(join(dir, 'tmp'), join(dir, 'b.html'))
+    expect(await identity('b.html')).toBe(first)
+    await writeFile(join(dir, 'a.html'), 'changed')
+    expect(await identity('a.html')).not.toBe(first)
+    expect(await identity('b.html', 'other')).not.toBe(first)
+  } finally {
+    await rm(dir, { recursive: true, force: true })
+  }
+})
+
+it('delivers a prepared introduction and bounded image to its owner, distinct from drafts and other owners', async () => {
+  const resources = new (await import('./managed-preview-resources')).ManagedPreviewResources({
+    resolvePath: vi.fn()
+  })
+  const source = {
+    source: 'html-draft-frame' as const,
+    path: 'draft.html' as const,
+    projectId: 'p',
+    sessionId: 's'
+  }
+  const image = await resources.acquire(1, {
+    ...source,
+    browserAsset: { data: 'YWJj', mime: 'image/png' }
+  })
+  const browserDocument = {
+    html: '<img src="figure.png">',
+    assets: [{ id: image.id, path: 'figure.png' }]
+  }
+  await expect(resources.acquire(2, { ...source, browserDocument })).rejects.toThrow()
+  const frame = await resources.acquire(1, { ...source, browserDocument })
+  await expect(
+    resources.acquire(1, { ...source, sessionId: 'other', browserDocument })
+  ).rejects.toThrow()
+  const other = await resources.acquire(1, {
+    ...source,
+    sessionId: 'other',
+    browserDocument: { ...browserDocument, assets: [] }
+  })
+  expect(frame.application?.id).not.toBe(other.application?.id)
+  expect(frame.application?.path).toBe('introduction.html')
+  const handle = createManagedPreviewProtocolHandler(resources)
+  expect(await (await handle(new Request(frame.url))).text()).toContain(browserDocument.html)
+  expect(await (await handle(new Request(new URL('figure.png', frame.url)))).text()).toBe('abc')
+  expect((await handle(new Request(new URL('other.png', frame.url)))).status).toBe(404)
+  resources.releaseOwner(1)
+  expect((await handle(new Request(frame.url))).status).toBe(404)
 })

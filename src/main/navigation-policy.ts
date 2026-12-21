@@ -56,11 +56,14 @@ const isAllowedMainFrameNavigation = (url: string, currentUrl: string): boolean 
 const isAllowedSourceDescendantNavigation = (url: string): boolean => {
   try {
     const target = new URL(url)
-    if (target.protocol === 'https:') return true
+    if (target.protocol === 'https:' || target.protocol === 'http:')
+      return !target.username && !target.password
     if (target.protocol === 'about:') {
       return target.pathname === 'blank' || target.pathname === 'srcdoc'
     }
-    return target.protocol === 'blob:' && new URL(target.origin).protocol === 'https:'
+    return (
+      target.protocol === 'blob:' && ['http:', 'https:'].includes(new URL(target.origin).protocol)
+    )
   } catch {
     return false
   }

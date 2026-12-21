@@ -43,6 +43,7 @@ beforeEach(() => {
     return {
       id: `resource-v${version}`,
       url: `open-science-preview://v${version}/report`,
+      application: { id: String(version).repeat(64), path: 'report.html' },
       size: 7,
       mimeType: 'text/plain',
       version: 1
@@ -133,13 +134,27 @@ describe.each(['upload', 'artifact'] as const)('%s real preview resource freshne
         root.render(<PreviewFileSurface item={item} onClose={vi.fn()} workbenchConnected />)
       )
       if (format === 'text') expect(container.textContent).toContain('body v2')
-      else if (format === 'html') expect(container.querySelector('iframe')?.src).toContain('://v2/')
+      else if (format === 'html')
+        expect(container.querySelector('webview')?.getAttribute('src')).toContain(
+          '://app-' + '2'.repeat(64) + '/'
+        )
       else expect(container.querySelector('img')?.src).toContain('blob:preview-')
       const previousImageUrl = container.querySelector('img')?.src
       acquire.mockClear()
       release.mockClear()
       head = 3
       await act(async () => notify({ projectId: 'project-1', sources: [source], kind: 'upsert' }))
+      if (format === 'html') {
+        expect(release).not.toHaveBeenCalledWith({ resourceId: 'resource-v2' })
+        expect(container.querySelector('webview')?.getAttribute('src')).toContain(
+          '://app-' + '2'.repeat(64) + '/'
+        )
+        const reload = [...container.querySelectorAll('button')].find(
+          (b) => b.textContent === 'Reload file'
+        )
+        expect(reload).toBeDefined()
+        await act(async () => reload!.click())
+      }
       expect.soft(acquire).toHaveBeenLastCalledWith(expect.objectContaining({ versionId: 'v3' }))
       expect(usePreviewWorkbenchStore.getState().items[0]).toMatchObject(item)
       expect(
@@ -148,7 +163,10 @@ describe.each(['upload', 'artifact'] as const)('%s real preview resource freshne
       if (format !== 'image')
         expect.soft(release).toHaveBeenCalledWith({ resourceId: 'resource-v2' })
       if (format === 'text') expect(container.textContent).toContain('body v3')
-      else if (format === 'html') expect(container.querySelector('iframe')?.src).toContain('://v3/')
+      else if (format === 'html')
+        expect(container.querySelector('webview')?.getAttribute('src')).toContain(
+          '://app-' + '3'.repeat(64) + '/'
+        )
       else expect(container.querySelector('img')?.src).not.toBe(previousImageUrl)
     }
   )

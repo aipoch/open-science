@@ -1,3 +1,4 @@
+import { copyText } from '@/lib/clipboard'
 import { openPackageAttachment } from '@/lib/package-attachments/package-attachment-actions'
 import { getPackageIntroduction } from '../../../shared/package-attachment'
 import { PackageWebOmissions } from './PackageWebOmissions'
@@ -824,39 +825,9 @@ export const SessionPackageOperation = ({
         )
       }, 1500)
     }
-    const copyViaTextarea = (): void => {
-      const area = document.createElement('textarea')
-      area.value = code
-      area.setAttribute('readonly', '')
-      area.style.position = 'fixed'
-      area.style.opacity = '0'
-      document.body.appendChild(area)
-      area.select()
-      const copied = document.execCommand('copy')
-      document.body.removeChild(area)
-      if (!copied) throw new Error('copy failed')
-    }
-    const writeText = navigator.clipboard?.writeText
-    if (writeText) {
-      void writeText
-        .call(navigator.clipboard, code)
-        .then(markCopied)
-        .catch(() => {
-          try {
-            copyViaTextarea()
-            markCopied()
-          } catch {
-            // Ignore clipboard errors when copy is unavailable.
-          }
-        })
-      return
-    }
-    try {
-      copyViaTextarea()
-      markCopied()
-    } catch {
-      // Ignore clipboard errors when copy is unavailable.
-    }
+    void copyText(code).then(markCopied, () => {
+      /* Leave the upload code selectable. */
+    })
   }
   const selecting = operation.state === 'awaiting-selection' && !operation.sensitiveExportReview
   const editingAttachments =

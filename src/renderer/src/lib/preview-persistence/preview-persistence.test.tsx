@@ -1736,3 +1736,38 @@ describe('usePreviewPersistence per-project save/restore', () => {
     expect(usePreviewWorkbenchStore.getState().fileDialogItem).toBeUndefined()
   })
 })
+
+it('restores a legacy HTML version in its project and excludes the live guest and URL from file snapshots', () => {
+  const state = usePreviewWorkbenchStore.getState()
+  const legacy: PersistedPreviewState = {
+    version: 1,
+    activeItemId: 'lesson',
+    panelState: 'open',
+    items: [
+      {
+        id: 'lesson',
+        title: 'Lesson',
+        format: 'html',
+        name: 'lesson.html',
+        path: '/courses/lesson.html',
+        managedFileId: 'm',
+        selectedVersionId: 'v2',
+        sessionId: 's'
+      }
+    ]
+  }
+  state.activateProject('project-course', toRestoredSlice(legacy))
+  state.commitBrowserDocument(
+    'lesson',
+    usePreviewWorkbenchStore.getState().items[0].browser!.generation,
+    { document: { kind: 'web', url: 'https://example.org/?token=secret', method: 'POST' } }
+  )
+  const live = usePreviewWorkbenchStore.getState()
+  expect(live.items[0]).toMatchObject({
+    projectId: 'project-course',
+    browser: { entry: { kind: 'file', version: 'v2' }, current: { document: { method: 'POST' } } }
+  })
+  const snapshot = toPersistedPreviewState(live)
+  expect(snapshot.items[0]).toMatchObject(legacy.items[0])
+  expect(JSON.stringify(snapshot)).not.toMatch(/secret|browser|example\.org/)
+})

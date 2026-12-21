@@ -41,6 +41,10 @@ type PreviewItemBase = {
 }
 
 export type PreviewFileItem = PreviewItemBase & {
+  // In-memory chapter copies acquire their own resource with the same selected files.
+  browserChapter?: { path: string; zip?: string }
+  browserRootId?: string
+  browserFiles?: import('../../../shared/preview-resources').BrowserFiles
   type: 'file'
   source?: PreviewFileSource
   fromNotebookDataLink?: boolean
@@ -113,6 +117,10 @@ export type PreviewToolItem = PreviewItemBase & {
 }
 
 export type PreviewSourceItem = PreviewItemBase & {
+  restored?: boolean
+  // Ephemeral, bound to the originating web client and never replayed as a URL.
+  child?: string
+  openerId?: string
   type: 'source'
   url: string
 }

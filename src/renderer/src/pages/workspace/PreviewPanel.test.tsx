@@ -673,42 +673,22 @@ describe('PreviewPanel', () => {
     await renderPanel()
 
     const sourceTab = container.querySelector('[role="tab"][title="Genome study"]')
-    const sourceHeader = container.querySelector('[data-source-preview-header]')
+    const sourceHeader = container.querySelector('[data-browser-navigation]')
     const iframe = container.querySelector<HTMLIFrameElement>('[data-source-preview-frame]')
     expect(sourceTab?.querySelector('[data-source-preview-tab-icon]')).not.toBeNull()
     expect(sourceTab?.textContent).toContain('Genome study')
-    expect(sourceHeader?.textContent).toContain('Genome study')
-    expect(sourceHeader?.textContent).toContain('https://example.com/paper')
-    expect(sourceHeader?.textContent).not.toContain('Cited URL:')
-    expect(sourceHeader?.querySelector('.lucide-link-2')).toBeNull()
-    const sourceHeaderTitle = sourceHeader?.querySelector<HTMLElement>(
-      '[data-source-preview-header-title]'
+    expect(sourceHeader?.querySelector('input')?.value).toBe('https://example.com/paper')
+    expect(sourceHeader?.querySelector('[aria-label="Back"]')?.hasAttribute('disabled')).toBe(true)
+    expect(sourceHeader?.querySelector('[aria-label="Forward"]')?.hasAttribute('disabled')).toBe(
+      true
     )
-    expect(sourceHeaderTitle?.className).toContain('text-text-000')
-    const sourceHeaderUrl = sourceHeader?.querySelector<HTMLElement>(
-      '[data-source-preview-header-url]'
-    )
-    expect(sourceHeaderUrl?.className).toContain('text-text-000/70')
-    const sourceHeaderExternal = sourceHeader?.querySelector<HTMLButtonElement>(
-      '[data-source-preview-header-external]'
-    )
-    const sourceHeaderClose = sourceHeader?.querySelector<HTMLButtonElement>(
-      '[data-source-preview-header-close]'
-    )
-    expect(sourceHeader?.className).toContain('items-start')
-    expect(sourceHeader?.className).not.toContain('items-center')
-    expect(sourceHeader?.className).toContain('px-2')
-    expect(sourceHeader?.className).toContain('py-1')
-    expect(sourceHeaderExternal?.dataset.size).toBe('icon-xs')
-    expect(sourceHeaderExternal?.className).toContain('text-text-100')
-    expect(sourceHeaderExternal?.className).toContain('hover:text-text-000')
-    expect(sourceHeaderClose?.dataset.size).toBe('icon-xs')
-    expect(sourceHeaderClose?.className).toContain('text-text-100')
-    expect(sourceHeaderClose?.className).toContain('hover:text-text-000')
-    expect(sourceHeaderExternal?.nextElementSibling).toBe(sourceHeaderClose)
+    expect(sourceHeader?.querySelector('[aria-label="More browser actions"]')).not.toBeNull()
+    expect(
+      sourceHeader?.querySelector('[aria-label="Close preview of Genome study"]')
+    ).not.toBeNull()
     expect(iframe?.getAttribute('src')).toBe('https://example.com/paper')
     expect(iframe?.getAttribute('title')).toBe('Source preview: Genome study')
-    expect(container.querySelector('[aria-label="Open source in browser"]')).not.toBeNull()
+    expect(container.querySelector('[data-browser-file-tools]')).toBeNull()
     const sourcePanel = iframe?.closest<HTMLElement>('[role="tabpanel"]')
     expect(sourcePanel?.className).toContain('rounded-md')
     expect(sourcePanel?.className).toContain('bg-bg-000')
@@ -732,9 +712,23 @@ describe('PreviewPanel', () => {
     expect(iframe?.closest<HTMLElement>('[role="tabpanel"]')?.hidden).toBe(false)
   })
 
+  async function openExternal(): Promise<void> {
+    const trigger = container.querySelector<HTMLButtonElement>(
+      '[aria-label="More browser actions"]'
+    )!
+    await act(async () =>
+      trigger.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }))
+    )
+    const action = [...document.body.querySelectorAll<HTMLElement>('[role="menuitem"]')].find(
+      (x) => x.textContent === 'Open in browser'
+    )
+    expect(action).toBeDefined()
+    await act(async () => action!.click())
+  }
+
   it.each([
-    ['loaded', '[data-source-preview-header-external]'],
-    ['failed', '[data-source-preview-header-external]'],
+    ['loaded', 'menu'],
+    ['failed', 'menu'],
     ['failed', '[data-source-preview-error] button']
   ] as const)(
     'opens the displayed source URL after a %s navigation via %s',
@@ -757,21 +751,28 @@ describe('PreviewPanel', () => {
               : { httpStatusCode: 200, httpStatusText: 'OK' })
           })
         })
-        expect(container.querySelector('[data-source-preview-header-url]')?.textContent).toBe(
-          currentUrl
-        )
-        const button = [...container.querySelectorAll<HTMLButtonElement>(selector)].find(
-          (candidate) =>
-            candidate.getAttribute('aria-label') === 'Open source in browser' ||
-            candidate.textContent === 'Open source in browser'
-        )
-        expect(button).toBeDefined()
-        await act(async () => button!.click())
-        expect(open).toHaveBeenLastCalledWith(currentUrl, '_blank', 'noreferrer')
+        expect(
+          container.querySelector<HTMLInputElement>('[data-browser-navigation] input')?.value
+        ).toBe(currentUrl)
+        if (selector === 'menu') {
+          await openExternal()
+          expect(open).toHaveBeenLastCalledWith(currentUrl, '_blank', 'noopener,noreferrer')
+        } else {
+          const button = [...container.querySelectorAll<HTMLButtonElement>(selector)].find(
+            (candidate) => candidate.textContent === 'Open source in browser'
+          )
+          expect(button).toBeDefined()
+          await act(async () => button!.click())
+          expect(open).toHaveBeenLastCalledWith(currentUrl, '_blank', 'noreferrer')
+        }
         expect(container.querySelector('[data-source-preview-frame]')).toBe(iframe)
         expect(iframe?.getAttribute('src')).toBe(sourceItem.url)
         await act(async () => {
-          container.querySelector<HTMLButtonElement>('[data-source-preview-header-close]')!.click()
+          container
+            .querySelector<HTMLButtonElement>(
+              '[data-browser-navigation] button[aria-label="Close preview of Genome study"]'
+            )!
+            .click()
         })
       } finally {
         open.mockRestore()
@@ -779,7 +780,7 @@ describe('PreviewPanel', () => {
     }
   )
 
-  it.each(['http://example.com/paper', 'javascript:alert(1)', 'invalid'])(
+  it.each(['file:///tmp/paper', 'javascript:alert(1)', 'invalid'])(
     'keeps the HTTPS fallback for an invalid current source URL: %s',
     async (currentUrl) => {
       const sourceItem = createSourceItem()
@@ -797,15 +798,11 @@ describe('PreviewPanel', () => {
             httpStatusText: 'OK'
           })
         })
-        expect(container.querySelector('[data-source-preview-header-url]')?.textContent).toBe(
-          sourceItem.url
-        )
-        await act(async () => {
-          container
-            .querySelector<HTMLButtonElement>('[data-source-preview-header-external]')!
-            .click()
-        })
-        expect(open).toHaveBeenCalledWith(sourceItem.url, '_blank', 'noreferrer')
+        expect(
+          container.querySelector<HTMLInputElement>('[data-browser-navigation] input')?.value
+        ).toBe(sourceItem.url)
+        await openExternal()
+        expect(open).toHaveBeenCalledWith(sourceItem.url, '_blank', 'noopener,noreferrer')
       } finally {
         open.mockRestore()
       }
@@ -831,7 +828,7 @@ describe('PreviewPanel', () => {
     await renderPanel({}, true)
 
     const closeButton = container.querySelector<HTMLButtonElement>(
-      '[data-source-preview-header-close]'
+      '[data-browser-navigation] button[aria-label="Close preview of Genome study"]'
     )
     expect(closeButton?.getAttribute('aria-label')).toBe('Close preview of Genome study')
 
@@ -1026,8 +1023,10 @@ describe('PreviewPanel', () => {
       )
     })
 
+    expect(container.querySelectorAll('[data-source-preview-frame]')).toHaveLength(2)
+    expect(firstIframe?.closest('[role=tabpanel]')?.hasAttribute('hidden')).toBe(true)
     const restartedFill = container.querySelector<HTMLElement>(
-      '[data-source-preview-progress-fill]'
+      '[role=tabpanel]:not([hidden]) [data-source-preview-progress-fill]'
     )
     expect(restartedFill?.style.transform).toBe('scaleX(0.08)')
 

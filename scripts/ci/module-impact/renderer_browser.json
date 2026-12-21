@@ -1,0 +1,39 @@
+{
+  "ownerPaths": [
+    "src/renderer/src/pages/workspace/previews/BrowserFailure.tsx",
+    "src/renderer/src/pages/workspace/previews/BrowserNavigation.tsx",
+    "src/renderer/src/pages/workspace/previews/BrowserSurface.tsx",
+    "src/renderer/src/pages/workspace/previews/HostedBrowser.tsx",
+    "src/renderer/src/pages/workspace/previews/SourceWebview.tsx",
+    "src/renderer/src/pages/workspace/previews/browser-file-context.ts",
+    "src/renderer/src/pages/workspace/previews/browser-maintenance.ts"
+  ],
+  "interfacePaths": [
+    "src/renderer/src/pages/workspace/previews/BrowserSurface.tsx",
+    "src/renderer/src/pages/workspace/previews/SourceWebview.tsx",
+    "src/renderer/src/pages/workspace/previews/browser-file-context.ts",
+    "src/renderer/src/pages/workspace/previews/browser-maintenance.ts"
+  ],
+  "consumerModules": [
+    "workspace_previews",
+    "research_video",
+    "settings_application_presentation",
+    "workspace_preview_composition"
+  ],
+  "testFiles": {
+    "owner": ["src/renderer/src/pages/workspace/previews/SourceWebPreview.webview.test.tsx"],
+    "contract": [
+      "src/main/host-layer-dependencies.architecture.test.ts",
+      "src/main/source-preview-webview.test.ts",
+      "src/shared/browser-navigation.test.ts"
+    ],
+    "consumer": [
+      "src/renderer/src/pages/workspace/previews/PreviewFileContent.test.tsx",
+      "src/renderer/src/pages/workspace/PreviewPanel.test.tsx",
+      "src/renderer/src/pages/workspace/PreviewFileSurface.freshness.test.tsx"
+    ]
+  },
+  "capabilityOverlays": ["e2e_regressions", "windows_sensitive"],
+  "fallbackCapability": "renderer_view",
+  "fullTestReason": "The browser spans workspace previews, Film, Electron guests and hosted Chromium. Validate the complete application until these runtime boundaries are reviewed."
+}

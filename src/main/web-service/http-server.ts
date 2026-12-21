@@ -1,3 +1,5 @@
+import { HostedBrowsers } from './hosted-browser'
+import type { ManagedPreviewResource } from '../../shared/preview-resources'
 import { assertResearchVideoPlayerSize } from '@aipoch/research-film/contracts'
 import { compactResearchFilmHtml } from '../research-video/shareable-html'
 import { projectSessionEventPayload } from '../session-event-payload'
@@ -1145,7 +1147,7 @@ const streamPreview = async (
     request,
     response,
     fetchPreview,
-    `open-science-preview://${encodeURIComponent(resourceId)}${suffix}`,
+    `open-science-preview://${encodeURIComponent(resourceId)}${suffix}${url.search}`,
     authorization,
     {},
     !authorization && request.headers['x-open-science-film-download'] === 'flac'
@@ -2758,9 +2760,11 @@ const startWebHttpServer = async (options: WebServerOptions): Promise<RunningWeb
       serverInFlightBytes: MAX_SERVER_IN_FLIGHT_RPC_BODY_BYTES
     }
   )
+  const browsers = new HostedBrowsers(options.bootstrap.configRoot, options.fetchPreview)
   const webClientLeases = new WebClientLeaseRegistry(
     (clientId, principalId) => {
       try {
+        browsers.release(clientId)
         commandClient.releaseClient('web', clientId)
         commandClient.releaseClient('task', clientId)
       } finally {
@@ -2770,6 +2774,7 @@ const startWebHttpServer = async (options: WebServerOptions): Promise<RunningWeb
     options.webClientRetention?.maxClientsPerPrincipal,
     options.webClientRetention?.httpIdleTtlMs
   )
+  const browserServer = new WebSocketServer({ noServer: true, maxPayload: 12 * 1024 * 1024 })
   const wsServer = new WebSocketServer({
     noServer: true,
     maxPayload: MAX_WEBSOCKET_INBOUND_BYTES
@@ -3414,6 +3419,14 @@ const startWebHttpServer = async (options: WebServerOptions): Promise<RunningWeb
             parsed.data
           )
           assertExternalAuthorizationCurrent(externalAuthorization)
+          if (
+            (channel === 'preview-resources:acquire' ||
+              channel === 'research-video:acquire-preview') &&
+            clientLease.isCurrent()
+          )
+            browsers.retain(clientId, result as ManagedPreviewResource)
+          if (channel === 'preview-resources:release')
+            browsers.release(clientId, (parsed.data.args[0] as { resourceId: string }).resourceId)
           json(
             response,
             200,
@@ -3530,7 +3543,11 @@ const startWebHttpServer = async (options: WebServerOptions): Promise<RunningWeb
             : undefined
         if (
           (!auth.ok && (!externalAuthorization || !externalAuthorization.isCurrent())) ||
-          !['/events', '/api/v1/events'].includes(url.pathname)
+          (url.pathname === '/browser' &&
+            (!request.headers.origin ||
+              !url.searchParams.has('client') ||
+              url.searchParams.has('token'))) ||
+          !['/events', '/api/v1/events', '/browser'].includes(url.pathname)
         ) {
           socket.write('HTTP/1.1 401 Unauthorized\r\nConnection: close\r\n\r\n')
           socket.destroy()
@@ -3544,7 +3561,8 @@ const startWebHttpServer = async (options: WebServerOptions): Promise<RunningWeb
           socket.destroy()
           return
         }
-        wsServer.handleUpgrade(request, socket, head, (webSocket) => {
+        const server = url.pathname === '/browser' ? browserServer : wsServer
+        server.handleUpgrade(request, socket, head, (webSocket) => {
           if (externalAuthorization) {
             externalSockets.set(webSocket, externalAuthorization)
           }
@@ -3558,6 +3576,8 @@ const startWebHttpServer = async (options: WebServerOptions): Promise<RunningWeb
   }
   server.on('upgrade', handleUpgrade)
 
+  // Both sockets use the same authentication, client lease, revocation and shutdown.
+  // The browser has its own inbound file budget. Events remain receive-only.
   wsServer.on('connection', (socket, request) => {
     senders.set(
       socket,
@@ -3617,6 +3637,21 @@ const startWebHttpServer = async (options: WebServerOptions): Promise<RunningWeb
     // This is a server-to-client event stream. `ws` performs the protocol close for oversized
     // messages before emitting `error`; consuming it here prevents an attacker-triggered exception.
     socket.on('error', () => undefined)
+    if (url.pathname === '/browser') {
+      // Exclude dedicated browser transports from legacy event broadcasts.
+      livenessSockets.add(socket)
+      socket.on('pong', () => awaitingPong.delete(socket))
+      browsers.connect(
+        socket,
+        clientPrincipalId,
+        clientId,
+        () => lease.isCurrent() && isWebSocketAuthorizationCurrent(socket),
+        // The socket lease ends on disconnect. Accepted input still belongs
+        // to the live tab until client release or principal revocation.
+        () => externalAuthorization?.isCurrent() ?? true
+      )
+      return
+    }
     socket.on('message', () => socket.close(1002, 'Inbound messages are not supported'))
     socket.on('pong', () => awaitingPong.delete(socket))
     if (url.searchParams.get('liveness') === '1') livenessSockets.add(socket)
@@ -3840,6 +3875,7 @@ const startWebHttpServer = async (options: WebServerOptions): Promise<RunningWeb
       await new Promise<void>((resolve) => listener.close(() => resolve()))
     },
     closeExternalConnections: (principalId) => {
+      browsers.revoke(principalId)
       if (principalId === undefined) remoteReplayFloors.clear()
       else remoteReplayFloors.delete(principalId)
       for (const [socket, authorization] of externalSockets) {
@@ -3861,6 +3897,9 @@ const startWebHttpServer = async (options: WebServerOptions): Promise<RunningWeb
       removeBroadcastSink()
       removeTaskProgressSink?.()
       for (const socket of sockets) socket.close()
+      for (const socket of browserServer.clients) socket.close()
+      browserServer.close()
+      await browsers.close()
       wsServer.close()
       // Stop accepting connections before force-closing handlers that ignore caller cancellation.
       const closePromise = new Promise<void>((resolveClose) => server.close(() => resolveClose()))

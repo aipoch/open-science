@@ -1,4 +1,6 @@
-import { useContext, useEffect, useLayoutEffect, useRef, type RefObject } from 'react'
+import { createPortal } from 'react-dom'
+import { BrowserPaneContext } from './browser-file-context'
+import { useId, useContext, useEffect, useLayoutEffect, useRef, type RefObject } from 'react'
 import type {
   WebviewTag,
   DidStartNavigationEvent,
@@ -8,6 +10,7 @@ import type {
 } from 'electron'
 import {
   SOURCE_PREVIEW_PARTITION,
+  type BrowserGuestEvent,
   type SourcePreviewLoadState
 } from '../../../../../shared/source-preview'
 import { PreviewActionMenuAdapterContext } from '../preview-actions/preview-action-adapter-context'
@@ -25,20 +28,36 @@ const getGuestId = (guest: WebviewTag): number | undefined => {
 // StrictMode's effect replay only replaces subscriptions, not the DOM node or browsing context.
 export const SourceWebview = ({
   sourceUrl,
+  concealed = false,
   title,
   webviewRef,
+  partition = SOURCE_PREVIEW_PARTITION,
+  onBrowserEvent,
   onState
 }: {
   sourceUrl: string
+  concealed?: boolean
   title: string
   webviewRef: RefObject<WebviewTag | null>
+  partition?: string
+  onBrowserEvent?: (event: BrowserGuestEvent) => void
   onState: (state: SourcePreviewLoadState) => void
 }): React.JSX.Element => {
+  const handlers = useRef({ onState, onBrowserEvent })
+  useLayoutEffect(() => {
+    handlers.current = { onState, onBrowserEvent }
+  })
   const hostRef = useRef<HTMLDivElement>(null)
+  const inPane = useContext(BrowserPaneContext)
+  const anchor = '--browser-' + useId().replace(/[^a-z0-9_-]/gi, '')
+  const dock = inPane && typeof CSS !== 'undefined' && CSS.supports('position-anchor', anchor)
   const adapter = useContext(PreviewActionMenuAdapterContext)
   useLayoutEffect(() => {
     const host = hostRef.current!
-    const guest = webviewRef.current ?? (document.createElement('webview') as WebviewTag)
+    const guest =
+      webviewRef.current?.parentElement === host
+        ? webviewRef.current
+        : (document.createElement('webview') as WebviewTag)
     webviewRef.current = guest
     let navigationId = 0
     let lastState: SourcePreviewLoadState = {
@@ -49,7 +68,7 @@ export const SourceWebview = ({
     }
     const publish = (state: SourcePreviewLoadState): void => {
       lastState = state
-      onState(state)
+      handlers.current.onState(state)
     }
     const start = (event: DidStartNavigationEvent): void => {
       if (event.isMainFrame && !event.isInPlace)
@@ -113,15 +132,27 @@ export const SourceWebview = ({
         failure: 'navigation-blocked'
       })
     })
+    const unsubscribeBrowser = window.api.sourcePreview?.onBrowserEvent?.((event) => {
+      if (guest.isConnected && event.guestId === getGuestId(guest))
+        if (event.type === 'link-menu') {
+          const bounds = guest.getBoundingClientRect()
+          handlers.current.onBrowserEvent?.({
+            ...event,
+            x: event.x - bounds.left,
+            y: event.y - bounds.top
+          })
+        } else handlers.current.onBrowserEvent?.(event)
+    })
     if (!guest.hasAttribute('src')) {
       guest.setAttribute('data-source-preview-frame', '')
       guest.setAttribute('data-source-url', sourceUrl)
       guest.setAttribute('class', 'absolute inset-0 flex size-full bg-white')
-      guest.setAttribute('partition', SOURCE_PREVIEW_PARTITION)
+      guest.setAttribute('partition', partition)
       guest.setAttribute('src', sourceUrl)
       host.appendChild(guest)
     }
     return () => {
+      unsubscribeBrowser?.()
       unsubscribeBlocked?.()
       guest.removeEventListener('did-start-navigation', start)
       guest.removeEventListener('did-frame-navigate', navigate)
@@ -129,7 +160,27 @@ export const SourceWebview = ({
       guest.removeEventListener('did-fail-load', fail)
       guest.removeEventListener('render-process-gone', gone)
     }
-  }, [sourceUrl, webviewRef, onState])
+  }, [sourceUrl, webviewRef, partition])
+  useEffect(() => {
+    if (concealed) return
+    let secondFrame: number | undefined
+    const firstFrame = requestAnimationFrame(() => {
+      secondFrame = requestAnimationFrame(() => {
+        const guest = webviewRef.current
+        if (
+          !guest?.isConnected ||
+          guest.closest('[hidden], [inert]') ||
+          guest.getClientRects().length === 0
+        )
+          return
+        guest.focus()
+      })
+    })
+    return () => {
+      cancelAnimationFrame(firstFrame)
+      if (secondFrame !== undefined) cancelAnimationFrame(secondFrame)
+    }
+  }, [concealed, webviewRef])
   useEffect(() => {
     webviewRef.current?.setAttribute('title', title)
   }, [title, webviewRef])
@@ -153,5 +204,30 @@ export const SourceWebview = ({
       }),
     [adapter, webviewRef]
   )
-  return <div ref={hostRef} className="absolute inset-0" />
+  if (!dock) return <div ref={hostRef} className="absolute inset-0" />
+  // moveBefore preserves the custom element but Electron tears down its
+  // inner WebContents on disconnect. Move only the layout anchor. Native
+  // CSS anchor sizing also follows splitter drags, zoom and hidden panes.
+  return (
+    <>
+      <div className="absolute inset-0" style={{ anchorName: anchor }} aria-owns={anchor} />
+      {createPortal(
+        <div
+          id={anchor}
+          ref={hostRef}
+          hidden={concealed}
+          className="fixed z-[1] overflow-hidden"
+          style={{
+            positionAnchor: anchor,
+            top: 'anchor(top)',
+            left: 'anchor(left)',
+            width: 'anchor-size(width, 0px)',
+            height: 'anchor-size(height, 0px)',
+            positionVisibility: 'anchors-visible'
+          }}
+        />,
+        document.body
+      )}
+    </>
+  )
 }

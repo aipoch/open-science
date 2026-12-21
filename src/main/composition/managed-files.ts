@@ -23,6 +23,7 @@ import { GrantedLocalRootsRepository } from '../local-fs/granted-roots-repositor
 import { LocalFsService } from '../local-fs/service'
 import { ManagedFileVersionService } from '../managed-file-versions/service'
 import { createManagedPreviewOwnerRegistry } from '../managed-preview-owner-registry'
+import { extractZipLenient } from '@aipoch/skills/sources'
 import { ManagedPreviewResources, type LocalPreviewFile } from '../managed-preview-resources'
 
 import { NotebookInputRegistry } from '../notebook/input-registry'
@@ -194,6 +195,54 @@ export function composeManagedFiles({
   const pptxDraftReview = new PptxDraftReview(managedFileVersionService, pptxDrafts)
   // One registry owns short-lived capability URLs for both managed artifact repositories.
   const previewResources = new ManagedPreviewResources({
+    browserIdentityRoot: resolveConfigRoot(),
+    extractBrowserZip: extractZipLenient,
+    // The same generation and publication instant form the upper bound.
+    // Never substitute today's latest version for a historical resource.
+    generatedFiles: async (projectId, fileId, versionId) => {
+      const client = await getProjectDbClient(resolveConfigRoot())
+      const entry = await client.artifactVersion.findFirst({
+        where: { id: versionId, artifactId: fileId, artifact: { projectId } },
+        select: {
+          artifactRunId: true,
+          createdAt: true,
+          agentFrameId: true,
+          filename: true,
+          artifact: { select: { sessionId: true } }
+        }
+      })
+      if (!entry?.artifactRunId || !entry.agentFrameId) return []
+      const rows = await client.artifactVersion.findMany({
+        where: {
+          artifactRunId: entry.artifactRunId,
+          agentFrameId: entry.agentFrameId,
+          artifact: { projectId, sessionId: entry.artifact.sessionId },
+          originKind: 'agent_generated',
+          state: { in: ['pending', 'finalized'] },
+          createdAt: { lte: entry.createdAt },
+          artifactId: { not: fileId }
+        },
+        select: { id: true, artifactId: true, filename: true },
+        orderBy: [{ createdAt: 'desc' }, { versionNumber: 'desc' }],
+        take: 2049
+      })
+      if (rows.length > 2048) return []
+      const members = new Map<string, (typeof rows)[number]>()
+      const conflicts = new Set<string>()
+      for (const row of rows) {
+        const name = row.filename
+        if (name === entry.filename || !name || /[\\/:\0]/u.test(name) || name.startsWith('.'))
+          continue
+        const previous = members.get(name)
+        if (!previous) members.set(name, row)
+        else if (previous.artifactId !== row.artifactId) conflicts.add(name)
+      }
+      return [...members].flatMap(([path, row]) =>
+        conflicts.has(path) ? [] : [{ path, fileId: row.artifactId, versionId: row.id }]
+      )
+    },
+    resolveGrantedRoot: async (id) =>
+      (await localFsService.listGrantedRoots()).find((root) => root.id === id)?.path,
     isSceneVideoFile,
     openCaseAttachment,
     openPackageAttachment: async ({ projectId, sessionId, path }) => {

@@ -1,4 +1,4 @@
-import type { ManagedPreviewSource } from '../../../../../shared/preview-resources'
+import type { ManagedPreviewSource, BrowserFiles } from '../../../../../shared/preview-resources'
 
 type PreviewResourceIdentity = {
   imageGenerationSessionId?: string
@@ -6,6 +6,8 @@ type PreviewResourceIdentity = {
   sessionId?: string
   source?: ManagedPreviewSource
   path: string
+  browserRootId?: string
+  browserFiles?: BrowserFiles
   managedFileId?: string
   selectedVersionId?: string
   mimeType?: string
@@ -25,7 +27,10 @@ const createPreviewResourceKey = (identity: PreviewResourceIdentity): string =>
     identity.mimeType ?? null,
     identity.size ?? null,
     identity.mtimeMs ?? null,
-    identity.imageGenerationSessionId ?? null
+    identity.imageGenerationSessionId ?? null,
+    ...(identity.browserRootId || identity.browserFiles
+      ? [identity.browserRootId, identity.browserFiles]
+      : [])
   ])
 
 export { createPreviewResourceKey }

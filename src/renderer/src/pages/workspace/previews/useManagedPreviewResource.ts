@@ -19,13 +19,32 @@ type ManagedPreviewResourceResult =
   | { requestKey: string; status: 'ready'; resource: ManagedPreviewResource }
   | { requestKey: string; status: 'error'; error: Error }
 
+// Encoding may still be staging the original bytes when the preview unmounts.
+// Pin the exact capability until the independent job has settled.
+const readers = new WeakMap<ManagedPreviewResource, Promise<void>>()
+export function pinPreviewResource(resource: ManagedPreviewResource): () => void {
+  const { promise, resolve } = Promise.withResolvers<void>()
+  const pending = readers.get(resource)
+  readers.set(resource, pending ? Promise.all([pending, promise]).then(() => {}) : promise)
+  return resolve
+}
+
 // Acquires and releases one managed-file capability with the component lifecycle.
 const useManagedPreviewResource = (
   item: Pick<PreviewFileItem, 'path' | 'source' | 'mimeType' | 'size' | 'mtimeMs'> &
     Partial<
-      Pick<PreviewFileItem, 'projectId' | 'sessionId' | 'managedFileId' | 'selectedVersionId'>
+      Pick<
+        PreviewFileItem,
+        | 'projectId'
+        | 'sessionId'
+        | 'managedFileId'
+        | 'selectedVersionId'
+        | 'browserRootId'
+        | 'browserFiles'
+      >
     > & { maxBytes?: number },
-  enabled = true
+  enabled = true,
+  browserZip?: string
 ): ManagedPreviewResourceState => {
   const [result, setResult] = useState<ManagedPreviewResourceResult | null>(null)
   // File metadata invalidates a capability when the same path is replaced in place.
@@ -35,6 +54,8 @@ const useManagedPreviewResource = (
     path,
     projectId,
     sessionId,
+    browserRootId,
+    browserFiles,
     managedFileId,
     selectedVersionId,
     mimeType,
@@ -56,6 +77,9 @@ const useManagedPreviewResource = (
           path,
           projectId,
           sessionId,
+          browserRootId,
+          browserFiles,
+          browserZip,
           managedFileId,
           selectedVersionId,
           mimeType,
@@ -90,9 +114,15 @@ const useManagedPreviewResource = (
       disposed = true
       // Releasing the capability lets the main process forget the path and future protocol access.
       if (acquiredResource) {
-        void window.api.previewResources
-          .release({ resourceId: acquiredResource.id })
-          .catch(() => undefined)
+        const resource = acquiredResource
+        const pending = readers.get(resource)
+        const release = (): void => {
+          void window.api.previewResources
+            .release({ resourceId: resource.id })
+            .catch(() => undefined)
+        }
+        if (pending) void pending.then(release)
+        else release()
       }
       queueMicrotask(() => {
         setResult((currentResult) =>
@@ -102,9 +132,12 @@ const useManagedPreviewResource = (
     }
   }, [
     enabled,
+    browserZip,
     mimeType,
     maxBytes,
     mtimeMs,
+    browserRootId,
+    browserFiles,
     managedFileId,
     path,
     projectId,

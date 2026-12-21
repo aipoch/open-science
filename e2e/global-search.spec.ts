@@ -696,12 +696,32 @@ test('uses the same preview and information tabs for generated files', async ({
   await dialog.getByRole('combobox', { name: 'Global search' }).fill('context-menu.html')
   await dialog.locator('[data-category="generated"]').click()
   await dialog.getByRole('listbox').getByRole('option').click()
+  await expect(dialog.locator('webview[title="Preview of context-menu.html"]')).toBeVisible()
+  const preview = (): ReturnType<ReturnType<typeof page.context>['pages']> =>
+    page
+      .context()
+      .pages()
+      .filter((p) => p.url().startsWith('open-science-preview://app-'))
+  await expect.poll(() => preview().length).toBe(1)
   await expect(
-    dialog
-      .frameLocator('iframe[title="Preview of context-menu.html"]')
-      .getByRole('heading', { name: 'HTML context menu fixture' })
+    preview()[0].getByRole('heading', { name: 'HTML context menu fixture' })
   ).toBeVisible()
-  await dialog.screenshot({ path: testInfo.outputPath('search-generated-file.png') })
+  const guest = preview()[0]
+  const width = await dialog.locator('webview').evaluate((el) => el.clientWidth)
+  console.log(
+    'Search viewport',
+    width,
+    await guest.evaluate(() => [innerWidth, innerHeight, scrollX, scrollY])
+  )
+  // The layout engine and the embedded surface round fractional CSS pixels independently.
+  await expect
+    .poll(async () => Math.abs((await guest.evaluate(() => innerWidth)) - width))
+    .toBeLessThanOrEqual(1)
+  expect(await guest.evaluate(() => [scrollX, scrollY])).toEqual([0, 0])
+  await page.screenshot({
+    animations: 'disabled',
+    path: testInfo.outputPath('search-generated-file.png')
+  })
   await dialog.getByRole('tab', { name: 'File information' }).click()
   await expect(dialog.getByRole('tabpanel')).toContainText('Generated files')
   await dialog.getByRole('button', { name: 'Open full screen preview' }).click()

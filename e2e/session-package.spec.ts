@@ -1453,6 +1453,36 @@ async function openIntroductionExport(
   return { page, projectId, dialog, archive, open }
 }
 
+async function checkGuestLayout(page: Page, guest: Page): Promise<void> {
+  const view = page.locator('webview:visible')
+  await expect(view).toBeVisible()
+  const dimensions = async (): Promise<number> => {
+    const width = await view.evaluate((el) => el.clientWidth)
+    return Math.abs(width - (await guest.evaluate(() => window.innerWidth)))
+  }
+  console.log(
+    'Embedded viewport',
+    await view.boundingBox(),
+    await guest.evaluate(() => [
+      innerWidth,
+      innerHeight,
+      devicePixelRatio,
+      document.body.getBoundingClientRect().x
+    ])
+  )
+  await expect.poll(dimensions, { timeout: 5000 }).toBeLessThanOrEqual(1)
+}
+
+async function introductionGuest(page: Page): Promise<Page> {
+  const find = (): Page | undefined =>
+    page
+      .context()
+      .pages()
+      .find((p) => /^open-science-preview:\/\/app-[0-9a-f]+\/introduction\.html/.test(p.url()))
+  await expect.poll(() => !!find(), { timeout: 15000 }).toBe(true)
+  return find()!
+}
+
 test('switches introduction formats and saves only the selected HTML draft', async ({
   app
 }, testInfo) => {
@@ -1532,9 +1562,8 @@ test('switches introduction formats and saves only the selected HTML draft', asy
   const withImage = `${htmlDraft} <img src="./figure%20%26%20chart.png" alt="figure &amp; chart.png">`
   await expect(htmlEditor).toHaveValue(withImage)
   await dialog.getByRole('radio', { name: 'Preview', exact: true }).click()
-  const previewFrame = dialog
-    .frameLocator('iframe[title="Preview of introduction.html"]')
-    .frameLocator('iframe[srcdoc]')
+  await expect(dialog.locator('[data-browser-navigation]')).toBeVisible()
+  const previewFrame = await introductionGuest(page)
   await expect(previewFrame.getByRole('heading', { name: 'Methods for readers' })).toBeVisible()
   await previewFrame.getByRole('button', { name: 'Calculate' }).click()
   await expect(previewFrame.getByRole('button', { name: '3' })).toBeVisible()
@@ -1587,8 +1616,11 @@ test('switches introduction formats and saves only the selected HTML draft', asy
   await expect(format).toHaveText('html')
   await expect(htmlEditor).toHaveValue(withImage)
   await dialog.getByRole('radio', { name: 'Preview', exact: true }).click()
-  await expect(inlineImage).toHaveJSProperty('naturalWidth', 1)
-  await expect(previewFrame.getByRole('button', { name: 'Calculate' })).toBeVisible()
+  const reopened = await introductionGuest(page)
+  await expect(
+    reopened.getByRole('link', { name: 'figure & chart.png', exact: true })
+  ).toHaveJSProperty('naturalWidth', 1)
+  await expect(reopened.getByRole('button', { name: 'Calculate' })).toBeVisible()
 })
 
 test('opens the imported HTML chart and its indexed CSV in separate workspace tabs', async ({
@@ -1637,18 +1669,39 @@ test('opens the imported HTML chart and its indexed CSV in separate workspace ta
   const panel = page.locator('#right-panel')
   const note = panel.getByRole('tab', { name: 'introduction.html', exact: true })
   await expect(note).toHaveAttribute('aria-selected', 'true')
-  const frame = panel
-    .frameLocator('iframe[title="Preview of introduction.html"]')
-    .frameLocator('iframe[srcdoc]')
+  await expect(panel.locator('[data-browser-navigation]')).toBeVisible()
+  const frame = await introductionGuest(page)
+  await checkGuestLayout(page, frame)
   await expect(frame.locator('svg polyline')).toHaveCount(2)
   await expect(frame.locator('svg polyline').first()).toBeVisible()
   await expect(frame.locator('#reading')).toContainText('1.8 cm')
-  await frame.getByRole('button', { name: 'Millimeters', exact: true }).click()
+  // Send physical input via the workbench. Direct CDP input to a child
+  // target can bypass the host bounds and hide an off-screen control.
+  const millimeters = await frame
+    .getByRole('button', { name: 'Millimeters', exact: true })
+    .boundingBox()
+  expect(millimeters).not.toBeNull()
+  await page
+    .locator('webview:visible')
+    .click({ position: { x: millimeters!.x + 8, y: millimeters!.y + 8 } })
   await expect(frame.locator('#reading')).toContainText('18 mm')
   const figure = frame.locator('img[alt="Seedling height trend"][role="link"]')
   await expect(figure).toHaveJSProperty('naturalWidth', 80)
   await figure.evaluate((image: HTMLImageElement) => image.click())
-  await page.screenshot({ path: testInfo.outputPath('workspace-introduction.png') })
+  await checkGuestLayout(page, frame)
+  const heading = await frame.locator('h1').boundingBox()
+  console.log('Introduction heading', heading)
+  expect(heading!.x + heading!.width).toBeLessThanOrEqual(await frame.evaluate(() => innerWidth))
+  await frame.evaluate(
+    () =>
+      new Promise<void>((resolve) =>
+        requestAnimationFrame(() => requestAnimationFrame(() => resolve()))
+      )
+  )
+  await writeFile(
+    testInfo.outputPath('workspace-introduction.png'),
+    await app.captureBrowserViewport()
+  )
   await expect(note).toHaveAttribute('aria-selected', 'true')
   await frame.locator('img[alt="View data"]').click()
   const imageTab = panel.getByRole('tab', { name: 'figure.png', exact: true })
@@ -4640,3 +4693,311 @@ test('shows large export notes literally across link and fence boundaries while 
     Buffer.from(expected)
   )
 })
+
+const browserJourney = test.extend({
+  trace: 'off',
+  channel: process.env.OPEN_SCIENCE_E2E_BROWSER_CHANNEL
+})
+browserJourney(
+  'S07 Web edits, exports and reimports a live HTML introduction with inline images and attachment links',
+  async ({ app, browser }, info) => {
+    test.setTimeout(200000)
+    const root = process.env.EB_EVIDENCE || info.outputDir
+    const initial = await app.completeOnboarding()
+    const projectId = await initial.evaluate(
+      async () => (await window.api.projects.create({ name: 'Water stations' })).id
+    )
+    const sessionId = 'measurement-reports'
+    await app.restartWithSessionFixture({
+      id: sessionId,
+      projectId,
+      title: 'Water report',
+      cwd: '',
+      status: 'idle',
+      messages: [],
+      createdAt: 1,
+      updatedAt: 1
+    })
+    const web = await browser.newPage({ viewport: { width: 1320, height: 920 } })
+    try {
+      await web.goto(await app.authenticatedWebUrl())
+      await expect(web.getByRole('region', { name: 'Projects', exact: true })).toBeVisible()
+      await web.evaluate(() =>
+        Object.defineProperty(window, 'showSaveFilePicker', {
+          value: undefined,
+          configurable: true
+        })
+      )
+      await startFixtureExport(web, projectId, sessionId)
+      const dialog = web.getByRole('dialog', { name: 'Export Session package', exact: true })
+      await dialog.getByRole('button', { name: 'Attachments', exact: true }).click()
+      await dialog.getByRole('combobox', { name: 'Introduction format' }).click()
+      await web.getByRole('option', { name: 'html', exact: true }).click()
+      const editor = dialog.getByRole('textbox', { name: 'introduction.html', exact: true })
+      const picker = web.waitForEvent('filechooser')
+      await dialog.getByRole('button', { name: 'Upload files', exact: true }).click()
+      const image = await sharp({
+        create: { width: 90, height: 43, channels: 3, background: '#cc5b32' }
+      })
+        .png()
+        .toBuffer()
+      await (
+        await picker
+      ).setFiles([
+        { name: 'water.png', mimeType: 'image/png', buffer: image },
+        {
+          name: 'observations.txt',
+          mimeType: 'text/plain',
+          buffer: Buffer.from('River depth: 2.3 metres.')
+        }
+      ])
+      await expect(dialog.getByText('observations.txt', { exact: true })).toBeVisible()
+      const html = `<!doctype html><meta charset="utf-8"><style>body{margin:0;font:17px system-ui}button,a{box-sizing:border-box;display:block;width:200px;height:48px;color:white;line-height:48px;background:#326}.ok{background:#2381dc}img{display:block}</style>
+   <button onclick="this.style.background='#15ca43';this.textContent='230 cm'">2.3 m</button>
+   <a href="./observations.txt">Open measurements</a><img alt="Water" src="./water.png" onload="if(this.naturalWidth===90)document.querySelector('button').className='ok'">
+   <h2>River measurements</h2>`
+      await editor.fill(html)
+      await dialog.getByRole('radio', { name: 'Preview', exact: true }).click()
+      const view = web.locator('[data-hosted-browser][data-ready=true]:visible')
+      const pixel = (): Promise<number[]> =>
+        view.evaluate((c: HTMLCanvasElement) =>
+          Array.from(c.getContext('2d')!.getImageData(15, 15, 1, 1).data)
+        )
+      const expectLoadedImage = async (): Promise<void> => {
+        await expect
+          .poll(
+            async () => {
+              const [red, , blue] = await pixel()
+              return red < 90 && blue > 185
+            },
+            { timeout: 20000 }
+          )
+          .toBe(true)
+      }
+      await expectLoadedImage()
+      await view.click({ position: { x: 40, y: 25 } })
+      await expect
+        .poll(async () => {
+          const [red, green] = await pixel()
+          return red < 80 && green > 170
+        })
+        .toBe(true)
+      await web.screenshot({ path: join(root, 'Web-edit.png') })
+      await dialog.getByRole('button', { name: 'Choose save location…' }).click()
+      await expect(dialog.getByText('Session package exported', { exact: true })).toBeVisible()
+      const transfer = web.waitForEvent('download')
+      await dialog.getByRole('button', { name: /^Download .*\.science/ }).click()
+      const archive = info.outputPath('web-report.science')
+      await (await transfer).saveAs(archive)
+      await dialog.getByRole('button', { name: 'Close', exact: true }).click()
+      const unpacked = info.outputPath('saved')
+      await readPackageArchive(archive, unpacked)
+      expect(await readFile(join(unpacked, 'attachment', 'introduction.html'), 'utf8')).toBe(html)
+      expect(await readFile(join(unpacked, 'attachment', 'water.png'))).toEqual(image)
+      await web.getByRole('main').evaluate(
+        (main, payload) => {
+          const dataTransfer = new DataTransfer()
+          dataTransfer.items.add(
+            new File([Uint8Array.from(atob(payload), (c) => c.charCodeAt(0))], 'water.science')
+          )
+          main.dispatchEvent(
+            new DragEvent('drop', { bubbles: true, cancelable: true, dataTransfer })
+          )
+        },
+        (await readFile(archive)).toString('base64')
+      )
+      const importing = web.getByRole('dialog', { name: 'Import Session package', exact: true })
+      await importing.getByRole('button', { name: 'New project', exact: true }).click()
+      await importing.getByLabel('Project name', { exact: true }).fill('Water reimport')
+      await importing.getByRole('button', { name: 'Continue', exact: true }).click()
+      await importing.getByRole('button', { name: 'Import', exact: true }).click()
+      await importing.getByRole('button', { name: 'Open imported Session', exact: true }).click()
+      await expect(web.getByRole('region', { name: 'Imported research history' })).toBeVisible()
+      await expectLoadedImage()
+      await web.screenshot({ path: join(root, 'Web-replay.png') })
+      await view.click({ position: { x: 45, y: 74 } })
+      await expect(web.getByText('River depth: 2.3 metres.', { exact: false }).last()).toBeVisible()
+      await web.screenshot({ path: join(root, 'Web-attachment.png') })
+      expect(await readFile(join(unpacked, 'attachment', 'introduction.html'), 'utf8')).toBe(html)
+    } finally {
+      await web.close()
+    }
+  }
+)
+
+for (const archiveKind of ['skill', 'web'] as const)
+  browserJourney(
+    'S03 S07 Desktop and Web run an indexed HTML member with adjacent assets in a reimported ZIP ' +
+      archiveKind,
+    async ({ app, browser }, info) => {
+      test.setTimeout(180000)
+      const root = process.env.EB_EVIDENCE || info.outputDir
+      const desktop = await app.completeOnboarding()
+      const projectId = await desktop.evaluate(
+        async () => (await window.api.projects.create({ name: 'Notebook archive' })).id
+      )
+      const archive = await app.configureSessionPackageDialogs()
+      const directory = info.outputPath('course-package')
+      const manifest = await readPackageArchive(
+        'src/main/session-package/fixtures/session-package-v0.31.1-minimal.science',
+        directory
+      )
+      const attachments = join(directory, 'attachment')
+      await mkdir(attachments)
+      const zip = buildDeterministicSpecialistZip({
+        ...(archiveKind === 'skill'
+          ? {
+              'skill.md': Buffer.from(
+                '---\nname: example-method\ndescription: Example method\n---\n# Evidence extraction'
+              )
+            }
+          : {}),
+        'optics.html': Buffer.from(
+          '<!doctype html><meta charset=utf-8><style>body{margin:0}button{background:black;color:white;display:block;width:220px;height:60px;border:0}</style><button id=plot>Optics</button><script src="assets/plot.js"></script>'
+        ),
+        'assets/plot.js': Buffer.from(
+          "const b=document.querySelector('button');b.style.background='#2153dd';b.onclick=()=>{b.style.background='#15ca43';b.textContent='Refraction'}"
+        )
+      })
+      const files: PackageAttachmentIndex['files'] = []
+      for (const [name, data, mimeType] of [
+        ['introduction.md', Buffer.from('[Open optics](./method.zip)'), 'text/markdown'],
+        ['method.zip', zip, 'application/zip']
+      ] as const) {
+        await writeFile(join(attachments, name), data)
+        files.push({
+          id: 'att_' + files.length,
+          name,
+          originalName: name,
+          categoryId: null,
+          size: data.length,
+          sha256: createHash('sha256').update(data).digest('hex'),
+          mimeType,
+          addedAt: '2026-01-01T00:00:00Z'
+        })
+      }
+      await writeFile(
+        join(attachments, 'attachment.json'),
+        JSON.stringify({
+          projectId: manifest.source.projectId,
+          sessionId: manifest.source.sessionId,
+          schemaVersion: 1,
+          revision: 1,
+          categories: [],
+          files
+        })
+      )
+      await writeFile(
+        join(directory, 'manifest.json'),
+        JSON.stringify({ ...manifest, requiredFeatures: ['attachment'] })
+      )
+      await writePackageArchive(directory, archive)
+      const bytes = await readFile(archive)
+      const web = await browser.newPage({ viewport: { width: 1400, height: 900 } })
+      try {
+        for (const [label, page] of [
+          ['Desktop', desktop],
+          ['Web', web]
+        ] as const) {
+          if (page === desktop)
+            await page.evaluate((id) => {
+              void window.api.sessions.importPackage({ projectId: id })
+            }, projectId)
+          else {
+            // Connect after the desktop import has settled. Its transient dialog
+            // would otherwise also cover the other client's drop surface.
+            await web.goto(await app.authenticatedWebUrl())
+            await expect(web.getByRole('region', { name: 'Projects', exact: true })).toBeVisible()
+            await expect(page.getByRole('main')).toBeVisible()
+            await page.getByRole('main').evaluate((main, data) => {
+              const dataTransfer = new DataTransfer()
+              dataTransfer.items.add(
+                new File([Uint8Array.from(atob(data), (x) => x.charCodeAt(0))], 'course.science')
+              )
+              main.dispatchEvent(
+                new DragEvent('drop', { bubbles: true, cancelable: true, dataTransfer })
+              )
+            }, bytes.toString('base64'))
+          }
+          const dialog = page.getByRole('dialog', { name: 'Import Session package', exact: true })
+          if (page === web) {
+            await dialog.getByRole('button', { name: 'New project', exact: true }).click()
+            await dialog.getByLabel('Project name', { exact: true }).fill('Web optics')
+            await dialog.getByRole('button', { name: 'Continue', exact: true }).click()
+          }
+          await dialog.getByRole('button', { name: 'Import', exact: true }).click()
+          await dialog.getByRole('button', { name: 'Open imported Session', exact: true }).click()
+          const banner = page.getByRole('region', {
+            name: 'Science package attachments',
+            exact: true
+          })
+          await banner.getByRole('button', { name: 'introduction.md', exact: true }).click()
+          await page.getByRole('link', { name: 'Open optics' }).click()
+          if (archiveKind === 'skill') {
+            await expect(page.getByRole('heading', { name: 'Evidence extraction' })).toBeVisible()
+            const open = page.getByRole('button', { name: 'optics.html', exact: true })
+            if (!(await open.isVisible()))
+              await page.getByRole('button', { name: 'Files in archive' }).click()
+            await open.click()
+          }
+          const view = page.locator(
+            'webview:visible,[data-hosted-browser][data-ready=true]:visible'
+          )
+          await expect(view).toBeVisible()
+          const expectPlot = async (expected: number[]): Promise<void> => {
+            // Hosted frames use JPEG. Check every channel with a small tolerance.
+            await expect
+              .poll(async () => {
+                const measured =
+                  page === desktop
+                    ? await page
+                        .context()
+                        .pages()
+                        .find((p) => p.url().startsWith('open-science-preview://app-'))
+                        ?.locator('#plot')
+                        .evaluate((el) =>
+                          getComputedStyle(el).backgroundColor.match(/\d+/g)?.map(Number)
+                        )
+                    : await view.evaluate((canvas: HTMLCanvasElement) =>
+                        Array.from(canvas.getContext('2d')!.getImageData(10, 10, 1, 1).data).slice(
+                          0,
+                          3
+                        )
+                      )
+                if (!measured || measured.length !== 3) return Infinity
+                return Math.max(...measured.map((v, i) => Math.abs(v - expected[i])))
+              })
+              .toBeLessThan(15)
+          }
+          await expectPlot([33, 83, 221])
+          if (page === desktop)
+            await checkGuestLayout(
+              page,
+              page
+                .context()
+                .pages()
+                .find((p) => p.url().startsWith('open-science-preview://app-'))!
+            )
+          await view.click({ position: { x: 50, y: 20 } })
+          await expectPlot([21, 202, 67])
+          await page.screenshot({
+            animations: 'disabled',
+            path: join(root, label + '-' + archiveKind + '-zip.png')
+          })
+          await page.getByRole('button', { name: 'Show HTML source' }).click()
+          await expect(
+            page.locator('pre code:visible').filter({ hasText: 'assets/plot.js' }).first()
+          ).toBeVisible()
+          await page.screenshot({
+            animations: 'disabled',
+            path: join(root, label + '-' + archiveKind + '-zip-source.png')
+          })
+          await page.getByRole('button', { name: 'Show rendered HTML' }).click()
+          await expectPlot([21, 202, 67])
+          expect((await readFile(archive)).equals(bytes)).toBe(true)
+        }
+      } finally {
+        await web.close()
+      }
+    }
+  )

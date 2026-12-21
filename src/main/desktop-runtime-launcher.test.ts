@@ -500,7 +500,7 @@ describe('desktop preview proxy', () => {
       })
     )
     const response = await proxy.fetch(
-      new Request('open-science-preview://resource/file', {
+      new Request('open-science-preview://resource/file?part=2', {
         headers: { range: 'bytes=1-4', cookie: 'untrusted', authorization: 'untrusted' }
       })
     )
@@ -508,7 +508,7 @@ describe('desktop preview proxy', () => {
     expect(response.status).toBe(206)
     expect(response.headers.get('content-security-policy')).toBe("default-src 'none'")
     const [url, init] = fetcher.mock.calls[0]
-    expect(url).toBe('http://127.0.0.1:40001/preview/resource/file')
+    expect(url).toBe('http://127.0.0.1:40001/preview/resource/file?part=2')
     expect(init.headers.get('authorization')).toBe(`Bearer ${'b'.repeat(43)}`)
     expect(init.headers.get('cookie')).toBeNull()
     expect(response.headers.get('authorization')).toBeNull()

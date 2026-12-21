@@ -484,6 +484,7 @@ type ElectronApp = {
   restoreTeamFixtureSession: (serverUrl: string) => Promise<Page>
   authenticatedWebUrl: () => Promise<string>
   allowRendererConsoleError: (text: string) => void
+  captureBrowserViewport: () => Promise<Buffer>
   captureMainLog: (name: string) => Promise<string>
   captureWebNetworkState: () => Promise<{
     platform: string
@@ -574,6 +575,10 @@ type ElectronApp = {
   setMainWindowSize: (width: number, height: number) => Promise<void>
   setMainWindowSizeAndViewport: (width: number, height: number) => Promise<void>
   auditSourceAttachments: () => Promise<JSHandle<boolean[]>>
+  disconnectDesktopRuntime: () => Promise<void>
+  captureSaveAs: (path: string) => Promise<void>
+  captureGuestDownload: (url: string, path: string | null) => Promise<void>
+  crashBrowserGuest: (url: string) => Promise<void>
   pressSourcePreviewShortcut: (
     url: string,
     key: string,
@@ -705,7 +710,10 @@ const launchEnvironment = (
       dirname(storageRoot),
       'fake-remoteit-state.json'
     )
-    environment.OPEN_SCIENCE_REMOTEIT_BIN = process.execPath
+    environment.OPEN_SCIENCE_REMOTEIT_BIN =
+      process.platform === 'win32' ? process.execPath : join(fakeRemoteItRoot, 'remoteit')
+    if (process.platform !== 'win32')
+      environment.PATH = fakeRemoteItRoot + delimiter + environment.PATH
   }
   if (fakeAgentBinRoot) {
     const inheritedPath = Object.entries(environment).find(
@@ -916,6 +924,18 @@ const writeFakeAgentLauncher = async (binRoot: string): Promise<void> => {
 
 const writeFakeRemoteItCommands = async (root: string): Promise<void> => {
   await mkdir(root, { recursive: true })
+  if (process.platform !== 'win32') {
+    // The provider discovers PATH before its environment override. The backend
+    // can also run in a different directory from its launching desktop process.
+    await writeFile(
+      join(root, 'remoteit'),
+      `#!/bin/sh
+cd "$(dirname "$0")" || exit 1
+exec "${process.execPath}" "$@"
+`,
+      { mode: 0o700 }
+    )
+  }
   const source = `require(${JSON.stringify(FAKE_REMOTEIT_PATH)})\n`
   await Promise.all(
     ['exec-gql', 'service', 'status', 'version'].map((command) =>
@@ -1053,11 +1073,13 @@ const openMainWindow = async (
 ): Promise<Page> => {
   const page = await application.firstWindow()
   if (process.env.OPEN_SCIENCE_E2E_USE_CASE_GATE) {
-    await page.route('https://statics.aipoch.com/open-science/usecases/**/cover.png', (route) =>
-      route.fulfill({
-        contentType: 'image/svg+xml',
-        body: '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 640 360"><rect width="640" height="360" fill="#e7e5df"/></svg>'
-      })
+    await page.route(
+      'https://statics.aipoch.com/open-science/usecases/**/{cover,gallery-cover}.png',
+      (route) =>
+        route.fulfill({
+          contentType: 'image/svg+xml',
+          body: '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 640 360"><rect width="640" height="360" fill="#e7e5df"/></svg>'
+        })
     )
   }
   await applyHiddenWindowPresentation(page, windowMode)
@@ -1167,6 +1189,22 @@ class ElectronAppHarness implements ElectronApp {
 
   allowRendererConsoleError(text: string): void {
     this.rendererFailures.allowConsoleError(text)
+  }
+
+  async captureBrowserViewport(): Promise<Buffer> {
+    // Chromium's screenshot emulation can lay out the child webview at the
+    // width of the entire window. Read the actual composed Electron surface.
+    const window = await this.runningApplication.browserWindow(this.page)
+    try {
+      const png = await window.evaluate(async (main) =>
+        (await main.webContents.capturePage(undefined, { stayHidden: true, stayAwake: true }))
+          .toPNG()
+          .toString('base64')
+      )
+      return Buffer.from(png, 'base64')
+    } finally {
+      await window.dispose()
+    }
   }
 
   async captureMainLog(name: string): Promise<string> {
@@ -1924,6 +1962,58 @@ class ElectronAppHarness implements ElectronApp {
     await expect
       .poll(() => this.page.evaluate(() => ({ width: innerWidth, height: innerHeight })))
       .toEqual({ width, height })
+  }
+
+  async disconnectDesktopRuntime(): Promise<void> {
+    await this.runningApplication.evaluate(() => {
+      const pipe = (
+        process as NodeJS.Process & {
+          _getActiveHandles(): {
+            readable?: boolean
+            writable?: boolean
+            _handle?: { constructor: { name: string } }
+            destroy(): void
+          }[]
+        }
+      )
+        ._getActiveHandles()
+        .find(
+          (handle) =>
+            handle.readable && handle.writable && handle._handle?.constructor.name === 'Pipe'
+        )
+      if (!pipe) throw new Error('Desktop pipe missing')
+      pipe.destroy()
+    })
+  }
+
+  async captureSaveAs(path: string): Promise<void> {
+    await this.runningApplication.evaluate(({ dialog }, filePath) => {
+      dialog.showSaveDialog = async () => ({ canceled: false, filePath })
+    }, path)
+  }
+
+  async captureGuestDownload(url: string, path: string | null): Promise<void> {
+    await this.runningApplication.evaluate(
+      ({ webContents }, args) => {
+        const guest = webContents.getAllWebContents().find((c) => c.getURL() === args.url)
+        if (!guest) throw Error('Guest unavailable')
+        guest.session.once('will-download', (_event, item) => {
+          if (!args.path) item.cancel()
+          else item.setSavePath(args.path + '/' + item.getFilename().replaceAll('/', '_'))
+        })
+      },
+      { url, path }
+    )
+  }
+
+  async crashBrowserGuest(url: string): Promise<void> {
+    await this.runningApplication.evaluate(({ webContents }, url) => {
+      const candidate = webContents
+        .getAllWebContents()
+        .find((w) => w.getType() === 'webview' && w.getURL() === url)
+      if (!candidate) throw new Error('Missing browser guest.')
+      candidate.forcefullyCrashRenderer()
+    }, url)
   }
 
   async pressSourcePreviewShortcut(

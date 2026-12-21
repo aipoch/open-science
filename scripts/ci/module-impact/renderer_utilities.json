@@ -2,6 +2,7 @@
   "ownerPaths": [
     "src/renderer/src/lib/active-session-display.test.ts",
     "src/renderer/src/lib/customize-chat.test.ts",
+    "src/renderer/src/lib/clipboard.ts",
     "src/renderer/src/lib/customize-chat.ts",
     "src/renderer/src/lib/deep-link.navigation.test.tsx",
     "src/renderer/src/lib/deep-link.test.ts",
@@ -27,6 +28,7 @@
   "interfacePaths": [
     "src/renderer/src/lib/interface-scale.ts",
     "src/renderer/src/lib/active-session-display.ts",
+    "src/renderer/src/lib/clipboard.ts",
     "src/renderer/src/lib/customize-chat.ts",
     "src/renderer/src/lib/deep-link.ts",
     "src/renderer/src/lib/error-detail.ts",

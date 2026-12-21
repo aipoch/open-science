@@ -1,10 +1,12 @@
 // @vitest-environment jsdom
-import { act, StrictMode } from 'react'
+import { act, createRef, StrictMode } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { ActionMenuProvider } from '@/components/action-menu'
 import { SourceWebPreview } from './SourceWebPreview'
+import { SourceWebview } from './SourceWebview'
 import type { PreviewSourceItem } from '@/stores/preview-workbench-store'
+import type { WebviewTag } from 'electron'
 
 const item: PreviewSourceItem = {
   id: 'source:https://example.com/paper',
@@ -43,6 +45,41 @@ const render = async (title = 'Paper'): Promise<void> => {
   )
 }
 describe('source webview lifetime', () => {
+  it('focuses a connected guest after a concealed panel is revealed', async () => {
+    const frames: FrameRequestCallback[] = []
+    vi.stubGlobal('requestAnimationFrame', (callback: FrameRequestCallback) => {
+      frames.push(callback)
+      return frames.length
+    })
+    vi.stubGlobal('cancelAnimationFrame', vi.fn())
+    const webviewRef = createRef<WebviewTag>()
+    const renderSource = async (concealed: boolean): Promise<void> => {
+      await act(async () =>
+        root.render(
+          <SourceWebview
+            sourceUrl={item.url}
+            title={item.title}
+            concealed={concealed}
+            webviewRef={webviewRef}
+            onState={() => {}}
+          />
+        )
+      )
+    }
+    await renderSource(true)
+    const guest = webviewRef.current!
+    const focus = vi.fn()
+    Object.assign(guest, { getClientRects: () => [{}], focus })
+    await renderSource(false)
+    expect(focus).not.toHaveBeenCalled()
+    expect(frames).toHaveLength(1)
+    await act(async () => frames.shift()!(0))
+    expect(focus).not.toHaveBeenCalled()
+    expect(frames).toHaveLength(1)
+    await act(async () => frames.shift()!(0))
+    expect(focus).toHaveBeenCalledOnce()
+  })
+
   it('ignores guest broadcasts while a connected tag is still attaching', async () => {
     const listeners: {
       blocked: (request: { guestId: number; url: string; navigationId: number }) => void
@@ -142,9 +179,9 @@ describe('source webview lifetime', () => {
     )
     await render('Updated title')
     expect(container.querySelector('webview')).toBe(webview)
-    expect(container.querySelector('[data-source-preview-header-url]')?.textContent).toBe(
-      'https://example.com/redirect'
-    )
+    expect(
+      container.querySelector<HTMLInputElement>('[data-browser-navigation] input')?.value
+    ).toBe('https://example.com/redirect')
     expect(
       setAttribute.mock.calls.filter(([name]) => name === 'src' || name === 'partition')
     ).toEqual([
@@ -216,9 +253,9 @@ describe('source webview lifetime', () => {
       expect(container.querySelector('[data-source-preview-error]')).toBeNull()
       expect(container.querySelector('[data-source-preview-skeleton]')).toBeNull()
       expect(container.textContent).not.toContain('untrusted reason phrase')
-      expect(container.querySelector('[data-source-preview-header-url]')?.textContent).toBe(
-        item.url + '#details'
-      )
+      expect(
+        container.querySelector<HTMLInputElement>('[data-browser-navigation] input')?.value
+      ).toBe(item.url + '#details')
     }
   )
 })

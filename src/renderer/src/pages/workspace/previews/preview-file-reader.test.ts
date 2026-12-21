@@ -39,3 +39,30 @@ describe('createManagedPreviewRequest', () => {
     ).toThrow(/logical identity/i)
   })
 })
+
+it('keeps the selected root separate from a local filename and passes a pinned manifest to managed acquisition only', () => {
+  const browserFiles = {
+    entry: 'pages/a.html',
+    versionId: 'v1',
+    files: [{ path: 'style.css', fileId: 'style', versionId: 'v4' }]
+  }
+  expect(
+    createManagedPreviewRequest({
+      source: 'local',
+      path: '/course/a.html',
+      browserRootId: 'root',
+      browserFiles
+    })
+  ).toEqual({ source: 'local', path: '/course/a.html', browserRootId: 'root' })
+  expect(
+    createManagedPreviewRequest({
+      source: 'upload',
+      projectId: 'p',
+      path: 'stale',
+      managedFileId: 'file',
+      selectedVersionId: 'v1',
+      browserFiles,
+      browserRootId: 'root'
+    })
+  ).toEqual({ source: 'upload', projectId: 'p', fileId: 'file', versionId: 'v1', browserFiles })
+})

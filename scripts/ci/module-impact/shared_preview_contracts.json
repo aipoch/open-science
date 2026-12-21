@@ -1,10 +1,16 @@
 {
   "ownerPaths": [
+    "src/shared/browser-navigation.test.ts",
+    "src/shared/browser-command.ts",
+    "src/shared/browser-navigation.ts",
+    "src/shared/browser-data.ts",
     "src/shared/preview-context-menu.test.ts",
     "src/shared/preview-context-menu.ts",
     "src/shared/source-preview.ts"
   ],
   "interfacePaths": [
+    "src/shared/browser-command.ts",
+    "src/shared/browser-navigation.ts",
     "src/shared/acp.ts",
     "src/shared/agents-contract.ts",
     "src/shared/conversation-export.ts",
@@ -40,7 +46,7 @@
     "src/shared/wsl2-preview-manifest.ts"
   ],
   "testFiles": {
-    "owner": ["src/shared/preview-context-menu.test.ts"],
+    "owner": ["src/shared/browser-navigation.test.ts", "src/shared/preview-context-menu.test.ts"],
     "contract": ["src/shared/session-persistence.architecture.test.ts"],
     "consumer": [
       "src/main/session-diagnostics/schema-compatibility.integration.test.ts",

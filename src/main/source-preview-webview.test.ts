@@ -13,6 +13,7 @@ import {
 } from './source-preview-webview'
 
 const previewSession = Object.assign(new EventEmitter(), {
+  webRequest: { onResponseStarted: vi.fn() },
   setPermissionRequestHandler: vi.fn<Electron.Session['setPermissionRequestHandler']>(),
   setPermissionCheckHandler: vi.fn<Electron.Session['setPermissionCheckHandler']>(),
   clearCache: vi.fn(async () => undefined),
@@ -25,6 +26,7 @@ const previewSession = Object.assign(new EventEmitter(), {
 previewSession.setMaxListeners(0)
 
 vi.mock('electron', () => ({
+  app: { getPath: () => '/isolated/browser-downloads' },
   session: { fromPartition: vi.fn(() => previewSession) },
   webFrameMain: { fromId: vi.fn() }
 }))
@@ -76,7 +78,7 @@ const setup = (): {
 describe('source guest security', () => {
   it.each([
     { src: 'file:///private' },
-    { src: 'http://example.com' },
+    { src: 'http://user:password@example.com' },
     { src: 'javascript:alert(1)' },
     { src: 'https://user:password@example.com' },
     { partition: 'persist:other' },
@@ -160,10 +162,81 @@ describe('source guest security', () => {
     expect(s.guest.close).toHaveBeenCalledWith({ waitForBeforeUnload: false })
     expect(s.guest.setWindowOpenHandler).not.toHaveBeenCalled()
   })
+  it('admits HTTP in the isolated online profile and rejects arbitrary application partitions', () => {
+    const { host, guest, attach } = setup()
+    const event = {
+      preventDefault: vi.fn(),
+      isMainFrame: true,
+      url: 'http://example.com/article.html'
+    }
+    host.emit(
+      'will-attach-webview',
+      event,
+      {},
+      { src: event.url, partition: 'persist:open-science-source-preview-v1' }
+    )
+    attach()
+    guest.emit('will-frame-navigate', event)
+    expect(event.preventDefault).not.toHaveBeenCalled()
+    const id = 'c'.repeat(64)
+    host.emit(
+      'will-attach-webview',
+      event,
+      {},
+      {
+        src: 'open-science-preview://app-' + id + '/index.html',
+        partition: 'persist:open-science-app-' + id
+      }
+    )
+    expect(event.preventDefault).toHaveBeenCalledOnce()
+  })
+  it('sends native history without Chromium form contents, and stops after destruction', () => {
+    const { host, guest, attach } = setup()
+    const url = 'https://example.com/'
+    Object.assign(guest, {
+      navigationHistory: {
+        getActiveIndex: () => 1,
+        getAllEntries: () => [
+          { url, title: 'A', pageState: 'private' },
+          { url, title: 'B' }
+        ]
+      }
+    })
+    attach()
+    const response = previewSession.webRequest.onResponseStarted.mock.calls.at(-1)![0]
+    response({
+      resourceType: 'mainFrame',
+      url,
+      method: 'POST',
+      webContents: guest,
+      statusCode: 200
+    })
+    guest.emit('did-navigate', {}, url)
+    expect(host.send).toHaveBeenCalledWith(
+      'source-preview:browser',
+      expect.objectContaining({
+        guestId: 12,
+        type: 'history',
+        index: 1,
+        entries: [
+          { url, title: 'A' },
+          { url, title: 'B', method: 'POST' }
+        ]
+      })
+    )
+    expect(JSON.stringify(host.send.mock.calls)).not.toContain('private')
+    guest.emit('destroyed')
+    guest.emit('did-navigate-in-page', {}, url, true)
+    expect(host.send).toHaveBeenCalledTimes(1)
+  })
   it('blocks unsafe top-level URLs and redirects while admitting HTTPS descendants', () => {
     const s = setup()
     s.attach()
-    for (const url of ['file:///private', 'http://example.com', 'open-science-preview://private']) {
+    for (const url of [
+      'file:///private',
+      'javascript:alert(1)',
+      'open-science-preview://private'
+    ]) {
       const event = { preventDefault: vi.fn(), isMainFrame: true, url }
       s.guest.emit('did-start-navigation', { ...event, isSameDocument: false })
       s.guest.emit('will-frame-navigate', event)
@@ -180,7 +253,7 @@ describe('source guest security', () => {
     expect(s.guest.setWindowOpenHandler.mock.calls[0][0]()).toEqual({ action: 'deny' })
     expect(s.host.send).toHaveBeenCalledWith('source-preview:navigation-blocked', {
       guestId: 12,
-      url: 'http://example.com',
+      url: 'javascript:alert(1)',
       navigationId: 2
     })
   })
@@ -226,22 +299,22 @@ describe('source guest security', () => {
     s.guest.emit('will-frame-navigate', {
       preventDefault: vi.fn(),
       isMainFrame: true,
-      url: 'http://one.example'
+      url: 'file:///one.example'
     })
     s.guest.emit('did-start-navigation', { isMainFrame: true, isSameDocument: false })
     s.guest.emit('will-frame-navigate', {
       preventDefault: vi.fn(),
       isMainFrame: true,
-      url: 'http://two.example'
+      url: 'file:///two.example'
     })
     expect(s.host.send).toHaveBeenNthCalledWith(1, 'source-preview:navigation-blocked', {
       guestId: 12,
-      url: 'http://one.example',
+      url: 'file:///one.example',
       navigationId: 1
     })
     expect(s.host.send).toHaveBeenNthCalledWith(2, 'source-preview:navigation-blocked', {
       guestId: 12,
-      url: 'http://two.example',
+      url: 'file:///two.example',
       navigationId: 2
     })
   })
@@ -259,11 +332,11 @@ describe('source guest security', () => {
     s.guest.emit('did-start-navigation', { isMainFrame: false, isSameDocument: false })
     s.guest.emit('did-start-navigation', { isMainFrame: true, isSameDocument: true })
     const event = { preventDefault: vi.fn() }
-    s.guest.emit('will-redirect', event, 'http://blocked.example', false, true)
+    s.guest.emit('will-redirect', event, 'file:///blocked.example', false, true)
     expect(event.preventDefault).toHaveBeenCalledOnce()
     expect(s.host.send).toHaveBeenCalledWith('source-preview:navigation-blocked', {
       guestId: 12,
-      url: 'http://blocked.example',
+      url: 'file:///blocked.example',
       navigationId: 3
     })
     s.guest.emit('destroyed')
@@ -336,18 +409,71 @@ describe('source guest security', () => {
     s.guest.emit('destroyed')
     expect(check('https://third-party.example')).toBe(false)
   })
-  it('blocks only registered guest downloads and unregisters when the guest dies', () => {
+  it('keeps Chromium download handling and isolates native guest windows', () => {
     const s = setup()
     s.attach()
     const event = { preventDefault: vi.fn() }
     s.previewSession.emit('will-download', event, {}, {})
     expect(event.preventDefault).not.toHaveBeenCalled()
     s.previewSession.emit('will-download', event, {}, s.guest)
-    expect(event.preventDefault).toHaveBeenCalledOnce()
+    expect(event.preventDefault).not.toHaveBeenCalled()
+    const handler = s.guest.setWindowOpenHandler.mock.calls[0][0]
+    expect(handler({ url: 'about:blank', frameName: 'practice' })).toMatchObject({
+      action: 'allow',
+      overrideBrowserWindowOptions: {
+        webPreferences: { sandbox: true, nodeIntegration: false, webviewTag: false }
+      }
+    })
+    expect(handler({ url: 'file:///private/data' })).toEqual({ action: 'deny' })
+    expect(
+      handler({
+        url: 'https://example.com/next',
+        frameName: '_blank',
+        disposition: 'new-window'
+      })
+    ).toEqual({ action: 'deny' })
+    expect(s.host.send).toHaveBeenCalledWith('source-preview:browser', {
+      guestId: 12,
+      type: 'new-tab',
+      url: 'https://example.com/next',
+      background: false
+    })
     s.guest.emit('destroyed')
     event.preventDefault.mockClear()
     s.previewSession.emit('will-download', event, {}, s.guest)
     expect(event.preventDefault).not.toHaveBeenCalled()
+  })
+  it('scopes maintenance to the owning main frame and reserves simultaneous file names', async () => {
+    const s = setup()
+    const handle = vi.fn()
+    const host = Object.assign(new EventEmitter(), { ipc: { handle }, mainFrame: {} })
+    installSourcePreviewWebviews(
+      Object.assign(new EventEmitter(), { webContents: host }) as unknown as Electron.BrowserWindow
+    )
+    const handler = handle.mock.calls.find(([channel]) => channel === 'source-preview:data')![1]
+    const event = { sender: host, senderFrame: host.mainFrame }
+    const request = { type: 'data', action: 'downloads', mode: 'save' }
+    expect(() => handler({ ...event, senderFrame: {} }, request)).toThrow()
+    expect(() => handler({ ...event, sender: s.guest }, request)).toThrow()
+    await handler(event, request)
+    try {
+      s.attach()
+      const start = (name: string): ReturnType<typeof vi.fn> => {
+        const setSavePath = vi.fn()
+        s.previewSession.emit(
+          'will-download',
+          {},
+          Object.assign(new EventEmitter(), { getFilename: () => name, setSavePath }),
+          s.guest
+        )
+        return setSavePath
+      }
+      expect(start('course.exe')).not.toHaveBeenCalled()
+      expect(start('notes.json')).toHaveBeenCalledWith(expect.stringMatching(/notes\.json$/))
+      expect(start('notes.json')).toHaveBeenCalledWith(expect.stringMatching(/notes \(1\)\.json$/))
+    } finally {
+      await handler(event, { ...request, mode: 'ask' })
+    }
   })
   it('routes focused page find and shortcuts without intercepting composition', () => {
     const s = setup()
@@ -360,6 +486,17 @@ describe('source guest security', () => {
     expect(forward).not.toHaveBeenCalled()
     s.guest.emit('before-input-event', {}, { key: 'f', control: true })
     expect(forward).toHaveBeenCalledOnce()
+    const event = { preventDefault: vi.fn() }
+    const previous = { type: 'keyDown', key: '[', meta: true }
+    s.guest.emit('before-input-event', event, { ...previous, isComposing: true })
+    expect(event.preventDefault).not.toHaveBeenCalled()
+    s.guest.emit('before-input-event', event, previous)
+    expect(event.preventDefault).toHaveBeenCalledOnce()
+    expect(s.host.send).toHaveBeenCalledWith('source-preview:browser', {
+      guestId: 12,
+      type: 'traverse',
+      offset: -1
+    })
     s.host.emit('focus')
     expect(getActiveSourceContents(s.host)).toBeUndefined()
     s.guest.emit('focus')
@@ -380,6 +517,16 @@ describe('source guest security', () => {
     await Promise.resolve()
     expect(s.host.send).toHaveBeenCalledWith('source-preview:context-menu', {
       guestId: 12,
+      x: 100,
+      y: 200
+    })
+    s.host.send.mockClear()
+    s.guest.emit('context-menu', {}, { ...params, linkURL: 'http://example.net/paper' })
+    await Promise.resolve()
+    expect(s.host.send).toHaveBeenCalledWith('source-preview:browser', {
+      guestId: 12,
+      type: 'link-menu',
+      url: 'http://example.net/paper',
       x: 100,
       y: 200
     })

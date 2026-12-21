@@ -1351,11 +1351,17 @@ const registerDataContentApplicationCommands = (
           const status = await dependencies.researchVideoPresentation?.status(scope)
           if (!status?.result || status.result.id !== filmId) throw new Error()
           assertFilmCaller(invocation)
-          return await dependencies.managedPreview.acquire(invocation.callerLease, {
-            source: 'local',
-            path: status.result.playerPath,
-            purpose: 'download'
-          })
+          return await dependencies.managedPreview.acquire(
+            invocation.callerLease,
+            {
+              source: 'local',
+              path: status.result.playerPath,
+              projectId: scope.projectId,
+              sessionId: scope.sessionId,
+              maxBytes: 200 * 1024 * 1024
+            },
+            { publishedFilm: true }
+          )
         } catch {
           throw new Error('Research film preview is unavailable.')
         }

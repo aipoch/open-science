@@ -3,7 +3,10 @@ import type {
   ReadArtifactPreviewRequest
 } from '../../../../../shared/artifacts'
 import type { PreviewFileSource } from '@/stores/preview-workbench-contract'
-import type { AcquireManagedPreviewRequest } from '../../../../../shared/preview-resources'
+import type {
+  BrowserFiles,
+  AcquireManagedPreviewRequest
+} from '../../../../../shared/preview-resources'
 import { parseUploadVersionReference } from '../../../../../shared/uploads'
 import { parsePackageAttachmentContentPath } from '../../../../../shared/package-attachment'
 import { parseCaseAttachmentPreviewPath } from '../../../../../shared/case-attachments'
@@ -18,6 +21,9 @@ type PreviewRequestIdentity = {
 }
 
 type ManagedPreviewRequestInput = PreviewRequestIdentity & {
+  browserZip?: string
+  browserRootId?: string
+  browserFiles?: BrowserFiles
   imageGenerationSessionId?: string
   managedFileId?: string
   selectedVersionId?: string
@@ -48,6 +54,7 @@ const createManagedPreviewRequest = (
   const source = input.source ?? 'artifact'
   const scope = createPreviewRequestScope({ ...input, source })
   const presentation = {
+    ...(input.browserZip ? { browserZip: input.browserZip } : {}),
     ...(input.mimeType ? { mimeType: input.mimeType } : {}),
     ...(input.maxBytes === undefined ? {} : { maxBytes: input.maxBytes })
   }
@@ -62,6 +69,7 @@ const createManagedPreviewRequest = (
       source,
       projectId: scope.projectId,
       fileId: input.managedFileId,
+      ...(input.browserFiles ? { browserFiles: input.browserFiles } : {}),
       ...(input.imageGenerationSessionId
         ? { imageGenerationSessionId: input.imageGenerationSessionId }
         : {}),
@@ -73,6 +81,7 @@ const createManagedPreviewRequest = (
   return {
     source,
     path: input.path,
+    ...(source === 'local' && input.browserRootId ? { browserRootId: input.browserRootId } : {}),
     ...scope,
     ...presentation
   }

@@ -550,6 +550,7 @@ export function PackageAttachmentSelection({
   }>()
   const [category, setCategory] = useState('')
   const [preview, setPreview] = useState(false)
+  const [draftBrowserId] = useState(() => crypto.randomUUID())
   const [missingHtmlLink, setMissingHtmlLink] = useState(false)
   const notePreviewRef = useRef<HTMLDivElement>(null)
   const [tab, setTab] = useState<AttachmentTab>('files')
@@ -2333,6 +2334,7 @@ export function PackageAttachmentSelection({
                     <PreviewLoadingContent />
                   ) : (
                     <PackageIntroductionFrame
+                      draftId={draftBrowserId}
                       attachmentsKey={draft.files}
                       content={noteContent}
                       onOpenLink={(destination) => setMissingHtmlLink(!openNoteLink(destination))}

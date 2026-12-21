@@ -143,6 +143,18 @@ function classifyArchive(
   if (skill && !connectors.length && withinSkillLimits(files, manifests.keys()))
     return { kind: 'skill', entry: skill }
   if (!skill && connectors.length === 1) return { kind: 'connector', entry: connectors[0] }
+  // An ordinary attachment can itself be a website. Do not reclassify
+  // malformed indexed resources or ambiguous tool bundles as HTML.
+  if (!expected && !manifests.size && !connectors.length) {
+    const pages = Object.keys(files)
+      .filter((path) => /\.html?$/i.test(path))
+      .sort()
+    const entry =
+      pages.find((path) => /^index\.html?$/i.test(path)) ??
+      pages.find((path) => /\/index\.html?$/i.test(path)) ??
+      pages[0]
+    if (entry) return { kind: 'html', entry }
+  }
   return undefined
 }
 
@@ -256,7 +268,8 @@ export class PackageAttachmentPreviewCache {
       if (!missing(error)) throw error
       return undefined
     })
-    if (occupied) return { status: 'invalid', kind: resource.kind }
+    if (occupied)
+      return resource.kind === 'html' ? ordinary : { status: 'invalid', kind: resource.kind }
 
     const staging = await mkdtemp(join(dirname(path), '.attachment-preview-tmp-'))
     try {

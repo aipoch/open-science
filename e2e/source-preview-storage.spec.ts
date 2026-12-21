@@ -188,7 +188,7 @@ test('retains source cookies, cache and local storage while session storage ends
     expect(await remote.evaluate(() => window.open('https://example.com') === null)).toBe(true)
     expect(page.context().pages()).toHaveLength(pagesBeforePopup)
     await remote.evaluate(() => {
-      location.href = 'http://127.0.0.1/blocked'
+      location.href = 'open-science-preview://private/blocked'
     })
     expect(remote.url()).toBe(`${origin}/page`)
     const guestId = await page

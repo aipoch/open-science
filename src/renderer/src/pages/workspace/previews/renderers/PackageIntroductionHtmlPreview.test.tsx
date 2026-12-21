@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { act, cleanup, fireEvent, render, screen, type RenderResult } from '@testing-library/react'
-import { afterEach, beforeEach, describe, expect, it, vi, type Mock } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { useDesktopRuntimeRecoveryStore } from '@/stores/desktop-runtime-recovery-store'
 import type { PreviewFileItem } from '@/stores/preview-workbench-contract'
 import type { ArtifactPreviewResult } from '../../../../../../shared/artifacts'
@@ -22,7 +22,11 @@ const encoded = (content: string): ArtifactPreviewResult => ({
   truncated: false
 })
 const draftFrame = { source: 'html-draft-frame', path: 'draft.html' }
-const frameResource = { id: 'frame', url: 'about:blank' }
+const frameResource = {
+  id: 'frame',
+  url: 'about:blank',
+  application: { id: 'a'.repeat(64), path: 'introduction.html' }
+}
 const file = {
   id: 'att_intro',
   name: 'introduction.html',
@@ -80,38 +84,13 @@ function renderIntroduction(surface = 'workspace', size?: number): RenderResult 
   )
 }
 
-type FramePort = {
-  postMessage: Mock<(message: { parts: (string | { blob: Blob })[] }) => void>
-  close: Mock<() => void>
-  onmessage: (event: { data: string }) => void
-}
-
-async function connectFrame(): Promise<{ frame: HTMLIFrameElement; port: FramePort }> {
-  const frame = (await screen.findByTitle('Preview of introduction.html')) as HTMLIFrameElement
-  const port: FramePort = {
-    postMessage: vi.fn(),
-    close: vi.fn(),
-    onmessage: vi.fn<(event: { data: string }) => void>()
-  }
-  await act(async () => {
-    window.dispatchEvent(
-      new MessageEvent('message', {
-        source: frame.contentWindow,
-        origin: 'null',
-        data: { htmlDraftFrame: frame.src.split('#')[1] },
-        ports: [port as unknown as MessagePort]
-      })
-    )
-  })
-  return { frame, port }
-}
-
 describe('HTML package introduction preview', () => {
   const read = vi.fn()
   const list = vi.fn()
   const acquire = vi.fn()
   const readRange = vi.fn()
   const release = vi.fn()
+  const listen = vi.fn()
 
   beforeEach(() => {
     useDesktopRuntimeRecoveryStore.setState({ phase: 'connected', epoch: 0, closing: false })
@@ -121,6 +100,7 @@ describe('HTML package introduction preview', () => {
     acquire.mockResolvedValue(frameResource)
     release.mockResolvedValue(undefined)
     vi.stubGlobal('api', {
+      sourcePreview: { onBrowserEvent: listen, onContextMenu: vi.fn() },
       packageAttachments: { list, read },
       caseAttachments: { read },
       previewResources: { acquire, readRange, release }
@@ -135,11 +115,22 @@ describe('HTML package introduction preview', () => {
     vi.unstubAllGlobals()
   })
 
+  it('uses the same interactive browser and source switch for introductions', async () => {
+    acquire.mockResolvedValue({
+      ...frameResource,
+      application: { id: 'a'.repeat(64), path: 'introduction.html' }
+    })
+    renderIntroduction()
+    expect(await screen.findByRole('button', { name: 'Show HTML source' })).toBeTruthy()
+    expect(document.querySelector('[data-browser-navigation]')).not.toBeNull()
+    expect(document.querySelector('iframe')).toBeNull()
+  })
+
   it.each(['workspace', 'case', 'local web', 'remote web'])(
-    'opens the %s introduction in the ordinary HTML sandbox',
+    'opens the %s introduction in a dedicated application',
     async (surface) => {
       const { unmount } = renderIntroduction(surface)
-      const { frame, port } = await connectFrame()
+      await screen.findByRole('button', { name: 'Show HTML source' })
       expect(read).toHaveBeenCalledExactlyOnceWith(
         expect.objectContaining({
           attachmentId: file.id,
@@ -148,18 +139,31 @@ describe('HTML package introduction preview', () => {
           maxBytes: PACKAGE_INTRODUCTION_HTML_MAX_BYTES
         })
       )
+      const browserDocument = acquire.mock.calls[0][0].browserDocument
       expect(acquire).toHaveBeenCalledExactlyOnceWith(
-        surface === 'remote web' ? { ...workspaceAttachment, introductionFrame: true } : draftFrame
+        expect.objectContaining({
+          ...(surface === 'case'
+            ? draftFrame
+            : { ...workspaceAttachment, introductionFrame: true }),
+          browserDocument
+        })
       )
-      expect(frame.getAttribute('sandbox')).toBe('allow-scripts')
-      expect(frame.getAttribute('referrerpolicy')).toBe('no-referrer')
-      expect(port.postMessage).toHaveBeenCalledExactlyOnceWith({ parts: [html] })
-      act(() => port.onmessage({ data: './missing.png' }))
+      expect(browserDocument.html).toContain(html.slice(html.indexOf('<h1>')))
+      const guest = document.querySelector('webview')!
+      Object.assign(guest, { getWebContentsId: () => 7 })
+      const send = (guestId: number): void =>
+        listen.mock.calls.at(-1)![0]({
+          type: 'attachment',
+          guestId,
+          destination: './missing.png'
+        })
+      act(() => send(9))
+      expect(screen.queryByRole('alert')).toBeNull()
+      act(() => send(7))
       expect(screen.getByRole('alert').textContent).toContain('could not be found in this package')
       fireEvent.click(screen.getByRole('button', { name: 'Dismiss' }))
       expect(screen.queryByRole('alert')).toBeNull()
       unmount()
-      expect(port.close).toHaveBeenCalledOnce()
       expect(release).toHaveBeenCalledExactlyOnceWith({ resourceId: 'frame' })
     }
   )
@@ -204,7 +208,7 @@ describe('HTML package introduction preview', () => {
       )
     )
     list.mockResolvedValue([{ ...group, index: { ...group.index, files: [file, image] } }])
-    acquire.mockResolvedValueOnce(frameResource).mockResolvedValueOnce({
+    acquire.mockResolvedValueOnce({
       id: 'image',
       size: image.size,
       mimeType: image.mimeType
@@ -212,19 +216,23 @@ describe('HTML package introduction preview', () => {
     readRange.mockResolvedValue({ begin: 0, end: 4, total: 4, data: new Uint8Array(4) })
 
     renderIntroduction()
-    const { port } = await connectFrame()
-    expect(acquire.mock.calls).toEqual([
-      [draftFrame],
-      [{ ...workspaceAttachment, path, maxBytes: image.size, mimeType: image.mimeType }]
-    ])
+    await screen.findByRole('button', { name: 'Show HTML source' })
+    expect(acquire.mock.calls[0][0]).toEqual({
+      ...workspaceAttachment,
+      path,
+      maxBytes: image.size,
+      mimeType: image.mimeType
+    })
     expect(readRange).toHaveBeenCalledExactlyOnceWith({ resourceId: 'image', begin: 0, end: 4 })
     expect(release).toHaveBeenCalledExactlyOnceWith({ resourceId: 'image' })
-    expect(port.postMessage).toHaveBeenCalledOnce()
-    const { parts } = port.postMessage.mock.calls[0][0]
-    const images = parts.filter((part) => typeof part !== 'string')
-    expect(images).toHaveLength(33)
-    expect(new Set(images).size).toBe(1)
-    expect(images[0].blob).toMatchObject({ size: image.size, type: image.mimeType })
+    expect(acquire).toHaveBeenCalledTimes(3)
+    expect(acquire.mock.calls[1][0].browserAsset).toEqual({
+      mime: image.mimeType,
+      data: 'AAAAAA=='
+    })
+    const doc = acquire.mock.calls[2][0].browserDocument
+    expect(doc.assets).toEqual([{ id: 'frame', path: 'figure-0.png' }])
+    expect(doc.html.match(/src="figure-0.png"/g)).toHaveLength(33)
   })
 
   it('rejects invalid UTF-8 before it reaches the sandbox', async () => {

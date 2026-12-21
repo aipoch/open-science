@@ -1,0 +1,81 @@
+import { EventEmitter } from 'node:events'
+import { randomUUID } from 'node:crypto'
+import { WebSocket } from 'ws'
+import { expect, it, vi } from 'vitest'
+import { HostedBrowsers } from './hosted-browser'
+
+const launch = vi.hoisted(() => vi.fn())
+vi.mock('playwright-core', () => ({ chromium: { launchPersistentContext: launch } }))
+
+it.each(['close', 'disconnect'])(
+  'releases the host page and idle profile after %s',
+  async (reason) => {
+    vi.useFakeTimers()
+    const cdp = Object.assign(new EventEmitter(), { send: async () => undefined })
+    const page = Object.assign(new EventEmitter(), {
+      keyboard: { insertText: vi.fn() },
+      context: () => profile,
+      setViewportSize: vi.fn(),
+      bringToFront: vi.fn(),
+      goto: vi.fn(async () => undefined),
+      close: vi.fn(async () => undefined)
+    })
+    const profile = {
+      pages: () => [],
+      newPage: vi.fn(async () => page),
+      newCDPSession: async () => cdp,
+      close: vi.fn(async () => undefined)
+    }
+    launch.mockResolvedValue(profile)
+    const service = new HostedBrowsers('test')
+    const id = randomUUID()
+    const connect = (): EventEmitter => {
+      const socket = Object.assign(new EventEmitter(), {
+        readyState: WebSocket.OPEN,
+        send: vi.fn(),
+        close: vi.fn()
+      })
+      let current = true
+      socket.on('close', () => {
+        current = false
+      })
+      service.connect(
+        socket as unknown as WebSocket,
+        'local',
+        'client',
+        () => current,
+        () => true
+      )
+      socket.emit(
+        'message',
+        JSON.stringify({ type: 'attach', id, width: 640, height: 480, url: 'https://paper.test/' }),
+        false
+      )
+      return socket
+    }
+    try {
+      const first = connect()
+      await vi.advanceTimersByTimeAsync(0)
+      expect(page.goto).toHaveBeenCalledOnce()
+      first.emit('message', JSON.stringify({ type: 'text', text: '统计笔记' }), false)
+      first.emit('close')
+      await vi.advanceTimersByTimeAsync(14999)
+      expect(page.keyboard.insertText).toHaveBeenCalledExactlyOnceWith('统计笔记')
+      expect(page.close).not.toHaveBeenCalled()
+      if (reason === 'close') {
+        const next = connect()
+        await vi.advanceTimersByTimeAsync(1)
+        expect(page.close).not.toHaveBeenCalled()
+        expect(profile.newPage).toHaveBeenCalledOnce()
+        next.emit('message', JSON.stringify({ type: 'close' }), false)
+      } else await vi.advanceTimersByTimeAsync(1)
+      expect(page.close).toHaveBeenCalledOnce()
+      expect(profile.close).not.toHaveBeenCalled()
+      await vi.advanceTimersByTimeAsync(1000)
+      expect(profile.close).toHaveBeenCalledOnce()
+    } finally {
+      await service.close()
+      vi.useRealTimers()
+    }
+  }
+)

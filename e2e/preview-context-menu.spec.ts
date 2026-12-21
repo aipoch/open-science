@@ -1,6 +1,11 @@
+import { sourceScroll } from './fixtures/preview-source'
 import { expect } from '@playwright/test'
 import { PDFDocument } from 'pdf-lib'
-import { realpath, writeFile } from 'node:fs/promises'
+import { once } from 'node:events'
+import { createServer } from 'node:http'
+import { join } from 'node:path'
+import { sendPrompt, openProjectSession } from './certification/helpers'
+import { realpath, readFile, writeFile } from 'node:fs/promises'
 import type { Page } from 'playwright'
 
 import { test } from './fixtures/electron-app'
@@ -11,6 +16,26 @@ const PROJECT_NAME = 'Preview context menu journey'
 const TEXT_FILE_NAME = 'context-menu.txt'
 const HTML_FILE_NAME = 'context-menu.html'
 const PDF_FILE_NAME = 'context-menu.pdf'
+
+// Playwright reports guest positions relative to their own viewport. The menu
+// is drawn by the host, so compare with the actual visible webview offset.
+const htmlGuest = async (page: Page): Promise<Page> => {
+  const view = page.locator(`webview[title="Preview of ${HTML_FILE_NAME}"]:visible`)
+  await expect(view).toBeVisible()
+  const url = (await view.getAttribute('src'))!.split('?launch=')[0]
+  await expect
+    .poll(() =>
+      page
+        .context()
+        .pages()
+        .some((candidate) => candidate.url() === url)
+    )
+    .toBe(true)
+  return page
+    .context()
+    .pages()
+    .find((candidate) => candidate.url() === url)!
+}
 
 const blankPdf = async (): Promise<Buffer> => {
   const pdf = await PDFDocument.create()
@@ -113,9 +138,18 @@ test('opens positioned shared preview actions from DOM, HTML, PDF, and Office co
 
   await page.getByRole('tab', { name: 'Files' }).click()
   await openLocalFile(page, HTML_FILE_NAME)
+  const tools = page.locator('[data-browser-file-tools]:visible')
+  await expect(tools.getByRole('button', { name: 'Versions' })).toHaveCount(0)
+  await tools.getByRole('button', { name: 'Show HTML source' }).click()
+  await expect(page.locator('pre code:visible').first()).toContainText(
+    'Local HTML context menu fixture'
+  )
+  if (process.env.EB_EVIDENCE)
+    await page.screenshot({ path: process.env.EB_EVIDENCE + '/Desktop-local-source.png' })
+  await tools.getByRole('button', { name: 'Show rendered HTML' }).click()
   await app.setMainWindowZoomFactor(1.25)
   try {
-    const localHtmlFrame = page.frameLocator(`iframe[title="Preview of ${HTML_FILE_NAME}"]`)
+    const localHtmlFrame = await htmlGuest(page)
     await expect(
       localHtmlFrame.getByRole('heading', { name: 'Local HTML context menu fixture' })
     ).toBeVisible()
@@ -130,16 +164,18 @@ test('opens positioned shared preview actions from DOM, HTML, PDF, and Office co
     })
     const frameClick = { x: 8, y: 10 }
     const localHtmlHeadingBounds = await localHtmlHeading.boundingBox()
+    const hostBounds = await page.locator('webview:visible').boundingBox()
+    expect(hostBounds).not.toBeNull()
     expect(localHtmlHeadingBounds).not.toBeNull()
     await localHtmlHeading.click({ button: 'right', position: frameClick })
     await expectContentMenu(page, ['Copy path', 'Download', 'Save as artifact'])
     const menuBounds = await page.getByTestId('preview-content-context-menu').boundingBox()
     expect(menuBounds).not.toBeNull()
     expect(
-      Math.abs(menuBounds!.x - (localHtmlHeadingBounds!.x + frameClick.x))
+      Math.abs(menuBounds!.x - (hostBounds!.x + localHtmlHeadingBounds!.x + frameClick.x))
     ).toBeLessThanOrEqual(1)
     expect(
-      Math.abs(menuBounds!.y - (localHtmlHeadingBounds!.y + frameClick.y))
+      Math.abs(menuBounds!.y - (hostBounds!.y + localHtmlHeadingBounds!.y + frameClick.y))
     ).toBeLessThanOrEqual(1)
     await page.keyboard.press('Escape')
 
@@ -196,7 +232,7 @@ test('opens positioned shared preview actions from DOM, HTML, PDF, and Office co
   })
 
   await page.getByRole('button', { name: `Preview generated file ${HTML_FILE_NAME}` }).click()
-  const managedHtmlFrame = page.frameLocator(`iframe[title="Preview of ${HTML_FILE_NAME}"]`)
+  const managedHtmlFrame = await htmlGuest(page)
   await expect(
     managedHtmlFrame.getByRole('heading', { name: 'HTML context menu fixture' })
   ).toBeVisible()
@@ -288,4 +324,165 @@ test('opens positioned shared preview actions from DOM, HTML, PDF, and Office co
   expect(
     Math.abs(spreadsheetMenuBounds!.y - (spreadsheetBounds!.y + spreadsheetClick.y))
   ).toBeLessThanOrEqual(2)
+})
+
+test('S01 S15 S17 host-local HTML and a project attachment retain different views across online navigation', async ({
+  app,
+  browser
+}, info) => {
+  test.setTimeout(150000)
+  const root = process.env.EB_EVIDENCE || info.outputDir
+  const web = await browser.newPage({ viewport: { width: 1240, height: 840 } })
+  const pages: string[] = []
+  const server = createServer((req, res) => {
+    pages.push(req.url || '')
+    res
+      .writeHead(200, { 'Content-Type': 'text/html;charset=utf-8', 'X-Frame-Options': 'DENY' })
+      .end(
+        '<title>Review</title><style>body{margin:0;font:16px system-ui}h1{margin:0;padding:32px;background:#164369;color:white}</style><h1>Review</h1><p>Reading position confirmed</p>'
+      )
+  })
+  server.listen(0, '127.0.0.1')
+  await once(server, 'listening')
+  const port = server.address()
+  if (!port || typeof port === 'string') throw Error()
+  const article = 'http://127.0.0.1:' + port.port + '/review.html'
+  const directory = await app.createTestDirectory('local-handbook')
+  const local = 'local-handbook.htm'
+  const managed = 'appendix.html'
+  const html =
+    '<!doctype html><title>Handbook</title><style>body{margin:0}button{display:block;width:200px;height:50px}</style>' +
+    '<button onclick="document.querySelector(\'input\').checked=true;window.scrollTo(0,500)">Remember</button><input type="checkbox"><div style="height:450px"></div>\n' +
+    '<button style="position:fixed;top:80px" onclick="location.href=\'' +
+    article +
+    "?y='+scrollY+'&amp;value='+document.querySelector('input').checked\">Read review</button>\n" +
+    '<script>window.addEventListener("load",()=>document.getElementById("result").textContent="Ready")</script>\n' +
+    '<output id="result"></output>\n' +
+    Array.from({ length: 320 }, (_, i) => '<p>Reference ' + i + '</p>').join('\n')
+  try {
+    await writeFile(join(directory, local), html)
+    await app.completeOnboarding()
+    const desktop = await app.configureFakeAgent()
+    await createProjectViaUi(desktop, 'Handbook')
+    await desktop.locator('input[type=file][multiple]').setInputFiles({
+      name: managed,
+      mimeType: 'text/html',
+      buffer: Buffer.from('<h1>Appendix</h1>')
+    })
+    await expect(
+      desktop.getByRole('button', { name: 'Remove attachment ' + managed })
+    ).toBeVisible()
+    await sendPrompt(desktop, 'Review the appendix', 'Deterministic reply:')
+    await web.goto(await app.authenticatedWebUrl())
+    await openProjectSession(web, 'Handbook', 'Review the appendix')
+    for (const [label, page] of [
+      ['Desktop', desktop],
+      ['Web', web]
+    ] as const) {
+      pages.length = 0
+      await page.getByRole('button', { name: 'Preview uploaded attachment ' + managed }).click()
+      const bar = page.locator('[data-browser-navigation]:visible')
+      const field = bar.getByRole('textbox')
+      const tools = page.locator('[data-browser-file-tools]:visible')
+      const source = tools.getByRole('button', { name: 'Show HTML source' })
+      const render = tools.getByRole('button', { name: 'Show rendered HTML' })
+      const surface = page.locator('webview:visible,[data-hosted-browser][data-ready=true]:visible')
+      await expect(render).toHaveAttribute('aria-pressed', 'true')
+      await openLocalBrowserAt(page, directory)
+      await openLocalFile(page, local)
+      const file = page.getByRole('tab', { name: local, exact: true })
+      const project = page.getByRole('tab', { name: managed, exact: true })
+      await expect(field).toHaveValue(new RegExp(local + '$'))
+      await expect(surface).toBeVisible()
+      await expect(tools.getByRole('button', { name: 'Versions' })).toHaveCount(0)
+      if (page === desktop) {
+        await expect
+          .poll(() =>
+            page
+              .context()
+              .pages()
+              .some((p) => p.url().includes('local-handbook.htm'))
+          )
+          .toBe(true)
+        const guest = page
+          .context()
+          .pages()
+          .find((p) => p.url().includes('local-handbook.htm'))!
+        await expect(guest.locator('#result')).toHaveText('Ready')
+      }
+      await surface.click({ position: { x: 45, y: 30 } })
+      await source.click()
+      const code = page.locator('pre code:visible').first()
+      await expect(code).toContainText('Remember')
+      const position = (amount = 0): Promise<number> => sourceScroll(code, amount)
+      const y = await position(405)
+      expect(y).toBeGreaterThan(0)
+      await field.fill(article)
+      await expect(source).toHaveAttribute('aria-pressed', 'true')
+      await field.press('Escape')
+      await expect(field).toHaveValue(new RegExp(local + '$'))
+      await project.click()
+      await expect(render).toHaveAttribute('aria-pressed', 'true')
+      await expect(field).toHaveValue(managed)
+      await file.click()
+      await expect(source).toHaveAttribute('aria-pressed', 'true')
+      expect(await position()).toBe(y)
+      await page.screenshot({
+        path: join(root, label + '-disk-source.png'),
+        animations: 'disabled'
+      })
+      await field.fill(article)
+      await field.press('Enter')
+      await expect(field).toHaveValue(article)
+      await expect(surface).toBeVisible()
+      await expect(
+        page.locator('[data-browser-surface]:visible [data-browser-file-tools]')
+      ).toHaveCount(0)
+      const gap = async (): Promise<number> => {
+        const box = await surface.boundingBox()
+        const top = await bar.boundingBox()
+        return Math.abs(box!.y - top!.y - top!.height)
+      }
+      await expect.poll(gap).toBeLessThanOrEqual(1)
+      await project.click()
+      await expect(render).toHaveAttribute('aria-pressed', 'true')
+      await page.getByRole('tab', { name: 'Review', exact: true }).click()
+      await expect(field).toHaveValue(article)
+      await bar.getByRole('button', { name: 'Back', exact: true }).click()
+      await expect(source).toHaveAttribute('aria-pressed', 'true')
+      expect(await position()).toBe(y)
+      await render.click()
+      await expect(surface).toBeVisible()
+      await surface.click({ position: { x: 45, y: 100 } })
+      await expect.poll(() => pages).toContain('/review.html?y=500&value=true')
+      await expect(field).toHaveValue(article + '?y=500&value=true')
+      if (page === web)
+        await expect
+          .poll(() =>
+            surface.evaluate(
+              (canvas: HTMLCanvasElement) =>
+                canvas.getContext('2d')!.getImageData(10, 10, 1, 1).data[0]
+            )
+          )
+          .toBeLessThan(40)
+      else
+        await expect
+          .poll(() =>
+            page
+              .context()
+              .pages()
+              .some((p) => p.url() === article + '?y=500&value=true')
+          )
+          .toBe(true)
+      await page.screenshot({
+        path: join(root, label + '-disk-review.png'),
+        animations: 'disabled'
+      })
+      expect(await readFile(join(directory, local), 'utf8')).toBe(html)
+      console.log(label, 'source position', y, 'reading state', pages)
+    }
+  } finally {
+    await web.close()
+    server.close()
+  }
 })

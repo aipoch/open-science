@@ -1,3 +1,9 @@
+import { rememberClosed } from '../pages/workspace/previews/browser-library'
+import {
+  createBrowserTab,
+  type BrowserDocument,
+  type BrowserTab
+} from '../../../shared/browser-navigation'
 import {
   openWorkspaceTab,
   previewTab,
@@ -89,6 +95,7 @@ type StoredPreviewItem = PreviewItem & {
   updatedAt: number
   // Lightweight view selection lives only as long as this tab, outside durable preview state.
   fileViewState?: PreviewFileViewState
+  browser?: BrowserTab
 }
 
 // The preview state for a single project. The store keeps the active project's slice at top level and
@@ -153,10 +160,25 @@ type PreviewWorkbenchStore = PreviewWorkbenchStoreData & {
     itemId: string,
     patch: PreviewFileViewState
   ) => void
+  commitBrowserDocument: (
+    tabId: string,
+    generation: number,
+    current: NonNullable<BrowserTab['current']>
+  ) => void
+  openLinkedBrowserTab: (
+    item: Exclude<PreviewItem, PreviewToolItem>,
+    opener?: string,
+    background?: boolean
+  ) => void
+  openNewBrowserTab: (
+    item: Exclude<PreviewItem, PreviewToolItem>,
+    targetPane?: WorkspacePane
+  ) => void
   upsertAndActivateItem: (
     item: PreviewItem,
     onActivated?: () => void,
-    targetPane?: WorkspacePane
+    targetPane?: WorkspacePane,
+    explicit?: boolean
   ) => void
   consumeComputeResourceRequest: (request: ComputeResourceTarget) => void
   activateItem: (itemId: string, targetPane?: WorkspacePane, afterActivate?: () => void) => void
@@ -207,6 +229,34 @@ const withProjectScope = (item: PreviewItem, projectId: string | undefined): Pre
     ? { ...item, projectId }
     : item
 
+export const browserDocumentForItem = (item: PreviewItem): BrowserDocument | undefined => {
+  if (item.type === 'source') return { kind: 'web', url: item.url, method: 'GET' }
+  if (item.type !== 'file' || item.format !== 'html') return
+  return {
+    kind: 'file',
+    key: JSON.stringify([
+      item.projectId,
+      item.source ?? 'artifact',
+      item.managedFileId ?? item.artifactId ?? item.path
+    ]),
+    version: item.selectedVersionId,
+    label: item.name
+  }
+}
+
+const sameBrowserTarget = (a: BrowserDocument, b: BrowserDocument): boolean =>
+  a.kind === 'file' && b.kind === 'file'
+    ? a.key === b.key && a.version === b.version
+    : a.kind === 'web' && b.kind === 'web' && a.url === b.url
+
+const browserForItem = (item: PreviewItem, previous?: BrowserTab): BrowserTab | undefined => {
+  const entry = browserDocumentForItem(item)
+  if (!entry) return
+  if (!previous || !sameBrowserTarget(previous.entry, entry))
+    return createBrowserTab(item.id, entry)
+  return previous
+}
+
 // Normalizes incoming preview items so callers never persist or manage timestamps themselves.
 const createStoredPreviewItem = (
   item: PreviewItem,
@@ -227,6 +277,7 @@ const createStoredPreviewItem = (
 
   return {
     ...item,
+    browser: browserForItem(item, existingItem?.browser),
     fileViewState: sameFile ? existingItem.fileViewState : undefined,
     createdAt: existingItem?.createdAt ?? now,
     updatedAt: now
@@ -883,10 +934,64 @@ export const usePreviewWorkbenchStore = create<PreviewWorkbenchStore>((set, get)
       : upsert()
   },
 
+  commitBrowserDocument: (tabId, generation, current) =>
+    set((state) => {
+      const index = state.items.findIndex((item) => item.id === tabId)
+      const item = state.items[index]
+      if (item?.browser?.generation !== generation) return state
+      const items = state.items.slice()
+      items[index] = { ...item, browser: { ...item.browser, current } }
+      return { items }
+    }),
+  openLinkedBrowserTab: (item, opener, background) => {
+    const state = get()
+    const project = state.activeProjectId
+    const layout = project ? useWorkspaceTabs.getState().projects[project] : undefined
+    const pane = (layout && opener ? tabPane(layout, previewTab(opener)) : undefined) ?? 'preview'
+    if (item.type === 'source' && opener) item = { ...item, openerId: opener }
+    if (!background || (!layout?.[pane].active && !state.activeItemId)) {
+      state.openNewBrowserTab(item, pane)
+      return
+    }
+    if (item.projectId && project && item.projectId !== project) return
+    const copy = { ...item, id: 'browser:' + crypto.randomUUID() }
+    if (project && layout)
+      useWorkspaceTabs.getState().update(project, (current) => ({
+        ...current,
+        [pane]: { ...current[pane], tabs: [...current[pane].tabs, previewTab(copy.id)] }
+      }))
+    set((current) => ({ ...upsertPreviewItem(current, copy), activeItemId: current.activeItemId }))
+  },
+  openNewBrowserTab: (item, pane) => get().upsertAndActivateItem(item, undefined, pane, true),
+
   // Opens the panel and activates the item for first-time preview requests.
-  upsertAndActivateItem: (item, onActivated, targetPane) => {
-    const activeItem = redirectPlanArtifactFileItem(item)
+  upsertAndActivateItem: (item, onActivated, targetPane, explicit = false) => {
     const current = get()
+    const request = withProjectScope(redirectPlanArtifactFileItem(item), current.activeProjectId)
+    const doc = browserDocumentForItem(request)
+    const match =
+      doc && !explicit
+        ? current.items.find(({ browser }) => {
+            if (!browser) return false
+            const visible = browser.current?.document ?? browser.entry
+            if (sameBrowserTarget(visible, doc)) return true
+            // A head-following tab reads immutable bytes. The resolved version
+            // belongs to its current document, not to the caller's selection.
+            return (
+              doc.kind === 'file' &&
+              !doc.version &&
+              visible.kind === 'file' &&
+              visible.key === doc.key &&
+              sameBrowserTarget(browser.entry, doc)
+            )
+          })
+        : undefined
+    const needsInstance =
+      doc &&
+      ((explicit && request.type === 'source') ||
+        current.items.some((candidate) => candidate.id === request.id))
+    const activeItem =
+      match ?? (needsInstance ? { ...request, id: 'browser:' + crypto.randomUUID() } : request)
     if (
       activeItem.projectId &&
       current.activeProjectId &&
@@ -977,6 +1082,23 @@ export const usePreviewWorkbenchStore = create<PreviewWorkbenchStore>((set, get)
     if (!previewCloseGuards.request([itemId], () => get().removeItem(itemId))) return false
     let removed = false
     const remove = (): boolean => {
+      const current = get()
+      const closed = current.items.find((item) => item.id === itemId)
+      if (closed) rememberClosed(closed)
+      const opener = closed?.type === 'source' ? closed.openerId : undefined
+      const project = current.activeProjectId
+      const layout = project && useWorkspaceTabs.getState().projects[project]
+      const pane = layout && tabPane(layout, previewTab(itemId))
+      const returnTo =
+        opener &&
+        current.items.some((item) => item.id === opener) &&
+        (!layout ||
+          (pane &&
+            layout[pane].active === previewTab(itemId) &&
+            tabPane(layout, previewTab(opener)) === pane))
+          ? opener
+          : undefined
+      if (project && pane && returnTo) openWorkspaceTab(project, previewTab(returnTo), pane)
       set((state) => {
         const removedIndex = state.items.findIndex((item) => item.id === itemId)
 
@@ -986,7 +1108,7 @@ export const usePreviewWorkbenchStore = create<PreviewWorkbenchStore>((set, get)
         const items = state.items.filter((item) => item.id !== itemId)
         const activeItemId =
           state.activeItemId === itemId
-            ? getRepairedActiveItemId(items, removedIndex)
+            ? (returnTo ?? getRepairedActiveItemId(items, removedIndex))
             : state.activeItemId
 
         return {
