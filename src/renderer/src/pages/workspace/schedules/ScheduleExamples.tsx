@@ -162,9 +162,10 @@ export function ScheduleExamples({
                   ? t('Every {{weekday}} at {{time}}', {
                       weekday: rule.weekdays
                         .map((weekday) =>
-                          new Intl.DateTimeFormat(i18n.language, { weekday: 'long' }).format(
-                            new Date(Date.UTC(2024, 0, 7 + weekday))
-                          )
+                          new Intl.DateTimeFormat(i18n.language, {
+                            weekday: 'long',
+                            timeZone: 'UTC'
+                          }).format(new Date(Date.UTC(2024, 0, 7 + weekday)))
                         )
                         .join(', '),
                       time: rule.time
