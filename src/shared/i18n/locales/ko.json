@@ -8631,7 +8631,6 @@
     "Review this week’s literature": "이번 주 문헌 검토",
     "Create your first scheduled task": "첫 예약 작업 만들기",
     "Start from an example": "예시로 시작하기",
-    "Every Friday at {{time}}": "매주 금요일 {{time}}",
     "Daily at {{time}}": "매일 {{time}}",
     "Search scheduled tasks": "예약 작업 검색",
     "Filter by status": "상태별 필터링",
@@ -9756,6 +9755,7 @@
     "Recommend a four-color palette for white-background paper figures. Provide color names, hex codes, suitable data groups, and distinct line styles or markers that remain readable in black and white.": "프로젝트 대화, 파일, 데이터와 로그를 확인하고 작업과 실행 중인 항목을 정리하세요.",
     "Capture work experience as a reusable capability": "업무 경험을 재사용 가능한 역량으로 기록",
     "Weekly paper color palette": "주간 논문 색상 팔레트",
-    "Find recurring, stable, effective work in this week’s project conversations and tasks. Reuse an existing capability when possible, otherwise create and save a new personal capability, then report its name, use cases, and a reusable command.": "프로젝트 대화의 작업과 파일을 확인하고 다음 단계를 정리하세요."
+    "Find recurring, stable, effective work in this week’s project conversations and tasks. Reuse an existing capability when possible, otherwise create and save a new personal capability, then report its name, use cases, and a reusable command.": "프로젝트 대화의 작업과 파일을 확인하고 다음 단계를 정리하세요.",
+    "Every {{weekday}} at {{time}}": "매주 {{weekday}} {{time}}"
   }
 }

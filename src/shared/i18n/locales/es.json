@@ -8989,7 +8989,6 @@
     "Review this week’s literature": "Revisar la literatura de esta semana",
     "Create your first scheduled task": "Crear la primera tarea programada",
     "Start from an example": "Empezar con un ejemplo",
-    "Every Friday at {{time}}": "Todos los viernes a las {{time}}",
     "Daily at {{time}}": "Todos los días a las {{time}}",
     "Search scheduled tasks": "Buscar tareas programadas",
     "Filter by status": "Filtrar por estado",
@@ -10158,6 +10157,7 @@
     "Organize this week’s follow-up list": "Organizar la lista de seguimiento semanal",
     "Weekly PubMed search query": "Consulta semanal de PubMed",
     "Review the latest bioinformatics runs against sample lists, logs, and result files. Summarize completed, running, and failed steps, include result filenames and errors, and identify today’s highest-priority issues.": "Revise la conversación, los archivos y los datos del proyecto y resuma las tareas y los siguientes pasos.",
-    "Find recurring, stable, effective work in this week’s project conversations and tasks. Reuse an existing capability when possible, otherwise create and save a new personal capability, then report its name, use cases, and a reusable command.": "Capturar la experiencia laboral como una capacidad reutilizable"
+    "Find recurring, stable, effective work in this week’s project conversations and tasks. Reuse an existing capability when possible, otherwise create and save a new personal capability, then report its name, use cases, and a reusable command.": "Capturar la experiencia laboral como una capacidad reutilizable",
+    "Every {{weekday}} at {{time}}": "Cada {{weekday}} a las {{time}}"
   }
 }

@@ -9144,7 +9144,6 @@
     "Review this week’s literature": "Обзор литературы за неделю",
     "Create your first scheduled task": "Создать первую задачу по расписанию",
     "Start from an example": "Начать с примера",
-    "Every Friday at {{time}}": "Каждую пятницу в {{time}}",
     "Daily at {{time}}": "Ежедневно в {{time}}",
     "Search scheduled tasks": "Поиск задач по расписанию",
     "Filter by status": "Фильтр по статусу",
@@ -10335,6 +10334,7 @@
     "Organize this week’s follow-up list": "Список наблюдения на неделю",
     "Weekly PubMed search query": "Еженедельный запрос PubMed",
     "Review the latest bioinformatics runs against sample lists, logs, and result files. Summarize completed, running, and failed steps, include result filenames and errors, and identify today’s highest-priority issues.": "Проверьте разговор, файлы и данные проекта, затем опишите задачи и следующие шаги.",
-    "Find recurring, stable, effective work in this week’s project conversations and tasks. Reuse an existing capability when possible, otherwise create and save a new personal capability, then report its name, use cases, and a reusable command.": "Зафиксировать опыт диалогов как повторно используемую возможность и навык"
+    "Find recurring, stable, effective work in this week’s project conversations and tasks. Reuse an existing capability when possible, otherwise create and save a new personal capability, then report its name, use cases, and a reusable command.": "Зафиксировать опыт диалогов как повторно используемую возможность и навык",
+    "Every {{weekday}} at {{time}}": "Каждый {{weekday}} в {{time}}"
   }
 }

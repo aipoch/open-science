@@ -8630,10 +8630,9 @@
     "Notebook not found": "未找到 Notebook",
     "Run now": "立即运行",
     "End time": "结束时间",
-    "Review this week’s literature": "Review this week’s literature",
+    "Review this week’s literature": "回顾本周文献",
     "Create your first scheduled task": "创建第一个定时任务",
     "Start from an example": "从示例开始",
-    "Every Friday at {{time}}": "每周五 {{time}}",
     "Daily at {{time}}": "每天 {{time}}",
     "Search scheduled tasks": "搜索定时任务",
     "Filter by status": "按状态筛选",
@@ -9758,6 +9757,7 @@
     "Organize this week’s follow-up list": "整理本周随访清单",
     "Weekly PubMed search query": "每周一条Pubmed检索式",
     "Review the latest bioinformatics runs against sample lists, logs, and result files. Summarize completed, running, and failed steps, include result filenames and errors, and identify today’s highest-priority issues.": "检查项目对话、文件和数据，并汇总任务与下一步。",
-    "Find recurring, stable, effective work in this week’s project conversations and tasks. Reuse an existing capability when possible, otherwise create and save a new personal capability, then report its name, use cases, and a reusable command.": "将工作经验沉淀为可复用能力"
+    "Find recurring, stable, effective work in this week’s project conversations and tasks. Reuse an existing capability when possible, otherwise create and save a new personal capability, then report its name, use cases, and a reusable command.": "将工作经验沉淀为可复用能力",
+    "Every {{weekday}} at {{time}}": "每周{{weekday}} {{time}}"
   }
 }

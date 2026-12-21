@@ -8630,10 +8630,9 @@
     "Notebook not found": "找不到 Notebook",
     "Run now": "立即執行",
     "End time": "結束時間",
-    "Review this week’s literature": "Review this week’s literature",
+    "Review this week’s literature": "回顧本週文獻",
     "Create your first scheduled task": "建立第一個排程任務",
     "Start from an example": "從範例開始",
-    "Every Friday at {{time}}": "每週五 {{time}}",
     "Daily at {{time}}": "每天 {{time}}",
     "Search scheduled tasks": "搜尋排程任務",
     "Filter by status": "依狀態篩選",
@@ -9758,6 +9757,7 @@
     "Organize this week’s follow-up list": "整理本週隨訪清單",
     "Weekly PubMed search query": "每週一條Pubmed檢索式",
     "Review the latest bioinformatics runs against sample lists, logs, and result files. Summarize completed, running, and failed steps, include result filenames and errors, and identify today’s highest-priority issues.": "檢查專案對話、檔案和資料，並彙總任務與下一步。",
-    "Find recurring, stable, effective work in this week’s project conversations and tasks. Reuse an existing capability when possible, otherwise create and save a new personal capability, then report its name, use cases, and a reusable command.": "將工作經驗沉澱為可複用能力"
+    "Find recurring, stable, effective work in this week’s project conversations and tasks. Reuse an existing capability when possible, otherwise create and save a new personal capability, then report its name, use cases, and a reusable command.": "將工作經驗沉澱為可複用能力",
+    "Every {{weekday}} at {{time}}": "每週{{weekday}} {{time}}"
   }
 }

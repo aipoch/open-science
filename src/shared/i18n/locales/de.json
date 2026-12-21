@@ -8807,7 +8807,6 @@
     "Review this week’s literature": "Literatur dieser Woche prüfen",
     "Create your first scheduled task": "Erste geplante Aufgabe erstellen",
     "Start from an example": "Mit einem Beispiel beginnen",
-    "Every Friday at {{time}}": "Jeden Freitag um {{time}}",
     "Daily at {{time}}": "Täglich um {{time}}",
     "Search scheduled tasks": "Geplante Aufgaben durchsuchen",
     "Filter by status": "Nach Status filtern",
@@ -9954,6 +9953,7 @@
     "Organize this week’s follow-up list": "Nachsorgeliste dieser Woche ordnen",
     "Weekly PubMed search query": "Wöchentliche PubMed-Suchabfrage",
     "Review the latest bioinformatics runs against sample lists, logs, and result files. Summarize completed, running, and failed steps, include result filenames and errors, and identify today’s highest-priority issues.": "Prüfen Sie die Konversation, Projektdateien und Daten und fassen Sie Aufgabe, Protokoll und nächste Schritte zusammen.",
-    "Find recurring, stable, effective work in this week’s project conversations and tasks. Reuse an existing capability when possible, otherwise create and save a new personal capability, then report its name, use cases, and a reusable command.": "Konversationserfahrung als wiederverwendbare Fähigkeit erfassen"
+    "Find recurring, stable, effective work in this week’s project conversations and tasks. Reuse an existing capability when possible, otherwise create and save a new personal capability, then report its name, use cases, and a reusable command.": "Konversationserfahrung als wiederverwendbare Fähigkeit erfassen",
+    "Every {{weekday}} at {{time}}": "Jeden {{weekday}} um {{time}}"
   }
 }

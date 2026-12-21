@@ -38,7 +38,7 @@ export function ScheduleExamples({
 }: {
   onChoose: (example: MessageExample) => void
 }): React.JSX.Element {
-  const { t } = useTranslation()
+  const { t, i18n } = useTranslation()
   const timeZone = Intl.DateTimeFormat().resolvedOptions().timeZone
   const examples: ExampleDefinition[] = [
     {
@@ -159,7 +159,16 @@ export function ScheduleExamples({
               <span className="block">{example.name}</span>
               <span className="block text-xs font-normal text-muted-foreground">
                 {rule.kind === 'weekly'
-                  ? t('Every Friday at {{time}}', { time: rule.time })
+                  ? t('Every {{weekday}} at {{time}}', {
+                      weekday: rule.weekdays
+                        .map((weekday) =>
+                          new Intl.DateTimeFormat(i18n.language, { weekday: 'long' }).format(
+                            new Date(Date.UTC(2024, 0, 7 + weekday))
+                          )
+                        )
+                        .join(', '),
+                      time: rule.time
+                    })
                   : t('Daily at {{time}}', { time: rule.time })}
               </span>
             </span>

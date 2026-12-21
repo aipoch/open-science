@@ -8633,7 +8633,6 @@
     "Review this week’s literature": "今週の文献を確認",
     "Create your first scheduled task": "最初の定期タスクを作成",
     "Start from an example": "例から始める",
-    "Every Friday at {{time}}": "毎週金曜日 {{time}}",
     "Daily at {{time}}": "毎日 {{time}}",
     "Search scheduled tasks": "スケジュール済みタスクを検索",
     "Filter by status": "状態で絞り込み",
@@ -9758,6 +9757,7 @@
     "Organize this week’s follow-up list": "今週のフォローアップ一覧を整理",
     "Weekly PubMed search query": "毎週のPubMed検索式",
     "Review the latest bioinformatics runs against sample lists, logs, and result files. Summarize completed, running, and failed steps, include result filenames and errors, and identify today’s highest-priority issues.": "プロジェクトの会話、ファイル、データを確認し、タスクと次の手順をまとめてください。",
-    "Find recurring, stable, effective work in this week’s project conversations and tasks. Reuse an existing capability when possible, otherwise create and save a new personal capability, then report its name, use cases, and a reusable command.": "仕事の経験を再利用可能な能力として記録"
+    "Find recurring, stable, effective work in this week’s project conversations and tasks. Reuse an existing capability when possible, otherwise create and save a new personal capability, then report its name, use cases, and a reusable command.": "仕事の経験を再利用可能な能力として記録",
+    "Every {{weekday}} at {{time}}": "{{weekday}}の{{time}}"
   }
 }
