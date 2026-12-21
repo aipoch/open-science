@@ -157,6 +157,72 @@ it('requires explicit binding and isolates revisions, destinations and credentia
   expect((await fresh.mutate(changed)).binding).toBeUndefined()
 })
 
+it.each([
+  [
+    'bailian',
+    'https://ws-demo.cn-beijing.maas.aliyuncs.com',
+    'qwen-audio-3.1-tts-plus',
+    '/api/v1/services/audio/tts/SpeechSynthesizer'
+  ],
+  [
+    'bailian',
+    'https://llm-n9tdz8eokgkk7gga.ap-southeast-1.maas.aliyuncs.com',
+    'qwen-audio-3.1-tts-flash',
+    '/api/v1/services/audio/tts/SpeechSynthesizer'
+  ],
+  [
+    'bailian',
+    'https://llm-n9tdz8eokgkk7gga.eu-central-1.maas.aliyuncs.com',
+    'qwen-audio-3.1-tts-flash',
+    '/api/v1/services/audio/tts/SpeechSynthesizer'
+  ],
+  [
+    'volcengine',
+    'https://voice.cn-beijing.volces.com',
+    'doubao-seed-tts-3.0',
+    '/api/v3/text-to-speech/private_voice/streaming'
+  ]
+] as const)(
+  'uses the same %s voice for a preview and a persisted film selection',
+  async (vendorId, baseUrl, modelId, path) => {
+    const response =
+      vendorId === 'bailian'
+        ? 'data:{"output":{"audio":{"data":"AEA="}}}\n\ndata:{"output":{"finish_reason":"stop"}}\n\n'
+        : '{"event":"audio","audio":"AEA="}\n{"event":"final","reason":"TTS_STREAM_FINAL_REASON_CLOSED","is_final":true}\n'
+    const send = vi.fn<typeof fetch>(async () => new Response(response))
+    const owner = new SpeechModelOwner(repo, send)
+    const choice = { ...service.choices[1], voiceId: 'private_voice', modelId }
+    const config = { ...service, vendorId, baseUrl, choices: [choice] }
+    const saved = await owner.mutate({ ...save, service: config })
+    expect(saved.binding).toBeUndefined()
+    const test = {
+      service: config,
+      revision: saved.revision,
+      key: 'keep' as const,
+      choiceId: choice.id,
+      requestId: randomUUID()
+    }
+    expect(await owner.test('client', test)).toMatchObject({ ok: true })
+    expect(send.mock.calls[0][0]).toBe(baseUrl + path)
+    for (const destination of [
+      baseUrl + '.example.org',
+      baseUrl + '/other',
+      'https://ws-other.cn-beijing.maas.aliyuncs.com'
+    ]) {
+      expect(
+        (await owner.test('client', { ...test, service: { ...config, baseUrl: destination } })).ok
+      ).toBe(false)
+    }
+    expect(send).toHaveBeenCalledOnce()
+    await owner.mutate({ kind: 'bind', binding, revision: saved.revision })
+    const reopened = new SpeechModelOwner(new SettingsRepository(dir))
+    expect(await reopened.resolve()).toMatchObject({
+      kind: 'external',
+      speech: { style: vendorId, endpoint: baseUrl + path, voice: choice.voiceId, model: modelId }
+    })
+    expect(JSON.stringify(await reopened.selection())).not.toContain('private-credential')
+  }
+)
 it('persists and resolves a MiniMax service without treating it as custom Audio Speech', async () => {
   const owner = new SpeechModelOwner(repo, async (_url, init) => {
     const body = JSON.parse(String(init?.body))

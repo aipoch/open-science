@@ -30,6 +30,106 @@ export function miniMaxSpeechRegion(
   return miniMaxSpeech.regions.find((region) => region.baseUrl === baseUrl)
 }
 
+const bailianSpeechRegions = [
+  {
+    id: 'beijing',
+    label: 'China (Beijing)',
+    host: 'cn-beijing.maas.aliyuncs.com',
+    models: ['qwen-audio-3.1-tts-flash', 'qwen-audio-3.1-tts-plus']
+  },
+  {
+    id: 'singapore',
+    label: 'Singapore',
+    host: 'ap-southeast-1.maas.aliyuncs.com',
+    models: ['qwen-audio-3.1-tts-flash', 'qwen-audio-3.1-tts-plus']
+  },
+  {
+    id: 'frankfurt',
+    label: 'Germany (Frankfurt)',
+    host: 'eu-central-1.maas.aliyuncs.com',
+    models: ['qwen-audio-3.1-tts-flash']
+  }
+] as const
+
+export const bailianSpeech = {
+  id: 'bailian',
+  label: 'Bailian',
+  host: bailianSpeechRegions[0].host,
+  regions: bailianSpeechRegions,
+  path: '/api/v1/services/audio/tts/SpeechSynthesizer',
+  models: [...new Set(bailianSpeechRegions.flatMap((region) => region.models))]
+} as const
+
+export type BailianSpeechRegionId = (typeof bailianSpeechRegions)[number]['id']
+
+export const volcengineSpeech = {
+  id: 'volcengine',
+  label: 'Volcengine',
+  baseUrl: 'https://voice.cn-beijing.volces.com',
+  models: ['doubao-seed-tts-3.0']
+} as const
+
+export const speechVendors = {
+  minimax: miniMaxSpeech,
+  bailian: bailianSpeech,
+  volcengine: volcengineSpeech
+}
+export type SpeechVendorId = keyof typeof speechVendors
+
+export function bailianBaseUrl(
+  workspace: string,
+  region: BailianSpeechRegionId = 'beijing'
+): string {
+  const id = workspace.trim()
+  const host = bailianSpeech.regions.find((item) => item.id === region)?.host
+  return id && host ? `https://${id}.${host}` : ''
+}
+
+export function bailianSpeechRegion(
+  baseUrl: string
+): (typeof bailianSpeech.regions)[number] | undefined {
+  let url: URL
+  try {
+    url = new URL(baseUrl)
+  } catch {
+    return undefined
+  }
+  if (url.protocol !== 'https:' || url.port || url.pathname !== '/' || url.search || url.hash)
+    return undefined
+  const hostname = url.hostname
+  return bailianSpeech.regions.find(
+    (region) => hostname.endsWith(`.${region.host}`) && hostname !== region.host
+  )
+}
+
+export function bailianWorkspace(base: string): string {
+  const region = bailianSpeechRegion(base)
+  if (!region) return ''
+  const hostname = new URL(base).hostname
+  return hostname.slice(0, -(region.host.length + 1))
+}
+
+export function speechModels(vendor: SpeechVendorId, base: string): readonly string[] {
+  switch (vendor) {
+    case 'minimax':
+      return miniMaxSpeechRegion(base)?.models ?? []
+    case 'bailian':
+      return bailianSpeechRegion(base)?.models ?? []
+    case 'volcengine':
+      return base === volcengineSpeech.baseUrl ? volcengineSpeech.models : []
+  }
+}
+
+export function speechPath(vendor: SpeechVendorId, voice: string): string {
+  if (vendor === 'volcengine')
+    return `/api/v3/text-to-speech/${encodeURIComponent(voice)}/streaming`
+  return speechVendors[vendor].path
+}
+
+export function validCloudVoice(vendor: SpeechVendorId, voice: string): boolean {
+  return vendor === 'minimax' ? !!voice.trim() : /^[a-zA-Z0-9_-][a-zA-Z0-9_.-]{0,127}$/.test(voice)
+}
+
 /** Mono PCM. Optional word boundaries are in seconds, including the final end. */
 export type SpeechAudio = {
   samples: Float32Array

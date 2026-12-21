@@ -5,6 +5,7 @@ import { i18next } from '@/i18n'
 import { SpeechServicesPanel } from './SpeechModelSettings'
 import * as presets from './speech-voice-presets'
 import type { SpeechSnapshot } from '../../../../shared/speech-model-settings'
+if (!Element.prototype.scrollIntoView) Element.prototype.scrollIntoView = (): void => undefined
 const test = vi.fn(async () => ({ ok: true, wav: 'AA==' }))
 const save = vi.fn(async (): Promise<SpeechSnapshot> => ({ services: [], revision: 'second' }))
 const load = vi.fn(async (): Promise<SpeechSnapshot> => ({ services: [], revision: 'initial' }))
@@ -282,6 +283,123 @@ it('syncs a preset voice language without locking manual language changes', asyn
   fireEvent.click(voice)
   fireEvent.click(screen.getByRole('option', { name: /English_Trustworthy_Man/ }))
   expect(language.textContent).toContain('English')
+})
+it.each(['bailian', 'volcengine'] as const)(
+  'keeps the selected language when returning to a multilingual %s preset',
+  async (vendorId) => {
+    cleanup()
+    render(
+      <SpeechServicesPanel view={{ kind: 'speech-service-create', vendorId }} navigate={navigate} />
+    )
+    const voice = await screen.findByLabelText('Voice')
+    const language = screen.getByLabelText('Voice language')
+    const name = voice.textContent!
+    expect(name).not.toContain('Chinese')
+    fireEvent.click(language)
+    fireEvent.click(await screen.findByRole('option', { name: 'English' }))
+    fireEvent.click(voice)
+    fireEvent.click(await screen.findByRole('option', { name: 'Custom voice ID' }))
+    expect(screen.getByLabelText('Custom voice ID')).toBeTruthy()
+    fireEvent.click(voice)
+    fireEvent.click(await screen.findByRole('option', { name }))
+    expect(language.textContent).toContain('English')
+    expect(screen.queryByLabelText('Custom voice ID')).toBeNull()
+  }
+)
+it('offers four Seed TTS 3.0 voice presets with male and female options', async () => {
+  cleanup()
+  render(
+    <SpeechServicesPanel
+      view={{ kind: 'speech-service-create', vendorId: 'volcengine' }}
+      navigate={navigate}
+    />
+  )
+  const voice = await screen.findByLabelText('Voice')
+  fireEvent.click(voice)
+  for (const voiceId of [
+    'multi_female_tuanzi_v3_uranus_bigtts',
+    'multi_female_zhixingnv_v3_uranus_bigtts',
+    'multi_male_taocheng_v3_uranus_bigtts',
+    'multi_male_m191_v3_uranus_bigtts'
+  ]) {
+    expect(screen.getByRole('option', { name: voiceId })).toBeTruthy()
+  }
+})
+it('offers the four confirmed Bailian voice presets in Frankfurt', async () => {
+  cleanup()
+  render(
+    <SpeechServicesPanel
+      view={{ kind: 'speech-service-create', vendorId: 'bailian' }}
+      navigate={navigate}
+    />
+  )
+  const region = await screen.findByLabelText('Region')
+  fireEvent.click(region)
+  fireEvent.click(await screen.findByRole('option', { name: /^Germany \(Frankfurt\)$/ }))
+  const voice = screen.getByLabelText('Voice')
+  fireEvent.click(voice)
+  for (const voiceId of [
+    'longanhuan_v3.1',
+    'longanlingxin_v3.1',
+    'xunanchuan_v3.1',
+    'longanfengyue_v3.1'
+  ]) {
+    expect(screen.getByRole('option', { name: voiceId })).toBeTruthy()
+  }
+})
+it('switches Bailian regions and uses a placeholder without validating the workspace format', async () => {
+  cleanup()
+  render(
+    <SpeechServicesPanel
+      view={{ kind: 'speech-service-create', vendorId: 'bailian' }}
+      navigate={navigate}
+    />
+  )
+  const region = await screen.findByLabelText('Region')
+  const workspace = screen.getByLabelText<HTMLInputElement>('Workspace ID')
+  const key = screen.getByLabelText<HTMLInputElement>('API key')
+  expect(workspace.placeholder).toBe('llm-xxxxxxxxxxxxxxxx')
+  fireEvent.click(region)
+  fireEvent.click(await screen.findByRole('option', { name: /^Singapore$/ }))
+  fireEvent.change(workspace, { target: { value: 'any-workspace' } })
+  fireEvent.change(key, { target: { value: 'singapore-key' } })
+  fireEvent.click(region)
+  fireEvent.click(await screen.findByRole('option', { name: /^China \(Beijing\)$/ }))
+  expect(workspace.value).toBe('')
+  expect(key.value).toBe('')
+})
+it('limits Bailian Frankfurt to Flash and downgrades an existing Plus choice', async () => {
+  cleanup()
+  render(
+    <SpeechServicesPanel
+      view={{ kind: 'speech-service-create', vendorId: 'bailian' }}
+      navigate={navigate}
+    />
+  )
+  const region = await screen.findByLabelText('Region')
+  const model = screen.getByLabelText('Model')
+  fireEvent.click(model)
+  fireEvent.click(await screen.findByRole('option', { name: 'qwen-audio-3.1-tts-plus' }))
+  fireEvent.click(region)
+  fireEvent.click(await screen.findByRole('option', { name: /^Germany \(Frankfurt\)$/ }))
+  expect(model.textContent).toContain('Qwen 3.1 Flash')
+  expect(model.textContent).not.toContain('Plus')
+  expect(screen.getByRole('status').textContent).toContain('previous model is unavailable')
+  expect(screen.getByLabelText('Voice').textContent).toContain('longanhuan_v3.1')
+})
+it('shows the confirmed Bailian voice presets before a Frankfurt workspace is entered', async () => {
+  cleanup()
+  render(
+    <SpeechServicesPanel
+      view={{ kind: 'speech-service-create', vendorId: 'bailian' }}
+      navigate={navigate}
+    />
+  )
+  const region = await screen.findByLabelText('Region')
+  fireEvent.click(region)
+  fireEvent.click(await screen.findByRole('option', { name: /^Germany \(Frankfurt\)$/ }))
+  expect(screen.getByLabelText('Voice').textContent).toContain('longanhuan_v3.1')
+  expect(screen.queryByDisplayValue('Custom voice ID')).toBeNull()
 })
 it('names a duplicate service conflict instead of showing a generic warning', async () => {
   cleanup()

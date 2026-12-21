@@ -1,6 +1,18 @@
 import { createHash } from 'node:crypto'
 import { miniMaxBody, miniMaxWav } from './minimax.js'
-import { miniMaxSpeech, type SpeechLanguage, type SpeechSynthesizer } from './contracts.js'
+import {
+  speechModels,
+  speechPath,
+  speechVendors,
+  validCloudVoice,
+  type SpeechVendorId,
+  type SpeechLanguage,
+  type SpeechSynthesizer,
+  type SpeechAudio
+} from './contracts.js'
+import { bailianBody, bailianFrame } from './bailian.js'
+import { volcengineBody, volcengineFrame } from './volcengine.js'
+import { streamPcm } from './streaming-audio.js'
 import { decodeWav, MAX_WAV_BYTES } from './wav.js'
 
 /**
@@ -9,11 +21,12 @@ import { decodeWav, MAX_WAV_BYTES } from './wav.js'
  * - `audio-speech`: OpenAI-compatible synthesis endpoint receiving
  *   `{ model, input, voice, response_format }` and returning raw WAV bytes.
  * - `minimax`: synchronous T2A v2 with hex-encoded WAV audio.
+ * - `bailian` and `volcengine`: mono PCM16 over SSE and JSONL respectively.
  * - `chat-completions`: OpenAI-compatible chat endpoint carrying the spoken text in an
  *   `assistant` message with `audio: { format, voice }`, returning JSON whose
  *   `choices[0].message.audio.data` holds base64 WAV (the Xiaomi MiMo TTS shape).
  */
-export type RemoteSpeechStyle = 'audio-speech' | 'chat-completions' | 'minimax'
+export type RemoteSpeechStyle = 'audio-speech' | 'chat-completions' | SpeechVendorId
 
 export type RemoteSpeechConfig = {
   kind: 'remote-http'
@@ -111,16 +124,18 @@ const parseEndpoint = (endpoint: string): URL => {
 
 /** Cache identity shared with exported artifacts. Only the protocol and digest are public. */
 export const remoteSpeechIdentity = (config: RemoteSpeechConfig): string => {
-  if (
-    config.style === 'minimax' &&
-    (!miniMaxSpeech.regions.some(
-      ({ baseUrl, models }) =>
-        config.endpoint === baseUrl + miniMaxSpeech.path &&
-        models.some((model) => model === config.model)
-    ) ||
-      !config.voice?.trim())
-  )
-    throw new Error('Invalid MiniMax speech configuration')
+  const { style, voice, endpoint: target } = config
+  if (style !== 'audio-speech' && style !== 'chat-completions') {
+    if (!Object.hasOwn(speechVendors, style)) throw new Error('Invalid speech vendor')
+    const error = `Invalid ${speechVendors[style].label} speech configuration`
+    if (!voice || !validCloudVoice(style, voice)) throw new Error(error)
+    const path = speechPath(style, voice)
+    if (
+      !target.endsWith(path) ||
+      !speechModels(style, target.slice(0, -path.length)).includes(config.model)
+    )
+      throw new Error(error)
+  }
   const url = parseEndpoint(config.endpoint)
   const endpoint = `${url.origin}${url.pathname}${url.search}`
   // JSON.stringify over a string array is injective: element boundaries stay explicit, so
@@ -146,20 +161,24 @@ const buildRequest = (
   cancel?: AbortSignal
 ): { url: string; init: RequestInit & { signal: AbortSignal } } => {
   const body =
-    config.style === 'minimax'
-      ? miniMaxBody(config.model, config.voice, text)
-      : config.style === 'audio-speech'
-        ? {
-            model: config.model,
-            input: text,
-            ...(config.voice ? { voice: config.voice } : {}),
-            response_format: 'wav'
-          }
-        : {
-            model: config.model,
-            messages: [{ role: 'assistant', content: text }],
-            audio: { format: 'wav', ...(config.voice ? { voice: config.voice } : {}) }
-          }
+    config.style === 'bailian'
+      ? bailianBody(config.model, config.voice, text)
+      : config.style === 'volcengine'
+        ? volcengineBody(config.model, text)
+        : config.style === 'minimax'
+          ? miniMaxBody(config.model, config.voice, text)
+          : config.style === 'audio-speech'
+            ? {
+                model: config.model,
+                input: text,
+                ...(config.voice ? { voice: config.voice } : {}),
+                response_format: 'wav'
+              }
+            : {
+                model: config.model,
+                messages: [{ role: 'assistant', content: text }],
+                audio: { format: 'wav', ...(config.voice ? { voice: config.voice } : {}) }
+              }
   return {
     url: config.endpoint,
     init: {
@@ -168,7 +187,12 @@ const buildRequest = (
       credentials: 'omit',
       headers: {
         'content-type': 'application/json',
-        ...(config.apiKey ? { authorization: `Bearer ${config.apiKey}` } : {})
+        ...(config.style === 'bailian' ? { 'X-DashScope-SSE': 'enable' } : {}),
+        ...(config.style === 'volcengine'
+          ? { 'X-Api-Key': config.apiKey! }
+          : config.apiKey
+            ? { authorization: `Bearer ${config.apiKey}` }
+            : {})
       },
       body: JSON.stringify(body),
       // The caller's cancellation (generation abort/cleanup) and the per-request timeout
@@ -181,18 +205,18 @@ const buildRequest = (
 }
 
 /** Read a response body with a hard byte cap so a faulty endpoint cannot exhaust memory. */
-const readBounded = async (
+async function* readBounded(
   response: Response,
   limit: number,
   signal: AbortSignal
-): Promise<Uint8Array> => {
+): AsyncGenerator<Uint8Array> {
   const declared = response.headers.get('content-length')
   if (declared !== null && Number(declared) > limit) {
     void response.body?.cancel().catch(() => undefined)
     throw new Error('Remote speech response is too large')
   }
   const reader = response.body?.getReader()
-  if (!reader) return new Uint8Array()
+  if (!reader) return
   // Some transports detach the response stream from fetch's signal. Cancel the pending
   // read without waiting on an uncooperative underlying source's cleanup promise.
   const cancel = (): void => {
@@ -202,27 +226,20 @@ const readBounded = async (
   try {
     if (signal.aborted) cancel()
     signal.throwIfAborted()
-    const chunks: Uint8Array[] = []
     let total = 0
     for (;;) {
-      const { done, value } = await reader.read()
+      const { done, value } = await reader.read().catch(() => {
+        throw new Error('Remote speech request failed')
+      })
       signal.throwIfAborted()
       if (done) break
       total += value.byteLength
       if (total > limit) throw new Error('Remote speech response is too large')
-      chunks.push(value)
+      yield value
     }
-    const bytes = new Uint8Array(total)
-    let offset = 0
-    for (const chunk of chunks) {
-      bytes.set(chunk, offset)
-      offset += chunk.byteLength
-    }
-    return bytes
-  } catch (error) {
-    if (!signal.aborted) cancel()
-    throw error
   } finally {
+    // A terminal event may precede HTTP EOF.
+    if (!signal.aborted) cancel()
     signal.removeEventListener('abort', cancel)
     reader.releaseLock()
   }
@@ -242,8 +259,12 @@ export const createRemoteSpeechSynthesizer = (
   // Keep the validated destination and voice used for identity stable across segments.
   const config = { ...input }
   const identity = remoteSpeechIdentity(config)
-  if (config.style === 'minimax' && !config.apiKey?.trim())
-    throw new Error('MiniMax API key required')
+  if (
+    config.style !== 'audio-speech' &&
+    config.style !== 'chat-completions' &&
+    !config.apiKey?.trim()
+  )
+    throw new Error(`${speechVendors[config.style].label} API key required`)
   const { fetch: transport = fetch, signal, maxResponseBytes = MAX_WAV_BYTES } = deps ?? {}
   if (
     config.timeoutMs !== undefined &&
@@ -274,21 +295,38 @@ export const createRemoteSpeechSynthesizer = (
       checkCancellation(init.signal)
       throw new Error(`Remote speech request failed with HTTP ${response.status}`)
     }
-    let bytes: Uint8Array
+    let audio: SpeechAudio
     try {
-      bytes = await readBounded(response, Math.min(MAX_WAV_BYTES, maxResponseBytes), init.signal)
+      const chunks = readBounded(response, Math.min(MAX_WAV_BYTES, maxResponseBytes), init.signal)
+      if (config.style === 'bailian' || config.style === 'volcengine') {
+        const sse = config.style === 'bailian'
+        audio = await streamPcm(chunks, sse, sse ? bailianFrame : volcengineFrame)
+      } else {
+        const parts: Uint8Array[] = []
+        for await (const chunk of chunks) parts.push(chunk)
+        audio = decodeResponse(config.style, Buffer.concat(parts))
+      }
     } catch (error) {
       // Aborting mid-stream surfaces as an AbortError; keep the cancellation semantics.
       checkCancellation(init.signal)
-      if (error instanceof Error && error.message === 'Remote speech response is too large')
-        throw error
-      throw new Error('Remote speech request failed')
+      throw error
     }
     // A custom transport may resolve even after its caller has left.
     checkCancellation(init.signal)
-    if (config.style === 'minimax') {
+    if (
+      audio.sampleRate < 8000 ||
+      audio.sampleRate > 192000 ||
+      !audio.samples.every(Number.isFinite) ||
+      !audio.samples.some((sample) => Math.abs(sample) > 0.00001)
+    )
+      throw new Error('Remote speech returned invalid or silent audio')
+    return audio
+  }
+
+  function decodeResponse(style: RemoteSpeechStyle, bytes: Uint8Array): SpeechAudio {
+    if (style === 'minimax') {
       bytes = miniMaxWav(bytes)
-    } else if (config.style === 'chat-completions') {
+    } else if (style === 'chat-completions') {
       let payload: { choices?: { message?: { audio?: { data?: unknown } } }[] } | undefined
       try {
         payload = JSON.parse(new TextDecoder().decode(bytes))
@@ -300,15 +338,7 @@ export const createRemoteSpeechSynthesizer = (
         throw new Error('Remote speech response is missing synthesized audio')
       bytes = Buffer.from(data, 'base64')
     }
-    const audio = decodeWav(bytes)
-    if (
-      audio.sampleRate < 8000 ||
-      audio.sampleRate > 192000 ||
-      !audio.samples.every(Number.isFinite) ||
-      !audio.samples.some((sample) => Math.abs(sample) > 0.00001)
-    )
-      throw new Error('Remote speech returned invalid or silent audio')
-    return audio
+    return decodeWav(bytes)
   }
 
   return {
