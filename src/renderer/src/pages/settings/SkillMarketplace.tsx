@@ -2264,21 +2264,31 @@ function OfficialSkillMarketplace({
                               !isBatch &&
                               catalog?.ok &&
                               installations &&
-                              item.version !== 'latest' &&
-                              isSkillMarketplaceEntryInstallable(item) &&
-                              installation?.kind !== 'conflict' ? (
-                                <MarketplaceInstallControls
-                                  compact
-                                  entry={item}
-                                  snapshotId={catalog.value.snapshotId}
-                                  installation={installation ?? { kind: 'not-installed' }}
-                                  disabled={batchBusy || localSyncPending || localSyncError}
-                                  onChanged={(next) =>
-                                    changed(next ? { id: item.id, installation: next } : undefined)
-                                  }
-                                  onOpenDetail={() => openDetail(item)}
-                                  onManageLocal={onManageLocal}
-                                />
+                              isSkillMarketplaceEntryInstallable(item) ? (
+                                item.version === 'latest' ? (
+                                  <Button
+                                    variant="outline"
+                                    size="sm"
+                                    onClick={() => openDetail(item)}
+                                  >
+                                    {t('View details')}
+                                  </Button>
+                                ) : installation?.kind !== 'conflict' ? (
+                                  <MarketplaceInstallControls
+                                    compact
+                                    entry={item}
+                                    snapshotId={catalog.value.snapshotId}
+                                    installation={installation ?? { kind: 'not-installed' }}
+                                    disabled={batchBusy || localSyncPending || localSyncError}
+                                    onChanged={(next) =>
+                                      changed(
+                                        next ? { id: item.id, installation: next } : undefined
+                                      )
+                                    }
+                                    onOpenDetail={() => openDetail(item)}
+                                    onManageLocal={onManageLocal}
+                                  />
+                                ) : null
                               ) : null
                             }
                             status={
