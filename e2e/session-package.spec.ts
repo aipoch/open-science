@@ -3284,6 +3284,8 @@ test('commits supplemental files and Markdown only after confirming the package 
 test('permanently removes a saved attachment as soon as removal is confirmed', async ({
   app
 }, testInfo) => {
+  // This journey performs two exports, each allowed to take up to 60 seconds on Windows CI.
+  test.setTimeout(300_000)
   const first = await app.completeOnboarding()
   const projectId = await first.evaluate(
     async () => (await window.api.projects.create({ name: 'Attachment deletion' })).id

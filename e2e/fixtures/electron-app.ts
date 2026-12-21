@@ -2739,7 +2739,10 @@ const test = base.extend<{ app: ElectronApp; windowMode: E2eWindowMode }>({
       }
       if (bodyError !== undefined) throw bodyError
     },
-    process.platform === 'win32' ? { timeout: 240_000 } : {}
+    // Windows startup can consume 180 seconds before the first window and another
+    // 180 seconds while renderer readiness completes. Leave room for fixture setup
+    // around those two bounded phases instead of expiring at 240 seconds.
+    process.platform === 'win32' ? { timeout: 420_000 } : {}
   ]
 })
 
