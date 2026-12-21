@@ -1,5 +1,4 @@
 import { introductionAssetPath } from '../../../../../shared/introduction-runtime'
-import { INTRODUCTION_ASSET_LIMIT } from '../../../../../shared/introduction-assets'
 import type { IntroductionAssetSource } from '@/lib/package-attachments/package-introduction-assets'
 import {
   createContext,
@@ -214,7 +213,7 @@ export function PackageNoteMarkdown({
       images: new PackageIntroductionImages(),
       presentation: assets && {
         assets: new Map(assets.map((asset) => [asset.path, asset])),
-        images: new PackageIntroductionImages(undefined, INTRODUCTION_ASSET_LIMIT)
+        images: new PackageIntroductionImages()
       }
     }),
     [content, assets]

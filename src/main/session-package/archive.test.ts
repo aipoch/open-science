@@ -35,6 +35,7 @@ import { executionEvidenceSchema, readExecutionEvidence } from './execution-evid
 import * as storageUsage from '../storage/usage'
 import { sha256 } from '../artifacts/provenance-canonical'
 import { packageDiskReserveBytes } from './capacity'
+import { MAX_UPLOAD_FILE_BYTES } from '../../shared/uploads'
 
 const directories: string[] = []
 
@@ -502,7 +503,7 @@ it.each([
     linkpath: 'session.json',
     size: 0
   },
-  { path: 'attachment/introduction/assets/x.js', type: 'File', size: 8 * 1024 ** 2 + 1 },
+  { path: 'attachment/introduction/assets/x.js', type: 'File', size: MAX_UPLOAD_FILE_BYTES + 1 },
   { path: 'attachment/introduction/introduction.html', type: 'File', size: 8 * 1024 ** 2 + 1 },
   { path: 'attachment/introduction/.resources/x.png', type: 'File', size: 0 },
   { path: 'attachment/introduction/styles/%2e%2e/x.css', type: 'File', size: 0 },

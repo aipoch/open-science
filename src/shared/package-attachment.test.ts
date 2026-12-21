@@ -274,7 +274,7 @@ it('isolates introduction paths from business aliases and file/directory collisi
       introductionAssets: paths.map((path, i) => ({
         path,
         size: 5,
-        pendingId: 'a77906a0-9385-4e06-ae50-7209b20ad6c' + i
+        pendingId: `a77906a0-9385-4e06-ae50-${i.toString(16).padStart(12, '0')}`
       }))
     }).success
   expect(assets(['icons/图标.svg', 'styles/a.css', 'data/values.json'])).toBe(true)
@@ -295,4 +295,8 @@ it('isolates introduction paths from business aliases and file/directory collisi
   }
   expect(assets(['x/logo.png', 'X/LOGO.PNG'])).toBe(false)
   expect(assets(['x/a.png', 'x/a.png/icon.png'])).toBe(false)
+  expect(assets(Array.from({ length: 300 }, (_, i) => `assets/${i}/image.png`))).toBe(true)
+  expect(
+    assets([`assets/${Array.from({ length: 10 }, (_, i) => `level${i}`).join('/')}/font.woff2`])
+  ).toBe(true)
 })

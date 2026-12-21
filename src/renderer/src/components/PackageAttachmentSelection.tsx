@@ -32,11 +32,7 @@ import {
 import { useTranslation } from 'react-i18next'
 import { Button } from './ui/button'
 import { ConfirmActionDialog } from './ui/confirm-action-dialog'
-import {
-  INTRODUCTION_ASSET_LIMIT,
-  introductionAssetMime,
-  validIntroductionAssets
-} from '../../../shared/introduction-assets'
+import { introductionAssetMime, validIntroductionAssets } from '../../../shared/introduction-assets'
 import {
   indexedIntroductionAssets,
   validateIntroductionContent,
@@ -1898,15 +1894,6 @@ export function PackageAttachmentSelection({
     })
   const selectIntroductionFolder = (files: File[]): void => {
     if (!files.length || controller.current || selection.readOnly || deleting.current) return
-    if (files.length > INTRODUCTION_ASSET_LIMIT + 1) {
-      setNoteError({
-        level: 'warning',
-        message: t(
-          'This selection contains too many items. Choose a smaller folder or fewer files.'
-        )
-      })
-      return
-    }
     const folder = introductionFolder(files)
     if ('invalid' in folder) {
       setNoteError({

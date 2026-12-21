@@ -1,7 +1,4 @@
 // Portable contract shared by the editor, archive validator and case reader.
-export const INTRODUCTION_ASSET_LIMIT = 256
-export const INTRODUCTION_ASSET_BYTES = 8 * 1024 ** 2
-export const INTRODUCTION_TOTAL_BYTES = 64 * 1024 ** 2
 const types = new Map(
   Object.entries({
     png: 'image/png',
@@ -33,8 +30,7 @@ export function validIntroductionPath(path: string): boolean {
   )
     return false
   const segments = path.split('/')
-  if (segments.length > 9 || /^(?:attachment|introduction\.(?:html|md))$/i.test(segments[0]))
-    return false
+  if (/^(?:attachment|introduction\.(?:html|md))$/i.test(segments[0])) return false
   return segments.every(
     (part) =>
       !!part &&
@@ -50,12 +46,9 @@ export function validIntroductionAssets(
   files: readonly { path: string; size: number }[],
   format: 'md' | 'html'
 ): boolean {
-  if (files.length > INTRODUCTION_ASSET_LIMIT) return false
-  let total = 0
   const names = new Set<string>()
   const directories = new Map<string, string>()
   for (const { path, size } of files) {
-    total += size
     const mime = introductionAssetMime(path)
     if (
       !mime ||
@@ -63,9 +56,7 @@ export function validIntroductionAssets(
       !path.includes('/') ||
       !validIntroductionPath(path) ||
       !Number.isSafeInteger(size) ||
-      size < 1 ||
-      size > INTRODUCTION_ASSET_BYTES ||
-      total > INTRODUCTION_TOTAL_BYTES
+      size < 1
     )
       return false
     const key = path.toLowerCase()

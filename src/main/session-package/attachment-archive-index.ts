@@ -12,7 +12,6 @@ import {
   PACKAGE_INTRODUCTION_HTML_MAX_BYTES,
   type PackageAttachmentIndex
 } from '../../shared/package-attachment'
-import { INTRODUCTION_ASSET_LIMIT } from '../../shared/introduction-assets'
 
 type AttachmentFile = PackageAttachmentIndex['files'][number]
 const local = packageAttachmentIndexSchema.shape
@@ -33,10 +32,7 @@ const directoryIndex = z.strictObject({
   introduction: z.strictObject({
     format: packageIntroductionFormatSchema,
     entry: z.string(),
-    files: z
-      .array(introductionFile)
-      .min(1)
-      .max(INTRODUCTION_ASSET_LIMIT + 1)
+    files: z.array(introductionFile).min(1)
   })
 })
 

@@ -1,8 +1,4 @@
-import {
-  INTRODUCTION_ASSET_LIMIT,
-  introductionAssetMime,
-  validIntroductionAssets
-} from './introduction-assets'
+import { introductionAssetMime, validIntroductionAssets } from './introduction-assets'
 import { z } from 'zod'
 import { MAX_UPLOAD_FILE_BYTES, uploadedAttachmentSchema } from './uploads'
 import { defineApplicationCommandContract } from './application-command-contract'
@@ -207,7 +203,7 @@ export const packageAttachmentIndexSchema = z
       .max(PACKAGE_ATTACHMENT_CATEGORY_LIMIT)
       .refine(validAttachmentCategories),
     files: z.array(file).max(PACKAGE_ATTACHMENT_FILE_LIMIT + PACKAGE_ATTACHMENT_LIMIT + 1),
-    introductionAssets: z.array(introductionAsset).max(INTRODUCTION_ASSET_LIMIT).optional(),
+    introductionAssets: z.array(introductionAsset).optional(),
     resourceReferences: z.array(packageResourceSchema).max(PACKAGE_ATTACHMENT_LIMIT).optional()
   })
   .refine((index) => {
@@ -315,7 +311,6 @@ export const packageAttachmentDraftSchema = z
           pendingId: z.uuid()
         })
       )
-      .max(INTRODUCTION_ASSET_LIMIT)
       .optional(),
     excludedResourceKeys: z
       .array(z.string().max(530))

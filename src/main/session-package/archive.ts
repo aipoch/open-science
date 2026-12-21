@@ -16,13 +16,7 @@ import {
   PACKAGE_NOTE_FILENAME,
   type PackageAttachmentIndex
 } from '../../shared/package-attachment'
-import {
-  INTRODUCTION_ASSET_BYTES,
-  INTRODUCTION_ASSET_LIMIT,
-  INTRODUCTION_TOTAL_BYTES,
-  validIntroductionAssets,
-  validIntroductionPath
-} from '../../shared/introduction-assets'
+import { validIntroductionAssets, validIntroductionPath } from '../../shared/introduction-assets'
 import { attachmentMembers, decodeAttachmentIndex } from './attachment-archive-index'
 import { z } from 'zod'
 import { createReadStream, createWriteStream, type ReadStream } from 'node:fs'
@@ -81,15 +75,10 @@ const MAX_MANIFEST_BYTES = 8 * 1024 ** 2
 const INTRODUCTION_ROOT = 'attachment/introduction/'
 const HTML_ENTRY = INTRODUCTION_ROOT + PACKAGE_HTML_INTRODUCTION_FILENAME
 // Each presentation asset may have up to eight explicitly archived ancestors.
-const MAX_ENTRIES =
-  10005 +
-  PACKAGE_ATTACHMENT_LIMIT +
-  PACKAGE_ATTACHMENT_FILE_LIMIT +
-  2 +
-  9 * INTRODUCTION_ASSET_LIMIT
+const MAX_ENTRIES = 10005 + PACKAGE_ATTACHMENT_LIMIT + PACKAGE_ATTACHMENT_FILE_LIMIT + 2
 function entrySizeLimit(name: string, asset: boolean): number {
   if (name === HTML_ENTRY) return PACKAGE_INTRODUCTION_HTML_MAX_BYTES
-  if (asset) return INTRODUCTION_ASSET_BYTES
+  if (asset) return MAX_UPLOAD_FILE_BYTES
   if (name === 'manifest.json') return MAX_MANIFEST_BYTES
   if (name === 'attachment/attachment.json') return PACKAGE_MAX_JSON_BYTES
   if (name.startsWith('attachment/')) return MAX_UPLOAD_FILE_BYTES
@@ -411,8 +400,6 @@ export const readPackageArchive = async (
     const introductionIdentities = new Map<string, string>()
     const entries = new Set<string>()
     let total = 0
-    let assetBytes = 0
-    let assetCount = 0
     let unknownEntries = false
     let dotSlashMember: string | undefined
     let invalid: Error | undefined
@@ -444,15 +431,9 @@ export const readPackageArchive = async (
         const asset =
           introduction && !isDirectory && name !== HTML_ENTRY && path !== PACKAGE_NOTE_FILENAME
         total += entry.size
-        if (asset) {
-          assetCount++
-          assetBytes += entry.size
-        }
         if (
           entries.has(name) ||
           (isDirectory && entry.size !== 0) ||
-          assetCount > INTRODUCTION_ASSET_LIMIT ||
-          assetBytes > INTRODUCTION_TOTAL_BYTES ||
           entries.size >= MAX_ENTRIES ||
           (!isDirectory && type !== 'File') ||
           name.length > 2048 ||
