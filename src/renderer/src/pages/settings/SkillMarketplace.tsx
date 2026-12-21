@@ -97,6 +97,13 @@ function formatCompactStat(value: number): string {
   }).format(value)
 }
 
+function formatMarketplaceVersion(version: string): string {
+  if (version === 'latest') return 'latest'
+  const digest = version.match(/^sha256-([a-f0-9]{64})$/i)?.[1]
+  if (digest) return digest.slice(0, 8)
+  return version.startsWith('v') ? version : `v${version}`
+}
+
 const SORT_LABEL_KEYS = {
   name: 'Name A–Z',
   manifest: 'Catalog order',
@@ -2220,8 +2227,11 @@ function OfficialSkillMarketplace({
                                 data-slot="skill-marketplace-card-meta"
                                 className="flex min-w-0 items-center gap-3 text-xs text-muted-foreground"
                               >
-                                <span className="inline-flex shrink-0 items-center rounded-md bg-muted px-1.5 py-0.5 font-mono text-[11px] font-medium text-foreground/80">
-                                  {item.version.startsWith('v') ? item.version : `v${item.version}`}
+                                <span
+                                  title={item.version}
+                                  className="inline-flex shrink-0 items-center rounded-md bg-muted px-1.5 py-0.5 font-mono text-[11px] font-medium text-foreground/80"
+                                >
+                                  {formatMarketplaceVersion(item.version)}
                                 </span>
                                 {item.stats?.downloads !== undefined ||
                                 item.stats?.installs !== undefined ? (

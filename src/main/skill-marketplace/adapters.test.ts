@@ -353,12 +353,18 @@ describe('skill marketplace source adapters', () => {
         return new Response(JSON.stringify(duplicateRoot))
       return new Response(duplicateBytes)
     })
-    await expect(
-      inspectExternalSkillSource(
-        { url: stored.url },
-        { fetch: fetchMock, getGitHubFetch: async () => fetchMock }
-      )
-    ).rejects.toThrow('Duplicate specialist skill ID')
+    const duplicateInspection = await inspectExternalSkillSource(
+      { url: stored.url },
+      { fetch: fetchMock, getGitHubFetch: async () => fetchMock }
+    )
+    expect(duplicateInspection.candidate).toMatchObject({ skillCount: 2 })
+    const duplicateCatalog = await loadSubscribedSourceCatalog(
+      { ...duplicateInspection.source, createdAt: '2026-12-01T00:00:00.000Z' },
+      { sourceId: duplicateInspection.source.id },
+      { fetch: fetchMock, getGitHubFetch: async () => fetchMock }
+    )
+    expect(duplicateCatalog.entries).toHaveLength(1)
+    expect(duplicateCatalog.entryContexts).toHaveLength(1)
 
     // Key pinning rejects a key swap on subsequent refresh.
     const attacker = signedEnvelope(rootBytes)

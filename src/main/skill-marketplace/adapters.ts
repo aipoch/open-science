@@ -1643,13 +1643,8 @@ async function loadSpecialistReleases(
     const firstFailure = settled.find((item): item is { ok: false; error: unknown } => !item.ok)
     throw firstFailure?.error ?? new AdapterNetworkError('Failed to load specialist releases.')
   }
-  const ids = new Set<string>()
-  for (const { release } of loaded) {
-    for (const { id } of release.skills) {
-      if (ids.has(id)) throw new AdapterIntegrityError('Duplicate specialist skill ID.')
-      ids.add(id)
-    }
-  }
+  // A skill may be shared by multiple specialists. Keep each release intact and
+  // let the catalog projection emit one installable entry for the first reference.
   return loaded
 }
 
@@ -1671,6 +1666,7 @@ function buildSpecialistSkillEntries(
   >
 } {
   const baseUrl = new URL('./', rootUrl).href
+  const seenSkillIds = new Set<string>()
   const seenSkillNames = new Set<string>()
   const entries: SkillMarketplaceEntry[] = []
   const categoriesSet = new Set<string>()
@@ -1688,7 +1684,8 @@ function buildSpecialistSkillEntries(
     let emitted = 0
     for (const skill of release.skills) {
       const skillName = normalizeMarketplaceSkillName(skill.name || skill.id, skill.id)
-      if (seenSkillNames.has(skillName)) continue
+      if (seenSkillIds.has(skill.id) || seenSkillNames.has(skillName)) continue
+      seenSkillIds.add(skill.id)
       seenSkillNames.add(skillName)
       emitted += 1
       const entryId = skill.id
@@ -2660,7 +2657,7 @@ export async function loadSubscribedSourceCatalog(
       const entries: SkillMarketplaceEntry[] = all.map(
         ({ item, displayName, summary, version, license }) => {
           const entryId = item.path || github.repo
-          const skillName = normalizeMarketplaceSkillName(displayName || item.name, entryId)
+          const skillName = normalizeMarketplaceSkillName(item.name || entryId, entryId)
           entryContexts.set(entryId, {
             owner: github.owner,
             repo: github.repo,
