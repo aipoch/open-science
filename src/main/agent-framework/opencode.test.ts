@@ -100,7 +100,7 @@ it('publishes every Notebook input contract to OpenCode without desktop intercep
   expect(() => checkNotebookCatalog(catalog)).toThrow(/bash_execute/)
 })
 
-it('preserves parsing, defaults and refinements when loaded by the plugin SDK', async () => {
+it('preserves parsing, defaults and refinements in the generated Notebook plugin', async () => {
   const catalog = await notebookCatalog()
   const question = (label: string): unknown => ({
     questions: [{ question: 'Choose', options: [{ label: 'A' }, { label }] }]
