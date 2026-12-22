@@ -219,6 +219,17 @@ it('loads legacy HTML only on manual switch, keeps it in source mode and respect
 it('opens a stored attachment in the large preview dialog', async () => {
   const { ui } = await render(savedIndex(1))
 
+  const moveToCategory = ui.getByRole('button', { name: 'Move to category' })
+  expect(moveToCategory.hasAttribute('disabled')).toBe(true)
+  expect(moveToCategory.className).toContain('size-6')
+
+  const actions = ui
+    .getByRole('button', { name: 'Preview' })
+    .closest('[data-slot="attachment-row-actions"]')!
+  expect(actions.className).toContain('gap-0')
+
+  const preview = ui.getByRole('button', { name: 'Preview' })
+  expect(preview.getAttribute('data-size')).toBe('icon-xs')
   await act(async () => ui.getByRole('button', { name: 'Preview' }).click())
 
   expect(usePreviewWorkbenchStore.getState().fileDialogItem).toMatchObject({

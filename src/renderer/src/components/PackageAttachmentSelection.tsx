@@ -189,7 +189,7 @@ const categoryInputClassName =
 const attachmentRowHighlightClassName =
   'hover:bg-muted focus-within:bg-muted has-[>div[data-slot=attachment-row-actions]_button[aria-expanded=true]]:bg-muted dark:hover:bg-muted/50 dark:focus-within:bg-muted/50'
 const attachmentRowActionsClassName =
-  'flex shrink-0 items-center gap-0.5 opacity-0 transition-opacity duration-150 group-hover/attachment-row:opacity-100 group-focus-within/attachment-row:opacity-100 group-focus-within/attachment-row:transition-none has-[[aria-expanded=true]]:opacity-100 [@media(hover:none),(any-pointer:coarse)]:opacity-100 motion-reduce:transition-none'
+  'flex shrink-0 items-center gap-0 opacity-0 transition-opacity duration-150 group-hover/attachment-row:opacity-100 group-focus-within/attachment-row:opacity-100 group-focus-within/attachment-row:transition-none has-[[aria-expanded=true]]:opacity-100 [@media(hover:none),(any-pointer:coarse)]:opacity-100 motion-reduce:transition-none'
 
 const clampPaneHeight = (height: number): number =>
   Math.max(MIN_PANE_HEIGHT, Math.min(MAX_PANE_HEIGHT, height))
@@ -247,7 +247,7 @@ function AttachmentDeleteButton({
     <Button
       type="button"
       variant="ghost"
-      size="icon-sm"
+      size="icon-xs"
       aria-label={label}
       disabled={disabled}
       className="rounded-md border-0 text-muted-foreground hover:bg-foreground/8 hover:text-destructive dark:hover:bg-foreground/12"
@@ -2225,7 +2225,7 @@ export function PackageAttachmentSelection({
                       <Button
                         type="button"
                         variant="ghost"
-                        size="icon-sm"
+                        size="icon-xs"
                         aria-label={t('Preview')}
                         className="rounded-md border-0 text-muted-foreground hover:bg-foreground/8 hover:text-foreground dark:hover:bg-foreground/12"
                         onClick={() => previewPackageAttachment(f)}
@@ -2237,7 +2237,7 @@ export function PackageAttachmentSelection({
                   </Tooltip>
                 </TooltipProvider>
               )}
-              {draft.categories.length > 0 && (
+              {draft.categories.length > 0 ? (
                 <Select
                   disabled={editingDisabled}
                   value={f.categoryId ?? UNCATEGORIZED_VALUE}
@@ -2258,7 +2258,7 @@ export function PackageAttachmentSelection({
                           indicator={
                             <FolderInput className="size-3.5 shrink-0" aria-hidden="true" />
                           }
-                          className="size-7 shrink-0 justify-center rounded-md border-0 bg-transparent p-0 text-muted-foreground hover:bg-foreground/8 hover:text-foreground aria-expanded:bg-foreground/8 aria-expanded:text-foreground dark:hover:bg-foreground/12"
+                          className="size-6 shrink-0 justify-center rounded-md border-0 bg-transparent p-0 text-muted-foreground hover:bg-foreground/8 hover:text-foreground aria-expanded:bg-foreground/8 aria-expanded:text-foreground dark:hover:bg-foreground/12"
                         />
                       </TooltipTrigger>
                       <TooltipContent>{t('Move to category')}</TooltipContent>
@@ -2275,6 +2275,29 @@ export function PackageAttachmentSelection({
                     ))}
                   </SelectContent>
                 </Select>
+              ) : (
+                <TooltipProvider>
+                  <Tooltip>
+                    <TooltipTrigger
+                      asChild
+                      onFocus={(event) => {
+                        if (!event.currentTarget.matches(':focus-visible')) event.preventDefault()
+                      }}
+                    >
+                      <Button
+                        type="button"
+                        variant="ghost"
+                        size="icon-xs"
+                        aria-label={t('Move to category')}
+                        disabled
+                        className="rounded-md border-0 text-muted-foreground"
+                      >
+                        <FolderInput className="size-3.5 shrink-0" aria-hidden="true" />
+                      </Button>
+                    </TooltipTrigger>
+                    <TooltipContent>{t('Move to category')}</TooltipContent>
+                  </Tooltip>
+                </TooltipProvider>
               )}
               <AttachmentDeleteButton
                 label={t('Remove attachment {{name}}', { name: f.originalName })}
