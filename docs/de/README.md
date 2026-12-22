@@ -53,17 +53,17 @@
 
 > Dieses Dokument ist eine Übersetzung der englischen `README.md`. Bei Abweichungen ist die [englische Version](../../README.md) maßgeblich.
 
-### 💡 AIPOCH Open-Science v1.4.6 — Neuerungen
+### 💡 AIPOCH Open-Science v1.4.7 — Neuerungen
 
-_20. Dezember 2026_
+_22. Dezember 2026_
 
-- **Team-Updates in Ihrem Nachrichtencenter**: Lesen Sie Team-Ankündigungen, lassen Sie sich über neue Team-Fähigkeiten und geteilte Team-Fälle benachrichtigen und sehen Sie Aktualisierungen oder Entfernungen für Ihre installierten Team-Fähigkeiten mit Echtzeit-Synchronisierung.
-- **Offline-3D-Assetszenen**: Nutzen Sie JavaScript-Tools in der integrierten Fähigkeit 3D Assets, um bearbeitbare, eigenständige HTML-Szenen aus Abbildungen, Daten und Notebook-Ergebnissen Ihrer Sitzung zu erstellen.
-- **MiniMax-Narrationsvoreinstellungen**: Konfigurieren Sie Stimmen von Speech 2.8 HD oder Turbo für die Regionen China oder Global, um Forschungsfilme in acht Sprachen zu vertönen.
-- **Anhangsvorschauen aus der Literaturliste**: Öffnen Sie PDFs direkt und durchstöbern Sie Nicht-PDF-Anhänge, gruppiert nach Tabellen, Bildern und weiteren Dateien.
-- **Flüssigere Pakete und Ordnerberechtigungen**: Importieren Sie Einführungen aus Anhangsordnern und ziehen Sie `.science`-Pakete überall im Arbeitsbereich hinein. Wird der Ordnerzugriff entzogen oder eingeschränkt, gilt die Änderung sofort für neue Aufgaben. Laufende Notebooks werden nicht unterbrochen und können ihre bisherigen Rechte behalten, bis sie beendet oder im Leerlauf neu gestartet werden.
+- **Claude Opus 5.6 und Sonnet 5.6**: Neue Anthropic-Verbindungen verwenden standardmäßig Sonnet 5.6, mit Opus 5.6 direkt daneben — beide mit 1M Kontext und maximal 128K Ausgabe.
+- **Zwei neue Sprachdienste**: Alibaba Cloud Bailian (Qwen Audio 3.1 TTS, drei Regionen) und Volcengine (Seed TTS 3.0) stoßen zu MiniMax und benutzerdefinierten Diensten für die Narration von Forschungsfilmen, jeweils mit kuratierten Stimmen und benutzerdefinierten Stimmen-IDs.
+- **Fähigkeiten aus mehr als einem Marktplatz**: Abonnieren Sie zusätzliche Fähigkeitsquellen in den Einstellungen, durchsuchen Sie jeden Katalog mit erhaltener Herkunft und installieren Sie mit verschlüsselter Token-Speicherung.
+- **Ein Gateway, viele Modelle**: Eine benutzerdefinierte Gateway-Verbindung umfasst nun mehrere Modelle, die bei Bedarf abgerufen werden, mit Suche, Filtern und manuellem Ausweichweg.
+- **Pakete, die ihre eigenen Einführungen prüfen**: Der gemeinsame Quelleneditor markiert lokale Links, die im Anhangsentwurf fehlen, und die PDF-Symbolleiste ergänzt Zoom-Voreinstellungen von 50 % bis 300 %.
 
-[Vollständige Versionshinweise v1.4.6](https://github.com/aipoch/open-science/releases/tag/v1.4.6)
+[Vollständige Versionshinweise v1.4.7](https://github.com/aipoch/open-science/releases/tag/v1.4.7)
 
 <a id="share-your-research"></a>
 
