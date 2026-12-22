@@ -1,4 +1,5 @@
 import { McpToolCallError } from '@aipoch/connector-mcp-client'
+import { McpError } from '@modelcontextprotocol/sdk/types.js'
 import {
   InvalidClientError,
   InvalidGrantError
@@ -6,6 +7,7 @@ import {
 import { describe, it, expect } from 'vitest'
 import {
   classifyCustomMcpFailure,
+  isJsonRpcProtocolError,
   selectEnabledCustomServers,
   toCustomMcpConfig
 } from './custom-mcp-config'
@@ -442,4 +444,20 @@ it('keeps business-tool authentication errors separate from MCP transport creden
       new McpToolCallError('Authentication required: sign in to the data source')
     )
   ).toBe('unavailable')
+})
+
+it('recognizes JSON-RPC protocol errors as server responses, not transport failures', () => {
+  expect(isJsonRpcProtocolError(new McpError(-32602, 'limit: expected integer; maximum 50'))).toBe(
+    true
+  )
+  expect(isJsonRpcProtocolError(new McpError(-32601, 'Method not found'))).toBe(true)
+  expect(isJsonRpcProtocolError(new McpError(-32603, 'Internal error'))).toBe(true)
+  expect(isJsonRpcProtocolError(new McpError(-32700, 'Parse error'))).toBe(true)
+
+  // Client-side transport failures keep the availability classification.
+  expect(isJsonRpcProtocolError(new McpError(-32000, 'Connection closed'))).toBe(false)
+  expect(isJsonRpcProtocolError(new McpError(-32001, 'Request timed out'))).toBe(false)
+  expect(isJsonRpcProtocolError(new Error('fetch failed'))).toBe(false)
+  expect(isJsonRpcProtocolError(new McpToolCallError('business failure'))).toBe(false)
+  expect(isJsonRpcProtocolError('MCP error -32602')).toBe(false)
 })
