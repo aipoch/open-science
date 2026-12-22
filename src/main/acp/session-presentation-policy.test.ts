@@ -532,6 +532,37 @@ describe('ACP Session presentation policy', () => {
     })
   })
 
+  it('keeps Shell instructions separate across turns sharing the OpenCode framework', () => {
+    const input = {
+      framework: opencodeFramework,
+      tooling: { artifacts: false, notebook: true, skillImport: false },
+      persistentSystemPrompt: 'Shared instructions.'
+    }
+    const sessions = [
+      { kind: 'powershell', version: '5.1' },
+      { kind: 'wsl2-bash', profileId: 'private-profile', distro: 'Ubuntu', user: 'researcher' },
+      { kind: 'powershell', version: '7.6' }
+    ] as const
+    const prefixes = sessions.map(
+      (binding) =>
+        policy.buildSessionSetup({
+          ...input,
+          shellRuntimeAgentContract: shellRuntimeAgentContract(binding)
+        }).promptPrefix
+    )
+    const dialects = ['Windows PowerShell 5.1', 'WSL2 Bash', 'PowerShell 7.6']
+    for (const index of [0, 1, 2, 0]) {
+      const turn = policy.buildTurnPromptPrefix({
+        ...input,
+        sessionSetupPromptPrefix: prefixes[index]
+      })
+      expect(turn?.match(/is bound to (.*?) for this Session/g)).toEqual([
+        `is bound to ${dialects[index]} for this Session`
+      ])
+      expect(turn).not.toMatch(/private-profile|Ubuntu|researcher/)
+    }
+  })
+
   it('keeps the captured WSL2 shell contract session-specific after persistent setup', () => {
     const presentation = policy.buildSessionSetup({
       framework: codexFramework,

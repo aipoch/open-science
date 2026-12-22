@@ -143,6 +143,8 @@ it('preserves parsing, defaults and refinements in the generated Notebook plugin
 
 it.each([
   ['bash_execute', { command: '  pwd  ', background: true, timeoutMs: 3000 }],
+  ['bash_execute', { command: 'pwd', note: 'metadata', script: 'ignore' }],
+  ['notebook_execute', { code: '1', note: 'metadata' }],
   ['notebook_execute', { code: '#'.repeat(40_000), language: 'python' }],
   ['repl_execute', { code: 'return 1', ignored: true, command: 'ignore', script: 'ignore' }]
 ] as const)('forwards %s unchanged across approval and preserves results', async (name, input) => {
@@ -194,8 +196,11 @@ it.each([
     {},
     { def: { [field]: 'private' } },
     { [field]: 42 },
+    { [field]: 'one', arguments: { note: 'metadata' } },
+    { [field]: 'one', arguments: { [field]: 'one' } },
+    { [field]: 'one', arguments: { [field]: 'one', timeoutMs: 4321 } },
     { [field]: 'one', arguments: { [field]: 'two' } },
-    ...(field === 'command' ? [{ command: 'one', code: 'two', script: 'three' }] : [])
+    ...(field === 'command' ? [{ command: 'one', code: 'two' }] : [])
   ]) {
     await expect(entry.execute(input, ctx)).rejects.toThrow(
       new RegExp(`before approval.*top-level ${field}.*once`)
@@ -253,10 +258,25 @@ it('keeps a lost execution result uncertain without replaying the call', async (
   const entry = catalog['open_science_notebook_bash_execute']
   const ctx = { sessionID: 's', callID: 'c', ask: vi.fn() }
   const result = entry.execute({ command: 'pwd' }, ctx)
-  await expect(result).rejects.toThrow(/unknown.*Do not replay.*authorized records/)
+  await expect(result).rejects.toThrow(
+    /unknown.*bash_execute.*request failed.*Do not replay.*authorized records/
+  )
   await expect(result).rejects.not.toThrow(/secret/)
   expect(invoke).toHaveBeenCalledTimes(2)
   expect(ctx.ask).toHaveBeenCalledTimes(1)
+})
+
+it('identifies an unreadable successful response without leaking or replaying it', async () => {
+  const invoke = vi.fn().mockResolvedValue(new Response('private response'))
+  const entry = (await notebookCatalog(invoke)).open_science_notebook_repl_execute
+  const ask = vi.fn()
+  const result = entry.execute({ code: 'private code' }, { sessionID: 's', callID: 'c', ask })
+  await expect(result).rejects.toThrow(
+    /unknown.*repl_execute.*response decoding failed.*Do not replay/
+  )
+  await expect(result).rejects.not.toThrow(/private/)
+  expect(invoke).toHaveBeenCalledTimes(1)
+  expect(ask).not.toHaveBeenCalled()
 })
 
 it('generates a 2.x plugin that exposes app MCP identities without changing foreign servers', async () => {

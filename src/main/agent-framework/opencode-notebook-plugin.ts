@@ -63,8 +63,8 @@ export function buildOpenCodeNotebookPlugin(description: string): string {
     '    ctx.abort?.throwIfAborted()',
     '    const field = notebookTool === "bash_execute" ? "command" :',
     '      notebookTool === "notebook_execute" || notebookTool === "repl_execute" ? "code" : null',
-    // ACP unwraps object-valued arguments and previews code before command. Neither
-    // may override the execution field that the model supplies to this plugin.
+    // ACP replaces the entire input with object-valued arguments. Even identical
+    // commands can hide different execution options. Shell previews prefer code.
     '    if (field) {',
     '      const nested = input?.arguments',
     '      const wrapped = nested && typeof nested === "object" && !Array.isArray(nested)',
@@ -76,13 +76,15 @@ export function buildOpenCodeNotebookPlugin(description: string): string {
     '  const invoke = async (ctx, notebookTool, input, turn) => {',
     '    ctx.abort?.throwIfAborted()',
     '    const guidance = " Do not replay. Check existing authorized records. Reuse confirmed results, report known failures, or pause if uncertain."',
-    '    const unknown = () => {',
+    // ACP logs failed tool text. Only emit the registered tool name and a fixed
+    // stage, never the underlying exception, request or response body.
+    '    const unknown = (stage) => {',
     '      ctx.abort?.throwIfAborted()',
-    '      throw new Error("Notebook result unknown." + guidance)',
+    '      throw new Error("Notebook result unknown. " + notebookTool + " " + stage + " failed." + guidance)',
     '    }',
     '    const response = await fetch(endpoint, {method: "POST", redirect: "error", signal: ctx.abort,',
     '      headers: {authorization: "Bearer " + token, "content-type": "application/json"},',
-    '      body: JSON.stringify({sessionID:ctx.sessionID,callID:ctx.callID,tool:notebookTool,arguments:input,turn})}).catch(unknown)',
+    '      body: JSON.stringify({sessionID:ctx.sessionID,callID:ctx.callID,tool:notebookTool,arguments:input,turn})}).catch(() => unknown("request"))',
     '    if (!response.ok) {',
     '      const body = await response.json().catch(() => null)',
     '      ctx.abort?.throwIfAborted()',
@@ -99,7 +101,7 @@ export function buildOpenCodeNotebookPlugin(description: string): string {
     '      const reason = reasons[response.status]?.includes(body?.error) ? body.error : ""',
     '      throw new Error("Notebook invocation refused (" + response.status + ") " + reason + guidance)',
     '    }',
-    '    return response.json().catch(unknown)',
+    '    return response.json().catch(() => unknown("response decoding"))',
     '  }',
     '  const render = (notebookTool, result) => {',
     '    const output = result.content.filter(c=>c.type==="text").map(c=>c.text).join("\\n")',
