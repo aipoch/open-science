@@ -366,10 +366,12 @@ describe('artifact IPC handlers', () => {
         messageId: 'message-1',
         promptMessageId: 'prompt-1',
         artifactVersionIds: ['version-1']
-      })
+      }),
+      { projectFiles: false }
     )
     expect(provenance.finalizeRun).not.toHaveBeenCalledWith(
-      expect.objectContaining({ messageAncestry: expect.anything() })
+      expect.objectContaining({ messageAncestry: expect.anything() }),
+      expect.anything()
     )
   })
 

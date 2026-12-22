@@ -148,6 +148,7 @@
         "@aipoch/reproducibility/comparison",
         "@modelcontextprotocol/sdk/server/mcp.js",
         "@modelcontextprotocol/sdk/server/stdio.js",
+        "@prisma/client",
         "fflate",
         "node:crypto",
         "node:fs",
@@ -217,6 +218,7 @@
         "@aipoch/diagnostics/node",
         "@aipoch/durable-files",
         "node:crypto",
+        "node:fs",
         "node:fs/promises",
         "node:path",
         "node:url"
@@ -6669,6 +6671,7 @@
       ],
       "externalImports": [
         "@aipoch/environment",
+        "@prisma/client",
         "node:async_hooks",
         "node:fs/promises",
         "node:path"
@@ -8278,7 +8281,13 @@
         "src/shared/renderer-surface-matrix.test.ts",
         "src/main/host-layer-dependencies.architecture.test.ts"
       ],
-      "externalImports": ["node:crypto", "node:fs", "node:fs/promises", "node:path"]
+      "externalImports": [
+        "@prisma/client",
+        "node:crypto",
+        "node:fs",
+        "node:fs/promises",
+        "node:path"
+      ]
     },
     "project_files_repository": {
       "sources": [

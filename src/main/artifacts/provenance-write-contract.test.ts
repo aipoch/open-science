@@ -1,7 +1,7 @@
 import { configureTestRuntimeMetadata } from '../../../test/runtime-metadata'
 import { createHash } from 'node:crypto'
 import { dirname, join, posix } from 'node:path'
-import { mkdir, readFile, realpath, stat, writeFile } from 'node:fs/promises'
+import { mkdir, readFile, realpath, rename, stat, writeFile } from 'node:fs/promises'
 
 import { afterEach, describe, expect, it } from 'vitest'
 
@@ -24,6 +24,7 @@ import {
 import { createPngBytes } from './artifact-test-fixtures'
 import * as provenanceModule from './provenance-repository'
 import { ArtifactProvenanceRepository } from './provenance-repository'
+import { waitForVersionMirrors } from './provenance-storage'
 import { requireAgentArtifactVersion } from './provenance-version-kind'
 import {
   createArtifactVersionRequest,
@@ -134,6 +135,23 @@ describe('artifact provenance public write contract', () => {
 })
 
 describe('artifact provenance allocation and write identity', () => {
+  it('checks standalone pending bytes against an equal-size reservation', async () => {
+    const { repository, stagePng, client } = await fixture()
+    const request = createArtifactVersionRequest()
+    const expected = createPngBytes('before')
+    const reservation = await repository.reserveWrite({ ...request, fileBytes: expected.length })
+    await stagePng('edited')
+    await expect(
+      repository.createVersion({
+        ...request,
+        resourceReservationId: reservation.id,
+        resourceSizeBytes: expected.length,
+        resourceChecksum: sha256(expected)
+      })
+    ).rejects.toThrow('Artifact write reservation checksum does not match staged content.')
+    expect(await client.artifactVersion.count()).toBe(0)
+  })
+
   it('records an image edit input from the same turn before that source is public', async () => {
     const { client, repository, storageRoot } = await fixture()
     const owner = {
@@ -254,6 +272,23 @@ describe('artifact provenance allocation and write identity', () => {
         readFile(join(storageRoot, ...agentRow.evidenceStorageKey.split('/')), 'utf8')
       ).resolves.toBe(agentRow.evidenceJson)
     }
+  })
+
+  it('recreates a missing versions directory when advancing a lineage', async () => {
+    const { repository, stagePng, storageRoot } = await fixture()
+    await stagePng('first')
+    const first = await repository.createVersion(createArtifactVersionRequest())
+    await rename(dirname(dirname(first.path)), join(storageRoot, 'moved-versions'))
+
+    await stagePng('second')
+    const second = await repository.createVersion(
+      createArtifactVersionRequest({
+        writeOperationId: 'write-2',
+        writeRequestChecksum: 'b'.repeat(64)
+      })
+    )
+    expect(second).toMatchObject({ artifactId: first.artifactId, versionNumber: 2 })
+    await expect(readFile(second.path)).resolves.toEqual(createPngBytes('second'))
   })
 
   it(
@@ -434,6 +469,32 @@ describe('artifact provenance allocation and write identity', () => {
         expect.objectContaining({ kind: 'added', newLineNumber: 1 })
       ])
     })
+  })
+
+  it('detects same-size mirror corruption when provenance is read', async () => {
+    const value = await fixture()
+    const repository = new ArtifactProvenanceRepository({
+      ...value.repositoryOptions,
+      durability: {
+        syncFile: async (path) => {
+          if (path.endsWith('evidence.json'))
+            await writeFile(path, Buffer.alloc((await stat(path)).size))
+        },
+        syncDirectory: async () => undefined
+      }
+    })
+    const request = createArtifactVersionRequest()
+    await value.stagePng('mirror bytes')
+    const { artifactId, versionId } = await repository.createVersion(request)
+
+    await expect(
+      repository.getVersionCore({
+        projectId: request.projectId,
+        appSessionId: request.appSessionId,
+        artifactId,
+        versionId
+      })
+    ).rejects.toThrow('Artifact Version evidence is corrupt')
   })
 
   it('keeps the SQLite lifecycle in staging when an immutable evidence barrier fails', async () => {
@@ -671,6 +732,66 @@ describe('artifact provenance producer and source validation', () => {
       await service.shutdownAll()
     }
   })
+
+  it.each(['evidence', 'execution'] as const)(
+    'returns a pending Notebook save and recovers from a failed %s sync',
+    async (failed) => {
+      const value = await fixture()
+      const source = await appendNotebookRun(value, {
+        runId: 'producer-run',
+        filename: 'plot.png',
+        payload: 'producer bytes',
+        ownsSource: true
+      })
+      let markExecutionStarted!: () => void
+      const executionStarted = new Promise<void>((resolve) => {
+        markExecutionStarted = resolve
+      })
+      let release!: () => void
+      const blocked = new Promise<void>((resolve) => {
+        release = resolve
+      })
+      const repository = new ArtifactProvenanceRepository({
+        ...value.repositoryOptions,
+        durability: {
+          syncDirectory: async () => undefined,
+          syncFile: async (path) => {
+            if (path.includes('execution.json.')) markExecutionStarted()
+            if (path.includes(failed + '.json.')) {
+              await blocked
+              throw new Error(failed + ' sync interrupted')
+            }
+          }
+        }
+      })
+      const request = createArtifactVersionRequest({
+        notebookSessionId: 'session-1',
+        producerRunId: 'producer-run'
+      })
+      const saved = await repository.saveVersion(
+        { ...request, source: { kind: 'localPath', path: source.path } },
+        { allowedImportRoots: [dirname(source.path)] }
+      )
+      const row = requireAgentArtifactVersion(
+        await value.client.artifactVersion.findUniqueOrThrow({ where: { id: saved.versionId } })
+      )
+      const writing = waitForVersionMirrors(value.storageRoot, row.id)
+      // The execution file can be prepared even while evidence sync is blocked.
+      await executionStarted
+      release()
+      await expect(writing).rejects.toThrow(failed + ' sync interrupted')
+      expect(row.state).toBe('pending')
+      const execution = join(value.storageRoot, row.executionSnapshotStorageKey!)
+      await expect(stat(execution)).rejects.toMatchObject({ code: 'ENOENT' })
+      const evidence = join(value.storageRoot, row.evidenceStorageKey)
+      const original = failed === 'execution' ? await stat(evidence) : undefined
+      if (!original) await expect(stat(evidence)).rejects.toMatchObject({ code: 'ENOENT' })
+      await value.repository.reconcileSession(request.projectId, request.appSessionId)
+      if (original) expect((await stat(evidence)).ino).toBe(original.ino)
+      expect(await readFile(execution, 'utf8')).toBe(row.executionSnapshotJson)
+      expect(await readFile(evidence, 'utf8')).toBe(row.evidenceJson)
+    }
+  )
 
   it('binds a declared producer only to the exact observed source owner and retries identically', async () => {
     const value = await fixture()
@@ -953,22 +1074,6 @@ describe('artifact provenance producer and source validation', () => {
       producerRunId,
       fileEvidence
     })
-    await value.client.computeJob.createMany({
-      data: Array.from({ length: 100 }, (_, index) => ({
-        id: `compute-job-noise-${String(99 - index).padStart(3, '0')}`,
-        providerId: 'ssh:test',
-        shape: 'scheduler_cluster',
-        executionMode: 'slurm',
-        sessionId: 'session-1',
-        projectId: 'project-1',
-        status: 'success',
-        createdAt: new Date(1000),
-        intent: 'unrelated output',
-        command: 'true',
-        commandHash: sha256('true'),
-        producerRunId
-      }))
-    })
     await value.client.computeJob.create({
       data: {
         id: jobId,
@@ -999,73 +1104,79 @@ describe('artifact provenance producer and source validation', () => {
       { allowedImportRoots: [sessionRoot] }
     )
     const sourceStat = await stat(sourcePath)
-    const currentTurn = {
+    const request = createArtifactVersionRequest({
+      notebookSessionId: 'session-1',
+      producerRunId,
+      sourceKind: 'localPath',
+      sourceFileObservation: {
+        path: await realpath(sourcePath),
+        sizeBytes: sourceStat.size,
+        mtimeMs: sourceStat.mtimeMs
+      },
+      filename: 'results.bin',
+      contentType: 'application/octet-stream',
       messageBranchId: 'branch-current',
       runtimeSegmentId: 'runtime-segment-current',
       promptMessageId: 'prompt-current',
       messageBranchAncestry: ['branch-parent', 'branch-current'],
       messageAncestry: ['prompt-parent', 'prompt-current']
-    }
+    })
     await expect(
-      value.repository.createVersion(
-        createArtifactVersionRequest({
-          writeOperationId: 'compute-output-without-owner',
-          notebookSessionId: 'session-1',
-          sourceKind: 'localPath',
-          sourceFileObservation: {
-            path: await realpath(sourcePath),
-            sizeBytes: sourceStat.size,
-            mtimeMs: sourceStat.mtimeMs
-          },
-          filename: 'results.bin',
-          contentType: 'application/octet-stream',
-          ...currentTurn
-        })
-      )
+      value.repository.createVersion({
+        ...request,
+        producerRunId: undefined,
+        writeOperationId: 'compute-output-without-owner'
+      })
     ).rejects.toThrow('Notebook source must have exactly one eligible Run owner.')
 
+    // Matching bytes alone cannot establish ownership, even on a single page.
+    const sibling = join(dirname(sourcePath), 'other.bin')
+    await writeFile(sibling, content)
+    await expect(
+      value.repository.createVersion({
+        ...request,
+        writeOperationId: 'compute-output-with-other-path',
+        sourceFileObservation: {
+          path: await realpath(sibling),
+          sizeBytes: content.length,
+          mtimeMs: (await stat(sibling)).mtimeMs
+        }
+      })
+    ).rejects.toThrow(`Producer source must have exactly one Run owner: ${producerRunId}`)
+
+    // Keep the actual owner beyond both the graph limit and the first query page.
+    await value.client.computeJob.createMany({
+      data: Array.from({ length: 101 }, (_, index) => ({
+        id: `compute-job-noise-${String(100 - index).padStart(3, '0')}`,
+        providerId: 'ssh:test',
+        shape: 'scheduler_cluster',
+        executionMode: 'slurm',
+        sessionId: 'session-1',
+        projectId: 'project-1',
+        status: 'success',
+        createdAt: new Date(1000),
+        intent: 'unrelated output',
+        command: 'true',
+        commandHash: sha256('true'),
+        producerRunId
+      }))
+    })
     await value.client.computeJob.update({
       where: { id: jobId },
       data: { fileEvidence: JSON.stringify({ ...fileEvidence, checksum: '0'.repeat(64) }) }
     })
     await expect(
-      value.repository.createVersion(
-        createArtifactVersionRequest({
-          writeOperationId: 'compute-output-with-corrupt-evidence',
-          notebookSessionId: 'session-1',
-          producerRunId,
-          sourceKind: 'localPath',
-          sourceFileObservation: {
-            path: await realpath(sourcePath),
-            sizeBytes: sourceStat.size,
-            mtimeMs: sourceStat.mtimeMs
-          },
-          filename: 'results.bin',
-          contentType: 'application/octet-stream',
-          ...currentTurn
-        })
-      )
+      value.repository.createVersion({
+        ...request,
+        writeOperationId: 'compute-output-with-corrupt-evidence'
+      })
     ).rejects.toThrow(`Producer source must have exactly one Run owner: ${producerRunId}`)
     await value.client.computeJob.update({
       where: { id: jobId },
       data: { fileEvidence: JSON.stringify(fileEvidence) }
     })
 
-    const version = await value.repository.createVersion(
-      createArtifactVersionRequest({
-        notebookSessionId: 'session-1',
-        producerRunId,
-        sourceKind: 'localPath',
-        sourceFileObservation: {
-          path: await realpath(sourcePath),
-          sizeBytes: sourceStat.size,
-          mtimeMs: sourceStat.mtimeMs
-        },
-        filename: 'results.bin',
-        contentType: 'application/octet-stream',
-        ...currentTurn
-      })
-    )
+    const version = await value.repository.createVersion(request)
 
     await expect(readFile(version.path)).resolves.toEqual(content)
     const versionRow = requireAgentArtifactVersion(

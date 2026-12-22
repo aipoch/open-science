@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto'
 
-import type { PrismaClient } from '@prisma/client'
+import { Prisma, type PrismaClient } from '@prisma/client'
 
 import type {
   ArtifactWriteReservation,
@@ -25,6 +25,16 @@ const usageBytes = (value: bigint | null | undefined): number =>
     ? Number.MAX_SAFE_INTEGER
     : Number(value ?? 0n)
 
+type ArtifactBudgetUsage = {
+  turnBytes: bigint | null
+  sessionBytes: bigint | null
+}
+
+type ReservationUsage = ArtifactBudgetUsage & {
+  operationBytes: bigint | null
+  persistedIds?: string
+}
+
 type ReservationRecord = ArtifactWriteReservation &
   ReserveArtifactWriteRequest & {
     physicalBytes: number
@@ -35,7 +45,7 @@ type ArtifactWriteBudgetOwnerOptions = {
   getClient: () => Promise<PrismaClient>
   compatibilityRepository: Pick<
     ArtifactRepository,
-    'listPendingRunFiles' | 'listPendingRunPublications'
+    'listPendingRunBudgetFiles' | 'listPendingRunPublications'
   >
   resourceBudgets?: LocalResourceBudgetOverrides
   getAvailableBytes?: (path: string) => Promise<number>
@@ -48,6 +58,28 @@ class ArtifactWriteBudgetOwner {
   private tail = Promise.resolve()
 
   constructor(private readonly options: ArtifactWriteBudgetOwnerOptions) {}
+
+  // Share the query, never its result. The allocation transaction must see
+  // writes made since reservation, including writes in other storage sessions.
+  usageQuery({
+    projectId,
+    appSessionId,
+    artifactRunId
+  }: Pick<
+    ReserveArtifactWriteRequest,
+    'projectId' | 'appSessionId' | 'artifactRunId'
+  >): Prisma.Sql {
+    const states = Prisma.join(COUNTED_VERSION_STATES)
+    return Prisma.sql`
+      SELECT
+        (SELECT SUM(sizeBytes) FROM ArtifactVersion
+         WHERE artifactRunId = ${artifactRunId} AND state IN (${states})) AS turnBytes,
+        (SELECT SUM(v.sizeBytes) FROM ArtifactLineage AS a
+         JOIN ArtifactVersion AS v ON v.artifactId = a.id
+         WHERE a.projectId = ${projectId} AND a.sessionId = ${appSessionId}
+           AND v.state IN (${states})) AS sessionBytes
+    `
+  }
 
   reserve(request: ReserveArtifactWriteRequest): Promise<ArtifactWriteReservation> {
     return this.serialized(async () => {
@@ -75,56 +107,35 @@ class ArtifactWriteBudgetOwner {
       }
 
       const client = await this.options.getClient()
-      const existing = await client.artifactVersion.findUnique({
-        where: { writeOperationId: request.writeOperationId }
-      })
-      if (existing && Number(existing.sizeBytes) !== request.fileBytes) {
-        throw new Error(
-          `Artifact write operation was reused with a different size: ${request.writeOperationId}`
-        )
-      }
-
       const outstanding = [...this.reservations.values()].filter(
         (reservation) =>
           reservation.projectId === request.projectId &&
           reservation.appSessionId === request.appSessionId
       )
-      // Read persisted ownership before aggregate totals. If a Version becomes counted between
-      // these reads, the result is conservatively double-counted rather than under-counted.
-      const persistedOutstanding =
-        outstanding.length === 0
-          ? []
-          : await client.artifactVersion.findMany({
-              where: {
-                writeOperationId: {
-                  in: outstanding.map((reservation) => reservation.writeOperationId)
-                },
-                state: { in: COUNTED_VERSION_STATES }
-              },
-              select: { writeOperationId: true }
-            })
-      const [turnUsage, sessionUsage, compatibility] = await Promise.all([
-        client.artifactVersion.aggregate({
-          where: {
-            artifactRunId: request.artifactRunId,
-            state: { in: COUNTED_VERSION_STATES }
-          },
-          _sum: { sizeBytes: true }
-        }),
-        client.artifactVersion.aggregate({
-          where: {
-            artifact: {
-              projectId: request.projectId,
-              sessionId: request.appSessionId
-            },
-            state: { in: COUNTED_VERSION_STATES }
-          },
-          _sum: { sizeBytes: true }
-        }),
-        this.compatibilityUsage(request)
-      ])
-      const persistedOperationIds = new Set(
-        persistedOutstanding.map((version) => version.writeOperationId)
+      // Read ownership and totals from one SQLite snapshot so a version
+      // published during reservation cannot be counted twice. One JSON
+      // parameter keeps large batches below SQLite's bind variable limit.
+      const operationIds = outstanding.map(({ writeOperationId }) => writeOperationId)
+      const persisted = operationIds.length
+        ? Prisma.sql`, (SELECT json_group_array(writeOperationId) FROM ArtifactVersion
+            WHERE writeOperationId IN (
+              SELECT value FROM json_each(${JSON.stringify(operationIds)})
+            ) AND state IN (${Prisma.join(COUNTED_VERSION_STATES)})) AS persistedIds`
+        : Prisma.empty
+      const [usage] = await client.$queryRaw<ReservationUsage[]>`
+        SELECT (SELECT sizeBytes FROM ArtifactVersion
+                WHERE writeOperationId = ${request.writeOperationId}) AS operationBytes,
+               usage.turnBytes, usage.sessionBytes ${persisted}
+        FROM (${this.usageQuery(request)}) AS usage
+      `
+      const existing = usage.operationBytes !== null
+      if (existing && Number(usage.operationBytes) !== request.fileBytes) {
+        throw new Error(
+          `Artifact write operation was reused with a different size: ${request.writeOperationId}`
+        )
+      }
+      const persistedOperationIds = new Set<string>(
+        usage.persistedIds ? JSON.parse(usage.persistedIds) : []
       )
       const logicalOutstanding = outstanding.filter(
         (reservation) => !persistedOperationIds.has(reservation.writeOperationId)
@@ -137,21 +148,11 @@ class ArtifactWriteBudgetOwner {
       const outstandingTurnBytes = logicalOutstanding
         .filter((reservation) => reservation.artifactRunId === request.artifactRunId)
         .reduce((total, reservation) => total + reservation.fileBytes, 0)
-      assertWithinResourceBudget(
-        'turn',
-        usageBytes(turnUsage._sum.sizeBytes) +
-          compatibility.turnBytes +
-          outstandingTurnBytes +
-          incomingLogicalBytes,
-        budgets.artifactTurnBytes
-      )
-      assertWithinResourceBudget(
-        'session',
-        usageBytes(sessionUsage._sum.sizeBytes) +
-          compatibility.sessionBytes +
-          outstandingSessionBytes +
-          incomingLogicalBytes,
-        budgets.artifactSessionBytes
+      await this.compatibilityUsage(
+        request,
+        usageBytes(usage.turnBytes) + outstandingTurnBytes + incomingLogicalBytes,
+        usageBytes(usage.sessionBytes) + outstandingSessionBytes + incomingLogicalBytes,
+        budgets
       )
 
       const physicalBytes = request.fileBytes * (existing ? 1 : 2) + RESERVATION_METADATA_BYTES
@@ -179,6 +180,20 @@ class ArtifactWriteBudgetOwner {
       this.reservations.set(record.id, record)
       return this.publicReservation(record)
     })
+  }
+
+  assertAllocation(usage: ArtifactBudgetUsage, sizeBytes: number): void {
+    assertWithinResourceBudget(
+      'turn',
+      Number(usage.turnBytes ?? 0n) + sizeBytes,
+      this.options.resourceBudgets?.artifactTurnBytes ?? LOCAL_RESOURCE_BUDGETS.artifactTurnBytes
+    )
+    assertWithinResourceBudget(
+      'session',
+      Number(usage.sessionBytes ?? 0n) + sizeBytes,
+      this.options.resourceBudgets?.artifactSessionBytes ??
+        LOCAL_RESOURCE_BUDGETS.artifactSessionBytes
+    )
   }
 
   assertReserved(request: {
@@ -256,10 +271,11 @@ class ArtifactWriteBudgetOwner {
   }
 
   private async compatibilityUsage(
-    request: ReserveArtifactWriteRequest
-  ): Promise<{ turnBytes: number; sessionBytes: number }> {
-    let turnBytes = 0
-    let sessionBytes = 0
+    request: ReserveArtifactWriteRequest,
+    turnBytes: number,
+    sessionBytes: number,
+    budgets: Pick<typeof LOCAL_RESOURCE_BUDGETS, 'artifactTurnBytes' | 'artifactSessionBytes'>
+  ): Promise<void> {
     const outstandingKeys = new Set(
       [...this.reservations.values()].map(
         (reservation) =>
@@ -269,6 +285,11 @@ class ArtifactWriteBudgetOwner {
     const publications = await this.options.compatibilityRepository.listPendingRunPublications(
       request.projectId
     )
+    const entries: Array<{
+      turn: boolean
+      size: number
+      isVersioned: () => Promise<boolean>
+    }> = []
     for (const publication of publications) {
       // Marked handoffs carry their logical app Session and may live under a delegated storage
       // Session. Markerless legacy layouts have no stronger ownership signal, so preserve their
@@ -277,20 +298,62 @@ class ArtifactWriteBudgetOwner {
         ? publication.marker.sessionId === request.appSessionId
         : publication.sourceSessionId === request.artifactStorageSessionId
       if (!belongsToSession) continue
-      const files = await this.options.compatibilityRepository.listPendingRunFiles({
+      const files = await this.options.compatibilityRepository.listPendingRunBudgetFiles({
         projectId: request.projectId,
         sessionId: publication.sourceSessionId,
         runId: publication.runId
       })
       for (const file of files) {
-        if (file.versionId) continue
         const key = `${publication.sourceSessionId}\0${publication.runId}\0${file.name}`
         if (outstandingKeys.has(key)) continue
-        sessionBytes += file.size
-        if (publication.runId === request.artifactRunId) turnBytes += file.size
+        const size = await file.size()
+        if (size)
+          entries.push({
+            turn: publication.runId === request.artifactRunId,
+            size,
+            isVersioned: file.isVersioned
+          })
       }
     }
-    return { turnBytes, sessionBytes }
+    const versioned = new Map<(typeof entries)[number], boolean>()
+    const isVersioned = async (entry: (typeof entries)[number]): Promise<boolean> => {
+      let known = versioned.get(entry)
+      if (known === undefined) {
+        known = await entry.isVersioned()
+        versioned.set(entry, known)
+      }
+      return known
+    }
+    // Only check a route when the unchecked bytes could still exceed the limit.
+    const unversionedBytes = async (
+      candidates: typeof entries,
+      knownBytes: number,
+      limit: number
+    ): Promise<number> => {
+      let remaining = candidates.reduce((total, entry) => total + entry.size, 0)
+      let confirmed = 0
+      if (!candidates.length || knownBytes + remaining <= limit) return 0
+      for (const entry of candidates) {
+        remaining -= entry.size
+        if (!(await isVersioned(entry))) confirmed += entry.size
+        if (knownBytes + confirmed + remaining <= limit) break
+      }
+      return confirmed
+    }
+    const turnEntries = entries.filter((entry) => entry.turn)
+    const confirmedTurn = await unversionedBytes(turnEntries, turnBytes, budgets.artifactTurnBytes)
+    assertWithinResourceBudget('turn', turnBytes + confirmedTurn, budgets.artifactTurnBytes)
+    const knownSession = sessionBytes + confirmedTurn
+    const confirmedSession = await unversionedBytes(
+      entries.filter((entry) => !entry.turn),
+      knownSession,
+      budgets.artifactSessionBytes
+    )
+    assertWithinResourceBudget(
+      'session',
+      knownSession + confirmedSession,
+      budgets.artifactSessionBytes
+    )
   }
 
   private pruneExpired(): void {
@@ -320,4 +383,4 @@ class ArtifactWriteBudgetOwner {
 }
 
 export { ArtifactWriteBudgetOwner }
-export type { ArtifactWriteBudgetOwnerOptions }
+export type { ArtifactBudgetUsage, ArtifactWriteBudgetOwnerOptions }
