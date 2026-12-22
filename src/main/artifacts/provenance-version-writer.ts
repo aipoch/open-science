@@ -6,7 +6,8 @@ import { Prisma, type ArtifactVersion, type PrismaClient } from '@prisma/client'
 
 import type {
   ArtifactVersionFile,
-  CreateArtifactVersionRequest
+  CreateArtifactVersionRequest,
+  ReserveArtifactWriteRequest
 } from '../../shared/artifact-provenance'
 import type { FileDurability } from '@aipoch/durable-files'
 import type { PendingFileDigest, PendingFileReference } from './pending-file-contract'
@@ -23,7 +24,11 @@ import {
   requireAgentArtifactMetadata,
   type ArtifactVersionWithNullableAgentProvenance
 } from './provenance-version-kind'
-import type { ArtifactBudgetUsage, ArtifactWriteBudgetOwner } from './write-budget-owner'
+import type {
+  ArtifactBudgetUsage,
+  ArtifactWriteBudgetOwner,
+  ReservationUsage
+} from './write-budget-owner'
 import type { ArtifactVersionMirrors } from './provenance-storage'
 import { assertDiskReserve, canReuseFileDigest, copyFileWithinBudget } from '../bounded-file-io'
 import { LOCAL_RESOURCE_BUDGETS, type LocalResourceBudgetOverrides } from '../resource-budget'
@@ -85,6 +90,53 @@ const withVersionAllocationRetry = async <T>(operation: () => Promise<T>): Promi
       }
     }
   }
+}
+
+const COUNTED_VERSION_STATES = ['staging', 'pending', 'finalized']
+
+// Share the query, never its result. The allocation transaction must see
+// writes made since reservation, including writes in other storage sessions.
+const usageQuery = ({
+  projectId,
+  appSessionId,
+  artifactRunId
+}: Pick<
+  ReserveArtifactWriteRequest,
+  'projectId' | 'appSessionId' | 'artifactRunId'
+>): Prisma.Sql => {
+  const states = Prisma.join(COUNTED_VERSION_STATES)
+  return Prisma.sql`
+    SELECT
+      (SELECT SUM(sizeBytes) FROM ArtifactVersion
+       WHERE artifactRunId = ${artifactRunId} AND state IN (${states})) AS turnBytes,
+      (SELECT SUM(v.sizeBytes) FROM ArtifactLineage AS a
+       JOIN ArtifactVersion AS v ON v.artifactId = a.id
+       WHERE a.projectId = ${projectId} AND a.sessionId = ${appSessionId}
+         AND v.state IN (${states})) AS sessionBytes
+  `
+}
+
+// Read ownership and totals from one SQLite snapshot so a version
+// published during reservation cannot be counted twice. One JSON
+// parameter keeps large batches below SQLite's bind variable limit.
+export async function readReservationUsage(
+  client: PrismaClient,
+  request: ReserveArtifactWriteRequest,
+  operationIds: string[]
+): Promise<ReservationUsage> {
+  const persisted = operationIds.length
+    ? Prisma.sql`, (SELECT json_group_array(writeOperationId) FROM ArtifactVersion
+          WHERE writeOperationId IN (
+            SELECT value FROM json_each(${JSON.stringify(operationIds)})
+          ) AND state IN (${Prisma.join(COUNTED_VERSION_STATES)})) AS persistedIds`
+    : Prisma.empty
+  const [usage] = await client.$queryRaw<ReservationUsage[]>`
+    SELECT (SELECT sizeBytes FROM ArtifactVersion
+            WHERE writeOperationId = ${request.writeOperationId}) AS operationBytes,
+           usage.turnBytes, usage.sessionBytes ${persisted}
+    FROM (${usageQuery(request)}) AS usage
+  `
+  return usage
 }
 
 type VersionAllocation = ArtifactBudgetUsage & {
@@ -320,7 +372,7 @@ type ArtifactProvenanceVersionWriterOptions = {
   mirrors: Pick<ArtifactVersionMirrors, 'stage'>
   writeBudgetOwner: Pick<
     ArtifactWriteBudgetOwner,
-    'assertReserved' | 'usageQuery' | 'assertAllocation' | 'release'
+    'assertReserved' | 'assertAllocation' | 'release'
   >
   captureProducer: (
     request: CreateArtifactVersionRequest,
@@ -662,11 +714,7 @@ class ArtifactProvenanceVersionWriter {
           const allocation = await readVersionAllocation(transaction, {
             ...originKey,
             normalizedFilename,
-            usage: this.options.writeBudgetOwner.usageQuery({
-              projectId,
-              appSessionId,
-              artifactRunId
-            }),
+            usage: usageQuery({ projectId, appSessionId, artifactRunId }),
             sourceId: request.lineageId,
             baseRunId: imageEdit ? undefined : artifactRunId
           })

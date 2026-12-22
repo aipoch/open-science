@@ -175,10 +175,10 @@ describe('Auto operation completeness against real tool registrations', () => {
     }
     expect({ definitions, notebookSchemas, sharedContracts }).toEqual({
       definitions: {
-        // Reviewed: errors name a code and next step, and legacy top-level content/encoding is
-        // rejected in favor of source. Allow-once disposition and owner-checked source access are unchanged.
+        // Reviewed: writes reopen the turn file and reuse context only for the same environment
+        // and file identity. Live RPC authorization and the allow-once disposition are unchanged.
         'artifacts/mcp-server.ts':
-          '9e0e7684e9ce91f56ba4e6bfc49bcd2a1bb97bf6dd2a22bd686307c9d634dde2',
+          '2a6106905c6a81777531d1e9992c8cbff7662ddc53f542cf0456e00d9795ee62',
         // Reviewed: size guidance now includes the preset minimum edge. Image tool identities,
         // allow-once decisions, turn capabilities and source ownership checks are unchanged.
         'image-model/mcp-server.ts':

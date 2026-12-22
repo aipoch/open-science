@@ -1,7 +1,5 @@
 import { randomUUID } from 'node:crypto'
 
-import { Prisma, type PrismaClient } from '@prisma/client'
-
 import type {
   ArtifactWriteReservation,
   ReleaseArtifactWriteReservationRequest,
@@ -18,8 +16,6 @@ import type { ArtifactRepository } from './repository'
 
 const RESERVATION_METADATA_BYTES = 64 * 1024
 const DEFAULT_RESERVATION_TTL_MS = 2 * 60 * 60 * 1_000
-const COUNTED_VERSION_STATES = ['staging', 'pending', 'finalized']
-
 const usageBytes = (value: bigint | null | undefined): number =>
   value !== undefined && value !== null && value > BigInt(Number.MAX_SAFE_INTEGER)
     ? Number.MAX_SAFE_INTEGER
@@ -42,7 +38,10 @@ type ReservationRecord = ArtifactWriteReservation &
 
 type ArtifactWriteBudgetOwnerOptions = {
   storageRoot: string
-  getClient: () => Promise<PrismaClient>
+  readReservationUsage: (
+    request: ReserveArtifactWriteRequest,
+    operationIds: string[]
+  ) => Promise<ReservationUsage>
   compatibilityRepository: Pick<
     ArtifactRepository,
     'listPendingRunBudgetFiles' | 'listPendingRunPublications'
@@ -58,28 +57,6 @@ class ArtifactWriteBudgetOwner {
   private tail = Promise.resolve()
 
   constructor(private readonly options: ArtifactWriteBudgetOwnerOptions) {}
-
-  // Share the query, never its result. The allocation transaction must see
-  // writes made since reservation, including writes in other storage sessions.
-  usageQuery({
-    projectId,
-    appSessionId,
-    artifactRunId
-  }: Pick<
-    ReserveArtifactWriteRequest,
-    'projectId' | 'appSessionId' | 'artifactRunId'
-  >): Prisma.Sql {
-    const states = Prisma.join(COUNTED_VERSION_STATES)
-    return Prisma.sql`
-      SELECT
-        (SELECT SUM(sizeBytes) FROM ArtifactVersion
-         WHERE artifactRunId = ${artifactRunId} AND state IN (${states})) AS turnBytes,
-        (SELECT SUM(v.sizeBytes) FROM ArtifactLineage AS a
-         JOIN ArtifactVersion AS v ON v.artifactId = a.id
-         WHERE a.projectId = ${projectId} AND a.sessionId = ${appSessionId}
-           AND v.state IN (${states})) AS sessionBytes
-    `
-  }
 
   reserve(request: ReserveArtifactWriteRequest): Promise<ArtifactWriteReservation> {
     return this.serialized(async () => {
@@ -106,28 +83,15 @@ class ArtifactWriteBudgetOwner {
         return this.publicReservation(duplicate)
       }
 
-      const client = await this.options.getClient()
       const outstanding = [...this.reservations.values()].filter(
         (reservation) =>
           reservation.projectId === request.projectId &&
           reservation.appSessionId === request.appSessionId
       )
-      // Read ownership and totals from one SQLite snapshot so a version
-      // published during reservation cannot be counted twice. One JSON
-      // parameter keeps large batches below SQLite's bind variable limit.
-      const operationIds = outstanding.map(({ writeOperationId }) => writeOperationId)
-      const persisted = operationIds.length
-        ? Prisma.sql`, (SELECT json_group_array(writeOperationId) FROM ArtifactVersion
-            WHERE writeOperationId IN (
-              SELECT value FROM json_each(${JSON.stringify(operationIds)})
-            ) AND state IN (${Prisma.join(COUNTED_VERSION_STATES)})) AS persistedIds`
-        : Prisma.empty
-      const [usage] = await client.$queryRaw<ReservationUsage[]>`
-        SELECT (SELECT sizeBytes FROM ArtifactVersion
-                WHERE writeOperationId = ${request.writeOperationId}) AS operationBytes,
-               usage.turnBytes, usage.sessionBytes ${persisted}
-        FROM (${this.usageQuery(request)}) AS usage
-      `
+      const usage = await this.options.readReservationUsage(
+        request,
+        outstanding.map(({ writeOperationId }) => writeOperationId)
+      )
       const existing = usage.operationBytes !== null
       if (existing && Number(usage.operationBytes) !== request.fileBytes) {
         throw new Error(
@@ -383,4 +347,4 @@ class ArtifactWriteBudgetOwner {
 }
 
 export { ArtifactWriteBudgetOwner }
-export type { ArtifactBudgetUsage, ArtifactWriteBudgetOwnerOptions }
+export type { ArtifactBudgetUsage, ArtifactWriteBudgetOwnerOptions, ReservationUsage }

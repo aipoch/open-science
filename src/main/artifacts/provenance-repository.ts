@@ -50,6 +50,7 @@ import {
   normalizeArtifactFilename as normalizeFilename,
   readReplayVersion,
   readReplaySuccessor,
+  readReservationUsage,
   type PublishCompatibilityRouting,
   type PersistedVersionFileRecord
 } from './provenance-version-writer'
@@ -304,7 +305,8 @@ class ArtifactProvenanceRepository {
       new NodeVersionFileOperator({ storageRoot: options.storageRoot })
     this.writeBudgetOwner = new ArtifactWriteBudgetOwner({
       storageRoot: options.storageRoot,
-      getClient: options.getClient,
+      readReservationUsage: async (request, operationIds) =>
+        readReservationUsage(await options.getClient(), request, operationIds),
       compatibilityRepository: this.compatibilityRepository,
       resourceBudgets: options.resourceBudgets,
       now: () => this.now().getTime()

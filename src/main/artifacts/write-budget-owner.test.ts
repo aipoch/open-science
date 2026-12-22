@@ -1,4 +1,3 @@
-import type { PrismaClient } from '@prisma/client'
 import { describe, expect, it } from 'vitest'
 
 import type { ArtifactFile } from '../../shared/artifacts'
@@ -51,11 +50,6 @@ const createOwner = (
     }
   } = {}
 ): ArtifactWriteBudgetOwner => {
-  const client = {
-    $queryRaw: async () => [
-      { operationBytes: null, turnBytes: 0n, sessionBytes: 0n, ...options.usage?.() }
-    ]
-  } as unknown as PrismaClient
   const compatibilityRepository = {
     listPendingRunPublications: async () => options.publications ?? [],
     listPendingRunBudgetFiles: async ({ sessionId, runId }: { sessionId: string; runId: string }) =>
@@ -70,7 +64,12 @@ const createOwner = (
 
   return new ArtifactWriteBudgetOwner({
     storageRoot: '/managed',
-    getClient: async () => client,
+    readReservationUsage: async () => ({
+      operationBytes: null,
+      turnBytes: 0n,
+      sessionBytes: 0n,
+      ...options.usage?.()
+    }),
     compatibilityRepository: compatibilityRepository as never,
     getAvailableBytes: async () => options.availableBytes ?? 1_000_000,
     now: options.now,
