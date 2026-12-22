@@ -4111,6 +4111,70 @@ describe('TaskRunner', () => {
     ).toHaveLength(1)
   })
 
+  it.each(['startRun', 'ensureSessionAttached'] as const)(
+    'binds a local branch on first %s without replacing its id',
+    async (entry) => {
+      const id = 'branch-local-test'
+      let saved: PersistedChatSession = {
+        ...session,
+        id,
+        branchSource: { sessionId: session.id },
+        pendingHistoryReplay: { kind: 'all' },
+        messages: [
+          {
+            id: 'source',
+            role: 'user',
+            content: 'Inherited question',
+            status: 'complete',
+            eventIds: [],
+            createdAt: 1,
+            updatedAt: 1
+          }
+        ]
+      }
+      const resumeSession = vi.fn(async () => ({
+        sessionId: id,
+        providerSessionId: 'native',
+        contextReset: true
+      }))
+      const prompt = vi.fn<TaskAgentPort['prompt']>(async (_request, observer) => {
+        await observer?.onPromptAdmitted?.()
+      })
+      const runner = createRunner({
+        sessions: {
+          list: async () => [saved],
+          save: async (value) => {
+            saved = structuredClone(value)
+          }
+        },
+        agent: { resumeSession, prompt }
+      })
+      if (entry === 'startRun') {
+        const run = await runner.startRun({
+          project: project.id,
+          sessionId: id,
+          prompt: 'Follow up'
+        })
+        await runner.waitForRun(run.id)
+        expect(prompt).toHaveBeenCalledOnce()
+        expect(prompt.mock.calls[0][0].historyPreamble).toContain('Inherited question')
+        expect(saved.pendingHistoryReplay).toBeUndefined()
+      } else {
+        await runner.ensureSessionAttached(id)
+        expect(prompt).not.toHaveBeenCalled()
+        expect(saved.pendingHistoryReplay).toEqual({ kind: 'all' })
+      }
+      expect(resumeSession).toHaveBeenCalledWith(
+        expect.objectContaining({
+          sessionId: id,
+          providerSessionId: undefined,
+          freshAttachment: true
+        })
+      )
+      expect(saved).toMatchObject({ id, providerSessionId: 'native' })
+    }
+  )
+
   it('replays and consumes full-history recovery for an attached task session', async () => {
     const existing: PersistedChatSession = {
       ...session,

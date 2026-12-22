@@ -1,3 +1,4 @@
+import * as branchSource from '../../../../shared/session-branch-source'
 import { useWorkspaceOperationErrors } from './workspace-operation-error'
 import { resetSessionConversationIntentsForTests } from '../../stores/session-conversation-intents'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
@@ -32,10 +33,11 @@ describe('branchWorkspaceSessionFromMessage', () => {
   })
 
   afterEach(() => {
+    vi.restoreAllMocks()
     vi.unstubAllGlobals()
   })
 
-  it('creates a fresh provider branch from replay-pending persisted history', async () => {
+  it('persists an unbound branch from replay-pending persisted history', async () => {
     useSessionStore.getState().appendUserMessage({
       sessionId: 'source-session',
       content: 'first question',
@@ -57,29 +59,31 @@ describe('branchWorkspaceSessionFromMessage', () => {
           : session
       )
     }))
-    const failure = new Error('stop after provider request')
-    const createSession = vi.fn(async () => {
-      throw failure
-    })
-
-    await expect(
-      branchWorkspaceSessionFromMessage(
-        { createSession },
-        {
-          sourceSessionId: 'source-session',
-          sourceMessageId: answer?.messageId ?? ''
+    let saved!: PersistedChatSession
+    vi.stubGlobal('window', {
+      api: {
+        sessions: {
+          saveSession: async (session: PersistedChatSession) => (saved = session),
+          setDelegationPolicy: async () => saved
         }
-      )
-    ).rejects.toBe(failure)
-
-    expect(createSession).toHaveBeenCalledWith(
-      '/workspace/project',
-      'project-1',
-      'ask',
-      undefined,
-      undefined,
-      false
-    )
+      }
+    })
+    const creation = branchWorkspaceSessionFromMessage({
+      sourceSessionId: 'source-session',
+      sourceMessageId: answer?.messageId ?? ''
+    })
+    const staged = useSessionStore.getState().sessions[0]
+    expect(staged.isPending).toBe(true)
+    const child = await creation
+    expect(child?.sessionId).toBe(staged.id)
+    expect(useSessionStore.getState().selectedSessionId).toBe(staged.id)
+    expect(saved).toMatchObject({
+      id: staged.id,
+      conversationGraph: { rootFrameId: staged.conversationGraph?.rootFrameId },
+      memoryEnabled: false,
+      pendingHistoryReplay: { kind: 'all' }
+    })
+    expect(saved.providerSessionId).toBeUndefined()
   })
 
   it.each(['stay', 'switch', 'delete-source', 'archive-source'])(
@@ -114,21 +118,26 @@ describe('branchWorkspaceSessionFromMessage', () => {
       useSessionStore.getState().selectSession('source-session')
       let rejectCreation!: (error: Error) => void
       const failure = new Error('backend offline')
-      const createSession = vi.fn(
+      const saveSession = vi.fn(
         () =>
           new Promise<never>((_, reject) => {
             rejectCreation = reject
           })
       )
-      const pending = branchWorkspaceSessionFromMessage(
-        { createSession },
-        {
-          sourceSessionId: 'source-session',
-          sourceMessageId: answer.messageId
+      vi.stubGlobal('window', {
+        api: {
+          sessions: {
+            saveSession,
+            deleteSession: vi.fn().mockResolvedValue({ status: 'deleted', runtimeDetached: true })
+          }
         }
-      )
+      })
+      const pending = branchWorkspaceSessionFromMessage({
+        sourceSessionId: 'source-session',
+        sourceMessageId: answer.messageId
+      })
       const rejection = expect(pending).rejects.toBe(failure)
-      await vi.waitFor(() => expect(createSession).toHaveBeenCalledOnce())
+      await vi.waitFor(() => expect(saveSession).toHaveBeenCalledOnce())
       expect(useSessionStore.getState().selectedSessionId).not.toBe('source-session')
       if (selectionAction === 'switch') useSessionStore.getState().selectSession('other-session')
       if (selectionAction === 'delete-source')
@@ -173,10 +182,17 @@ describe('branchWorkspaceSessionFromMessage', () => {
     })
     useSessionStore.getState().finishRun('source-session')
     const onSessionSizeLimit = vi.fn()
+    vi.stubGlobal('window', {
+      api: {
+        sessions: {
+          saveSession: vi.fn().mockRejectedValue(new SessionSizeLimitError()),
+          deleteSession: vi.fn().mockResolvedValue({ status: 'deleted', runtimeDetached: true })
+        }
+      }
+    })
 
     await expect(
       branchWorkspaceSessionFromMessage(
-        { createSession: vi.fn().mockRejectedValue(new SessionSizeLimitError()) },
         {
           sourceSessionId: 'source-session',
           sourceMessageId: answer?.messageId ?? ''
@@ -235,12 +251,7 @@ describe('branchWorkspaceSessionFromMessage', () => {
       useSessionStore.getState().finishRun('source-session')
       const disk = new Map<string, PersistedChatSession>()
       const failure = new Error(`${failureStage} initialization failed`)
-      const runtime = {
-        createSession: vi
-          .fn()
-          .mockResolvedValue({ sessionId: 'child-session', cwd: '/workspace/project' }),
-        deleteSession: vi.fn().mockResolvedValue(undefined)
-      }
+      vi.spyOn(branchSource, 'createLocalBranchId').mockReturnValue('child-session')
       const saveSession = vi.fn(async (session: PersistedChatSession) => {
         if (failureStage === 'save') throw failure
         disk.set(session.id, structuredClone(session))
@@ -250,7 +261,6 @@ describe('branchWorkspaceSessionFromMessage', () => {
         if (deletionOutcome === 'rejected') throw new Error('Deletion IPC failed')
         if (deletionOutcome === 'runtime')
           return { status: 'failed', reason: 'runtime', runtimeDetached: false }
-        await runtime.deleteSession(sessionId)
         if (deletionOutcome === 'persistence')
           return { status: 'failed', reason: 'persistence', runtimeDetached: true }
         disk.delete(sessionId)
@@ -270,7 +280,7 @@ describe('branchWorkspaceSessionFromMessage', () => {
         }
       })
       await expect(
-        branchWorkspaceSessionFromMessage(runtime, {
+        branchWorkspaceSessionFromMessage({
           sourceSessionId: 'source-session',
           sourceMessageId: answer.messageId
         })
@@ -279,7 +289,6 @@ describe('branchWorkspaceSessionFromMessage', () => {
       expect(saveSession).toHaveBeenCalled()
       expect(saveSession.mock.calls[0][0].messages).toHaveLength(2)
       if (deletionOutcome === 'deleted') {
-        expect(runtime.deleteSession).toHaveBeenCalledWith('child-session')
         expect(useSessionStore.getState().sessions.map((session) => session.id)).toEqual([
           'source-session'
         ])
@@ -413,36 +422,15 @@ describe('branchWorkspaceSessionFromMessage', () => {
     vi.stubGlobal('window', {
       api: { sessions: { saveSession, setDelegationPolicy, linkPdfContext } }
     })
-    const createSession = vi.fn().mockResolvedValue({
-      sessionId: 'branched-session',
-      cwd: '/workspace/project'
+    const child = await branchWorkspaceSessionFromMessage({
+      sourceSessionId: 'source-session',
+      sourceMessageId: answer?.messageId ?? ''
     })
-
-    await expect(
-      branchWorkspaceSessionFromMessage(
-        { createSession },
-        {
-          sourceSessionId: 'source-session',
-          sourceMessageId: answer?.messageId ?? ''
-        }
-      )
-    ).resolves.toEqual({
-      sessionId: 'branched-session',
-      messageId: answer?.messageId
-    })
-
-    expect(createSession).toHaveBeenCalledWith(
-      '/workspace/project',
-      'project-1',
-      'ask',
-      undefined,
-      undefined,
-      true,
-      true
-    )
+    expect(child?.messageId).toBe(answer?.messageId)
+    expect(child?.sessionId).toMatch(/^branch-/)
     expect(linkPdfContext).toHaveBeenCalledWith({
       projectId: 'project-1',
-      sessionId: 'branched-session',
+      sessionId: child?.sessionId,
       expectedRevision: 0,
       sources: [
         {
@@ -453,7 +441,7 @@ describe('branchWorkspaceSessionFromMessage', () => {
       ]
     })
     expect(
-      useSessionStore.getState().sessions.find((session) => session.id === 'branched-session')
+      useSessionStore.getState().sessions.find((session) => session.id === child?.sessionId)
         ?.runtimeContext
     ).toEqual(linkedRuntimeContext)
   })
