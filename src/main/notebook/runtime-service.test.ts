@@ -2325,10 +2325,12 @@ describe('notebook runtime service', () => {
       'utf8'
     )
 
-    expect(rawRunJson).toContain(`"script": "print('hello')"`)
-    expect(JSON.parse(rawRunJson).runs).toHaveLength(1)
-    const persistedRun = JSON.parse(rawRunJson).runs[0]
+    const { runs } = JSON.parse(rawRunJson)
+    expect(runs).toHaveLength(1)
+    const [persistedRun] = runs
     expect(persistedRun).toMatchObject({
+      script: "print('hello')",
+      workingFiles: [{ relativePath: 'data/result.csv' }],
       status: 'completed',
       kernelEpochId: expect.any(String),
       environmentCapture: {
@@ -2352,7 +2354,6 @@ describe('notebook runtime service', () => {
         )
       )
     ).toEqual(environmentManifest)
-    expect(rawRunJson).toContain('"relativePath": "data/result.csv"')
   })
 
   it('captures executor failures as failed run summaries instead of throwing', async () => {
