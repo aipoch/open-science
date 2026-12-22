@@ -258,7 +258,11 @@ describe('AcpPromptPreparationOwner', () => {
         historyImageCount: 0,
         close: fixture.promptClose,
         uploadReferences: [otherVersion],
-        turnInputs: { uploads: [otherVersion], references: [reference] }
+        turnInputs: {
+          uploads: [otherVersion],
+          currentUploads: [],
+          references: [reference]
+        }
       })
       const handle = await fixture.prepare({
         request: request({
@@ -353,7 +357,11 @@ describe('AcpPromptPreparationOwner', () => {
       content: 'provider-content',
       historyImageCount: 0,
       uploadReferences: [historic, current],
-      turnInputs: { uploads: [historic, current], references: [] },
+      turnInputs: {
+        uploads: [historic, current],
+        currentUploads: [current],
+        references: []
+      },
       close: fixture.promptClose
     })
     fixture.registerTurnInputs.mockImplementation(async (input) =>

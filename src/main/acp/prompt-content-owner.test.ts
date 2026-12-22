@@ -31,7 +31,8 @@ import { UploadRepository } from '../uploads/repository'
 import { stageUploadFixtures } from '../uploads/repository.test-utils'
 import {
   createManagedFileReferenceResolver,
-  FileReferenceResolver
+  FileReferenceResolver,
+  replayedPromptUpload
 } from './file-reference-resolver'
 import { AcpClassificationImageLoader } from './classification-image-loader'
 import {
@@ -342,6 +343,26 @@ afterEach(async () => {
 })
 
 describe('AcpPromptContentOwner', () => {
+  it('preserves the original Notebook upload order when history repeats a Version', async () => {
+    const earlier = createVersionedUpload('a', 'a.csv', Buffer.from('a'), 'text/csv')
+    const current = createVersionedUpload('b', 'b.csv', Buffer.from('b'), 'text/csv')
+    const replay = [current, earlier].map(({ attachment }) => ({
+      ...attachment,
+      [replayedPromptUpload]: true
+    }))
+    const prepared = await setupNativeUploadPrompt([]).prepare({
+      historyUploads: [earlier.attachment, ...replay]
+    })
+    try {
+      expect(prepared.turnInputs?.currentUploads?.map((upload) => upload.id)).toEqual([
+        current.attachment.id,
+        earlier.attachment.id
+      ])
+    } finally {
+      prepared.close()
+    }
+  })
+
   it('reads current images in upload order from exact Versions while keeping every file reference', async () => {
     const history = createVersionedUpload('history', 'history.png', imageBytes, 'image/png')
     const corrupt = createVersionedUpload(
