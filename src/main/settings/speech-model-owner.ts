@@ -13,6 +13,7 @@ import {
   supportsSpeechModel,
   speechTestSchema,
   speechLabel,
+  type SpeechBinding,
   type SpeechSnapshot,
   type SpeechTest,
   type SpeechTestResult,
@@ -43,6 +44,16 @@ const previewText: Record<SpeechLanguage, string> = {
 
 const configured = (service: StoredSpeechService): boolean =>
   Boolean(service.keyRef) || !customProviderRequiresKey(service.baseUrl)
+const filmOverride = (settings: StoredSettings): SpeechBinding | undefined =>
+  settings.speechFilmBinding ?? settings.filmSpeech
+
+const bindingFor = (
+  settings: StoredSettings,
+  target: 'assistant' | 'film'
+): SpeechBinding | undefined =>
+  (target === 'assistant' ? settings.speechAssistantBinding : filmOverride(settings)) ??
+  settings.speechDefaultBinding
+
 const snapshot = (settings: StoredSettings): SpeechSnapshot => ({
   revision: settings.speechRevision ?? 'initial',
   services: (settings.speechServices ?? []).map((service) => ({
@@ -54,7 +65,10 @@ const snapshot = (settings: StoredSettings): SpeechSnapshot => ({
     configured: configured(service),
     maskedKey: service.keyRef ? hardenKeyMask(service.keyMask) : undefined
   })),
-  binding: settings.filmSpeech
+  defaultBinding: settings.speechDefaultBinding ?? null,
+  assistantBinding: settings.speechAssistantBinding,
+  filmBinding: filmOverride(settings),
+  binding: bindingFor(settings, 'film')
 })
 
 function draftService(
@@ -125,32 +139,32 @@ export class SpeechModelOwner {
     return snapshot(await this.repository.getSettings())
   }
 
-  async selection(): Promise<
-    import('../../shared/research-video-presentation').NarrationSelection
-  > {
+  async selection(
+    scope: 'film' | 'assistant' = 'film'
+  ): Promise<import('../../shared/research-video-presentation').NarrationSelection> {
     const current = await this.repository.getSettings()
-    const binding = current.filmSpeech
+    const binding = bindingFor(current, scope)
     if (!binding) return { kind: 'local' }
     const service = current.speechServices?.find((s) => s.id === binding.serviceId)
-    const target = service && speechChoice(service, binding.choiceId)
-    if (!target || !current.speechRevision) return { kind: 'unavailable' }
+    const resolved = service && speechChoice(service, binding.choiceId)
+    if (!resolved || !current.speechRevision) return { kind: 'unavailable' }
     return {
       kind: 'external',
       revision: current.speechRevision,
-      label: target.label,
-      language: target.speech.language,
-      identity: remoteSpeechIdentity(target.speech)
+      label: resolved.label,
+      language: resolved.speech.language,
+      identity: remoteSpeechIdentity(resolved.speech)
     }
   }
 
-  async resolve(): Promise<FilmSpeechTarget> {
+  async resolve(scope: 'film' | 'assistant' = 'film'): Promise<FilmSpeechTarget> {
     const current = await this.repository.getSettings()
-    const binding = current.filmSpeech
+    const binding = bindingFor(current, scope)
     if (!binding) return { kind: 'local' }
     const service = current.speechServices?.find((s) => s.id === binding.serviceId)
-    const target = service && resolve(service, binding.choiceId)
-    if (!target || !current.speechRevision) return { kind: 'unavailable' }
-    return { kind: 'external', revision: current.speechRevision, ...target }
+    const resolved = service && resolve(service, binding.choiceId)
+    if (!resolved || !current.speechRevision) return { kind: 'unavailable' }
+    return { kind: 'external', revision: current.speechRevision, ...resolved }
   }
 
   async mutate(raw: SpeechMutation): Promise<SpeechSnapshot> {
@@ -162,17 +176,25 @@ export class SpeechModelOwner {
         if (request.revision !== (current.speechRevision ?? 'initial'))
           throw new Error('Speech settings changed.')
         let services = current.speechServices ?? []
-        let binding = current.filmSpeech
+        let defaultBinding = current.speechDefaultBinding
+        let assistantBinding = current.speechAssistantBinding
+        let filmBinding = filmOverride(current)
         if (request.kind === 'bind') {
-          binding = request.binding
+          const target = request.target ?? 'film'
+          const binding = request.binding
           if (binding) {
-            const service = services.find((s) => s.id === request.binding!.serviceId)
+            const service = services.find((s) => s.id === binding.serviceId)
             if (!service || !resolve(service, binding.choiceId))
               throw new Error('Speech service unavailable.')
           }
+          if (target === 'default') defaultBinding = binding
+          else if (target === 'assistant') assistantBinding = binding
+          else filmBinding = binding
         } else if (request.kind === 'remove') {
           services = services.filter((s) => s.id !== request.id)
-          if (binding?.serviceId === request.id) binding = undefined
+          if (defaultBinding?.serviceId === request.id) defaultBinding = undefined
+          if (assistantBinding?.serviceId === request.id) assistantBinding = undefined
+          if (filmBinding?.serviceId === request.id) filmBinding = undefined
         } else {
           const next = draftService(current, request)
           const old = services.find((s) => s.id === next.id)
@@ -181,16 +203,23 @@ export class SpeechModelOwner {
             (!old && services.length >= 16)
           )
             throw new Error('Invalid speech settings.')
-          if (
-            binding?.serviceId === next.id &&
+          const invalidates = (value: typeof defaultBinding): boolean =>
+            value?.serviceId === next.id &&
             (old?.baseUrl !== next.baseUrl ||
               old.vendorId !== next.vendorId ||
-              !next.choices.some((c) => c.id === current.filmSpeech?.choiceId))
-          )
-            binding = undefined
+              !next.choices.some((c) => c.id === value.choiceId))
+          if (invalidates(defaultBinding)) defaultBinding = undefined
+          if (invalidates(assistantBinding)) assistantBinding = undefined
+          if (invalidates(filmBinding)) filmBinding = undefined
           services = old ? services.map((s) => (s === old ? next : s)) : [...services, next]
         }
-        return { speechServices: services, filmSpeech: binding, speechRevision: randomUUID() }
+        return {
+          speechServices: services,
+          speechRevision: randomUUID(),
+          ...(defaultBinding ? { speechDefaultBinding: defaultBinding } : {}),
+          ...(assistantBinding ? { speechAssistantBinding: assistantBinding } : {}),
+          ...(filmBinding ? { speechFilmBinding: filmBinding } : {})
+        }
       })
     )
   }

@@ -1593,9 +1593,24 @@ class SettingsRepository {
   async mutateSpeechModels(
     update: (
       settings: StoredSettings
-    ) => Pick<StoredSettings, 'speechServices' | 'filmSpeech' | 'speechRevision'>
+    ) => Pick<
+      StoredSettings,
+      | 'speechServices'
+      | 'speechRevision'
+      | 'speechDefaultBinding'
+      | 'speechAssistantBinding'
+      | 'speechFilmBinding'
+    >
   ): Promise<StoredSettings> {
-    return this.mutate((current) => ({ ...current, ...update(current) }))
+    return this.mutate((current) => {
+      const next = { ...current }
+      delete next.speechServices
+      delete next.filmSpeech
+      delete next.speechDefaultBinding
+      delete next.speechAssistantBinding
+      delete next.speechFilmBinding
+      return Object.assign(next, update(current))
+    })
   }
 
   async mutateImageModels(
