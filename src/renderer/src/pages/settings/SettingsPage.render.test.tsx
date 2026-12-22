@@ -2445,6 +2445,12 @@ describe('SettingsPage layout', () => {
         category: 'ok',
         catalog: { fetchedAt: 1, models: [{ id: 'candidate' }] }
       })
+      .mockResolvedValueOnce(failure)
+      .mockResolvedValueOnce({
+        ok: true,
+        category: 'ok',
+        catalog: { fetchedAt: 2, models: [{ id: 'replacement' }] }
+      })
       .mockResolvedValue(failure)
     useSettingsStore.setState({ refreshProviderModels })
     useSettingsStore.getState().openSettingsToPanel('model')
@@ -2475,15 +2481,20 @@ describe('SettingsPage layout', () => {
     await act(async () => trigger.click())
     const dialog = picker()!
     expect(dialog.textContent).toContain('candidate')
-    await act(async () =>
-      dialog.querySelector<HTMLButtonElement>('[aria-label="Refresh model list"]')!.click()
-    )
+    const clickInPicker = (label: string): void =>
+      dialog.querySelector<HTMLButtonElement>(`[aria-label="${label}"]`)!.click()
+    act(() => clickInPicker('Add model · candidate'))
+    await act(async () => clickInPicker('Refresh model list'))
     expect(picker()).toBe(dialog)
     expect(dialog.textContent).toContain('The previous list is kept.')
     expect(dialog.textContent).toContain('candidate')
+    await act(async () => clickInPicker('Refresh model list'))
+    expect(dialog.textContent).toContain('replacement')
+    act(() => clickInPicker('Remove model · candidate'))
+    expect(dialog.textContent).not.toContain('candidate')
     act(() => button('Finish').click())
     expect(document.body.textContent).not.toContain('The previous list is kept.')
-    await act(async () => trigger.click())
+    await act(async () => button('Get models').click())
     expect(picker()).toBeNull()
     expect(document.body.textContent).toContain('Could not fetch the model list.')
   })

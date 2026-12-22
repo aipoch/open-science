@@ -157,6 +157,7 @@ export function GatewayModelCandidates({
   onClose
 }: Props): React.JSX.Element {
   const { t } = useTranslation()
+  const searchId = useId()
   const [query, setQuery] = useState('')
   const [filter, setFilter] = useState<Filter>('all')
   const url = new URL(baseUrl)
@@ -166,7 +167,9 @@ export function GatewayModelCandidates({
   const existing = new Set(configured)
   const selected = new Set(additions)
   const full = configured.length + additions.length >= PROVIDER_MODEL_LIMIT
-  const matches = ids.filter((id) => {
+  // A refresh may drop a pending model. Keep it reachable until the user undoes the addition.
+  const candidates = [...new Set([...ids, ...additions])]
+  const matches = candidates.filter((id) => {
     const text = id.toLowerCase()
     return terms.every((term) => text.includes(term))
   })
@@ -195,6 +198,10 @@ export function GatewayModelCandidates({
           className={dialogPanelClassName(
             'flex w-[min(620px,calc(100vw-2rem))] flex-col overflow-hidden p-0'
           )}
+          onOpenAutoFocus={(event) => {
+            event.preventDefault()
+            document.getElementById(searchId)?.focus({ preventScroll: true })
+          }}
           onCloseAutoFocus={(event) => {
             event.preventDefault()
             triggerRef.current?.focus({ preventScroll: true })
@@ -258,7 +265,7 @@ export function GatewayModelCandidates({
               />
             )}
             <SettingsSearchInput
-              autoFocus
+              id={searchId}
               showLocalShortcut
               className="h-9"
               aria-label={t('Search models')}
@@ -294,7 +301,7 @@ export function GatewayModelCandidates({
                   : terms.length
                     ? t('Matches {{matched}} / {{total}}', {
                         matched: matches.length,
-                        total: ids.length
+                        total: candidates.length
                       })
                     : null}
               </span>
