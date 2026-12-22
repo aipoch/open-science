@@ -1192,6 +1192,8 @@ export const createApplicationModules = async (
     taskNotebookEnvironment: notebookSurfaces.notebookEnvironmentLifecycle.managedSetup,
     taskNotebookRuntimes: notebookSurfaces.runtimeWorkflows,
     taskControls: {
+      listSessionSummaries: (projectId, includeArchived) =>
+        withDataRootWrite(() => sessionProjection.listTaskSessions(projectId, includeArchived)),
       findSessionAfterCatalogHydration: (sessionId) =>
         withDataRootWrite(() => sessionProjection.findSessionAfterCatalogHydration(sessionId)),
       findArtifactSessions: (artifactId) =>

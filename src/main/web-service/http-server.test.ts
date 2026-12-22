@@ -5464,6 +5464,11 @@ describe('startWebHttpServer', () => {
     })
     expect(await sessions.json()).toEqual({ data: [{ id: 'session/1', title: 'Review' }] })
     expect(tasks.listSessions).toHaveBeenCalledWith('project-1')
+    const byId = await fetch(`${base}/api/v1/sessions?projectId=project-2&includeArchived=true`, {
+      headers
+    })
+    expect(byId.status).toBe(200)
+    expect(tasks.listSessions).toHaveBeenLastCalledWith('project-2', { includeArchived: true })
 
     const session = await fetch(`${base}/api/v1/sessions/session%2F1?project=project%2F1`, {
       headers
