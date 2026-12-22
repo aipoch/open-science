@@ -745,8 +745,7 @@ class SettingsService {
         return new Set(
           entries.filter(({ id }) => states[id]?.kind === 'installed').map(({ id }) => id)
         )
-      },
-      enableDnsPreflight: true
+      }
     })
     const allocateSettingsIdSequence = createSettingsIdSequence()
     this.runtimeManager = new AgentRuntimeManager({
