@@ -2856,6 +2856,7 @@
     "Reset runtime": "Сбросить выполнение",
     "Reset layout": "Сбросить расположение",
     "Reset zoom": "Сбросить масштаб",
+    "Zoom percentage": "Процент масштаба",
     "Resize left panel": "Изменить размер левой панели",
     "Resize notebook and terminal": "Изменить размер Notebook и терминала",
     "Resize attachments panel": "Изменить высоту панели вложений",

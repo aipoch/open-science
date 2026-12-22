@@ -2751,6 +2751,7 @@
     "Reset runtime": "ランタイムをリセットする",
     "Reset layout": "配置をリセット",
     "Reset zoom": "ズームをリセットする",
+    "Zoom percentage": "ズーム倍率",
     "Resize left panel": "左パネルのサイズを変更する",
     "Resize notebook and terminal": "Notebook とターミナルのサイズを変更する",
     "Resize attachments panel": "添付ファイルパネルの高さを変更する",
