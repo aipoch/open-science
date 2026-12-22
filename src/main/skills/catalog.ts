@@ -766,6 +766,23 @@ class SkillCatalogModule {
       const policy = isSubscribed ? policyForSkillMarketplaceEntry(entry) : undefined
       if (!SAFE_SKILL_NAME.test(localName) || isReservedSkillName(localName)) {
         installations[entry.id] = { kind: 'conflict', reason: 'invalid-name' }
+      } else if (policy && legacyName !== localName && localNames.has(legacyName.toLowerCase())) {
+        installations[entry.id] = await this.marketplaceInstallation(
+          localName,
+          entry.version,
+          reservedNames,
+          localSkills,
+          policy
+        )
+        if (installations[entry.id]?.kind === 'not-installed') {
+          installations[entry.id] = await this.marketplaceInstallation(
+            legacyName,
+            entry.version,
+            reservedNames,
+            localSkills,
+            policy
+          )
+        }
       } else if (localNames.has(localName.toLowerCase())) {
         installations[entry.id] = policy
           ? await this.marketplaceInstallation(
