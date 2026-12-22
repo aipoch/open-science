@@ -23,6 +23,7 @@ import { useNavigationStore } from '@/stores/navigation-store'
 import { useArchiveUndoStore } from '@/stores/archive-undo-store'
 import {
   isSessionDeletionAllowed,
+  sessionDeletionError,
   projectSessionActionability
 } from '@/stores/session-actionability'
 import { useSessionStore } from '@/stores/session-store'
@@ -333,8 +334,7 @@ const useWorkspaceSessionController = ({
             ? {
                 ...current,
                 isDeleting: false,
-                error:
-                  result.reason === 'runtime' && result.runtimeDetached ? 'detached' : result.reason
+                error: sessionDeletionError(result)
               }
             : current
         )
