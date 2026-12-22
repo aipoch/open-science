@@ -778,7 +778,7 @@ export function PackageAttachmentSelection({
   const categoryEditorId = useId()
   const [designer, setDesigner] = useState<'design' | 'editing'>()
   const designing = designer === 'design'
-  const templateCommand = window.api.packageAttachments?.template
+  const templateCommand = window.api?.packageAttachments?.template
   const [expanded, setExpanded] = useState(false)
   const [paneHeight, setPaneHeight] = useState(DEFAULT_PANE_HEIGHT)
   const panesRef = useRef<HTMLDivElement>(null)
