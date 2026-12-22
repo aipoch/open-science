@@ -42,7 +42,10 @@ import {
 import { codexStorageDir, codexSubscriptionStorageDir } from '../settings/codex-paths'
 import { CODEX_VERSION, spawnCodexWithInstallAdmission } from '../settings/managed-codex'
 import type { GrantedLocalRoot } from '../../shared/local-fs'
-import { clearSystemProxyEnvironment } from '../settings/system-proxy'
+import {
+  clearSystemProxyEnvironment,
+  loopbackProxyBypassEnvironment
+} from '../settings/system-proxy'
 import { createPosixProcessTreeOwnership, trackOwnedPosixProcessTree } from '../process-tree'
 import codexNativeModelInstructions from './codex-native-model-instructions.md?raw'
 import { modelFacingAppMcpToolName } from './app-mcp-names'
@@ -455,7 +458,7 @@ const buildSpawnEnvironment = (
     clearSystemProxyEnvironment(env)
   }
 
-  return {
+  const childEnv = {
     ...env,
     ...input.env,
     // Keep native edits on the host approval path for new and resumed sessions.
@@ -464,6 +467,14 @@ const buildSpawnEnvironment = (
     CODEX_ACP_PROMPT_SUGGESTIONS: 'false',
     ...nodeRuntimeEnvironment()
   }
+
+  // App-owned MCP HTTP endpoints are always loopback. Keep them reachable when proxy
+  // resolution fails and the child inherits the launcher's proxy configuration.
+  if (input.proxyEnvironmentMode === 'inherit') {
+    Object.assign(childEnv, loopbackProxyBypassEnvironment(childEnv))
+  }
+
+  return childEnv
 }
 
 const mapCodexPermissionProfile = (

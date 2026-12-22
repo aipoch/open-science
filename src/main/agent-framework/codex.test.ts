@@ -1525,8 +1525,10 @@ describe('codexFramework', () => {
 
     expect(spawnProcess.mock.calls[0][2].env).toMatchObject({
       HTTPS_PROXY: 'http://inherited-proxy.example.test:3128',
-      NO_PROXY: 'inherited-bypass.example.test'
+      NO_PROXY: expect.stringContaining('inherited-bypass.example.test')
     })
+    expect(spawnProcess.mock.calls[0][2].env.NO_PROXY).toContain('127.0.0.1')
+    expect(spawnProcess.mock.calls[0][2].env.no_proxy).toContain('127.0.0.1')
   })
 })
 
