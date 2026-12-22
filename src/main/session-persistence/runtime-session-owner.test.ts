@@ -870,6 +870,100 @@ describe('RuntimeSessionOwner', () => {
       expect(sessions.get(turn.sessionId)?.pendingHistoryReplay).toBeUndefined()
     })
 
+    it('retries one saved delivery across replacements without moving its original message', async () => {
+      const first = applicationScope()
+      const seeded = await harness([idle()]).owner.begin(first, {
+        providerSessionId: 'old',
+        applicationPrompt
+      })
+      let saved: PersistedChatSession = {
+        ...seeded,
+        runtimeTranscriptOwner: 'main',
+        activeRun: undefined,
+        status: 'idle'
+      }
+      const original = saved.conversationGraph!.messages.at(-1)
+      let previousSegmentId = first.runtimeSegmentId
+      for (const id of ['next', 'again']) {
+        const { owner } = harness([saved])
+        const turn = { ...first, executionId: id, runtimeSegmentId: 'segment-' + id }
+        const admission = {
+          providerSessionId: id,
+          agentFrameworkId: 'codex' as const,
+          applicationPrompt: { ...applicationPrompt, reset: { previousSegmentId, revision: 0 } }
+        }
+        saved = await owner.begin(turn, admission)
+        expect(saved.providerSessionId).toBe(id)
+        expect(
+          saved.conversationGraph!.messages.filter((m) => m.id === first.promptMessageId)
+        ).toEqual([original])
+        expect(saved.runtimeSessionAdmissions?.at(-1)).toMatchObject({
+          promptRuntimeSegmentId: first.runtimeSegmentId,
+          runtimeSegmentId: turn.runtimeSegmentId
+        })
+        expect(saved.pendingHistoryReplay).toEqual({
+          kind: 'before-message',
+          messageId: first.promptMessageId
+        })
+        saved = normalizeSessionFile(
+          JSON.parse(JSON.stringify({ ...saved, activeRun: undefined, status: 'idle' }))
+        )!
+        previousSegmentId = turn.runtimeSegmentId
+      }
+    })
+
+    it('blocks a background retry if a completed reply arrived before admission', async () => {
+      const turn = applicationScope()
+      const { owner, sessions } = harness([idle()])
+      await owner.begin(turn, { applicationPrompt })
+      owner.accept({ ...messageEvent(turn, 'reply', 'Delivered'), timestamp: 20 })
+      owner.accept(stopEvent(turn, 21))
+      await owner.flush(turn.sessionId, turn.promptMessageId)
+      const completed = sessions.get(turn.sessionId)!
+      const retry = harness([completed])
+      await expect(
+        retry.owner.begin(
+          { ...turn, executionId: 'retry', runtimeSegmentId: 'next' },
+          {
+            providerSessionId: 'new',
+            agentFrameworkId: 'codex',
+            applicationPrompt: {
+              ...applicationPrompt,
+              reset: { previousSegmentId: turn.runtimeSegmentId, revision: 0 }
+            }
+          }
+        )
+      ).rejects.toThrow('no longer matches')
+      expect(retry.mutateSession).not.toHaveBeenCalled()
+    })
+
+    it('rejects an unprepared Reviewer replay and preserves a newer marker on acceptance', async () => {
+      const { owner, sessions } = harness([{ ...idle(), pendingHistoryReplay: { kind: 'all' } }])
+      const turn = applicationScope()
+      const prompt = {
+        text: 'Correct',
+        attribution: {
+          kind: 'application',
+          feature: 'reviewer',
+          purpose: 'correction',
+          causeReviewId: 'review'
+        } as const
+      }
+      await expect(owner.begin(turn, { applicationPrompt: prompt })).rejects.toThrow(
+        'pending conversation history'
+      )
+      await owner.begin(turn, {
+        applicationPrompt: {
+          ...prompt,
+          reset: { previousSegmentId: turn.runtimeSegmentId, revision: 0 }
+        }
+      })
+      const newer = { kind: 'before-message', messageId: turn.promptMessageId } as const
+      sessions.get(turn.sessionId)!.pendingHistoryReplay = newer
+      await owner.consumeReplay(turn.sessionId, turn.promptMessageId)
+      expect(sessions.get(turn.sessionId)?.pendingHistoryReplay).toEqual(newer)
+    })
+
     it('rejects a scheduled wake if permission becomes pending at the write boundary', async () => {
       const turn = applicationScope()
       const { owner, sessions } = harness([idle()])

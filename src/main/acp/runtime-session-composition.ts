@@ -207,6 +207,8 @@ const composeAcpRuntimeSessionOwners = (options: AcpRuntimeOptions, base: AcpRun
     options.permissionWait?.sessions,
     options.permissionWait?.onContinuationSessionUpdated,
     {
+      providerSessionId: (sessionId) =>
+        sessionRegistry.lookup(sessionId)?.attachment?.providerSessionId,
       descriptor: () => {
         const backend = base.backendGeneration.current
         const target =

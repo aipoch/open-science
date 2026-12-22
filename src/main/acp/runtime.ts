@@ -1920,13 +1920,10 @@ class AcpRuntime {
     }
   ): Promise<PromptResponse> {
     return this.withOperationLease(async () => {
-      const replay =
-        request.contextReset || this.durableContinuationContext.requiresReplay(request.sessionId)
-          ? await this.durableContinuationContext.prepareApplicationReplay(
-              this.resolveSessionProjectId(request.sessionId),
-              request
-            )
-          : undefined
+      const replay = await this.durableContinuationContext.prepareApplicationReplay(
+        this.resolveSessionProjectId(request.sessionId),
+        request
+      )
       return this.runPromptTurn(
         replay?.request ?? request,
         {

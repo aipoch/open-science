@@ -229,8 +229,7 @@ export function createScheduleExecution({
             sessionId,
             text: action.message,
             provenanceContext,
-            permissionPrompts: 'none',
-            ...(latest.pendingHistoryReplay && { contextReset: true })
+            permissionPrompts: 'none'
           },
           {
             kind: 'application',

@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto'
 import { isDeepStrictEqual } from 'node:util'
 
 import type { ApplicationReplaySnapshot } from '../session-persistence/runtime-session-owner'
+import { activeRuntimeSessionPath } from '../../shared/runtime-session-admission'
 import type { AcpPromptRequest } from '../../shared/acp'
 import {
   getActiveConversationContext,
@@ -104,22 +105,28 @@ class AcpDurableContinuationContextOwner {
     private readonly sessions?: DurableContinuationSessions,
     private readonly publishSessionUpdated?: PublishDurableContinuationSession,
     private readonly replaySource?: {
+      providerSessionId?: (sessionId: string) => string | undefined
       descriptor: () => HistoryReplayDescriptor
       supportsImageInput: () => Promise<boolean>
     }
   ) {}
 
-  // Unlike a continuation of an authored turn, this prompt does not exist until admission.
+  // A pending replay can survive a restart even when the provider binding is still valid.
   async prepareApplicationReplay(
     projectId: string,
     request: AcpPromptRequest
-  ): Promise<{ request: AcpPromptRequest; reset: ApplicationReplaySnapshot }> {
-    const context = request.provenanceContext
-    if (!context?.runtimeSegmentId || !this.replaySource)
+  ): Promise<{ request: AcpPromptRequest; reset: ApplicationReplaySnapshot } | undefined> {
+    const reset = request.contextReset || this.requiresReplay(request.sessionId)
+    if (!this.sessions || !this.replaySource) {
+      if (!reset) return undefined
       throw new Error('Application replay requires a durable conversation path.')
+    }
     const session = await this.loadSession(projectId, request.sessionId)
-    const graph = session.conversationGraph
-    const current = graph && getActiveConversationContext(graph, context.promptMessageId)
+    if (!reset && !session.pendingHistoryReplay) return undefined
+    const context = request.provenanceContext
+    if (!context?.runtimeSegmentId)
+      throw new Error('Application replay requires a durable conversation path.')
+    const current = activeRuntimeSessionPath(session.conversationGraph)
     if (
       !current ||
       current.agentFrameId !== context.agentFrameId ||
@@ -138,16 +145,23 @@ class AcpDurableContinuationContextOwner {
     )
     if (!replay && messages.length)
       throw new Error('Application conversation history could not be replayed.')
+    // A rejected send can leave the reset flag set after its new binding was committed.
+    const boundRetry =
+      session.providerSessionId &&
+      session.providerSessionId === this.replaySource.providerSessionId?.(session.id) &&
+      session.messages.some(({ id }) => id === context.promptMessageId)
     return {
       request: {
         ...request,
-        ...replay,
+        historyPreamble: replay?.historyPreamble,
+        historyAttachments: replay?.historyAttachments,
+        historyImages: replay?.historyImages,
         contextReset: true,
         provenanceContext: {
           ...context,
-          runtimeSegmentId: session.messages.some(({ id }) => id === context.promptMessageId)
-            ? current.runtimeSegmentId
-            : `runtime-segment-${context.promptMessageId}`
+          // Retries keep the prompt id across any number of provider replacements.
+          runtimeSegmentId:
+            reset && !boundRetry ? `runtime-segment-${randomUUID()}` : current.runtimeSegmentId
         }
       },
       reset: { previousSegmentId: context.runtimeSegmentId, revision: sessionRevision(session) }

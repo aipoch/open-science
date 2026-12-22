@@ -11,7 +11,10 @@ import {
   resolveActiveConversationActivities,
   resolveActiveConversationMessages
 } from '../../shared/conversation-graph'
-import { hasDurableRuntimeSessionAdmission } from '../../shared/runtime-session-admission'
+import {
+  activeRuntimeSessionPath,
+  hasDurableRuntimeSessionAdmission
+} from '../../shared/runtime-session-admission'
 import {
   applyRuntimeSessionEvents,
   applyRuntimeSessionEventsWithChanges,
@@ -177,6 +180,7 @@ type Turn = {
   terminalObserved: boolean
   terminalReceipt?: { eventId: string; promise: Promise<void>; resolve: () => void }
   replayConsumptionPending: boolean
+  applicationReplay?: PersistedChatSession['pendingHistoryReplay'] | null
   approvedHandoffFailures?: Map<string, () => boolean>
   approvedHandoffContinuation?: () => boolean
   elicitationReceipts: Map<string, number | undefined>
@@ -366,11 +370,7 @@ const admitApplicationPrompt = (
   if (!application) return session
   if (application.attribution.kind !== 'application')
     throw new Error('Runtime application prompt requires application attribution.')
-  if (
-    session.pendingHistoryReplay &&
-    !application.reset &&
-    application.attribution.feature !== 'reviewer'
-  )
+  if (session.pendingHistoryReplay && !application.reset)
     throw new Error('Application prompt requires pending conversation history.')
   if (application.attribution.feature === 'schedule') {
     if (session.conversationGraph?.messages.some((message) => message.id === scope.promptMessageId))
@@ -392,12 +392,13 @@ const admitApplicationPrompt = (
   if (session.activeRun && session.activeRun.promptMessageId !== scope.promptMessageId)
     throw new Error('Session already has an active run.')
   const graph = session.conversationGraph
-  const frame = graph?.frames.find(({ id }) => id === scope.agentFrameId)
+  const path = activeRuntimeSessionPath(graph)
   if (
-    graph?.activeFrameId !== scope.agentFrameId ||
-    frame?.activeBranchId !== scope.messageBranchId ||
-    graph.runtimeSegments.filter(({ agentFrameId }) => agentFrameId === scope.agentFrameId).at(-1)
-      ?.id !== (application.reset?.previousSegmentId ?? scope.runtimeSegmentId) ||
+    !graph ||
+    !path ||
+    path.agentFrameId !== scope.agentFrameId ||
+    path.messageBranchId !== scope.messageBranchId ||
+    path.runtimeSegmentId !== (application.reset?.previousSegmentId ?? scope.runtimeSegmentId) ||
     (application.reset && sessionRevision(session) !== application.reset.revision)
   )
     throw new Error('Application prompt conversation path changed before admission.')
@@ -411,15 +412,37 @@ const admitApplicationPrompt = (
     throw new Error('Application prompt conflicts with its durable message.')
   const startedAt = Math.max(now, session.updatedAt + 1)
   // Commit the new segment with the binding and prompt. Never move the inherited messages.
+  const newSegment =
+    application.reset && application.reset.previousSegmentId !== scope.runtimeSegmentId
   if (
-    application.reset &&
+    newSegment &&
     (!admission.agentFrameworkId ||
-      (existing
-        ? existing.runtimeSegmentId !== scope.runtimeSegmentId ||
-          session.providerSessionId !== admission.providerSessionId
-        : graph.runtimeSegments.some((segment) => segment.id === scope.runtimeSegmentId)))
+      graph.runtimeSegments.some((segment) => segment.id === scope.runtimeSegmentId))
   )
     throw new Error('Application replay conflicts with its runtime segment.')
+  if (existing && application.attribution.feature === 'background-results') {
+    if (
+      existing.agentFrameId !== scope.agentFrameId ||
+      existing.introducedOnBranchId !== scope.messageBranchId ||
+      !existing.runtimeSegmentId ||
+      (existing.runtimeSegmentId !== path.runtimeSegmentId &&
+        !hasDurableRuntimeSessionAdmission(
+          session,
+          { ...path, promptMessageId: existing.id },
+          existing.runtimeSegmentId
+        )) ||
+      graph.messages.some(
+        (message) =>
+          message.role === 'agent' &&
+          message.responseToMessageId === existing.id &&
+          message.status === 'complete'
+      ) ||
+      (!newSegment && session.providerSessionId !== admission.providerSessionId)
+    )
+      throw new Error('Background delivery no longer matches its pending execution.')
+  } else if (existing && newSegment) {
+    throw new Error('Application replay conflicts with its runtime segment.')
+  }
   const next = materializeSessionConversationGraph({
     ...session,
     ...(application.reset &&
@@ -427,7 +450,7 @@ const admitApplicationPrompt = (
         pendingHistoryReplay: { kind: 'before-message' as const, messageId: scope.promptMessageId }
       }),
     conversationGraph:
-      application.reset && !existing && admission.agentFrameworkId
+      newSegment && admission.agentFrameworkId
         ? ensureConversationRuntimeSegment(graph, {
             id: scope.runtimeSegmentId,
             frameworkId: admission.agentFrameworkId,
@@ -467,7 +490,8 @@ const admitApplicationPrompt = (
 // authorizes later decision continuations on the same selected execution Segment.
 const resolvePromptRuntimeSegmentId = (
   session: PersistedChatSession,
-  scope: RuntimeSessionTurnScope
+  scope: RuntimeSessionTurnScope,
+  application: RuntimeSessionAdmission['applicationPrompt']
 ): string => {
   const graph = session.conversationGraph
   const prompt = graph?.messages.find(({ id }) => id === scope.promptMessageId)
@@ -486,8 +510,14 @@ const resolvePromptRuntimeSegmentId = (
       { ...scope, rootFrameId: graph.rootFrameId },
       prompt.runtimeSegmentId
     )
+  // admitApplicationPrompt validated the original delivery against the previous segment.
+  const retry =
+    application?.attribution.kind === 'application' &&
+    application.attribution.feature === 'background-results' &&
+    application.reset &&
+    application.reset.previousSegmentId !== scope.runtimeSegmentId
   if (
-    (!hasRecovery && !hasAdmission) ||
+    (!hasRecovery && !hasAdmission && !retry) ||
     graph?.activeFrameId !== scope.agentFrameId ||
     frame?.activeBranchId !== scope.messageBranchId ||
     segment?.id !== scope.runtimeSegmentId ||
@@ -1015,7 +1045,7 @@ export class RuntimeSessionOwner {
       : admission.delegatedMessageId
         ? loaded.conversationGraph!.messages.find(({ id }) => id === scope.promptMessageId)!
             .runtimeSegmentId!
-        : resolvePromptRuntimeSegmentId(loaded, scope)
+        : resolvePromptRuntimeSegmentId(loaded, scope, admission.applicationPrompt)
     assertScopeMatchesSession(scope, loaded, continuationRun === undefined, promptRuntimeSegmentId)
     const admittedRun = loaded.activeRun ?? continuationRun
 
@@ -1065,7 +1095,8 @@ export class RuntimeSessionOwner {
       const resumedRun = resolveContinuationRun(latest)
       if (
         !admission.delegatedMessageId &&
-        resolvePromptRuntimeSegmentId(latest, scope) !== promptRuntimeSegmentId
+        resolvePromptRuntimeSegmentId(latest, scope, admission.applicationPrompt) !==
+          promptRuntimeSegmentId
       )
         throw new Error('Runtime Session prompt Segment changed before admission.')
       assertScopeMatchesSession(scope, latest, resumedRun === undefined, promptRuntimeSegmentId)
@@ -1204,7 +1235,12 @@ export class RuntimeSessionOwner {
           )
           .map((activity) => [activity.id, activity.elicitation?.respondedAt])
       ),
-      replayConsumptionPending: false
+      replayConsumptionPending: false,
+      ...(admission.applicationPrompt && {
+        applicationReplay: admission.applicationPrompt.reset
+          ? (session.pendingHistoryReplay ?? null)
+          : null
+      })
     })
     this.trimTurns()
     return session
@@ -1664,9 +1700,20 @@ export class RuntimeSessionOwner {
         const next = { ...reduced.session }
         changes = reduced.changes
         if (consumeReplay) {
-          delete next.pendingHistoryReplay
-          delete next.codexHistoryReplayDestination
-          delete next.branchContextResetRequired
+          // An application receipt can only settle the replay prepared for this execution.
+          const path = activeRuntimeSessionPath(next.conversationGraph)
+          if (
+            turn.applicationReplay === undefined ||
+            (turn.applicationReplay &&
+              isDeepStrictEqual(turn.applicationReplay, next.pendingHistoryReplay) &&
+              path?.agentFrameId === turn.scope.agentFrameId &&
+              path.messageBranchId === turn.scope.messageBranchId &&
+              path.runtimeSegmentId === turn.scope.runtimeSegmentId)
+          ) {
+            delete next.pendingHistoryReplay
+            delete next.codexHistoryReplayDestination
+            delete next.branchContextResetRequired
+          }
           // Only decisions from before this Attempt were delivered by its prompt. A new question
           // answered during this Attempt belongs to a later continuation and keeps its receipt.
           const settle = <T extends NonNullable<PersistedChatSession['activities']>[number]>(

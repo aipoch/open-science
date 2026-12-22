@@ -3,6 +3,7 @@ import { describe, expect, it } from 'vitest'
 import { createLinearConversationGraph } from '../../shared/conversation-graph'
 import type { PersistedChatSession } from '../../shared/session-persistence'
 import {
+  activeDeliveryPath,
   buildAgentResultContinuationPrompt,
   readSavedAgentResultContinuation
 } from './continuation'
@@ -65,6 +66,72 @@ describe('readSavedAgentResultContinuation', () => {
 })
 
 describe('buildAgentResultContinuationPrompt', () => {
+  it('only reuses a delivery across segments with a matching durable admission', () => {
+    const messages: PersistedChatSession['messages'] = [
+      {
+        ...prompt,
+        role: 'user',
+        status: 'complete',
+        attribution: {
+          ...prompt.attribution,
+          kind: 'application',
+          feature: 'background-results',
+          purpose: 'agent-result-delivery'
+        },
+        eventIds: [],
+        createdAt: 1,
+        updatedAt: 1
+      }
+    ]
+    const graph = createLinearConversationGraph({
+      sessionId: 'session',
+      messages,
+      frameworkId: 'codex',
+      createdAt: 1,
+      updatedAt: 1
+    })
+    const original = graph.messages[0]
+    const segment = { ...graph.runtimeSegments[0], id: 'new', startedAt: 2 }
+    const session: PersistedChatSession = {
+      id: 'session',
+      projectId: 'project',
+      title: 'Session',
+      cwd: '/workspace',
+      status: 'idle',
+      messages,
+      createdAt: 1,
+      updatedAt: 2,
+      runtimeTranscriptOwner: 'main',
+      conversationGraph: { ...graph, runtimeSegments: [...graph.runtimeSegments, segment] }
+    }
+    const saved = (): ReturnType<typeof readSavedAgentResultContinuation> =>
+      readSavedAgentResultContinuation(
+        graph.messages,
+        original.id,
+        activeDeliveryPath(session, original.id)
+      )
+    expect(saved()?.reusable).toBe(false)
+    session.runtimeSessionAdmissions = [
+      {
+        executionId: 'retry',
+        promptMessageId: original.id,
+        promptRuntimeSegmentId: original.runtimeSegmentId!,
+        runtimeSegmentId: segment.id,
+        rootFrameId: graph.rootFrameId,
+        agentFrameId: graph.activeFrameId,
+        messageBranchId: graph.frames[0].activeBranchId
+      }
+    ]
+    expect(saved()?.reusable).toBe(true)
+    expect(
+      buildAgentResultContinuationPrompt(session, {
+        sessionId: session.id,
+        continuationMessageId: original.id,
+        text: original.content
+      }).provenanceContext?.runtimeSegmentId
+    ).toBe(segment.id)
+  })
+
   it('preserves active conversation ancestry for the delivery turn', () => {
     const messages: PersistedChatSession['messages'] = [
       {

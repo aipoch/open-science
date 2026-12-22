@@ -601,7 +601,23 @@ class AcpPromptTurnWorkflow {
       plan = admittedPlan instanceof Promise ? await admittedPlan : admittedPlan
       // Admission-dependent state may commit only while this interaction owns the Session. A
       // rejected commit releases ownership below without publishing prompt start or dispatching.
-      const admittedProvenanceContext = await onPromptAdmitted?.()
+      let admittedProvenanceContext = await onPromptAdmitted?.()
+      // The writer guard always runs. Only a returned review context revalidates the source path.
+      if (admittedProvenanceContext && mode.kind === 'application' && mode.reset) {
+        const target = request.provenanceContext
+        if (
+          !target ||
+          admittedProvenanceContext.promptMessageId !== target.promptMessageId ||
+          admittedProvenanceContext.agentFrameId !== target.agentFrameId ||
+          admittedProvenanceContext.messageBranchId !== target.messageBranchId ||
+          admittedProvenanceContext.runtimeSegmentId !== mode.reset.previousSegmentId
+        )
+          throw new Error('Application prompt conversation path changed before admission.')
+        admittedProvenanceContext = {
+          ...admittedProvenanceContext,
+          runtimeSegmentId: target.runtimeSegmentId
+        }
+      }
       if (admittedProvenanceContext) {
         this.options.interactions.updatePromptProvenance(
           interaction,
