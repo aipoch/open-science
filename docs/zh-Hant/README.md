@@ -61,7 +61,7 @@ _2026 年 12 月 20 日_
 - **離線 3D 資產場景**：使用內建 3D Assets 技能中的 JavaScript 工具，根據工作階段的圖表、資料與 Notebook 結果，建立可編輯的獨立 HTML 場景。
 - **MiniMax 旁白預設**：為中國或全域區域設定 Speech 2.8 HD 或 Turbo 音色，以八種語言為研究影片配音。
 - **文獻清單的附件預覽**：直接開啟 PDF，並瀏覽依表格、圖片與其他檔案分組的非 PDF 附件。
-- **更順暢的套件與資料夾權限**：從附件資料夾匯入簡介、在工作區各處拖放 `.science` 套件，並在不中斷執行中 Notebook 的情況下撤銷或縮減資料夾存取權。
+- **更順暢的套件與資料夾權限**：從附件資料夾匯入簡介、在工作區各處拖放 `.science` 套件。撤銷或縮減資料夾存取權後，新任務立即套用新權限。執行中的 Notebook 不會中斷，可能保有原先的存取權，直到結束執行或在閒置時重新啟動。
 
 [查看 v1.4.6 完整版本說明](https://github.com/aipoch/open-science/releases/tag/v1.4.6)
 
@@ -173,6 +173,7 @@ AIPOCH 對 AIPOCH Open-Science 進行了評測，任務涵蓋尋找論文、回�
 | 重現已發表的結果 | CORE-Bench-Hard                        | CORE-Bench-Hard — 本機評測答對 37 項測試任務中的 36 項（97.30%），最終統計包含複測。                                                        |
 | 根據資料提出假設 | DiscoveryBench                         | DiscoveryBench — 在驗證集的 25 項任務上，本機模型評分平均為 0.7467/1。                                                                      |
 | 比較研究論文     | ArxivDIGESTables-Clean, 100 項測試任務 | **49.03%** (`score_tables/mean`). 使用替代評分模型的本機評測.                                                                               |
+| 計算材料科學     | CompMat-Bench Tasks (SF)               | 使用 GPT-6.2 Astra 進行本機評測，在 94 項提供完整指引的單步任務中通過 93 項（**98.9%**）。                                                  |
 
 <details>
 <summary>評測範圍與報告</summary>
@@ -184,6 +185,8 @@ AIPOCH 對 AIPOCH Open-Science 進行了評測，任務涵蓋尋找論文、回�
 [CORE-Bench-Hard · 重現性評測報告](https://aipoch.com/blog/aipoch-open-science-core-bench-hard)
 
 [ArxivDIGESTables-Clean · 評測報告](https://aipoch.com/blog/aipoch-open-science-arxivdigestables-clean)
+
+[CompMat-Bench · 評測報告](https://aipoch.com/blog/aipoch-open-science-compmat-bench)
 
 </details>
 

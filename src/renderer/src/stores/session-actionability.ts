@@ -1,3 +1,4 @@
+import type { PendingElicitationRequest } from '../../../shared/acp'
 import { matchesElicitationPrompt } from '../../../shared/elicitation'
 import { hasPendingSandboxNetworkApproval } from '../../../shared/sandbox-network-approval'
 import {
@@ -206,6 +207,96 @@ export const isCurrentSavedQuestion = (
     : latestTurnPromptIds(session.messages ?? [])
   const authority = session.conversationGraph?.activities.find(({ id }) => id === activity.id)
   return matchesElicitationPrompt(authority ?? activity, currentPromptIds)
+}
+
+export const isImportedSession = (session: ChatSession): boolean =>
+  Boolean(session.packageOrigin) ||
+  (session.contentLoaded === false && session.id.startsWith('import-'))
+
+export const pendingWorkspaceElicitations = (
+  session: ChatSession | undefined
+): PendingElicitationRequest[] => {
+  if (!session || isImportedSession(session)) return []
+  const requests = (session.activities ?? []).flatMap((activity) => {
+    const elicitation = activity.elicitation
+    return elicitation &&
+      (elicitation.state === 'pending' ||
+        elicitation.continuationRecovery ||
+        (elicitation.continuationPending &&
+          (elicitation.state === 'answered' || elicitation.state === 'declined'))) &&
+      elicitation.durable &&
+      isCurrentSavedQuestion(session, activity)
+      ? [
+          {
+            requestId: elicitation.durable.requestId,
+            sessionId: session.id,
+            toolCallId: activity.id,
+            message: elicitation.message,
+            fields: elicitation.fields,
+            durable: elicitation.durable
+          }
+        ]
+      : []
+  })
+  // A recorded pending projection can outlive its request. Only a live wait, a recoverable
+  // Session wait, or Main's current durable question while its live request is lost may reserve
+  // the composer. Observer projections and running/idle/error history cannot.
+  const mainDurableRecovery =
+    session.runtimeTranscriptOwner === 'main' &&
+    session.status === 'running' &&
+    session.liveInteractionState?.presentationOnly !== true &&
+    !session.error &&
+    !session.resumeRecovery &&
+    requests.length > 0
+  const waiting =
+    session.liveInteractionState?.elicitation ||
+    ((session.status === 'waiting-for-user' || session.status === 'waiting-permission') &&
+      session.interactionState?.elicitation !== false) ||
+    mainDurableRecovery
+  return waiting ? requests : []
+}
+
+export const resolveWorkspaceElicitation = (
+  activeSession: ChatSession | undefined,
+  pendingElicitations: readonly PendingElicitationRequest[] = []
+): {
+  sessionPendingElicitations: PendingElicitationRequest[]
+  pendingElicitationRequest: PendingElicitationRequest | undefined
+  elicitationPending: boolean | undefined
+} => {
+  const sessionPendingElicitations =
+    activeSession && !isImportedSession(activeSession)
+      ? pendingElicitations.filter((request) => request.sessionId === activeSession.id)
+      : []
+  // Runtime requests and activity events can reach the renderer in either order. Whichever arrives
+  // first must reserve the single bottom interaction lane so the ordinary composer never competes
+  // with a question that is waiting for an answer. A projection without a live request is
+  // actionable only when its durable context can reconstruct that request.
+  const livePendingElicitationRequest = sessionPendingElicitations.find((request) => {
+    if (!activeSession) return false
+    const activity = activeSession.activities?.find(({ id }) => id === request.toolCallId)
+    if (activity?.elicitation && activity.elicitation.state !== 'pending') return false
+    return isCurrentSavedQuestion(activeSession, {
+      id: request.toolCallId,
+      promptMessageId: activity?.promptMessageId,
+      elicitation: {
+        state: 'pending',
+        durable: request.durable ?? activity?.elicitation?.durable
+      }
+    })
+  })
+  const pendingElicitationRequest: PendingElicitationRequest | undefined =
+    livePendingElicitationRequest ?? pendingWorkspaceElicitations(activeSession)[0]
+  // A wait without request details may still belong to the current turn.
+  return {
+    sessionPendingElicitations,
+    pendingElicitationRequest,
+    elicitationPending: pendingElicitationRequest
+      ? true
+      : sessionPendingElicitations.length
+        ? false
+        : undefined
+  }
 }
 
 const hasOnlyHistoricalQuestions = (session: SessionInteractionSource): boolean => {

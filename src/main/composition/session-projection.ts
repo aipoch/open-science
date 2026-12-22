@@ -1,3 +1,5 @@
+import type { TaskSessionSummary } from '../../shared/task-api'
+import { summarizeSession, TaskSessionSummaries } from '../tasks/task-session-summaries'
 import { traceMainSendWait } from '../send-attempt-diagnostics'
 import { createLogger, diagnosticErrorFields, errorLogFields } from '@aipoch/diagnostics/node'
 import { MAIN_PERMISSION_WAIT_LIFECYCLE_CLIENT_ID } from '../../shared/lifecycle-events'
@@ -98,6 +100,10 @@ export function composeSessionProjection({
     recoveredSessions?: PersistedChatSession[]
     sessions: SessionSummary[]
   }>
+  listTaskSessions: (
+    projectId: string | undefined,
+    includeArchived: boolean
+  ) => Promise<TaskSessionSummary[]>
   findSessionAfterCatalogHydration: (sessionId: string) => Promise<SessionSummary | undefined>
   sessionPersistenceBackend: ReturnType<typeof coordinateSessionPersistenceWithProjectDeletions>
 } {
@@ -260,6 +266,49 @@ export function composeSessionProjection({
     )
     return startupProjection
   }
+  const taskSummaries = new TaskSessionSummaries((projectId, id) =>
+    sessionRepository.sessionSummaryFingerprint(projectId, id)
+  )
+  const listTaskSessions = async (
+    projectId: string | undefined,
+    includeArchived: boolean
+  ): Promise<TaskSessionSummary[]> => {
+    // Task requests need a complete catalog, unlike the renderer's provisional startup list.
+    const catalog = await (startupProjectionSettled
+      ? ensureSessionProjection()
+      : beginStartupProjection())
+    const visible = (session: Pick<SessionSummary, 'projectId' | 'archivedAt'>): boolean =>
+      (projectId === undefined || session.projectId === projectId) &&
+      (includeArchived || session.archivedAt === undefined)
+    // A rebuild or degraded recovery already supplied the authoritative readable subset.
+    if (catalog.result) {
+      return catalog.result.sessions
+        .filter(visible)
+        .map((session) =>
+          summarizeSession(sessionPersistenceCoordinator.projectRuntimeSession(session))
+        )
+    }
+    const results: TaskSessionSummary[] = []
+    for (const row of catalog.sessions) {
+      // A restored file may have changed archive status without changing the indexed revision.
+      if (projectId !== undefined && row.projectId !== projectId) continue
+      const summary = await taskSummaries.read(row, async () => {
+        let session = await sessionRepository.loadSession(row.projectId, row.id)
+        if (!session) return undefined
+        if (session.runtimeContext?.networkApprovals?.length) {
+          try {
+            session = await sandboxNetworkApprovalOwner.recoverSession(session)
+          } catch (error) {
+            // As in full recovery, keep the Session visible and retry the pending decision later.
+            log.warn('saved network approval recovery failed', errorLogFields(error))
+          }
+        }
+        return sessionPersistenceCoordinator.projectRuntimeSession(session)
+      })
+      if (summary && visible(summary)) results.push(summary)
+    }
+    return results
+  }
   const findSessionAfterCatalogHydration = async (
     sessionId: string
   ): Promise<SessionSummary | undefined> => {
@@ -393,6 +442,7 @@ export function composeSessionProjection({
             binding.specialistBindingPending
           )
       )
+      await taskSummaries.remember(durableSession)
       return { created, session: durableSession }
     },
     setDelegationPolicy: async (projectId, sessionId, policy) => {
@@ -552,6 +602,7 @@ export function composeSessionProjection({
           ? await sessionEnabledComputeHostsOwnerRef.current.reconcileSession(session)
           : session
         const recovered = await sandboxNetworkApprovalOwner.recoverSession(reconciled)
+        await taskSummaries.remember(recovered)
         await recoverDetails(recovered)
         return recovered
       },
@@ -569,6 +620,7 @@ export function composeSessionProjection({
     beginStartupProjection,
     createDeferredRecovery,
     ensureSessionProjection,
+    listTaskSessions,
     findSessionAfterCatalogHydration,
     sessionPersistenceBackend
   }

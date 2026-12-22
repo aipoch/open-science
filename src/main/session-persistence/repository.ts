@@ -1182,6 +1182,21 @@ class SessionRepository {
     })
   }
 
+  // A list cache hit must still respect file replacement, pending imports and live runtime state.
+  async sessionSummaryFingerprint(
+    projectId: string,
+    sessionId: string
+  ): Promise<string | undefined> {
+    if (this.shouldPreserveRuntimeState(projectId, sessionId)) return undefined
+    try {
+      if ((await this.inspectActiveProjectBoundary(projectId)) !== 'valid') return undefined
+      return await this.journal.sourceFingerprint(this.sessionFilePath(projectId, sessionId))
+    } catch {
+      // Without a proof the normal reader must classify the current authority.
+      return undefined
+    }
+  }
+
   private async historySourceFingerprint(
     projectId: string,
     sessionId: string

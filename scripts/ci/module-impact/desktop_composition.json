@@ -158,6 +158,7 @@
     "scripts/backend-dependencies.mjs",
     "scripts/backend-dependencies.test.ts",
     "scripts/build-backend.mjs",
+    "scripts/bundle-notebook-inputs.mjs",
     "scripts/build-notebook-host.mjs",
     "scripts/build-pi-acp.mjs",
     "src/main/pi-acp/bootstrap.mjs",

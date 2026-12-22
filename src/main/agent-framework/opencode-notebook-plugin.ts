@@ -1,5 +1,7 @@
+import inputSource from '../notebook/mcp-inputs.ts?opencode'
 import { modelFacingAppMcpToolName } from './app-mcp-names'
 import {
+  buildShellExecuteDoc,
   NOTEBOOK_MCP_SERVER_NAME,
   NOTEBOOK_RPC_TOOLS,
   WSL_SETUP_RPC_TOOLS
@@ -35,23 +37,71 @@ const managedNotebookApprovalTools = new Set([
 // Loaded explicitly for the verified managed process. Only the authenticated host has the
 // session-specific MCP client and the approved code. Neither appears in this plugin file.
 export function buildOpenCodeNotebookPlugin(description: string): string {
+  // A shared Windows process can serve PowerShell and WSL Sessions simultaneously.
+  const sharedShell = process.platform === 'win32'
   const tools = managedNotebookTools.map((tool) => ({
     ...tool,
+    ...(sharedShell && tool.notebookName === 'bash_execute'
+      ? { description: buildShellExecuteDoc(null) }
+      : {}),
     ...(tool.notebookName === 'repl_execute' ? { description } : {})
   }))
   return [
     'import { tool } from "@opencode-ai/plugin"',
     'const endpoint = process.env[' + JSON.stringify(notebookRouteEndpointEnv) + ']',
     'const token = process.env[' + JSON.stringify(notebookRouteTokenEnv) + ']',
-    'const args = tool.schema.record(tool.schema.string(), tool.schema.any())',
+    inputSource,
+    ...(sharedShell
+      ? [
+          'const shell = notebook.notebookInputs.bash_execute',
+          'shell.command = shell.command.describe("Use the command syntax specified for this Session.")'
+        ]
+      : []),
     'export const managedNotebook = async () => {',
     '  if (!endpoint || !token) throw new Error("Missing managed Notebook connection")',
+    '  const validateExecution = (ctx, notebookTool, input) => {',
+    '    ctx.abort?.throwIfAborted()',
+    '    const field = notebookTool === "bash_execute" ? "command" :',
+    '      notebookTool === "notebook_execute" || notebookTool === "repl_execute" ? "code" : null',
+    // ACP replaces the entire input with object-valued arguments. Even identical
+    // commands can hide different execution options. Shell previews prefer code.
+    '    if (field) {',
+    '      const nested = input?.arguments',
+    '      const wrapped = nested && typeof nested === "object" && !Array.isArray(nested)',
+    '      const conflicting = field === "command" && typeof input?.code === "string" && input.code !== input.command',
+    '      if (wrapped || conflicting || !notebook.notebookInputs[notebookTool][field].safeParse(input?.[field]).success)',
+    '        throw new Error("Invalid input before approval. Nothing dispatched. Provide one unambiguous top-level " + field + " string without an arguments wrapper. Correct only the format once per goal with a new call. Ask the user for missing task details. If still blocked, report progress and stop. Never retry after cancellation or denial.")',
+    '    }',
+    '  }',
     '  const invoke = async (ctx, notebookTool, input, turn) => {',
+    '    ctx.abort?.throwIfAborted()',
+    '    const guidance = " Do not replay. Check existing authorized records. Reuse confirmed results, report known failures, or pause if uncertain."',
+    // ACP logs failed tool text. Only emit the registered tool name and a fixed
+    // stage, never the underlying exception, request or response body.
+    '    const unknown = (stage) => {',
+    '      ctx.abort?.throwIfAborted()',
+    '      throw new Error("Notebook result unknown. " + notebookTool + " " + stage + " failed." + guidance)',
+    '    }',
     '    const response = await fetch(endpoint, {method: "POST", redirect: "error", signal: ctx.abort,',
     '      headers: {authorization: "Bearer " + token, "content-type": "application/json"},',
-    '      body: JSON.stringify({sessionID:ctx.sessionID,callID:ctx.callID,tool:notebookTool,arguments:input,turn})})',
-    '    if (!response.ok) throw new Error("Notebook invocation refused (" + response.status + ")")',
-    '    return response.json()',
+    '      body: JSON.stringify({sessionID:ctx.sessionID,callID:ctx.callID,tool:notebookTool,arguments:input,turn})}).catch(() => unknown("request"))',
+    '    if (!response.ok) {',
+    '      const body = await response.json().catch(() => null)',
+    '      ctx.abort?.throwIfAborted()',
+    '      const reasons = {',
+    '        400: ["Invalid invocation.", "Invalid arguments."],',
+    '        401: ["Invalid managed Notebook connection."],',
+    '        403: ["No current approval for this call."],',
+    '        404: ["Notebook turn unavailable.", "Notebook tool unavailable."],',
+    '        405: ["POST required."],',
+    '        409: ["Call already pending."],',
+    '        413: ["Invalid invocation."],',
+    '        500: ["MCP request failed."]',
+    '      }',
+    '      const reason = reasons[response.status]?.includes(body?.error) ? body.error : ""',
+    '      throw new Error("Notebook invocation refused (" + response.status + ") " + reason + guidance)',
+    '    }',
+    '    return response.json().catch(() => unknown("response decoding"))',
     '  }',
     '  const render = (notebookTool, result) => {',
     '    const output = result.content.filter(c=>c.type==="text").map(c=>c.text).join("\\n")',
@@ -64,8 +114,9 @@ export function buildOpenCodeNotebookPlugin(description: string): string {
       [
         '    ' + JSON.stringify(tool.name) + ':tool({',
         '      description:' + JSON.stringify(tool.description) + ',',
-        '      args,',
+        '      args: notebook.notebookInputs[' + JSON.stringify(tool.notebookName) + '],',
         '      async execute(input, ctx) {',
+        '        validateExecution(ctx,' + JSON.stringify(tool.notebookName) + ',input)',
         '        const first = await invoke(ctx,' + JSON.stringify(tool.notebookName) + ',input)',
         ...(managedNotebookApprovalTools.has(tool.notebookName)
           ? [

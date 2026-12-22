@@ -61,7 +61,7 @@ _2026년 12월 20일_
 - **오프라인 3D 에셋 장면**: 내장 3D Assets 스킬의 JavaScript 도구를 사용해 세션의 그림, 데이터, Notebook 결과로 편집 가능한 독립형 HTML 장면을 만들 수 있습니다.
 - **MiniMax 내레이션 프리셋**: 중국 또는 글로벌 지역의 Speech 2.8 HD 또는 Turbo 음성을 구성해 여덟 가지 언어로 연구 영상을 내레이션할 수 있습니다.
 - **문헌 목록에서 첨부 파일 미리 보기**: PDF를 바로 열고, PDF가 아닌 첨부 파일을 표, 이미지, 기타 파일로 그룹화해 살펴할 수 있습니다.
-- **더 매끄러운 패키지와 폴더 권한**: 첨부 파일 폴더에서 소개를 가져오고, 작업 공간 아무 곳에나 `.science` 패키지를 끌어다 놓으며, 실행 중인 Notebook을 방해하지 않고 폴더 접근 권한을 해지하거나 축소할 수 있습니다.
+- **더 매끄러운 패키지와 폴더 권한**: 첨부 파일 폴더에서 소개를 가져오고, 작업 공간 아무 곳에나 `.science` 패키지를 끌어다 놓을 수 있습니다. 폴더 접근 권한을 해지하거나 제한하면 새 작업에 즉시 적용됩니다. 실행 중인 Notebook은 중단되지 않으며, 종료하거나 유휴 상태에서 다시 시작할 때까지 기존 권한이 유지될 수 있습니다.
 
 [v1.4.6 전체 릴리스 노트 보기](https://github.com/aipoch/open-science/releases/tag/v1.4.6)
 
@@ -173,6 +173,7 @@ AIPOCH는 논문 찾기부터 논문 내용에 대한 답변, 연구 계획 실�
 | 발표된 결과 재현            | CORE-Bench-Hard                           | CORE-Bench-Hard — 로컬 평가에서 테스트 과제 37개 중 36개 정답(97.30%). 최종 집계에는 재시험이 포함됩니다.                                              |
 | 데이터에서 가설 발견        | DiscoveryBench                            | DiscoveryBench — 검증 세트에서 선택한 25개 과제의 로컬 모델 평가 평균은 0.7467/1입니다.                                                                |
 | 연구 논문 비교              | ArxivDIGESTables-Clean, 테스트 과제 100개 | **49.03%** (`score_tables/mean`). 대체 평가 모델을 사용한 로컬 평가.                                                                                   |
+| 계산 재료 과학              | CompMat-Bench Tasks (SF)                  | GPT-6.2 Astra를 이용한 로컬 평가에서 전체 절차가 안내된 단일 단계 과제 94개 중 93개를 통과했습니다(**98.9%**).                                         |
 
 <details>
 <summary>평가 범위 및 보고서</summary>
@@ -184,6 +185,8 @@ AIPOCH는 논문 찾기부터 논문 내용에 대한 답변, 연구 계획 실�
 [CORE-Bench-Hard · 재현성 평가 보고서](https://aipoch.com/blog/aipoch-open-science-core-bench-hard)
 
 [ArxivDIGESTables-Clean · 평가 보고서](https://aipoch.com/blog/aipoch-open-science-arxivdigestables-clean)
+
+[CompMat-Bench · 평가 보고서](https://aipoch.com/blog/aipoch-open-science-compmat-bench)
 
 </details>
 

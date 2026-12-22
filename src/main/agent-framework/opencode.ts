@@ -96,11 +96,7 @@ const opencodeHomeDir = (storageRoot: string): string =>
 export const opencodeConfigDir = (storageRoot: string): string =>
   join(opencodeConfigHome(storageRoot), 'opencode')
 
-export const opencodeTransportProviderId = (providerId: string, model: string): string =>
-  `open-science-${createHash('sha256')
-    .update(JSON.stringify([providerId, model]))
-    .digest('hex')
-    .slice(0, 16)}`
+export { opencodeTransportProviderId } from './opencode-transport-provider'
 
 // Pin the SDK for both protocols: app-generated provider ids do not inherit OpenCode's
 // built-in Anthropic driver. The endpoint prefers OpenAI when the provider offers both.

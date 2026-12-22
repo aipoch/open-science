@@ -46,6 +46,20 @@ type ProcessSamples = {
 type StopScope = { projectId: string; sessionId: string }
 const PROCESS_MONITOR_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/u
 
+const stopConfirmationPath = (configRoot: string | undefined, id: string): string | undefined =>
+  configRoot && PROCESS_MONITOR_ID.test(id)
+    ? join(configRoot, 'notebook-file-cleanup', `stopped-${id}.json`)
+    : undefined
+
+export async function confirmNotebookProcessStopped(
+  configRoot: string | undefined,
+  id: string,
+  { projectId, sessionId }: StopScope
+): Promise<void> {
+  const path = stopConfirmationPath(configRoot, id)
+  if (path) await writeDurableJsonFile(path, JSON.stringify({ projectId, sessionId }))
+}
+
 const run = promisify(execFile)
 const nativeRequire = createRequire(import.meta.url)
 const validBytes = (value: unknown): value is number =>
@@ -180,19 +194,12 @@ export class NotebookProcessMonitor {
     ]
   }
 
-  private stopConfirmationPath(id: string): string | undefined {
-    if (this.configRoot && PROCESS_MONITOR_ID.test(id))
-      return join(this.configRoot, 'notebook-file-cleanup', `stopped-${id}.json`)
-    return undefined
-  }
-
-  async confirmStopped(id: string, { projectId, sessionId }: StopScope): Promise<void> {
-    const path = this.stopConfirmationPath(id)
-    if (path) await writeDurableJsonFile(path, JSON.stringify({ projectId, sessionId }))
+  confirmStopped(id: string, scope: StopScope): Promise<void> {
+    return confirmNotebookProcessStopped(this.configRoot, id, scope)
   }
 
   async wasConfirmedStopped(id: string, scope: StopScope): Promise<boolean> {
-    const path = this.stopConfirmationPath(id)
+    const path = stopConfirmationPath(this.configRoot, id)
     if (!path) return false
     const record = await readDurableJsonFile(
       path,

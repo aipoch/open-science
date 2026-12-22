@@ -330,6 +330,7 @@ describe('workspace Agent Runtime hook contract', () => {
       isConnecting: true,
       retryMessage: expect.any(Function),
       pendingPermissions: snapshot.pendingPermissions,
+      pendingElicitations: snapshot.pendingElicitations,
       permissionProfiles: snapshot.permissionProfiles,
       permissionGrants: snapshot.permissionGrants,
       contextUsageBySession: snapshot.contextUsageBySession,
@@ -350,6 +351,10 @@ describe('workspace Agent Runtime hook contract', () => {
     await render()
     expect(latest.actionError).toBeNull()
     expect(latest.actionErrorCode).toBeUndefined()
+
+    runtime.state = createSnapshot({ pendingElicitations: undefined })
+    await render()
+    expect(latest.pendingElicitations).toEqual([])
   })
 
   it('Q03 validates captured configurations and forwards their target through the real runtime hook', async () => {

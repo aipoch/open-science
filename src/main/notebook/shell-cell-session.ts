@@ -56,6 +56,7 @@ type Launch = (
   ) => () => void | Promise<boolean | void>
   retryCleanup?: (requestTermination?: boolean) => Promise<{
     complete: boolean
+    fileCleanupDetached?: true
     failure?: NotebookShellResult['stopFailure']
   }>
   annotateStderr?: (stderr: string, stdout?: string) => string
@@ -199,7 +200,8 @@ export class ShellCellSession {
     private readonly launch: Launch,
     private readonly validate: (request: NotebookShellProcessRequest) => Promise<void>,
     private readonly nativeControl = false,
-    private readonly configRoot?: string
+    private readonly configRoot?: string,
+    private readonly onFileCleanupDetached?: () => void
   ) {}
 
   execute(request: NotebookShellProcessRequest): Promise<NotebookShellResult> {
@@ -281,11 +283,24 @@ export class ShellCellSession {
   }
 
   private async verifyCleanup(requestTermination = false): Promise<boolean> {
-    if (this.cleanupVerified || !hasIncompleteShellCleanup(this.processResult)) return true
+    if (
+      this.cleanupVerified ||
+      this.processResult?.fileCleanupDetached ||
+      !hasIncompleteShellCleanup(this.processResult)
+    )
+      return true
     const retry = await this.retryCleanup?.(requestTermination).catch(() => undefined)
-    this.cleanupVerified = retry?.complete === true
+    if (retry?.fileCleanupDetached) this.retireAfterFileHandoff()
+    this.cleanupVerified = retry?.complete === true || retry?.fileCleanupDetached === true
     if (this.processResult && retry?.failure) this.processResult.stopFailure = retry.failure
     return this.cleanupVerified
+  }
+
+  private retireAfterFileHandoff(): void {
+    this.closed = true
+    this.retryCleanup = undefined
+    this.sampleMemory = undefined
+    this.onFileCleanupDetached?.()
   }
 
   private closeControl(): void {
@@ -586,6 +601,7 @@ export class ShellCellSession {
           this.child = undefined
           this.cwd = undefined
           this.processResult = exit
+          if (exit.fileCleanupDetached) this.retireAfterFileHandoff()
           const cell = this.cell
           if (cell && !cell.receipt) {
             const { dispatchAttempted } = cell
@@ -670,7 +686,7 @@ export class ShellCellSession {
           if (this.folderPermissionsCurrent?.() === false)
             throw new NotebookFolderPermissionsChangedError()
           const input = powershell && !this.nativeControl ? this.controlSocket : this.child.stdin
-          if (!this.lifetime.signal.aborted && input?.writable) {
+          if (!this.closed && !this.lifetime.signal.aborted && input?.writable) {
             const timeoutMs = request.timeoutMs ?? NOTEBOOK_SHELL_DEFAULT_TIMEOUT_MS
             timer = new ExecutionDeadline(timeoutMs, () => {
               this.lifetime.abort(new ShellCellTimeout(timeoutMs))

@@ -127,6 +127,20 @@ describe('durable JSON file publication', () => {
     expect(dependencies.remove).not.toHaveBeenCalled()
   })
 
+  it('creates missing parents and leaves a colliding private temp untouched', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'durable-json-parent-'))
+    roots.push(root)
+    const path = join(root, 'nested', 'document.json')
+    await writeDurableJsonFile(path, 'original')
+    const temporary = `${path}.reserved.tmp`
+    await writeFile(temporary, 'other writer')
+    await expect(
+      writeDurableJsonFile(path, 'replacement', { createTemporarySuffix: () => 'reserved' })
+    ).rejects.toMatchObject({ code: 'EEXIST' })
+    expect(await readFile(temporary, 'utf8')).toBe('other writer')
+    expect(await readFile(path, 'utf8')).toBe('original')
+  })
+
   it('serializes independent writers that select the same temporary path', async () => {
     const root = await mkdtemp(join(tmpdir(), 'durable-json-writer-collision-'))
     roots.push(root)

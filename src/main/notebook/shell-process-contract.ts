@@ -31,6 +31,7 @@ export type NotebookShellResult = {
   stopFailure?: NotebookStopFailure
   stopIdentity?: object
   temporaryCleanupId?: string
+  fileCleanupDetached?: true
   runtimeStatus?: 'unavailable'
   recovery?: NotebookExecutionRecovery
   errorCode?:
@@ -39,6 +40,21 @@ export type NotebookShellResult = {
 
 export const hasIncompleteShellCleanup = (result: NotebookShellResult | undefined): boolean =>
   result?.ownedTreeReaped === false || result?.errorCode === 'shell-cleanup-incomplete'
+
+export type NotebookShellDispatchBinding = {
+  isCurrent(): boolean
+  release(): void
+}
+
+export const retiredShellDispatchResult = (): NotebookShellResult => ({
+  stdout: '',
+  stderr: 'Shell command was cancelled.',
+  exitCode: null,
+  cancelled: true,
+  shellCommandState: 'not-submitted',
+  executionStarted: false,
+  kernelDispatched: false
+})
 
 export type NotebookShellProcessRequest = {
   executionAdmission?: import('./execution-admission').NotebookExecutionAdmission

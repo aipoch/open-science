@@ -7,6 +7,143 @@ import {
 } from './remote-speech.js'
 import { decodeWav } from './wav.js'
 
+describe('streaming speech presets', () => {
+  const bailian: RemoteSpeechConfig = {
+    kind: 'remote-http',
+    style: 'bailian',
+    model: 'qwen-audio-3.1-tts-flash',
+    voice: 'longanhuan_v3.1',
+    apiKey: 'demo',
+    endpoint:
+      'https://ws-demo.cn-beijing.maas.aliyuncs.com/api/v1/services/audio/tts/SpeechSynthesizer'
+  }
+  const seed: RemoteSpeechConfig = {
+    ...bailian,
+    style: 'volcengine',
+    model: 'doubao-seed-tts-3.0',
+    voice: 'voice_1',
+    endpoint: 'https://voice.cn-beijing.volces.com/api/v3/text-to-speech/voice_1/streaming'
+  }
+  const sse = (output: unknown): string =>
+    `event:result\r\ndata:${JSON.stringify({ output })}\r\n\r\n`
+  const stop = sse({ finish_reason: 'stop', audio: { data: '', url: 'https://example.invalid' } })
+  const final = '{"event":"final","reason":"TTS_STREAM_FINAL_REASON_CLOSED","is_final":true}'
+  const chunk = sse({ type: 'sentence-synthesis', finish_reason: 'null', audio: { data: 'AEA=' } })
+  const audio = '{"event":"audio","audio":"AEA="}\n'
+  it.each([bailian, { ...bailian, model: 'qwen-audio-3.1-tts-plus' }, seed])(
+    'decodes fragmented $model data with the correct request',
+    async (config) => {
+      const ali = config.style === 'bailian'
+      const body = ali
+        ? ': heartbeat\r\n\r\n' +
+          sse({ type: 'sentence-begin', original_text: '你好' }) +
+          chunk +
+          sse({ type: 'sentence-end' }) +
+          sse({ type: 'sentence-synthesis', audio: { data: 'AMA=' } }) +
+          stop
+        : '{"event":"ready"}\n' + audio + '{"event":"audio","audio":"AMA="}\n' + final
+      const send = vi.fn<typeof fetch>(
+        async () =>
+          new Response(
+            new ReadableStream({
+              start(c) {
+                for (const byte of Buffer.from(body)) c.enqueue(Uint8Array.of(byte))
+                c.close()
+              }
+            })
+          )
+      )
+      const synth = createRemoteSpeechSynthesizer(config, { fetch: send })
+      const result = await synth.synthesize('你好')
+      expect(result.sampleRate).toBe(24000)
+      expect([...result.samples]).toEqual([0.5, -0.5])
+      expect(send).toHaveBeenCalledTimes(1)
+      const [url, init] = send.mock.calls[0]
+      expect(url).toBe(config.endpoint)
+      const headers = new Headers(init?.headers)
+      expect(headers.get('authorization')).toBe(ali ? 'Bearer demo' : null)
+      expect(headers.get('X-Api-Key')).toBe(ali ? null : 'demo')
+      expect(headers.get('X-DashScope-SSE')).toBe(ali ? 'enable' : null)
+      expect(JSON.parse(String(init?.body))).toEqual(
+        ali
+          ? {
+              model: config.model,
+              input: { text: '你好', voice: config.voice, format: 'pcm', sample_rate: 24000 }
+            }
+          : {
+              model_id: config.model,
+              text: '你好',
+              enable_subtitle: false,
+              output_format: { format: 'pcm', sample_rate: 24000 }
+            }
+      )
+    }
+  )
+  it.each([
+    [bailian, chunk + sse({ type: 'sentence-end' })],
+    [bailian, stop],
+    [bailian, chunk + sse({ finish_reason: 'length' })],
+    [bailian, chunk + 'event:error\ndata:{"message":"sensitive"}\n\n' + stop],
+    [bailian, sse({ type: 'sentence-synthesis', audio: { data: '???=' } }) + stop],
+    [seed, audio],
+    [seed, audio + final.replace('CLOSED', 'FAILED')],
+    [seed, audio + final.replace('true', 'false')],
+    [seed, audio.replace('AEA=', 'AAA=') + final],
+    [seed, audio.replace('AEA=', 'AA==') + final],
+    [seed, audio + '{"event":"error","message":"sensitive"}\n' + final]
+  ] as const)('rejects incomplete or invalid $0.style audio', async (config, body) => {
+    const synth = createRemoteSpeechSynthesizer(config, { fetch: async () => new Response(body) })
+    await expect(synth.synthesize('hello')).rejects.toThrow(/audio|request failed/)
+  })
+  it.each([bailian, seed])('isolates $style origins, models and voice IDs', (config) => {
+    for (const patch of [
+      { apiKey: '' },
+      { voice: '../other' },
+      { model: 'wrong' },
+      { endpoint: config.endpoint.replace('https://', 'https://bad/path/') },
+      { endpoint: config.endpoint + '?key=test' }
+    ]) {
+      expect(() => createRemoteSpeechSynthesizer({ ...config, ...patch })).toThrow()
+    }
+  })
+  it('rejects Bailian workspace URLs with an extra path', () => {
+    expect(() =>
+      createRemoteSpeechSynthesizer({
+        ...bailian,
+        endpoint: bailian.endpoint.replace('/api/v1/', '/other/api/v1/')
+      })
+    ).toThrow('Bailian')
+  })
+  it.each([
+    'http://ws-demo.cn-beijing.maas.aliyuncs.com/api/v1/services/audio/tts/SpeechSynthesizer',
+    'https://ws-demo.cn-beijing.maas.aliyuncs.com:8443/api/v1/services/audio/tts/SpeechSynthesizer'
+  ])('rejects insecure or non-default Bailian endpoints: %s', (endpoint) => {
+    expect(() => createRemoteSpeechSynthesizer({ ...bailian, endpoint })).toThrow('Bailian')
+  })
+  it('enforces response limits and cancels a pending stream', async () => {
+    const send = async (): Promise<Response> => new Response(chunk + stop)
+    await expect(
+      createRemoteSpeechSynthesizer(bailian, { fetch: send, maxResponseBytes: 10 }).synthesize('x')
+    ).rejects.toThrow('too large')
+    const controller = new AbortController()
+    const cancel = vi.fn()
+    const stream = new ReadableStream({
+      start(c) {
+        c.enqueue(Buffer.from(chunk))
+      },
+      cancel
+    })
+    const request = createRemoteSpeechSynthesizer(bailian, {
+      fetch: async () => new Response(stream),
+      signal: controller.signal
+    }).synthesize('test')
+    await vi.waitFor(() => expect(stream.locked).toBe(true))
+    controller.abort()
+    await expect(request).rejects.toThrow('cancelled')
+    expect(cancel).toHaveBeenCalledOnce()
+  })
+})
+
 const wav = (samples: number[], sampleRate = 24000, channels = 1, bits = 16): Buffer => {
   const bytesPerSample = bits / 8
   const data = Buffer.alloc(samples.length * bytesPerSample)

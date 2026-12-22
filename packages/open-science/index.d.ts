@@ -325,6 +325,10 @@ export type NotebookReadinessCheck = {
   status: 'ready' | 'blocked' | 'checking' | 'unconfirmed'
   reason?: string
 }
+export type NotebookReadinessPhase = {
+  outcome: 'completed' | 'timed_out' | 'invocation_failed'
+  durationMs: number
+}
 export type NotebookReadiness = {
   platform: string
   executionMode?: 'standard' | 'protected'
@@ -337,6 +341,11 @@ export type NotebookReadiness = {
   dependencies: NotebookReadinessCheck
   sandbox: NotebookReadinessCheck & { diagnostics?: readonly string[] }
   memoryPolicy: NotebookReadinessCheck & { source?: string; executionScope?: string }
+  phaseDiagnostics?: {
+    hostStatus: NotebookReadinessPhase
+    networkFence: NotebookReadinessPhase
+    runtimePreparation: NotebookReadinessPhase
+  }
 }
 export type NotebookProtectionOperation = {
   operationId: string

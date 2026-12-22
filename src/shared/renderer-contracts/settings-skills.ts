@@ -6,17 +6,22 @@ import type {
   RemoveSkillSourceRequest
 } from '../skill-sources'
 import type {
+  AddSkillMarketplaceSourceRequest,
+  InspectSkillMarketplaceSourceRequest,
+  RemoveSkillMarketplaceSourceRequest,
   SkillMarketplaceCatalog,
   SkillMarketplaceCatalogRequest,
   SkillMarketplaceBatch,
   SkillMarketplaceBatchRequest,
   SkillMarketplaceBatchStartResult,
+  SkillMarketplaceDetail,
   SkillMarketplaceDetailRequest,
   SkillMarketplaceInstallRequest,
   SkillMarketplaceInstallResult,
-  SkillMarketplaceResult
+  SkillMarketplaceResult,
+  SkillMarketplaceSourceCandidate,
+  SkillMarketplaceSourceView
 } from '../skill-marketplace'
-import type { SkillMarketplaceDetail } from '../skill-marketplace'
 
 import type {
   SetConversationSkillImportEnabledRequest,
@@ -87,6 +92,19 @@ export const settingsListSkillMarketplaceContracts = {
       connection: string
     ) => Promise<TeamSkillsResult<TeamSkillsResponse[Action['action']]>>
   >()('settings', ['settings:organization-skill', LOCAL_METHOD], { optionalMember: true }),
+  'settings.listSkillMarketplaceSources': callable<() => Promise<SkillMarketplaceSourceView[]>>()(
+    'settings',
+    ['settings:list-skill-marketplace-sources']
+  ),
+  'settings.inspectSkillMarketplaceSource': callable<
+    (request: InspectSkillMarketplaceSourceRequest) => Promise<SkillMarketplaceSourceCandidate>
+  >()('settings', ['settings:inspect-skill-marketplace-source', LOCAL_METHOD]),
+  'settings.addSkillMarketplaceSource': callable<
+    (request: AddSkillMarketplaceSourceRequest) => Promise<SkillMarketplaceSourceView>
+  >()('settings', ['settings:add-skill-marketplace-source', LOCAL_METHOD]),
+  'settings.removeSkillMarketplaceSource': callable<
+    (request: RemoveSkillMarketplaceSourceRequest) => Promise<boolean>
+  >()('settings', ['settings:remove-skill-marketplace-source', LOCAL_METHOD]),
   'settings.listSkillMarketplace': callable<
     (
       request?: SkillMarketplaceCatalogRequest

@@ -100,7 +100,7 @@ import {
 import type { PersistedChatSession } from '../../shared/session-persistence'
 import { createManagedSessionWorkspaceCapability } from '../acp/managed-session-workspace'
 import { sha256 } from '../artifacts/provenance-canonical'
-import { resolveStorageKey } from '../artifacts/provenance-storage'
+import { resolveStorageKey, waitForVersionMirrors } from '../artifacts/provenance-storage'
 import { copySessionBookmarks, readSessionBookmarkTargets } from '../bookmarks/repository'
 import {
   copyFileWithinBudget,
@@ -1901,6 +1901,10 @@ export class SessionPackageService {
       ])
     ]
     const records = await captureNativeRecords(client, request, versionIds)
+    for (const version of records.tables.ArtifactVersion) {
+      if (version.state === 'pending' && typeof version.id === 'string')
+        await waitForVersionMirrors(this.options.storageRoot, version.id)
+    }
     if (imageTasks.length) records.imageTasks = imageTasks
     const retainedOrigin =
       session.forkOrigin || filmOrigin?.nativeLogOrigin ? filmOrigin : undefined

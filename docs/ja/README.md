@@ -61,7 +61,7 @@ _2026 年 12 月 20 日_
 - **オフラインで動く 3D アセットシーン**：内蔵の 3D Assets スキルの JavaScript ツールを使って、セッションの図表、データ、Notebook の結果から、編集可能なスタンドアロンの HTML シーンを作成できます。
 - **MiniMax のナレーションプリセット**：中国またはグローバルのリージョンで Speech 2.8 HD / Turbo の音声を設定し、8 つの言語で研究フィルムをナレーションできます。
 - **文献リストから添付ファイルをプレビュー**：PDF を直接開き、表、画像、その他のファイルにグループ化された PDF 以外の添付ファイルを閲覧できます。
-- **スムーズなパッケージ操作とフォルダー権限**：添付フォルダーから紹介文をインポートし、ワークスペース内に `.science` パッケージをドロップし、実行中の Notebook を中断せずにフォルダーアクセスの取り消しや縮小ができます。
+- **スムーズなパッケージ操作とフォルダー権限**：添付フォルダーから紹介文をインポートし、ワークスペースのどこにでも `.science` パッケージをドロップできます。フォルダーへのアクセス権を取り消したり制限したりすると、新しい作業にはすぐに反映されます。実行中の Notebook は中断されず、終了するかアイドル時に再起動するまで元の権限が残る場合があります。
 
 [v1.4.6 のリリースノート全文](https://github.com/aipoch/open-science/releases/tag/v1.4.6)
 
@@ -173,6 +173,7 @@ AIPOCH は AIPOCH Open-Science を、論文の検索から内容に関する質�
 | 公表された結果の再現       | CORE-Bench-Hard                       | CORE-Bench-Hard — ローカル評価ではテスト37件中36件に正答（97.30%）。最終集計には再試行を含みます。                                                               |
 | データからの仮説の発見     | DiscoveryBench                        | DiscoveryBench — 検証セットから選んだ25件に対するローカルのモデル採点は平均0.7467/1でした。                                                                      |
 | 研究論文の比較             | ArxivDIGESTables-Clean, テスト100課題 | **49.03%** (`score_tables/mean`). 別の評価モデルを用いたローカル評価.                                                                                            |
+| 計算材料科学               | CompMat-Bench Tasks (SF)              | GPT-6.2 Astra を用いたローカル評価で、手順がすべて示されたシングルステップのタスク 94 件中 93 件に合格（**98.9%**）。                                            |
 
 <details>
 <summary>評価範囲とレポート</summary>
@@ -184,6 +185,8 @@ AIPOCH は AIPOCH Open-Science を、論文の検索から内容に関する質�
 [CORE-Bench-Hard · 再現性評価レポート](https://aipoch.com/blog/aipoch-open-science-core-bench-hard)
 
 [ArxivDIGESTables-Clean · 評価レポート](https://aipoch.com/blog/aipoch-open-science-arxivdigestables-clean)
+
+[CompMat-Bench · 評価レポート](https://aipoch.com/blog/aipoch-open-science-compmat-bench)
 
 </details>
 

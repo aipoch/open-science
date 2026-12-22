@@ -59,7 +59,7 @@ _December 20, 2026_
 - **Offline 3D asset scenes**: use JavaScript tools in the built-in 3D Assets skill to build editable, standalone HTML scenes from your session's figures, data, and Notebook results.
 - **MiniMax narration presets**: configure Speech 2.8 HD or Turbo voices for China or Global regions to narrate research films in eight languages.
 - **Attachment previews from the literature list**: open PDFs directly and browse non-PDF attachments grouped by tables, images, and other files.
-- **Smoother packages and folder permissions**: import introductions from attachment folders, drop `.science` packages across the workspace, and revoke or narrow folder access without interrupting running Notebooks.
+- **Smoother packages and folder permissions**: import introductions from attachment folders and drop `.science` packages across the workspace. Revoking or narrowing folder access takes effect immediately for new work. Running Notebooks continue and may retain their previous access until they exit or are restarted while idle.
 
 [View the full v1.4.6 release notes](https://github.com/aipoch/open-science/releases/tag/v1.4.6)
 
@@ -365,13 +365,14 @@ AIPOCH evaluated Open-Science on research tasks ranging from literature search t
 | Analyze biomedical data               | BiomniBench-DA, Public 50                 | **79.05** mean judge score (81.04 and 77.06, weighted equally).                         |
 | Generate hypotheses                   | DiscoveryBench, 25 validation tasks       | **0.7467/1** mean score using a local model judge.                                      |
 | Compare research papers               | ArxivDIGESTables-Clean, 100 test tasks    | **49.03%** (`score_tables/mean`). Local run with an alternate judge.                    |
+| Computational materials science       | CompMat-Bench Tasks (SF)                  | **98.9%** (93/94) on fully guided single-step tasks in a local run with GPT-6.2 Astra.  |
 
 <details>
 <summary>Evaluation scope and reports</summary>
 
 These local runs used different metrics, models, and task sets from August to December 2026. The scores describe those runs. They were not rerun for this release.
 
-[Evaluation overview](https://aipoch.com/benchmark/open-science) · [CORE-Bench-Hard report](https://aipoch.com/blog/aipoch-open-science-core-bench-hard) · [BiomniBench-DA report](https://aipoch.com/blog/open-science-biomnibench-da) · [TB-Science 0.1 local result](https://aipoch.com/blog/aipoch-open-science-terminal-bench-science-local-result) · [SUPER-Expert local result](https://aipoch.com/blog/aipoch-open-science-astabench-super-expert-local-result) · [SWE-bench Science local result](https://aipoch.com/blog/aipoch-open-science-swe-bench-science-local-result) · [ArxivDIGESTables-Clean · report](https://aipoch.com/blog/aipoch-open-science-arxivdigestables-clean)
+[Evaluation overview](https://aipoch.com/benchmark/open-science) · [CORE-Bench-Hard report](https://aipoch.com/blog/aipoch-open-science-core-bench-hard) · [BiomniBench-DA report](https://aipoch.com/blog/open-science-biomnibench-da) · [TB-Science 0.1 local result](https://aipoch.com/blog/aipoch-open-science-terminal-bench-science-local-result) · [SUPER-Expert local result](https://aipoch.com/blog/aipoch-open-science-astabench-super-expert-local-result) · [SWE-bench Science local result](https://aipoch.com/blog/aipoch-open-science-swe-bench-science-local-result) · [ArxivDIGESTables-Clean · report](https://aipoch.com/blog/aipoch-open-science-arxivdigestables-clean) · [CompMat-Bench · report](https://aipoch.com/blog/aipoch-open-science-compmat-bench)
 
 </details>
 

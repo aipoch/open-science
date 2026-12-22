@@ -1408,6 +1408,12 @@ export class RuntimeSessionOwner {
       return
     event = {
       ...event,
+      // A Web client can start a run ahead of the backend clock. Only the matching
+      // execution can override the timestamp fence used by accept() for stale events.
+      timestamp:
+        event.promptExecutionId === turn.scope.executionId
+          ? Math.max(event.timestamp, turn.runStartedAt)
+          : event.timestamp,
       terminalScope: {
         projectId: turn.scope.projectId,
         executionId: turn.scope.executionId,

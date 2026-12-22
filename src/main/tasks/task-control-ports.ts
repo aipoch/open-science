@@ -12,6 +12,10 @@ import type {
 type TaskUploadInput = PersistedUploadedAttachment & { versionId: string; taskInput: true }
 
 type TaskControlPorts = {
+  listSessionSummaries?(
+    projectId: string | undefined,
+    includeArchived: boolean
+  ): Promise<import('../../shared/task-api').TaskSessionSummary[]>
   findSessionAfterCatalogHydration?(sessionId: string): Promise<{ projectId: string } | undefined>
   findArtifactSessions?(
     artifactId: string

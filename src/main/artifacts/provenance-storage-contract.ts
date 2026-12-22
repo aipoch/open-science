@@ -13,3 +13,4 @@ export {
   validateArtifactReproducibilityReceiptStorage
 } from './artifact-reproducibility-receipts'
 export { decodeArtifactExecutionSnapshot } from './provenance-execution-snapshot-decoder'
+export { waitForVersionMirrors } from './provenance-storage'

@@ -1,6 +1,6 @@
 import { digestFileWithinBudget } from '../bounded-file-io'
 import { bindManagedPdfVersion } from '../pdf-annotations/source-bindings'
-import { cp, lstat, mkdir, readFile, readdir, rename, rm, stat, writeFile } from 'node:fs/promises'
+import { cp, lstat, mkdir, open, readFile, readdir, rename, rm, stat } from 'node:fs/promises'
 import { dirname, join } from 'node:path'
 import { randomUUID } from 'node:crypto'
 import type { BigIntStats } from 'node:fs'
@@ -10,7 +10,7 @@ import type { PrismaClient } from '@prisma/client'
 import type { ArtifactVersionFile } from '../../shared/artifact-provenance'
 import type { FileDurability } from '@aipoch/durable-files'
 import { sha256 } from './provenance-canonical'
-import { readOptionalFile, resolveStorageKey, storageKey } from './provenance-storage'
+import { resolveStorageKey, storageKey } from './provenance-storage'
 import { ArtifactCompatibilityScanIncompleteError, type ArtifactRepository } from './repository'
 import {
   contentBlobIdForVersion,
@@ -20,6 +20,7 @@ import {
 } from '../storage/content-blob-registry'
 import type {
   CompatibilityRoutingPublicationOptions,
+  CompatibilityRoutingVersion,
   PersistedVersionFileRecord,
   PublishCompatibilityRouting,
   StagingArtifactVersionRecord
@@ -58,6 +59,12 @@ const errorCode = (error: unknown): string | undefined =>
       ? (error as { code: string }).code
       : undefined
     : undefined
+
+const lstatIfPresent = (path: string): Promise<BigIntStats | undefined> =>
+  lstat(path, { bigint: true }).catch((error: unknown) => {
+    if (errorCode(error) === 'ENOENT') return undefined
+    throw error
+  })
 
 const moveDirectoryIfPresent = async (source: string, destination: string): Promise<boolean> => {
   const attemptRename = async (): Promise<'moved' | 'missing' | 'retry'> => {
@@ -236,15 +243,10 @@ export class ArtifactProvenanceStagingRecovery {
     )
     const finalContentPath = resolveStorageKey(this.options.storageRoot, version.contentStorageKey)
     const finalDirectory = dirname(finalContentPath)
-    const findContent = (path: string): Promise<BigIntStats | undefined> =>
-      lstat(path, { bigint: true }).catch((error: unknown) => {
-        if (errorCode(error) === 'ENOENT') return undefined
-        throw error
-      })
     const stagingContentPath = join(stagingDirectory, 'content')
     const [stagingInfo, finalInfo] = await Promise.all([
-      findContent(stagingContentPath),
-      findContent(finalContentPath)
+      lstatIfPresent(stagingContentPath),
+      lstatIfPresent(finalContentPath)
     ])
     if (stagingInfo && finalInfo) {
       throw new Error(`Artifact Version has conflicting staging and final content: ${version.id}`)
@@ -258,31 +260,12 @@ export class ArtifactProvenanceStagingRecovery {
     const publishDirectory = dirname(contentPath)
     await this.options.durability.syncFile(contentPath)
     const expectedSize = Number(version.sizeBytes)
-    const digest = await digestFileWithinBudget(contentPath, expectedSize)
+    const digest = await digestFileWithinBudget(contentPath, expectedSize, undefined, expectedSize)
     if (digest.sizeBytes !== expectedSize || digest.checksum !== version.checksum)
       throw new Error(corruptMessage)
-    await this.ensureCanonicalMirror(
-      join(publishDirectory, 'evidence.json'),
-      version.evidenceJson,
-      version.evidenceChecksum,
-      `Artifact Version evidence mirror is corrupt: ${version.id}`
-    )
-    if (
-      version.executionSnapshotJson &&
-      version.executionSnapshotChecksum &&
-      version.executionSnapshotStorageKey
-    ) {
-      await this.ensureCanonicalMirror(
-        join(publishDirectory, 'execution.json'),
-        version.executionSnapshotJson,
-        version.executionSnapshotChecksum,
-        `Artifact Version execution mirror is corrupt: ${version.id}`
-      )
-    }
-
+    await this.ensureCanonicalMirrors(publishDirectory, version)
     if (!finalInfo) {
       await mkdir(dirname(finalDirectory), { recursive: true })
-      await this.options.durability.syncDirectory(stagingDirectory)
       await rename(stagingDirectory, finalDirectory)
     }
     await this.options.durability.syncDirectory(dirname(finalDirectory))
@@ -363,8 +346,7 @@ export class ArtifactProvenanceStagingRecovery {
           originKind: 'agent_generated',
           state: 'staging',
           artifact: { is: { projectId, sessionId: appSessionId } }
-        },
-        include: { artifact: true }
+        }
       })
       .then((rows) => rows.map(requireGeneratedArtifactVersion))
 
@@ -469,7 +451,7 @@ export class ArtifactProvenanceStagingRecovery {
   }
 
   private async ensureCompatibilityRouting(
-    version: PersistedVersionFileRecord,
+    version: CompatibilityRoutingVersion,
     projectId: string,
     artifactStorageSessionId: string,
     filename: string,
@@ -481,6 +463,7 @@ export class ArtifactProvenanceStagingRecovery {
       runId: version.artifactRunId,
       filename,
       sourcePath: resolveStorageKey(this.options.storageRoot, version.contentStorageKey),
+      sizeHint: Number(version.sizeBytes),
       routing: {
         artifactId: version.artifactId,
         versionId: version.id,
@@ -493,43 +476,57 @@ export class ArtifactProvenanceStagingRecovery {
     })
   }
 
-  private async syncAndVerifyFile(
-    path: string,
-    expectedChecksum: string,
-    corruptMessage: string
-  ): Promise<Buffer> {
-    await this.options.durability.syncFile(path)
-    const bytes = await readFile(path)
-    if (sha256(bytes) !== expectedChecksum) throw new Error(corruptMessage)
-    return bytes
-  }
-
-  private async ensureCanonicalMirror(
-    path: string,
-    canonical: string,
-    checksum: string,
-    corruptMessage: string
-  ): Promise<string> {
-    if (sha256(canonical) !== checksum) throw new Error(corruptMessage)
-    let bytes = await readOptionalFile(path)
-    if (!bytes) {
-      await mkdir(dirname(path), { recursive: true })
-      const temporaryPath = `${path}.${this.options.createId()}.tmp`
-      try {
-        await writeFile(temporaryPath, canonical, { encoding: 'utf8', flag: 'wx' })
-        await this.syncAndVerifyFile(temporaryPath, checksum, corruptMessage)
-        await rename(temporaryPath, path)
-        await this.options.durability.syncDirectory(dirname(path))
-      } finally {
-        await rm(temporaryPath, { force: true }).catch(() => undefined)
-      }
-      bytes = await this.syncAndVerifyFile(path, checksum, corruptMessage)
-    } else {
-      bytes = await this.syncAndVerifyFile(path, checksum, corruptMessage)
+  private async ensureCanonicalMirrors(
+    directory: string,
+    version: StagingArtifactVersionRecord
+  ): Promise<void> {
+    const mirrors = [{ name: 'evidence', canonical: version.evidenceJson }]
+    if (
+      version.executionSnapshotJson &&
+      version.executionSnapshotChecksum &&
+      version.executionSnapshotStorageKey
+    ) {
+      mirrors.push({ name: 'execution', canonical: version.executionSnapshotJson })
     }
-    const value = bytes.toString('utf8')
-    if (value !== canonical || sha256(bytes) !== checksum) throw new Error(corruptMessage)
-    return value
+
+    const repaired: Array<() => Promise<void>> = []
+    for (const { name, canonical } of mirrors) {
+      const path = join(directory, `${name}.json`)
+      const expected = Buffer.from(canonical, 'utf8')
+      const corruptMessage = `Artifact Version ${name} mirror is corrupt: ${version.id}`
+      const verify = async (target: string): Promise<void> => {
+        if (!(await readFile(target)).equals(expected)) throw new Error(corruptMessage)
+      }
+      const info = await lstatIfPresent(path)
+      if (info) {
+        if (!info.isFile() || info.size !== BigInt(expected.length)) throw new Error(corruptMessage)
+        await this.options.durability.syncFile(path)
+        await verify(path)
+        continue
+      }
+
+      const temporaryPath = `${path}.${this.options.createId()}.tmp`
+      const file = await open(temporaryPath, 'wx')
+      try {
+        try {
+          await file.writeFile(expected)
+          await this.options.durability.syncFile(temporaryPath, file)
+        } finally {
+          await file.close()
+        }
+        await verify(temporaryPath)
+        await rename(temporaryPath, path)
+      } catch (error) {
+        await rm(temporaryPath, { force: true }).catch(() => undefined)
+        throw error
+      }
+      repaired.push(() => verify(path))
+    }
+
+    // Both renames keep the synced files. Flush their names together, even
+    // on a retry that found both files after a failed directory sync.
+    await this.options.durability.syncDirectory(directory)
+    for (const verify of repaired) await verify()
   }
 }
 
