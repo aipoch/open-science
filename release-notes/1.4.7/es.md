@@ -23,6 +23,7 @@
 - La gestión de fuentes de marketplace en Configuración abarca la suscripción, la inspección y la eliminación, con instantáneas de catálogo específicas de cada fuente; el selector, la búsqueda y los controles por lotes muestran de qué fuente procede cada habilidad, y las habilidades instaladas conservan su procedencia. (#5155)
 - Doce plantillas de tareas programadas localizadas —desde revisiones bibliográficas semanales e indicaciones de preguntas clínicas hasta resúmenes de reclutamiento, redacción de Métodos, paletas de figuras y rutinas de comprobación de revistas— están disponibles en todos los idiomas de interfaz admitidos. (#5179)
 - El control **Porcentaje de zoom** de la barra de herramientas de PDF abre ahora un menú con ajustes predefinidos del 50 %, 75 %, 100 %, 125 %, 150 %, 175 %, 200 %, 250 % y 300 %; los controles existentes de incrementar, decrementar, restablecer y zoom con la rueda siguen funcionando. (#5180)
+- **Kimi K3.2 Flash** se suma a los catálogos integrados de Moonshot y Kimi For Coding con el ID de modelo propio de cada conexión, una ventana de contexto de 1M, entrada de imágenes y esfuerzo de razonamiento bajo, alto o máximo; Kimi For Coding utiliza de forma predeterminada el esfuerzo alto, y K3.1 Pro sigue siendo el modelo predeterminado de ambos. (#5203)
 
 ## 🔧 Mejoras
 

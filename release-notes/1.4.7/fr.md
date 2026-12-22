@@ -23,6 +23,7 @@
 - La gestion des sources de la place de marché dans les paramètres couvre l’abonnement, l’inspection et le retrait, avec des instantanés de catalogue propres à chaque source ; le sélecteur, la recherche et les commandes par lots indiquent de quelle source provient chaque compétence, et les compétences installées conservent leur provenance. (#5155)
 - Douze modèles de tâches planifiées localisés — des revues de littérature hebdomadaires et des invites de questions cliniques aux synthèses d’inscription, à la rédaction des Méthodes, aux palettes de figures et aux routines de vérification des revues — sont disponibles dans chaque langue d’interface prise en charge. (#5179)
 - Le contrôle **Pourcentage de zoom** de la barre d’outils PDF ouvre désormais un menu avec les préréglages 50 %, 75 %, 100 %, 125 %, 150 %, 175 %, 200 %, 250 % et 300 % ; l’augmentation, la réduction, la réinitialisation et le zoom molette existants continuent de fonctionner. (#5180)
+- **Kimi K3.2 Flash** rejoint les catalogues intégrés Moonshot et Kimi For Coding avec l’ID de modèle propre à chaque connexion, une fenêtre de contexte de 1M, l’entrée d’images et un effort de raisonnement faible, élevé ou maximal ; Kimi For Coding adopte l’effort élevé par défaut, et K3.1 Pro reste le modèle par défaut des deux. (#5203)
 
 ## 🔧 Améliorations
 
