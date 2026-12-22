@@ -97,6 +97,11 @@ import {
   type PackageAttachmentFileSelection
 } from './package-attachment-drop'
 import { PackageNoteMarkdown } from '@/pages/workspace/previews/PackageNoteMarkdown'
+import {
+  indexedIntroductionAssets,
+  type IntroductionAssetSource
+} from '@/lib/package-attachments/package-introduction-assets'
+import { introductionAssetMime, validIntroductionAssets } from '../../../shared/introduction-assets'
 import { ProgressBar } from './ui/progress-bar'
 import { packageAttachmentDescription } from '@/lib/package-attachment-description'
 import { stageUploadFile } from '@/lib/upload-transfer'
@@ -161,6 +166,42 @@ type FolderReview = {
   files: number
 }
 type Row = PackageAttachmentDraft['files'][number]
+type IntroductionAsset = { path: string; size: number }
+type IntroductionFolder = {
+  entry: File
+  format: PackageIntroductionFormat
+  assets: (IntroductionAsset & { file: File })[]
+}
+
+function introductionFolder(files: File[]): IntroductionFolder | { invalid: string } {
+  const root = files[0]?.webkitRelativePath?.split('/')[0]
+  const entries: File[] = []
+  const assets: IntroductionFolder['assets'] = []
+  for (const file of files) {
+    const relative = file.webkitRelativePath ?? ''
+    const path = relative.slice((root?.length ?? 0) + 1).normalize('NFC')
+    if (
+      !root ||
+      !relative.startsWith(root + '/') ||
+      path.split('/').at(-1) !== file.name.normalize('NFC')
+    )
+      return { invalid: file.name }
+    if (isPackageIntroductionFilename(path) && !path.includes('/')) entries.push(file)
+    else assets.push({ file, path, size: file.size })
+  }
+  const [entry] = entries
+  if (entries.length !== 1 || !entry.size) return { invalid: '' }
+  const format =
+    packageAttachmentKey(entry.name) === packageIntroductionFilename('html') ? 'html' : 'md'
+  if (!validIntroductionAssets(assets, format)) {
+    const first = assets.findIndex(
+      (_, i) => !validIntroductionAssets(assets.slice(0, i + 1), format)
+    )
+    return { invalid: assets[first]?.path ?? '' }
+  }
+  return { entry, format, assets }
+}
+
 const rowKey = (row: Row): string =>
   packageAttachmentKey(safePackageAttachmentName(row.originalName))
 type AttachmentTab = 'files' | PackageResourceKind
@@ -824,7 +865,7 @@ export function PackageAttachmentSelection({
     const editor = usePackageOperationStore.getState().introductionEditor
     return editor?.operationId === operationId ? editor : new PackageIntroductionEditor(operationId)
   })
-  const { sources, uploadedText, uploadedImages, queue: draftSave } = memory
+  const { sources, uploadedText, uploadedAssets, uploadedImages, queue: draftSave } = memory
   const activeHtmlId = usePackageOperationStore((state) =>
     state.operation?.id === operationId ? state.operation.htmlDraftId : undefined
   )
@@ -887,6 +928,7 @@ export function PackageAttachmentSelection({
   const folderInput = useRef<HTMLInputElement>(null)
   const uploadTarget = useRef<string | null>(null)
   const noteInput = useRef<HTMLInputElement>(null)
+  const introductionInput = useRef<HTMLInputElement>(null)
   const draftRef = useRef(draft)
   const mounted = useRef(true)
   const deleting = useRef(false)
@@ -1009,7 +1051,8 @@ export function PackageAttachmentSelection({
         ...current,
         introductionFormat: selected,
         introduction: source.introduction,
-        introductionPages: source.introductionPages
+        introductionPages: source.introductionPages,
+        introductionAssets: source.introductionAssets
       },
       delayMs
     )
@@ -1591,6 +1634,18 @@ export function PackageAttachmentSelection({
   const otherFormat = format === 'md' ? 'html' : 'md'
   const otherSource = sources[otherFormat]
   const notePresent = hasIntroduction(note, effectiveSource)
+  const storedAssets = format === initialFormat ? selection.index?.introductionAssets : undefined
+  const introductionAssetRecords = draft.introductionAssets ?? storedAssets ?? []
+  const previewAssets = useMemo<IntroductionAssetSource[]>(() => {
+    if (draft.introductionAssets) {
+      return draft.introductionAssets.flatMap(({ path, size, pendingId }) => {
+        const file = uploadedAssets.get(pendingId)
+        return file ? [{ path, size, file, mimeType: introductionAssetMime(path)! }] : []
+      })
+    }
+    if (!selection.index || !storedAssets) return []
+    return indexedIntroductionAssets(selection.index) ?? []
+  }, [draft.introductionAssets, uploadedAssets, storedAssets, selection.index])
   useEffect(
     () => onBlocked?.(oversizedHtmlEdit || !!restoreId),
     [onBlocked, oversizedHtmlEdit, restoreId]
@@ -1662,7 +1717,8 @@ export function PackageAttachmentSelection({
     file: File,
     selected: PackageIntroductionFormat,
     signal: AbortSignal,
-    report: (message: string) => void
+    report: (message: string) => void,
+    folderAssets?: PackageAttachmentDraft['introductionAssets']
   ): Promise<boolean> => {
     const current = draftRef.current
     if (ordinaryFiles(current.files).length + Number(file.size > 0) > ordinaryLimit(selected)) {
@@ -1686,7 +1742,10 @@ export function PackageAttachmentSelection({
         report(t('Choose an HTML file encoded in UTF-8.'))
         return false
       }
-      applyIntroduction(current, selected, { introduction: text })
+      applyIntroduction(current, selected, {
+        introduction: text,
+        ...(folderAssets && { introductionAssets: folderAssets })
+      })
       return true
     }
     const original = introductionRow(current, selected)
@@ -1712,7 +1771,8 @@ export function PackageAttachmentSelection({
       }
       if (original?.pendingId) uploadedText.delete(original.pendingId)
       applyIntroduction({ ...current, files: rows }, selected, {
-        introduction: replacement ? undefined : ''
+        introduction: replacement ? undefined : '',
+        ...(folderAssets && { introductionAssets: folderAssets })
       })
       return true
     } catch (error) {
@@ -1720,6 +1780,46 @@ export function PackageAttachmentSelection({
         await window.api.uploads.deleteUpload({ path: replacement.path }).catch(() => undefined)
       throw error
     }
+  }
+  const uploadIntroductionFolder = (folder: IntroductionFolder): Promise<void> =>
+    runIntake('note', async (signal, report) => {
+      const current = draftRef.current
+      const staged: UploadedAttachment[] = []
+      const assets: NonNullable<PackageAttachmentDraft['introductionAssets']> = []
+      let applied = false
+      try {
+        for (const [index, { file, path, size }] of folder.assets.entries()) {
+          signal.throwIfAborted()
+          const pending = await stageAttachment(file, file.name, signal, (progress) =>
+            setProgress((index * 100 + progress) / folder.assets.length)
+          )
+          staged.push(pending)
+          assets.push({ path, size, pendingId: pending.id })
+          uploadedAssets.set(pending.id, file)
+        }
+        signal.throwIfAborted()
+        if (draftRef.current !== current) return
+        applied = await replaceIntroduction(folder.entry, folder.format, signal, report, assets)
+        if (applied) setPreview(false)
+      } finally {
+        if (!applied)
+          for (const { id, path } of staged) {
+            uploadedAssets.delete(id)
+            await window.api.uploads.deleteUpload({ path }).catch(() => undefined)
+          }
+      }
+    })
+  const selectIntroductionFolder = (files: File[]): void => {
+    if (!files.length || controller.current || selection.readOnly || deleting.current) return
+    const folder = introductionFolder(files)
+    if ('invalid' in folder) {
+      setNoteError({
+        level: 'warning',
+        message: folder.invalid || t('Choose a valid introduction folder.')
+      })
+      return
+    }
+    void uploadIntroductionFolder(folder)
   }
   const excludedResources = new Set(draft.excludedResourceKeys)
   const removedResources = new Set(
@@ -1986,7 +2086,7 @@ export function PackageAttachmentSelection({
     {
       kind: 'files',
       label: t('Files'),
-      count: files.length + Number(notePresent)
+      count: files.length
     },
     ...resourceTabs.map(({ kind, label, resources }) => ({ kind, label, count: resources.length }))
   ]
@@ -2551,22 +2651,38 @@ export function PackageAttachmentSelection({
                       </Tooltip>
                     ))}
                   </ToggleGroup.Root>
-                  <Tooltip>
-                    <TooltipTrigger asChild>
-                      <Button
-                        type="button"
-                        variant="ghost"
+                  <SplitButton disabled={editingDisabled}>
+                    <SplitButtonGroup>
+                      <Tooltip>
+                        <TooltipTrigger asChild>
+                          <SplitButtonPrimary
+                            variant="ghost"
+                            size="icon"
+                            className="border-0 bg-muted/30 text-muted-foreground"
+                            aria-label={replaceNoteLabel}
+                            onClick={() => noteInput.current?.click()}
+                          >
+                            <Upload className="size-3.5" aria-hidden="true" />
+                          </SplitButtonPrimary>
+                        </TooltipTrigger>
+                        <TooltipContent>{replaceNoteLabel}</TooltipContent>
+                      </Tooltip>
+                      <SplitButtonTrigger
                         size="icon"
-                        className="border-0 bg-muted/30 text-muted-foreground"
-                        aria-label={replaceNoteLabel}
-                        disabled={editingDisabled}
-                        onClick={() => noteInput.current?.click()}
+                        variant="ghost"
+                        aria-label={t('Introduction options')}
+                        className="w-6 border-0 bg-muted/30 text-muted-foreground"
                       >
-                        <Upload className="size-3.5" aria-hidden="true" />
-                      </Button>
-                    </TooltipTrigger>
-                    <TooltipContent>{replaceNoteLabel}</TooltipContent>
-                  </Tooltip>
+                        <ChevronDown className="size-3.5" aria-hidden="true" />
+                      </SplitButtonTrigger>
+                    </SplitButtonGroup>
+                    <SplitButtonContent className="max-w-72">
+                      <DropdownMenuItem onSelect={() => introductionInput.current?.click()}>
+                        <FolderUp aria-hidden="true" />
+                        {t('Upload introduction folder')}
+                      </DropdownMenuItem>
+                    </SplitButtonContent>
+                  </SplitButton>
                   <input
                     ref={noteInput}
                     type="file"
@@ -2584,6 +2700,21 @@ export function PackageAttachmentSelection({
                       void runIntake('note', async (signal, report) => {
                         await replaceIntroduction(file, format, signal, report)
                       })
+                    }}
+                  />
+                  <input
+                    type="file"
+                    hidden
+                    data-introduction-directory=""
+                    disabled={editingDisabled}
+                    ref={(element) => {
+                      introductionInput.current = element
+                      element?.setAttribute('webkitdirectory', '')
+                    }}
+                    onChange={(event) => {
+                      const files = Array.from(event.currentTarget.files ?? [])
+                      event.currentTarget.value = ''
+                      selectIntroductionFolder(files)
                     }}
                   />
                 </div>
@@ -2716,6 +2847,24 @@ export function PackageAttachmentSelection({
                 }}
               />
             )}
+            {introductionAssetRecords.length > 0 && (
+              <details className="max-h-[35%] shrink-0 overflow-y-auto rounded-md bg-muted/30 text-xs text-muted-foreground">
+                <summary className="cursor-pointer px-2 py-1.5 tabular-nums focus-visible:keyboard-focus">
+                  {t('Introduction assets')} · {introductionAssetRecords.length} ·{' '}
+                  {formatPackageBytes(
+                    introductionAssetRecords.reduce((total, asset) => total + asset.size, 0)
+                  )}
+                </summary>
+                <ul className="space-y-1 px-2 pb-2">
+                  {introductionAssetRecords.map(({ path, size }) => (
+                    <li key={path} className="flex items-baseline justify-between gap-2">
+                      <span className="font-mono wrap-anywhere">{path}</span>
+                      <span className="shrink-0 tabular-nums">{formatPackageBytes(size)}</span>
+                    </li>
+                  ))}
+                </ul>
+              </details>
+            )}
             {expanded && oversizedSavedHtml && selection.index && storedIntroduction ? (
               <PackageIntroductionDownloadNotice
                 attachment={introductionAttachment(selection.index, storedIntroduction)}
@@ -2739,6 +2888,7 @@ export function PackageAttachmentSelection({
                   ) : (
                     <PackageIntroductionFrame
                       attachmentsKey={draft.files}
+                      assets={previewAssets}
                       content={noteContent}
                       onOpenLink={(destination) => setMissingHtmlLink(!openNoteLink(destination))}
                       resolveImage={resolveNoteImage}

@@ -5589,9 +5589,9 @@ test('round trips an introduction folder with isolated assets and same-name busi
   const chooser = page.waitForEvent('filechooser')
   await page.getByRole('menuitem', { name: 'Upload introduction folder' }).click()
   await (await chooser).setFiles(folder)
-  await expect(dialog.getByRole('textbox', { name: 'introduction.html' })).toHaveValue(
-    String(directory['introduction.html'])
-  )
+  await expect
+    .poll(() => visibleSource(dialog.getByRole('textbox', { name: 'introduction.html' })))
+    .toBe(String(directory['introduction.html']))
   await expect(dialog.getByRole('tab', { name: 'Files' })).toHaveAccessibleDescription('1')
   const summary = dialog.locator('details summary').filter({ hasText: 'Introduction assets' })
   await expect(summary).toContainText('4')
