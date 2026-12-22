@@ -23,6 +23,7 @@
 - Marketplace source management in Settings covers subscription, inspection, and removal, with source-specific catalog snapshots; the picker, search, and batch controls show which source each skill comes from, and installed skills keep their provenance. (#5155)
 - Twelve localized scheduled task templates — from weekly literature reviews and clinical question prompts to enrollment summaries, Methods drafting, figure palettes, and journal-check routines — are available in every supported interface language. (#5179)
 - The PDF toolbar's **Zoom percentage** control now opens a menu with 50%, 75%, 100%, 125%, 150%, 175%, 200%, 250%, and 300% presets; existing increment, decrement, reset, and wheel zoom all keep working. (#5180)
+- **Kimi K3.2 Flash** joins the bundled Moonshot and Kimi For Coding catalogs with each connection's own model ID, a 1M context window, image input, and low, high, or max reasoning effort; Kimi For Coding defaults to high effort, and K3.1 Pro remains the default model for both. (#5203)
 
 ## 🔧 Improvements
 

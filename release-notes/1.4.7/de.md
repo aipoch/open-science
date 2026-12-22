@@ -23,6 +23,7 @@
 - Die Verwaltung von Marktplatzquellen in den Einstellungen umfasst Abonnement, Prüfung und Entfernung mit quellenspezifischen Katalog-Snapshots; Auswahl, Suche und Stapelsteuerungen zeigen, aus welcher Quelle jede Fähigkeit stammt, und installierte Fähigkeiten behalten ihre Herkunft. (#5155)
 - Zwölf lokalisierte Vorlagen für geplante Aufgaben — von wöchentlichen Literaturübersichten und klinischen Fragestellungen über Rekrutierungszusammenfassungen und das Verfassen von Methodenabschnitten bis hin zu Abbildungsfarbpaletten und Routinen zur Zeitschriftenprüfung — sind in jeder unterstützten Oberflächensprache verfügbar. (#5179)
 - Die Steuerung **Zoomprozentsatz** in der PDF-Symbolleiste öffnet nun ein Menü mit den Voreinstellungen 50 %, 75 %, 100 %, 125 %, 150 %, 175 %, 200 %, 250 % und 300 %; vorhandenes Vergrößern, Verkleinern, Zurücksetzen und Zoomen per Mausrad funktionieren weiterhin. (#5180)
+- **Kimi K3.2 Flash** kommt zu den gebündelten Katalogen von Moonshot und Kimi For Coding hinzu — mit eigener Modell-ID pro Verbindung, 1M-Kontextfenster, Bildeingabe und niedriger, hoher oder maximaler Reasoning-Stufe; Kimi For Coding verwendet standardmäßig die hohe Stufe, und K3.1 Pro bleibt für beide das Standardmodell. (#5203)
 
 ## 🔧 Verbesserungen
 
