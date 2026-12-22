@@ -2972,6 +2972,31 @@ describe('ProviderAccountsModule', () => {
     vi.unstubAllGlobals()
   })
 
+  it('keeps omitted model rows only on the same custom connection', async () => {
+    const provider = {
+      type: 'custom' as const,
+      id: 'sample-gateway',
+      baseUrl: 'http://127.0.0.1:11434/v1',
+      model: 'original',
+      localModels: [{ id: 'original', supportsImageInput: true }, { id: 'second' }]
+    }
+    const read = async (): Promise<StoredProvider> => (await repository.getSettings()).providers[0]
+    await module.upsertProvider({ ...provider, localPresetId: 'ollama' })
+    const edit = { type: provider.type, id: provider.id }
+    await module.upsertProvider({ ...edit, localPresetId: null, model: 'replacement' })
+    const switched = await read()
+    expect(switched.model).toBe('replacement')
+    expect(switched.localModels).toBeUndefined()
+
+    await module.upsertProvider(provider)
+    await module.upsertProvider({ ...edit, name: 'Renamed gateway' })
+    expect((await read()).localModels).toEqual(provider.localModels)
+    await module.upsertProvider({ ...edit, baseUrl: 'http://127.0.0.1:8000/v1', model: 'other' })
+    const moved = await read()
+    expect(moved.localModels).toBeUndefined()
+    expect(moved.model).toBe('other')
+  })
+
   it('moves a custom gateway between loopback and remote with matching key requirements', async () => {
     // A keyless loopback gateway saves; retargeting it at a remote host then requires a key again.
     await module.upsertProvider({

@@ -1172,13 +1172,11 @@ class ProviderAccountsModule {
       provider.baseUrl = baseUrl
 
       const requestedKey = provider.localPresetId ? request.key?.trim() : request.key
-      if (
-        existing &&
-        existing.type === 'custom' &&
-        provider.localPresetId &&
-        provider.localPresetId === existing.localPresetId
-      ) {
-        if (baseUrl === existing.baseUrl?.trim() && !requestedKey) {
+      const sameCustomKind =
+        existing?.type === 'custom' && provider.localPresetId === existing.localPresetId
+      const sameConnection = sameCustomKind && baseUrl === existing.baseUrl?.trim()
+      if (provider.localPresetId && sameCustomKind) {
+        if (sameConnection && !requestedKey) {
           Object.assign(provider, providerCatalogState(existing))
         } else {
           // Keep synced provenance across endpoint or credential changes; capabilities must be re-fetched.
@@ -1193,23 +1191,20 @@ class ProviderAccountsModule {
         resolveLocalModelCatalogOptions(provider.localPresetId)?.allowEmpty === true &&
         provider.modelCatalog?.models.length === 0
       let model = request.model?.trim() || existing?.model
-      if (provider.localPresetId || request.localModels !== undefined || existing?.localModels) {
-        const models =
-          request.localModels === undefined
-            ? existing?.localModels
-            : decodeLocalProviderModels(request.localModels, allowEmptyLocalModels)
-        if (request.localModels !== undefined && !models)
-          throw new Error('Enter a valid local model list.')
-        if (models) {
-          provider.localModels =
-            !provider.localPresetId || request.localModels === undefined
-              ? models
-              : normalizeLocalModelReasoningOverrides(provider.localPresetId, models, true)
-          model = selectConfiguredModelId(
-            model,
-            models.map(({ id }) => id)
-          )
-        }
+      if (request.localModels !== undefined) {
+        const models = decodeLocalProviderModels(request.localModels, allowEmptyLocalModels)
+        if (!models) throw new Error('Enter a valid local model list.')
+        provider.localModels = provider.localPresetId
+          ? normalizeLocalModelReasoningOverrides(provider.localPresetId, models, true)
+          : models
+      } else if (sameConnection && existing.localModels) {
+        provider.localModels = existing.localModels
+      }
+      if (provider.localModels) {
+        model = selectConfiguredModelId(
+          model,
+          provider.localModels.map(({ id }) => id)
+        )
       }
       if (!model && !(allowEmptyLocalModels && provider.localModels?.length === 0))
         throw new Error('Model is required for a custom provider.')
