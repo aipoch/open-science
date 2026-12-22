@@ -1757,7 +1757,7 @@ function stubParsingWorker(): Mock<typeof parseReferences> {
   return parsed
 }
 
-it('keeps a warning for attached files that cannot render as images and reuses the parse on upload', async () => {
+it('keeps warnings for unsupported image references and reuses the parse on upload', async () => {
   const parsed = stubParsingWorker()
   const index = introIndex('md', 1, 3)
   Object.assign(index.files[1], {
@@ -1782,9 +1782,9 @@ it('keeps a warning for attached files that cannot render as images and reuses t
   })
   const warnings = (): string[] =>
     Array.from(container.querySelectorAll('.cm-source-warning'), (el) => el.textContent!)
-  expect(warnings()).toEqual(['data.csv', 'huge.png', 'new.txt'])
+  expect(warnings()).toEqual(['data.csv', 'new.txt'])
   await pickFile()
-  expect(warnings()).toEqual(['data.csv', 'huge.png'])
+  expect(warnings()).toEqual(['data.csv'])
   expect(parsed).toHaveBeenCalledOnce()
 })
 
