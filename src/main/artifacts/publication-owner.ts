@@ -1,16 +1,17 @@
-import { mkdir, readFile, readdir, rename, rm, stat, writeFile } from 'node:fs/promises'
+import { lstat, mkdir, open, readFile, readdir, rename, rm, stat } from 'node:fs/promises'
 import { randomUUID } from 'node:crypto'
 import { basename, dirname, join } from 'node:path'
 
 import type {
   ArtifactFile,
-  ArtifactSourceFileObservation,
   ListPendingRunArtifactsRequest,
   MovePendingRunArtifactsRequest,
   WritePendingArtifactFileRequest
 } from '../../shared/artifacts'
 import {
   claimPendingStagingSuffix,
+  hasRecentImport,
+  recentImportForReplay,
   runPendingFileTransaction,
   sweepPendingStagingDebris
 } from './pending-file-transaction'
@@ -23,10 +24,10 @@ import {
   normalizeArtifactFilename
 } from './storage-layout'
 import type {
+  ArtifactMetadata,
   ArtifactPublicationStorage,
   ArtifactRunFinalizationMarker,
   ArtifactRunMarkerReadResult,
-  BindPendingArtifactVersionRouting,
   PendingArtifactRunPublication,
   PendingArtifactVersionRoute,
   PendingArtifactVersionRouting,
@@ -34,10 +35,18 @@ import type {
   PendingFileTransactionOptions,
   PrepareArtifactRunFinalizationRequest
 } from './publication-types'
-import type { FileDigest } from '../bounded-file-io'
-import type { PendingFileTransactionRequest } from './pending-file-contract'
-import type { PendingFileBudgetReservation } from './pending-file-transaction'
-import { assertDiskReserve, copyFileWithinBudget, digestFileWithinBudget } from '../bounded-file-io'
+import type {
+  PendingFileDigest,
+  PendingFileOperation,
+  PendingFileTransactionRequest,
+  VerifiedPendingPublication
+} from './pending-file-contract'
+import {
+  assertDiskReserve,
+  canReuseFileDigest,
+  copyFileWithinBudget,
+  digestFileWithinBudget
+} from '../bounded-file-io'
 import { LOCAL_RESOURCE_BUDGETS } from '../resource-budget'
 import { availableBytes } from '../storage/usage'
 
@@ -57,7 +66,19 @@ class ArtifactPublicationOwner {
     request: WritePendingArtifactFileRequest,
     options: PendingFileTransactionOptions = {}
   ): Promise<ArtifactFile> {
-    return this.withPendingFileTransaction(request, options, async (artifact) => artifact)
+    const { projectId, sessionId, runId, mimeType, kind } = request
+    // Only standalone writes need a full file projection. Keep its stat inside rollback scope.
+    return this.withPendingFileTransaction(request, options, (file) =>
+      this.storage.createArtifactFile({
+        projectId,
+        sessionId,
+        runId,
+        filename: file.name,
+        filePath: file.path,
+        mimeType,
+        metadata: { kind }
+      })
+    )
   }
 
   async ensurePendingVersionRouting(request: PendingArtifactVersionRoutingRequest): Promise<void> {
@@ -95,101 +116,131 @@ class ArtifactPublicationOwner {
   }
 
   private async publishPendingVersionRoutingLocked(
-    input: PendingArtifactVersionRoutingRequest
+    input: PendingArtifactVersionRoutingRequest,
+    pendingDigest?: PendingFileDigest
   ): Promise<void> {
     const request = this.normalizeRoutingRequest(input)
     const { projectId, sessionId, runId, routing } = request
     const directory = this.storage.getPendingRunDir(projectId, sessionId, runId)
-    const filename = await this.storage.resolveArtifactFilename(directory, request.filename)
+    const limit = LOCAL_RESOURCE_BUDGETS.artifactFileBytes
+    let parentStats: VerifiedPendingPublication['parentStats']
+    const filename = await this.storage.resolveArtifactFilename(
+      directory,
+      request.filename,
+      !!pendingDigest || hasRecentImport(this.storage, join(directory, request.filename)),
+      pendingDigest && !request.allowRoutingReplacement
+        ? (stats) => {
+            parentStats = stats
+          }
+        : undefined
+    )
     const filePath = join(directory, filename)
     const metadataDirectory = join(directory, METADATA_DIR)
-    await mkdir(metadataDirectory, { recursive: true })
-    const existing = await this.storage.readArtifactMetadata(directory, filename)
-    const existingRouting = this.storage.toPendingRouting(existing)
-    if (
-      existingRouting &&
-      !request.allowRoutingReplacement &&
-      (existingRouting.artifactId !== routing.artifactId ||
-        existingRouting.versionId !== routing.versionId ||
-        existingRouting.versionNumber !== routing.versionNumber ||
-        existingRouting.artifactRunId !== routing.artifactRunId ||
-        existingRouting.checksum !== routing.checksum)
-    ) {
-      throw new Error('Artifact pending routing conflicts with an existing Version.')
+    // A retry can spend a long time verifying a large file. Read the route
+    // after that pass so a repair decision uses the current metadata.
+    const replay = request.replaceUnroutedBytes && !request.allowRoutingReplacement
+    const readRoute = async (
+      observed?: ArtifactMetadata
+    ): Promise<{
+      existing: ArtifactMetadata
+      existingRouting: PendingArtifactVersionRouting | undefined
+    }> => {
+      // An unchanged payload keeps its old route until the fresh version replaces
+      // it atomically. As with a full import, inherit no metadata from that route.
+      if (pendingDigest && request.allowRoutingReplacement) {
+        return { existing: {}, existingRouting: undefined }
+      }
+      const existing = observed ?? (await this.storage.readArtifactMetadata(directory, filename))
+      const existingRouting = this.storage.toPendingRouting(existing)
+      if (
+        existingRouting &&
+        !request.allowRoutingReplacement &&
+        (existingRouting.artifactId !== routing.artifactId ||
+          existingRouting.versionId !== routing.versionId ||
+          existingRouting.versionNumber !== routing.versionNumber ||
+          existingRouting.artifactRunId !== routing.artifactRunId ||
+          existingRouting.checksum !== routing.checksum)
+      ) {
+        throw new Error('Artifact pending routing conflicts with an existing Version.')
+      }
+      return { existing, existingRouting }
     }
-    let checksum: string
+    const prior = replay ? undefined : await readRoute()
+    let checksum: string | undefined
+    let publication: VerifiedPendingPublication | undefined
     try {
-      checksum = (
-        await digestFileWithinBudget(
-          filePath,
-          LOCAL_RESOURCE_BUDGETS.artifactFileBytes,
-          request.signal
-        )
-      ).checksum
+      request.signal?.throwIfAborted()
+      const candidate =
+        pendingDigest ??
+        (replay ? recentImportForReplay(this.storage, filePath, routing.checksum) : undefined)
+      if (
+        candidate &&
+        candidate.stats.size <= limit &&
+        canReuseFileDigest(candidate.stats, await lstat(filePath, { bigint: true }))
+      ) {
+        checksum = candidate.checksum
+        if (pendingDigest)
+          publication = { reusedPayload: !!request.allowRoutingReplacement, parentStats }
+      } else {
+        const sizeHint = pendingDigest ? Number(pendingDigest.stats.size) : request.sizeHint
+        checksum = (await digestFileWithinBudget(filePath, limit, request.signal, sizeHint))
+          .checksum
+      }
     } catch (error) {
       if (!this.storage.isMissingFileError(error)) throw error
+    }
+    const verifiedReplay =
+      replay && checksum === routing.checksum
+        ? await this.storage.readReplayMetadata(directory, filename)
+        : undefined
+    const { existing, existingRouting } = prior ?? (await readRoute(verifiedReplay?.metadata))
+    const mimeType = routing.mimeType ?? existing.mimeType
+    if (checksum !== routing.checksum) {
+      // Missing bytes can be restored even for a routed version. Conflicting
+      // bytes may only be replaced when no version already owns them.
+      if (checksum !== undefined && (existingRouting || !request.replaceUnroutedBytes)) {
+        throw new Error('Artifact pending bytes conflict with Version routing.')
+      }
+      await mkdir(metadataDirectory, { recursive: true })
       const staging = claimPendingStagingSuffix()
       const temporaryPath = join(metadataDirectory, staging.name('tmp'))
+      let published = false
       try {
+        const freeBytes = await availableBytes(directory)
         const source = await stat(request.sourcePath)
-        assertDiskReserve(
-          await availableBytes(directory),
-          source.size,
-          LOCAL_RESOURCE_BUDGETS.diskReserveBytes
-        )
+        assertDiskReserve(freeBytes, source.size, LOCAL_RESOURCE_BUDGETS.diskReserveBytes)
         const copied = await copyFileWithinBudget(
           request.sourcePath,
           temporaryPath,
           LOCAL_RESOURCE_BUDGETS.artifactFileBytes,
-          request.signal
+          request.signal,
+          undefined,
+          undefined,
+          source
         )
-        checksum = copied.checksum
-        if (checksum !== routing.checksum) {
+        if (copied.checksum !== routing.checksum) {
           throw new Error('Artifact routing source checksum mismatch.')
         }
         await this.storage.durability.syncFile(temporaryPath)
         await rename(temporaryPath, filePath)
-        await this.storage.durability.syncDirectory(directory)
+        published = true
+        // The route writer syncs the restored entry before publishing its metadata.
+        publication = undefined
       } finally {
-        await rm(temporaryPath, { force: true }).catch(() => undefined)
+        if (!published) await rm(temporaryPath, { force: true }).catch(() => undefined)
         staging.release()
       }
+    } else if (verifiedReplay?.regularFile && existingRouting && existing.mimeType === mimeType) {
+      // Finish a possibly interrupted directory sync without replacing the sidecar.
+      await this.storage.syncReplayedMetadataDirectory(metadataDirectory)
+      return
     }
-    if (checksum !== routing.checksum) {
-      if (existingRouting || !request.replaceUnroutedBytes) {
-        throw new Error('Artifact pending bytes conflict with Version routing.')
-      }
-      const staging = claimPendingStagingSuffix()
-      const replacementPath = join(metadataDirectory, staging.name('tmp'))
-      try {
-        const source = await stat(request.sourcePath)
-        assertDiskReserve(
-          await availableBytes(directory),
-          source.size,
-          LOCAL_RESOURCE_BUDGETS.diskReserveBytes
-        )
-        const replacement = await copyFileWithinBudget(
-          request.sourcePath,
-          replacementPath,
-          LOCAL_RESOURCE_BUDGETS.artifactFileBytes,
-          request.signal
-        )
-        if (replacement.checksum !== routing.checksum) {
-          throw new Error('Artifact routing source checksum mismatch.')
-        }
-        await this.storage.durability.syncFile(replacementPath)
-        await rename(replacementPath, filePath)
-        await this.storage.durability.syncDirectory(directory)
-      } finally {
-        await rm(replacementPath, { force: true }).catch(() => undefined)
-        staging.release()
-      }
-    }
-    await this.storage.writeArtifactMetadata(directory, filename, {
-      ...routing,
-      mimeType: routing.mimeType ?? existing.mimeType,
-      kind: existing.kind
-    })
+    await this.storage.writeArtifactMetadata(
+      directory,
+      filename,
+      { ...routing, mimeType, kind: existing.kind },
+      publication
+    )
   }
 
   async findPendingVersionRouting(request: {
@@ -202,15 +253,10 @@ class ArtifactPublicationOwner {
     const versionId = this.storage.assertSafePathSegment(request.versionId)
     const matches: PendingArtifactVersionRoute[] = []
     try {
-      for (const storageSessionId of await this.storage.readSubdirectoryNames(
-        this.storage.getProjectArtifactDir(projectId)
-      )) {
+      const projectDirectory = this.storage.getProjectArtifactDir(projectId)
+      for (const storageSessionId of await this.storage.readSubdirectoryNames(projectDirectory)) {
         if (!SAFE_SEGMENT_PATTERN.test(storageSessionId)) continue
-        const pendingRoot = join(
-          this.storage.getProjectArtifactDir(projectId),
-          storageSessionId,
-          PENDING_DIR
-        )
+        const pendingRoot = join(projectDirectory, storageSessionId, PENDING_DIR)
         for (const runId of await this.storage.readSubdirectoryNames(pendingRoot)) {
           if (!this.storage.isPendingArtifactRunDirectory(runId)) continue
           const runDirectory = join(pendingRoot, runId)
@@ -284,13 +330,7 @@ class ArtifactPublicationOwner {
   async withPendingFileTransaction<Result>(
     request: PendingFileTransactionRequest,
     options: PendingFileTransactionOptions,
-    operation: (
-      artifact: ArtifactFile,
-      sourceFileObservation: ArtifactSourceFileObservation | undefined,
-      bindVersionRouting: BindPendingArtifactVersionRouting,
-      fileDigest: FileDigest,
-      reservation: PendingFileBudgetReservation | undefined
-    ) => Promise<Result>
+    operation: PendingFileOperation<Result, PendingArtifactVersionRouting>
   ): Promise<Result> {
     const normalized = {
       ...request,
@@ -301,22 +341,32 @@ class ArtifactPublicationOwner {
     }
     return this.withPendingFileWriteLock(this.writeKey(normalized), async () => {
       // Resolve after acquiring the alias lock: an earlier writer may have created the entry.
+      const directory = this.storage.getPendingRunDir(
+        normalized.projectId,
+        normalized.sessionId,
+        normalized.runId
+      )
       const filename = await this.storage.resolveArtifactFilename(
-        this.storage.getPendingRunDir(normalized.projectId, normalized.sessionId, normalized.runId),
-        normalized.filename
+        directory,
+        normalized.filename,
+        hasRecentImport(this.storage, join(directory, normalized.filename))
       )
       const storedRequest = { ...normalized, filename }
       return runPendingFileTransaction<Result, PendingArtifactVersionRouting>({
         request: storedRequest,
         writeOptions: options,
         storage: this.storage,
-        publishRouting: (routing, sourcePath) =>
-          this.publishPendingVersionRoutingLocked({
-            ...storedRequest,
-            sourcePath,
-            routing,
-            signal: options.signal
-          }),
+        publishRouting: (routing, sourcePath, pendingDigest, reusePayload) =>
+          this.publishPendingVersionRoutingLocked(
+            {
+              ...storedRequest,
+              sourcePath,
+              routing,
+              allowRoutingReplacement: reusePayload && !!pendingDigest,
+              signal: options.signal
+            },
+            pendingDigest
+          ),
         operation
       })
     })
@@ -390,35 +440,30 @@ class ArtifactPublicationOwner {
       ...(artifactVersionIds ? { artifactVersionIds } : {}),
       ...(request.provenanceContext ? { provenanceContext: request.provenanceContext } : {})
     })
+    const created = entries.length ? await mkdir(messageDir, { recursive: true }) : undefined
+    if (entries.length || debris.retainedMetadataFiles.length) {
+      await mkdir(join(messageDir, METADATA_DIR), { recursive: true })
+    }
     // Carry unresolved backups before any artifact moves. A replay must never see a backup whose
     // artifact name looks absent only because an earlier attempt already moved the replacement.
-    await this.carryRetainedStaging(pendingDir, messageDir, debris)
-    if (entries.length === 0) {
-      await this.storage.recoverMovedArtifactMetadata(pendingDir, messageDir)
-      await rm(pendingDir, { recursive: true, force: true })
-      return this.storage.listMessageFiles({ projectId, sessionId, messageId })
+    for (const name of debris.retainedMetadataFiles) {
+      await rename(join(pendingDir, METADATA_DIR, name), join(messageDir, METADATA_DIR, name))
     }
-    await mkdir(messageDir, { recursive: true })
     for (const entry of entries) {
       await rename(join(pendingDir, entry.name), join(messageDir, entry.name))
       await this.storage.moveArtifactMetadata(pendingDir, messageDir, entry.name)
     }
-    await this.storage.recoverMovedArtifactMetadata(pendingDir, messageDir)
+    // Recovery requires both previously moved bytes and a possible sidecar.
+    // The sweep observed the pending metadata under the same mutation barrier.
+    if (!created && debris.hadMetadataEntries) {
+      await this.storage.recoverMovedArtifactMetadata(
+        pendingDir,
+        messageDir,
+        new Set(entries.map(({ name }) => name))
+      )
+    }
     await rm(pendingDir, { recursive: true, force: true })
     return this.storage.listMessageFiles({ projectId, sessionId, messageId })
-  }
-
-  private async carryRetainedStaging(
-    pendingDir: string,
-    messageDir: string,
-    debris: { retainedMetadataFiles: string[] }
-  ): Promise<void> {
-    if (debris.retainedMetadataFiles.length > 0) {
-      await mkdir(join(messageDir, METADATA_DIR), { recursive: true })
-    }
-    for (const name of debris.retainedMetadataFiles) {
-      await rename(join(pendingDir, METADATA_DIR, name), join(messageDir, METADATA_DIR, name))
-    }
   }
 
   async prepareRunFinalization(request: PrepareArtifactRunFinalizationRequest): Promise<void> {
@@ -444,13 +489,16 @@ class ArtifactPublicationOwner {
     )
   }
 
-  async listPendingRunFiles(request: ListPendingRunArtifactsRequest): Promise<ArtifactFile[]> {
+  async listPendingRunFiles(
+    request: ListPendingRunArtifactsRequest,
+    include?: (name: string) => boolean
+  ): Promise<ArtifactFile[]> {
     const projectId = this.storage.assertSafePathSegment(request.projectId)
     const sessionId = this.storage.assertSafePathSegment(request.sessionId)
     const runId = this.storage.assertSafePathSegment(request.runId)
     const pendingDir = this.storage.getPendingRunDir(projectId, sessionId, runId)
     return Promise.all(
-      (await this.storage.readFileEntries(pendingDir)).map(async (entry) =>
+      (await this.storage.readFileEntries(pendingDir, include)).map(async (entry) =>
         this.storage.createArtifactFile({
           projectId,
           sessionId,
@@ -461,6 +509,26 @@ class ArtifactPublicationOwner {
         })
       )
     )
+  }
+
+  // Quota checks only need sizes and whether a route already owns each file.
+  async listPendingRunBudgetFiles(request: {
+    projectId: string
+    sessionId: string
+    runId: string
+  }): Promise<
+    Array<{ name: string; size: () => Promise<number>; isVersioned: () => Promise<boolean> }>
+  > {
+    const projectId = this.storage.assertSafePathSegment(request.projectId)
+    const sessionId = this.storage.assertSafePathSegment(request.sessionId)
+    const runId = this.storage.assertSafePathSegment(request.runId)
+    const directory = this.storage.getPendingRunDir(projectId, sessionId, runId)
+    const isVersioned = this.storage.createBudgetRouteReader()
+    return (await this.storage.readFileEntries(directory)).map(({ name }) => ({
+      name,
+      size: async () => (await stat(join(directory, name))).size,
+      isVersioned: () => isVersioned(directory, name)
+    }))
   }
 
   async reconcilePendingArtifactPaths(request: {
@@ -519,21 +587,18 @@ class ArtifactPublicationOwner {
           }
           if (!SAFE_SEGMENT_PATTERN.test(runId)) continue
           const runDirectory = join(pendingDirectory, runId)
+          const files = await this.storage.readFileEntries(runDirectory)
           // Drop dead temporary copies so crashed writes do not leak disk. Backups are left for
           // finalization: this scan can run while the caller holds a pending-file write lock.
           const debris = await sweepPendingStagingDebris({
             directory: runDirectory,
             metadataDirectory: join(runDirectory, METADATA_DIR),
+            requireMetadataDirectory: files.length === 0,
             getArtifactMetadataPath: this.storage.getArtifactMetadataPath
           })
-          const files = await this.storage.readFileEntries(runDirectory)
-          const metadataFiles =
-            files.length === 0
-              ? await this.storage.readFileEntries(join(runDirectory, METADATA_DIR))
-              : []
           if (
             files.length === 0 &&
-            metadataFiles.length === 0 &&
+            !debris.hadMetadataFiles &&
             !debris.retainedMetadataFiles.some((name) => name.endsWith('.journal'))
           )
             continue
@@ -661,8 +726,13 @@ class ArtifactPublicationOwner {
           return
         }
       }
-      await writeFile(temporaryPath, `${JSON.stringify(markerToWrite)}\n`, 'utf8')
-      await this.storage.durability.syncFile(temporaryPath)
+      const file = await open(temporaryPath, 'w')
+      try {
+        await file.writeFile(`${JSON.stringify(markerToWrite)}\n`, 'utf8')
+        await this.storage.durability.syncFile(temporaryPath, file)
+      } finally {
+        await file.close()
+      }
       await rename(temporaryPath, markerPath)
       await this.storage.durability.syncDirectory(markerDirectory)
     } catch (error) {
@@ -695,7 +765,6 @@ class ArtifactPublicationOwner {
 export { ArtifactCompatibilityScanIncompleteError, ArtifactPublicationOwner }
 export type {
   ArtifactRunFinalizationMarker,
-  BindPendingArtifactVersionRouting,
   PendingArtifactRunPublication,
   PendingArtifactVersionRoute,
   PendingArtifactVersionRouting,

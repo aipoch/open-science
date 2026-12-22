@@ -7,6 +7,7 @@ const pacing = new AsyncLocalStorage<FileIoPacer>()
 // Only descendants of an admitted transfer inherit its budget. Unrelated Session I/O and SQL
 // never acquire this owner. This also covers existing provenance readers used for validation.
 export const withFileIoPacing = <T>(pacer: FileIoPacer, work: () => T): T => pacing.run(pacer, work)
+export const isFileIoPaced = (): boolean => pacing.getStore() !== undefined
 export const paceFileIo = (bytes: number, signal?: AbortSignal): Promise<void> | undefined =>
   pacing.getStore()?.(bytes, signal)
 

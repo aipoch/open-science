@@ -1,6 +1,7 @@
 import { createHash, randomUUID } from 'node:crypto'
 import type { PythonArgumentShape } from './python-library-effects'
-import { mkdir, readFile, rename, rm, writeFile } from 'node:fs/promises'
+import { constants, type BigIntStats } from 'node:fs'
+import { lstat, mkdir, open, readFile, rename, rm, writeFile } from 'node:fs/promises'
 import { dirname } from 'node:path'
 
 import type {
@@ -84,6 +85,11 @@ const helperReplayWithinBudget = (
 const MAX_STATIC_COLLECTION_VALUES = 128
 const MAX_STATIC_COLLECTION_VALUES_PER_CONTEXT = 1_024
 const MAX_INCREMENTAL_PROJECTIONS = 32
+// A full 256-run Notebook window can produce over 3 MiB of analysis facts.
+// Bound the last publication across all sessions, not one copy per session.
+const MAX_RECENT_SIDECAR_BYTES = 4 * 1024 * 1024
+// Amortize the clone, open and identity checks over a substantial shared prefix.
+const MIN_CLONE_PREFIX_BYTES = 128 * 1024
 const RETRYABLE_ANALYSIS_FAILURES = new Set([
   'analysis-unavailable',
   'invalid-parser-result',
@@ -1604,6 +1610,14 @@ const cachedAnalysisIsReusable = (
     cached.facts.reasons.some((reason) => RETRYABLE_ANALYSIS_FAILURES.has(reason))
   )
 
+const needsRunAnalysis = (
+  run: NotebookRunRecord,
+  cached: NotebookDependencyAnalysisSidecar['runs'][string] | undefined
+): boolean =>
+  !cachedAnalysisIsReusable(cached, checksumFor(run)) ||
+  Boolean(cached?.facts.serializedValueReads?.length) ||
+  ((run.kernelKind === 'python' || run.kernelKind === 'r') && cached?.fileAccess === undefined)
+
 const isSourceFileAccessContextRun = (
   run: NotebookRunRecord,
   request: Pick<
@@ -1816,7 +1830,23 @@ type IncrementalProjectionGroup = {
   projector?: NotebookDependencyProjector
 }
 
+type ProjectionRuns = {
+  runs: NotebookRunRecord[]
+  manifests: WeakMap<NotebookRunRecord, () => Promise<NotebookRunRecord>>
+}
+
+const sameSidecarFile = (left: BigIntStats, right: BigIntStats): boolean =>
+  right.isFile() &&
+  left.dev === right.dev &&
+  left.ino === right.ino &&
+  left.size === right.size &&
+  left.mtimeNs === right.mtimeNs
+
 class NotebookDependencyAnalyzer {
+  // The next projection often follows a completed run immediately. Keep only the
+  // last serialized sidecar so each caller still gets independently decoded facts.
+  private recentSidecar?: { path: string; stats: BigIntStats; json: string }
+
   private readonly sessionQueues = new Map<string, Promise<void>>()
   private readonly incrementalProjections = new Map<
     string,
@@ -1826,11 +1856,19 @@ class NotebookDependencyAnalyzer {
   constructor(
     private readonly options: {
       cachePath: (projectId: string, sessionId: string) => string
+      /** Host-provided exclusive copy-on-write clone. Reject if cloning is unavailable. */
+      cloneFileExclusive?: (source: string, destination: string, flags: number) => Promise<void>
       repository: {
         readSessionRuns(
           projectId: string,
           sessionId: string,
-          options?: { includeEnvironmentManifests?: boolean }
+          options?: {
+            includeEnvironmentManifests?: boolean
+            deferEnvironmentManifest?: (
+              run: NotebookRunRecord,
+              load: () => Promise<NotebookRunRecord>
+            ) => void
+          }
         ): Promise<NotebookRunRecord[]>
       }
       /** Execution directory within the generation path namespace. Defaults to its root. */
@@ -2041,13 +2079,12 @@ class NotebookDependencyAnalyzer {
     let runs = initialRuns
     const sidecar = initialSidecar
     if (sourceFileAccessContextNeedsRefresh(runs, sidecar, request)) {
-      runs = await this.options.repository.readSessionRuns(request.projectId, request.sessionId, {
-        includeEnvironmentManifests: true
-      })
+      const projection = await this.readProjectionRuns(request.projectId, request.sessionId)
+      runs = projection.runs
       await this.projectExclusive(
         { projectId: request.projectId, sessionId: request.sessionId },
         request.currentRunId,
-        { runs, sidecar }
+        { ...projection, sidecar }
       )
     }
     let context = projectSourceFileAccessContext(runs, sidecar, request)
@@ -2091,26 +2128,34 @@ class NotebookDependencyAnalyzer {
       : context
   }
 
+  private async readProjectionRuns(projectId: string, sessionId: string): Promise<ProjectionRuns> {
+    const manifests: ProjectionRuns['manifests'] = new WeakMap()
+    const runs = await this.options.repository.readSessionRuns(projectId, sessionId, {
+      includeEnvironmentManifests: true,
+      deferEnvironmentManifest: (run, load) => {
+        manifests.set(run, load)
+      }
+    })
+    return { runs, manifests }
+  }
+
   private async projectExclusive(
     request: ProjectNotebookDependenciesRequest,
     analyzeBeforeRunId?: string,
-    prepared?: {
-      runs: readonly NotebookRunRecord[]
-      sidecar: NotebookDependencyAnalysisSidecar
-    },
+    prepared?: ProjectionRuns & { sidecar: NotebookDependencyAnalysisSidecar },
     explicitlyClosedEpochIds: ReadonlySet<string> = new Set()
   ): Promise<NotebookDependencyProjection> {
-    const runs =
-      prepared?.runs ??
-      (await this.options.repository.readSessionRuns(request.projectId, request.sessionId, {
-        includeEnvironmentManifests: true
-      }))
+    const sidecarPath = this.sidecarPath(request.projectId, request.sessionId)
+    const [{ runs, manifests }, sidecar] = prepared
+      ? ([prepared, prepared.sidecar] as const)
+      : await Promise.all([
+          this.readProjectionRuns(request.projectId, request.sessionId),
+          this.readSidecar(sidecarPath)
+        ])
     const boundaryRunId = analyzeBeforeRunId ?? request.throughRunId
     const boundaryIndex = boundaryRunId ? runs.findIndex((run) => run.runId === boundaryRunId) : -1
     const runsToAnalyze =
       boundaryIndex >= 0 ? runs.slice(0, boundaryIndex + (analyzeBeforeRunId ? 0 : 1)) : runs
-    const sidecarPath = this.sidecarPath(request.projectId, request.sessionId)
-    const sidecar = prepared?.sidecar ?? (await this.readSidecar(sidecarPath))
     let changed = false
     const attemptedRunIds = new Set<string>()
 
@@ -2151,16 +2196,8 @@ class NotebookDependencyAnalyzer {
     for (const run of runsToAnalyze) {
       if (run.kernelKind !== 'python' && run.kernelKind !== 'r' && run.kernelKind !== 'repl')
         continue
-      const checksum = checksumFor(run)
-      if (
-        attemptedRunIds.has(run.runId) ||
-        (cachedAnalysisIsReusable(sidecar.runs[run.runId], checksum) &&
-          !sidecar.runs[run.runId]?.facts.serializedValueReads?.length &&
-          ((run.kernelKind !== 'python' && run.kernelKind !== 'r') ||
-            sidecar.runs[run.runId]?.fileAccess !== undefined))
-      ) {
+      if (attemptedRunIds.has(run.runId) || !needsRunAnalysis(run, sidecar.runs[run.runId]))
         continue
-      }
       if (!this.options.analyze || run.kernelKind === 'repl') {
         const key = `in-process:${run.kernelKind}`
         const group = missingByInterpreter.get(key) ?? { runs: [] }
@@ -2173,7 +2210,7 @@ class NotebookDependencyAnalyzer {
         : this.managedInterpreter(run)
       if (!interpreter) {
         sidecar.runs[run.runId] = {
-          checksum,
+          checksum: checksumFor(run),
           facts: unknownFacts('parser-unavailable'),
           ...(run.kernelKind === 'python' || run.kernelKind === 'r'
             ? { fileAccess: unavailableFileAccess() }
@@ -2195,10 +2232,19 @@ class NotebookDependencyAnalyzer {
     for (const { interpreter, runs: groupRuns } of missingByInterpreter.values()) {
       changed = (await this.analyzeGroup(sidecar, groupRuns, interpreter, runs)) || changed
     }
+    // Only projection consumes R package bindings and Python random state. Wait for
+    // fresh facts so a cold cache does not require reading every historical manifest.
+    const projectionRuns = await Promise.all(
+      runsToAnalyze.map((run) => {
+        if (run.kernelKind === 'r' || sidecar.runs[run.runId]?.facts.pythonRandomStateReads)
+          return manifests.get(run)?.() ?? run
+        return run
+      })
+    )
     const incremental = this.projectIncrementally(
       request.projectId,
       request.sessionId,
-      runsToAnalyze.map((run) => ({
+      projectionRuns.map((run) => ({
         run,
         facts:
           sidecar.runs[run.runId]?.facts ??
@@ -2223,13 +2269,7 @@ class NotebookDependencyAnalyzer {
     interpreter?: NotebookDependencyInterpreter,
     sessionRuns: readonly NotebookRunRecord[] = runs
   ): Promise<boolean> {
-    const pending = runs.filter(
-      (run) =>
-        !cachedAnalysisIsReusable(sidecar.runs[run.runId], checksumFor(run)) ||
-        Boolean(sidecar.runs[run.runId]?.facts.serializedValueReads?.length) ||
-        ((run.kernelKind === 'python' || run.kernelKind === 'r') &&
-          sidecar.runs[run.runId]?.fileAccess === undefined)
-    )
+    const pending = runs.filter((run) => needsRunAnalysis(run, sidecar.runs[run.runId]))
     if (pending.length === 0) return false
     const language = pending[0]?.kernelKind
     if (language !== 'python' && language !== 'r' && language !== 'repl') return false
@@ -2455,9 +2495,21 @@ class NotebookDependencyAnalyzer {
     return this.options.cachePath(projectId, sessionId)
   }
 
+  private async readSidecarJson(path: string): Promise<string> {
+    const recent = this.recentSidecar
+    if (recent?.path === path) {
+      const current = await lstat(path, { bigint: true }).catch(() => undefined)
+      const { stats } = recent
+      if (current && sameSidecarFile(stats, current) && current.ctimeNs === stats.ctimeNs)
+        return recent.json
+      if (this.recentSidecar === recent) this.recentSidecar = undefined
+    }
+    return readFile(path, 'utf8')
+  }
+
   private async readSidecar(path: string): Promise<NotebookDependencyAnalysisSidecar> {
     try {
-      const parsed: unknown = JSON.parse(await readFile(path, 'utf8'))
+      const parsed: unknown = JSON.parse(await this.readSidecarJson(path))
       if (!parsed || typeof parsed !== 'object') return emptySidecar()
       const candidate = parsed as Partial<NotebookDependencyAnalysisSidecar>
       // An older app may inspect a newer cache, but must not overwrite its format.
@@ -2523,18 +2575,106 @@ class NotebookDependencyAnalyzer {
     }
   }
 
+  private async stageSidecarClone(
+    path: string,
+    temporaryPath: string,
+    json: string,
+    size: number
+  ): Promise<boolean> {
+    const recent = this.recentSidecar
+    const clone = this.options.cloneFileExclusive
+    if (
+      !clone ||
+      recent?.path !== path ||
+      recent.stats.size > size ||
+      recent.stats.size < MIN_CLONE_PREFIX_BYTES
+    )
+      return false
+
+    // A new run usually changes only the end of the runs map and the snapshots.
+    // Use the v1 delimiter as a hint only. Verify the entire prefix, and derive the
+    // byte offset from the UTF-8 suffix without encoding the history again.
+    const end = recent.json.lastIndexOf('},"projectionSnapshots":')
+    if (end <= 0 || !json.startsWith(recent.json.slice(0, end))) return false
+    const tail = Buffer.from(json.slice(end))
+    const position = size - tail.length
+    if (position < MIN_CLONE_PREFIX_BYTES) return false
+    try {
+      await clone(path, temporaryPath, constants.COPYFILE_EXCL | constants.COPYFILE_FICLONE_FORCE)
+    } catch {
+      return false
+    }
+    let staged = false
+    try {
+      // Check after cloning so a path replacement cannot supply an unrelated prefix.
+      const current = await lstat(path, { bigint: true })
+      if (!sameSidecarFile(recent.stats, current) || current.ctimeNs !== recent.stats.ctimeNs)
+        return false
+      const handle = await open(
+        temporaryPath,
+        constants.O_WRONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK
+      )
+      try {
+        const target = await handle.stat({ bigint: true })
+        if (
+          !target.isFile() ||
+          target.nlink !== 1n ||
+          target.size !== current.size ||
+          target.ino === current.ino
+        )
+          return false
+        let offset = 0
+        while (offset < tail.length) {
+          const { bytesWritten } = await handle.write(
+            tail,
+            offset,
+            tail.length - offset,
+            position + offset
+          )
+          if (!bytesWritten) return false
+          offset += bytesWritten
+        }
+      } finally {
+        await handle.close()
+      }
+      staged = true
+      return true
+    } catch {
+      return false
+    } finally {
+      if (!staged) await rm(temporaryPath, { force: true })
+    }
+  }
+
   private async writeSidecar(
     path: string,
     sidecar: NotebookDependencyAnalysisSidecar
   ): Promise<void> {
     if (sidecar.readOnly) return
-    await mkdir(dirname(path), { recursive: true })
     const temporaryPath = `${path}.${randomUUID()}.tmp`
+    const json = JSON.stringify(sidecar) + '\n'
+    const size = Buffer.byteLength(json)
+    const cloned = await this.stageSidecarClone(path, temporaryPath, json, size)
+    if (!cloned) await mkdir(dirname(path), { recursive: true })
     try {
-      await writeFile(temporaryPath, `${JSON.stringify(sidecar)}\n`, 'utf8')
+      if (!cloned) await writeFile(temporaryPath, json, { flag: 'wx' })
+      const written =
+        process.platform !== 'win32' && size <= MAX_RECENT_SIDECAR_BYTES
+          ? await lstat(temporaryPath, { bigint: true }).catch(() => undefined)
+          : undefined
       await rename(temporaryPath, path)
+      this.recentSidecar = undefined
+      if (written?.isFile() && written.ino !== 0n && written.size === BigInt(size)) {
+        // Rename can change ctime. Confirm we still own the published inode before
+        // remembering its post-rename change time, even with another writer.
+        const stats = await lstat(path, { bigint: true }).catch(() => undefined)
+        if (stats && sameSidecarFile(written, stats) && stats.ctimeNs % 1_000_000n !== 0n) {
+          this.recentSidecar = { path, stats, json }
+        }
+      }
     } catch (error) {
-      await rm(temporaryPath, { force: true }).catch(() => undefined)
+      if (cloned || (error as NodeJS.ErrnoException).code !== 'EEXIST')
+        await rm(temporaryPath, { force: true }).catch(() => undefined)
       throw error
     }
   }

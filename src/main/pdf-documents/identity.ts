@@ -26,11 +26,14 @@ export const registerVerifiedPdfContent = async (
   return document
 }
 
+export const isPublishedPdfContent = (content: { contentType?: string | null }): boolean =>
+  content.contentType?.split(';', 1)[0].trim().toLowerCase() === 'application/pdf'
+
 export const registerPublishedPdfContent = async (
   tx: IdentityTransaction,
   content: VerifiedPdfContent & { contentType?: string | null }
 ): Promise<void> => {
-  if (content.contentType?.split(';', 1)[0].trim().toLowerCase() !== 'application/pdf') return
+  if (!isPublishedPdfContent(content)) return
   await registerVerifiedPdfContent(tx, { checksum: content.checksum, sizeBytes: content.sizeBytes })
 }
 
