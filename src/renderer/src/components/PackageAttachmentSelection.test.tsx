@@ -219,9 +219,7 @@ it('loads legacy HTML only on manual switch, keeps it in source mode and respect
 it('opens a stored attachment in the large preview dialog', async () => {
   const { ui } = await render(savedIndex(1))
 
-  const moveToCategory = ui.getByRole('button', { name: 'Move to category' })
-  expect(moveToCategory.hasAttribute('disabled')).toBe(true)
-  expect(moveToCategory.className).toContain('size-6')
+  expect(ui.queryByRole('button', { name: 'Move to category' })).toBeNull()
 
   const actions = ui
     .getByRole('button', { name: 'Preview' })
@@ -239,6 +237,13 @@ it('opens a stored attachment in the large preview dialog', async () => {
     size: 1
   })
   usePreviewWorkbenchStore.getState().closeFileDialog(true)
+})
+
+it('keeps the move-to-category control compact when categories exist', async () => {
+  const { ui } = await render(savedIndex(1, 1))
+
+  const moveToCategory = ui.getByRole('combobox', { name: 'Move to category' })
+  expect(moveToCategory.className).toContain('size-6')
 })
 
 it('keeps Markdown on a failed legacy read and ignores a late retry after unmount', async () => {

@@ -2237,7 +2237,7 @@ export function PackageAttachmentSelection({
                   </Tooltip>
                 </TooltipProvider>
               )}
-              {draft.categories.length > 0 ? (
+              {draft.categories.length > 0 && (
                 <Select
                   disabled={editingDisabled}
                   value={f.categoryId ?? UNCATEGORIZED_VALUE}
@@ -2275,29 +2275,6 @@ export function PackageAttachmentSelection({
                     ))}
                   </SelectContent>
                 </Select>
-              ) : (
-                <TooltipProvider>
-                  <Tooltip>
-                    <TooltipTrigger
-                      asChild
-                      onFocus={(event) => {
-                        if (!event.currentTarget.matches(':focus-visible')) event.preventDefault()
-                      }}
-                    >
-                      <Button
-                        type="button"
-                        variant="ghost"
-                        size="icon-xs"
-                        aria-label={t('Move to category')}
-                        disabled
-                        className="rounded-md border-0 text-muted-foreground"
-                      >
-                        <FolderInput className="size-3.5 shrink-0" aria-hidden="true" />
-                      </Button>
-                    </TooltipTrigger>
-                    <TooltipContent>{t('Move to category')}</TooltipContent>
-                  </Tooltip>
-                </TooltipProvider>
               )}
               <AttachmentDeleteButton
                 label={t('Remove attachment {{name}}', { name: f.originalName })}
