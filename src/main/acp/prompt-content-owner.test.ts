@@ -350,10 +350,13 @@ describe('AcpPromptContentOwner', () => {
       ...attachment,
       [replayedPromptUpload]: true
     }))
-    const prepared = await setupNativeUploadPrompt([]).prepare({
+    const fixture = setupNativeUploadPrompt([earlier, current])
+    const prepared = await fixture.prepare({
+      currentUploads: [],
       historyUploads: [earlier.attachment, ...replay]
     })
     try {
+      expect(fixture.openVersion).not.toHaveBeenCalled()
       expect(prepared.turnInputs?.currentUploads?.map((upload) => upload.id)).toEqual([
         current.attachment.id,
         earlier.attachment.id
