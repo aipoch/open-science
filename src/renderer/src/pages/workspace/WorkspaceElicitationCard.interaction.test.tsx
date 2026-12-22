@@ -2080,6 +2080,50 @@ describe('WorkspaceElicitationCard generic ACP form', () => {
     })
   })
 
+  it('submits a live selection once per attempt and preserves it for retry', async () => {
+    const live = {
+      ...request,
+      fields: [{ ...fields[0], id: 'skill', required: true }]
+    }
+    const onRespond = vi
+      .fn()
+      .mockRejectedValueOnce(new Error('Bridge unavailable'))
+      .mockResolvedValue(undefined)
+    await act(async () =>
+      root.render(
+        <WorkspaceElicitationCard
+          elicitation={{ message: live.message, fields: live.fields, state: 'pending' }}
+          request={live}
+          onRespond={onRespond}
+        />
+      )
+    )
+    const option = container.querySelector<HTMLInputElement>('input[value="clinical"]')!
+    await act(async () => option.click())
+    const submit = container.querySelector<HTMLButtonElement>('button[type="submit"]')!
+    const doubleClick = async (): Promise<void> => {
+      await act(async () => {
+        submit.click()
+        submit.click()
+      })
+    }
+    const answer = {
+      requestId: live.requestId,
+      action: 'accept',
+      answers: [{ fieldId: 'skill', value: 'clinical' }]
+    }
+
+    await doubleClick()
+    expect(onRespond.mock.calls).toEqual([[answer]])
+    expect(container.querySelector('[role="alert"]')?.textContent).toContain(
+      'Could not confirm that your response was submitted.'
+    )
+    expect(option.checked).toBe(true)
+    await doubleClick()
+    expect(onRespond.mock.calls).toEqual([[answer], [answer]])
+    expect(container.querySelector('[role="alert"]')).toBeNull()
+  })
+
   it('keeps non-question form fields on the generic submit path', async () => {
     const onRespond = vi.fn().mockResolvedValue(undefined)
     const genericFields = [
@@ -2199,6 +2243,43 @@ describe('elicitation reported input regressions', () => {
       action: 'accept',
       answers
     })
+  })
+
+  it('validates both selection limits after restoring an unfinished ordinary form', async () => {
+    const fields: ElicitationField[] = [
+      {
+        id: 'tags',
+        label: 'Tags',
+        kind: 'multi-select',
+        required: true,
+        minItems: 2,
+        maxItems: 2,
+        options: ['a', 'b', 'c'].map((value) => ({ label: value, value }))
+      }
+    ]
+    const onRespond = vi.fn().mockResolvedValue(undefined)
+    await act(async () =>
+      root.render(
+        <WorkspaceElicitationCard
+          elicitation={{ message: request.message, fields, state: 'pending' }}
+          request={{ ...request, fields }}
+          editDraft={{
+            requestId: request.requestId,
+            activeQuestionIndex: 0,
+            values: { tags: ['b'] }
+          }}
+          onRespond={onRespond}
+        />
+      )
+    )
+    const [a, b, c] = container.querySelectorAll<HTMLInputElement>('input[type="checkbox"]')
+    expect(b.checked).toBe(true)
+    expect(button('Continue').disabled).toBe(true)
+    await act(async () => a.click())
+    expect(button('Continue').disabled).toBe(false)
+    await act(async () => c.click())
+    expect(button('Continue').disabled).toBe(true)
+    expect(onRespond).not.toHaveBeenCalled()
   })
 
   it.each([20, undefined])('EL-02 edits a date-time with maxLength %s', async (maxLength) => {

@@ -1,5 +1,6 @@
 import { expect } from '@playwright/test'
 import { test } from './fixtures/electron-app'
+import type { PendingElicitationRequest } from '../src/shared/acp'
 import type { PersistedChatSession } from '../src/shared/session-persistence'
 import type { SessionPermissionRuntimeContext } from '../src/shared/session-runtime-context'
 import type { NotebookRunRecord } from '../src/shared/notebook'
@@ -17,6 +18,74 @@ const scenarios = [
   { action: 'permission-allow', restart: true },
   { action: 'permission-deny', restart: true }
 ] as const
+
+for (const dataset of ['Alpha', 'Beta']) {
+  test(`answers a live form with dataset ${dataset}`, async ({ app }, testInfo) => {
+    await app.completeOnboarding()
+    const page = await app.configureFakeAgent()
+    await createProjectViaUi(page, 'Live form')
+    await submitPromptViaUi(page, 'Ask which dataset to analyze.')
+    const pending = (): Promise<PendingElicitationRequest | undefined> =>
+      page.evaluate(async () =>
+        (await window.api.acp.getState()).pendingElicitations?.find(
+          (request) => request.toolCallId === 'e2e-live-dataset'
+        )
+      )
+    await expect.poll(pending).toMatchObject({
+      requestId: expect.stringMatching(/\S/),
+      message: 'Which dataset should I analyze?',
+      fields: [
+        {
+          id: 'dataset',
+          kind: 'single-select',
+          options: [
+            { label: 'Dataset Alpha', value: 'alpha' },
+            { label: 'Dataset Beta', value: 'beta' }
+          ]
+        }
+      ]
+    })
+    const request = await pending()
+    if (!request) throw new Error('The live dataset request disappeared before selection')
+    expect(request.durable).toBeUndefined()
+    const option = page.getByRole('radio', { name: `Dataset ${dataset}` })
+    await expect(option).toHaveCount(1)
+    await page.getByText(`Dataset ${dataset}`, { exact: true }).click()
+    await expect(option).toBeChecked()
+    if (dataset === 'Beta') {
+      const { sessionId, requestId } = request
+      await page.getByRole('button', { name: 'New', exact: true }).click()
+      await expect(page.getByRole('heading', { name: 'New conversation' })).toBeVisible()
+      await expect(page.getByTestId('elicitation-composer')).toHaveCount(0)
+      await submitPromptViaUi(page, '你好？')
+      await expect(page.getByText('Monthly or yearly?', { exact: true })).toBeVisible()
+      await expect(page.getByTestId('elicitation-composer')).toHaveCount(0)
+      await submitPromptViaUi(page, 'Monthly, please.')
+      await expect(
+        page.getByText('Deterministic reply: Summarize the deterministic fixture.', { exact: true })
+      ).toBeVisible()
+      await expect(page.getByTestId('elicitation-composer')).toHaveCount(0)
+
+      await page
+        .getByRole('navigation', { name: 'Sessions' })
+        .locator(`[data-session-id="${sessionId}"] [data-slot="session-open-button"]`)
+        .click()
+      await expect(page.getByTestId('workspace-file-drop-zone')).toHaveAttribute(
+        'data-session-id',
+        sessionId
+      )
+      await expect(option).toHaveCount(1)
+      await expect(option).toBeChecked()
+      expect(await pending()).toMatchObject({ sessionId, requestId })
+    }
+    await page.screenshot({ path: testInfo.outputPath('selection.png') })
+    await page.getByRole('button', { name: 'Continue', exact: true }).click()
+    await expect(page.getByText(`Analyzing dataset ${dataset.toLowerCase()}.`)).toBeVisible()
+    await expect.poll(pending).toBeUndefined()
+    await expect(page.getByRole('textbox', { name: 'Ask anything' })).toBeVisible()
+    await page.screenshot({ path: testInfo.outputPath('answered.png') })
+  })
+}
 
 for (const transition of ['live', 'restart', 'crash'] as const) {
   test(`keeps native questions answerable after ${transition}`, async ({ app }, testInfo) => {
@@ -563,4 +632,44 @@ test('cancels an active provider turn on ordinary quit and resumes it after rest
       page.evaluate(async () => (await window.api.sessions.loadAll()).sessions[0]?.status)
     )
     .toBe('idle')
+})
+
+test('delivers consecutive live answers to the same Agent turn', async ({ app }) => {
+  await app.completeOnboarding()
+  const page = await app.configureFakeAgent()
+  await createProjectViaUi(page, 'Monthly analysis')
+  await submitPromptViaUi(page, 'Ask which dataset to analyze. Then ask for the period.')
+  const composer = page.getByRole('textbox', { name: 'Ask anything' })
+  const proceed = page.getByRole('button', { name: 'Continue', exact: true })
+  await page.getByText('Dataset Beta', { exact: true }).click()
+  await proceed.click()
+
+  const monthly = page.getByRole('radio', { name: 'Monthly' })
+  await expect(monthly).toBeVisible()
+  await expect(page.getByRole('radio', { name: 'Dataset Beta' })).toHaveCount(0)
+  await expect(composer).toBeHidden()
+  await page.getByText('Monthly', { exact: true }).click()
+  await expect(monthly).toBeChecked()
+  await proceed.click()
+
+  await expect(page.getByText('Analyzing dataset beta monthly.')).toBeVisible()
+  await expect(monthly).toHaveCount(0)
+  await expect(composer).toBeVisible()
+  await expect(composer).toBeEditable()
+})
+
+test('returns decline to the Agent when a live dataset question is skipped', async ({ app }) => {
+  await app.completeOnboarding()
+  const page = await app.configureFakeAgent()
+  await createProjectViaUi(page, 'Skip dataset')
+  await submitPromptViaUi(page, 'Ask which dataset to analyze.')
+  const option = page.getByRole('radio', { name: 'Dataset Beta' })
+  await expect(option).toBeVisible()
+  await page.getByRole('button', { name: 'Skip', exact: true }).click()
+
+  await expect(page.getByText('Dataset selection: decline.')).toBeVisible()
+  await expect(option).toHaveCount(0)
+  const composer = page.getByRole('textbox', { name: 'Ask anything' })
+  await expect(composer).toBeVisible()
+  await expect(composer).toBeEditable()
 })

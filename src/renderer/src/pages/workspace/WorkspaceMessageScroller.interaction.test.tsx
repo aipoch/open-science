@@ -1790,6 +1790,45 @@ describe('WorkspaceMessageScroller artifact click behavior', () => {
     expect(container.querySelector('[data-testid="elicitation-option-minimal"]')).toBeNull()
   })
 
+  it('keeps the reading position while a live question opens and closes', async () => {
+    const { WorkspaceMessageScroller } = await import('./WorkspaceMessageScroller')
+    const session = createSession({ messages: [createMessage({ id: 'prompt-1' })] })
+    const request = {
+      requestId: 'live',
+      sessionId: session.id,
+      toolCallId: 'tool-ask',
+      message: 'Which dataset?',
+      fields: [{ id: 'dataset', label: 'Dataset', kind: 'text' as const }]
+    }
+    root = createRoot(container)
+    const show = async (pending: boolean): Promise<void> => {
+      await act(async () => {
+        root!.render(
+          <WorkspaceMessageScroller
+            activeSession={session}
+            onSendEditedMessage={vi.fn()}
+            pendingElicitations={pending ? [request] : []}
+          />
+        )
+      })
+    }
+    await show(false)
+    const viewport = container.querySelector<HTMLElement>(
+      '[data-testid="message-scroller-viewport"]'
+    )!
+    Object.defineProperties(viewport, {
+      clientHeight: { configurable: true, value: 400 },
+      scrollHeight: { configurable: true, value: 2000 }
+    })
+    viewport.scrollTop = 300
+    await act(async () => viewport.dispatchEvent(new Event('scroll', { bubbles: true })))
+    for (const pending of [true, false]) {
+      await show(pending)
+      expect(viewport.isConnected).toBe(true)
+      expect(viewport.scrollTop).toBe(300)
+    }
+  })
+
   it('rehydrates a durable answered question as a read-only message review', async () => {
     const { WorkspaceMessageScroller } = await import('./WorkspaceMessageScroller')
     const projection = {

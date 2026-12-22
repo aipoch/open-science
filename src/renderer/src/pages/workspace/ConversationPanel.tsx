@@ -34,10 +34,7 @@ import {
   SplitButtonContent
 } from '@/components/ui/split-button'
 import type { AgentAuthenticationRecovery } from './use-agent-authentication-recovery'
-import {
-  pendingWorkspaceElicitations,
-  useWorkspaceElicitationFailures
-} from '@/lib/acp/useWorkspaceElicitation'
+import { useWorkspaceElicitationFailures } from '@/lib/acp/useWorkspaceElicitation'
 import { useDesktopRuntimeRecoveryStore } from '@/stores/desktop-runtime-recovery-store'
 import { useWorkspaceOperationErrors } from '@/lib/acp/workspace-operation-error'
 import { checkWorkspaceSendStatus } from '@/lib/session-persistence/session-persistence'
@@ -89,8 +86,8 @@ import {
   usePreviewWorkbenchStore
 } from '@/stores/preview-workbench-store'
 import {
-  isCurrentQuestionBranch,
-  projectSessionActionability
+  projectSessionActionability,
+  resolveWorkspaceElicitation
 } from '@/stores/session-actionability'
 import { useSessionStore } from '@/stores/session-store'
 import type { ChatSession } from '@/stores/session-store-contract'
@@ -1453,27 +1450,9 @@ const ConversationPanel = ({
         : undefined
 
   const sessionActivities = isImported ? [] : (activeSession?.activities ?? [])
-  const sessionPendingElicitations =
-    activeSession && !isImported
-      ? pendingElicitations.filter((request) => request.sessionId === activeSession.id)
-      : []
   const pendingCredentialRequest = isImported ? undefined : permissions.credentialRequests[0]
-  // Runtime requests and activity events can reach the renderer in either order. Whichever arrives
-  // first must reserve the single bottom interaction lane so the ordinary composer never competes
-  // with a question that is waiting for an answer. A projection without a live request is
-  // actionable only when its durable context can reconstruct that request.
-  const livePendingElicitationRequest = sessionPendingElicitations.find((request) => {
-    if (
-      !activeSession ||
-      !isCurrentQuestionBranch(activeSession, request.toolCallId, request.durable)
-    )
-      return false
-    const state = sessionActivities.find((activity) => activity.id === request.toolCallId)
-      ?.elicitation?.state
-    return state === undefined || state === 'pending'
-  })
-  const pendingElicitationRequest: PendingElicitationRequest | undefined =
-    livePendingElicitationRequest ?? pendingWorkspaceElicitations(activeSession)[0]
+  const { sessionPendingElicitations, pendingElicitationRequest, elicitationPending } =
+    resolveWorkspaceElicitation(activeSession, pendingElicitations)
   const pendingElicitationActivity = pendingElicitationRequest
     ? sessionActivities.find((activity) => activity.id === pendingElicitationRequest.toolCallId)
     : undefined
@@ -1501,7 +1480,7 @@ const ConversationPanel = ({
               }
             : {})
         }
-      : !pendingElicitationActivity && pendingElicitationRequest
+      : pendingElicitationRequest
         ? {
             message: pendingElicitationRequest.message,
             fields: pendingElicitationRequest.fields,
@@ -1524,15 +1503,7 @@ const ConversationPanel = ({
           : pendingCredentialRequest
             ? 'waiting-for-user'
             : undefined,
-        elicitationPending: pendingElicitation
-          ? true
-          : sessionPendingElicitations.length &&
-              sessionPendingElicitations.every(
-                (request) =>
-                  !isCurrentQuestionBranch(activeSession, request.toolCallId, request.durable)
-              )
-            ? false
-            : undefined,
+        elicitationPending,
         planPending:
           pendingPlan !== undefined
             ? true
@@ -2714,22 +2685,21 @@ const ConversationPanel = ({
                             }
                             onRespond={onRespondToElicitation}
                             editDraft={
-                              pendingElicitationActivity
+                              pendingElicitationRequest
                                 ? activeSession?.elicitationEditDrafts?.[
-                                    pendingElicitationActivity.id
+                                    pendingElicitationRequest.toolCallId
                                   ]
                                 : undefined
                             }
                             onEditDraftChange={
-                              activeSession &&
-                              pendingElicitationActivity &&
-                              pendingElicitationRequest
+                              activeSession && pendingElicitationRequest
                                 ? (draft) =>
                                     setElicitationEditDraft(
                                       activeSession.id,
-                                      pendingElicitationActivity.id,
+                                      pendingElicitationRequest.toolCallId,
                                       pendingElicitationRequest.requestId,
-                                      draft
+                                      draft,
+                                      pendingElicitationRequest
                                     )
                                 : undefined
                             }
