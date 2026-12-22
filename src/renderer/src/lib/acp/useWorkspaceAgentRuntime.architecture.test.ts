@@ -512,6 +512,7 @@ const hookKeys = [
   'steerFollowUp',
   'resumeInterruptedSession',
   'recoverCodexSession',
+  'respondToElicitation',
   'respondToPermission',
   'setPermissionProfile',
   'setMemoryEnabled',

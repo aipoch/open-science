@@ -649,6 +649,7 @@ const WorkspaceConversationOwner = ({
   )
   const { respondToElicitation } = useWorkspaceElicitation(
     runtime.resolveSessionRuntimeSelection,
+    runtime.respondToElicitation,
     onSessionSizeLimit
   )
 

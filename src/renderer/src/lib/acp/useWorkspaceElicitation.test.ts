@@ -3,6 +3,7 @@
 import { act, cleanup, renderHook } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
+import { useAcpRuntime } from './useAcpRuntime'
 import { toAcpStateCommandResponse } from '../../../../shared/acp'
 import {
   materializeSessionConversationGraph,
@@ -41,6 +42,7 @@ describe('createWorkspaceElicitationRuntime', () => {
       api: {
         acp: {
           getState,
+          onState: () => vi.fn(),
           resumeSession,
           resetSessionContext,
           respondToElicitation: vi.fn()
@@ -92,6 +94,7 @@ describe('createWorkspaceElicitationRuntime', () => {
         }
       ]
     })
+    const { result } = renderHook(useAcpRuntime)
     vi.mocked(window.api.acp.getState).mockResolvedValueOnce(initial)
     vi.mocked(window.api.acp.respondToElicitation).mockResolvedValueOnce(
       toAcpStateCommandResponse({ ...initial, revision: 2, pendingElicitations: [] })
@@ -101,10 +104,13 @@ describe('createWorkspaceElicitationRuntime', () => {
     try {
       syncWorkspaceInteractionStateFromSnapshot(initial)
       expect(pending()).toBe(true)
-      await runtimeModule.respondToWorkspaceElicitation(await createWorkspaceElicitationRuntime(), {
-        requestId: request.requestId,
-        action: 'decline'
-      })
+      const runtime = await createWorkspaceElicitationRuntime(result.current.respondToElicitation)
+      await act(async () =>
+        runtimeModule.respondToWorkspaceElicitation(runtime, {
+          requestId: request.requestId,
+          action: 'decline'
+        })
+      )
       expect(pending()).toBe(false)
       expect(syncWorkspaceInteractionStateFromSnapshot(initial)).toBe(false)
     } finally {
@@ -117,7 +123,8 @@ describe('createWorkspaceElicitationRuntime', () => {
     const { generation } = useDesktopRuntimeRecoveryStore.getState()
     useDesktopRuntimeRecoveryStore.setState({ generation: 'first' })
     try {
-      const runtime = await createWorkspaceElicitationRuntime()
+      const { result } = renderHook(useAcpRuntime)
+      const runtime = await createWorkspaceElicitationRuntime(result.current.respondToElicitation)
       const respond = vi.mocked(window.api.acp.respondToElicitation)
       respond.mockImplementationOnce(async () => {
         useDesktopRuntimeRecoveryStore.setState({ generation: 'replacement' })
@@ -138,7 +145,7 @@ describe('createWorkspaceElicitationRuntime', () => {
   })
 
   it('forwards a disabled conversation Memory preference through resume and reset', async () => {
-    const runtime = await createWorkspaceElicitationRuntime()
+    const runtime = await createWorkspaceElicitationRuntime(vi.fn())
 
     await runtime.resumeSession(
       'session-1',
@@ -170,7 +177,9 @@ describe('createWorkspaceElicitationRuntime', () => {
     })
     respondToWorkspaceElicitation.mockRejectedValue(error)
     const onSessionSizeLimit = vi.fn()
-    const { result } = renderHook(() => useWorkspaceElicitation(vi.fn(), onSessionSizeLimit))
+    const { result } = renderHook(() =>
+      useWorkspaceElicitation(vi.fn(), vi.fn(), onSessionSizeLimit)
+    )
 
     await expect(
       result.current.respondToElicitation({
@@ -236,7 +245,7 @@ describe('createWorkspaceElicitationRuntime', () => {
       })
       const attachment = Promise.withResolvers<void>()
       respondToWorkspaceElicitation.mockReturnValueOnce(attachment.promise)
-      const hook = renderHook(() => useWorkspaceElicitation(vi.fn()))
+      const hook = renderHook(() => useWorkspaceElicitation(vi.fn(), vi.fn()))
       const response = { requestId: request.requestId, action: 'accept' as const, request }
       const responding = hook.result.current.respondToElicitation(response)
       const rejected = expect(responding).rejects.toThrow('Recovery persistence failed')
@@ -245,7 +254,7 @@ describe('createWorkspaceElicitationRuntime', () => {
         attachment.reject(new Error('Recovery persistence failed'))
         await rejected
       })
-      const remounted = renderHook(() => useWorkspaceElicitation(vi.fn()))
+      const remounted = renderHook(() => useWorkspaceElicitation(vi.fn(), vi.fn()))
       expect(useWorkspaceElicitationFailures.getState().failures).toEqual(
         saved
           ? {

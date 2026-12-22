@@ -3,14 +3,9 @@ import { useCallback } from 'react'
 import type {
   AcpResumeSessionRequest,
   AcpSessionAgentTarget,
-  AcpStateCommandResponse,
-  AcpStateSnapshot,
   ElicitationResponse
 } from '../../../../shared/acp'
-import {
-  DesktopRuntimeDisconnectedError,
-  DesktopRuntimeWriteNotSubmittedError
-} from '../../../../shared/desktop-runtime-recovery'
+import { DesktopRuntimeWriteNotSubmittedError } from '../../../../shared/desktop-runtime-recovery'
 import type { PermissionProfileId } from '../../../../shared/permission-profiles'
 import { isSessionSizeLimitError } from '../../../../shared/session-persistence'
 import { useSessionStore } from '../../stores/session-store'
@@ -70,7 +65,9 @@ const sessionCommands = {
     })
 } satisfies Pick<WorkspaceElicitationRuntime, 'resumeSession' | 'resetSessionContext'>
 
-const createWorkspaceElicitationRuntime = async (): Promise<WorkspaceElicitationRuntime> => {
+const createWorkspaceElicitationRuntime = async (
+  submit: WorkspaceElicitationRuntime['respondToElicitation']
+): Promise<WorkspaceElicitationRuntime> => {
   const scope = getAcpRuntimeSnapshotScope()
   const state = await window.api.acp.getState()
   if (scope !== getAcpRuntimeSnapshotScope()) throw new DesktopRuntimeWriteNotSubmittedError()
@@ -80,18 +77,14 @@ const createWorkspaceElicitationRuntime = async (): Promise<WorkspaceElicitation
     ...sessionCommands,
     respondToElicitation: async (response) => {
       if (scope !== getAcpRuntimeSnapshotScope()) throw new DesktopRuntimeWriteNotSubmittedError()
-      const commandResponse = (await window.api.acp.respondToElicitation(response)) as
-        AcpStateCommandResponse | AcpStateSnapshot
-      if (scope !== getAcpRuntimeSnapshotScope()) throw new DesktopRuntimeDisconnectedError()
-      return 'result' in commandResponse
-        ? { ...commandResponse.result, revision: commandResponse.revision }
-        : commandResponse
+      return submit(response)
     }
   }
 }
 
 const useWorkspaceElicitation = (
   resolveSessionRuntimeSelection: (sessionId: string) => WorkspaceSessionRuntimeSelection,
+  submit: WorkspaceElicitationRuntime['respondToElicitation'],
   onSessionSizeLimit?: (sessionId: string) => void
 ): {
   respondToElicitation: (response: ElicitationResponse) => Promise<void>
@@ -108,7 +101,8 @@ const useWorkspaceElicitation = (
         ? useWorkspaceElicitationFailures.getState().failures[sessionId]
         : undefined
       try {
-        await respondToWorkspaceElicitation(await createWorkspaceElicitationRuntime(), response, {
+        const runtime = await createWorkspaceElicitationRuntime(submit)
+        await respondToWorkspaceElicitation(runtime, response, {
           supportsImageInput: selected
             ? selected.supportsImageInput || selected.supportsImageRelay
             : undefined,
@@ -150,7 +144,7 @@ const useWorkspaceElicitation = (
         throw error
       }
     },
-    [onSessionSizeLimit, resolveSessionRuntimeSelection]
+    [onSessionSizeLimit, resolveSessionRuntimeSelection, submit]
   )
 
   return { respondToElicitation }

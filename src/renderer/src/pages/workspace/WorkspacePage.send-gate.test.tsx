@@ -7,6 +7,12 @@ import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type * as React from 'react'
 
+import { toAcpStateCommandResponse, type AcpStateSnapshot } from '../../../../shared/acp'
+import {
+  useWorkspaceAgentRuntime,
+  WorkspaceAgentRuntimeProvider
+} from '@/lib/acp/useWorkspaceAgentRuntime'
+import { resetWorkspaceRuntimeEventOwnerForTests } from '@/lib/acp/workspace-runtime-event-owner'
 import { useSettingsStore } from '@/stores/settings-store'
 import { useDesktopRuntimeRecoveryStore } from '@/stores/desktop-runtime-recovery-store'
 import { useComputeStore } from '@/stores/compute-store'
@@ -85,8 +91,9 @@ vi.mock('@/components/ui/resizable', () => ({
   ResizableHandle: (): React.JSX.Element => <div data-testid="resize-handle" />
 }))
 
-vi.mock('@/lib/acp/useWorkspaceAgentRuntime', () => ({
-  useWorkspaceAgentRuntime: () => ({
+vi.mock('@/lib/acp/useWorkspaceAgentRuntime', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('@/lib/acp/useWorkspaceAgentRuntime')>()),
+  useWorkspaceAgentRuntime: vi.fn(() => ({
     sessionCleanups: runtime.sessionCleanups,
     retrySessionCleanup: runtime.retrySessionCleanup,
     actionError: runtime.actionError,
@@ -103,7 +110,7 @@ vi.mock('@/lib/acp/useWorkspaceAgentRuntime', () => ({
     respondToPermission: runtime.respondToPermission,
     setPermissionProfile: runtime.setPermissionProfile,
     setMemoryEnabled: runtime.setMemoryEnabled
-  })
+  }))
 }))
 
 vi.mock('./WorkspaceSidebar', () => ({
@@ -645,34 +652,107 @@ describe('WorkspacePage send gate while compacting', () => {
     expect(conversationProps.conversation.availability.submit).toBe(true)
   })
 
-  it('forwards a live question without saved activity and clears it when answered', async () => {
-    runtime.pendingElicitations = [
-      {
-        requestId: 'request-17',
-        sessionId: 'sess-a',
-        toolCallId: 'tool-dataset',
-        message: 'Choose a dataset',
-        fields: [
-          {
-            id: 'dataset',
-            label: 'Dataset',
-            kind: 'single-select',
-            required: true,
-            options: [
-              { value: 'alpha', label: 'Alpha' },
-              { value: 'beta', label: 'Beta' }
-            ]
-          }
-        ]
-      }
-    ]
-    useSessionStore.getState().setElicitationPending('sess-a', true)
-    await renderPage()
-    expect(conversationProps.elicitation.requests).toEqual(runtime.pendingElicitations)
-
-    runtime.pendingElicitations = []
-    await act(async () => useSessionStore.getState().setElicitationPending('sess-a', false))
-    expect(conversationProps.elicitation.requests).toEqual([])
+  it('advances live questions from command responses and ignores late broadcasts', async () => {
+    const actual = await vi.importActual<typeof import('@/lib/acp/useWorkspaceAgentRuntime')>(
+      '@/lib/acp/useWorkspaceAgentRuntime'
+    )
+    const first: PendingElicitationRequest = {
+      requestId: 'first',
+      sessionId: 'sess-a',
+      toolCallId: 'tool-a',
+      message: 'Choose a dataset',
+      fields: [
+        {
+          id: 'dataset',
+          label: 'Dataset',
+          kind: 'single-select',
+          required: true,
+          options: [
+            { value: 'alpha', label: 'Alpha' },
+            { value: 'beta', label: 'Beta' }
+          ]
+        }
+      ]
+    }
+    const second = { ...first, requestId: 'second', toolCallId: 'tool-b', message: 'Second?' }
+    const initial: AcpStateSnapshot = {
+      revision: 10,
+      status: 'connected',
+      cwd: '/workspace',
+      sessionIds: ['sess-a'],
+      events: [],
+      pendingPermissions: [],
+      pendingElicitations: [first],
+      permissionProfiles: {},
+      permissionGrants: {},
+      contextUsageBySession: {},
+      promptInFlight: false,
+      promptInFlightSessionIds: []
+    }
+    const next = { ...initial, revision: 12, pendingElicitations: [second] }
+    let broadcast!: (snapshot: AcpStateSnapshot) => void
+    Object.assign(window.api.acp, {
+      getState: vi
+        .fn()
+        .mockResolvedValueOnce(initial)
+        .mockResolvedValueOnce(initial)
+        .mockResolvedValue(next),
+      onState: (listener: typeof broadcast) => {
+        broadcast = listener
+        return vi.fn()
+      },
+      respondToElicitation: vi
+        .fn()
+        .mockResolvedValueOnce(toAcpStateCommandResponse(next))
+        .mockResolvedValueOnce(
+          toAcpStateCommandResponse({ ...initial, revision: 14, pendingElicitations: [] })
+        )
+    })
+    resetWorkspaceRuntimeEventOwnerForTests()
+    root = createRoot(container)
+    try {
+      await vi
+        .mocked(useWorkspaceAgentRuntime)
+        .withImplementation(actual.useWorkspaceAgentRuntime, async () => {
+          await act(async () =>
+            root.render(
+              <WorkspaceAgentRuntimeProvider>
+                <WorkspacePage
+                  isSessionPersistenceHydrated
+                  isSessionPersistenceReady
+                  canDeleteConversations
+                />
+              </WorkspaceAgentRuntimeProvider>
+            )
+          )
+          expect(conversationProps.elicitation.requests).toEqual([first])
+          await act(async () => conversationProps.composer.actions.changeDoc(textDoc('Keep draft')))
+          await act(async () =>
+            conversationProps.elicitation.respond({
+              requestId: first.requestId,
+              action: 'accept',
+              answers: [{ fieldId: 'dataset', value: 'alpha' }]
+            })
+          )
+          expect(conversationProps.elicitation.requests).toEqual([second])
+          await act(async () => broadcast({ ...initial, revision: 11 }))
+          expect(conversationProps.elicitation.requests).toEqual([second])
+          await act(async () =>
+            conversationProps.elicitation.respond({
+              requestId: second.requestId,
+              action: 'decline'
+            })
+          )
+          expect(conversationProps.elicitation.requests).toEqual([])
+          expect(conversationProps.composer.view.doc).toEqual(textDoc('Keep draft'))
+          expect(conversationProps.conversation.availability.submit).toBe(true)
+          await act(async () => broadcast({ ...next, revision: 13 }))
+          expect(conversationProps.elicitation.requests).toEqual([])
+          expect(conversationProps.conversation.availability.submit).toBe(true)
+        })
+    } finally {
+      resetWorkspaceRuntimeEventOwnerForTests()
+    }
   })
 
   it('allows sending on a branch with only another branch’s pending question', async () => {

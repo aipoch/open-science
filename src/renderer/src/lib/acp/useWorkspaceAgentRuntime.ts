@@ -218,6 +218,7 @@ type WorkspaceAgentRuntime = {
     sessionId: string,
     action: 'restore-transport' | 'continue-with-current-setup'
   ) => Promise<void>
+  respondToElicitation: ReturnType<typeof useAcpRuntime>['respondToElicitation']
   respondToPermission: (requestId: string, optionId?: string) => Promise<void>
   setPermissionProfile: (sessionId: string, profile: PermissionProfileId) => Promise<boolean>
   setMemoryEnabled: (sessionId: string, enabled: boolean) => Promise<void>
@@ -745,6 +746,7 @@ const useOwnedWorkspaceAgentRuntime = (
     resumeInterruptedSession,
     recoverCodexSession,
     retryMessage,
+    respondToElicitation: runtime.respondToElicitation,
     respondToPermission,
     setPermissionProfile,
     revokePermissionGrant,
