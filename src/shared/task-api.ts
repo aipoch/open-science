@@ -61,6 +61,11 @@ export type TaskReadinessCheck = Readonly<{
   reason?: string
 }>
 
+export type TaskNotebookReadinessPhase = Readonly<{
+  outcome: 'completed' | 'timed_out' | 'invocation_failed'
+  durationMs: number
+}>
+
 export type TaskNotebookReadiness = Readonly<{
   platform: NodeJS.Platform
   environment: TaskReadinessCheck & {
@@ -73,6 +78,11 @@ export type TaskNotebookReadiness = Readonly<{
   dependencies: TaskReadinessCheck
   sandbox: TaskReadinessCheck & { diagnostics?: readonly string[] }
   memoryPolicy: TaskReadinessCheck & { source?: string; executionScope?: string }
+  phaseDiagnostics?: Readonly<{
+    hostStatus: TaskNotebookReadinessPhase
+    networkFence: TaskNotebookReadinessPhase
+    runtimePreparation: TaskNotebookReadinessPhase
+  }>
 }>
 
 export type TaskNotebookProtectionOperation = Readonly<{

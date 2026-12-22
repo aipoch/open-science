@@ -1449,12 +1449,23 @@ describe('HeadlessTaskApi adapter', () => {
     })
     const api = new HeadlessTaskApi({ commands: commandsFrom(invoke), agent: createAgent() })
 
-    await expect(api.doctor()).resolves.toEqual({
+    await expect(api.doctor()).resolves.toMatchObject({
       ready: false,
       checks: {
         daemon: { status: 'ready' },
         runtime: { status: 'missing', framework: 'codex' },
         provider: { status: 'missing' },
+        notebook: {
+          environment: { status: 'unconfirmed', reason: 'notebook_evidence_unavailable' },
+          dependencies: { status: 'unconfirmed', reason: 'notebook_evidence_unavailable' },
+          sandbox: { status: 'unconfirmed', reason: 'notebook_evidence_unavailable' },
+          memoryPolicy: { status: 'unconfirmed', reason: 'notebook_evidence_unavailable' },
+          phaseDiagnostics: {
+            hostStatus: { outcome: 'invocation_failed' },
+            networkFence: { outcome: 'invocation_failed' },
+            runtimePreparation: { outcome: 'invocation_failed' }
+          }
+        },
         skills: { status: 'ready', enabled: ['literature-review', 'writing'] }
       },
       next: [
@@ -1484,12 +1495,23 @@ describe('HeadlessTaskApi adapter', () => {
     })
     const api = new HeadlessTaskApi({ commands: commandsFrom(invoke), agent: createAgent() })
 
-    await expect(api.doctor()).resolves.toEqual({
+    await expect(api.doctor()).resolves.toMatchObject({
       ready: false,
       checks: {
         daemon: { status: 'ready' },
         runtime: { status: 'not_ready', framework: 'codex' },
         provider: { status: 'not_ready', reason: 'credential_invalid' },
+        notebook: {
+          environment: { status: 'unconfirmed', reason: 'notebook_evidence_unavailable' },
+          dependencies: { status: 'unconfirmed', reason: 'notebook_evidence_unavailable' },
+          sandbox: { status: 'unconfirmed', reason: 'notebook_evidence_unavailable' },
+          memoryPolicy: { status: 'unconfirmed', reason: 'notebook_evidence_unavailable' },
+          phaseDiagnostics: {
+            hostStatus: { outcome: 'invocation_failed' },
+            networkFence: { outcome: 'invocation_failed' },
+            runtimePreparation: { outcome: 'invocation_failed' }
+          }
+        },
         skills: { status: 'ready', enabled: [] }
       },
       next: [
