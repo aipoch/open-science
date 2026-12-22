@@ -1,5 +1,15 @@
 import { randomUUID } from 'node:crypto'
-import { mkdir, open, readFile, readdir, rename, rm, stat, writeFile } from 'node:fs/promises'
+import {
+  type FileHandle,
+  mkdir,
+  open,
+  readFile,
+  readdir,
+  rename,
+  rm,
+  stat,
+  writeFile
+} from 'node:fs/promises'
 import { basename, dirname, join } from 'node:path'
 import { StringDecoder } from 'node:string_decoder'
 
@@ -142,22 +152,46 @@ export const writeDurableJsonFile = async (
   const dependencies = { ...DEFAULT_DEPENDENCIES, ...dependencyOverrides }
   return runFileOperation(filePath, async () => {
     const directory = dirname(filePath)
-    await dependencies.mkdir(directory, { recursive: true })
+    const nativeWrite =
+      dependencies.writeFile === DEFAULT_DEPENDENCIES.writeFile &&
+      dependencies.syncFile === DEFAULT_DEPENDENCIES.syncFile &&
+      dependencies.mkdir === DEFAULT_DEPENDENCIES.mkdir
+    if (!nativeWrite) await dependencies.mkdir(directory, { recursive: true })
     const temporaryPath = `${filePath}.${dependencies.createTemporarySuffix()}.tmp`
-    let ownsTemporaryPath = true
+    let ownsTemporaryPath = false
 
     try {
-      try {
-        await dependencies.writeFile(temporaryPath, contents, {
-          encoding: 'utf8',
-          flag: 'wx',
-          mode: 0o600
+      if (nativeWrite) {
+        // Most writes replace a document in an existing directory. Only retry
+        // creation on a missing parent, never a failed write or sync.
+        const create = (): Promise<FileHandle> => open(temporaryPath, 'wx', 0o600)
+        const file = await create().catch(async (error: unknown) => {
+          if (!isMissingFileError(error)) throw error
+          await dependencies.mkdir(directory, { recursive: true })
+          return create()
         })
-      } catch (error) {
-        if (isExistingFileError(error)) ownsTemporaryPath = false
-        throw error
+        ownsTemporaryPath = true
+        try {
+          await file.writeFile(contents, 'utf8')
+          await defaultFileDurability.syncFile(temporaryPath, file)
+        } finally {
+          await file.close()
+        }
+      } else {
+        // Custom writers and barriers operate on paths and own their handles.
+        ownsTemporaryPath = true
+        try {
+          await dependencies.writeFile(temporaryPath, contents, {
+            encoding: 'utf8',
+            flag: 'wx',
+            mode: 0o600
+          })
+        } catch (error) {
+          if (isExistingFileError(error)) ownsTemporaryPath = false
+          throw error
+        }
+        await dependencies.syncFile(temporaryPath)
       }
-      await dependencies.syncFile(temporaryPath)
       await retryFileReplacement(
         () => dependencies.rename(temporaryPath, filePath),
         dependencies.wait
