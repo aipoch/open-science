@@ -1,6 +1,9 @@
 import { randomUUID } from 'node:crypto'
 import { z } from 'zod'
-import { skillMarketplaceStableVersionPattern } from '../../shared/skill-marketplace'
+import {
+  OFFICIAL_SKILL_MARKETPLACE_SOURCE_ID,
+  skillMarketplaceStableVersionPattern
+} from '../../shared/skill-marketplace'
 import type {
   SkillMarketplaceBatch,
   SkillMarketplaceBatchRequest,
@@ -9,17 +12,26 @@ import type {
   SkillMarketplaceInstallResult
 } from '../../shared/skill-marketplace'
 
+const officialSlug = z
+  .string()
+  .max(128)
+  .regex(/^[a-z0-9]+(?:-[a-z0-9]+)*$/)
+
 const batchRequest = z
   .strictObject({
     snapshotId: z.string().regex(/^[a-f0-9]{64}$/),
+    sourceId: z.string().min(1).max(128).optional(),
     items: z
       .array(
         z.strictObject({
           id: z
             .string()
-            .max(128)
-            .regex(/^[a-z0-9]+(?:-[a-z0-9]+)*$/),
-          version: z.string().max(128).regex(skillMarketplaceStableVersionPattern),
+            .min(1)
+            .max(256)
+            .refine(
+              (value) => !value.includes('\0') && !value.includes('\r') && !value.includes('\n')
+            ),
+          version: z.string().min(1).max(128),
           expectedVersion: z.string().min(1).max(128).nullable()
         })
       )
@@ -27,6 +39,14 @@ const batchRequest = z
       .max(1000)
   })
   .refine(({ items }) => new Set(items.map(({ id }) => id)).size === items.length)
+  .refine(
+    ({ sourceId, items }) =>
+      (sourceId && sourceId !== OFFICIAL_SKILL_MARKETPLACE_SOURCE_ID) ||
+      items.every(
+        ({ id, version }) =>
+          officialSlug.safeParse(id).success && skillMarketplaceStableVersionPattern.test(version)
+      )
+  )
 
 // One main-process owner. No timers, renderer leases, persistence or downloaded-package backlog.
 export class SkillMarketplaceInstallQueue {
@@ -63,6 +83,7 @@ export class SkillMarketplaceInstallQueue {
     const batch: SkillMarketplaceBatch = {
       id: randomUUID(),
       snapshotId: parsed.data.snapshotId,
+      ...(parsed.data.sourceId ? { sourceId: parsed.data.sourceId } : {}),
       status: 'running',
       items: parsed.data.items.map((item) => ({ ...item, status: 'queued' }))
     }
@@ -101,6 +122,7 @@ export class SkillMarketplaceInstallQueue {
           item.result = await this.dependencies.install(
             {
               snapshotId: batch.snapshotId,
+              ...(batch.sourceId ? { sourceId: batch.sourceId } : {}),
               id: item.id,
               expectedVersion: item.expectedVersion
             },
