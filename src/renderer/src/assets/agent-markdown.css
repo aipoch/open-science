@@ -673,6 +673,7 @@
       [data-streamdown='mermaid-block-actions'] *,
       [data-streamdown='table-wrapper'] *,
       [data-streamdown='mermaid'] *,
+      .katex *,
       aside[data-agent-alert] *,
       figure *,
       video *,
@@ -830,6 +831,7 @@
 
   .katex-display {
     @apply my-[0.7em] py-1 text-center;
+    overflow: visible;
   }
 
   .katex,
