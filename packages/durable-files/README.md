@@ -38,10 +38,6 @@ No application paths, schema migrations, IPC, Electron or browser runtime are in
   ignores only EISDIR/EPERM/EINVAL/ENOTSUP for directory barriers. This cannot guarantee persistence
   beyond the filesystem/device's own durability guarantees.
 
-`listDurableJsonSiblings(path)` lists names in the parent directory, including the target if
-present, after earlier operations on that exact path finish. This snapshot does not perform
-recovery or serialize writes to siblings. Use `readDurableJsonFile` to resolve possible matches.
-
 `recoverDurableJsonDirectory` recovers recognized missing `.json` targets. The caller's decoder
 receives the target path. `isRecoverableDurableJsonTemporaryFile` classifies a suffix for callers
 that already checked the basename prefix and `.tmp` extension, as directory recovery does.
