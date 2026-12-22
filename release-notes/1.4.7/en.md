@@ -3,7 +3,7 @@
 ## ✨ Highlights
 
 - **Claude Opus 5.6 and Sonnet 5.6 are here.** New Anthropic connections default to **Sonnet 5.6**, with **Opus 5.6** also available — both with 1M context and 128K maximum output, keeping Messages, vision, and reasoning support. Existing connections and explicit model selections are untouched. (#5200)
-- **Two new narration providers for research films.** Alibaba Cloud **Bailian** (Qwen Audio 3.1 TTS Flash and Plus, with China (Beijing), Singapore, and Germany (Frankfurt) regions) and **Volcengine** (Seed TTS 3.0, Beijing endpoint) join MiniMax and custom services under **Settings → Model → Scenario models → Text to speech → Speech services**, each with curated voice presets and custom voice ID support. (#5159)
+- **Two new narration providers for research films.** Alibaba Cloud **Bailian** (Qwen Audio 3.1 TTS — Flash voices in China (Beijing), Singapore, and Germany (Frankfurt), Plus voices in Beijing and Singapore) and **Volcengine** (Seed TTS 3.0, Beijing endpoint) join MiniMax and custom services under **Settings → Model → Scenario models → Text to speech → Speech services**, each with curated voice presets and custom voice ID support. (#5159)
 - **Skills from more than one marketplace.** Subscribe to additional skill sources in Settings, browse each source's catalog with its provenance intact, and install source-aware packages with bounded extraction and encrypted token storage. (#5155)
 - **One gateway, many models.** A custom gateway connection can now carry several models — fetch the list on demand, search and filter it, or add entries manually — while sharing one URL, credential, and API format. (#5209)
 - **Package introductions that check their own links.** The shared source editor adds line numbers, history, and highlighting to package introductions, and flags local links whose file is missing from the attachment draft — jump to each occurrence and replace it in place. (#5105)
@@ -18,7 +18,7 @@
 ## 🚀 New Features
 
 - The bundled Anthropic catalog lists **Sonnet 5.6** first so new connections pick it by default, with **Opus 5.6** alongside it; unpinned connections falling back to the bundled list get the new default as well. (#5200)
-- **Bailian** speech presets add Qwen Audio 3.1 TTS Flash and Plus voices for China (Beijing), Singapore, and Germany (Frankfurt), with region-specific workspace endpoints, four confirmed common voices per supported region, and custom voice IDs. **Volcengine** adds Seed TTS 3.0 on the Beijing Doubao Speech endpoint with four curated voices; its setup prompt distinguishes the Doubao Speech API key from an Ark key. (#5159)
+- **Bailian** speech presets add Qwen Audio 3.1 TTS Flash voices for China (Beijing), Singapore, and Germany (Frankfurt) and Plus voices for Beijing and Singapore, with region-specific workspace endpoints, four confirmed common voices per supported region, and custom voice IDs. **Volcengine** adds Seed TTS 3.0 on the Beijing Doubao Speech endpoint with four curated voices; its setup prompt distinguishes the Doubao Speech API key from an Ark key. (#5159)
 - **Select gateway models** in the custom gateway editor fetches the provider's list on demand — the picker supports multi-word search, status filters, and reversible selections, a failed fetch keeps manual entry available, and refreshing preserves pending choices even when the catalog changes. (#5209)
 - Marketplace source management in Settings covers subscription, inspection, and removal, with source-specific catalog snapshots; the picker, search, and batch controls show which source each skill comes from, and installed skills keep their provenance. (#5155)
 - Twelve localized scheduled task templates — from weekly literature reviews and clinical question prompts to enrollment summaries, Methods drafting, figure palettes, and journal-check routines — are available in every supported interface language. (#5179)
@@ -41,6 +41,7 @@
 - **Interrupted turns settle when the client clock skews.** A terminal provider failure timestamped just before the run start — from a Web client whose clock runs ahead — no longer leaves the run live on disk; the timestamp is clamped to the registered turn and settled consistently. (#5201)
 - **`.science` export survives chunked content.** Streamed JSON decoding errors during sensitive-content scanning no longer abort package export; the scanner falls back to the raw escape window and continues. (#5211)
 - **Attachment banners appear only when there is something to preview.** A use case now probes its published attachment index before offering the preview banner, so cases without visible files or resource references no longer download a whole package for nothing. (#5154)
+- **Session packages finish their cleanup when the window closes.** If cleaning up temporary import files fails, closing the session package window retries the leftover cleanup instead of leaving temporary files on disk; a retry that fails still lets the window close with a warning. (#5213)
 
 ## 🙏 Acknowledgements
 
@@ -52,5 +53,5 @@ Thank you to everyone who contributed to v1.4.7 — reporting issues, opening pu
 - @roxi3906 for the package introduction link checker (#5105) and the attachment-banner probe (#5154).
 - @guch96 for OpenCode tool input restoration (#5191) and live OpenCode questions (#5189).
 - @wen2zhou for the Windows Shell cleanup handoff (#5177) and Windows proof failure classifications (#5181).
-- @nasus2002 for the PDF zoom percentage menu (#5180).
+- @nasus2002 for the PDF zoom percentage menu (#5180) and session-package cleanup retries on close (#5213).
 - @daanveer-tech for README clarifications and the CompMat-Bench results (#5183).
