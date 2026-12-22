@@ -11743,7 +11743,7 @@ describe('ACP runtime session management', () => {
     expect(JSON.stringify(receivedPrompts[0])).not.toContain(imageBytes.toString('base64'))
   })
 
-  it('registers every finalized prompt Upload Version with the trusted Notebook bridge', async () => {
+  it('retains finalized history separately from current Notebook turn inputs', async () => {
     const root = await createTemporaryRoot()
     const uploadRepository = new UploadRepository(root)
     const [historyUpload, currentUpload] = await stageUploadFixtures(uploadRepository, {
@@ -11795,15 +11795,23 @@ describe('ACP runtime session management', () => {
       attachments: [currentUpload]
     })
 
-    expect(registerTurnInputs).toHaveBeenCalledWith({
+    const turn = {
       projectId: 'default-project',
       appSessionId: 'remote-session-1',
       promptMessageId: 'message-user-1',
-      uploads: [
-        expect.objectContaining({ id: historyUpload.id, versionId: 'upload-version-1' }),
-        expect.objectContaining({ id: currentUpload.id, versionId: 'upload-version-2' })
-      ],
       references: []
+    }
+    expect(registerTurnInputs).toHaveBeenCalledTimes(2)
+    expect(registerTurnInputs).toHaveBeenNthCalledWith(1, {
+      ...turn,
+      uploads: [expect.objectContaining({ id: historyUpload.id, versionId: 'upload-version-1' })],
+      materializeOnly: true,
+      optionalHistoricalUploadVersionIds: ['upload-version-1'],
+      versionDistinctUploadPaths: true
+    })
+    expect(registerTurnInputs).toHaveBeenNthCalledWith(2, {
+      ...turn,
+      uploads: [expect.objectContaining({ id: currentUpload.id, versionId: 'upload-version-2' })]
     })
   })
 
