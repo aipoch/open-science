@@ -571,6 +571,8 @@ export const WEB_INVOKE_CHANNELS = {
   'specialist.setEnabled': 'specialist:set-enabled',
   'specialist.setSessionSpecialist': 'specialist:set-session-specialist',
   'specialist.update': 'specialist:update',
+  'speech.cancelReadAnswer': 'speech:cancel-read-answer',
+  'speech.readAnswerSegment': 'speech:read-answer-segment',
   'storage.acceptMissingDataRoot': 'storage:accept-missing-data-root',
   'storage.ackDataRootHandoffFlush': 'storage:ack-data-root-handoff-flush',
   'storage.cancelMigrate': 'storage:cancel-migrate',

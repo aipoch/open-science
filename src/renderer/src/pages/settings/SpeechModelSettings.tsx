@@ -38,6 +38,11 @@ import {
   speechBaseUrl,
   speechMutationSchema,
   supportsSpeechModel,
+  resolveSpeechFilmOverride,
+  speechSnapshotBindings,
+  speechSnapshotUsesService,
+  type SpeechBinding,
+  type SpeechBindingTarget,
   type SpeechVendorId,
   type SpeechServiceRecord as SpeechService,
   type SpeechSnapshot
@@ -56,13 +61,20 @@ const compactModelNames = new Map([
 ])
 export function SpeechSelector({
   state,
-  onManage
+  onManage,
+  active = true
 }: {
   state: State
   onManage: (target: 'local' | 'services') => void
+  active?: boolean
 }): React.JSX.Element {
   const { t } = useTranslation()
   const { snapshot, run, busy, notice, choiceLabel } = state
+  const optionKey = (binding?: SpeechBinding): string =>
+    binding ? `${binding.serviceId}:${binding.choiceId}` : 'local'
+  const defaultBinding = snapshot?.defaultBinding ?? undefined
+  const filmBinding = resolveSpeechFilmOverride(snapshot)
+  const assistantBinding = snapshot?.assistantBinding ?? defaultBinding
   const options =
     snapshot?.services.flatMap((s) =>
       s.choices.map((c) => ({
@@ -75,11 +87,35 @@ export function SpeechSelector({
           !speechLanguageSchema.safeParse(c.language).success
       }))
     ) ?? []
-  const value = snapshot?.binding
-    ? `${snapshot.binding.serviceId}:${snapshot.binding.choiceId}`
-    : 'local'
-  const local = !!snapshot && !snapshot.binding
-  const model = useVoiceModelSnapshot(local ? 'research-narration' : undefined)
+  const selectOptions = (
+    includeSameAsDefault: boolean
+  ): Array<{
+    id: string
+    label: string
+    binding?: SpeechBinding
+    disabled?: boolean
+  }> => [
+    ...(includeSameAsDefault
+      ? [{ id: 'default', label: t('Same as default voice'), binding: undefined }]
+      : [{ id: 'local', label: t('Local Kokoro · English'), binding: undefined }]),
+    ...options
+  ]
+  const saveBinding = (target: SpeechBindingTarget, value: string): void => {
+    if (!snapshot) return
+    const option = options.find((o) => o.id === value)
+    if (value !== 'default' && value !== 'local' && (!option || option.disabled)) return
+    void run({
+      kind: 'bind',
+      target,
+      revision: snapshot.revision,
+      binding: option?.binding
+    })
+  }
+  const value = optionKey(defaultBinding)
+  const filmValue = filmBinding ? optionKey(filmBinding) : 'default'
+  const assistantValue = snapshot?.assistantBinding ? optionKey(assistantBinding) : 'default'
+  const local = !!snapshot && !defaultBinding
+  const model = useVoiceModelSnapshot(active && local ? 'research-narration' : undefined)
   const status = narrationStatus(t, model.snapshot, model.failed)
   return (
     <div className="space-y-3 py-3">
@@ -88,13 +124,9 @@ export function SpeechSelector({
         <Select
           disabled={!snapshot || busy}
           value={value}
-          onValueChange={(id) => {
-            const option = options.find((o) => o.id === id)
-            if (snapshot && (id === 'local' || (option && !option.disabled)))
-              void run({ kind: 'bind', revision: snapshot.revision, binding: option?.binding })
-          }}
+          onValueChange={(id) => saveBinding('default', id)}
         >
-          <SelectTrigger className="min-w-0 flex-1 basis-48" aria-label={t('Text to speech')}>
+          <SelectTrigger className="min-w-0 flex-1 basis-48" aria-label={t('Default voice')}>
             <SelectValue>{state.label}</SelectValue>
             {local && (
               <span
@@ -111,9 +143,8 @@ export function SpeechSelector({
             )}
           </SelectTrigger>
           <SelectContent className="max-w-[var(--radix-select-content-available-width)]">
-            <SelectItem value="local">{t('Local Kokoro · English')}</SelectItem>
-            {options.map((o) => (
-              <SelectItem key={o.id} disabled={o.disabled} value={o.id}>
+            {selectOptions(false).map((o) => (
+              <SelectItem key={o.id} disabled={o.disabled ?? false} value={o.id}>
                 <span className="min-w-0 [overflow-wrap:anywhere]">{o.label}</span>
               </SelectItem>
             ))}
@@ -155,6 +186,56 @@ export function SpeechSelector({
             description={t('Check the speech service and API key in Settings.')}
           />
         )
+      ) : null}
+      {snapshot ? (
+        <div className="grid gap-2 border-t border-border-200 pt-3">
+          <p className="text-xs font-medium text-text-000">{t('Scenario voice overrides')}</p>
+          <div className="grid gap-1.5">
+            <Label className={fieldLabelClassName}>{t('AI answer voice')}</Label>
+            <Select
+              disabled={busy}
+              value={assistantValue}
+              onValueChange={(id) => saveBinding('assistant', id)}
+            >
+              <SelectTrigger aria-label={t('AI answer voice')}>
+                <SelectValue />
+              </SelectTrigger>
+              <SelectContent className="max-w-[var(--radix-select-content-available-width)]">
+                {selectOptions(true).map((o) => (
+                  <SelectItem key={o.id} disabled={o.disabled ?? false} value={o.id}>
+                    <span className="min-w-0 [overflow-wrap:anywhere]">{o.label}</span>
+                  </SelectItem>
+                ))}
+              </SelectContent>
+            </Select>
+            {assistantBinding && (
+              <p className="text-xs text-muted-foreground">
+                {t(
+                  'Reading aloud sends the AI answer text to the selected speech service and may incur charges.'
+                )}
+              </p>
+            )}
+          </div>
+          <div className="grid gap-1.5">
+            <Label className={fieldLabelClassName}>{t('Research film voice')}</Label>
+            <Select
+              disabled={busy}
+              value={filmValue}
+              onValueChange={(id) => saveBinding('film', id)}
+            >
+              <SelectTrigger aria-label={t('Research film voice')}>
+                <SelectValue />
+              </SelectTrigger>
+              <SelectContent className="max-w-[var(--radix-select-content-available-width)]">
+                {selectOptions(true).map((o) => (
+                  <SelectItem key={o.id} disabled={o.disabled ?? false} value={o.id}>
+                    <span className="min-w-0 [overflow-wrap:anywhere]">{o.label}</span>
+                  </SelectItem>
+                ))}
+              </SelectContent>
+            </Select>
+          </div>
+        </div>
       ) : null}
     </div>
   )
@@ -280,14 +361,13 @@ export function SpeechServicesPanel({
         onRemove={(id) => run({ kind: 'remove', id, revision: snapshot.revision })}
         confirmation={({ id, name }) => ({
           title: t('Delete speech service?'),
-          description:
-            snapshot.binding?.serviceId === id
-              ? name +
-                ' · ' +
-                t(
-                  'New tasks will use local Kokoro. Tasks in progress will keep their current voice.'
-                )
-              : name
+          description: speechSnapshotUsesService(snapshot, id)
+            ? name +
+              ' · ' +
+              t(
+                'Affected voice selections will be reset. Tasks in progress will keep their current voice.'
+              )
+            : name
         })}
       />
     </div>
@@ -540,10 +620,11 @@ function SpeechEditor({
       ...service,
       choices: service.choices.map((item) => (item.id === id ? { ...item, ...patch } : item))
     })
-  const unbind =
-    snapshot.binding?.serviceId === service.id &&
-    (existing?.baseUrl !== base ||
-      !service.choices.some((c) => c.id === snapshot.binding?.choiceId))
+  const unbind = speechSnapshotBindings(snapshot).some(
+    (binding) =>
+      binding.serviceId === service.id &&
+      (existing?.baseUrl !== base || !service.choices.some((c) => c.id === binding.choiceId))
+  )
   return (
     <TooltipProvider>
       <form
@@ -903,7 +984,7 @@ function SpeechEditor({
           {unbind && (
             <p className="text-sm">
               {t(
-                'New tasks will use local Kokoro. Tasks in progress will keep their current voice.'
+                'Affected voice selections will be reset. Tasks in progress will keep their current voice.'
               )}
             </p>
           )}

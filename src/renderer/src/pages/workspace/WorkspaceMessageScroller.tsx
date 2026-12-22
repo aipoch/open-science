@@ -120,6 +120,8 @@ import { useTranscriptWindow } from './use-transcript-window'
 import { SessionHistoryLoadButton } from './SessionHistoryLoadButton'
 import { ensureSessionContentLoaded } from '@/lib/session-persistence/session-history'
 import { useHandoffLifecycleEvents } from './useHandoffLifecycleEvents'
+import { speechAnswerAvailable } from '@/lib/session-package-capabilities'
+import { useAnswerSpeech } from './use-answer-speech'
 import {
   createConversationItems,
   hidesBehindPresentationBarrier
@@ -878,6 +880,24 @@ const WorkspaceMessageScrollerImpl = ({
           'legacy'
       ])
     : undefined
+  const answerSpeechEnabled = speechAnswerAvailable()
+  const answerSpeech = useAnswerSpeech(currentPresentationScopeId, answerSpeechEnabled)
+  const {
+    failedMessageId,
+    read: readAnswer,
+    readingMessageId,
+    readingStatus,
+    stop: stopAnswer
+  } = answerSpeech
+  const activeReadStatus =
+    readingStatus === 'loading' || readingStatus === 'playing' ? readingStatus : undefined
+  const handleReadAloud = useCallback(
+    (messageId: string, content: string, retry = false): void => {
+      if (!retry && readingMessageId === messageId) stopAnswer()
+      else void readAnswer(messageId, content)
+    },
+    [readAnswer, readingMessageId, stopAnswer]
+  )
   const { artifactsForMessage } = useWorkspaceArtifactVisibility(activeSession)
 
   const [resolveFileReferences] = useState(createMessageFileReferenceResolver)
@@ -2780,6 +2800,11 @@ const WorkspaceMessageScrollerImpl = ({
                       ),
                       canBranchInNewSession,
                       onBranchInNewSession,
+                      reading: readingMessageId === item.message.id,
+                      readStatus:
+                        readingMessageId === item.message.id ? activeReadStatus : undefined,
+                      readError: failedMessageId === item.message.id,
+                      onReadAloud: answerSpeechEnabled ? handleReadAloud : undefined,
                       turnStartedAt: item.message.responseToMessageId
                         ? transcriptMessageById.get(item.message.responseToMessageId)?.createdAt
                         : undefined,
@@ -2922,6 +2947,14 @@ const WorkspaceMessageScrollerImpl = ({
                                 runtimeIdentity={runtimeIdentity}
                                 canBranchInNewSession={canBranchInNewSession}
                                 onBranchInNewSession={onBranchInNewSession}
+                                reading={readingMessageId === item.message.id}
+                                readStatus={
+                                  readingMessageId === item.message.id
+                                    ? activeReadStatus
+                                    : undefined
+                                }
+                                readError={failedMessageId === item.message.id}
+                                onReadAloud={answerSpeechEnabled ? handleReadAloud : undefined}
                               />
                               {(item.id === latestScheduleFooterId ||
                                 promptMessage?.attribution?.feature === 'schedule') && (

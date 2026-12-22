@@ -706,18 +706,38 @@ const storedSpeech = speechServiceRecordSchema.safeExtend({
 })
 export const sanitizeSpeechSettings = (
   value: Record<string, unknown>
-): Pick<StoredSettings, 'speechServices' | 'filmSpeech' | 'speechRevision'> => {
+): Pick<
+  StoredSettings,
+  | 'speechServices'
+  | 'filmSpeech'
+  | 'speechRevision'
+  | 'speechDefaultBinding'
+  | 'speechAssistantBinding'
+  | 'speechFilmBinding'
+> => {
   const services: NonNullable<StoredSettings['speechServices']> = []
   for (const item of Array.isArray(value.speechServices) ? value.speechServices.slice(0, 16) : []) {
     const parsed = storedSpeech.safeParse(item)
     if (parsed.success && !services.some((s) => s.id === parsed.data.id)) services.push(parsed.data)
   }
-  const binding = speechBindingSchema.safeParse(value.filmSpeech).data
+  // Older builds only authorized film narration. Some development builds also
+  // mirrored an explicit shared default into filmSpeech; never revive that mirror.
+  const legacyFilm = ['speechDefaultBinding', 'speechAssistantBinding', 'speechFilmBinding'].some(
+    (field) => Object.hasOwn(value, field)
+  )
+    ? undefined
+    : speechBindingSchema.safeParse(value.filmSpeech).data
+  const defaultBinding = speechBindingSchema.safeParse(value.speechDefaultBinding).data
+  const assistantBinding = speechBindingSchema.safeParse(value.speechAssistantBinding).data
+  const filmBinding = speechBindingSchema.safeParse(value.speechFilmBinding).data
   const revision = z.uuid().safeParse(value.speechRevision).data
   return {
     ...(services?.length ? { speechServices: services } : {}),
     ...(revision && { speechRevision: revision }),
-    ...(binding && { filmSpeech: binding })
+    ...(legacyFilm && { filmSpeech: legacyFilm }),
+    ...(defaultBinding && { speechDefaultBinding: defaultBinding }),
+    ...(assistantBinding && { speechAssistantBinding: assistantBinding }),
+    ...(filmBinding && { speechFilmBinding: filmBinding })
   }
 }
 
