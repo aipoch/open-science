@@ -108,11 +108,11 @@ describe('ArtifactWriteBudgetOwner', () => {
     ).resolves.toMatchObject({ fileBytes: 5 })
   })
 
-  it('carries unversioned turn bytes into the Session total', async () => {
+  it('counts current-run files even when the turn check stops early', async () => {
     const owner = createOwner({
       usage: () => ({ turnBytes: 0n, sessionBytes: 12n }),
       publications: [{ sourceSessionId: 'storage-session-1', runId: 'run-1' }],
-      files: [artifactFile(), artifactFile({ name: 'native.txt', size: 2, versionId: 'v1' })]
+      files: [artifactFile({ name: 'native.txt', size: 2, versionId: 'v1' }), artifactFile()]
     })
 
     await expect(owner.reserve(request())).rejects.toMatchObject({

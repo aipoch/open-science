@@ -778,7 +778,18 @@ describe('artifact provenance producer and source validation', () => {
       const writing = waitForVersionMirrors(value.storageRoot, row.id)
       // The execution file can be prepared even while evidence sync is blocked.
       await executionStarted
-      release()
+      try {
+        await expect(
+          value.repository.getVersionExecution({
+            projectId: request.projectId,
+            appSessionId: request.appSessionId,
+            artifactId: saved.artifactId,
+            versionId: saved.versionId
+          })
+        ).resolves.toMatchObject({ execution: { producerRunId: 'producer-run' } })
+      } finally {
+        release()
+      }
       await expect(writing).rejects.toThrow(failed + ' sync interrupted')
       expect(row.state).toBe('pending')
       const execution = join(value.storageRoot, row.executionSnapshotStorageKey!)

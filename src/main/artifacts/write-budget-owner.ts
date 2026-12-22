@@ -307,15 +307,15 @@ class ArtifactWriteBudgetOwner {
     const turnEntries = entries.filter((entry) => entry.turn)
     const confirmedTurn = await unversionedBytes(turnEntries, turnBytes, budgets.artifactTurnBytes)
     assertWithinResourceBudget('turn', turnBytes + confirmedTurn, budgets.artifactTurnBytes)
-    const knownSession = sessionBytes + confirmedTurn
+    // The turn check can stop early. Reuse its version lookups, not its partial total.
     const confirmedSession = await unversionedBytes(
-      entries.filter((entry) => !entry.turn),
-      knownSession,
+      entries,
+      sessionBytes,
       budgets.artifactSessionBytes
     )
     assertWithinResourceBudget(
       'session',
-      knownSession + confirmedSession,
+      sessionBytes + confirmedSession,
       budgets.artifactSessionBytes
     )
   }
