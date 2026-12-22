@@ -1,7 +1,8 @@
 import { createPublicKey, verify } from 'node:crypto'
-import { lookup as dnsLookup } from 'node:dns/promises'
-import ipaddr from 'ipaddr.js'
-import { Agent, buildConnector, fetch as pinnedFetch } from 'undici'
+import { Readable } from 'node:stream'
+import { requestPublicHttps } from '@aipoch/resilient-download'
+import { parseSystemProxyRules } from '../settings/system-proxy'
+import { netFetchWithManualRedirect } from '../network-fetch'
 import { tunnelThroughProxy } from '@aipoch/notebook-network-sandbox'
 import { runtimeNetwork } from '../runtime-network'
 import { z } from 'zod'
@@ -37,7 +38,7 @@ import {
   normalizeMarketplaceSkillName,
   type SubscribedMarketplacePackage
 } from './source-package'
-import { isDisallowedIpAddress, parseSafeExternalHttpsUrl } from './source-url'
+import { parseSafeExternalHttpsUrl } from './source-url'
 import {
   buildSkillMarketplaceSourceId,
   type StoredSkillMarketplaceSource
@@ -149,6 +150,7 @@ async function readBoundedResponseBytes(
 ): Promise<Uint8Array> {
   const declared = Number(response.headers?.get('content-length') ?? '')
   if (Number.isFinite(declared) && declared > maxBytes) {
+    await response.body?.cancel().catch(() => undefined)
     throw new AdapterIntegrityError('Response exceeds maximum allowed size.')
   }
   if (!response.body) {
@@ -185,81 +187,47 @@ async function readBoundedResponseBytes(
   }
 }
 
-export async function defaultResolveHostAddresses(hostname: string): Promise<readonly string[]> {
-  try {
-    const records = await dnsLookup(hostname, { all: true })
-    return records.map((record) => record.address)
-  } catch {
-    return []
-  }
-}
-
-export function marketplaceProxyRoute(directive: string): URL | undefined {
-  // Use the host's preferred route. Never fall back to DIRECT after a proxy error.
+export function marketplaceProxyRoute(directive: string): string | undefined {
+  // Do not silently fall through to DIRECT when the preferred route is invalid.
   const first = directive.split(';')[0].trim()
   if (first.toUpperCase() === 'DIRECT') return
-  const route =
-    /^(PROXY|HTTP|HTTPS|SOCKS|SOCKS4|SOCKS5)\s+((?:\[[a-f\d:]+\]|[a-z\d._-]+)(?::[1-9]\d{0,4})?)$/i.exec(
-      first
-    )
+  const rules = parseSystemProxyRules(first)
+  const route = rules.HTTPS_PROXY ?? rules.ALL_PROXY
   if (!route) throw new AdapterNetworkError('Unsupported Marketplace proxy route.')
-  const kind = route[1].toLowerCase()
-  return new URL(`${kind === 'proxy' ? 'http' : kind}://${route[2]}`)
+  return route
 }
 
-async function publicAddressAgent(
-  fetchImpl: typeof globalThis.fetch,
-  url: URL,
-  signal: AbortSignal,
-  resolveHostAddresses?: (hostname: string) => Promise<readonly string[]>
-): Promise<Agent | undefined> {
-  const resolver =
-    resolveHostAddresses ??
-    (fetchImpl === globalThis.fetch ? defaultResolveHostAddresses : undefined)
-  if (!resolver) return
-  const host = url.hostname
-    .toLowerCase()
-    .replace(/^\[|\]$/g, '')
-    .replace(/\.+$/, '')
-  if (ipaddr.isValid(host)) return
-  const addresses = await resolver(host)
-  if (!addresses.length) {
-    throw new AdapterNetworkError('Marketplace hostname could not be resolved.')
+// safeMarketplaceFetch owns redirects and strips credentials before each new origin.
+// Only authenticated hops need the host transport. Never pass tokens to public downloads.
+export const fetchMarketplaceSource: typeof globalThis.fetch = async (input, init) => {
+  const request = new Request(input, init)
+  if (request.method !== 'GET' || request.redirect !== 'manual') {
+    throw new AdapterValidationError('Expected a manual-redirect GET request.')
   }
-  if (addresses.some((address) => isDisallowedIpAddress(address))) {
-    throw new AdapterValidationError('Only public HTTPS URLs are supported.')
+  if (request.headers.has('authorization') || request.headers.has('x-api-key')) {
+    return netFetchWithManualRedirect(input, init)
   }
-  // Keep the URL hostname for Host and TLS, but never resolve it again at connection time.
-  const address = addresses[0]
-  if (resolveHostAddresses === defaultResolveHostAddresses) {
-    const directive = await raceWithAbort(runtimeNetwork().resolveProxy(url.href), signal)
-    const proxy = marketplaceProxyRoute(directive)
-    if (proxy) {
-      const tls = buildConnector({ timeout: 15_000 })
-      return new Agent({
-        connect(options, callback) {
-          void tunnelThroughProxy(proxy, address, 443, undefined, signal).then(
-            (socket) => {
-              if (signal.aborted) {
-                socket.destroy()
-                callback(new Error('Marketplace request aborted.'), null)
-                return
-              }
-              tls({ ...options, servername: host, httpSocket: socket }, callback)
-            },
-            () => callback(new Error('Marketplace proxy tunnel failed.'), null)
-          )
-        }
-      })
-    }
-  }
-  const family = ipaddr.parse(address).kind() === 'ipv4' ? 4 : 6
-  return new Agent({
-    connect: {
-      family,
-      lookup: (_name, _options, callback) => callback(null, address, family)
-    }
+  const { signal } = request
+  const incoming = await requestPublicHttps(request.url, signal, {
+    accept: request.headers.get('accept') ?? undefined,
+    resolveProxy: async (target) =>
+      marketplaceProxyRoute(await raceWithAbort(runtimeNetwork().resolveProxy(target), signal)),
+    tunnel: (proxy, address, port, abort) =>
+      tunnelThroughProxy(proxy, address, port, undefined, abort),
+    allowProxyHostnameResolution: true
   })
+  const status = incoming.statusCode ?? 502
+  const headers = new Headers()
+  for (const key of ['content-length', 'location'] as const) {
+    const value = incoming.headers[key]
+    if (value !== undefined) headers.set(key, value)
+  }
+  // Redirects and errors only need headers. Release their sockets immediately.
+  if (status < 200 || status >= 300 || status === 204 || status === 205) {
+    incoming.destroy()
+    return new Response(null, { status, headers })
+  }
+  return new Response(Readable.toWeb(incoming) as ReadableStream<Uint8Array>, { status, headers })
 }
 
 export async function safeMarketplaceFetch(
@@ -270,7 +238,6 @@ export async function safeMarketplaceFetch(
     headers?: Record<string, string>
     maxBytes?: number
     signal?: AbortSignal
-    resolveHostAddresses?: (hostname: string) => Promise<readonly string[]>
   } = {}
 ): Promise<{ bytes: Uint8Array; finalUrl: string; status: number }> {
   const signal = options.signal ?? AbortSignal.timeout(20_000)
@@ -279,18 +246,10 @@ export async function safeMarketplaceFetch(
   let currentHeaders: Record<string, string> = { ...(options.headers ?? {}) }
 
   for (let hop = 0; hop <= MAX_REDIRECTS; hop += 1) {
-    const agent = await publicAddressAgent(
-      fetchImpl,
-      currentUrl,
-      signal,
-      options.resolveHostAddresses
-    )
     let response: Response
     try {
       signal.throwIfAborted()
-      const request = agent ? (pinnedFetch as unknown as typeof globalThis.fetch) : fetchImpl
-      response = await request(currentUrl.href, {
-        ...(agent ? { dispatcher: agent } : {}),
+      response = await fetchImpl(currentUrl.href, {
         method: 'GET',
         headers: currentHeaders,
         credentials: 'omit',
@@ -357,8 +316,6 @@ export async function safeMarketplaceFetch(
       throw new AdapterNetworkError(
         error instanceof Error ? error.message : 'Marketplace network request failed.'
       )
-    } finally {
-      if (agent) await agent.destroy()
     }
   }
   throw new AdapterNetworkError('Redirect limit exceeded.')
@@ -371,7 +328,6 @@ async function fetchJsonSafe(
     headers?: Record<string, string>
     maxBytes?: number
     signal?: AbortSignal
-    resolveHostAddresses?: (hostname: string) => Promise<readonly string[]>
   } = {}
 ): Promise<{ data: unknown; bytes: Uint8Array; finalUrl: string }> {
   const authenticated = Object.keys(options.headers ?? {}).some((name) =>
@@ -454,8 +410,7 @@ async function fetchOptionalSignatureVerification(
   manifestBytes: Uint8Array,
   signal?: AbortSignal,
   pinned?: { keyId: string; publicKey: string; keyFingerprint: string },
-  headers?: Record<string, string>,
-  resolveHostAddresses?: (hostname: string) => Promise<readonly string[]>
+  headers?: Record<string, string>
 ): Promise<
   | { trust: 'verified'; keyId: string; publicKey: string; keyFingerprint: string }
   | { trust: 'user-approved' }
@@ -469,8 +424,7 @@ async function fetchOptionalSignatureVerification(
       maxBytes: 16 * 1024,
       signal,
       headers: { Accept: 'application/json', ...(headers ?? {}) },
-      credentialOrigin: manifestOrigin,
-      resolveHostAddresses
+      credentialOrigin: manifestOrigin
     })
     if (new URL(sigResponse.finalUrl).origin !== manifestOrigin) {
       throw new AdapterIntegrityError('Marketplace signature redirected to a different origin.')
@@ -986,7 +940,6 @@ type GitHubAdapterDependencies = {
   fetch: typeof globalThis.fetch
   getGitHubFetch: (tokenOverride?: string) => Promise<FetchLike>
   decryptToken?: (encrypted: string) => string | undefined
-  resolveHostAddresses?: (hostname: string) => Promise<readonly string[]>
 }
 
 function requireSourceToken(
@@ -1114,8 +1067,7 @@ async function resolveGitHubRefViaSmartHttp(
   requestedRef: string | undefined,
   fetchImpl: typeof globalThis.fetch,
   signal: AbortSignal,
-  authToken?: string,
-  resolveHostAddresses?: (hostname: string) => Promise<readonly string[]>
+  authToken?: string
 ): Promise<{ ref: string; commitSha: string }> {
   const url = `https://github.com/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}.git/info/refs?service=git-upload-pack`
   const basicAuth = authToken
@@ -1128,8 +1080,7 @@ async function resolveGitHubRefViaSmartHttp(
       Accept: 'application/x-git-upload-pack-advertisement',
       ...(basicAuth ? { Authorization: `Basic ${basicAuth}` } : {})
     },
-    signal,
-    resolveHostAddresses
+    signal
   })
   const parsed = parseGitSmartHttpRefs(bytes)
   const ref = requestedRef?.trim() || parsed.defaultBranch || 'main'
@@ -1208,8 +1159,7 @@ async function resolveGitHubCommitShaWithFallback(
   githubFetch: FetchLike,
   plainFetch: typeof globalThis.fetch,
   signal: AbortSignal,
-  authToken?: string,
-  resolveHostAddresses?: (hostname: string) => Promise<readonly string[]>
+  authToken?: string
 ): Promise<string> {
   try {
     return await resolveGitHubCommitSha(owner, repo, ref, githubFetch, signal)
@@ -1224,8 +1174,7 @@ async function resolveGitHubCommitShaWithFallback(
         ref,
         plainFetch,
         signal,
-        authToken,
-        resolveHostAddresses
+        authToken
       )
       return resolved.commitSha
     } catch {
@@ -1313,8 +1262,7 @@ async function fetchClaudePluginMarketplace(
   refOrSha: string,
   fetchImpl: typeof globalThis.fetch,
   signal: AbortSignal,
-  authToken?: string,
-  resolveHostAddresses?: (hostname: string) => Promise<readonly string[]>
+  authToken?: string
 ): Promise<
   | {
       manifest: z.infer<typeof claudePluginMarketplaceSchema>
@@ -1327,8 +1275,7 @@ async function fetchClaudePluginMarketplace(
     const { data } = await fetchJsonSafe(fetchImpl, url, {
       maxBytes: 4 * 1024 * 1024,
       headers: authToken ? { Authorization: `Bearer ${authToken}` } : undefined,
-      signal: AbortSignal.any([signal, AbortSignal.timeout(10_000)]),
-      resolveHostAddresses
+      signal: AbortSignal.any([signal, AbortSignal.timeout(10_000)])
     })
     const parsed = claudePluginMarketplaceSchema.safeParse(data)
     if (!parsed.success) return undefined
@@ -1392,8 +1339,7 @@ async function downloadGitHubRepoArchive(
   fetchImpl: typeof globalThis.fetch,
   signal: AbortSignal,
   authToken?: string,
-  sourceId?: string,
-  resolveHostAddresses?: (hostname: string) => Promise<readonly string[]>
+  sourceId?: string
 ): Promise<CachedGitHubZip> {
   signal.throwIfAborted()
   const authDigest = authToken ? sha256(Buffer.from(authToken)).slice(0, 12) : 'anon'
@@ -1418,8 +1364,7 @@ async function downloadGitHubRepoArchive(
           Accept: 'application/zip, application/octet-stream',
           ...(authToken ? { Authorization: `Bearer ${authToken}` } : {})
         },
-        signal: downloadSignal,
-        resolveHostAddresses
+        signal: downloadSignal
       })
       downloadSignal.throwIfAborted()
       const buffer = Buffer.from(bytes)
@@ -1473,8 +1418,7 @@ async function scanGitHubRepoViaZip(
   fetchImpl: typeof globalThis.fetch,
   signal: AbortSignal,
   authToken?: string,
-  sourceId?: string,
-  resolveHostAddresses?: (hostname: string) => Promise<readonly string[]>
+  sourceId?: string
 ): Promise<ScannedSkill[]> {
   const archive = await downloadGitHubRepoArchive(
     owner,
@@ -1483,8 +1427,7 @@ async function scanGitHubRepoViaZip(
     fetchImpl,
     signal,
     authToken,
-    sourceId,
-    resolveHostAddresses
+    sourceId
   )
   const rootPrefix = archive.rootFolder ? `${archive.rootFolder}/` : ''
   const seenDirs = new Set<string>()
@@ -1519,8 +1462,7 @@ async function extractSkillFilesFromGitHubArchive(
   fetchImpl: typeof globalThis.fetch,
   signal: AbortSignal,
   authToken?: string,
-  sourceId?: string,
-  resolveHostAddresses?: (hostname: string) => Promise<readonly string[]>
+  sourceId?: string
 ): Promise<FetchedSkillFile[]> {
   const archive = await downloadGitHubRepoArchive(
     owner,
@@ -1529,8 +1471,7 @@ async function extractSkillFilesFromGitHubArchive(
     fetchImpl,
     signal,
     authToken,
-    sourceId,
-    resolveHostAddresses
+    sourceId
   )
   const normalizedPath = skillPath.replace(/^\/+|\/+$/g, '')
   const prefix = normalizedPath
@@ -1588,8 +1529,7 @@ async function loadSpecialistReleases(
   rootUrl: string,
   root: z.infer<typeof specialistJsonRootSchema>,
   signal: AbortSignal,
-  headers?: Record<string, string>,
-  resolveHostAddresses?: (hostname: string) => Promise<readonly string[]>
+  headers?: Record<string, string>
 ): Promise<
   Array<{
     specialist: z.infer<typeof specialistJsonRootSchema>['specialists'][number]
@@ -1603,8 +1543,7 @@ async function loadSpecialistReleases(
       const { bytes } = await safeMarketplaceFetch(fetchImpl, releaseUrl, {
         maxBytes: 8 * 1024 * 1024,
         signal,
-        headers: { Accept: 'application/json', ...(headers ?? {}) },
-        resolveHostAddresses
+        headers: { Accept: 'application/json', ...(headers ?? {}) }
       })
       if (sha256(bytes) !== specialist.latest.release.sha256.toLowerCase()) {
         throw new AdapterIntegrityError(`Specialist release digest mismatch for ${specialist.id}.`)
@@ -1872,7 +1811,6 @@ export async function inspectExternalSkillSource(
   }
 ): Promise<InspectedExternalSourceResult> {
   const signal = AbortSignal.timeout(25_000)
-  const resolveHostAddresses = dependencies.resolveHostAddresses
   const rawInput = request.url?.trim() ?? ''
   if (!rawInput) throw new AdapterValidationError('Enter a Marketplace URL or GitHub repository.')
   const authToken = request.authToken?.trim() || undefined
@@ -1929,8 +1867,7 @@ export async function inspectExternalSkillSource(
             undefined,
             dependencies.fetch,
             signal,
-            authToken,
-            resolveHostAddresses
+            authToken
           )
           ref = resolved.ref
           commitSha = resolved.commitSha
@@ -1996,8 +1933,7 @@ export async function inspectExternalSkillSource(
         try {
           const { data, bytes } = await fetchJsonSafe(dependencies.fetch, rawMarketplaceUrl, {
             headers: bearerHeaders,
-            signal,
-            resolveHostAddresses
+            signal
           })
           const parsedSkillJson = openScienceSkillJsonRootSchema.safeParse(data)
           if (parsedSkillJson.success) {
@@ -2007,8 +1943,7 @@ export async function inspectExternalSkillSource(
               bytes,
               signal,
               undefined,
-              bearerHeaders,
-              resolveHostAddresses
+              bearerHeaders
             )
             if (sig.trust === 'verified')
               parsedSkillJson.data.skills.forEach(requireSignedListingDigests)
@@ -2060,16 +1995,14 @@ export async function inspectExternalSkillSource(
               bytes,
               signal,
               undefined,
-              bearerHeaders,
-              resolveHostAddresses
+              bearerHeaders
             )
             const releases = await loadSpecialistReleases(
               dependencies.fetch,
               rawMarketplaceUrl,
               parsedSpecialistJson.data,
               signal,
-              bearerHeaders,
-              resolveHostAddresses
+              bearerHeaders
             )
             const name =
               request.name?.trim() ||
@@ -2125,8 +2058,7 @@ export async function inspectExternalSkillSource(
           commitSha ?? ref,
           dependencies.fetch,
           signal,
-          authToken,
-          resolveHostAddresses
+          authToken
         )
         if (pluginMarketplace) {
           const matchingPluginSkills = extractClaudePluginSkills(
@@ -2160,8 +2092,7 @@ export async function inspectExternalSkillSource(
             githubFetch,
             dependencies.fetch,
             signal,
-            authToken,
-            resolveHostAddresses
+            authToken
           ).catch((shaError) => {
             if (isRateLimitErrorMessage(scanError)) {
               throw new AdapterNetworkError(
@@ -2178,8 +2109,7 @@ export async function inspectExternalSkillSource(
             dependencies.fetch,
             signal,
             authToken,
-            undefined,
-            resolveHostAddresses
+            undefined
           )
         } catch (zipError) {
           if (isRateLimitErrorMessage(scanError)) {
@@ -2214,7 +2144,7 @@ export async function inspectExternalSkillSource(
     const { data } = await fetchJsonSafe(
       dependencies.fetch,
       `${baseUrl}/api/skills?page=1&pageSize=1`,
-      { headers, signal, resolveHostAddresses }
+      { headers, signal }
     )
     const parsed = skillHubListSchema.safeParse(data)
     if (!parsed.success) {
@@ -2251,7 +2181,7 @@ export async function inspectExternalSkillSource(
       const { data } = await fetchJsonSafe(
         dependencies.fetch,
         `${baseUrl}/api/v1/skills?per_page=1`,
-        { headers: { Authorization: `Bearer ${authToken}` }, signal, resolveHostAddresses }
+        { headers: { Authorization: `Bearer ${authToken}` }, signal }
       )
       const parsed = skillsShV1ListSchema.safeParse(data)
       if (!parsed.success) {
@@ -2260,8 +2190,7 @@ export async function inspectExternalSkillSource(
       skillCount = parsed.data.pagination?.total ?? parsed.data.data.length
     } else {
       const { data } = await fetchJsonSafe(dependencies.fetch, `${baseUrl}/api/skills/all-time/0`, {
-        signal,
-        resolveHostAddresses
+        signal
       })
       const parsed = skillsShPublicListSchema.safeParse(data)
       if (!parsed.success) {
@@ -2312,8 +2241,7 @@ export async function inspectExternalSkillSource(
     try {
       const { data, bytes, finalUrl } = await fetchJsonSafe(dependencies.fetch, probeUrl, {
         headers: bearerHeaders,
-        signal,
-        resolveHostAddresses
+        signal
       })
 
       assertPersistableSourceUrl(new URL(finalUrl))
@@ -2325,8 +2253,7 @@ export async function inspectExternalSkillSource(
           bytes,
           signal,
           undefined,
-          bearerHeaders,
-          resolveHostAddresses
+          bearerHeaders
         )
         if (sig.trust === 'verified') skillJson.data.skills.forEach(requireSignedListingDigests)
         const name = request.name?.trim() || skillJson.data.marketplace.name || parsedUrl.hostname
@@ -2368,16 +2295,14 @@ export async function inspectExternalSkillSource(
           bytes,
           signal,
           undefined,
-          bearerHeaders,
-          resolveHostAddresses
+          bearerHeaders
         )
         const releases = await loadSpecialistReleases(
           dependencies.fetch,
           finalUrl,
           specialistJson.data,
           signal,
-          bearerHeaders,
-          resolveHostAddresses
+          bearerHeaders
         )
         const name =
           request.name?.trim() || specialistJson.data.marketplace.name || parsedUrl.hostname
@@ -2547,7 +2472,6 @@ export async function loadSubscribedSourceCatalog(
   const signal = dependencies.sourceSignal
     ? AbortSignal.any([deadline, dependencies.sourceSignal])
     : deadline
-  const resolveHostAddresses = dependencies.resolveHostAddresses
 
   switch (source.kind) {
     case 'github': {
@@ -2563,8 +2487,7 @@ export async function loadSubscribedSourceCatalog(
         githubFetch,
         dependencies.fetch,
         signal,
-        token,
-        resolveHostAddresses
+        token
       )
       const subpath = source.subpath?.replace(/^\/+|\/+$/g, '')
       const pluginMarketplace = await fetchClaudePluginMarketplace(
@@ -2573,8 +2496,7 @@ export async function loadSubscribedSourceCatalog(
         commitSha,
         dependencies.fetch,
         signal,
-        token,
-        resolveHostAddresses
+        token
       )
 
       let catalogItems: Array<{ path: string; name: string; category?: string }> = []
@@ -2614,8 +2536,7 @@ export async function loadSubscribedSourceCatalog(
               dependencies.fetch,
               signal,
               token,
-              source.id,
-              resolveHostAddresses
+              source.id
             )
           } catch (zipError) {
             if (isRateLimitErrorMessage(scanError)) {
@@ -2642,8 +2563,7 @@ export async function loadSubscribedSourceCatalog(
           const { bytes } = await safeMarketplaceFetch(dependencies.fetch, rawSkillMdUrl, {
             maxBytes: 512 * 1024,
             headers: token ? { Authorization: `Bearer ${token}` } : undefined,
-            signal: AbortSignal.any([signal, AbortSignal.timeout(8000)]),
-            resolveHostAddresses
+            signal: AbortSignal.any([signal, AbortSignal.timeout(8000)])
           })
           const parsed = parseSkillDocument(decodeUtf8(bytes))
           return {
@@ -2718,8 +2638,7 @@ export async function loadSubscribedSourceCatalog(
       const authHeaders = token ? { Authorization: `Bearer ${token}` } : undefined
       const { data, bytes, finalUrl } = await fetchJsonSafe(dependencies.fetch, source.url, {
         headers: authHeaders,
-        signal,
-        resolveHostAddresses
+        signal
       })
       if (source.publicKey && source.keyId && source.keyFingerprint) {
         await fetchOptionalSignatureVerification(
@@ -2732,8 +2651,7 @@ export async function loadSubscribedSourceCatalog(
             publicKey: source.publicKey,
             keyFingerprint: source.keyFingerprint
           },
-          authHeaders,
-          resolveHostAddresses
+          authHeaders
         )
       }
       const root = openScienceSkillJsonRootSchema.parse(data)
@@ -2758,8 +2676,7 @@ export async function loadSubscribedSourceCatalog(
       const authHeaders = token ? { Authorization: `Bearer ${token}` } : undefined
       const { data, bytes, finalUrl } = await fetchJsonSafe(dependencies.fetch, source.url, {
         headers: authHeaders,
-        signal,
-        resolveHostAddresses
+        signal
       })
       if (source.publicKey && source.keyId && source.keyFingerprint) {
         await fetchOptionalSignatureVerification(
@@ -2772,8 +2689,7 @@ export async function loadSubscribedSourceCatalog(
             publicKey: source.publicKey,
             keyFingerprint: source.keyFingerprint
           },
-          authHeaders,
-          resolveHostAddresses
+          authHeaders
         )
       }
       const root = specialistJsonRootSchema.parse(data)
@@ -2782,8 +2698,7 @@ export async function loadSubscribedSourceCatalog(
         finalUrl,
         root,
         signal,
-        authHeaders,
-        resolveHostAddresses
+        authHeaders
       )
       const { entries, categories, contexts } = buildSpecialistSkillEntries(
         source,
@@ -2826,14 +2741,12 @@ export async function loadSubscribedSourceCatalog(
       const [listResult, catsResult] = await Promise.all([
         fetchJsonSafe(dependencies.fetch, `${source.url}/api/skills?${params.toString()}`, {
           headers,
-          signal,
-          resolveHostAddresses
+          signal
         }),
         shouldFetchCats
           ? fetchJsonSafe(dependencies.fetch, `${source.url}/api/v1/categories`, {
               headers,
-              signal,
-              resolveHostAddresses
+              signal
             }).catch(() => undefined)
           : Promise.resolve(undefined)
       ])
@@ -2962,7 +2875,7 @@ export async function loadSubscribedSourceCatalog(
           const { data } = await fetchJsonSafe(
             dependencies.fetch,
             `${source.url}/api/v1/skills/search?q=${encodeURIComponent(query)}&limit=${pageSize}`,
-            { headers, signal, resolveHostAddresses }
+            { headers, signal }
           )
           const parsed = skillsShV1ListSchema.parse(data)
           rawItems = parsed.data
@@ -2972,7 +2885,7 @@ export async function loadSubscribedSourceCatalog(
           const { data } = await fetchJsonSafe(
             dependencies.fetch,
             `${source.url}/api/v1/skills?view=${encodeURIComponent(sort)}&page=${apiPage}&per_page=${pageSize}`,
-            { headers, signal, resolveHostAddresses }
+            { headers, signal }
           )
           const parsed = skillsShV1ListSchema.parse(data)
           rawItems = parsed.data
@@ -2984,7 +2897,7 @@ export async function loadSubscribedSourceCatalog(
           const { data } = await fetchJsonSafe(
             dependencies.fetch,
             `${source.url}/api/search?q=${encodeURIComponent(query)}&limit=${pageSize}`,
-            { signal, resolveHostAddresses }
+            { signal }
           )
           const parsed = skillsShPublicListSchema.parse(data)
           rawItems = parsed.skills
@@ -2994,7 +2907,7 @@ export async function loadSubscribedSourceCatalog(
           const { data } = await fetchJsonSafe(
             dependencies.fetch,
             `${source.url}/api/skills/${encodeURIComponent(sort)}/${apiPage}`,
-            { signal, resolveHostAddresses }
+            { signal }
           )
           const parsed = skillsShPublicListSchema.parse(data)
           rawItems = parsed.skills
@@ -3137,7 +3050,6 @@ async function resolveSkillsShPublicGitHubFiles(
   dependencies: {
     fetch: typeof globalThis.fetch
     getGitHubFetch: () => Promise<FetchLike>
-    resolveHostAddresses?: (hostname: string) => Promise<readonly string[]>
   },
   signal: AbortSignal,
   sourceId?: string
@@ -3209,8 +3121,7 @@ async function resolveSkillsShPublicGitHubFiles(
         undefined,
         dependencies.fetch,
         signal,
-        undefined,
-        dependencies.resolveHostAddresses
+        undefined
       )
       defaultBranch = resolved.commitSha
     }
@@ -3221,8 +3132,7 @@ async function resolveSkillsShPublicGitHubFiles(
       githubFetch,
       dependencies.fetch,
       signal,
-      undefined,
-      dependencies.resolveHostAddresses
+      undefined
     )
     const zipScanned = await scanGitHubRepoViaZip(
       owner,
@@ -3231,8 +3141,7 @@ async function resolveSkillsShPublicGitHubFiles(
       dependencies.fetch,
       signal,
       undefined,
-      sourceId,
-      dependencies.resolveHostAddresses
+      sourceId
     )
     const zipMatch = selectMatchedRepoSkill(zipScanned, slug, entryName)
     const targetPath = resolvedPath ?? zipMatch?.path
@@ -3247,8 +3156,7 @@ async function resolveSkillsShPublicGitHubFiles(
       dependencies.fetch,
       signal,
       undefined,
-      sourceId,
-      dependencies.resolveHostAddresses
+      sourceId
     )
     const skillMd = files.find((f) => f.relativePath.toLowerCase() === 'skill.md')
     if (!skillMd) {
@@ -3266,8 +3174,7 @@ async function resolveSkillsShPublicGitHubFiles(
     try {
       const { bytes } = await safeMarketplaceFetch(dependencies.fetch, rawUrl, {
         maxBytes: 1024 * 1024,
-        signal,
-        resolveHostAddresses: dependencies.resolveHostAddresses
+        signal
       })
       const text = decodeUtf8(bytes)
       parseSkillDocument(text)
@@ -3288,8 +3195,7 @@ async function resolveSkillsShWellKnownFiles(
   domain: string,
   slug: string,
   fetchImpl: typeof globalThis.fetch,
-  signal: AbortSignal,
-  resolveHostAddresses?: (hostname: string) => Promise<readonly string[]>
+  signal: AbortSignal
 ): Promise<{ files: FetchedSkillFile[]; skillMdText: string }> {
   if (!isValidWellKnownDomain(domain)) {
     throw new AdapterValidationError('Invalid well-known skill host.')
@@ -3297,8 +3203,7 @@ async function resolveSkillsShWellKnownFiles(
   const normalizedDomain = domain.trim().toLowerCase().replace(/\.+$/, '')
   const baseUrl = `https://${normalizedDomain}/.well-known/skills`
   const { data } = await fetchJsonSafe(fetchImpl, `${baseUrl}/index.json`, {
-    signal,
-    resolveHostAddresses
+    signal
   })
   const index = wellKnownIndexSchema.parse(data)
   const item =
@@ -3333,8 +3238,7 @@ async function resolveSkillsShWellKnownFiles(
     const fileUrl = `${baseUrl}/${encodePathSegments(item.name)}/${encodePathSegments(relPath)}`
     const { bytes } = await safeMarketplaceFetch(fetchImpl, fileUrl, {
       maxBytes: Math.min(limits.maxFileBytes, limits.maxTotalBytes - totalBytes),
-      signal,
-      resolveHostAddresses
+      signal
     })
     totalBytes += bytes.byteLength
     files.push({
@@ -3357,7 +3261,6 @@ export async function loadSubscribedSourceDetail(
   const signal = dependencies.sourceSignal
     ? AbortSignal.any([deadline, dependencies.sourceSignal])
     : deadline
-  const resolveHostAddresses = dependencies.resolveHostAddresses
 
   switch (source.kind) {
     case 'github': {
@@ -3385,8 +3288,7 @@ export async function loadSubscribedSourceDetail(
             dependencies.fetch,
             signal,
             token,
-            source.id,
-            resolveHostAddresses
+            source.id
           )
           const skillMd = extracted.find((file) => file.relativePath === 'SKILL.md')
           if (!skillMd) {
@@ -3401,8 +3303,7 @@ export async function loadSubscribedSourceDetail(
             const { bytes } = await safeMarketplaceFetch(dependencies.fetch, rawUrl, {
               maxBytes: 1024 * 1024,
               headers: token ? { Authorization: `Bearer ${token}` } : undefined,
-              signal,
-              resolveHostAddresses
+              signal
             })
             skillMdBuffer = bytes
             files = ['SKILL.md']
@@ -3443,8 +3344,7 @@ export async function loadSubscribedSourceDetail(
         const releaseUrl = resolveSafeManifestUrl(ctx.listing.release.path, ctx.baseUrl)
         const { bytes, data } = await fetchJsonSafe(dependencies.fetch, releaseUrl, {
           headers: authHeaders,
-          signal,
-          resolveHostAddresses
+          signal
         })
         if (
           ctx.listing.release.sha256 &&
@@ -3485,14 +3385,13 @@ export async function loadSubscribedSourceDetail(
           `${source.url}/api/v1/skills/${encodeURIComponent(slug)}`,
           {
             headers,
-            signal,
-            resolveHostAddresses
+            signal
           }
         ),
         fetchJsonSafe(
           dependencies.fetch,
           `${source.url}/api/v1/skills/${encodeURIComponent(slug)}/files`,
-          { headers, signal, resolveHostAddresses }
+          { headers, signal }
         )
       ])
       if (detailRes.status === 'rejected') throw detailRes.reason
@@ -3567,13 +3466,11 @@ export async function loadSubscribedSourceDetail(
         const [detailRes, auditRes] = await Promise.allSettled([
           fetchJsonSafe(dependencies.fetch, `${source.url}/api/v1/skills/${encodedId}`, {
             headers,
-            signal,
-            resolveHostAddresses
+            signal
           }),
           fetchJsonSafe(dependencies.fetch, `${source.url}/api/v1/skills/audit/${encodedId}`, {
             headers,
-            signal,
-            resolveHostAddresses
+            signal
           })
         ])
         if (detailRes.status === 'rejected') throw detailRes.reason
@@ -3636,8 +3533,7 @@ export async function loadSubscribedSourceDetail(
         ctx.sourceRepo,
         ctx.slug,
         dependencies.fetch,
-        signal,
-        resolveHostAddresses
+        signal
       )
       const parsedMd = parseSkillDocument(wellKnown.skillMdText)
       return {
@@ -3668,7 +3564,6 @@ export async function downloadSubscribedSourcePackage(
   if (cancellation) signals.push(cancellation)
   const signal = signals.length === 1 ? deadline : AbortSignal.any(signals)
   signal.throwIfAborted()
-  const resolveHostAddresses = dependencies.resolveHostAddresses
 
   switch (source.kind) {
     case 'github': {
@@ -3693,8 +3588,7 @@ export async function downloadSubscribedSourcePackage(
             dependencies.fetch,
             signal,
             token,
-            source.id,
-            resolveHostAddresses
+            source.id
           )
         } catch (zipError) {
           if (isRateLimitErrorMessage(fetchError)) {
@@ -3728,8 +3622,7 @@ export async function downloadSubscribedSourcePackage(
         headers: {
           Accept: 'application/octet-stream',
           ...(token ? { Authorization: `Bearer ${token}` } : {})
-        },
-        resolveHostAddresses
+        }
       })
       if (
         ctx.listing.artifact.bytes !== undefined &&
@@ -3793,8 +3686,7 @@ export async function downloadSubscribedSourcePackage(
           const downloaded = await safeMarketplaceFetch(dependencies.fetch, candidate.url, {
             maxBytes: limits.maxBundleBytes,
             signal,
-            headers: candidate.headers,
-            resolveHostAddresses
+            headers: candidate.headers
           })
           zipBytes = downloaded.bytes
           break
@@ -3835,7 +3727,7 @@ export async function downloadSubscribedSourcePackage(
       const { bytes } = await safeMarketplaceFetch(
         dependencies.fetch,
         `${source.url}/api/v1/download?${query.toString()}`,
-        { headers, maxBytes: limits.maxSkillArchiveBytes, signal, resolveHostAddresses }
+        { headers, maxBytes: limits.maxSkillArchiveBytes, signal }
       )
       const files = extractSkillFilesFromZip(Buffer.from(bytes))
       return buildSubscribedPackage(source, entry, files, {
@@ -3856,7 +3748,7 @@ export async function downloadSubscribedSourcePackage(
         const { data } = await fetchJsonSafe(
           dependencies.fetch,
           `${source.url}/api/v1/skills/${encodePathSegments(entry.id)}`,
-          { headers: { Authorization: `Bearer ${token}` }, signal, resolveHostAddresses }
+          { headers: { Authorization: `Bearer ${token}` }, signal }
         )
         const detail = skillsShDetailSchema.parse(data)
         if (!detail.files || detail.files.length === 0) {
@@ -3922,8 +3814,7 @@ export async function downloadSubscribedSourcePackage(
         ctx.sourceRepo,
         ctx.slug,
         dependencies.fetch,
-        signal,
-        resolveHostAddresses
+        signal
       )
       return buildSubscribedPackage(source, entry, wellKnown.files, {
         id: entry.id,

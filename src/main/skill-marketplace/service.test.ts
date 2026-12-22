@@ -840,7 +840,8 @@ describe('subscribed Skill Marketplace sources in SkillMarketplaceService', () =
         })
       return new Response('', { status: 404 })
     })
-    const service = new SkillMarketplaceService(fetchMock, {
+    vi.spyOn(adapters, 'fetchMarketplaceSource').mockImplementation(fetchMock)
+    const service = new SkillMarketplaceService(transport(), {
       sourceRepository,
       installedEntryIds: async () => new Set()
     })
@@ -947,7 +948,11 @@ describe('subscribed Skill Marketplace sources in SkillMarketplaceService', () =
       return new Response('', { status: 404 })
     })
 
-    const service = new SkillMarketplaceService(fetchMock, { sourceRepository })
+    // Subscriptions must use the guarded source transport even when the host injects its own
+    // fetch implementation for the signed official feed.
+    const official = transport()
+    vi.spyOn(adapters, 'fetchMarketplaceSource').mockImplementation(fetchMock)
+    const service = new SkillMarketplaceService(official, { sourceRepository })
     expect(await service.listSources()).toMatchObject([
       { id: OFFICIAL_SKILL_MARKETPLACE_SOURCE_ID, removable: false }
     ])
@@ -1015,6 +1020,7 @@ describe('subscribed Skill Marketplace sources in SkillMarketplaceService', () =
       id: 'page1-skill'
     })
     expect(pkg.ok && pkg.value.receipt.version).toBe('1.0.0')
+    expect(official).not.toHaveBeenCalled()
 
     expect(await service.removeSource({ sourceId: added.id })).toBe(true)
     expect(

@@ -23,9 +23,9 @@ import {
   AdapterNetworkError,
   AdapterValidationError,
   SourceCredentialUnavailableError,
-  defaultResolveHostAddresses,
   downloadSubscribedSourcePackage,
   evictSourceAdapterCaches,
+  fetchMarketplaceSource,
   inspectExternalSkillSource,
   loadSubscribedSourceCatalog,
   loadSubscribedSourceDetail,
@@ -173,8 +173,6 @@ export type SkillMarketplaceServiceOptions = {
   decryptToken?: (encrypted: string) => string | undefined
   onSourceInvalidated?: (sourceId: string) => void
   installedEntryIds?: (entries: SkillMarketplaceEntry[]) => Promise<Set<string>>
-  enableDnsPreflight?: boolean
-  resolveHostAddresses?: (hostname: string) => Promise<readonly string[]>
 }
 
 type SubscribedSnapshot = {
@@ -243,14 +241,6 @@ export class SkillMarketplaceService {
     private readonly options: SkillMarketplaceServiceOptions = {}
   ) {}
 
-  private get resolveHostAddresses():
-    ((hostname: string) => Promise<readonly string[]>) | undefined {
-    return (
-      this.options.resolveHostAddresses ??
-      (this.options.enableDnsPreflight ? defaultResolveHostAddresses : undefined)
-    )
-  }
-
   private generationFor(sourceId: string): number {
     return this.sourceGenerations.get(sourceId) ?? 0
   }
@@ -297,10 +287,9 @@ export class SkillMarketplaceService {
       ...(request.authToken !== undefined ? { authToken: normalizedToken || undefined } : {})
     })
     const inspected = await inspectExternalSkillSource(parsed, {
-      fetch: this.fetch,
+      fetch: fetchMarketplaceSource,
       getGitHubFetch: (token) => this.gitHubFetch(token),
-      encryptToken: this.options.encryptToken,
-      resolveHostAddresses: this.resolveHostAddresses
+      encryptToken: this.options.encryptToken
     })
     this.pruneCandidates()
     const candidateToken = randomUUID()
@@ -694,10 +683,9 @@ export class SkillMarketplaceService {
     try {
       const dependencies = {
         sourceSignal: this.sourceLifetime(stored.id),
-        fetch: this.fetch,
+        fetch: fetchMarketplaceSource,
         getGitHubFetch: (token?: string) => this.gitHubFetch(token),
-        decryptToken: this.options.decryptToken,
-        resolveHostAddresses: this.resolveHostAddresses
+        decryptToken: this.options.decryptToken
       }
       const loaded = await loadSubscribedSourceCatalog(stored, request, dependencies)
       for (const entry of loaded.entries) {
@@ -985,10 +973,9 @@ export class SkillMarketplaceService {
             subscribed.entryContexts.get(id),
             {
               sourceSignal,
-              fetch: this.fetch,
+              fetch: fetchMarketplaceSource,
               getGitHubFetch: (token) => this.gitHubFetch(token),
-              decryptToken: this.options.decryptToken,
-              resolveHostAddresses: this.resolveHostAddresses
+              decryptToken: this.options.decryptToken
             }
           )
           if (isRemoteSearchSource(subscribed.source.kind)) value.entry.version = entry.version
@@ -1118,10 +1105,9 @@ export class SkillMarketplaceService {
         entry,
         subscribed.entryContexts.get(id),
         {
-          fetch: this.fetch,
+          fetch: fetchMarketplaceSource,
           getGitHubFetch: (token) => this.gitHubFetch(token),
-          decryptToken: this.options.decryptToken,
-          resolveHostAddresses: this.resolveHostAddresses
+          decryptToken: this.options.decryptToken
         },
         cancellation ? AbortSignal.any([cancellation, lifetime]) : lifetime
       )

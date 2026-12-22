@@ -1,4 +1,8 @@
 import { generateKeyPairSync, sign } from 'node:crypto'
+import type { IncomingMessage } from 'node:http'
+import { Readable } from 'node:stream'
+import { requestPublicHttps } from '@aipoch/resilient-download'
+import { netFetchWithManualRedirect } from '../network-fetch'
 import { strToU8, zipSync } from 'fflate'
 import { describe, expect, it, vi } from 'vitest'
 import {
@@ -7,6 +11,7 @@ import {
   assertSafeExternalHttpsUrl,
   downloadSubscribedSourcePackage,
   evictSourceAdapterCaches,
+  fetchMarketplaceSource,
   inspectExternalSkillSource,
   loadSubscribedSourceCatalog,
   loadSubscribedSourceDetail,
@@ -17,6 +22,25 @@ import { marketplaceEntry } from '../../shared/__fixtures__/skill-marketplace'
 import { marketplaceContentDigest } from './package'
 import { sha256 } from './protocol'
 import type { StoredSkillMarketplaceSource } from './source-repository'
+
+const resolveProxy = vi.hoisted(() => vi.fn<(url: string) => Promise<string>>())
+vi.mock('../runtime-network', () => ({ runtimeNetwork: () => ({ resolveProxy }) }))
+vi.mock('../network-fetch', () => ({ netFetchWithManualRedirect: vi.fn() }))
+vi.mock('@aipoch/resilient-download', async (original) => ({
+  ...(await original<typeof import('@aipoch/resilient-download')>()),
+  requestPublicHttps: vi.fn()
+}))
+
+function downloadResponse(
+  body: string,
+  statusCode = 200,
+  headers: IncomingMessage['headers'] = {}
+): IncomingMessage {
+  return Object.assign(Readable.from([Buffer.from(body)]), {
+    statusCode,
+    headers
+  }) as IncomingMessage
+}
 
 function signedEnvelope(payload: Buffer): {
   publicKey: string
@@ -44,24 +68,115 @@ function signedEnvelope(payload: Buffer): {
 describe('skill marketplace source adapters', () => {
   it('honors the first host proxy directive and fails closed for unknown routes', () => {
     expect(marketplaceProxyRoute('DIRECT')).toBeUndefined()
-    expect(marketplaceProxyRoute('PROXY proxy.example.com:8080; DIRECT')?.href).toBe(
-      'http://proxy.example.com:8080/'
+    expect(marketplaceProxyRoute('PROXY proxy.example.com:8080; DIRECT')).toBe(
+      'http://proxy.example.com:8080'
     )
-    expect(marketplaceProxyRoute('SOCKS5 [::1]:1080')?.protocol).toBe('socks5:')
+    expect(marketplaceProxyRoute('SOCKS5 [::1]:1080')).toBe('socks5://[::1]:1080')
     expect(() => marketplaceProxyRoute('INVALID route; DIRECT')).toThrow()
   })
 
-  it('stops before fetching when DNS returns no addresses or a private address', async () => {
-    const fetchMock = vi.fn<typeof fetch>()
-    for (const addresses of [[], ['8.8.8.8', '127.0.0.1']]) {
-      await expect(
-        safeMarketplaceFetch(fetchMock, 'https://example.com/index.json', {
-          resolveHostAddresses: async () => addresses
+  it('uses shared public HTTPS with the host proxy on every anonymous hop', async () => {
+    const url = 'https://example.com/index.json'
+    const cdn = 'https://cdn.example.com/next.json'
+    const redirect = downloadResponse('', 302, { location: cdn })
+    resolveProxy
+      .mockResolvedValueOnce('PROXY proxy.example.com:8080; DIRECT')
+      .mockResolvedValueOnce('DIRECT')
+    const routes: (string | undefined)[] = []
+    const download = vi
+      .mocked(requestPublicHttps)
+      .mockImplementation(async (target, signal, options) => {
+        expect(signal.aborted).toBe(false)
+        expect(options).toMatchObject({
+          accept: 'application/json',
+          allowProxyHostnameResolution: true,
+          tunnel: expect.any(Function)
         })
-      ).rejects.toThrow()
-    }
-    expect(fetchMock).not.toHaveBeenCalled()
+        routes.push(await options?.resolveProxy?.(target))
+        return target === url ? redirect : downloadResponse('ok')
+      })
+    const result = await safeMarketplaceFetch(fetchMarketplaceSource, url, {
+      headers: { Accept: 'application/json' }
+    })
+    expect(result.finalUrl).toBe(cdn)
+    expect(Buffer.from(result.bytes).toString()).toBe('ok')
+    expect(redirect.destroyed).toBe(true)
+    expect(routes).toEqual(['http://proxy.example.com:8080', undefined])
+    expect(resolveProxy.mock.calls).toEqual([[url], [cdn]])
+    expect(download).toHaveBeenCalledTimes(2)
+    expect(netFetchWithManualRedirect).not.toHaveBeenCalled()
   })
+
+  it('does not retry an address rejected by public HTTPS through the credentialed transport', async () => {
+    vi.mocked(requestPublicHttps).mockRejectedValueOnce(
+      new Error('Download host did not resolve to a public address.')
+    )
+    await expect(
+      safeMarketplaceFetch(fetchMarketplaceSource, 'https://example.com/index.json')
+    ).rejects.toThrow('public address')
+    expect(netFetchWithManualRedirect).not.toHaveBeenCalled()
+  })
+
+  it('cancels a pending proxy lookup when the subscription is removed', async () => {
+    const controller = new AbortController()
+    const lookup = Promise.withResolvers<string>()
+    resolveProxy.mockReturnValueOnce(lookup.promise)
+    vi.mocked(requestPublicHttps).mockImplementationOnce(async (url, _signal, options) => {
+      await options?.resolveProxy?.(url)
+      return downloadResponse('unexpected')
+    })
+    const pending = safeMarketplaceFetch(fetchMarketplaceSource, 'https://example.com/index.json', {
+      signal: controller.signal
+    })
+    controller.abort(new Error('Source removed'))
+    await expect(pending).rejects.toThrow('Source removed')
+    lookup.resolve('DIRECT')
+  })
+
+  it('closes public streams exceeding the declared or actual size limit', async () => {
+    for (const headers of [{ 'content-length': '4' }, {}]) {
+      const response = downloadResponse('data', 200, headers)
+      vi.mocked(requestPublicHttps).mockResolvedValueOnce(response)
+      await expect(
+        safeMarketplaceFetch(fetchMarketplaceSource, 'https://example.com/file', { maxBytes: 3 })
+      ).rejects.toThrow(AdapterIntegrityError)
+      expect(response.destroyed).toBe(true)
+    }
+  })
+
+  it.each(['Authorization', 'X-API-Key'])(
+    'keeps %s on the authenticated host and switches to public HTTPS for the CDN',
+    async (header) => {
+      const url = 'https://example.com/archive'
+      const cdn = 'https://cdn.example.com/archive.zip'
+      const authenticated = vi
+        .mocked(netFetchWithManualRedirect)
+        .mockClear()
+        .mockResolvedValueOnce(new Response(null, { status: 302, headers: { location: cdn } }))
+      const download = vi
+        .mocked(requestPublicHttps)
+        .mockClear()
+        .mockResolvedValueOnce(downloadResponse('zip'))
+      const result = await safeMarketplaceFetch(fetchMarketplaceSource, url, {
+        headers: { [header]: 'secret', Accept: 'application/zip' }
+      })
+      expect(result.finalUrl).toBe(cdn)
+      expect(authenticated).toHaveBeenCalledExactlyOnceWith(
+        url,
+        expect.objectContaining({
+          headers: expect.objectContaining({ [header]: 'secret' }),
+          redirect: 'manual',
+          credentials: 'omit'
+        })
+      )
+      expect(download).toHaveBeenCalledExactlyOnceWith(
+        cdn,
+        expect.any(AbortSignal),
+        expect.objectContaining({ accept: 'application/zip' })
+      )
+      expect(JSON.stringify(download.mock.calls)).not.toContain('secret')
+    }
+  )
 
   it('rejects query credentials on source URLs and on resolved manifests', async () => {
     const fetchMock = vi.fn<typeof fetch>()
