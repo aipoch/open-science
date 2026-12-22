@@ -127,6 +127,8 @@ const definitions: readonly OfficialVendor[] = [
     baseUrl: 'https://api.anthropic.com',
     apiKeyUrl: 'https://console.anthropic.com/settings/keys',
     models: [
+      { id: 'claude-sonnet-5-6', contextWindow: 1_000_000, maxOutputTokens: 128_000 },
+      { id: 'claude-opus-5-6', contextWindow: 1_000_000, maxOutputTokens: 128_000 },
       { id: 'claude-opus-5-5', contextWindow: 1_000_000, maxOutputTokens: 128_000 },
       { id: 'claude-opus-5', contextWindow: 1_000_000, maxOutputTokens: 128_000 },
       // https://platform.claude.com/docs/en/models/fable-5-2/overview
