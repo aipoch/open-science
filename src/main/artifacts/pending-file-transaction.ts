@@ -7,8 +7,9 @@ import type {
   PendingFileTransactionRequest,
   PendingFileTransactionStorage
 } from './pending-file-contract'
-import { constants, type BigIntStats, type Dirent } from 'node:fs'
+import type { BigIntStats, Dirent } from 'node:fs'
 import {
+  constants,
   lstat,
   mkdir,
   open,
