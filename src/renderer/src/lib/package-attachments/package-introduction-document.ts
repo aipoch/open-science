@@ -12,7 +12,7 @@ import type {
   IntroductionImage
 } from './package-introduction-images'
 
-export type IntroductionImagePart = {
+type IntroductionImagePart = {
   id: string
   destination: string
   image: IntroductionImage
@@ -34,12 +34,10 @@ class IntroductionTokenizer extends Tokenizer {
 
 // Preserve the author's original HTML, including its doctype and script text. Substitute only
 // package image src attributes, before the browser's preload scanner sees the document.
-export async function introductionDocumentParts(
+export function introductionDocumentParts(
   content: string,
-  resolveImage: ResolvePackageIntroductionImage,
-  signal: AbortSignal
-): Promise<(string | IntroductionImagePart)[]> {
-  signal.throwIfAborted()
+  resolveImage: ResolvePackageIntroductionImage
+): (string | IntroductionImagePart)[] {
   // Bound parse5 allocations before traversing the tree. Text and document nodes are counted
   // separately during traversal because parse5 can merge them without allocating a node.
   let allocated = 0
@@ -93,7 +91,6 @@ export async function introductionDocumentParts(
   let imageId = 0
   let offset = 0
   for (const { startOffset, endOffset, destination } of sources) {
-    signal.throwIfAborted()
     parts.push(content.slice(offset, startOffset))
     offset = endOffset
     if (!destination) continue

@@ -134,13 +134,25 @@ function PackageNoteImage({
     url: string
   }>()
   const [failed, setFailed] = useState<string>()
+  const [dimensions, setDimensions] = useState<{ width: number; aspectRatio: string }>()
   const retain = useEffectEvent(() => image && images.retain(image))
   useEffect(() => {
     const element = container.current
     if (!element) return
     if (typeof IntersectionObserver === 'undefined') return
     const observer = new IntersectionObserver(
-      ([entry]) => setVisible(entry.isIntersecting || element.contains(document.activeElement)),
+      ([entry]) => {
+        const inView = entry.isIntersecting || element.contains(document.activeElement)
+        setVisible(inView)
+        if (!inView) {
+          // Preserve the whole Markdown box, including the prose image margins.
+          if (element.querySelector('img')?.naturalWidth) {
+            const { width, height } = entry.boundingClientRect
+            if (width && height) setDimensions({ width, aspectRatio: width + ' / ' + height })
+          }
+          setLoaded(undefined)
+        }
+      },
       { rootMargin: '256px' }
     )
     observer.observe(element)
@@ -161,7 +173,13 @@ function PackageNoteImage({
 
   const url =
     visible && loaded?.images === images && loaded.identity === identity ? loaded.url : undefined
-  if (!url || url === failed) return <span ref={container}>{label || t('Image unavailable')}</span>
+  const className = 'inline-block max-w-full align-top'
+  if (!url || url === failed)
+    return (
+      <span ref={container} className={className} style={dimensions}>
+        {label || t('Image unavailable')}
+      </span>
+    )
   const node = (
     <img
       src={url}
@@ -172,7 +190,7 @@ function PackageNoteImage({
     />
   )
   return (
-    <span ref={container}>
+    <span ref={container} className={className}>
       {!source || inAuthorLink || inFallbackLink ? (
         node
       ) : (

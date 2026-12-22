@@ -3,6 +3,7 @@ import { useTranslation } from 'react-i18next'
 import { HtmlPreviewFrame } from './HtmlPreviewFrame'
 import { PreviewLoadingContent } from './PreviewFallback'
 import type {
+  IntroductionImage,
   PackageIntroductionAttachment,
   ResolvePackageIntroductionImage
 } from '@/lib/package-attachments/package-introduction-images'
@@ -19,6 +20,23 @@ import { acquireIntroductionResource } from '@/lib/package-attachments/package-i
 import { introductionDocumentParts } from '@/lib/package-attachments/package-introduction-document'
 import { PackageIntroductionImages } from '@/lib/package-attachments/package-introduction-images'
 import { Alert } from '@/components/ui/alert'
+
+type ImageRequest = { id: string; requestId: number }
+export type FrameImageMessage = ImageRequest & {
+  type: 'package-image-request' | 'package-image-release'
+}
+type ImageReply = ImageRequest &
+  ({ type: 'package-image-response'; blob: Blob } | { type: 'package-image-error' })
+
+function isImageMessage(data: Partial<FrameImageMessage> | null): data is FrameImageMessage {
+  return (
+    (data?.type === 'package-image-request' || data?.type === 'package-image-release') &&
+    typeof data.id === 'string' &&
+    typeof data.requestId === 'number' &&
+    Number.isSafeInteger(data.requestId) &&
+    data.requestId > 0
+  )
+}
 
 export function PackageIntroductionFrame({
   content,
@@ -57,8 +75,8 @@ export function PackageIntroductionFrame({
     const nonce = crypto.randomUUID()
     let port: MessagePort | undefined
     const images = new PackageIntroductionImages()
-    const imageById = new Map<string, ReturnType<NonNullable<ResolvePackageIntroductionImage>>>()
-    const leases = new Map<string, ReturnType<PackageIntroductionImages['retain']>>()
+    const imageById = new Map<string, IntroductionImage>()
+    const leases = new Map<string, { requestId: number; release: () => void }>()
     const { content, request } = frameInput
 
     const receive = (event: MessageEvent): void => {
@@ -71,32 +89,38 @@ export function PackageIntroductionFrame({
       frame.current?.setAttribute('data-package-introduction', '')
       port = event.ports[0]
       const channel = port
+      const reply = (message: ImageReply): void => channel.postMessage(message)
       channel.onmessage = ({ data }) => {
         if (signal.aborted || port !== channel) return
-        if (data?.type === 'package-image-request' && typeof data.id === 'string') {
-          const image = imageById.get(data.id)
-          if (!image || leases.has(data.id)) return
-          const lease = images.retain(image)
-          if (!lease) {
-            channel.postMessage({ type: 'package-image-error', id: data.id })
+        if (isImageMessage(data)) {
+          const { id, requestId } = data
+          if (data.type === 'package-image-release') {
+            const active = leases.get(id)
+            if (active?.requestId === requestId) {
+              active.release()
+              leases.delete(id)
+            }
             return
           }
-          leases.set(data.id, lease)
+          const image = imageById.get(id)
+          if (!image || leases.has(id)) return
+          const lease = images.retain(image)
+          if (!lease) {
+            reply({ type: 'package-image-error', id, requestId })
+            return
+          }
+          const active = { requestId, release: lease.release }
+          leases.set(id, active)
           void lease.blob.then((blob) => {
-            if (signal.aborted || leases.get(data.id) !== lease) return
+            if (signal.aborted || leases.get(id) !== active) return
             if (!blob) {
               lease.release()
-              leases.delete(data.id)
-              channel.postMessage({ type: 'package-image-error', id: data.id })
+              leases.delete(id)
+              reply({ type: 'package-image-error', id, requestId })
               return
             }
-            channel.postMessage({ type: 'package-image-response', id: data.id, blob })
+            reply({ type: 'package-image-response', id, requestId, blob })
           })
-          return
-        }
-        if (data?.type === 'package-image-release' && typeof data.id === 'string') {
-          leases.get(data.id)?.release()
-          leases.delete(data.id)
           return
         }
         if (data?.phase && Array.isArray(data.types)) {
@@ -107,18 +131,16 @@ export function PackageIntroductionFrame({
         }
         if (typeof data === 'string' && parsePackageNoteDestination(data.trim())) open(data.trim())
       }
-      void introductionDocumentParts(content, resolve, signal)
-        .then((parts) => {
-          const wireParts = parts.map((part) => {
-            if (typeof part === 'string') return part
-            imageById.set(part.id, part.image)
-            return { id: part.id, destination: part.destination }
-          })
-          if (!signal.aborted) channel.postMessage({ parts: wireParts })
+      try {
+        const parts = introductionDocumentParts(content, resolve).map((part) => {
+          if (typeof part === 'string') return part
+          imageById.set(part.id, part.image)
+          return { id: part.id, destination: part.destination }
         })
-        .catch(() => {
-          if (!signal.aborted) setResult({ frameInput })
-        })
+        channel.postMessage({ parts })
+      } catch {
+        setResult({ frameInput })
+      }
     }
     window.addEventListener('message', receive)
     void acquireIntroductionResource(request, signal)
@@ -131,7 +153,7 @@ export function PackageIntroductionFrame({
 
     return () => {
       controller.abort()
-      for (const lease of leases.values()) lease?.release()
+      for (const lease of leases.values()) lease.release()
       leases.clear()
       window.removeEventListener('message', receive)
       port?.close()
