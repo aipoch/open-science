@@ -96,6 +96,13 @@ describe('provider registry', () => {
     }
   )
 
+  it('offers Kimi K3.2 Flash with vision and no preset effort levels', () => {
+    const model = 'kimi-k3.2-flash'
+    expect(getVendorModelContextWindow('kimi', model)).toBe(1_048_576)
+    expect(isVendorModelMultimodal('kimi', model)).toBe(true)
+    expect(getVendorModelReasoningCapability('kimi', model)).toEqual({ supported: false })
+  })
+
   it.each(['gpt-6.2-sol', 'gpt-6.3-astra', 'gpt-6.2-astra'])(
     'offers %s with its published capabilities',
     (model) => {

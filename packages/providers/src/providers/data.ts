@@ -616,6 +616,8 @@ const definitions: readonly OfficialVendor[] = [
         maxOutputTokens: 1_048_576,
         reasoningEffort: { supported: true, values: ['low', 'high', 'max'] }
       },
+      // Avoid inheriting Moonshot's effort levels until Flash publishes its own.
+      { id: 'kimi-k3.2-flash', contextWindow: 1_048_576, reasoningEffort: { supported: false } },
       { id: 'kimi-k3', contextWindow: 1_000_000, maxOutputTokens: 1_048_576 },
       {
         id: 'kimi-k3.1-pro-highspeed',
@@ -628,7 +630,9 @@ const definitions: readonly OfficialVendor[] = [
       { id: 'kimi-k2.5', contextWindow: 256_000 }
     ],
     // Vision arrives with the k3 generation; older k2.x chat models are text-only.
-    multimodal: { multimodalModels: ['kimi-k3', 'kimi-k3.1-pro', 'kimi-k3.1-pro-highspeed'] }
+    multimodal: {
+      multimodalModels: ['kimi-k3', 'kimi-k3.1-pro', 'kimi-k3.1-pro-highspeed', 'kimi-k3.2-flash']
+    }
   },
   {
     id: 'kimiforcode',
