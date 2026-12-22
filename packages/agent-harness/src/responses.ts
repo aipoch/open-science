@@ -62,6 +62,16 @@ const object = (value: unknown): Record<string, unknown> =>
     : fail()
 const count = (value: unknown): number =>
   typeof value === 'number' && Number.isSafeInteger(value) && value >= 0 ? value : fail()
+// Responses may normalize an omitted strict flag by requiring every property.
+// Tools with alternative argument shapes (e.g. plan content or a decision) rely on omission.
+function hasOptionalTopLevelProperties(schema: Json): boolean {
+  if (!schema || typeof schema !== 'object' || Array.isArray(schema)) return false
+  const { type, properties, required = [] } = schema
+  if (type !== 'object' || !Array.isArray(required)) return false
+  if (!properties || typeof properties !== 'object' || Array.isArray(properties)) return false
+  const requiredKeys = new Set(required)
+  return Object.keys(properties).some((key) => !requiredKeys.has(key))
+}
 const textOf = (blocks: ContentBlock[]): string =>
   blocks
     .filter((block): block is { type: 'text'; text: string } => block.type === 'text')
@@ -182,6 +192,7 @@ export function createResponsesModel(input: ResponsesModelOptions): AgentModel {
                   type: 'function',
                   name: tool.name,
                   description: tool.description,
+                  ...(hasOptionalTopLevelProperties(tool.parameters) ? { strict: false } : {}),
                   parameters: tool.parameters
                 }))
               }
