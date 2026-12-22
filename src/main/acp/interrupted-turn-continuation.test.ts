@@ -6,6 +6,7 @@ import {
 } from '../../shared/conversation-graph'
 import type { AcpPromptRequest, AcpStateSnapshot } from '../../shared/acp'
 import type { PersistedChatMessage, PersistedChatSession } from '../../shared/session-persistence'
+import { replayedPromptUpload } from './file-reference-resolver'
 import { continueInterruptedTurn } from './interrupted-turn-continuation'
 
 const snapshot = (promptInFlightSessionIds: string[] = []): AcpStateSnapshot => ({
@@ -388,14 +389,23 @@ describe('continueInterruptedTurn', () => {
   ] as const)(
     'replays the interrupted active branch into a validated fresh Runtime Segment for %s',
     async (_name, frameworkId, historyReplayTarget) => {
+      const baseline = {
+        id: 'baseline',
+        versionId: 'v1',
+        sessionId: 'session-1',
+        name: 'baseline.csv',
+        originalName: 'baseline.csv',
+        size: 10
+      }
+      const comparison = { ...baseline, id: 'comparison', versionId: 'v2' }
       const durable = session([
-        message('prompt-0', 'user', 'Collect baseline evidence'),
+        message('prompt-0', 'user', 'Collect baseline evidence', { uploads: [baseline] }),
         message('answer-0', 'agent', 'Baseline is ready', { responseToMessageId: 'prompt-0' }),
         message('save-control-0', 'user', 'Save as skill', { turnIntent: 'save-as-skill' }),
         message('save-answer-0', 'agent', 'No reusable workflow was found', {
           responseToMessageId: 'save-control-0'
         }),
-        message('prompt-1', 'user', 'Compare the cohorts'),
+        message('prompt-1', 'user', 'Compare the cohorts', { uploads: [comparison, baseline] }),
         message('answer-1', 'agent', 'I loaded both cohort tables', {
           responseToMessageId: 'prompt-1',
           status: 'error'
@@ -450,6 +460,16 @@ describe('continueInterruptedTurn', () => {
       const request = startContinuation.mock.calls[0][0]
       expect(request.contextReset).toBe(true)
       expect(request.provenanceContext?.runtimeSegmentId).toBe('runtime-resumed')
+      expect(
+        request.historyAttachments?.map((upload) => [
+          upload.versionId,
+          replayedPromptUpload in upload
+        ])
+      ).toEqual([
+        ['v1', false],
+        ['v2', true],
+        ['v1', true]
+      ])
       expect(request.historyPreamble).toContain('Collect baseline evidence')
       expect(request.historyPreamble).toContain('Compare the cohorts')
       expect(request.historyPreamble).toContain('I loaded both cohort tables')
