@@ -52,7 +52,7 @@ it.each([
   ['openai', undefined, 'gpt-6.2-sol'],
   ['kimi', undefined, 'kimi-k3.1-pro'],
   ['kimiforcode', undefined, 'k3.1-pro'],
-  ['anthropic', undefined, 'claude-opus-5-5'],
+  ['anthropic', undefined, 'claude-sonnet-5-6'],
   ['opencode-go', undefined, 'kimi-k2.7-code'],
   ['nvidia', undefined, 'nvidia/nemotron-3.5-lightning-30b-a3b'],
   ['deepseek', undefined, 'deepseek-flash'],

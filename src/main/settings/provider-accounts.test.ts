@@ -2972,6 +2972,31 @@ describe('ProviderAccountsModule', () => {
     vi.unstubAllGlobals()
   })
 
+  it('keeps omitted model rows only on the same custom connection', async () => {
+    const provider = {
+      type: 'custom' as const,
+      id: 'sample-gateway',
+      baseUrl: 'http://127.0.0.1:11434/v1',
+      model: 'original',
+      localModels: [{ id: 'original', supportsImageInput: true }, { id: 'second' }]
+    }
+    const read = async (): Promise<StoredProvider> => (await repository.getSettings()).providers[0]
+    await module.upsertProvider({ ...provider, localPresetId: 'ollama' })
+    const edit = { type: provider.type, id: provider.id }
+    await module.upsertProvider({ ...edit, localPresetId: null, model: 'replacement' })
+    const switched = await read()
+    expect(switched.model).toBe('replacement')
+    expect(switched.localModels).toBeUndefined()
+
+    await module.upsertProvider(provider)
+    await module.upsertProvider({ ...edit, name: 'Renamed gateway' })
+    expect((await read()).localModels).toEqual(provider.localModels)
+    await module.upsertProvider({ ...edit, baseUrl: 'http://127.0.0.1:8000/v1', model: 'other' })
+    const moved = await read()
+    expect(moved.localModels).toBeUndefined()
+    expect(moved.model).toBe('other')
+  })
+
   it('moves a custom gateway between loopback and remote with matching key requirements', async () => {
     // A keyless loopback gateway saves; retargeting it at a remote host then requires a key again.
     await module.upsertProvider({
@@ -3136,6 +3161,53 @@ describe('ProviderAccountsModule', () => {
       expect((await repository.getSettings()).providers[0].lastValidationFailure).toBeUndefined()
     }
   )
+
+  it('only discovers non-loopback HTTP gateway drafts with explicit local access', async () => {
+    const draft = { type: 'custom' as const, baseUrl: 'http://gateway.test/v1', key: 'fixture' }
+    const http = vi.fn().mockResolvedValue(Response.json({ data: [{ id: 'model-a' }] }))
+    vi.stubGlobal('fetch', http)
+    expect(await module.refreshProviderModels({ draft })).toMatchObject({
+      ok: false,
+      category: 'bad-url'
+    })
+    expect(http).not.toHaveBeenCalled()
+    const result = await module.refreshProviderModels({ draft, allowInsecureHttp: true })
+    expect(result).toMatchObject({ ok: true, models: ['model-a'] })
+    expect(result.draftToken).toBeUndefined()
+    expect(http).toHaveBeenCalledWith(
+      'http://gateway.test/v1/models',
+      expect.objectContaining({
+        method: 'GET',
+        redirect: 'manual'
+      })
+    )
+    expect((await repository.getSettings()).providers).toHaveLength(0)
+  })
+
+  it('requires local HTTP access to refresh a saved preset on a non-loopback host', async () => {
+    const providerId = 'sample-local'
+    await repository.upsertProvider({
+      id: providerId,
+      type: 'custom',
+      name: 'Sample Local',
+      localPresetId: 'ollama',
+      baseUrl: 'http://gateway.test/v1',
+      keyRef: 'plain:' + Buffer.from('fixture').toString('base64'),
+      model: 'model-a'
+    })
+    const http = vi.fn().mockResolvedValue(Response.json({ data: [{ id: 'model-b' }] }))
+    vi.stubGlobal('fetch', http)
+    expect(await module.refreshProviderModels({ providerId })).toMatchObject({
+      ok: false,
+      category: 'bad-url'
+    })
+    expect(http).not.toHaveBeenCalled()
+    const result = await module.refreshProviderModels({ providerId, allowInsecureHttp: true })
+    expect(result).toMatchObject({ ok: true, models: ['model-b'] })
+    expect((await repository.getSettings()).providers[0].modelCatalog?.models).toMatchObject([
+      { id: 'model-b' }
+    ])
+  })
 
   it('keeps the complete saved catalog when a cursor page lacks its end marker', async () => {
     await module.upsertProvider({

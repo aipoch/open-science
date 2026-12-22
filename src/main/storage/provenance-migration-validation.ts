@@ -14,6 +14,7 @@ import { createProjectDbClient } from '../projects/prisma-client'
 import { requireAgentArtifactVersion } from '../artifacts/provenance-version-kind'
 import { resolveContentStorageKey } from './content-repository'
 import {
+  waitForVersionMirrors,
   decodeArtifactExecutionSnapshot,
   validateArtifactReproducibilityReceiptStorage,
   validateArtifactReproducibilityRecipeStorage
@@ -506,6 +507,7 @@ const validateSqliteStore = async (dataRoot: string, authorityRoot: string): Pro
           storageKey(versionRoot, 'evidence.json'),
           `Artifact ${agentVersion.id} evidence`
         )
+        if (version.state === 'pending') await waitForVersionMirrors(dataRoot, version.id)
         const evidencePath = resolveManagedStorageKey(dataRoot, agentVersion.evidenceStorageKey)
         if ((await readFile(evidencePath, 'utf8')) !== agentVersion.evidenceJson) {
           throw new Error(`Artifact evidence mirror mismatch: ${agentVersion.id}`)

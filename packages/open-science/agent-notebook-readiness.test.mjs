@@ -98,3 +98,28 @@ it('gives an external agent a read-only alternative when Windows Notebook protec
     ])
   )
 })
+
+it('preserves phase outcomes and durations without treating diagnostics as readiness', () => {
+  const phaseDiagnostics = {
+    hostStatus: { outcome: 'completed', durationMs: 451 },
+    networkFence: { outcome: 'timed_out', durationMs: 6000 },
+    runtimePreparation: { outcome: 'invocation_failed', durationMs: 12 }
+  }
+  const readiness = projectAgentNotebookReadiness(
+    {
+      platform: 'win32',
+      phaseDiagnostics,
+      environment: { status: 'ready', pythonReady: true, rReady: false },
+      dependencies: { status: 'unconfirmed' },
+      sandbox: { status: 'unconfirmed' },
+      memoryPolicy: { status: 'ready' }
+    },
+    'test-profile',
+    'python'
+  )
+
+  expect(readiness).toMatchObject({
+    status: 'unconfirmed',
+    checks: { phaseDiagnostics }
+  })
+})

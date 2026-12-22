@@ -336,28 +336,28 @@ test('independent schedules start new conversations in an empty project and reco
     await sidebar().getByRole('button', { name: 'Schedule', exact: true }).click()
     const sidebarWidth = (await sidebar().boundingBox())!.width
     const editor = host.page.getByRole('dialog')
-    await host.page.getByRole('button', { name: /Summarize experiment progress/ }).click()
+    await host.page.getByRole('button', { name: /Review this week’s literature/ }).click()
     await expect(editor.getByRole('textbox', { name: 'Name', exact: true })).toHaveValue(
-      'Summarize experiment progress'
+      'Review this week’s literature'
     )
-    await expect(editor.getByRole('textbox', { name: 'Instructions' })).toHaveValue(/last 24 hours/)
-    await expect(editor.getByRole('combobox', { name: 'Repeat' })).toHaveText('Daily')
-    await expect(editor.getByLabel('Time', { exact: true })).toHaveValue('09:00')
+    await expect(editor.getByRole('textbox', { name: 'Instructions' })).toHaveValue(/PubMed/)
+    await expect(editor.getByRole('combobox', { name: 'Repeat' })).toHaveText('Weekly')
+    await expect(editor.getByLabel('Time', { exact: true })).toHaveValue('16:00')
     await editor.getByRole('button', { name: 'Cancel', exact: true }).click()
     await expect(
       host.page.getByRole('heading', { name: 'Create your first scheduled task' })
     ).toBeVisible()
     await host.page.evaluate(() => window.api.locale.setPreference({ preference: 'zh-Hans' }))
-    await expect(host.page.getByRole('button', { name: /整理本周文献/ })).toBeVisible()
+    await expect(host.page.getByRole('button', { name: /回顾本周文献/ })).toBeVisible()
     await host.page.screenshot({ path: testInfo.outputPath('schedule-examples.png') })
     expect(
       await host.page.evaluate((projectId) => window.api.schedules.list({ projectId }), projectId)
     ).toEqual([])
-    await host.page.getByRole('button', { name: /整理本周文献/ }).click()
+    await host.page.getByRole('button', { name: /回顾本周文献/ }).click()
     await expect(editor.getByRole('textbox', { name: '名称', exact: true })).toHaveValue(
-      '整理本周文献'
+      '回顾本周文献'
     )
-    await expect(editor.getByRole('textbox', { name: '说明' })).toHaveValue(/过去七天/)
+    await expect(editor.getByRole('textbox', { name: '说明' })).toHaveValue(/PubMed/)
     await expect(editor.getByRole('combobox', { name: '重复' })).toHaveText('每周')
     await expect(editor.getByRole('checkbox', { name: '周五' })).toBeChecked()
     await expect(editor.getByLabel('时间', { exact: true })).toHaveValue('16:00')

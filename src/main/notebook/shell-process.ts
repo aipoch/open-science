@@ -16,7 +16,12 @@ import {
 } from './shell-cell-session'
 import { createWslExecutionMemoryPolicy } from './memory-policy-wsl'
 import type { IdleInterpreter } from './idle-reclamation'
-import type { NotebookShellProcessRequest, NotebookShellResult } from './shell-process-contract'
+import {
+  retiredShellDispatchResult,
+  type NotebookShellDispatchBinding,
+  type NotebookShellProcessRequest,
+  type NotebookShellResult
+} from './shell-process-contract'
 import type { ShellProcessLaunchOwnership } from './shell-process-ownership.windows-posix'
 
 import {
@@ -67,6 +72,7 @@ import {
   shellNpmReadRoots
 } from './shell-npm-environment'
 import {
+  captureShellRuntimeBinding,
   defaultShellRuntimeBinding,
   shellRuntimePlatform,
   shellRuntimeSandboxTarget
@@ -103,6 +109,7 @@ type NotebookShellProcess = {
   monitoredProcesses?: () => import('./process-monitor').MonitoredInterpreter[]
   idleProcesses?: () => Array<IdleInterpreter & { laneKey?: string }>
   execute(request: NotebookShellProcessRequest): Promise<NotebookShellResult>
+  captureDispatch?(request: ShellDispatchScope): NotebookShellDispatchBinding | undefined
   prepareEnvironment?(
     request: Pick<
       NotebookShellProcessRequest,
@@ -119,6 +126,11 @@ type NotebookShellProcess = {
     dispose(): void
   }>
 }
+
+type ShellDispatchScope = Pick<
+  NotebookShellProcessRequest,
+  'projectId' | 'sessionId' | 'laneKey' | 'notebookSessionRoot' | 'runtimeBinding'
+>
 
 type PreparedShellLaunch = {
   platform: NodeJS.Platform
@@ -705,7 +717,8 @@ const runShellCommand = (
       try {
         const result = await sandboxCleanupPromise
         cleanupEvidence = result
-        if (!cleanupCompleted(result)) sandboxCleanupPromise = undefined
+        if (!cleanupCompleted(result) && !result.fileCleanupDetached)
+          sandboxCleanupPromise = undefined
         return result
       } catch (error) {
         sandboxCleanupPromise = undefined
@@ -727,7 +740,8 @@ const runShellCommand = (
       stopFailure: cleanupEvidence ? shellStopFailureFor(cleanupEvidence) : { stage: 'unknown' },
       ...(cleanupEvidence?.temporaryCleanupId
         ? { temporaryCleanupId: cleanupEvidence.temporaryCleanupId }
-        : {})
+        : {}),
+      ...(cleanupEvidence?.fileCleanupDetached ? { fileCleanupDetached: true } : {})
     })
 
     if (options.signal?.aborted) {
@@ -1034,6 +1048,14 @@ const runShellCommand = (
           const cleanupOutcome: NotebookSandboxProcessOutcome = withNotebookSandboxProcessState(
             {
               processesTerminated,
+              ...(processesTerminated && platform === 'win32' && sandboxed?.processTreeProof
+                ? {
+                    releaseShellProcessOwnership: () => {
+                      releaseProcessOwnership?.()
+                      releaseProcessOwnership = undefined
+                    }
+                  }
+                : {}),
               ...(!processesTerminated && confirmNativeTermination
                 ? {
                     confirmTermination: async () => {
@@ -1387,6 +1409,38 @@ const runShellCommand = (
 // Each lane owns a live interpreter; runShellCommand remains the one-shot spawn/cleanup owner.
 class NotebookShellProcessAdapter implements NotebookShellProcess {
   private readonly sessions = new Map<string, ShellCellSession>()
+  private readonly pendingDispatches = new Map<string, { count: number }>()
+
+  private sessionKey(request: ShellDispatchScope): string {
+    return JSON.stringify([
+      request.projectId,
+      request.sessionId,
+      request.laneKey ?? request.notebookSessionRoot,
+      captureShellRuntimeBinding(
+        request.runtimeBinding ?? defaultShellRuntimeBinding(this.platform)
+      )
+    ])
+  }
+
+  captureDispatch(request: ShellDispatchScope): NotebookShellDispatchBinding | undefined {
+    const runtime = request.runtimeBinding ?? defaultShellRuntimeBinding(this.platform)
+    if (this.platform !== 'win32' || runtime.kind !== 'powershell' || !this.processSandbox)
+      return undefined
+    const key = this.sessionKey(request)
+    const binding = this.pendingDispatches.get(key) ?? { count: 0 }
+    this.pendingDispatches.set(key, binding)
+    binding.count++
+    let released = false
+    return {
+      isCurrent: () => !released && this.pendingDispatches.get(key) === binding,
+      release: () => {
+        if (released) return
+        released = true
+        if (--binding.count === 0 && this.pendingDispatches.get(key) === binding)
+          this.pendingDispatches.delete(key)
+      }
+    }
+  }
   memoryPolicy(
     executionScope: string
   ): import('./execution-admission').NotebookMemoryPolicyPort | undefined {
@@ -1538,20 +1592,27 @@ class NotebookShellProcessAdapter implements NotebookShellProcess {
     execute(signal?: AbortSignal): Promise<NotebookShellResult>
     dispose(): void
   }> {
+    const binding = this.captureDispatch(request)
     let consumed = false
     return {
       execute: (signal?: AbortSignal) => {
         if (consumed)
           return Promise.reject(new Error('Prepared Shell launch was already consumed.'))
         consumed = true
-        return this.execute({
-          ...request,
-          ...(signal ? { signal } : {})
-        })
+        try {
+          if (binding && !binding.isCurrent()) return Promise.resolve(retiredShellDispatchResult())
+          return this.execute({
+            ...request,
+            ...(signal ? { signal } : {})
+          })
+        } finally {
+          binding?.release()
+        }
       },
       dispose: () => {
         if (consumed) return
         consumed = true
+        binding?.release()
       }
     }
   }
@@ -1561,12 +1622,7 @@ class NotebookShellProcessAdapter implements NotebookShellProcess {
       ...request,
       runtimeBinding: request.runtimeBinding ?? defaultShellRuntimeBinding(this.platform)
     }
-    const key = JSON.stringify([
-      request.projectId,
-      request.sessionId,
-      request.laneKey ?? request.notebookSessionRoot,
-      request.runtimeBinding
-    ])
+    const key = this.sessionKey(request)
     let session = this.sessions.get(key)
     if (!session) {
       session = new ShellCellSession(
@@ -1634,6 +1690,7 @@ class NotebookShellProcessAdapter implements NotebookShellProcess {
                 result.temporaryResourcesRemoved
               return {
                 complete,
+                ...(result.fileCleanupDetached ? { fileCleanupDetached: true } : {}),
                 ...(!complete ? { failure: shellStopFailureFor(result) } : {})
               }
             }
@@ -1650,7 +1707,13 @@ class NotebookShellProcessAdapter implements NotebookShellProcess {
           if (mutation) throw new Error(`MANAGED_RUNTIME_MUTATION_BLOCKED: ${mutation.message}`)
         },
         Boolean(this.processSandbox),
-        this.configRoot
+        this.configRoot,
+        () => {
+          if (this.sessions.get(key) !== session) return
+          // The old cell has closed its write entrance before retiring this binding.
+          this.sessions.delete(key)
+          this.pendingDispatches.delete(key)
+        }
       )
       this.sessions.set(key, session)
     }

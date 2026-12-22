@@ -45,6 +45,7 @@ import { createResearchVideoExportControl } from './research-video/export-contro
 import type { UseCaseCatalog } from './session-package/use-case-catalog'
 import {
   useCaseCatalogContract,
+  useCaseHasAttachmentsContract,
   useCaseIntroductionContract,
   type UseCase
 } from '../shared/use-cases'
@@ -341,6 +342,11 @@ const dataContentApplicationCommands = Object.freeze({
     'progress',
     caseAttachmentCommandContracts.progress
   ),
+  useCaseHasAttachments: defineApplicationCommand<
+    'sessions:use-case-has-attachments',
+    readonly [string],
+    boolean
+  >('sessions:use-case-has-attachments', useCaseHasAttachmentsContract),
   useCaseIntroduction: defineApplicationCommand<
     'sessions:use-case-introduction',
     readonly [string],
@@ -1003,6 +1009,7 @@ const dataContentApplicationCommandGroups = Object.freeze([
     dataContentApplicationCommands.teamCaseImport,
     dataContentApplicationCommands.teamCaseCancelImport,
     dataContentApplicationCommands.useCaseCatalog,
+    dataContentApplicationCommands.useCaseHasAttachments,
     dataContentApplicationCommands.useCaseIntroduction,
     dataContentApplicationCommands.sessionFilterPdfContextCandidates,
     dataContentApplicationCommands.sessionLinkPdfContext,
@@ -1681,6 +1688,10 @@ const registerDataContentApplicationCommands = (
           dataContentApplicationCommands.sessionImportPackage.name
         )
         return dependencies.electron.importSessionPackage(invocation)
+      },
+      'sessions:use-case-has-attachments': (invocation) => {
+        assertLocalCaller(invocation, dataContentApplicationCommands.useCaseHasAttachments.name)
+        return dependencies.useCaseCatalog.hasAttachments(invocation.args[0])
       },
       'sessions:use-case-introduction': (invocation) => {
         assertLocalCaller(invocation, dataContentApplicationCommands.useCaseIntroduction.name)

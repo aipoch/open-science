@@ -163,6 +163,7 @@ describe('UseCaseCarousel team cases source', () => {
     const dialog = await screen.findByRole('dialog')
     await waitFor(() => expect(sessions.orgCaseDetail).toHaveBeenCalledWith('case_1'))
     expect(within(dialog).getByText('rnaseq.science')).toBeTruthy()
+    expect(within(dialog).queryByRole('button', { name: 'Science package attachments' })).toBeNull()
     expect(within(dialog).getByText('raw fastq excluded from bundle')).toBeTruthy()
     expect(within(dialog).getByText('+2 additional omissions')).toBeTruthy()
   })
@@ -191,7 +192,14 @@ describe('UseCaseCarousel team cases source', () => {
   })
 
   it('cancels the case attachment request when the team identity changes', async () => {
-    setupWindowApi()
+    const item = makeTeamCase()
+    item.summary.features = ['attachment']
+    setupWindowApi({
+      orgCaseDetail: async () => ({
+        ok: true,
+        case: { ...item, original_filename: 'rnaseq.science' }
+      })
+    })
     const open = vi.fn<CaseAttachmentApi['open']>(() => new Promise(() => {}))
     const close = vi.fn(async () => undefined)
     const progress = vi.fn(async () => null)
@@ -200,7 +208,7 @@ describe('UseCaseCarousel team cases source', () => {
     fireEvent.click(screen.getByTestId('use-case-source-team'))
     fireEvent.click(await screen.findByRole('button', { name: 'Details' }))
     const dialog = within(await screen.findByRole('dialog'))
-    const banner = dialog.getByRole('button', { name: 'Science package attachments' })
+    const banner = await dialog.findByRole('button', { name: 'Science package attachments' })
     expect(banner.getAttribute('aria-expanded')).toBe('false')
     expect(open).not.toHaveBeenCalled()
     fireEvent.click(banner)

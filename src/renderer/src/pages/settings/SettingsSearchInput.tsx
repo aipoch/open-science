@@ -16,12 +16,14 @@ type SettingsSearchInputProps = Omit<ComponentProps<typeof Input>, 'ref' | 'type
   containerClassName?: string
   // Local fields add Alt so they never advertise or claim the global settings shortcut.
   shortcutScope?: SettingsSearchScope
+  showLocalShortcut?: boolean
 }
 
 export const SettingsSearchInput = ({
   className,
   containerClassName,
   shortcutScope = 'local',
+  showLocalShortcut = false,
   value,
   defaultValue,
   onChange,
@@ -30,6 +32,7 @@ export const SettingsSearchInput = ({
   const { t } = useTranslation()
   const inputRef = useRef<HTMLInputElement>(null)
   const isMac = window.api?.platform === 'darwin'
+  const localHint = shortcutScope === 'local' && showLocalShortcut
   useSettingsSearchShortcut(inputRef, true, shortcutScope)
   const [uncontrolledText, setUncontrolledText] = useState(
     typeof defaultValue === 'string' ? defaultValue : ''
@@ -72,22 +75,28 @@ export const SettingsSearchInput = ({
         className={cn(
           'peer pl-8 pr-2.5 [&::-webkit-search-cancel-button]:hidden',
           shortcutScope === 'global' && '[&:placeholder-shown:not(:focus)]:pr-20',
+          localHint && !hasText && 'pr-24',
           // The clear button needs more room than the text-only padding once the field has text.
           hasText && 'pr-8!',
           className
         )}
       />
-      {shortcutScope === 'global' ? (
+      {shortcutScope === 'global' || (localHint && !hasText) ? (
         <span
           aria-hidden="true"
-          className="pointer-events-none absolute right-2 top-1/2 hidden -translate-y-1/2 items-center gap-1 peer-[:placeholder-shown:not(:focus)]:flex"
+          className={cn(
+            'pointer-events-none absolute right-2 top-1/2 -translate-y-1/2 items-center gap-1',
+            localHint ? 'flex' : 'hidden peer-[:placeholder-shown:not(:focus)]:flex'
+          )}
         >
-          <kbd className="inline-flex h-5 min-w-5 items-center justify-center rounded border border-border bg-muted px-1 font-mono text-[10px] leading-none text-muted-foreground shadow-sm">
-            {isMac ? '⌘' : 'Ctrl'}
-          </kbd>
-          <kbd className="inline-flex h-5 min-w-5 items-center justify-center rounded border border-border bg-muted px-1 font-mono text-[10px] leading-none text-muted-foreground shadow-sm">
-            K
-          </kbd>
+          {[isMac ? '⌘' : 'Ctrl', ...(localHint ? [isMac ? '⌥' : 'Alt'] : []), 'K'].map((key) => (
+            <kbd
+              key={key}
+              className="inline-flex h-5 min-w-5 items-center justify-center rounded border border-border bg-muted px-1 font-mono text-[10px] leading-none text-muted-foreground shadow-sm"
+            >
+              {key}
+            </kbd>
+          ))}
         </span>
       ) : null}
       {hasText ? (
@@ -106,5 +115,36 @@ export const SettingsSearchInput = ({
         </Button>
       ) : null}
     </div>
+  )
+}
+
+export function SettingsSearchForm({
+  onSearch,
+  className,
+  ...props
+}: SettingsSearchInputProps & { onSearch: () => void }): React.JSX.Element {
+  const { t } = useTranslation()
+  return (
+    <form
+      role="search"
+      className="flex h-8 min-w-0 flex-1 items-center rounded-lg border border-input pr-1 transition-colors has-[:focus-visible]:border-ring has-[:focus-visible]:ring-3 has-[:focus-visible]:ring-ring/50 dark:bg-input/30"
+      onSubmit={(event) => {
+        event.preventDefault()
+        if (!props.disabled) onSearch()
+      }}
+    >
+      <SettingsSearchInput
+        {...props}
+        className={cn('h-7 border-0 focus-visible:ring-0 dark:bg-transparent', className)}
+      />
+      <Button
+        type="submit"
+        size="xs"
+        className="h-6! shrink-0 bg-primary/10 px-3 text-primary hover:bg-primary/15"
+        disabled={props.disabled}
+      >
+        {t('Search')}
+      </Button>
+    </form>
   )
 }

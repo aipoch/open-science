@@ -61,7 +61,7 @@ _20 de diciembre de 2026_
 - **Escenas de recursos 3D sin conexión**: utilice herramientas de JavaScript en la habilidad integrada 3D Assets para crear escenas HTML editables y autónomas a partir de las figuras, los datos y los resultados del Notebook de su sesión.
 - **Ajustes predefinidos de narración con MiniMax**: configure voces Speech 2.8 HD o Turbo para las regiones de China o Global para narrar películas de investigación en ocho idiomas.
 - **Previsualización de archivos adjuntos desde la lista de literatura**: abra los PDF directamente y explore los archivos adjuntos que no son PDF agrupados en tablas, imágenes y otros archivos.
-- **Paquetes y permisos de carpetas más fluidos**: importe introducciones desde carpetas de archivos adjuntos, suelte paquetes `.science` en cualquier parte del espacio de trabajo y revoque o restrinja el acceso a carpetas sin interrumpir los Notebooks en ejecución.
+- **Paquetes y permisos de carpetas más fluidos**: importe introducciones desde carpetas de archivos adjuntos y suelte paquetes `.science` en cualquier parte del espacio de trabajo. Al revocar o restringir el acceso a una carpeta, el cambio se aplica de inmediato a las tareas nuevas. Los Notebooks en ejecución siguen funcionando y pueden conservar los permisos anteriores hasta que se cierren o se reinicien en reposo.
 
 [Notas completas v1.4.6](https://github.com/aipoch/open-science/releases/tag/v1.4.6)
 
@@ -173,6 +173,7 @@ AIPOCH evaluó AIPOCH Open-Science en tareas que abarcan encontrar un artículo,
 | Reproducir resultados publicados     | CORE-Bench-Hard                              | CORE-Bench-Hard — 36 de 37 tareas de prueba correctas (97,30 %) en la evaluación local. El recuento incluye repeticiones.                                                                                  |
 | Formular hipótesis a partir de datos | DiscoveryBench                               | DiscoveryBench — En un subconjunto de 25 tareas de validación, la puntuación media del modelo evaluador local fue de 0,7467/1.                                                                             |
 | Comparar artículos científicos       | ArxivDIGESTables-Clean, 100 tareas de prueba | **49.03%** (`score_tables/mean`). Evaluación local con un modelo evaluador alternativo.                                                                                                                    |
+| Ciencia de materiales computacional  | CompMat-Bench Tasks (SF)                     | En una evaluación local con GPT-6.2 Astra se completaron 93 de 94 tareas de un solo paso con guía completa (**98.9%**).                                                                                    |
 
 <details>
 <summary>Alcance de la evaluación e informes</summary>
@@ -184,6 +185,8 @@ Consulte el [informe de AstaBench y ASI-Bench](https://aipoch.com/benchmark/open
 [CORE-Bench-Hard · Informe de reproducibilidad](https://aipoch.com/blog/aipoch-open-science-core-bench-hard)
 
 [ArxivDIGESTables-Clean · Informe](https://aipoch.com/blog/aipoch-open-science-arxivdigestables-clean)
+
+[CompMat-Bench · Informe](https://aipoch.com/blog/aipoch-open-science-compmat-bench)
 
 </details>
 

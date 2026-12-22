@@ -72,6 +72,15 @@ afterEach(() => {
   useSettingsStore.setState({ team: undefined })
 })
 
+function sourcePicker(): HTMLButtonElement {
+  return screen.getByRole<HTMLButtonElement>('combobox', { name: 'Marketplace source' })
+}
+
+async function selectTeam(): Promise<void> {
+  fireEvent.keyDown(sourcePicker(), { key: 'Enter' })
+  fireEvent.click(await screen.findByRole('option', { name: 'Team' }))
+}
+
 describe('Team Skill marketplace', () => {
   it('shows all visible classifications, including disabled ones, and clears them on a team switch', async () => {
     organizationSkill.mockImplementation(async (request: TeamSkillsRequest) => {
@@ -102,10 +111,8 @@ describe('Team Skill marketplace', () => {
       throw new Error('unexpected request')
     })
     render(<SkillMarketplace view={{ kind: 'marketplace' }} onNavigate={() => undefined} />)
-    expect(screen.getByRole('button', { name: 'Official' }).getAttribute('aria-pressed')).toBe(
-      'true'
-    )
-    fireEvent.click(screen.getByRole('button', { name: 'Team' }))
+    expect(sourcePicker().textContent).toBe('Official')
+    await selectTeam()
     const category = screen.getByRole('combobox', { name: 'Category' })
     await waitFor(() =>
       expect(organizationSkill).toHaveBeenCalledWith({ action: 'categories' }, expect.any(String))
@@ -126,9 +133,7 @@ describe('Team Skill marketplace', () => {
     expect(document.querySelector('iframe')).toBeNull()
     await act(async () => useSettingsStore.setState({ team: { ...signedIn, orgId: 'org_two' } }))
     expect(screen.queryByRole('dialog')).toBeNull()
-    expect(screen.getByRole('button', { name: 'Official' }).getAttribute('aria-pressed')).toBe(
-      'true'
-    )
+    expect(sourcePicker().textContent).toBe('Official')
     expect(screen.queryByRole('option', { name: 'Stopped label' })).toBeNull()
   })
 
@@ -212,10 +217,9 @@ describe('Team Skill marketplace', () => {
       throw new Error('unexpected request')
     })
     render(<SkillMarketplace view={{ kind: 'marketplace' }} onNavigate={() => undefined} />)
-    fireEvent.click(screen.getByRole('button', { name: 'Team' }))
+    await selectTeam()
     expect(await screen.findByRole('button', { name: 'Install' })).toBeTruthy()
-    fireEvent.pointerDown(screen.getByRole('button', { name: 'More actions' }))
-    fireEvent.click(await screen.findByRole('menuitem', { name: 'Batch manage' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Select multiple' }))
     fireEvent.click(screen.getByRole('checkbox', { name: 'Select Shared Skill' }))
     fireEvent.click(screen.getByRole('button', { name: 'Install selected' }))
     await waitFor(() =>
@@ -333,7 +337,7 @@ describe('Team Skill marketplace', () => {
     })
 
     render(<SkillMarketplace view={{ kind: 'marketplace' }} onNavigate={() => undefined} />)
-    fireEvent.click(screen.getByRole('button', { name: 'Team' }))
+    await selectTeam()
     expect(await screen.findByRole('button', { name: 'Installed / Personal' })).toBeTruthy()
 
     // Uninstalling the skill updates the settings store and refreshes retained team cards.
@@ -343,21 +347,16 @@ describe('Team Skill marketplace', () => {
     expect(await screen.findByRole('button', { name: 'Install' })).toBeTruthy()
 
     // Starting a batch install disables switching to Official until the batch settles.
-    fireEvent.pointerDown(screen.getByRole('button', { name: 'More actions' }))
-    fireEvent.click(await screen.findByRole('menuitem', { name: 'Batch manage' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Select multiple' }))
     fireEvent.click(screen.getByRole('checkbox', { name: 'Select Shared Skill' }))
     fireEvent.click(screen.getByRole('button', { name: 'Install selected' }))
 
-    await waitFor(() =>
-      expect(screen.getByRole<HTMLButtonElement>('button', { name: 'Official' }).disabled).toBe(
-        true
-      )
-    )
+    await waitFor(() => expect(sourcePicker().disabled).toBe(true))
     await act(async () => {
       resolveInstall()
     })
     expect(await screen.findByText('Batch complete')).toBeTruthy()
-    expect(screen.getByRole<HTMLButtonElement>('button', { name: 'Official' }).disabled).toBe(false)
+    expect(sourcePicker().disabled).toBe(false)
   })
 
   it('retries a failed Load more page while preserving previously loaded items', async () => {
@@ -394,7 +393,7 @@ describe('Team Skill marketplace', () => {
     })
 
     render(<SkillMarketplace view={{ kind: 'marketplace' }} onNavigate={() => undefined} />)
-    fireEvent.click(screen.getByRole('button', { name: 'Team' }))
+    await selectTeam()
     expect(await screen.findByText('Shared Skill')).toBeTruthy()
 
     fireEvent.click(screen.getByRole('button', { name: 'Load more' }))

@@ -325,6 +325,9 @@ memory policy. In a general check, either usable language can satisfy the enviro
 `get_setup_status` with `{"language":"r"}` or `{"language":"python"}` to check a specific
 language. `ready` means the reported prerequisites passed. `checking` means an Owner is checking or
 preparing a prerequisite. `blocked` identifies a known problem. `unconfirmed` means evidence is missing.
+`checks.notebook.phaseDiagnostics` reports the outcome and duration of the host-status,
+network-fence, and runtime-preparation phases. A `timed_out` or `invocation_failed` phase keeps
+the related readiness evidence unconfirmed and never supplies an execution mode.
 See the [deployment prerequisites](../../docs/standalone-runtime.md#notebook-readiness-for-agents)
 for what each platform can establish. Actual Notebook dispatch and output delivery are separate.
 

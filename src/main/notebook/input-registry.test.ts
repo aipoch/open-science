@@ -1087,6 +1087,12 @@ describe('NotebookInputRegistry', () => {
 
     const prepared = await registry.prepareTurn(request)
     await registry.registerTurn({ ...request, uploads: [] })
+    await registry.registerTurn({ ...request, materializeOnly: true })
+    const lease = await registry.openRun(request)
+    expect(lease.getHistoricalCandidates().map((file) => file.inputFileVersionId)).toEqual([
+      'upload-version-1'
+    ])
+    expect(await lease.close()).toEqual([])
     expect(() => prepared.commit()).toThrow('conflict')
     expect(registry.getTurnInputs(request)).toEqual([])
   })

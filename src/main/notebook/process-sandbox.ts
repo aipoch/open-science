@@ -39,6 +39,8 @@ export type NotebookSandboxCleanupResult = Readonly<{
   temporaryResourcesRemoved: boolean
   temporaryCleanupPath?: string
   temporaryCleanupId?: string
+  /** The sandbox owner has durably taken over the remaining private file cleanup. */
+  fileCleanupDetached?: true
   admission?: 'blocked' | 'independent-command-allowed'
 }>
 
@@ -48,6 +50,8 @@ export type NotebookSandboxProcessOutcome = Readonly<{
   processState?: NotebookSandboxProcessState
   /** Retained by the command owner; rechecks the same owned tree, never a replacement PID. */
   confirmTermination?: () => Promise<boolean>
+  /** Retires the proven Shell tree's ownership receipt when the file owner takes over. */
+  releaseShellProcessOwnership?: () => void
 }>
 
 /** Attach lifecycle evidence while retaining the legacy termination projection. */

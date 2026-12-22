@@ -673,9 +673,11 @@ const useAcpRuntime = (): {
   const respondToElicitation = useCallback(
     async (response: ElicitationResponse): Promise<AcpRuntimeState> => {
       const epoch = getDesktopRuntimeEpoch()
+      const scope = getAcpRuntimeSnapshotScope()
       const generation = beginAction()
       try {
         const result = await awaitCurrentEpoch(epoch, window.api.acp.respondToElicitation(response))
+        if (scope !== getAcpRuntimeSnapshotScope()) throw new DesktopRuntimeDisconnectedError()
         const state = normalizeCommandState(result)
         applyStateUpdate(state)
         return state

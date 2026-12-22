@@ -1,5 +1,5 @@
 import { createHash, randomUUID } from 'node:crypto'
-import { mkdir, readFile, rename, rm, writeFile } from 'node:fs/promises'
+import { mkdir, open, readFile, rename, rm, writeFile } from 'node:fs/promises'
 import { dirname, isAbsolute, join, relative, resolve, sep } from 'node:path'
 import { isDeepStrictEqual } from 'node:util'
 
@@ -24,6 +24,7 @@ import type {
 } from '../../shared/artifact-provenance'
 import { defaultFileDurability, type FileDurability } from '@aipoch/durable-files'
 import { requireGeneratedArtifactVersion } from './provenance-version-kind'
+import { type DirectoryObservation, syncDirectoryIfChanged } from './storage-access'
 
 type ProvenanceMessageSnapshotOptions = {
   storageRoot: string
@@ -171,6 +172,7 @@ class ProvenanceMessageSnapshotRepository {
   private readonly createId: () => string
   private readonly now: () => Date
   private readonly durability: FileDurability
+  private syncedAncestors?: Map<string, DirectoryObservation>
 
   constructor(private readonly options: ProvenanceMessageSnapshotOptions) {
     this.createId = options.createId ?? randomUUID
@@ -178,7 +180,7 @@ class ProvenanceMessageSnapshotRepository {
     this.durability = options.durability ?? defaultFileDurability
   }
 
-  private async syncDirectoryTrees(leaves: string[]): Promise<void> {
+  private async syncDirectoryTrees(leaves: string[], freshSnapshot = false): Promise<void> {
     const root = resolve(this.options.storageRoot)
     const resolvedLeaves = leaves.map((leaf) => resolve(leaf))
     const ancestors = new Set<string>()
@@ -194,17 +196,32 @@ class ProvenanceMessageSnapshotRepository {
       }
       ancestors.add(root)
     }
-    const syncExisting = (path: string): Promise<void> =>
-      this.durability.syncDirectory(path).catch((error: unknown) => {
+    // Only a new snapshot may reuse the last successful ancestor barriers.
+    // Repairs and interrupted publications always flush the whole tree.
+    const previous = this.syncedAncestors
+    this.syncedAncestors = undefined
+    let next = freshSnapshot ? new Map<string, DirectoryObservation>() : undefined
+    const syncExisting = async (path: string, ancestor = false): Promise<void> => {
+      try {
+        if (ancestor && next) {
+          const synced = await syncDirectoryIfChanged(this.durability, path, previous?.get(path))
+          if (synced) next.set(path, synced)
+        } else {
+          await this.durability.syncDirectory(path)
+        }
+      } catch (error) {
         if (!isMissingPathError(error)) throw error
-      })
+        next = undefined
+      }
+    }
     // Publish destination entries before source deletions, then persist newly created ancestors
     // from deepest to shallowest so every child directory is reachable after a crash.
     for (const leaf of resolvedLeaves) await syncExisting(leaf)
     const depth = (path: string): number => relative(root, path).split(sep).filter(Boolean).length
     for (const directory of [...ancestors].sort((left, right) => depth(right) - depth(left))) {
-      await syncExisting(directory)
+      await syncExisting(directory, true)
     }
+    this.syncedAncestors = next
   }
 
   async validateFinalizedMessageBindings(input: PersistedChatSession): Promise<void> {
@@ -1145,16 +1162,21 @@ class ProvenanceMessageSnapshotRepository {
     const finalPath = join(this.options.storageRoot, ...finalStorageKey.split('/'))
     await mkdir(dirname(stagingPath), { recursive: true })
     await mkdir(dirname(finalPath), { recursive: true })
-    await writeFile(stagingPath, serialized, 'utf8')
-    await this.durability.syncFile(stagingPath)
-    await rename(stagingPath, finalPath)
-    await this.syncDirectoryTrees([dirname(finalPath), dirname(stagingPath)])
-    const published = await readFile(finalPath, 'utf8')
-    if (sha256(published) !== checksum) {
-      throw new Error(
-        `Artifact Message snapshot checksum mismatch after publication: ${snapshotId}`
-      )
+    const file = await open(stagingPath, 'w')
+    try {
+      await file.writeFile(serialized, 'utf8')
+      await this.durability.syncFile(stagingPath, file)
+    } finally {
+      await file.close()
     }
+    await rename(stagingPath, finalPath)
+    await this.syncDirectoryTrees(
+      [dirname(finalPath), dirname(stagingPath)],
+      !snapshot && !repairReadySnapshot
+    )
+    // The published path is the same atomically renamed file that was synced above.
+    // Re-reading it here duplicates the full payload read; recovery and read-model
+    // validation still verify the final file against the persisted checksum.
     await client.$transaction(async (transaction) => {
       await transaction.artifactMessageSnapshot.update({
         where: { id: snapshotId },

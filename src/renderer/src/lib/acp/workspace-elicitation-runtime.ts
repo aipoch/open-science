@@ -1,7 +1,7 @@
-import {
-  isDurableAgentUserChoiceRequest,
-  type AcpSessionAgentTarget,
-  type ElicitationResponse
+import type {
+  AcpSessionAgentTarget,
+  AcpRuntimeState,
+  ElicitationResponse
 } from '../../../../shared/acp'
 import { DEFAULT_PERMISSION_PROFILE } from '../../../../shared/permission-profiles'
 import { RESUME_WORKSPACE_MISSING_MESSAGE } from '../../../../shared/failure/messages'
@@ -103,6 +103,13 @@ const shutdownNotebookForElicitationRevision = async (
 ): Promise<void> => {
   if (typeof window === 'undefined' || !window.api?.notebook?.shutdown) return
   await window.api.notebook.shutdown({ sessionId, workspaceCwd, projectId })
+}
+
+const syncElicitationResponse = (snapshot: AcpRuntimeState, sessionId?: string): void => {
+  if (!syncWorkspaceInteractionStateFromSnapshot(snapshot) || !sessionId) return
+  if (!snapshot.pendingElicitations?.some((request) => request.sessionId === sessionId)) {
+    useSessionStore.getState().setElicitationPending(sessionId, false)
+  }
 }
 
 const reviseWorkspaceElicitation = async (
@@ -265,17 +272,7 @@ const reviseWorkspaceElicitation = async (
     await (options.flushPersistence ?? flushSessionPersistence)()
     const snapshot = await runtime.respondToElicitation(responseToSend)
     useSessionStore.getState().clearBranchContextReset(session.id)
-    const acceptedSnapshot = syncWorkspaceInteractionStateFromSnapshot(snapshot)
-    if (
-      acceptedSnapshot &&
-      !snapshot.pendingElicitations?.some(
-        (request) =>
-          request.sessionId === restoredRequest.sessionId &&
-          isDurableAgentUserChoiceRequest(request)
-      )
-    ) {
-      useSessionStore.getState().setElicitationPending(restoredRequest.sessionId, false)
-    }
+    syncElicitationResponse(snapshot, sessionId)
   } catch (error) {
     if (rollbackProjection) {
       restoreElicitationRevisionProjection(rollbackProjection)
@@ -413,16 +410,7 @@ const respondToWorkspaceElicitation = async (
   }
 
   const snapshot = await runtime.respondToElicitation(responseToSend)
-  const acceptedSnapshot = syncWorkspaceInteractionStateFromSnapshot(snapshot)
-  if (
-    acceptedSnapshot &&
-    sessionId &&
-    !snapshot.pendingElicitations?.some(
-      (request) => request.sessionId === sessionId && isDurableAgentUserChoiceRequest(request)
-    )
-  ) {
-    useSessionStore.getState().setElicitationPending(sessionId, false)
-  }
+  syncElicitationResponse(snapshot, sessionId)
   if (session && historyReplayRequired) {
     useSessionStore.getState().setElicitationHistoryReplayRequest(session.id)
   }
