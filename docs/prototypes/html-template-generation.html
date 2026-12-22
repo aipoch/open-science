@@ -3,351 +3,70 @@
 <head>
 <meta charset="utf-8" />
 <meta name="viewport" content="width=device-width, initial-scale=1" />
-<title>HTML 模板生成 · 高保真交互原型</title>
+<title>Introduction HTML AI 生成 · 高保真交互原型</title>
 <style>
 :root {
-  --background: #fafaf8;
-  --foreground: #202321;
-  --card: #ffffff;
-  --muted: #f1f1ed;
-  --muted-foreground: #696c67;
-  --border: rgba(32,35,33,.12);
-  --border-strong: rgba(32,35,33,.22);
-  --primary: #16756f;
-  --primary-deep: #0f5d58;
-  --primary-soft: #e3f3ef;
-  --primary-ink: #064f4a;
-  --warning: #a56410;
-  --warning-soft: #fff5dc;
-  --success: #22734a;
-  --success-soft: #e6f5ea;
-  --danger: #ab4a42;
-  --danger-soft: #fdecea;
-  --shadow-card: 0 1px 2px rgba(20,25,23,.04), 0 8px 28px rgba(20,25,23,.06);
-  --shadow-dialog: 0 22px 80px rgba(16,29,27,.22);
-  --radius: 12px;
+  --background:#fafaf8; --foreground:#202321; --card:#fff; --card-foreground:#202321;
+  --popover:#fff; --muted:#ececea; --muted-foreground:hsl(90 3% 34%);
+  --primary:oklch(0.47 0.105 184); --primary-foreground:oklch(0.985 0.008 180);
+  --secondary:#ececea; --secondary-foreground:#202321; --accent:oklch(0.87 0.115 82);
+  --border:#dededa; --input:#dededa; --ring:oklch(0.58 0.11 184);
+  --success:#22734a; --success-surface:#e6f5ea; --warning:#85570f; --warning-surface:#fff5dc;
+  --radius-lg:12px; --radius-md:10px; --shadow-dialog:0 8px 32px rgb(10 10 10 / 12%);
 }
-* { box-sizing: border-box; }
-html, body { margin: 0; min-height: 100%; background: var(--background); color: var(--foreground); font-family: Inter, ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif; }
-body { font-size: 14px; line-height: 1.45; }
-button, input, textarea { font: inherit; }
-button { cursor: pointer; }
-button:focus-visible, input:focus-visible, textarea:focus-visible { outline: 3px solid rgba(22,117,111,.24); outline-offset: 2px; }
-.app { min-height: 980px; display: grid; grid-template-columns: 244px minmax(700px, 1fr) 310px; background: #f7f7f3; }
-.sidebar { border-right: 1px solid var(--border); background: #f3f3ef; padding: 20px 14px; display:flex; flex-direction:column; gap: 22px; }
-.brand { display:flex; align-items:center; gap: 10px; padding: 0 9px; font-weight: 650; letter-spacing: -.02em; }
-.brand-mark { width: 30px; height: 30px; border-radius: 9px; background: var(--primary); color:#fff; display:grid; place-items:center; font-size: 16px; box-shadow: inset 0 0 0 1px rgba(255,255,255,.18); }
-.brand small { display:block; font-size: 11px; font-weight:500; color:var(--muted-foreground); margin-top: 1px; letter-spacing: 0; }
-.nav-label { font-size: 11px; color: var(--muted-foreground); padding: 0 10px; margin-bottom: 4px; }
-.nav { display:grid; gap:4px; }
-.nav button { border: 0; background: transparent; display:flex; align-items:center; gap:10px; padding: 9px 10px; border-radius: 8px; color: #555b56; text-align:left; }
-.nav button:hover { background: rgba(255,255,255,.72); }
-.nav button.active { background: #fff; color: var(--primary-ink); box-shadow: 0 1px 3px rgba(20,25,23,.06); font-weight:600; }
-.nav-icon { width:18px; text-align:center; font-size: 15px; }
-.sidebar-foot { margin-top:auto; border-top:1px solid var(--border); padding: 14px 9px 0; color:var(--muted-foreground); font-size:12px; }
-.workspace { min-width:0; display:flex; flex-direction:column; background: var(--background); }
-.topbar { height: 60px; display:flex; align-items:center; justify-content:space-between; padding: 0 24px; border-bottom:1px solid var(--border); background: rgba(250,250,248,.92); backdrop-filter: blur(10px); }
-.breadcrumb { display:flex; gap:8px; align-items:center; color:var(--muted-foreground); font-size:13px; }
-.breadcrumb strong { color:var(--foreground); font-weight:600; }
-.top-actions { display:flex; gap:8px; align-items:center; }
-.icon-btn, .ghost-btn { border:1px solid var(--border); background:#fff; color:#535854; border-radius:8px; padding:7px 10px; }
-.icon-btn { width:32px; height:32px; padding:0; display:grid; place-items:center; }
-.ghost-btn:hover, .icon-btn:hover { border-color: var(--border-strong); background: #fbfbf9; }
-.main { padding: 22px 24px 38px; overflow:auto; }
-.page-head { display:flex; justify-content:space-between; align-items:flex-start; margin-bottom: 18px; }
-.page-head h1 { margin:0; font-size:20px; letter-spacing:-.03em; font-weight:650; }
-.page-head p { margin:5px 0 0; color:var(--muted-foreground); font-size:13px; }
-.mode-pill { display:inline-flex; align-items:center; gap:7px; background:#ecf6f2; color:var(--primary-ink); padding:5px 9px; border-radius:999px; font-size:12px; font-weight:600; }
-.mode-dot { width:6px; height:6px; background:var(--primary); border-radius:50%; }
-.editor-card { border:1px solid var(--border); border-radius: 13px; background:var(--card); box-shadow: var(--shadow-card); overflow:hidden; min-height: 616px; }
-.editor-toolbar { min-height:54px; display:flex; justify-content:space-between; align-items:center; gap:12px; padding: 10px 14px; border-bottom:1px solid var(--border); }
-.toolbar-left, .toolbar-right { display:flex; align-items:center; gap:7px; }
-.tool-btn { border:1px solid transparent; background:transparent; color:#646964; padding:7px 9px; border-radius:7px; display:flex; align-items:center; gap:7px; font-size:12px; }
-.tool-btn:hover { background:var(--muted); color:var(--foreground); }
-.tool-btn.primary { border-color:rgba(22,117,111,.25); color:var(--primary-ink); background:var(--primary-soft); font-weight:600; }
-.tool-btn.primary:hover { background:#d4ece6; }
-.tool-sep { height:22px; width:1px; background:var(--border); margin:0 2px; }
-.editor-body { display:grid; grid-template-columns:minmax(0, 1fr) 305px; min-height:560px; }
-.source-pane { min-width:0; border-right:1px solid var(--border); background:#fbfbfa; display:flex; flex-direction:column; }
-.pane-tabs { display:flex; align-items:center; justify-content:space-between; border-bottom:1px solid var(--border); padding: 0 14px; height:43px; }
-.tabs { display:flex; gap:16px; height:100%; align-items:center; }
-.tab { height:100%; display:flex; align-items:center; border:0; background:transparent; color:var(--muted-foreground); font-size:12px; position:relative; padding:0; }
-.tab.active { color:var(--foreground); font-weight:600; }
-.tab.active:after { content:""; position:absolute; left:0; right:0; bottom:-1px; height:2px; background:var(--primary); border-radius:2px 2px 0 0; }
-.preview-badge { color:var(--success); background:var(--success-soft); border-radius:999px; padding:4px 8px; font-size:11px; font-weight:600; }
-.code-area { padding: 20px 21px; font-family: "SFMono-Regular", Consolas, monospace; font-size:12px; line-height:1.75; color:#3d4640; overflow:auto; }
-.line { display:grid; grid-template-columns: 30px 1fr; }
-.line-no { color:#b6bbb6; text-align:right; padding-right:11px; user-select:none; }
-.tag { color:#0c746d; } .attr { color:#a25a16; } .str { color:#7961a7; } .comment { color:#909893; }
-.render-pane { background:#f1f4f0; padding: 16px; position:relative; overflow:hidden; }
-.render-frame { background:#fff; border:1px solid rgba(26,45,39,.13); border-radius:10px; height:100%; overflow:hidden; box-shadow:0 8px 26px rgba(28,46,39,.06); }
-.mock-site { height:100%; padding:24px; background: linear-gradient(160deg,#ecf7f1 0%,#fff 48%,#e8f1ff 100%); position:relative; overflow:hidden; }
-.mock-orb { position:absolute; width:180px;height:180px;border-radius:50%; right:-48px; top:-56px; background:rgba(31,144,131,.16); }
-.mock-orb.two { width:90px;height:90px; right:74px; top:108px; background:rgba(90,147,219,.18); }
-.mock-kicker { color:#16756f; font-size:10px; font-weight:700; letter-spacing:.08em; }
-.mock-site h2 { font-size:24px; line-height:1.1; letter-spacing:-.05em; max-width: 180px; margin: 14px 0 10px; }
-.mock-site p { font-size:11px; color:#64736d; max-width:210px; }
-.mock-cta { display:inline-block; background:#16756f; color:#fff; font-size:10px; padding:7px 11px; border-radius:7px; margin-top:10px; }
-.preview-note { position:absolute; bottom:15px; left:16px; right:16px; background:rgba(255,255,255,.82); border:1px solid rgba(22,117,111,.18); border-radius:8px; padding:8px 10px; color:#52615c; font-size:11px; }
-.template-panel { margin: 0 14px 14px; border:1px solid rgba(22,117,111,.22); background:linear-gradient(180deg,#f4fbf8,#fff); border-radius:11px; padding: 14px; animation: reveal .28s ease both; box-shadow:0 8px 24px rgba(22,117,111,.06); }
-@keyframes reveal { from { opacity:0; transform:translateY(-5px); } to { opacity:1; transform:translateY(0); } }
-.panel-head { display:flex; justify-content:space-between; align-items:flex-start; margin-bottom:12px; }
-.panel-head h3 { margin:0; font-size:13px; }
-.panel-head p { margin:3px 0 0; color:var(--muted-foreground); font-size:11px; }
-.panel-close { border:0; background:transparent; color:var(--muted-foreground); font-size:18px; line-height:1; }
-.template-card { display:grid; grid-template-columns:118px 1fr auto; gap:13px; align-items:center; padding:10px; border:1px solid var(--border); border-radius:9px; background:#fff; }
-.thumb { height:72px; border-radius:7px; position:relative; overflow:hidden; background:linear-gradient(135deg,#153e47,#2b9180 53%,#d9f1d9); }
-.thumb:before { content:""; position:absolute; width:74px;height:74px;border:1px solid rgba(255,255,255,.46);border-radius:50%;right:-7px;top:-19px; box-shadow:0 0 0 12px rgba(255,255,255,.08), 0 0 0 24px rgba(255,255,255,.06); }
-.thumb:after { content:"3D LAB"; position:absolute; left:10px; bottom:9px; color:#fff; font-weight:700; font-size:11px; letter-spacing:.05em; }
-.template-title { font-weight:650; font-size:12px; }
-.template-meta { margin-top:4px; color:var(--muted-foreground); font-size:11px; }
-.template-tags { display:flex; gap:5px; margin-top:7px; flex-wrap:wrap; }
-.tag-pill { background:var(--muted); color:#666d67; padding:3px 6px; border-radius:999px; font-size:10px; }
-.card-actions { display:flex; flex-direction:column; gap:6px; align-items:stretch; }
-.small-btn { border:1px solid var(--border); background:#fff; color:#4d5550; border-radius:7px; padding:6px 9px; font-size:11px; white-space:nowrap; }
-.small-btn.primary { border-color:var(--primary); background:var(--primary); color:#fff; }
-.small-btn.primary:hover { background:var(--primary-deep); }
-.status-strip { margin: 0 14px 14px; border-radius:8px; padding:8px 10px; display:flex; gap:8px; align-items:center; background:var(--success-soft); color:var(--success); font-size:11px; }
-.status-icon { width:18px;height:18px;border-radius:50%;background:var(--success);color:#fff;display:grid;place-items:center;font-size:11px; }
-.side-panel { background:#f7f7f3; padding:16px; display:flex; flex-direction:column; gap:12px; }
-.side-section { background:#fff; border:1px solid var(--border); border-radius:10px; padding:13px; }
-.side-section h3 { margin:0 0 9px; font-size:12px; }
-.side-kv { display:flex; justify-content:space-between; gap:8px; color:var(--muted-foreground); font-size:11px; padding:5px 0; border-bottom:1px solid rgba(32,35,33,.06); }
-.side-kv:last-child { border-bottom:0; padding-bottom:0; }
-.side-kv strong { color:var(--foreground); font-weight:600; }
-.progress-mini { margin-top:10px; height:6px; background:#e9ece8; border-radius:99px; overflow:hidden; }
-.progress-mini span { display:block; height:100%; width:66%; background:var(--primary); border-radius:99px; }
-.event { display:grid; grid-template-columns:16px 1fr; gap:7px; margin:9px 0; font-size:11px; color:#626862; }
-.event-dot { width:8px; height:8px; margin-top:4px; border-radius:50%; background:var(--primary); box-shadow:0 0 0 3px var(--primary-soft); }
-.event.pending .event-dot { background:#c8cbc7; box-shadow:none; }
-.alert-inline { background:var(--warning-soft); border:1px solid #efd9a6; color:#85570f; border-radius:8px; padding:9px 10px; font-size:11px; line-height:1.45; }
-.alert-inline strong { display:block; color:#744a09; margin-bottom:3px; }
-.flow-wrap { grid-column:1 / -1; border-top:1px solid var(--border); background:#f5f6f2; padding: 18px 24px 24px; }
-.flow-head { display:flex; justify-content:space-between; align-items:baseline; margin-bottom:12px; }
-.flow-head h2 { font-size:14px; margin:0; }
-.flow-head span { font-size:11px; color:var(--muted-foreground); }
-.flow { display:flex; align-items:stretch; gap:8px; overflow:auto; padding:3px 2px 8px; }
-.flow-node { min-width:150px; background:#fff; border:1px solid var(--border); border-radius:9px; padding:10px; position:relative; cursor:pointer; transition:.2s ease; }
-.flow-node:hover { border-color:rgba(22,117,111,.4); transform:translateY(-1px); }
-.flow-node.active { border-color:rgba(22,117,111,.6); box-shadow:0 0 0 3px rgba(22,117,111,.1); }
-.flow-node.pending { border-style:dashed; background:#fafbf8; }
-.flow-node .num { font-size:10px; color:var(--primary); font-weight:700; }
-.flow-node h4 { margin:4px 0 3px; font-size:11px; }
-.flow-node p { margin:0; color:var(--muted-foreground); font-size:10px; line-height:1.35; }
-.flow-arrow { align-self:center; color:#9ba49e; font-size:18px; }
-.flow-detail { display:none; margin-top:10px; border:1px solid rgba(22,117,111,.18); border-radius:8px; background:#fff; padding:10px 12px; color:#5f6862; font-size:11px; }
-.flow-detail.visible { display:block; animation:reveal .2s ease both; }
-.flow-detail strong { color:var(--foreground); }
-.change-list { display:grid; grid-template-columns:repeat(2, minmax(0, 1fr)); gap:7px; margin-top:12px; }
-.change-item { display:flex; gap:7px; align-items:flex-start; color:#5d655f; font-size:10px; }
-.change-id { flex:0 0 auto; color:var(--primary-ink); background:var(--primary-soft); border-radius:5px; padding:2px 5px; font-weight:700; }
-.toast { position:fixed; bottom:20px; right:22px; background:#20312e; color:#fff; border-radius:8px; padding:10px 13px; font-size:12px; box-shadow:var(--shadow-dialog); opacity:0; transform:translateY(8px); pointer-events:none; transition:.25s ease; z-index:20; }
-.toast.show { opacity:1; transform:translateY(0); }
-.dialog-backdrop { display:none; position:fixed; inset:0; background:rgba(21,29,26,.46); z-index:10; align-items:center; justify-content:center; padding:38px; }
-.dialog-backdrop.open { display:flex; animation:fade .18s ease both; }
-@keyframes fade { from { opacity:0; } to { opacity:1; } }
-.dialog { width:min(980px, 94vw); height:620px; background:#fff; border-radius:14px; box-shadow:var(--shadow-dialog); overflow:hidden; display:flex; flex-direction:column; animation:dialog-in .23s ease both; }
-@keyframes dialog-in { from { opacity:0; transform:translateY(12px) scale(.98); } to { opacity:1; transform:translateY(0) scale(1); } }
-.dialog-head { display:flex; justify-content:space-between; align-items:center; padding:15px 18px; border-bottom:1px solid var(--border); }
-.dialog-head h2 { margin:0; font-size:15px; }
-.dialog-head p { margin:3px 0 0; color:var(--muted-foreground); font-size:11px; }
-.dialog-body { display:grid; grid-template-columns: 1fr 290px; min-height:0; flex:1; }
-.dialog-preview { padding:18px; background:#eef1ed; display:flex; align-items:center; justify-content:center; }
-.preview-large { width:100%; height:100%; max-height:520px; background:#fff; border-radius:10px; overflow:hidden; border:1px solid var(--border); box-shadow:0 8px 28px rgba(20,25,23,.1); }
-.preview-large .mock-site { padding:42px; }
-.preview-large .mock-site h2 { font-size:42px; max-width:380px; margin-top:26px; }
-.preview-large .mock-site p { font-size:14px; max-width:420px; }
-.preview-large .mock-cta { font-size:13px; padding:10px 15px; margin-top:18px; }
-.dialog-side { border-left:1px solid var(--border); padding:19px; display:flex; flex-direction:column; }
-.dialog-side h3 { margin:0 0 5px; font-size:15px; }
-.dialog-side .lead { color:var(--muted-foreground); font-size:12px; margin:0 0 16px; }
-.detail-list { display:grid; gap:11px; margin:0; padding:0; list-style:none; }
-.detail-list li { display:flex; gap:8px; align-items:flex-start; font-size:12px; color:#5d655f; }
-.detail-list b { color:var(--primary); font-size:12px; }
-.dialog-side .spacer { flex:1; }
-.dialog-footer { display:flex; justify-content:flex-end; gap:8px; padding-top:14px; }
-.generation-overlay { display:none; position:absolute; inset:0; z-index:5; background:rgba(250,250,248,.94); backdrop-filter: blur(3px); padding:34px 36px; }
-.generation-overlay.open { display:flex; flex-direction:column; animation:reveal .25s ease both; }
-.gen-top { display:flex; justify-content:space-between; align-items:flex-start; }
-.gen-top h2 { margin:0; font-size:18px; letter-spacing:-.025em; }
-.gen-top p { margin:5px 0 0; color:var(--muted-foreground); font-size:12px; }
-.gen-lock { display:flex; align-items:center; gap:6px; font-size:11px; color:#7b6550; background:#fff5e8; border:1px solid #eed9b9; padding:6px 9px; border-radius:7px; }
-.gen-grid { display:grid; grid-template-columns:1fr 270px; gap:18px; margin-top:24px; min-height:0; flex:1; }
-.gen-progress-card { background:#fff; border:1px solid var(--border); border-radius:11px; padding:18px; box-shadow:var(--shadow-card); }
-.gen-progress-card h3 { margin:0; font-size:13px; }
-.progress-bar { height:8px; background:#e8ede9; border-radius:99px; overflow:hidden; margin:18px 0 9px; }
-.progress-bar span { display:block; height:100%; width:42%; background:linear-gradient(90deg,#16756f,#55bca4); border-radius:99px; transition:width .5s ease; }
-.progress-meta { display:flex; justify-content:space-between; color:var(--muted-foreground); font-size:11px; }
-.stage-list { display:grid; gap:5px; margin-top:20px; }
-.stage { display:flex; align-items:center; gap:9px; padding:8px 9px; border-radius:7px; color:#68706a; font-size:11px; }
-.stage.active { background:var(--primary-soft); color:var(--primary-ink); font-weight:600; }
-.stage.done { color:var(--success); }
-.stage-dot { width:8px;height:8px;border-radius:50%; background:#c7cec9; flex:none; }
-.stage.active .stage-dot { background:var(--primary); box-shadow:0 0 0 3px rgba(22,117,111,.13); }
-.stage.done .stage-dot { background:var(--success); }
-.gen-side { display:flex; flex-direction:column; gap:10px; }
-.gen-side .side-section { box-shadow:none; }
-.candidate { display:flex; justify-content:space-between; align-items:center; margin-top:9px; padding:8px 9px; border-radius:7px; background:#f6f7f4; font-size:11px; }
-.candidate .good { color:var(--success); font-weight:600; }
-.candidate.bad { background:var(--danger-soft); color:var(--danger); }
-.candidate.bad .good { color:var(--danger); }
-.gen-bottom { display:flex; justify-content:space-between; align-items:center; margin-top:15px; }
-.gen-bottom .muted { color:var(--muted-foreground); font-size:11px; }
-.followup { display:none; margin-top:18px; border:1px solid rgba(22,117,111,.25); border-radius:10px; background:#fff; padding:13px; }
-.followup.open { display:block; animation:reveal .25s ease both; }
-/* Conversation-mode iteration */
-.ai-entry-wrap { position:relative; display:inline-flex; }
-.ai-entry-wrap:hover::after, .ai-entry-wrap:focus-within::after { content:"对话式设计模式 · 选择模板后与 AI 一起迭代页面"; position:absolute; left:0; top:calc(100% + 9px); z-index:8; width:240px; padding:8px 10px; border-radius:8px; background:#20312e; color:#fff; font-size:11px; line-height:1.4; box-shadow:0 8px 20px rgba(16,29,27,.18); pointer-events:none; }
-.tool-btn.ai-primary { border-color:rgba(22,117,111,.34); color:#fff; background:linear-gradient(135deg,#16756f,#0f5d58); box-shadow:0 3px 10px rgba(22,117,111,.18); font-weight:650; }
-.tool-btn.ai-primary:hover { background:linear-gradient(135deg,#0f6a64,#0b504b); transform:translateY(-1px); }
-.generation-overlay { padding:24px 28px 20px; }
-.conversation-head { display:flex; align-items:flex-start; justify-content:space-between; gap:16px; }
-.conversation-title { display:flex; align-items:flex-start; gap:11px; }
-.ai-spark { width:28px; height:28px; display:grid; place-items:center; border-radius:9px; background:var(--primary); color:#fff; box-shadow:0 0 0 5px rgba(22,117,111,.1); }
-.conversation-head h2 { margin:0; font-size:18px; letter-spacing:-.025em; }
-.conversation-head p { margin:4px 0 0; color:var(--muted-foreground); font-size:12px; }
-.conversation-actions { display:flex; gap:8px; align-items:center; }
-.mode-switch { display:flex; gap:2px; padding:3px; border:1px solid var(--border); background:#fff; border-radius:8px; }
-.mode-switch button { border:0; border-radius:6px; padding:5px 9px; background:transparent; color:var(--muted-foreground); font-size:11px; }
-.mode-switch button.active { color:var(--primary-ink); background:var(--primary-soft); font-weight:650; }
-.generation-overlay .close-generation { width:30px; height:30px; border:1px solid var(--border); background:#fff; color:var(--muted-foreground); border-radius:8px; font-size:17px; }
-.conversation-surface { flex:1; min-height:0; margin-top:18px; border:1px solid var(--border); border-radius:12px; background:#f6f7f3; padding:15px; overflow:auto; }
-.version-toolbar { display:flex; align-items:center; gap:9px; margin-bottom:12px; }
-.version-toolbar label { font-size:11px; color:var(--muted-foreground); }
-.version-select { border:1px solid var(--border-strong); border-radius:7px; background:#fff; color:var(--foreground); padding:7px 28px 7px 9px; font-size:11px; }
-.version-status { color:var(--muted-foreground); font-size:11px; margin-left:auto; }
-.version-card { position:relative; overflow:hidden; border:1px solid rgba(22,117,111,.28); border-radius:11px; background:#fff; padding:14px; box-shadow:0 8px 24px rgba(22,117,111,.08); }
-.version-card.latest::before { content:""; position:absolute; inset:-70px auto auto 30%; width:260px; height:150px; background:radial-gradient(ellipse, rgba(80,196,169,.17), transparent 67%); animation:pulse-glow 3s ease-in-out infinite; pointer-events:none; }
-@keyframes pulse-glow { 0%,100% { transform:translateX(-12px); opacity:.55; } 50% { transform:translateX(12px); opacity:1; } }
-.version-card-head { position:relative; display:flex; align-items:center; justify-content:space-between; gap:10px; }
-.version-card-title { display:flex; align-items:center; gap:8px; font-size:12px; font-weight:650; }
-.version-chip { padding:3px 7px; border-radius:999px; background:var(--primary-soft); color:var(--primary-ink); font-size:10px; font-weight:700; }
-.version-card-time { color:var(--muted-foreground); font-size:10px; }
-.version-card-body { position:relative; display:grid; grid-template-columns:185px 1fr; gap:13px; align-items:center; margin-top:12px; }
-.version-snapshot { height:103px; border-radius:8px; overflow:hidden; position:relative; background:linear-gradient(135deg,#153e47,#2b9180 52%,#d9f1d9); }
-.version-snapshot::before { content:""; position:absolute; width:140px;height:140px;border:1px solid rgba(255,255,255,.42);border-radius:50%;right:-27px;top:-39px; box-shadow:0 0 0 12px rgba(255,255,255,.08), 0 0 0 24px rgba(255,255,255,.06); }
-.version-snapshot::after { content:"LIVE HTML\A Course 3D Lab"; white-space:pre; position:absolute; left:12px; bottom:12px; color:#fff; font-weight:700; line-height:1.35; font-size:12px; }
-.version-copy h3 { margin:0 0 4px; font-size:13px; }
-.version-copy p { margin:0; color:var(--muted-foreground); font-size:11px; line-height:1.5; max-width:480px; }
-.version-metrics { display:flex; gap:6px; flex-wrap:wrap; margin-top:9px; }
-.metric { color:#5a645d; background:#f2f4f0; padding:4px 7px; border-radius:6px; font-size:10px; }
-.version-card-actions { position:relative; display:flex; gap:7px; margin-top:13px; }
-.history-label { margin:15px 0 8px; color:var(--muted-foreground); font-size:11px; }
-.history-list { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:8px; }
-.history-item { display:flex; align-items:center; justify-content:space-between; gap:8px; border:1px solid var(--border); border-radius:8px; background:#fff; padding:9px 10px; color:#646c65; font-size:11px; }
-.history-item strong { color:var(--foreground); font-size:11px; }
-.progress-dock { margin-top:13px; border:1px solid rgba(22,117,111,.18); border-radius:9px; padding:10px 12px; background:#f0f8f4; }
-.progress-dock-top { display:flex; align-items:center; justify-content:space-between; color:var(--primary-ink); font-size:11px; }
-.progress-dock .progress-bar { margin:8px 0 6px; height:6px; }
-.progress-dock .progress-meta { font-size:10px; }
-.chat-dock { margin-top:12px; border:1px solid var(--border); background:#fff; border-radius:11px; padding:10px; box-shadow:0 4px 16px rgba(20,25,23,.05); }
-.chat-dock-label { display:flex; justify-content:space-between; align-items:center; color:var(--muted-foreground); font-size:10px; margin:0 2px 7px; }
-.chat-status { color:var(--warning); }
-.chat-row { display:flex; gap:8px; align-items:flex-end; }
-.chat-row textarea { min-height:47px; max-height:100px; resize:vertical; flex:1; border:1px solid var(--border-strong); border-radius:8px; padding:9px; color:var(--foreground); font-size:12px; }
-.chat-row textarea:disabled { background:#f5f6f3; color:#a1a7a2; cursor:not-allowed; }
-.chat-send { min-width:68px; }
-.generation-overlay.adopted .conversation-surface { border-color:rgba(34,115,74,.26); }
-.generation-overlay.adopted .progress-dock { background:var(--success-soft); border-color:rgba(34,115,74,.22); }
-.generation-overlay.adopted .chat-status { color:var(--success); }
-@media (max-width: 820px) { .version-card-body { grid-template-columns:1fr; } .history-list { grid-template-columns:1fr; } .conversation-actions { align-items:flex-end; flex-direction:column; } }
-
-.followup label { display:block; font-size:12px; font-weight:600; margin-bottom:7px; }
-.followup-row { display:flex; gap:8px; }
-.followup textarea { flex:1; min-height:60px; resize:vertical; border:1px solid var(--border-strong); border-radius:8px; padding:9px; color:var(--foreground); }
-.followup button { align-self:flex-end; }
-.main-shell { position:relative; min-height:0; }
-@media (max-width: 1180px) { .app { grid-template-columns: 220px minmax(650px,1fr); } .side-panel { display:none; } }
-@media (max-width: 820px) { .app { display:block; } .sidebar { display:none; } .topbar { padding:0 15px; } .main { padding:15px; } .editor-body { grid-template-columns:1fr; } .render-pane { display:none; } .dialog-body { grid-template-columns:1fr; overflow:auto; } .dialog-side { border-left:0; border-top:1px solid var(--border); } .gen-grid { grid-template-columns:1fr; } .change-list { grid-template-columns:1fr; } }
+*{box-sizing:border-box} html,body{margin:0;min-height:100%;background:var(--background);color:var(--foreground);font-family:Inter,ui-sans-serif,system-ui,-apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif} body{font-size:14px;line-height:1.45} button,input,textarea,select{font:inherit} button{cursor:pointer} button:focus-visible,input:focus-visible,textarea:focus-visible,select:focus-visible{outline:3px solid color-mix(in oklab,var(--ring) 28%,transparent);outline-offset:2px}.page{max-width:1160px;margin:0 auto;padding:28px 28px 44px}.prototype-note{display:flex;justify-content:space-between;align-items:center;margin-bottom:15px;color:var(--muted-foreground);font-size:12px}.prototype-note strong{color:var(--foreground);font-weight:600}.prototype-note span{border:1px solid var(--border);border-radius:999px;padding:4px 9px;background:var(--card)}
+.dialog-section{border:1px solid var(--border);border-radius:var(--radius-lg);font-size:14px;background:var(--card);overflow:hidden;box-shadow:0 1px 2px rgb(10 10 10 / 3%)}.section-trigger{min-height:42px;display:flex;align-items:center;gap:9px;padding:9px 12px;border-bottom:1px solid var(--border);background:var(--card)}.paperclip{width:17px;height:17px;color:var(--muted-foreground)}.section-title{font-weight:500}.help{width:19px;height:19px;border:0;border-radius:50%;background:transparent;color:var(--muted-foreground);display:grid;place-items:center;font-size:12px}.help:hover{background:var(--muted);color:var(--foreground)}.section-body{padding:12px}.editor-shell{display:grid;grid-template-columns:minmax(0,1fr) minmax(330px,42%);gap:16px;min-height:426px}.editor-column{min-width:0;display:flex;flex-direction:column;gap:8px}.file-toolbar{min-height:32px;display:flex;align-items:center;justify-content:space-between;gap:9px;flex-wrap:wrap}.file-name{display:flex;align-items:center;gap:1px;font-family:ui-monospace,SFMono-Regular,Consolas,monospace;font-size:12px;font-weight:500}.format-select{height:28px;border:1px solid transparent;border-radius:7px;background:transparent;padding:0 22px 0 6px;color:var(--foreground);font-family:ui-monospace,SFMono-Regular,Consolas,monospace;font-size:12px}.format-select:hover{background:var(--muted)}.toolbar-actions{display:flex;align-items:center;gap:4px}.toggle{height:32px;display:flex;align-items:center;background:color-mix(in oklab,var(--muted) 30%,transparent);border-radius:9px;padding:0}.toggle button{width:32px;height:32px;border:0;background:transparent;color:var(--muted-foreground);display:grid;place-items:center}.toggle button:first-child{border-radius:9px 0 0 9px}.toggle button:last-child{border-radius:0 9px 9px 0}.toggle button:hover{background:var(--muted);color:var(--foreground)}.toggle button.active{background:#d7d7d2;color:var(--foreground)}.toolbar-icon{height:32px;width:32px;border:0;border-radius:9px;background:color-mix(in oklab,var(--muted) 30%,transparent);color:var(--muted-foreground);display:grid;place-items:center}.toolbar-icon:hover{background:var(--muted);color:var(--foreground)}.ai-wrap{position:relative;display:inline-flex;margin-left:3px}.ai-button{height:32px;border:1px solid color-mix(in oklab,var(--primary) 30%,var(--border));border-radius:9px;background:var(--primary);color:var(--primary-foreground);padding:0 11px;display:inline-flex;align-items:center;gap:6px;font-size:12px;font-weight:600;transition:background .15s,transform .15s}.ai-button:hover{background:color-mix(in oklab,var(--primary) 90%,black);transform:translateY(-1px)}.ai-wrap:hover::after{content:"对话式设计模式 · 选择模板后与 AI 一起生成和迭代";position:absolute;top:39px;right:0;width:235px;padding:8px 10px;border-radius:8px;background:#262b29;color:#fff;font-size:11px;line-height:1.4;z-index:7;box-shadow:var(--shadow-dialog);pointer-events:none}.editor-surface{min-height:386px;flex:1;border:1px solid var(--border);border-radius:var(--radius-lg);background:#fbfbfa;overflow:auto}.code-editor{padding:16px 14px;font-family:ui-monospace,SFMono-Regular,Consolas,monospace;font-size:12px;line-height:1.75;color:#47504a}.line{display:grid;grid-template-columns:30px 1fr}.line-no{color:#b4b9b4;text-align:right;padding-right:10px;user-select:none}.tag{color:#0c746d}.attr{color:#a25a16}.str{color:#7961a7}.comment{color:#909893}.preview-surface{height:100%;min-height:386px;border:1px solid var(--border);border-radius:var(--radius-lg);background:color-mix(in oklab,var(--muted) 70%,white);padding:12px;overflow:auto}.preview-frame{min-height:360px;height:100%;background:#fff;border:1px solid color-mix(in oklab,var(--border) 80%,transparent);border-radius:9px;overflow:hidden}.mock-site{min-height:360px;padding:28px;background:linear-gradient(160deg,#ecf7f1,#fff 54%,#e8f1ff);position:relative;overflow:hidden}.mock-orb{position:absolute;width:180px;height:180px;border-radius:50%;right:-46px;top:-58px;background:rgb(31 144 131 / 16%)}.mock-orb.two{width:90px;height:90px;right:76px;top:110px;background:rgb(90 147 219 / 18%)}.mock-kicker{color:#16756f;font-size:10px;font-weight:700;letter-spacing:.08em}.mock-site h2{font-size:29px;line-height:1.08;letter-spacing:-.05em;max-width:270px;margin:17px 0 10px}.mock-site p{font-size:12px;color:#64736d;max-width:250px}.mock-cta{display:inline-block;background:#16756f;color:#fff;font-size:11px;padding:8px 12px;border-radius:7px;margin-top:12px}.preview-note{position:absolute;bottom:13px;left:14px;right:14px;background:rgb(255 255 255 / 82%);border:1px solid rgb(22 117 111 / 18%);border-radius:8px;padding:8px 9px;color:#52615c;font-size:10px}.template-state,.conversation-state{display:none;min-height:426px}.template-state.active,.conversation-state.active{display:block;animation:enter .22s ease both}@keyframes enter{from{opacity:0;transform:translateY(4px)}to{opacity:1;transform:none}}.state-head{display:flex;align-items:flex-start;justify-content:space-between;gap:12px;margin-bottom:14px}.state-head h3{margin:0;font-size:15px;font-weight:600}.state-head p{margin:4px 0 0;color:var(--muted-foreground);font-size:12px}.close-state{border:0;background:transparent;color:var(--muted-foreground);font-size:18px;line-height:1}.template-list{display:grid;gap:9px;max-width:760px}.template-item{display:grid;grid-template-columns:148px minmax(0,1fr) auto;align-items:center;gap:13px;border:1px solid var(--border);border-radius:var(--radius-lg);padding:10px;background:var(--card)}.template-item:hover{border-color:color-mix(in oklab,var(--primary) 34%,var(--border));box-shadow:0 4px 14px rgb(10 10 10 / 5%)}.template-thumb{height:82px;border-radius:8px;background:linear-gradient(135deg,#153e47,#2b9180 53%,#d9f1d9);position:relative;overflow:hidden}.template-thumb::before{content:"";position:absolute;width:88px;height:88px;border:1px solid rgb(255 255 255 / 45%);border-radius:50%;right:-11px;top:-25px;box-shadow:0 0 0 12px rgb(255 255 255 / 8%),0 0 0 24px rgb(255 255 255 / 6%)}.template-thumb::after{content:"3D LAB";position:absolute;left:11px;bottom:10px;color:#fff;font-size:11px;font-weight:700}.template-title{font-size:13px;font-weight:600}.template-meta{margin-top:4px;color:var(--muted-foreground);font-size:11px}.pills{display:flex;gap:5px;margin-top:8px}.pill{padding:3px 7px;background:var(--muted);border-radius:999px;color:var(--muted-foreground);font-size:10px}.button{height:28px;border:1px solid transparent;border-radius:8px;padding:0 10px;background:var(--primary);color:var(--primary-foreground);font-size:11px;font-weight:600;white-space:nowrap}.button:hover{background:color-mix(in oklab,var(--primary) 90%,black)}.button.secondary{background:var(--secondary);color:var(--secondary-foreground)}.button.secondary:hover{background:color-mix(in oklab,var(--secondary),var(--foreground) 5%)}.button.outline{background:var(--card);border-color:var(--border);color:var(--foreground)}.button.outline:hover{background:var(--muted)}.template-actions{display:flex;flex-direction:column;gap:6px}.conversation-state{min-height:426px}.conversation-head{display:flex;align-items:flex-start;justify-content:space-between;gap:12px;margin-bottom:11px}.conversation-title{display:flex;gap:9px;align-items:flex-start}.spark{width:22px;height:22px;border-radius:7px;background:var(--primary);color:var(--primary-foreground);display:grid;place-items:center;font-size:12px}.conversation-title h3{margin:0;font-size:15px;font-weight:600}.conversation-title p{margin:3px 0 0;color:var(--muted-foreground);font-size:11px}.conversation-mode{display:flex;gap:2px;padding:2px;border:1px solid var(--border);border-radius:8px;background:var(--card)}.conversation-mode button{height:27px;border:0;border-radius:6px;background:transparent;color:var(--muted-foreground);padding:0 8px;font-size:11px}.conversation-mode button.active{background:var(--muted);color:var(--foreground);font-weight:600}.versions-toolbar{display:flex;align-items:center;gap:8px;margin-bottom:9px}.versions-toolbar label{color:var(--muted-foreground);font-size:11px}.version-select{height:28px;border:1px solid var(--input);border-radius:8px;background:var(--card);color:var(--foreground);padding:0 24px 0 8px;font-size:11px}.version-status{margin-left:auto;color:var(--muted-foreground);font-size:11px}.content-card{border:1px solid color-mix(in oklab,var(--primary) 27%,var(--border));border-radius:var(--radius-lg);background:var(--card);padding:12px;box-shadow:0 5px 18px rgb(22 117 111 / 7%);position:relative;overflow:hidden}.content-card.latest::before{content:"";position:absolute;inset:-80px auto auto 45%;width:260px;height:145px;background:radial-gradient(ellipse,rgb(80 196 169 / 18%),transparent 68%);animation:glow 3s ease-in-out infinite}@keyframes glow{0%,100%{opacity:.45;transform:translateX(-10px)}50%{opacity:1;transform:translateX(12px)}}.card-head{position:relative;display:flex;align-items:center;justify-content:space-between;gap:8px}.card-head strong{font-size:12px}.badge{padding:3px 7px;background:color-mix(in oklab,var(--primary) 13%,white);color:var(--primary);border-radius:999px;font-size:10px;font-weight:700}.card-head small{color:var(--muted-foreground);font-size:10px}.card-content{position:relative;display:grid;grid-template-columns:180px minmax(0,1fr);gap:12px;align-items:center;margin-top:10px}.card-snapshot{height:92px;border-radius:8px;background:linear-gradient(135deg,#153e47,#2b9180 53%,#d9f1d9);position:relative;overflow:hidden}.card-snapshot::after{content:"LIVE HTML\A Course 3D Lab";white-space:pre;position:absolute;left:10px;bottom:10px;color:#fff;font-size:11px;font-weight:700;line-height:1.35}.card-copy h4{margin:0 0 4px;font-size:12px}.card-copy p{margin:0;color:var(--muted-foreground);font-size:11px;line-height:1.45}.card-metrics{display:flex;gap:5px;flex-wrap:wrap;margin-top:7px}.metric{padding:3px 6px;border-radius:6px;background:var(--muted);color:var(--muted-foreground);font-size:10px}.card-actions{position:relative;display:flex;gap:7px;margin-top:11px}.history-title{margin:12px 0 7px;color:var(--muted-foreground);font-size:11px}.history-row{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:7px}.history{display:flex;align-items:center;justify-content:space-between;border:1px solid var(--border);border-radius:8px;background:var(--card);padding:8px 9px;color:var(--muted-foreground);font-size:10px}.history strong{color:var(--foreground)}.progress-line{margin-top:10px;border:1px solid color-mix(in oklab,var(--primary) 15%,var(--border));border-radius:8px;padding:8px 9px;background:color-mix(in oklab,var(--primary) 6%,white)}.progress-top{display:flex;justify-content:space-between;color:var(--primary);font-size:10px;font-weight:600}.progress{height:5px;background:var(--muted);border-radius:99px;overflow:hidden;margin:7px 0 5px}.progress span{display:block;height:100%;width:42%;border-radius:99px;background:var(--primary);transition:width .45s ease}.progress-meta{display:flex;justify-content:space-between;color:var(--muted-foreground);font-size:10px}.chat{border-top:1px solid var(--border);margin-top:11px;padding-top:10px}.chat-label{display:flex;justify-content:space-between;color:var(--muted-foreground);font-size:10px;margin-bottom:6px}.chat-status{color:var(--warning)}.chat-row{display:flex;align-items:flex-end;gap:7px}.chat textarea{height:52px;min-height:52px;flex:1;resize:vertical;border:1px solid var(--input);border-radius:9px;padding:8px 9px;background:var(--card);color:var(--foreground);font-size:11px}.chat textarea:disabled{background:color-mix(in oklab,var(--muted) 48%,white);color:#a1a7a2;cursor:not-allowed}.adopted-note{display:none;margin-bottom:9px;padding:7px 9px;border:1px solid rgb(34 115 74 / 20%);border-radius:8px;background:var(--success-surface);color:var(--success);font-size:11px}.conversation-state.adopted .adopted-note{display:block}.conversation-state.adopted .chat-status{color:var(--success)}.conversation-state.adopted .content-card{border-color:rgb(34 115 74 / 28%)}.section-footer{margin-top:12px;padding-top:10px;border-top:1px solid var(--border);display:flex;justify-content:space-between;align-items:center;color:var(--muted-foreground);font-size:11px}.section-footer strong{color:var(--foreground);font-weight:500}.flow-section{margin-top:18px;border:1px solid var(--border);border-radius:var(--radius-lg);background:var(--card);padding:14px}.flow-head{display:flex;justify-content:space-between;align-items:baseline;margin-bottom:11px}.flow-head h2{margin:0;font-size:13px;font-weight:600}.flow-head span{color:var(--muted-foreground);font-size:11px}.flow{display:flex;gap:7px;overflow:auto;padding:2px 1px 8px}.flow-node{min-width:132px;border:1px solid var(--border);border-radius:8px;padding:8px;background:var(--card);cursor:pointer}.flow-node:hover,.flow-node.active{border-color:color-mix(in oklab,var(--primary) 38%,var(--border));box-shadow:0 0 0 3px color-mix(in oklab,var(--primary) 9%,transparent)}.flow-node.pending{border-style:dashed}.flow-node .num{color:var(--primary);font-size:10px;font-weight:700}.flow-node h4{margin:3px 0 2px;font-size:10px}.flow-node p{margin:0;color:var(--muted-foreground);font-size:10px}.flow-arrow{align-self:center;color:#a1a7a2}.flow-detail{display:none;border:1px solid color-mix(in oklab,var(--primary) 18%,var(--border));border-radius:8px;background:color-mix(in oklab,var(--primary) 4%,white);padding:8px 10px;color:var(--muted-foreground);font-size:10px}.flow-detail.visible{display:block}.change-list{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:6px;margin-top:10px}.change-item{display:flex;gap:6px;align-items:flex-start;color:var(--muted-foreground);font-size:10px}.change-id{flex:none;padding:2px 5px;border-radius:5px;background:color-mix(in oklab,var(--primary) 12%,white);color:var(--primary);font-weight:700}.dialog-backdrop{display:none;position:fixed;inset:0;z-index:10;align-items:center;justify-content:center;padding:32px;background:rgb(0 0 0 / 50%)}.dialog-backdrop.open{display:flex}.dialog{width:min(920px,92vw);height:620px;border:1px solid var(--border);border-radius:12px;background:var(--card);box-shadow:var(--shadow-dialog);overflow:hidden;display:flex;flex-direction:column}.dialog-header{display:flex;align-items:center;justify-content:space-between;padding:14px 18px;border-bottom:1px solid var(--border)}.dialog-header h2{margin:0;font-size:17px}.dialog-header p{margin:4px 0 0;color:var(--muted-foreground);font-size:12px}.dialog-close{width:30px;height:30px;border:0;border-radius:8px;background:transparent;color:var(--muted-foreground);font-size:18px}.dialog-body{display:grid;grid-template-columns:minmax(0,1fr) 260px;flex:1;min-height:0}.dialog-preview{padding:15px;background:color-mix(in oklab,var(--muted) 70%,white);overflow:auto}.dialog-preview .preview-frame{min-height:100%;height:100%}.dialog-side{border-left:1px solid var(--border);padding:16px;display:flex;flex-direction:column}.dialog-side h3{margin:0;font-size:14px}.dialog-side p{margin:5px 0 13px;color:var(--muted-foreground);font-size:11px;line-height:1.5}.detail-list{list-style:none;margin:0;padding:0;display:grid;gap:9px;color:var(--muted-foreground);font-size:11px}.detail-list li{display:flex;gap:7px}.detail-list b{color:var(--primary)}.dialog-side .spacer{flex:1}.dialog-actions{display:flex;justify-content:flex-end;gap:7px;margin-top:15px}.toast{position:fixed;right:18px;bottom:18px;z-index:20;padding:9px 12px;border-radius:8px;background:#262b29;color:#fff;font-size:11px;box-shadow:var(--shadow-dialog);opacity:0;transform:translateY(7px);pointer-events:none;transition:.2s}.toast.show{opacity:1;transform:none}@media(max-width:820px){.page{padding:16px}.editor-shell{grid-template-columns:1fr}.preview-surface{min-height:300px}.template-item{grid-template-columns:100px minmax(0,1fr)}.template-actions{grid-column:2;flex-direction:row}.card-content{grid-template-columns:1fr}.dialog-body{grid-template-columns:1fr}.dialog-side{border-left:0;border-top:1px solid var(--border)}.change-list{grid-template-columns:1fr}}
 </style>
 </head>
 <body>
-<div class="app">
-  <aside class="sidebar" aria-label="工作区导航">
-    <div class="brand"><div class="brand-mark">✦</div><div>Open Science<small>package workspace</small></div></div>
-    <div><div class="nav-label">工作区</div><nav class="nav">
-      <button><span class="nav-icon">⌂</span>概览</button>
-      <button class="active"><span class="nav-icon">▣</span>Introduction</button>
-      <button><span class="nav-icon">◈</span>Artifacts</button>
-      <button><span class="nav-icon">◌</span>资源检查</button>
-    </nav></div>
-    <div><div class="nav-label">当前包</div><nav class="nav">
-      <button><span class="nav-icon">◇</span>course-3d-lab</button>
-      <button><span class="nav-icon">↗</span>发布预览</button>
-    </nav></div>
-    <div class="sidebar-foot">本地原型 · 状态仅保存在当前页面<br/>设计变更共 14 项</div>
-  </aside>
-
-  <main class="workspace">
-    <header class="topbar"><div class="breadcrumb"><span>Packages</span><span>/</span><strong>course-3d-lab</strong><span>/</span><strong>Introduction</strong></div><div class="top-actions"><button class="icon-btn" title="帮助">?</button><button class="icon-btn" title="设置">⚙</button><button class="ghost-btn" onclick="showToast('已保存当前草稿')">保存草稿</button></div></header>
-    <div class="main-shell">
-      <section class="main">
-        <div class="page-head"><div><h1>Introduction 编辑</h1><p>用模板快速生成包介绍页，并在预览中持续校验资源链接。</p></div><div class="mode-pill"><span class="mode-dot"></span>HTML 模式</div></div>
-        <article class="editor-card" aria-label="Introduction 编辑器">
-          <div class="editor-toolbar"><div class="toolbar-left"><button class="tool-btn" title="撤销">↶</button><button class="tool-btn" title="重做">↷</button><span class="tool-sep"></span><button class="tool-btn" title="格式化">格式化</button><button class="tool-btn" title="资源链接检查">检查链接</button><span class="tool-sep"></span><span class="ai-entry-wrap"><button class="tool-btn ai-primary" id="templateEntry" title="对话式设计模式：选择模板后与 AI 一起生成和迭代">✦ AI 生成</button></span></div><div class="toolbar-right"><button class="tool-btn" title="全屏">⛶</button><button class="tool-btn" title="更多">•••</button></div></div>
-          <div id="templatePanel" class="template-panel" hidden><div class="panel-head"><div><h3>选择一个生成模板</h3><p>选择后进入对话式设计模式，AI 会基于当前会话资源生成页面。</p></div><button class="panel-close" id="closePanel" aria-label="关闭模板列表">×</button></div><div class="template-card"><div class="thumb" aria-label="course-3d-lab 模板缩略图"></div><div><div class="template-title">Course 3D Lab</div><div class="template-meta">实验课程展示页 · v2.0.3 · 4.6 MB</div><div class="template-tags"><span class="tag-pill">HTML</span><span class="tag-pill">3D 教学</span><span class="tag-pill">可预览</span></div></div><div class="card-actions"><button class="small-btn" id="previewTemplate">预览模板</button><button class="small-btn primary" id="useTemplate">使用此模板</button></div></div></div>
-          <div id="readyStrip" class="status-strip" hidden><span class="status-icon">✓</span><span>模板已应用，预览已更新。资源链接检查通过。</span></div>
-          <div class="editor-body">
-            <section class="source-pane"><div class="pane-tabs"><div class="tabs"><button class="tab active" data-tab="source">源码</button><button class="tab" data-tab="preview">预览</button></div><span class="preview-badge">实时预览</span></div><div class="code-area" id="sourceView"><div class="line"><span class="line-no">1</span><span><span class="comment">&lt;!-- generated by Course 3D Lab --&gt;</span></span></div><div class="line"><span class="line-no">2</span><span><span class="tag">&lt;main</span> <span class="attr">class</span>=<span class="str">"course-hero"</span><span class="tag">&gt;</span></span></div><div class="line"><span class="line-no">3</span><span>&nbsp;&nbsp;<span class="tag">&lt;p</span> <span class="attr">class</span>=<span class="str">"eyebrow"</span><span class="tag">&gt;</span>OPEN SCIENCE LAB<span class="tag">&lt;/p&gt;</span></span></div><div class="line"><span class="line-no">4</span><span>&nbsp;&nbsp;<span class="tag">&lt;h1&gt;</span>Build a living 3D lesson<span class="tag">&lt;/h1&gt;</span></span></div><div class="line"><span class="line-no">5</span><span>&nbsp;&nbsp;<span class="tag">&lt;p&gt;</span>把课程资源组织成可探索的实验空间。<span class="tag">&lt;/p&gt;</span></span></div><div class="line"><span class="line-no">6</span><span>&nbsp;&nbsp;<span class="tag">&lt;img</span> <span class="attr">src</span>=<span class="str">"assets/lab-hero.webp"</span> <span class="attr">alt</span>=<span class="str">"3D lab preview"</span> <span class="tag">/&gt;</span></span></div><div class="line"><span class="line-no">7</span><span>&nbsp;&nbsp;<span class="tag">&lt;a</span> <span class="attr">href</span>=<span class="str">"#start"</span> <span class="attr">class</span>=<span class="str">"button"</span><span class="tag">&gt;</span>开始探索<span class="tag">&lt;/a&gt;</span></span></div><div class="line"><span class="line-no">8</span><span><span class="tag">&lt;/main&gt;</span></span></div><div class="line"><span class="line-no">9</span><span>&nbsp;</span></div><div class="line"><span class="line-no">10</span><span><span class="comment">/* waiting for your next instruction */</span></span></div></div><div class="render-pane" id="previewView" hidden><div class="render-frame"><div class="mock-site"><div class="mock-orb"></div><div class="mock-orb two"></div><div class="mock-kicker">OPEN SCIENCE LAB</div><h2>Build a living 3D lesson</h2><p>把课程资源组织成可探索的实验空间。</p><span class="mock-cta">开始探索</span><div class="preview-note">实时渲染 · 上一个有效候选已提交</div></div></div></div></section>
-            <aside class="side-panel"><div class="side-section"><h3>生成上下文</h3><div class="side-kv"><span>模板</span><strong>Course 3D Lab</strong></div><div class="side-kv"><span>会话资源</span><strong>12 个文件</strong></div><div class="side-kv"><span>输出目录</span><strong>Introduction/</strong></div><div class="side-kv"><span>版本</span><strong>v2.0.3</strong></div></div><div class="side-section"><h3>最近活动</h3><div class="event"><span class="event-dot"></span><span>已加载模板目录与缩略图</span></div><div class="event"><span class="event-dot"></span><span>已通过轻量 HTML 语法检查</span></div><div class="event pending"><span class="event-dot"></span><span>等待下一次生成或调整</span></div></div><div class="alert-inline"><strong>链接检查策略</strong>只在候选内容稳定后运行。失败候选会被丢弃，不会覆盖当前预览。</div></aside>
-          </div>
-        </article>
-      </section>
-
-      <section class="flow-wrap"><div class="flow-head"><h2>交互路径与状态</h2><span>点击节点查看该状态的设计意图</span></div><div class="flow" id="flow"><div class="flow-node active" data-detail="入口收敛成一个主色 AI 生成按钮，悬浮提示明确说明会进入对话式设计模式。"><span class="num">#1</span><h4>AI 生成入口</h4><p>主色按钮与提示</p></div><span class="flow-arrow">›</span><div class="flow-node" data-detail="模板列表使用 PopoverPanel 语义，卡片只展示 catalog.json 提供的元数据。"><span class="num">#2</span><h4>模板列表</h4><p>查看版本与资源范围</p></div><span class="flow-arrow">›</span><div class="flow-node" data-detail="大弹窗承载完整预览。当前模板没有独立 preview.html 时，使用 thumbnail.png 作为安全预览。"><span class="num">#3</span><h4>大弹窗预览</h4><p>确认后再开始生成</p></div><span class="flow-arrow">›</span><div class="flow-node" data-detail="开始后编辑器锁定，状态面板实时显示阶段与进度。用户仍可在源码和预览之间切换。"><span class="num">#4</span><h4>生成中</h4><p>编辑器只读</p></div><span class="flow-arrow">›</span><div class="flow-node pending" data-detail="决策点：候选通过语法与资源检查后才进入预览缓冲区。失败候选被静默丢弃。"><span class="num">#5</span><h4>候选校验</h4><p>等待检查结果</p></div><span class="flow-arrow">›</span><div class="flow-node" data-detail="通过校验的候选提交为当前有效渲染版本，旧版本保留以便回退。"><span class="num">#6</span><h4>预览提交</h4><p>更新到渲染器</p></div><span class="flow-arrow">›</span><div class="flow-node pending" data-detail="决策点：链接检查报告可修复时进入一次内部修复轮次，最多 2 次。"><span class="num">#7</span><h4>链接修复</h4><p>按反馈再生成</p></div><span class="flow-arrow">›</span><div class="flow-node" data-detail="最终 HTML 与 assets 在目录级适配器中一次性提交，避免出现半成品目录。"><span class="num">#8</span><h4>原子提交</h4><p>完成并可追加提示词</p></div></div><div class="flow-detail" id="flowDetail"><strong>当前节点</strong> <span id="flowDetailText">入口收敛成一个主色 AI 生成按钮，悬浮提示明确说明会进入对话式设计模式。</span></div><div class="change-list"><div class="change-item"><span class="change-id">#1</span><span>新增“应用模板”工具栏入口与说明性 tooltip</span></div><div class="change-item"><span class="change-id">#2</span><span>模板列表和内容展示区使用动效展开</span></div><div class="change-item"><span class="change-id">#3</span><span>大弹窗预览模板，确认后进入生成</span></div><div class="change-item"><span class="change-id">#4</span><span>生成中锁定编辑器并保留预览切换</span></div><div class="change-item"><span class="change-id">#5</span><span>候选双缓冲，失败内容不覆盖当前预览</span></div><div class="change-item"><span class="change-id">#6</span><span>资源链接检测结果在生成状态中可见</span></div><div class="change-item"><span class="change-id">#7</span><span>支持最多两轮自动修复，再接受附加提示词</span></div><div class="change-item"><span class="change-id">#8</span><span>最终 HTML 与 assets 目录原子提交</span></div><div class="change-item"><span class="change-id">#9</span><span>入口改为单一主色 AI 生成按钮</span></div><div class="change-item"><span class="change-id">#10</span><span>悬浮提示采用对话式设计模式说明</span></div><div class="change-item"><span class="change-id">#11</span><span>点击后将编辑区切换为模板选择列表</span></div><div class="change-item"><span class="change-id">#12</span><span>生成界面保留源码与预览切换按钮</span></div><div class="change-item"><span class="change-id">#13</span><span>生成完成后显示版本下拉和动态内容卡片</span></div><div class="change-item"><span class="change-id">#14</span><span>采用或关闭时终止任务并恢复对应编辑状态</span></div></div></section>
+<div class="page">
+  <div class="prototype-note"><strong>Package attachments · Introduction</strong><span>高保真交互原型 · 仅模拟状态</span></div>
+  <section class="dialog-section" aria-label="Package attachments">
+    <div class="section-trigger"><span class="paperclip">⌕</span><span class="section-title">Package attachments</span><button class="help" title="查看附件说明">?</button></div>
+    <div class="section-body">
+      <div id="editorState" class="editor-shell">
+        <div class="editor-column">
+          <div class="file-toolbar"><div class="file-name">introduction.<select id="formatSelect" class="format-select" aria-label="Introduction format"><option>html</option><option>md</option></select></div><div class="toolbar-actions"><div class="toggle" aria-label="源码和预览"><button class="active" data-editor-mode="source" title="Source">⌘</button><button data-editor-mode="preview" title="Preview">◉</button></div><button class="toolbar-icon" title="Replace introduction.html">↥</button><span class="ai-wrap"><button class="ai-button" id="aiEntry" title="对话式设计模式：选择模板后与 AI 一起生成和迭代">✦ <span>AI 生成</span></button></span></div></div>
+          <div class="editor-surface"><div id="sourceEditor" class="code-editor"><div class="line"><span class="line-no">1</span><span><span class="comment">&lt;!-- introduction.html --&gt;</span></span></div><div class="line"><span class="line-no">2</span><span><span class="tag">&lt;main</span> <span class="attr">class</span>=<span class="str">"course-hero"</span><span class="tag">&gt;</span></span></div><div class="line"><span class="line-no">3</span><span>&nbsp;&nbsp;<span class="tag">&lt;h1&gt;</span>Build a living 3D lesson<span class="tag">&lt;/h1&gt;</span></span></div><div class="line"><span class="line-no">4</span><span>&nbsp;&nbsp;<span class="tag">&lt;p&gt;</span>把课程资源组织成可探索的实验空间。<span class="tag">&lt;/p&gt;</span></span></div><div class="line"><span class="line-no">5</span><span>&nbsp;&nbsp;<span class="tag">&lt;img</span> <span class="attr">src</span>=<span class="str">"assets/lab-hero.webp"</span> <span class="attr">alt</span>=<span class="str">"3D lab preview"</span> <span class="tag">/&gt;</span></span></div><div class="line"><span class="line-no">6</span><span>&nbsp;&nbsp;<span class="tag">&lt;a</span> <span class="attr">href</span>=<span class="str">"#start"</span><span class="tag">&gt;</span>开始探索<span class="tag">&lt;/a&gt;</span></span></div><div class="line"><span class="line-no">7</span><span><span class="tag">&lt;/main&gt;</span></span></div></div><div id="editorPreview" class="preview-surface" hidden><div class="preview-frame"><div class="mock-site"><div class="mock-orb"></div><div class="mock-orb two"></div><div class="mock-kicker">OPEN SCIENCE LAB</div><h2>Build a living 3D lesson</h2><p>把课程资源组织成可探索的实验空间。</p><span class="mock-cta">开始探索</span><div class="preview-note">实时渲染 · 当前有效版本</div></div></div></div></div>
+        </div>
+        <div class="preview-surface"><div class="preview-frame"><div class="mock-site"><div class="mock-orb"></div><div class="mock-orb two"></div><div class="mock-kicker">OPEN SCIENCE LAB</div><h2>Build a living 3D lesson</h2><p>把课程资源组织成可探索的实验空间。</p><span class="mock-cta">开始探索</span><div class="preview-note">HtmlPreviewFrame · 当前有效版本</div></div></div></div>
+      </div>
+      <div id="templateState" class="template-state"><div class="state-head"><div><h3>选择一个模板</h3><p>选择后进入对话式设计模式，AI 会根据当前会话资源生成 Introduction 页面。</p></div><button class="close-state" id="closeTemplate" title="返回源码编辑">×</button></div><div class="template-list"><div class="template-item"><div class="template-thumb"></div><div><div class="template-title">Course 3D Lab</div><div class="template-meta">实验课程展示页 · v2.0.3 · ZIP 4.6 MB</div><div class="pills"><span class="pill">HTML</span><span class="pill">3D 教学</span><span class="pill">catalog.json</span></div></div><div class="template-actions"><button class="button outline" id="previewTemplate">预览模板</button><button class="button" id="useTemplate">使用此模板</button></div></div></div></div>
+      <div id="conversationState" class="conversation-state"><div class="conversation-head"><div class="conversation-title"><span class="spark">✦</span><div><h3 id="conversationTitle">正在生成 Introduction</h3><p id="conversationSubtitle">生成期间可以切换源码与预览，但消息暂不可发送。</p></div></div><div class="conversation-mode"><button class="active" data-conversation-mode="source">源码</button><button data-conversation-mode="preview">预览</button></div></div><div class="adopted-note">已采用 v3。当前内容已回到源码编辑状态，对话框仍保留在底部。</div><div class="versions-toolbar"><label for="versionSelect">生成版本</label><select id="versionSelect" class="version-select"><option value="latest">v3 · 最新候选</option><option value="v2">v2 · 已通过检查</option><option value="v1">v1 · 初始候选</option></select><span id="versionStatus" class="version-status">候选正在缓冲</span></div><article class="content-card latest"><div class="card-head"><div><span class="badge">最新版本</span> <strong id="cardHeadline">正在生成内容卡片</strong></div><small id="cardTime">刚刚</small></div><div class="card-content"><div class="card-snapshot"></div><div class="card-copy"><h4>Course 3D Lab · Introduction</h4><p id="cardDescription">AI 正在把模板结构、会话资源和附件整理成可编辑的介绍页。成功后，这张卡片会保留上一轮生成内容。</p><div class="card-metrics"><span class="metric">资源映射 12/12</span><span class="metric">双缓冲渲染</span><span class="metric">链接检测</span></div></div></div><div class="card-actions"><button class="button outline" id="previewVersion">预览此版本</button><button class="button" id="adoptVersion">采用此版本</button></div></article><div class="history-title">上一轮生成内容</div><div class="history-row"><div class="history"><span><strong>v2</strong> · 资源链接修复后</span><span style="color:var(--success)">已通过</span></div><div class="history"><span><strong>v1</strong> · 初始候选</span><span>可回看</span></div></div><div class="progress-line"><div class="progress-top"><span id="stageTitle">正在整理模板资源</span><span id="progressPercent">42%</span></div><div class="progress"><span id="progressBar"></span></div><div class="progress-meta"><span id="progressMeta">读取 catalog.json 与 session 资源</span><span id="progressHint">候选内容会先进入缓冲区</span></div></div><div class="chat"><div class="chat-label"><span>继续调整页面</span><span id="chatStatus" class="chat-status">生成中，暂不可发送</span></div><div class="chat-row"><textarea id="chatInput" disabled placeholder="生成完成后，可以继续描述你想调整的内容"></textarea><button class="button" id="sendFollowup" disabled>发送</button></div></div><div style="display:flex;justify-content:flex-end;margin-top:8px"><button class="button secondary" id="advanceGeneration">推进生成状态</button><button class="button secondary" id="closeGeneration" hidden>关闭生成</button></div></div>
+      <div class="section-footer"><span>Introduction changes are saved with the package operation.</span><strong id="stateLabel">HTML editor</strong></div>
     </div>
-  </main>
-
-  <aside class="side-panel" style="border-left:1px solid var(--border); padding:20px 16px; background:#f3f3ef"><div class="side-section"><h3>设计决策</h3><div class="side-kv"><span>入口</span><strong>AI 生成按钮</strong></div><div class="side-kv"><span>预览</span><strong>大弹窗</strong></div><div class="side-kv"><span>生成</span><strong>临时会话</strong></div><div class="side-kv"><span>提交</span><strong>目录原子写入</strong></div></div><div class="side-section"><h3>状态说明</h3><div class="event"><span class="event-dot"></span><span>绿色状态代表已提交到渲染器的有效候选</span></div><div class="event"><span class="event-dot" style="background:#c08a2d;box-shadow:0 0 0 3px #fff1d3"></span><span>琥珀提示代表当前候选正在检查</span></div><div class="event"><span class="event-dot" style="background:#c8cbc7;box-shadow:none"></span><span>虚线节点代表尚未做出决策</span></div></div><div class="side-section"><h3>演示提示</h3><p style="margin:0;color:var(--muted-foreground);font-size:11px;line-height:1.6">点击“应用模板”打开列表。预览模板会打开大弹窗。使用模板后进入生成状态，可切换源码与预览并推进模拟进度。</p></div></aside>
+  </section>
+  <section class="flow-section"><div class="flow-head"><h2>交互路径与状态</h2><span>点击节点查看设计意图</span></div><div class="flow"><div class="flow-node active" data-detail="单一主色 AI 生成按钮，悬浮提示说明会进入对话式设计模式。"><span class="num">#1</span><h4>AI 生成入口</h4><p>项目真实工具栏位置</p></div><span class="flow-arrow">›</span><div class="flow-node" data-detail="点击后直接替换 Introduction 编辑区，避免叠加独立产品壳层。"><span class="num">#2</span><h4>模板列表</h4><p>编辑区内切换</p></div><span class="flow-arrow">›</span><div class="flow-node" data-detail="选择模板后进入对话界面，源码和预览切换继续使用项目现有的 ToggleGroup 语义。"><span class="num">#3</span><h4>对话式生成</h4><p>源码 / 预览可用</p></div><span class="flow-arrow">›</span><div class="flow-node pending" data-detail="生成期间输入框禁用，进度和候选版本在同一内容区内更新。"><span class="num">#4</span><h4>生成中</h4><p>消息不可发送</p></div><span class="flow-arrow">›</span><div class="flow-node" data-detail="不显示传统问答消息流，改用版本下拉和上一轮内容卡片。"><span class="num">#5</span><h4>版本卡片</h4><p>预览 / 采用</p></div><span class="flow-arrow">›</span><div class="flow-node pending" data-detail="采用和关闭都会终止当前任务。采用后回到源码编辑，并保留底部对话框。"><span class="num">#6</span><h4>任务收束</h4><p>源码编辑 + 对话</p></div></div><div class="flow-detail" id="flowDetail"><strong>当前节点</strong> <span id="flowDetailText">单一主色 AI 生成按钮，悬浮提示说明会进入对话式设计模式。</span></div><div class="change-list"><div class="change-item"><span class="change-id">#1</span><span>新增“应用模板”工具栏入口与说明性 tooltip</span></div><div class="change-item"><span class="change-id">#2</span><span>模板列表和内容展示区使用动效展开</span></div><div class="change-item"><span class="change-id">#3</span><span>大弹窗预览模板，确认后进入生成</span></div><div class="change-item"><span class="change-id">#4</span><span>生成中锁定编辑器并保留预览切换</span></div><div class="change-item"><span class="change-id">#5</span><span>候选双缓冲，失败内容不覆盖当前预览</span></div><div class="change-item"><span class="change-id">#6</span><span>资源链接检测结果在生成状态中可见</span></div><div class="change-item"><span class="change-id">#7</span><span>支持最多两轮自动修复，再接受附加提示词</span></div><div class="change-item"><span class="change-id">#8</span><span>最终 HTML 与 assets 目录原子提交</span></div><div class="change-item"><span class="change-id">#9</span><span>入口改为单一主色 AI 生成按钮</span></div><div class="change-item"><span class="change-id">#10</span><span>悬浮提示采用对话式设计模式说明</span></div><div class="change-item"><span class="change-id">#11</span><span>点击后将编辑区切换为模板选择列表</span></div><div class="change-item"><span class="change-id">#12</span><span>生成界面保留源码与预览切换按钮</span></div><div class="change-item"><span class="change-id">#13</span><span>生成完成后显示版本下拉和动态内容卡片</span></div><div class="change-item"><span class="change-id">#14</span><span>采用或关闭时终止任务并恢复对应编辑状态</span></div></div></section>
 </div>
-
-<div class="dialog-backdrop" id="dialogBackdrop" role="dialog" aria-modal="true" aria-labelledby="dialogTitle"><div class="dialog"><div class="dialog-head"><div><h2 id="dialogTitle">模板预览</h2><p>Course 3D Lab · v2.0.3 · 适配 Introduction HTML</p></div><button class="icon-btn" id="closeDialog" aria-label="关闭预览">×</button></div><div class="dialog-body"><div class="dialog-preview"><div class="preview-large"><div class="mock-site"><div class="mock-orb"></div><div class="mock-orb two"></div><div class="mock-kicker">OPEN SCIENCE LAB</div><h2>Build a living 3D lesson</h2><p>把课程资源组织成可探索的实验空间，并让每个实验步骤都拥有清晰的上下文。</p><span class="mock-cta">开始探索</span><div class="preview-note">模板预览 · 此时尚未读取当前会话资源</div></div></div></div><div class="dialog-side"><h3>Course 3D Lab</h3><p class="lead">一套面向实验课程的内容展示模板，适合把 session 资源组织成有层次的介绍页。</p><ul class="detail-list"><li><b>✓</b><span>支持包内图片和附件的相对路径替换</span></li><li><b>✓</b><span>保留模板动效和响应式布局</span></li><li><b>✓</b><span>生成后可继续输入调整提示词</span></li><li><b>◌</b><span>生成时会运行资源链接检测</span></li></ul><div class="spacer"></div><div class="dialog-footer"><button class="ghost-btn" id="cancelDialog">返回列表</button><button class="small-btn primary" id="dialogUse">使用此模板</button></div></div></div></div></div>
-
-<div class="generation-overlay" id="generationOverlay"><div class="conversation-head"><div class="conversation-title"><div class="ai-spark">✦</div><div><h2 id="conversationTitle">正在生成 Introduction</h2><p id="conversationSubtitle">模板会读取当前会话资源，并在通过检查后更新预览。</p></div></div><div class="conversation-actions"><div class="mode-switch" aria-label="源码和预览切换"><button class="active" data-overlay-mode="source">源码</button><button data-overlay-mode="preview">预览</button></div><button class="close-generation" id="closeGeneration" title="关闭并终止当前任务" aria-label="关闭并终止当前任务">×</button></div></div><div class="conversation-surface"><div class="version-toolbar"><label for="versionSelect">生成版本</label><select class="version-select" id="versionSelect"><option value="latest">v3 · 最新候选</option><option value="v2">v2 · 已通过检查</option><option value="v1">v1 · 初始候选</option></select><span class="version-status" id="versionStatus">候选正在缓冲</span></div><article class="version-card latest" id="latestVersionCard"><div class="version-card-head"><div class="version-card-title"><span class="version-chip">最新版本</span><span id="versionHeadline">正在生成内容卡片</span></div><span class="version-card-time" id="versionTime">刚刚</span></div><div class="version-card-body"><div class="version-snapshot" id="versionSnapshot"></div><div class="version-copy"><h3 id="versionCardTitle">Course 3D Lab · Introduction</h3><p id="versionCardDescription">AI 正在把模板中的课程结构、会话资源和附件整理成可编辑的介绍页。生成成功后，这里会保留上一轮内容，方便预览与采用。</p><div class="version-metrics"><span class="metric">资源已映射 12/12</span><span class="metric">HTML 检查中</span><span class="metric">双缓冲渲染</span></div></div></div><div class="version-card-actions"><button class="small-btn" id="previewVersion">预览此版本</button><button class="small-btn primary adopt-version" id="adoptVersion">采用此版本</button></div></article><div class="history-label">上一轮生成内容</div><div class="history-list"><div class="history-item"><span><strong>v2</strong> · 资源链接修复后</span><span style="color:var(--success)">已通过</span></div><div class="history-item"><span><strong>v1</strong> · 初始候选</span><span style="color:var(--muted-foreground)">可回看</span></div></div></div><div class="progress-dock"><div class="progress-dock-top"><strong id="genStageTitle">正在整理模板资源</strong><span id="progressPercent">42%</span></div><div class="progress-bar"><span id="progressBar"></span></div><div class="progress-meta"><span id="progressMeta">读取 catalog.json 与 session 资源</span><span id="genHint">候选内容会先进入缓冲区</span></div></div><div class="chat-dock"><div class="chat-dock-label"><span>继续调整页面</span><span class="chat-status" id="chatStatus">生成中，暂不可发送</span></div><div class="chat-row"><textarea id="chatInput" disabled placeholder="生成完成后，可以继续描述你想调整的内容"></textarea><button class="small-btn primary chat-send" id="sendFollowup" disabled>发送</button></div></div><div style="display:flex;justify-content:flex-end;margin-top:8px"><button class="small-btn" id="advanceGeneration">推进生成状态</button></div></div>
+<div class="dialog-backdrop" id="previewDialog"><div class="dialog"><div class="dialog-header"><div><h2>模板预览</h2><p>Course 3D Lab · v2.0.3 · 适配 Introduction HTML</p></div><button class="dialog-close" id="closePreview" aria-label="关闭模板预览">×</button></div><div class="dialog-body"><div class="dialog-preview"><div class="preview-frame"><div class="mock-site"><div class="mock-orb"></div><div class="mock-orb two"></div><div class="mock-kicker">OPEN SCIENCE LAB</div><h2>Build a living 3D lesson</h2><p>把课程资源组织成可探索的实验空间，并让每个实验步骤都拥有清晰的上下文。</p><span class="mock-cta">开始探索</span><div class="preview-note">模板预览 · 尚未读取当前会话资源</div></div></div></div><div class="dialog-side"><h3>Course 3D Lab</h3><p>面向实验课程的内容展示模板。生成时会优先替换模板资源，并保留可编辑的 HTML 结构。</p><ul class="detail-list"><li><b>✓</b><span>支持包内图片和附件相对路径替换</span></li><li><b>✓</b><span>保留模板动效和响应式布局</span></li><li><b>✓</b><span>生成后可继续输入调整提示词</span></li><li><b>◌</b><span>生成时运行资源链接检测</span></li></ul><div class="spacer"></div><div class="dialog-actions"><button class="button secondary" id="cancelPreview">返回列表</button><button class="button" id="dialogUse">使用此模板</button></div></div></div></div></div>
 <div class="toast" id="toast">已完成</div>
 <script>
-const $ = (id) => document.getElementById(id)
-const panel = $('templatePanel')
-const dialog = $('dialogBackdrop')
-const overlay = $('generationOverlay')
-let progressStep = 0
-let taskActive = false
-const stages = [
-  ['正在整理模板资源','读取 catalog.json 与 session 资源','42%','候选内容会先进入缓冲区'],
-  ['正在生成页面结构','已完成资源映射，写入 introduction.html','63%','正在等待语法检查'],
-  ['正在运行语法检查','HTML 结构有效，准备检查资源链接','78%','发现一个候选资源需要复核'],
-  ['正在检测资源链接','candidate-02 已丢弃，保留上一个有效预览','88%','等待 main 资源链接检测结果'],
-  ['已提交有效候选','预览已更新，目录可以原子提交','100%','可以继续追加提示词']
-]
-function showToast(message) { const toast=$('toast'); toast.textContent=message; toast.classList.add('show'); clearTimeout(window.toastTimer); window.toastTimer=setTimeout(()=>toast.classList.remove('show'),2200) }
-$('templateEntry').onclick = () => { panel.hidden = false; showToast('已进入模板选择') }
-$('closePanel').onclick = () => panel.hidden = true
-$('previewTemplate').onclick = () => dialog.classList.add('open')
-$('cancelDialog').onclick = () => dialog.classList.remove('open')
-$('closeDialog').onclick = () => dialog.classList.remove('open')
-dialog.onclick = (e) => { if (e.target === dialog) dialog.classList.remove('open') }
-function startGeneration() { dialog.classList.remove('open'); panel.hidden = true; overlay.classList.remove('adopted'); overlay.classList.add('open'); taskActive=true; progressStep=0; $('chatInput').disabled=true; $('sendFollowup').disabled=true; $('chatStatus').textContent='生成中，暂不可发送'; $('conversationTitle').textContent='正在生成 Introduction'; $('conversationSubtitle').textContent='选择源码或预览查看当前候选，生成消息会在完成后开放。'; updateGeneration(); showToast('已进入对话式生成模式') }
-$('useTemplate').onclick = startGeneration
-$('dialogUse').onclick = startGeneration
-function updateGeneration() {
-  const [title,meta,pct,hint] = stages[progressStep]
-  $('genStageTitle').textContent=title; $('progressMeta').textContent=meta; $('progressPercent').textContent=pct; $('progressBar').style.width=pct; $('genHint').textContent=hint
-  if(progressStep===0){$('versionHeadline').textContent='正在生成内容卡片';$('versionStatus').textContent='候选正在缓冲'}
-  if(progressStep===2){$('versionHeadline').textContent='语法检查通过，等待链接检测';$('versionStatus').textContent='候选待检查'}
-  if(progressStep===3){$('versionHeadline').textContent='正在保留上一个有效预览';$('versionStatus').textContent='失败候选已丢弃'}
-  if(progressStep===stages.length-1){ taskActive=false; $('versionHeadline').textContent='最新版本已生成'; $('versionStatus').textContent='可预览或采用'; $('versionTime').textContent='刚刚完成'; $('versionCardDescription').textContent='这一轮已完成资源替换、轻量语法检查与链接检测。采用后会回到源码编辑，并继续保留对话界面。'; $('chatInput').disabled=false; $('sendFollowup').disabled=false; $('chatStatus').textContent='可以继续描述调整'; $('advanceGeneration').disabled=true; $('advanceGeneration').style.opacity='.55'; showToast('生成完成，最新版本已就绪') }
-}
-$('advanceGeneration').onclick = () => { if (progressStep < stages.length-1) { progressStep++; updateGeneration(); if(progressStep===3) showToast('检测到失败候选，已静默丢弃') } }
-function cancelCurrentTask(message) { taskActive=false; overlay.classList.remove('open'); $('chatInput').disabled=true; $('sendFollowup').disabled=true; showToast(message || '已终止当前任务') }
-$('closeGeneration').onclick = () => cancelCurrentTask('已关闭并终止当前任务')
-$('previewVersion').onclick = () => { document.querySelector('[data-overlay-mode="preview"]').click(); showToast('正在预览当前版本') }
-$('adoptVersion').onclick = () => { taskActive=false; overlay.classList.add('adopted'); $('conversationTitle').textContent='已采用 v3 · 源码编辑'; $('conversationSubtitle').textContent='当前版本已采用，源码编辑已开启。对话框仍保留在底部，可继续提出调整。'; $('versionHeadline').textContent='已采用的最新版本'; $('versionStatus').textContent='当前编辑版本'; $('chatInput').disabled=false; $('sendFollowup').disabled=false; $('chatStatus').textContent='可以继续描述调整'; $('advanceGeneration').disabled=true; $('advanceGeneration').style.opacity='.55'; showToast('已采用当前版本，切换到源码编辑模式') }
-$('sendFollowup').onclick = () => { const input=$('chatInput'); if(!input.value.trim()){showToast('请输入调整内容'); input.focus(); return} taskActive=true; progressStep=1; overlay.classList.remove('adopted'); input.value=''; input.disabled=true; $('sendFollowup').disabled=true; $('chatStatus').textContent='调整生成中，暂不可发送'; $('advanceGeneration').disabled=false; $('advanceGeneration').style.opacity='1'; $('conversationTitle').textContent='正在生成调整版本'; updateGeneration(); showToast('已携带上下文发起新一轮调整') }
-document.querySelectorAll('[data-overlay-mode]').forEach(button=>button.onclick=()=>{document.querySelectorAll('[data-overlay-mode]').forEach(item=>item.classList.remove('active')); button.classList.add('active'); showToast(button.dataset.overlayMode==='preview'?'已切换到预览':'已切换到源码')})
-$('versionSelect').onchange = (e) => { const map={latest:'最新候选',v2:'上一轮已通过版本',v1:'初始候选'}; $('versionStatus').textContent=map[e.target.value]; $('versionHeadline').textContent=e.target.value==='latest'?'最新版本已生成':map[e.target.value]; showToast('已切换到 '+map[e.target.value]) }
-document.querySelectorAll('.tab').forEach(tab=>tab.onclick=()=>{document.querySelectorAll('.tab').forEach(t=>t.classList.remove('active')); tab.classList.add('active'); const preview=tab.dataset.tab==='preview'; $('sourceView').hidden=preview; $('previewView').hidden=!preview; showToast(preview?'已切换到预览':'已切换到源码')})
-document.querySelectorAll('.flow-node').forEach(node=>node.onclick=()=>{document.querySelectorAll('.flow-node').forEach(n=>n.classList.remove('active')); node.classList.add('active'); $('flowDetail').classList.add('visible'); $('flowDetailText').textContent=node.dataset.detail })
-window.addEventListener('keydown', (e)=>{ if(e.key==='Escape' && dialog.classList.contains('open')) dialog.classList.remove('open'); else if(e.key==='Escape' && overlay.classList.contains('open')) cancelCurrentTask('已关闭并终止当前任务') })
+const $=id=>document.getElementById(id)
+const editorState=$('editorState'), templateState=$('templateState'), conversationState=$('conversationState'), dialog=$('previewDialog')
+let step=0
+const stages=[['正在整理模板资源','读取 catalog.json 与 session 资源','42%','候选内容会先进入缓冲区'],['正在生成页面结构','已完成资源映射，写入 introduction.html','63%','正在等待语法检查'],['正在运行语法检查','HTML 结构有效，准备检查资源链接','78%','发现一个候选资源需要复核'],['正在检测资源链接','candidate-02 已丢弃，保留上一个有效预览','88%','等待 main 资源链接检测结果'],['已提交有效候选','预览已更新，目录可以原子提交','100%','可以继续追加提示词']]
+function toast(message){const node=$('toast');node.textContent=message;node.classList.add('show');clearTimeout(window.toastTimer);window.toastTimer=setTimeout(()=>node.classList.remove('show'),2100)}
+function setStage(name){editorState.style.display=name==='editor'?'grid':'none';templateState.classList.toggle('active',name==='template');conversationState.classList.toggle('active',name==='conversation');$('stateLabel').textContent=name==='editor'?'HTML editor':name==='template'?'Template selection':'Conversation design mode'}
+$('aiEntry').onclick=()=>{setStage('template');toast('已切换到模板选择')}
+$('closeTemplate').onclick=()=>setStage('editor')
+$('previewTemplate').onclick=()=>dialog.classList.add('open')
+$('closePreview').onclick=()=>dialog.classList.remove('open')
+$('cancelPreview').onclick=()=>dialog.classList.remove('open')
+dialog.onclick=e=>{if(e.target===dialog)dialog.classList.remove('open')}
+function startConversation(){dialog.classList.remove('open');setStage('conversation');step=0;conversationState.classList.remove('adopted');$('chatInput').disabled=true;$('sendFollowup').disabled=true;$('chatStatus').textContent='生成中，暂不可发送';$('conversationTitle').textContent='正在生成 Introduction';$('advanceGeneration').hidden=false;$('closeGeneration').hidden=true;update() ;toast('已进入对话式生成模式')}
+$('useTemplate').onclick=startConversation
+$('dialogUse').onclick=startConversation
+function update(){const [title,meta,pct,hint]=stages[step];$('stageTitle').textContent=title;$('progressMeta').textContent=meta;$('progressPercent').textContent=pct;$('progressBar').style.width=pct;$('progressHint').textContent=hint;if(step===2){$('cardHeadline').textContent='语法检查通过，等待链接检测';$('versionStatus').textContent='候选待检查'}if(step===3){$('cardHeadline').textContent='正在保留上一个有效预览';$('versionStatus').textContent='失败候选已丢弃'}if(step===4){$('cardHeadline').textContent='最新版本已生成';$('cardTime').textContent='刚刚完成';$('versionStatus').textContent='可预览或采用';$('cardDescription').textContent='这一轮已完成资源替换、轻量语法检查与链接检测。采用后会回到源码编辑，并继续保留底部对话框。';$('chatInput').disabled=false;$('sendFollowup').disabled=false;$('chatStatus').textContent='可以继续描述调整';$('advanceGeneration').hidden=true;$('closeGeneration').hidden=false;toast('生成完成，最新版本已就绪')}}
+$('advanceGeneration').onclick=()=>{if(step<4){step++;update();if(step===3)toast('检测到失败候选，已静默丢弃')}}
+$('closeGeneration').onclick=()=>{setStage('editor');toast('已关闭并终止当前任务')}
+$('previewVersion').onclick=()=>{document.querySelector('[data-conversation-mode="preview"]').click();toast('已切换到当前版本预览')}
+$('adoptVersion').onclick=()=>{conversationState.classList.add('adopted');$('conversationTitle').textContent='已采用 v3 · 源码编辑';$('conversationSubtitle').textContent='当前版本已采用，源码编辑已开启。底部对话框仍可继续提出调整。';$('versionStatus').textContent='当前编辑版本';$('chatInput').disabled=false;$('sendFollowup').disabled=false;$('chatStatus').textContent='可以继续描述调整';$('advanceGeneration').hidden=true;$('closeGeneration').hidden=false;toast('已采用当前版本，切换到源码编辑模式')}
+$('sendFollowup').onclick=()=>{const input=$('chatInput');if(!input.value.trim()){toast('请输入调整内容');input.focus();return}input.value='';conversationState.classList.remove('adopted');$('chatInput').disabled=true;$('sendFollowup').disabled=true;$('chatStatus').textContent='调整生成中，暂不可发送';$('conversationTitle').textContent='正在生成调整版本';step=1;update();toast('已携带上下文发起新一轮调整')}
+document.querySelectorAll('[data-conversation-mode]').forEach(button=>button.onclick=()=>{document.querySelectorAll('[data-conversation-mode]').forEach(item=>item.classList.remove('active'));button.classList.add('active');toast(button.dataset.conversationMode==='preview'?'已切换到预览':'已切换到源码')})
+document.querySelectorAll('[data-editor-mode]').forEach(button=>button.onclick=()=>{document.querySelectorAll('[data-editor-mode]').forEach(item=>item.classList.remove('active'));button.classList.add('active');const preview=button.dataset.editorMode==='preview';$('sourceEditor').hidden=preview;$('editorPreview').hidden=!preview;toast(preview?'已切换到预览':'已切换到源码')})
+$('versionSelect').onchange=e=>{const labels={latest:'最新候选',v2:'上一轮已通过版本',v1:'初始候选'};$('versionStatus').textContent=labels[e.target.value];$('cardHeadline').textContent=e.target.value==='latest'?'最新版本已生成':labels[e.target.value];toast('已切换到 '+labels[e.target.value])}
+document.querySelectorAll('.flow-node').forEach(node=>node.onclick=()=>{document.querySelectorAll('.flow-node').forEach(item=>item.classList.remove('active'));node.classList.add('active');$('flowDetail').classList.add('visible');$('flowDetailText').textContent=node.dataset.detail})
+window.addEventListener('keydown',e=>{if(e.key==='Escape'&&dialog.classList.contains('open'))dialog.classList.remove('open')})
 </script>
 </body>
 </html>
