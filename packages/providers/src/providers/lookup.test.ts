@@ -96,11 +96,16 @@ describe('provider registry', () => {
     }
   )
 
-  it('offers Kimi K3.2 Flash with vision and no preset effort levels', () => {
-    const model = 'kimi-k3.2-flash'
-    expect(getVendorModelContextWindow('kimi', model)).toBe(1_048_576)
-    expect(isVendorModelMultimodal('kimi', model)).toBe(true)
-    expect(getVendorModelReasoningCapability('kimi', model)).toEqual({ supported: false })
+  it.each([
+    ['kimi', 'kimi-k3.2-flash'],
+    ['kimiforcode', 'k3.2-flash']
+  ] as const)('offers Kimi K3.2 Flash as %s/%s', (vendor, model) => {
+    expect(getVendorModelContextWindow(vendor, model)).toBe(1_048_576)
+    expect(isVendorModelMultimodal(vendor, model)).toBe(true)
+    expect(getVendorModelReasoningCapability(vendor, model)).toEqual({
+      supported: true,
+      values: ['low', 'high', 'max']
+    })
   })
 
   it.each(['gpt-6.2-sol', 'gpt-6.3-astra', 'gpt-6.2-astra'])(
