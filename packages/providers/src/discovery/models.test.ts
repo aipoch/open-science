@@ -25,6 +25,19 @@ describe('parseModelIds', () => {
 })
 
 describe('listProviderModels', () => {
+  it('requires opt-in for HTTP discovery and keeps the permission out of fetch options', async () => {
+    const target = { url: 'http://gateway.test/v1/models' }
+    const fetchImpl = vi.fn().mockResolvedValue(Response.json({ data: [{ id: 'model-a' }] }))
+    expect((await listProviderModels(target, { fetchImpl })).ok).toBe(false)
+    expect(fetchImpl).not.toHaveBeenCalled()
+    expect(await listProviderModels(target, { fetchImpl, allowInsecureHttp: true })).toMatchObject({
+      ok: true,
+      models: ['model-a']
+    })
+    expect(fetchImpl.mock.calls[0][1]).not.toHaveProperty('allowInsecureHttp')
+    expect(fetchImpl.mock.calls[0][1].redirect).toBe('manual')
+  })
+
   it('requests the given models URL with auth and returns the parsed ids', async () => {
     const fetchImpl = vi
       .fn()

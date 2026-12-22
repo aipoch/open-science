@@ -261,6 +261,18 @@
     "Wait for the application handoff to finish before transferring research.": "请等待应用交接完成后再传输研究内容。"
   },
   "renderer": {
+    "Fetching models…": "获取中…",
+    "Could not fetch the model list.": "无法获取模型列表",
+    "You can still add models manually.": "你仍可手动添加模型。",
+    "Select gateway models": "选择网关模型",
+    "Already in gateway": "已在网关中",
+    "Selected_inUse": "已选",
+    "Save the form to apply changes.": "返回表单保存后生效。",
+    "+{{count}} models pending_other": "+{{count}} 个待加入",
+    "Not added": "未添加",
+    "Matches {{matched}} / {{total}}": "匹配 {{matched}} / {{total}}",
+    "Search models": "搜索模型",
+    "Get models": "获取模型",
     "This permanently deletes the attachment from this Session.": "这将永久删除此会话中的附件。",
     "Session package guide": "会话包导览",
     "Session package guide · {{title}}": "会话包导览 · {{title}}",

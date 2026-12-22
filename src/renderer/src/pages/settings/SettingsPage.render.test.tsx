@@ -2428,6 +2428,77 @@ describe('SettingsPage layout', () => {
     )
   })
 
+  it('waits for gateway discovery and keeps refresh failures inside the open picker', async () => {
+    installCustomProviderSnapshot()
+    const failure = { ok: false, category: 'network', code: 'timeout' } as const
+    let fail!: () => void
+    const refreshProviderModels = vi
+      .fn()
+      .mockImplementationOnce(
+        () =>
+          new Promise((resolve) => {
+            fail = () => resolve(failure)
+          })
+      )
+      .mockResolvedValueOnce({
+        ok: true,
+        category: 'ok',
+        catalog: { fetchedAt: 1, models: [{ id: 'candidate' }] }
+      })
+      .mockResolvedValueOnce(failure)
+      .mockResolvedValueOnce({
+        ok: true,
+        category: 'ok',
+        catalog: { fetchedAt: 2, models: [{ id: 'replacement' }] }
+      })
+      .mockResolvedValue(failure)
+    useSettingsStore.setState({ refreshProviderModels })
+    useSettingsStore.getState().openSettingsToPanel('model')
+    await act(async () => root.render(<SettingsPage open onClose={vi.fn()} />))
+    await act(async () =>
+      document.body.querySelector<HTMLButtonElement>('[aria-label="Edit"]')!.click()
+    )
+    const button = (label: string): HTMLButtonElement =>
+      Array.from(document.body.querySelectorAll('button')).find(
+        (b) => b.textContent?.trim() === label
+      )!
+    const trigger = button('Get models')
+    const picker = (): Element | null =>
+      document.body
+        .querySelector('input[aria-label="Search models"]')
+        ?.closest('[role="dialog"]') ?? null
+    act(() => trigger.click())
+    expect(trigger.disabled).toBe(true)
+    expect(trigger.getAttribute('aria-busy')).toBe('true')
+    expect(picker()).toBeNull()
+    await act(async () => fail())
+    expect(picker()).toBeNull()
+    expect(document.body.textContent).toContain('The model catalog request timed out.')
+    expect(document.body.textContent).toContain('You can still add models manually.')
+    expect(document.body.textContent).not.toContain('The previous list is kept.')
+    expect(button('Add model').disabled).toBe(false)
+
+    await act(async () => trigger.click())
+    const dialog = picker()!
+    expect(dialog.textContent).toContain('candidate')
+    const clickInPicker = (label: string): void =>
+      dialog.querySelector<HTMLButtonElement>(`[aria-label="${label}"]`)!.click()
+    act(() => clickInPicker('Add model · candidate'))
+    await act(async () => clickInPicker('Refresh model list'))
+    expect(picker()).toBe(dialog)
+    expect(dialog.textContent).toContain('The previous list is kept.')
+    expect(dialog.textContent).toContain('candidate')
+    await act(async () => clickInPicker('Refresh model list'))
+    expect(dialog.textContent).toContain('replacement')
+    act(() => clickInPicker('Remove model · candidate'))
+    expect(dialog.textContent).not.toContain('candidate')
+    act(() => button('Finish').click())
+    expect(document.body.textContent).not.toContain('The previous list is kept.')
+    await act(async () => button('Get models').click())
+    expect(picker()).toBeNull()
+    expect(document.body.textContent).toContain('Could not fetch the model list.')
+  })
+
   it('preserves the saved API format when editing a custom gateway', async () => {
     const api = (window as unknown as { api: { settings: Record<string, unknown> } }).api
     const provider = {

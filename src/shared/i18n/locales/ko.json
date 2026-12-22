@@ -261,6 +261,18 @@
     "Wait for the application handoff to finish before transferring research.": "연구 데이터를 전송하기 전에 애플리케이션 인계가 완료될 때까지 기다려 주세요."
   },
   "renderer": {
+    "Fetching models…": "모델 가져오는 중…",
+    "Could not fetch the model list.": "모델 목록을 가져올 수 없습니다.",
+    "You can still add models manually.": "모델을 직접 추가할 수 있습니다.",
+    "Select gateway models": "게이트웨이 모델 선택",
+    "Already in gateway": "게이트웨이에 등록됨",
+    "Selected_inUse": "선택됨",
+    "Save the form to apply changes.": "설정 화면으로 돌아가 저장하면 변경 사항이 적용됩니다.",
+    "+{{count}} models pending_other": "+모델 {{count}}개 추가 예정",
+    "Not added": "추가 안 됨",
+    "Matches {{matched}} / {{total}}": "일치 {{matched}} / {{total}}",
+    "Search models": "모델 검색",
+    "Get models": "모델 가져오기",
     "This permanently deletes the attachment from this Session.": "이 세션에서 첨부 파일을 영구적으로 삭제합니다.",
     "Session package guide": "세션 패키지 안내",
     "Session package guide · {{title}}": "세션 패키지 안내 · {{title}}",

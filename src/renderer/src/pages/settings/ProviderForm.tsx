@@ -22,8 +22,8 @@ import { modelCatalogErrorMessage } from './model-catalog-feedback'
 import { fieldErrorClassName } from '@/components/ui/notice-chrome'
 import { useFileCredentialNotice } from './use-file-credential-notice'
 import type { TFunction } from 'i18next'
-import { ChevronDown, Eye, EyeOff, RefreshCw } from 'lucide-react'
-import { useState } from 'react'
+import { ChevronDown, Eye, EyeOff, Plus, ListFilter, LoaderCircle, RefreshCw } from 'lucide-react'
+import { useRef, useState } from 'react'
 import { Trans, useTranslation } from 'react-i18next'
 
 import { ExternalTextLink } from '@/components/ExternalTextLink'
@@ -59,6 +59,9 @@ import { providerNetworkAuthority } from '../../../../shared/provider-network-au
 import { getApiKeySecurityCopyKeys } from './provider-key-security'
 import { SelectedProviderCard } from './ProviderKindPicker'
 import { ProviderKindIcon } from './provider-icons'
+import { Button } from '@/components/ui/button'
+import { GatewayModelCandidates } from './GatewayModelCandidates'
+import { providerModelFormRow } from './provider-model-form'
 import { ProviderModelsEditor } from './ProviderModelsEditor'
 import {
   LOCAL_MODEL_KIND_PREFIX,
@@ -390,6 +393,67 @@ const CodexAuthSelect = ({
   )
 }
 
+type GatewayModelFields = Pick<
+  ProviderFormValue,
+  | 'localModels'
+  | 'model'
+  | 'contextWindow'
+  | 'maxOutputTokens'
+  | 'supportsImageInput'
+  | 'reasoningEffortPreset'
+>
+
+// Snapshot only model fields so undo can restore a single-model draft without retaining a key.
+const gatewayModelFields = ({
+  localModels,
+  model,
+  contextWindow,
+  maxOutputTokens,
+  supportsImageInput,
+  reasoningEffortPreset
+}: ProviderFormValue): GatewayModelFields => ({
+  localModels,
+  model,
+  contextWindow,
+  maxOutputTokens,
+  supportsImageInput,
+  reasoningEffortPreset
+})
+
+const gatewayModelIds = ({ localModels, model }: GatewayModelFields): string[] =>
+  localModels?.map((row) => row.id.trim()) ?? (model.trim() ? [model.trim()] : [])
+
+function withGatewayModels(
+  source: GatewayModelFields,
+  ids: string[],
+  currentRows?: ProviderFormValue['localModels']
+): Partial<ProviderFormValue> {
+  if (!ids.length) return source
+  const rowIds = new Map(currentRows?.map((row) => [row.id, row.rowId]))
+  const additions = ids.map((id) => ({
+    ...providerModelFormRow({ id }),
+    rowId: rowIds.get(id) ?? crypto.randomUUID()
+  }))
+  if (source.localModels) return { localModels: [...source.localModels, ...additions] }
+  const { model, contextWindow, maxOutputTokens, supportsImageInput, reasoningEffortPreset } =
+    source
+  if (model.trim()) additions.unshift(providerModelFormRow({ id: model }))
+  additions[0] = {
+    ...additions[0],
+    contextWindow,
+    maxOutputTokens,
+    supportsImageInput,
+    reasoningEffortPreset
+  }
+  return {
+    localModels: additions,
+    contextWindow: '',
+    maxOutputTokens: '',
+    supportsImageInput: false,
+    reasoningEffortPreset: 'unsupported'
+  }
+}
+
 // The form shares credential and model fields across custom, official, and preset connections.
 // Local presets keep the custom transport; cloud forms collect the coordinates their vendor needs.
 // The reveal control applies only to newly typed credentials held in the current draft.
@@ -574,12 +638,85 @@ const ProviderForm = ({
         })
     })
 
+  const gatewayRows = value.localModels
+  const getModelsButton = useRef<HTMLButtonElement>(null)
+  const [picker, setPicker] = useState<'fetching' | 'failed' | GatewayModelFields>()
+  // The owner scopes results to the connection. Snapshot the latest rows only once the request settles.
+  if (picker === 'fetching' && !isRefreshingModels) {
+    if (catalogError) setPicker('failed')
+    else setPicker(modelCatalog ? gatewayModelFields(value) : undefined)
+  }
+  const pickerBase = typeof picker === 'object' ? picker : undefined
+  const fetching = picker === 'fetching' && isRefreshingModels
+  const discoveryWarning =
+    picker === 'failed' && catalogError && !selectedLocalPreset ? (
+      <Alert
+        level="warning"
+        variant="inline"
+        role="alert"
+        title={t('Could not fetch the model list.')}
+        description={
+          <>
+            {catalogError} {t('You can still add models manually.')}
+          </>
+        }
+      />
+    ) : null
+  const configuredIds = pickerBase ? gatewayModelIds(pickerBase) : []
+  const refreshDisabled =
+    disabled ||
+    isRefreshingModels ||
+    !onRefreshModels ||
+    !value.baseUrl.trim() ||
+    Boolean(getCustomProviderBaseUrlError(value.baseUrl.trim(), { allowInsecureHttp: true })) ||
+    (keyRequired && !value.key.trim())
+  const fetchModels = (
+    <Button
+      ref={getModelsButton}
+      type="button"
+      variant="outline"
+      size="sm"
+      aria-haspopup="dialog"
+      aria-expanded={Boolean(pickerBase)}
+      aria-busy={fetching}
+      disabled={refreshDisabled}
+      onClick={() => {
+        setPicker('fetching')
+        onRefreshModels?.()
+      }}
+    >
+      <span className="button-feedback" key={String(fetching)}>
+        {fetching ? (
+          <LoaderCircle aria-hidden="true" className="animate-spin motion-reduce:animate-none" />
+        ) : (
+          <ListFilter aria-hidden="true" />
+        )}
+        {fetching ? t('Fetching models…') : t('Get models')}
+      </span>
+    </Button>
+  )
   const modelField = (
     <div className="space-y-1.5">
-      <label className={fieldLabelClassName} htmlFor="provider-model">
-        {modelLabel}
-        <RequiredMark />
-      </label>
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <label className={fieldLabelClassName} htmlFor="provider-model">
+          {modelLabel}
+          <RequiredMark />
+        </label>
+        <div className="flex items-center gap-2">
+          {fetchModels}
+          <Button
+            type="button"
+            variant="outline"
+            size="sm"
+            disabled={disabled}
+            onClick={() => onChange(withGatewayModels(value, ['']))}
+          >
+            <Plus aria-hidden="true" />
+            {t('Add model')}
+          </Button>
+        </div>
+      </div>
+      {discoveryWarning}
       <Input
         id="provider-model"
         aria-label={modelLabel}
@@ -1250,7 +1387,10 @@ const ProviderForm = ({
               value={value.apiEndpoint}
               disabled={disabled}
               onValueChange={(apiEndpoint) =>
-                onChange({ apiEndpoint: apiEndpoint as ProviderFormValue['apiEndpoint'] })
+                onChange({
+                  apiEndpoint: apiEndpoint as ProviderFormValue['apiEndpoint'],
+                  originalEndpoints: undefined
+                })
               }
             >
               <SelectTrigger aria-label={t('API format')} disabled={disabled}>
@@ -1288,101 +1428,124 @@ const ProviderForm = ({
 
           {keyField}
 
-          {selectedLocalPreset ? (
-            <>
-              <ProviderModelsEditor
-                rows={value.localModels ?? []}
-                onChange={(localModels) => onChange({ localModels })}
-                syncedCatalog={modelCatalog?.models}
-                showCapabilities
-                disabled={disabled}
-                modelError={errors.model ? t(errors.model) : undefined}
-                contextError={errors.contextWindow ? t(errors.contextWindow) : undefined}
-                maxOutputError={errors.maxOutputTokens ? t(errors.maxOutputTokens) : undefined}
-                refreshButton={
+          {selectedLocalPreset || gatewayRows ? (
+            <ProviderModelsEditor
+              rows={gatewayRows ?? []}
+              listNotice={discoveryWarning}
+              onChange={(localModels) => onChange({ localModels })}
+              syncedCatalog={selectedLocalPreset ? modelCatalog?.models : undefined}
+              allowSyncedDefaults={Boolean(selectedLocalPreset)}
+              showCapabilities
+              disabled={disabled}
+              modelError={errors.model ? t(errors.model) : undefined}
+              contextError={errors.contextWindow ? t(errors.contextWindow) : undefined}
+              maxOutputError={errors.maxOutputTokens ? t(errors.maxOutputTokens) : undefined}
+              refreshButton={
+                selectedLocalPreset ? (
                   <RefreshModelListButton
                     onClick={onRefreshModels}
                     refreshing={isRefreshingModels}
-                    disabled={
-                      disabled ||
-                      Boolean(getCustomProviderBaseUrlError(value.baseUrl.trim())) ||
-                      (keyRequired && !value.key.trim())
-                    }
+                    disabled={refreshDisabled}
                   />
-                }
-              />
-              {catalogNeedsSave && !errors.model ? (
-                <p className="text-xs text-muted-foreground">
-                  {t('Save to apply the refreshed model list.')}
-                </p>
-              ) : null}
-              {catalogError ? (
-                <Alert
-                  level="warning"
-                  variant="inline"
-                  role="alert"
-                  title={t('Model refresh failed. The previous list is kept.')}
-                  description={catalogError}
-                />
-              ) : null}
-            </>
+                ) : (
+                  fetchModels
+                )
+              }
+            />
           ) : (
             modelField
+          )}
+          {selectedLocalPreset && catalogNeedsSave && !errors.model ? (
+            <p className="text-xs text-muted-foreground">
+              {t('Save to apply the refreshed model list.')}
+            </p>
+          ) : null}
+          {pickerBase && !selectedLocalPreset && (
+            <GatewayModelCandidates
+              gatewayName={value.name}
+              baseUrl={value.baseUrl}
+              ids={modelCatalog?.models.map(({ id }) => id) ?? []}
+              configured={configuredIds}
+              additions={gatewayModelIds(value).slice(configuredIds.length)}
+              onChange={(ids) => onChange(withGatewayModels(pickerBase, ids, gatewayRows))}
+              onRefresh={onRefreshModels}
+              refreshing={isRefreshingModels}
+              disabled={refreshDisabled}
+              error={catalogError}
+              triggerRef={getModelsButton}
+              onClose={() => setPicker(undefined)}
+            />
+          )}
+          {selectedLocalPreset && catalogError && (
+            <Alert
+              level="warning"
+              variant="inline"
+              role="alert"
+              title={t('Model refresh failed. The previous list is kept.')}
+              description={catalogError}
+            />
           )}
 
           {!selectedLocalPreset && (
             <SettingsDisclosure {...advancedSettingsProps}>
-              <TokenLimitField
-                id="provider-context-window"
-                label={t('Context window')}
-                help={t('Total tokens shared by the request and response.')}
-                value={value.contextWindow}
-                presets={CUSTOM_PROVIDER_CONTEXT_WINDOW_PRESETS}
-                disabled={disabled}
-                error={errors.contextWindow}
-                onValueChange={(contextWindow) => onChange({ contextWindow })}
-                t={t}
-              />
-
-              <div className="grid gap-x-6 gap-y-3 sm:grid-cols-2">
-                <div className="flex items-start justify-between gap-3">
-                  <label className="space-y-0.5" htmlFor="provider-image-input">
-                    <span className="block text-xs font-medium">{t('Image input')}</span>
-                    <span className="block text-xs text-muted-foreground">
-                      {t('The gateway and model accept image content.')}
-                    </span>
-                  </label>
-                  <Switch
-                    id="provider-image-input"
-                    aria-label={t('Supports image input')}
-                    checked={value.supportsImageInput}
+              {!gatewayRows && (
+                <>
+                  <TokenLimitField
+                    id="provider-context-window"
+                    label={t('Context window')}
+                    help={t('Total tokens shared by the request and response.')}
+                    value={value.contextWindow}
+                    presets={CUSTOM_PROVIDER_CONTEXT_WINDOW_PRESETS}
                     disabled={disabled}
-                    onCheckedChange={(supportsImageInput) => onChange({ supportsImageInput })}
+                    error={errors.contextWindow}
+                    onValueChange={(contextWindow) => onChange({ contextWindow })}
+                    t={t}
                   />
-                </div>
 
-                <div className="flex items-start justify-between gap-3">
-                  <label className="space-y-0.5" htmlFor="provider-thinking-mode">
-                    <span className="block text-xs font-medium">{t('Thinking mode')}</span>
-                    <span className="block text-xs text-muted-foreground">
-                      {t('The gateway and model accept thinking or effort controls.')}
-                    </span>
-                  </label>
-                  <Switch
-                    id="provider-thinking-mode"
-                    aria-label={t('Supports thinking mode')}
-                    checked={value.reasoningEffortPreset !== 'unsupported'}
-                    disabled={disabled}
-                    onCheckedChange={(supported) =>
-                      onChange({
-                        reasoningEffortPreset: supported ? 'standard-5' : 'unsupported'
-                      })
-                    }
-                  />
-                </div>
-              </div>
+                  <div className="grid gap-x-6 gap-y-3 sm:grid-cols-2">
+                    <div className="flex items-start justify-between gap-3">
+                      <label className="space-y-0.5" htmlFor="provider-image-input">
+                        <span className="block text-xs font-medium">{t('Image input')}</span>
+                        <span className="block text-xs text-muted-foreground">
+                          {t('The gateway and model accept image content.')}
+                        </span>
+                      </label>
+                      <Switch
+                        id="provider-image-input"
+                        aria-label={t('Supports image input')}
+                        checked={value.supportsImageInput}
+                        disabled={disabled}
+                        onCheckedChange={(supportsImageInput) => onChange({ supportsImageInput })}
+                      />
+                    </div>
 
-              {value.reasoningEffortPreset !== 'unsupported' ? (
+                    <div className="flex items-start justify-between gap-3">
+                      <label className="space-y-0.5" htmlFor="provider-thinking-mode">
+                        <span className="block text-xs font-medium">{t('Thinking mode')}</span>
+                        <span className="block text-xs text-muted-foreground">
+                          {t('The gateway and model accept thinking or effort controls.')}
+                        </span>
+                      </label>
+                      <Switch
+                        id="provider-thinking-mode"
+                        aria-label={t('Supports thinking mode')}
+                        checked={value.reasoningEffortPreset !== 'unsupported'}
+                        disabled={disabled}
+                        onCheckedChange={(supported) =>
+                          onChange({
+                            reasoningEffortPreset: supported ? 'standard-5' : 'unsupported'
+                          })
+                        }
+                      />
+                    </div>
+                  </div>
+                </>
+              )}
+              {(
+                gatewayRows
+                  ? value.apiEndpoint === 'chat-completions'
+                  : value.reasoningEffortPreset !== 'unsupported'
+              ) ? (
                 <div className="space-y-3 border-t border-border-200 pt-3">
                   <div
                     className={cn(
@@ -1390,71 +1553,75 @@ const ProviderForm = ({
                       value.apiEndpoint === 'chat-completions' && 'sm:grid-cols-2'
                     )}
                   >
-                    <div className="space-y-1.5">
-                      <div className="flex items-center gap-1">
-                        <span className={fieldLabelClassName}>{t('Supported effort levels')}</span>
-                        <FieldHelp
-                          label={t('Supported effort levels')}
-                          content={
-                            <>
-                              <span className="block">
-                                {t(
-                                  'Open-Science maps five relative strengths onto the exact levels accepted by this model.'
-                                )}
-                              </span>
-                              <span className="mt-1 block">
-                                {t(
-                                  'Examples reflect common native model APIs. A gateway may use different mappings.'
-                                )}
-                              </span>
-                              {value.apiEndpoint === 'messages' ? (
-                                <span className="mt-1 block">
-                                  {t(
-                                    "Messages API uses the framework's Anthropic-compatible thinking request automatically."
-                                  )}
-                                </span>
-                              ) : value.apiEndpoint === 'responses' ? (
-                                <span className="mt-1 block">
-                                  {t(
-                                    'Responses API uses its native reasoning request automatically.'
-                                  )}
-                                </span>
-                              ) : null}
-                            </>
-                          }
-                        />
-                      </div>
-                      <Select
-                        value={value.reasoningEffortPreset}
-                        disabled={disabled}
-                        onValueChange={(reasoningEffortPreset) =>
-                          onChange({
-                            reasoningEffortPreset: reasoningEffortPreset as ReasoningEffortPresetId
-                          })
-                        }
-                      >
-                        <SelectTrigger
-                          aria-label={t('Reasoning effort levels')}
-                          disabled={disabled}
-                        >
-                          <span>
-                            {
-                              CUSTOM_REASONING_EFFORT_PRESETS.find(
-                                (preset) => preset.id === value.reasoningEffortPreset
-                              )?.label
-                            }
+                    {!gatewayRows && (
+                      <div className="space-y-1.5">
+                        <div className="flex items-center gap-1">
+                          <span className={fieldLabelClassName}>
+                            {t('Supported effort levels')}
                           </span>
-                        </SelectTrigger>
-                        <SelectContent>
-                          {CUSTOM_REASONING_EFFORT_PRESETS.map((preset) => (
-                            <SelectItem key={preset.id} value={preset.id}>
-                              {preset.label}
-                            </SelectItem>
-                          ))}
-                        </SelectContent>
-                      </Select>
-                    </div>
-
+                          <FieldHelp
+                            label={t('Supported effort levels')}
+                            content={
+                              <>
+                                <span className="block">
+                                  {t(
+                                    'Open-Science maps five relative strengths onto the exact levels accepted by this model.'
+                                  )}
+                                </span>
+                                <span className="mt-1 block">
+                                  {t(
+                                    'Examples reflect common native model APIs. A gateway may use different mappings.'
+                                  )}
+                                </span>
+                                {value.apiEndpoint === 'messages' ? (
+                                  <span className="mt-1 block">
+                                    {t(
+                                      "Messages API uses the framework's Anthropic-compatible thinking request automatically."
+                                    )}
+                                  </span>
+                                ) : value.apiEndpoint === 'responses' ? (
+                                  <span className="mt-1 block">
+                                    {t(
+                                      'Responses API uses its native reasoning request automatically.'
+                                    )}
+                                  </span>
+                                ) : null}
+                              </>
+                            }
+                          />
+                        </div>
+                        <Select
+                          value={value.reasoningEffortPreset}
+                          disabled={disabled}
+                          onValueChange={(reasoningEffortPreset) =>
+                            onChange({
+                              reasoningEffortPreset:
+                                reasoningEffortPreset as ReasoningEffortPresetId
+                            })
+                          }
+                        >
+                          <SelectTrigger
+                            aria-label={t('Reasoning effort levels')}
+                            disabled={disabled}
+                          >
+                            <span>
+                              {
+                                CUSTOM_REASONING_EFFORT_PRESETS.find(
+                                  (preset) => preset.id === value.reasoningEffortPreset
+                                )?.label
+                              }
+                            </span>
+                          </SelectTrigger>
+                          <SelectContent>
+                            {CUSTOM_REASONING_EFFORT_PRESETS.map((preset) => (
+                              <SelectItem key={preset.id} value={preset.id}>
+                                {preset.label}
+                              </SelectItem>
+                            ))}
+                          </SelectContent>
+                        </Select>
+                      </div>
+                    )}
                     {value.apiEndpoint === 'chat-completions' ? (
                       <div className="space-y-1.5">
                         <div className="flex items-center gap-1">
@@ -1517,17 +1684,19 @@ const ProviderForm = ({
                   onValueChange={(maxInputTokens) => onChange({ maxInputTokens })}
                   t={t}
                 />
-                <TokenLimitField
-                  id="provider-max-output-tokens"
-                  label={t('Maximum output tokens')}
-                  help={t('Optional provider-reported output cap.')}
-                  value={value.maxOutputTokens}
-                  presets={CUSTOM_PROVIDER_MAX_OUTPUT_TOKEN_PRESETS}
-                  disabled={disabled}
-                  error={errors.maxOutputTokens}
-                  onValueChange={(maxOutputTokens) => onChange({ maxOutputTokens })}
-                  t={t}
-                />
+                {!gatewayRows && (
+                  <TokenLimitField
+                    id="provider-max-output-tokens"
+                    label={t('Maximum output tokens')}
+                    help={t('Optional provider-reported output cap.')}
+                    value={value.maxOutputTokens}
+                    presets={CUSTOM_PROVIDER_MAX_OUTPUT_TOKEN_PRESETS}
+                    disabled={disabled}
+                    error={errors.maxOutputTokens}
+                    onValueChange={(maxOutputTokens) => onChange({ maxOutputTokens })}
+                    t={t}
+                  />
+                )}
               </div>
             </SettingsDisclosure>
           )}
