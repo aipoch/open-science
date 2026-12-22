@@ -3184,6 +3184,31 @@ describe('ProviderAccountsModule', () => {
     expect((await repository.getSettings()).providers).toHaveLength(0)
   })
 
+  it('requires local HTTP access to refresh a saved preset on a non-loopback host', async () => {
+    const providerId = 'sample-local'
+    await repository.upsertProvider({
+      id: providerId,
+      type: 'custom',
+      name: 'Sample Local',
+      localPresetId: 'ollama',
+      baseUrl: 'http://gateway.test/v1',
+      keyRef: 'plain:' + Buffer.from('fixture').toString('base64'),
+      model: 'model-a'
+    })
+    const http = vi.fn().mockResolvedValue(Response.json({ data: [{ id: 'model-b' }] }))
+    vi.stubGlobal('fetch', http)
+    expect(await module.refreshProviderModels({ providerId })).toMatchObject({
+      ok: false,
+      category: 'bad-url'
+    })
+    expect(http).not.toHaveBeenCalled()
+    const result = await module.refreshProviderModels({ providerId, allowInsecureHttp: true })
+    expect(result).toMatchObject({ ok: true, models: ['model-b'] })
+    expect((await repository.getSettings()).providers[0].modelCatalog?.models).toMatchObject([
+      { id: 'model-b' }
+    ])
+  })
+
   it('keeps the complete saved catalog when a cursor page lacks its end marker', async () => {
     await module.upsertProvider({
       id: 'anthropic',

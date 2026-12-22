@@ -239,7 +239,7 @@ class ProviderAccountsModule {
     )
     this.modelCatalog = new ProviderModelCatalogOwner(
       this.repository,
-      (provider) => this.resolveProvider(provider),
+      (provider, allowInsecureHttp) => this.resolveProvider(provider, undefined, allowInsecureHttp),
       () => this.xai.getAccessCredential()
     )
   }
@@ -1162,9 +1162,8 @@ class ProviderAccountsModule {
       const baseUrl = request.baseUrl?.trim() || existing?.baseUrl
       const tokenLimits = resolveCustomTokenLimits(request, existing)
       if (!baseUrl) throw new Error('Base URL is required for a custom provider.')
-      const baseUrlError = getCustomProviderBaseUrlError(baseUrl, {
-        allowInsecureHttp: request.allowInsecureHttp === true
-      })
+      const allowInsecureHttp = request.allowInsecureHttp === true
+      const baseUrlError = getCustomProviderBaseUrlError(baseUrl, { allowInsecureHttp })
       if (baseUrlError) throw new Error(baseUrlError)
       const localPresetId =
         request.localPresetId === undefined ? existing?.localPresetId : request.localPresetId
@@ -1186,7 +1185,12 @@ class ProviderAccountsModule {
       }
       const hasKey = carryKey(requestedKey)
       // An empty model list is valid only when the active connection's catalog confirms zero models.
-      catalogBaseline = this.modelCatalog.applyDraft(request.catalogDraftToken, provider, existing)
+      catalogBaseline = this.modelCatalog.applyDraft(
+        request.catalogDraftToken,
+        provider,
+        existing,
+        allowInsecureHttp
+      )
       const allowEmptyLocalModels =
         resolveLocalModelCatalogOptions(provider.localPresetId)?.allowEmpty === true &&
         provider.modelCatalog?.models.length === 0
