@@ -6,6 +6,7 @@ import type {
 import type { JobSummary } from '../../shared/compute'
 import type { NotebookRunRecord } from '../../shared/notebook'
 import { notebookDiagnosticPreview } from '../notebook/content-limits'
+import { shellCommandGuidance } from '../notebook/shell-runtime'
 import {
   isComputeJobCancelled,
   isComputeJobTrackingStopped,
@@ -96,6 +97,10 @@ const notebookSummary = (run: NotebookRunRecord): string => {
 }
 
 const notebookErrorGuidance = (run: NotebookRunRecord): string | undefined => {
+  if (run.kernelKind === 'bash') {
+    const guidance = shellCommandGuidance(run.shellCommandState, run.shellCleanupFailure)
+    if (guidance) return guidance
+  }
   if (run.status === 'completed') return undefined
   if (run.status === 'cancelled')
     return 'The Run was cancelled. Decide whether any follow-up is needed.'
@@ -168,6 +173,7 @@ const mapNotebookSource = (
     ...(run.promptMessageId ? { promptMessageId: run.promptMessageId } : {}),
     ...(run.executionInvocationId ? { executionInvocationId: run.executionInvocationId } : {})
   }
+  const guidance = notebookErrorGuidance(run)
   return {
     delivery,
     availability: 'terminal',
@@ -178,7 +184,9 @@ const mapNotebookSource = (
       executionType: presentation.executionType,
       terminalStatus: run.status,
       resultSummary: notebookSummary(run),
-      ...(notebookErrorGuidance(run) ? { errorGuidance: notebookErrorGuidance(run) } : {}),
+      ...(run.shellCommandState ? { shellCommandState: run.shellCommandState } : {}),
+      ...(run.shellCleanupFailure ? { shellCleanupFailure: run.shellCleanupFailure } : {}),
+      ...(guidance ? { errorGuidance: guidance } : {}),
       sessionId: delivery.sessionId,
       ...(delivery.agentFrameId ? { agentFrameId: delivery.agentFrameId } : {}),
       ...(workingFiles.length > 0 ? { workingFiles } : {}),

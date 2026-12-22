@@ -40,6 +40,7 @@ vi.mock('@/lib/session-fork', () => ({
 }))
 
 import { ConversationPanel } from './ConversationPanel'
+import { WorkspacePackageDropZone } from '@/components/WorkspacePackageDropZone'
 import { TabPresentationContext } from './workspace-tab-presentation'
 import type { DictationTarget } from './dictation/draft-delivery'
 import { useNavigationStore } from '@/stores/navigation-store'
@@ -908,7 +909,12 @@ const createPanelDefaults = (): PanelProps => ({
 const mergePanelProps = (defaults: PanelProps, overrides: DeepPartial<PanelProps>): PanelProps => {
   const merge = (base: unknown, override: unknown): unknown => {
     if (override === undefined) return base
-    if (override === null || typeof override !== 'object' || Array.isArray(override)) {
+    if (
+      override === null ||
+      typeof override !== 'object' ||
+      Array.isArray(override) ||
+      override instanceof Map
+    ) {
       return override
     }
     const baseRecord =
@@ -927,7 +933,11 @@ const mergePanelProps = (defaults: PanelProps, overrides: DeepPartial<PanelProps
 
 const PanelHarness = (props: PanelProps): React.JSX.Element => {
   const submissions = useConversationSubmissions()
-  return <ConversationPanel {...props} submissions={submissions} />
+  return (
+    <WorkspacePackageDropZone projectId="target" projectName="Research" canImport={false}>
+      <ConversationPanel {...props} submissions={submissions} />
+    </WorkspacePackageDropZone>
+  )
 }
 
 const renderPanel = (props: DeepPartial<PanelProps> = {}): void => {
@@ -9368,6 +9378,40 @@ describe('ConversationPanel fix loop lock', () => {
     expect(cancel).toHaveBeenCalledOnce()
   })
 
+  it('offers Stop while retrying the original message before a new run exists', () => {
+    const cancel = vi.fn()
+    const message = { ...idleSession.messages[0], role: 'user' as const }
+    const activeSession = { ...idleSession, messages: [message] }
+    renderPanel({
+      view: { activeSession, sendPreparing: true },
+      conversation: {
+        messageSendRecoveries: new Map([
+          [
+            message.id,
+            {
+              projectId: activeSession.projectId,
+              status: 'retrying',
+              failure: {
+                kind: 'prepare-transaction-expired',
+                sessionId: activeSession.id,
+                promptMessageId: message.id,
+                messageBranchId: 'branch-1',
+                retryToken: 'prompt-retry-token',
+                detail: 'The preparation transaction expired.'
+              }
+            }
+          ]
+        ]),
+        actions: { cancel }
+      }
+    })
+
+    const stop = container.querySelector<HTMLButtonElement>('[aria-label="Cancel run"]')
+    expect(stop).not.toBeNull()
+    act(() => stop!.click())
+    expect(cancel).toHaveBeenCalledOnce()
+  })
+
   it('cancel button is visible when session is running and calls onCancelRun', () => {
     const onCancelRun = vi.fn()
     const runningSession: ChatSession = {
@@ -11226,7 +11270,7 @@ describe('ConversationPanel unified failure notices', () => {
 
 it.each(['legacy', 'turn'] as const)(
   'keeps an imported %s failure out of the live error area',
-  (surface) => {
+  async (surface) => {
     const response =
       'stream disconnected before completion: Transport error: network error: error decoding response body'
     const error = 'Internal error: ' + response
@@ -11263,7 +11307,8 @@ it.each(['legacy', 'turn'] as const)(
       }
     }
     const original = structuredClone(activeSession)
-    renderPanel({ view: { activeSession } })
+    vi.stubGlobal('api', { ...window.api, packageAttachments: { list: async () => [] } })
+    await act(async () => renderPanel({ view: { activeSession } }))
     const liveAlerts = (): Element[] =>
       [...container.querySelectorAll('[data-testid="composer-notice-slot"]')].filter(
         (alert) => !alert.closest('[data-slot="historical-turn-outcome"]')
@@ -11282,7 +11327,6 @@ it.each(['legacy', 'turn'] as const)(
       expect(history).toBeNull()
       expect(container.textContent).not.toContain(error)
     }
-    expect(container.textContent).toContain('Fork to continue')
     expect(activeSession).toEqual(original)
 
     renderPanel({ view: { activeSession, actionError: 'Could not fork session' } })
@@ -11299,8 +11343,7 @@ it.each(['legacy', 'turn'] as const)(
   }
 )
 
-it('offers Fork to continue while leaving the imported conversation read-only', async () => {
-  forkSessionMock.mockClear()
+it('keeps the imported conversation read-only and opens its source guide', async () => {
   const activeSession: ChatSession = {
     id: 'import-session',
     projectId: 'project-a',
@@ -11325,108 +11368,37 @@ it('offers Fork to continue while leaving the imported conversation read-only', 
   expect(
     container.querySelector('[data-testid="conversation-composer-dock"]')?.childElementCount
   ).toBe(0)
-  renderPanel({ view: { activeSession } })
-  const button = [...container.querySelectorAll('button')].find((button) =>
-    button.textContent?.includes('Fork to continue')
-  )
-  expect(button).toBeDefined()
+  vi.stubGlobal('api', {
+    ...window.api,
+    packageAttachments: {
+      list: async () => [
+        {
+          readOnly: true,
+          index: {
+            projectId: activeSession.projectId,
+            sessionId: activeSession.id,
+            files: [],
+            resourceReferences: [{ kind: 'skill', id: 'analysis', name: 'Analysis' }]
+          }
+        }
+      ]
+    }
+  })
+  await act(async () => renderPanel({ view: { activeSession } }))
+  const history = container.querySelector('[aria-label="Imported research history"]')!
+  expect(history.textContent).not.toContain('Fork to continue')
+  expect(history.textContent).not.toContain('View replay')
   expect(
     container.querySelector('[data-testid="ordinary-composer-form"]')?.hasAttribute('inert') ?? true
   ).toBe(true)
-  await act(async () => {
-    button!.click()
-  })
-  expect(forkSessionMock).toHaveBeenCalledWith(activeSession)
-  expect(usePreviewWorkbenchStore.getState().items).toEqual([])
-  const replay = [...container.querySelectorAll('button')].find((button) =>
-    button.textContent?.includes('View replay')
-  )!
-  expect(replay).toBeDefined()
-  await act(async () => {
-    replay.click()
-  })
-  expect(usePreviewWorkbenchStore.getState().panelState).toBe('open')
+  await act(async () => history.querySelector('button')!.click())
   expect(usePreviewWorkbenchStore.getState().items).toContainEqual(
     expect.objectContaining({
-      toolKind: 'replay',
-      replaySourceProjectId: 'project-a',
-      replaySourceSessionId: activeSession.id
+      toolKind: 'package-guide',
+      projectId: activeSession.projectId,
+      sessionId: activeSession.id
     })
   )
-  await act(async () => {
-    replay.click()
-  })
-  expect(
-    usePreviewWorkbenchStore
-      .getState()
-      .items.filter((item) => item.type === 'tool' && item.toolKind === 'replay')
-  ).toHaveLength(1)
-})
-
-it('opens an imported replay-only film from the history footer', async () => {
-  window.api.researchVideo = {
-    status: vi.fn(async (scope: { mode?: string }) =>
-      scope.mode === 'operation-replay'
-        ? {
-            result: {
-              id: 'film-1',
-              title: 'Imported film',
-              playerPath: '/imported/player.html',
-              sourcePath: '/imported/sources.zip',
-              duration: 12
-            }
-          }
-        : {}
-    ),
-    start: vi.fn()
-  } as unknown as typeof window.api.researchVideo
-  const activeSession: ChatSession = {
-    id: 'imported-session',
-    projectId: 'project-a',
-    title: 'Imported research',
-    cwd: '',
-    status: 'idle',
-    messages: [],
-    createdAt: 1,
-    updatedAt: 1,
-    packageOrigin: {
-      importId: 'import-operation',
-      sourceProjectId: 'source-project',
-      sourceSessionId: 'source-session',
-      importedAt: 1,
-      manifestChecksum: 'a'.repeat(64)
-    }
-  }
-  renderPanel({ view: { activeSession } })
-  await act(async () => {
-    await new Promise((resolve) => setTimeout(resolve, 0))
-  })
-  const footer = container.querySelector('[aria-label="Imported research history"]')!
-  const open = [...footer.querySelectorAll('button')].find((button) =>
-    button.textContent?.includes('View research film')
-  )
-  expect(open).toBeDefined()
-  await act(async () => {
-    open!.click()
-  })
-  const dialog = document.querySelector('[role="dialog"]')!
-  const play = [...dialog.querySelectorAll('button')].find((button) =>
-    button.textContent?.includes('Play research film')
-  )
-  expect(play).toBeDefined()
-  expect(dialog.textContent).toContain('Generate again')
-  await act(async () => {
-    play!.click()
-  })
-  expect(usePreviewWorkbenchStore.getState().items).toContainEqual(
-    expect.objectContaining({
-      id: 'research-video-film-1-player',
-      path: '/imported/player.html',
-      title: 'Imported film'
-    })
-  )
-  expect(window.api.researchVideo.start).not.toHaveBeenCalled()
-  expect(usePreviewWorkbenchStore.getState().panelState).toBe('open')
 })
 
 it('shows the branch source chat number and opens that source session', () => {
@@ -11479,6 +11451,7 @@ it.each(['question', 'delegated question', 'plan', 'permission', 'delegated perm
         manifestChecksum: 'a'.repeat(64)
       }
     }
+    vi.stubGlobal('api', { ...window.api, packageAttachments: { list: async () => [] } })
     if (kind === 'question') {
       activeSession.activities = [
         {
@@ -11537,12 +11510,9 @@ it.each(['question', 'delegated question', 'plan', 'permission', 'delegated perm
     expect(importedHistory?.querySelector('details')).toBeNull()
     expect(importedHistory?.textContent).not.toContain('Package source')
     expect(importedHistory?.textContent).not.toContain('Imported on')
-    expect(importedHistory?.textContent).toContain('View replay')
-    expect(importedHistory?.textContent).toContain('Generate research film')
     expect(window.api.researchVideo.start).not.toHaveBeenCalled()
     expect(getConversationHeader().textContent).not.toContain('Generate research film')
     expect(getConversationHeader().querySelector('[aria-label="Play research film"]')).toBeNull()
-    expect(importedHistory?.textContent).toContain('Fork to continue')
     expect(container.querySelector('[data-testid="blocking-composer-overlay"]')).toBeNull()
     expect(container.textContent).not.toContain('Asked by Researcher')
     expect(

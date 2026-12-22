@@ -162,12 +162,13 @@ it.each(outcomes)(
       }
       if (outcome === 'recovered')
         mocks.run
-          .mockRejectedValueOnce(
-            new RestrictedInferenceError('first-text-timeout', 'No text', {
+          .mockImplementationOnce(async ({ emptyOutputRecovery }) => {
+            emptyOutputRecovery.onRequest('primary')
+            throw new RestrictedInferenceError('first-text-timeout', 'No text', {
               ...result.usage,
               cacheTokens: 0
             })
-          )
+          })
           .mockResolvedValueOnce({ ...result, text: '{"title":', stopReason: 'end_turn' })
       mocks.run.mockResolvedValueOnce({
         ...result,
@@ -389,15 +390,17 @@ it.each(outcomes)(
           new Error('private target failure')
         )
         await owner.start(request)
-        await vi.waitFor(() =>
-          expect(mocks.log).toHaveBeenCalledWith(
-            'film model target failed',
-            expect.objectContaining({
-              sessionId: 's',
-              invocationId: expect.any(String),
-              errorCategory: 'error'
-            })
-          )
+        await vi.waitFor(
+          () =>
+            expect(mocks.log).toHaveBeenCalledWith(
+              'film model target failed',
+              expect.objectContaining({
+                sessionId: 's',
+                invocationId: expect.any(String),
+                errorCategory: 'error'
+              })
+            ),
+          { timeout: 5_000 }
         )
         expect(mocks.run).not.toHaveBeenCalled()
         expect(JSON.stringify(mocks.log.mock.calls)).not.toContain('private target failure')
@@ -486,11 +489,7 @@ it.each(outcomes)(
         const target = outcome.startsWith('target-')
         const expires = outcome.endsWith('-timeout')
         const stalled = Promise.withResolvers<never>()
-        const entered = vi.fn()
-        const wait = (): Promise<never> => {
-          entered()
-          return stalled.promise
-        }
+        const wait = vi.fn(() => stalled.promise)
         if (target)
           input.settingsService.captureActiveExplicitAgentBackendTarget.mockImplementationOnce(wait)
         else input.recordAuxiliaryUsage.mockImplementationOnce(wait)
@@ -505,7 +504,7 @@ it.each(outcomes)(
           : undefined
         try {
           await owner.start(request)
-          await vi.waitFor(() => expect(entered).toHaveBeenCalledOnce())
+          await vi.waitFor(() => expect(wait).toHaveBeenCalledOnce(), { timeout: 5_000 })
           if (expires) deadline.abort(new DOMException('Deadline exceeded', 'TimeoutError'))
           else owner.cancel(request)
           await vi.waitFor(async () =>
@@ -525,7 +524,7 @@ it.each(outcomes)(
           }
         } finally {
           timeout?.mockRestore()
-          stalled.reject(new Error('Delayed operation failed'))
+          if (wait.mock.calls.length) stalled.reject(new Error('Delayed operation failed'))
         }
         return
       }
@@ -632,11 +631,15 @@ it.each(outcomes)(
           )
           expect(retry).toBe(first)
           expect(JSON.parse(screenplayCorrection).correction).toMatchObject({ draft: '{"title":' })
-          expect(mocks.run.mock.calls[0][0].emptyOutputRecovery).toBe('observe')
+          expect(mocks.run.mock.calls[0][0].emptyOutputRecovery.mode).toBe('observe')
           expect(
             mocks.run.mock.calls
               .slice(1)
-              .every(([call]) => call.emptyOutputRecovery === 'disable-thinking')
+              .every(
+                ([call]) =>
+                  call.emptyOutputRecovery.mode === 'disable-thinking' &&
+                  call.emptyOutputRecovery.targetId === 'primary'
+              )
           ).toBe(true)
           expect(mocks.run.mock.calls[5][0].prompt).toBe(mocks.run.mock.calls[4][0].prompt)
           expect(mocks.delay).toHaveBeenCalledOnce()
@@ -693,6 +696,7 @@ it.each([
   'deadline',
   'local-limit',
   'animation-first-text-limit',
+  'empty-without-recovery',
   'shared-limit',
   'cancel-wait',
   'permanent'
@@ -716,7 +720,10 @@ it.each([
       return createOwner(options)
     })
   const target = {
-    frameworkId: scenario === 'animation-first-text-limit' ? 'claude-code' : 'pi',
+    frameworkId:
+      scenario === 'animation-first-text-limit' || scenario === 'empty-without-recovery'
+        ? 'claude-code'
+        : 'pi',
     providerId: 'test',
     model: { kind: 'required', id: 'test' }
   }
@@ -775,10 +782,20 @@ it.each([
       expect.objectContaining({ requireConfirmedCleanup: true, allowCodeBuddySubscription: true })
     )
     mocks.run.mockResolvedValue(response)
+    if (scenario === 'empty-without-recovery') {
+      mocks.run.mockResolvedValue({ ...response, text: '', stopReason: 'max_tokens' })
+      await expect(author.writeScreenplay(source, controller.signal)).rejects.toMatchObject({
+        noContent: true
+      })
+      expect(mocks.run).toHaveBeenCalledOnce()
+      expect(recordUsage).toHaveBeenCalledOnce()
+      return
+    }
     if (scenario === 'animation-first-text-limit') {
-      mocks.run.mockRejectedValue(
-        new RestrictedInferenceError('first-text-timeout', 'No text', usage)
-      )
+      mocks.run.mockImplementation(async ({ emptyOutputRecovery }) => {
+        emptyOutputRecovery.onRequest?.('primary')
+        throw new RestrictedInferenceError('first-text-timeout', 'No text', usage)
+      })
       await expect(
         author.writeAnimation!(
           source,
@@ -792,7 +809,10 @@ it.each([
         )
       ).rejects.toThrow('no research film content')
       expect(
-        mocks.run.mock.calls.map(([call]) => [call.emptyOutputRecovery, call.firstTextTimeoutMs])
+        mocks.run.mock.calls.map(([call]) => [
+          call.emptyOutputRecovery.mode,
+          call.firstTextTimeoutMs
+        ])
       ).toEqual([
         ['observe', 90_000],
         ['disable-thinking', 180_000],

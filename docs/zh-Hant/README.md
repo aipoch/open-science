@@ -53,17 +53,17 @@
 
 > 本文件是英文 `README.md` 的翻譯。若內容有差異，請以[英文原文](../../README.md)為準。
 
-### 💡 AIPOCH Open-Science v1.4.4 更新
+### 💡 AIPOCH Open-Science v1.4.6 更新
 
-_2026 年 12 月 14 日_
+_2026 年 12 月 20 日_
 
-- **瀏覽器裡也能語音輸入**：在同一台電腦上以瀏覽器開啟 Open-Science，傳送按鈕旁現在也有麥克風，錄音仍在本機轉寫，音訊不會離開這台電腦。
-- **對話與預覽都有分頁**：可以把對話或預覽從一個分區拖到另一個分區，一個分區同時開啟多個，兩側都可收合；版面依專案記住。
-- **一個包可以帶上一整個資料夾**：把對話分享為包時，現在可以選擇技能、連接器或專家資料夾，匯入的附件也能直接從預覽安裝。
-- **CodeBuddy 登入與 GPT-6.3 Astra**：歡迎頁新增 **CodeBuddy** 卡片，可選擇中國站與國際站；GPT-6.3 Astra 進入 OpenAI 模型清單，上下文達 1,050,000 詞元。
-- **完整呈現對話的影片**：研究影片現在直接從目前可見的對話取景，從第一則訊息開始播放，並為證據面板留出可讀的空間。
+- **在訊息中心掌握團隊動態**：閱讀團隊公告、接收新團隊技能與共享團隊案例的通知，並即時同步已安裝團隊技能的更新或下架狀態。
+- **離線 3D 資產場景**：使用內建 3D Assets 技能中的 JavaScript 工具，根據工作階段的圖表、資料與 Notebook 結果，建立可編輯的獨立 HTML 場景。
+- **MiniMax 旁白預設**：為中國或全域區域設定 Speech 2.8 HD 或 Turbo 音色，以八種語言為研究影片配音。
+- **文獻清單的附件預覽**：直接開啟 PDF，並瀏覽依表格、圖片與其他檔案分組的非 PDF 附件。
+- **更順暢的套件與資料夾權限**：從附件資料夾匯入簡介、在工作區各處拖放 `.science` 套件。撤銷或縮減資料夾存取權後，新任務立即套用新權限。執行中的 Notebook 不會中斷，可能保有原先的存取權，直到結束執行或在閒置時重新啟動。
 
-[查看 v1.4.4 完整版本說明](https://github.com/aipoch/open-science/releases/tag/v1.4.4)
+[查看 v1.4.6 完整版本說明](https://github.com/aipoch/open-science/releases/tag/v1.4.6)
 
 <a id="share-your-research"></a>
 
@@ -71,7 +71,7 @@ _2026 年 12 月 14 日_
 
 用[`.science` 包](https://aipoch.com/docs/guides/research-packages/)交接研究結果。選擇要分享的對話分支、檔案版本、Notebook 紀錄與驗證證據，也可加入補充檔案。接收者可將包匯入自己的專案，開啟唯讀紀錄，檢視圖表所用的輸入。驗證紀錄反映傳送方做過的檢查。在桌面版選擇「建立副本以繼續」即可取得可編輯的副本。
 
-用[研究影片](https://aipoch.com/docs/guides/research-films/)展示同一項工作。在桌面版對已完成的對話分支選擇「產生研究短片」。設定的模型根據工作階段紀錄撰寫展示內容，影片配有英文旁白。預覽後可下載 HTML 播放器或匯出 MP4。如果所選分支已產生影片，`.science` 包也可攜帶其播放器。
+用[研究影片](https://aipoch.com/docs/guides/research-films/)展示同一項工作。在桌面版對已完成的對話分支選擇「產生研究短片」。設定的模型根據工作階段紀錄撰寫展示內容，預設由本機產生英文旁白，也可透過設定的語音服務使用其他語言。預覽後可下載 HTML 播放器或匯出 MP4。如果所選分支已產生影片，`.science` 包也可攜帶其播放器。
 
 ## 🚀 快速開始
 
@@ -173,6 +173,7 @@ AIPOCH 對 AIPOCH Open-Science 進行了評測，任務涵蓋尋找論文、回�
 | 重現已發表的結果 | CORE-Bench-Hard                        | CORE-Bench-Hard — 本機評測答對 37 項測試任務中的 36 項（97.30%），最終統計包含複測。                                                        |
 | 根據資料提出假設 | DiscoveryBench                         | DiscoveryBench — 在驗證集的 25 項任務上，本機模型評分平均為 0.7467/1。                                                                      |
 | 比較研究論文     | ArxivDIGESTables-Clean, 100 項測試任務 | **49.03%** (`score_tables/mean`). 使用替代評分模型的本機評測.                                                                               |
+| 計算材料科學     | CompMat-Bench Tasks (SF)               | 使用 GPT-6.2 Astra 進行本機評測，在 94 項提供完整指引的單步任務中通過 93 項（**98.9%**）。                                                  |
 
 <details>
 <summary>評測範圍與報告</summary>
@@ -184,6 +185,8 @@ AIPOCH 對 AIPOCH Open-Science 進行了評測，任務涵蓋尋找論文、回�
 [CORE-Bench-Hard · 重現性評測報告](https://aipoch.com/blog/aipoch-open-science-core-bench-hard)
 
 [ArxivDIGESTables-Clean · 評測報告](https://aipoch.com/blog/aipoch-open-science-arxivdigestables-clean)
+
+[CompMat-Bench · 評測報告](https://aipoch.com/blog/aipoch-open-science-compmat-bench)
 
 </details>
 

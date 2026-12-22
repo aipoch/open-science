@@ -11,7 +11,6 @@ import { useTranslation } from 'react-i18next'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from '@/components/ui/tooltip'
-import { errorDetail } from '@/lib/error-detail'
 import { relativeTimeParts, type RelativeTimeUnit } from '@/lib/format-relative-time'
 import { cn } from '@/lib/utils'
 import { useGrantedFoldersStore } from '@/stores/granted-folders-store'
@@ -51,13 +50,6 @@ import {
 import { FILE_PAGE_SIZE, type PageState } from './use-project-files-index'
 
 type FilePageLoadMode = 'manual' | 'scroll'
-type GrantedRootMutationKind = 'change' | 'remove'
-
-type GrantedRootMutationError = {
-  kind: GrantedRootMutationKind
-  detail?: string
-  retry: () => Promise<void>
-}
 
 // Keeps manual pagination recognizable without the outline competing with the surrounding file tiles.
 const loadMoreButtonClassName = 'bg-bg-200 text-text-100 hover:bg-bg-300 hover:text-text-000'
@@ -349,24 +341,6 @@ const ProjectFilesViewContent = ({
   // Granted folder the local browser is scoped to; undefined means the machine itself.
   const [selectedLocalRootId, setSelectedLocalRootId] = useState<string | undefined>(undefined)
   const [grantDialogOpen, setGrantDialogOpen] = useState(false)
-  const [grantedRootMutationError, setGrantedRootMutationError] =
-    useState<GrantedRootMutationError>()
-
-  const runGrantedRootMutation = async (
-    kind: GrantedRootMutationKind,
-    mutation: () => Promise<unknown>
-  ): Promise<void> => {
-    setGrantedRootMutationError(undefined)
-    try {
-      await mutation()
-    } catch (error) {
-      setGrantedRootMutationError({
-        kind,
-        detail: errorDetail(error),
-        retry: () => runGrantedRootMutation(kind, mutation)
-      })
-    }
-  }
 
   // Load the granted folders once so the filter menu can list them; localFs is absent outside
   // Electron, where the section just shows the machine entry and "Add folder…" stays inert. A
@@ -519,28 +493,17 @@ const ProjectFilesViewContent = ({
     : undefined
   const warning = indexWarning(catalogIndex, t)
   const filesExpansionLabel = isFilesExpanded ? t('Exit full screen files') : t('Expand files')
+  useEffect(() => {
+    if (!selectedLocalRootId) return
+    return useGrantedFoldersStore.subscribe(({ roots }) => {
+      if (roots.some((root) => root.id === selectedLocalRootId)) return
+      if (isLocalMode) handleBrowseLocal()
+      else setSelectedLocalRootId(undefined)
+    })
+  }, [handleBrowseLocal, isLocalMode, selectedLocalRootId])
 
   return (
     <div data-testid="files-view" className="flex h-full min-h-0 w-full flex-col bg-bg-10">
-      {grantedRootMutationError ? (
-        <div
-          className="m-2 shrink-0 max-h-[40%] overflow-y-auto"
-          data-testid="granted-root-error-toast"
-        >
-          <Alert
-            level="warning"
-            role="alert"
-            title={
-              grantedRootMutationError.kind === 'change'
-                ? t('Could not change folder access.')
-                : t('Could not remove folder access.')
-            }
-            description={grantedRootMutationError.detail}
-            actions={{ primary: { label: t('Retry'), onClick: grantedRootMutationError.retry } }}
-            onDismiss={() => setGrantedRootMutationError(undefined)}
-          />
-        </div>
-      ) : null}
       <div
         className={cn(
           'flex shrink-0 items-center justify-between gap-3 px-4 pb-2',
@@ -573,7 +536,6 @@ const ProjectFilesViewContent = ({
           onBrowseLocal={handleBrowseLocal}
           onAddFolder={() => setGrantDialogOpen(true)}
           onSelectGrantedRoot={handleSelectGrantedRoot}
-          onGrantedRootMutation={runGrantedRootMutation}
           localMachineName={localMachineName}
           isLocalSelected={isLocalMode}
           selectedLocalRootId={selectedLocalRoot?.id}
@@ -868,7 +830,7 @@ const ProjectFilesViewContent = ({
       <GrantFolderAccessDialog
         open={grantDialogOpen}
         onOpenChange={setGrantDialogOpen}
-        onGranted={handleSelectGrantedRoot}
+        onGranted={({ root }) => handleSelectGrantedRoot(root)}
       />
     </div>
   )

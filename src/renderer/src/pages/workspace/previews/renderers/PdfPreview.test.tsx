@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { useDesktopRuntimeRecoveryStore } from '@/stores/desktop-runtime-recovery-store'
-import { act, Component, type ReactNode } from 'react'
+import { act, Component, type ComponentProps, type ReactNode } from 'react'
 import { fireEvent, screen, waitFor, within } from '@testing-library/react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
@@ -1028,7 +1028,8 @@ describe('PdfPreviewContent', () => {
         expect(JSON.stringify(first)).toBe(originalCheckpoint)
         return
       }
-      await act(async () => screen.getByRole('button', { name: 'View translation' }).click())
+      const viewTranslation = await screen.findByRole('button', { name: 'View translation' })
+      await act(async () => viewTranslation.click())
       const selector = await screen.findByRole<HTMLButtonElement>('combobox', {
         name: 'Saved translations'
       })
@@ -1579,6 +1580,25 @@ describe('PdfPreviewContent', () => {
     })
     expect(onReadingPositionChange).toHaveBeenLastCalledWith({ pageNumber: 1000, pageCount: 1000 })
     expect(reads).toBeLessThanOrEqual(12)
+
+    // Same-page scrolling should only measure the current page.
+    reads = 0
+    act(() => {
+      for (let step = 0; step < 4; step++) {
+        scroll.scrollTop += 32
+        fireEvent.scroll(scroll)
+      }
+    })
+    expect(reads).toBeLessThanOrEqual(4)
+
+    // Moving back into the gap selects the preceding page until the next page starts.
+    const boundary = 999 * 812 - 300
+    scroll.scrollTop = boundary - 6
+    act(() => fireEvent.scroll(scroll))
+    expect(screen.getByRole('button', { name: 'Page 999 of 1000' })).toBeTruthy()
+    scroll.scrollTop = boundary
+    act(() => fireEvent.scroll(scroll))
+    expect(screen.getByRole('button', { name: 'Page 1000 of 1000' })).toBeTruthy()
     expect(getPage).not.toHaveBeenCalled()
   })
 
@@ -1617,8 +1637,7 @@ describe('PdfPreviewContent', () => {
     }
   )
 
-  it('sidebar expands its visible range when its container grows', async () => {
-    observe()
+  const observeResizes = (): Array<{ callback: ResizeObserverCallback; targets: Element[] }> => {
     const observers: Array<{ callback: ResizeObserverCallback; targets: Element[] }> = []
     vi.stubGlobal(
       'ResizeObserver',
@@ -1635,6 +1654,12 @@ describe('PdfPreviewContent', () => {
         disconnect = vi.fn()
       }
     )
+    return observers
+  }
+
+  it('sidebar expands its visible range when its container grows', async () => {
+    observe()
+    const observers = observeResizes()
     let height = 224
     vi.spyOn(HTMLElement.prototype, 'clientHeight', 'get').mockImplementation(() => height)
     const sidebar = (pageCount = 100, currentPage = 1): React.JSX.Element => (
@@ -1886,6 +1911,7 @@ describe('PdfPreviewContent', () => {
         root.render(
           <PdfPreviewContent
             {...props}
+            translation={results}
             translationExecutor={{
               targets: [{ id: 'local', label: 'Local', mode: 'local' }],
               translate
@@ -1894,7 +1920,8 @@ describe('PdfPreviewContent', () => {
         )
         await flush()
       })
-      await act(async () => screen.getByRole('button', { name: 'View translation' }).click())
+      const viewTranslation = await screen.findByRole('button', { name: 'View translation' })
+      await act(async () => viewTranslation.click())
       const toggle = screen.getByRole('button', { name: /^Translation\s*\d+/ })
       if (toggle.getAttribute('aria-pressed') !== 'true') await act(async () => toggle.click())
       await act(async () =>
@@ -3347,6 +3374,7 @@ describe('PdfPreviewContent', () => {
     expect(navigation.textContent).not.toContain('Translation')
     expect(panel.getAttribute('aria-hidden')).toBe('true')
     await act(async () => entry.click())
+    await screen.findByLabelText('Target language')
     expect(panel.getAttribute('aria-hidden')).toBe('false')
     expect(panel.dataset.state).toBe('open')
     expect(panel.className).toContain('transition-[opacity,transform]')
@@ -6002,14 +6030,15 @@ describe('PdfPreviewContent', () => {
     })
     const renderSearchDocument = async (
       searchGetPage: ReturnType<typeof vi.fn>,
-      path = '/workspace/search-coverage.pdf'
+      path = '/workspace/search-coverage.pdf',
+      extraProps?: Partial<ComponentProps<typeof PdfPreviewContent>>
     ): Promise<void> => {
       vi.mocked(createManagedPdfLoadingTask).mockReturnValue({
         promise: Promise.resolve({ numPages: 3, getPage: searchGetPage, destroy: destroyDocument }),
         destroy: vi.fn().mockResolvedValue(undefined)
       } as never)
       await act(async () => {
-        root.render(<PdfPreviewContent path={path} name="search.pdf" />)
+        root.render(<PdfPreviewContent path={path} name="search.pdf" {...extraProps} />)
         await flush()
       })
     }
@@ -6203,6 +6232,7 @@ describe('PdfPreviewContent', () => {
     })
 
     it('clears incomplete coverage when a fallback search succeeds on retry', async () => {
+      await import('./PdfTranslationRuntime')
       let pageTwoReads = 0
       const originalLoad = vi.fn(async (number: number) => {
         if (number === 2 && ++pageTwoReads === 1) throw new Error('Transient fallback failure')
@@ -6231,7 +6261,22 @@ describe('PdfPreviewContent', () => {
             registerDisposer: () => () => {}
           }) as never
       )
-      await renderSearchDocument(originalLoad)
+      const searchTranslationProps = {
+        translationSource: createPdfTranslationSource({
+          resourceRequestKey: `${createPreviewResourceKey({
+            path: '/workspace/search-coverage.pdf',
+            source: 'local'
+          })}:0`,
+          fingerprint: 'fp',
+          pages: [],
+          units: []
+        })
+      }
+      await renderSearchDocument(
+        originalLoad,
+        '/workspace/search-coverage.pdf',
+        searchTranslationProps
+      )
       const input = await openSearch('')
       await act(async () => screen.getByRole('button', { name: 'Search in Original' }).click())
       await changeQuery(input, 'needle')
@@ -6239,7 +6284,11 @@ describe('PdfPreviewContent', () => {
       expect(input.parentElement?.textContent).toContain('1/3')
       expect(screen.queryByText(incompleteMessage)).toBeNull()
       translationReady = false
-      await renderSearchDocument(originalLoad)
+      await renderSearchDocument(
+        originalLoad,
+        '/workspace/search-coverage.pdf',
+        searchTranslationProps
+      )
       await act(async () => vi.advanceTimersByTimeAsync(180))
       expect(input.parentElement?.textContent).toContain('1/2')
       expect(screen.getByText(incompleteMessage)).toBeTruthy()
@@ -6804,7 +6853,7 @@ describe('PdfPreviewContent', () => {
     ).not.toContain('pdf-text-layer-whitespace')
   })
 
-  it('coalesces scroll signals into 100ms page updates and skips unchanged pages', async () => {
+  it('updates the page control immediately and coalesces reading progress over 100ms', async () => {
     vi.useFakeTimers()
     const onReadingPositionChange = vi.fn()
     vi.mocked(createManagedPdfLoadingTask).mockReturnValue({
@@ -6861,6 +6910,7 @@ describe('PdfPreviewContent', () => {
       scroll.dispatchEvent(new Event('scroll'))
     })
 
+    expect(screen.getByRole('button', { name: 'Page 2 of 3' })).toBeTruthy()
     expect(onReadingPositionChange).not.toHaveBeenCalled()
     await act(async () => vi.advanceTimersByTimeAsync(99))
     expect(onReadingPositionChange).not.toHaveBeenCalled()
@@ -6875,9 +6925,47 @@ describe('PdfPreviewContent', () => {
 
     scrollOffset = 1_110
     act(() => scroll.dispatchEvent(new Event('scroll')))
+    expect(screen.getByRole('button', { name: 'Page 3 of 3' })).toBeTruthy()
+    expect(onReadingPositionChange).toHaveBeenCalledOnce()
     await act(async () => vi.advanceTimersByTimeAsync(100))
     expect(onReadingPositionChange).toHaveBeenCalledTimes(2)
     expect(onReadingPositionChange).toHaveBeenLastCalledWith({ pageNumber: 3, pageCount: 3 })
+  })
+
+  it('updates the page when a shorter page loads without a scroll or viewport resize', async () => {
+    observe()
+    const observers = observeResizes()
+    await act(async () => {
+      root.render(<PdfPreviewContent path="/audit/mixed.pdf" name="mixed.pdf" />)
+      await flush()
+    })
+    const scroll = container.querySelector<HTMLElement>('[role="region"]')!
+    const [first, second] = container.querySelectorAll<HTMLElement>('[data-page-number]')
+    scroll.getBoundingClientRect = () => new DOMRect(0, 0, 600, 600)
+    let height = 800
+    first.getBoundingClientRect = () => new DOMRect(0, -200, 600, height)
+    second.getBoundingClientRect = () => new DOMRect(0, height - 200 + 12, 600, 800)
+    act(() => fireEvent.scroll(scroll))
+    expect(screen.getByRole('button', { name: 'Page 1 of 2' })).toBeTruthy()
+
+    height = 300
+    const stack = first.parentElement!
+    act(() => {
+      for (const { callback, targets } of observers) {
+        if (targets.includes(stack)) {
+          const contentRect = new DOMRect(0, 0, 600, height + 12 + 800)
+          const entry: ResizeObserverEntry = {
+            target: stack,
+            contentRect,
+            borderBoxSize: [],
+            contentBoxSize: [],
+            devicePixelContentBoxSize: []
+          }
+          callback([entry], {} as ResizeObserver)
+        }
+      }
+    })
+    expect(screen.getByRole('button', { name: 'Page 2 of 2' })).toBeTruthy()
   })
 
   it('uses each PDF page aspect ratio instead of stretching it into a fixed frame', async () => {
@@ -8980,4 +9068,51 @@ describe('PdfPreviewContent', () => {
       expect(nextEscape.defaultPrevented).toBe(false)
     }
   )
+
+  it('defers mounting the translation runtime until translation is opened for a plain PDF', async () => {
+    observe()
+    vi.mocked(createManagedPdfLoadingTask).mockReturnValue({
+      promise: Promise.resolve({
+        numPages: 2,
+        fingerprints: ['fp-lazy'],
+        getPage: readerGetPage,
+        destroy: destroyDocument
+      }),
+      destroy: vi.fn()
+    } as never)
+    Object.assign(window.api, {
+      pdfTranslation: {
+        readCheckpoint: vi.fn().mockResolvedValue(null),
+        listEditions: vi.fn().mockResolvedValue([])
+      }
+    })
+    const jobSpy = vi.spyOn(translationJobs, 'usePdfTranslationJob')
+    const documentSpy = vi.spyOn(translationDocuments, 'usePdfTranslationDocument')
+    const binderSpy = vi.spyOn(pdfTranslations, 'createPdfTranslationBinder')
+    const executor = {
+      targets: [{ id: 'agent', label: 'Agent', mode: 'agent' as const }],
+      translate: vi.fn()
+    }
+    await act(async () => {
+      root.render(
+        <PdfPreviewContent
+          path="literature-attachment-version:version-lazy"
+          name="paper.pdf"
+          source="literature"
+          translationExecutor={executor}
+        />
+      )
+      await flush()
+    })
+    const entry = screen.getByRole('button', { name: 'Full-text translation' })
+    expect(jobSpy).not.toHaveBeenCalled()
+    expect(documentSpy).not.toHaveBeenCalled()
+    expect(binderSpy).not.toHaveBeenCalled()
+
+    await act(async () => entry.click())
+    await screen.findByLabelText('Target language')
+    expect(jobSpy).toHaveBeenCalled()
+    expect(documentSpy).toHaveBeenCalled()
+    expect(binderSpy).toHaveBeenCalled()
+  })
 })

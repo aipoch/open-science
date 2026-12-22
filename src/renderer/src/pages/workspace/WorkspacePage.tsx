@@ -1,3 +1,4 @@
+import { NotebookSessionRootContext } from './notebook-folder-context'
 import { registerSessionHistoryReader } from '@/lib/session-persistence/session-history-visibility'
 import {
   createTabDraftSettings,
@@ -608,7 +609,10 @@ const WorkspaceConversationOwner = ({
   const [isProjectDownloadOpen, setIsProjectDownloadOpen] = useState(false)
   const [diagnosticSession, setDiagnosticSession] = useState<SessionDiagnosticIdentity>()
   const openDiagnostics = (session: ChatSession): void =>
-    setDiagnosticSession({ projectId: session.projectId, sessionId: session.id })
+    setDiagnosticSession({
+      projectId: session.projectId,
+      sessionId: session.pendingBindingSessionId ?? session.pendingDiagnosticSessionId ?? session.id
+    })
   const [checkSession, setCheckSession] = useState<ChatSession>()
   const [artifactFinalizationRetry, setArtifactFinalizationRetry] = useState<{
     sessionId: string
@@ -1951,12 +1955,15 @@ const WorkspaceConversationOwner = ({
     typeof window.api.notebook?.onChanged === 'function' &&
     typeof window.api.compute?.jobsList === 'function' &&
     typeof window.api.compute?.onJobUpdated === 'function'
-  const openComputePreview = (target?: ComputeResourceTarget, onOpened?: () => void): void => {
-    if (!isSessionPersistenceReady || !canOpenProjectCompute) return
-    usePreviewWorkbenchStore
-      .getState()
-      .upsertAndActivateItem(createProjectComputePreviewItem(target), onOpened)
-  }
+  const openComputePreview = useCallback(
+    (target?: ComputeResourceTarget, onOpened?: () => void): void => {
+      if (!isSessionPersistenceReady || !canOpenProjectCompute) return
+      usePreviewWorkbenchStore
+        .getState()
+        .upsertAndActivateItem(createProjectComputePreviewItem(target), onOpened)
+    },
+    [isSessionPersistenceReady, canOpenProjectCompute]
+  )
   const bookmarkSession =
     activeSession && isSessionPersistenceReady && !activeSession.packageOrigin
       ? activeSession
@@ -2171,7 +2178,6 @@ const WorkspaceConversationOwner = ({
           sideChatDisabledReason,
           sessionImport: {
             projectId: scopedProjectId,
-            projectName: activeProject?.name ?? t('Project'),
             canImport: canImportSessionPackage
           }
         }}
@@ -2434,6 +2440,8 @@ const WorkspaceConversationOwner = ({
           ) : (
             <WorkspacePanelLayout
               projectId={scopedProjectId}
+              projectName={activeProject?.name ?? t('Project')}
+              canImport={canImportSessionPackage && isPreviewPresentationActive}
               tabs={layoutTabs}
               hasDraftContent={
                 !!paneTab?.startsWith('draft:') &&
@@ -2784,7 +2792,9 @@ const WorkspaceConversationOwner = ({
       }
     >
       <LibraryPreviewNavigationContext.Provider value={onOpenLibraryMention}>
-        <ImageEditingProvider>{content}</ImageEditingProvider>
+        <NotebookSessionRootContext.Provider value={activeNotebookReference?.notebookSessionRoot}>
+          <ImageEditingProvider>{content}</ImageEditingProvider>
+        </NotebookSessionRootContext.Provider>
       </LibraryPreviewNavigationContext.Provider>
     </LibraryReferenceActionsContext.Provider>
   )

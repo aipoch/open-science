@@ -410,6 +410,50 @@ const registerSettingsIpcHandlers = ({
   )
   ipcMainHandle('settings:lab-refresh', () => snapshotCommits.projectAfter(service.refreshTeam()))
   ipcMainHandle('settings:lab-logout', () => snapshotCommits.projectAfter(service.logoutTeam()))
+  ipcMainHandle('settings:team-notifications-snapshot', () =>
+    service.getTeamNotificationsSnapshot()
+  )
+  ipcMainHandle('settings:team-notifications-refresh', () => service.refreshTeamNotifications())
+  ipcMainHandle('settings:team-notifications-load-more', () => service.loadMoreTeamAnnouncements())
+  ipcMainHandle(
+    'settings:team-notifications-detail',
+    (_event, id: unknown, connectionKey: unknown) => {
+      if (typeof id !== 'string' || !id.trim()) {
+        return { ok: false as const, code: 'not-found' as const }
+      }
+      return service.getTeamAnnouncementDetail(
+        id,
+        typeof connectionKey === 'string' ? connectionKey : ''
+      )
+    }
+  )
+  ipcMainHandle(
+    'settings:team-notifications-mark-read',
+    (_event, id: unknown, connectionKey: unknown) => {
+      if (typeof id !== 'string' || !id.trim()) {
+        return { ok: false as const, code: 'not-found' as const }
+      }
+      return service.markTeamAnnouncementRead(
+        id,
+        typeof connectionKey === 'string' ? connectionKey : ''
+      )
+    }
+  )
+  ipcMainHandle(
+    'settings:team-notifications-ack-skills',
+    (_event, keys: unknown, connectionKey: unknown) => {
+      const validKeys = Array.isArray(keys)
+        ? keys.filter((entry): entry is string => typeof entry === 'string' && entry.length > 0)
+        : []
+      return service.acknowledgeTeamSkillChanges(
+        validKeys,
+        typeof connectionKey === 'string' ? connectionKey : ''
+      )
+    }
+  )
+  ipcMainHandle('settings:team-notifications-online', () => {
+    service.notifyTeamNotificationsOnline()
+  })
   ipcMainHandle(
     'settings:refresh-provider-models',
     (_event, request: RefreshProviderModelsRequest) =>
@@ -611,6 +655,16 @@ const registerSettingsIpcHandlers = ({
   )
   ipcMainHandle('settings:set-ncbi-credentials', (_event, request: SetNcbiCredentialsRequest) =>
     workflows.connectors.setNcbiCredentials(request)
+  )
+  ipcMainHandle('settings:get-speech-models', () => service.speechModels.snapshot())
+  ipcMainHandle('settings:update-speech-models', (_event, request) =>
+    service.speechModels.mutate(request)
+  )
+  ipcMainHandle('settings:test-speech-model', (event, request) =>
+    service.speechModels.test(String(event.sender.id), request, callerLeaseForEvent(event).signal)
+  )
+  ipcMainHandle('settings:cancel-speech-test', (event, request) =>
+    service.speechModels.cancel(String(event.sender.id), request)
   )
   ipcMainHandle('settings:test-image-model', (_event, request) => service.imageModels.test(request))
   ipcMainHandle('settings:refresh-image-model-catalog', (_event, request) =>

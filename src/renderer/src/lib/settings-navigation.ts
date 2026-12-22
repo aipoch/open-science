@@ -1,4 +1,5 @@
 import type { ImageVendorId } from '../../../shared/image-model-settings'
+import type { SpeechVendorId } from '../../../shared/speech-model-settings'
 import type { ComputeAccountProvider } from '../../../shared/compute-accounts'
 import type {
   EnvironmentCheckId,
@@ -11,9 +12,9 @@ export type NavigationView = 'home' | 'library' | 'marketplace' | 'workspace'
 export type ResourceCenterIntent = {
   settingsOrigin?: { view: NavigationView; route: SettingsRoute }
 } & (
-  | { resource: 'marketplace' }
+  | { resource: 'marketplace'; teamCaseId?: string; teamSource?: boolean }
   | { resource: 'connectors'; view?: ConnectorsView }
-  | { resource: 'skills'; skillId?: string }
+  | { resource: 'skills'; skillId?: string; teamSkillId?: string; teamMarketplace?: boolean }
   | { resource: 'specialists'; specialistId?: string; specialistKind?: 'builtin' | 'edit' }
 )
 
@@ -99,9 +100,10 @@ export type TagsView =
 
 export type ModelView =
   | ClassificationView
+  | SpeechServicesView
   | ImageServicesView
   | { kind: 'list'; recoveryProviderId?: string; recoveryModel?: string }
-  | { kind: 'local-models' }
+  | { kind: 'local-models'; focus?: 'research-narration' }
   // Without a provider kind the Add provider picker is shown; picking one opens the seeded form.
   | { kind: 'create'; providerKindKey?: string }
   | { kind: 'edit'; providerId: string }
@@ -126,6 +128,11 @@ export type SpecialistMarketplaceView =
       /** One-shot card action; ordinary details navigation never starts installation. */
       installRequested?: boolean
     }
+
+export type SpeechServicesView =
+  | { kind: 'speech-services' }
+  | { kind: 'speech-service-create'; vendorId?: SpeechVendorId | 'custom' }
+  | { kind: 'speech-service-edit'; serviceId: string }
 
 export type ImageServicesView =
   | { kind: 'image-services' }

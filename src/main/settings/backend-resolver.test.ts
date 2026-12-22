@@ -258,6 +258,7 @@ const makeHarness = (options: HarnessOptions = {}) => {
     resolveClaudeExecutable: vi.fn(async () => '/runtime/claude'),
     resolvePiExecutable: vi.fn(async () => '/runtime/pi'),
     resolveOpencodeExecutable: vi.fn(async () => '/runtime/opencode'),
+    supportsOpenCodeDesktop: vi.fn(async () => false),
     probeOpencodeVersion: vi.fn(async () => '1.19.4'),
     resolveCodeBuddyExecutable: vi.fn(async () => '/runtime/codebuddy'),
     resolveCodexExecutable: vi.fn(async () => '/runtime/codex-acp'),
@@ -285,7 +286,7 @@ const makeHarness = (options: HarnessOptions = {}) => {
         connectorSkillNames: names,
         allowedNames: names,
         mainAllowedNames: names,
-        allowedPaths: []
+        allowedPaths: [] as string[]
       }
     }),
     materializeAgentConfigFiles: vi.fn(async (files?: AgentConfigFile[]) => {
@@ -1470,6 +1471,7 @@ describe('AgentBackendResolver configured and explicit targets', () => {
     expect(backend.args ?? []).not.toContain('--port')
     expect(backend.args ?? []).not.toContain('--hostname')
     expect(harness.runtime.probeOpencodeVersion).toHaveBeenCalledWith('/runtime/opencode')
+    expect(harness.runtime.supportsOpenCodeDesktop).not.toHaveBeenCalled()
     expect(harness.runtime.reserveOpenCodeUsagePort).not.toHaveBeenCalled()
     await backend.providerTransportLease?.release()
   })
@@ -1940,9 +1942,34 @@ describe('AgentBackendResolver runtime delegation', () => {
     }
   })
 
+  it.each([true, false])(
+    'uses the desktop probe for OpenCode routing and sharing (supported: %s)',
+    async (supported) => {
+      const harness = makeHarness({ settings: makeSettings({ agentFrameworkId: 'opencode' }) })
+      harness.runtime.supportsOpenCodeDesktop.mockResolvedValue(supported)
+      const backend = await harness.resolver.resolveActiveBackend({
+        includeSkillAndConnectorContext: false
+      })
+      try {
+        expect(harness.runtime.supportsOpenCodeDesktop).toHaveBeenCalledWith(
+          '/runtime/opencode',
+          '1.19.4'
+        )
+        expect(Boolean(backend.opencodeDesktopPlugin)).toBe(supported)
+        expect(Boolean(backend.restrictedLaunchKey)).toBe(supported)
+        expect(
+          backend.opencodeConfigFiles?.some((file) => file.path.includes('desktop-tools-'))
+        ).toBe(supported)
+        expect(backend.opencodeUsageApi).toBeDefined()
+      } finally {
+        await releaseResolvedAgentBackendLeases(backend)
+      }
+    }
+  )
+
   it('isolates concurrent Reviewer files without changing the OpenCode launch fingerprint', async () => {
     const harness = makeHarness()
-    harness.runtime.probeOpencodeVersion.mockResolvedValue('1.19.5')
+    harness.runtime.supportsOpenCodeDesktop.mockResolvedValue(true)
     const target = {
       frameworkId: 'opencode',
       providerId: 'provider-a',
@@ -1981,9 +2008,47 @@ describe('AgentBackendResolver runtime delegation', () => {
     }
   })
 
+  it.each([
+    ['1.18.3', true],
+    ['1.19.6', true],
+    ['1.19.6', false],
+    ['2.0.0', false]
+  ] as const)(
+    'limits the OpenCode %s native read exception to discovered managed Skill packages (desktop: %s)',
+    async (version, desktop) => {
+      const storageRoot = join(tmpdir(), 'opencode-skill-read')
+      const harness = makeHarness({
+        settings: makeSettings({ agentFrameworkId: 'opencode' }),
+        storageRoot
+      })
+      harness.runtime.probeOpencodeVersion.mockResolvedValue(version)
+      harness.runtime.supportsOpenCodeDesktop.mockResolvedValue(desktop)
+      const storage = join(storageRoot, 'opencode')
+      const config = join(storage, 'config', 'opencode')
+      const skills = join(config, 'skills')
+      const skill = join(skills, 'os-example')
+      harness.runtime.prepareAgentSkillDiscovery.mockResolvedValueOnce({
+        connectorSkillNames: [],
+        allowedNames: ['example'],
+        mainAllowedNames: ['example'],
+        allowedPaths: [
+          join(skill, 'SKILL.md'),
+          join(config, 'SKILL.md'),
+          join(skills, 'nested', 'dir', 'SKILL.md'),
+          join(skills, 'unknown', 'README.md')
+        ]
+      })
+      const backend = await harness.resolver.resolveActiveBackend()
+      await releaseResolvedAgentBackendLeases(backend)
+      expect(backend.opencodeSkillReads).toEqual(
+        desktop ? { protectedRoot: storage, packageRoots: [skill] } : undefined
+      )
+    }
+  )
+
   it('defers restricted Side chat materialization without suppressing normal OpenCode config', async () => {
     const harness = makeHarness({ settings: makeSettings({ agentFrameworkId: 'opencode' }) })
-    harness.runtime.probeOpencodeVersion.mockResolvedValue('1.19.5')
+    harness.runtime.supportsOpenCodeDesktop.mockResolvedValue(true)
     const side = await harness.resolver.resolveActiveBackend({
       includeSkillAndConnectorContext: false,
       opencodeProfile: 'deferred'
@@ -2252,6 +2317,7 @@ describe('AgentBackendResolver bridge predicates', () => {
       sessionModelRequired: true,
       env: { CODEBUDDY_INTERNET_ENVIRONMENT: 'internal' }
     })
+    expect(harness.runtime.resolveCodeBuddyExecutable).toHaveBeenCalledWith(undefined, 'internal')
     expect(backend.env).not.toHaveProperty('CODEBUDDY_BASE_URL')
     const root = join(tmpdir(), 'review-internal')
     const reviewer = await harness.resolver.resolveExplicitTarget(
@@ -2285,6 +2351,7 @@ describe('AgentBackendResolver bridge predicates', () => {
       reasoningEffort: 'high'
     })
 
+    expect(harness.runtime.resolveCodeBuddyExecutable).toHaveBeenCalledWith(undefined, undefined)
     expect(harness.runtime.prepareAgentSkillDiscovery).toHaveBeenCalledWith(
       expect.any(Object),
       join('/storage', 'codebuddy', 'skill-runtime', '.claude'),

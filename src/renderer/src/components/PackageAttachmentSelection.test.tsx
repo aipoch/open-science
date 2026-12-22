@@ -1,4 +1,7 @@
 // @vitest-environment jsdom
+import { parseReferences } from './package-note-references'
+import { undo, redo } from '@codemirror/commands'
+import { changeNote, noteText, noteView } from './source-editor/test-helpers'
 import { fireEvent, within } from '@testing-library/dom'
 import { act } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
@@ -16,6 +19,7 @@ import {
   type PackageResourceKind
 } from '../../../shared/package-attachment'
 import type { PackageOperationRequest } from '../../../shared/session-package'
+import { usePackageOperationStore } from '../stores/package-operation-store'
 import { PackageAttachmentSelection } from './PackageAttachmentSelection'
 
 // Exercise the last slot without mounting 1000 file rows in jsdom.
@@ -59,6 +63,16 @@ const operationResult = {
 
 beforeEach(() => {
   vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
+  vi.stubGlobal(
+    'Worker',
+    class {
+      onmessage?: (event: { data: unknown }) => void
+      postMessage(): void {
+        this.onmessage?.({ data: [] })
+      }
+      terminate = vi.fn()
+    }
+  )
   container = document.createElement('div')
   document.body.append(container)
   root = createRoot(container)
@@ -125,6 +139,7 @@ async function render(
     },
     uploads: {
       stageLocalFile,
+      abortTransfer: vi.fn(async () => undefined),
       deleteUpload: vi.fn(async () => undefined)
     }
   })
@@ -143,6 +158,9 @@ async function render(
   )
   const ui = within(container)
   if (expand) await act(async () => ui.getByRole('button', { name: 'Attachments' }).click())
+  await act(async () => {
+    await vi.dynamicImportSettled()
+  })
   return { ui, stageLocalFile, updates, packageOperation, flush: () => saveRef.current!.flush() }
 }
 
@@ -185,15 +203,15 @@ it('loads legacy HTML only on manual switch, keeps it in source mode and respect
   await act(async () => ui.getByRole('radio', { name: 'Preview' }).click())
   expect(packageOperation).not.toHaveBeenCalled()
   await chooseFormat(format, 'html')
-  const editor = (): HTMLTextAreaElement =>
-    ui.getByRole('textbox', { name: 'introduction.html' }) as HTMLTextAreaElement
-  expect(editor().value).toBe(bytes.toString())
+  const editor = (): HTMLElement =>
+    ui.getByRole('textbox', { name: 'introduction.html' }) as HTMLElement
+  expect(noteText(editor())).toBe(bytes.toString())
   expect(window.api.previewResources.acquire).not.toHaveBeenCalled()
   for (const value of ['Edited', '']) {
-    await act(async () => fireEvent.change(editor(), { target: { value } }))
+    await act(async () => changeNote(editor(), value))
     await chooseFormat(format, 'md')
     await chooseFormat(format, 'html')
-    expect(editor().value).toBe(value)
+    expect(noteText(editor())).toBe(value)
     expect(updates.at(-1)?.introduction).toBe(value)
   }
   expect(
@@ -229,31 +247,25 @@ it('keeps Markdown on a failed legacy read and ignores a late retry after unmoun
 it('only submits the selected introduction while restoring both drafts during format changes', async () => {
   const { ui, updates } = await render(savedIndex())
   const format = ui.getByRole('combobox', { name: 'Introduction format' })
-  const source = (filename: string): HTMLTextAreaElement =>
-    ui.getByRole('textbox', { name: filename }) as HTMLTextAreaElement
+  const source = (filename: string): HTMLElement =>
+    ui.getByRole('textbox', { name: filename }) as HTMLElement
 
   expect(format.textContent).toBe('md')
-  await act(async () =>
-    fireEvent.change(source('introduction.md'), { target: { value: '# Notes' } })
-  )
+  await act(async () => changeNote(source('introduction.md'), '# Notes'))
   await chooseFormat(format, 'html')
-  expect(source('introduction.html').value).toBe('')
+  expect(noteText(source('introduction.html'))).toBe('')
   expect(ui.getByRole('status').textContent).toContain('without an introduction')
   expect(updates.at(-1)).toMatchObject({ introductionFormat: 'html', introduction: '' })
-  await act(async () =>
-    fireEvent.change(source('introduction.html'), {
-      target: { value: '<h1>HTML notes</h1>' }
-    })
-  )
+  await act(async () => changeNote(source('introduction.html'), '<h1>HTML notes</h1>'))
   await chooseFormat(format, 'md')
   expect(updates.at(-2)).toMatchObject({
     introductionFormat: 'html',
     introduction: '<h1>HTML notes</h1>'
   })
-  expect(source('introduction.md').value).toBe('# Notes')
+  expect(noteText(source('introduction.md'))).toBe('# Notes')
   expect(updates.at(-1)).toMatchObject({ introductionFormat: 'md', introduction: '# Notes' })
   await chooseFormat(format, 'html')
-  expect(source('introduction.html').value).toBe('<h1>HTML notes</h1>')
+  expect(noteText(source('introduction.html'))).toBe('<h1>HTML notes</h1>')
 })
 
 it('opens the stored HTML introduction even when a historical Markdown file is present', async () => {
@@ -261,9 +273,9 @@ it('opens the stored HTML introduction even when a historical Markdown file is p
   index.files[1].name = index.files[1].originalName = 'introduction.md'
   const { ui } = await render(index, undefined, undefined, '<h1>Saved</h1>')
   expect(ui.getByRole('combobox', { name: 'Introduction format' }).textContent).toBe('html')
-  expect(
-    (ui.getByRole('textbox', { name: 'introduction.html' }) as HTMLTextAreaElement).value
-  ).toBe('<h1>Saved</h1>')
+  expect(noteText(ui.getByRole('textbox', { name: 'introduction.html' }) as HTMLElement)).toBe(
+    '<h1>Saved</h1>'
+  )
   const files = within(ui.getByRole('tabpanel', { name: 'Files' }))
   expect(files.queryByText('introduction.md')).toBeNull()
   expect(files.queryByText('introduction.html')).toBeNull()
@@ -280,6 +292,77 @@ it('blocks both reserved filenames from the regular attachment picker', async ()
   }
   expect(stageLocalFile).not.toHaveBeenCalled()
   expect(updates).toHaveLength(0)
+})
+
+function folderFile(path: string, content: string | Uint8Array<ArrayBuffer>): File {
+  const file = new File([content], path.split('/').at(-1)!)
+  Object.defineProperty(file, 'webkitRelativePath', { value: path })
+  return file
+}
+
+const pickFolder = (...files: File[]): Promise<void> =>
+  pick('[role="tabpanel"] input[webkitdirectory]', ...files)
+
+it('uses the selected HTML introduction and keeps the previous Markdown draft intact', async () => {
+  const { ui, updates } = await render(savedIndex())
+  const format = ui.getByRole('combobox', { name: 'Introduction format' })
+  await pickFolder(folderFile('First/Introduction.MD', '# Original'))
+  await chooseFormat(format, 'html')
+  await pickFolder(
+    folderFile('Report/introduction.md', '# Ignored'),
+    folderFile('Report/Introduction.HTML', '<p>Results</p>'),
+    folderFile('Report/data.csv', '1,2')
+  )
+  expect(updates.at(-1)).toMatchObject({
+    introductionFormat: 'html',
+    introduction: '<p>Results</p>',
+    categories: [{ name: 'Report' }]
+  })
+  expect(
+    updates
+      .at(-1)
+      ?.files.filter((file) => !file.deleted)
+      .map((file) => file.originalName)
+  ).toEqual(['data.csv'])
+  expect(ui.getByRole('alert').textContent).toContain(
+    'Used Introduction.HTML and skipped introduction.md.'
+  )
+  await chooseFormat(format, 'md')
+  expect(noteText(ui.getByRole('textbox', { name: 'introduction.md' }))).toBe('# Original')
+})
+
+it('leaves the editor alone when two folders supply the same introduction format', async () => {
+  const { ui, updates } = await render(savedIndex())
+  await pickFolder(
+    folderFile('One/introduction.md', '# One'),
+    folderFile('Two/Introduction.MD', '# Two')
+  )
+  expect(ui.getByRole('alert').textContent).toContain('one folder at a time')
+  expect(updates).toHaveLength(0)
+})
+
+it('does not switch format or overwrite the editor when folder HTML is invalid', async () => {
+  const { ui, updates } = await render(introIndex('md'), undefined, undefined, '# Original')
+  await pickFolder(folderFile('Report/introduction.html', Uint8Array.of(0xc3, 0x28)))
+  expect(ui.getByRole('alert').textContent).toContain('encoded in UTF-8')
+  expect(noteText(ui.getByRole('textbox', { name: 'introduction.md' }))).toBe('# Original')
+  expect(updates).toHaveLength(0)
+})
+
+it('reserves the last file slot for the root introduction and skips nested introductions', async () => {
+  const { ui, updates } = await render(savedIndex(PACKAGE_ATTACHMENT_FILE_LIMIT - 1))
+  await pickFolder(
+    folderFile('Report/data.csv', '1,2'),
+    folderFile('Report/notes/introduction.md', '# Nested'),
+    folderFile('Report/introduction.html', '<p>Root</p>')
+  )
+  expect(updates.at(-1)).toMatchObject({
+    introductionFormat: 'html',
+    introduction: '<p>Root</p>',
+    categories: []
+  })
+  expect(ui.getByRole('alert').textContent).toContain('Too many attachments.')
+  expect(ui.getByRole('alert').textContent).toContain('introduction.md')
 })
 
 it('reads an exact-limit HTML replacement as UTF-8 and keeps it through rejected replacements', async () => {
@@ -306,9 +389,7 @@ it('reads an exact-limit HTML replacement as UTF-8 and keeps it through rejected
   }
   await chooseFormat(format, 'md')
   await chooseFormat(format, 'html')
-  expect(
-    (ui.getByRole('textbox', { name: 'introduction.html' }) as HTMLTextAreaElement).value
-  ).toBe(text)
+  expect(noteText(ui.getByRole('textbox', { name: 'introduction.html' }) as HTMLElement)).toBe(text)
   expect(window.api.previewResources.acquire).not.toHaveBeenCalled()
   expect(stageLocalFile).not.toHaveBeenCalled()
   expect(packageOperation).not.toHaveBeenCalledWith(
@@ -352,9 +433,7 @@ it('loads an existing large HTML introduction once when opening the editor', asy
     encoding: 'base64',
     maxBytes: PACKAGE_INTRODUCTION_HTML_MAX_BYTES
   })
-  expect(
-    (ui.getByRole('textbox', { name: 'introduction.html' }) as HTMLTextAreaElement).value
-  ).toBe(text)
+  expect(noteText(ui.getByRole('textbox', { name: 'introduction.html' }) as HTMLElement)).toBe(text)
   expect(ui.queryByRole('button', { name: 'Next page' })).toBeNull()
   await act(async () => toggle.click())
   await act(async () => toggle.click())
@@ -376,9 +455,7 @@ it('keeps the saved introduction identity when an empty replacement removes its 
   const index = introIndex('html')
   const { ui, updates } = await render(index, undefined, undefined, '<p>Original</p>')
   await pick('input[accept=".html"]', new File([], 'empty.html'))
-  expect(
-    (ui.getByRole('textbox', { name: 'introduction.html' }) as HTMLTextAreaElement).value
-  ).toBe('')
+  expect(noteText(ui.getByRole('textbox', { name: 'introduction.html' }) as HTMLElement)).toBe('')
   expect(ui.getByRole('status').textContent).toContain('without an introduction')
   expect(updates.at(-1)).toMatchObject({
     introductionFormat: 'html',
@@ -430,7 +507,15 @@ it('offers to reload saved Markdown when its edited pages refer to older bytes',
     index,
     (request) =>
       request.action === 'read-attachment-note-page'
-        ? { ...operationResult, packageNotePage: { offset: 0, end: 12, text: '<p>Fresh</p>' } }
+        ? {
+            ...operationResult,
+            packageNotePage: {
+              offset: 0,
+              end: 12,
+              text: '<p>Fresh</p>',
+              source: { id: file.id, sha256: file.sha256 }
+            }
+          }
         : operationResult,
     {
       ...packageAttachmentDraftFromIndex(index),
@@ -444,12 +529,390 @@ it('offers to reload saved Markdown when its edited pages refer to older bytes',
       ]
     }
   )
-  const editor = ui.getByRole('textbox', { name: 'introduction.md' }) as HTMLTextAreaElement
-  expect(editor.readOnly).toBe(true)
-  expect(editor.value).toBe('<p>Fresh</p>')
+  const editor = ui.getByRole('textbox', { name: 'introduction.md' }) as HTMLElement
+  expect(noteView(editor).state.readOnly).toBe(true)
+  expect(noteText(editor)).toBe('<p>Fresh</p>')
   await act(async () => ui.getByRole('button', { name: 'Reload' }).click())
-  expect(editor.readOnly).toBe(false)
+  expect(noteView(editor).state.readOnly).toBe(false)
   expect(updates.at(-1)?.introductionPages).toBeUndefined()
+})
+
+async function openIntroductionHelp(button: HTMLElement): Promise<HTMLElement> {
+  expect(button.getAttribute('aria-expanded')).toBe('false')
+  await act(async () => button.click())
+  expect(button.getAttribute('aria-expanded')).toBe('true')
+  const panel = within(document.body).getByRole('dialog', {
+    name: button.getAttribute('aria-label')!
+  })
+  return within(panel).getByRole('button', { name: 'Copy prompt' })
+}
+
+it('opens introduction help on sustained hover, bridges the gap and preserves editor focus', async () => {
+  const { ui } = await render(savedIndex())
+  const help = ui.getByRole('button', { name: 'Help for introduction.md' })
+  const editor = ui.getByRole('textbox', { name: 'introduction.md' })
+  await act(async () => editor.focus())
+  vi.useFakeTimers()
+  const advance = async (ms: number): Promise<void> => {
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(ms)
+    })
+  }
+  try {
+    fireEvent.pointerOver(help, { pointerType: 'touch' })
+    await advance(300)
+    expect(help.getAttribute('aria-expanded')).toBe('false')
+    fireEvent.pointerOut(help)
+    fireEvent.pointerOver(help, { pointerType: 'mouse' })
+    fireEvent.pointerOut(help)
+    await advance(300)
+    expect(help.getAttribute('aria-expanded')).toBe('false')
+    fireEvent.pointerOver(help, { pointerType: 'mouse' })
+    await advance(300)
+    const panel = within(document.body).getByRole('dialog', { name: 'Help for introduction.md' })
+    expect(document.activeElement).toBe(editor)
+    fireEvent.pointerOut(help)
+    await advance(80)
+    fireEvent.pointerOver(panel)
+    await advance(300)
+    expect(help.getAttribute('aria-expanded')).toBe('true')
+    fireEvent.pointerOut(panel)
+    await advance(300)
+    expect(help.getAttribute('aria-expanded')).toBe('false')
+    await advance(1)
+    expect(document.activeElement).toBe(editor)
+
+    fireEvent.pointerOver(help, { pointerType: 'mouse' })
+    await advance(300)
+    await advance(1)
+    await act(async () => {
+      fireEvent.pointerDown(help, { pointerType: 'mouse' })
+      help.focus()
+      help.click()
+    })
+    fireEvent.pointerOut(help)
+    await advance(300)
+    const copy = within(document.body).getByRole('button', { name: 'Copy prompt' })
+    expect(document.activeElement).toBe(copy)
+    await act(async () => fireEvent.keyDown(copy, { key: 'Escape' }))
+    await advance(1)
+    expect(document.activeElement).toBe(help)
+  } finally {
+    vi.useRealTimers()
+  }
+})
+
+function mockPromptClipboard(): Mock<(value: string) => Promise<void>> {
+  const writeText = vi.fn<(value: string) => Promise<void>>().mockResolvedValue(undefined)
+  vi.stubGlobal('navigator', { clipboard: { writeText } })
+  return writeText
+}
+
+it.each([false, true])(
+  'waits for a file batch before copying the retained files (cancel=%s)',
+  async (cancel) => {
+    const write = mockPromptClipboard()
+    const { ui, stageLocalFile } = await render(savedIndex())
+    const gate = Promise.withResolvers<void>()
+    const stage = stageLocalFile.getMockImplementation()!
+    stageLocalFile.mockImplementation(async (file: File, request: { name: string }) => {
+      if (file.name === 'two.txt') await gate.promise
+      return stage(file, request)
+    })
+    await pick(
+      '[role="tabpanel"] input[multiple]',
+      new File(['1'], 'one.txt'),
+      new File(['2'], 'two.txt')
+    )
+    expect(stageLocalFile).toHaveBeenCalledTimes(2)
+    expect(ui.getByRole('progressbar')).toBeDefined()
+    const copy = await openIntroductionHelp(
+      ui.getByRole('button', { name: 'Help for introduction.md' })
+    )
+    expect(copy.hasAttribute('disabled')).toBe(true)
+    await act(async () => {
+      copy.click()
+      fireEvent.keyDown(copy, { key: 'c', metaKey: true })
+    })
+    expect(write).not.toHaveBeenCalled()
+    if (cancel) await act(async () => ui.getByRole('button', { name: 'Cancel' }).click())
+    await act(async () => gate.resolve())
+    expect(ui.queryByRole('progressbar')).toBeNull()
+    const ready = within(document.body).getByRole('button', { name: 'Copy prompt' })
+    await act(async () => ready.click())
+    expect(write).toHaveBeenCalledOnce()
+    expect(write.mock.calls[0][0]).toContain('./one.txt')
+    expect(write.mock.calls[0][0].includes('./two.txt')).toBe(!cancel)
+  }
+)
+
+it('keeps help readable while restoring an HTML draft and enables copying after restoration', async () => {
+  const htmlDraftId = crypto.randomUUID()
+  const restore = Promise.withResolvers<OperationResponse>()
+  usePackageOperationStore.setState({ operation: { ...operationResult, htmlDraftId } })
+  try {
+    const { ui } = await render(introIndex('html'), (request) =>
+      request.action === 'read-attachment-html-draft' ? restore.promise : null
+    )
+    const copy = await openIntroductionHelp(
+      ui.getByRole('button', { name: 'Help for introduction.html' })
+    )
+    expect(copy.hasAttribute('disabled')).toBe(true)
+    await act(async () =>
+      restore.resolve({
+        ...operationResult,
+        htmlDraftId,
+        htmlDraftBody: { size: 1, content: 'YQ==' }
+      })
+    )
+    expect(
+      within(document.body).getByRole('button', { name: 'Copy prompt' }).hasAttribute('disabled')
+    ).toBe(false)
+  } finally {
+    await act(async () => usePackageOperationStore.setState({ operation: null }))
+  }
+})
+
+it.each(['md', 'html'] as const)(
+  'explains why a full package cannot add introduction.%s',
+  async (format) => {
+    const write = mockPromptClipboard()
+    const index = savedIndex(PACKAGE_ATTACHMENT_FILE_LIMIT)
+    index.introductionFormat = format
+    const { ui } = await render(index)
+    const copy = await openIntroductionHelp(
+      ui.getByRole('button', { name: 'Help for introduction.' + format })
+    )
+    expect(copy.hasAttribute('disabled')).toBe(true)
+    expect(within(document.body).getByRole('dialog').textContent).toContain(
+      'Remove a file before adding introduction.' + format
+    )
+    await act(async () => fireEvent.keyDown(copy, { key: 'c', ctrlKey: true }))
+    expect(write).not.toHaveBeenCalled()
+  }
+)
+
+it('rechecks hidden slots on a format switch and permits an existing introduction at the limit', async () => {
+  const index = savedIndex(PACKAGE_ATTACHMENT_FILE_LIMIT - 1)
+  const { ui } = await render(index, undefined, undefined, undefined, { reservedFileCount: 1 })
+  const md = ui.getByRole('button', { name: 'Help for introduction.md' })
+  expect((await openIntroductionHelp(md)).hasAttribute('disabled')).toBe(true)
+  await act(async () => md.click())
+  await chooseFormat(ui.getByRole('combobox'), 'html')
+  const html = ui.getByRole('button', { name: 'Help for introduction.html' })
+  expect((await openIntroductionHelp(html)).hasAttribute('disabled')).toBe(false)
+  await act(async () => html.click())
+  await act(async () =>
+    changeNote(ui.getByRole('textbox', { name: 'introduction.html' }), '<p>Methods</p>')
+  )
+  expect((await openIntroductionHelp(html)).hasAttribute('disabled')).toBe(false)
+})
+
+it.each([true, false])(
+  'ignores a stale clipboard result after reopening help (success=%s)',
+  async (success) => {
+    const write = mockPromptClipboard()
+    const gate = Promise.withResolvers<void>()
+    write.mockReturnValueOnce(gate.promise)
+    const { ui } = await render(savedIndex())
+    const md = ui.getByRole('button', { name: 'Help for introduction.md' })
+    const first = await openIntroductionHelp(md)
+    await act(async () => {
+      first.click()
+      fireEvent.keyDown(first, { key: 'c', ctrlKey: true })
+    })
+    expect(write).toHaveBeenCalledOnce()
+    await act(async () => md.click())
+    if (success) await chooseFormat(ui.getByRole('combobox'), 'html')
+    const format = success ? 'html' : 'md'
+    const reopened = await openIntroductionHelp(
+      ui.getByRole('button', { name: 'Help for introduction.' + format })
+    )
+    await act(async () => reopened.click())
+    expect(write).toHaveBeenCalledOnce()
+    await act(async () => {
+      if (success) gate.resolve()
+      else gate.reject(new Error('Denied'))
+    })
+    expect(reopened.textContent).toContain('Copy prompt')
+    await act(async () => reopened.click())
+    expect(write).toHaveBeenCalledTimes(2)
+    expect(write.mock.calls[1][0]).toContain('introduction.' + format)
+    expect(reopened.textContent).toContain('Copied')
+  }
+)
+
+it('marks only supported nonempty images within the preview limit and includes selected resources', async () => {
+  const write = mockPromptClipboard()
+  const index = savedIndex(6)
+  const max = 8 * 1024 * 1024
+  const rows = [
+    ['plot #1.png', 'image/png', max],
+    ['plot #1 (2).png', 'image/png', max + 1],
+    ['empty.jpg', 'image/jpeg', 0],
+    ['vector.svg', 'image/svg+xml', 1],
+    ['icon.bmp', 'image/bmp', 10],
+    ['photo.webp', 'image/webp', 1]
+  ] as const
+  rows.forEach(([name, mimeType, size], i) =>
+    Object.assign(index.files[i], {
+      name,
+      originalName: i === 1 ? 'plot #1.png' : name,
+      mimeType,
+      size
+    })
+  )
+  index.resourceReferences = [
+    { kind: 'skill', id: 'kept', name: 'Analysis' },
+    { kind: 'connector', id: 'skipped', name: 'Excluded' }
+  ]
+  const draft = packageAttachmentDraftFromIndex(index)
+  draft.excludedResourceKeys = ['connector:skipped']
+  const { ui } = await render(index, undefined, draft)
+  const copy = await openIntroductionHelp(
+    ui.getByRole('button', { name: 'Help for introduction.md' })
+  )
+  await act(async () => copy.click())
+  const prompt = write.mock.calls[0][0]
+  const items = prompt
+    .split('\n')
+    .filter((line) => line.startsWith('{'))
+    .map((line) => JSON.parse(line))
+  expect(items.map((item) => item.inlineImage)).toEqual([
+    true,
+    false,
+    false,
+    false,
+    false,
+    true,
+    false
+  ])
+  expect(items[0]).toMatchObject({
+    name: 'plot #1.png',
+    destination: './plot%20%231.png',
+    sizeBytes: max
+  })
+  expect(items[1]).toMatchObject({
+    name: 'plot #1.png',
+    destination: './plot%20%231%20%282%29.png'
+  })
+  expect(items.at(-1).name).toBe('Analysis')
+  expect(prompt).not.toContain('Excluded')
+  expect(prompt).toContain('32 distinct images')
+  expect(prompt).toContain('64 MiB')
+  expect(prompt).toContain('8 MiB')
+  expect(prompt.split('\n').at(-1)).toContain('image limits')
+})
+
+it('uses English labels for non-ASCII file and resource names without changing link targets', async () => {
+  const write = mockPromptClipboard()
+  const index = savedIndex(1)
+  const filename = '人体心脏血流 #1 100%.gif'
+  Object.assign(index.files[0], {
+    name: filename,
+    originalName: filename,
+    mimeType: 'image/gif',
+    size: 30
+  })
+  index.resourceReferences = [
+    { kind: 'skill', id: '表格', name: '表格处理' },
+    { kind: 'connector', id: 'clinical-trials', name: 'Essais cliniques 🧪' },
+    { kind: 'specialist', id: 'nutrition-hepatocyst-evidence', name: '营养–肝囊肿证据整合专家' }
+  ]
+  const { ui, updates } = await render(index)
+  const copy = await openIntroductionHelp(
+    ui.getByRole('button', { name: 'Help for introduction.md' })
+  )
+  await act(async () => copy.click())
+  const prompt = write.mock.calls[0][0]
+  expect(prompt).toMatch(/^[\x20-\x7e\n]+$/)
+  const rows = prompt
+    .split('\n')
+    .filter((line) => line.startsWith('{'))
+    .map((line) => JSON.parse(line))
+  expect(rows).toEqual([
+    {
+      label: 'Image 1',
+      destination: './' + encodeURIComponent(filename),
+      inlineImage: true,
+      sizeBytes: 30
+    },
+    {
+      label: 'Skill 2',
+      destination: './.resources/skill/' + encodeURIComponent('表格'),
+      inlineImage: false
+    },
+    {
+      label: 'Connector 3',
+      destination: './.resources/connector/clinical-trials',
+      inlineImage: false
+    },
+    {
+      label: 'Specialist 4',
+      destination: './.resources/specialist/nutrition-hepatocyst-evidence',
+      inlineImage: false
+    }
+  ])
+  expect(updates).toEqual([])
+})
+
+it('copies the introduction prompt with the same destinations as the attachment picker', async () => {
+  const index = savedIndex(2, 1)
+  Object.assign(index.files[0], {
+    originalName: 'results.csv',
+    name: 'results (2).csv',
+    categoryId: 'cat_0'
+  })
+  const draft = packageAttachmentDraftFromIndex(index)
+  draft.files[1].deleted = true
+  let clipboard = ''
+  vi.stubGlobal('navigator', {
+    clipboard: {
+      writeText: async (value: string) => {
+        clipboard = value
+      }
+    }
+  })
+  const { ui, updates } = await render(index, undefined, draft)
+  const copy = await openIntroductionHelp(
+    ui.getByRole('button', { name: 'Help for introduction.md' })
+  )
+  await act(async () => copy.click())
+  expect(clipboard).toContain('introduction.md')
+  expect(clipboard).toContain('Use only English filenames in examples.')
+  expect(clipboard).toContain('Actual attachments\n{"name":"results.csv"')
+  expect(clipboard).toContain('./results%20%282%29.csv')
+  expect(clipboard).not.toContain('Category 0/')
+  expect(clipboard).not.toContain('original-1.txt')
+  expect(copy.textContent).toContain('Copied')
+  expect(updates).toEqual([])
+})
+
+it('allows retrying a failed prompt copy with no attachments', async () => {
+  let clipboard = ''
+  let denied = true
+  vi.stubGlobal('navigator', {
+    clipboard: {
+      writeText: async (value: string) => {
+        if (denied) throw new Error('Denied')
+        clipboard = value
+      }
+    }
+  })
+  const { ui } = await render(introIndex('html'), undefined, undefined, '<p>Private draft</p>')
+  const help = ui.getByRole('button', { name: 'Help for introduction.html' })
+  const copy = await openIntroductionHelp(help)
+  await act(async () => fireEvent.keyDown(copy, { key: 'c', ctrlKey: true }))
+  expect(copy.textContent).toContain('Try again')
+  denied = false
+  await act(async () => copy.click())
+  expect(clipboard).toContain('introduction.html')
+  expect(clipboard).toContain('Use only English filenames in examples.')
+  expect(clipboard).not.toContain('Actual attachments')
+  expect(clipboard).toContain('<a href=')
+  expect(clipboard).toContain('<img src=')
+  expect(clipboard).not.toContain('Private draft')
+  expect(copy.textContent).toContain('Copied')
 })
 
 it('opens the file picker directly and the folder picker from the upload menu', async () => {
@@ -983,12 +1446,12 @@ it('uses the error surface when uploading a replacement note fails', async () =>
 it('keeps the existing draft ready to export when a new introduction exceeds capacity', async () => {
   const index = savedIndex(PACKAGE_ATTACHMENT_FILE_LIMIT)
   const { ui, updates, flush } = await render(index)
-  const editor = ui.getByRole('textbox', { name: 'introduction.md' }) as HTMLTextAreaElement
+  const editor = ui.getByRole('textbox', { name: 'introduction.md' }) as HTMLElement
 
-  await act(async () => fireEvent.change(editor, { target: { value: 'New introduction' } }))
+  await act(async () => changeNote(editor, 'New introduction'))
 
   expect(ui.getByRole('alert').textContent).toBe('Remove a file before adding introduction.md.')
-  expect(editor.value).toBe('')
+  expect(noteText(editor)).toBe('')
   expect(updates).toEqual([])
 
   await act(async () => ui.getByRole('button', { name: 'New category' }).click())
@@ -1091,9 +1554,9 @@ it('waits for the last note edit before removing a saved file', async () => {
     return null
   })
   const editor = ui.getByRole('textbox', { name: 'introduction.md' })
-  await act(async () => fireEvent.change(editor, { target: { value: 'First edit' } }))
-  await act(async () => fireEvent.change(editor, { target: { value: 'Intermediate edit' } }))
-  await act(async () => fireEvent.change(editor, { target: { value: 'Final note' } }))
+  await act(async () => changeNote(editor, 'First edit'))
+  await act(async () => changeNote(editor, 'Intermediate edit'))
+  await act(async () => changeNote(editor, 'Final note'))
   await act(async () =>
     ui.getByRole('button', { name: 'Remove attachment original-0.txt' }).click()
   )
@@ -1101,6 +1564,8 @@ it('waits for the last note edit before removing a saved file', async () => {
   expect(packageOperation.mock.calls.map(([request]) => request.action)).toEqual([
     'update-attachment-draft'
   ])
+  const help = ui.getByRole('button', { name: 'Help for introduction.md' })
+  expect((await openIntroductionHelp(help)).hasAttribute('disabled')).toBe(true)
   await act(async () => first.resolve(operationResult))
   expect(updates.map(({ introduction }) => introduction)).toEqual(['First edit', 'Final note'])
   expect(packageOperation.mock.calls.map(([request]) => request.action)).toEqual([
@@ -1126,13 +1591,13 @@ it('keeps a failed note save recoverable and out of the visible error summary', 
     }
     return operationResult
   })
-  const editor = ui.getByRole('textbox', { name: 'introduction.md' }) as HTMLTextAreaElement
-  await act(async () => fireEvent.change(editor, { target: { value: 'Edited note' } }))
+  const editor = ui.getByRole('textbox', { name: 'introduction.md' }) as HTMLElement
+  await act(async () => changeNote(editor, 'Edited note'))
   expect(ui.getByRole('alert').textContent).toContain('Could not save changes.')
   expect(ui.getByRole('alert').textContent).not.toContain('private-workspace')
   await act(async () => ui.getByRole('button', { name: 'Retry' }).click())
   expect(updates.map(({ introduction }) => introduction)).toEqual(['Edited note', 'Edited note'])
-  expect(editor.value).toBe('Edited note')
+  expect(noteText(editor)).toBe('Edited note')
 })
 
 it.each([
@@ -1209,3 +1674,234 @@ it('keeps a folder intact when deletion fails and requests a new confirmation', 
     within(document.body).queryByRole('dialog', { name: 'Delete folder “Category 0”?' })
   ).toBeNull()
 })
+
+it('keeps checks advisory, rejects stale results and jumps from preview into the exact source range', async () => {
+  const workers: MockWorker[] = []
+  class MockWorker {
+    onmessage?: (event: { data: unknown }) => void
+    postMessage(): void {
+      workers.push(this)
+    }
+    terminate = vi.fn()
+  }
+  vi.stubGlobal('Worker', MockWorker)
+  const { ui, flush } = await render(introIndex('md'), undefined, undefined, '[a](a.txt)')
+  const editor = (): HTMLElement => ui.getByRole('textbox', { name: 'introduction.md' })
+  await act(async () => {
+    await vi.waitFor(() => expect(workers).toHaveLength(1))
+  })
+  await act(async () => changeNote(editor(), 'x\n[b](b.txt)'))
+  await act(async () => {
+    await vi.waitFor(() => expect(workers).toHaveLength(2))
+  })
+  await act(async () => {
+    expect(await flush()).toBe(true)
+  })
+  await act(async () => {
+    workers[1].onmessage?.({ data: [{ path: 'b.txt', from: 6, to: 11, line: 2, column: 5 }] })
+    workers[0].onmessage?.({ data: [{ path: 'a.txt', from: 4, to: 9, line: 1, column: 5 }] })
+  })
+  const warning = ui.getByRole('button', { name: /local resource/i })
+  await act(async () => ui.getByRole('radio', { name: 'Preview' }).click())
+  await act(async () => warning.click())
+  const details = within(document.body).getByRole('dialog', { name: 'Local attachment links' })
+  const line = within(details).getByRole('button', { name: 'Line 2' })
+  await act(async () => line.click())
+  expect(noteView(editor()).state.selection.main).toMatchObject({ from: 6, to: 11 })
+  expect(document.activeElement).toBe(editor())
+})
+
+it('debounces note checks, clears old warnings, and keeps one request for continuous edits', async () => {
+  vi.useFakeTimers()
+  onTestFinished(() => {
+    vi.useRealTimers()
+  })
+  const workers: MockWorker[] = []
+  class MockWorker {
+    onmessage?: (event: { data: unknown }) => void
+    postMessage(): void {
+      workers.push(this)
+    }
+    terminate = vi.fn()
+  }
+  vi.stubGlobal('Worker', MockWorker)
+  const { ui } = await render(introIndex('md'), undefined, undefined, '[old](old.txt)')
+  const editor = (): HTMLElement => ui.getByRole('textbox', { name: 'introduction.md' })
+
+  await act(async () => vi.advanceTimersByTimeAsync(299))
+  expect(workers).toHaveLength(0)
+  expect(ui.queryByLabelText('Checking local attachment links')).toBeNull()
+  await act(async () => vi.advanceTimersByTimeAsync(1))
+  expect(workers).toHaveLength(1)
+  workers[0].onmessage?.({ data: [{ path: 'old.txt', from: 7, to: 14, line: 1, column: 8 }] })
+  await act(async () => undefined)
+  expect(ui.getByRole('button', { name: /local resource/i })).toBeTruthy()
+
+  await act(async () => changeNote(editor(), '[new](new.txt)'))
+  expect(ui.queryByRole('button', { name: /local resource/i })).toBeNull()
+  expect(ui.queryByLabelText('Checking local attachment links')).toBeNull()
+  await act(async () => vi.advanceTimersByTimeAsync(299))
+  expect(workers).toHaveLength(1)
+  await act(async () => changeNote(editor(), '[newer](newer.txt)'))
+  await act(async () => vi.advanceTimersByTimeAsync(299))
+  expect(workers).toHaveLength(1)
+  await act(async () => vi.advanceTimersByTimeAsync(1))
+  expect(workers).toHaveLength(2)
+  expect(ui.getByLabelText('Checking local attachment links')).toBeTruthy()
+})
+
+function stubParsingWorker(): Mock<typeof parseReferences> {
+  const parsed = vi.fn(parseReferences)
+  vi.stubGlobal(
+    'Worker',
+    class {
+      onmessage?: (event: { data: unknown }) => void
+      postMessage(input: Parameters<typeof parseReferences>): void {
+        this.onmessage?.({ data: parsed(...input) })
+      }
+      terminate = vi.fn()
+    }
+  )
+  return parsed
+}
+
+it('keeps a warning for attached files that cannot render as images and reuses the parse on upload', async () => {
+  const parsed = stubParsingWorker()
+  const index = introIndex('md', 1, 3)
+  Object.assign(index.files[1], {
+    originalName: 'huge.png',
+    name: 'huge.png',
+    mimeType: 'image/png',
+    size: 9 * 1024 ** 2
+  })
+  Object.assign(index.files[2], {
+    originalName: 'data.csv',
+    name: 'data.csv',
+    mimeType: 'text/csv'
+  })
+  await render(
+    index,
+    () => operationResult,
+    undefined,
+    '[ok](data.csv) ![bad](data.csv) ![huge](huge.png) [new](new.txt)'
+  )
+  await act(async () => {
+    await vi.waitFor(() => expect(parsed).toHaveBeenCalledOnce())
+  })
+  const warnings = (): string[] =>
+    Array.from(container.querySelectorAll('.cm-source-warning'), (el) => el.textContent!)
+  expect(warnings()).toEqual(['data.csv', 'huge.png', 'new.txt'])
+  await pickFile()
+  expect(warnings()).toEqual(['data.csv', 'huge.png'])
+  expect(parsed).toHaveBeenCalledOnce()
+})
+
+it('preserves the source selection and history through a preview round trip', async () => {
+  const { ui } = await render(introIndex('md'), undefined, undefined, 'original')
+  const editor = (): HTMLElement => ui.getByRole('textbox', { name: 'introduction.md' })
+  await act(async () => changeNote(editor(), 'edited', 3))
+  for (const name of ['Preview', 'Source'])
+    await act(async () => ui.getByRole('radio', { name }).click())
+  expect(noteView(editor()).state.selection.main.head).toBe(3)
+  act(() => {
+    undo(noteView(editor()))
+  })
+  expect(noteText(editor())).toBe('original')
+  act(() => {
+    redo(noteView(editor()))
+  })
+  expect(noteText(editor())).toBe('edited')
+})
+
+it('shares pages between editing and checking, and clears the split warning when edited', async () => {
+  const size = PACKAGE_NOTE_INLINE_BYTES + 1
+  const index = introIndex('md', size)
+  const { id, sha256 } = index.files[0]
+  const reads: number[] = []
+  const parsed = stubParsingWorker()
+  const last = Promise.withResolvers<void>()
+  const { ui } = await render(index, async (request) => {
+    if (request.action !== 'read-attachment-note-page') return operationResult
+    const { offset } = request
+    reads.push(offset)
+    if (offset) await last.promise
+    return {
+      ...operationResult,
+      packageNotePage: {
+        offset,
+        end: offset ? size : 6,
+        text: offset ? 'txt)' : '[x](a.',
+        source: { id, sha256 }
+      }
+    }
+  })
+  const editor = (): HTMLElement => ui.getByRole('textbox', { name: 'introduction.md' })
+  await act(async () => {
+    await vi.waitFor(() => expect(reads).toContain(6))
+  })
+  await act(async () => changeNote(editor(), '[x](b.'))
+  await act(async () => last.resolve())
+  await act(async () => {
+    await vi.waitFor(() => expect(parsed).toHaveBeenCalledWith('md', '[x](b.txt)'))
+  })
+  await act(async () => ui.getByRole('button', { name: /local resource/i }).click())
+  await act(async () => within(document.body).getByRole('button', { name: 'Line 1' }).click())
+  expect(ui.getByText(/continues on the next page/)).toBeDefined()
+  await act(async () => changeNote(editor(), 'fixed'))
+  expect(ui.queryByText(/continues on the next page/)).toBeNull()
+  await act(async () => ui.getByRole('button', { name: 'Next page' }).click())
+  expect(reads).toEqual([0, 6])
+})
+
+it('does not offer retry when the document is over the fixed checking limit', async () => {
+  const index = introIndex('md', 9 * 1024 ** 2)
+  const { id, sha256 } = index.files[0]
+  const { ui } = await render(index, () => ({
+    ...operationResult,
+    packageNotePage: { offset: 0, end: 3, text: 'abc', source: { id, sha256 } }
+  }))
+  expect(ui.getByText(/Could not check local links/)).toBeDefined()
+  expect(ui.queryByRole('button', { name: 'Retry' })).toBeNull()
+})
+
+it.each(['stale SHA', 'timeout'])(
+  'retries a later page after %s without discarding validated pages',
+  async (failure) => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    onTestFinished(() => {
+      vi.useRealTimers()
+    })
+    const size = PACKAGE_NOTE_INLINE_BYTES + 1
+    const index = introIndex('md', size)
+    const { id, sha256 } = index.files[0]
+    const reads: number[] = []
+    const { ui, flush } = await render(index, (request) => {
+      if (request.action !== 'read-attachment-note-page') return operationResult
+      const { offset } = request
+      const stale = offset && !reads.includes(offset)
+      reads.push(offset)
+      if (stale && failure === 'timeout') return new Promise<OperationResponse>(() => {})
+      return {
+        ...operationResult,
+        packageNotePage: {
+          offset,
+          end: offset ? size : 3,
+          text: 'abc',
+          source: { id, sha256: stale ? 'b'.repeat(64) : sha256 }
+        }
+      }
+    })
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(15001)
+    })
+    await act(async () => {
+      expect(await flush()).toBe(true)
+    })
+    await act(async () => ui.getByRole('button', { name: 'Retry' }).click())
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(350)
+    })
+    expect(ui.queryByText(/Could not check local links/)).toBeNull()
+    expect(reads).toEqual([0, 3, 3])
+  }
+)

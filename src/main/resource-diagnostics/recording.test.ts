@@ -110,10 +110,9 @@ it('retains stopped records and captures already-existing runtime observations a
   const root = await mkdtemp(join(tmpdir(), 'resource-recording-'))
   const journal = join(root, 'journal')
   const snapshot = vi.fn(() => ({ state: 'running', sessionId: 'existing-session' }))
-  const id = registerResourceObservation(
-    { resourceDiagnosticSnapshot: snapshot },
-    'existing-runtime'
-  )!
+  // The recorder holds only a WeakRef. Keep the observed runtime alive across samples.
+  const runtime = { resourceDiagnosticSnapshot: snapshot }
+  const id = registerResourceObservation(runtime, 'existing-runtime')!
   const native = {
     readWindowsResourceBirth: vi.fn(() => '123'),
     sampleWindowsResources: vi.fn(async () => ({
@@ -148,6 +147,7 @@ it('retains stopped records and captures already-existing runtime observations a
     await vi.waitFor(() => expect(owner.getState()).toBe('off'))
     const names = (await readdir(journal)).filter((name) => name.endsWith('.jsonl'))
     const before = await Promise.all(names.map((name) => readFile(join(journal, name), 'utf8')))
+    expect(runtime.resourceDiagnosticSnapshot).toHaveBeenCalled()
     expect(before.join('')).toContain('existing-runtime')
     expect(before.join('')).toContain('existing-session')
     await owner.start()

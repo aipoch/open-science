@@ -3,6 +3,7 @@ import {
   researchFilmInputBudget,
   researchFilmTokenCounter
 } from '../research-video/input-context'
+import { fetchSpeech } from '../settings/speech-model-owner'
 import type { LocalModelSnapshot } from '../../shared/local-models'
 import { diagnosticErrorFields } from '@aipoch/diagnostics/node'
 import { filmLog, filmFailureFields, FilmDiagnosticError } from '../research-video/diagnostics'
@@ -117,12 +118,14 @@ export async function composeResearchFilm({
   previewResources,
   uploadVersions,
   recordAuxiliaryUsage,
+  currentLocale,
   translate = englishNativeTranslator,
   applicationEvents,
   taskNotifications,
   modules
 }: {
   configRoot: string
+  currentLocale?: () => string
   translate?: NativeTranslator
   settingsService: SettingsService
   sessionRepository: ReturnType<typeof createDefaultSessionRepository>
@@ -166,7 +169,10 @@ export async function composeResearchFilm({
   const resources = researchFilmResources()
   const researchVideoEngineDirectory = resources.stageDirectory
   const scriptStandard = await readFile(join(resources.authoringDirectory, 'SCRIPT.md'), 'utf8')
-  const researchVideoGenerate = createResearchVideoGenerator({ temporaryRoot: tmpdir() })
+  const researchVideoGenerate = createResearchVideoGenerator({
+    temporaryRoot: tmpdir(),
+    remoteFetch: fetchSpeech
+  })
   const researchVideoInference = new RestrictedInferenceRunner({
     appVersion: runtimeMetadata().version,
     configRoot,
@@ -237,7 +243,7 @@ export async function composeResearchFilm({
   }
   // Every authoring/review call retains the same frozen source, including parallel scenes.
   // Count additional physical calls across correction passes without persisting retry state.
-  const disableThinking = new WeakSet<ResearchVideoSessionSource>()
+  const disableThinking = new WeakMap<ResearchVideoSessionSource, string>()
   const automaticRetries = new WeakMap<ResearchVideoSessionSource, number>()
   const inferResearchVideo = async (
     source: ResearchVideoSessionSource,
@@ -303,18 +309,27 @@ export async function composeResearchFilm({
         target.frameworkId === 'claude-code' && phase !== 'replay' && phase !== 'scene-video'
           ? filmAuthoringBudgets[phase]
           : undefined
+      let recoverableTargetId: string | undefined
+      const targetId = disableThinking.get(source)
       const emptyOutputRecovery = observedBudget
-        ? disableThinking.has(source)
-          ? ('disable-thinking' as const)
-          : ('observe' as const)
+        ? targetId
+          ? { mode: 'disable-thinking' as const, targetId }
+          : {
+              mode: 'observe' as const,
+              onRequest: (id?: string) => {
+                recoverableTargetId = id
+              }
+            }
         : undefined
       const authoringBudget = observedBudget && {
         ...observedBudget,
         firstTextTimeoutMs:
-          emptyOutputRecovery === 'disable-thinking' ? 180_000 : observedBudget.firstTextTimeoutMs
+          emptyOutputRecovery?.mode === 'disable-thinking'
+            ? 180_000
+            : observedBudget.firstTextTimeoutMs
       }
       const fields = {
-        ...(emptyOutputRecovery && { emptyOutputRecovery }),
+        ...(emptyOutputRecovery && { emptyOutputRecovery: emptyOutputRecovery.mode }),
         ...authoringBudget,
         ...currentFilmAttempt(),
         requestId,
@@ -399,7 +414,7 @@ export async function composeResearchFilm({
                   : (providerFailure?.category ??
                     (status !== undefined && status >= 500 ? 'service' : undefined))
             const animationFirstTextTimeout =
-              emptyOutputRecovery === 'disable-thinking' &&
+              emptyOutputRecovery?.mode === 'disable-thinking' &&
               phase === 'animation' &&
               fields.animationFile !== undefined &&
               error instanceof RestrictedInferenceError &&
@@ -523,11 +538,11 @@ export async function composeResearchFilm({
       } catch (error) {
         signal.throwIfAborted()
         if (
-          emptyOutputRecovery === 'observe' &&
+          recoverableTargetId &&
           error instanceof ResearchFilmIncompleteError &&
           error.noContent
         ) {
-          disableThinking.add(source)
+          disableThinking.set(source, recoverableTargetId)
           filmLog.info('film model empty response recovery', fields)
           continue
         }
@@ -660,6 +675,8 @@ export async function composeResearchFilm({
     },
     dataRoot: resolveDataRoot,
     models: researchNarrationModels,
+    currentLocale,
+    speechModels: settingsService.speechModels,
     checkReadiness: async (signal) => {
       const readiness = await settingsService.getPreflight(signal)
       signal?.throwIfAborted()

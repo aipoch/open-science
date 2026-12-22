@@ -1,4 +1,5 @@
 import { resolveProviderHttpAccess } from './provider-http-access'
+import type { EmptyOutputRecovery } from './backend-target'
 import {
   observeProviderFailure,
   type ProviderFailureObserver
@@ -60,7 +61,7 @@ export type MessagesBridgeTarget = Readonly<{
   key?: string
   requestPolicy?: ProviderRequestPolicy
   model: string
-  emptyOutputRecovery?: 'observe' | 'disable-thinking'
+  emptyOutputRecovery?: EmptyOutputRecovery
   backgroundModel?: string
   useApiKeyHeader?: boolean
 }>
@@ -230,14 +231,12 @@ export class MessagesBridge {
     const target = this.target
     const parsed = await request.readJsonObject()
     const requestedModel = typeof parsed.model === 'string' ? parsed.model : undefined
-    const model =
+    const background =
       target.backgroundModel !== undefined && requestedModel === target.backgroundModel
-        ? requestedModel
-        : target.model
-    const filmRequest =
-      target.emptyOutputRecovery && requestUrl.pathname === '/v1/messages' && model === target.model
-    const disableThinking = filmRequest && target.emptyOutputRecovery === 'disable-thinking'
-    if (disableThinking) {
+    const model = background ? requestedModel : target.model
+    const recovery =
+      !background && requestUrl.pathname === '/v1/messages' ? target.emptyOutputRecovery : undefined
+    if (recovery?.mode === 'disable-thinking') {
       defaultDiagnostics.info('Sending Film model request with thinking disabled', { model })
       parsed.thinking = { type: 'disabled' }
       if (
@@ -268,6 +267,14 @@ export class MessagesBridge {
     const startedAt = Date.now()
     let upstream: Response
     try {
+      if (recovery?.mode === 'observe') {
+        const disabled =
+          parsed.thinking &&
+          typeof parsed.thinking === 'object' &&
+          'type' in parsed.thinking &&
+          parsed.thinking.type === 'disabled'
+        recovery.onRequest(disabled ? undefined : target.id)
+      }
       upstream = await fetchProviderRequest(
         withProviderConnectionMarker(
           withProviderRequestPolicy(this.fetchImpl, target.requestPolicy, target.key),
@@ -337,8 +344,7 @@ export class MessagesBridge {
       return
     }
     if (
-      filmRequest &&
-      !disableThinking &&
+      recovery?.mode === 'observe' &&
       upstream.ok &&
       parsed.stream === true &&
       upstream.headers.get('content-type')?.includes('text/event-stream')

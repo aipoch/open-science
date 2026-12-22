@@ -84,13 +84,9 @@ for (const size of [
       `/modal-scrollbars.html?mode=folder-grant${size.width === 560 ? '&longError=1' : ''}`
     )
     const dialog = page.getByTestId('grant-folder-access-dialog')
-    const grant = dialog.getByRole('button', { name: 'Grant this folder', exact: true })
+    const grant = dialog.getByRole('button', { name: 'Grant read-only access', exact: true })
     await expect(grant).toBeEnabled()
     await grant.click()
-    await page
-      .getByTestId('grant-folder-access-confirmation')
-      .getByRole('button', { name: 'Grant this folder', exact: true })
-      .click()
     await expect(dialog.getByRole('alert')).toBeVisible()
 
     await page.setViewportSize(size)
@@ -108,11 +104,13 @@ for (const size of [
     })
     const error = dialog.getByRole('alert')
     await expect(error).toContainText('Folder access could not be updated.')
-    await expect(error.getByText(/Notebook cleanup is incomplete/)).toBeVisible()
+    const details = dialog.getByTestId('grant-access-error').getByRole('group')
+    await details.getByText('Technical details').click()
+    await expect(details.getByText(/Folder permissions could not be saved/)).toBeVisible()
     await expect(grant).toBeInViewport({ ratio: 1 })
     await page.screenshot({ path: testInfo.outputPath('folder-access-error.png') })
     await grant.click()
-    await expect(page.getByTestId('grant-folder-access-confirmation')).toBeVisible()
+    await expect(details).toContainText('Attempt 2')
   })
 }
 test('manual reference editor has no second outer scroller', async ({ page }) => {

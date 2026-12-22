@@ -397,7 +397,7 @@ it('resolves a per-request model without changing the default or falling back fr
   unsubscribe()
 })
 
-it.each(['openai', 'bailian', 'volcengine'] as const)(
+it.each(['openai', 'bailian', 'volcengine', 'tencent'] as const)(
   'persists independent %s image credentials and restores the binding',
   async (vendorId) => {
     const vendor = IMAGE_VENDOR_CATALOG.find((entry) => entry.id === vendorId)!

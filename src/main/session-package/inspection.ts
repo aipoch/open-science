@@ -13,7 +13,8 @@ import type {
   SessionPackageManifest,
   SessionPackagePreview
 } from '../../shared/session-package'
-import type { PackageWebOmission } from '../../shared/session-package-web'
+import type { PackageRecords } from './records-contract'
+import { packageFilesForDisplay } from './selection'
 import {
   readArchivePackageAttachments,
   readPackageArchive,
@@ -68,25 +69,28 @@ export const readSession = async (directory: string): Promise<PersistedChatSessi
 export const preview = (
   manifest: SessionPackageManifest,
   session: PersistedChatSession,
-  webOmissions?: PackageWebOmission[]
-): SessionPackagePreview => ({
-  title: manifest.source.title,
-  projectName: manifest.source.projectName,
-  branchCount: session.conversationGraph?.branches.length ?? 1,
-  messageCount: session.conversationGraph?.messages.length ?? session.messages.length,
-  fileCount: manifest.inventory.filter(
-    (entry) => entry.kind === 'file' || entry.kind === 'notebook'
-  ).length,
-  totalBytes: manifest.inventory.reduce((total, entry) => total + entry.sizeBytes, 0),
-  ...(webOmissions?.length ? { webOmissions } : {}),
-  omissions: [
-    ...manifest.omissions,
-    ...manifest.excludedFiles.map((file) => ({
-      kind: 'excluded' as const,
-      description: file.filename
-    }))
-  ]
-})
+  records: PackageRecords
+): SessionPackagePreview => {
+  const webOmissions = records.webEvidence?.omissions
+  return {
+    title: manifest.source.title,
+    projectName: manifest.source.projectName,
+    branchCount: session.conversationGraph?.branches.length ?? 1,
+    messageCount: session.conversationGraph?.messages.length ?? session.messages.length,
+    fileCount: manifest.inventory.filter(
+      (entry) => entry.kind === 'file' || entry.kind === 'notebook'
+    ).length,
+    totalBytes: manifest.inventory.reduce((total, entry) => total + entry.sizeBytes, 0),
+    ...(webOmissions?.length ? { webOmissions } : {}),
+    omissions: [
+      ...manifest.omissions,
+      ...packageFilesForDisplay(records, manifest.excludedFiles).map((file) => ({
+        kind: 'excluded' as const,
+        description: file.filename
+      }))
+    ]
+  }
+}
 
 export const inspectSessionPackage = async (
   path: string,
@@ -122,7 +126,7 @@ export const inspectSessionPackage = async (
   )
   signal.throwIfAborted()
   onProgress?.({ phase: 'validating', importStage: 'validate-preview', stageProgress: 1 })
-  const result = preview(manifest, session, records.webEvidence?.omissions)
+  const result = preview(manifest, session, records)
   if (manifest.requiredFeatures?.includes('attachment')) {
     const index = await readArchivePackageAttachments(directory)
     signal.throwIfAborted()

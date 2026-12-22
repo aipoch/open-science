@@ -58,12 +58,16 @@ import {
 import {
   resendEditedWorkspaceMessage,
   deleteWorkspaceSession,
+  hasRetainedWorkspaceSendPreparation,
+  readWorkspaceMessageSendRecoveries,
   readWorkspaceSendPreview,
+  retryWorkspaceMessageSend,
   sendWorkspaceMessage,
   subscribeWorkspaceSendPreview,
   type ResendEditedMessageInput,
   type SendWorkspaceMessageIntent,
-  type SendWorkspaceMessageResult
+  type SendWorkspaceMessageResult,
+  type WorkspaceMessageSendRecovery
 } from './workspace-runtime-command-owner'
 import {
   createWorkspaceRuntimeEventProcessor,
@@ -156,6 +160,8 @@ const setWorkspacePermissionProfile = async (
 
 const workspaceSendPreview = {
   read: readWorkspaceSendPreview,
+  readRecoveries: readWorkspaceMessageSendRecoveries,
+  hasRetainedPreparation: hasRetainedWorkspaceSendPreparation,
   subscribe: subscribeWorkspaceSendPreview
 }
 
@@ -198,7 +204,11 @@ type WorkspaceAgentRuntime = {
       expectedFrameworkId?: AgentFrameworkId
     }
   ) => Promise<AcpSteerFollowUpResult>
-  retryMessage: (sessionId: string, promptMessageId: string) => Promise<void>
+  retryMessage: (
+    sessionId: string,
+    promptMessageId: string,
+    kind?: 'send-preparation'
+  ) => Promise<void>
   resumeInterruptedSession: (
     sessionId: string
   ) => Promise<{ continued: boolean; resumeRecovery: ChatSession['resumeRecovery'] }>
@@ -532,7 +542,18 @@ const useOwnedWorkspaceAgentRuntime = (
     [getSessionAgentTarget, handleSendPreparationStateChange, resumeInterruptedSession, runtime]
   )
   const retryMessage = useCallback(
-    async (sessionId: string, promptMessageId: string): Promise<void> => {
+    async (
+      sessionId: string,
+      promptMessageId: string,
+      kind?: 'send-preparation'
+    ): Promise<void> => {
+      if (kind === 'send-preparation')
+        return retryWorkspaceMessageSend(
+          runtime,
+          sessionId,
+          promptMessageId,
+          handleSendPreparationStateChange
+        )
       const selected = getSessionRuntimeSelection(sessionId)
       const recovery = await lifecycleOwner.resume(runtime, sessionId, drainRuntimeEvents, {
         promptMessageId,
@@ -548,6 +569,7 @@ const useOwnedWorkspaceAgentRuntime = (
       drainRuntimeEvents,
       getSessionHistoryReplayDescriptor,
       getSessionRuntimeSelection,
+      handleSendPreparationStateChange,
       lifecycleOwner,
       runtime,
       visionRelayAvailable
@@ -773,4 +795,4 @@ export {
 export type { WorkspaceAgentRuntime, WorkspaceSessionRuntimeSelection }
 
 // Public command types for feature adapters; runtime owners remain private implementation details.
-export type { SendWorkspaceMessageIntent, SendWorkspaceMessageResult }
+export type { SendWorkspaceMessageIntent, SendWorkspaceMessageResult, WorkspaceMessageSendRecovery }

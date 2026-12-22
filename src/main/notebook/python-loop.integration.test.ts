@@ -1479,6 +1479,105 @@ w.save(sys.argv[1])`,
     }
   }, 60_000)
 
+  it('skips automatic figure capture after a failed cell and recovers the kernel', async () => {
+    const figuresDir = mkdtempSync(join(tmpdir(), 'os-kernel-failed-figs-'))
+    const savedPath = join(figuresDir, 'saved-before-failure.png')
+    const { child, send } = startLoop(pyBin as string, {
+      MPLBACKEND: 'Agg',
+      OPEN_SCIENCE_KERNEL_FIGURES_DIR: figuresDir
+    })
+    try {
+      const failed = await send(`import matplotlib.pyplot as plt
+attempts = []
+fig, ax = plt.subplots(figsize=(3, 2), dpi=80)
+ax.plot([1, 2, 3])
+original_savefig = fig.savefig
+def counted_savefig(*args, **kwargs):
+    attempts.append(1)
+    return original_savefig(*args, **kwargs)
+fig.savefig = counted_savefig
+fig.savefig(${JSON.stringify(savedPath)})
+print('before failure')
+raise ValueError('expected test failure')`)
+      expect(failed.error).toContain('ValueError: expected test failure')
+      expect(failed.stdout).toContain('before failure')
+      expect(failed.figures).toHaveLength(0)
+      expect(existsSync(savedPath)).toBe(true)
+
+      const cleanup = await send('len(attempts), plt.get_fignums()')
+      expect(cleanup.error).toBeNull()
+      expect(cleanup.result).toBe('(1, [])')
+
+      const recovered = await send('plt.figure(figsize=(2, 1)); plt.plot([3, 1, 2])')
+      expect(recovered.error).toBeNull()
+      expect(recovered.figures).toHaveLength(1)
+    } finally {
+      child.kill()
+      rmSync(figuresDir, { recursive: true, force: true })
+    }
+  }, 60_000)
+
+  it('does not render any open figures after a failure with multiple figures', async () => {
+    const figuresDir = mkdtempSync(join(tmpdir(), 'os-kernel-failed-multi-figs-'))
+    const { child, send } = startLoop(pyBin as string, {
+      MPLBACKEND: 'Agg',
+      OPEN_SCIENCE_KERNEL_FIGURES_DIR: figuresDir
+    })
+    try {
+      const failed = await send(`import matplotlib.pyplot as plt
+attempts = []
+for values in ([1, 2, 3], [3, 2, 1]):
+    figure, axis = plt.subplots(figsize=(2, 1))
+    original_savefig = figure.savefig
+    def counted_savefig(*args, **kwargs):
+        attempts.append(1)
+        return original_savefig(*args, **kwargs)
+    figure.savefig = counted_savefig
+    axis.plot(values)
+raise RuntimeError('multiple figures failed')`)
+      expect(failed.error).toContain('RuntimeError: multiple figures failed')
+      expect(failed.figures).toHaveLength(0)
+
+      const cleanup = await send('len(attempts), plt.get_fignums()')
+      expect(cleanup.error).toBeNull()
+      expect(cleanup.result).toBe('(0, [])')
+    } finally {
+      child.kill()
+      rmSync(figuresDir, { recursive: true, force: true })
+    }
+  }, 60_000)
+
+  it('skips figure capture for SystemExit and KeyboardInterrupt', async () => {
+    const figuresDir = mkdtempSync(join(tmpdir(), 'os-kernel-interrupt-figs-'))
+    const { child, send } = startLoop(pyBin as string, {
+      MPLBACKEND: 'Agg',
+      OPEN_SCIENCE_KERNEL_FIGURES_DIR: figuresDir
+    })
+    try {
+      for (const raised of ['SystemExit(7)', 'KeyboardInterrupt()']) {
+        const failed = await send(`import matplotlib.pyplot as plt
+attempts = []
+figure = plt.figure(figsize=(2, 1))
+original_savefig = figure.savefig
+def counted_savefig(*args, **kwargs):
+    attempts.append(1)
+    return original_savefig(*args, **kwargs)
+figure.savefig = counted_savefig
+raise ${raised}`)
+        expect(failed.error).toContain(
+          raised.startsWith('SystemExit') ? 'SystemExit' : 'KeyboardInterrupt'
+        )
+        expect(failed.figures).toHaveLength(0)
+        const cleanup = await send('len(attempts), plt.get_fignums()')
+        expect(cleanup.error).toBeNull()
+        expect(cleanup.result).toBe('(0, [])')
+      }
+    } finally {
+      child.kill()
+      rmSync(figuresDir, { recursive: true, force: true })
+    }
+  }, 60_000)
+
   it('bounds tight PNG exports and previews before Agg allocates the canvas', async () => {
     const figuresDir = mkdtempSync(join(tmpdir(), 'os-kernel-png-budget-'))
     const { child, send } = startLoop(pyBin!, {
@@ -1498,10 +1597,17 @@ def checked_renderer(w, h, dpi):
 backend_agg._RendererAgg = checked_renderer
 fig, ax = plt.subplots(figsize=(4, 3))
 label = ax.text(2000, 0.5, "era")
+original_savefig = fig.savefig
+save_calls = []
+def counted_savefig(*args, **kwargs):
+    save_calls.append(1)
+    return original_savefig(*args, **kwargs)
+fig.savefig = counted_savefig
 fig.savefig(io.BytesIO(), format="png", dpi=100, bbox_inches="tight")`)
       expect(failed.error).toMatch(/PNG canvas [\d,]+ × [\d,]+ px.*128 MiB/)
       expect(failed.error).toContain('annotation coordinates')
       expect(failed.stderr).not.toContain('PNG preview skipped')
+      expect((await send('len(save_calls), plt.get_fignums()')).result).toBe('(1, [])')
 
       const corrected = await send(`label.set_x(0.5)
 image = io.BytesIO()

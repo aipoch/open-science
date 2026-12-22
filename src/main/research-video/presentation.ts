@@ -4,6 +4,11 @@ import { lstat, mkdir, readdir, realpath, rename, rm } from 'node:fs/promises'
 import { dirname, join, relative, sep } from 'node:path'
 import { writeDurableJsonFile } from '@aipoch/durable-files'
 import {
+  type NarrationSelection,
+  SPEECH_UNAVAILABLE,
+  SPEECH_CHANGED,
+  SPEECH_FORMAT,
+  SPEECH_FAILURE,
   RESEARCH_VIDEO_STATUS_TIMEOUT_MS,
   RESEARCH_VIDEO_STATUS_TIMEOUT_MESSAGE,
   RESEARCH_FILM_BUSY_MESSAGE,
@@ -25,6 +30,8 @@ import type { PersistedChatSession } from '../../shared/session-persistence'
 import type { LocalModelOwner, createLocalModelOwner } from '../local-models/owner'
 import { researchVideoSessionSource, researchVideoGenerationBlock } from './session-source'
 import {
+  remoteSpeechIdentity,
+  filmLanguageSchema,
   generateResearchFilm,
   ResearchFilmAnimationSyntaxError,
   ResearchFilmOutputLimitError,
@@ -156,10 +163,14 @@ async function checkFilmReadiness<T>(
 export type ResearchVideoPresentationOwner = {
   isSceneVideoFile(file: LocalPreviewFile): Promise<boolean>
   activeSessions(): readonly ResearchVideoActiveSession[]
-  status(request: ResearchVideoStatusRequest): Promise<ResearchVideoPresentationStatus>
+  status(
+    request: ResearchVideoStatusRequest,
+    hostSelection?: boolean
+  ): Promise<ResearchVideoPresentationStatus>
   start(
     request: ResearchVideoStartRequest,
-    surface?: 'electron' | 'web'
+    surface?: 'electron' | 'web',
+    hostSelection?: boolean
   ): Promise<ResearchVideoPresentationStatus>
   remove(request: ResearchVideoPresentationRequest): Promise<ResearchVideoPresentationStatus>
   cancelObserved(request: ResearchVideoPresentationRequest, expectedStartedAt: number): boolean
@@ -170,6 +181,7 @@ export type ResearchVideoPresentationOwner = {
 /** User-initiated derived presentations live separately from immutable imported conversation history. */
 export function createResearchVideoPresentationOwner(options: {
   dataRoot(): string
+  currentLocale?: () => string
   withUnusedFilmFiles?: (paths: string[], remove: () => Promise<void>) => Promise<boolean>
   mutate?: <T>(request: ResearchVideoPresentationRequest, work: () => Promise<T>) => Promise<T>
   checkReadiness?: (signal?: AbortSignal) => Promise<void>
@@ -180,6 +192,10 @@ export function createResearchVideoPresentationOwner(options: {
     sessionId: string
     outcome: 'completed' | 'failed'
   }) => void
+  speechModels?: Pick<
+    import('../settings/speech-model-owner').SpeechModelOwner,
+    'resolve' | 'selection'
+  >
   models: Pick<
     ReturnType<typeof createLocalModelOwner>,
     'acquireUse' | 'getSnapshot' | 'installForUse'
@@ -243,6 +259,8 @@ export function createResearchVideoPresentationOwner(options: {
         inputKey: string
         request: ResearchVideoPresentationRequest
         controller: AbortController
+        narration?: NarrationSelection
+        languagePlan?: ResearchVideoSessionSource['languagePlan']
         prepared: Promise<void>
         activity?: ResearchVideoActiveSession
         blockedStatus?: ResearchVideoPresentationStatus
@@ -308,6 +326,7 @@ export function createResearchVideoPresentationOwner(options: {
   const readStatus = async (
     request: ResearchVideoPresentationRequest,
     signal: AbortSignal,
+    hostSelection: boolean,
     preflight?: FilmPreflightTrace
   ): Promise<ResearchVideoPresentationStatus> => {
     const revision = operationRevision
@@ -328,6 +347,16 @@ export function createResearchVideoPresentationOwner(options: {
         active?.key === scopeKey({ ...scope, branchId: undefined }))
     if (activeMatches && active?.blockedStatus) return active.blockedStatus
     const state = structuredClone(states.get(activeMatches ? active!.key : key) ?? {})
+    if (hostSelection && options.speechModels) {
+      state.narration =
+        (activeMatches && active?.narration) ||
+        (await options.speechModels.selection().catch(() => ({ kind: 'unavailable' as const })))
+      if (!block && state.narration.kind !== 'unavailable')
+        state.languagePlan = (activeMatches && active?.languagePlan) || {
+          spoken: state.narration.kind === 'external' ? (state.narration.language ?? 'en') : 'en'
+        }
+    }
+
     if (active && !activeMatches) {
       state.preflightError = RESEARCH_FILM_BUSY_MESSAGE
       if (!active.blockedStatus) state.blockingSession = { ...active.request }
@@ -378,9 +407,12 @@ export function createResearchVideoPresentationOwner(options: {
         await options.checkReadiness?.(signal)
         signal.throwIfAborted()
         preflight.phase = 'narration-acquire'
-        const snapshot = await options.models.getSnapshot()
+        const snapshot =
+          state.narration && state.narration.kind !== 'local'
+            ? undefined
+            : await options.models.getSnapshot()
         signal.throwIfAborted()
-        if (snapshot.availability === 'ready' && !snapshot.updateAvailable) {
+        if (snapshot?.availability === 'ready' && !snapshot.updateAvailable) {
           const lease = await options.models.acquireUse()
           lease.release()
         }
@@ -394,7 +426,7 @@ export function createResearchVideoPresentationOwner(options: {
       }
       signal.throwIfAborted()
       // A newer mutation owns the status. Do not restart readiness work after disposal.
-      if (revision !== operationRevision) return readStatus(request, signal)
+      if (revision !== operationRevision) return readStatus(request, signal, hostSelection)
       states.set(key, { ...states.get(key), preflightError: state.preflightError })
     }
     if (preflight) preflight.phase = 'saved-film'
@@ -434,9 +466,19 @@ export function createResearchVideoPresentationOwner(options: {
         if (saved.conversation !== currentConversation)
           return {
             sourceChanged: true,
+            languagePlan: state.languagePlan,
+            ...(state.narration && { narration: state.narration }),
             result,
             ...(state.preflightError && { preflightError: state.preflightError })
           }
+        const original = saved.version === 2 ? saved.narrationIdentity : undefined
+        const selected = state.narration?.kind === 'external' ? state.narration.identity : undefined
+        if (original !== selected || state.narration?.kind === 'unavailable') {
+          if (!saved.built) return { ...state, result, narrationChanged: true, canResume: false }
+          state.publishOriginal = true
+        }
+        if (hostSelection && saved.version === 2 && saved.languagePlan)
+          state.resumeLanguagePlan = saved.built?.languagePlan ?? saved.languagePlan
         state.canResume = true
         state.filmStep = saved.step
         state.progress ??= {
@@ -464,7 +506,8 @@ export function createResearchVideoPresentationOwner(options: {
   }
 
   const status = async (
-    rawRequest: ResearchVideoStatusRequest
+    rawRequest: ResearchVideoStatusRequest,
+    hostSelection = false
   ): Promise<ResearchVideoPresentationStatus> => {
     const { checkReadiness, ...request } = researchVideoStatusRequestSchema.parse(rawRequest)
     const key = scopeKey(request)
@@ -473,7 +516,8 @@ export function createResearchVideoPresentationOwner(options: {
     const held = draining.get(sessionKey(request))
     if (held && held.status === states.get(key))
       return { ...held.status, result: held.status.result ?? knownFilms.get(key) }
-    const pending = statusReads.get(key)
+    const readKey = `${hostSelection}:${key}`
+    const pending = statusReads.get(readKey)
     if (!checkReadiness) {
       if (pending) return pending
       const deadline = new AbortController()
@@ -481,20 +525,20 @@ export function createResearchVideoPresentationOwner(options: {
         () => deadline.abort(new Error(RESEARCH_VIDEO_STATUS_TIMEOUT_MESSAGE)),
         RESEARCH_VIDEO_STATUS_TIMEOUT_MS
       )
-      const read = readStatus(request, deadline.signal).finally(() => {
+      const read = readStatus(request, deadline.signal, hostSelection).finally(() => {
         clearTimeout(timer)
-        statusReads.delete(key)
+        statusReads.delete(readKey)
       })
       const bounded = waitForFilmStep(deadline.signal, () => read)
-      statusReads.set(key, bounded)
+      statusReads.set(readKey, bounded)
       return bounded
     }
-    const readiness = readinessReads.get(key)
+    const readiness = readinessReads.get(readKey)
     if (readiness) return readiness
     // A readiness retry must not bypass a stalled read of the same scope.
     if (pending) {
       await pending
-      return status(rawRequest)
+      return status(rawRequest, hostSelection)
     }
     let started = false
     const preflight: FilmPreflightTrace = {
@@ -505,14 +549,16 @@ export function createResearchVideoPresentationOwner(options: {
     }
     const bounded = checkFilmReadiness((signal) => {
       started = true
-      return readStatus(request, signal, preflight).finally(() => readinessReads.delete(key))
+      return readStatus(request, signal, hostSelection, preflight).finally(() =>
+        readinessReads.delete(readKey)
+      )
     }).catch((error: unknown) => {
-      if (!started) readinessReads.delete(key)
+      if (!started) readinessReads.delete(readKey)
       logPreflightFailure(request, preflight, error)
       if (!(error instanceof FilmReadinessTimeoutError)) throw error
       return { preflightError: error.message }
     })
-    readinessReads.set(key, bounded)
+    readinessReads.set(readKey, bounded)
     return bounded
   }
 
@@ -525,6 +571,7 @@ export function createResearchVideoPresentationOwner(options: {
     prepared: () => void,
     reportActivity: (working: boolean) => void,
     surface: 'electron' | 'web',
+    speechRequest: { hostSelection: boolean; expected?: string },
     park: (error: Error, status: ResearchVideoPresentationStatus, kind: 'disk' | 'build') => void
   ): Promise<void> => {
     const reviewPlayer = surface === 'web' ? options.webPlayer?.review : options.reviewPlayer
@@ -533,6 +580,8 @@ export function createResearchVideoPresentationOwner(options: {
     const diskController = new AbortController()
     const signal = AbortSignal.any([callerSignal, diskController.signal])
     const invocationId = randomUUID()
+    const locale =
+      filmLanguageSchema.safeParse(options.currentLocale?.().split('-')[0]).data ?? 'en'
     const reportOutcome = (outcome: 'completed' | 'failed', originId: string): void => {
       options.onOutcome?.({
         originId,
@@ -676,6 +725,8 @@ export function createResearchVideoPresentationOwner(options: {
         progress: { ...step, startedAt, modelWait: states.get(key)?.progress?.modelWait }
       })
     }
+    let external: import('@aipoch/research-film').RemoteSpeechConfig | undefined
+    let narrationIdentity: string | undefined
     let admitted = false
     let lease: Awaited<ReturnType<LocalModelOwner['acquireUse']>> | undefined
     let job: string | undefined
@@ -767,7 +818,15 @@ export function createResearchVideoPresentationOwner(options: {
         if (!resume || installNarration) await options.checkReadiness?.(preparation)
       }, signal)
       signal.throwIfAborted()
+      const speechModels = speechRequest.hostSelection ? options.speechModels : undefined
       if (installNarration) {
+        if (
+          speechRequest.expected ||
+          (speechModels &&
+            (await checkFilmReadiness(() => speechModels.selection(), signal)).kind !== 'local')
+        )
+          throw new Error(SPEECH_CHANGED)
+        if (active?.key === key) active.narration = { kind: 'local' }
         installingKey = key
         states.delete(key)
         reportActivity(true)
@@ -799,11 +858,20 @@ export function createResearchVideoPresentationOwner(options: {
         }, signal)
         signal.throwIfAborted()
       }
+      const existingBase = await diskStep(() => directory(scopeKey(scope)))
+      const previous = existingBase
+        ? await diskStep(() => readPendingFilm(existingBase))
+        : undefined
+      // Only old checkpoints used a Chinese-prose flag in their source fingerprint.
+      const legacyFingerprint =
+        resume && previous && !(previous.version === 2 && previous.subtitleLocale)
       const fingerprint = digestFilmInput(
         JSON.stringify([
           conversation,
           checksums,
-          ...(needsChineseFilmCaptions(source) ? ['required-chinese-captions-v1'] : []),
+          ...(legacyFingerprint && needsChineseFilmCaptions(source)
+            ? ['required-chinese-captions-v1']
+            : []),
           ...(request.mode === 'operation-replay' ? [REPLAY_RUNTIME_VERSION] : []),
           ...(request.mode === 'scene-video'
             ? [
@@ -818,10 +886,6 @@ export function createResearchVideoPresentationOwner(options: {
             : [])
         ])
       )
-      const existingBase = await diskStep(() => directory(scopeKey(scope)))
-      const previous = existingBase
-        ? await diskStep(() => readPendingFilm(existingBase))
-        : undefined
       let corruptLatest = false
       const published = existingBase
         ? await diskStep(() =>
@@ -853,6 +917,55 @@ export function createResearchVideoPresentationOwner(options: {
           (await diskStep(() =>
             filmOutputFingerprint(join(existingBase!, pending ? 'pending' : resumable.id), signal)
           ))
+      if (!hasBuiltOutput) {
+        // Only a new synthesis needs credentials. Publishing a checked film never does.
+        const target =
+          speechModels && !installNarration
+            ? await checkFilmReadiness(
+                () => speechModels.resolve().catch(() => ({ kind: 'unavailable' as const })),
+                signal
+              )
+            : { kind: 'local' as const }
+        if (target.kind === 'unavailable') throw new Error(SPEECH_UNAVAILABLE)
+        if ((target.kind === 'external' ? target.revision : undefined) !== speechRequest.expected)
+          throw new Error(SPEECH_CHANGED)
+        if (target.kind === 'external') {
+          external = target.speech
+          narrationIdentity = remoteSpeechIdentity(external)
+          if (active?.key === key)
+            active.narration = {
+              kind: 'external',
+              label: target.label,
+              language: external.language ?? 'en',
+              revision: target.revision,
+              identity: narrationIdentity
+            }
+        } else if (active?.key === key) active.narration = { kind: 'local' }
+        // Never send a previously authored draft to a different endpoint or voice on resume.
+        if (
+          resume &&
+          previous &&
+          (previous.version === 2 ? previous.narrationIdentity : undefined) !== narrationIdentity
+        )
+          throw new Error(SPEECH_CHANGED)
+      }
+      // Language is bound to the draft, not the current display locale on resume.
+      if (!hasBuiltOutput) {
+        const plan = resumable
+          ? resumable.version === 2
+            ? resumable.languagePlan
+            : undefined
+          : { spoken: external?.language ?? 'en' }
+        if ((plan?.spoken ?? 'en') !== (external?.language ?? 'en')) throw new Error(SPEECH_CHANGED)
+        if (plan) source.languagePlan = plan
+        const subtitleLocale = resumable
+          ? resumable.version === 2
+            ? resumable.subtitleLocale
+            : undefined
+          : locale
+        if (subtitleLocale) source.subtitleLocale = subtitleLocale
+        if (active?.key === key) active.languagePlan = plan
+      }
       // Publishing a verified checkpoint does not start a generator.
       if (resume && !hasBuiltOutput) {
         options.checkGenerationAdmission?.()
@@ -862,7 +975,7 @@ export function createResearchVideoPresentationOwner(options: {
             signal
           )
       }
-      if (!hasBuiltOutput) {
+      if (!hasBuiltOutput && !external) {
         measure('narration-acquire')
         await checkFilmReadiness(async (preparation) => {
           const acquired = await options.models.acquireUse()
@@ -875,7 +988,7 @@ export function createResearchVideoPresentationOwner(options: {
         signal.throwIfAborted()
       }
       const model = lease?.assets.find((asset) => asset.file === 'model_quantized.onnx')
-      if (!hasBuiltOutput && !model)
+      if (!hasBuiltOutput && !external && !model)
         throw new FilmDiagnosticError(
           'narration-model-missing',
           'Install the research narration model before generating.'
@@ -913,6 +1026,9 @@ export function createResearchVideoPresentationOwner(options: {
           mode: request.mode ?? 'research-explanation',
           id: randomUUID(),
           source: fingerprint,
+          ...(narrationIdentity && { narrationIdentity }),
+          ...(source.subtitleLocale && { subtitleLocale: source.subtitleLocale }),
+          ...(source.languagePlan && { languagePlan: source.languagePlan }),
           conversation,
           attempt: 1,
           step: 1,
@@ -1088,7 +1204,7 @@ export function createResearchVideoPresentationOwner(options: {
               FILM_OUTPUT_VERSION,
               saved.source,
               filmConversationDigest(source),
-              lease!.revision,
+              narrationIdentity ?? lease!.revision,
               sessionAppMode
             ])
           )
@@ -1193,8 +1309,9 @@ export function createResearchVideoPresentationOwner(options: {
             },
             generate: options.generate,
             reviewPlayer,
-            modelDirectory: dirname(model!.path),
-            modelRevision: lease!.revision,
+            ...(external
+              ? { speech: external, modelRevision: narrationIdentity! }
+              : { modelDirectory: dirname(model!.path), modelRevision: lease!.revision }),
             engineDirectory: options.engineDirectory,
             onProgress: report
           })
@@ -1217,6 +1334,8 @@ export function createResearchVideoPresentationOwner(options: {
           id,
           title: generated.title,
           duration: generated.duration,
+          ...(generated.languagePlan && { languagePlan: generated.languagePlan }),
+          ...(generated.subtitleFallback && { subtitleFallback: true }),
           scriptScore: generated.scriptScore,
           visualIssueCount: generated.visualIssueCount,
           sessionAppMode
@@ -1299,7 +1418,19 @@ export function createResearchVideoPresentationOwner(options: {
       const cleanupUnconfirmed =
         buildUnconfirmed || (saved && error instanceof ResearchVideoSpeechCleanupError)
       cancelled = callerSignal.aborted && !cleanupUnconfirmed && !diskFailure
-      const reported = diskFailure ?? error
+      const reported =
+        diskFailure ??
+        (external && error instanceof ResearchVideoWorkerError && error.workerRole === 'speech'
+          ? new Error(
+              /HTTP (401|403|400|404|422)|API key rejected|speech configuration rejected/.test(
+                error.message
+              )
+                ? SPEECH_UNAVAILABLE
+                : /WAV|audio|too large/i.test(error.message)
+                  ? SPEECH_FORMAT
+                  : SPEECH_FAILURE
+            )
+          : error)
       const providerFailure =
         reported instanceof ResearchFilmProviderError ? reported.failure : undefined
       const animationFailure =
@@ -1494,10 +1625,12 @@ export function createResearchVideoPresentationOwner(options: {
     status,
     async start(
       rawRequest: ResearchVideoStartRequest,
-      surface: 'electron' | 'web' = 'electron'
+      surface: 'electron' | 'web' = 'electron',
+      hostSelection = false
     ): Promise<ResearchVideoPresentationStatus> {
       const {
           installNarration = false,
+          expectedNarrationRevision,
           resume = false,
           ...request
         } = researchVideoStartRequestSchema.parse(rawRequest),
@@ -1513,7 +1646,7 @@ export function createResearchVideoPresentationOwner(options: {
           throw new Error(previousFailure.error)
         if (active.key === key || active.inputKey === key) {
           await active.prepared
-          return status(request)
+          return status(request, hostSelection)
         }
         throw new Error(RESEARCH_FILM_BUSY_MESSAGE)
       }
@@ -1557,6 +1690,7 @@ export function createResearchVideoPresentationOwner(options: {
               finishPreparation,
               reportActivity,
               surface,
+              { hostSelection, expected: expectedNarrationRevision },
               park
             )
           )
@@ -1569,6 +1703,7 @@ export function createResearchVideoPresentationOwner(options: {
             finishPreparation,
             reportActivity,
             surface,
+            { hostSelection, expected: expectedNarrationRevision },
             park
           )
       const done = operation
@@ -1589,7 +1724,7 @@ export function createResearchVideoPresentationOwner(options: {
       attempts.add(done)
       active = { key, inputKey: key, request, controller, prepared }
       await prepared
-      return status(request)
+      return status(request, hostSelection)
     },
     async remove(rawRequest) {
       const request = researchVideoPresentationRequestSchema.parse(rawRequest)

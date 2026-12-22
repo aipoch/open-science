@@ -121,6 +121,10 @@ type DelegatedExecutionModelAdmission = Readonly<{
   backendLease?: DelegateExecutionBackendLease
 }>
 
+type CertifyDelegateBackend = (
+  admission: DelegatedExecutionModelAdmission
+) => Promise<DelegateExecutionBackendClaim>
+
 type DelegateChildTurnIdentity = Readonly<{
   promptMessageId: string
   messageBranchId: string
@@ -173,6 +177,7 @@ export type {
   DelegateChildTurnIdentity,
   DelegatedExecutionModelAdmission,
   DelegateExecution,
+  CertifyDelegateBackend,
   DelegateExecutionBackendClaim,
   DelegateExecutionBackendLease,
   DelegateExecutionErrorCode,

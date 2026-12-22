@@ -1,7 +1,9 @@
 import { createNotebookExecutionAdmission } from './execution-admission'
 import { MemoryPolicyService } from './memory-policy'
 import * as wslMemory from './memory-policy-wsl'
-import type { ChildProcess } from 'node:child_process'
+import type { ChildProcess, ChildProcessWithoutNullStreams } from 'node:child_process'
+import { ShellCellSession, ShellCellTimeout } from './shell-cell-session'
+import type { NotebookShellProcessRequest, NotebookShellResult } from './shell-process-contract'
 import { randomUUID } from 'node:crypto'
 import * as processTree from '../process-tree'
 import * as windowsRuntime from './windows-notebook-runtime'
@@ -13,7 +15,7 @@ import { tmpdir } from 'node:os'
 import { delimiter, join } from 'node:path'
 import { EXTRA_PATH_DIRS } from '../settings/shell-path'
 
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi, type Mock } from 'vitest'
 
 import {
   NotebookShellProcessAdapter,
@@ -274,7 +276,7 @@ describe('notebook shell process behavior', () => {
       stdout: '',
       exitCode: null,
       errorCode: 'shell-cleanup-incomplete',
-      recovery: { execution: 'not-started', retryAfter: 'cleanup-verified' }
+      ownedTreeReaped: false
     })
   })
   it('keeps a persistent lane blocked until incomplete cleanup is verified', async () => {
@@ -296,13 +298,15 @@ describe('notebook shell process behavior', () => {
     expect(first).toMatchObject({
       exitCode: null,
       errorCode: 'shell-cleanup-incomplete',
-      recovery: { execution: 'not-started', retryAfter: 'cleanup-verified' }
+      shellCommandState: 'not-submitted',
+      stopFailure: { stage: 'unknown' }
     })
     expect(await adapter.execute(request)).toMatchObject({
       errorCode: 'shell-cleanup-incomplete',
       stderr: expect.stringContaining('did not start'),
       executionStarted: false,
-      recovery: { execution: 'not-started', retryAfter: 'cleanup-verified' }
+      shellCommandState: 'not-submitted',
+      stopFailure: { stage: 'unknown' }
     })
     expect(wrap).toHaveBeenCalledTimes(1)
     expect(await adapter.shutdown()).toEqual({ reaped: false })
@@ -668,7 +672,8 @@ describe('notebook shell process behavior', () => {
       ).resolves.toMatchObject({
         exitCode: null,
         errorCode: 'shell-cleanup-incomplete',
-        recovery: { execution: 'not-started', retryAfter: 'cleanup-verified' }
+        ownedTreeReaped: false,
+        stopFailure: { stage: 'unknown' }
       })
     })
 
@@ -1150,15 +1155,10 @@ describe('notebook shell process behavior', () => {
           })
         ).resolves.toEqual({
           stdout: 'finished',
-          stderr:
-            'SHELL_CLEANUP_INCOMPLETE: Shell execution cleanup did not complete; the result is not trusted.' +
-            (processesTerminated && networkClosed
-              ? ' Managed processes stopped and the network closed. Temporary resources could not be removed.'
-              : ''),
-          exitCode: null,
-          errorCode: 'shell-cleanup-incomplete',
-          stopFailure: { stage },
-          recovery: { execution: 'may-have-run', retryAfter: 'cleanup-verified' }
+          stderr: '',
+          exitCode: 0,
+          ownedTreeReaped: false,
+          stopFailure: { stage }
         })
         expect(cleanup).toHaveBeenCalledOnce()
         expect(cleanup).toHaveBeenCalledWith('exit', {
@@ -1489,8 +1489,8 @@ describe('notebook shell process behavior', () => {
           }
         })
         expect(result.stdout).toBe('finished')
-        expect(result.exitCode).toBe(reaped ? 0 : null)
-        expect(result.errorCode).toBe(reaped ? undefined : 'shell-cleanup-incomplete')
+        expect(result.exitCode).toBe(0)
+        expect(result.stopFailure).toEqual(reaped ? undefined : { stage: 'process' })
         expect(registry.hasReceipts()).toBe(!reaped)
         expect(cleanup).toHaveBeenCalled()
       } finally {
@@ -1874,8 +1874,9 @@ describe('notebook shell process behavior', () => {
       expect(cleanup).not.toHaveBeenCalled()
       releaseInspection?.()
       await expect(completion).resolves.toMatchObject({
-        exitCode: null,
-        errorCode: 'shell-cleanup-incomplete'
+        exitCode: 0,
+        ownedTreeReaped: false,
+        stopFailure: { stage: 'process' }
       })
       expect(cleanup).toHaveBeenCalledWith('exit', {
         processesTerminated: false,
@@ -2087,7 +2088,7 @@ describe('notebook shell process behavior', () => {
     it('classifies a timeout with a null exit code and appends its diagnostic after stderr', async () => {
       await expect(execute("printf 'before timeout' >&2; sleep 5", 50)).resolves.toEqual({
         stdout: '',
-        stderr: 'before timeout\nShell command timed out after 50ms and was killed.',
+        stderr: 'before timeout\nShell command timed out after 50ms.',
         timedOut: true,
         exitCode: null
       })
@@ -2145,3 +2146,367 @@ describe('notebook shell process behavior', () => {
 })
 
 ;(await import('../../../test/runtime-metadata')).configureTestRuntimeMetadata()
+
+describe('Shell command receipt protocol', () => {
+  type ProcessExit = Pick<NotebookShellResult, 'stderr' | 'exitCode' | 'cancelled' | 'timedOut'>
+  type ProtocolFixture = {
+    cwd: string
+    child: ChildProcessWithoutNullStreams
+    session: ShellCellSession
+    controller: AbortController
+    stopping: PromiseWithResolvers<unknown>
+    ending: PromiseWithResolvers<void>
+    releaseApproval: PromiseWithResolvers<void>
+    settlement: Mock<(result: NotebookShellResult) => void>
+    result: Promise<NotebookShellResult>
+    send(stream: 'stdout' | 'stderr', exitCode?: number): Promise<void>
+    output: Pick<NotebookShellResult, 'stdout' | 'stderr'>
+    writeOutput(): Promise<void>
+    finish(exit: ProcessExit, cleanupFailed?: boolean): void
+    dispose(): Promise<void>
+    endExecution: Mock<() => Promise<void>>
+    retryCleanup: Mock<(requestTermination?: boolean) => Promise<unknown>>
+    verifyCleanup(): void
+  }
+
+  function fixture(timeoutMs = 60_000): ProtocolFixture {
+    const frame = Promise.withResolvers<string>()
+    const completion = Promise.withResolvers<NotebookShellResult>()
+    const ending = Promise.withResolvers<void>()
+    const releaseApproval = Promise.withResolvers<void>()
+    const stopping = Promise.withResolvers<unknown>()
+    const controller = new AbortController()
+    const cwd = portableRuntimeRoot
+    const stdout = new EventEmitter()
+    const stderr = new EventEmitter()
+    const child = {
+      stdin: Object.assign(new EventEmitter(), { write: frame.resolve, writable: true }),
+      stdout,
+      stderr
+    } as unknown as ChildProcessWithoutNullStreams
+    const request: NotebookShellProcessRequest = {
+      projectId: 'project',
+      sessionId: 'session',
+      command: 'fixture',
+      cwd,
+      runtimeRoot: cwd,
+      handoffDir: cwd,
+      timeoutMs,
+      signal: controller.signal,
+      runtimeBinding: { kind: 'native-posix', shell: '/bin/bash' }
+    }
+    const endExecution = vi.fn(() => {
+      ending.resolve()
+      return releaseApproval.promise
+    })
+    let cleanupVerified = false
+    const failure = { stage: 'process' } as const
+    const retryCleanup = vi.fn<
+      (requestTermination?: boolean) => Promise<{ complete: boolean; failure?: typeof failure }>
+    >(async () => ({
+      complete: cleanupVerified,
+      ...(cleanupVerified ? {} : { failure })
+    }))
+    const session = new ShellCellSession(
+      request,
+      async (_request, _startup, signal, onProcess) => {
+        signal.addEventListener('abort', () => stopping.resolve(signal.reason), { once: true })
+        onProcess(child)
+        return { completion: completion.promise, beginExecution: () => endExecution, retryCleanup }
+      },
+      async () => undefined
+    )
+    const settlement = vi.fn<(result: NotebookShellResult) => void>()
+    const result = session.execute(request).then((value) => {
+      settlement(value)
+      return value
+    })
+    const send: (stream: 'stdout' | 'stderr', exitCode?: number) => Promise<void> = async (
+      stream,
+      exitCode = 7
+    ) => {
+      const marker = /([a-f0-9-]{36}):%s:%s/.exec(await frame.promise)?.[1]
+      expect(marker).toBeDefined()
+      const output = stream === 'stdout' ? stdout : stderr
+      output.emit(
+        'data',
+        stream === 'stdout' ? `\0${marker}:${exitCode}:${cwd}\0` : `\0${marker}\0`
+      )
+    }
+    const output = { stdout: 'stdout from cell', stderr: 'stderr from cell' }
+    const writeOutput = async (): Promise<void> => {
+      await frame.promise
+      stdout.emit('data', output.stdout)
+      stderr.emit('data', output.stderr)
+    }
+    const finish = (
+      exit: Pick<NotebookShellResult, 'stderr' | 'exitCode' | 'cancelled' | 'timedOut'>,
+      cleanupFailed = false
+    ): void => {
+      completion.resolve({
+        stdout: '',
+        ...exit,
+        ...(cleanupFailed
+          ? {
+              ownedTreeReaped: false,
+              stopFailure: failure
+            }
+          : {})
+      })
+    }
+    const dispose = async (): Promise<void> => {
+      releaseApproval.resolve()
+      finish({ exitCode: null, stderr: '' })
+      cleanupVerified = true
+      await session.shutdown()
+    }
+    return {
+      cwd,
+      child,
+      session,
+      controller,
+      stopping,
+      ending,
+      releaseApproval,
+      settlement,
+      result,
+      send,
+      output,
+      writeOutput,
+      finish,
+      dispose,
+      endExecution,
+      retryCleanup,
+      verifyCleanup: () => {
+        cleanupVerified = true
+      }
+    }
+  }
+
+  it.each([true, false])(
+    'preserves cancellation before cleanup verification finishes: %s',
+    async (cancelFirst) => {
+      const cell = fixture()
+      const entered = Promise.withResolvers<void>()
+      const retry = Promise.withResolvers<{ complete: false }>()
+      try {
+        await cell.writeOutput()
+        cell.finish({ exitCode: 19, stderr: '' }, true)
+        cell.releaseApproval.resolve()
+        await cell.result
+        cell.retryCleanup.mockImplementationOnce(() => {
+          entered.resolve()
+          return retry.promise
+        })
+        const controller = new AbortController()
+        const next = cell.session.execute({ ...cell.session.identity, signal: controller.signal })
+        await entered.promise
+        if (cancelFirst) controller.abort()
+        retry.resolve({ complete: false })
+        const result = await next
+        if (!cancelFirst) controller.abort()
+        expect(result).toMatchObject({
+          exitCode: null,
+          shellCommandState: 'not-submitted',
+          executionStarted: false,
+          stopFailure: { stage: 'process' }
+        })
+        expect(result.stopIdentity).toBe(cell.child)
+        expect(Boolean(result.cancelled)).toBe(cancelFirst)
+      } finally {
+        retry.resolve({ complete: false })
+        await cell.dispose()
+      }
+    }
+  )
+
+  it.each([
+    { first: 'stdout', second: 'stderr', exitCode: 0, cleanupFailed: false },
+    { first: 'stderr', second: 'stdout', exitCode: 7, cleanupFailed: true }
+  ] as const)(
+    'settles once on both markers, $first first, exit $exitCode (late cleanup failed: $cleanupFailed)',
+    async ({ first, second, exitCode, cleanupFailed }) => {
+      const cell = fixture()
+      try {
+        await cell.writeOutput()
+        await cell.send(first, exitCode)
+        expect(cell.endExecution).not.toHaveBeenCalled()
+        expect(cell.settlement).not.toHaveBeenCalled()
+        await cell.send(second, exitCode)
+        await cell.ending.promise
+        expect(cell.settlement).not.toHaveBeenCalled()
+        cell.releaseApproval.resolve()
+        expect(await cell.result).toMatchObject({ ...cell.output, exitCode, cwd: cell.cwd })
+        cell.finish(
+          { stderr: 'late interpreter exit', exitCode: cleanupFailed ? null : 99 },
+          cleanupFailed
+        )
+        await cell.dispose()
+        expect(cell.settlement).toHaveBeenCalledExactlyOnceWith(await cell.result)
+        expect(cell.endExecution).toHaveBeenCalledOnce()
+      } finally {
+        await cell.dispose()
+      }
+    }
+  )
+
+  it.each([
+    { stream: 'stdout', cleanupFailed: false },
+    { stream: 'stderr', cleanupFailed: false },
+    { stream: 'stdout', cleanupFailed: true },
+    { stream: 'stderr', cleanupFailed: true }
+  ] as const)(
+    'requires both markers with only $stream received (cleanup failed: $cleanupFailed)',
+    async ({ stream, cleanupFailed }) => {
+      const cell = fixture()
+      try {
+        await cell.writeOutput()
+        await cell.send(stream)
+        expect(cell.endExecution).not.toHaveBeenCalled()
+        cell.finish({ exitCode: cleanupFailed ? null : 19, stderr: '' }, cleanupFailed)
+        cell.releaseApproval.resolve()
+        const result = await cell.result
+        expect(result.stdout).toBe(cell.output.stdout)
+        expect(result.stderr).toContain(cell.output.stderr)
+        expect(result.stderr).toContain('Shell interpreter exited')
+        expect(cell.settlement).toHaveBeenCalledOnce()
+        if (cleanupFailed) {
+          expect(result.stopIdentity).toBe(cell.child)
+          expect(result.stopFailure).toEqual({ stage: 'process' })
+        }
+        expect(result).toMatchObject({ exitCode: null, shellCommandState: 'receipt-missing' })
+      } finally {
+        await cell.dispose()
+      }
+    }
+  )
+
+  it.each([false, true])(
+    'keeps cancellation first when the last marker arrives during cleanup (cleanup failed: %s)',
+    async (cleanupFailed) => {
+      const cell = fixture()
+      try {
+        await cell.writeOutput()
+        await cell.send('stdout')
+        cell.controller.abort()
+        await cell.stopping.promise
+        await cell.send('stderr')
+        expect(cell.endExecution).not.toHaveBeenCalled()
+        expect(cell.settlement).not.toHaveBeenCalled()
+        cell.finish(
+          { exitCode: null, cancelled: true, stderr: '\nShell command was cancelled.' },
+          cleanupFailed
+        )
+        cell.releaseApproval.resolve()
+        const result = await cell.result
+        expect(result).toMatchObject({
+          stdout: cell.output.stdout,
+          cancelled: true,
+          exitCode: null
+        })
+        expect(result.stderr).toContain(cell.output.stderr)
+        expect(result.stderr).toContain('Shell command was cancelled.')
+        expect(cell.settlement).toHaveBeenCalledOnce()
+        if (cleanupFailed) {
+          expect(result).toMatchObject({
+            stopFailure: { stage: 'process' }
+          })
+          expect(result.stopIdentity).toBe(cell.child)
+          expect(cell.session.monitoredProcess).toMatchObject({ status: 'cleanup-failed' })
+          expect(cell.session.monitoredProcess?.identity).toBe(result.stopIdentity)
+          expect(await cell.session.shutdown({ requestTermination: true })).toEqual({
+            reaped: false
+          })
+          expect(cell.session.monitoredProcess?.identity).toBe(cell.child)
+          cell.verifyCleanup()
+          expect(await cell.session.shutdown({ requestTermination: true })).toEqual({
+            reaped: true
+          })
+          expect(cell.retryCleanup.mock.calls).toEqual([[true], [true]])
+          expect(cell.settlement).toHaveBeenCalledOnce()
+        }
+      } finally {
+        await cell.dispose()
+      }
+    }
+  )
+
+  it.each([
+    { exitCode: 0, cleanupFailed: false },
+    { exitCode: 0, cleanupFailed: true },
+    { exitCode: 7, cleanupFailed: false },
+    { exitCode: 7, cleanupFailed: true }
+  ])(
+    'keeps receipt $exitCode when cancellation arrives during approval settlement (cleanup failed: $cleanupFailed)',
+    async ({ exitCode, cleanupFailed }) => {
+      const cell = fixture()
+      try {
+        await cell.writeOutput()
+        await cell.send('stdout', exitCode)
+        await cell.send('stderr')
+        await cell.ending.promise
+        expect(cell.settlement).not.toHaveBeenCalled()
+        cell.controller.abort()
+        await cell.stopping.promise
+        cell.finish(
+          { exitCode: null, cancelled: true, stderr: '\nShell command was cancelled.' },
+          cleanupFailed
+        )
+        cell.releaseApproval.resolve()
+        const result = await cell.result
+        expect(result.stdout).toBe(cell.output.stdout)
+        expect(result.stderr).toContain(cell.output.stderr)
+        expect(cell.endExecution).toHaveBeenCalledOnce()
+        expect(cell.settlement).toHaveBeenCalledOnce()
+        if (cleanupFailed) {
+          expect(result.stopFailure).toEqual({ stage: 'process' })
+          expect(result.stopIdentity).toBe(cell.child)
+        }
+        expect(result).toMatchObject({
+          exitCode,
+          cwd: cell.cwd,
+          shellCommandState: 'receipt-complete'
+        })
+        expect(result.cancelled).not.toBe(true)
+        expect(result.stderr).not.toContain('cancelled')
+      } finally {
+        await cell.dispose()
+      }
+    }
+  )
+
+  it.each([false, true])(
+    'keeps partial output and the timeout when cleanup finishes (cleanup failed: %s)',
+    async (cleanupFailed) => {
+      vi.useFakeTimers()
+      const cell = fixture(100)
+      try {
+        await cell.writeOutput()
+        await cell.send('stdout')
+        await vi.advanceTimersByTimeAsync(100)
+        expect(await cell.stopping.promise).toBeInstanceOf(ShellCellTimeout)
+        cell.controller.abort()
+        await cell.send('stderr')
+        expect(cell.endExecution).not.toHaveBeenCalled()
+        cell.finish(
+          { exitCode: null, timedOut: true, stderr: '\nShell command timed out.' },
+          cleanupFailed
+        )
+        cell.releaseApproval.resolve()
+        const result = await cell.result
+        expect(result).toMatchObject({ stdout: cell.output.stdout, timedOut: true, exitCode: null })
+        expect(result.stderr).toContain(cell.output.stderr)
+        expect(result.stderr).toContain('Shell command timed out.')
+        expect(result.cancelled).toBeUndefined()
+        expect(cell.settlement).toHaveBeenCalledOnce()
+        if (cleanupFailed) {
+          expect(result.stopIdentity).toBe(cell.child)
+          expect(result.stopFailure).toEqual({ stage: 'process' })
+        }
+      } finally {
+        await cell.dispose()
+        vi.useRealTimers()
+      }
+    }
+  )
+})

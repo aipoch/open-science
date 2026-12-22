@@ -94,6 +94,46 @@ const mountPanelRoot = (panel: string, html: string): void => {
 }
 
 describe('SettingsGlobalSearch', () => {
+  it.each(LOCALES)(
+    'finds the localized speech control by the hidden TTS keyword in %s',
+    async (locale) => {
+      await act(async () => i18next.changeLanguage(locale))
+      try {
+        Object.assign(window, { api: { settings: { getSpeechModels: vi.fn() } } })
+        mountPanelRoot('model', '<button data-settings-anchor="model.text-to-speech"></button>')
+        renderSearch()
+        const label = i18next.t('Text to speech')
+        expect(label).not.toMatch(/TTS/i)
+        for (const query of ['TTS', 'text to speech', label]) {
+          typeQuery(query)
+          expect(options().map((option) => option.textContent)).toEqual([
+            `${label}${i18next.t('Model')}`
+          ])
+        }
+        pressKey('Enter')
+        expect(document.activeElement?.getAttribute('data-settings-anchor')).toBe(
+          'model.text-to-speech'
+        )
+      } finally {
+        await act(async () => i18next.changeLanguage('en'))
+      }
+    }
+  )
+
+  it('hides speech settings when the bridge is missing or remote', () => {
+    renderSearch()
+    typeQuery('tts')
+    expect(options()).toHaveLength(0)
+    Object.assign(window, { api: { settings: { getSpeechModels: vi.fn() } } })
+    document.documentElement.setAttribute('data-open-science-web-events', 'true')
+    try {
+      typeQuery('text to speech')
+      expect(options()).toHaveLength(0)
+    } finally {
+      document.documentElement.removeAttribute('data-open-science-web-events')
+    }
+  })
+
   it('finds appearance and update information using Chinese labels', async () => {
     await act(async () => {
       await i18next.changeLanguage('zh-Hans')

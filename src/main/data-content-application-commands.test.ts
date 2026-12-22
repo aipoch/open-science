@@ -465,6 +465,7 @@ const WRAPPED_COMMAND_KEYS = [
   'caseAttachmentClose',
   'caseAttachmentProgress',
   'useCaseCatalog',
+  'useCaseHasAttachments',
   'useCaseIntroduction',
   'teamCasesList',
   'teamCaseDetail',
@@ -747,7 +748,7 @@ describe('Data and content application commands', () => {
     ).result
     expect(started).not.toHaveProperty('animationFailure')
     expect(started).toMatchObject({ error: 'Research film generation failed.' })
-    expect(start).toHaveBeenCalledExactlyOnceWith(scope, 'web')
+    expect(start).toHaveBeenCalledExactlyOnceWith(scope, 'web', false)
     await expect(
       dispatchCommand(
         router,
@@ -913,6 +914,28 @@ describe('Data and content application commands', () => {
     expect(refresh).toHaveBeenCalledOnce()
   })
 
+  it('restricts attachment probes to local callers and validated slugs', async () => {
+    const deps = createDependencies()
+    const hasAttachments = vi.fn(async () => true)
+    const router = createApplicationCommandRouter()
+    registerDataContentApplicationCommands(router.registrar, {
+      ...deps.dependencies,
+      useCaseCatalog: {
+        hasAttachments
+      } as unknown as DataContentApplicationCommandDependencies['useCaseCatalog']
+    })
+    await expect(
+      dispatchCommand(router, 'useCaseHasAttachments', ['research']).result
+    ).resolves.toBe(true)
+    await expect(
+      dispatchCommand(router, 'useCaseHasAttachments', ['../private']).result
+    ).rejects.toThrow()
+    await expect(
+      dispatchCommand(router, 'useCaseHasAttachments', ['research'], remoteCaller).result
+    ).rejects.toThrow()
+    expect(hasAttachments).toHaveBeenCalledExactlyOnceWith('research')
+  })
+
   it('routes introduction reads by validated slug and rejects remote callers', async () => {
     const deps = createDependencies()
     const introduction = vi.fn(async () => '# Research')
@@ -1054,6 +1077,7 @@ describe('Data and content application commands', () => {
         'sessions:org-case-import',
         'sessions:org-case-cancel-import',
         'sessions:use-case-catalog',
+        'sessions:use-case-has-attachments',
         'sessions:use-case-introduction',
         'sessions:filter-pdf-context-candidates',
         'sessions:link-pdf-context',

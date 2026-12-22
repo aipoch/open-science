@@ -22,6 +22,7 @@ export const backendOnlyElectronDependencies = [
   '@aipoch/literature-screening',
   '@aipoch/reproducibility',
   '@aipoch/research-film',
+  '@aipoch/speech',
   'styled-exceljs',
   'tar',
   'brotli',

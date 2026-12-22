@@ -5,6 +5,7 @@ import {
 } from './session-details-model-owner'
 import { createSubagentModels, type SubagentModelOwner } from './subagent-model-owner'
 import { createVisionModels, type VisionModelOwner } from './vision-model-owner'
+import { SpeechModelOwner } from './speech-model-owner'
 import { ImageModelOwner } from './image-model-owner'
 
 class ScenarioModelOwner {
@@ -13,7 +14,8 @@ class ScenarioModelOwner {
     readonly reviewer: ReviewerModelOwner,
     readonly sessionDetails: SessionDetailsModelOwner,
     readonly vision: VisionModelOwner,
-    readonly image: ImageModelOwner
+    readonly image: ImageModelOwner,
+    readonly speech: SpeechModelOwner
   ) {}
 }
 
@@ -25,7 +27,8 @@ const createScenarioModels = (
     createReviewerModels(...args),
     createSessionDetailsModels(...args),
     createVisionModels(...args),
-    new ImageModelOwner(args[0])
+    new ImageModelOwner(args[0]),
+    new SpeechModelOwner(args[0])
   )
 
 export { createScenarioModels, ScenarioModelOwner }

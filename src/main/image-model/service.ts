@@ -387,7 +387,7 @@ export class ImageModelService {
         response.headers
       )
       if (providerError) throw providerError
-      const result = readImageResult(value)
+      const result = readImageResult(value, target.adapter)
       value = undefined // Release the base64 envelope before raster decoding and publication.
       const bytes =
         'bytes' in result

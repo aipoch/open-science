@@ -2,6 +2,7 @@ import { createHash, randomUUID } from 'node:crypto'
 import { mkdtemp, mkdir, readFile, readdir, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { c } from 'tar'
 import { afterEach, expect, it, vi, type Mock } from 'vitest'
 import { caseAttachmentPreviewPath } from '../../shared/case-attachments'
 import { getPackageIntroduction } from '../../shared/package-attachment'
@@ -38,7 +39,7 @@ const lease = (): {
   return { signal: controller.signal, isCurrent: () => !controller.signal.aborted, controller }
 }
 async function fixture(
-  hasAttachments = true,
+  hasAttachments: boolean | 'legacy-html' = true,
   content: string | Buffer = 'a猫b',
   name = file.name,
   mimeType = file.mimeType
@@ -63,7 +64,7 @@ async function fixture(
     inventory.push({ path, kind, sizeBytes: 2, checksum: checksum('{}') })
   }
   const identity = { projectId: 'project', sessionId: 'session' }
-  const htmlIntroduction = name === 'introduction.html'
+  const htmlIntroduction = name === 'introduction.html' && hasAttachments !== 'legacy-html'
   await writeFile(
     join(directory, 'manifest.json'),
     JSON.stringify({
@@ -106,7 +107,15 @@ async function fixture(
     )
   }
   const archive = join(root, 'example.science')
-  await writePackageArchive(directory, archive)
+  if (hasAttachments === 'legacy-html') {
+    // Older writers could include HTML without selecting the HTML introduction format.
+    await c({ file: archive, gzip: true, cwd: directory }, [
+      'manifest.json',
+      ...inventory.map(({ path }) => path),
+      'attachment/attachment.json',
+      'attachment/introduction.html'
+    ])
+  } else await writePackageArchive(directory, archive)
   const release = vi.fn(async () => {})
   const preview = new CaseAttachmentPreviews({
     tempRoot,
@@ -202,6 +211,19 @@ it('returns no index for legacy archives and releases temporary contents', async
   const { preview, tempRoot } = await fixture(false)
   const requestId = randomUUID()
   await expect(preview.open(1, lease(), { requestId, source })).resolves.toEqual({ index: null })
+  expect(await readdir(tempRoot)).toEqual([])
+})
+
+it('releases a legacy package when its only file is an inactive HTML introduction', async () => {
+  const { preview, tempRoot, release } = await fixture(
+    'legacy-html',
+    '<p>Legacy</p>',
+    'introduction.html',
+    'text/html'
+  )
+  const requestId = randomUUID()
+  await expect(preview.open(1, lease(), { requestId, source })).resolves.toEqual({ index: null })
+  expect(release).toHaveBeenCalledOnce()
   expect(await readdir(tempRoot)).toEqual([])
 })
 

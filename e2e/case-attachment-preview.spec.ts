@@ -184,7 +184,8 @@ base('blocks script and meta refresh navigation inside HTML introductions', asyn
 })
 
 async function serveTeam(
-  bytes: Buffer
+  bytes: Buffer,
+  features = ['attachment']
 ): Promise<{ origin: string; downloads: () => number; close: () => Promise<void> }> {
   const item = {
     id: 'case-river',
@@ -197,7 +198,7 @@ async function serveTeam(
     owner: { id: 'field-team', display_name: 'Field research team' },
     summary: {
       schema_version: 1,
-      features: ['attachment'],
+      features,
       file_count: 3,
       total_bytes: bytes.length,
       excluded_files: 0,
@@ -515,7 +516,60 @@ for (const source of ['official', 'team'] as const) {
   )
 }
 
-test('local Web reads case attachments, cancels a pending download and opens an older empty package', async ({
+test('marketplace hides unavailable official and team attachments without downloading packages', async ({
+  app,
+  catalog
+}, testInfo) => {
+  const team = await serveTeam(
+    await readFile('src/main/session-package/fixtures/session-package-v0.31.1-minimal.science'),
+    []
+  )
+  try {
+    await app.completeOnboarding()
+    await app.restoreTeamFixtureSession(team.origin)
+    const page = app.page
+    await page.evaluate(() => window.api.locale.setPreference({ preference: 'en' }))
+    await app.setMainWindowSizeAndViewport(1440, 960)
+    await page.route('**/usecases/**/cover.png', (route) =>
+      route.fulfill({ path: catalog.gate + '.png', contentType: 'image/png' })
+    )
+    await page.getByRole('button', { name: 'Browse all examples' }).click()
+    const dialog = page.getByRole('dialog')
+    const banner = dialog.getByRole('button', { name: /^(science|session) package attachments?$/i })
+    await page
+      .getByRole('article', { name: 'Example 2', exact: true })
+      .getByRole('button', { name: 'Example 2', exact: true })
+      .click()
+    await expect(dialog.getByRole('button', { name: 'Import', exact: true })).toBeEnabled()
+    await expect(dialog).toHaveAttribute('data-attachment-check', 'unavailable')
+    expect(await readFile(catalog.gate + '.probes', 'utf8')).toContain(
+      'example-2/attachment/attachment.json'
+    )
+    await expect(banner).toHaveCount(0)
+    await page.screenshot({
+      path: testInfo.outputPath('official-no-attachments.png'),
+      animations: 'disabled'
+    })
+    await dialog.getByRole('button', { name: 'Close', exact: true }).click()
+    await page.getByRole('tab', { name: 'team', exact: true }).click()
+    await page
+      .getByRole('article', { name: title, exact: true })
+      .getByRole('button', { name: 'Details', exact: true })
+      .click()
+    await expect(dialog.getByRole('button', { name: 'Import', exact: true })).toBeEnabled()
+    await expect(banner).toHaveCount(0)
+    await page.screenshot({
+      path: testInfo.outputPath('team-no-attachments.png'),
+      animations: 'disabled'
+    })
+    expect(team.downloads()).toBe(0)
+    expect(await readFile(catalog.gate + '.package-requests', 'utf8').catch(() => '')).toBe('')
+  } finally {
+    await team.close()
+  }
+})
+
+test('local Web reads case attachments, cancels a pending download and hides unavailable attachments', async ({
   app,
   browser,
   catalog
@@ -585,8 +639,16 @@ test('local Web reads case attachments, cancels a pending download and opens an 
       .getByRole('article', { name: 'Example 2', exact: true })
       .getByRole('button', { name: 'Example 2', exact: true })
       .click()
-    await banner.click()
-    await expect(dialog.getByText('This case has no attachments.')).toBeVisible()
+    await expect(dialog.getByRole('button', { name: 'Import', exact: true })).toBeEnabled()
+    await expect(dialog).toHaveAttribute('data-attachment-check', 'unavailable')
+    expect(await readFile(catalog.gate + '.probes', 'utf8')).toContain(
+      'example-2/attachment/attachment.json'
+    )
+    await expect(banner).toHaveCount(0)
+    await web.screenshot({
+      path: testInfo.outputPath('local-web-no-attachments.png'),
+      animations: 'disabled'
+    })
     expect(await existingRecords(app.page)).toEqual(before)
   } finally {
     await web.close()

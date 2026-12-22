@@ -354,6 +354,7 @@ describe('Settings backend ownership architecture', () => {
       'markPathsNormalized',
       'mutateClassification',
       'mutateImageModels',
+      'mutateSpeechModels',
       'persistLegacyDataRoot',
       'publishBootstrapOpenAlex',
       'publishBootstrapProvider',
@@ -509,19 +510,19 @@ describe('Settings backend ownership architecture', () => {
   it('locks the SettingsService application interface', () => {
     expect(publicOperationsOf(settingsPaths.service, 'SettingsService')).toEqual(
       `
-        addCustomServer addManualInterpreter addOnboardingKiloProvider admitReviewerExecutionModel admitSessionDetailsExecutionTarget admitSubagentExecutionModel admitVisionModel allowNotebookNetworkDestination allowNotebookNetworkDomain authenticateCustomServer authenticateDeviceCredential bootstrap buildCustomServerTemplateExport
+        addCustomServer acknowledgeTeamSkillChanges addManualInterpreter addOnboardingKiloProvider admitReviewerExecutionModel admitSessionDetailsExecutionTarget admitSubagentExecutionModel admitVisionModel allowNotebookNetworkDestination allowNotebookNetworkDomain authenticateCustomServer authenticateDeviceCredential bootstrap buildCustomServerTemplateExport
         buildSkillExport beginTeamLogin beginXaiOAuthLogin cancelClaudeIsolatedLogin cancelClaudeLogin cancelCodexLogin cancelTeamLogin checkTeam cancelCustomServerAuthentication cancelDeviceCredentialAuthentication cancelXaiOAuthLogin captureActiveAgentBackendSelection captureActiveExplicitAgentBackendTarget checkEnvironment classification clearGrantedLocalRoots codeBuddySkillCatalog codexSkillCatalog
         codexSkillDescriptorsForIds createDeviceCredential createSkill deleteProvider deleteSkill detectClaude detectCodeBuddy detectCodex
         detectOpencode deviceCredentialConsumerIds deviceCredentialIdForServer disconnectCustomServer disconnectDeviceCredential dismissLegacyDataMovePrompt executeTeamSkill getActiveInstallId getAgentEnvironmentCreationEnabled getAppIconVariant getClosePreference
         getComputeBookmarks getConnectorDetail getConnectors getConversationSkillImportEnabled getGitHubTokenStatus getGrantedLocalRoots getLocalShellRuntimePreference getManualInterpreters getComputePythonRuntime getNotebookFolderRestrictionEnabled getNotebookNetwork getNotebookNetworkStatus getNotificationsEnabled getPackageMirror
-        getPreflight getRuntimeEnablement getSettingsView getShowNotificationContent getSkillDetail getSkillMarketplaceBatch getSkillMarketplaceDetail getWslSetupStatus getWsl2BashPreviewStatus hasActiveInstall holdInstallAdmission quiesceAuthentication
-        getTeamCallPoints getTeamCase getTeamCaseDownload getTeamLiteratureAccount getTeamView getStoredSettings importAgentHomeSkills importSkill importSkillArchiveBatch importSkillZip
+        getPreflight getRuntimeEnablement getSettingsView getShowNotificationContent getSkillDetail getSkillMarketplaceBatch getSkillMarketplaceDetail getWslSetupStatus getWsl2BashPreviewStatus hasActiveInstall handleLocalSkillsChangedForTeamNotifications holdInstallAdmission quiesceAuthentication
+        getTeamAnnouncementDetail getTeamCallPoints getTeamCase getTeamCaseDownload getTeamLiteratureAccount getTeamNotificationsSnapshot getTeamView getStoredSettings importAgentHomeSkills importSkill importSkillArchiveBatch importSkillZip
         cancelNotebookNetworkSetup importSkillZipBatch installClaude installCodeBuddy installCodex installMissingWslDependencies installNotebookNetwork installOpencode installPi installRecommendedWslDistro installSkillMarketplace installWslPlatform isEncryptionAvailable
-        isNpmAvailable listAgentHomeSkills listConnectors listDeviceCredentials listHostSkills listTeamCases listSkillMarketplace listSkills listSpecialistSkillCatalog listUserSkills
+        isNpmAvailable listAgentHomeSkills listConnectors listDeviceCredentials listHostSkills listTeamCases listSkillMarketplace listSkills listSpecialistSkillCatalog listUserSkills loadMoreTeamAnnouncements
         dispose codeBuddyAccount initializeCodexAutoFallbackMigration initializeTeam loginClaudeShared loginIsolatedClaude loginIsolatedClaudeBrowser loginIsolatedCodex
-        logoutClaudeShared logoutIsolatedClaude logoutTeam logoutIsolatedCodex logoutXaiOAuth markOnboardingComplete
-        markPathsNormalized migrateAgentHomeSkillIdentities openHarnessSession openWslTerminal prepareDelegatedSkills previewAgentHomeSkill previewCustomServerTemplateExport
-        previewCustomServerTemplateImport previewGitHubSkill previewSkillArchive previewSkillZip refreshTeam
+        logoutClaudeShared logoutIsolatedClaude logoutTeam logoutIsolatedCodex logoutXaiOAuth markOnboardingComplete markTeamAnnouncementRead
+        markPathsNormalized migrateAgentHomeSkillIdentities notifyTeamNotificationsOnline openHarnessSession openWslTerminal prepareDelegatedSkills previewAgentHomeSkill previewCustomServerTemplateExport
+        previewCustomServerTemplateImport previewGitHubSkill previewSkillArchive previewSkillZip refreshTeam refreshTeamNotifications
         createWslSupportHandoff probeWslSetup provisionedConnectorSkillNames publishHostSkill refreshProviderModels registeredHelperCatalog removeCustomServer removeDeviceCredential removeGitHubToken removeNotebookNetwork
         removeManualInterpreter resolveActiveModelChangeTarget resolveActiveReasoningEffort restoreLocalShellRuntimePreference reviewNotebookPrivateDestination
         resolveAdmittedSubagentBackend resolveAgentBackend resolveDeviceOAuthCredential resolveExplicitAgentBackend resolveExplicitDirectProvider resolveSkillDocument resolveSubagentExecutionModel saveCustomServerOAuthState saveGitHubToken saveValidatedProvider
@@ -696,6 +697,7 @@ describe('Settings backend ownership architecture', () => {
       'dataRootIsInitialDefault',
       'defaultPermissionProfile',
       'disabledSkillIds',
+      'filmSpeech',
       'githubTokenMask',
       'githubTokenRef',
       'grantedLocalRoots',
@@ -725,6 +727,8 @@ describe('Settings backend ownership architecture', () => {
       'reviewerModel',
       'sessionDetailsModel',
       'showNotificationContent',
+      'speechRevision',
+      'speechServices',
       'subagentModel',
       'version',
       'visionModel',

@@ -339,6 +339,7 @@ export class NotebookSessionAggregate<
   // executor, so their persistence cannot land on a successor.
   private executorLifecycleQueue: Promise<void> = Promise.resolve()
   private readonly executionQueues = new Map<string, Promise<unknown>>()
+  private readonly pendingExecutions = new Map<string, Promise<unknown>>()
   private controlQueue: Promise<unknown> = Promise.resolve()
   private mcpRpcConnection:
     | {
@@ -564,7 +565,25 @@ export class NotebookSessionAggregate<
     const previous = this.executionQueues.get(processKey) ?? Promise.resolve()
     const queued = enqueueSerialTask(previous, task, signal)
     this.executionQueues.set(processKey, queued.tail)
+    this.trackPendingExecution(processKey, queued.tail)
     return queued.result
+  }
+
+  private trackPendingExecution(processKey: string, tail: Promise<unknown>): void {
+    this.pendingExecutions.set(processKey, tail)
+    void tail.then(() => {
+      if (this.pendingExecutions.get(processKey) === tail) this.pendingExecutions.delete(processKey)
+    })
+  }
+
+  canRestartIdleProcess(processKey: string, epoch: string): boolean {
+    return Boolean(
+      epoch &&
+      this.currentKernelEpochId(processKey) === epoch &&
+      this.kernelStatus(processKey) === 'idle' &&
+      !this.pendingExecutions.has(processKey) &&
+      (this.executorValue.restartProcess || this.executorValue.terminate)
+    )
   }
 
   async drainExecution(processKey: string): Promise<void> {
@@ -579,6 +598,7 @@ export class NotebookSessionAggregate<
   enqueueControl<T>(task: () => Promise<T>, signal?: AbortSignal): Promise<T> {
     const queued = enqueueSerialTask(this.controlQueue, task, signal)
     this.controlQueue = queued.tail
+    this.trackPendingExecution('repl', queued.tail)
     return queued.result
   }
 

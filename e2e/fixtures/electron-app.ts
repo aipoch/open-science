@@ -5,6 +5,7 @@ import {
   runFixtureCleanup
 } from './local-service-cleanup'
 import { expect, test as base, type TestInfo } from '@playwright/test'
+import { waitForRuntimeStopped } from '../../src/main/runtime-stop-confirmation'
 import { buildShellProcessEnvironment } from '@aipoch/environment'
 import { execFileSync, spawn } from 'node:child_process'
 import { once } from 'node:events'
@@ -471,6 +472,7 @@ type NativeMenuProbe = {
 type ElectronApp = {
   addCleanupAudit: (audit: () => Promise<void>) => void
   isolatedDataRoot: () => Promise<string>
+  captureBackend: () => ReturnType<typeof observeFixtureService>
   captureBrandState: () => Promise<BrandState>
   captureProcessState: () => Promise<{ pid: number; executable: string; home: string }>
   waitForProcessExit: () => Promise<{ code: number | null; signal: NodeJS.Signals | null }>
@@ -480,6 +482,14 @@ type ElectronApp = {
 
   readonly page: Page
   openAdditionalRenderer: (options?: { mouseAndTouch?: boolean }) => Promise<Page>
+  interceptNextFolderRequest: (
+    fault:
+      | 'delay-downgrade-reply'
+      | 'delay-upgrade'
+      | 'delay-revoke'
+      | 'lose-revoke-reply'
+      | 'disconnect-listing'
+  ) => Promise<JSHandle<{ reached: boolean; release: () => void }>>
   readNotebookFixtureRuns: (projectId: string, sessionId: string) => Promise<NotebookRunRecord[]>
   restoreTeamFixtureSession: (serverUrl: string) => Promise<Page>
   authenticatedWebUrl: () => Promise<string>
@@ -1071,7 +1081,12 @@ const openMainWindow = async (
   windowMode: E2eWindowMode,
   onFirstReady?: (page: Page) => Promise<void>
 ): Promise<Page> => {
-  const page = await application.firstWindow()
+  // Windows runners can spend the same startup budget used by renderer readiness before
+  // creating the first BrowserWindow. Keep Playwright's event wait aligned with that budget
+  // instead of failing at its 30-second default.
+  const page = await application.firstWindow({
+    timeout: process.platform === 'win32' ? 180_000 : 30_000
+  })
   if (process.env.OPEN_SCIENCE_E2E_USE_CASE_GATE) {
     await page.route(
       'https://statics.aipoch.com/open-science/usecases/**/{cover,gallery-cover}.png',
@@ -1386,6 +1401,55 @@ class ElectronAppHarness implements ElectronApp {
       })
       await bridge.api.compute.bookmarksSet('ssh:a11y-fixture', ['/scratch/fixture/pinned'])
     })
+  }
+
+  async interceptNextFolderRequest(
+    fault:
+      | 'delay-downgrade-reply'
+      | 'delay-upgrade'
+      | 'delay-revoke'
+      | 'lose-revoke-reply'
+      | 'disconnect-listing'
+  ): Promise<JSHandle<{ reached: boolean; release: () => void }>> {
+    return this.runningApplication.evaluateHandle(({ ipcMain }, fault) => {
+      const channel = {
+        'delay-downgrade-reply': 'local-fs:granted-roots:set-access',
+        'delay-upgrade': 'local-fs:granted-roots:set-access',
+        'delay-revoke': 'local-fs:granted-roots:remove',
+        'lose-revoke-reply': 'local-fs:granted-roots:remove',
+        'disconnect-listing': 'local-fs:list-dir'
+      }[fault]
+      const handlers = Reflect.get(ipcMain, '_invokeHandlers') as Map<
+        string,
+        (...args: unknown[]) => Promise<unknown>
+      >
+      const original = handlers.get(channel)
+      if (!original) throw new Error(`Missing folder handler for ${channel}`)
+      const gate = Promise.withResolvers<void>()
+      const probe = { reached: false, release: () => gate.resolve() }
+      handlers.set(channel, async (...args) => {
+        handlers.set(channel, original)
+        if (fault === 'disconnect-listing') {
+          probe.reached = true
+          const error = new Error('Desktop runtime is disconnected.')
+          error.name = 'DesktopRuntimeWriteNotSubmittedError'
+          throw error
+        }
+        if (fault === 'delay-upgrade' || fault === 'delay-revoke') {
+          probe.reached = true
+          await gate.promise
+          return original(...args)
+        }
+        const result = await original(...args)
+        probe.reached = true
+        if (fault === 'delay-downgrade-reply') {
+          await gate.promise
+          return result
+        }
+        throw new Error('Fixture lost folder change acknowledgement')
+      })
+      return probe
+    }, fault)
   }
 
   async openAdditionalRenderer({ mouseAndTouch = false } = {}): Promise<Page> {
@@ -2171,6 +2235,10 @@ class ElectronAppHarness implements ElectronApp {
     this.sabotagedDelegatedHandoffs.delete(childName)
   }
 
+  captureBackend(): ReturnType<typeof observeFixtureService> {
+    return observeFixtureService(this.roots.storageRoot)
+  }
+
   async isolatedDataRoot(): Promise<string> {
     const dataRoot = await realpath(
       await this.page.evaluate(async () => (await window.api.storage.getInfo()).dataRoot)
@@ -2248,6 +2316,10 @@ class ElectronAppHarness implements ElectronApp {
     const child = this.applicationProcess
     if (!child) throw new Error('No captured Electron child is available to terminate.')
     await this.stopElectronTrace(application)
+    const service =
+      process.platform === 'win32' && options.force
+        ? await observeFixtureService(this.roots.storageRoot)
+        : undefined
     const windowsTree =
       process.platform === 'win32'
         ? await captureWindowsElectronTree(application, child)
@@ -2256,6 +2328,11 @@ class ElectronAppHarness implements ElectronApp {
     if (windowsTree) await reapWindowsElectronTree(windowsTree)
     else if (!result.reaped)
       throw new Error('Electron crash simulation did not reap the process tree.')
+    if (service) {
+      // Confirm the crashed service released the profile before starting a new owner.
+      const lease = await waitForRuntimeStopped({ ...service, requireCleanExit: false })
+      lease.release()
+    }
     this.resourceProfiler?.detach(application)
     this.application = undefined
     this.applicationProcess = undefined
@@ -2752,7 +2829,10 @@ const test = base.extend<{ app: ElectronApp; windowMode: E2eWindowMode }>({
       }
       if (bodyError !== undefined) throw bodyError
     },
-    process.platform === 'win32' ? { timeout: 240_000 } : {}
+    // Windows startup can consume 180 seconds before the first window and another
+    // 180 seconds while renderer readiness completes. Leave room for fixture setup
+    // around those two bounded phases instead of expiring at 240 seconds.
+    process.platform === 'win32' ? { timeout: 420_000 } : {}
   ]
 })
 

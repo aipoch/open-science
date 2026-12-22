@@ -83,6 +83,8 @@ const ResponsivePreview = (): React.JSX.Element => {
   const store = usePreviewWorkbenchStore()
   return (
     <WorkspacePanelLayout
+      projectName="Research project"
+      canImport={false}
       projectId={projectId}
       tabs={layout}
       primaryPane="conversation"

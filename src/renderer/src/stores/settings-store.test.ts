@@ -2605,6 +2605,17 @@ describe('settings store: setClosePreference', () => {
 })
 
 describe('settings store: setProjectFilesFilter', () => {
+  it('reuses a committed folder selection but persists a replacement grant', async () => {
+    const selected = { sourceMode: 'local' as const, localRootId: 'original' }
+    useSettingsStore.setState({ projectFilesFilter: selected })
+    await useSettingsStore.getState().setProjectFilesFilter({ ...selected })
+    expect(api.setProjectFilesFilter).not.toHaveBeenCalled()
+    await useSettingsStore.getState().setProjectFilesFilter({ ...selected, localRootId: 'new' })
+    expect(api.setProjectFilesFilter).toHaveBeenCalledExactlyOnceWith({
+      filter: { ...selected, localRootId: 'new' }
+    })
+  })
+
   it('forwards a saved filter and can reset to the default', async () => {
     await useSettingsStore
       .getState()

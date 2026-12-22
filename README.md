@@ -51,17 +51,17 @@
   <a href="./docs/es/README.md"><img alt="Español README" src="https://img.shields.io/badge/Español-d9d9d9"></a>
 </p>
 
-### 💡 AIPOCH Open-Science v1.4.4 updates
+### 💡 AIPOCH Open-Science v1.4.6 updates
 
-_December 14, 2026_
+_December 20, 2026_
 
-- **Dictate in the browser too**: Open-Science in a browser on the same computer now puts a microphone next to **Send**, and the recording is transcribed on your own machine — the audio never leaves your computer.
-- **Tabs for conversations and previews**: drag a conversation or a preview from one pane to the other, keep several open at once, and collapse either pane. The layout is remembered per project.
-- **A package can carry a folder**: sharing a conversation as a package now accepts a Skill, Connector or Specialist folder, and an imported attachment can be installed straight from its preview.
-- **CodeBuddy sign-in and GPT-6.3 Astra**: the welcome screen offers a **CodeBuddy** card for the China and International sites, and GPT-6.3 Astra joins the OpenAI model list with a 1,050,000-token context.
-- **A film that shows the whole conversation**: a research film now takes its scene from the visible conversation, opens at the first message, and gives the evidence panel room to be read.
+- **Team updates in your message center**: read team announcements, get notified about new Team Skills and shared Team Cases, and see updates or removals for your installed Team Skills with real-time sync.
+- **Offline 3D asset scenes**: use JavaScript tools in the built-in 3D Assets skill to build editable, standalone HTML scenes from your session's figures, data, and Notebook results.
+- **MiniMax narration presets**: configure Speech 2.8 HD or Turbo voices for China or Global regions to narrate research films in eight languages.
+- **Attachment previews from the literature list**: open PDFs directly and browse non-PDF attachments grouped by tables, images, and other files.
+- **Smoother packages and folder permissions**: import introductions from attachment folders and drop `.science` packages across the workspace. Revoking or narrowing folder access takes effect immediately for new work. Running Notebooks continue and may retain their previous access until they exit or are restarted while idle.
 
-[View the full v1.4.4 release notes](https://github.com/aipoch/open-science/releases/tag/v1.4.4)
+[View the full v1.4.6 release notes](https://github.com/aipoch/open-science/releases/tag/v1.4.6)
 
 <a id="share-your-research"></a>
 
@@ -69,7 +69,7 @@ _December 14, 2026_
 
 **Hand off a result with a [`.science` package](https://aipoch.com/docs/guides/research-packages/).** Export the conversation branches, file versions, Notebook records, and verification evidence you want to share. You can also include supplemental files. Recipients can import the package into their own projects, open the read-only record, and trace a figure or table back to its inputs. Verification records describe the sender’s checks. In the desktop app, **Fork to continue** creates a writable copy.
 
-**Present the same work as a [Research Film](https://aipoch.com/docs/guides/research-films/).** In the desktop app, choose **Generate research film** on a completed conversation branch. Your configured model prepares the presentation from the recorded session, and the film includes English narration. Review the film, then download the HTML player or export an MP4. A `.science` package can also carry the player for a film already generated on an included branch.
+**Present the same work as a [Research Film](https://aipoch.com/docs/guides/research-films/).** In the desktop app, choose **Generate research film** on a completed conversation branch. Your configured model prepares the presentation from the recorded session, with local English narration by default or other languages through a configured speech service. Review the film, then download the HTML player or export an MP4. A `.science` package can also carry the player for a film already generated on an included branch.
 
 ## 🚀 Quick Start
 
@@ -365,13 +365,14 @@ AIPOCH evaluated Open-Science on research tasks ranging from literature search t
 | Analyze biomedical data               | BiomniBench-DA, Public 50                 | **79.05** mean judge score (81.04 and 77.06, weighted equally).                         |
 | Generate hypotheses                   | DiscoveryBench, 25 validation tasks       | **0.7467/1** mean score using a local model judge.                                      |
 | Compare research papers               | ArxivDIGESTables-Clean, 100 test tasks    | **49.03%** (`score_tables/mean`). Local run with an alternate judge.                    |
+| Computational materials science       | CompMat-Bench Tasks (SF)                  | **98.9%** (93/94) on fully guided single-step tasks in a local run with GPT-6.2 Astra.  |
 
 <details>
 <summary>Evaluation scope and reports</summary>
 
 These local runs used different metrics, models, and task sets from August to December 2026. The scores describe those runs. They were not rerun for this release.
 
-[Evaluation overview](https://aipoch.com/benchmark/open-science) · [CORE-Bench-Hard report](https://aipoch.com/blog/aipoch-open-science-core-bench-hard) · [BiomniBench-DA report](https://aipoch.com/blog/open-science-biomnibench-da) · [TB-Science 0.1 local result](https://aipoch.com/blog/aipoch-open-science-terminal-bench-science-local-result) · [SUPER-Expert local result](https://aipoch.com/blog/aipoch-open-science-astabench-super-expert-local-result) · [SWE-bench Science local result](https://aipoch.com/blog/aipoch-open-science-swe-bench-science-local-result) · [ArxivDIGESTables-Clean · report](https://aipoch.com/blog/aipoch-open-science-arxivdigestables-clean)
+[Evaluation overview](https://aipoch.com/benchmark/open-science) · [CORE-Bench-Hard report](https://aipoch.com/blog/aipoch-open-science-core-bench-hard) · [BiomniBench-DA report](https://aipoch.com/blog/open-science-biomnibench-da) · [TB-Science 0.1 local result](https://aipoch.com/blog/aipoch-open-science-terminal-bench-science-local-result) · [SUPER-Expert local result](https://aipoch.com/blog/aipoch-open-science-astabench-super-expert-local-result) · [SWE-bench Science local result](https://aipoch.com/blog/aipoch-open-science-swe-bench-science-local-result) · [ArxivDIGESTables-Clean · report](https://aipoch.com/blog/aipoch-open-science-arxivdigestables-clean) · [CompMat-Bench · report](https://aipoch.com/blog/aipoch-open-science-compmat-bench)
 
 </details>
 

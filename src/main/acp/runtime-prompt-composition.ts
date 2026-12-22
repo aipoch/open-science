@@ -931,7 +931,8 @@ const composeAcpRuntimePromptOwners = (
             delegatedMessageId,
             applicationPrompt,
             approvedHandoffContinuation,
-            continuationAdmission
+            continuationAdmission,
+            ordinarySend
           ) => {
             const provenance = request.provenanceContext
             if (
@@ -945,16 +946,17 @@ const composeAcpRuntimePromptOwners = (
               .lookup(request.sessionId)
               ?.aggregate.snapshot()
             const backend = base.backendGeneration.current
-            await options.runtimeSessions!.begin(
-              {
-                projectId: projectId(request.sessionId),
-                sessionId: request.sessionId,
-                promptMessageId: provenance.promptMessageId,
-                agentFrameId: provenance.agentFrameId,
-                messageBranchId: provenance.messageBranchId,
-                runtimeSegmentId: provenance.runtimeSegmentId,
-                executionId
-              },
+            const scope = {
+              projectId: projectId(request.sessionId),
+              sessionId: request.sessionId,
+              promptMessageId: provenance.promptMessageId,
+              agentFrameId: provenance.agentFrameId,
+              messageBranchId: provenance.messageBranchId,
+              runtimeSegmentId: provenance.runtimeSegmentId,
+              executionId
+            }
+            const admitted = await options.runtimeSessions!.begin(
+              scope,
               {
                 ...(aggregate?.providerSessionId
                   ? { providerSessionId: aggregate.providerSessionId }
@@ -974,8 +976,16 @@ const composeAcpRuntimePromptOwners = (
                   : {}),
                 ...(approvedHandoffContinuation ? { approvedHandoffContinuation } : {})
               },
-              continuationAdmission
+              continuationAdmission,
+              ...(ordinarySend ? ([ordinarySend] as const) : [])
             )
+            if (
+              ordinarySend &&
+              admitted.runtimeSessionAdmissions?.some(({ executionId: id }) => id === executionId)
+            ) {
+              return () => options.runtimeSessions!.assertSendDispatchCurrent(scope)
+            }
+            return undefined
           },
           assertRuntimeSessionAdmissionAvailable: (sessionId: string) =>
             options.runtimeSessions!.assertAdmissionAvailable(sessionId),

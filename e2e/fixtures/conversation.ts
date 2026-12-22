@@ -1,5 +1,47 @@
+import { resolve } from 'node:path'
 import { expect } from '@playwright/test'
-import type { Locator, Page } from 'playwright'
+import type { CDPSession, Locator, Page } from 'playwright'
+
+export function nativePackageDrag(cdp: CDPSession) {
+  const data = {
+    items: [],
+    files: [resolve('src/main/session-package/fixtures/session-package-v0.31.1-minimal.science')],
+    dragOperationsMask: 1
+  }
+  return async (
+    target: Locator,
+    type: 'dragEnter' | 'dragOver' | 'drop' | 'dragCancel'
+  ): Promise<void> => {
+    const box = (await target.boundingBox())!
+    await cdp.send('Input.dispatchDragEvent', {
+      type,
+      x: box.x + box.width / 2,
+      y: box.y + box.height / 2,
+      data
+    })
+  }
+}
+
+// Only use the active import's own controls, even when another guide is visible.
+export const clickImportedGuideAction = async (
+  page: Page,
+  name: 'Discuss' | 'View replay' | 'Fork to continue'
+): Promise<void> => {
+  const history = page.getByRole('region', { name: 'Imported research history', exact: true })
+  const guideButton = history.getByRole('button', { name: 'Session package guide', exact: true })
+  const inline = history.getByRole('button', { name, exact: true })
+  await expect(guideButton.or(inline)).toBeVisible()
+  if (await inline.isVisible()) return inline.click()
+  const source = page.getByTestId('workspace-file-drop-zone').filter({ has: history })
+  const sessionId = await source.getAttribute('data-session-id')
+  expect(sessionId).toBeTruthy()
+  await guideButton.click()
+  await page
+    .getByRole('region', { name: 'Session package guide', exact: true })
+    .and(page.locator(`[data-session-id="${sessionId}"]`))
+    .getByRole('button', { name, exact: true })
+    .click()
+}
 
 // Submission only; reply, streaming and failure expectations belong to the caller.
 export const submitPromptViaUi = async (page: Page, prompt: string): Promise<void> => {

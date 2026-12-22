@@ -2,6 +2,7 @@
 import { act } from 'react'
 import { fireEvent, screen } from '@testing-library/react'
 import {
+  observeNotebookMemoryPolicy,
   presentNotebookMemoryRejection,
   useNotebookMemoryNoticeStore
 } from '@/stores/notebook-memory-notice-store'
@@ -14,6 +15,7 @@ import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type * as React from 'react'
 
+import { NotebookMemoryPressureNotice } from './NotebookMemoryNoticeBridge'
 import { useNavigationStore } from '@/stores/navigation-store'
 import {
   createInitialPreviewWorkbenchState,
@@ -332,6 +334,45 @@ describe('WorkspacePage Compute entry with Web capabilities', () => {
     ).toEqual([expect.objectContaining({ computeResourceRequest: undefined })])
     await act(async () => fireEvent.click(screen.getByRole('button', { name: 'Current project' })))
     expect(screen.getByRole('button', { name: 'Current project', pressed: true })).toBeTruthy()
+  })
+
+  it('offers Compute on the pressure toast only when ready and dismisses it after opening', async () => {
+    const renderWithToast = async (ready: boolean): Promise<void> => {
+      await act(async () =>
+        root.render(
+          <>
+            <WorkspacePage
+              isSessionPersistenceHydrated={true}
+              isSessionPersistenceReady={ready}
+              canDeleteConversations={true}
+            />
+            <NotebookMemoryPressureNotice />
+          </>
+        )
+      )
+    }
+    const pressure = {
+      hasLiveResources: true,
+      memory: {
+        status: 'pressured',
+        reason: 'mac-memory-warning',
+        source: 'darwin-sysctl-dispatch',
+        executionScope: 'darwin:host',
+        checkedAt: 1,
+        pressureLevel: 'warning'
+      }
+    } as const
+    await renderWithToast(false)
+    await act(async () => observeNotebookMemoryPolicy(pressure))
+    expect(screen.getByTestId('notebook-memory-pressure-toast')).toBeTruthy()
+    expect(screen.queryByRole('button', { name: 'Open Compute' })).toBeNull()
+
+    await renderWithToast(true)
+    await act(async () => fireEvent.click(screen.getByRole('button', { name: 'Open Compute' })))
+    expect(usePreviewWorkbenchStore.getState().activeItemId).toBe(PROJECT_COMPUTE_PREVIEW_ID)
+    await act(async () => observeNotebookMemoryPolicy(pressure))
+    expect(screen.queryByTestId('notebook-memory-pressure-toast')).toBeNull()
+    expect(memoryRuntime.sendMessage).not.toHaveBeenCalled()
   })
 
   it('keeps the refusal available until the preview leave guard permits opening Compute', async () => {

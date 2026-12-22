@@ -13,12 +13,15 @@ import type {
   AcpCompactSessionRequest,
   AcpPromptRequest,
   AcpResumeSessionRequest,
+  AcpStateCommandResponse,
   AcpSteerFollowUpRequest
 } from '../../shared/acp'
 import type { AcpRuntimeOptions } from './runtime'
 import type { SessionPersistenceCoordinator } from '../session-persistence/coordinator'
 import { DelegateSessionRegistry } from './delegate-session-context'
 import { notebookUserOperation } from '../notebook/execution-intent'
+import { RuntimeSessionSendExpiredError } from '../session-persistence/runtime-session-owner'
+import { composerSend } from './prompt-preparation-owner'
 import { materializeSessionConversationGraph } from '../../shared/session-persistence'
 import { WEB_EVENT_CHANNELS, WEB_INVOKE_CHANNELS } from '../../shared/web-api-map.generated'
 import {
@@ -1713,6 +1716,89 @@ describe('installAcpIpcHandlers — acp:send-prompt notification tracking', () =
       await rejected
     }
   )
+
+  it('returns a preparation failure with a one-use receipt for the original IPC prompt', async () => {
+    registerWithFakes()
+    const scope = {
+      projectId: 'project-1',
+      sessionId: 'session-1',
+      promptMessageId: 'prompt-1',
+      messageBranchId: 'branch-1',
+      runtimeSegmentId: 'segment-1',
+      agentFrameId: 'frame-1',
+      executionId: 'execution-1'
+    }
+    const prompt: AcpPromptRequest = {
+      sessionId: scope.sessionId,
+      text: 'Original message',
+      recoverPreparation: true,
+      sendAttempt: { sendAttemptId: 'attempt-1', promptMessageId: scope.promptMessageId },
+      provenanceContext: {
+        promptMessageId: scope.promptMessageId,
+        messageBranchId: scope.messageBranchId,
+        runtimeSegmentId: scope.runtimeSegmentId,
+        agentFrameId: scope.agentFrameId
+      },
+      attachments: [
+        {
+          id: 'attachment-1',
+          sessionId: scope.sessionId,
+          name: 'notes.txt',
+          originalName: 'notes.txt',
+          path: '/workspace/notes.txt',
+          mimeType: 'text/plain',
+          size: 10
+        }
+      ]
+    }
+    sendPrompt.mockRejectedValueOnce(
+      new RuntimeSessionSendExpiredError(scope, 2, new Error('The SQLite commit expired.'))
+    )
+    const initial = (await handlers.get('acp:send-prompt')!(
+      callerEvent,
+      prompt
+    )) as AcpStateCommandResponse
+    expect(initial).toMatchObject({
+      promptPreparationFailure: {
+        kind: 'prepare-transaction-expired',
+        sessionId: scope.sessionId,
+        promptMessageId: scope.promptMessageId,
+        messageBranchId: scope.messageBranchId,
+        retryToken: expect.any(String),
+        detail: 'The SQLite commit expired.'
+      }
+    })
+    expect(initial.result).not.toHaveProperty('promptPreparationFailure')
+
+    sendPrompt.mockImplementationOnce(async (request: AcpPromptRequest) => {
+      composerSend(request)!.onDispatched!()
+    })
+    const retry = {
+      projectId: scope.projectId,
+      sessionId: scope.sessionId,
+      promptMessageId: scope.promptMessageId,
+      preparationRetryToken: initial.promptPreparationFailure!.retryToken
+    }
+    const continuePrompt = handlers.get('acp:continue-interrupted-turn')!
+    const accepted = continuePrompt(callerEvent, {
+      ...retry,
+      text: 'Changed retry text',
+      attachments: []
+    })
+    const duplicate = continuePrompt({ sender: { id: 12, isDestroyed: () => false } }, retry)
+
+    await expect(accepted).resolves.toMatchObject({
+      revision: expect.any(Number),
+      result: expect.any(Object)
+    })
+    await expect(accepted).resolves.not.toHaveProperty('promptPreparationFailure')
+    await expect(duplicate).resolves.toMatchObject({
+      ok: false,
+      error: { code: 'session-revision-conflict' }
+    })
+    expect(sendPrompt).toHaveBeenCalledTimes(2)
+    expect(sendPrompt.mock.calls[1][0]).toMatchObject(prompt)
+  })
 
   it('accepts only the exact Plan first turn intent from renderer IPC', async () => {
     registerWithFakes()

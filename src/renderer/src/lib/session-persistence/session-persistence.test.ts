@@ -741,6 +741,90 @@ describe('renderer session persistence bridge', () => {
     ])
   })
 
+  it.each(['bound', 'completed', 'newer summary'])(
+    'discards a delayed first-send catalog read after %s',
+    async (state) => {
+      const seed = materializeSessionConversationGraph(createPersistedSession({ revision: 3 }))
+      const pending = useSessionStore.getState().appendPendingUserMessage({
+        projectId: seed.projectId,
+        cwd: seed.cwd,
+        content: 'First message'
+      })!
+      useSessionStore.setState(({ sessions }) => ({
+        sessions: sessions.map((session) => ({ ...session, pendingBindingSessionId: seed.id }))
+      }))
+      let summary: SessionSummary = {
+        ...seed,
+        number: 1,
+        presentedStatus: 'idle',
+        pinned: false,
+        revision: 3,
+        activeMessageCount: 0,
+        artifactCount: 0,
+        filesRevision: 0,
+        needsStartupRecovery: false
+      }
+      const read = createDeferred<PersistedChatSession>()
+      const loadOne = vi.fn().mockReturnValueOnce(read.promise).mockRejectedValue(new Error('Busy'))
+      const api = createApi({
+        list: async (): Promise<ListSessionSummariesResult> => ({
+          sessions: [summary],
+          manifest: { version: SESSION_MANIFEST_VERSION, lastSessionId: seed.id }
+        }),
+        loadHistoryPage: vi.fn(),
+        loadOne
+      })
+      const refresh = (): ReturnType<typeof loadPersistedSessions> =>
+        loadPersistedSessions(
+          api,
+          () => true,
+          () => ({ sessionId: useSessionStore.getState().selectedSessionId }),
+          true
+        )
+      const delayed = refresh()
+      await flushMicrotasks()
+      expect(loadOne).toHaveBeenCalledOnce()
+      if (state === 'newer summary') {
+        summary = { ...summary, revision: 4 }
+        await refresh()
+        read.resolve(seed)
+        await delayed
+        const target = useSessionStore.getState().sessions.find(({ id }) => id === seed.id)
+        expect(target).toMatchObject({ revision: 4, contentLoaded: false })
+        loadOne.mockResolvedValueOnce({ ...seed, revision: 4 })
+        await refresh()
+        const loaded = useSessionStore.getState().sessions.find(({ id }) => id === seed.id)
+        expect(loaded).toMatchObject({ revision: 4, cwd: seed.cwd })
+        expect(loaded?.contentLoaded).not.toBe(false)
+        return
+      }
+      useSessionStore.getState().bindPendingSession({
+        pendingSessionId: pending.sessionId,
+        sessionId: seed.id,
+        preparationBaseline: seed
+      })
+      if (state === 'completed') {
+        const current = useSessionStore.getState().sessions[0]
+        useSessionStore.getState().upsertPersistedSession({
+          ...toPersistedSession(current),
+          revision: 4,
+          activeRun: undefined,
+          status: 'idle'
+        })
+      }
+      read.resolve(seed)
+      await delayed
+      expect(useSessionStore.getState().sessions).toMatchObject([
+        {
+          id: seed.id,
+          revision: state === 'bound' ? 3 : 4,
+          status: state === 'bound' ? 'running' : 'idle',
+          messages: [{ id: pending.messageId }]
+        }
+      ])
+    }
+  )
+
   it('uses the current selection when a summary refresh resolves after navigation', async () => {
     const deferred = createDeferred<ListSessionSummariesResult>()
     const first = createPersistedSession({ id: 'session-1' })

@@ -3,6 +3,7 @@ import { describe, expect, it } from 'vitest'
 import {
   describeInvalidLocalPath,
   describeLocalListingError,
+  effectiveLocalRoot,
   isLocalPathRoot,
   isSensitiveLocalPath,
   localDriveRootFor,
@@ -15,6 +16,31 @@ import {
   type LocalDirEntry,
   type LocalDrive
 } from './local-fs'
+
+describe('effectiveLocalRoot', () => {
+  const parent = { id: '1', name: 'data', path: '/data', access: 'ro' as const }
+  const child = { id: '2', name: 'a', path: '/data/a', access: 'rw' as const }
+  it('combines grants without broadening access to siblings', () => {
+    expect(effectiveLocalRoot('/data/a/file', [parent, child], 'linux')).toBe(child)
+    expect(effectiveLocalRoot('/data/ab', [parent, child], 'linux')).toBe(parent)
+    expect(effectiveLocalRoot('/database', [parent, child], 'darwin')).toBeUndefined()
+    expect(
+      effectiveLocalRoot(
+        '/data/a',
+        [
+          { ...parent, access: 'rw' },
+          { ...child, access: 'ro' }
+        ],
+        'darwin'
+      )?.id
+    ).toBe('1')
+  })
+  it('compares Windows paths ignoring slash style and case', () => {
+    expect(effectiveLocalRoot('D:/data/a', [{ ...parent, path: 'd:\\DATA\\' }], 'win32')?.id).toBe(
+      '1'
+    )
+  })
+})
 
 describe('validateLocalPath', () => {
   it('accepts absolute paths', () => {

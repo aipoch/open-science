@@ -156,6 +156,8 @@ export type ModelConfigContext = {
   // Detected version of the native CLI behind an adapter. Codex uses this to trust bundled model
   // metadata only when the model/version pair is explicitly known.
   nativeVersion?: string
+  // Verified desktop plugin hooks, tool catalog and ACP permission identity.
+  openCodeDesktopTools?: boolean
   responsesConnection?: ResponsesConnection
   // Shared credential of the app-owned loopback bridges behind Pi's model catalog. The token is sent
   // over ACP authentication and must remain out of generated config files and the child environment.
@@ -365,6 +367,8 @@ export type ResolvedAgentBackend = {
   // Probed from the executable for this generation, never persisted as session state.
   opencodeMajorVersion?: 1 | 2
   opencodeDesktopPlugin?: string
+  // App-managed Skill packages admitted to this OpenCode generation.
+  opencodeSkillReads?: { protectedRoot: string; packageRoots: readonly string[] }
   // Hash of the restricted launch inputs before a local provider bridge substitutes its URL and token.
   restrictedLaunchKey?: string
   proxyEnvironmentMode?: ProxyEnvironmentMode

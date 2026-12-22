@@ -2,7 +2,7 @@ import { useState, type ReactNode } from 'react'
 import { useTranslation } from 'react-i18next'
 
 import { cn } from '@/lib/utils'
-import { Alert, type AlertProps } from '@/components/ui/alert'
+import { Alert, type StandardAlertProps } from '@/components/ui/alert'
 
 type SessionPersistenceAlertProps = {
   title: string
@@ -11,7 +11,7 @@ type SessionPersistenceAlertProps = {
   children?: ReactNode
   inline?: boolean
   className?: string
-  onDismiss?: AlertProps['onDismiss']
+  onDismiss?: StandardAlertProps['onDismiss']
   dismissLabel?: string
   onRetry?: () => void
   retrying?: boolean

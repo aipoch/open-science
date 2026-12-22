@@ -4,5 +4,6 @@
     "composite": true,
     "noEmitOnError": true,
     "tsBuildInfoFile": "./.cache/dev.tsbuildinfo"
-  }
+  },
+  "references": [{ "path": "../speech/tsconfig.dev.json" }]
 }

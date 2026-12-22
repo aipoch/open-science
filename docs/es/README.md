@@ -53,17 +53,17 @@
 
 > Este documento es una traducción del `README.md` en inglés. En caso de discrepancia, prevalece la [versión en inglés](../../README.md).
 
-### 💡 AIPOCH Open-Science v1.4.4 — Novedades
+### 💡 AIPOCH Open-Science v1.4.6 — Novedades
 
-_14 de diciembre de 2026_
+_20 de diciembre de 2026_
 
-- **Dictado también en el navegador**: Open-Science abierto en un navegador del mismo equipo coloca ahora un micrófono junto a «Enviar ahora», y la grabación se reconoce en su propio equipo: el audio nunca sale de ese equipo.
-- **Pestañas para conversaciones y vistas previas**: arrastre una conversación o una vista previa de un panel al otro, mantenga varias abiertas a la vez y repliegue cualquiera de ellos. La disposición se recuerda por proyecto.
-- **Un paquete puede llevar una carpeta**: al compartir una conversación como paquete ahora se puede elegir una carpeta de habilidad, conector o especialista, y un adjunto importado se instala directamente desde su vista previa.
-- **Inicio de sesión de CodeBuddy y GPT-6.3 Astra**: la pantalla de bienvenida ofrece una tarjeta **CodeBuddy** para los sitios de China e internacional, y GPT-6.3 Astra se une a la lista de modelos de OpenAI con un contexto de 1.050.000 tokens.
-- **Una película que muestra toda la conversación**: una película de investigación toma ahora su escena de la conversación visible, empieza por el primer mensaje y deja espacio para leer el panel de evidencias.
+- **Actualizaciones del equipo en su centro de mensajes**: lea los anuncios del equipo, reciba notificaciones sobre nuevas habilidades del equipo y casos del equipo compartidos, y consulte las actualizaciones o eliminaciones de sus habilidades del equipo instaladas con sincronización en tiempo real.
+- **Escenas de recursos 3D sin conexión**: utilice herramientas de JavaScript en la habilidad integrada 3D Assets para crear escenas HTML editables y autónomas a partir de las figuras, los datos y los resultados del Notebook de su sesión.
+- **Ajustes predefinidos de narración con MiniMax**: configure voces Speech 2.8 HD o Turbo para las regiones de China o Global para narrar películas de investigación en ocho idiomas.
+- **Previsualización de archivos adjuntos desde la lista de literatura**: abra los PDF directamente y explore los archivos adjuntos que no son PDF agrupados en tablas, imágenes y otros archivos.
+- **Paquetes y permisos de carpetas más fluidos**: importe introducciones desde carpetas de archivos adjuntos y suelte paquetes `.science` en cualquier parte del espacio de trabajo. Al revocar o restringir el acceso a una carpeta, el cambio se aplica de inmediato a las tareas nuevas. Los Notebooks en ejecución siguen funcionando y pueden conservar los permisos anteriores hasta que se cierren o se reinicien en reposo.
 
-[Notas completas v1.4.4](https://github.com/aipoch/open-science/releases/tag/v1.4.4)
+[Notas completas v1.4.6](https://github.com/aipoch/open-science/releases/tag/v1.4.6)
 
 <a id="share-your-research"></a>
 
@@ -71,7 +71,7 @@ _14 de diciembre de 2026_
 
 Entregue un [paquete `.science`](https://aipoch.com/docs/guides/research-packages/) con las ramas de conversación, versiones de archivos, registros del Notebook y comprobaciones que desee compartir. También puede adjuntar archivos complementarios. Quien lo reciba podrá importarlo en su proyecto y consultar el registro de solo lectura para rastrear una figura o tabla hasta sus datos de entrada. Las verificaciones corresponden a quien envía el paquete. En la aplicación de escritorio, una bifurcación crea una copia editable.
 
-Presente el trabajo en un [vídeo de investigación](https://aipoch.com/docs/guides/research-films/). En la aplicación de escritorio, genere el vídeo a partir de una rama de conversación finalizada. El modelo configurado prepara la presentación a partir del registro y el vídeo incluye narración en inglés. Revise el vídeo y descargue el reproductor HTML o exporte un MP4. El paquete `.science` también puede incluir el reproductor de un vídeo ya generado en una de sus ramas.
+Presente el trabajo en un [vídeo de investigación](https://aipoch.com/docs/guides/research-films/). En la aplicación de escritorio, genere el vídeo a partir de una rama de conversación finalizada. El modelo configurado prepara la presentación a partir del registro, con narración local en inglés de forma predeterminada u otros idiomas mediante un servicio de voz configurado. Revise el vídeo y descargue el reproductor HTML o exporte un MP4. El paquete `.science` también puede incluir el reproductor de un vídeo ya generado en una de sus ramas.
 
 ## 🚀 Inicio rápido
 
@@ -173,6 +173,7 @@ AIPOCH evaluó AIPOCH Open-Science en tareas que abarcan encontrar un artículo,
 | Reproducir resultados publicados     | CORE-Bench-Hard                              | CORE-Bench-Hard — 36 de 37 tareas de prueba correctas (97,30 %) en la evaluación local. El recuento incluye repeticiones.                                                                                  |
 | Formular hipótesis a partir de datos | DiscoveryBench                               | DiscoveryBench — En un subconjunto de 25 tareas de validación, la puntuación media del modelo evaluador local fue de 0,7467/1.                                                                             |
 | Comparar artículos científicos       | ArxivDIGESTables-Clean, 100 tareas de prueba | **49.03%** (`score_tables/mean`). Evaluación local con un modelo evaluador alternativo.                                                                                                                    |
+| Ciencia de materiales computacional  | CompMat-Bench Tasks (SF)                     | En una evaluación local con GPT-6.2 Astra se completaron 93 de 94 tareas de un solo paso con guía completa (**98.9%**).                                                                                    |
 
 <details>
 <summary>Alcance de la evaluación e informes</summary>
@@ -184,6 +185,8 @@ Consulte el [informe de AstaBench y ASI-Bench](https://aipoch.com/benchmark/open
 [CORE-Bench-Hard · Informe de reproducibilidad](https://aipoch.com/blog/aipoch-open-science-core-bench-hard)
 
 [ArxivDIGESTables-Clean · Informe](https://aipoch.com/blog/aipoch-open-science-arxivdigestables-clean)
+
+[CompMat-Bench · Informe](https://aipoch.com/blog/aipoch-open-science-compmat-bench)
 
 </details>
 

@@ -7,7 +7,8 @@ import { dirname, join } from 'node:path'
 import { Worker, type WorkerOptions } from 'node:worker_threads'
 import { availableParallelism, totalmem } from 'node:os'
 import type { VideoSpec } from './timeline.js'
-import type { SpeechSynthesizer } from './narration.js'
+import { assertEnglishVideoSpec, usesPackagedSignoff } from './narration-language.js'
+import type { SpeechSynthesizer } from '@aipoch/speech'
 import type { RemoteSpeechConfig } from './remote-speech.js'
 import {
   SCENE_VIDEO_ALIGNMENT_ENGINE,
@@ -24,17 +25,19 @@ import {
 
 export { ResearchVideoSpeechCleanupError } from './speech-client.js'
 
-export type ResearchVideoGenerationInput = {
+export type NarrationInput =
+  | { modelDirectory: string; speech?: undefined }
+  | { modelDirectory?: string; speech: RemoteSpeechConfig }
+
+export type ResearchVideoGenerationInput = NarrationInput & {
+  languagePlan?: VideoSpec['languagePlan']
   mode?: 'research-explanation' | 'operation-replay' | 'scene-video'
   retainNarration?: boolean
   speechConcurrency?: 1 | 2
   specPath: string
   provenance?: Record<string, unknown>
-  modelDirectory: string
   engineDirectory: string
   outputDirectory: string
-  /** Opt-in remote HTTP speech backend; omit to keep the local Kokoro engine. */
-  speech?: RemoteSpeechConfig
 }
 export type ResearchVideoGenerationResult = {
   playerPath: string
@@ -42,7 +45,10 @@ export type ResearchVideoGenerationResult = {
   duration: number
   preparationMs: number
 }
-export type ResearchVideoWorkerInput = ResearchVideoGenerationInput & { temporaryDirectory: string }
+export type ResearchVideoWorkerInput = Omit<ResearchVideoGenerationInput, 'speech'> & {
+  temporaryDirectory: string
+  speechIdentity?: string
+}
 export type ResearchVideoSpeechInput = {
   kind: 'speech'
   alignWords?: boolean
@@ -123,6 +129,8 @@ export const createResearchVideoGenerator = (options: {
     onProgress?: (progress: ResearchVideoStep) => void
   ): Promise<ResearchVideoGenerationResult> => {
     signal.throwIfAborted()
+    if ((input.languagePlan?.spoken ?? 'en') !== (input.speech?.language ?? 'en'))
+      throw new Error('Narration language does not match the speech target.')
     // Remote synthesis runs in this (host-owned) process so the injected transport governs
     // every request; fail fast on a malformed config before allocating scratch space.
     // remoteAbort fires when the caller aborts OR when this generation settles, so an
@@ -221,7 +229,15 @@ export const createResearchVideoGenerator = (options: {
         execArgv: [],
         resourceLimits: { maxOldGenerationSizeMb: 1024 },
         workerData: {
-          ...input,
+          specPath: input.specPath,
+          languagePlan: input.languagePlan,
+          mode: input.mode,
+          engineDirectory: input.engineDirectory,
+          provenance: input.provenance,
+          retainNarration: input.retainNarration,
+          ...(remote
+            ? { speechIdentity: remote.identity }
+            : { modelDirectory: input.modelDirectory }),
           speechConcurrency,
           outputDirectory: join(temporaryDirectory, 'output'),
           temporaryDirectory
@@ -290,6 +306,7 @@ export const createResearchVideoGenerator = (options: {
                 void pending.finally(() => remoteInFlight.delete(pending))
                 return
               }
+              if (!input.modelDirectory) throw new Error('Missing local narration model')
               speech ??= ownSpeechProcess(
                 (options.createSpeechProcess ?? forkSpeechProcess)(),
                 (reply) => {
@@ -448,14 +465,27 @@ export async function generateResearchVideoInWorker(
   const { buildResearchVideoPlayer, readFilmVoiceTimings } = await import('./build-player.js')
   const { freezeResearchVideoSource } = await import('./freeze-source.js')
   if (input.mode === 'scene-video') {
-    const tour = parseSceneVideoTour(JSON.parse(await readFile(input.specPath, 'utf8')))
+    const tour = parseSceneVideoTour(
+      JSON.parse(await readFile(input.specPath, 'utf8')),
+      undefined,
+      input.languagePlan,
+      { localKokoro: !input.speechIdentity }
+    )
     progress({ phase: 'loading' })
     const speech = join(dirname(input.specPath), 'speech')
     const inputKey = JSON.stringify([
       SCENE_VIDEO_ALIGNMENT_ENGINE,
       input.provenance?.modelRevision,
       synthesizers[0].identity,
-      { ...tour, narration: tour.narration.map((cue) => ({ ...cue, captionLinesZh: undefined })) }
+      ...(input.languagePlan ? [input.languagePlan.spoken] : []),
+      {
+        ...tour,
+        narration: tour.narration.map((cue) => ({
+          ...cue,
+          captionLinesZh: undefined,
+          auxCaptionLines: undefined
+        }))
+      }
     ])
     const cache = await narrationCheckpoint(speech, inputKey, !!input.retainNarration)
     const voice = join(speech, 'voice')
@@ -467,6 +497,7 @@ export async function generateResearchVideoInWorker(
       narration = { ...JSON.parse(timing), mix }
     } else {
       narration = await prepareSceneVideoNarration({
+        languagePlan: input.languagePlan,
         tour,
         synthesizer: synthesizers[0],
         outputDirectory: join(input.temporaryDirectory, 'scene-voice'),
@@ -481,7 +512,8 @@ export async function generateResearchVideoInWorker(
           JSON.stringify({
             clock: narration.clock,
             captions: narration.captions,
-            captionCueIndices: narration.captionCueIndices
+            captionCueIndices: narration.captionCueIndices,
+            segments: narration.segments
           }),
           { flag: 'wx' }
         )
@@ -497,6 +529,8 @@ export async function generateResearchVideoInWorker(
       clock: narration.clock,
       captions: narration.captions,
       captionCueIndices: narration.captionCueIndices,
+      segments: narration.segments,
+      languagePlan: input.languagePlan,
       outputDirectory: input.outputDirectory,
       signal: new AbortController().signal
     })
@@ -507,17 +541,20 @@ export async function generateResearchVideoInWorker(
   const sourceDirectory = join(input.temporaryDirectory, 'source')
   const freezeSignal = new AbortController().signal
   const specPath = replay
-    ? await freezeReplaySource(input.specPath, sourceDirectory, freezeSignal)
+    ? await freezeReplaySource(input.specPath, sourceDirectory, freezeSignal, input.languagePlan)
     : await freezeResearchVideoSource(
         input.specPath,
         sourceDirectory,
         freezeSignal,
         typeof input.provenance?.sessionAppSha256 === 'string'
           ? input.provenance.sessionAppSha256
-          : undefined
+          : undefined,
+        input.languagePlan
       )
   const spec = JSON.parse(await readFile(specPath, 'utf8'))
-  const narrationSpec: VideoSpec = replay ? replayNarrationSpec(spec) : spec
+  const narrationSpec: VideoSpec = replay
+    ? replayNarrationSpec(spec, input.languagePlan)
+    : { ...spec, languagePlan: input.languagePlan }
   progress({ phase: 'loading' })
   const speech = input.retainNarration
     ? join(dirname(input.specPath), 'speech')
@@ -528,12 +565,18 @@ export async function generateResearchVideoInWorker(
     .update(
       JSON.stringify([
         'line-audio-v1',
+        ...(input.languagePlan ? [input.languagePlan.spoken] : []),
         replay ? REPLAY_RUNTIME_VERSION : 1,
         input.provenance?.modelRevision,
         synthesizers[0].identity,
-        narrationSpec.scenes.map((scene) => [
+        narrationSpec.scenes.map((scene, i) => [
           scene.id,
-          scene.lines.map((line) => [line.caption, line.say || line.caption])
+          scene.lines.map((line, j) => [
+            line.caption,
+            line.say || line.caption,
+            // Never reuse the previous silent placeholder for a localized end card.
+            ...(usesPackagedSignoff(narrationSpec, i, j) ? ['closing-voice-v1'] : [])
+          ])
         ])
       ])
     )
@@ -541,6 +584,10 @@ export async function generateResearchVideoInWorker(
   const cache = await narrationCheckpoint(speech, inputKey, !!input.retainNarration)
   let mix: Buffer
   if (cache.ready) {
+    // Translations are deliberately excluded from the audio key. Validate the current draft.
+    assertEnglishVideoSpec(narrationSpec, input.languagePlan, {
+      localKokoro: !input.speechIdentity
+    })
     progress({ phase: 'mixing' })
     mix = await mixFilmNarration(
       narrationSpec,
@@ -555,7 +602,8 @@ export async function generateResearchVideoInWorker(
       additionalSynthesizer: synthesizers[1],
       onProgress: progress,
       outputDirectory: voiceDirectory,
-      signal: new AbortController().signal
+      signal: new AbortController().signal,
+      localKokoro: !input.speechIdentity
     })
     mix = narration.mix
     await cache.save()

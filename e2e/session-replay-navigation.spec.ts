@@ -4,7 +4,7 @@ import type { PersistedChatSession } from '../src/shared/session-persistence'
 import type { SessionDiscussionSnapshot } from '../src/shared/session-replay'
 import { createProject } from './certification/helpers'
 import { test } from './fixtures/electron-app'
-import { submitPromptViaUi } from './fixtures/conversation'
+import { clickImportedGuideAction, submitPromptViaUi } from './fixtures/conversation'
 
 test.use({ windowMode: 'normal' })
 
@@ -105,10 +105,7 @@ test('asks immediately after seeking recorded artifact and upload steps without 
     .getByRole('button', { name: projectName, exact: true })
     .click()
   await sessionRow(page, source.title).click()
-  await page
-    .getByRole('region', { name: 'Imported research history', exact: true })
-    .getByRole('button', { name: 'View replay', exact: true })
-    .click()
+  await clickImportedGuideAction(page, 'View replay')
   await sessionRow(page, target.title).click()
   const replay = page.getByTestId('replay-panel')
   const editor = page.getByRole('textbox', { name: 'Ask anything', exact: true })
@@ -251,10 +248,7 @@ test('protects the other study’s unsent draft before starting a child discussi
   for (const source of [sourceA, sourceB]) {
     await sessionRow(page, source.title).click()
     await expect(replayTab(page, source.id)).toHaveCount(0)
-    await page
-      .getByRole('region', { name: 'Imported research history', exact: true })
-      .getByRole('button', { name: 'View replay', exact: true })
-      .click()
+    await clickImportedGuideAction(page, 'View replay')
     await expect(replay).toBeVisible()
     await replayTab(page, source.id).click()
     await page
@@ -263,10 +257,7 @@ test('protects the other study’s unsent draft before starting a child discussi
     await sessionRow(page, target.title).click()
     await sessionRow(page, source.title).click()
     await expect(replayTab(page, source.id)).toHaveCount(0)
-    await page
-      .getByRole('region', { name: 'Imported research history', exact: true })
-      .getByRole('button', { name: 'View replay', exact: true })
-      .click()
+    await clickImportedGuideAction(page, 'View replay')
     await replay.getByRole('button', { name: 'Ask about this step', exact: true }).click()
     if (source.id === sourceB.id) {
       await expect(
@@ -410,10 +401,7 @@ test('keeps the unsent question when its imported source is deleted before the f
   const editor = (): Locator => page.getByRole('textbox', { name: 'Ask anything', exact: true })
   await openProject()
   await sessionRow(page, source.title).click()
-  await page
-    .getByRole('region', { name: 'Imported research history' })
-    .getByRole('button', { name: 'View replay', exact: true })
-    .click()
+  await clickImportedGuideAction(page, 'View replay')
   await page
     .getByTestId('replay-panel')
     .getByRole('button', { name: 'Ask about this step' })

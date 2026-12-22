@@ -178,6 +178,28 @@ const click = async (element: HTMLElement): Promise<void> => {
   })
 }
 
+const renderSendRecoveryItem = async (
+  message: ChatMessage,
+  recoveryProps: Pick<
+    React.ComponentProps<typeof WorkspaceMessageItem>,
+    'sending' | 'sendRecovery' | 'canRetrySend' | 'onRetrySend' | 'onReportSendError'
+  >
+): Promise<void> => {
+  await act(async () => {
+    root.render(
+      <WorkspaceMessageItem
+        message={message}
+        projectId="project-1"
+        onPreviewArtifact={noop}
+        onPreviewUploadAttachment={noop}
+        onOpenSkillMention={noop}
+        onPreviewMentionArtifact={noop}
+        {...recoveryProps}
+      />
+    )
+  })
+}
+
 const expectComputeCompletionEvent = (): void => {
   expect(container.querySelector('[data-testid="compute-job-completion-event"]')).not.toBeNull()
   expect(container.textContent).toContain('Remote job completed')
@@ -246,6 +268,91 @@ afterEach(() => {
   notifyResize = undefined
   if (originalResizeObserver) globalThis.ResizeObserver = originalResizeObserver
   else delete (globalThis as { ResizeObserver?: typeof ResizeObserver }).ResizeObserver
+})
+
+it('keeps failures beside the original attachments and separates retry from diagnostics', async () => {
+  const message = createMessage({
+    uploads: [
+      {
+        id: 'upload-1',
+        sessionId: 'session-1',
+        name: 'notes.txt',
+        originalName: 'notes.txt',
+        mimeType: 'text/plain',
+        size: 42
+      }
+    ]
+  })
+  const failure = {
+    kind: 'prepare-transaction-expired' as const,
+    sessionId: 'session-1',
+    promptMessageId: message.id,
+    messageBranchId: 'branch-1',
+    retryToken: 'private-retry-token',
+    detail: 'The preparation transaction expired.'
+  }
+  const onRetrySend = vi.fn(async () => {})
+  const onReportSendError = vi.fn()
+  const recovery = { projectId: 'project-1', failure, status: 'failed' as const }
+  const renderFailure = (canRetrySend: boolean): Promise<void> =>
+    renderSendRecoveryItem(message, {
+      sendRecovery: recovery,
+      canRetrySend,
+      onRetrySend,
+      onReportSendError
+    })
+  const getFailure = (): HTMLDetailsElement | null =>
+    container.querySelector<HTMLDetailsElement>('[data-slot="message-send-failure"]')
+  const getDetails = (): HTMLDetailsElement | null | undefined =>
+    getFailure()?.querySelector<HTMLDetailsElement>('details')
+  const footer = (): HTMLElement | null =>
+    container.querySelector('[data-slot="user-message-footer"]')
+
+  await renderFailure(true)
+  const originalBubble = container.querySelector('[data-slot="user-message-bubble"]')
+  const originalTime = footer()?.querySelector('time')?.dateTime
+  expect(originalBubble?.textContent).toContain('notes.txt')
+  expect(footer()?.textContent).not.toContain('Sent')
+  expect(getFailure()?.open).toBe(true)
+  expect(getFailure()?.textContent).toContain('An unexpected application error occurred')
+  expect(getFailure()?.textContent).toContain(
+    'Report this error with its diagnostics to help us investigate.'
+  )
+  expect(getDetails()?.open).toBe(false)
+  expect(getDetails()?.contains(getButton('Copy error'))).toBe(true)
+  expect(getDetails()?.contains(getButton('Report error'))).toBe(true)
+  expect(getDetails()?.contains(getButton('Retry'))).toBe(false)
+  await click(getDetails()!.querySelector('summary')!)
+  expect(getDetails()?.open).toBe(true)
+  await click(getButton('Copy error'))
+  expect(writeText).toHaveBeenLastCalledWith(expect.stringContaining(failure.detail))
+  expect(writeText.mock.lastCall?.[0]).not.toContain(failure.retryToken)
+  await click(getButton('Report error'))
+  expect(onReportSendError).toHaveBeenCalledWith(expect.stringContaining(failure.detail))
+
+  getButton('Retry').focus()
+  await click(getButton('Retry'))
+  expect(onRetrySend).toHaveBeenCalledExactlyOnceWith(message.id)
+  expect(document.activeElement).toBe(footer())
+
+  await renderSendRecoveryItem(message, {
+    sending: true,
+    sendRecovery: { ...recovery, status: 'retrying' }
+  })
+  expect(container.querySelector('[data-slot="user-message-bubble"]')).toBe(originalBubble)
+  expect(footer()?.textContent).toContain('Sending…')
+  expect(getFailure()).toBeNull()
+  await renderFailure(true)
+  expect(document.activeElement).toBe(getButton('Retry'))
+  expect(getDetails()?.open).toBe(false)
+  expect(footer()?.querySelector('time')?.dateTime).toBe(originalTime)
+
+  await renderFailure(false)
+  expect(getFailure()?.open).toBe(false)
+  expect(getFailure()?.querySelector('[data-notice-action="retry"]')).toBeNull()
+  await renderSendRecoveryItem(message, {})
+  expect(getFailure()).toBeNull()
+  expect(footer()?.textContent).toContain('Sent')
 })
 
 describe('WorkspaceMessageItem user message actions', () => {

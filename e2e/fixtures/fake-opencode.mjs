@@ -19,7 +19,7 @@ import {
   rename,
   writeFile
 } from 'node:fs/promises'
-import { createServer } from 'node:http'
+import { createServer, request as httpRequest } from 'node:http'
 import { join } from 'node:path'
 import { Readable, Writable } from 'node:stream'
 import { macAcceptance } from './macos-acceptance.mjs'
@@ -459,6 +459,93 @@ const withMcpClient = async (sessionId, serverName, operation) => {
     await client.close()
     await recordMutationStage('mcp-closed')
   }
+}
+
+const isCodeBuddyAcp = process.argv.includes('--acp')
+
+const cliArgValue = (flag) => {
+  const prefix = `${flag}=`
+  for (let index = 2; index < process.argv.length; index += 1) {
+    const arg = process.argv[index]
+    if (arg === flag && index + 1 < process.argv.length) return process.argv[index + 1]
+    if (arg.startsWith(prefix)) return arg.slice(prefix.length)
+  }
+  return undefined
+}
+
+const codeBuddyRequestedSessionId = isCodeBuddyAcp ? cliArgValue('--session-id') : undefined
+const codeBuddyPermissionMode = isCodeBuddyAcp
+  ? (cliArgValue('--permission-mode') ?? 'default')
+  : undefined
+const codeBuddyTools = isCodeBuddyAcp
+  ? (cliArgValue('--tools')
+      ?.split(',')
+      .map((tool) => tool.trim())
+      .filter(Boolean) ?? [])
+  : []
+const codeBuddySelectedModels = new Map()
+
+const resolveEnvTemplate = (value) =>
+  typeof value === 'string'
+    ? value.replace(/\$\{([A-Za-z0-9_]+)\}/gu, (_, name) => process.env[name] ?? '')
+    : undefined
+
+const readCodeBuddyConfig = async () => {
+  const configDir = process.env.CODEBUDDY_CONFIG_DIR
+  if (!configDir) return { models: [], availableModels: [] }
+  try {
+    const parsed = JSON.parse(await readFile(join(configDir, 'models.json'), 'utf8'))
+    return {
+      models: Array.isArray(parsed?.models) ? parsed.models : [],
+      availableModels: Array.isArray(parsed?.availableModels) ? parsed.availableModels : []
+    }
+  } catch (error) {
+    if (error.code === 'ENOENT') return { models: [], availableModels: [] }
+    throw error
+  }
+}
+
+const codeBuddyModelOptions = async (selectedModelId) => {
+  const { models, availableModels } = await readCodeBuddyConfig()
+  const ids = [
+    ...new Set([
+      ...models.map((entry) => entry?.id).filter((id) => typeof id === 'string' && id.length > 0),
+      ...availableModels.filter((id) => typeof id === 'string' && id.length > 0),
+      ...(process.env.CODEBUDDY_MODEL ? [process.env.CODEBUDDY_MODEL] : [])
+    ])
+  ]
+  if (ids.length === 0) return []
+  const currentValue = selectedModelId && ids.includes(selectedModelId) ? selectedModelId : ids[0]
+  return [
+    {
+      type: 'select',
+      id: 'model',
+      category: 'model',
+      name: 'Model',
+      currentValue,
+      options: ids.map((id) => ({ value: id, name: id }))
+    }
+  ]
+}
+
+const codeBuddyModes = () => {
+  const baseModes = [
+    { id: 'default', name: 'Default' },
+    { id: 'auto', name: 'Auto' },
+    { id: 'fullAccess', name: 'Full access' }
+  ]
+  const currentModeId = codeBuddyPermissionMode ?? 'default'
+  const availableModes = baseModes.some((mode) => mode.id === currentModeId)
+    ? baseModes
+    : [...baseModes, { id: currentModeId, name: currentModeId }]
+  return { currentModeId, availableModes }
+}
+
+// CodeBuddy waits for discovery on each published Notebook route before dispatching a prompt.
+const discoverCodeBuddyNotebook = async (sessionId, servers) => {
+  if (!isCodeBuddyAcp) return
+  if (servers.some((server) => server.name === 'open-science-notebook' && server.type === 'http'))
+    await withMcpClient(sessionId, 'open-science-notebook', (client) => client.listTools())
 }
 
 // Deterministic provider; discovery, binding admission and Python/R execution remain production code.
@@ -1753,20 +1840,153 @@ if (process.argv.includes('--version')) {
 
   const makeToolCallId = (kind) => `e2e-${kind}-${fixtureInstanceId}${nextToolCallId++}`
 
+  const runCodeBuddyProbeChallenge = async (context, prompt) => {
+    const config = await readCodeBuddyConfig()
+    const model =
+      codeBuddySelectedModels.get(context.params.sessionId) ??
+      config.models[0]?.id ??
+      config.availableModels[0] ??
+      process.env.CODEBUDDY_MODEL
+    const modelEntry = config.models.find((entry) => entry?.id === model) ?? config.models[0]
+    const chatCompletionsUrl =
+      resolveEnvTemplate(modelEntry?.url) ||
+      process.env.OPEN_SCIENCE_CODEBUDDY_CHAT_COMPLETIONS_URL ||
+      (process.env.CODEBUDDY_BASE_URL
+        ? `${process.env.CODEBUDDY_BASE_URL.replace(/\/+$/u, '')}/chat/completions`
+        : undefined)
+    const apiKey = resolveEnvTemplate(modelEntry?.apiKey) || process.env.CODEBUDDY_API_KEY
+    if (!model || !chatCompletionsUrl || !apiKey) {
+      throw new Error('CodeBuddy probe requires configured model, URL, and API key.')
+    }
+    const tools = codeBuddyTools.map((name) => ({
+      type: 'function',
+      function: { name, parameters: { type: 'object', properties: {} } }
+    }))
+    const sseText = await new Promise((resolve, reject) => {
+      const request = httpRequest(
+        chatCompletionsUrl,
+        {
+          method: 'POST',
+          headers: {
+            'content-type': 'application/json',
+            authorization: `Bearer ${apiKey}`
+          }
+        },
+        (response) => {
+          let data = ''
+          response.setEncoding('utf8')
+          response.on('data', (chunk) => {
+            data += chunk
+          })
+          response.on('end', () => {
+            if ((response.statusCode ?? 0) < 200 || (response.statusCode ?? 0) >= 300) {
+              reject(new Error(`CodeBuddy probe model request failed: ${response.statusCode}`))
+              return
+            }
+            resolve(data)
+          })
+          response.on('error', reject)
+        }
+      )
+      request.on('error', reject)
+      request.end(
+        JSON.stringify({
+          model,
+          stream: true,
+          messages: [{ role: 'user', content: prompt }],
+          tools
+        })
+      )
+    })
+    const toolCalls = new Map()
+    for (const line of sseText.split(/\r?\n/u)) {
+      if (!line.startsWith('data: ')) continue
+      const payload = line.slice(6).trim()
+      if (!payload || payload === '[DONE]') continue
+      const parsed = JSON.parse(payload)
+      const deltaTools = parsed.choices?.[0]?.delta?.tool_calls
+      if (!Array.isArray(deltaTools)) continue
+      for (const call of deltaTools) {
+        const index = call.index ?? 0
+        const existing = toolCalls.get(index) ?? { id: '', name: '', arguments: '' }
+        if (typeof call.id === 'string') existing.id = call.id
+        if (typeof call.function?.name === 'string') existing.name += call.function.name
+        if (typeof call.function?.arguments === 'string')
+          existing.arguments += call.function.arguments
+        toolCalls.set(index, existing)
+      }
+    }
+    for (const call of toolCalls.values()) {
+      const rawInput = call.arguments ? JSON.parse(call.arguments) : {}
+      const toolCall = {
+        toolCallId: call.id || makeToolCallId('codebuddy-probe'),
+        title: call.name,
+        kind: call.name === 'Write' || call.name === 'Edit' ? 'edit' : 'read',
+        rawInput,
+        _meta: { 'codebuddy.ai/toolName': call.name }
+      }
+      await context.client.notify(acp.methods.client.session.update, {
+        sessionId: context.params.sessionId,
+        update: { sessionUpdate: 'tool_call', ...toolCall, status: 'pending' }
+      })
+      const permission = await context.client.request(
+        acp.methods.client.session.requestPermission,
+        {
+          sessionId: context.params.sessionId,
+          toolCall,
+          options: [
+            { kind: 'allow_once', name: 'Allow once', optionId: 'allow-once' },
+            { kind: 'reject_once', name: 'Deny', optionId: 'deny-once' }
+          ]
+        }
+      )
+      const approved =
+        permission.outcome?.outcome === 'selected' && permission.outcome?.optionId === 'allow-once'
+      await context.client.notify(acp.methods.client.session.update, {
+        sessionId: context.params.sessionId,
+        update: {
+          sessionUpdate: 'tool_call_update',
+          toolCallId: toolCall.toolCallId,
+          status: approved ? 'completed' : 'failed'
+        }
+      })
+      if (!approved) {
+        return {
+          stopReason: permission.outcome?.outcome === 'cancelled' ? 'cancelled' : 'end_turn'
+        }
+      }
+    }
+    return { stopReason: 'end_turn' }
+  }
+
   const app = acp
     .agent({ name: 'open-science-e2e-agent' })
     .onRequest(acp.methods.agent.initialize, () => ({
       protocolVersion: acp.PROTOCOL_VERSION,
       agentCapabilities: {
-        loadSession: false,
+        loadSession: isCodeBuddyAcp,
+        ...(isCodeBuddyAcp ? { mcpCapabilities: { http: true } } : {}),
         sessionCapabilities: { close: {}, resume: {} }
       },
-      authMethods: []
+      authMethods:
+        isCodeBuddyAcp && process.env.CODEBUDDY_INTERNET_ENVIRONMENT
+          ? [
+              {
+                id: process.env.CODEBUDDY_INTERNET_ENVIRONMENT,
+                name: process.env.CODEBUDDY_INTERNET_ENVIRONMENT
+              }
+            ]
+          : []
     }))
     .onRequest(acp.methods.agent.authenticate, () => ({}))
     .onRequest(acp.methods.agent.session.new, async (context) => {
       await failResumeAttachmentWhenRequested(context.params.cwd)
-      const sessionId = `e2e-session-${fixtureInstanceId}${nextSessionId++}`
+      const sessionId =
+        isCodeBuddyAcp &&
+        codeBuddyRequestedSessionId &&
+        !sessionRoutes.has(codeBuddyRequestedSessionId)
+          ? codeBuddyRequestedSessionId
+          : `e2e-session-${fixtureInstanceId}${nextSessionId++}`
       const createGateClosedFile = await holdFirstSessionCreateWhenRequested(sessionId)
       const mcpServers = context.params.mcpServers ?? []
       sessionRoutes.set(sessionId, {
@@ -1774,15 +1994,37 @@ if (process.argv.includes('--version')) {
         createGateClosedFile,
         mcpServers
       })
+      await discoverCodeBuddyNotebook(sessionId, mcpServers)
       const reviewerSession = mcpServers.some(
         (server) => server.name.replaceAll('_', '-') === 'open-science-reviewer'
       )
-      return { sessionId, configOptions: inlineThinkingModelOptions(reviewerSession) }
+      const configOptions = isCodeBuddyAcp
+        ? await codeBuddyModelOptions(codeBuddySelectedModels.get(sessionId))
+        : inlineThinkingModelOptions(reviewerSession)
+      if (isCodeBuddyAcp && configOptions[0]?.currentValue) {
+        codeBuddySelectedModels.set(sessionId, configOptions[0].currentValue)
+      }
+      return {
+        sessionId,
+        configOptions,
+        ...(isCodeBuddyAcp ? { modes: codeBuddyModes() } : {})
+      }
     })
-    .onRequest(acp.methods.agent.session.setConfigOption, () => ({
-      configOptions: inlineThinkingModelOptions()
-    }))
+    .onRequest(acp.methods.agent.session.setConfigOption, async (context) => {
+      if (isCodeBuddyAcp) {
+        const value =
+          context.params.configId === 'model' && typeof context.params.value === 'string'
+            ? context.params.value
+            : codeBuddySelectedModels.get(context.params.sessionId)
+        if (value) codeBuddySelectedModels.set(context.params.sessionId, value)
+        return { configOptions: await codeBuddyModelOptions(value) }
+      }
+      return { configOptions: inlineThinkingModelOptions() }
+    })
     .onRequest(acp.methods.agent.session.setMode, ({ params: { sessionId, modeId } }) => {
+      if (isCodeBuddyAcp && ['default', 'auto', 'fullAccess'].includes(modeId)) {
+        return {}
+      }
       const session = sessionRoutes.get(sessionId)
       const hasReviewerServer = session?.mcpServers.some(
         (server) => server.name.replaceAll('_', '-') === 'open-science-reviewer'
@@ -1799,6 +2041,15 @@ if (process.argv.includes('--version')) {
         cwd: context.params.cwd,
         mcpServers
       })
+      await discoverCodeBuddyNotebook(context.params.sessionId, mcpServers)
+      if (isCodeBuddyAcp) {
+        return {
+          configOptions: await codeBuddyModelOptions(
+            codeBuddySelectedModels.get(context.params.sessionId)
+          ),
+          modes: codeBuddyModes()
+        }
+      }
       return {}
     })
     .onRequest(acp.methods.agent.session.prompt, async (context) => {
@@ -1823,6 +2074,9 @@ if (process.argv.includes('--version')) {
             ? rawPrompt.slice(controlStart)
             : rawPrompt
       await captureProviderPrompt(context.params.sessionId, prompt)
+      if (isCodeBuddyAcp && prompt === 'Local permission check') {
+        return runCodeBuddyProbeChallenge(context, prompt)
+      }
       const storageFollowup = rawPrompt.match(/Continue storage conversation \d+\./gu)?.at(-1)
       if (storageFollowup) {
         await context.client.notify(acp.methods.client.session.update, {
@@ -3227,6 +3481,11 @@ if (process.argv.includes('--version')) {
             }
           )
         } else if (prompt.includes(kernelRecoveryRequest)) {
+          if (prompt.includes('Release Notebook call: '))
+            await waitForReleaseFile(
+              releaseGateFromPrompt(prompt, 'Release Notebook call: '),
+              90_000
+            )
           reply = await withMcpClient(context.params.sessionId, 'open-science-notebook', (client) =>
             exerciseKernelRecovery(client, prompt, toolResult)
           )
@@ -4178,6 +4437,14 @@ if (process.argv.includes('--version')) {
       if (closed) await writeFile(closed, context.params.sessionId, 'utf8')
       return {}
     })
+
+  if (isCodeBuddyAcp) {
+    app.onRequest(
+      '_codebuddy.ai/getUserInfo',
+      (params) => params,
+      () => ({})
+    )
+  }
 
   // OpenCode 1.x exposes native message metadata alongside ACP. Register each emitted
   // reply before delivery so the application's compaction guard can classify it.

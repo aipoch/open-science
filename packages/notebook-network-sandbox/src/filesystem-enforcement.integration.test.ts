@@ -45,8 +45,11 @@ describe.runIf(platformSupported)('Notebook filesystem enforcement', () => {
       const secret = join(root, 'secret.txt')
       const readOnlyFile = join(root, 'tool.txt')
       const protectedFile = join(root, 'runtime.txt')
-      const missingProtected = join(root, 'missing-protected')
-      const missingWriteOnly = join(root, 'missing-write-only')
+      const storage = join(root, 'storage')
+      await mkdir(storage)
+      const parent = restrictFolders ? root : storage
+      const missingProtected = join(parent, 'claude')
+      const missingWriteOnly = join(parent, 'sessions')
       await Promise.all(
         [ordinary, secret, protectedFile, readOnlyFile].map((path) => writeFile(path, 'original'))
       )
@@ -72,7 +75,7 @@ describe.runIf(platformSupported)('Notebook filesystem enforcement', () => {
           filesystem: {
             restrictFolders,
             privateRoot: root,
-            readOnlyRoots: ['/bin', '/usr/bin', readOnlyFile],
+            readOnlyRoots: ['/bin', '/usr/bin', readOnlyFile, storage],
             readWriteRoots: [workspace],
             deniedReadRoots: [secret, missingProtected],
             deniedWriteRoots: [protectedFile, missingProtected, missingWriteOnly]

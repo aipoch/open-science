@@ -20,6 +20,9 @@ import {
 } from '../../shared/runtime-session-projection'
 import {
   INTERRUPTED_TURN_ERROR,
+  isHiddenControlMessage,
+  isPreparedSessionRun,
+  sessionRevision,
   latestTurnAnchor,
   materializeSessionConversationGraph,
   setTurnOutcome,
@@ -32,6 +35,8 @@ import { DelegationSettlementAdmissionError } from '../../shared/task-continuati
 import { uploadIdentityKey } from '../../shared/uploads'
 import { matchPlanDelivery } from '../session-plan/plan-delivery'
 import type { RuntimeSessionMutationOptions } from './runtime-session-mutation'
+import { SessionSendPreparationExpiredError } from './save-session'
+import { recordRestartTurnOutcome } from './turn-outcome-authority'
 
 const log = createLogger('session-persistence')
 
@@ -79,6 +84,24 @@ export type RuntimeSessionAdmission = {
   approvedHandoffContinuation?: boolean
   // Set only for a wake emitted by Main's live child settlement dispatcher.
   delegationSettlement?: boolean
+}
+
+export type RuntimeSessionOrdinarySend = {
+  assertCurrent(): void
+  retryRevision?: number
+  retryPreparationId?: string
+}
+
+export class RuntimeSessionSendExpiredError extends Error {
+  constructor(
+    readonly scope: RuntimeSessionTurnScope,
+    readonly retryRevision: number,
+    cause: Error,
+    readonly retryPreparationId?: string
+  ) {
+    super(cause.message, { cause })
+    this.name = 'RuntimeSessionSendExpiredError'
+  }
 }
 
 export type RuntimeSessionContinuationAdmission = {
@@ -221,6 +244,69 @@ const defaultScheduleFlush = (flush: () => void, delayMs: number): (() => void) 
   const timer = setTimeout(flush, delayMs)
   return () => clearTimeout(timer)
 }
+
+const assertCurrentSendPath = (
+  session: PersistedChatSession,
+  scope: RuntimeSessionTurnScope
+): void => {
+  const graph = session.conversationGraph
+  if (
+    !graph ||
+    session.id !== scope.sessionId ||
+    session.projectId !== scope.projectId ||
+    session.archivedAt !== undefined ||
+    session.packageOrigin
+  )
+    throw new Error('The Session is unavailable for this send.')
+  const frame = graph.frames.find(({ id }) => id === graph.activeFrameId)
+  const prompt = frame && latestTurnAnchor(resolveActiveConversationMessages(graph))
+  // A previous turn's delayed assistant output can become the Branch head before or during
+  // admission. The latest turn anchor still identifies the current user's prompt.
+  if (
+    frame?.id !== scope.agentFrameId ||
+    frame.activeBranchId !== scope.messageBranchId ||
+    prompt?.id !== scope.promptMessageId ||
+    prompt.introducedOnBranchId !== scope.messageBranchId ||
+    prompt.runtimeSegmentId !== scope.runtimeSegmentId ||
+    graph.runtimeSegments.findLast(({ agentFrameId }) => agentFrameId === scope.agentFrameId)
+      ?.id !== scope.runtimeSegmentId
+  )
+    throw new Error('The conversation changed before sending.')
+}
+
+const assertUnpublishedSend = (
+  session: PersistedChatSession,
+  scope: RuntimeSessionTurnScope,
+  preparationId: string | undefined,
+  retryRevision: number | undefined
+): void => {
+  assertCurrentSendPath(session, scope)
+  if (
+    session.runtimeSessionAdmissions?.some(
+      ({ promptMessageId }) => promptMessageId === scope.promptMessageId
+    )
+  )
+    throw new Error('The message already has a runtime admission.')
+  if (retryRevision !== undefined && sessionRevision(session) !== retryRevision)
+    throw new Error('The failed send is no longer current.')
+  if (preparationId) {
+    if (
+      session.promptPreparation?.id !== preparationId ||
+      session.promptPreparation.mode !== 'new' ||
+      session.promptPreparation.promptMessageId !== scope.promptMessageId ||
+      session.status !== 'running' ||
+      !isPreparedSessionRun(session)
+    )
+      throw new Error('The prompt preparation changed before sending.')
+  } else if (session.promptPreparation || session.activeRun || session.status !== 'idle') {
+    throw new Error('The failed send is no longer current.')
+  }
+}
+
+export const assertRuntimeSessionSendRetryCurrent = (
+  session: PersistedChatSession,
+  { scope, retryPreparationId, retryRevision }: RuntimeSessionSendExpiredError
+): void => assertUnpublishedSend(session, scope, retryPreparationId, retryRevision)
 
 const assertScopeMatchesSession = (
   scope: RuntimeSessionTurnScope,
@@ -805,12 +891,14 @@ export class RuntimeSessionOwner {
   async begin(
     scope: RuntimeSessionTurnScope,
     admission: RuntimeSessionAdmission = {},
-    continuation?: RuntimeSessionContinuationAdmission
+    continuation?: RuntimeSessionContinuationAdmission,
+    ordinarySend?: RuntimeSessionOrdinarySend
   ): Promise<PersistedChatSession> {
     // Continuations have a fresh storage budget after Skill/reload preparation. Controls stay
     // separate from admission because its remaining provider bindings are persisted below.
     const deadline = Date.now() + TERMINAL_CONTINUATION_WAIT_BUDGET_MS
     const assertCurrent = (): void => {
+      ordinarySend?.assertCurrent()
       if (!continuation) return
       continuation.signal.throwIfAborted()
       continuation.assertCurrent()
@@ -839,6 +927,24 @@ export class RuntimeSessionOwner {
     let loaded = await wait(this.dependencies.loadSession(scope))
     assertCurrent()
     if (!loaded) throw new Error('Runtime Session turn is not durable.')
+    const retryRevision = ordinarySend?.retryRevision
+    const preparation = loaded.promptPreparation
+    const preparationId =
+      ordinarySend?.retryPreparationId ??
+      (retryRevision === undefined ? preparation?.id : undefined)
+    const prompt = loaded.conversationGraph?.messages.find(({ id }) => id === scope.promptMessageId)
+    const managedSend =
+      ordinarySend &&
+      (retryRevision !== undefined ||
+        (preparation?.mode === 'new' &&
+          preparation.promptMessageId === scope.promptMessageId &&
+          prompt?.role === 'user' &&
+          !prompt.supersedesMessageId &&
+          !prompt.attribution &&
+          !isHiddenControlMessage(prompt)))
+    const assertUnpublished = (session: PersistedChatSession): void =>
+      assertUnpublishedSend(session, scope, preparationId, retryRevision)
+    if (managedSend) assertUnpublished(loaded)
     for (const { turn, batch } of priorBatches) loaded = this.applyTurnEvents(loaded, turn, batch)
     const sameExecution =
       previousTurn?.scope.executionId === scope.executionId &&
@@ -857,10 +963,15 @@ export class RuntimeSessionOwner {
     const resolveContinuationRun = (
       session: PersistedChatSession
     ): PersistedActiveRun | undefined =>
-      admission.delegationSettlement && !sameExecution
-        ? delegationSettlementRunFor(session, scope, this.now())
-        : (continuationRunFor(session, scope, this.now(), admission.planDeliveryCommandId) ??
-          this.approvedHandoffRunFor(session, scope, admission))
+      retryRevision !== undefined && !preparationId
+        ? {
+            promptMessageId: scope.promptMessageId,
+            startedAt: Math.max(this.now(), (session.runtimeTranscriptLastRun?.startedAt ?? 0) + 1)
+          }
+        : admission.delegationSettlement && !sameExecution
+          ? delegationSettlementRunFor(session, scope, this.now())
+          : (continuationRunFor(session, scope, this.now(), admission.planDeliveryCommandId) ??
+            this.approvedHandoffRunFor(session, scope, admission))
     const continuationRun = resolveContinuationRun(loaded)
     const promptRuntimeSegmentId = sameExecution
       ? previousTurn.promptRuntimeSegmentId
@@ -903,10 +1014,11 @@ export class RuntimeSessionOwner {
     const admissionStarted = Promise.withResolvers<void>()
     await admission.applicationPrompt?.beforeSessionWrite?.()
     assertCurrent()
-    const committing = this.mutateSession(scope, 'begin-turn', (latest) => {
+    const mutate = (latest: PersistedChatSession): PersistedChatSession => {
       // This callback can be queued behind a global operation. A rejected wait must never
       // gain durable execution authority when that operation eventually releases the lane.
       assertCurrent()
+      if (managedSend) assertUnpublished(latest)
       admissionStarted.resolve()
       for (const { turn, batch } of priorBatches) latest = this.applyTurnEvents(latest, turn, batch)
       latest = admitApplicationPrompt(latest, scope, admission, this.now())
@@ -973,13 +1085,56 @@ export class RuntimeSessionOwner {
         delete next.resumeRecovery
       }
       return next
-    })
+    }
+    const committing = this.mutateSession(
+      scope,
+      'begin-turn',
+      mutate,
+      managedSend
+        ? {
+            beginOrdinarySend: {
+              retryExpiredPreparation: retryRevision === undefined,
+              assertCurrent,
+              assertUnpublished
+            }
+          }
+        : undefined
+    )
     if (continuation) {
       await wait(Promise.race([admissionStarted.promise, committing.then(() => undefined)]))
     }
     // Once the physical admission write starts, await its result rather than abandoning it.
     // Prompt workflow owns cancellation before dispatch after an already-started write finishes.
-    const session = await committing
+    let session: PersistedChatSession
+    try {
+      session = await committing
+    } catch (error) {
+      if (!managedSend || !(error instanceof SessionSendPreparationExpiredError)) throw error
+      assertCurrent()
+      if (!preparationId) throw new RuntimeSessionSendExpiredError(scope, error.revision, error)
+      let released: PersistedChatSession
+      try {
+        released = await this.dependencies.mutateSession(scope, (latest) => {
+          assertCurrent()
+          if (sessionRevision(latest) !== error.revision) throw error
+          assertUnpublished(latest)
+          return recordRestartTurnOutcome(latest, latest)
+        })
+      } catch (cleanupError) {
+        // A prolonged storage problem can also block the compensating write. The exact
+        // original preparation is still usable only if authority still proves it unchanged.
+        assertCurrent()
+        const latest = await this.dependencies.loadSession(scope)
+        if (!latest || sessionRevision(latest) !== error.revision) throw cleanupError
+        assertUnpublished(latest)
+        assertCurrent()
+        throw new RuntimeSessionSendExpiredError(scope, error.revision, error, preparationId)
+      }
+      if (released.promptPreparation || released.activeRun || released.status !== 'idle')
+        throw error
+      assertCurrent()
+      throw new RuntimeSessionSendExpiredError(scope, sessionRevision(released), error)
+    }
     for (const { turn, batch } of priorBatches) {
       turn.pending = turn.pending.filter((event) => !batch.some(({ id }) => id === event.id))
       if (turn.terminalCommit && turn.pending.length === 0) {
@@ -1016,6 +1171,31 @@ export class RuntimeSessionOwner {
     })
     this.trimTurns()
     return session
+  }
+
+  async assertSendDispatchCurrent(scope: RuntimeSessionTurnScope): Promise<void> {
+    const turn = this.turns.get(turnKey(scope.sessionId, scope.promptMessageId))
+    const latest = await this.dependencies.loadSession(scope)
+    if (
+      !latest ||
+      !turn ||
+      this.turns.get(turnKey(scope.sessionId, scope.promptMessageId)) !== turn ||
+      turn.scope.executionId !== scope.executionId ||
+      turn.terminalObserved ||
+      latest.activeRun?.startedAt !== turn.runStartedAt ||
+      !latest.runtimeSessionAdmissions?.some(
+        (admission) =>
+          admission.executionId === scope.executionId &&
+          admission.promptMessageId === scope.promptMessageId &&
+          admission.messageBranchId === scope.messageBranchId &&
+          admission.agentFrameId === scope.agentFrameId &&
+          admission.runtimeSegmentId === scope.runtimeSegmentId &&
+          admission.promptRuntimeSegmentId === turn.promptRuntimeSegmentId
+      )
+    )
+      throw new Error('The runtime admission is no longer current.')
+    assertScopeMatchesSession(scope, latest, true, turn.promptRuntimeSegmentId)
+    assertCurrentSendPath(latest, scope)
   }
 
   async preparePermissionTranscript(
@@ -1085,6 +1265,101 @@ export class RuntimeSessionOwner {
     if (!turn) return undefined
     turn.replayConsumptionPending = true
     return this.flush(sessionId, promptMessageId)
+  }
+
+  private steeringTurn(
+    sessionId: string,
+    promptMessageId: string,
+    executionId: string
+  ): Turn | undefined {
+    const turn = this.turns.get(turnKey(sessionId, promptMessageId))
+    if (turn?.scope.executionId !== executionId || this.now() < turn.runStartedAt) return
+    for (const other of this.turns.values()) {
+      if (
+        other !== turn &&
+        other.scope.sessionId === sessionId &&
+        other.runStartedAt >= turn.runStartedAt
+      )
+        return
+    }
+    return turn
+  }
+
+  async canSteer(
+    sessionId: string,
+    promptMessageId: string,
+    executionId: string
+  ): Promise<boolean> {
+    const turn = this.steeringTurn(sessionId, promptMessageId, executionId)
+    if (!turn || turn.terminalObserved) return false
+    const latest = await this.dependencies.loadSession(turn.scope)
+    return (
+      this.steeringTurn(sessionId, promptMessageId, executionId) === turn &&
+      !turn.terminalObserved &&
+      latest?.activeRun?.promptMessageId === promptMessageId &&
+      latest.activeRun.startedAt === turn.runStartedAt &&
+      this.steeringBranchMatches(latest, turn.scope)
+    )
+  }
+
+  private steeringBranchMatches(
+    session: PersistedChatSession,
+    scope: RuntimeSessionTurnScope
+  ): boolean {
+    const graph = session.conversationGraph
+    return (
+      graph?.activeFrameId === scope.agentFrameId &&
+      graph.frames.find(({ id }) => id === scope.agentFrameId)?.activeBranchId ===
+        scope.messageBranchId
+    )
+  }
+
+  admitSteering(
+    event: AcpRuntimeEvent
+  ): 'live' | 'unconfirmed' | Promise<'committed' | 'unconfirmed'> {
+    const { sessionId, promptMessageId, promptExecutionId } = event
+    if (!sessionId || !promptMessageId || !promptExecutionId) return 'unconfirmed'
+    const turn = this.steeringTurn(sessionId, promptMessageId, promptExecutionId)
+    if (!turn) return 'unconfirmed'
+    if (!turn.terminalObserved) return 'live'
+    return this.commitLateSteering(turn, event)
+  }
+
+  private async commitLateSteering(
+    turn: Turn,
+    event: AcpRuntimeEvent
+  ): Promise<'committed' | 'unconfirmed'> {
+    const { scope } = turn
+    const { sessionId, promptMessageId, executionId } = scope
+    try {
+      const signal = AbortSignal.timeout(TERMINAL_CONTINUATION_WAIT_BUDGET_MS)
+      await this.waitForTerminalWrites(sessionId, signal)
+      const saved = await this.waitForStorage(
+        this.mutateSession(scope, 'flush-events', (latest) => {
+          signal.throwIfAborted()
+          if (
+            this.steeringTurn(sessionId, promptMessageId, executionId) !== turn ||
+            latest.activeRun ||
+            latest.runtimeTranscriptLastRun?.promptMessageId !== promptMessageId ||
+            latest.runtimeTranscriptLastRun.startedAt !== turn.runStartedAt ||
+            !this.steeringBranchMatches(latest, scope)
+          )
+            return latest
+          assertScopeMatchesSession(scope, latest, false, turn.promptRuntimeSegmentId)
+          return applyRuntimeSessionEvents(latest, scope, [event])
+        }),
+        signal,
+        Date.now() + TERMINAL_CONTINUATION_WAIT_BUDGET_MS
+      )
+      return saved.messages.some(
+        (message) =>
+          message.id === event.messageId && message.responseToMessageId === promptMessageId
+      )
+        ? 'committed'
+        : 'unconfirmed'
+    } catch {
+      return 'unconfirmed'
+    }
   }
 
   accept(event: AcpRuntimeEvent): void {
@@ -1632,6 +1907,7 @@ export class RuntimeSessionOwner {
           ? { immutableCanonicalTranscript: true as const }
           : {}),
         ...(options?.getChanges ? { getChanges: options.getChanges } : {}),
+        ...(options?.beginOrdinarySend ? { beginOrdinarySend: options.beginOrdinarySend } : {}),
         ...(options?.onJsonCommitted ? { onJsonCommitted: options.onJsonCommitted } : {})
       })
     } catch (error) {

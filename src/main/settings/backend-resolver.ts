@@ -5,7 +5,7 @@ import { importCodeBuddyHistory, type CodeBuddySessionProfile } from './codebudd
 import { ProviderRuntimeProjectionOwner } from './provider-runtime-projection'
 import type { StoredProvider } from './types'
 import { createHash, randomUUID } from 'node:crypto'
-import { join } from 'node:path'
+import { basename, dirname, join, resolve } from 'node:path'
 
 import type { GrantedLocalRoot } from '../../shared/local-fs'
 import type { ReasoningEffort } from '../../shared/model-preference-contract'
@@ -37,7 +37,7 @@ import { claudeSessionSettings } from '../agent-framework/claude-code'
 import { codeBuddyStorageDir } from '../agent-framework/codebuddy'
 import { codexStorageDir, codexSubscriptionStorageDir } from '../agent-framework/codex'
 import { desktopPluginFile } from '../agent-framework/opencode-desktop-plugin'
-import { opencodeConfigDir } from '../agent-framework/opencode'
+import { opencodeConfigDir, opencodeStorageDir } from '../agent-framework/opencode'
 import { renderConnectorInstructions } from '../connectors/skill-document-renderer'
 import { harnessEntryPath } from '../harness-acp/config'
 import { OPEN_SCIENCE_SKILL_RUNTIME_SESSION_OPTION } from '../skills/runtime-mcp-constants'
@@ -101,6 +101,20 @@ export type AgentBackendResolutionContext = {
   maxOutputTokens?: number
 }
 
+function managedOpenCodeSkillReads(
+  storageRoot: string,
+  allowedPaths: readonly string[]
+): NonNullable<ResolvedAgentBackend['opencodeSkillReads']> {
+  const skillsRoot = resolve(opencodeConfigDir(storageRoot), 'skills')
+  return {
+    protectedRoot: opencodeStorageDir(storageRoot),
+    packageRoots: allowedPaths
+      .filter((path) => basename(path) === 'SKILL.md')
+      .map((path) => dirname(resolve(path)))
+      .filter((dir) => dirname(dir) === skillsRoot)
+  }
+}
+
 // Compare upstream configuration before local bridges substitute per-launch URLs and tokens.
 const hashRestrictedLaunch = (inputs: unknown): string =>
   createHash('sha256').update(JSON.stringify(inputs)).digest('hex')
@@ -128,6 +142,7 @@ export type AgentBackendRuntimePort = Pick<
   | 'resolveClaudeExecutable'
   | 'resolveOpencodeExecutable'
   | 'probeOpencodeVersion'
+  | 'supportsOpenCodeDesktop'
   | 'resolveCodeBuddyExecutable'
   | 'resolveCodexExecutable'
   | 'probeCodexNativeVersion'
@@ -672,7 +687,10 @@ export class AgentBackendResolver {
               settings.codex?.nativePath
             )
           : framework.id === 'codebuddy'
-            ? await this.runtime.resolveCodeBuddyExecutable(settings.codebuddyPath)
+            ? await this.runtime.resolveCodeBuddyExecutable(
+                settings.codebuddyPath,
+                target.provider.codeBuddySite
+              )
             : framework.id === 'pi'
               ? await this.runtime.resolvePiExecutable?.()
               : await this.runtime.resolveOpencodeExecutable(settings.opencodePath)
@@ -693,6 +711,11 @@ export class AgentBackendResolver {
         'Could not identify a supported OpenCode CLI version. Re-detect OpenCode in Settings.'
       )
     }
+    const desktopTools = Boolean(
+      opencodeVersion &&
+      opencodeMajorVersion === 1 &&
+      (await this.runtime.supportsOpenCodeDesktop(executablePath, opencodeVersion))
+    )
     if (
       framework.id === 'claude-code' &&
       target.providerType === 'claude-shared' &&
@@ -872,6 +895,7 @@ export class AgentBackendResolver {
         ...(context.grantedLocalRoots?.length
           ? { grantedLocalRoots: context.grantedLocalRoots }
           : {}),
+        ...(desktopTools ? { openCodeDesktopTools: true } : {}),
         ...(codexNativeVersion || opencodeVersion
           ? { nativeVersion: codexNativeVersion ?? opencodeVersion }
           : {}),
@@ -889,7 +913,7 @@ export class AgentBackendResolver {
       // consumer. Deferred Side chats replace the entire agent map later.
       if (
         typeof opencodeProfile === 'object' &&
-        opencodeVersion === '1.19.5' &&
+        desktopTools &&
         modelConfig.env?.OPENCODE_CONFIG_CONTENT
       ) {
         const config = JSON.parse(modelConfig.env.OPENCODE_CONFIG_CONTENT)
@@ -957,9 +981,7 @@ export class AgentBackendResolver {
             }
           : {}),
         ...(!includeSkillAndConnectorContext &&
-        ((framework.id === 'opencode' &&
-          opencodeVersion === '1.19.5' &&
-          transport.providerTransportLease) ||
+        ((framework.id === 'opencode' && desktopTools && transport.providerTransportLease) ||
           framework.id === 'pi' ||
           restrictedSubscription ||
           (framework.id === 'codex' && responsesConnection && !usesCodexSystemProxy))
@@ -995,8 +1017,12 @@ export class AgentBackendResolver {
         ...(framework.id === 'opencode'
           ? {
               opencodeMajorVersion,
-              ...(opencodeVersion === '1.19.5'
+              ...(desktopTools
                 ? {
+                    opencodeSkillReads: managedOpenCodeSkillReads(
+                      this.storageRoot,
+                      skillDiscovery.allowedPaths
+                    ),
                     opencodeDesktopPlugin: join(
                       opencodeConfigDir(configRoot),
                       'open-science-managed',

@@ -1,14 +1,19 @@
 # Acceptance checks
 
-Open the published HTML from a fresh directory containing only that file, with networking disabled. Check the behaviors requested for this asset.
+Open the published HTML from a fresh directory containing only that file, with networking disabled. Inspect the final lighting and geometry after all bundling and optimization. Visit content loaded on demand and check for missing textures, failed requests and shader errors.
 
-| Applies to           | Check                                                                                                                                               | Evidence of success                                                                                                                                            |
-| -------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Every preview        | Open the entry from a fresh view and visit any parts loaded on demand.                                                                              | Geometry, materials and textures appear. Required resources resolve offline and the console shows no loading or shader errors.                                 |
-| Visual fidelity      | Compare the opening view and a second angle with the source at comparable scale. Zoom in on the important joint, surface or label.                  | Silhouette, proportions, light direction and contact with supports agree with the reference. Labels and controls remain readable at the intended preview size. |
-| Data-driven controls | Exercise endpoints, an intermediate value and reset. For a discrete selector, check each selectable record.                                         | The marker, highlighted record and readout agree with the same source value and unit. Endpoints remain visible.                                                |
-| Moving assemblies    | Run a full cycle. Inspect contacts from both sides at several phases, then pause and resume from a fixed camera.                                    | Parts track their pivots, contact is maintained as specified, and the readout matches the expected motion.                                                     |
-| Linked evidence      | Open a figure, source row, cited page or Notebook result from the exhibit. Check the last record when the reader pages through data, then close it. | The reader displays the intended Version and units. Returning restores the exhibit and selection.                                                              |
-| Revisions            | Reopen the edited asset, exercise the requested change, then try an existing control or evidence link it could affect.                              | The change appears in the delivered preview and the retained interaction still reaches the intended object or source.                                          |
+## Visual review
 
-Report visual agreement separately from numerical checks. For a measurement, give the source value, observed value and unit. Identify any requested behavior or view that could not be verified.
+Compare the opening view with the available reference at matching scale, projection and crop. Check the silhouette, openings, part counts, supports and light direction. Inspect an oblique view for depth, overlaps and floating objects. Zoom to the closest reachable joint, surface or label and check the surroundings along the route. Recheck the weakest view after fixes.
+
+Try the intended narrow and expanded preview sizes. Keep the main action, readings and controls in view. Check that a camera drag ends on release or cancellation without selecting an object.
+
+## Exercise the requested behavior
+
+- **Data controls** — check endpoints, an intermediate value and reset. For discrete choices, check each selectable record. Compare the marker and readout with the original value and unit. Verify how a missing sample appears.
+- **Moving assembly** — run a complete cycle, pause and resume. Inspect pivots and contact from both sides at several phases. A contact enforced by the model shows that the constraint works. Independent measurements are needed to establish physical accuracy.
+- **Cutaway or exploded view** — interrupt the motion, scrub backwards, repeat a pose and reset. Check that the parts clear each other and return to the original transforms without drift.
+- **Linked evidence** — open the intended figure, row, page or Notebook result. Check the last paged record, sort or filter where available, then return to the same camera, selection and playback state. Check that excluded items remain unavailable through secondary routes.
+- **Revision** — reproduce the requested change and exercise a retained control or link that shares its data or geometry. Compare unchanged areas from the original camera. When an input Version changes, check a corrected or reordered record against that Version.
+
+Report visual agreement separately from numerical checks. For a measurement, give the source value, observed value and unit. Identify the environment actually tested and any missing reference, view or behavior. An isolated browser run alone leaves in-app playback unverified.

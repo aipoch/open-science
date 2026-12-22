@@ -549,6 +549,7 @@ export function backendDependencyIncludes(manifest, relativePath) {
       '@aipoch/connector-mcp-client',
       '@aipoch/diagnostics',
       '@aipoch/providers',
+      '@aipoch/speech',
       '@aipoch/environment',
       '@aipoch/notebook-analysis',
       '@aipoch/notebook-code-risk',

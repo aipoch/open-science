@@ -1,5 +1,5 @@
 import { constants, type Stats } from 'node:fs'
-import { appendFile, lstat, mkdir, open, readdir, truncate } from 'node:fs/promises'
+import { appendFile, lstat, mkdir, open, readdir, rename, truncate } from 'node:fs/promises'
 import { basename, dirname, join } from 'node:path'
 import {
   defaultFileDurability,
@@ -72,7 +72,11 @@ export type SessionJournalRead = {
   readonly format: 'legacy' | 'journal'
   readonly storageBytes: number
 }
-export type SessionJournalWriteRequest = { document: unknown; expectedRevision: number }
+export type SessionJournalWriteRequest = {
+  document: unknown
+  expectedRevision: number
+  beforePublication?: () => void
+}
 export type SessionJournalPreparedWrite = { readonly document: JournalValue }
 export type SessionJournalHistoryInspection = {
   maxBytes: number
@@ -219,11 +223,7 @@ export class SessionJournalStore {
       return Promise.reject(
         new SessionJournalCorruptionError('Prepared write belongs to another owner or Session.')
       )
-    return this.commit(
-      key,
-      { document: prepared.document, expectedRevision: request.expectedRevision },
-      source
-    )
+    return this.commit(key, { ...request, document: prepared.document }, source)
   }
   write(path: string, request: SessionJournalWriteRequest): Promise<SessionJournalRead> {
     return this.commit(logicalPath(path), request)
@@ -255,7 +255,7 @@ export class SessionJournalStore {
           : normalizeJournalValue(request.document)
       this.assertNextRevision(document, request.expectedRevision)
       this.assertSize(document)
-      if (!state) return this.publish(path, document)
+      if (!state) return this.publish(path, document, request.beforePublication)
       const contents =
         JSON.stringify({
           type: 'session_update',
@@ -272,6 +272,8 @@ export class SessionJournalStore {
         await (this.dependencies.truncate ?? truncate)(target, state.validBytes)
         await this.syncFile(target)
       }
+      // This check is inside the physical write lane, after all asynchronous authority reads.
+      request.beforePublication?.()
       await (this.dependencies.appendFile ?? ((file, text) => appendFile(file, text, 'utf8')))(
         target,
         contents
@@ -299,7 +301,11 @@ export class SessionJournalStore {
       return this.result(committed)
     })
   }
-  private async publish(path: string, document: JournalValue): Promise<SessionJournalRead> {
+  private async publish(
+    path: string,
+    document: JournalValue,
+    beforePublication?: () => void
+  ): Promise<SessionJournalRead> {
     await this.assertDirectory(path)
     await mkdir(dirname(path), { recursive: true })
     const target = sessionJournalPath(path)
@@ -313,7 +319,19 @@ export class SessionJournalStore {
     if ((await this.fingerprint(path)) !== 'missing')
       return fail('Session authority changed before initial publication.')
     this.invalidate(path)
-    await writeDurableJsonFile(target, contents, this.dependencies)
+    await writeDurableJsonFile(
+      target,
+      contents,
+      beforePublication
+        ? {
+            ...this.dependencies,
+            rename: (source, destination) => {
+              beforePublication()
+              return (this.dependencies.rename ?? rename)(source, destination)
+            }
+          }
+        : this.dependencies
+    )
     const fingerprint = await this.fingerprint(path)
     if ((await this.boundedRead(target, this.options.maxBytes + 128 * 1024)) !== contents)
       return fail('Session changed during initial publication.')

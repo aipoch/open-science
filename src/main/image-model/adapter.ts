@@ -21,9 +21,36 @@ export function encodeImageRequest(
   guide?: ImageRaster,
   spatial?: ImageSpatialReference
 ): { url: string; init: RequestInit; parameters: Record<string, ImageOptionValue> } {
+  const headers: Record<string, string> = target.apiKey
+    ? { Authorization: `Bearer ${target.apiKey}` }
+    : {}
+  const baseUrl = target.baseUrl.replace(/\/+$/, '')
+  if (target.adapter === 'hunyuan-image') {
+    const content = source
+      ? [
+          ...(guide ? [source, guide] : [source]).map((image) => ({
+            type: 'image_url',
+            image_url: { url: imageDataUrl(image) }
+          })),
+          { type: 'text', text: prompt }
+        ]
+      : prompt
+    // TokenHub defaults to a single image when generation_mode and allow_auto_multi are omitted.
+    const body = JSON.stringify({
+      model: target.model.wireModelId,
+      task_type: source ? 'image2image' : 'text2image',
+      messages: [{ role: 'user', content }],
+      ...options
+    })
+    return {
+      url: `${baseUrl}/wand/hunyuan-image/generation`,
+      init: { method: 'POST', headers: { ...headers, 'Content-Type': 'application/json' }, body },
+      parameters: options
+    }
+  }
   const generationEndpoint =
     operation === 'generate' || target.adapter === 'qwen-images' || target.adapter === 'seedream'
-  const url = `${target.baseUrl.replace(/\/+$/, '')}/images/${generationEndpoint ? 'generations' : 'edits'}`
+  const url = `${baseUrl}/images/${generationEndpoint ? 'generations' : 'edits'}`
   const parameters: Record<string, ImageOptionValue> = {
     ...options,
     ...(target.model.presetId === 'minimax-h3/sglang' ? { output_format: 'png' } : {}),
@@ -32,9 +59,6 @@ export function encodeImageRequest(
       ? {}
       : { response_format: 'b64_json' })
   }
-  const headers: Record<string, string> = target.apiKey
-    ? { Authorization: `Bearer ${target.apiKey}` }
-    : {}
   if (operation === 'edit' && target.model.presetId === 'minimax-h3/sglang') {
     const body = new FormData()
     body.set('model', target.model.wireModelId)
@@ -117,6 +141,21 @@ export function readImageUsage(
   }
 }
 
+const hunyuanResponseSchema = z.object({
+  status: z.literal('succeeded'),
+  choices: z
+    .array(
+      z.object({
+        finish_reason: z.null().optional(),
+        delta: z.object({
+          type: z.literal('image'),
+          image: z.object({ url: z.string().min(1).max(8192) })
+        })
+      })
+    )
+    .length(1)
+})
+
 const responseSchema = z.object({
   data: z
     .array(
@@ -132,7 +171,19 @@ const base64Characters = new Uint8Array(128)
 for (const character of 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/')
   base64Characters[character.charCodeAt(0)] = 1
 
-export function readImageResult(value: unknown): { bytes: Buffer } | { url: string } {
+export function readImageResult(
+  value: unknown,
+  adapter?: ImageAdapterKind
+): { bytes: Buffer } | { url: string } {
+  if (adapter === 'hunyuan-image') {
+    const parsed = hunyuanResponseSchema.safeParse(value)
+    if (!parsed.success) throw new Error('Invalid Hy-Image response.')
+    const url = new URL(parsed.data.choices[0].delta.image.url)
+    // TokenHub returns signed COS links over HTTP. Keep the shared HTTPS-only download policy.
+    if (url.protocol === 'http:' && /\.cos\.[a-z0-9-]+\.myqcloud\.com$/.test(url.hostname))
+      url.protocol = 'https:'
+    return { url: url.href }
+  }
   const parsed = responseSchema.safeParse(value)
   if (!parsed.success) throw new Error('Invalid image response.')
   const image = parsed.data.data[0]

@@ -217,6 +217,13 @@ export const sessionsDeleteSessionContracts = {
   'sessions.useCaseCatalog': callable<
     (mode: 'cached' | 'refreshed' | 'reload') => Promise<import('../use-cases').UseCase[]>
   >()('sessions', ['sessions:use-case-catalog', LOCAL, undefined, undefined, RUNTIME_VALIDATED]),
+  'sessions.useCaseHasAttachments': callable<(slug: string) => Promise<boolean>>()('sessions', [
+    'sessions:use-case-has-attachments',
+    LOCAL,
+    undefined,
+    undefined,
+    RUNTIME_VALIDATED
+  ]),
   'sessions.useCaseIntroduction': callable<(slug: string) => Promise<string | null>>()('sessions', [
     'sessions:use-case-introduction',
     LOCAL,

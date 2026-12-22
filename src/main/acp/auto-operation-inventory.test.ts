@@ -178,9 +178,10 @@ describe('Auto operation completeness against real tool registrations', () => {
         // rejected in favor of source. Allow-once disposition and owner-checked source access are unchanged.
         'artifacts/mcp-server.ts':
           '9e0e7684e9ce91f56ba4e6bfc49bcd2a1bb97bf6dd2a22bd686307c9d634dde2',
-        // Image tools use the current turn capability and the configured model's operation schema.
+        // Reviewed: size guidance now includes the preset minimum edge. Image tool identities,
+        // allow-once decisions, turn capabilities and source ownership checks are unchanged.
         'image-model/mcp-server.ts':
-          'a83381424a1c34c05d37c2a3fe9efc71ef47c08dfd561861170d4f165fae893c',
+          '3180d42edc23362f62482bab2e68c4388aed399d33cf129a379822f89a631a08',
         // Reviewed: save_to_inbox/acquire_pdf advertise candidates as objects; the same strict
         // candidate schema now validates inline records in the handler before any save or download.
         // Citation tool descriptions are shortened only. Trusted origin, permission inputs and
@@ -226,8 +227,10 @@ describe('Auto operation completeness against real tool registrations', () => {
         // schema and projection. Its RPC method, input schema and Auto disposition are unchanged.
         // Reviewed: the advertised Notebook catalog includes WSL setup tools for the managed
         // OpenCode route. Tool schemas, RPC dispatch and authorization paths are unchanged.
+        // Reviewed: Shell receipts and cleanup stages only change output projection and guidance.
+        // The Auto operation classifier, input schemas and RPC dispatch remain unchanged.
         'notebook/mcp-server.ts':
-          '9800540e5b5f0c6e1c1bcbd87aebb23a3da8079551ba86fa6083f0a80c011bf8',
+          '3eeb9f2f5f1cd3a7cdc3dd05cabe2842baedabba69e1cf77ed01cf8427e8e141',
 
         // Reviewed: explicit decisions take precedence over legacy approval and still reach
         // the existing Plan authorization checks. Decisions mixed with Plan content are rejected.

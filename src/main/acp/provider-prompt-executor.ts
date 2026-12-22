@@ -44,6 +44,7 @@ type ProviderPromptExecutionInput = Readonly<{
   signal?: AbortSignal
   cancellationCheckpoint?: () => Promise<'active' | 'cancelled'>
   captureStop: (response: PromptResponse) => boolean
+  assertDispatchAllowed?: () => Promise<void>
   onDispatchAttempt?: () => void
   onDispatched?: () => void
   onAccepted: () => void | Promise<void>
@@ -345,6 +346,7 @@ class AcpProviderPromptExecutor {
         }
       }
 
+      if (input.assertDispatchAllowed) await input.assertDispatchAllowed()
       let promptRequest: Promise<unknown>
       const finishSubmit = startMainSendPhase('acp-session-prompt')
       try {

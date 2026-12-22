@@ -72,7 +72,7 @@ const openCaseDetails = async (): Promise<ReturnType<typeof within>> => {
   return within(within(document.body).getByRole('dialog', { name: 'Case details' }))
 }
 
-it('discards a cancelled open, supports retry, and shows an empty case without reading files', async () => {
+it('discards a cancelled open, retries, then hides a stale banner when the package has no attachments', async () => {
   const pending = Promise.withResolvers<{ index: PackageAttachmentIndex }>()
   const open = vi
     .fn()
@@ -96,7 +96,9 @@ it('discards a cancelled open, supports retry, and shows an empty case without r
   await act(async () => pending.resolve({ index: caseAttachmentIndex }))
   expect(dialog.getByText('Could not load case attachments.')).toBeTruthy()
   await act(async () => fireEvent.click(dialog.getByRole('button', { name: 'Try again' })))
-  expect(dialog.getByText('This case has no attachments.')).toBeTruthy()
+  expect(dialog.queryByRole('button', { name: 'Science package attachments' })).toBeNull()
+  expect(dialog.queryByText('File preview')).toBeNull()
+  expect(close).toHaveBeenCalledWith({ requestId: open.mock.calls[2][0].requestId })
   expect(read).not.toHaveBeenCalled()
 })
 

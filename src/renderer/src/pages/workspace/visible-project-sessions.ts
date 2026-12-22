@@ -1,3 +1,4 @@
+import { pendingBindingSessionIds } from '@/stores/session-actionability'
 import type { ChatSession } from '@/stores/session-store-contract'
 
 // Only sessions belonging to the active project are visible in this workspace.
@@ -5,11 +6,7 @@ const visibleProjectSessions = (sessions: ChatSession[], projectId: string): Cha
   const projectSessions = sessions.filter(
     (session) => session.projectId === projectId && session.archivedAt === undefined
   )
-  const pendingBindings = new Set(
-    projectSessions.flatMap((session) =>
-      session.isPending && session.pendingBindingSessionId ? [session.pendingBindingSessionId] : []
-    )
-  )
+  const pendingBindings = pendingBindingSessionIds(projectSessions)
   return projectSessions.filter((session) => session.isPending || !pendingBindings.has(session.id))
 }
 

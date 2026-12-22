@@ -932,6 +932,25 @@ const SettingsPage = forwardRef<SettingsPageHandle, SettingsPageProps>(function 
   } | null => {
     if (
       activePanel === 'model' &&
+      (modelView.kind === 'speech-services' ||
+        modelView.kind === 'speech-service-create' ||
+        modelView.kind === 'speech-service-edit')
+    )
+      return {
+        rootLabelKey: 'Model',
+        rootTo: {
+          panel: 'model',
+          view: { kind: modelView.kind === 'speech-services' ? 'list' : 'speech-services' }
+        },
+        leaf:
+          modelView.kind === 'speech-services'
+            ? t('Speech services')
+            : modelView.kind === 'speech-service-create'
+              ? t('Add speech service')
+              : t('Edit speech service')
+      }
+    if (
+      activePanel === 'model' &&
       (modelView.kind === 'image-services' ||
         modelView.kind === 'image-service-create' ||
         modelView.kind === 'image-service-edit')
@@ -1275,7 +1294,8 @@ const SettingsPage = forwardRef<SettingsPageHandle, SettingsPageProps>(function 
     const returningToPicker =
       view.kind === modelView.kind &&
       ((view.kind === 'create' && !view.providerKindKey) ||
-        (view.kind === 'image-service-create' && !view.vendorId))
+        (view.kind === 'image-service-create' && !view.vendorId) ||
+        (view.kind === 'speech-service-create' && !view.vendorId))
     if (returningToPicker && JSON.stringify(history[historyIndex - 1]) === JSON.stringify(route))
       goBack()
     else navigate(route)
@@ -1880,6 +1900,8 @@ const SettingsPage = forwardRef<SettingsPageHandle, SettingsPageProps>(function 
                     (activePanel === 'model' &&
                       (modelView.kind === 'classification-create' ||
                         modelView.kind === 'classification-edit' ||
+                        modelView.kind === 'speech-service-create' ||
+                        modelView.kind === 'speech-service-edit' ||
                         modelView.kind === 'image-service-create' ||
                         modelView.kind === 'image-service-edit')) ||
                       activePanel === 'memory' ||
@@ -2296,6 +2318,13 @@ const SettingsPage = forwardRef<SettingsPageHandle, SettingsPageProps>(function 
                           }
                           recoveryModel={
                             modelView.kind === 'list' ? modelView.recoveryModel : undefined
+                          }
+                          onManageSpeech={(target) =>
+                            navigateModel(
+                              target === 'local'
+                                ? { kind: 'local-models', focus: 'research-narration' }
+                                : { kind: 'speech-services' }
+                            )
                           }
                           onManageImages={() =>
                             navigate({ panel: 'model', view: { kind: 'image-services' } })

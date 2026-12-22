@@ -136,18 +136,27 @@
   const capBox = h('div', { class: 'caption', 'data-box': 'caption' })
   capLayer.append(capBox)
   let lastChunk = null
+  function setCaption(chunk, measuring = false) {
+    capBox.replaceChildren()
+    if (!chunk) return
+    const translation = chunk.auxCaption ?? chunk.captionZh
+    if (translation) capBox.append(h('div', { class: 'caption-zh' }, translation))
+    const spoken = h('div', { class: 'caption-en' })
+    if (chunk.text) spoken.textContent = chunk.text
+    else
+      spoken.append(
+        ...chunk.words.map(([word]) => h('span', { class: measuring ? 'w on' : 'w' }, word))
+      )
+    capBox.append(spoken)
+  }
   function drawCaption(t) {
-    const c = chunks.find((c) => t >= c.words[0][1] - 0.05 && t < c.end)
+    const c = chunks.find((c) => t >= (c.start ?? c.words[0][1] - 0.05) && t < c.end)
     if (c !== lastChunk) {
-      capBox.replaceChildren()
-      if (c?.captionZh) capBox.append(h('div', { class: 'caption-zh' }, c.captionZh))
-      const english = h('div', { class: 'caption-en' })
-      english.append(...(c ? c.words : []).map((x) => h('span', { class: 'w' }, x[0])))
-      capBox.append(english)
+      setCaption(c)
       lastChunk = c
     }
     capBox.style.opacity = c ? 1 : 0
-    if (c)
+    if (c && !c.text)
       capBox
         .querySelectorAll('.caption-en .w')
         .forEach((s, i) => s.classList.toggle('on', t >= c.words[i][1] - 0.03))
@@ -279,11 +288,7 @@
     const keep = [...capBox.childNodes]
     try {
       for (const chunk of chunks) {
-        capBox.replaceChildren()
-        if (chunk.captionZh) capBox.append(h('div', { class: 'caption-zh' }, chunk.captionZh))
-        const english = h('div', { class: 'caption-en' })
-        english.append(...chunk.words.map(([word]) => h('span', { class: 'w on' }, word)))
-        capBox.append(english)
+        setCaption(chunk, true)
         const [x, y, w, height] = rectOf(capBox)
         const rows = new Set(
           [...capBox.querySelectorAll('.caption-en .w')].map((span) => span.offsetTop)
@@ -297,7 +302,7 @@
           capBox.scrollWidth > capBox.clientWidth + 2 ||
           capBox.scrollHeight > capBox.clientHeight + 2
         if (clipped || rows.size > 1 || x < 24 || y < 24 || x + w > W - 24 || y + height > H - 24) {
-          const time = chunk.words[0][1]
+          const time = chunk.start ?? chunk.words[0][1]
           const sc = TL.scenes[sceneAt(time)]
           issues.push({
             scene: sc.id,
@@ -305,7 +310,7 @@
             line: sc.lines.findIndex((line) => time <= sc.start + line.t1 + 0.001),
             message:
               'This bilingual caption does not fit inside the safe area: "' +
-              chunk.words.map(([word]) => word).join(' ') +
+              (chunk.text ?? chunk.words.map(([word]) => word).join(' ')) +
               '". Rephrase the line and keep its evidence.'
           })
         }

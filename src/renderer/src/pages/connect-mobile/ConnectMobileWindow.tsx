@@ -1,70 +1,128 @@
 import { QRCodeSVG } from '@rc-component/qrcode'
 import { Copy, RefreshCw, Wifi, Globe2, Power, Trash2 } from 'lucide-react'
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
+import { Alert } from '@/components/ui/alert'
+import { Input } from '@/components/ui/input'
+import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from '@/components/ui/tooltip'
 import type { RemoteAccessMode, RemoteAccessSnapshot } from '../../../../shared/remote-access'
 import { Button } from '@/components/ui/button'
+import { lifecycleLabel, useModeNavigation } from './remote-access-mode'
+
+type MobileController = {
+  snapshot?: RemoteAccessSnapshot
+  busy: boolean
+  error?: string
+  run: (action: () => Promise<RemoteAccessSnapshot>) => Promise<unknown>
+}
 
 type ConnectMobilePanelProps = {
-  /** Renders inside another surface (Settings) instead of owning the whole window. */
   embedded?: boolean
+  controller?: MobileController
 }
 
 export const ConnectMobilePanel = ({
-  embedded = false
-}: ConnectMobilePanelProps): React.JSX.Element => {
-  const { t } = useTranslation()
+  embedded = false,
+  controller
+}: ConnectMobilePanelProps): React.JSX.Element =>
+  controller ? (
+    <MobileContent embedded={embedded} {...controller} />
+  ) : (
+    <IndependentMobilePanel embedded={embedded} />
+  )
+
+const IndependentMobilePanel = ({ embedded }: { embedded: boolean }): React.JSX.Element => {
+  const generation = useRef(0)
   const [snapshot, setSnapshot] = useState<RemoteAccessSnapshot>()
   const [error, setError] = useState<string>()
   const [busy, setBusy] = useState(false)
-  const [now, setNow] = useState(() => Date.now())
 
   useEffect(() => {
-    let mounted = true
+    let active = true
     const load = (): void => {
+      const request = ++generation.current
       void window.api.remoteAccess
         .getSnapshot()
         .then((value) => {
-          if (!mounted) return
+          if (!active || request !== generation.current) return
           setSnapshot(value)
           setError(undefined)
         })
         .catch((cause: unknown) => {
-          if (mounted) setError(String(cause))
+          if (active && request === generation.current) setError(String(cause))
         })
     }
     load()
     const unsubscribe = window.api.remoteAccess.onChanged(load)
-    const timer = setInterval(() => setNow(Date.now()), 1000)
     const poll = setInterval(load, 5000)
     return () => {
-      mounted = false
+      active = false
       unsubscribe()
-      clearInterval(timer)
       clearInterval(poll)
     }
   }, [])
 
   const run = async (action: () => Promise<RemoteAccessSnapshot>): Promise<void> => {
+    generation.current++
     setBusy(true)
     setError(undefined)
     try {
-      setSnapshot(await action())
+      const next = await action()
+      // Discard progress reads started before or during the completed action.
+      generation.current++
+      setSnapshot(next)
+      setError(undefined)
     } catch (cause) {
       setError(String(cause))
+      const request = ++generation.current
       const latest = await window.api.remoteAccess.getSnapshot().catch(() => undefined)
-      if (latest) setSnapshot(latest)
+      if (latest && request === generation.current) setSnapshot(latest)
     } finally {
       setBusy(false)
     }
   }
+
+  return (
+    <MobileContent
+      embedded={embedded}
+      snapshot={snapshot}
+      busy={busy}
+      error={error ?? snapshot?.error}
+      run={run}
+    />
+  )
+}
+
+const MobileContent = ({
+  embedded,
+  snapshot,
+  busy,
+  error,
+  run
+}: MobileController & { embedded: boolean }): React.JSX.Element => {
+  const { t } = useTranslation()
+  const [now, setNow] = useState(() => Date.now())
+  const modes = ['off', 'lan', 'pinggy'] as const
+  const radioProps = useModeNavigation(snapshot?.mode, modes)
+  const trigger = useRef<HTMLButtonElement | null>(null)
+  useEffect(() => {
+    const timer = setInterval(() => setNow(Date.now()), 1000)
+    return () => clearInterval(timer)
+  }, [])
+  useEffect(() => {
+    if (busy || !trigger.current) return
+    if (document.activeElement === document.body) trigger.current.focus()
+    trigger.current = null
+  }, [busy, snapshot])
 
   const chooseMode = (mode: RemoteAccessMode): void => {
     void run(() => window.api.remoteAccess.setMode({ mode }))
   }
 
   const offer =
-    snapshot?.enabled &&
+    (snapshot?.mode === 'lan' || snapshot?.mode === 'pinggy') &&
+    snapshot.canManage &&
+    snapshot.enabled &&
     snapshot.lifecycle === 'running' &&
     snapshot.offer &&
     snapshot.offer.expiresAt > now
@@ -74,25 +132,26 @@ export const ConnectMobilePanel = ({
   const remaining = offer ? Math.ceil((offer.expiresAt - now) / 1000) : 0
   const isTunnel = snapshot?.mode === 'pinggy'
   const isLan = snapshot?.mode === 'lan'
-  // Only the WiFi and Internet routes pair through this panel; Remote.it modes show no QR code here.
-  const selectedMode: 'off' | 'lan' | 'pinggy' = isLan ? 'lan' : isTunnel ? 'pinggy' : 'off'
-  const placeholder =
-    selectedMode === 'off'
-      ? t('Remote access is off')
-      : snapshot?.lifecycle === 'error'
+  const placeholder = !snapshot
+    ? error
+      ? t('Connection unavailable')
+      : t('Loading remote access…')
+    : (!isTunnel && !isLan) || snapshot.lifecycle === 'stopping'
+      ? lifecycleLabel(snapshot, t)
+      : snapshot.lifecycle === 'error' || snapshot.lifecycle === 'disabled'
         ? t('Connection unavailable')
         : isTunnel
           ? t('Establishing secure tunnel…')
           : t('Preparing connection…')
-  const shownError = error ?? snapshot?.error
 
   const modeSwitch = (
     <div
       className="grid grid-cols-3 gap-1 rounded-lg bg-muted p-1"
       role="radiogroup"
       aria-label={t('Connection mode')}
+      aria-description={t('Use arrow keys to move and Space or Enter to apply a mode.')}
     >
-      {(['off', 'lan', 'pinggy'] as const).map((mode) => {
+      {modes.map((mode) => {
         const Icon = mode === 'off' ? Power : mode === 'lan' ? Wifi : Globe2
         const selected = snapshot?.mode === mode
         return (
@@ -100,15 +159,18 @@ export const ConnectMobilePanel = ({
             key={mode}
             type="button"
             role="radio"
+            {...radioProps(mode)}
             aria-checked={selected}
             disabled={busy || !snapshot?.canManage}
-            className={`flex h-8 items-center justify-center gap-2 rounded-md text-sm transition-colors disabled:cursor-not-allowed ${
+            className={`flex h-8 items-center justify-center gap-2 rounded-md text-sm transition-colors focus-visible:keyboard-focus disabled:pointer-events-none disabled:opacity-50 ${
               selected
                 ? 'bg-background font-medium text-foreground shadow-sm'
                 : 'text-muted-foreground hover:text-foreground'
             }`}
-            onClick={() => {
-              if (!selected) chooseMode(mode)
+            onClick={(event) => {
+              if (selected) return
+              trigger.current = event.currentTarget
+              chooseMode(mode)
             }}
           >
             <Icon className="size-4" aria-hidden="true" />
@@ -121,7 +183,7 @@ export const ConnectMobilePanel = ({
 
   const modeHint = (
     <p className="text-xs leading-relaxed text-muted-foreground">
-      {selectedMode === 'off'
+      {!isLan && !isTunnel
         ? t('Choose WiFi or Internet to connect a mobile device.')
         : isTunnel
           ? t(
@@ -137,7 +199,7 @@ export const ConnectMobilePanel = ({
         className="h-8 w-full rounded-md border bg-background px-2 text-sm"
         value={snapshot.lan?.selectedAddress ?? ''}
         aria-label={t('Local network address')}
-        disabled={busy}
+        disabled={busy || !snapshot.canManage}
         onChange={(event) =>
           void run(() => window.api.remoteAccess.selectLanAddress({ address: event.target.value }))
         }
@@ -159,33 +221,14 @@ export const ConnectMobilePanel = ({
     ) : (
       <div
         className="flex items-center justify-center rounded-lg border border-dashed px-3 text-center text-xs text-muted-foreground"
+        role="status"
         style={{ width: size + 20, height: size + 20 }}
       >
         {placeholder}
       </div>
     )
 
-  const linkRow = offer ? (
-    <div className="flex min-w-0 items-center gap-2">
-      <span
-        className="min-w-0 flex-1 truncate rounded-md border bg-muted/40 px-2 py-1.5 font-mono text-xs"
-        title={offer.url}
-      >
-        {offer.url}
-      </span>
-      <Button
-        type="button"
-        variant="outline"
-        size="icon"
-        className="size-8"
-        title={t('Copy link')}
-        aria-label={t('Copy link')}
-        onClick={() => void navigator.clipboard.writeText(offer.url)}
-      >
-        <Copy className="size-4" />
-      </Button>
-    </div>
-  ) : null
+  const linkRow = offer ? <OfferLink key={offer.url} url={offer.url} /> : null
 
   const password =
     isTunnel && offer?.password ? (
@@ -207,10 +250,8 @@ export const ConnectMobilePanel = ({
           {t('Free tunnels change address every 60 minutes. Scan again after reconnection.')}
         </p>
       ) : null}
-      {shownError ? (
-        <p role="alert" className="text-xs text-destructive">
-          {shownError}
-        </p>
+      {error ? (
+        <Alert variant="inline" level="warning" role="alert" description={t(error)} />
       ) : null}
     </>
   )
@@ -221,7 +262,7 @@ export const ConnectMobilePanel = ({
       size="icon"
       variant="ghost"
       className="size-8"
-      disabled={!offer || busy}
+      disabled={!offer || busy || !snapshot?.canManage}
       title={t('Refresh QR code')}
       aria-label={t('Refresh QR code')}
       onClick={() => void run(() => window.api.remoteAccess.refreshOffer())}
@@ -242,6 +283,7 @@ export const ConnectMobilePanel = ({
             size="icon"
             variant="ghost"
             className="size-8"
+            disabled={busy || !snapshot?.canManagePairing}
             title={t('Revoke all')}
             aria-label={t('Revoke all')}
             onClick={() =>
@@ -307,6 +349,57 @@ export const ConnectMobilePanel = ({
       </div>
       <footer className="mt-auto border-t pt-3">{devicesBar}</footer>
     </main>
+  )
+}
+
+const OfferLink = ({ url }: { url: string }): React.JSX.Element => {
+  const { t } = useTranslation()
+  const [failed, setFailed] = useState(false)
+  const copy = async (): Promise<void> => {
+    try {
+      await navigator.clipboard.writeText(url)
+      setFailed(false)
+    } catch {
+      setFailed(true)
+    }
+  }
+  return (
+    <>
+      <div className="flex min-w-0 items-center gap-2">
+        <Input
+          readOnly
+          aria-label={t('Link')}
+          value={url}
+          onFocus={(event) => event.currentTarget.select()}
+          className="flex-1 font-mono text-xs md:text-xs"
+        />
+        <TooltipProvider>
+          <Tooltip>
+            <TooltipTrigger asChild>
+              <Button
+                type="button"
+                variant="outline"
+                size="icon"
+                className="size-8"
+                aria-label={t('Copy link')}
+                onClick={() => void copy()}
+              >
+                <Copy className="size-4" />
+              </Button>
+            </TooltipTrigger>
+            <TooltipContent>{t('Copy link')}</TooltipContent>
+          </Tooltip>
+        </TooltipProvider>
+      </div>
+      {failed ? (
+        <Alert
+          variant="inline"
+          level="warning"
+          role="alert"
+          description={t('Could not copy the browser link. Select it and copy it manually.')}
+        />
+      ) : null}
+    </>
   )
 }
 

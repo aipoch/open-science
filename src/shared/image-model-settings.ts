@@ -8,7 +8,8 @@ export const IMAGE_MODEL_PRESET_ADAPTERS = {
   'openai-images/generic': 'openai-images',
   'openai/gpt-image-2.6': 'openai-images',
   'qwen/image-3.0': 'qwen-images',
-  'seedream/5.5': 'seedream'
+  'seedream/5.5': 'seedream',
+  'hunyuan-image/3.5': 'hunyuan-image'
 } as const
 
 export type ImageModelPresetId = keyof typeof IMAGE_MODEL_PRESET_ADAPTERS
@@ -57,7 +58,8 @@ export const IMAGE_VENDOR_PRESETS = {
   openai: 'openai/gpt-image-2.6',
   minimax: 'minimax-h3/official',
   volcengine: 'seedream/5.5',
-  bailian: 'qwen/image-3.0'
+  bailian: 'qwen/image-3.0',
+  tencent: 'hunyuan-image/3.5'
 } as const satisfies Record<string, ImageModelPresetId>
 export type ImageVendorId = keyof typeof IMAGE_VENDOR_PRESETS
 

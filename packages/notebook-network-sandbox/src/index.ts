@@ -7,6 +7,7 @@ import {
   getWindowsRuntimeAccess,
   isWindowsProtectionConfigured,
   preflightWindowsFilesystem,
+  restrictWindowsFolderWrites,
   removeWindows,
   statusForPlatform,
   type SandboxDependencyCheck,
@@ -308,6 +309,9 @@ class NotebookNetworkSandbox {
       env: wrapped.env,
       ...(wrapped.memoryProbe ? { memoryProbe: wrapped.memoryProbe } : {}),
       ...(wrapped.processTreeProof ? { processTreeProof: wrapped.processTreeProof } : {}),
+      ...(wrapped.restrictFolderWrites
+        ? { restrictFolderWrites: wrapped.restrictFolderWrites }
+        : {}),
       ...(wrapped.confirmProcessTreeTermination
         ? { confirmProcessTreeTermination: wrapped.confirmProcessTreeTermination }
         : {}),
@@ -395,6 +399,18 @@ class NotebookNetworkSandbox {
     const result = await installWindows(config)
     if (!result.cancelled && this.#initialized) await this.#backend.refreshWindowsProtection()
     return { cancelled: result.cancelled === true }
+  }
+
+  async restrictWindowsFolderWrites(proofToken: string, path: string): Promise<boolean> {
+    if (process.platform !== 'win32') return false
+    const config = createRuntimeConfig(this.#options)
+    return restrictWindowsFolderWrites(
+      config.windowsHostPath,
+      config.installationId,
+      config.windowsOwnershipRoot,
+      proofToken,
+      path
+    )
   }
 
   async isWindowsProtectionConfigured(): Promise<boolean> {

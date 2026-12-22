@@ -5,12 +5,6 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { RemoteAccessSnapshot } from '../../../../shared/remote-access'
 import { RemoteControlPanel } from './RemoteControlPanel'
 
-// The embedded mobile pairing panel owns its own snapshot and default-mode effect; it is covered
-// separately so these tests exercise only the remote browser access controls.
-vi.mock('@/pages/connect-mobile/ConnectMobileWindow', () => ({
-  ConnectMobilePanel: () => <div data-testid="connect-mobile-panel" />
-}))
-
 let container: HTMLDivElement
 let root: Root
 
@@ -127,7 +121,9 @@ describe('Remote access failure recovery', () => {
       remoteIt: { ...running.remoteIt, error: 'provider status unavailable' }
     })
     expect.soft(container.textContent).toContain('provider status unavailable')
-    expect.soft(container.textContent).not.toContain('Connected')
+    const providerLabels = (): (string | null)[] =>
+      [...container.querySelectorAll('[data-slot="badge"]')].map((badge) => badge.textContent)
+    expect.soft(providerLabels()).not.toContain('Connected')
     expect.soft(container.textContent).not.toContain('Browser link is ready')
     expect(container.querySelector(`a[href="${running.accessUrl}"]`)).not.toBeNull()
     const retry = [...container.querySelectorAll('button')].find((button) =>
@@ -139,7 +135,7 @@ describe('Remote access failure recovery', () => {
     expect.soft(api.probe).toHaveBeenCalledTimes(2)
     expect.soft(api.detect).not.toHaveBeenCalled()
     expect(api.setMode).not.toHaveBeenCalled()
-    expect(container.textContent).toContain('Connected')
+    expect(providerLabels()).toContain('Connected')
     expect(container.textContent).not.toContain('provider status unavailable')
   })
 
@@ -293,7 +289,11 @@ describe('Trusted browser revocation', () => {
       reject(new Error('disk full'))
     })
     expect(container.textContent).toContain('disk full')
-    expect(container.querySelectorAll('button[aria-label^="Revoke "]')).toHaveLength(2)
+    expect(
+      container.querySelectorAll(
+        'section[aria-label="Trusted browsers"] button[aria-label^="Revoke "]'
+      )
+    ).toHaveLength(2)
     expect(api.revokeBrowsers).toHaveBeenCalledOnce()
     expect(api.revokeBrowser).not.toHaveBeenCalled()
   })

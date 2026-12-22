@@ -1,3 +1,4 @@
+import { clickImportedGuideAction } from './fixtures/conversation'
 import { expect } from '@playwright/test'
 import type { Page } from 'playwright'
 import { test, type ElectronApp } from './fixtures/electron-app'
@@ -12,10 +13,7 @@ const openResearch = async (page: Page, projectName: string): Promise<void> => {
     .getByRole('region', { name: 'Projects', exact: true })
     .getByRole('button', { name: projectName, exact: true })
     .click()
-  await page
-    .getByRole('region', { name: 'Imported research history', exact: true })
-    .getByRole('button', { name: 'View replay', exact: true })
-    .click()
+  await clickImportedGuideAction(page, 'View replay')
   await expect(page.getByTestId('replay-panel')).toBeVisible()
   await expect(
     page.getByRole('region', { name: 'Imported research history', exact: true })

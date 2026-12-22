@@ -45,6 +45,7 @@ import { createResearchVideoExportControl } from './research-video/export-contro
 import type { UseCaseCatalog } from './session-package/use-case-catalog'
 import {
   useCaseCatalogContract,
+  useCaseHasAttachmentsContract,
   useCaseIntroductionContract,
   type UseCase
 } from '../shared/use-cases'
@@ -75,6 +76,7 @@ import type { ProjectHandlers } from './projects/ipc'
 import type { SessionPersistenceHandlers } from './session-persistence/ipc'
 import type { ManagedPreviewOwnerRegistry } from './managed-preview-ipc'
 import {
+  canSatisfyHumanApproval,
   canMutateSessionDelegationPolicy,
   canRelayTaskInteraction,
   hasCallerAuthority
@@ -340,6 +342,11 @@ const dataContentApplicationCommands = Object.freeze({
     'progress',
     caseAttachmentCommandContracts.progress
   ),
+  useCaseHasAttachments: defineApplicationCommand<
+    'sessions:use-case-has-attachments',
+    readonly [string],
+    boolean
+  >('sessions:use-case-has-attachments', useCaseHasAttachmentsContract),
   useCaseIntroduction: defineApplicationCommand<
     'sessions:use-case-introduction',
     readonly [string],
@@ -1002,6 +1009,7 @@ const dataContentApplicationCommandGroups = Object.freeze([
     dataContentApplicationCommands.teamCaseImport,
     dataContentApplicationCommands.teamCaseCancelImport,
     dataContentApplicationCommands.useCaseCatalog,
+    dataContentApplicationCommands.useCaseHasAttachments,
     dataContentApplicationCommands.useCaseIntroduction,
     dataContentApplicationCommands.sessionFilterPdfContextCandidates,
     dataContentApplicationCommands.sessionLinkPdfContext,
@@ -1133,6 +1141,9 @@ const assertCaseAttachmentCaller = (
     throw new Error('Case attachment preview is unavailable.')
 }
 
+const hostNarration = ({ callerContext }: ApplicationInvocation<readonly unknown[]>): boolean =>
+  callerContext.location === 'local' && canSatisfyHumanApproval(callerContext)
+
 const assertFilmCaller = (invocation: ApplicationInvocation<readonly unknown[]>): void => {
   const { surface, isAuthorizationCurrent } = invocation.callerContext
   if ((surface !== 'electron' && surface !== 'web') || !isAuthorizationCurrent())
@@ -1180,6 +1191,8 @@ async function filmStatusForCaller(
           id: result.id,
           title: result.title,
           duration: result.duration,
+          ...(result.languagePlan && { languagePlan: result.languagePlan }),
+          ...(result.subtitleFallback && { subtitleFallback: true as const }),
           scriptScore: result.scriptScore,
           visualIssueCount: result.visualIssueCount,
           sessionAppMode: result.sessionAppMode
@@ -1429,7 +1442,8 @@ const registerDataContentApplicationCommands = (
         return filmStatusForCaller(invocation, () =>
           owner.start(
             invocation.args[0],
-            invocation.callerContext.surface === 'web' ? 'web' : 'electron'
+            invocation.callerContext.surface === 'web' ? 'web' : 'electron',
+            hostNarration(invocation)
           )
         )
       },
@@ -1438,7 +1452,9 @@ const registerDataContentApplicationCommands = (
         if (!dependencies.researchVideoPresentation)
           throw new Error('Research explanation service is unavailable.')
         const owner = dependencies.researchVideoPresentation
-        return filmStatusForCaller(invocation, () => owner.status(invocation.args[0]))
+        return filmStatusForCaller(invocation, () =>
+          owner.status(invocation.args[0], hostNarration(invocation))
+        )
       },
       'research-video:remove': (invocation) => {
         assertElectronOrLocalWebCaller(invocation, 'research-video:remove')
@@ -1678,6 +1694,10 @@ const registerDataContentApplicationCommands = (
           dataContentApplicationCommands.sessionImportPackage.name
         )
         return dependencies.electron.importSessionPackage(invocation)
+      },
+      'sessions:use-case-has-attachments': (invocation) => {
+        assertLocalCaller(invocation, dataContentApplicationCommands.useCaseHasAttachments.name)
+        return dependencies.useCaseCatalog.hasAttachments(invocation.args[0])
       },
       'sessions:use-case-introduction': (invocation) => {
         assertLocalCaller(invocation, dataContentApplicationCommands.useCaseIntroduction.name)

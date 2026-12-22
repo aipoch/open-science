@@ -384,8 +384,30 @@ const preflightWindowsFilesystem = async (
   }
 }
 
-// A partial or unreadable receipt is not permission to launch outside AppContainer.
+const pendingConfigurationReads = new Map<string, Promise<boolean>>()
+
 const isWindowsProtectionConfigured = async (
+  hostPath: string,
+  installationId: string,
+  ownershipRoot: string
+): Promise<boolean> => {
+  // Confirming an absent receipt takes a nonblocking, installation-wide native lock.
+  // Queue just these reads so parallel kernel launches each get a fresh admission decision.
+  const read = (): Promise<boolean> =>
+    readWindowsProtectionConfigured(hostPath, installationId, ownershipRoot)
+  const previous = pendingConfigurationReads.get(installationId)
+  const pending = previous ? previous.then(read, read) : read()
+  pendingConfigurationReads.set(installationId, pending)
+  try {
+    return await pending
+  } finally {
+    if (pendingConfigurationReads.get(installationId) === pending)
+      pendingConfigurationReads.delete(installationId)
+  }
+}
+
+// A partial or unreadable receipt is not permission to launch outside AppContainer.
+const readWindowsProtectionConfigured = async (
   hostPath: string,
   installationId: string,
   ownershipRoot: string
@@ -908,12 +930,32 @@ const createProcessTreeTerminationProof = (
   }
 }
 
+const restrictWindowsFolderWrites = async (
+  hostPath: string,
+  installationId: string,
+  ownershipRoot: string,
+  proofToken: string,
+  path: string
+): Promise<boolean> => {
+  try {
+    const result = await runCapture(
+      hostPath,
+      ['restrict-folder-writes', installationId, ownershipRoot, proofToken, path],
+      { timeout: 60_000, maxBuffer: 64 * 1024 }
+    )
+    return result.code === 0
+  } catch {
+    return false
+  }
+}
+
 const windowsLaunch = (
   request: WindowsLaunchRequest
 ): {
   argv: string[]
   env: NodeJS.ProcessEnv
   processTreeProof: ProcessTreeProofMetadata
+  restrictFolderWrites: (path: string) => Promise<boolean>
   confirmProcessTreeTermination: () => Promise<boolean>
   requestProcessTreeTermination: () => Promise<boolean>
   confirmProcessState: () => Promise<WindowsProcessState>
@@ -998,6 +1040,14 @@ const windowsLaunch = (
     ],
     env,
     processTreeProof: { path: proof.path, token: proof.token, requestPath: proof.requestPath },
+    restrictFolderWrites: (path) =>
+      restrictWindowsFolderWrites(
+        request.hostPath,
+        request.installationId,
+        request.ownershipRoot,
+        proof.token,
+        path
+      ),
     confirmProcessTreeTermination: proof.confirm,
     requestProcessTreeTermination: proof.request,
     confirmProcessState: proof.confirmState,
@@ -1090,6 +1140,7 @@ export {
   checkWindowsAppContainer,
   isWindowsProtectionConfigured,
   preflightWindowsFilesystem,
+  restrictWindowsFolderWrites,
   connectionProbeSpecification,
   installWindowsAppContainer,
   setWindowsRuntimeAccess,

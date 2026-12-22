@@ -102,6 +102,30 @@ describe('ActionToast', () => {
     expect(onDismiss).toHaveBeenCalledOnce()
   })
 
+  it('keeps compact controls and the original timeout when metadata arrives', async () => {
+    const onDismiss = vi.fn()
+    const renderToast = (meta?: string): void =>
+      root.render(
+        <ActionToast
+          title="Running"
+          compactMeta={meta}
+          autoDismissMs={6000}
+          actionLabel="View"
+          onAction={vi.fn()}
+          dismissLabel="Close"
+          onDismiss={onDismiss}
+        />
+      )
+    await act(async () => renderToast())
+    const action = container.querySelector('button')
+    await act(async () => vi.advanceTimersByTime(3000))
+    await act(async () => renderToast('25%'))
+    expect(container.querySelector('[data-action-toast-compact]')?.textContent).toContain('25%')
+    expect(container.querySelector('button')).toBe(action)
+    await act(async () => vi.advanceTimersByTime(3000))
+    expect(onDismiss).toHaveBeenCalledOnce()
+  })
+
   it('renders a dismiss-only status without an action button', async () => {
     await act(async () =>
       root.render(

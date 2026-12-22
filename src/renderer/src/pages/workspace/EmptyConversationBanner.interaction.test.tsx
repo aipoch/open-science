@@ -3,7 +3,7 @@ import { cleanup, fireEvent, render, screen, within } from '@testing-library/rea
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 
 import { EmptyConversationBanner, NewConversationStart } from './EmptyConversationBanner'
-import { ProjectPackageDropZone } from '@/components/ProjectPackageDropZone'
+import { WorkspacePackageDropZone } from '@/components/WorkspacePackageDropZone'
 import { usePackageOperationStore } from '@/stores/package-operation-store'
 
 const translate = (text: string): string => text
@@ -75,7 +75,7 @@ it('does not highlight for non-file drags', () => {
   expect(row.className).not.toContain('border-primary')
 })
 
-it('does not intercept drops itself — the conversation drop zone owns package drops', () => {
+it('does not intercept drops itself — the workspace drop zone owns package drops', () => {
   const row = mount()
   fireEvent.drop(row, {
     dataTransfer: { types: ['Files'], files: [new File(['fixture'], 'research.science')] }
@@ -84,11 +84,11 @@ it('does not intercept drops itself — the conversation drop zone owns package 
   expect(row.className).not.toContain('border-primary')
 })
 
-it('clears the entry highlight when the conversation capture handler consumes a package drop', async () => {
+it('clears the entry highlight when the workspace capture handler consumes a package drop', async () => {
   render(
-    <ProjectPackageDropZone projectId="target" projectName="Research" canImport>
+    <WorkspacePackageDropZone projectId="target" projectName="Research" canImport>
       <EmptyConversationBanner sessionImport={{ projectId: 'target', canImport: true }} />
-    </ProjectPackageDropZone>
+    </WorkspacePackageDropZone>
   )
   const row = screen.getByTestId('session-package-entry')
   fireEvent.dragEnter(row, { dataTransfer: { types: ['Files'] } })

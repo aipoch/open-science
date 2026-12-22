@@ -17,6 +17,7 @@ import { LegacyDataMoveDialog } from '@/components/LegacyDataMoveDialog'
 import { LifecycleToast } from '@/components/LifecycleToast'
 import { LanguageSaveToast } from '@/components/LanguageControls'
 import { NotificationLiveToast } from '@/components/NotificationLiveToast'
+import { TeamNotificationLiveToast } from '@/components/TeamNotificationLiveToast'
 import { OpenScienceLogoLoader } from '@/components/OpenScienceLogoLoader'
 import { useSettingsUndoPortal } from '@/components/use-settings-undo-portal'
 import { PermissionUndoSnackbar } from '@/components/PermissionUndoSnackbar'
@@ -34,7 +35,10 @@ import { WorkspaceComputeRecoveryBridge } from '@/lib/compute/WorkspaceComputeRe
 import { HomePage } from '@/pages/home/HomePage'
 import { SharingMarketplacePage } from '@/pages/marketplace/SharingMarketplacePage'
 import type { SettingsPageHandle } from '@/pages/settings/SettingsPage'
-import { NotebookMemoryPressureNotice } from '@/pages/workspace/NotebookMemoryNoticeBridge'
+import {
+  HomeComputeBridge,
+  NotebookMemoryPressureNotice
+} from '@/pages/workspace/NotebookMemoryNoticeBridge'
 import { EnvStatusBanner } from '@/pages/workspace/EnvStatusBanner'
 import {
   WorkspaceMessageQueueProvider,
@@ -465,6 +469,7 @@ const ApplicationPresentationContent = ({
                 />
                 <ConnectorAuthToast />
                 <StorageCleanupToast />
+                <TeamNotificationLiveToast />
                 {events.notification.unavailableToken !== undefined ? (
                   <ActionToast
                     key={events.notification.unavailableToken}
@@ -499,6 +504,9 @@ const ApplicationPresentationContent = ({
                     onOpenRecoveryFolder={window.api.sessions.openRecoveryFolder}
                     onDeleteRecoveryFile={window.api.sessions.deleteRecoveryFile}
                   />
+                ) : null}
+                {events.navigation.view === 'home' && isBasePresentationActive ? (
+                  <HomeComputeBridge />
                 ) : null}
                 <NotebookMemoryPressureNotice />
                 <WorkspaceComputeRecoveryBridge enabled={sessions.isReady} />

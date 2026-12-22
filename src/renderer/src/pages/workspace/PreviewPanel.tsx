@@ -340,6 +340,19 @@ const PreviewTab = ({
       ? state.sessions.find((session) => session.id === artifactSessionId)?.title
       : undefined
   )
+  const isGuide = tab.type === 'tool' && tab.toolKind === 'package-guide'
+  const multipleGuides = usePreviewWorkbenchStore(
+    (state) =>
+      isGuide &&
+      state.items.some(
+        (item) => item.id !== tab.id && item.type === 'tool' && item.toolKind === 'package-guide'
+      )
+  )
+  const guideSource = useSessionStore((state) =>
+    isGuide && multipleGuides
+      ? state.sessions.find((session) => session.id === tab.sessionId)?.title
+      : undefined
+  )
   const browser = usePreviewWorkbenchStore(
     (state) => state.items.find((item) => item.id === tab.id)?.browser
   )
@@ -354,25 +367,28 @@ const PreviewTab = ({
           ? tab.title
           : current.document.url
       : undefined
-  const tabTitle =
-    webTitle ??
-    (tab.type === 'tool' && tab.toolKind === 'side-chat'
-      ? t('Side chat')
-      : tab.type === 'tool' && tab.toolKind === 'schedule'
-        ? t('Schedule')
-        : tab.type === 'tool' && tab.toolKind === 'library'
-          ? t('Library')
-          : tab.type === 'tool' && tab.toolKind === 'files'
-            ? t('Files')
-            : artifactSessionId
-              ? t('Artifacts · {{title}}', {
-                  title:
-                    artifactSessionTitle ||
-                    t('Session {{id}}', { id: artifactSessionId.slice(0, 8) })
-                })
-              : tab.type === 'tool' && tab.toolKind === 'marketplace'
-                ? t('Resource center')
-                : tab.title)
+  const tabTitle = isGuide
+    ? guideSource
+      ? t('Session package guide · {{title}}', { title: guideSource })
+      : t('Session package guide')
+    : (webTitle ??
+      (tab.type === 'tool' && tab.toolKind === 'side-chat'
+        ? t('Side chat')
+        : tab.type === 'tool' && tab.toolKind === 'schedule'
+          ? t('Schedule')
+          : tab.type === 'tool' && tab.toolKind === 'library'
+            ? t('Library')
+            : tab.type === 'tool' && tab.toolKind === 'files'
+              ? t('Files')
+              : artifactSessionId
+                ? t('Artifacts · {{title}}', {
+                    title:
+                      artifactSessionTitle ||
+                      t('Session {{id}}', { id: artifactSessionId.slice(0, 8) })
+                  })
+                : tab.type === 'tool' && tab.toolKind === 'marketplace'
+                  ? t('Resource center')
+                  : tab.title))
 
   return (
     <div

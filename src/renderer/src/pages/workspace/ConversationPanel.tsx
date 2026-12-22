@@ -45,13 +45,11 @@ import {
   PackageExportProgressButton,
   PackageOperationIndicator
 } from '@/components/SessionPackageOperation'
-import { forkSession, sessionForkAvailable } from '@/lib/session-fork'
 import { useNavigationStore } from '@/stores/navigation-store'
 import { useSessionPendingInteractions } from '@/hooks/useSessionPendingInteractions'
 import { sessionExportLocked, usePackageOperationStore } from '@/stores/package-operation-store'
 import { replayAnnotationTarget } from '../../../../shared/replay-reference'
 import { composerContextRowClassName } from './SessionDiscussionBar'
-import { SessionDiscussionButton } from './SessionDiscussionButton'
 import { discussionDraftAnnotations } from './discussion-send-context'
 import { SessionDiscussionSource } from './SessionDiscussionSource'
 import { SessionHeaderMenu } from './SessionHeaderMenu'
@@ -63,12 +61,13 @@ import { mentionProjectFile } from './project-file-mention'
 import { UnavailablePlanNotice } from './session-plan/UnavailablePlanNotice'
 import { sideChatBlock, sideChatBlockMessage } from './side-chat-availability'
 import { useProjectFileMentionDrop } from './use-project-file-mention-drop'
-import { createSessionReplayItem, DISCUSSION_DRAFT_CONFLICT } from './workspace-session-actions'
+import { ImportedSessionControls } from './ImportedSessionActions'
+import { DISCUSSION_DRAFT_CONFLICT } from './workspace-session-actions'
 
 /* Hallmark · pre-emit critique: P5 H5 E5 S5 R5 V4 */
 import { NotificationBell } from '@/components/NotificationBell'
 import { SessionPersistenceAlert } from '@/components/SessionPersistenceAlert'
-import { ProjectPackageDropZone } from '@/components/ProjectPackageDropZone'
+import { ConversationFileDropZone } from '@/components/ProjectPackageDropZone'
 import { SpecialistUnavailableNotice } from './SpecialistUnavailableNotice'
 import { useNoticeCountdown } from '@/components/use-notice-countdown'
 import { Button } from '@/components/ui/button'
@@ -114,7 +113,6 @@ import {
   Menu,
   MessageCircleMore,
   PanelRight,
-  Play,
   Plus,
   RotateCcw,
   ScanEye,
@@ -403,7 +401,7 @@ type ConversationPanelView = {
   actionErrorCode?: string
   actionError: string | null
   sideChatDisabledReason?: string
-  sessionImport?: { projectId: string; projectName?: string; canImport: boolean }
+  sessionImport?: { projectId: string; canImport: boolean }
 }
 
 type ConversationPanelSpecialist = {
@@ -726,7 +724,8 @@ const ConversationPanel = ({
       cancel: onCancelRun
     },
     queue: messageQueue,
-    optimisticMessage
+    optimisticMessage,
+    messageSendRecoveries
   } = conversation
   const { retryHydration: onRetrySideChatHydration } = sideChatController
 
@@ -992,9 +991,12 @@ const ConversationPanel = ({
   )
   const promptId =
     run?.promptMessageId ?? activeSession?.messages.findLast(({ role }) => role === 'user')?.id
-  const preparingMessage = view.sendPreparing ? optimisticMessage : undefined
+  const retryingSend = promptId && messageSendRecoveries?.get(promptId)?.status === 'retrying'
+  const preparingMessageId = view.sendPreparing
+    ? (optimisticMessage?.id ?? (retryingSend ? promptId : undefined))
+    : undefined
   if (run) runTargets.push(JSON.stringify(['run', run.promptMessageId, run.startedAt]))
-  else if (preparingMessage) runTargets.push(preparingMessage.id)
+  else if (preparingMessageId) runTargets.push(preparingMessageId)
   else if (
     conversation.runtimeInteractionInFlight ||
     activeSession?.status === 'running' ||
@@ -1648,10 +1650,10 @@ const ConversationPanel = ({
     }
   }, [canEditDraft, ordinaryComposerBlocked])
   const rootTurnBusy = Boolean(
-    preparingMessage ||
+    preparingMessageId ||
     conversation.runtimeInteractionInFlight ||
     blockingInteraction ||
-    actionability?.activity === 'running' ||
+    (actionability?.activity === 'running' && !conversation.hasRetainedSendPreparation) ||
     activeSession?.compacting ||
     activeSession?.fixLoopActive
   )
@@ -1672,7 +1674,8 @@ const ConversationPanel = ({
     retryArtifact: (promptMessageId: string): void => {
       if (activeSession) workflows.artifactFinalization.request(activeSession.id, promptMessageId)
     },
-    reportError: openReportDialog
+    reportError: openReportDialog,
+    retrySend: conversation.actions.retrySend
   }
   const transcriptHandlersRef = useRef(transcriptHandlers)
   useLayoutEffect(() => {
@@ -1694,6 +1697,16 @@ const ConversationPanel = ({
       onReportError: (error) => transcriptHandlersRef.current.reportError(error)
     }),
     [artifactRetryDisabled, artifactRetryingPromptMessageId, resolveRunError]
+  )
+
+  const sendRetryAvailable = conversation.availability.retrySend
+  const messageSendActions = useMemo(
+    () => ({
+      retryDisabled: !sendRetryAvailable || isStopping || authenticationRequired,
+      onRetry: (messageId: string) => transcriptHandlersRef.current.retrySend?.(messageId),
+      onReportError: (error: string) => transcriptHandlersRef.current.reportError(error)
+    }),
+    [authenticationRequired, isStopping, sendRetryAvailable]
   )
 
   const codexRecoveryBlocked =
@@ -2126,6 +2139,9 @@ const ConversationPanel = ({
           credentialPending={pendingCredentialRequest !== undefined}
           visiblePermissionPending={!isImported && pendingPermissions.length > 0}
           optimisticMessage={optimisticMessage}
+          messageSendRecoveries={messageSendRecoveries}
+          hasRetainedSendPreparation={conversation.hasRetainedSendPreparation}
+          messageSendActions={messageSendActions}
           isResumingSession={isResuming}
           sendPreparing={view.sendPreparing}
           notebookReference={notebookReference}
@@ -2163,10 +2179,7 @@ const ConversationPanel = ({
 
   return (
     <>
-      <ProjectPackageDropZone
-        projectId={sessionImport?.projectId ?? ''}
-        projectName={sessionImport?.projectName ?? t('Project')}
-        canImport={sessionImport?.canImport ?? false}
+      <ConversationFileDropZone
         canAttach={canEditDraft && !isUploadingAttachments && !ordinaryComposerBlocked}
         onFiles={handleStageAttachmentFiles}
         data-testid="workspace-file-drop-zone"
@@ -2772,63 +2785,10 @@ const ConversationPanel = ({
                       </section>
                     ) : activeSession?.packageOrigin ? (
                       <section
-                        className="relative z-10 rounded-2xl border border-border-200/70 bg-bg-200 p-2.5"
+                        className="relative z-10 flex flex-col items-center py-2"
                         aria-label={t('Imported research history')}
                       >
-                        <div className="flex flex-wrap items-center gap-1.5">
-                          <div className="flex min-w-0 flex-1 flex-wrap items-center gap-1.5">
-                            <SessionDiscussionButton
-                              key={activeSession.id}
-                              projectId={activeSession.projectId}
-                              sessionId={activeSession.id}
-                            />
-                            <Button
-                              variant="outline"
-                              size="sm"
-                              className="px-2 text-xs"
-                              aria-controls="right-panel"
-                              onClick={() => {
-                                usePreviewWorkbenchStore
-                                  .getState()
-                                  .upsertAndActivateItem(
-                                    createSessionReplayItem(
-                                      activeSession.projectId,
-                                      activeSession.id,
-                                      activeSession.title
-                                    )
-                                  )
-                              }}
-                            >
-                              <Play className="size-4" aria-hidden="true" />
-                              {t('View replay')}
-                            </Button>
-                            <ResearchVideoButton
-                              preferSavedFilm
-                              key={`${activeSession.id}:${activeSession.conversationGraph?.frames.find((frame) => frame.id === activeSession.conversationGraph?.rootFrameId)?.activeBranchId ?? ''}`}
-                              projectId={activeSession.projectId}
-                              sessionId={activeSession.id}
-                              branchId={
-                                activeSession.conversationGraph?.frames.find(
-                                  (frame) =>
-                                    frame.id === activeSession.conversationGraph?.rootFrameId
-                                )?.activeBranchId
-                              }
-                            />
-                          </div>
-                          {sessionForkAvailable() ? (
-                            <Button
-                              variant="default"
-                              size="sm"
-                              className="w-full px-3 text-xs font-semibold sm:w-auto"
-                              onClick={() => {
-                                void forkSession(activeSession)
-                              }}
-                            >
-                              <GitBranch className="size-4" aria-hidden="true" />
-                              {t('Fork to continue')}
-                            </Button>
-                          ) : null}
-                        </div>
+                        <ImportedSessionControls key={activeSession.id} session={activeSession} />
                         {activeSession.packageOrigin.excludedFiles?.length ? (
                           <details className="group/exclusions mt-1 text-xs text-muted-foreground">
                             <Button
@@ -4284,7 +4244,7 @@ const ConversationPanel = ({
           contextUsage={contextUsage}
           onOpenChange={setIsContextWindowOpen}
         />
-      </ProjectPackageDropZone>
+      </ConversationFileDropZone>
     </>
   )
 }

@@ -60,7 +60,7 @@ test('OpenCode desktop siblings isolate native skill and Notebook approvals duri
 }) => {
   test.skip(
     process.platform !== 'win32' || process.env.OPEN_SCIENCE_TEST_OPENCODE_DESKTOP !== '1',
-    'Uses the real OpenCode 1.19.5 executable.'
+    'Uses a real OpenCode executable with desktop tool support.'
   )
   test.setTimeout(180_000)
   const issued = new Map<string, number>()

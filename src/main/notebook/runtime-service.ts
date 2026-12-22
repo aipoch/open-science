@@ -212,9 +212,10 @@ import { NotebookSessionRegistry } from './session-registry'
 import { detachedShellMechanism } from './shell-detachment-policy.windows-posix'
 import type { NotebookShellProcess } from './shell-process'
 import { NotebookShellProcessAdapter } from './shell-process'
-import type { NotebookShellResult } from './shell-process-contract'
+import type { NotebookShellDispatchBinding, NotebookShellResult } from './shell-process-contract'
 import { ShellProcessOwnershipRegistry } from './shell-process-ownership.windows-posix'
 import { defaultShellRuntimeBinding, shellRuntimePlatform } from './shell-runtime'
+import type { NotebookExecutionStopError } from '../../shared/notebook-execution-error'
 import {
   completeWorkingFileEvidence,
   deleteWorkingFileEvidenceProject
@@ -714,6 +715,20 @@ class NotebookRuntimeService {
       this.options.shellRuntimeBinding ??
       defaultShellRuntimeBinding(this.options.platform)
     return binding.kind === 'wsl2-bash' ? 'windows:host' : undefined
+  }
+
+  private captureShellDispatch(
+    request: ExecuteShellRequest
+  ): NotebookShellDispatchBinding | undefined {
+    return this.shellProcess.captureDispatch?.({
+      projectId: resolveProjectId(request, this.options.projectId),
+      sessionId: request.sessionId,
+      laneKey: notebookLaneKey(this.sessionLifecycle.laneForRequest(request)),
+      runtimeBinding:
+        request.shellRuntime ??
+        this.options.shellRuntimeBinding ??
+        defaultShellRuntimeBinding(this.options.platform)
+    })
   }
 
   private async admitExecutionRequest<
@@ -1315,6 +1330,10 @@ class NotebookRuntimeService {
         this.sessions.get(this.sessionLifecycle.rootLane(sessionId, projectId)),
       runtimeBindings: (session) => this.runtimeBindingOwner.snapshot(session),
       runtimeEnvironment: (session, language) => this.resolveRunEnv(session, language),
+      folderAccess: (processKey, session) => {
+        const epoch = session.currentKernelEpochId(processKey)
+        return epoch ? options.processSandbox?.folderAccessForKernel?.(epoch) : undefined
+      },
       isRestartRecommended: (processKey, session) =>
         this.environmentOperations.isRestartRecommended(
           processKey,
@@ -1442,7 +1461,6 @@ class NotebookRuntimeService {
                 mirror,
                 runtimeRoot,
                 storageRoot: options.dataRoot,
-                getGrantedLocalRoots: options.getGrantedLocalRoots,
                 interpreter: target.interpreter
               })
           }
@@ -1935,15 +1953,20 @@ class NotebookRuntimeService {
         request.force === undefined &&
         request.comment === undefined &&
         this.processMonitor.stoppedSourceIds(new Set([request.id])).length === 0 &&
-        !this.processMonitor.hasResource(request.id) &&
-        (await this.options.processSandbox?.retryConfirmedShellFileCleanup?.({
+        !this.processMonitor.hasResource(request.id)
+      ) {
+        const cleaned = await this.options.processSandbox?.retryConfirmedShellFileCleanup?.({
           id: request.notebookCleanupId,
           projectId: request.projectId,
           sessionId: request.sessionId
-        }))
-      ) {
-        await this.processMonitor.confirmStopped(request.notebookCleanupId, request)
-        return
+        })
+        // A background retry can consume the cleanup record while the stop request waits.
+        if (await this.processMonitor.wasConfirmedStopped(request.notebookCleanupId, request))
+          return
+        if (cleaned) {
+          await this.processMonitor.confirmStopped(request.notebookCleanupId, request)
+          return
+        }
       }
       await this.processMonitor.terminateRequest(request)
     } finally {
@@ -2964,11 +2987,10 @@ class NotebookRuntimeService {
     return receiptPromise
   }
 
-  // Compatibility facade for stateless shell execution. The owner deliberately admits calls without
-  // a per-Session queue while the repository continues to serialize durable run writes.
   async executeShell(
     request: ExecuteShellRequest,
-    signal?: AbortSignal
+    signal?: AbortSignal,
+    onStopFailure?: (error: NotebookExecutionStopError) => void
   ): Promise<NotebookShellResult> {
     this.assertManagedShellCommand(request)
     if (request.background) {
@@ -2982,16 +3004,24 @@ class NotebookRuntimeService {
         'Background execution must use the background admission path.'
       )
     }
-    request = await this.admitExecutionRequest(request, signal, this.shellMemoryScope(request))
-    return this.sessionLifecycle.runProjectOperation(request, async (deletionSignal) => {
-      assertNotebookCodeWithinLimit(request.command)
-      const session = await this.sessionLifecycle.ensure(request)
-      return this.executionOwner.executeShell(
-        session,
-        request,
-        signal ? AbortSignal.any([signal, deletionSignal]) : deletionSignal
-      )
-    })
+    const dispatchBinding = this.captureShellDispatch(request)
+    try {
+      request = await this.admitExecutionRequest(request, signal, this.shellMemoryScope(request))
+      return await this.sessionLifecycle.runProjectOperation(request, async (deletionSignal) => {
+        assertNotebookCodeWithinLimit(request.command)
+        const session = await this.sessionLifecycle.ensure(request)
+        return this.executionOwner.executeShell(
+          session,
+          request,
+          signal ? AbortSignal.any([signal, deletionSignal]) : deletionSignal,
+          undefined,
+          onStopFailure,
+          dispatchBinding
+        )
+      })
+    } finally {
+      dispatchBinding?.release()
+    }
   }
 
   async executeShellBackground(
@@ -3013,6 +3043,7 @@ class NotebookRuntimeService {
     transportSignal?.throwIfAborted()
     assertNotebookCodeWithinLimit(request.command)
     const controller = new AbortController()
+    const dispatchBinding = this.captureShellDispatch(request)
     const cancelBeforeReceipt = (): void => controller.abort(transportSignal?.reason)
     transportSignal?.addEventListener('abort', cancelBeforeReceipt, { once: true })
     try {
@@ -3022,6 +3053,7 @@ class NotebookRuntimeService {
         this.shellMemoryScope(request)
       )
     } catch (error) {
+      dispatchBinding?.release()
       transportSignal?.removeEventListener('abort', cancelBeforeReceipt)
       throw error
     }
@@ -3057,10 +3089,15 @@ class NotebookRuntimeService {
               })
             }
             resolveReceipt(this.backgroundReceipt(projectId, backgroundRequest.sessionId, admitted))
-          }
+          },
+          undefined,
+          dispatchBinding
         )
       })
-      .finally(() => transportSignal?.removeEventListener('abort', cancelBeforeReceipt))
+      .finally(() => {
+        dispatchBinding?.release()
+        transportSignal?.removeEventListener('abort', cancelBeforeReceipt)
+      })
     completion.catch((error) => {
       if (!admittedRunId) {
         rejectReceipt(
@@ -3391,6 +3428,9 @@ class NotebookRuntimeService {
         }
       }
 
+      const expectedEpoch = request.expectedKernelEpochId
+      if (expectedEpoch !== undefined && !target)
+        throw new Error('A confirmed Notebook restart requires a target.')
       const admission = this.createExecutionAdmission()
       await admission.prepare('restart')
       admission.assertCurrent('restart')
@@ -3415,6 +3455,13 @@ class NotebookRuntimeService {
         const wasDurablyTerminated = session.hasDurableKernelTermination(processKey)
         const hasTargetState = statusBeforeRestart !== undefined || wasDurablyTerminated
 
+        if (
+          expectedEpoch !== undefined &&
+          !session.canRestartIdleProcess(processKey, expectedEpoch)
+        ) {
+          throw new Error('The Notebook has changed or is no longer idle.')
+        }
+
         if (hasTargetState) {
           session.setKernelStatus(processKey, 'restarting')
           this.sessionLifecycle.notifyChanged(session)
@@ -3422,7 +3469,8 @@ class NotebookRuntimeService {
 
         const restartTransition = (async (): Promise<void> => {
           try {
-            await session.drainExecution(processKey)
+            // A confirmed idle restart must never wait for a newer calculation and then stop it.
+            if (expectedEpoch === undefined) await session.drainExecution(processKey)
             await session.restartExecutorProcess(language, environment)
             if (hasTargetState) {
               await this.sessionLifecycle.persistKernelStatus(session, 'idle', processKey)
@@ -3731,8 +3779,19 @@ class NotebookRuntimeService {
   private async recoverKernelProcesses(laneKey?: string): Promise<void> {
     this.kernelProcessRecoveryRunning = true
     try {
-      if (laneKey !== undefined) await this.kernelProcessLifecycle.ensureReadyForLane(laneKey)
-      else await this.kernelProcessLifecycle.recover({ allowUnverifiedReceipts: true })
+      if (laneKey !== undefined) {
+        await this.kernelProcessLifecycle.ensureReadyForLane(laneKey)
+        return
+      }
+      // A Windows exit check can take several seconds per receipt. Surface possible writers
+      // while it runs, then reconcile only those whose exit could not be confirmed.
+      this.options.processSandbox?.trackPriorFolderWriters?.(
+        this.kernelProcessLifecycle.previousFolderWriters()
+      )
+      await this.kernelProcessLifecycle.recover({ allowUnverifiedReceipts: true })
+      await this.options.processSandbox?.recoverFolderWrites?.(
+        this.kernelProcessLifecycle.previousFolderWriters()
+      )
     } catch (error) {
       this.runtimeLogger.warn('Notebook kernel process recovery failed', {
         lane: laneKey ?? 'global',

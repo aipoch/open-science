@@ -157,7 +157,11 @@ type ProviderAccountsModuleOptions = {
   userClaudeDir: string
   userCodexDir: string
   allocateSettingsIdSequence: () => number
-  resolveCodeBuddyExecutable?: (path?: string) => Promise<string>
+  resolveCodeBuddyExecutable?: (
+    path?: string,
+    site?: CodeBuddySite,
+    signal?: AbortSignal
+  ) => Promise<string>
   resolveCodexExecutable: (
     adapterPath: string | undefined,
     nativePath: string | undefined,
@@ -1481,7 +1485,11 @@ class ProviderAccountsModule {
   ): ReturnType<typeof runCodeBuddyAuth> {
     const settings = await this.repository.getSettings()
     if (!this.options.resolveCodeBuddyExecutable) throw new Error('CodeBuddy runtime unavailable.')
-    const executable = await this.options.resolveCodeBuddyExecutable(settings.codebuddyPath)
+    const executable = await this.options.resolveCodeBuddyExecutable(
+      settings.codebuddyPath,
+      site,
+      signal
+    )
     signal.throwIfAborted()
     return runCodeBuddyAuth(executable, this.options.storageRoot, site, action, signal, mode)
   }

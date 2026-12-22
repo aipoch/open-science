@@ -2,7 +2,7 @@ import type { ManagedPreviewSource } from '../../../shared/preview-resources'
 import type { NotebookSessionReference } from '../../../shared/notebook'
 import type { ProjectFileOriginSession } from '../../../shared/project-files'
 import type { PersistedPreviewFileItem } from '../../../shared/preview-state'
-import type { PackageResource } from '../../../shared/package-attachment'
+import type { PackageAttachmentGroup, PackageResource } from '../../../shared/package-attachment'
 import type { FindingLocator } from '../../../shared/reviewer'
 import type { SessionPdfSourceKind } from '../../../shared/session-persistence'
 import type { ResourceCenterIntent } from '@/lib/settings-navigation'
@@ -80,6 +80,7 @@ export type PreviewToolItem = PreviewItemBase & {
   // Runtime-only request. A fresh intent can reopen the same resource after Back.
   resourceDetailRequest?: ResourceCenterIntent
   packageResource?: PackageResource
+  onPackageGuideReady?: (group?: PackageAttachmentGroup) => void
   // Runtime-only navigation, consumed after the local monitor locates the session or shows the list.
   computeResourceRequest?: ComputeResourceTarget
   toolKind?:
@@ -95,6 +96,7 @@ export type PreviewToolItem = PreviewItemBase & {
     | 'side-chat'
     | 'replay'
     | 'package-resource'
+    | 'package-guide'
     // A stable per-Session Artifacts tab: browses and previews one Session's generated files.
     | 'session-artifacts'
   // A replay tab retains its source when the left-hand discussion selects another Session.

@@ -86,6 +86,9 @@ import { netFetchStandard } from './network-fetch'
 import { TeamCaseService } from './session-package/team-cases'
 import { CaseAttachmentPreviews } from './session-package/case-attachments'
 import { createManagedPreviewProtocolHandler } from './managed-preview-handler'
+import { certifyNativeShell } from './notebook/native-shell-certification'
+import { runPackagedWsl2RestartCertification } from './wsl/wsl2-packaged-restart-certification'
+import { wsl2BashPreviewStatus } from './wsl/wsl2-preview-gate'
 import { runtimeMetadata } from './runtime-metadata'
 import { uploadProjectFile } from './web-service/project-file-upload'
 
@@ -311,7 +314,6 @@ export const createApplicationModules = async (
   const storageStartup = await composeStorageStartup({
     applicationEvents,
     ...settingsBootstrap,
-    headless,
     composition
   })
   const uploadStorage = await composeUploadStorage({ storageStartup })
@@ -383,6 +385,22 @@ export const createApplicationModules = async (
     getDelegatedWorkRef: () => delegation.delegatedWorkRef,
     composition
   })
+  // Both packaged probes launch through the real sandbox. Managed files must have
+  // installed the folder grant repository before the sandbox can check its revision.
+  const shellCertification = {
+    appPackaged: runtimeMetadata().packaged,
+    headless,
+    storageRoot: sessionAuthority.configRoot,
+    environment: process.env,
+    processSandbox: settingsBootstrap.notebookNetworkSandbox
+  }
+  await certifyNativeShell(shellCertification)
+  await runPackagedWsl2RestartCertification({
+    ...shellCertification,
+    platform: process.platform,
+    arch: process.arch,
+    previewAvailable: wsl2BashPreviewStatus().available
+  })
   const restrictedInferencePool = await modules.add(sessionAuthority.configRoot, (configRoot) => {
     const pool = new RestrictedInferencePool(configRoot, runtimeMetadata().version)
     return {
@@ -446,6 +464,7 @@ export const createApplicationModules = async (
   })
   const researchFilm = await composeResearchFilm({
     translate,
+    currentLocale: () => localeOwner.snapshot().locale,
     applicationEvents,
     taskNotifications: notifications.taskNotifications,
     previewResources: managedFiles.previewResources,

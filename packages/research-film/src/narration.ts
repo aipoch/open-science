@@ -9,46 +9,25 @@ import {
   type VideoSpec,
   type VoiceTiming
 } from './timeline.js'
-import { assertEnglishVideoSpec } from './narration-language.js'
+import { assertEnglishVideoSpec, usesPackagedSignoff } from './narration-language.js'
+import {
+  decodeWav,
+  encodeWav as encodeVideoWav,
+  pcm16WavBytes,
+  type SpeechSynthesizer
+} from '@aipoch/speech'
+import { researchFilmResources } from './resources.js'
 
-export type SpeechSynthesizer = {
-  identity: string
-  proportionalTiming?: boolean
-  measureDuration?(text: string): Promise<number>
-  synthesize(
-    text: string
-  ): Promise<{ samples: Float32Array; sampleRate: number; wordEdges?: number[] }>
-}
-
-const pcm16WavBytes = (sampleCount: number): number => 44 + sampleCount * 2
-
-export function encodeVideoWav(samples: Float32Array, sampleRate: number, channels = 1): Buffer {
-  if (
-    !Number.isInteger(sampleRate) ||
-    sampleRate <= 0 ||
-    ![1, 2].includes(channels) ||
-    samples.length % channels
+export async function packagedAudio(
+  name: 'closing-voice' | 'production-credit' | 'Umbra' | 'Phase Relay',
+  signal?: AbortSignal
+): Promise<ReturnType<typeof decodeWav>> {
+  return decodeWav(
+    await readFile(join(researchFilmResources().sceneDirectory, 'audio', name + '.wav'), { signal })
   )
-    throw new Error('Invalid PCM format')
-  const buffer = Buffer.alloc(pcm16WavBytes(samples.length))
-  buffer.write('RIFF')
-  buffer.writeUInt32LE(buffer.length - 8, 4)
-  buffer.write('WAVEfmt ', 8)
-  buffer.writeUInt32LE(16, 16)
-  buffer.writeUInt16LE(1, 20)
-  buffer.writeUInt16LE(channels, 22)
-  buffer.writeUInt32LE(sampleRate, 24)
-  buffer.writeUInt32LE(sampleRate * channels * 2, 28)
-  buffer.writeUInt16LE(channels * 2, 32)
-  buffer.writeUInt16LE(16, 34)
-  buffer.write('data', 36)
-  buffer.writeUInt32LE(samples.length * 2, 40)
-  samples.forEach((value, i) => {
-    if (!Number.isFinite(value)) throw new Error('Nonfinite audio sample')
-    buffer.writeInt16LE(Math.round(Math.max(-1, Math.min(1, value)) * 32767), 44 + i * 2)
-  })
-  return buffer
 }
+
+export { encodeVideoWav, type SpeechSynthesizer }
 
 // Keep logical line IDs intact: panel cues still refer to the original narration lines.
 function narrationChunks(text: string): string[] {
@@ -138,26 +117,33 @@ export async function prepareVideoNarration(options: {
   outputDirectory: string
   signal: AbortSignal
   onProgress?: (progress: ResearchVideoStep) => void
+  localKokoro?: boolean
 }): Promise<{ voices: Record<string, VoiceTiming>; mix: Buffer }> {
   // Validate all identities and lengths before constructing filenames or allocating long audio.
   buildVideoTimeline(options.spec, {}, true)
-  assertEnglishVideoSpec(options.spec)
+  assertEnglishVideoSpec(options.spec, options.spec.languagePlan, options)
+  const staticText = !!options.spec.languagePlan && options.spec.languagePlan.spoken !== 'en'
   const voices: Record<string, VoiceTiming> = {}
   const says: Record<string, string> = {}
-  const jobs = options.spec.scenes.flatMap((scene) =>
+  const jobs = options.spec.scenes.flatMap((scene, i) =>
     scene.lines.map((line, n) => ({
       key: `${scene.id}_${n}`,
       line,
-      chunks: narrationChunks(line.say || line.caption),
-      groups: captionWordGroups(
-        line.caption.trim().split(/\s+/u),
-        (line.say || line.caption).trim().split(/\s+/u)
-      )
+      packagedSignoff: usesPackagedSignoff(options.spec, i, n),
+      chunks: staticText ? [line.say || line.caption] : narrationChunks(line.say || line.caption),
+      groups: staticText
+        ? []
+        : captionWordGroups(
+            line.caption.trim().split(/\s+/u),
+            (line.say || line.caption).trim().split(/\s+/u)
+          )
     }))
   )
   const total = jobs.reduce(
     (sum, { chunks }) =>
-      sum + chunks.reduce((count, chunk) => count + 2 * chunk.split(' ').length - 1, 0),
+      staticText
+        ? sum + 1
+        : sum + chunks.reduce((count, chunk) => count + 2 * chunk.split(' ').length - 1, 0),
     0
   )
   type Chunk = { samples: Float32Array; sampleRate: number; words: VoiceTiming['words'] }
@@ -248,15 +234,20 @@ export async function prepareVideoNarration(options: {
     for (let task = queue[next++]; task && !failure; task = queue[next++]) {
       options.signal.throwIfAborted()
       const { text, lineIndex, chunkIndex } = task
-      const audio = await synthesize(text)
+      const audio = jobs[lineIndex].packagedSignoff
+        ? await packagedAudio('closing-voice', options.signal)
+        : await synthesize(text)
+      if (jobs[lineIndex].packagedSignoff) completed++
       const duration = durationOf(audio)
       if (!Number.isFinite(duration) || duration > 300)
         throw new Error('Narration exceeds five minutes per line')
       const words = text.split(' ')
-      const timings = synthesizer.proportionalTiming
-        ? estimateWordTimings(words, duration)
-        : await probeWordTimings(text, words, duration)
-      if (synthesizer.proportionalTiming) completed += 2 * (words.length - 1)
+      const timings = staticText
+        ? []
+        : synthesizer.proportionalTiming
+          ? estimateWordTimings(words, duration)
+          : await probeWordTimings(text, words, duration)
+      if (!staticText && synthesizer.proportionalTiming) completed += 2 * (words.length - 1)
       chunksByLine[lineIndex][chunkIndex] = { ...audio, words: timings }
       if (--remaining[lineIndex] === 0) completedLines++
       report()

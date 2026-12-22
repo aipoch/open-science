@@ -7,6 +7,7 @@ import {
   registerDesktopRecoveryReader,
   useDesktopRuntimeRecoveryStore
 } from '../../stores/desktop-runtime-recovery-store'
+import { AcpPromptPreparationError } from '../../../../shared/acp'
 import type {
   AcpContinueInterruptedTurnRequest,
   AcpCreateSessionRequest,
@@ -159,7 +160,8 @@ const useAcpRuntime = (): {
     parts?: AcpPromptRequest['parts'],
     notebookSubmission?: AcpPromptRequest['notebookSubmission'],
     sendAttempt?: AcpPromptRequest['sendAttempt'],
-    historyAttachmentBindings?: AcpPromptRequest['historyAttachmentBindings']
+    historyAttachmentBindings?: AcpPromptRequest['historyAttachmentBindings'],
+    recoverPreparation?: true
   ) => Promise<AcpRuntimeState>
   respondToPermission: (
     requestId: string,
@@ -431,6 +433,8 @@ const useAcpRuntime = (): {
       // Without this, callers that do `void runtime.sendPrompt(...)` would discard the snapshot
       // and the UI would show stale state until the next async IPC event fires.
       applyStateUpdate(state)
+      if ('result' in response && response.promptPreparationFailure)
+        throw new AcpPromptPreparationError(response.promptPreparationFailure)
       return state
     },
     [applyStateUpdate, beginAction, normalizeCommandState]
@@ -604,7 +608,8 @@ const useAcpRuntime = (): {
       parts?: AcpPromptRequest['parts'],
       notebookSubmission?: AcpPromptRequest['notebookSubmission'],
       sendAttempt?: AcpPromptRequest['sendAttempt'],
-      historyAttachmentBindings?: AcpPromptRequest['historyAttachmentBindings']
+      historyAttachmentBindings?: AcpPromptRequest['historyAttachmentBindings'],
+      recoverPreparation?: true
     ) =>
       runPromptAction(() =>
         window.api.acp.sendPrompt({
@@ -612,6 +617,7 @@ const useAcpRuntime = (): {
           text,
           memoryEnabled,
           ...(sendAttempt ? { sendAttempt } : {}),
+          ...(recoverPreparation ? { recoverPreparation } : {}),
           ...(historyAttachmentBindings?.length ? { historyAttachmentBindings } : {}),
           attachments,
           // Omit the field entirely when no skills were picked so the request stays minimal.

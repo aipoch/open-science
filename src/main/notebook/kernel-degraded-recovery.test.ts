@@ -363,6 +363,38 @@ describe('kernel degraded recovery', () => {
     }
   })
 
+  it('publishes possible folder writers before a slow startup scan and clears confirmed exits', async () => {
+    const root = await createStorageRoot('kernel-writer-recovery-')
+    const trackPriorFolderWriters = vi.fn()
+    const recoverFolderWrites = vi.fn()
+    const service = new NotebookRuntimeService({
+      memoryPolicy: healthyNotebookMemoryPolicy(),
+      configRoot: root,
+      dataRoot: root,
+      projectId: 'default-project',
+      repository: new NotebookRunRepository(root),
+      processSandbox: { wrap: vi.fn(), trackPriorFolderWriters, recoverFolderWrites }
+    })
+    const lifecycle = (
+      service as unknown as { kernelProcessLifecycle: KernelProcessLifecycleOwner }
+    ).kernelProcessLifecycle
+    const writer = { receiptId: 'old', sessionId: 'B', paths: [root] }
+    vi.spyOn(lifecycle, 'previousFolderWriters').mockReturnValueOnce([writer]).mockReturnValue([])
+    const scan = Promise.withResolvers<void>()
+    const recover = vi.spyOn(lifecycle, 'recover').mockReturnValue(scan.promise)
+    try {
+      await service.recoverInterruptedOperations()
+      await vi.waitFor(() => expect(recover).toHaveBeenCalled())
+      expect(trackPriorFolderWriters).toHaveBeenCalledWith([writer])
+      expect(recoverFolderWrites).not.toHaveBeenCalled()
+      scan.resolve()
+      await vi.waitFor(() => expect(recoverFolderWrites).toHaveBeenCalledWith([]))
+    } finally {
+      scan.resolve()
+      await service.dispose()
+    }
+  })
+
   it('degraded recovery does not await or reject foreground recovery when background cleanup fails', async () => {
     const root = await createStorageRoot('kernel-degraded-background-')
     const logger = { info: vi.fn(), warn: vi.fn(), error: vi.fn() }
@@ -717,7 +749,7 @@ describe('kernel degraded recovery', () => {
         ...request,
         code: "console.log('degraded-recovery-first')"
       })
-      expect(first).toMatchObject({
+      expect(first, first.traceback).toMatchObject({
         status: 'completed',
         stdout: expect.stringContaining('degraded-recovery-first')
       })

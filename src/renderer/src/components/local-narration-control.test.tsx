@@ -160,6 +160,45 @@ it.each(['auto', 'fr', 'es'] as const)(
   }
 )
 
+it('reveals the focused Kokoro card after a layout change and yields to user scrolling', async () => {
+  const disconnect = vi.fn()
+  const observe = vi.fn()
+  let resize!: () => void
+  vi.stubGlobal(
+    'ResizeObserver',
+    class {
+      constructor(callback: () => void) {
+        resize = callback
+      }
+      observe = observe
+      disconnect = disconnect
+    }
+  )
+  vi.stubGlobal('api', {
+    localModels: {
+      getSnapshot: async () => ({
+        recommendedRevision: 'v1',
+        availability: 'notInstalled',
+        downloadBytes: 1024
+      })
+    }
+  })
+  try {
+    const { container } = render(<LocalNarrationControl focusOnOpen />)
+    const card = container.querySelector<HTMLElement>('[data-slot="local-model-card"]')!
+    card.scrollIntoView = vi.fn()
+    await waitFor(() => expect(document.activeElement).toBe(card))
+    expect(observe).toHaveBeenCalledWith(card.parentElement)
+    resize()
+    expect(card.scrollIntoView).toHaveBeenLastCalledWith({ block: 'nearest' })
+    fireEvent.wheel(card)
+    expect(disconnect).toHaveBeenCalled()
+  } finally {
+    cleanup()
+    vi.unstubAllGlobals()
+  }
+})
+
 it('supports explicit downloads, routes cancel to narration and stops polling on unmount', async () => {
   vi.useFakeTimers()
   let snapshot: LocalModelSnapshot = {

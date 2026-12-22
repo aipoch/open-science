@@ -1,3 +1,9 @@
+import { probeCodexDelegation } from './codex-capabilities'
+
+vi.mock('./codex-capabilities', () => ({
+  probeCodexDelegation: vi.fn(async () => ({ key: 'fixture', assertCurrent: vi.fn() }))
+}))
+
 import { SettingsService } from '../settings/service'
 import { SettingsRepository } from '../settings/repository'
 import { SkillRegistry } from '@aipoch/skills'
@@ -2416,6 +2422,51 @@ it('shares compatible built-in Agent Attempts only inside their own delegate bat
   }
 })
 
+it('certifies the claimed Codex backend and resolves the historical target again for a continuation', async () => {
+  const dataRoot = await mkdtemp(join(tmpdir(), 'delegated-codex-certify-'))
+  const admitted = backend('codex')
+  const lease = createDelegateExecutionBackendLease(admitted)
+  const resolveAdmittedSubagentBackend = vi.fn(async () => ({
+    ...admitted,
+    executablePath: '/replacement'
+  }))
+  const frameworks = createProductionDelegatedFrameworkRuntime({
+    capacity: 1,
+    dataRoot,
+    runtime: { settingsService: { resolveAdmittedSubagentBackend } } as never,
+    notebookRpcServer: vi.fn(),
+    readSession: async () => delegatedSession('codex')
+  })
+  try {
+    const selected = await frameworks.forSession(session('codex'))
+    await selected.assertAvailable()
+    const snapshot = {
+      frameworkId: 'codex',
+      providerId: 'provider',
+      backendId: 'codex:provider',
+      modelRoute: 'codex-responses',
+      model: 'historical',
+      reasoningEffort: 'default'
+    } as const
+    const claim = await selected.certifyBackend!({ snapshot, backendLease: lease })
+    expect(resolveAdmittedSubagentBackend).not.toHaveBeenCalled()
+    expect(vi.mocked(probeCodexDelegation).mock.lastCall?.[0]).toBe(claim.backend)
+    await claim.release()
+    vi.mocked(probeCodexDelegation).mockRejectedValueOnce(new Error('private diagnostic'))
+    await expect(selected.certifyBackend!({ snapshot })).rejects.toMatchObject({
+      code: 'unsupported_framework'
+    })
+    expect(resolveAdmittedSubagentBackend).toHaveBeenCalledWith(snapshot)
+    expect(probeCodexDelegation).toHaveBeenLastCalledWith(
+      expect.objectContaining({ executablePath: '/replacement' })
+    )
+  } finally {
+    await lease.release()
+    await frameworks.shutdown()
+    await rm(dataRoot, { recursive: true, force: true })
+  }
+})
+
 it('shares one pooled Codex runtime between Attempts with the same launch configuration', async () => {
   const ceiling = vi.fn(() => 'full' as 'ask' | 'full' | undefined)
   const dataRoot = await mkdtemp(join(tmpdir(), 'delegated-codex-shared-'))
@@ -2541,6 +2592,14 @@ it('shares one pooled Codex runtime between Attempts with the same launch config
       stat(join(dataRoot, 'delegation', 'project-1', 'session-codex', 'runtime', 'codex-shared-a'))
     ).rejects.toMatchObject({ code: 'ENOENT' })
     expect(deleted.sort()).toEqual(['shared-codex-1', 'shared-codex-2'])
+    vi.mocked(probeCodexDelegation).mockResolvedValueOnce({
+      key: 'replacement',
+      assertCurrent: vi.fn()
+    })
+    const third = await attempt('codex-replaced', (await selected.execution.reserve(1)).slotIds[0])
+    await expect(third.completion).resolves.toMatchObject({ status: 'completed' })
+    expect(runtimeCreations).toBe(2)
+    await frameworks.shutdown()
   } finally {
     spy.mockRestore()
     spawnSpy.mockRestore()

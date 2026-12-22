@@ -1295,3 +1295,17 @@ it('prevents physical launch when delegated ownership admission fails', () => {
     })
   )
 })
+
+it('requires verified desktop hooks before enabling managed Notebook routing', () => {
+  const framework = createOpencodeFramework({
+    notebookRoute: { endpoint: 'http://localhost', token: 'test', description: 'test' }
+  })
+  const ctx = { storageRoot: '/data', executablePath: '/runtime/opencode' }
+  const provider = { type: 'custom', model: 'test' } as const
+  expect(() => framework.prepareModelConfig(provider, ctx)).toThrow(
+    'verified OpenCode desktop tools'
+  )
+  const config = framework.prepareModelConfig(provider, { ...ctx, openCodeDesktopTools: true })
+  expect(config.configFiles?.some((file) => file.content === desktopToolsPlugin())).toBe(true)
+  expect(config.configFiles?.some((file) => file.path.endsWith('notebook.mjs'))).toBe(true)
+})

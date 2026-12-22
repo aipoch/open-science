@@ -22,7 +22,8 @@
     "src/shared/image-model-settings.ts",
     "src/shared/image-model-service-policy.ts",
     "src/shared/image-model-presets/index.ts",
-    "src/shared/image-model-presets/index.test.ts"
+    "src/shared/image-model-presets/index.test.ts",
+    "src/shared/speech-model-settings.ts"
   ],
   "interfacePaths": [
     "src/shared/configured-provider-model.ts",
@@ -40,7 +41,8 @@
     "src/shared/classification.ts",
     "src/shared/image-model-settings.ts",
     "src/shared/image-model-service-policy.ts",
-    "src/shared/image-model-presets/index.ts"
+    "src/shared/image-model-presets/index.ts",
+    "src/shared/speech-model-settings.ts"
   ],
   "consumerModules": [
     "host_command_runtime",

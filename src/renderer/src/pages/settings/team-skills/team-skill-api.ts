@@ -13,7 +13,7 @@ type TeamSkillContextValue = {
   updateCount?: number
   openShare?: (id: string) => void
   marketIntent?: { key: number; skillId?: string }
-  openTeamMarket?: (skillId?: string) => void
+  openTeamMarket?: (skillId?: string) => boolean
   clearMarketIntent?: () => void
   refresh?: () => void
   revision?: number

@@ -1,0 +1,58 @@
+{
+  "ownerPaths": [
+    "packages/speech/LICENSE",
+    "packages/speech/README.md",
+    "packages/speech/package.json",
+    "packages/speech/src/bailian.ts",
+    "packages/speech/src/contracts.ts",
+    "packages/speech/src/index.ts",
+    "packages/speech/src/kokoro-duration.test.ts",
+    "packages/speech/src/kokoro-duration.ts",
+    "packages/speech/src/kokoro.test.ts",
+    "packages/speech/src/kokoro.ts",
+    "packages/speech/src/minimax.ts",
+    "packages/speech/src/remote-speech.test.ts",
+    "packages/speech/src/remote-speech.ts",
+    "packages/speech/src/runtime-assets.json",
+    "packages/speech/src/runtime.ts",
+    "packages/speech/src/streaming-audio.ts",
+    "packages/speech/src/volcengine.ts",
+    "packages/speech/src/wav.ts",
+    "packages/speech/tsconfig.dev.json",
+    "packages/speech/tsconfig.json",
+    "packages/speech/vitest.config.ts"
+  ],
+  "interfacePaths": [
+    "packages/speech/src/contracts.ts",
+    "packages/speech/src/index.ts",
+    "packages/speech/src/kokoro.ts",
+    "packages/speech/src/remote-speech.ts",
+    "packages/speech/src/runtime.ts",
+    "packages/speech/src/wav.ts"
+  ],
+  "consumerModules": [
+    "research_film_engine",
+    "settings_model_owners",
+    "settings_model_presentation",
+    "shared_provider_policy"
+  ],
+  "testFiles": {
+    "owner": [
+      "packages/speech/src/kokoro-duration.test.ts",
+      "packages/speech/src/kokoro.test.ts",
+      "packages/speech/src/remote-speech.test.ts"
+    ],
+    "contract": ["packages/research-film/src/runtime.test.ts"],
+    "consumer": [
+      "packages/research-film/src/generation-worker.test.ts",
+      "packages/research-film/src/generation.test.ts",
+      "packages/research-film/src/narration.test.ts",
+      "packages/research-film/src/scene-video.test.ts",
+      "src/main/settings/speech-model-owner.test.ts",
+      "src/main/research-video/presentation.test.ts",
+      "src/renderer/src/pages/settings/SpeechModelSettings.render.test.tsx"
+    ]
+  },
+  "capabilityOverlays": ["e2e_regressions", "windows_sensitive"],
+  "fallbackCapability": "main_runtime"
+}

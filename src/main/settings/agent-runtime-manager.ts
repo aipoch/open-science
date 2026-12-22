@@ -93,10 +93,11 @@ import {
 } from './opencode-detect'
 import {
   detectCodeBuddy,
-  isSupportedCodeBuddyVersion,
-  type CodeBuddyDetectDeps,
-  type CodeBuddyDetectResult
+  checkCodeBuddyCandidate,
+  type CodeBuddyDetectDeps
 } from './codebuddy-detect'
+import { probeCodeBuddy, readCodeBuddyVersion } from './codebuddy-probe'
+import { codeBuddySiteForId, type CodeBuddySite } from '../../shared/codebuddy-subscription'
 import {
   detectCodex,
   detectCodexComponents,
@@ -113,6 +114,7 @@ import {
   resolvePiExecutable as resolveManagedPiExecutable
 } from '../agent-framework/pi-runtime'
 import { detectNpmAvailable, runInstallWithFallback, type InstallTarget } from './claude-install'
+import { probeOpenCodeDesktop } from '../agent-framework/opencode-desktop-probe'
 import { OPENCODE_INSTALL_TARGET } from './opencode-install'
 import { SettingsInstallCoordinator } from './settings-install-coordinator'
 import type { ClaudeRuntimeModelConfig } from './claude-config-provision'
@@ -138,6 +140,7 @@ import {
   installManagedCodeBuddy,
   isManagedCodeBuddyPath,
   managedCodeBuddyDir,
+  managedCodeBuddyRoot,
   uninstallManagedCodeBuddy,
   type InstallManagedCodeBuddyOptions
 } from './managed-codebuddy'
@@ -378,6 +381,13 @@ const runCodexAdapterVersion = async (
   }
 }
 
+async function openCodeExecutableKey(path: string): Promise<string | undefined> {
+  if (!isAbsolute(path)) return
+  const file = await stat(path, { bigint: true }).catch(() => undefined)
+  if (!file?.isFile()) return
+  return [path, file.dev, file.ino, file.size, file.mtimeNs, file.ctimeNs].join(':')
+}
+
 const allocateLoopbackPort = async (): Promise<number> => {
   const server = createServer()
   try {
@@ -449,11 +459,15 @@ export type RuntimeUninstallResult = {
   activeBackendAffected: boolean
 }
 
+function activeCodeBuddySite(settings: StoredSettings): CodeBuddySite | undefined {
+  const active = settings.providers.find((provider) => provider.id === settings.activeProviderId)
+  return active?.type === 'codebuddy-subscription' ? codeBuddySiteForId(active.id) : undefined
+}
+
 type ConfiguredRuntimeProbe = {
   fingerprint: string
   claudeVersion: string | null
   opencodeVersion: string | null
-  codebuddyVersion: string | null
   codex: ConfiguredCodexRuntimeProbe
 }
 
@@ -567,6 +581,7 @@ export class AgentRuntimeManager {
   private piProbe?: { installation: string; result: Promise<string> }
   // Invalidating a cached installation must not drop ownership of a running smoke process.
   private readonly pendingPiProbes = new Set<Promise<string>>()
+  private desktopProbe?: { key: string; result: Promise<boolean>; expiresAt: number }
   private lastOpencodeLaunchProbe?: { executableKey: string; version: string; expiresAt: number }
   private readonly installManagedClaudeAcpImpl: typeof installManagedClaudeAcp
   private readonly installManagedClaudeImpl: (
@@ -630,9 +645,14 @@ export class AgentRuntimeManager {
       ...baseOpencodeDetectDeps,
       extraDirs: [...(baseOpencodeDetectDeps.extraDirs ?? []), managedOpencodeDir(this.configRoot)]
     }
-    const baseCodeBuddyDetectDeps = options.codebuddyDetectDeps ?? createOpencodeDetectDeps()
+    const baseCodeBuddyDetectDeps = options.codebuddyDetectDeps ?? {
+      ...createOpencodeDetectDeps(),
+      probe: probeCodeBuddy,
+      getVersion: readCodeBuddyVersion
+    }
     this.codebuddyDetectDeps = {
       ...baseCodeBuddyDetectDeps,
+      managedRoot: managedCodeBuddyRoot(this.configRoot),
       extraDirs: [
         ...(baseCodeBuddyDetectDeps.extraDirs ?? []),
         managedCodeBuddyDir(this.configRoot)
@@ -685,7 +705,18 @@ export class AgentRuntimeManager {
       const settings = await this.repository.getSettings()
       signal.throwIfAborted()
       const reusableProbe = this.takeReusableRuntimeProbe('preflightRuntimeProbe', settings)
-      const runtimeProbe = reusableProbe ?? (await this.probeConfiguredRuntimes(settings, signal))
+      // A wrapper can point at a replaced package without its path or version changing.
+      const [runtimeProbe, codebuddy] = await Promise.all([
+        reusableProbe ?? this.probeConfiguredRuntimes(settings, signal),
+        settings.codebuddyPath
+          ? checkCodeBuddyCandidate(
+              this.codebuddyDetectDeps,
+              settings.codebuddyPath,
+              activeCodeBuddySite(settings),
+              signal
+            )
+          : undefined
+      ])
       signal.throwIfAborted()
       // A fresh Preflight probe is the hand-off to the immediately following full environment check.
       // A consumed environment result is intentionally not re-published after the trailing refresh.
@@ -750,7 +781,7 @@ export class AgentRuntimeManager {
           isSupportedClaudeCliVersion(runtimeProbe.claudeVersion) &&
           isClaudeAgentAcpAvailable(this.configRoot),
         opencodePathExists: runtimeProbe.opencodeVersion !== null,
-        codebuddyPathExists: isSupportedCodeBuddyVersion(runtimeProbe.codebuddyVersion),
+        codebuddyPathExists: Boolean(codebuddy),
         codexPathExists: codexVersionsFromProbe(runtimeProbe.codex) !== undefined,
         piRuntimeReady: piReady,
         ...(existsSync(managedPiRoot(this.configRoot))
@@ -844,7 +875,6 @@ export class AgentRuntimeManager {
           this.trackDetection(() =>
             this.resolveCodeBuddyRuntime(
               settings,
-              runtimeProbe?.codebuddyVersion,
               signal,
               codebuddyDeps.resolveNpmBinDirs === opencodeDeps.resolveNpmBinDirs
                 ? { ...codebuddyDeps, resolveNpmBinDirs: sharedNpmDirs }
@@ -990,12 +1020,11 @@ export class AgentRuntimeManager {
 
   async detectCodeBuddy(signal?: AbortSignal): Promise<void> {
     return this.trackDetection(async (operationSignal) => {
-      const storedPath = (await this.repository.getSettings()).codebuddyPath
-      const detected = await this.findCodeBuddy(storedPath, operationSignal)
-      operationSignal.throwIfAborted()
-      if (detected) {
-        await this.repository.setCodeBuddyInfo(detected.resolvedPath, detected.version)
-      } else if (storedPath) await this.repository.clearCodeBuddyInfo()
+      await this.resolveCodeBuddyRuntime(
+        await this.repository.getSettings(),
+        operationSignal,
+        this.codebuddyDetectDeps
+      )
     }, signal)
   }
 
@@ -1770,21 +1799,33 @@ export class AgentRuntimeManager {
     return detected.resolvedPath
   }
 
+  async supportsOpenCodeDesktop(executablePath: string, version: string): Promise<boolean> {
+    const identity = await openCodeExecutableKey(executablePath)
+    if (!identity) return false
+    // Include the reported version because npm shims can outlive their target binary.
+    const key = identity + ':' + version
+    const cached = this.desktopProbe
+    if (cached?.key === key && performance.now() < cached.expiresAt) return cached.result
+
+    if (this.shutdownAbort.signal.aborted || this.installCoordinator.getActiveId() !== undefined)
+      return false
+    const result = this.trackDetection(async (signal) =>
+      probeOpenCodeDesktop(executablePath, await this.allocateOpenCodeUsagePort(), signal)
+    ).catch(() => false)
+    const entry = { key, result, expiresAt: Infinity }
+    this.desktopProbe = entry
+    const supported = await result
+    // Coalesce concurrent launches. Retry a transient startup failure after a short cooldown.
+    if (!supported) entry.expiresAt = performance.now() + 60_000
+    return supported
+  }
+
   async probeOpencodeVersion(executablePath: string): Promise<string | undefined> {
     const probe = this.opencodeDetectDeps.probeVersion ?? this.opencodeDetectDeps.getVersion
-    if (!isAbsolute(executablePath)) return probe(executablePath)
-    const file = await stat(executablePath, { bigint: true }).catch(() => undefined)
-    if (!file?.isFile()) return probe(executablePath)
+    const executableKey = await openCodeExecutableKey(executablePath)
+    if (!executableKey) return probe(executablePath)
 
     // The first turn and its metadata job each resolve a backend. Reuse only a completed probe.
-    const executableKey = [
-      executablePath,
-      file.dev,
-      file.ino,
-      file.size,
-      file.mtimeNs,
-      file.ctimeNs
-    ].join(':')
     const cached = this.lastOpencodeLaunchProbe
     if (cached?.executableKey === executableKey && performance.now() < cached.expiresAt)
       return cached.version
@@ -1800,28 +1841,26 @@ export class AgentRuntimeManager {
     return version
   }
 
-  async resolveCodeBuddyExecutable(storedPath: string | undefined): Promise<string> {
-    const detected = await this.findCodeBuddy(storedPath)
+  async resolveCodeBuddyExecutable(
+    storedPath: string | undefined,
+    site?: CodeBuddySite,
+    signal?: AbortSignal
+  ): Promise<string> {
+    const detected = await this.trackDetection(
+      (operationSignal) =>
+        detectCodeBuddy(this.codebuddyDetectDeps, operationSignal, {
+          storedPath,
+          site,
+          includeVersion: false
+        }),
+      signal
+    )
     if (!detected) {
       throw new Error(
         'CodeBuddy executable not found. Install CodeBuddy or re-detect it in settings.'
       )
     }
     return detected.resolvedPath
-  }
-
-  private async findCodeBuddy(
-    storedPath: string | undefined,
-    signal?: AbortSignal
-  ): Promise<CodeBuddyDetectResult | undefined> {
-    if (storedPath && (await this.pathExists(storedPath))) {
-      const version = await this.codebuddyDetectDeps
-        .getVersion(storedPath, signal)
-        .catch(() => undefined)
-      signal?.throwIfAborted()
-      if (isSupportedCodeBuddyVersion(version)) return { resolvedPath: storedPath, version }
-    }
-    return detectCodeBuddy(this.codebuddyDetectDeps, signal)
   }
 
   async resolveCodexExecutable(
@@ -1995,31 +2034,30 @@ export class AgentRuntimeManager {
 
   private async resolveCodeBuddyRuntime(
     settings: StoredSettings,
-    probedVersion: string | null | undefined,
     signal: AbortSignal,
     deps: CodeBuddyDetectDeps
   ): Promise<ClaudeDetectResult> {
     const cachedPath = settings.codebuddyPath
-    if (cachedPath) {
-      const version =
-        probedVersion === undefined
-          ? await deps.getVersion(cachedPath, signal)
-          : (probedVersion ?? undefined)
-      signal.throwIfAborted()
-      if (isSupportedCodeBuddyVersion(version)) {
-        if (version !== settings.codebuddyVersion) {
-          await this.repository.setCodeBuddyInfo(cachedPath, version)
-        }
-        return { found: true, path: cachedPath, version }
-      }
-    }
-    const detected = await detectCodeBuddy(deps, signal)
+    const detected = await detectCodeBuddy(deps, signal, {
+      storedPath: cachedPath,
+      site: activeCodeBuddySite(settings)
+    })
     signal.throwIfAborted()
     if (detected) {
-      await this.repository.setCodeBuddyInfo(detected.resolvedPath, detected.version)
+      if (detected.resolvedPath !== cachedPath || detected.version !== settings.codebuddyVersion) {
+        await this.repository.setCodeBuddyInfo(detected.resolvedPath, detected.version)
+      }
       return { found: true, path: detected.resolvedPath, version: detected.version }
     }
-    if (cachedPath) await this.repository.clearCodeBuddyInfo()
+    // A timeout, signed-out profile or unsupported site is not evidence of removal.
+    if (cachedPath) {
+      const removed = await stat(cachedPath).then(
+        () => false,
+        (error: NodeJS.ErrnoException) => error.code === 'ENOENT' || error.code === 'ENOTDIR'
+      )
+      signal.throwIfAborted()
+      if (removed) await this.repository.clearCodeBuddyInfo()
+    }
     return { found: false }
   }
 
@@ -2239,7 +2277,7 @@ export class AgentRuntimeManager {
     settings: StoredSettings,
     signal: AbortSignal
   ): Promise<ConfiguredRuntimeProbe> {
-    const [claudeVersion, opencodeVersion, codebuddyVersion, codex] = await Promise.all([
+    const [claudeVersion, opencodeVersion, codex] = await Promise.all([
       settings.claude?.resolvedPath
         ? this.trackDetection(() =>
             this.detectDeps.getVersion(settings.claude!.resolvedPath!, signal)
@@ -2250,18 +2288,12 @@ export class AgentRuntimeManager {
             this.opencodeDetectDeps.getVersion(settings.opencodePath!, signal)
           )
         : undefined,
-      settings.codebuddyPath
-        ? this.trackDetection(() =>
-            this.codebuddyDetectDeps.getVersion(settings.codebuddyPath!, signal)
-          )
-        : undefined,
       this.probeConfiguredCodexRuntime(settings.codex, signal)
     ])
     return {
       fingerprint: storedRuntimeProbeFingerprint(settings),
       claudeVersion: claudeVersion ?? null,
       opencodeVersion: opencodeVersion ?? null,
-      codebuddyVersion: codebuddyVersion ?? null,
       codex
     }
   }
@@ -2313,7 +2345,6 @@ export class AgentRuntimeManager {
       }),
       claudeVersion: claudeRuntime.found ? (claudeRuntime.version ?? null) : null,
       opencodeVersion: opencodeRuntime.found ? (opencodeRuntime.version ?? null) : null,
-      codebuddyVersion: codebuddyRuntime.found ? (codebuddyRuntime.version ?? null) : null,
       codex: {
         ...(codexAdapterPath === controlledAdapterPath
           ? {

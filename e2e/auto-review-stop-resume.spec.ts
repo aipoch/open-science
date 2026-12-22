@@ -5,7 +5,7 @@ import type { PersistedChatSession } from '../src/shared/session-persistence'
 import type { ReviewWithChecks } from '../src/shared/reviewer'
 import { test } from './fixtures/electron-app'
 import { createProjectViaUi } from './fixtures/project'
-import { submitPromptViaUi } from './fixtures/conversation'
+import { clickImportedGuideAction, submitPromptViaUi } from './fixtures/conversation'
 
 async function snapshot(
   page: Page
@@ -109,9 +109,12 @@ test('an incomplete review can be rerun from the original conversation or an imp
     name: 'Imported research history',
     exact: true
   })
-  await importedHistory.getByRole('button', { name: 'View replay', exact: true }).click()
+  await page
+    .getByRole('region', { name: 'Imported research history' })
+    .getByRole('button', { name: 'View replay', exact: true })
+    .click()
   await returnFromIncompleteReplay()
-  await importedHistory.getByRole('button', { name: 'Fork to continue', exact: true }).click()
+  await clickImportedGuideAction(page, 'Fork to continue')
   await expect(page.getByRole('textbox', { name: 'Ask anything', exact: true })).toBeVisible()
   await expect(importedHistory).toHaveCount(0)
   await page.getByRole('button', { name: 'Re-run review', exact: true }).click()

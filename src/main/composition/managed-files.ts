@@ -38,7 +38,6 @@ import { ContentRepository } from '../storage/content-repository'
 
 export function composeManagedFiles({
   grantedRootsRepositoryRef,
-  shutdownNotebooksBeforePolicyChange,
   settingsService,
   managedFileVersionService,
   sessionRepository,
@@ -52,9 +51,6 @@ export function composeManagedFiles({
   readLiteratureItems
 }: {
   grantedRootsRepositoryRef: { current?: GrantedLocalRootsRepository }
-  shutdownNotebooksBeforePolicyChange: (
-    trigger: 'ca-bundle' | 'granted-roots'
-  ) => Promise<{ reaped: boolean }>
   settingsService: SettingsService
   managedFileVersionService: ManagedFileVersionService
   sessionRepository: ReturnType<typeof createDefaultSessionRepository>
@@ -164,9 +160,11 @@ export function composeManagedFiles({
   grantedRootsRepositoryRef.current = grantedRootsRepository
   const localFsService = new LocalFsService(
     grantedRootsRepository,
-    () => shutdownNotebooksBeforePolicyChange('granted-roots'),
+    (path) => notebookNetworkSandbox.restrictFolderWrites(path),
     (path, access, requestedPath) =>
-      notebookNetworkSandbox.preflightGrantedRoot(path, access, requestedPath)
+      notebookNetworkSandbox.preflightGrantedRoot(path, access, requestedPath),
+    (path) => notebookNetworkSandbox.writeRestriction(path),
+    (roots) => notebookNetworkSandbox.describeFolderAccess(roots)
   )
   // One source-neutral resolver keeps previews and user-requested exports on identical trust checks.
   const resolveManagedFilePath = (

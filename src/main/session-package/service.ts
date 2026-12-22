@@ -202,6 +202,7 @@ import {
   excludedNotebookInputCopy,
   isNotebookInputCopy,
   markRequiredPackageFiles,
+  packageFilesForDisplay,
   selectablePackageFiles,
   validateExcludedFiles
 } from './selection'
@@ -1161,6 +1162,7 @@ export class SessionPackageService {
 
   private async chooseFiles(
     options: PackageExportOptions,
+    records: PackageRecords,
     files: PackageSelectableFile[],
     summary: PackageSelectionSummary,
     title: string
@@ -1168,7 +1170,9 @@ export class SessionPackageService {
     if (files.length > 10000 || summary.retainedFiles.length > 10000)
       throw new Error('Session package exceeds the file count limit.')
     const selected = options.selectFiles
-      ? await this.waitForUser(() => options.selectFiles!(files, this.signal, summary, title))
+      ? await this.waitForUser(() =>
+          options.selectFiles!(packageFilesForDisplay(records, files), this.signal, summary, title)
+        )
       : []
     const selection: PackageFileSelection =
       'excludedStorageKeys' in selected
@@ -1576,6 +1580,7 @@ export class SessionPackageService {
       )
       const selection = await this.chooseFiles(
         options,
+        records,
         availableFiles.filter((file) => !policyExcluded.has(file.storageKey)),
         {
           packageAttachments,
@@ -1800,7 +1805,7 @@ export class SessionPackageService {
               { signal: this.signal }
             )
           }
-          return preview(forwarded, forwardedSession, records.webEvidence?.omissions)
+          return preview(forwarded, forwardedSession, records)
         },
         () => rm(staging, { recursive: true, force: true })
       )
@@ -2107,6 +2112,7 @@ export class SessionPackageService {
     let metadataBytes = fixedMetadataBytes + Buffer.byteLength(recordsJson)
     const selection = await this.chooseFiles(
       options,
+      records,
       plannedFiles.filter(
         (file) => !unavailableKeys.has(file.storageKey) && !policyExcluded.has(file.storageKey)
       ),
@@ -2565,7 +2571,7 @@ export class SessionPackageService {
             { signal: this.signal }
           )
         }
-        return preview(manifest, sharedSession, publicRecords.webEvidence?.omissions)
+        return preview(manifest, sharedSession, publicRecords)
       },
       async () => {
         await rm(directory, { recursive: true, force: true })
@@ -3134,7 +3140,7 @@ export class SessionPackageService {
           sourceSessionId: sourceSession.id,
           importedAt: Date.now(),
           manifestChecksum,
-          excludedFiles: manifest.excludedFiles
+          excludedFiles: packageFilesForDisplay(records, manifest.excludedFiles)
         }
       }
       if (forkSource) {

@@ -103,6 +103,7 @@ import type { AcpModelChangeWorkflow } from './model-change-workflow'
 import {
   AcpNativeFollowUpWorkflow,
   finalizeNativeFollowUpPreparedContent,
+  nativeFollowUpMessageEvent,
   type NativeFollowUpPreparedContent
 } from './native-follow-up-workflow'
 import { type AppPermissionRequest, type RestoredPermissionContinuation } from './permission-broker'
@@ -541,6 +542,7 @@ class AcpRuntime {
     this.promptTurnWorkflow = prompt.promptTurnWorkflow
     this.promptContent = base.promptContentOwner
     this.nativeFollowUp = new AcpNativeFollowUpWorkflow({
+      runtimeSessions: options.runtimeSessions,
       connection: () => this.connection,
       capabilities: () => this.connectionResources.capabilities,
       frameworkId: () => this.framework.id,
@@ -564,7 +566,8 @@ class AcpRuntime {
       ...(this.options.notebook?.prepareTurnInputs
         ? { prepareTurnInputs: this.options.notebook.prepareTurnInputs }
         : {}),
-      publishUserMessage: ({ sessionId, messageId, text, steeringOrigin, uploads, parts }) => {
+      publishUserMessage: (message) => {
+        const { sessionId, messageId } = message
         // Native injection clarifies the currently running dispatch. It never mints another
         // Notebook grant, including when its original intent has already been refused.
         const intent = base.sessionCapabilities.notebookExecutionIntentFor(sessionId)
@@ -574,23 +577,7 @@ class AcpRuntime {
             messageId,
             intent
           )
-        this.publication.pushEvent({
-          kind: 'message',
-          level: 'info',
-          sessionId,
-          messageId,
-          role: 'user',
-          text,
-          ...(steeringOrigin
-            ? {
-                steering: true as const,
-                promptMessageId: steeringOrigin.promptMessageId,
-                promptExecutionId: steeringOrigin.executionId
-              }
-            : {}),
-          ...(uploads && uploads.length > 0 ? { uploads: [...uploads] } : {}),
-          ...(parts && parts.length > 0 ? { parts: [...parts] } : {})
-        })
+        this.publication.pushEvent(nativeFollowUpMessageEvent(message))
       }
     })
     const lifecycle = composeAcpRuntimeLifecycleOwners(options, base, session, {
@@ -1730,8 +1717,7 @@ class AcpRuntime {
   }
 
   // Side-band follow-up into the live prompt. Does not open a second prompt interaction.
-  captureBuiltInSteeringTurn(sessionId: string): (() => boolean) | undefined {
-    if (this.framework.id !== 'open-science-agent') return undefined
+  captureSteeringTurn(sessionId: string): () => boolean {
     const live = this.sessionInteractions.current(sessionId)
     return () =>
       live?.kind === 'prompt' &&

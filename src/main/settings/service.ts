@@ -201,6 +201,14 @@ import { connectorSkillSourceDir } from '../connectors/provision'
 import { ALL_CONNECTOR_IDS } from '../connectors/registry'
 import { renderSkillDoc } from '../connectors/skill-doc'
 import { SkillCatalogModule, type SkillCatalogEntry } from '../skills/catalog'
+import { broadcastToRenderers } from '../renderer-broadcast'
+import { resourceActivity } from '../resource-diagnostics/activity'
+import { TeamNotificationSyncService } from './team-notifications'
+import type {
+  TeamAnnouncementDetailResult,
+  TeamAnnouncementMarkReadResult,
+  TeamNotificationSnapshot
+} from '../../shared/team-notifications'
 import { UserSkillRepository } from '../skills/user-skill-repository'
 import { resolveConfigRoot } from '../storage-root'
 import { wsl2BashPreviewStatus } from '../wsl/wsl2-preview-gate'
@@ -508,6 +516,7 @@ class SettingsService {
   private readonly skills: SkillCatalogModule
   private readonly connectors: ConnectorSettingsModule
   private readonly teamSkills: TeamSkillService
+  private readonly teamNotifications: TeamNotificationSyncService
   private readonly team: TeamAccountOwner
   private readonly providers: ProviderAccountsModule
   private readonly deviceCredentials: DeviceCredentialStore
@@ -563,6 +572,7 @@ class SettingsService {
   private readonly detachSkillDiagnostics: () => void
 
   async dispose(): Promise<void> {
+    this.teamNotifications.dispose()
     this.teamSkills.dispose()
     const outcomes = await Promise.allSettled([
       this.skillMarketplaceQueue.dispose(),
@@ -682,12 +692,28 @@ class SettingsService {
       repository: this.repository,
       onChange: () => {
         this.teamSkills?.handleTeamViewChanged()
+        this.teamNotifications?.handleTeamViewChanged()
         Promise.resolve()
           .then(() => options.onTeamStateChanged?.())
           .catch(() => undefined)
       }
     })
     this.teamSkills = new TeamSkillService(this.team, this.skills, this.configRoot)
+    this.teamNotifications = new TeamNotificationSyncService({
+      team: this.team,
+      skills: this.skills,
+      getDesktopActivity: () => resourceActivity.desktopState,
+      subscribeDesktopActivity: (listener) => resourceActivity.subscribeDesktop(listener),
+      onChanged: (snapshot) => {
+        broadcastToRenderers('settings:team-notifications-changed', snapshot)
+      },
+      onAuthBlocked: () => {
+        void this.team.check().catch(() => undefined)
+      },
+      onRecoverUnreachable: () => {
+        void this.team.check().catch(() => undefined)
+      }
+    })
     this.providers = new ProviderAccountsModule({
       commitSharedDestination: (write) => this.notebookNetwork.commitSharedDestination(write),
       repository: this.repository,
@@ -695,7 +721,8 @@ class SettingsService {
       userClaudeDir: this.userClaudeDir,
       userCodexDir,
       allocateSettingsIdSequence,
-      resolveCodeBuddyExecutable: (path) => this.runtimeManager.resolveCodeBuddyExecutable(path),
+      resolveCodeBuddyExecutable: (path, site, signal) =>
+        this.runtimeManager.resolveCodeBuddyExecutable(path, site, signal),
       resolveCodexExecutable: async (adapterPath, nativePath, prepareForHarness) => {
         if (
           prepareForHarness ||
@@ -1198,6 +1225,13 @@ class SettingsService {
     return this.scenarioModels.vision.admit()
   }
 
+  get speechModels(): Pick<
+    ScenarioModelOwner['speech'],
+    'snapshot' | 'mutate' | 'test' | 'cancel' | 'resolve' | 'selection'
+  > {
+    return this.scenarioModels.speech
+  }
+
   get imageModels(): Pick<
     ScenarioModelOwner['image'],
     'snapshot' | 'mutate' | 'resolve' | 'test' | 'refreshCatalog'
@@ -1558,7 +1592,9 @@ class SettingsService {
 
   // Deletes a personal or imported skill, returning the refreshed list.
   async deleteSkill(request: DeleteSkillRequest): Promise<SkillView[]> {
-    return this.skills.deleteSkill(request, this.skillDeletionGuard)
+    const next = await this.skills.deleteSkill(request, this.skillDeletionGuard)
+    this.teamNotifications.handleLocalSkillsChanged()
+    return next
   }
 
   setSkillDeletionGuard(guard: (request: DeleteSkillRequest) => Promise<void>): void {
@@ -1979,12 +2015,22 @@ class SettingsService {
     return this.team
   }
 
-  executeTeamSkill(
+  async executeTeamSkill(
     request: unknown,
     connection: string,
     signal: AbortSignal
   ): ReturnType<TeamSkillService['execute']> {
-    return this.teamSkills.execute(request, connection, signal)
+    const result = await this.teamSkills.execute(request, connection, signal)
+    if (
+      result.ok &&
+      typeof request === 'object' &&
+      request !== null &&
+      'action' in request &&
+      (request.action === 'install' || request.action === 'publish')
+    ) {
+      this.teamNotifications.handleLocalSkillsChanged()
+    }
+    return result
   }
 
   listTeamCases(query: ListTeamCasesQuery = {}, signal?: AbortSignal): Promise<TeamCasesPage> {
@@ -2029,6 +2075,47 @@ class SettingsService {
 
   logoutTeam(): Promise<TeamView> {
     return this.team.logout()
+  }
+
+  getTeamNotificationsSnapshot(): TeamNotificationSnapshot {
+    return this.teamNotifications.getSnapshot()
+  }
+
+  refreshTeamNotifications(): Promise<TeamNotificationSnapshot> {
+    return this.teamNotifications.refresh()
+  }
+
+  loadMoreTeamAnnouncements(): Promise<TeamNotificationSnapshot> {
+    return this.teamNotifications.loadMoreAnnouncements()
+  }
+
+  getTeamAnnouncementDetail(
+    id: string,
+    connectionKey: string
+  ): Promise<TeamAnnouncementDetailResult> {
+    return this.teamNotifications.getAnnouncementDetail(id, connectionKey)
+  }
+
+  markTeamAnnouncementRead(
+    id: string,
+    connectionKey: string
+  ): Promise<TeamAnnouncementMarkReadResult> {
+    return this.teamNotifications.markAnnouncementRead(id, connectionKey)
+  }
+
+  acknowledgeTeamSkillChanges(
+    keys: readonly string[],
+    connectionKey: string
+  ): TeamNotificationSnapshot {
+    return this.teamNotifications.acknowledgeSkillChanges(keys, connectionKey)
+  }
+
+  notifyTeamNotificationsOnline(): void {
+    this.teamNotifications.notifyOnline()
+  }
+
+  handleLocalSkillsChangedForTeamNotifications(): void {
+    this.teamNotifications.handleLocalSkillsChanged()
   }
 
   cancelCodexLogin(signInInstallId?: string): void | Promise<void> {

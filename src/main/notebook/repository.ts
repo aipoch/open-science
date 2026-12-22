@@ -596,6 +596,16 @@ const notebookRunCandidate = (value: unknown): boolean => {
       value.exitCode !== null &&
       (!Number.isSafeInteger(value.exitCode) ||
         (Number(value.exitCode) < 0 && value.kernelKind !== 'bash'))) ||
+    (value.shellCommandState !== undefined &&
+      (value.kernelKind !== 'bash' ||
+        typeof value.shellCommandState !== 'string' ||
+        !['not-submitted', 'receipt-missing', 'receipt-complete'].includes(
+          value.shellCommandState
+        ))) ||
+    (value.shellCleanupFailure !== undefined &&
+      (value.kernelKind !== 'bash' ||
+        typeof value.shellCleanupFailure !== 'string' ||
+        !['process', 'network', 'files', 'unknown'].includes(value.shellCleanupFailure))) ||
     (value.kernelEpochId !== undefined &&
       (typeof value.kernelEpochId !== 'string' || value.kernelEpochId.length === 0)) ||
     (value.executionStarted !== undefined && typeof value.executionStarted !== 'boolean') ||

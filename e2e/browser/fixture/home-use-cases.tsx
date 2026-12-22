@@ -92,6 +92,7 @@ const nativeApi = {
       if (!response.ok) throw new Error('Catalog unavailable')
       return parseUseCases(await response.json())
     },
+    useCaseHasAttachments: async () => false,
     useCaseIntroduction: async (slug) => {
       const response = await fetch(new URL(`${slug}/intro.md`, USE_CASE_MANIFEST_URL))
       if (!response.ok) throw new Error('Introduction unavailable')
@@ -236,6 +237,8 @@ const WorkspaceMarketFixture = (): React.JSX.Element => {
           <main className="grid h-[100dvh] grid-rows-[auto_minmax(0,1fr)] overflow-hidden md:p-[10px]">
             <div />
             <WorkspacePanelLayout
+              projectName="Research project"
+              canImport={false}
               projectId={project}
               tabs={layout}
               primaryPane="conversation"

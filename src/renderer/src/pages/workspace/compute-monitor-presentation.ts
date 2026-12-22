@@ -1,6 +1,8 @@
 import type { TFunction } from 'i18next'
 import type { NotebookResourceRelease } from '../../../../shared/notebook-resources'
 
+export const formatComputeBytes = (value: number): string => `${(value / 1024 ** 3).toFixed(1)} GB`
+
 // Compact wall-clock uptime, including idle time. Lower units are intentionally omitted.
 export function formatComputeUptime(seconds: number, t: TFunction): string {
   const total = Math.max(0, Math.floor(seconds))
