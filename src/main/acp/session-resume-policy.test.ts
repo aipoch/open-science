@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest'
+import { AGENT_FRAMEWORK_ID_VALUES } from '../../shared/agent-framework-id'
 import { RequestError } from '@agentclientprotocol/sdk'
 
 import {
@@ -7,6 +8,24 @@ import {
 } from './session-resume-policy'
 
 describe('ACP Session resume policy', () => {
+  it.each(AGENT_FRAMEWORK_ID_VALUES)(
+    'never resumes a local branch ID on %s',
+    (currentFrameworkId) => {
+      const policy = new AcpSessionResumePolicy()
+      const input = {
+        appSessionId: 'branch-local-206ef5b4-3801-40e7-b477-fe4a8438c955',
+        currentFrameworkId,
+        resumeCapabilityAdvertised: true
+      }
+      expect(policy.decide(input)).toMatchObject({ action: 'adopt', contextReset: true })
+      const providerSessionId = '1bed0aeb-be51-4e97-a43d-35abafac35f2'
+      expect(policy.decide({ ...input, providerSessionId })).toMatchObject({
+        action: 'resume',
+        providerSessionId
+      })
+    }
+  )
+
   it('recovers the pinned Pi adapter missing-session error', () => {
     expect(
       new AcpSessionResumePolicy().classifyFailure(

@@ -836,6 +836,40 @@ describe('RuntimeSessionOwner', () => {
       promptMessageId: 'application-prompt'
     })
 
+    it('commits the replacement binding and segment together and consumes replay only on acceptance', async () => {
+      const { owner, sessions } = harness([idle()])
+      const turn = { ...applicationScope(), runtimeSegmentId: 'segment-next' }
+      const admission = {
+        providerSessionId: 'new-thread',
+        agentFrameworkId: 'codex' as const,
+        applicationPrompt: {
+          ...applicationPrompt,
+          reset: { previousSegmentId: scope().runtimeSegmentId, revision: 0 }
+        }
+      }
+      await expect(
+        owner.begin(turn, {
+          ...admission,
+          applicationPrompt: {
+            ...applicationPrompt,
+            reset: { ...admission.applicationPrompt.reset, revision: 1 }
+          }
+        })
+      ).rejects.toThrow('conversation path changed')
+      const saved = await owner.begin(turn, admission)
+      expect(saved.providerSessionId).toBe('new-thread')
+      expect(saved.conversationGraph?.messages.map((m) => m.runtimeSegmentId)).toEqual([
+        scope().runtimeSegmentId,
+        turn.runtimeSegmentId
+      ])
+      expect(saved.pendingHistoryReplay).toEqual({
+        kind: 'before-message',
+        messageId: turn.promptMessageId
+      })
+      await owner.consumeReplay(turn.sessionId, turn.promptMessageId)
+      expect(sessions.get(turn.sessionId)?.pendingHistoryReplay).toBeUndefined()
+    })
+
     it('rejects a scheduled wake if permission becomes pending at the write boundary', async () => {
       const turn = applicationScope()
       const { owner, sessions } = harness([idle()])

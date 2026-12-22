@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto'
 import { isDeepStrictEqual } from 'node:util'
 
+import type { ApplicationReplaySnapshot } from '../session-persistence/runtime-session-owner'
 import type { AcpPromptRequest } from '../../shared/acp'
 import {
   getActiveConversationContext,
@@ -18,12 +19,14 @@ import {
 import type { HistoryReplayDescriptor } from '../../shared/history-replay-contract'
 import {
   buildSessionHistoryReplay,
+  selectReplayHistoryMessages,
   type SessionHistoryReplay
 } from '../../shared/session-history-replay'
 import {
   latestTurnPromptIds,
   rearmUnacceptedElicitationContinuations,
   sanitizeSessionReferences,
+  sessionRevision,
   type PersistedChatSession
 } from '../../shared/session-persistence'
 import type {
@@ -105,6 +108,51 @@ class AcpDurableContinuationContextOwner {
       supportsImageInput: () => Promise<boolean>
     }
   ) {}
+
+  // Unlike a continuation of an authored turn, this prompt does not exist until admission.
+  async prepareApplicationReplay(
+    projectId: string,
+    request: AcpPromptRequest
+  ): Promise<{ request: AcpPromptRequest; reset: ApplicationReplaySnapshot }> {
+    const context = request.provenanceContext
+    if (!context?.runtimeSegmentId || !this.replaySource)
+      throw new Error('Application replay requires a durable conversation path.')
+    const session = await this.loadSession(projectId, request.sessionId)
+    const graph = session.conversationGraph
+    const current = graph && getActiveConversationContext(graph, context.promptMessageId)
+    if (
+      !current ||
+      current.agentFrameId !== context.agentFrameId ||
+      current.messageBranchId !== context.messageBranchId ||
+      current.runtimeSegmentId !== context.runtimeSegmentId
+    )
+      throw new Error('Application replay conversation path changed.')
+    const history = selectReplayHistoryMessages(session)
+    const index = history.findIndex((message) => message.id === context.promptMessageId)
+    const messages = index < 0 ? history : history.slice(0, index)
+    const replay = buildSessionHistoryReplay(
+      messages,
+      this.replaySource.descriptor(),
+      projectId,
+      await this.replaySource.supportsImageInput()
+    )
+    if (!replay && messages.length)
+      throw new Error('Application conversation history could not be replayed.')
+    return {
+      request: {
+        ...request,
+        ...replay,
+        contextReset: true,
+        provenanceContext: {
+          ...context,
+          runtimeSegmentId: session.messages.some(({ id }) => id === context.promptMessageId)
+            ? current.runtimeSegmentId
+            : `runtime-segment-${context.promptMessageId}`
+        }
+      },
+      reset: { previousSegmentId: context.runtimeSegmentId, revision: sessionRevision(session) }
+    }
+  }
 
   async prepare(input: {
     projectId: string

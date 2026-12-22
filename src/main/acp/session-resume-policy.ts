@@ -1,3 +1,4 @@
+import { isLocalBranchId } from '../../shared/session-branch-source'
 import {
   ApplicationCommandError,
   CODEX_SESSION_PROVIDER_MISMATCH,
@@ -30,6 +31,7 @@ type AcpSessionResumeFailureContext = Readonly<{
 }>
 
 type AcpSessionResumeAdoptionReason =
+  | 'local-branch'
   | 'framework-changed'
   | 'backend-changed'
   | 'codex-provider-session-id-incompatible'
@@ -250,6 +252,15 @@ const hasNoStructuredErrorData = (value: unknown): boolean => {
 class AcpSessionResumePolicy {
   decide(input: AcpSessionResumePolicyInput): AcpSessionResumeDecision {
     const providerSessionId = input.providerSessionId ?? input.appSessionId
+    if (isLocalBranchId(providerSessionId)) {
+      return Object.freeze({
+        action: 'adopt',
+        reason: 'local-branch',
+        appSessionId: input.appSessionId,
+        providerSessionId,
+        contextReset: true
+      })
+    }
 
     if (
       input.previousFrameworkId !== undefined &&

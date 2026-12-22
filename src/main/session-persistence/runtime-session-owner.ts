@@ -7,6 +7,7 @@ import type { AcpRuntimeEvent } from '../../shared/acp'
 import type { AcpPermissionRequest } from '../../shared/acp-permission-contract'
 import type { ArtifactFile } from '../../shared/artifacts'
 import {
+  ensureConversationRuntimeSegment,
   resolveActiveConversationActivities,
   resolveActiveConversationMessages
 } from '../../shared/conversation-graph'
@@ -64,6 +65,8 @@ export type RuntimeSessionArtifactPublication = {
   executionId: string
 }
 
+export type ApplicationReplaySnapshot = Readonly<{ previousSegmentId: string; revision: number }>
+
 export type RuntimeSessionAdmission = {
   providerSessionId?: string
   providerContinuityToken?: string
@@ -77,6 +80,7 @@ export type RuntimeSessionAdmission = {
   delegatedMessageId?: string
   // Main-owned application turns create their prompt and execution authority in one commit.
   applicationPrompt?: {
+    reset?: ApplicationReplaySnapshot
     text: string
     attribution: MessageAttribution
     beforeSessionWrite?: () => Promise<void>
@@ -362,6 +366,12 @@ const admitApplicationPrompt = (
   if (!application) return session
   if (application.attribution.kind !== 'application')
     throw new Error('Runtime application prompt requires application attribution.')
+  if (
+    session.pendingHistoryReplay &&
+    !application.reset &&
+    application.attribution.feature !== 'reviewer'
+  )
+    throw new Error('Application prompt requires pending conversation history.')
   if (application.attribution.feature === 'schedule') {
     if (session.conversationGraph?.messages.some((message) => message.id === scope.promptMessageId))
       throw new Error('Scheduled occurrence has already been admitted.')
@@ -387,7 +397,8 @@ const admitApplicationPrompt = (
     graph?.activeFrameId !== scope.agentFrameId ||
     frame?.activeBranchId !== scope.messageBranchId ||
     graph.runtimeSegments.filter(({ agentFrameId }) => agentFrameId === scope.agentFrameId).at(-1)
-      ?.id !== scope.runtimeSegmentId
+      ?.id !== (application.reset?.previousSegmentId ?? scope.runtimeSegmentId) ||
+    (application.reset && sessionRevision(session) !== application.reset.revision)
   )
     throw new Error('Application prompt conversation path changed before admission.')
   const existing = graph.messages.find(({ id }) => id === scope.promptMessageId)
@@ -399,8 +410,34 @@ const admitApplicationPrompt = (
   )
     throw new Error('Application prompt conflicts with its durable message.')
   const startedAt = Math.max(now, session.updatedAt + 1)
+  // Commit the new segment with the binding and prompt. Never move the inherited messages.
+  if (
+    application.reset &&
+    (!admission.agentFrameworkId ||
+      (existing
+        ? existing.runtimeSegmentId !== scope.runtimeSegmentId ||
+          session.providerSessionId !== admission.providerSessionId
+        : graph.runtimeSegments.some((segment) => segment.id === scope.runtimeSegmentId)))
+  )
+    throw new Error('Application replay conflicts with its runtime segment.')
   const next = materializeSessionConversationGraph({
     ...session,
+    ...(application.reset &&
+      !session.pendingHistoryReplay && {
+        pendingHistoryReplay: { kind: 'before-message' as const, messageId: scope.promptMessageId }
+      }),
+    conversationGraph:
+      application.reset && !existing && admission.agentFrameworkId
+        ? ensureConversationRuntimeSegment(graph, {
+            id: scope.runtimeSegmentId,
+            frameworkId: admission.agentFrameworkId,
+            providerId: session.agentConfiguration?.providerId,
+            backendId: admission.agentBackendId,
+            model: admission.agentModel,
+            startedAt,
+            forceNew: true
+          })
+        : graph,
     status: 'running',
     error: undefined,
     messages: existing

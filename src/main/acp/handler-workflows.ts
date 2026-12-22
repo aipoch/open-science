@@ -46,7 +46,7 @@ import type { AcpBackendGenerationView } from './backend-generation-owner'
 import type { AcpCreateSessionWorkflow } from './create-session-workflow'
 import { continueInterruptedTurn, SAVE_AS_SKILL_PROMPT } from './interrupted-turn-continuation'
 import { buildSaveAsSkillHistoryReplay } from './save-as-skill-history'
-import { isLocalSessionBranch } from '../../shared/session-branch-source'
+import { hasPendingBranchReplay } from '../../shared/session-branch-source'
 import { freshSessionAttachment } from './session-agent-target'
 import { bindResumeRequestToProject } from './session-project-binding'
 
@@ -669,10 +669,7 @@ const createAcpHandlerWorkflows = (
               ? await interruptedTurnSessions?.loadSession(projectId, request.sessionId)
               : undefined
           const pendingBranch =
-            storedSession?.pendingHistoryReplay?.kind === 'all' &&
-            (storedSession.forkOrigin || isLocalSessionBranch(storedSession))
-              ? storedSession
-              : undefined
+            storedSession && hasPendingBranchReplay(storedSession) ? storedSession : undefined
           // Main can persist the first attachment before the renderer receives the binding.
           const attached = await runtime.resumeSession({
             ...bound,

@@ -26,7 +26,11 @@ import type {
 } from '../../shared/session-plan/contract'
 import { formatPlanProtectedContext } from '../../shared/session-plan/contract'
 import type { AgentFramework } from '../agent-framework/types'
-import type { RuntimeSessionContinuationAdmission } from '../session-persistence/runtime-session-owner'
+import type {
+  ApplicationReplaySnapshot,
+  RuntimeSessionContinuationAdmission,
+  RuntimeSessionAdmission
+} from '../session-persistence/runtime-session-owner'
 import { OPEN_SCIENCE_SKILL_RUNTIME_SESSION_OPTION } from '../skills/runtime-mcp-constants'
 import { DelegateMessagePreAcceptanceError } from '../delegation/execution-port'
 import { PLAN_FIRST_TURN_PROMPT_REMINDER } from '../session-plan/guidance'
@@ -79,6 +83,7 @@ type AcpPromptTurnMode =
   | Readonly<{
       kind: 'application'
       attribution: MessageAttribution
+      reset?: ApplicationReplaySnapshot
       beforeSessionWrite?: () => Promise<void>
       promptAttemptId?: string
     }>
@@ -316,11 +321,7 @@ type AcpPromptTurnWorkflowOptions = Readonly<{
     reviewOwner: 'task' | 'renderer',
     planDeliveryCommandId?: string,
     delegatedMessageId?: string,
-    applicationPrompt?: {
-      text: string
-      attribution: MessageAttribution
-      beforeSessionWrite?: () => Promise<void>
-    },
+    applicationPrompt?: RuntimeSessionAdmission['applicationPrompt'],
     approvedHandoffContinuation?: boolean,
     continuationAdmission?: RuntimeSessionContinuationAdmission,
     ordinarySend?: RuntimeSessionOrdinarySend
@@ -635,6 +636,7 @@ class AcpPromptTurnWorkflow {
               ? {
                   text: admittedRequest.text ?? '',
                   attribution: mode.attribution,
+                  ...(mode.reset && { reset: mode.reset }),
                   ...(mode.beforeSessionWrite
                     ? { beforeSessionWrite: mode.beforeSessionWrite }
                     : {})

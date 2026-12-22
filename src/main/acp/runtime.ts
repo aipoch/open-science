@@ -1919,11 +1919,19 @@ class AcpRuntime {
       onPromptAdmitted?: () => Promise<AcpPromptRequest['provenanceContext']>
     }
   ): Promise<PromptResponse> {
-    return this.withOperationLease(() =>
-      this.runPromptTurn(
-        request,
+    return this.withOperationLease(async () => {
+      const replay =
+        request.contextReset || this.durableContinuationContext.requiresReplay(request.sessionId)
+          ? await this.durableContinuationContext.prepareApplicationReplay(
+              this.resolveSessionProjectId(request.sessionId),
+              request
+            )
+          : undefined
+      return this.runPromptTurn(
+        replay?.request ?? request,
         {
           kind: 'application',
+          ...(replay && { reset: replay.reset }),
           attribution,
           beforeSessionWrite: options?.beforeSessionWrite,
           ...(options?.promptAttemptId === undefined
@@ -1932,7 +1940,7 @@ class AcpRuntime {
         },
         options?.onPromptAdmitted
       )
-    )
+    })
   }
 
   // App-owned continuations participate in the same prompt ownership, cancellation, provenance, and

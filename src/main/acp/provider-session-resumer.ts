@@ -11,6 +11,7 @@ import { codexSubscriptionTransportForProvider } from '../../shared/codex-runtim
 import { isCodexSubscriptionProviderId } from '../../shared/settings-runtime'
 import { CodexSessionProviderMismatchError } from './session-resume-policy'
 import { assertTaskRunTracingReady, requiresTaskRunTracing } from './task-run-tracing'
+import { isLocalBranchId } from '../../shared/session-branch-source'
 import { freshSessionAttachment } from './session-agent-target'
 import { HARNESS_CHECKPOINT_LOCK_META, HARNESS_OWNER } from '../harness-acp/config'
 import type { ResponsesReplayOwner } from '../settings/responses-transport-contract'
@@ -841,7 +842,11 @@ export class AcpProviderSessionResumer {
       })
       return this.adopt(request, connection, cwd, projectId, identity, 'requested-fresh')
     }
-    if (compatibleOnly && persistedProviderSessionId) {
+    if (
+      compatibleOnly &&
+      persistedProviderSessionId &&
+      !isLocalBranchId(persistedProviderSessionId)
+    ) {
       return this.resumeCompatible(
         request,
         connection,
@@ -858,7 +863,7 @@ export class AcpProviderSessionResumer {
     }
     const decision = this.policy.decide({
       appSessionId: request.sessionId,
-      providerSessionId: persistedProviderSessionId ?? request.sessionId,
+      providerSessionId: persistedProviderSessionId,
       previousFrameworkId: affinity?.frameworkId ?? request.previousFrameworkId,
       currentFrameworkId: backend.framework.id,
       previousBackendId: affinity?.backendId ?? request.previousBackendId,

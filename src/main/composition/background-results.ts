@@ -2,8 +2,10 @@ import type {
   BackgroundResultDelivery,
   ProjectBackgroundActivityChangedEvent
 } from '../../shared/background-result-delivery'
+import { needsFreshBranchAttachment } from '../../shared/session-branch-source'
 import { createAcpRuntime } from '../acp/runtime-composition'
 import {
+  freshSessionAttachment,
   shouldPersistSessionAgentConfiguration,
   toSessionAgentConfiguration,
   type SessionAgentTargetResolver
@@ -184,6 +186,7 @@ export async function composeBackgroundResults({
             }
             if (!runtime.hasLiveSession(session.projectId, session.id) || agentTarget) {
               await runtime.resumeSession({
+                ...(needsFreshBranchAttachment(session) ? { [freshSessionAttachment]: true } : {}),
                 sessionId: session.id,
                 cwd: session.cwd,
                 projectId: session.projectId,
@@ -209,7 +212,10 @@ export async function composeBackgroundResults({
               })
             }
             const response = await runtime.sendApplicationPrompt(
-              buildAgentResultContinuationPrompt(session, request),
+              {
+                ...buildAgentResultContinuationPrompt(session, request),
+                ...(session.pendingHistoryReplay && { contextReset: true })
+              },
               {
                 kind: 'application',
                 feature: 'background-results',
