@@ -1497,9 +1497,9 @@ test('resizes the centered export dialog and retains the size while editing atta
   await expect(panel).toHaveCount(0)
   const unpacked = testInfo.outputPath('resized-export')
   await readPackageArchive(archive, unpacked)
-  expect(
-    await readFile(join(unpacked, 'attachment', 'introduction', 'introduction.md'), 'utf8')
-  ).toBe('Notes edited after resizing.')
+  expect(await readFile(join(unpacked, 'attachment', 'introduction.md'), 'utf8')).toBe(
+    'Notes edited after resizing.'
+  )
 })
 
 async function openIntroductionExport(
@@ -1615,8 +1615,8 @@ test('imports introductions from dropped folders and exports only the chosen for
   const unpacked = testInfo.outputPath('folder-export')
   await readPackageArchive(archive, unpacked)
   const root = join(unpacked, 'attachment')
-  expect((await readdir(root)).sort()).toEqual(['attachment.json', 'data.csv', 'introduction'])
-  expect(await readFile(join(root, 'introduction/introduction.md'), 'utf8')).toBe('# Measurements')
+  expect((await readdir(root)).sort()).toEqual(['attachment.json', 'data.csv', 'introduction.md'])
+  expect(await readFile(join(root, 'introduction.md'), 'utf8')).toBe('# Measurements')
   expect(await readFile(join(root, 'data.csv'), 'utf8')).toBe('sample,value\nA,12')
 })
 
@@ -2035,10 +2035,12 @@ test('switches introduction formats and saves only the selected HTML draft', asy
   const manifest = await readPackageArchive(archive, unpacked)
   expect(manifest.requiredFeatures).toContain('attachment-introduction-html-v1')
   const root = join(unpacked, 'attachment')
-  const index = JSON.parse(await readFile(join(root, 'attachment.json'), 'utf8'))
-  expect(index.introduction).toMatchObject({ format: 'html', entry: 'introduction.html' })
+  const index = JSON.parse(
+    await readFile(join(root, 'attachment.json'), 'utf8')
+  ) as PackageAttachmentIndex
+  expect(index.introductionFormat).toBe('html')
   expect(await readdir(root)).not.toContain('introduction.md')
-  expect(await readFile(join(root, 'introduction/introduction.html'), 'utf8')).toBe(withImage)
+  expect(await readFile(join(root, 'introduction.html'), 'utf8')).toBe(withImage)
   await dialog.getByRole('button', { name: 'Close', exact: true }).click()
   await open()
   await expect(format).toHaveText('html')
@@ -2783,7 +2785,7 @@ test('commits supplemental files and Markdown only after confirming the package 
   await expect.poll(() => visibleSource(editor)).toBe('Supplemental methods')
   await upload.hover()
   await expect(page.getByRole('tooltip')).toContainText(
-    'Add up to 1000 files to the package, excluding the introduction.'
+    'Add up to 1000 files to the package, including the introduction.'
   )
   await expect(page.getByRole('tooltip')).toContainText(
     'Upload or drop folders to keep up to four folder levels. Files in deeper folders appear directly in the fourth level.'
@@ -4738,7 +4740,7 @@ test('validates local resources and exports selected session resources flat', as
     'attachment.json',
     'fixture-connector.json',
     'fixture-specialist.zip',
-    'introduction',
+    'introduction.md',
     'package-methods.zip'
   ])
   const index = JSON.parse(await readFile(join(attachment, 'attachment.json'), 'utf8'))
@@ -4747,8 +4749,8 @@ test('validates local resources and exports selected session resources flat', as
     { kind: 'skill', id: 'alphafold2', name: 'AlphaFold2' },
     expect.objectContaining({ kind: 'connector', id: 'pubmed' })
   ])
-  expect(index.files).toHaveLength(4)
-  expect(await readFile(join(attachment, 'introduction/introduction.md'), 'utf8')).toBe(note)
+  expect(index.files).toHaveLength(5)
+  expect(await readFile(join(attachment, 'introduction.md'), 'utf8')).toBe(note)
   expect(index.files).toEqual(
     expect.arrayContaining([
       expect.objectContaining({
@@ -5523,7 +5525,7 @@ test('shows large export notes literally across link and fence boundaries while 
   expect(result.content).toBe(expected)
   const unpacked = testInfo.outputPath('unpacked')
   await readPackageArchive(archive, unpacked)
-  expect(await readFile(join(unpacked, 'attachment', 'introduction', 'introduction.md'))).toEqual(
+  expect(await readFile(join(unpacked, 'attachment', 'introduction.md'))).toEqual(
     Buffer.from(expected)
   )
 })
@@ -5593,6 +5595,11 @@ test('round trips an introduction folder with isolated assets and same-name busi
     .poll(() => visibleSource(dialog.getByRole('textbox', { name: 'introduction.html' })))
     .toBe(String(directory['introduction.html']))
   await expect(dialog.getByRole('tab', { name: 'Files' })).toHaveAccessibleDescription('1')
+  directory['introduction.html'] += '<!-- edited after folder upload -->'
+  await fillSource(
+    dialog.getByRole('textbox', { name: 'introduction.html' }),
+    String(directory['introduction.html'])
+  )
   const summary = dialog.locator('details summary').filter({ hasText: 'Introduction assets' })
   await expect(summary).toContainText('4')
   await summary.click()
@@ -5627,34 +5634,39 @@ test('round trips an introduction folder with isolated assets and same-name busi
   await expect(dialog.getByRole('tab', { name: 'Files' })).toHaveAttribute('aria-selected', 'true')
   await dialog.getByRole('button', { name: 'Choose save location…', exact: true }).click()
   await expect(dialog.getByText('Session package exported', { exact: true })).toBeVisible()
+  if (process.env.INTRODUCTION_EVIDENCE_DIR)
+    await copyFile(archive, join(process.env.INTRODUCTION_EVIDENCE_DIR, 'directory.science'))
   const unpacked = testInfo.outputPath('directory-export')
   const manifest = await readPackageArchive(archive, unpacked)
   expect(manifest.requiredFeatures).toEqual(
-    expect.arrayContaining([
-      'attachment-introduction-directory-v1',
-      'attachment-introduction-html-v1'
-    ])
+    expect.arrayContaining(['attachment-introduction-html-v1'])
   )
   const root = join(unpacked, 'attachment')
   const index = JSON.parse(await readFile(join(root, 'attachment.json'), 'utf8'))
   expect(index).toMatchObject({
-    schemaVersion: 2,
-    files: [{ name: 'logo.png' }],
-    introduction: { format: 'html', entry: 'introduction.html' }
+    schemaVersion: 1,
+    introductionFormat: 'html'
   })
-  expect(index.files).toHaveLength(1)
-  expect(index.introduction.files).toHaveLength(Object.keys(directory).length)
+  expect(index.files.map((file: { name: string }) => file.name).sort()).toEqual([
+    'introduction.html',
+    'logo.png'
+  ])
+  expect(Object.keys(index).sort()).toEqual([
+    'categories',
+    'files',
+    'introductionFormat',
+    'projectId',
+    'revision',
+    'schemaVersion',
+    'sessionId'
+  ])
+  expect(await readFile(join(root, 'introduction.html'), 'utf8')).toBe(
+    directory['introduction.html']
+  )
   expect(await readFile(join(root, 'logo.png'))).toEqual(chart)
   for (const [relative, data] of Object.entries(directory)) {
     const bytes = await readFile(join(root, 'introduction', relative))
     expect(bytes).toEqual(typeof data === 'string' ? Buffer.from(data) : data)
-    expect(index.introduction.files).toContainEqual(
-      expect.objectContaining({
-        path: relative,
-        size: bytes.length,
-        sha256: createHash('sha256').update(bytes).digest('hex')
-      })
-    )
   }
   await dialog.getByRole('button', { name: 'Close', exact: true }).click()
   await page.evaluate(

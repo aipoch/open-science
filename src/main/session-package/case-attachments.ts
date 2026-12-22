@@ -1,3 +1,4 @@
+import { getPackageIntroduction } from '../../shared/package-attachment'
 import { attachmentMembers } from './package-attachment-snapshot'
 import { constants } from 'node:fs'
 import { lstat, open, rename, rm } from 'node:fs/promises'
@@ -36,7 +37,6 @@ const logger = createLogger('case-attachments')
 type Authority = Pick<ApplicationCallerLease, 'signal' | 'isCurrent'>
 type Result = Awaited<ReturnType<CaseAttachmentApi['open']>>
 type FileEntry = {
-  asset: boolean
   path: string
   sha256: string
   identity: string
@@ -46,6 +46,8 @@ type Run = {
   controller: AbortController
   check: () => void
   progress: CaseAttachmentProgress | null
+  noteId?: string
+  directory: Map<string, FileEntry>
   files: Map<string, FileEntry>
   ready: boolean
   drained: PromiseWithResolvers<void>
@@ -97,6 +99,7 @@ export class CaseAttachmentPreviews {
       controller,
       check,
       progress: null,
+      directory: new Map(),
       files: new Map(),
       drained: Promise.withResolvers<void>(),
       readers: 0,
@@ -142,25 +145,26 @@ export class CaseAttachmentPreviews {
         const manifest = await readPackageArchive(downloaded.path, extracted, controller.signal)
         check()
         if (!manifest.requiredFeatures?.includes('attachment')) return { index: null }
-        const index = await readArchivePackageAttachments(extracted)
+        const index = await readArchivePackageAttachments(extracted, controller.signal)
         // Filtering an inactive legacy introduction can leave no visible entries.
         if (!index.files.length && !index.resourceReferences?.length) return { index: null }
         const attachments = join(directory, 'attachment')
         await rename(join(extracted, 'attachment'), attachments)
         await rm(extracted, { recursive: true, force: true })
-        const assetIds = new Set(index.introductionAssets?.map(({ id }) => id))
-        for (const file of attachmentMembers(index)) {
+        run.noteId = getPackageIntroduction(index)?.id
+        for (const file of await attachmentMembers(attachments, index, run.controller.signal)) {
           check()
           const path = join(attachments, file.archive)
           const stat = await lstat(path, { bigint: true })
           if (!stat.isFile() || stat.size !== BigInt(file.size)) throw unavailable()
-          run.files.set(file.id, {
-            asset: assetIds.has(file.id),
+          const record = {
             path,
             sha256: file.sha256,
             identity: fileIdentity(stat),
             mimeType: caseAttachmentPreviewMimeType(file.mimeType)
-          })
+          }
+          if (file.id) run.files.set(file.id, record)
+          else run.directory.set(file.archive, record)
         }
         return { index }
       } finally {
@@ -251,13 +255,22 @@ export class CaseAttachmentPreviews {
 
   private async openFileForRequest(
     ownerId: number,
-    request: Pick<CaseAttachmentReadRequest, 'requestId' | 'attachmentId' | 'expectedSha256'>,
+    request: Pick<
+      CaseAttachmentReadRequest,
+      'requestId' | 'attachmentId' | 'expectedSha256' | 'relativePath'
+    >,
     allowAsset = false
   ): Promise<ManagedPreviewTrustedLease> {
     const run = this.runs.get(this.key(ownerId, request))
-    const file = run?.files.get(request.attachmentId)
-    if (!run?.ready || (file?.asset && !allowAsset) || file?.sha256 !== request.expectedSha256)
-      throw unavailable()
+    const entry = run?.files.get(request.attachmentId)
+    if (!run?.ready || !entry || entry.sha256 !== request.expectedSha256) throw unavailable()
+    const file =
+      request.relativePath === undefined
+        ? entry
+        : allowAsset && request.attachmentId === run.noteId
+          ? run.directory.get('introduction/' + request.relativePath)
+          : undefined
+    if (!file) throw unavailable()
     run.check()
     this.touch(run)
     run.readers += 1

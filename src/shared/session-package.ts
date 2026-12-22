@@ -488,7 +488,6 @@ const packageFeatureSchema = z.enum([
   'attachment-resources-v1',
   'attachment-connector-zip-v1',
   'attachment-introduction-html-v1',
-  'attachment-introduction-directory-v1',
   'attachment-folders-v1',
   'attachment-capacity-v1',
   'literature',
@@ -552,7 +551,7 @@ export const sessionPackagePreviewSchema = z
           .number()
           .int()
           .positive()
-          .max(PACKAGE_ATTACHMENT_FILE_LIMIT + 2 * PACKAGE_ATTACHMENT_LIMIT + 1),
+          .max(PACKAGE_ATTACHMENT_FILE_LIMIT + 2 * PACKAGE_ATTACHMENT_LIMIT),
         size: z.number().int().nonnegative(),
         hasReadme: z.boolean(),
         introductionFormat: packageIntroductionFormatSchema.optional()

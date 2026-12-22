@@ -167,7 +167,8 @@ export function createPackageAttachmentCommands(
       await session(projectId, sessionId)
       const attachments = surfaces.sessionPackageService.packageAttachments
       if (memberPath !== undefined) {
-        if (!expectedSha256) throw new Error('Missing archive identity.')
+        if (!expectedSha256 || options.relativePath !== undefined)
+          throw new Error('Missing archive identity.')
         const lease = await attachments.openPreview(
           { projectId, sessionId },
           attachmentId,

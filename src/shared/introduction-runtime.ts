@@ -1,13 +1,19 @@
 // Portable Introduction Runtime v1. Keep the Web copy byte-identical to this source.
-// Asset readers verify ownership, size and digest before calling the preprocessor.
+
 import {
-  defaultTreeAdapter,
-  Parser,
-  Tokenizer,
   type DefaultTreeAdapterMap,
   type DefaultTreeAdapterTypes,
-  type Token
+  defaultTreeAdapter,
+  Parser,
+  type Token,
+  Tokenizer
 } from 'parse5'
+import {
+  INTRODUCTION_ASSET_READ_CONCURRENCY,
+  introductionAssetMime,
+  introductionQueue,
+  validIntroductionAssets
+} from './introduction-assets'
 
 export type IntroductionAsset = { path: string; mimeType: string; blob: Blob }
 type CssPart = string | { path: string }
@@ -20,6 +26,7 @@ type IntroductionAssetPart = {
 }
 
 import { introductionAssetPath } from './introduction-bootstrap'
+
 export { introductionAssetPath } from './introduction-bootstrap'
 
 function unsupported(path: string): never {
@@ -72,7 +79,7 @@ export async function prepareIntroductionImage(asset: IntroductionAsset): Promis
 function cssParts(
   css: string,
   source: string,
-  assets: Map<string, IntroductionAsset>,
+  assets: Map<string, IntroductionAsset> | undefined,
   count: () => void
 ): CssPart[] {
   const parts: CssPart[] = []
@@ -93,16 +100,28 @@ function cssParts(
       }
       token.lastIndex = i + 1
     } else if (value === '\\' || /^@import$|^(?:-webkit-)?image-set$/i.test(value)) {
-      unsupported(source)
+      if (assets || source !== 'introduction.html') unsupported(source)
     } else if (/^url$/i.test(value) && css[token.lastIndex] === '(') {
       url.lastIndex = token.lastIndex + 1
       const ref = url.exec(css)
+      if (!ref && !assets && source === 'introduction.html') continue
       if (!ref) unsupported(source)
       token.lastIndex = url.lastIndex
       const src = ref[1] ?? ref[2] ?? ref[3]
       if (src.startsWith('#') || /^data:/i.test(src)) continue
+      if (
+        !assets &&
+        source === 'introduction.html' &&
+        (/^https?:/i.test(src) || !src.replace(/^\.\//, '').includes('/'))
+      )
+        continue
       const path = introductionAssetPath(src, source)
-      if (!path || !/^(image\/|font\/woff2$)/.test(assets.get(path)?.mimeType ?? ''))
+      if (
+        !path ||
+        !/^(image\/|font\/woff2$)/.test(
+          (assets ? assets.get(path)?.mimeType : introductionAssetMime(path)) ?? ''
+        )
+      )
         unsupported(src)
       count()
       parts.push(css.slice(offset, match.index), { path })
@@ -129,6 +148,8 @@ type Span = { startOffset: number; endOffset: number }
 type Replacement = Span & { image?: string; parts?: (string | IntroductionAssetPart)[] }
 type BusinessImage = { blob: Blob; destination?: string; fileId?: string }
 type PrepareOptions<T extends BusinessImage> = {
+  readAsset?: (path: string, signal: AbortSignal) => Promise<Blob>
+  onCount?: (count: number) => void
   assets?: readonly IntroductionAsset[]
   signal: AbortSignal
   businessImage: (src: string) => Promise<T | undefined>
@@ -183,6 +204,99 @@ function parseDocument(
   return parser.document
 }
 
+// Discover dependencies from the parsed document, then from its external stylesheets.
+// The reader owns transport and cancellation. No directory listing is required from the CDN.
+async function dependencies(
+  root: DefaultTreeAdapterTypes.Document,
+  content: string,
+  options: PrepareOptions<BusinessImage>,
+  fail: () => never
+): Promise<IntroductionAsset[] | undefined> {
+  const { readAsset, signal, maxNodes = 10000, maxDepth = 10000 } = options
+  if (!readAsset) return
+  const paths = new Set<string>()
+  const add = (path: string): void => {
+    if (!introductionAssetMime(path)) unsupported(path)
+    paths.add(path)
+    if (paths.size > maxNodes) fail()
+  }
+  const css = (value: string, from: string): void => {
+    for (const part of cssParts(value, from, undefined, () => {}))
+      if (typeof part !== 'string') add(part.path)
+  }
+  const stack: { node: DefaultTreeAdapterTypes.Node; depth: number }[] = [{ node: root, depth: 0 }]
+  while (stack.length) {
+    const { node, depth } = stack[stack.length - 1]
+    stack.pop()
+    if (depth > maxDepth) fail()
+    if ('childNodes' in node)
+      for (let i = node.childNodes.length - 1; i >= 0; i--)
+        stack.push({ node: node.childNodes[i], depth: depth + 1 })
+    if (!defaultTreeAdapter.isElementNode(node)) continue
+    const attr = (name: string): string | undefined =>
+      node.attrs.find((a) => a.name === name)?.value
+    const tag = node.tagName
+    const loc = node.sourceCodeLocation
+    const inline = attr('style')
+    if (inline) css(inline, 'introduction.html')
+    if (tag === 'style' && loc?.startTag)
+      css(
+        content.slice(loc.startTag.endOffset, loc.endTag?.startOffset ?? loc.endOffset),
+        'introduction.html'
+      )
+    const sheet = tag === 'link' && attr('rel')?.toLowerCase().split(/\s+/).includes('stylesheet')
+    const src = sheet ? attr('href') : tag === 'img' || tag === 'script' ? attr('src') : undefined
+    if (!src || /^(?:https?:|data:)/i.test(src)) continue
+    const path = introductionAssetPath(src)
+    if (path) add(path)
+    else if ((tag === 'script' || sheet) && !/\.(?:css|js)$/i.test(src)) unsupported(src)
+    else if (src.replace(/^\.\//, '').includes('/') && !/^(?:\.\/)?attachment\/[^/]+$/.test(src))
+      unsupported(src)
+  }
+  if (!paths.size) return
+  const loaded: IntroductionAsset[] = []
+  const controller = new AbortController()
+  const combined = AbortSignal.any([signal, controller.signal])
+  while (loaded.length < paths.size) {
+    const all = [...paths]
+    if (
+      !validIntroductionAssets(
+        all.map((path) => ({ path, size: 1 })),
+        'html'
+      )
+    )
+      unsupported('invalid or conflicting paths')
+    options.onCount?.(paths.size)
+    const batch = all.slice(loaded.length)
+    let next = 0
+    const results = new Array<IntroductionAsset>(batch.length)
+    const worker = async (): Promise<void> => {
+      while (next < batch.length) {
+        combined.throwIfAborted()
+        const i = next++,
+          path = batch[i]
+        try {
+          const blob = await readAsset(path, combined)
+          combined.throwIfAborted()
+          if (!blob.size) unsupported(path)
+          results[i] = { path, mimeType: introductionAssetMime(path) ?? unsupported(path), blob }
+        } catch (error) {
+          controller.abort(error)
+          throw error
+        }
+      }
+    }
+    await Promise.all(
+      Array.from({ length: Math.min(batch.length, INTRODUCTION_ASSET_READ_CONCURRENCY) }, worker)
+    )
+    for (const item of results) {
+      loaded.push(item)
+      if (item.mimeType === 'text/css') css(await readText(item), item.path)
+    }
+  }
+  return loaded
+}
+
 export async function prepareIntroduction<T extends BusinessImage>(
   content: string,
   options: PrepareOptions<T>
@@ -199,7 +313,8 @@ export async function prepareIntroduction<T extends BusinessImage>(
   }
   const assets = new Map<string, IntroductionAsset>()
   const parts: (string | T | IntroductionAssetPart)[] = []
-  for (const entry of options.assets ?? []) {
+  const resources = options.assets ?? (await dependencies(root, content, options, fail))
+  for (const entry of resources ?? []) {
     signal.throwIfAborted()
     const { path, mimeType } = entry
     const image = mimeType.startsWith('image/')
@@ -224,7 +339,12 @@ export async function prepareIntroduction<T extends BusinessImage>(
             ? item.replaceAll('&', '&amp;').replaceAll('"', '&quot;').replaceAll('<', '&lt;')
             : item
         )
-      else result.push({ asset: item.path, blob: assets.get(item.path)!.blob, as: 'url' })
+      else
+        result.push({
+          asset: item.path,
+          blob: assets.get(item.path)?.blob ?? unsupported(item.path),
+          as: 'url'
+        })
     }
     if (attribute) result.push('"')
     changes.push({ ...span, parts: result })
@@ -232,7 +352,8 @@ export async function prepareIntroduction<T extends BusinessImage>(
   const nodes: { node: DefaultTreeAdapterTypes.Node; depth: number }[] = [{ node: root, depth: 0 }]
   let visited = 0
   while (nodes.length) {
-    const { node, depth } = nodes.pop()!
+    const { node, depth } = nodes[nodes.length - 1]
+    nodes.pop()
     if (++visited > maxNodes || depth > maxDepth) fail()
     if ('childNodes' in node) {
       for (let i = node.childNodes.length - 1; i >= 0; i--)
@@ -253,7 +374,7 @@ export async function prepareIntroduction<T extends BusinessImage>(
     if (tag === 'iframe' && attrs.src) changes.push(attrs.src)
     // Legacy single-file notes have no directory. Their missing dependencies remain
     // inert under the response policy and must not disable the rest of the note.
-    if (!options.assets) {
+    if (!resources) {
       if (tag === 'img' && attrs.src && !/^data:/i.test(value('src')))
         changes.push({ ...attrs.src, image: value('src') })
       continue
@@ -302,7 +423,8 @@ export async function prepareIntroduction<T extends BusinessImage>(
     for (const item of css)
       if (typeof item !== 'string' && assets.get(item.path)?.mimeType === 'font/woff2')
         fonts.add(item.path)
-  for (const path of fonts) parts.push({ asset: path, blob: assets.get(path)!.blob, as: 'font' })
+  for (const path of fonts)
+    parts.push({ asset: path, blob: assets.get(path)?.blob ?? unsupported(path), as: 'font' })
   // Foster parenting may reorder malformed tables. Keep the source order for the image budget.
   changes.sort((a, b) => a.startOffset - b.startOffset)
   let offset = 0
@@ -319,4 +441,46 @@ export async function prepareIntroduction<T extends BusinessImage>(
   signal.throwIfAborted()
   parts.push(content.slice(offset))
   return parts
+}
+
+// Only images and text under the selected directory are visible to authored scripts.
+export function introductionRequests(
+  nonce: string,
+  signal: AbortSignal,
+  read?: PrepareOptions<BusinessImage>['readAsset']
+) {
+  const enqueue = introductionQueue()
+  let serial = 0
+  return (message: unknown, port: MessagePort): boolean => {
+    if (!message || typeof message !== 'object' || !('type' in message) || message.type !== 'asset')
+      return false
+    const data = message as Record<string, unknown>
+    if (data.nonce !== nonce || data.serial !== serial + 1 || signal.aborted) return true
+    const request = ++serial
+    const reply = (value?: Blob | string): void => {
+      if (!signal.aborted) port.postMessage({ type: 'asset', nonce, serial: request, value })
+    }
+    const path = data.path
+    const mimeType = typeof path === 'string' && introductionAssetMime(path)
+    if (
+      !read ||
+      typeof path !== 'string' ||
+      !mimeType ||
+      !validIntroductionAssets([{ path, size: 1 }], 'html') ||
+      !(data.image === true
+        ? mimeType.startsWith('image/')
+        : mimeType === 'application/json' || mimeType === 'text/plain') ||
+      request > 10000
+    ) {
+      reply()
+      return true
+    }
+    void enqueue(signal, async () => {
+      const blob = await read(path, signal)
+      signal.throwIfAborted()
+      const asset = { path, mimeType, blob }
+      return data.image ? await prepareIntroductionImage(asset) : await readText(asset)
+    }).then(reply, () => reply())
+    return true
+  }
 }

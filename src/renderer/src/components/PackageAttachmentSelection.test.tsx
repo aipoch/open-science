@@ -222,14 +222,22 @@ it('stores assets from an introduction folder in the draft', async () => {
   const asset = new File(['png'], 'logo.png', { type: 'image/png' })
   Object.defineProperty(entry, 'webkitRelativePath', { value: 'intro/introduction.html' })
   Object.defineProperty(asset, 'webkitRelativePath', { value: 'intro/assets/logo.png' })
-  const { updates } = await render(savedIndex(), undefined, undefined, undefined, { expand: true })
+  const { updates, ui, flush } = await render(savedIndex(), undefined, undefined, undefined, {
+    expand: true
+  })
 
   await pick('[data-introduction-directory]', entry, asset)
 
   const draft = updates.at(-1)
-  expect(draft?.introductionAssets).toEqual([
+  expect(draft?.folderUploads).toEqual([
     expect.objectContaining({ path: 'assets/logo.png', size: asset.size })
   ])
+  await act(async () =>
+    changeNote(ui.getByRole('textbox', { name: 'introduction.html' }), '<p>Edited</p>')
+  )
+  await act(async () => expect(await flush()).toBe(true))
+  expect(updates.at(-1)?.folderUploads).toEqual(draft?.folderUploads)
+  expect(updates.at(-1)?.introduction).toBe('<p>Edited</p>')
 })
 
 it('keeps Markdown on a failed legacy read and ignores a late retry after unmount', async () => {

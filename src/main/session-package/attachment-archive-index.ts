@@ -1,175 +1,151 @@
-import { createHash } from 'node:crypto'
-import { z } from 'zod'
+import { lstat, readdir } from 'node:fs/promises'
+import { join } from 'node:path'
 import {
   getPackageIntroduction,
   getPackageIntroductionFormat,
-  isPackageIntroductionFilename,
-  packageAttachmentIndexSchema,
   packageAttachmentKey,
-  packageIntroductionFilename,
-  packageIntroductionFormatSchema,
-  PACKAGE_ATTACHMENT_FILE_LIMIT,
-  PACKAGE_INTRODUCTION_HTML_MAX_BYTES,
   type PackageAttachmentIndex
 } from '../../shared/package-attachment'
+import {
+  introductionAssetMime,
+  validIntroductionAssets,
+  validIntroductionPath
+} from '../../shared/introduction-assets'
+import { MAX_UPLOAD_FILE_BYTES } from '../../shared/uploads'
+import { assertRegularStoragePath } from '../artifacts/provenance-storage'
+import { digestFileWithinBudget } from '../bounded-file-io'
 
-type AttachmentFile = PackageAttachmentIndex['files'][number]
-const local = packageAttachmentIndexSchema.shape
-const introductionFile = z.strictObject({
-  path: z.string(),
-  size: local.files.element.shape.size,
-  sha256: local.files.element.shape.sha256,
-  mimeType: z.string()
-})
-const directoryIndex = z.strictObject({
-  schemaVersion: z.literal(2),
-  projectId: local.projectId,
-  sessionId: local.sessionId,
-  revision: local.revision,
-  categories: local.categories,
-  files: local.files,
-  resourceReferences: local.resourceReferences,
-  introduction: z.strictObject({
-    format: packageIntroductionFormatSchema,
-    entry: z.string(),
-    files: z.array(introductionFile).min(1)
-  })
-})
-
-const entryMime = (format: 'md' | 'html'): string =>
-  format === 'html' ? 'text/html' : 'text/markdown'
-
-export function decodeAttachmentIndex(value: unknown): PackageAttachmentIndex {
-  if (
-    !value ||
-    typeof value !== 'object' ||
-    !('schemaVersion' in value) ||
-    value.schemaVersion !== 2
-  ) {
-    // The local schema also represents upgraded snapshots. A v1 archive must never opt
-    // into those semantics via local-only fields or gain the extra slot for an entry.
-    if (
-      value &&
-      typeof value === 'object' &&
-      ('introductionAssets' in value || 'introduction' in value)
-    )
-      throw new Error('Invalid legacy attachment index.')
-    const index = packageAttachmentIndexSchema.parse(value)
-    if (index.files.filter((file) => !file.resource).length > PACKAGE_ATTACHMENT_FILE_LIMIT)
-      throw new Error('Legacy attachment file limit exceeded.')
-    return index
-  }
-
-  const { introduction, ...index } = directoryIndex.parse(value)
-  const { format, entry, files } = introduction
-  const selected = files.find((file) => file.path === entry)
-  const assets = files.filter((file) => file.path !== entry)
-  if (
-    entry !== packageIntroductionFilename(format) ||
-    !selected ||
-    !selected.size ||
-    selected.mimeType !== entryMime(format) ||
-    (format === 'html' && selected.size > PACKAGE_INTRODUCTION_HTML_MAX_BYTES) ||
-    assets.length + 1 !== files.length ||
-    index.files.some(
-      (file) =>
-        isPackageIntroductionFilename(file.name) ||
-        packageAttachmentKey(file.name) === 'introduction'
-    )
-  )
-    throw new Error('Invalid session package introduction directory.')
-
-  // Portable entries have no store IDs or timestamps. Make repeated reads deterministic
-  // while reserving the entire set of business IDs (including case-insensitive aliases).
-  const used = new Set(index.files.map((file) => file.id.toLowerCase()))
-  const idFor = (path: string): string => {
-    const base =
-      'att_' +
-      createHash('sha256')
-        .update('introduction/' + path)
-        .digest('hex')
-    let id = base
-    for (let suffix = 1; used.has(id); suffix++) id = base + '-' + suffix
-    used.add(id)
-    return id
-  }
-  return packageAttachmentIndexSchema.parse({
-    ...index,
-    schemaVersion: 1,
-    introductionFormat: format,
-    files: [
-      ...index.files,
-      {
-        id: idFor(entry),
-        name: entry,
-        originalName: entry,
-        categoryId: null,
-        size: selected.size,
-        sha256: selected.sha256,
-        mimeType: selected.mimeType,
-        addedAt: new Date(0).toISOString()
-      }
-    ],
-    introductionAssets: assets.map((file) => ({ ...file, id: idFor(file.path) }))
-  })
-}
-
-export function archivedAttachmentIndex(index: PackageAttachmentIndex): unknown {
-  const { introductionAssets, introductionFormat, ...base } = index
-  if (!introductionAssets) return index
-  const entry = getPackageIntroduction(index)
-  if (!entry) throw new Error('Missing session package introduction entry.')
-  const format = introductionFormat ?? 'md'
-  return {
-    ...base,
-    schemaVersion: 2,
-    files: index.files.filter((file) => file !== entry),
-    introduction: {
-      format,
-      entry: entry.name,
-      files: [
-        { path: entry.name, size: entry.size, sha256: entry.sha256, mimeType: entryMime(format) },
-        ...introductionAssets.map(({ path, size, sha256, mimeType }) => ({
-          path,
-          size,
-          sha256,
-          mimeType
-        }))
-      ]
-    }
-  }
-}
-
-export const archivedAttachmentPath = (
-  index: PackageAttachmentIndex,
-  file: AttachmentFile
-): string =>
-  index.introductionAssets &&
-  file.name === packageIntroductionFilename(getPackageIntroductionFormat(index))
-    ? 'introduction/' + file.name
-    : file.name
-
-// Private, opaque store names cannot alias an author-controlled business filename.
-export const assetStorageName = (id: string): string => '.intro-' + id
-
-export function attachmentMembers(index: PackageAttachmentIndex): Array<{
-  id: string
-  local: string
+export type AttachmentMember = {
   archive: string
   size: number
   sha256: string
   mimeType: string
-}> {
-  return [
-    ...index.files.map((file) => ({
-      ...file,
-      local: file.name,
-      archive: archivedAttachmentPath(index, file)
-    })),
-    ...(index.introductionAssets ?? []).map((asset) => ({
-      ...asset,
-      local: assetStorageName(asset.id),
-      archive: 'introduction/' + asset.path
-    }))
-  ]
+  id?: string
+}
+
+// A missing indexed entry may live inside the directory in older exports. No other
+// error or business filename is eligible for fallback.
+export async function indexedFilePath(
+  root: string,
+  name: string,
+  selected?: string
+): Promise<string> {
+  try {
+    await assertRegularStoragePath(root, name)
+    return join(root, name)
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== 'ENOENT' || name !== selected) throw error
+    await assertRegularStoragePath(root, 'introduction/' + name)
+    return join(root, 'introduction', name)
+  }
+}
+
+export async function introductionFilePath(root: string, path: string): Promise<string> {
+  if (!validIntroductionAssets([{ path, size: 1 }], 'html'))
+    throw new Error('Invalid introduction path.')
+  let parent = 'introduction'
+  for (const segment of path.split('/')) {
+    await assertRegularStoragePath(root, parent)
+    const names = (await readdir(join(root, parent))).filter(
+      (name) => packageAttachmentKey(name) === packageAttachmentKey(segment)
+    )
+    if (names.length !== 1 || names[0].normalize('NFC') !== segment)
+      throw new Error('Missing or ambiguous introduction resource: ' + path)
+    parent += '/' + segment
+  }
+  await assertRegularStoragePath(root, parent)
+  return join(root, parent)
+}
+
+// Resolve the files from the actual tree. No directory inventory travels in the index.
+export async function readIntroductionDirectory(
+  root: string,
+  index: PackageAttachmentIndex,
+  signal?: AbortSignal
+): Promise<{ files: { path: string; size: number }[]; mirrored: boolean }> {
+  const entry = getPackageIntroduction(index)
+  const files: { path: string; size: number }[] = []
+  const directory = join(root, 'introduction')
+  const info = await lstat(directory).catch((error: NodeJS.ErrnoException) => {
+    if (error.code !== 'ENOENT') throw error
+  })
+  if (
+    !info ||
+    (info.isFile() &&
+      index.files.some((file) => packageAttachmentKey(file.name) === 'introduction'))
+  )
+    return { files, mirrored: false }
+  if (
+    !entry ||
+    !info.isDirectory() ||
+    index.files.some((file) => packageAttachmentKey(file.name) === 'introduction')
+  )
+    throw new Error('Invalid introduction directory.')
+  let mirrored = false
+  const visit = async (parent: string): Promise<void> => {
+    signal?.throwIfAborted()
+    await assertRegularStoragePath(root, parent ? 'introduction/' + parent : 'introduction')
+    const children = await readdir(join(directory, parent), { withFileTypes: true })
+    if (!children.length && parent) throw new Error('Empty introduction subdirectory.')
+    for (const child of children) {
+      signal?.throwIfAborted()
+      const name = process.platform === 'darwin' ? child.name.normalize('NFC') : child.name
+      const path = parent ? parent + '/' + name : name
+      if (path === entry.name && child.isFile()) {
+        mirrored = true
+        const { checksum, sizeBytes } = await digestFileWithinBudget(
+          join(directory, path),
+          MAX_UPLOAD_FILE_BYTES,
+          signal
+        )
+        if (checksum !== entry.sha256 || sizeBytes !== entry.size)
+          throw new Error('Introduction entry checksum or size mismatch.')
+        continue
+      }
+      if (!validIntroductionPath(path)) throw new Error('Invalid introduction path: ' + path)
+      if (child.isDirectory()) await visit(path)
+      else if (child.isFile()) files.push({ path, size: (await lstat(join(directory, path))).size })
+      else throw new Error('Invalid introduction member: ' + path)
+    }
+  }
+  await visit('')
+  if (!validIntroductionAssets(files, getPackageIntroductionFormat(index)))
+    throw new Error('Invalid introduction assets.')
+  return { files, mirrored }
+}
+
+export async function attachmentMembers(
+  root: string,
+  index: PackageAttachmentIndex,
+  signal?: AbortSignal
+): Promise<AttachmentMember[]> {
+  const { files, mirrored } = await readIntroductionDirectory(root, index, signal)
+  const entry = getPackageIntroduction(index)
+  const members: AttachmentMember[] = index.files.map((file) => ({ ...file, archive: file.name }))
+  if (entry && mirrored) {
+    const nested = 'introduction/' + entry.name
+    const present = await lstat(join(root, entry.name)).catch((error: NodeJS.ErrnoException) => {
+      if (error.code !== 'ENOENT') throw error
+    })
+    if (present)
+      members.push({
+        archive: nested,
+        size: entry.size,
+        sha256: entry.sha256,
+        mimeType: entry.mimeType
+      })
+    else members.find((file) => file.id === entry.id)!.archive = nested
+  }
+  for (const { path, size } of files.sort((a, b) => (a.path < b.path ? -1 : 1))) {
+    signal?.throwIfAborted()
+    const archive = 'introduction/' + path
+    await assertRegularStoragePath(root, archive)
+    const { checksum } = await digestFileWithinBudget(
+      join(root, archive),
+      MAX_UPLOAD_FILE_BYTES,
+      signal
+    )
+    members.push({ archive, size, sha256: checksum, mimeType: introductionAssetMime(path)! })
+  }
+  return members
 }

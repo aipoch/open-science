@@ -1,3 +1,4 @@
+import { readIntroductionDirectory } from './attachment-archive-index'
 import { SessionExportBlockedError, type SessionExportBlocker } from '../archive/availability-error'
 import { validateResearchFilms } from './research-films'
 import { validatePackageLiteratureSession } from './literature'
@@ -128,7 +129,7 @@ export const inspectSessionPackage = async (
   onProgress?.({ phase: 'validating', importStage: 'validate-preview', stageProgress: 1 })
   const result = preview(manifest, session, records)
   if (manifest.requiredFeatures?.includes('attachment')) {
-    const index = await readArchivePackageAttachments(directory)
+    const index = await readArchivePackageAttachments(directory, signal)
     signal.throwIfAborted()
     const { files, resourceReferences } = index
     const count = files.length + (resourceReferences?.length ?? 0)
@@ -136,10 +137,10 @@ export const inspectSessionPackage = async (
     const hasReadme = Boolean(getPackageIntroduction(index))
     result.packageAttachments = {
       count,
-      size: [...files, ...(index.introductionAssets ?? [])].reduce(
-        (total, file) => total + file.size,
-        0
-      ),
+      size: [
+        ...files,
+        ...(await readIntroductionDirectory(join(directory, 'attachment'), index, signal)).files
+      ].reduce((total, file) => total + file.size, 0),
       hasReadme,
       ...(hasReadme && { introductionFormat: getPackageIntroductionFormat(index) })
     }

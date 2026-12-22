@@ -20,11 +20,9 @@ credentials available. They do not guarantee identical model responses, third-pa
 availability, scientific conclusions or byte-for-byte reproduction of an analysis.
 
 A `.science` package can include either `introduction.md` or `introduction.html`.
-Version 2 records the entry and its presentation assets in `introduction.files`, under
-`attachment/introduction/`, with relative paths and integrity metadata. It declares
-`attachment-introduction-directory-v1` and, when HTML is selected,
-`attachment-introduction-html-v1`. Release compatible readers and the extractor first. Older
-clients prompt for an update, while the outer package version stays unchanged.
+The v1 attachment index lists the selected entry in its root files. Optional presentation
+files are read relative to the attachment/introduction/ directory. The package digest covers
+these files. The selected HTML entry still requires the HTML introduction feature.
 
 Use `./assets/...` for presentation assets, `./...` for business attachments and
 `./.resources/...` for Skills. Markdown accepts presentation images. HTML uses the sandboxed

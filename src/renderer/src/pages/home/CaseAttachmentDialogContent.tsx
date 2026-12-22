@@ -19,7 +19,7 @@ import { ResizablePanel, ResizablePanelGroup } from '@/components/ui/resizable'
 import { VerticalResizeHandle } from '@/components/ui/vertical-resize-handle'
 import { useMediaQuery } from '@/hooks/useMediaQuery'
 import { isRemoteWebSurface } from '@/lib/session-package-capabilities'
-import { indexedIntroductionAssets } from '@/lib/package-attachments/package-introduction-assets'
+import { introductionSource } from '@/lib/package-attachments/package-introduction-assets'
 import { resolveIntroductionImage } from '@/lib/package-attachments/use-package-introduction'
 import { cn } from '@/lib/utils'
 import {
@@ -117,7 +117,7 @@ export function CaseAttachmentDialogContent({
   const load = request?.load
   const index = load?.status === 'ready' ? load.index : undefined
   const assets = useMemo(
-    () => (index && requestId ? indexedIntroductionAssets(index, requestId) : undefined),
+    () => (index && requestId ? introductionSource(index, requestId) : undefined),
     [index, requestId]
   )
   const selection = load?.status === 'ready' ? load.selection : undefined

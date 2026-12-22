@@ -1,4 +1,5 @@
 // Portable contract shared by the editor, archive validator and case reader.
+export const INTRODUCTION_ASSET_READ_CONCURRENCY = 8
 const types = new Map(
   Object.entries({
     png: 'image/png',
@@ -36,7 +37,7 @@ export function validIntroductionPath(path: string): boolean {
       !!part &&
       !part.startsWith('.') &&
       !/[. ]$/.test(part) &&
-      !/[<>:"\\|?*\p{Cc}]|%(?:2f|5c|2e|00)/iu.test(part) &&
+      !/[<>:"\\|?*\p{Cc}]|%[a-f0-9]{2}/iu.test(part) &&
       !/^(?:con|prn|aux|nul|com[1-9¹²³]|lpt[1-9¹²³])(?:\.|$)/i.test(part) &&
       utf8.encode(part).length <= 255
   )
@@ -70,4 +71,25 @@ export function validIntroductionAssets(
     }
   }
   return true
+}
+
+// One queue per preview. Queued work checks its own lifetime before opening a resource.
+export function introductionQueue() {
+  let active = 0
+  const waiting: Array<() => void> = []
+  return async <T>(signal: AbortSignal, read: () => Promise<T>): Promise<T> => {
+    signal.throwIfAborted()
+    if (active < INTRODUCTION_ASSET_READ_CONCURRENCY) active++
+    else await new Promise<void>((resolve) => waiting.push(resolve))
+    try {
+      signal.throwIfAborted()
+      const result = await read()
+      signal.throwIfAborted()
+      return result
+    } finally {
+      const next = waiting.shift()
+      if (next) next()
+      else active--
+    }
+  }
 }

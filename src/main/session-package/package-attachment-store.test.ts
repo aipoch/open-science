@@ -347,7 +347,7 @@ it('prepares a changed format privately and publishes it only after successful d
   const success = (await store.commit(identity, 'success', draft, 'stage-format-change'))!
   const snapshot = join(root, 'prepared-snapshot')
   await snapshotPackageAttachments(root, identity, snapshot, [], identity, success)
-  expect(await readFile(join(snapshot, 'attachment/introduction/introduction.html'), 'utf8')).toBe(
+  expect(await readFile(join(snapshot, 'attachment/introduction.html'), 'utf8')).toBe(
     '<p>New HTML</p>'
   )
   expect(await store.read(identity)).toEqual(previous)
@@ -355,6 +355,7 @@ it('prepares a changed format privately and publishes it only after successful d
   expect((await store.read(identity))?.revision).toBe(previous.revision + 1)
   await expect(readFile(join(dir, 'introduction.md'))).rejects.toMatchObject({ code: 'ENOENT' })
   expect(await readFile(join(dir, 'introduction.html'), 'utf8')).toBe('<p>New HTML</p>')
+  expect(await readdir(dir)).not.toContain('introduction')
 })
 
 it.each(['file', 'index'])(
@@ -471,11 +472,8 @@ it('preserves a hidden legacy introduction across unrelated attachment edits and
     ).resolves.toBeUndefined()
 
     const blockedSnapshot = join(root, 'blocked-snapshot')
-    await mkdir(join(blockedSnapshot, 'attachment/introduction'), { recursive: true })
-    await writeFile(
-      join(blockedSnapshot, 'attachment/introduction', note.name),
-      'Existing destination'
-    )
+    await mkdir(join(blockedSnapshot, 'attachment'), { recursive: true })
+    await writeFile(join(blockedSnapshot, 'attachment', note.name), 'Existing destination')
     await expect(snapshotPackageAttachments(root, identity, blockedSnapshot)).rejects.toMatchObject(
       {
         code: 'EEXIST'
@@ -495,15 +493,13 @@ it('preserves a hidden legacy introduction across unrelated attachment edits and
     expect(exported?.files[1].categoryId).toBe(exported?.categories[0].id)
     expect((await readdir(join(snapshot, 'attachment'))).sort()).toEqual([
       'attachment.json',
-      'introduction',
+      'introduction.md',
       'results.txt'
     ])
     expect(await readFile(join(snapshot, 'attachment/results.txt'), 'utf8')).toBe(text)
-    expect(await readFile(join(snapshot, 'attachment/introduction/introduction.md'), 'utf8')).toBe(
-      markdown
-    )
+    expect(await readFile(join(snapshot, 'attachment/introduction.md'), 'utf8')).toBe(markdown)
     const reopened = new PackageAttachmentStore(root)
-    expect(await reopened.read(identity)).toEqual({ ...exported, introductionAssets: undefined })
+    expect(await reopened.read(identity)).toEqual(exported)
     expect(exported?.introductionFormat).toBeUndefined()
     expect((await readStoredIndex(dir)).files).toContainEqual(hidden)
     expect(await reopened.readLegacyHtml(identity, exported!.revision, hidden)).toEqual(legacyHtml)
@@ -1359,9 +1355,7 @@ it('publishes an introduction directory atomically and pins asset reads to the s
     const asset = await stageAttachment(root, op, 'data.json', '{"value":7}')
     const draft = {
       ...htmlDraft(index, '<p>After</p>'),
-      introductionAssets: [
-        { path: 'assets/data.json', pendingId: asset.pendingId!, size: asset.size }
-      ]
+      folderUploads: [{ path: 'assets/data.json', pendingId: asset.pendingId!, size: asset.size }]
     }
     const prepared = await store.commit(identity, op, draft, 'stage-format-change')
     expect(prepared).toBeDefined()
@@ -1369,7 +1363,11 @@ it('publishes an introduction directory atomically and pins asset reads to the s
     const dest = join(root, 'out')
     await snapshotPackageAttachments(root, identity, dest, [], identity, prepared)
     const archive = await readArchivePackageAttachments(dest)
-    expect(archive.introductionAssets).toMatchObject([{ path: 'assets/data.json', size: 11 }])
+    expect(archive).toEqual(prepared!.index)
+    expect(JSON.parse(await readFile(join(dest, 'attachment/attachment.json'), 'utf8'))).toEqual(
+      archive
+    )
+    expect(archive.schemaVersion).toBe(1)
     expect(await readFile(join(dest, 'attachment/introduction/assets/data.json'), 'utf8')).toBe(
       '{"value":7}'
     )
@@ -1379,16 +1377,32 @@ it('publishes an introduction directory atomically and pins asset reads to the s
     await replacement!.publish()
     const reopened = new PackageAttachmentStore(root)
     const saved = (await reopened.read(identity))!
-    const file = saved.introductionAssets![0]
+    const file = saved.files[0]
+    const dir = join(root, 'uploads/attachment', identity.projectId, identity.sessionId)
+    expect((await readdir(dir)).sort()).toEqual([
+      'attachment.json',
+      'introduction',
+      'introduction.html'
+    ])
+    for (const relativePath of [
+      '../data.json',
+      'assets/%252e%252e/x.json',
+      'assets/.env.json',
+      'assets/missing.json'
+    ])
+      await expect(
+        reopened.readPreview(identity, file.id, file.sha256, { relativePath })
+      ).rejects.toThrow()
     expect(saved.files.map((f) => f.name)).toEqual(['introduction.html'])
     expect(
-      await reopened.readPreview(identity, file.id, file.sha256, { encoding: 'utf8' })
-    ).toMatchObject({ content: '{"value":7}' })
-    await expect(reopened.locate(identity, file.id)).rejects.toThrow()
+      await reopened.readPreview(identity, file.id, file.sha256, {
+        relativePath: 'assets/data.json'
+      })
+    ).toMatchObject({ content: Buffer.from('{"value":7}').toString('base64') })
     await expect(reopened.readPreview(identity, file.id, '0'.repeat(64), {})).rejects.toThrow()
     await reopened.commit(identity, op, {
       ...htmlDraft(saved, '<p>Empty</p>'),
-      introductionAssets: []
+      folderUploads: []
     })
     await expect(reopened.readPreview(identity, file.id, file.sha256, {})).rejects.toThrow()
   } finally {
@@ -1422,7 +1436,7 @@ it('keeps a legacy introduction filename conflict readable but requires resoluti
 it('preserves legacy HTML rendering on forwarding until the author edits the entry', async () => {
   const html = '<p>Visible content</p><script src="https://example.invalid/missing.js"></script>'
   const { root, dir, index } = await fixtureWithIntroduction(html, 'html')
-  const legacy = { ...index, introductionAssets: undefined }
+  const legacy = index
   await writeFile(join(dir, 'attachment.json'), JSON.stringify(legacy))
   const dest = join(root, 'forwarded')
   await snapshotPackageAttachments(root, identity, dest)
@@ -1432,8 +1446,36 @@ it('preserves legacy HTML rendering on forwarding until the author edits the ent
   await reopened.commit(identity, 'edit', htmlDraft(legacy, '<p>Edited</p>'))
   const edited = join(root, 'edited')
   await snapshotPackageAttachments(root, identity, edited)
-  expect(await readStoredIndex(join(edited, 'attachment'))).toMatchObject({ schemaVersion: 2 })
-  expect(await readFile(join(edited, 'attachment/introduction/introduction.html'), 'utf8')).toBe(
-    '<p>Edited</p>'
+  expect(await readStoredIndex(join(edited, 'attachment'))).toMatchObject({ schemaVersion: 1 })
+  expect(await readFile(join(edited, 'attachment/introduction.html'), 'utf8')).toBe('<p>Edited</p>')
+})
+
+it('reads a nested-only Markdown entry without changing v1 and rejects divergent copies', async () => {
+  const { root, dir, note, index } = await fixtureWithIntroduction('Before')
+  const folder = join(dir, 'introduction')
+  await mkdir(join(folder, 'assets/图标'), { recursive: true })
+  await rename(join(dir, note.name), join(folder, note.name))
+  await writeFile(join(folder, 'assets/图标/logo.png'), 'image')
+  const store = new PackageAttachmentStore(root)
+  expect((await store.selection(identity, false)).introduction).toBe('Before')
+  expect((await store.locate(identity, note.id)).path).toBe(join(folder, note.name))
+  expect((await store.readPreview(identity, note.id, note.sha256, {})).content).toBe('Before')
+  expect(
+    (
+      await store.readPreview(identity, note.id, note.sha256, {
+        relativePath: 'assets/图标/logo.png'
+      })
+    ).content
+  ).toBe(Buffer.from('image').toString('base64'))
+  expect(await readStoredIndex(dir)).toEqual(index)
+  const destination = join(root, 'nested')
+  await snapshotPackageAttachments(root, identity, destination)
+  expect(
+    await readFile(join(destination, 'attachment/introduction/assets/图标/logo.png'), 'utf8')
+  ).toBe('image')
+  await writeFile(join(dir, note.name), 'Before')
+  await writeFile(join(folder, note.name), 'After!')
+  await expect(snapshotPackageAttachments(root, identity, join(root, 'mismatch'))).rejects.toThrow(
+    /mismatch/
   )
 })

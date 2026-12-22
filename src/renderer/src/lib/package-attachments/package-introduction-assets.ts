@@ -1,8 +1,12 @@
 import { unified } from 'unified'
 import remarkParse from 'remark-parse'
 import type { Nodes } from 'mdast'
-import type { PackageAttachmentIndex } from '../../../../shared/package-attachment'
 import {
+  getPackageIntroduction,
+  type PackageAttachmentIndex
+} from '../../../../shared/package-attachment'
+import {
+  INTRODUCTION_ASSET_READ_CONCURRENCY,
   introductionAssetMime,
   validIntroductionAssets
 } from '../../../../shared/introduction-assets'
@@ -13,49 +17,70 @@ import {
   type IntroductionAsset
 } from '../../../../shared/introduction-runtime'
 
-type IndexedAsset = NonNullable<PackageAttachmentIndex['introductionAssets']>[number]
-export const INTRODUCTION_ASSET_READ_CONCURRENCY = 8
-export type IntroductionAssetSource =
-  | { path: string; size: number; mimeType: string; file: File }
-  | (IndexedAsset & { scope: { projectId: string; sessionId: string } | { requestId: string } })
-
-export function indexedIntroductionAssets(
+export { INTRODUCTION_ASSET_READ_CONCURRENCY }
+export type DirectorySource = {
+  scope: { projectId: string; sessionId: string } | { requestId: string }
+  attachmentId: string
+  expectedSha256: string
+}
+export type IntroductionAssetSource = { path: string; mimeType: string } & (
+  { size: number; file: File } | (DirectorySource & { size?: number })
+)
+export type IntroductionSources = readonly IntroductionAssetSource[] | DirectorySource
+export function introductionSource(
   index: PackageAttachmentIndex,
   requestId?: string
-): IntroductionAssetSource[] | undefined {
-  const scope = requestId
-    ? { requestId }
-    : { projectId: index.projectId, sessionId: index.sessionId }
-  return index.introductionAssets?.map((asset) => ({ ...asset, scope }))
+): DirectorySource | undefined {
+  const entry = getPackageIntroduction(index)
+  if (!entry) return
+  return {
+    attachmentId: entry.id,
+    expectedSha256: entry.sha256,
+    scope: requestId ? { requestId } : { projectId: index.projectId, sessionId: index.sessionId }
+  }
 }
-
+export function directoryAsset(source: DirectorySource, path: string): IntroductionAssetSource {
+  const mimeType = introductionAssetMime(path)
+  if (!mimeType || !validIntroductionAssets([{ path, size: 1 }], 'html'))
+    throw new Error('Invalid introduction asset path.')
+  return { ...source, path, mimeType }
+}
+export function directoryReader(
+  source?: IntroductionSources
+): ((path: string, signal: AbortSignal) => Promise<Blob>) | undefined {
+  if (!source || !('scope' in source)) return
+  return async (path: string, signal: AbortSignal) =>
+    (await readIntroductionAsset(directoryAsset(source, path), signal)).blob
+}
 export async function readIntroductionAsset(
   asset: IntroductionAssetSource,
   signal: AbortSignal
 ): Promise<IntroductionAsset> {
   signal.throwIfAborted()
-  const { path, mimeType, size } = asset
+  const { path, mimeType } = asset
   if (introductionAssetMime(path) !== mimeType)
     throw new Error('Unexpected introduction asset type.')
   if ('file' in asset) {
-    if (asset.file.size !== size) throw new Error('Unexpected introduction asset size.')
-    return { path, mimeType, blob: asset.file.slice(0, size, mimeType) }
+    if (asset.file.size !== asset.size) throw new Error('Unexpected introduction asset size.')
+    return { path, mimeType, blob: asset.file.slice(0, asset.size, mimeType) }
   }
   const request = {
-    attachmentId: asset.id,
-    expectedSha256: asset.sha256,
+    attachmentId: asset.attachmentId,
+    expectedSha256: asset.expectedSha256,
+    relativePath: path,
     encoding: 'base64' as const,
-    maxBytes: size
+    maxBytes: 8 * 1024 ** 2
   }
   const result =
     'requestId' in asset.scope
       ? await window.api.caseAttachments.read({ ...asset.scope, ...request })
       : await window.api.packageAttachments.read({ ...asset.scope, ...request })
   signal.throwIfAborted()
+  const { size } = result
   if (
+    !size ||
     result.truncated ||
     result.encoding !== 'base64' ||
-    result.size !== size ||
     result.content.length !== Math.ceil(size / 3) * 4
   )
     throw new Error('Incomplete introduction asset.')
@@ -70,7 +95,13 @@ export async function readIntroductionAssets(
   assets: readonly IntroductionAssetSource[],
   signal: AbortSignal
 ): Promise<IntroductionAsset[]> {
-  if (!validIntroductionAssets(assets, 'html')) throw new Error('Invalid introduction assets.')
+  if (
+    !validIntroductionAssets(
+      assets.map(({ path, size }) => ({ path, size: size ?? 1 })),
+      'html'
+    )
+  )
+    throw new Error('Invalid introduction assets.')
   const data = new Array<IntroductionAsset>(assets.length)
   let next = 0
   let failed = false

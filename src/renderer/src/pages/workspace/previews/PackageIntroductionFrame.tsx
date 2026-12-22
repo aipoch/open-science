@@ -1,3 +1,4 @@
+import { introductionRequests } from '../../../../../shared/introduction-runtime'
 import { useEffect, useEffectEvent, useMemo, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import {
@@ -22,8 +23,9 @@ import {
 } from '../../../../../shared/preview-resources'
 import { acquireIntroductionResource } from '@/lib/package-attachments/package-introduction-content'
 import {
+  directoryReader,
   INTRODUCTION_ASSET_READ_CONCURRENCY,
-  type IntroductionAssetSource
+  type IntroductionSources
 } from '@/lib/package-attachments/package-introduction-assets'
 import { introductionDocumentParts } from '@/lib/package-attachments/package-introduction-document'
 import { Alert } from '@/components/ui/alert'
@@ -51,7 +53,7 @@ export function PackageIntroductionFrame({
 }: {
   content: string
   attachmentsKey: number | PackageAttachmentDraft['files']
-  assets?: readonly IntroductionAssetSource[]
+  assets?: IntroductionSources
   attachment?: PackageIntroductionAttachment
   onOpenLink: (destination: string) => void
   resolveImage?: ResolvePackageIntroductionImage
@@ -87,7 +89,10 @@ export function PackageIntroductionFrame({
       port = undefined
       setResult({ frameInput })
     }
-    const timeout = window.setTimeout(fail, introductionFrameTimeoutMs(assets?.length ?? 0))
+    let timeout = window.setTimeout(
+      fail,
+      introductionFrameTimeoutMs(assets && !('scope' in assets) ? assets.length : 0)
+    )
     signal.addEventListener('abort', () => window.clearTimeout(timeout), { once: true })
 
     const receive = (event: MessageEvent): void => {
@@ -107,9 +112,11 @@ export function PackageIntroductionFrame({
       port = event.ports[0]
       if (!supportsIntroduction(event.data)) return fail()
       const acceptOpen = introductionOpens(nonce)
+      const requestAsset = introductionRequests(nonce, signal, directoryReader(assets))
       let ready = false
       port.onmessage = ({ data }) => {
         if (signal.aborted) return
+        if (requestAsset(data, channel)) return
         if (!ready) {
           if (data?.introductionReady !== INTRODUCTION_PROTOCOL.version || data.nonce !== nonce)
             return fail()
@@ -130,8 +137,11 @@ export function PackageIntroductionFrame({
         if (href && parsePackageNoteDestination(href)) open(href)
       }
       const channel = port
-      // The guest receives the directory and referenced business images, never a read API.
-      void introductionDocumentParts(content, resolve, signal, undefined, assets)
+      // Dynamic reads share the selected entry scope and lifetime.
+      void introductionDocumentParts(content, resolve, signal, undefined, assets, (count) => {
+        window.clearTimeout(timeout)
+        timeout = window.setTimeout(fail, introductionFrameTimeoutMs(count))
+      })
         .then((parts) => {
           if (!signal.aborted) channel.postMessage({ parts, nonce })
         })

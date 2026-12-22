@@ -883,8 +883,7 @@ export class SessionPackageDesktop {
       if (this.introductionUploads?.operationId !== request.operationId)
         this.introductionUploads = { operationId: request.operationId, md: [], html: [] }
       before.push(...this.introductionUploads[format])
-      this.introductionUploads[format] =
-        request.draft.introductionAssets?.map((a) => a.pendingId) ?? []
+      this.introductionUploads[format] = request.draft.folderUploads?.map((a) => a.pendingId) ?? []
       const after = new Set([
         ...this.introductionUploads.md,
         ...this.introductionUploads.html,

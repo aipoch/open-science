@@ -243,8 +243,8 @@ it.each([
 )
 
 it('decodes only once and resolves literal dot segments only from CSS', async () => {
-  expect(introductionAssetPath('./assets/%2520.png')).toBe('assets/%20.png')
-  expect(introductionAssetPath('../assets/e%CC%81.png', 'styles/main.css')).toBe('assets/é.png')
+  expect(introductionAssetPath('./assets/%2520.png')).toBeUndefined()
+  expect(introductionAssetPath('../assets/e%CC%81.png', 'styles/main.css')).toBeUndefined()
   for (const path of [
     './attachment/logo.png',
     './.resources/skill/id',
@@ -260,7 +260,7 @@ it('decodes only once and resolves literal dot segments only from CSS', async ()
   }
 })
 
-it('preserves v1 notes with missing dependencies and strips active request hints in v2', async () => {
+it('preserves v1 notes with missing dependencies and strips active request hints in directory previews', async () => {
   const signal = new AbortController().signal
   const businessImage = vi.fn(async () => undefined)
   const legacy =

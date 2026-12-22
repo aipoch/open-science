@@ -2,6 +2,7 @@ import { MAX_UPLOAD_FILE_BYTES } from '../../shared/uploads'
 import { createHash } from 'node:crypto'
 import { isUtf8 } from 'node:buffer'
 import {
+  packageAttachmentIndexSchema,
   filterInactivePackageIntroduction,
   getPackageIntroduction,
   isArchivedPackageAttachmentName,
@@ -17,7 +18,7 @@ import {
   type PackageAttachmentIndex
 } from '../../shared/package-attachment'
 import { validIntroductionAssets, validIntroductionPath } from '../../shared/introduction-assets'
-import { attachmentMembers, decodeAttachmentIndex } from './attachment-archive-index'
+import { attachmentMembers, type AttachmentMember } from './attachment-archive-index'
 import { z } from 'zod'
 import { createReadStream, createWriteStream, type ReadStream } from 'node:fs'
 import { lstat, mkdir, open, readdir, rm, stat } from 'node:fs/promises'
@@ -114,7 +115,6 @@ async function* withPackageGzipComment(chunks: AsyncIterable<Buffer>): AsyncGene
 }
 
 export { assertPackageSourcePath }
-export { archivedAttachmentIndex, archivedAttachmentPath } from './attachment-archive-index'
 
 export const fileChecksum = async (path: string, signal?: AbortSignal): Promise<string> =>
   (await digestFileWithinBudget(path, PACKAGE_MAX_BYTES, signal)).checksum
@@ -123,10 +123,11 @@ export const readPackageJson = async (path: string): Promise<unknown> =>
   JSON.parse(await readFileWithinLimit(path, PACKAGE_MAX_JSON_BYTES)) as unknown
 
 const readRawArchivePackageAttachments = async (
-  directory: string
-): Promise<PackageAttachmentIndex> => {
+  directory: string,
+  signal?: AbortSignal
+): Promise<{ index: PackageAttachmentIndex; members: AttachmentMember[] }> => {
   await assertPackageSourcePath(directory, 'attachment/attachment.json')
-  const index = decodeAttachmentIndex(
+  const index = packageAttachmentIndexSchema.parse(
     await readPackageJson(join(directory, 'attachment', 'attachment.json'))
   )
   if (!index.files.length && !index.resourceReferences?.length)
@@ -134,7 +135,8 @@ const readRawArchivePackageAttachments = async (
   // Traverse only declared directories, checking each parent before opening its children.
   // macOS readdir may return decomposed names for NFC archive entries.
   const children = new Map<string, Set<string>>([['', new Set(['attachment.json'])]])
-  for (const { archive: path } of attachmentMembers(index)) {
+  const members = await attachmentMembers(join(directory, 'attachment'), index, signal)
+  for (const { archive: path } of members) {
     let parent = ''
     for (const segment of path.split('/')) {
       if (!children.has(parent)) children.set(parent, new Set())
@@ -152,13 +154,16 @@ const readRawArchivePackageAttachments = async (
     }
     if (names.size) throw new Error('Session package attachment index is incomplete.')
   }
-  return index
+  return { index, members }
 }
 
 export const readArchivePackageAttachments = async (
-  directory: string
+  directory: string,
+  signal?: AbortSignal
 ): Promise<PackageAttachmentIndex> =>
-  filterInactivePackageIntroduction(await readRawArchivePackageAttachments(directory))
+  filterInactivePackageIntroduction(
+    (await readRawArchivePackageAttachments(directory, signal)).index
+  )
 
 export type VerifiedArchive = {
   checksum: string
@@ -171,7 +176,6 @@ export type ArchiveInput = {
   finish: () => Promise<void>
 }
 const htmlFeature = 'attachment-introduction-html-v1'
-const directoryFeature = 'attachment-introduction-directory-v1'
 const hasHtmlIntroduction = (index: PackageAttachmentIndex | null): boolean =>
   index?.introductionFormat === 'html' && Boolean(getPackageIntroduction(index))
 
@@ -180,7 +184,6 @@ export const packageAttachmentFeatures = (
 ): NonNullable<SessionPackageManifest['requiredFeatures']> => {
   if (!index) return []
   const features: NonNullable<SessionPackageManifest['requiredFeatures']> = ['attachment']
-  if (index.introductionAssets) features.push(directoryFeature)
   if (hasHtmlIntroduction(index)) features.push(htmlFeature)
   if (hasPackageResources(index)) features.push('attachment-resources-v1')
   if (hasPackageConnectorArchives(index)) features.push('attachment-connector-zip-v1')
@@ -191,8 +194,9 @@ export const packageAttachmentFeatures = (
 
 async function declaredAttachments(
   directory: string,
-  manifest: SessionPackageManifest
-): Promise<PackageAttachmentIndex | null> {
+  manifest: SessionPackageManifest,
+  signal?: AbortSignal
+): Promise<{ index: PackageAttachmentIndex | null; members: AttachmentMember[] }> {
   const present = await lstat(join(directory, 'attachment')).catch(
     (error: NodeJS.ErrnoException) => {
       if (error.code !== 'ENOENT') throw error
@@ -201,7 +205,9 @@ async function declaredAttachments(
   const declared = manifest.requiredFeatures ?? []
   if (Boolean(present) !== declared.includes('attachment'))
     throw new Error('Session package attachment declaration is invalid.')
-  const index = present ? await readRawArchivePackageAttachments(directory) : null
+  const { index, members } = present
+    ? await readRawArchivePackageAttachments(directory, signal)
+    : { index: null, members: [] }
   if (
     index &&
     (index.sessionId !== manifest.source.sessionId || index.projectId !== manifest.source.projectId)
@@ -213,7 +219,7 @@ async function declaredAttachments(
   const actual = declared.filter((feature) => feature.startsWith('attachment'))
   if (actual.length !== expected.length || expected.some((feature) => !actual.includes(feature)))
     throw new Error('Session package attachment feature declaration is invalid.')
-  return index
+  return { index, members }
 }
 
 export const writePackageArchive = async (
@@ -260,7 +266,7 @@ export const writePackageArchive = async (
     checksum: await fileChecksum(join(directory, 'manifest.json'), signal)
   })
   for (const entry of manifest.inventory) addEntry(entry)
-  const index = await declaredAttachments(directory, manifest)
+  const { index, members } = await declaredAttachments(directory, manifest, signal)
   if (index) {
     if (filterInactivePackageIntroduction(index) !== index)
       throw new Error('Session package contains an unselected introduction file.')
@@ -270,7 +276,7 @@ export const writePackageArchive = async (
       sizeBytes: (await stat(join(directory, path))).size,
       checksum: await fileChecksum(join(directory, path), signal)
     })
-    for (const file of attachmentMembers(index))
+    for (const file of members)
       addEntry({ path: 'attachment/' + file.archive, sizeBytes: file.size, checksum: file.sha256 })
   }
   if (entriesByPath.size > MAX_ENTRIES) throw new Error('Session package exceeds the entry limit.')
@@ -616,11 +622,11 @@ export const validatePackageDirectory = async (
   assertPackageCompatibility(rawManifest)
   const manifest = sessionPackageManifestSchema.parse(rawManifest)
   const declared = new Set(['manifest.json', 'objects/'])
-  const index = await declaredAttachments(directory, manifest)
+  const { index, members } = await declaredAttachments(directory, manifest, signal)
   if (index) {
     declared.add('attachment/')
     declared.add('attachment/attachment.json')
-    for (const file of attachmentMembers(index)) {
+    for (const file of members) {
       const path = 'attachment/' + file.archive
       for (let i = path.indexOf('/'); i >= 0; i = path.indexOf('/', i + 1))
         declared.add(path.slice(0, i + 1))

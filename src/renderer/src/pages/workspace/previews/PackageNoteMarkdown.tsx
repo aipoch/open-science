@@ -1,5 +1,13 @@
+import {
+  introductionAssetMime,
+  validIntroductionAssets
+} from '../../../../../shared/introduction-assets'
 import { introductionAssetPath } from '../../../../../shared/introduction-runtime'
-import type { IntroductionAssetSource } from '@/lib/package-attachments/package-introduction-assets'
+import {
+  directoryAsset,
+  type IntroductionSources,
+  type IntroductionAssetSource
+} from '@/lib/package-attachments/package-introduction-assets'
 import {
   createContext,
   useContext,
@@ -24,7 +32,10 @@ const PackageNoteLinks = createContext<{
   content: string
   open: (destination: string) => boolean
   images: PackageIntroductionImages
-  presentation?: { assets: Map<string, IntroductionAssetSource>; images: PackageIntroductionImages }
+  presentation?: {
+    assets: Pick<Map<string, IntroductionAssetSource>, 'get'>
+    images: PackageIntroductionImages
+  }
   resolveImage?: ResolvePackageIntroductionImage
   unavailableMessage: string
 }>({
@@ -202,7 +213,7 @@ export function PackageNoteMarkdown({
   resolveImage
 }: {
   content: string
-  assets?: readonly IntroductionAssetSource[]
+  assets?: IntroductionSources
   onOpenLink: (destination: string) => boolean
   resolveImage?: ResolvePackageIntroductionImage
 }): React.JSX.Element {
@@ -212,7 +223,16 @@ export function PackageNoteMarkdown({
       content,
       images: new PackageIntroductionImages(),
       presentation: assets && {
-        assets: new Map(assets.map((asset) => [asset.path, asset])),
+        assets:
+          'scope' in assets
+            ? {
+                get: (path: string) =>
+                  introductionAssetMime(path)?.startsWith('image/') &&
+                  validIntroductionAssets([{ path, size: 1 }], 'md')
+                    ? directoryAsset(assets, path)
+                    : undefined
+              }
+            : new Map(assets.map((asset) => [asset.path, asset])),
         images: new PackageIntroductionImages()
       }
     }),

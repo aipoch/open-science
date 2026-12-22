@@ -1346,8 +1346,11 @@ export class SessionPackageService {
       projection: WebEvidenceProjection | undefined
     ): Promise<void> => {
       const business = new Map(index.files.map((file) => [file.id, file]))
-      for (const member of [undefined, ...attachmentMembers(index)]) {
-        const file = member && business.get(member.id)
+      for (const member of [
+        undefined,
+        ...(await attachmentMembers(join(directory, 'attachment'), index, this.signal))
+      ]) {
+        const file = member?.id && business.get(member.id)
         const location = `attachment/${member?.archive ?? 'attachment.json'}`
         const path = join(directory, location)
         if (file && isPackageConnectorArchive(file)) {
@@ -1758,7 +1761,8 @@ export class SessionPackageService {
             staging,
             selection.excludedAttachmentResourceKeys,
             forwarded.source,
-            options.attachmentSnapshot?.()
+            options.attachmentSnapshot?.(),
+            this.signal
           )
           forwarded.requiredFeatures = forwarded.requiredFeatures?.filter(
             (feature) =>
@@ -1766,7 +1770,6 @@ export class SessionPackageService {
               feature !== 'attachment-resources-v1' &&
               feature !== 'attachment-connector-zip-v1' &&
               feature !== 'attachment-introduction-html-v1' &&
-              feature !== 'attachment-introduction-directory-v1' &&
               feature !== 'attachment-folders-v1' &&
               feature !== 'attachment-capacity-v1'
           )
@@ -2388,7 +2391,8 @@ export class SessionPackageService {
           directory,
           selection.excludedAttachmentResourceKeys,
           request,
-          options.attachmentSnapshot?.()
+          options.attachmentSnapshot?.(),
+          this.signal
         )
         if (attachmentIndex && !options.consumeSnapshot)
           await checkAttachmentSnapshot(directory, attachmentIndex, webProjection)
@@ -3265,11 +3269,13 @@ export class SessionPackageService {
           await copyFile(join(sourceRoot, name), join(metadata, name))
       }
       if (manifest.requiredFeatures?.includes('attachment')) {
-        const index = await readArchivePackageAttachments(sourceRoot)
+        const index = await readArchivePackageAttachments(sourceRoot, this.signal)
         await copyPackageAttachmentContents(
           join(sourceRoot, 'attachment'),
           join(destinationRoot, 'uploads/attachment', projectId, sessionId),
-          { ...index, projectId, sessionId, revision: 1 }
+          { ...index, projectId, sessionId, revision: 1 },
+          undefined,
+          this.signal
         )
       }
       // Log-evidence exports are native: readers use origin-metadata and never forward source, so
@@ -3368,12 +3374,17 @@ export class SessionPackageService {
               )
             )
               throw error
-            for (const file of attachmentMembers(existing)) {
+            const members = await attachmentMembers(directory, existing, this.signal)
+            if (
+              !isDeepStrictEqual(members, await attachmentMembers(temporary, existing, this.signal))
+            )
+              throw error
+            for (const file of members) {
               await assertPackageSourcePath(
                 root,
-                `${entry.scope}/${projectId}/${sessionId}/${file.local}`
+                `${entry.scope}/${projectId}/${sessionId}/${file.archive}`
               )
-              if ((await fileChecksum(join(directory, file.local), this.signal)) !== file.sha256)
+              if ((await fileChecksum(join(directory, file.archive), this.signal)) !== file.sha256)
                 throw error
             }
             await rm(temporary, { recursive: true })

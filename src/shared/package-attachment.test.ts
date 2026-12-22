@@ -271,7 +271,7 @@ it('isolates introduction paths from business aliases and file/directory collisi
       files: [],
       categories: [],
       introductionFormat: format,
-      introductionAssets: paths.map((path, i) => ({
+      folderUploads: paths.map((path, i) => ({
         path,
         size: 5,
         pendingId: `a77906a0-9385-4e06-ae50-${i.toString(16).padStart(12, '0')}`

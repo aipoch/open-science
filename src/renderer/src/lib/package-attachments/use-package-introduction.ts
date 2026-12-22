@@ -1,8 +1,5 @@
 import { useMemo } from 'react'
-import {
-  indexedIntroductionAssets,
-  type IntroductionAssetSource
-} from './package-introduction-assets'
+import { introductionSource, type IntroductionSources } from './package-introduction-assets'
 import {
   getPackageIntroduction,
   isPackageIntroductionFilename,
@@ -49,7 +46,7 @@ export function resolveIntroductionImage(
 
 export type PackageIntroductionReader = {
   revision?: number
-  assets?: readonly IntroductionAssetSource[]
+  assets?: IntroductionSources
   size?: number
   onOpenLink: (destination: string) => boolean
   resolveImage?: ResolvePackageIntroductionImage
@@ -75,9 +72,9 @@ export function usePackageIntroduction(
     ({ index }) => index.projectId === item.projectId && index.sessionId === item.sessionId
   )
   // Attachment list refreshes recreate the same rows on focus. Keep the running page until
-  // its scoped asset records (including each digest) actually change.
-  const records = group && JSON.stringify(indexedIntroductionAssets(group.index))
-  const assets = useMemo<IntroductionAssetSource[] | undefined>(
+  // the session or indexed entry changes.
+  const records = group && JSON.stringify(introductionSource(group.index))
+  const assets = useMemo<IntroductionSources | undefined>(
     () => (records ? JSON.parse(records) : undefined),
     [records]
   )

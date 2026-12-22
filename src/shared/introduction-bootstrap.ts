@@ -56,7 +56,14 @@ export function introductionAssetPath(src: string, fromCSS?: string): string | u
         base.pop()
         continue
       }
-      const name = decodeURIComponent(raw).normalize('NFC')
+      const name = decodeURIComponent(raw)
+      if (
+        name !== name.normalize('NFC') ||
+        name.startsWith('.') ||
+        /[. ]$|[<>"|?*]|%[a-f0-9]{2}/i.test(name) ||
+        /^(?:con|prn|aux|nul|com[1-9¹²³]|lpt[1-9¹²³])(?:\.|$)/i.test(name)
+      )
+        return
       if (!name || name === '.' || name === '..' || /[\\/:]|\p{Cc}/u.test(name)) return
       if (!base.length && /^(attachment|\.resources)$/i.test(name)) return
       base.push(name)
@@ -112,12 +119,33 @@ export const introductionBootstrap = `(port,parts,web,nonce) => {
     }
     return part.as + '="' + urlFor(part.asset,part.blob) + '"';
   }).join('');
+  const pending = new Map();
+  const remember = pending.set.bind(pending);
+  const waiting = pending.get.bind(pending);
+  const forget = pending.delete.bind(pending);
+  let serial = 0;
+  port.onmessage = ({data}) => {
+    if (data?.nonce !== nonce || data.type !== 'asset') return;
+    const done = waiting(data.serial);
+    forget(data.serial);
+    done?.(data.value);
+  };
   const lookup = table => {
     const get = table.get.bind(table);
+    const set = table.set.bind(table);
+    const image = table === images;
     return async src => {
-      const value = get(assetPath(src));
-      if (value === undefined) throw new Error('INTRODUCTION_ASSET_UNAVAILABLE');
-      return value;
+      const path = assetPath(src);
+      if (!path) throw new Error('INTRODUCTION_ASSET_UNAVAILABLE');
+      if (get(path) === undefined) {
+        const value = await new Promise(resolve => {
+          remember(++serial,resolve);
+          send({type:'asset',nonce,serial,path,image});
+        });
+        if (value === undefined) throw new Error('INTRODUCTION_ASSET_UNAVAILABLE');
+        set(path,image ? urlFor(path,value) : value);
+      }
+      return get(path);
     };
   };
   Object.defineProperty(window, 'introduction', {

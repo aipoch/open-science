@@ -1,16 +1,19 @@
 import {
   linkOrCopyPackageAttachment,
-  assetStorageName,
-  attachmentMembers,
   type PreparedAttachmentSnapshot
 } from './package-attachment-snapshot'
-import { introductionAssetMime, validIntroductionAssets } from '../../shared/introduction-assets'
+import {
+  readIntroductionDirectory,
+  indexedFilePath,
+  introductionFilePath
+} from './attachment-archive-index'
+import { validIntroductionAssets } from '../../shared/introduction-assets'
 import { constants, createReadStream } from 'node:fs'
 import { isUtf8 } from 'node:buffer'
 import { open, stat } from 'node:fs/promises'
 import { pipeline } from 'node:stream/promises'
 import { createHash, randomUUID } from 'node:crypto'
-import { join } from 'node:path'
+import { dirname, join } from 'node:path'
 import { mkdir, readdir, rename, rm, rmdir, writeFile } from 'node:fs/promises'
 import {
   defaultFileDurability,
@@ -21,7 +24,6 @@ import {
 import { createLogger, errorLogFields } from '@aipoch/diagnostics/node'
 import {
   PACKAGE_ATTACHMENT_LIMIT,
-  PACKAGE_ATTACHMENT_FILE_LIMIT,
   PACKAGE_HTML_INTRODUCTION_FILENAME,
   PACKAGE_INTRODUCTION_HTML_MAX_BYTES,
   PACKAGE_NOTE_INLINE_BYTES,
@@ -185,9 +187,17 @@ export class PackageAttachmentStore {
         (previous.projectId !== identity.projectId || previous.sessionId !== identity.sessionId)
       )
         throw new Error('Invalid package attachment owner.')
-      for (const file of attachmentMembers(journal)) {
+      for (const file of journal.files) {
         if (await optional(assertRegularStoragePath(dir, `.incoming/${file.id}`).then(() => true)))
-          await rename(join(incoming, file.id), join(dir, file.local))
+          await rename(join(incoming, file.id), join(dir, file.name))
+      }
+      // The journal is the commit point. A retry can resume between the two renames.
+      if (
+        await optional(assertRegularStoragePath(dir, '.incoming/introduction').then(() => true))
+      ) {
+        if (await optional(assertRegularStoragePath(dir, 'introduction').then(() => true)))
+          await rename(join(dir, 'introduction'), join(incoming, 'previous'))
+        await rename(join(incoming, 'introduction'), join(dir, 'introduction'))
       }
       // Only normalize the old spelling after the atomic replacement has succeeded.
       const oldName = legacyOrdinaryHtml(previous)?.name
@@ -220,7 +230,8 @@ export class PackageAttachmentStore {
       '.session-package-owner',
       '.legacy-introduction', // Leave directories created by earlier development builds alone.
       ...this.previewCache.keep(dir, index?.files ?? []),
-      ...(index ? attachmentMembers(index).map((f) => packageAttachmentKey(f.local)) : [])
+      ...(getPackageIntroduction(index) ? ['introduction'] : []),
+      ...(index?.files.map((f) => packageAttachmentKey(f.name)) ?? [])
     ])
     try {
       for (const name of await readdir(dir))
@@ -312,11 +323,8 @@ export class PackageAttachmentStore {
         throw new Error(
           'Package attachment changed. Reopen the attachment to preview the latest version.'
         )
-      await assertRegularStoragePath(
-        this.root,
-        `uploads/attachment/${identity.projectId}/${identity.sessionId}/${file.name}`
-      )
-      return read(file, join(dir, file.name))
+      const path = await indexedFilePath(dir, file.name, getPackageIntroduction(index)?.name)
+      return read(file, path)
     })
   }
 
@@ -324,33 +332,44 @@ export class PackageAttachmentStore {
     identity: SessionPackageRequest,
     id: string,
     expectedSha256: string | undefined,
-    options: Pick<ReadArtifactPreviewRequest, 'encoding' | 'offset' | 'maxBytes'>
+    options: Pick<ReadArtifactPreviewRequest, 'encoding' | 'offset' | 'maxBytes'> & {
+      relativePath?: string
+    }
   ): Promise<ArtifactPreviewResult> {
     const dir = this.directory(identity)
     return this.serial(dir, async () => {
       const index = await this.readCurrentIndex(identity, dir)
-      const asset = index?.introductionAssets?.find((a) => a.id === id)
       const file = index?.files.find((f) => f.id === id)
-      if (!asset && !file) throw new Error('Unknown package attachment.')
-      if (
-        (asset && asset.sha256 !== expectedSha256) ||
-        (file && expectedSha256 && file.sha256 !== expectedSha256)
-      )
+      if (!file || !index) throw new Error('Unknown package attachment.')
+      if (expectedSha256 && expectedSha256 !== file.sha256)
         throw new Error(
           'Package attachment changed. Reopen the attachment to preview the latest version.'
         )
-      const name = asset ? assetStorageName(asset.id) : file!.name
-      await assertRegularStoragePath(
-        this.root,
-        `uploads/attachment/${identity.projectId}/${identity.sessionId}/${name}`
-      )
-      const path = join(dir, name)
+      const { relativePath } = options
+      if (relativePath !== undefined) {
+        if (
+          file !== getPackageIntroduction(index) ||
+          expectedSha256 !== file.sha256 ||
+          !validIntroductionAssets(
+            [{ path: relativePath, size: 1 }],
+            getPackageIntroductionFormat(index)
+          )
+        )
+          throw new Error('Invalid introduction path.')
+        const path = await introductionFilePath(dir, relativePath)
+        return readBoundedManagedFilePreview(
+          path,
+          { path, encoding: 'base64', maxBytes: PACKAGE_INTRODUCTION_HTML_MAX_BYTES },
+          'Invalid preview encoding.'
+        )
+      }
+      const path = await indexedFilePath(dir, file.name, getPackageIntroduction(index)?.name)
       const request = { path, ...options }
       const invalidEncoding = 'Invalid preview encoding.'
-      if (file && file.name !== PACKAGE_HTML_INTRODUCTION_FILENAME)
+      if (file.name !== PACKAGE_HTML_INTRODUCTION_FILENAME)
         return readBoundedManagedFilePreview(path, request, invalidEncoding)
 
-      const verified = asset ?? file!
+      const verified = file
       if (verified.size > PACKAGE_INTRODUCTION_HTML_MAX_BYTES)
         throw new Error('This HTML introduction is too large to preview.')
 
@@ -489,7 +508,6 @@ export class PackageAttachmentStore {
         revision: index.revision + 1,
         files: index.files.filter((file) => file.id !== id)
       }
-      if (getPackageIntroduction(index)?.id === file.id) delete next.introductionAssets
       return this.publishRemoval(identity, dir, next)
     })
   }
@@ -614,9 +632,9 @@ export class PackageAttachmentStore {
       ).length
       let introduction: string | undefined
       if (note && note.size <= PACKAGE_NOTE_INLINE_BYTES) {
-        await assertRegularStoragePath(dir, note.name)
+        const path = await indexedFilePath(dir, note.name, note.name)
         const html = note.name === PACKAGE_HTML_INTRODUCTION_FILENAME
-        const preview = await this.openIndexedPreview(note, join(dir, note.name), html)
+        const preview = await this.openIndexedPreview(note, path, html)
         try {
           const bytes = await preview.readRange(0, note.size)
           if (!html || isUtf8(bytes))
@@ -772,8 +790,7 @@ export class PackageAttachmentStore {
             throw new Error('Package description changed. Reload its source before applying edits.')
           const staged = join(incoming, note.id)
           const isStaged = stagedIds.has(note.id)
-          if (!isStaged) await assertRegularStoragePath(dir, note.name)
-          const source = isStaged ? staged : join(dir, note.name)
+          const source = isStaged ? staged : await indexedFilePath(dir, note.name, note.name)
           const edited = join(incoming, '.edited-note')
           if ((await fileChecksum(source, signal)) !== note.sha256)
             throw new Error('Package description changed.')
@@ -885,54 +902,58 @@ export class PackageAttachmentStore {
             )
           }
         }
-        let introductionAssets = formatChanged ? undefined : old?.introductionAssets
         const entry = files.find((file) => file.name === introductionName)
+        const uploads = draft.folderUploads
         const conflict = files.find((file) => packageAttachmentKey(file.name) === 'introduction')
         if (
           conflict &&
-          (stagedIds.has(conflict.id) ||
-            (entry && (stagedIds.has(entry.id) || draft.introductionAssets !== undefined)))
+          (stagedIds.has(conflict.id) || uploads || (entry && stagedIds.has(entry.id)))
         )
           throw new Error('The name “introduction” is reserved. Rename the file and try again.')
-        if (!entry) introductionAssets = undefined
-        else if (draft.introductionAssets !== undefined) {
-          if (!validIntroductionAssets(draft.introductionAssets, introductionFormat ?? 'md'))
-            throw new Error('Invalid introduction assets.')
-          introductionAssets = []
-          for (const asset of draft.introductionAssets) {
-            signal?.throwIfAborted()
-            const upload = await pendingPackageAttachment(operationId, asset.pendingId)
-            if (
-              asset.size !== upload.size ||
-              asset.path.split('/').at(-1) !== upload.originalName.normalize('NFC')
-            )
-              throw new Error('Pending introduction asset changed.')
-            const id = 'att_' + randomUUID()
-            const staged = join(incoming, id)
-            await linkOrCopyPackageAttachment(upload.path, staged)
-            await defaultFileDurability.syncFile(staged)
-            const sha256 = await fileChecksum(staged, signal)
-            if (sha256 !== upload.checksum) throw new Error('Pending introduction asset changed.')
-            stagedIds.add(id)
-            introductionAssets.push({
-              id,
-              path: asset.path,
-              size: asset.size,
-              sha256,
-              mimeType: introductionAssetMime(asset.path)!
-            })
-          }
-        } else if (
-          !introductionAssets &&
-          ((entry.name === PACKAGE_HTML_INTRODUCTION_FILENAME && stagedIds.has(entry.id)) ||
-            files.filter((f) => !f.resource).length > PACKAGE_ATTACHMENT_FILE_LIMIT) &&
+        const previous =
+          old && getPackageIntroduction(old) && !conflict && !uploads
+            ? await readIntroductionDirectory(dir, old, signal)
+            : undefined
+        const stagedDirectory =
+          !!entry &&
           !conflict &&
-          !files.some((f) => isUnselectedIntroduction(f.name))
-        )
-          introductionAssets = []
+          (uploads !== undefined ||
+            (formatChanged && (previous?.mirrored || !!previous?.files.length)) ||
+            (!!previous?.mirrored && stagedIds.has(entry.id)))
+        if (uploads && (!entry || !validIntroductionAssets(uploads, introductionFormat ?? 'md')))
+          throw new Error('Invalid introduction assets.')
+        if (stagedDirectory) {
+          const folder = join(incoming, 'introduction')
+          await mkdir(folder, { mode: 0o700 })
+          const source = stagedIds.has(entry.id)
+            ? join(incoming, entry.id)
+            : await indexedFilePath(dir, entry.name, entry.name)
+          await linkOrCopyPackageAttachment(source, join(folder, entry.name))
+          for (const asset of uploads ?? (formatChanged ? [] : (previous?.files ?? []))) {
+            signal?.throwIfAborted()
+            const staged = join(folder, asset.path)
+            await mkdir(dirname(staged), { recursive: true, mode: 0o700 })
+            if ('pendingId' in asset && typeof asset.pendingId === 'string') {
+              const upload = await pendingPackageAttachment(operationId, asset.pendingId)
+              if (
+                asset.size !== upload.size ||
+                asset.path.split('/').at(-1) !== upload.originalName.normalize('NFC')
+              )
+                throw new Error('Pending introduction asset changed.')
+              await linkOrCopyPackageAttachment(upload.path, staged)
+              if ((await fileChecksum(staged, signal)) !== upload.checksum)
+                throw new Error('Pending introduction asset changed.')
+            } else {
+              await assertRegularStoragePath(dir, 'introduction/' + asset.path)
+              await linkOrCopyPackageAttachment(join(dir, 'introduction', asset.path), staged)
+            }
+            await defaultFileDurability.syncFile(staged)
+            await defaultFileDurability.syncDirectory(dirname(staged))
+          }
+          await defaultFileDurability.syncDirectory(folder)
+        }
         const index = packageAttachmentIndexSchema.parse({
           schemaVersion: 1,
-          ...(introductionAssets && { introductionAssets }),
           ...identity,
           revision: draft.baseRevision + 1,
           ...(introductionFormat && (formatChanged || !legacy) ? { introductionFormat } : {}),
@@ -941,15 +962,13 @@ export class PackageAttachmentStore {
           ...(resourceReferences.length ? { resourceReferences } : {})
         })
         if (
+          stagedDirectory ||
           !stored ||
           JSON.stringify(stored) !== JSON.stringify({ ...index, revision: stored.revision })
         ) {
           await defaultFileDurability.syncDirectory(incoming)
           signal?.throwIfAborted()
-          if (
-            mode === 'stage-format-change' &&
-            (formatChanged || draft.introductionAssets !== undefined)
-          ) {
+          if (mode === 'stage-format-change' && (formatChanged || stagedDirectory)) {
             await writeDurableJsonFile(join(incoming, 'index.json'), JSON.stringify(index))
             signal?.throwIfAborted()
             this.preparedExports.add(dir)
@@ -974,7 +993,13 @@ export class PackageAttachmentStore {
                 this.recovered.delete(dir)
                 await this.recover(identity, dir)
               })
-            return { index, stagedIds, publish: () => finish(true), discard: () => finish(false) }
+            return {
+              index,
+              stagedIds,
+              stagedDirectory,
+              publish: () => finish(true),
+              discard: () => finish(false)
+            }
           }
           await writeDurableJsonFile(join(dir, '.commit.json'), JSON.stringify(index))
         }

@@ -98,8 +98,8 @@ import {
 } from './package-attachment-drop'
 import { PackageNoteMarkdown } from '@/pages/workspace/previews/PackageNoteMarkdown'
 import {
-  indexedIntroductionAssets,
-  type IntroductionAssetSource
+  introductionSource,
+  type IntroductionSources
 } from '@/lib/package-attachments/package-introduction-assets'
 import { introductionAssetMime, validIntroductionAssets } from '../../../shared/introduction-assets'
 import { ProgressBar } from './ui/progress-bar'
@@ -179,7 +179,7 @@ function introductionFolder(files: File[]): IntroductionFolder | { invalid: stri
   const assets: IntroductionFolder['assets'] = []
   for (const file of files) {
     const relative = file.webkitRelativePath ?? ''
-    const path = relative.slice((root?.length ?? 0) + 1).normalize('NFC')
+    const path = relative.slice((root?.length ?? 0) + 1)
     if (
       !root ||
       !relative.startsWith(root + '/') ||
@@ -1052,7 +1052,7 @@ export function PackageAttachmentSelection({
         introductionFormat: selected,
         introduction: source.introduction,
         introductionPages: source.introductionPages,
-        introductionAssets: source.introductionAssets
+        folderUploads: source.folderUploads
       },
       delayMs
     )
@@ -1634,18 +1634,18 @@ export function PackageAttachmentSelection({
   const otherFormat = format === 'md' ? 'html' : 'md'
   const otherSource = sources[otherFormat]
   const notePresent = hasIntroduction(note, effectiveSource)
-  const storedAssets = format === initialFormat ? selection.index?.introductionAssets : undefined
-  const introductionAssetRecords = draft.introductionAssets ?? storedAssets ?? []
-  const previewAssets = useMemo<IntroductionAssetSource[]>(() => {
-    if (draft.introductionAssets) {
-      return draft.introductionAssets.flatMap(({ path, size, pendingId }) => {
+  const storedAssets = format === initialFormat ? selection.index : undefined
+  const introductionAssetRecords = draft.folderUploads ?? []
+  const previewAssets = useMemo<IntroductionSources | undefined>(() => {
+    if (draft.folderUploads) {
+      return draft.folderUploads.flatMap(({ path, size, pendingId }) => {
         const file = uploadedAssets.get(pendingId)
         return file ? [{ path, size, file, mimeType: introductionAssetMime(path)! }] : []
       })
     }
-    if (!selection.index || !storedAssets) return []
-    return indexedIntroductionAssets(selection.index) ?? []
-  }, [draft.introductionAssets, uploadedAssets, storedAssets, selection.index])
+    if (!storedAssets) return
+    return introductionSource(storedAssets)
+  }, [draft.folderUploads, uploadedAssets, storedAssets])
   useEffect(
     () => onBlocked?.(oversizedHtmlEdit || !!restoreId),
     [onBlocked, oversizedHtmlEdit, restoreId]
@@ -1718,7 +1718,7 @@ export function PackageAttachmentSelection({
     selected: PackageIntroductionFormat,
     signal: AbortSignal,
     report: (message: string) => void,
-    folderAssets?: PackageAttachmentDraft['introductionAssets']
+    folderAssets?: PackageAttachmentDraft['folderUploads']
   ): Promise<boolean> => {
     const current = draftRef.current
     if (ordinaryFiles(current.files).length + Number(file.size > 0) > ordinaryLimit(selected)) {
@@ -1744,7 +1744,7 @@ export function PackageAttachmentSelection({
       }
       applyIntroduction(current, selected, {
         introduction: text,
-        ...(folderAssets && { introductionAssets: folderAssets })
+        ...(folderAssets && { folderUploads: folderAssets })
       })
       return true
     }
@@ -1772,7 +1772,7 @@ export function PackageAttachmentSelection({
       if (original?.pendingId) uploadedText.delete(original.pendingId)
       applyIntroduction({ ...current, files: rows }, selected, {
         introduction: replacement ? undefined : '',
-        ...(folderAssets && { introductionAssets: folderAssets })
+        ...(folderAssets && { folderUploads: folderAssets })
       })
       return true
     } catch (error) {
@@ -1785,7 +1785,7 @@ export function PackageAttachmentSelection({
     runIntake('note', async (signal, report) => {
       const current = draftRef.current
       const staged: UploadedAttachment[] = []
-      const assets: NonNullable<PackageAttachmentDraft['introductionAssets']> = []
+      const assets: NonNullable<PackageAttachmentDraft['folderUploads']> = []
       let applied = false
       try {
         for (const [index, { file, path, size }] of folder.assets.entries()) {
@@ -1815,7 +1815,13 @@ export function PackageAttachmentSelection({
     if ('invalid' in folder) {
       setNoteError({
         level: 'warning',
-        message: folder.invalid || t('Choose a valid introduction folder.')
+        message: folder.invalid
+          ? t('Check the path, type and size of “{{path}}”. Keep assets in subfolders.', {
+              path: folder.invalid
+            })
+          : t(
+              'Choose a folder with exactly one nonempty introduction.md or introduction.html at its root.'
+            )
       })
       return
     }
@@ -2901,6 +2907,7 @@ export function PackageAttachmentSelection({
                   </pre>
                 ) : (
                   <PackageNoteMarkdown
+                    assets={previewAssets}
                     content={noteContent}
                     onOpenLink={openNoteLink}
                     resolveImage={resolveNoteImage}
@@ -2949,7 +2956,10 @@ export function PackageAttachmentSelection({
                           (p) => p.offset !== offset
                         )
                         if (value !== page.text) pages.push({ ...page, text: value })
-                        editIntroduction({ introductionPages: pages })
+                        editIntroduction({
+                          introductionPages: pages,
+                          folderUploads: current.folderUploads
+                        })
                       } else {
                         if (value && atNoteCapacity) {
                           setNoteCapacityRejected(true)
@@ -2957,7 +2967,7 @@ export function PackageAttachmentSelection({
                         }
                         setNoteCapacityRejected(false)
                         editIntroduction(
-                          { introduction: value },
+                          { introduction: value, folderUploads: current.folderUploads },
                           current,
                           format,
                           format === 'html' ? HTML_DRAFT_SAVE_DELAY_MS : undefined

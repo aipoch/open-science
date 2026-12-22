@@ -22,6 +22,7 @@ const fileRequest = identity.extend({
   expectedSha256: digest
 })
 const readRequest = fileRequest.extend({
+  relativePath: packageAttachmentReadSchema.shape.relativePath,
   offset: packageAttachmentReadSchema.shape.offset,
   maxBytes: packageAttachmentReadSchema.shape.maxBytes,
   encoding: packageAttachmentReadSchema.shape.encoding

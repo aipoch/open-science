@@ -83,7 +83,7 @@ function renderIntroduction(surface = 'workspace', size?: number): RenderResult 
 }
 
 type FramePort = {
-  postMessage: Mock<(message: { parts: (string | { blob: Blob })[] }) => void>
+  postMessage: Mock<(message: { nonce: string; parts: (string | { blob: Blob })[] }) => void>
   close: Mock<() => void>
   onmessage: (event: { data: unknown }) => void
 }
@@ -292,32 +292,8 @@ describe('HTML package introduction preview', () => {
     iframe.remove()
   })
 
-  it('keeps a multi-resource preview alive with bounded slow reads', async () => {
-    const assets = Array.from({ length: 32 }, (_, index) => ({
-      path: `assets/${index}.json`,
-      size: 2,
-      mimeType: 'application/json',
-      id: `att_asset_${index}`,
-      sha256: `${index.toString(16).padStart(2, '0')}`.repeat(32)
-    }))
-    list.mockResolvedValue([{ ...group, index: { ...group.index, introductionAssets: assets } }])
-    let active = 0
-    let peak = 0
-    read.mockImplementation(async ({ attachmentId }) => {
-      if (attachmentId === file.id) return encoded(html)
-      active++
-      peak = Math.max(peak, active)
-      await new Promise((resolve) => window.setTimeout(resolve, 40))
-      active--
-      return encoded('{}')
-    })
-
-    renderIntroduction()
-    const { port } = await connectFrame()
-    await vi.waitFor(() => expect(port.postMessage).toHaveBeenCalledOnce(), { timeout: 2_000 })
-    expect(peak).toBeLessThanOrEqual(8)
-    expect(screen.queryByText("HTML couldn't be read for preview")).toBeNull()
-    expect(introductionFrameTimeoutMs(assets.length)).toBeGreaterThan(60_000)
+  it('budgets slow directory reads in batches', () => {
+    expect(introductionFrameTimeoutMs(32)).toBeGreaterThan(60000)
   })
 
   it('stops starting asset reads after cancellation', async () => {
@@ -325,8 +301,8 @@ describe('HTML package introduction preview', () => {
       path: `assets/${index}.json`,
       size: 2,
       mimeType: 'application/json',
-      id: `att_cancel_${index}`,
-      sha256: 'b'.repeat(64)
+      attachmentId: file.id,
+      expectedSha256: file.sha256
     }))
     const { readIntroductionAssets } =
       await import('@/lib/package-attachments/package-introduction-assets')
@@ -349,37 +325,33 @@ describe('HTML package introduction preview', () => {
     expect(read).toHaveBeenCalledTimes(8)
   })
 
-  it('binds assets to a verified workspace snapshot and stops a stale port after unmount', async () => {
-    const asset = {
-      path: 'assets/chart.json',
-      size: 2,
-      mimeType: 'application/json',
-      id: 'att_asset',
-      sha256: 'e'.repeat(64)
-    }
-    list.mockResolvedValue([{ ...group, index: { ...group.index, introductionAssets: [asset] } }])
-    read.mockImplementation(async ({ attachmentId }) =>
-      encoded(attachmentId === asset.id ? '{}' : html)
-    )
+  it('binds directory requests to the indexed entry and closes a stale port', async () => {
     const { unmount } = renderIntroduction()
     const { port } = await connectFrame()
-    expect(read).toHaveBeenCalledWith({
-      projectId: group.index.projectId,
-      sessionId: group.index.sessionId,
-      attachmentId: asset.id,
-      expectedSha256: asset.sha256,
-      maxBytes: 2,
-      encoding: 'base64'
-    })
-    expect(port.postMessage.mock.calls[0][0].parts[0]).toMatchObject({
-      asset: asset.path,
-      as: 'text',
-      text: '{}'
-    })
+    read.mockResolvedValue(encoded('{}'))
+    const nonce = port.postMessage.mock.calls[0][0].nonce
+    act(() =>
+      port.onmessage({
+        data: { type: 'asset', nonce, serial: 1, path: 'data/chart.json', image: false }
+      })
+    )
+    await vi.waitFor(() =>
+      expect(port.postMessage).toHaveBeenCalledWith({
+        type: 'asset',
+        nonce,
+        serial: 1,
+        value: '{}'
+      })
+    )
+    expect(read).toHaveBeenCalledWith(
+      expect.objectContaining({
+        attachmentId: file.id,
+        expectedSha256: file.sha256,
+        relativePath: 'data/chart.json'
+      })
+    )
     unmount()
     expect(port.close).toHaveBeenCalledOnce()
-    act(() => port.onmessage({ data: './report.csv' }))
-    expect(screen.queryByRole('alert')).toBeNull()
   })
 
   it('rejects an incomplete case asset before author scripts can run', async () => {
@@ -389,8 +361,8 @@ describe('HTML package introduction preview', () => {
       path: 'scripts/main.js',
       size: 10,
       mimeType: 'text/javascript',
-      id: 'att_script',
-      sha256: 'a'.repeat(64),
+      attachmentId: file.id,
+      expectedSha256: file.sha256,
       scope: { requestId: '3ffb2d10-6582-41cb-9ba2-8f13de3bd50c' }
     }
     read.mockResolvedValue({ ...encoded('x'), truncated: true })
@@ -399,9 +371,10 @@ describe('HTML package introduction preview', () => {
     )
     expect(read).toHaveBeenCalledExactlyOnceWith({
       requestId: asset.scope.requestId,
-      attachmentId: asset.id,
-      expectedSha256: asset.sha256,
-      maxBytes: 10,
+      attachmentId: file.id,
+      expectedSha256: file.sha256,
+      relativePath: asset.path,
+      maxBytes: 8 * 1024 ** 2,
       encoding: 'base64'
     })
   })

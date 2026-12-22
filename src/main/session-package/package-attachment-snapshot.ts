@@ -1,13 +1,12 @@
-import { archivedAttachmentIndex, attachmentMembers } from './attachment-archive-index'
-import { constants } from 'node:fs'
+import { readIntroductionDirectory, indexedFilePath } from './attachment-archive-index'
+import { pipeline } from 'node:stream/promises'
+import { constants, createReadStream, createWriteStream } from 'node:fs'
 import { copyFile, link, mkdir, writeFile } from 'node:fs/promises'
 import { dirname, join } from 'node:path'
 import { readFileWithinLimit } from '@aipoch/durable-files'
 import {
   filterInactivePackageIntroduction,
   getPackageIntroduction,
-  packageAttachmentKey,
-  PACKAGE_HTML_INTRODUCTION_FILENAME,
   packageAttachmentIndexSchema,
   packageResourceKey,
   type PackageAttachmentIndex
@@ -21,6 +20,7 @@ import { PACKAGE_MAX_JSON_BYTES } from './archive'
 
 export type PreparedAttachmentSnapshot = {
   index: PackageAttachmentIndex
+  stagedDirectory?: boolean
   stagedIds: ReadonlySet<string>
 }
 
@@ -38,34 +38,53 @@ export async function linkOrCopyPackageAttachment(from: string, to: string): Pro
   }
 }
 
-export { assetStorageName, attachmentMembers } from './attachment-archive-index'
+export { attachmentMembers } from './attachment-archive-index'
 
 export async function copyPackageAttachmentContents(
   source: string,
   destination: string,
   index: PackageAttachmentIndex,
-  exporting?: { stagedIds?: ReadonlySet<string> }
+  exporting?: { stagedIds?: ReadonlySet<string>; stagedDirectory?: boolean },
+  signal?: AbortSignal
 ): Promise<void> {
   await mkdir(destination, { recursive: true, mode: 0o700 })
-  for (const member of attachmentMembers(index)) {
-    const path = exporting
-      ? exporting.stagedIds?.has(member.id)
-        ? '.incoming/' + member.id
-        : member.local
-      : member.archive
-    await assertRegularStoragePath(source, path)
-    const to = join(destination, exporting ? member.archive : member.local)
-    if (exporting && member.archive.includes('/')) {
-      await mkdir(dirname(to), { recursive: true, mode: 0o700 })
-      await assertRegularStoragePath(
-        destination,
-        member.archive.slice(0, member.archive.lastIndexOf('/'))
-      )
-    }
-    await linkOrCopyPackageAttachment(join(source, path), to)
+  const entry = getPackageIntroduction(index)
+  const staged = exporting?.stagedDirectory
+  const sourceRoot = staged ? join(source, '.incoming') : source
+  const { files, mirrored } = entry
+    ? await readIntroductionDirectory(sourceRoot, index, signal)
+    : { files: [], mirrored: false }
+  for (const file of index.files) {
+    signal?.throwIfAborted()
+    const path = exporting?.stagedIds?.has(file.id) ? '.incoming/' + file.id : file.name
+    const from = await indexedFilePath(source, path, entry?.name)
+    await linkOrCopyPackageAttachment(from, join(destination, file.name))
   }
-  const serialized = exporting ? archivedAttachmentIndex(index) : index
-  await writeFile(join(destination, 'attachment.json'), JSON.stringify(serialized), {
+  for (const { path } of files) {
+    signal?.throwIfAborted()
+    const name = 'introduction/' + path
+    await assertRegularStoragePath(sourceRoot, name)
+    const to = join(destination, name)
+    await mkdir(dirname(to), { recursive: true, mode: 0o700 })
+    await assertRegularStoragePath(destination, name.slice(0, name.lastIndexOf('/')))
+    // Unindexed files have no persistent checksum. Freeze their bytes before sharing checks.
+    if (exporting)
+      await pipeline(
+        createReadStream(join(sourceRoot, name)),
+        createWriteStream(to, { flags: 'wx', mode: 0o600 }),
+        { signal }
+      )
+    else await linkOrCopyPackageAttachment(join(sourceRoot, name), to)
+  }
+  if (entry && mirrored) {
+    await mkdir(join(destination, 'introduction'), { recursive: true, mode: 0o700 })
+    await linkOrCopyPackageAttachment(
+      join(destination, entry.name),
+      join(destination, 'introduction', entry.name)
+    )
+  }
+  signal?.throwIfAborted()
+  await writeFile(join(destination, 'attachment.json'), JSON.stringify(index), {
     flag: 'wx',
     mode: 0o600
   })
@@ -77,7 +96,8 @@ export async function snapshotPackageAttachments(
   destination: string,
   excludedResourceKeys: readonly string[] = [],
   archiveIdentity: SessionPackageRequest = session,
-  prepared?: PreparedAttachmentSnapshot
+  prepared?: PreparedAttachmentSnapshot,
+  signal?: AbortSignal
 ): Promise<PackageAttachmentIndex | null> {
   sessionPackageRequestSchema.parse(session)
   const key = `uploads/attachment/${session.projectId}/${session.sessionId}`
@@ -113,18 +133,15 @@ export async function snapshotPackageAttachments(
     )
   }
   if (!index.files.length && !index.resourceReferences?.length) return null
-  // Legacy HTML can contain inert external dependencies which the v2 preprocessor
-  // would reject. Only edited HTML is opted into v2 by the store.
-  const entry = getPackageIntroduction(index)
-  if (
-    entry?.size &&
-    entry.name !== PACKAGE_HTML_INTRODUCTION_FILENAME &&
-    !index.introductionAssets &&
-    !index.files.some((file) => packageAttachmentKey(file.name) === 'introduction')
+  await copyPackageAttachmentContents(
+    source,
+    join(destination, 'attachment'),
+    index,
+    {
+      stagedIds: prepared?.stagedIds,
+      stagedDirectory: prepared?.stagedDirectory
+    },
+    signal
   )
-    index.introductionAssets = []
-  await copyPackageAttachmentContents(source, join(destination, 'attachment'), index, {
-    stagedIds: prepared?.stagedIds
-  })
   return index
 }

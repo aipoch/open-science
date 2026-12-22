@@ -1,6 +1,10 @@
 import { parsePackageNoteDestination } from '../../../../shared/package-attachment'
 import { prepareIntroduction } from '../../../../shared/introduction-runtime'
-import { readIntroductionAssets, type IntroductionAssetSource } from './package-introduction-assets'
+import {
+  readIntroductionAssets,
+  directoryReader,
+  type IntroductionSources
+} from './package-introduction-assets'
 import {
   introductionImageIdentity,
   PackageIntroductionImages,
@@ -14,7 +18,8 @@ export async function introductionDocumentParts(
   resolveImage: ResolvePackageIntroductionImage,
   signal: AbortSignal,
   images = new PackageIntroductionImages(),
-  assets?: readonly IntroductionAssetSource[]
+  assets?: IntroductionSources,
+  onCount?: (count: number) => void
 ): ReturnType<typeof prepareIntroduction<ImagePart>> {
   signal.throwIfAborted()
   const byIdentity = new Map<ReturnType<typeof introductionImageIdentity>, ImagePart | undefined>()
@@ -26,7 +31,10 @@ export async function introductionDocumentParts(
   try {
     return await prepareIntroduction(content, {
       signal,
-      assets: assets && (await readIntroductionAssets(assets, signal)),
+      assets:
+        assets && !('scope' in assets) ? await readIntroductionAssets(assets, signal) : undefined,
+      readAsset: directoryReader(assets),
+      onCount,
       async businessImage(destination) {
         const normalizedSource = destination.trim()
         if (!parsePackageNoteDestination(normalizedSource)) return

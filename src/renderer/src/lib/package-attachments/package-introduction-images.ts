@@ -1,3 +1,4 @@
+import { introductionQueue } from '../../../../shared/introduction-assets'
 import { prepareIntroductionImage } from '../../../../shared/introduction-runtime'
 import { readIntroductionAsset, type IntroductionAssetSource } from './package-introduction-assets'
 import type { PackageAttachmentIndex } from '../../../../shared/package-attachment'
@@ -49,7 +50,9 @@ type ReadImage = (image: IntroductionImage, signal: AbortSignal) => Promise<Blob
 export function introductionImageIdentity(image: IntroductionImage): ImageIdentity {
   if ('asset' in image) {
     const { asset } = image
-    return 'file' in asset ? asset.file : JSON.stringify([asset.scope, asset.id, asset.sha256])
+    return 'file' in asset
+      ? asset.file
+      : JSON.stringify([asset.scope, asset.attachmentId, asset.expectedSha256, asset.path])
   }
   if ('file' in image) return image.file
   return JSON.stringify(
@@ -95,6 +98,7 @@ type CachedImage = {
 export class PackageIntroductionImages {
   private readonly entries = new Map<ImageIdentity, CachedImage>()
   private totalBytes = 0
+  private readonly enqueue = introductionQueue()
 
   constructor(
     private readonly read: ReadImage = readImage,
@@ -102,9 +106,14 @@ export class PackageIntroductionImages {
   ) {}
 
   retain(image: IntroductionImage): ImageUse | undefined {
+    const unknownSize = 'asset' in image && image.asset.size === undefined
     const size =
-      'asset' in image ? image.asset.size : 'file' in image ? image.file.size : image.size
-    if (!Number.isSafeInteger(size) || size <= 0 || size > INTRODUCTION_IMAGE_MAX_BYTES)
+      'asset' in image ? (image.asset.size ?? 0) : 'file' in image ? image.file.size : image.size
+    if (
+      !Number.isSafeInteger(size) ||
+      (!unknownSize && size <= 0) ||
+      size > INTRODUCTION_IMAGE_MAX_BYTES
+    )
       return undefined
     if (!('asset' in image) && !isPackageIntroductionRasterMime(image.mimeType)) return undefined
 
@@ -120,15 +129,28 @@ export class PackageIntroductionImages {
       const controller = new AbortController()
       const { signal } = controller
       const blob = Promise.resolve()
-        .then(() => (signal.aborted ? undefined : this.read(image, signal)))
-        .then((blob) =>
-          !signal.aborted &&
-          blob &&
-          blob.size > 0 &&
-          blob.size <= ('asset' in image ? INTRODUCTION_IMAGE_MAX_BYTES : size)
-            ? blob
-            : undefined
+        .then(() =>
+          signal.aborted
+            ? undefined
+            : 'asset' in image
+              ? this.enqueue(signal, () => this.read(image, signal))
+              : this.read(image, signal)
         )
+        .then((blob) => {
+          if (
+            signal.aborted ||
+            !blob ||
+            blob.size <= 0 ||
+            blob.size > (unknownSize ? INTRODUCTION_IMAGE_MAX_BYTES : size)
+          )
+            return
+          if (unknownSize) {
+            if (this.totalBytes + blob.size > INTRODUCTION_IMAGE_TOTAL_BYTES) return
+            this.totalBytes += blob.size
+            cached.size = blob.size
+          }
+          return blob
+        })
         .catch(() => undefined)
       entry = { blob, size, references: 0, controller }
       this.entries.set(key, entry)

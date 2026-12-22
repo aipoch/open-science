@@ -350,8 +350,7 @@ it.each(['disk', 'team', 'post-upload publication'] as const)(
       const snapshot = join(root, 'snapshot')
       await snapshotPackageAttachments(root, request, snapshot, [], request, prepared)
       expect(
-        (await readFile(join(snapshot, 'attachment/introduction/introduction.html'), 'utf8')) ===
-          html
+        (await readFile(join(snapshot, 'attachment/introduction.html'), 'utf8')) === html
       ).toBe(true)
       if (!teamDelivery) throw deliveryError
       return writeArchive(archive)
@@ -661,7 +660,7 @@ it('releases superseded introduction uploads while retaining the other format un
           ...packageAttachmentDraftFromIndex(previous),
           introductionFormat,
           introduction: 'Sample',
-          introductionAssets: [{ pendingId, path: 'assets/logo.png', size: 5 }]
+          folderUploads: [{ pendingId, path: 'assets/logo.png', size: 5 }]
         }
       })
       return path
