@@ -290,7 +290,8 @@ export function composeSessionProjection({
     }
     const results: TaskSessionSummary[] = []
     for (const row of catalog.sessions) {
-      if (!visible(row)) continue
+      // A restored file may have changed archive status without changing the indexed revision.
+      if (projectId !== undefined && row.projectId !== projectId) continue
       const summary = await taskSummaries.read(row, async () => {
         let session = await sessionRepository.loadSession(row.projectId, row.id)
         if (!session) return undefined
