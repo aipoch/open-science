@@ -1387,7 +1387,10 @@ const ProviderForm = ({
               value={value.apiEndpoint}
               disabled={disabled}
               onValueChange={(apiEndpoint) =>
-                onChange({ apiEndpoint: apiEndpoint as ProviderFormValue['apiEndpoint'] })
+                onChange({
+                  apiEndpoint: apiEndpoint as ProviderFormValue['apiEndpoint'],
+                  originalEndpoints: undefined
+                })
               }
             >
               <SelectTrigger aria-label={t('API format')} disabled={disabled}>
