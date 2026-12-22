@@ -20,6 +20,7 @@ import {
 } from '../../../shared/package-attachment'
 import type { PackageOperationRequest } from '../../../shared/session-package'
 import { usePackageOperationStore } from '../stores/package-operation-store'
+import { usePreviewWorkbenchStore } from '../stores/preview-workbench-store'
 import { PackageAttachmentSelection } from './PackageAttachmentSelection'
 
 // Exercise the last slot without mounting 1000 file rows in jsdom.
@@ -213,6 +214,20 @@ it('loads legacy HTML only on manual switch, keeps it in source mode and respect
   expect(
     packageOperation.mock.calls.filter(([r]) => r.action === 'read-legacy-attachment-html')
   ).toHaveLength(1)
+})
+
+it('opens a stored attachment in the large preview dialog', async () => {
+  const { ui } = await render(savedIndex(1))
+
+  await act(async () => ui.getByRole('button', { name: 'Preview' }).click())
+
+  expect(usePreviewWorkbenchStore.getState().fileDialogItem).toMatchObject({
+    source: 'packageAttachment',
+    name: 'original-0.txt',
+    mimeType: 'text/plain',
+    size: 1
+  })
+  usePreviewWorkbenchStore.getState().closeFileDialog(true)
 })
 
 it('keeps Markdown on a failed legacy read and ignores a late retry after unmount', async () => {

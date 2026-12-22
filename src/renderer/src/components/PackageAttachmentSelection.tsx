@@ -84,6 +84,7 @@ import {
   introductionAttachment,
   type ResolvePackageIntroductionImage
 } from '@/lib/package-attachments/package-introduction-images'
+import { openPackageAttachmentDialog } from '@/lib/package-attachments/package-attachment-actions'
 import {
   PackageIntroductionEditor,
   usePackageOperationStore,
@@ -130,7 +131,8 @@ import {
   type PackageResourceKind,
   safePackageAttachmentName,
   type PackageAttachmentCategory,
-  type PackageAttachmentDraft
+  type PackageAttachmentDraft,
+  type PackageAttachmentGroup
 } from '../../../shared/package-attachment'
 import {
   packageResourceAccept,
@@ -187,7 +189,7 @@ const categoryInputClassName =
 const attachmentRowHighlightClassName =
   'hover:bg-muted focus-within:bg-muted has-[>div[data-slot=attachment-row-actions]_button[aria-expanded=true]]:bg-muted dark:hover:bg-muted/50 dark:focus-within:bg-muted/50'
 const attachmentRowActionsClassName =
-  'flex shrink-0 items-center gap-1 opacity-0 transition-opacity duration-150 group-hover/attachment-row:opacity-100 group-focus-within/attachment-row:opacity-100 group-focus-within/attachment-row:transition-none has-[[aria-expanded=true]]:opacity-100 [@media(hover:none),(any-pointer:coarse)]:opacity-100 motion-reduce:transition-none'
+  'flex shrink-0 items-center gap-0.5 opacity-0 transition-opacity duration-150 group-hover/attachment-row:opacity-100 group-focus-within/attachment-row:opacity-100 group-focus-within/attachment-row:transition-none has-[[aria-expanded=true]]:opacity-100 [@media(hover:none),(any-pointer:coarse)]:opacity-100 motion-reduce:transition-none'
 
 const clampPaneHeight = (height: number): number =>
   Math.max(MIN_PANE_HEIGHT, Math.min(MAX_PANE_HEIGHT, height))
@@ -2011,6 +2013,17 @@ export function PackageAttachmentSelection({
     })
   }, [selection.index, draft.files, files, storedFiles, t])
   const fileDestinations = new Map(fileCandidates.map(({ row, destination }) => [row, destination]))
+  const previewPackageAttachment = (row: Row): void => {
+    if (!row.id || !selection.index) return
+    const file = selection.index.files.find((candidate) => candidate.id === row.id)
+    if (!file) return
+    const group: PackageAttachmentGroup = {
+      index: selection.index,
+      title: '',
+      readOnly: selection.readOnly
+    }
+    openPackageAttachmentDialog(group, file)
+  }
   const editorText = noteContent.includes('\r') ? noteContent.replace(/\r\n?/g, '\n') : noteContent
   const documentId = JSON.stringify([operationId, format, sourceKey, replacement])
   const check = usePackageNoteCheck({
@@ -2200,6 +2213,30 @@ export function PackageAttachmentSelection({
               />
             </div>
             <div data-slot="attachment-row-actions" className={attachmentRowActionsClassName}>
+              {f.id && selection.index && (
+                <TooltipProvider>
+                  <Tooltip>
+                    <TooltipTrigger
+                      asChild
+                      onFocus={(event) => {
+                        if (!event.currentTarget.matches(':focus-visible')) event.preventDefault()
+                      }}
+                    >
+                      <Button
+                        type="button"
+                        variant="ghost"
+                        size="icon-sm"
+                        aria-label={t('Preview')}
+                        className="rounded-md border-0 text-muted-foreground hover:bg-foreground/8 hover:text-foreground dark:hover:bg-foreground/12"
+                        onClick={() => previewPackageAttachment(f)}
+                      >
+                        <Eye className="size-3.5" aria-hidden="true" />
+                      </Button>
+                    </TooltipTrigger>
+                    <TooltipContent>{t('Preview')}</TooltipContent>
+                  </Tooltip>
+                </TooltipProvider>
+              )}
               {draft.categories.length > 0 && (
                 <Select
                   disabled={editingDisabled}

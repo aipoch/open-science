@@ -79,6 +79,39 @@ export const packagePreviewId = (
   file: AttachmentFile
 ): string => `packageAttachment:${projectId}:${sessionId}:${file.id}:${file.sha256}`
 
+export function packageAttachmentPreviewItem(
+  group: PackageAttachmentGroup,
+  file: AttachmentFile
+): ReturnType<typeof createPreviewFileItem> | undefined {
+  const isPackageNote = getPackageIntroduction(group.index)?.id === file.id
+  if (!isPackageNote && isPackageIntroductionFilename(file.name)) return undefined
+  return {
+    ...createPreviewFileItem({
+      projectId: group.index.projectId,
+      sessionId: group.index.sessionId,
+      id: packagePreviewId(group.index, file),
+      path: packageAttachmentPreviewPath(file.id, file.sha256),
+      name: isPackageNote ? file.name : file.originalName,
+      source: 'packageAttachment',
+      mimeType: file.mimeType,
+      size: file.size
+    }),
+    attachmentIsZip: isPackageAttachmentZip(file),
+    attachmentResource: file.resource
+      ? { kind: file.resource.kind, importedSession: group.readOnly }
+      : null,
+    isPackageNote
+  }
+}
+
+export function openPackageAttachmentDialog(
+  group: PackageAttachmentGroup,
+  file: AttachmentFile
+): void {
+  const item = packageAttachmentPreviewItem(group, file)
+  if (item) usePreviewWorkbenchStore.getState().openFileDialog(item)
+}
+
 // A default only applies to new tabs. Passing a target for an existing tab would move it.
 export function openPackageItem(
   projectId: string,
@@ -101,30 +134,9 @@ export function openPackageAttachment(
   file: AttachmentFile,
   defaultPane: WorkspacePane = 'preview'
 ): void {
-  const { projectId, sessionId } = group.index
-  const isPackageNote = getPackageIntroduction(group.index)?.id === file.id
-  if (!isPackageNote && isPackageIntroductionFilename(file.name)) return
-  openPackageItem(
-    projectId,
-    {
-      ...createPreviewFileItem({
-        projectId,
-        sessionId,
-        id: packagePreviewId(group.index, file),
-        path: packageAttachmentPreviewPath(file.id, file.sha256),
-        name: isPackageNote ? file.name : file.originalName,
-        source: 'packageAttachment',
-        mimeType: file.mimeType,
-        size: file.size
-      }),
-      attachmentIsZip: isPackageAttachmentZip(file),
-      attachmentResource: file.resource
-        ? { kind: file.resource.kind, importedSession: group.readOnly }
-        : null,
-      isPackageNote
-    },
-    defaultPane
-  )
+  const { projectId } = group.index
+  const item = packageAttachmentPreviewItem(group, file)
+  if (item) openPackageItem(projectId, item, defaultPane)
 }
 
 export async function resolvePackageResourceIntent({
