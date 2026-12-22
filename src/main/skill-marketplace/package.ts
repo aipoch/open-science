@@ -19,6 +19,11 @@ export const marketplaceReceiptSchema = z.strictObject({
     .string()
     .max(128)
     .regex(/^[a-z0-9]+(?:-[a-z0-9]+)*$/),
+  legacyId: z
+    .string()
+    .max(128)
+    .regex(/^[a-z0-9]+(?:-[a-z0-9]+)*$/)
+    .optional(),
   version: z.string().max(128).regex(skillMarketplaceStableVersionPattern),
   // Signed catalog revision, not a transport-specific Git commit.
   snapshotId: hash,

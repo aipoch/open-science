@@ -19,6 +19,7 @@ import {
   verifyMarketplaceRoot,
   type MarketplaceRoot
 } from './protocol'
+import { subscribedInstallationKey } from './source-package'
 
 vi.mock('node:crypto', async (original) => {
   const actual = await original<typeof import('node:crypto')>()
@@ -454,7 +455,7 @@ describe('verified Skill Marketplace browsing', () => {
         value: {
           files,
           receipt: {
-            id: listing.id,
+            id: subscribedInstallationKey('official', listing.id, listing.id),
             version: '1.0.0',
             snapshotId: testRoot.revision,
             revision: testRoot.revision,

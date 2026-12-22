@@ -8,7 +8,10 @@ import type { SpecialistListItem } from '../../shared/specialist'
 import { lstat, readdir, realpath } from 'node:fs/promises'
 import { homedir } from 'node:os'
 import { OFFICIAL_SKILL_MARKETPLACE_SOURCE_ID } from '../../shared/skill-marketplace'
-import { policyForSkillMarketplaceEntry } from '../skill-marketplace/installation'
+import {
+  marketplaceReleasePolicy,
+  policyForSkillMarketplaceEntry
+} from '../skill-marketplace/installation'
 import type { AnyMarketplacePackage } from '../skill-marketplace/package'
 import type {
   SkillMarketplaceEntry,
@@ -764,15 +767,16 @@ class SkillCatalogModule {
         entry.sourceId && entry.sourceId !== OFFICIAL_SKILL_MARKETPLACE_SOURCE_ID
       )
       const policy = isSubscribed ? policyForSkillMarketplaceEntry(entry) : undefined
+      const installationPolicy = policy ?? marketplaceReleasePolicy
       if (!SAFE_SKILL_NAME.test(localName) || isReservedSkillName(localName)) {
         installations[entry.id] = { kind: 'conflict', reason: 'invalid-name' }
-      } else if (policy && legacyName !== localName && localNames.has(legacyName.toLowerCase())) {
+      } else if (legacyName !== localName && localNames.has(legacyName.toLowerCase())) {
         installations[entry.id] = await this.marketplaceInstallation(
           localName,
           entry.version,
           reservedNames,
           localSkills,
-          policy
+          installationPolicy
         )
         if (installations[entry.id]?.kind === 'not-installed') {
           installations[entry.id] = await this.marketplaceInstallation(
@@ -780,7 +784,7 @@ class SkillCatalogModule {
             entry.version,
             reservedNames,
             localSkills,
-            policy
+            installationPolicy
           )
         }
       } else if (localNames.has(localName.toLowerCase())) {
@@ -793,17 +797,13 @@ class SkillCatalogModule {
               policy
             )
           : await this.marketplaceInstallation(localName, entry.version, reservedNames, localSkills)
-        if (
-          policy &&
-          installations[entry.id]?.kind === 'not-installed' &&
-          legacyName !== localName
-        ) {
+        if (installations[entry.id]?.kind === 'not-installed' && legacyName !== localName) {
           const legacy = await this.marketplaceInstallation(
             legacyName,
             entry.version,
             reservedNames,
             localSkills,
-            policy
+            installationPolicy
           )
           if (legacy.kind !== 'not-installed') installations[entry.id] = legacy
         }

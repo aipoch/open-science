@@ -590,7 +590,14 @@ export class SkillMarketplaceService {
           value: {
             snapshotId: data.snapshotId,
             revision: root.revision,
-            entries: root.skills.map(toMarketplaceEntry),
+            entries: root.skills.map((listing) => ({
+              ...toMarketplaceEntry(listing),
+              installationKey: subscribedInstallationKey(
+                OFFICIAL_SKILL_MARKETPLACE_SOURCE_ID,
+                listing.id,
+                listing.id
+              )
+            })),
             sourceId: OFFICIAL_SKILL_MARKETPLACE_SOURCE_ID,
             sourceKind: 'official',
             sourceName: OFFICIAL_SKILL_MARKETPLACE_SOURCE_VIEW.name,
@@ -904,7 +911,14 @@ export class SkillMarketplaceService {
     const catalog: SkillMarketplaceCatalog = {
       snapshotId,
       revision: root.revision,
-      entries: root.skills.map(toMarketplaceEntry),
+      entries: root.skills.map((listing) => ({
+        ...toMarketplaceEntry(listing),
+        installationKey: subscribedInstallationKey(
+          OFFICIAL_SKILL_MARKETPLACE_SOURCE_ID,
+          listing.id,
+          listing.id
+        )
+      })),
       sourceId: OFFICIAL_SKILL_MARKETPLACE_SOURCE_ID,
       sourceKind: 'official',
       sourceName: OFFICIAL_SKILL_MARKETPLACE_SOURCE_VIEW.name,
@@ -1006,9 +1020,15 @@ export class SkillMarketplaceService {
   ): Promise<SkillMarketplaceResult<SkillMarketplaceDetail>> {
     try {
       const root = this.snapshots.get(snapshotId)!
-      const value = await this.readObject(root, listing.release.path, 1024 * 1024, (bytes) =>
-        verifyMarketplaceDetail(bytes, listing)
-      )
+      const value = await this.readObject(root, listing.release.path, 1024 * 1024, (bytes) => {
+        const detail = verifyMarketplaceDetail(bytes, listing)
+        detail.entry.installationKey = subscribedInstallationKey(
+          OFFICIAL_SKILL_MARKETPLACE_SOURCE_ID,
+          listing.id,
+          listing.id
+        )
+        return detail
+      })
       if (this.snapshots.has(snapshotId)) {
         this.details.set(`${snapshotId}/${listing.id}`, value)
         while (this.details.size > DETAIL_CACHE_LIMIT)
@@ -1047,7 +1067,8 @@ export class SkillMarketplaceService {
         )
         const receipt = marketplaceReceiptSchema.omit({ installedContentSha256: true }).parse({
           marketplace: 'openscience-skills',
-          id,
+          id: subscribedInstallationKey(OFFICIAL_SKILL_MARKETPLACE_SOURCE_ID, id, id),
+          legacyId: id,
           version: listing.version,
           snapshotId,
           revision: root.revision,

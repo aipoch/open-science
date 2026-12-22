@@ -501,15 +501,16 @@ class SettingsService {
           undefined,
           policyForSkillMarketplaceEntry(result.value.entry)
         )
-      : await this.skills.marketplaceInstallation(result.value.entry.id, result.value.entry.version)
+      : await this.skills.marketplaceInstallation(
+          result.value.entry.installationKey ?? result.value.entry.id,
+          result.value.entry.version
+        )
     if (
-      isSubscribed &&
       installation.kind === 'not-installed' &&
-      result.value.entry.skillName &&
-      result.value.entry.skillName !== result.value.entry.installationKey
+      (result.value.entry.skillName ?? result.value.entry.id) !== result.value.entry.installationKey
     ) {
       installation = await this.skills.marketplaceInstallation(
-        result.value.entry.skillName,
+        result.value.entry.skillName ?? result.value.entry.id,
         result.value.entry.version,
         undefined,
         undefined,
