@@ -155,17 +155,26 @@ it.each([false, true])('binds native reads to one live turn, dedicated=%s', asyn
     expect(Boolean(host.desktopTools)).toBe(!dedicated)
     expect(Boolean(host.openCodeNotebookRoute)).toBe(!dedicated)
     const abort = new AbortController()
-    gateway.bind('A', [], abort.signal)
+    const pdf = 'inputs/测试 paper-123.pdf'
+    gateway.bind('A', [], abort.signal, { cwd, paths: [pdf] })
     gateway.bind('B', [], new AbortController().signal)
     const prepare = async (sessionID: string, filePath: string, callID = 'same') =>
-      (
-        await fetch(gateway.endpoint + '/prepare', {
-          method: 'POST',
-          headers: { authorization: 'Bearer ' + gateway.token, 'content-type': 'application/json' },
-          body: JSON.stringify({ tool: 'read', sessionID, callID, filePath })
-        })
-      ).status
-    expect(await prepare('unknown', 'local')).toBe(403)
+      await fetch(gateway.endpoint + '/prepare', {
+        method: 'POST',
+        headers: { authorization: 'Bearer ' + gateway.token, 'content-type': 'application/json' },
+        body: JSON.stringify({ tool: 'read', sessionID, callID, filePath })
+      })
+    expect((await prepare('unknown', 'local')).status).toBe(403)
+    const denied = await prepare('A', pdf, 'relative')
+    expect(denied.status).toBe(422)
+    expect(await denied.json()).toEqual({ error: 'notebook-pdf' })
+    const absoluteDenied = await prepare('A', join(cwd, pdf), 'absolute')
+    expect(absoluteDenied.status).toBe(422)
+    expect(await absoluteDenied.json()).toEqual({ error: 'notebook-pdf' })
+    expect(await gateway.takeRead('A', 'relative', cwd, [])).toBeUndefined()
+    expect(await gateway.takeRead('A', 'absolute', cwd, [])).toBeUndefined()
+    expect((await prepare('B', pdf, 'other-session')).status).toBe(204)
+    expect((await prepare('A', 'inputs/other.pdf', 'other-file')).status).toBe(204)
     const protectedAlias = join(root, 'private')
     await symlink(other, protectedAlias, 'junction')
     const protectedRoots = [join(root, 'not-created'), protectedAlias, join(cwd, 'local')]
@@ -182,22 +191,22 @@ it.each([false, true])('binds native reads to one live turn, dedicated=%s', asyn
       join(other, '..config'),
       join(protectedAlias, 'back', 'allowed')
     ]) {
-      expect(await prepare('A', target, target)).toBe(204)
+      expect((await prepare('A', target, target)).status).toBe(204)
       expect(await gateway.takeRead('A', target, cwd, protectedRoots)).toBeUndefined()
       expect(await gateway.takeRead('A', target, cwd, [])).toBeUndefined()
     }
     await writeFile(join(cwd, 'external'), 'safe')
-    expect(await prepare('A', 'external', 'retarget')).toBe(204)
+    expect((await prepare('A', 'external', 'retarget')).status).toBe(204)
     const retarget = await gateway.takeRead('A', 'retarget', cwd, protectedRoots)
     expect(await retarget?.isCurrent()).toBe(true)
     await unlink(protectedAlias)
     await symlink(cwd, protectedAlias, 'junction')
     expect(await retarget?.isCurrent()).toBe(false)
-    expect(await prepare('A', 'local')).toBe(204)
-    expect(await prepare('B', join('link', 'external'))).toBe(204)
+    expect((await prepare('A', 'local')).status).toBe(204)
+    expect((await prepare('B', join('link', 'external'))).status).toBe(204)
     expect(await gateway.takeRead('A', 'same', cwd, [])).toMatchObject({ local: true })
     expect(await gateway.takeRead('A', 'same', cwd, [])).toBeUndefined()
-    expect(await prepare('A', 'local')).toBe(403)
+    expect((await prepare('A', 'local')).status).toBe(403)
     const read = await gateway.takeRead('B', 'same', cwd, [])
     expect(read).toMatchObject({ local: false, path: await realpath(join(other, 'external')) })
     expect(await read?.isCurrent()).toBe(true)
@@ -205,11 +214,11 @@ it.each([false, true])('binds native reads to one live turn, dedicated=%s', asyn
     await symlink(cwd, join(cwd, 'link'), 'junction')
     await writeFile(join(cwd, 'external'), 'replacement')
     expect(await read?.isCurrent()).toBe(false)
-    expect(await prepare('B', 'local', 'pending')).toBe(204)
+    expect((await prepare('B', 'local', 'pending')).status).toBe(204)
     const pending = await gateway.takeRead('B', 'pending', cwd, [])
     gateway.bind('B', [], new AbortController().signal)
     expect(await pending?.isCurrent()).toBe(false)
-    expect(await prepare('A', 'local', 'later')).toBe(204)
+    expect((await prepare('A', 'local', 'later')).status).toBe(204)
     abort.abort()
     expect(await gateway.takeRead('A', 'later', cwd, [])).toBeUndefined()
   } finally {

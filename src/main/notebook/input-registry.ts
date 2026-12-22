@@ -375,7 +375,10 @@ class NotebookInputRegistry {
     notebookPath: string
   ): Promise<ImmutableInputContentLease & { input: NotebookRunInputFile }> {
     const lease = await this.findRetainedInput(projectId, appSessionId, notebookPath)
-    if (!lease) throw new Error('Notebook input path is not registered in this Session.')
+    if (!lease)
+      throw new Error(
+        'Notebook input path is not registered in this Session. Use the exact relative notebookPath from the attachment list.'
+      )
     return lease
   }
 

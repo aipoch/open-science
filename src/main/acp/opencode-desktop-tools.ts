@@ -115,6 +115,7 @@ async function withClient<T>(
 
 // Keep consumed IDs until turn release. Only an unconsumed native read carries a path.
 type Turn = {
+  notebookPdfs?: { cwd: string; paths: readonly string[] }
   lifetime: AbortController
   mounts: ReadonlyMap<string, Mount>
   calls: Map<string, string | undefined>
@@ -281,11 +282,17 @@ export class OpenCodeDesktopTools {
     }
   }
 
-  bind(nativeId: string, servers: readonly McpServer[], signal: AbortSignal): () => void {
+  bind(
+    nativeId: string,
+    servers: readonly McpServer[],
+    signal: AbortSignal,
+    notebookPdfs?: Turn['notebookPdfs']
+  ): () => void {
     const desktopServers = servers.filter(
       (server) => canonicalAppMcpServerName(server.name) !== 'open-science-notebook'
     )
     const turn: Turn = {
+      notebookPdfs,
       lifetime: new AbortController(),
       mounts: new Map(this.mounts(desktopServers).map((s) => [s.name, s])),
       calls: new Map()
@@ -375,6 +382,26 @@ export class OpenCodeDesktopTools {
       if (tool === 'read') {
         const path = body.filePath
         if (typeof path !== 'string' || !path || path.includes('\0')) return reject(400)
+        // A Notebook alias resolves against a different cwd in native read. Stop before
+        // OpenCode asks for permission and misreports a cancelled lookup as a user denial.
+        const pdfs = turn.notebookPdfs
+        const normalizePath = (value: string): string =>
+          value
+            .replaceAll('\\', '/')
+            .replace(/\/{2,}/gu, '/')
+            .replace(/\/$/u, '')
+        const notebookPdfPath = pdfs?.paths.some(
+          (alias) =>
+            normalizePath(alias) === normalizePath(path) ||
+            resolve(pdfs.cwd, alias) === resolve(pdfs.cwd, path)
+        )
+        if (notebookPdfPath) {
+          turn.calls.set(callID, undefined)
+          response
+            .writeHead(422, { 'content-type': 'application/json' })
+            .end(JSON.stringify({ error: 'notebook-pdf' }))
+          return
+        }
         turn.calls.set(callID, path)
         response.writeHead(204).end()
         return
