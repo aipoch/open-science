@@ -79,6 +79,15 @@ class Socket extends EventEmitter {
   frame(value: unknown): void {
     this.emit('message', Buffer.from(JSON.stringify(value)), false)
   }
+  reject(id: number, code: string): void {
+    this.frame({
+      kind: 'response',
+      id,
+      protocolVersion: 1,
+      ok: false,
+      error: { code, message: code }
+    })
+  }
 }
 beforeEach(() => vi.clearAllMocks())
 
@@ -90,19 +99,117 @@ async function setup(
   socket: Socket
   client: Awaited<ReturnType<typeof connectDesktopRuntime>>
   onDisconnect: ReturnType<typeof vi.fn>
+  onDeliveryFailure: ReturnType<typeof vi.fn>
 }> {
   const socket = new Socket()
   socket.serviceLifetime = serviceLifetime
   mocks.connect.mockResolvedValue(socket)
   const onDisconnect = vi.fn()
+  const onDeliveryFailure = vi.fn()
   const client = await connectDesktopRuntime({
     endpoint: { path: 'unused', secret: 'unused', generation: streamId, version: 'test' },
     onEvent,
     startedProcess,
+    onDeliveryFailure,
     onDisconnect
   })
-  return { socket, client, onDisconnect }
+  return { socket, client, onDisconnect, onDeliveryFailure }
 }
+
+it('keeps live events in order when the first Session snapshot read is busy', async () => {
+  const onEvent = vi.fn()
+  const { socket, client, onDeliveryFailure, onDisconnect } = await setup(onEvent)
+  const session = { id: 'session', projectId: 'project', revision: 3 }
+  const event = { kind: 'event', protocolVersion: WEB_EVENT_STREAM_PROTOCOL_VERSION, streamId }
+  socket.frame({
+    ...event,
+    sequence: 1,
+    channel: 'session:updated',
+    payload: {
+      kind: 'session-invalidation',
+      projectId: session.projectId,
+      sessionId: session.id,
+      revision: session.revision,
+      originClientId: 'author'
+    }
+  })
+  socket.frame({ ...event, sequence: 2, channel: 'runtime:policy-changed', payload: null })
+  socket.reject(1, 'payload-capacity-busy')
+  await vi.waitFor(() => expect(socket.send).toHaveBeenCalledTimes(3))
+  expect(onEvent).not.toHaveBeenCalled()
+  socket.frame({ kind: 'response', id: 2, protocolVersion: 1, ok: true, result: session })
+  await vi.waitFor(() => expect(onEvent).toHaveBeenCalledTimes(2))
+  expect(onEvent).toHaveBeenNthCalledWith(1, {
+    channel: 'session:updated',
+    payload: { session, originClientId: 'author' }
+  })
+  expect(onEvent).toHaveBeenNthCalledWith(2, { channel: 'runtime:policy-changed', payload: null })
+  expect(onDeliveryFailure).not.toHaveBeenCalled()
+  expect(onDisconnect).not.toHaveBeenCalled()
+  client.close()
+})
+
+it('releases an expired event snapshot before reopening it for recovery', async () => {
+  const { socket, client } = await setup()
+  const request = { projectId: 'project', sessionId: 'session' }
+  const session = { projectId: 'project', id: 'session', revision: 4 }
+  const snapshotId = streamId
+  socket.send.mockClear().mockImplementation((text) => {
+    const { id, transfer } = JSON.parse(text)
+    if (transfer) return socket.reject(id, 'payload-expired')
+    const result = id === 1 ? { $payload: { snapshotId, byteLength: 10 } } : session
+    socket.frame({ kind: 'response', id, protocolVersion: 1, ok: true, result })
+  })
+  await expect(client.loadSessionForEvent(request)).resolves.toEqual(session)
+  const read = { kind: 'session-event-read', args: [request] }
+  expect(socket.send.mock.calls.map(([text]) => JSON.parse(text))).toMatchObject([
+    read,
+    { transfer: { kind: 'read', snapshotId, offset: 0 } },
+    { transfer: { kind: 'release', snapshotId } },
+    read
+  ])
+  client.close()
+})
+
+it('retries a locally refused event read after the desktop send buffer drains', async () => {
+  const { socket, client } = await setup()
+  socket.send.mockClear().mockImplementation((text) => {
+    const { id } = JSON.parse(text)
+    socket.frame({ kind: 'response', id, protocolVersion: 1, ok: true, result: 'loaded' })
+  })
+  socket.bufferedAmount = 16 * 1024 * 1024
+  const read = client.loadSessionForEvent({ projectId: 'project', sessionId: 'session' })
+  expect(socket.send).not.toHaveBeenCalled()
+  socket.bufferedAmount = 0
+  await expect(read).resolves.toBe('loaded')
+  expect(socket.send).toHaveBeenCalledOnce()
+  client.close()
+})
+
+it('cancels a pending event retry when the desktop client detaches', async () => {
+  const { socket, client } = await setup()
+  const read = client.loadSessionForEvent({ projectId: 'project', sessionId: 'session' })
+  socket.reject(1, 'payload-capacity-busy')
+  const cancelled = expect(read).rejects.toMatchObject({ name: 'AbortError' })
+  await new Promise<void>((resolve) => setImmediate(resolve))
+  client.close()
+  await cancelled
+  expect(socket.send).toHaveBeenCalledTimes(2)
+})
+
+it.each([
+  ['payload-capacity-busy', 2],
+  ['payload-caller-released', 1],
+  ['payload-write-unconfirmed', 1]
+] as const)('bounds event snapshot attempts for %s', async (code, attempts) => {
+  const { socket, client } = await setup()
+  socket.send.mockClear().mockImplementation((text) => socket.reject(JSON.parse(text).id, code))
+  await expect(
+    client.loadSessionForEvent({ projectId: 'project', sessionId: 'session' })
+  ).rejects.toMatchObject({ code })
+  expect(socket.send).toHaveBeenCalledTimes(attempts)
+  client.close()
+})
 
 it('isolates callback failures and reports stale display without logging private contents', async () => {
   const socket = new Socket()
