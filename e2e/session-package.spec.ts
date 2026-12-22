@@ -1566,6 +1566,66 @@ async function openIntroductionExport(
   return { page, projectId, dialog, archive, open }
 }
 
+test('generates and adopts an HTML introduction after recovering from missing links', async ({
+  app
+}, testInfo) => {
+  await app.configureFakeAgent()
+  const { page, dialog, archive } = await openIntroductionExport(app, 'Template generation fixture')
+  await page.setViewportSize({ width: 1200, height: 860 })
+  const generate = dialog.getByRole('button', { name: 'Generate with AI' })
+  await expect(generate).toHaveCount(0)
+  await dialog.getByRole('combobox', { name: 'Introduction format' }).click()
+  await page.getByRole('option', { name: 'html', exact: true }).click()
+  await generate.click()
+  const useTemplate = dialog.getByRole('button', { name: 'Use template' }).first()
+  await expect(useTemplate).toBeVisible()
+  await page.screenshot({ path: testInfo.outputPath('generation-templates.png') })
+  await useTemplate.click()
+  const adopt = dialog.getByRole('button', { name: 'Use this version' })
+  await expect(adopt).toBeVisible({ timeout: 45000 })
+  await dialog.getByRole('textbox', { name: 'Describe changes' }).fill('Use missing-figure.png')
+  await dialog.getByRole('button', { name: 'Send', exact: true }).click()
+  await expect(dialog.getByText('Generation failed', { exact: true })).toBeVisible({
+    timeout: 45000
+  })
+  await expect(adopt).toHaveCount(0)
+  await page.screenshot({ path: testInfo.outputPath('generation-failed.png') })
+  const version = dialog.getByRole('combobox', { name: 'Version', exact: true })
+  await version.click()
+  await page.getByRole('option', { name: 'v1', exact: true }).click()
+  await expect(adopt).toBeVisible()
+  await version.click()
+  await page.getByRole('option', { name: /v2/ }).click()
+  await dialog.getByRole('button', { name: 'Regenerate' }).click()
+  await expect(dialog.getByText('Generation failed', { exact: true })).toBeVisible()
+  await expect(version).toHaveText('v2')
+  await dialog
+    .getByRole('textbox', { name: 'Describe changes' })
+    .fill('Keep only the heading and results')
+  await dialog.getByRole('button', { name: 'Send', exact: true }).click()
+  await expect(adopt).toBeVisible()
+  await dialog.getByRole('button', { name: 'Preview', exact: true }).click()
+  await expect(
+    dialog
+      .frameLocator('iframe[title="Preview of introduction.html"]')
+      .frameLocator('iframe[srcdoc]')
+      .getByText('Study overview')
+  ).toBeVisible()
+  await page.screenshot({ path: testInfo.outputPath('generation-preview.png') })
+  await adopt.click()
+  await expect(
+    dialog.getByRole('textbox', { name: 'introduction.html', exact: true })
+  ).toContainText('Study overview')
+  await page.screenshot({ path: testInfo.outputPath('generation-adopted.png') })
+  await dialog.getByRole('button', { name: 'Choose save location…', exact: true }).click()
+  await expect(dialog.getByText('Session package exported', { exact: true })).toBeVisible()
+  const unpacked = testInfo.outputPath('generated-introduction')
+  await readPackageArchive(archive, unpacked)
+  const html = await readFile(join(unpacked, 'attachment', 'introduction.html'), 'utf8')
+  expect(html).toContain('Study overview')
+  expect(html).not.toContain('missing-figure.png')
+})
+
 test('imports introductions from dropped folders and exports only the chosen format', async ({
   app
 }, testInfo) => {

@@ -10394,6 +10394,23 @@
     "Weekly PubMed search query": "Еженедельный запрос PubMed",
     "Review the latest bioinformatics runs against sample lists, logs, and result files. Summarize completed, running, and failed steps, include result filenames and errors, and identify today’s highest-priority issues.": "Проверьте последние биоинформатические запуски по спискам образцов, журналам и файлам результатов. Обобщите завершенные, выполняющиеся и неудачные шаги, укажите имена файлов результатов и ошибки, определите сегодняшние приоритетные проблемы.",
     "Find recurring, stable, effective work in this week’s project conversations and tasks. Reuse an existing capability when possible, otherwise create and save a new personal capability, then report its name, use cases, and a reusable command.": "Найдите повторяющуюся, стабильную и эффективную работу в диалогах и задачах проекта на этой неделе. По возможности используйте существующую возможность, иначе создайте и сохраните новую личную возможность, затем сообщите ее название, варианты использования и повторно применимую команду.",
-    "Every {{weekday}} at {{time}}": "Каждый {{weekday}} в {{time}}"
+    "Every {{weekday}} at {{time}}": "Каждый {{weekday}} в {{time}}",
+    "Generate with AI": "Создать с ИИ",
+    "Choose a template and refine the page with AI.": "Выберите шаблон и доработайте страницу с помощью ИИ.",
+    "Choose a template": "Выберите шаблон",
+    "Research overview": "Обзор исследования",
+    "Present the research question, key findings and supporting materials.": "Представьте вопрос исследования, основные выводы и материалы.",
+    "Use template": "Использовать шаблон",
+    "The model receives the Session title and description, HTML, and resource names and links.": "Модель получит название и описание сессии, HTML, имена ресурсов и ссылки.",
+    "Use this version": "Использовать эту версию",
+    "Describe changes": "Опишите изменения",
+    "Generation failed": "Не удалось создать страницу",
+    "Generation timed out. Check your connection and try again.": "Время ожидания истекло. Проверьте подключение и повторите попытку.",
+    "Some links are still missing after two repairs. Specify another resource or remove the link.": "После двух попыток остались неверные ссылки. Укажите другой ресурс или удалите ссылку.",
+    "The generated page could not be previewed.": "Не удалось открыть предпросмотр страницы.",
+    "Could not load the template.": "Не удалось загрузить шаблон.",
+    "Check the Session model and try again.": "Проверьте модель сессии и повторите попытку.",
+    "Generation stopped.": "Генерация остановлена.",
+    "Repairing links ({{attempt}}/2)…": "Исправление ссылок ({{attempt}}/2)…"
   }
 }

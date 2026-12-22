@@ -2,7 +2,12 @@
 
 ## 状态
 
-候选设计，基于 `feat/html-template-generation` 当前代码和 `feat/session-introduction-source-editor` 的已实现方向整理。实现应等待 introduction 目录化 PR 合并后开始。
+第一版已接入桌面端会话导出对话框。下文的目录化方案仍是目标设计，依赖 Introduction 目录接口。当前实现与目标设计的差异如下。
+
+- 仅 HTML 模式提供生成入口。未配置市场时使用内置研究概览。设置 `OPEN_SCIENCE_TEMPLATE_ROOT` 为本地绝对目录或 HTTPS 静态资源根地址，可加载 `templates/catalog.json`。清单格式以当前实现为准，V1 每个 ID 仅列出一个版本。
+- 主进程按导出操作定位会话并解析当前模型，通过受限推理运行独立请求。模型接收会话标题、描述、已有 HTML、调整要求以及最多 200 个资源的名称和目标链接。第一版不发送会话全文和附件正文，不执行模板脚本。
+- 仅支持 `introduction-html`，以 ZIP 中的 `SKILL.md` 作为设计参考。采用完整 HTML 响应，分阶段显示进度，通过现有管理预览框架握手并准备资源后才加入候选列表。重试和追问使用独立推理调用。仅采用时替换现有单文件草稿，保留包内资源。
+- 模板缩略图、大图预览、增量输出、写入新资源目录及其原子替换留待后续。桌面端内部命令为 `packageAttachments.template`，使用 `list`、`generate` 和 `cancel`，生命周期绑定到当前编辑窗口和导出操作，不开放 CLI/MCP。
 
 ## 意图
 
@@ -33,36 +38,31 @@
 
 ## S3 模板布局
 
-建议使用以下对象布局。
+第一版使用以下对象布局，清单顶层为 `{"schemaVersion":1,"templates":[...]}`。
 
 ```text
 s3://<bucket>/templates/catalog.json
 s3://<bucket>/templates/course-3d-lab/2.0.3/template.zip
-s3://<bucket>/templates/course-3d-lab/2.0.3/thumbnail.png
 ```
 
 `catalog.json` 是唯一元数据入口，每一项至少包含以下字段。
 
 ```json
 {
+  "type": "introduction-html",
   "id": "course-3d-lab",
   "version": "2.0.3",
   "title": "Course 3D Lab",
   "description": "Build a walkable 3D course with an interactive study tablet.",
   "archive": {
     "key": "templates/course-3d-lab/2.0.3/template.zip",
-    "sha256": "<64 lowercase hex characters>",
-    "bytes": 4833821
-  },
-  "thumbnail": {
-    "key": "templates/course-3d-lab/2.0.3/thumbnail.png",
-    "sha256": "<64 lowercase hex characters>",
-    "bytes": "<real byte count>"
+    "sha256": "4881cc43b332dbd1ad274ea52f6aee6e1ef9ba138a8a25e2ea767503e422bba3",
+    "bytes": 3242274,
+    "contentSha256": "54475dd29269645f8a5248fad23264c495fc547fd55d5f073302640b20589173",
+    "fileCount": 109,
+    "uncompressedBytes": 4833821
   },
   "archiveRoot": "course-3d-lab",
-  "preview": {
-    "kind": "thumbnail"
-  },
   "output": {
     "entry": "introduction.html",
     "assetMode": "package-relative"
@@ -70,7 +70,7 @@ s3://<bucket>/templates/course-3d-lab/2.0.3/thumbnail.png
 }
 ```
 
-`thumbnail` 可以先保留，`bytes` 和 checksum 必须使用真实值。若以后提供可交互的模板预览，可把 `preview.kind` 扩展为 `archive-entry` 并在 catalog 中声明安全的 HTML 入口。当前 ZIP 没有可直接展示的最终 HTML，第一版使用缩略图预览。点击应用后才下载和解压完整 ZIP。
+后续支持 `thumbnail` 时，`bytes` 和 checksum 必须使用真实值。若以后提供可交互的模板预览，可把 `preview.kind` 扩展为 `archive-entry` 并在 catalog 中声明安全的 HTML 入口。当前 ZIP 没有可直接展示的最终 HTML，第一版先展示模板说明。点击应用后才下载和解压完整 ZIP。
 
 Main 必须验证 catalog schema、对象 key 必须位于 `templates/` 前缀内、下载字节数和 SHA-256 必须匹配。ZIP 解压需要拒绝绝对路径、路径穿越、符号链接和超出压缩后大小上限的归档。
 
@@ -108,17 +108,28 @@ $tmp/open-science-template-generation/<generationId>/
 
 ### 模板入口
 
-HTML 模式的工具栏显示“应用模板”按钮。Tooltip 说明会读取当前会话和附件资源生成 HTML，Popover 说明生成时编辑器锁定、预览仍可切换、失败候选不会覆盖已成功内容。
+HTML 模式的工具栏显示“AI 生成”按钮。Tooltip 说明选择模板后可以通过对话生成和调整页面。
 
 ### 模板列表
 
-按钮展开工具栏和编辑区之间的动画区域。列表卡片显示 catalog 中的标题、描述、版本、大小和缩略图。预览使用大尺寸 `Dialog`。第一版预览缩略图，后续允许 catalog 声明受控的 archive entry。
+点击入口后，编辑区切换到模板列表。列表卡片显示 catalog 中的标题、描述、版本、大小和缩略图。预览使用大尺寸 `Dialog`。后续可预览缩略图，也允许 catalog 声明受控的 archive entry。
 
 ### 生成页面
 
-选择模板后立即进入生成状态。页面显示模板名称、阶段、进度和取消操作。编辑器进入只读，源码和预览切换继续可用。预览显示最近一次成功的候选 HTML。
+选择模板后立即进入生成状态。最新版本卡片底部显示阶段和进度。编辑器只读，源码和预览切换继续可用，底部输入框保留但暂不可发送。历史版本仅通过卡片上方的“生成版本”下拉框访问，卡片下方直接接对话框。切换到已完成版本可以预览或采用，切换本身不会中断生成。
 
-生成完成后恢复编辑器，并显示附加提示词输入框。附加提示词优先复用同一个临时 ACP session。provider 不支持继续时，创建新的临时 session，并发送模板版本、已接受 HTML、输出资源清单和压缩后的历史摘要。
+生成成功后，进度条原位换成“预览此版本”和“采用此版本”，恢复对话输入。采用后回到源码编辑并保留对话框。采用或关闭都会终止未完成的任务。附加提示词优先复用同一个临时 ACP session。provider 不支持继续时，创建新的临时 session，并发送模板版本、已接受 HTML、输出资源清单和压缩后的历史摘要。
+
+### 生成失败与恢复
+
+单次候选渲染失败时继续等待下一次输出。只有本轮任务终止或自动修复耗尽时，才把进度条换成卡片内常驻的错误 `Alert`。摘要说明原因和下一步，“错误详情”默认折叠。失败结果不能预览或采用，保留上次有效预览和草稿。没有成功版本时保留原始 Introduction。
+
+- **请求超时**时提示检查网络并重新生成，详情显示中断阶段和等待时间。
+- **资源缺失**且两轮修复均失败时说明未解决的链接数量，详情显示引用位置和相对路径。用户可以指定替代资源或要求移除引用。
+- **重新生成**沿用本轮请求，保留未发送的输入。也可以补充要求后发送。两条路径均回到生成中，失败尝试不单独进入历史版本。生成期间不能重复重试。
+- **切换版本**时保留错误和输入，切回失败版本后仍可重试。采用有效版本或关闭生成后退出失败状态。
+
+在[交互原型](../../prototypes/html-template-generation.html)顶部的“原型演示”中选择两类失败场景。演示控件、时间和资源路径仅用于原型。
 
 ## ACP 任务接口
 
@@ -230,12 +241,14 @@ type GeneratedIntroductionDirectory = {
 ### Renderer
 
 - HTML 模式显示入口，Markdown 模式不显示
-- Tooltip、Popover、动画和 reduced-motion
+- Tooltip、模板列表切换动画和 reduced-motion
 - 大尺寸预览弹窗
 - 生成时编辑器禁用但预览可切换
 - 错误候选不会替换成功预览
 - 成功候选实时更新
-- 进度结束后 HTML 和资源一起提交
+- 仅通过下拉框切换版本，失败时不显示预览和采用操作
+- 超时和自动修复耗尽时可展开详情、保留输入、重试或追加要求，失败尝试不进入历史
+- 采用时 HTML 和资源一起提交
 
 ### 资源检查
 

@@ -9814,6 +9814,23 @@
     "Weekly PubMed search query": "每週一條Pubmed檢索式",
     "Review the latest bioinformatics runs against sample lists, logs, and result files. Summarize completed, running, and failed steps, include result filenames and errors, and identify today’s highest-priority issues.": "根據樣本清單、日誌和結果檔案檢查最新的生物資訊分析執行結果。整理已完成、執行中和失敗的步驟，附上結果檔案名稱與錯誤，並指出今天優先處理的問題。",
     "Find recurring, stable, effective work in this week’s project conversations and tasks. Reuse an existing capability when possible, otherwise create and save a new personal capability, then report its name, use cases, and a reusable command.": "找出本週專案對話和工作中反覆出現、穩定且有效的工作。可行時重用現有能力，否則建立並儲存新的個人能力，然後回報其名稱、使用情境和可重複使用的指令。",
-    "Every {{weekday}} at {{time}}": "每週{{weekday}} {{time}}"
+    "Every {{weekday}} at {{time}}": "每週{{weekday}} {{time}}",
+    "Generate with AI": "AI 生成",
+    "Choose a template and refine the page with AI.": "選取範本後，與 AI 一起調整頁面。",
+    "Choose a template": "選取範本",
+    "Research overview": "研究概覽",
+    "Present the research question, key findings and supporting materials.": "呈現研究問題、主要發現與佐證資料。",
+    "Use template": "使用此範本",
+    "The model receives the Session title and description, HTML, and resource names and links.": "模型會收到工作階段標題與說明、HTML、資源名稱和連結。",
+    "Use this version": "採用此版本",
+    "Describe changes": "描述想調整的內容",
+    "Generation failed": "生成失敗",
+    "Generation timed out. Check your connection and try again.": "生成逾時。請檢查網路連線後再試一次。",
+    "Some links are still missing after two repairs. Specify another resource or remove the link.": "自動修復兩次後仍有失效連結。請指定其他資源或移除連結。",
+    "The generated page could not be previewed.": "無法預覽生成的頁面。",
+    "Could not load the template.": "無法載入範本。",
+    "Check the Session model and try again.": "請檢查工作階段的模型設定後重試。",
+    "Generation stopped.": "已停止生成。",
+    "Repairing links ({{attempt}}/2)…": "正在修復連結（{{attempt}}/2）…"
   }
 }

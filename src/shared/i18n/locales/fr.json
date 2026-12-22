@@ -10216,6 +10216,23 @@
     "Weekly PubMed search query": "Requête PubMed hebdomadaire",
     "Review the latest bioinformatics runs against sample lists, logs, and result files. Summarize completed, running, and failed steps, include result filenames and errors, and identify today’s highest-priority issues.": "Examinez les dernières exécutions bioinformatiques par rapport aux listes d’échantillons, aux journaux et aux fichiers de résultats. Résumez les étapes terminées, en cours et échouées, indiquez les noms de fichiers et les erreurs, et identifiez les problèmes prioritaires du jour.",
     "Find recurring, stable, effective work in this week’s project conversations and tasks. Reuse an existing capability when possible, otherwise create and save a new personal capability, then report its name, use cases, and a reusable command.": "Trouvez le travail récurrent, stable et efficace dans les conversations et les tâches du projet cette semaine. Réutilisez une capacité existante si possible, sinon créez et enregistrez une nouvelle capacité personnelle, puis indiquez son nom, ses cas d’usage et une commande réutilisable.",
-    "Every {{weekday}} at {{time}}": "Chaque {{weekday}} à {{time}}"
+    "Every {{weekday}} at {{time}}": "Chaque {{weekday}} à {{time}}",
+    "Generate with AI": "Générer avec l’IA",
+    "Choose a template and refine the page with AI.": "Choisissez un modèle et affinez la page avec l’IA.",
+    "Choose a template": "Choisir un modèle",
+    "Research overview": "Aperçu de la recherche",
+    "Present the research question, key findings and supporting materials.": "Présentez la problématique, les principaux résultats et les documents associés.",
+    "Use template": "Utiliser ce modèle",
+    "The model receives the Session title and description, HTML, and resource names and links.": "Le modèle reçoit le titre et la description de la session, le HTML, les noms et les liens des ressources.",
+    "Use this version": "Utiliser cette version",
+    "Describe changes": "Décrivez les modifications",
+    "Generation failed": "Échec de la génération",
+    "Generation timed out. Check your connection and try again.": "Le délai a expiré. Vérifiez votre connexion et réessayez.",
+    "Some links are still missing after two repairs. Specify another resource or remove the link.": "Des liens restent invalides après deux tentatives. Indiquez une autre ressource ou supprimez le lien.",
+    "The generated page could not be previewed.": "Impossible de prévisualiser la page générée.",
+    "Could not load the template.": "Impossible de charger le modèle.",
+    "Check the Session model and try again.": "Vérifiez le modèle de la session et réessayez.",
+    "Generation stopped.": "Génération arrêtée.",
+    "Repairing links ({{attempt}}/2)…": "Correction des liens ({{attempt}}/2)…"
   }
 }

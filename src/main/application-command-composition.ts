@@ -182,6 +182,7 @@ const ELECTRON_NATIVE_COMMAND_NAMES = Object.freeze([
   ...pdfTranslationApplicationCommandGroup.commands.map(({ name }) => name),
   'office-preview:open',
   'packageAttachments:resource-status',
+  'packageAttachments:template',
   'packageAttachments:expand-dropped-paths',
   'packageAttachments:cancel-dropped-paths',
   'office-preview:attach-frame',

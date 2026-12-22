@@ -2066,6 +2066,26 @@ if (process.argv.includes('--version')) {
       if (isCodeBuddyAcp && prompt === 'Local permission check') {
         return runCodeBuddyProbeChallenge(context, prompt)
       }
+      if (
+        rawPrompt.includes('"title":"Template generation fixture"') &&
+        rawPrompt.includes('"style":')
+      ) {
+        const broken = rawPrompt.includes('missing-figure.png')
+        await context.client.notify(acp.methods.client.session.update, {
+          sessionId: context.params.sessionId,
+          update: {
+            sessionUpdate: 'agent_message_chunk',
+            messageId: `e2e-introduction-${fixtureInstanceId}${nextMessageId++}`,
+            content: {
+              type: 'text',
+              text: broken
+                ? '<html><body><img src="missing-figure.png"></body></html>'
+                : '<!doctype html><html><body><h1>Study overview</h1><p>Trial results</p></body></html>'
+            }
+          }
+        })
+        return { stopReason: 'end_turn' }
+      }
       const storageFollowup = rawPrompt.match(/Continue storage conversation \d+\./gu)?.at(-1)
       if (storageFollowup) {
         await context.client.notify(acp.methods.client.session.update, {

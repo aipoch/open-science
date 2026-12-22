@@ -12,6 +12,7 @@ import {
   FolderUp,
   Paperclip,
   Pencil,
+  Sparkles,
   Trash2,
   Upload,
   X
@@ -32,6 +33,7 @@ import {
   useState
 } from 'react'
 import { useTranslation } from 'react-i18next'
+import { IntroductionDesigner } from './IntroductionDesigner'
 import { Button } from './ui/button'
 import {
   dialogSectionChevronClassName,
@@ -774,6 +776,9 @@ export function PackageAttachmentSelection({
   const noteId = useId()
   const noteErrorId = useId()
   const categoryEditorId = useId()
+  const [designer, setDesigner] = useState<'design' | 'editing'>()
+  const designing = designer === 'design'
+  const templateCommand = window.api.packageAttachments?.template
   const [expanded, setExpanded] = useState(false)
   const [paneHeight, setPaneHeight] = useState(DEFAULT_PANE_HEIGHT)
   const panesRef = useRef<HTMLDivElement>(null)
@@ -1592,8 +1597,8 @@ export function PackageAttachmentSelection({
   const otherSource = sources[otherFormat]
   const notePresent = hasIntroduction(note, effectiveSource)
   useEffect(
-    () => onBlocked?.(oversizedHtmlEdit || !!restoreId),
-    [onBlocked, oversizedHtmlEdit, restoreId]
+    () => onBlocked?.(designing || oversizedHtmlEdit || !!restoreId),
+    [onBlocked, designing, oversizedHtmlEdit, restoreId]
   )
   const warnEmptyIntroduction =
     !notePresent &&
@@ -1850,7 +1855,7 @@ export function PackageAttachmentSelection({
     }, target)
   }
   const attachmentsChanging = Boolean(intake || deletionPending || restoreId)
-  const editingDisabled = selection.readOnly || attachmentsChanging
+  const editingDisabled = selection.readOnly || attachmentsChanging || designing
   const tabIntake = intake?.owner === tab ? intake : undefined
   const activeUploadNotice = uploadNotices[tab]
   const showUploadNotice = Boolean(activeUploadNotice && !activeUploadNotice.dismissed)
@@ -2487,7 +2492,10 @@ export function PackageAttachmentSelection({
                   value={format}
                   disabled={editingDisabled}
                   onValueChange={(value) => {
-                    if (value === 'md' || value === 'html') void switchFormat(value)
+                    if (value === 'md' || value === 'html') {
+                      setDesigner(undefined)
+                      void switchFormat(value)
+                    }
                   }}
                 >
                   <SelectTrigger
@@ -2551,6 +2559,32 @@ export function PackageAttachmentSelection({
                       </Tooltip>
                     ))}
                   </ToggleGroup.Root>
+                  {format === 'html' && !designer && templateCommand && !selection.readOnly && (
+                    <Tooltip>
+                      <TooltipTrigger asChild>
+                        <Button
+                          type="button"
+                          size="sm"
+                          disabled={
+                            editingDisabled ||
+                            atNoteCapacity ||
+                            readMissingSource ||
+                            oversizedSavedHtml ||
+                            oversizedHtmlEdit ||
+                            conflictingPages ||
+                            noteContent.length > 131072
+                          }
+                          onClick={() => setDesigner('design')}
+                        >
+                          <Sparkles className="size-3.5" aria-hidden="true" />
+                          {t('Generate with AI')}
+                        </Button>
+                      </TooltipTrigger>
+                      <TooltipContent>
+                        {t('Choose a template and refine the page with AI.')}
+                      </TooltipContent>
+                    </Tooltip>
+                  )}
                   <Tooltip>
                     <TooltipTrigger asChild>
                       <Button
@@ -2716,7 +2750,37 @@ export function PackageAttachmentSelection({
                 }}
               />
             )}
-            {expanded && oversizedSavedHtml && selection.index && storedIntroduction ? (
+            {designer && templateCommand && format === 'html' && (
+              <IntroductionDesigner
+                operationId={operationId}
+                command={templateCommand}
+                source={noteContent}
+                resources={noteCandidates}
+                frame={{
+                  attachmentsKey: draft.files,
+                  onOpenLink: (destination) => setMissingHtmlLink(!openNoteLink(destination)),
+                  resolveImage: resolveNoteImage
+                }}
+                preview={preview}
+                onPreview={setPreview}
+                editing={!designing}
+                disabled={attachmentsChanging || atNoteCapacity || noteContent.length > 131072}
+                onStart={() => setDesigner('design')}
+                onClose={() => {
+                  setDesigner(undefined)
+                  setPreview(false)
+                }}
+                onAdopt={(html) => {
+                  editIntroduction({ introduction: html })
+                  setDesigner('editing')
+                  setPreview(false)
+                }}
+              />
+            )}
+            {designing ? null : expanded &&
+              oversizedSavedHtml &&
+              selection.index &&
+              storedIntroduction ? (
               <PackageIntroductionDownloadNotice
                 attachment={introductionAttachment(selection.index, storedIntroduction)}
                 description={t(
@@ -2759,7 +2823,7 @@ export function PackageAttachmentSelection({
               </div>
             ) : null}
             {expanded && !oversizedSavedHtml && (
-              <div className={preview ? 'hidden' : 'contents'}>
+              <div className={preview || designing ? 'hidden' : 'contents'}>
                 <Suspense fallback={<PreviewLoadingContent />}>
                   <PackageNoteEditor
                     key={documentId + offset}

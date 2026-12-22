@@ -47,7 +47,12 @@ export function verifyMarketplacePackage(
   bytes: Buffer,
   id: string,
   artifact: { sha256: string; bytes: number; skill_path: string },
-  expected: { contentSha256: string; fileCount: number; uncompressedBytes: number }
+  expected: {
+    contentSha256: string
+    fileCount: number
+    uncompressedBytes: number
+    singleRoot?: boolean
+  }
 ): FetchedSkillFile[] {
   const reject = (): never => {
     throw new Error('Invalid Marketplace package')
@@ -147,6 +152,7 @@ export function verifyMarketplacePackage(
     const relativePath = parts.slice(1).join('/')
     if (
       parts.length < 2 ||
+      (expected.singleRoot && parts[0] !== id) ||
       isAppOwnedSkillRootFile(relativePath) ||
       isSkillPackageIgnoredPath(relativePath)
     )

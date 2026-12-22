@@ -24,8 +24,10 @@ export function PackageIntroductionFrame({
   attachmentsKey,
   attachment,
   onOpenLink,
-  resolveImage
+  resolveImage,
+  onPrepared
 }: {
+  onPrepared?: (ok: boolean) => void
   content: string
   attachmentsKey: number | PackageAttachmentDraft['files']
   attachment?: PackageIntroductionAttachment
@@ -47,6 +49,7 @@ export function PackageIntroductionFrame({
     [content, attachmentsKey, request]
   )
   const [result, setResult] = useState<{ frameInput: typeof frameInput; src?: string }>()
+  const prepared = useEffectEvent((ok: boolean) => onPrepared?.(ok))
   const open = useEffectEvent(onOpenLink)
   const resolve = useEffectEvent((destination: string) => resolveImage?.(destination))
 
@@ -60,6 +63,7 @@ export function PackageIntroductionFrame({
     const receive = (event: MessageEvent): void => {
       if (event.source !== frame.current?.contentWindow || event.origin !== 'null') return
       if (!port && event.data === MANAGED_PREVIEW_LOAD_ERROR) {
+        prepared(false)
         setResult({ frameInput })
         return
       }
@@ -79,10 +83,16 @@ export function PackageIntroductionFrame({
       // The guest gets image blobs already referenced in the source and no attachment read API.
       void introductionDocumentParts(content, resolve, signal)
         .then((parts) => {
-          if (!signal.aborted) channel.postMessage({ parts })
+          if (!signal.aborted) {
+            channel.postMessage({ parts })
+            prepared(true)
+          }
         })
         .catch(() => {
-          if (!signal.aborted) setResult({ frameInput })
+          if (!signal.aborted) {
+            prepared(false)
+            setResult({ frameInput })
+          }
         })
     }
     window.addEventListener('message', receive)
@@ -91,7 +101,10 @@ export function PackageIntroductionFrame({
         if (!signal.aborted) setResult({ frameInput, src: url + '#' + nonce })
       })
       .catch(() => {
-        if (!signal.aborted) setResult({ frameInput })
+        if (!signal.aborted) {
+          prepared(false)
+          setResult({ frameInput })
+        }
       })
 
     return () => {

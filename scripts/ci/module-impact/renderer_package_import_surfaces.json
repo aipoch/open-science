@@ -17,6 +17,7 @@
     "src/renderer/src/components/package-resource-upload-error.ts",
     "src/renderer/src/components/package-resource-upload-error.test.ts",
     "src/renderer/src/components/PackageAttachmentRow.tsx",
+    "src/renderer/src/components/IntroductionDesigner.tsx",
     "src/renderer/src/components/PackageAttachmentSelection.tsx",
     "src/renderer/src/components/PackageNoteEditor.tsx",
     "src/renderer/src/components/PackageFileSelection.tsx",

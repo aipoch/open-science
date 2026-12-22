@@ -4,6 +4,7 @@ import { createFilmFileAccess } from './research-video/stored-presentation'
 import { composeImageTasks } from './composition/image-tasks'
 import { RestrictedInferenceRunner } from './acp/restricted-inference-runner'
 import { RestrictedInferencePool } from './acp/restricted-inference-pool'
+import { createTemplateGeneration } from './session-package/template-generation'
 import { PromptOptimizationService } from './projects/prompt-optimization'
 import { ScheduleRunSessions } from './schedules/run-session'
 import { ScheduleMcp } from './schedules/mcp'
@@ -1028,6 +1029,22 @@ export const createApplicationModules = async (
       await caseAttachments.dispose()
     }
   }))
+  const templateRunner = new RestrictedInferenceRunner({
+    restrictedInferencePool,
+    appVersion: runtimeMetadata().version,
+    configRoot: sessionAuthority.configRoot,
+    profileNamespace: 'introduction-template',
+    taskOnly: true,
+    allowNativeCodexSubscription: true,
+    resolveTarget: (target, context) =>
+      settingsBootstrap.settingsService.resolveExplicitAgentBackend(target, context)
+  })
+  await modules.add(templateRunner, (runner) => ({
+    name: 'introduction-template',
+    capability: undefined,
+    start: () => runner.sweepStaleProfiles(),
+    dispose: () => runner.shutdown()
+  }))
   const commandDependencies = composeCommandDependencies({
     schedules,
     imageTasks,
@@ -1066,6 +1083,13 @@ export const createApplicationModules = async (
     ...notebookSurfaces,
     storageHandoff,
     artifactSurfaces,
+    templateGeneration: createTemplateGeneration({
+      snapshot: () => sessionPackageSurfaces.sessionPackageDesktop.operations.snapshot,
+      loadSession: (projectId, sessionId) =>
+        sessionFoundation.sessionRepository.loadSession(projectId, sessionId),
+      resolveTarget: settingsBootstrap.resolveSessionAgentTarget,
+      runner: templateRunner
+    }),
     sessionPackageSurfaces,
     teamCases,
     caseAttachments,

@@ -114,6 +114,7 @@ export function composeCommandDependencies({
   notebookEnvironmentLifecycle,
   storageHandoff,
   artifactSurfaces,
+  templateGeneration,
   sessionPackageSurfaces,
   teamCases,
   caseAttachments,
@@ -166,6 +167,9 @@ export function composeCommandDependencies({
   notebookEnvironmentLifecycle: Awaited<ReturnType<typeof registerNotebookEnvironmentComposition>>
   storageHandoff: ReturnType<typeof composeStorageHandoff>
   artifactSurfaces: ReturnType<typeof composeArtifactSurfaces>
+  templateGeneration?: ReturnType<
+    typeof import('../session-package/template-generation').createTemplateGeneration
+  >
   sessionPackageSurfaces: ReturnType<typeof composeSessionPackageSurfaces>
   reviewerCommandOwner: Awaited<ReturnType<typeof registerReviewerComposition>>
   listAppIconPreviews: (() => import('../../shared/settings').AppIconPreview[]) | undefined
@@ -454,6 +458,7 @@ export function composeCommandDependencies({
           ),
         delete: (request) => sessionPackages.previewStateRepository.delete(request.projectId)
       },
+      templateGeneration,
       packageAttachments: createPackageAttachmentCommands(
         sessionPackageSurfaces,
         projectLifecycle.uploadCommandOwner,
