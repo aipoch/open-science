@@ -173,8 +173,8 @@ describe('notebook run repository', () => {
         runId: 'old-' + i,
         submissionIdentity: 'old-' + i,
         status: 'completed',
-        // A sub-MiB history must also survive an interrupted batch checkpoint.
-        script: 'x'.repeat(12 * 1024)
+        // Exercise recovery for a manifest between one and two 64 KiB slots.
+        script: 'x'.repeat(2 * 1024)
       })
     )
     const base = { ...JSON.parse(await readFile(manifest, 'utf8')), runs: old }
@@ -650,6 +650,7 @@ describe('notebook run repository', () => {
     expect(ordinary[0]?.runs[0]).not.toHaveProperty('environmentManifest')
     const targeted = await reopened.readSessionRunWindow(projectId, sessionId, 0, ['run-1'])
     expect(targeted.runs[0]?.environmentManifest).toEqual(manifest)
+    targeted.runs[0].environmentManifest!.packages.length = 0
     const lightRuns = await reopened.readSessionRuns(projectId, sessionId)
     expect(lightRuns[0]).not.toHaveProperty('environmentManifest')
     const fullRuns = await reopened.readSessionRuns(projectId, sessionId, {
@@ -675,9 +676,41 @@ describe('notebook run repository', () => {
       legacyWindow.runs.find((run) => run.runId === 'legacy-inline')?.environmentManifest
     ).toEqual(manifest)
 
-    await writeFile(sidecarPath, '{}')
+    const original = await readFile(sidecarPath, 'utf8')
+    await writeFile(sidecarPath, original.replace('completed-run', 'completed-bad'))
     const corrupt = await reopened.readSessionRunWindow(projectId, sessionId, 0, ['run-1'])
     expect(corrupt.runs[0]).not.toHaveProperty('environmentManifest')
+  })
+
+  it('rejects a same-size replacement after the writer reports an environment manifest', async () => {
+    const root = await createStorageRoot()
+    const repository = new NotebookRunRepository(root)
+    const scope = {
+      projectId: 'project',
+      sessionId: 'session',
+      lane: createRootNotebookLane('project', 'session', 'root-frame-session')
+    }
+    await repository.loadOrCreate({ ...scope, workspaceCwd: root })
+    const { manifest, checksum } = completedEnvironmentManifest()
+    const directory = join(root, 'runtime', 'provenance', 'environment-manifests')
+    await mkdir(directory, { recursive: true })
+    const path = join(directory, checksum + '.json')
+    const contents = JSON.stringify(manifest, null, 2) + '\n'
+    await writeFile(path, contents)
+    repository.rememberEnvironmentManifest(checksum, await stat(path, { bigint: true }), contents)
+    await writeFile(path + '.tmp', contents.replace('2.0.0', '2.0.1'))
+    await rename(path + '.tmp', path)
+    await expect(
+      repository.appendRun({
+        ...scope,
+        run: admittedRun({
+          status: 'completed',
+          endedAt: 2,
+          environmentManifest: manifest,
+          environmentManifestChecksum: checksum
+        })
+      })
+    ).rejects.toThrow('Environment manifest conflict')
   })
 
   it('publishes and loads shared environment evidence once per operation', async () => {
@@ -1848,6 +1881,24 @@ describe('notebook run repository', () => {
     })
   })
 
+  it('discovers new frames and a recovered root across session reads', async () => {
+    const root = await createStorageRoot()
+    const repository = new NotebookRunRepository(root)
+    const request = { projectId: 'p', sessionId: 's', workspaceCwd: '/workspace' }
+    const manifest = getNotebookRunJsonPath(root, 'p', 's')
+    await repository.loadOrCreate({ ...request, lane: createRootNotebookLane('p', 's', 'root') })
+    expect(await repository.readSessionDocuments('p', 's')).toHaveLength(1)
+    const writer = new NotebookRunRepository(root)
+    await writer.loadOrCreate({ ...request, lane: createFrameNotebookLane('p', 's', 'child') })
+    expect(await repository.readSessionDocuments('p', 's')).toHaveLength(2)
+    const held = join(root, 'held')
+    await rename(manifest, held)
+    expect(await repository.readSessionDocuments('p', 's')).toHaveLength(1)
+    await rename(held, manifest + '.123.tmp')
+    expect(await repository.readSessionDocuments('p', 's')).toHaveLength(2)
+    expect((await stat(manifest)).isFile()).toBe(true)
+  })
+
   it('keeps readable Notebook documents available when one Frame document is corrupt', async () => {
     const root = await createStorageRoot()
     const repository = new NotebookRunRepository(root)
@@ -2096,7 +2147,7 @@ describe('notebook run repository', () => {
         }
       ]
     })
-    expect(rawJson).toContain('"relativePath": "data/processed.csv"')
+    expect(rawJson).toBe(`${JSON.stringify(document)}\n`)
     expect(rawJson).not.toContain('hello,file,contents')
   })
 

@@ -878,17 +878,24 @@ export type AcpSteerFollowUpRequest = {
 
 export type AcpSteerFollowUpTransport = 'acp-steering' | 'codebuddy-acp-steer' | 'opencode-http'
 
+const retryableFollowUpReasons = [
+  'empty-text',
+  'attachments',
+  'no-live-turn',
+  'not-advertised',
+  'prompt-required',
+  'dispatch-failed'
+] as const
+
+export const isRetryableFollowUpRefusal = (reason: unknown): boolean =>
+  retryableFollowUpReasons.some((candidate) => candidate === reason)
+
 export type AcpSteerFollowUpRefuseReason =
-  | 'empty-text'
-  | 'attachments'
-  | 'no-live-turn'
-  | 'not-advertised'
+  | (typeof retryableFollowUpReasons)[number]
   | 'started-new-turn'
-  | 'prompt-required'
   | 'unrecognized-success'
   | 'missing-outcome'
   | 'unknown-outcome'
-  | 'dispatch-failed'
 
 export type AcpSteerFollowUpResult =
   | {

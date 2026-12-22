@@ -1,6 +1,7 @@
-import { createHash } from 'node:crypto'
 import { inflateRawSync } from 'node:zlib'
 import { z } from 'zod'
+import { marketplaceContentDigest, type SubscribedMarketplacePackage } from './source-package'
+export { marketplaceContentDigest, type SubscribedMarketplacePackage }
 import { skillMarketplaceStableVersionPattern } from '../../shared/skill-marketplace'
 import {
   isAppOwnedSkillRootFile,
@@ -18,6 +19,11 @@ export const marketplaceReceiptSchema = z.strictObject({
     .string()
     .max(128)
     .regex(/^[a-z0-9]+(?:-[a-z0-9]+)*$/),
+  legacyId: z
+    .string()
+    .max(128)
+    .regex(/^[a-z0-9]+(?:-[a-z0-9]+)*$/)
+    .optional(),
   version: z.string().max(128).regex(skillMarketplaceStableVersionPattern),
   // Signed catalog revision, not a transport-specific Git commit.
   snapshotId: hash,
@@ -32,27 +38,7 @@ export type MarketplacePackage = {
   files: FetchedSkillFile[]
   receipt: Omit<MarketplaceReceipt, 'installedContentSha256'>
 }
-
-// Protocol v1 hashes exact UTF-8 path bytes and contents, with unsigned 64-bit length framing.
-export function marketplaceContentDigest(files: readonly FetchedSkillFile[]): string {
-  const digest = createHash('sha256').update('OpenScience Skill content digest v1\0')
-  const length = (value: number): Buffer => {
-    const bytes = Buffer.alloc(8)
-    bytes.writeBigUInt64BE(BigInt(value))
-    return bytes
-  }
-  for (const file of [...files].sort((a, b) =>
-    Buffer.compare(Buffer.from(a.relativePath), Buffer.from(b.relativePath))
-  )) {
-    const path = Buffer.from(file.relativePath)
-    digest
-      .update(length(path.length))
-      .update(path)
-      .update(length(file.content.length))
-      .update(file.content)
-  }
-  return digest.digest('hex')
-}
+export type AnyMarketplacePackage = MarketplacePackage | SubscribedMarketplacePackage
 
 // Published shards use ordinary, unencrypted STORE/DEFLATE ZIP records. Unlike manual imports,
 // this boundary never skips a malformed, duplicate or unsupported entry. Inflation is bounded by

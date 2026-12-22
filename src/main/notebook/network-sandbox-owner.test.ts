@@ -2412,6 +2412,175 @@ describe('NotebookNetworkSandboxOwner', () => {
     },
     15_000
   )
+  it.each([
+    'persistence failure',
+    'unreadable receipt',
+    'package files remain',
+    'process receipt release fails',
+    'completed in background'
+  ] as const)(
+    'keeps the standard Shell file handoff consistent after %s',
+    async (scenario) => {
+      const fixture = await mkdtemp(join(tmpdir(), 'os-shell-file-handoff-'))
+      fixtureDirectories.push(fixture)
+      const records = join(fixture, 'notebook-file-cleanup')
+      const options = {
+        resourceRoot: fixture,
+        configRoot: fixture,
+        temporaryRoot: join(fixture, 'commands'),
+        getSettings: async () => DEFAULT_NOTEBOOK_NETWORK_SETTINGS,
+        persistAlwaysAllow: vi.fn(),
+        requestDecision: vi.fn(),
+        platform: 'win32' as const
+      }
+      const owner = new NotebookNetworkSandboxOwner(options)
+      backend.isWindowsProtectionConfigured.mockResolvedValue(false)
+      backend.wrap.mockImplementationOnce(async ({ env }) => ({
+        argv: [process.execPath],
+        env,
+        annotateStderr: (stderr: string) => stderr,
+        processTreeProof: { path: join(fixture, 'proof'), token: 'proof' },
+        cleanup: async () => ({
+          processState: 'started-and-reaped',
+          processesTerminated: true,
+          networkClosed: true,
+          temporaryResourcesRemoved: scenario !== 'package files remain'
+        })
+      }))
+      const wrapped = await owner.wrap({
+        executable: process.execPath,
+        args: [],
+        env: {},
+        cwd: fixture,
+        commandText: '',
+        sessionId: 'session',
+        projectId: 'project',
+        runtime: 'bash',
+        superviseProcessTree: true,
+        windowsShellControlPipe: 'test-control',
+        filesystem: {
+          readOnlyRoots: [],
+          readWriteRoots: [fixture],
+          deniedReadRoots: [],
+          deniedWriteRoots: []
+        }
+      })
+      const root = wrapped.env.TEMP!
+      const denied = Object.assign(new Error('access denied'), { code: 'EACCES', path: root })
+      const actual = await vi.importActual<typeof import('node:fs/promises')>('node:fs/promises')
+      const cleanupId = root.slice(root.lastIndexOf('command-') + 'command-'.length)
+      const releaseShellProcessOwnership = vi.fn()
+      const firstRemoval = Promise.withResolvers<void>()
+      const continueRemoval = Promise.withResolvers<void>()
+      if (scenario === 'process receipt release fails') {
+        releaseShellProcessOwnership.mockImplementationOnce(() => {
+          throw denied
+        })
+      }
+      if (scenario === 'persistence failure') await writeFile(records, 'not a directory')
+      if (scenario === 'unreadable receipt') {
+        vi.mocked(readFile).mockImplementation(async (path, ...args) => {
+          if (path === root + '.receipt') throw denied
+          return actual.readFile(path, ...args)
+        })
+      } else {
+        let attempts = 0
+        vi.mocked(rm).mockImplementation(async (path, options) => {
+          if (path === root) {
+            if (++attempts === 1 && scenario === 'completed in background') {
+              firstRemoval.resolve()
+              await continueRemoval.promise
+            }
+            if (attempts === 1 || scenario === 'persistence failure') throw denied
+          }
+          return actual.rm(path, options)
+        })
+      }
+      try {
+        const outcome: NotebookSandboxProcessOutcome = {
+          processState: 'started-and-reaped',
+          processesTerminated: true,
+          releaseShellProcessOwnership
+        }
+        const cleanup = wrapped.cleanup('timeout', outcome)
+        if (scenario === 'completed in background') {
+          await firstRemoval.promise
+          const disposing = owner.dispose()
+          try {
+            await expect(
+              Promise.race([
+                disposing.then(() => 'disposed'),
+                new Promise((resolve) => {
+                  setTimeout(() => resolve('waiting for handoff'), 25)
+                })
+              ])
+            ).resolves.toBe('waiting for handoff')
+          } finally {
+            continueRemoval.resolve()
+            await disposing
+          }
+        }
+        const result = await cleanup
+        if (
+          scenario === 'completed in background' ||
+          scenario === 'process receipt release fails'
+        ) {
+          if (scenario === 'process receipt release fails') {
+            expect(result.fileCleanupDetached).toBeUndefined()
+            expect(result.temporaryCleanupId).toBe(cleanupId)
+            expect(existsSync(join(records, cleanupId + '.json'))).toBe(true)
+            expect(existsSync(root)).toBe(true)
+            await expect(wrapped.cleanup('timeout', outcome)).resolves.toMatchObject({
+              fileCleanupDetached: true
+            })
+          } else {
+            expect(result.fileCleanupDetached).toBe(true)
+          }
+          const restartedOwner = new NotebookNetworkSandboxOwner(options)
+          const serviceOptions = {
+            configRoot: fixture,
+            dataRoot: fixture,
+            projectId: 'project',
+            processSandbox: restartedOwner
+          }
+          const service = new NotebookRuntimeService(serviceOptions)
+          const request = { projectId: 'project', sessionId: 'session', id: cleanupId }
+          try {
+            // Race the background retry while its original file cleanup record still exists.
+            await expect(
+              service.terminateMonitoredProcess({ ...request, notebookCleanupId: cleanupId })
+            ).resolves.toBeUndefined()
+            await expect(readdir(records)).resolves.toEqual(['stopped-' + cleanupId + '.json'])
+            const restarted = new NotebookRuntimeService(serviceOptions)
+            try {
+              await expect(
+                restarted.getProcessMonitor({ sourceIds: [cleanupId], stopScope: request })
+              ).resolves.toMatchObject({ stoppedSourceIds: [cleanupId] })
+            } finally {
+              await restarted.dispose()
+            }
+          } finally {
+            await service.dispose()
+            await restartedOwner.dispose()
+          }
+        } else {
+          expect(result).toMatchObject({ temporaryResourcesRemoved: false })
+          expect(result.fileCleanupDetached).toBeUndefined()
+          expect(releaseShellProcessOwnership).not.toHaveBeenCalled()
+          expect(existsSync(root)).toBe(true)
+          if (scenario === 'package files remain') {
+            expect(vi.mocked(rm).mock.calls.some(([path]) => path === root)).toBe(false)
+          }
+        }
+      } finally {
+        vi.mocked(readFile).mockImplementation(actual.readFile)
+        vi.mocked(rm).mockImplementation(actual.rm)
+        await owner.dispose()
+      }
+    },
+    15_000
+  )
+
   it('keeps inherited PATH access optional only on native Windows while preserving explicit roots', async () => {
     const pathRoot = await mkdtemp(join(tmpdir(), 'open-science-path-root-'))
     fixtureDirectories.push(pathRoot)

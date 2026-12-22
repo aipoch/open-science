@@ -6761,6 +6761,59 @@ describe('PdfPreviewContent', () => {
     ).toBe(true)
   })
 
+  it('lets the reader choose a zoom percentage from the toolbar menu', async () => {
+    await act(async () => {
+      root.render(<PdfPreviewContent path="/workspace/paper.pdf" name="paper.pdf" />)
+    })
+    await vi.waitFor(() => expect(container.querySelector('canvas')).not.toBeNull())
+
+    const percentageButton = screen.getByRole('button', { name: 'Zoom percentage: 100%' })
+    expect(percentageButton.textContent).toBe('100%')
+    expect(percentageButton.classList).toContain('[@media(pointer:coarse)]:min-w-11')
+    await act(async () => {
+      fireEvent.pointerDown(percentageButton, { button: 0, pointerId: 1 })
+      fireEvent.click(percentageButton)
+    })
+
+    expect(screen.getByRole('menu')).toBeTruthy()
+    expect(screen.getAllByRole('menuitem').map((item) => item.textContent)).toEqual([
+      '50%',
+      '75%',
+      '100%',
+      '125%',
+      '150%',
+      '175%',
+      '200%',
+      '250%',
+      '300%'
+    ])
+    await act(async () => screen.getByRole('menuitem', { name: '150%' }).click())
+
+    expect(screen.getByRole('button', { name: 'Zoom percentage: 150%' }).textContent).toBe('150%')
+  })
+
+  it('lets the reader choose a zoom percentage with the keyboard', async () => {
+    await act(async () => {
+      root.render(<PdfPreviewContent path="/workspace/paper.pdf" name="paper.pdf" />)
+    })
+    await vi.waitFor(() => expect(container.querySelector('canvas')).not.toBeNull())
+
+    const percentageButton = screen.getByRole('button', { name: 'Zoom percentage: 100%' })
+    await act(async () => {
+      percentageButton.focus()
+      fireEvent.keyDown(percentageButton, { key: 'ArrowDown' })
+    })
+    expect(screen.getByRole('menu')).toBeTruthy()
+
+    const target = screen.getByRole('menuitem', { name: '125%' })
+    await act(async () => {
+      target.focus()
+      fireEvent.keyDown(target, { key: 'Enter' })
+    })
+
+    expect(screen.getByRole('button', { name: 'Zoom percentage: 125%' }).textContent).toBe('125%')
+  })
+
   it('shows the current and total pages and navigates from an entered page number', async () => {
     vi.mocked(createManagedPdfLoadingTask).mockReturnValue({
       promise: Promise.resolve({

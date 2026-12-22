@@ -1,5 +1,8 @@
 {
   "ownerPaths": [
+    "src/renderer/src/components/source-editor/SourceEditor.test.tsx",
+    "src/renderer/src/components/source-editor/SourceEditor.tsx",
+    "src/renderer/src/components/source-editor/test-helpers.ts",
     "src/renderer/src/components/ui/alert-dialog.tsx",
     "src/renderer/src/components/ui/badge.tsx",
     "src/renderer/src/components/ui/button.tsx",
@@ -61,6 +64,8 @@
     "src/renderer/src/components/ui/use-horizontal-scroll-fade.ts"
   ],
   "interfacePaths": [
+    "src/renderer/src/components/source-editor/SourceEditor.tsx",
+    "src/renderer/src/components/source-editor/test-helpers.ts",
     "src/renderer/src/components/ui/badge.tsx",
     "src/renderer/src/components/ui/button.tsx",
     "src/renderer/src/components/ui/card.tsx",
@@ -143,9 +148,10 @@
     "src/renderer/src/components/ui/alert/alert-banner.tsx",
     "src/renderer/src/components/ui/use-horizontal-scroll-fade.ts"
   ],
-  "consumerModules": [],
+  "consumerModules": ["renderer_package_import_surfaces"],
   "testFiles": {
     "owner": [
+      "src/renderer/src/components/source-editor/SourceEditor.test.tsx",
       "src/renderer/src/components/ui/control-primitives.render.test.tsx",
       "src/renderer/src/components/ui/dialog.render.test.tsx",
       "src/renderer/src/components/ui/editable-number-combobox.render.test.tsx",

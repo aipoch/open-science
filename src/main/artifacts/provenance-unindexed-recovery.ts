@@ -5,11 +5,17 @@ import { dirname, join } from 'node:path'
 
 import type { PrismaClient } from '@prisma/client'
 
+import { requireAgentArtifactVersion } from './provenance-version-kind'
 import { artifactProvenanceGraphMatchesTarget } from './artifact-provenance-graph'
 import { canonicalJson, sha256, type CanonicalJson } from './provenance-canonical'
 import { decodeArtifactExecutionSnapshot } from './provenance-execution-snapshot-decoder'
 import { normalizeArtifactFilename as normalizeFilename } from './provenance-version-writer'
-import { resolveStorageKey, storageKey } from './provenance-storage'
+import {
+  type ArtifactVersionMirrors,
+  resolveStorageKey,
+  storageKey,
+  versionMirrorsSynced
+} from './provenance-storage'
 import { ArtifactCompatibilityScanIncompleteError, type ArtifactRepository } from './repository'
 import { contentBlobIdForVersion, registerContentBlob } from '../storage/content-blob-registry'
 
@@ -35,6 +41,7 @@ type ArtifactUnindexedRecoveryResult = {
 }
 
 type ArtifactProvenanceUnindexedRecoveryOptions = {
+  ensurePendingMirrors: ArtifactVersionMirrors['ensurePendingMirrors']
   storageRoot: string
   getClient: () => Promise<PrismaClient>
   compatibilityRepository: Pick<ArtifactRepository, 'findPendingVersionRouting'>
@@ -136,9 +143,38 @@ class ArtifactProvenanceUnindexedRecovery {
         if (!versionEntry.isDirectory() || !SAFE_SEGMENT_PATTERN.test(versionEntry.name)) continue
         const existing = await client.artifactVersion.findUnique({
           where: { id: versionEntry.name },
-          select: { id: true }
+          select: {
+            id: true,
+            state: true,
+            producerRunId: true
+          }
         })
-        if (existing) continue
+        if (existing) {
+          // A pending Notebook row survives a crash between save and mirror publication.
+          // Keep retryable failures out of the unowned-directory quarantine path below.
+          if (
+            existing.state === 'pending' &&
+            existing.producerRunId &&
+            !versionMirrorsSynced(this.options.storageRoot, existing.id)
+          ) {
+            const row = await client.artifactVersion.findFirst({
+              where: {
+                id: existing.id,
+                artifactId: lineageEntry.name,
+                state: 'pending',
+                originKind: 'agent_generated',
+                artifact: { is: { projectId: state.projectId, sessionId: state.appSessionId } }
+              }
+            })
+            if (row?.executionSnapshotJson)
+              await this.options.ensurePendingMirrors(
+                requireAgentArtifactVersion(row),
+                state.projectId,
+                state.appSessionId
+              )
+          }
+          continue
+        }
 
         const versionDirectory = join(versionsRoot, versionEntry.name)
         try {

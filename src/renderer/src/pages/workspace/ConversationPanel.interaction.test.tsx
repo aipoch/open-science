@@ -3162,37 +3162,131 @@ describe('ConversationPanel composer intake', () => {
     window.api = previousApi
   })
 
-  it('saves early elicitation edits when the correlated activity arrives later', async () => {
-    const fields = [
+  const datasetRequest = {
+    requestId: 'dataset-request',
+    sessionId: 'analysis',
+    toolCallId: 'dataset-tool',
+    message: 'Which dataset?',
+    fields: [
       {
-        id: 'question_0',
-        label: 'Scope',
+        id: 'dataset',
+        label: 'Dataset',
         kind: 'single-select' as const,
+        required: true,
         options: [
-          { value: 'a', label: 'A' },
-          { value: 'b', label: 'B' }
+          { value: 'Alpha', label: 'Alpha' },
+          { value: 'Beta', label: 'Beta' }
         ]
+      }
+    ]
+  }
+  const datasetTool = {
+    id: datasetRequest.toolCallId,
+    kind: 'tool' as const,
+    title: 'Questions',
+    status: 'in_progress' as const,
+    eventIds: [],
+    sortIndex: 1,
+    promptMessageId: 'current',
+    createdAt: 1,
+    updatedAt: 1
+  }
+  const analysisSession: ChatSession = {
+    id: datasetRequest.sessionId,
+    projectId: 'project-a',
+    title: 'Analysis',
+    cwd: '/workspace',
+    status: 'running',
+    activeRun: { promptMessageId: 'current', startedAt: 1 },
+    messages: [],
+    liveInteractionState: { permission: false, elicitation: true },
+    createdAt: 1,
+    updatedAt: 1
+  }
+
+  it.each(['request', 'empty tool', 'pending record'])(
+    'submits Beta once when the %s arrives first',
+    async (first) => {
+      const respond = vi.fn().mockResolvedValue(undefined)
+      const pending = {
+        ...datasetTool,
+        elicitation: {
+          message: datasetRequest.message,
+          fields: datasetRequest.fields,
+          state: 'pending' as const
+        }
+      }
+      const activities = first === 'request' ? [] : [first === 'empty tool' ? datasetTool : pending]
+      const view = { activeSession: { ...analysisSession, activities } }
+      if (first !== 'request') {
+        renderPanel({ view })
+        expect(getComposerForm().classList.contains('invisible')).toBe(false)
+        expect(getComposerForm().hasAttribute('inert')).toBe(true)
+      }
+      const elicitation = { requests: [datasetRequest], respond }
+      renderPanel({ view, elicitation })
+      const beta = (): HTMLInputElement | null =>
+        container.querySelector('input[type="radio"][value="Beta"]')
+      expect(beta()).not.toBeNull()
+      await act(async () => beta()!.click())
+      renderPanel({
+        view: { activeSession: { ...analysisSession, activities: [pending] } },
+        elicitation
+      })
+      expect(container.querySelectorAll('[data-testid="elicitation-composer"]')).toHaveLength(1)
+      expect(beta()?.checked).toBe(true)
+      await act(async () => {
+        container
+          .querySelector<HTMLButtonElement>(
+            '[data-testid="elicitation-composer"] button[type="submit"]'
+          )!
+          .click()
+      })
+      expect(respond).toHaveBeenCalledExactlyOnceWith({
+        requestId: 'dataset-request',
+        action: 'accept',
+        answers: [{ fieldId: 'dataset', value: 'Beta' }]
+      })
+      renderPanel({
+        view: { activeSession: { ...analysisSession, liveInteractionState: undefined } }
+      })
+      expect(container.querySelector('[data-testid="elicitation-composer"]')).toBeNull()
+      expect(getComposerForm().hasAttribute('inert')).toBe(false)
+    }
+  )
+
+  it('releases the composer when a late tool identifies a previous prompt', () => {
+    const elicitation = { requests: [datasetRequest] }
+    renderPanel({ view: { activeSession: analysisSession }, elicitation })
+    expectComposerCoveredByBlockingOverlay()
+
+    renderPanel({
+      view: {
+        activeSession: {
+          ...analysisSession,
+          activities: [{ ...datasetTool, promptMessageId: 'previous' }]
+        }
       },
-      { id: 'question_0_custom', label: 'Other', kind: 'text' as const }
+      elicitation
+    })
+    expect(container.querySelector('[data-testid="elicitation-composer"]')).toBeNull()
+    expect(getComposerForm().hasAttribute('inert')).toBe(false)
+  })
+
+  it('saves early elicitation edits when the correlated activity arrives later', async () => {
+    const choice = { ...datasetRequest.fields[0], required: false }
+    const fields = [
+      { ...choice, id: 'question_0' },
+      { id: 'question_0_custom', label: 'Other', kind: 'text' as const },
+      { ...choice, id: 'question_1', label: 'Comparison dataset' },
+      { id: 'question_1_custom', label: 'Other', kind: 'text' as const }
     ]
     const request = {
-      requestId: 'early-request',
-      sessionId: 'early-session',
-      toolCallId: 'early-activity',
-      message: 'Choose a scope',
-      fields
+      ...datasetRequest,
+      fields,
+      durable: { kind: 'agent-user-choice' as const, requestId: datasetRequest.requestId }
     }
-    const session: ChatSession = {
-      id: request.sessionId,
-      projectId: 'project-a',
-      title: 'Early input',
-      cwd: '/workspace',
-      status: 'waiting-for-user',
-      messages: [],
-      activities: [],
-      createdAt: 1,
-      updatedAt: 1
-    }
+    const session = analysisSession
     useSessionStore.setState({ ...createInitialSessionState(), sessions: [session] })
     const show = (): void =>
       renderPanel({
@@ -3200,6 +3294,12 @@ describe('ConversationPanel composer intake', () => {
         elicitation: { requests: [request] }
       })
     show()
+    await act(async () => {
+      container.querySelector<HTMLButtonElement>('[data-testid="elicitation-option-Beta"]')!.click()
+    })
+    await act(async () => {
+      container.querySelector<HTMLButtonElement>('[aria-label="Next question"]')!.click()
+    })
     const textarea = container.querySelector<HTMLTextAreaElement>(
       '[aria-label="Type your own answer"]'
     )!
@@ -3210,23 +3310,38 @@ describe('ConversationPanel composer intake', () => {
       )
       textarea.dispatchEvent(new Event('input', { bubbles: true }))
     })
-    expect(useSessionStore.getState().sessions[0].elicitationEditDrafts).toBeUndefined()
+    const switchAwayAndBack = (): void => {
+      renderPanel({
+        view: { activeSession: { ...session, id: 'writing', liveInteractionState: undefined } }
+      })
+      show()
+      expect(
+        container.querySelector<HTMLTextAreaElement>('[aria-label="Type your own answer"]')?.value
+      ).toBe('Written before activity')
+    }
+    switchAwayAndBack()
+    await act(async () =>
+      useSessionStore.setState({
+        sessions: [{ ...useSessionStore.getState().sessions[0], activities: [datasetTool] }]
+      })
+    )
+    show()
+    switchAwayAndBack()
+    const currentTextarea = container.querySelector('[aria-label="Type your own answer"]')
     await act(async () =>
       useSessionStore.setState({
         sessions: [
           {
-            ...session,
+            ...useSessionStore.getState().sessions[0],
             activities: [
               {
-                id: request.toolCallId,
-                kind: 'tool',
-                title: 'AskUserQuestion',
-                status: 'in_progress',
-                eventIds: [],
-                sortIndex: 1,
-                createdAt: 1,
-                updatedAt: 1,
-                elicitation: { message: request.message, fields, state: 'pending' }
+                ...datasetTool,
+                elicitation: {
+                  message: request.message,
+                  fields,
+                  state: 'pending',
+                  durable: request.durable
+                }
               }
             ]
           }
@@ -3234,10 +3349,13 @@ describe('ConversationPanel composer intake', () => {
       })
     )
     show()
-    expect(container.querySelector('textarea[aria-label="Type your own answer"]')).toBe(textarea)
+    expect(container.querySelectorAll('[data-testid="elicitation-composer"]')).toHaveLength(1)
+    expect(container.querySelector('textarea[aria-label="Type your own answer"]')).toBe(
+      currentTextarea
+    )
     expect(
       useSessionStore.getState().sessions[0].elicitationEditDrafts?.[request.toolCallId]?.values
-        .question_0_custom
+        .question_1_custom
     ).toBe('Written before activity')
     await act(async () => root.unmount())
     root = createRoot(container)
@@ -3245,6 +3363,14 @@ describe('ConversationPanel composer intake', () => {
     expect(
       container.querySelector<HTMLTextAreaElement>('[aria-label="Type your own answer"]')?.value
     ).toBe('Written before activity')
+    await act(async () => {
+      container.querySelector<HTMLButtonElement>('[aria-label="Previous question"]')!.click()
+    })
+    expect(
+      container
+        .querySelector('[data-testid="elicitation-option-Beta"]')
+        ?.getAttribute('data-selected')
+    ).toBe('true')
   })
 
   it('shows structured input in a content-bounded lane without notebook chrome', async () => {
@@ -3707,6 +3833,73 @@ describe('ConversationPanel composer intake', () => {
     expect(container.querySelector('[data-testid="elicitation-composer"]')).toBeNull()
     expect(document.body.querySelector('[role="dialog"]')).toBeNull()
     expectComposerCoveredByBlockingOverlay()
+  })
+
+  it('restores the draft and queue after permission, credential, live question and plan', () => {
+    const session: ChatSession = {
+      ...analysisSession,
+      messages: planOriginMessages(),
+      activeRun: { promptMessageId: 'interaction-1', startedAt: 1 },
+      status: 'waiting-plan-approval',
+      activePlanProjection: {
+        ...completedPlanProjection,
+        approval: 'pending',
+        lifecycle: 'awaiting_approval'
+      }
+    }
+    const composer = { view: { doc: docFromText('Keep this draft') } }
+    const conversation = {
+      queue: {
+        items: [{ id: 'later', text: 'Analyze next', attachmentCount: 0, phase: 'queued' as const }]
+      }
+    }
+    const credential = {
+      id: 'credential-1',
+      credentialId: 'openalex',
+      connector: 'literature',
+      method: 'openalex_search_works',
+      sessionId: session.id
+    } as const
+    const lanes = ['permission', 'credential', 'elicitation', 'plan']
+    for (const lane of lanes) {
+      renderPanel({
+        composer,
+        conversation,
+        view: {
+          activeSession: lane === 'plan' ? { ...session, liveInteractionState: undefined } : session
+        },
+        permissions: {
+          requests: lane === 'permission' ? [{ requestId: 'permission-1' } as never] : [],
+          credentialRequests: lane === 'permission' || lane === 'credential' ? [credential] : []
+        },
+        elicitation: { requests: lane === 'plan' ? [] : [datasetRequest] }
+      })
+      expect(
+        lanes.filter((name) => container.querySelector('[data-testid="' + name + '-composer"]'))
+      ).toEqual([lane])
+      expectComposerCoveredByBlockingOverlay()
+    }
+    renderPanel({
+      composer,
+      conversation,
+      view: {
+        activeSession: {
+          ...session,
+          status: 'idle',
+          activeRun: undefined,
+          activePlanProjection: undefined,
+          liveInteractionState: undefined
+        }
+      }
+    })
+    expect(getComposerForm().hasAttribute('inert')).toBe(false)
+    expect(getComposerEditor().textContent).toBe('Keep this draft')
+    act(() =>
+      container.querySelector<HTMLButtonElement>('[data-testid="composer-queue-trigger"]')!.click()
+    )
+    expect(container.querySelector('[data-testid="composer-queue-item"]')?.textContent).toContain(
+      'Analyze next'
+    )
   })
 
   it('serializes a pending question ahead of Plan approval in the shared blocking lane', () => {
@@ -11270,7 +11463,7 @@ describe('ConversationPanel unified failure notices', () => {
 
 it.each(['legacy', 'turn'] as const)(
   'keeps an imported %s failure out of the live error area',
-  (surface) => {
+  async (surface) => {
     const response =
       'stream disconnected before completion: Transport error: network error: error decoding response body'
     const error = 'Internal error: ' + response
@@ -11307,7 +11500,8 @@ it.each(['legacy', 'turn'] as const)(
       }
     }
     const original = structuredClone(activeSession)
-    renderPanel({ view: { activeSession } })
+    vi.stubGlobal('api', { ...window.api, packageAttachments: { list: async () => [] } })
+    await act(async () => renderPanel({ view: { activeSession } }))
     const liveAlerts = (): Element[] =>
       [...container.querySelectorAll('[data-testid="composer-notice-slot"]')].filter(
         (alert) => !alert.closest('[data-slot="historical-turn-outcome"]')
@@ -11326,7 +11520,6 @@ it.each(['legacy', 'turn'] as const)(
       expect(history).toBeNull()
       expect(container.textContent).not.toContain(error)
     }
-    expect(container.textContent).toContain('Session package guide')
     expect(activeSession).toEqual(original)
 
     renderPanel({ view: { activeSession, actionError: 'Could not fork session' } })
@@ -11368,7 +11561,23 @@ it('keeps the imported conversation read-only and opens its source guide', async
   expect(
     container.querySelector('[data-testid="conversation-composer-dock"]')?.childElementCount
   ).toBe(0)
-  renderPanel({ view: { activeSession } })
+  vi.stubGlobal('api', {
+    ...window.api,
+    packageAttachments: {
+      list: async () => [
+        {
+          readOnly: true,
+          index: {
+            projectId: activeSession.projectId,
+            sessionId: activeSession.id,
+            files: [],
+            resourceReferences: [{ kind: 'skill', id: 'analysis', name: 'Analysis' }]
+          }
+        }
+      ]
+    }
+  })
+  await act(async () => renderPanel({ view: { activeSession } }))
   const history = container.querySelector('[aria-label="Imported research history"]')!
   expect(history.textContent).not.toContain('Fork to continue')
   expect(history.textContent).not.toContain('View replay')
@@ -11435,6 +11644,7 @@ it.each(['question', 'delegated question', 'plan', 'permission', 'delegated perm
         manifestChecksum: 'a'.repeat(64)
       }
     }
+    vi.stubGlobal('api', { ...window.api, packageAttachments: { list: async () => [] } })
     if (kind === 'question') {
       activeSession.activities = [
         {
@@ -11493,13 +11703,9 @@ it.each(['question', 'delegated question', 'plan', 'permission', 'delegated perm
     expect(importedHistory?.querySelector('details')).toBeNull()
     expect(importedHistory?.textContent).not.toContain('Package source')
     expect(importedHistory?.textContent).not.toContain('Imported on')
-    expect(importedHistory?.textContent).toContain('Session package guide')
-    expect(importedHistory?.textContent).not.toContain('View replay')
-    expect(importedHistory?.textContent).not.toContain('Generate research film')
     expect(window.api.researchVideo.start).not.toHaveBeenCalled()
     expect(getConversationHeader().textContent).not.toContain('Generate research film')
     expect(getConversationHeader().querySelector('[aria-label="Play research film"]')).toBeNull()
-    expect(importedHistory?.textContent).not.toContain('Fork to continue')
     expect(container.querySelector('[data-testid="blocking-composer-overlay"]')).toBeNull()
     expect(container.textContent).not.toContain('Asked by Researcher')
     expect(

@@ -60,6 +60,12 @@ is never passed to the agent.
   different permission profiles. Managed OpenCode file reads are bound to the session, turn, and
   call ID and rechecked before an approval is released; the file open after that check is not
   atomic, and provider-internal tool calls outside the desktop bridge are not intercepted.
+- Before sharing an OpenCode worker, launching a user-installed CodeBuddy CLI, or admitting a Codex
+  delegation, Open-Science probes the actual executable with an isolated session against a synthetic
+  local loopback model to verify its tool inventory and permission behavior; unknown tool shapes
+  fail closed, and runtime file-identity checks reduce replacement races without making OS
+  path-based execution atomic. Admitted managed OpenCode Skill package paths are readable through
+  the desktop read gateway while unrelated protected paths remain blocked.
 
 ## Code and Notebook execution
 
@@ -99,6 +105,13 @@ back to standard mode when protection fails. A bypass of an enforced boundary is
 Agent-native file tools such as Read/Write/Edit run in their selected Agent process, outside
 the Notebook execution sandbox. Their restrictions depend on the framework and its own
 sandbox/permission configuration; a framework-specific restriction is not a guarantee for all Agents.
+
+Revoking a shared folder grant or switching it to read-only saves immediately and applies to new
+kernels and commands, but does not interrupt running Notebooks: an already-running kernel keeps its
+existing file access until restarted. On Windows protected mode, handles already open for writing
+can remain writable until closed; in macOS and Linux restricted mode, running kernels retain prior
+access until restarted. The Notebook toolbar warns about affected sessions and lets you restart an
+idle Notebook to apply the updated grant.
 
 Remote compute adopts the security boundary of the remote host: approved commands run as
 the configured account. Use a dedicated least-privilege account and review the command,
@@ -173,6 +186,11 @@ they used.
   status, ratings, private notes, and Open-Science PDF annotations stay local. Team journal datasets
   and CSL citation styles are downloaded from the team server when synced and uploaded when a team
   administrator publishes or replaces them.
+- The message center's **Team** tab syncs announcements and resource events from the configured
+  Team server (using conditional polling and a server-sent event stream) and checks installed Team
+  Skill receipts against the server. Announcement bodies render with raw HTML disabled; external
+  images load only over HTTPS without a referrer, and links open with `noopener noreferrer`.
+  Notification state is held in memory for the active Team session.
 
 Adding Kilo Gateway without an API key sends an anonymous catalog refresh to Kilo so the eligible
 free models can be listed; no account identity is included. Image and model requests made through a
@@ -205,12 +223,19 @@ use and caches it on the machine, in the same way a managed framework runtime is
 download carries no session content. When an external Audio Speech-compatible service is selected
 for research-film narration, that service receives the narration text — or a sample text for a
 voice preview — over HTTPS (HTTP is permitted only on loopback), and redirects are rejected so text
-and credentials are not forwarded to another host. The finished film is rendered on the machine, and a paired
+and credentials are not forwarded to another host. With the **MiniMax** presets, narration goes to
+the selected **China** or **Global** endpoint; requests are never retried against the other region,
+and switching regions clears region-specific credentials and private voice IDs. The finished film is
+rendered on the machine, and a paired
 browser receives it through a bridge that transfers the film into a sandboxed document with its own
 opaque origin. That document runs the film's scripts, but it has no network connections, cannot
 submit forms, and cannot open windows or navigate the application. The viewer's own page comes from
 the application and admits only local nested documents, such as the scene frames a 3D film player
 uses.
+
+- Image generation and editing with **Hy-Image-3.5** through Tencent TokenHub send the prompt and
+  source images to the selected **China** or **International** endpoint; signed HTTP image download
+  links returned by the service are upgraded to HTTPS before download.
 
 Dictation downloads a speech engine and its language model on demand, and both are checked against
 the same size and digest. The engine comes from the project CDN; the language model comes from the

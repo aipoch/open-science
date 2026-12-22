@@ -85,7 +85,11 @@ import {
   toPersistedSession,
   useSessionStore
 } from '../../stores/session-store'
-import { sessionAwaitsHistoryReplay } from '../../stores/session-actionability'
+import {
+  pendingBindingSessionIds,
+  pendingBindingTarget,
+  sessionAwaitsHistoryReplay
+} from '../../stores/session-actionability'
 import type { ChatSession } from '../../stores/session-store-contract'
 import type {
   SessionHydrationSelection,
@@ -2511,22 +2515,22 @@ const loadPersistedSessions = async (
   reconnecting = false
 ): Promise<LoadAllSessionsResult | ListSessionSummariesResult | undefined> => {
   const previousSessions = preserveLocalDrafts ? useSessionStore.getState().sessions : []
-  const restoreLocalDrafts = (): void => {
+  const restoreLocalDrafts = (pendingSelection?: string, drafts = previousSessions): void => {
     if (!preserveLocalDrafts) return
     useSessionStore.setState((state) => {
       const sessions = state.sessions.map((session) => {
-        const previous = previousSessions.find((candidate) => candidate.id === session.id)
+        const previous = drafts.find((candidate) => candidate.id === session.id)
         if (!previous) return session
         return retainSessionRecoveryDrafts(session, previous)
       })
-      for (const previous of previousSessions) {
+      for (const previous of drafts) {
         if (
           (previous.isPending || retainedNewSessionIds.has(previous.id)) &&
           !sessions.some((session) => session.id === previous.id)
         )
           sessions.push(previous)
       }
-      const preferred = currentSelection()?.sessionId
+      const preferred = currentSelection()?.sessionId ?? pendingSelection
       return {
         sessions,
         ...(preferred && sessions.some((session) => session.id === preferred)
@@ -2549,9 +2553,11 @@ const loadPersistedSessions = async (
       (previousSelection.activeRun ||
         previousSelection.status === 'running' ||
         previousSelection.status.startsWith('waiting-'))
+    const bindingTargets = pendingBindingSessionIds(useSessionStore.getState().sessions)
     const summariesToHydrate = result.sessions.filter(
       (session) =>
         session.needsStartupRecovery ||
+        bindingTargets.has(session.id) ||
         (session.id === retrySessionId && (restoreRuntimeState || !api.loadHistoryPage))
     )
     const hydratedSessions = new Map(
@@ -2580,6 +2586,28 @@ const loadPersistedSessions = async (
     // The retained workspace remains navigable during a reload. Do not replay the selection from
     // the Retry click over a later user navigation (including an explicitly cleared selection).
     const selection = currentSelection()
+    // A prompt can bind or be cancelled during the reads. Restore only still-live placeholders.
+    const drafts = preserveLocalDrafts ? useSessionStore.getState().sessions : []
+    if (preserveLocalDrafts && hydratedSessions.size > 0) {
+      // Validate both selected and background reads after the entire batch settles. A first
+      // prompt can already be running locally at the same revision as its empty seed.
+      const liveById = new Map(drafts.map((session) => [session.id, session]))
+      for (const summary of summariesToHydrate) {
+        const body = hydratedSessions.get(summary.id)
+        if (!body) continue
+        const live = liveById.get(summary.id)
+        const revision = sessionRevision(body)
+        const liveRevision = live ? sessionRevision(live) : -1
+        const keepLocalWork =
+          !reconnecting &&
+          live &&
+          live.contentLoaded !== false &&
+          revision === liveRevision &&
+          hasLocalSessionWork(live)
+        if (revision < Math.max(summary.revision, liveRevision) || keepLocalWork)
+          hydratedSessions.delete(summary.id)
+      }
+    }
     const selected = selection?.sessionId ? hydratedSessions.get(selection.sessionId) : undefined
     useSessionStore
       .getState()
@@ -2595,7 +2623,7 @@ const loadPersistedSessions = async (
         useSessionStore.getState().upsertPersistedSession(hydrated)
       }
     }
-    restoreLocalDrafts()
+    restoreLocalDrafts(drafts.find((s) => s.isPending && s.id === selection?.sessionId)?.id, drafts)
     return result
   }
 
@@ -3419,6 +3447,8 @@ const createStoreSaver = (
     if (
       current.selectedSessionId === source.id ||
       isSessionHistoryVisible(source.id) ||
+      // Publishing a previous eviction can synchronously start another binding.
+      current.sessions.some((session) => pendingBindingTarget(session) === source.id) ||
       current.sessions.find((session) => session.id === source.id) !== source ||
       previousSessions.find((session) => session.id === source.id) !== source ||
       persistence.recovery.get(`session:${source.id}`) ||
@@ -4610,9 +4640,18 @@ const useSessionPersistence = (
           readOnlyHistory.delete(selected.loaded.id)
           readOnlyHistory.set(selected.loaded.id, selected)
         }
+        const overBudget = (): boolean =>
+          readOnlyHistory.size > 16 || retainedBytes > MAX_HISTORY_BODY_BYTES
+        if (!overBudget()) return
+        const bindingTargets = pendingBindingSessionIds(state.sessions)
         for (const [id, entry] of readOnlyHistory) {
-          if (readOnlyHistory.size <= 16 && retainedBytes <= MAX_HISTORY_BODY_BYTES) break
-          if (id === state.selectedSessionId || isSessionHistoryVisible(id)) continue
+          if (!overBudget()) break
+          if (
+            bindingTargets.has(id) ||
+            id === state.selectedSessionId ||
+            isSessionHistoryVisible(id)
+          )
+            continue
           if (!save.releaseReadOnlySession(entry.loaded, entry.summary, entry.verifyBody)) continue
           readOnlyHistory.delete(id)
           historySummaries.set(id, entry.summary)

@@ -77,7 +77,7 @@ export async function introductionDocumentParts(
       for (let i = node.childNodes.length - 1; i >= 0; i--) nodes.push(node.childNodes[i])
     }
     if (!defaultTreeAdapter.isElementNode(node) || node.tagName !== 'img') continue
-    const src = node.attrs.find((attr) => attr.name === 'src')?.value
+    const src = node.attrs.find((attr) => attr.name === 'src')?.value.trim()
     const attributes = node.sourceCodeLocation?.attrs
     if (attributes?.src && src && parsePackageNoteDestination(src)) {
       sources.push({ ...attributes.src, destination: src })

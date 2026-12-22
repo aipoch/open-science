@@ -19,6 +19,7 @@ import type { AgentFrameworkId, SessionAgentConfiguration } from '../../../../sh
 import { imageAttachmentMimeType, type UploadedAttachment } from '../../../../shared/uploads'
 import {
   projectSessionActionability,
+  resolveWorkspaceElicitation,
   resolveRootPermissionPending
 } from '../../stores/session-actionability'
 import { useSessionStore } from '../../stores/session-store'
@@ -100,7 +101,10 @@ type PreparedExistingWorkspacePrompt = {
 type ExistingWorkspacePromptAdmission = Readonly<{
   sessionId: string
   session: ChatSession | undefined
-  runtimeState: Pick<AcpStateSnapshot, 'pendingPermissions' | 'promptInFlightSessionIds'>
+  runtimeState: Pick<
+    AcpStateSnapshot,
+    'pendingPermissions' | 'pendingElicitations' | 'promptInFlightSessionIds'
+  >
   allowCompactionRecovery: boolean
 }>
 
@@ -147,6 +151,8 @@ const canPrepareExistingWorkspacePrompt = ({
         ? { ...session, agentPromptInFlight: false }
         : session,
       {
+        elicitationPending: resolveWorkspaceElicitation(session, runtimeState.pendingElicitations)
+          .elicitationPending,
         rootPermissionPending: resolveRootPermissionPending(
           runtimeState.pendingPermissions,
           sessionId

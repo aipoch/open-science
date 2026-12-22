@@ -29,6 +29,7 @@ import {
 } from '@/components/action-menu'
 import type { ReferenceExportRequest } from '@aipoch/literature-library/client'
 import type {
+  LiteratureAttachmentView,
   LiteratureItemView,
   LiteratureReadingStatus
 } from '@aipoch/literature-library/contracts'
@@ -75,6 +76,10 @@ type Target = {
   singleId?: string
   count: number
   allMatching: boolean
+}
+
+function firstAttachment(entry: LiteratureItemView): LiteratureAttachmentView | undefined {
+  return entry.attachments.find((attachment) => attachment.versions[0])
 }
 
 function SelectionKeys({
@@ -238,8 +243,7 @@ export function LiteratureRowMenu({
       {
         hidden: multiple,
         disabled: ({ entry }) => {
-          const version = entry.attachments.find((attachment) => attachment.versions[0])
-            ?.versions[0]
+          const version = firstAttachment(entry)?.versions[0]
           return (
             !version ||
             version.availability === 'unavailable' ||
@@ -248,7 +252,10 @@ export function LiteratureRowMenu({
             )
           )
         },
-        execute: ({ entry }) => actions.current.previewFirstAttachment(entry)
+        execute: ({ entry }) => {
+          const attachment = firstAttachment(entry)
+          if (attachment) actions.current.previewAttachment(entry, attachment)
+        }
       }
     )
     const clipboardDisabled = copying || !navigator.clipboard?.writeText

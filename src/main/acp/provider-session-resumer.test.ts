@@ -453,6 +453,27 @@ const createHarness = (options: HarnessOptions = {}): ResumerHarness => {
 }
 
 describe('AcpProviderSessionResumer', () => {
+  it('adopts a fresh built-in Agent for an incompatible fallback ID but preserves explicit bindings', async () => {
+    const initialBackend = {
+      ...backend,
+      backendId: 'open-science-agent',
+      framework: getAgentFramework('open-science-agent')
+    }
+    const legacy = createHarness({ initialBackend })
+    await expect(legacy.resume()).resolves.toMatchObject({
+      sessionId: 'stable-app-session',
+      contextReset: true
+    })
+    expect(legacy.request).not.toHaveBeenCalled()
+    expect(legacy.adopt).toHaveBeenCalledOnce()
+
+    const error = new Error('Session resume identity mismatch')
+    const bound = createHarness({ initialBackend, resumeError: error })
+    await expect(bound.resume({ providerSessionId: 'stable-app-session' })).rejects.toBe(error)
+    expect(bound.request).toHaveBeenCalledOnce()
+    expect(bound.adopt).not.toHaveBeenCalled()
+  })
+
   it.each([true, false])(
     'refuses an unconfigured exporter before attaching or refreshing the Session (attached=%s)',
     async (attached) => {

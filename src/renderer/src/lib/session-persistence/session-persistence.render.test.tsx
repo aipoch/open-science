@@ -1022,6 +1022,46 @@ describe('session persistence startup', () => {
     }
   )
 
+  it('keeps the oldest loaded body only while a pending prompt is binding to it', async () => {
+    const histories = Array.from({ length: 18 }, (_, i) =>
+      createPersistedSession({ id: `binding-${i}`, number: i + 1 })
+    )
+    const loadOne = installHistory(histories)
+    await act(async () => root.render(<Probe />))
+    const open = async (index: number): Promise<void> => {
+      await act(async () => {
+        useSessionStore.getState().selectSession(histories[index].id)
+      })
+    }
+    const body = (index: number): ChatSession =>
+      useSessionStore.getState().sessions.find((s) => s.id === histories[index].id)!
+    const bindTo = async (pendingBindingSessionId?: string): Promise<void> => {
+      await act(async () => {
+        useSessionStore.setState(({ sessions }) => ({
+          sessions: sessions.map((s) => (s.isPending ? { ...s, pendingBindingSessionId } : s))
+        }))
+      })
+    }
+
+    await open(0)
+    await act(async () => {
+      useSessionStore.getState().appendPendingUserMessage({
+        projectId: histories[0].projectId,
+        content: 'First prompt'
+      })
+    })
+    await bindTo(histories[0].id)
+    for (let i = 1; i <= 16; i++) await open(i)
+    expect(body(0).contentLoaded).not.toBe(false)
+    expect(body(1).contentLoaded).toBe(false)
+
+    await bindTo(undefined)
+    await open(17)
+    expect(body(0).contentLoaded).toBe(false)
+    expect(loadOne).toHaveBeenCalledTimes(18)
+    expect(saveSession).not.toHaveBeenCalled()
+  })
+
   it('reclaims an inactive edited history when its pending save settles', async () => {
     const histories = Array.from({ length: 17 }, (_, i) =>
       createPersistedSession({ id: `pending-pin-${i}`, number: i + 1 })

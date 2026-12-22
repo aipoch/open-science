@@ -101,6 +101,8 @@ const DOMAIN_OWNED_WEB_RPC_CHANNELS = new Set([
   'settings:lab-wait-login',
   'settings:install-codex',
   'settings:install-opencode',
+  'settings:inspect-skill-marketplace-source',
+  'settings:install-skill-marketplace',
   'sessions:import-package'
 ])
 

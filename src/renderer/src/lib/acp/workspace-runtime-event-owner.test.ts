@@ -3,7 +3,11 @@ import { act, createElement } from 'react'
 import { createRoot } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
-import type { AcpRuntimeEvent, AcpStateSnapshot } from '../../../../shared/acp'
+import type {
+  AcpRuntimeEvent,
+  AcpStateSnapshot,
+  PendingElicitationRequest
+} from '../../../../shared/acp'
 import type { PersistedChatSession } from '../../../../shared/session-persistence'
 import {
   createInitialSessionState,
@@ -263,6 +267,45 @@ describe('live runtime event ingest', () => {
     expect(toPersistedSession(useSessionStore.getState().sessions[0])).toEqual(
       durableAfterAuthority
     )
+  })
+
+  it('releases only the answered Session in an observer despite a late live form snapshot', () => {
+    vi.spyOn(runtimeWriterClient, 'isRuntimeWriter').mockReturnValue(false)
+    useSessionStore
+      .getState()
+      .hydrateSessions([
+        createSession('analysis', 'project-1', 1),
+        createSession('paper', 'project-1', 1)
+      ])
+    const question = (sessionId: string): PendingElicitationRequest => ({
+      sessionId,
+      requestId: `request-${sessionId}`,
+      toolCallId: 'dataset',
+      message: 'Choose a dataset',
+      fields: [{ id: 'dataset', label: 'Dataset', kind: 'text' }]
+    })
+    const waiting = createSnapshot({
+      revision: 2,
+      pendingElicitations: [question('analysis'), question('paper')]
+    })
+    const blocking = (
+      id: string
+    ): ReturnType<typeof projectSessionActionability>['blockingInteraction'] =>
+      projectSessionActionability(
+        useSessionStore.getState().sessions.find((session) => session.id === id)!
+      ).blockingInteraction
+
+    syncWorkspaceInteractionStateFromSnapshot(waiting)
+    expect(blocking('analysis')).toBe('elicitation')
+    expect(blocking('paper')).toBe('elicitation')
+
+    syncWorkspaceInteractionStateFromSnapshot(
+      createSnapshot({ revision: 3, pendingElicitations: [question('paper')] })
+    )
+    expect(blocking('analysis')).toBeUndefined()
+    syncWorkspaceInteractionStateFromSnapshot({ ...waiting })
+    expect(blocking('analysis')).toBeUndefined()
+    expect(blocking('paper')).toBe('elicitation')
   })
 
   it('leaves snapshot-only runtimes on the legacy seam', () => {

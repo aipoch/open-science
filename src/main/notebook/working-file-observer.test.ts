@@ -2412,6 +2412,8 @@ describe('working-file evidence', () => {
         const sessionRoot = join(storageRoot as string, `notebook-${sessionId}`)
         const dataRoot = join(sessionRoot, 'data')
         await mkdir(dataRoot, { recursive: true })
+        // Reusing the first input must still charge the pool before adding the next one.
+        await writeFile(join(dataRoot, 'common.csv'), Buffer.alloc(24 * 1024, 1))
         await writeFile(join(dataRoot, `${sessionId}.csv`), sessionId.padEnd(64 * 1024, sessionId))
         return startWorkingFileObservation(
           {
@@ -2428,13 +2430,13 @@ describe('working-file evidence', () => {
     )
     const results = await Promise.all(requests.map((request) => request.finish()))
 
-    expect(results.map((result) => result.fileEvidence.generationCount).sort()).toEqual([0, 1])
+    expect(results.map((result) => result.fileEvidence.generationCount).sort()).toEqual([1, 2])
     expect(
       results.some((result) =>
         result.fileEvidence.reasonCodes.includes('generation-budget-exceeded')
       )
     ).toBe(true)
-    await expect(readdir(join(projectRoot, 'blobs'))).resolves.toHaveLength(1)
+    await expect(readdir(join(projectRoot, 'blobs'))).resolves.toHaveLength(2)
   })
 
   it('bounds queue wait so a concurrent capture cannot delay Notebook execution indefinitely', async () => {

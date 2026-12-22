@@ -53,17 +53,17 @@
 
 > 이 문서는 영어 `README.md`의 번역본입니다. 내용이 다르면 [영문 원본](../../README.md)을 기준으로 합니다.
 
-### 💡 AIPOCH Open-Science v1.4.5 업데이트
+### 💡 AIPOCH Open-Science v1.4.6 업데이트
 
-_2026년 12월 17일_
+_2026년 12월 20일_
 
-- **팀 문헌 라이브러리 공유**: 참고문헌, PDF 및 AI 개요를 팀과 공유하고, 학술지 데이터셋과 CSL 인용 스타일을 동기화하며, 팀 항목을 개인 라이브러리에 저장할 수 있습니다.
-- **더 풍부한 .science 패키지 소개**: 대화형 HTML 소개를 추가하고, 첨부 파일 카테고리를 끌어 순서를 바꾸며, 가져온 패키지를 전용 작업 공간 안내 탭에서 열 수 있습니다.
-- **다국어 연구 영상 내레이션**: 외부 텍스트 음성 합성 서비스를 연결해 영어, 중국어, 일본어, 프랑스어, 스페인어, 독일어, 한국어 또는 러시아어로 영상을 내레이션할 수 있습니다.
-- **에이전트의 내장 브라우저 연동**: 외부 에이전트가 짧은 시간 동안만 유효한 일회용 링크로 호스트의 내장 브라우저에서 Open-Science를 바로 열 수 있습니다.
-- **더 빠른 문헌 및 세션 작업 흐름**: Shift 키를 누른 채 클릭해 참고문헌 범위를 선택하고, 실패한 일괄 조회만 따로 다시 시도하며, 다시 시도하거나 편집한 후에도 정확한 업로드 버전을 유지합니다.
+- **메시지 센터에서 팀 소식 확인**: 팀 공지를 읽고, 새 팀 스킬과 공유된 팀 케이스 소식을 알림으로 받으며, 설치한 팀 스킬의 업데이트나 제거 상태를 실시간 동기화로 확인할 수 있습니다.
+- **오프라인 3D 에셋 장면**: 내장 3D Assets 스킬의 JavaScript 도구를 사용해 세션의 그림, 데이터, Notebook 결과로 편집 가능한 독립형 HTML 장면을 만들 수 있습니다.
+- **MiniMax 내레이션 프리셋**: 중국 또는 글로벌 지역의 Speech 2.8 HD 또는 Turbo 음성을 구성해 여덟 가지 언어로 연구 영상을 내레이션할 수 있습니다.
+- **문헌 목록에서 첨부 파일 미리 보기**: PDF를 바로 열고, PDF가 아닌 첨부 파일을 표, 이미지, 기타 파일로 그룹화해 살펴할 수 있습니다.
+- **더 매끄러운 패키지와 폴더 권한**: 첨부 파일 폴더에서 소개를 가져오고, 작업 공간 아무 곳에나 `.science` 패키지를 끌어다 놓을 수 있습니다. 폴더 접근 권한을 해지하거나 제한하면 새 작업에 즉시 적용됩니다. 실행 중인 Notebook은 중단되지 않으며, 종료하거나 유휴 상태에서 다시 시작할 때까지 기존 권한이 유지될 수 있습니다.
 
-[v1.4.5 전체 릴리스 노트 보기](https://github.com/aipoch/open-science/releases/tag/v1.4.5)
+[v1.4.6 전체 릴리스 노트 보기](https://github.com/aipoch/open-science/releases/tag/v1.4.6)
 
 <a id="share-your-research"></a>
 
@@ -173,6 +173,7 @@ AIPOCH는 논문 찾기부터 논문 내용에 대한 답변, 연구 계획 실�
 | 발표된 결과 재현            | CORE-Bench-Hard                           | CORE-Bench-Hard — 로컬 평가에서 테스트 과제 37개 중 36개 정답(97.30%). 최종 집계에는 재시험이 포함됩니다.                                              |
 | 데이터에서 가설 발견        | DiscoveryBench                            | DiscoveryBench — 검증 세트에서 선택한 25개 과제의 로컬 모델 평가 평균은 0.7467/1입니다.                                                                |
 | 연구 논문 비교              | ArxivDIGESTables-Clean, 테스트 과제 100개 | **49.03%** (`score_tables/mean`). 대체 평가 모델을 사용한 로컬 평가.                                                                                   |
+| 계산 재료 과학              | CompMat-Bench Tasks (SF)                  | GPT-6.2 Astra를 이용한 로컬 평가에서 전체 절차가 안내된 단일 단계 과제 94개 중 93개를 통과했습니다(**98.9%**).                                         |
 
 <details>
 <summary>평가 범위 및 보고서</summary>
@@ -184,6 +185,8 @@ AIPOCH는 논문 찾기부터 논문 내용에 대한 답변, 연구 계획 실�
 [CORE-Bench-Hard · 재현성 평가 보고서](https://aipoch.com/blog/aipoch-open-science-core-bench-hard)
 
 [ArxivDIGESTables-Clean · 평가 보고서](https://aipoch.com/blog/aipoch-open-science-arxivdigestables-clean)
+
+[CompMat-Bench · 평가 보고서](https://aipoch.com/blog/aipoch-open-science-compmat-bench)
 
 </details>
 

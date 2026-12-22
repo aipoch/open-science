@@ -22,21 +22,29 @@ import type {
   PrivateDestinationRequest,
   PrivateDestinationReview
 } from '../../shared/notebook-network-settings'
-import type {
-  SkillMarketplaceBatchRequest,
-  SkillMarketplaceCatalog,
-  SkillMarketplaceCatalogRequest,
-  SkillMarketplaceDetail,
-  SkillMarketplaceDetailRequest,
-  SkillMarketplaceInstallRequest,
-  SkillMarketplaceInstallResult,
-  SkillMarketplaceResult
+import {
+  OFFICIAL_SKILL_MARKETPLACE_SOURCE_ID,
+  type AddSkillMarketplaceSourceRequest,
+  type InspectSkillMarketplaceSourceRequest,
+  type RemoveSkillMarketplaceSourceRequest,
+  type SkillMarketplaceBatchRequest,
+  type SkillMarketplaceCatalog,
+  type SkillMarketplaceCatalogRequest,
+  type SkillMarketplaceDetail,
+  type SkillMarketplaceDetailRequest,
+  type SkillMarketplaceInstallRequest,
+  type SkillMarketplaceInstallResult,
+  type SkillMarketplaceResult,
+  type SkillMarketplaceSourceCandidate,
+  type SkillMarketplaceSourceView
 } from '../../shared/skill-marketplace'
 import type { SpecialistListItem } from '../../shared/specialist'
 import { netFetchWithManualRedirect } from '../network-fetch'
 import { getProjectDbClient } from '../projects/prisma-client'
+import { policyForSkillMarketplaceEntry } from '../skill-marketplace/installation'
 import { SkillMarketplaceInstallQueue } from '../skill-marketplace/install-queue'
 import { SkillMarketplaceService } from '../skill-marketplace/service'
+import { SkillMarketplaceSourceRepository } from '../skill-marketplace/source-repository'
 import { attachSkillDiagnostics } from '../skills/diagnostics'
 import { ClaudeCodeSkillMaterializer } from '../skills/materializer'
 import { ClassificationSettingsOwner } from './classification-settings'
@@ -201,6 +209,14 @@ import { connectorSkillSourceDir } from '../connectors/provision'
 import { ALL_CONNECTOR_IDS } from '../connectors/registry'
 import { renderSkillDoc } from '../connectors/skill-doc'
 import { SkillCatalogModule, type SkillCatalogEntry } from '../skills/catalog'
+import { broadcastToRenderers } from '../renderer-broadcast'
+import { resourceActivity } from '../resource-diagnostics/activity'
+import { TeamNotificationSyncService } from './team-notifications'
+import type {
+  TeamAnnouncementDetailResult,
+  TeamAnnouncementMarkReadResult,
+  TeamNotificationSnapshot
+} from '../../shared/team-notifications'
 import { UserSkillRepository } from '../skills/user-skill-repository'
 import { resolveConfigRoot } from '../storage-root'
 import { wsl2BashPreviewStatus } from '../wsl/wsl2-preview-gate'
@@ -228,7 +244,12 @@ import type {
 import type { ConnectorTemplateExport } from './connector-template'
 import { ConnectorSettingsModule, type CustomServerSecurityChangeGuard } from './connector-settings'
 import { getCredentialStore } from './credential-store-mode'
-import { isCredentialStorageAvailable, isEncryptionAvailable } from './crypto'
+import {
+  encryptKey,
+  isCredentialStorageAvailable,
+  isEncryptionAvailable,
+  tryDecryptKey
+} from './crypto'
 import { DeviceCredentialStore, type ResolvedOAuthDeviceCredential } from './device-credentials'
 import { createSettingsIdSequence } from './id-sequence'
 import type { LocalShellRuntimeMutation } from './local-shell-runtime-mutation'
@@ -356,12 +377,34 @@ export type SettingsServiceOptions = {
 // object shared by the settings IPC handlers and the ACP runtime. Secrets are decrypted here only
 // transiently; nothing that leaves this object (views, spawn config aside) carries plaintext.
 class SettingsService {
-  private readonly skillMarketplace = new SkillMarketplaceService(netFetchWithManualRedirect)
+  private readonly skillMarketplace: SkillMarketplaceService
   private readonly skillMarketplaceQueue = new SkillMarketplaceInstallQueue({
     retainSnapshot: (request) => this.skillMarketplace.retainSnapshot(request),
     install: (request, signal) => this.performSkillMarketplaceInstall(request, false, signal),
     refresh: () => this.skills.refreshMarketplace()
   })
+
+  listSkillMarketplaceSources(): Promise<SkillMarketplaceSourceView[]> {
+    return this.skillMarketplace.listSources()
+  }
+
+  inspectSkillMarketplaceSource(
+    request: InspectSkillMarketplaceSourceRequest,
+    callerId?: string
+  ): Promise<SkillMarketplaceSourceCandidate> {
+    return this.skillMarketplace.inspectSource(request, callerId)
+  }
+
+  addSkillMarketplaceSource(
+    request: AddSkillMarketplaceSourceRequest,
+    callerId?: string
+  ): Promise<SkillMarketplaceSourceView> {
+    return this.skillMarketplace.addSource(request, callerId)
+  }
+
+  removeSkillMarketplaceSource(request: RemoveSkillMarketplaceSourceRequest): Promise<boolean> {
+    return this.skillMarketplace.removeSource(request)
+  }
 
   startSkillMarketplaceBatch(
     request: SkillMarketplaceBatchRequest,
@@ -400,13 +443,26 @@ class SettingsService {
         snapshotId: z.string().regex(/^[a-f0-9]{64}$/),
         id: z
           .string()
-          .max(128)
-          .regex(/^[a-z0-9]+(?:-[a-z0-9]+)*$/),
+          .min(1)
+          .max(256)
+          .refine(
+            (value) => !value.includes('\0') && !value.includes('\r') && !value.includes('\n')
+          ),
+        sourceId: z.string().min(1).max(128).optional(),
         previewUpdate: z.boolean().optional()
       })
+      .refine(
+        (value) =>
+          (value.sourceId && value.sourceId !== OFFICIAL_SKILL_MARKETPLACE_SOURCE_ID) ||
+          /^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(value.id)
+      )
       .safeParse(request)
     if (!parsed.success) return { ok: false, error: 'snapshot-unavailable' }
-    const identity = { snapshotId: parsed.data.snapshotId, id: parsed.data.id }
+    const identity: SkillMarketplaceDetailRequest = {
+      snapshotId: parsed.data.snapshotId,
+      id: parsed.data.id,
+      ...(parsed.data.sourceId ? { sourceId: parsed.data.sourceId } : {})
+    }
     const result = await this.skillMarketplace.detail(identity)
     if (!result.ok) return result
     let updatePreview: SkillMarketplaceDetail['updatePreview']
@@ -431,15 +487,42 @@ class SettingsService {
         }
       }
     }
+    const isSubscribed = Boolean(
+      result.value.entry.sourceId &&
+      result.value.entry.sourceId !== OFFICIAL_SKILL_MARKETPLACE_SOURCE_ID
+    )
+    let installation = isSubscribed
+      ? await this.skills.marketplaceInstallation(
+          result.value.entry.installationKey ??
+            result.value.entry.skillName ??
+            result.value.entry.id,
+          result.value.entry.version,
+          undefined,
+          undefined,
+          policyForSkillMarketplaceEntry(result.value.entry)
+        )
+      : await this.skills.marketplaceInstallation(
+          result.value.entry.installationKey ?? result.value.entry.id,
+          result.value.entry.version
+        )
+    if (
+      installation.kind === 'not-installed' &&
+      (result.value.entry.skillName ?? result.value.entry.id) !== result.value.entry.installationKey
+    ) {
+      installation = await this.skills.marketplaceInstallation(
+        result.value.entry.skillName ?? result.value.entry.id,
+        result.value.entry.version,
+        undefined,
+        undefined,
+        policyForSkillMarketplaceEntry(result.value.entry)
+      )
+    }
     return {
       ok: true,
       value: {
         ...result.value,
         ...(updatePreview ? { updatePreview } : {}),
-        installation: await this.skills.marketplaceInstallation(
-          result.value.entry.id,
-          result.value.entry.version
-        )
+        installation
       }
     }
   }
@@ -460,11 +543,20 @@ class SettingsService {
         snapshotId: z.string().regex(/^[a-f0-9]{64}$/),
         id: z
           .string()
-          .max(128)
-          .regex(/^[a-z0-9]+(?:-[a-z0-9]+)*$/),
-        expectedVersion: z.string().max(128).nullable(),
+          .min(1)
+          .max(256)
+          .refine(
+            (value) => !value.includes('\0') && !value.includes('\r') && !value.includes('\n')
+          ),
+        sourceId: z.string().min(1).max(128).optional(),
+        expectedVersion: z.string().min(1).max(128).nullable(),
         updateToken: z.string().uuid().optional()
       })
+      .refine(
+        (value) =>
+          (value.sourceId && value.sourceId !== OFFICIAL_SKILL_MARKETPLACE_SOURCE_ID) ||
+          /^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(value.id)
+      )
       .safeParse(request)
     if (!parsed.success) return { ok: false, error: 'conflict' }
     const { expectedVersion, updateToken, ...identity } = parsed.data
@@ -508,6 +600,7 @@ class SettingsService {
   private readonly skills: SkillCatalogModule
   private readonly connectors: ConnectorSettingsModule
   private readonly teamSkills: TeamSkillService
+  private readonly teamNotifications: TeamNotificationSyncService
   private readonly team: TeamAccountOwner
   private readonly providers: ProviderAccountsModule
   private readonly deviceCredentials: DeviceCredentialStore
@@ -563,6 +656,7 @@ class SettingsService {
   private readonly detachSkillDiagnostics: () => void
 
   async dispose(): Promise<void> {
+    this.teamNotifications.dispose()
     this.teamSkills.dispose()
     const outcomes = await Promise.allSettled([
       this.skillMarketplaceQueue.dispose(),
@@ -654,6 +748,22 @@ class SettingsService {
       withMarketplaceImpactLock: options.withMarketplaceImpactLock,
       githubFetch: options.githubFetch
     })
+    this.skillMarketplace = new SkillMarketplaceService(netFetchWithManualRedirect, {
+      sourceRepository: new SkillMarketplaceSourceRepository(this.configRoot),
+      getGitHubFetch: (tokenOverride) => this.skills.getAuthenticatedGitHubFetch(tokenOverride),
+      encryptToken: (plaintext) => encryptKey(plaintext),
+      decryptToken: (encrypted) => tryDecryptKey(encrypted),
+      onSourceInvalidated: (sourceId) => {
+        const batch = this.skillMarketplaceQueue.get()
+        if (batch?.sourceId === sourceId) this.skillMarketplaceQueue.stop(batch.id)
+      },
+      installedEntryIds: async (entries) => {
+        const states = await this.skills.marketplaceInstallations(entries)
+        return new Set(
+          entries.filter(({ id }) => states[id]?.kind === 'installed').map(({ id }) => id)
+        )
+      }
+    })
     const allocateSettingsIdSequence = createSettingsIdSequence()
     this.runtimeManager = new AgentRuntimeManager({
       repository: this.repository,
@@ -682,12 +792,28 @@ class SettingsService {
       repository: this.repository,
       onChange: () => {
         this.teamSkills?.handleTeamViewChanged()
+        this.teamNotifications?.handleTeamViewChanged()
         Promise.resolve()
           .then(() => options.onTeamStateChanged?.())
           .catch(() => undefined)
       }
     })
     this.teamSkills = new TeamSkillService(this.team, this.skills, this.configRoot)
+    this.teamNotifications = new TeamNotificationSyncService({
+      team: this.team,
+      skills: this.skills,
+      getDesktopActivity: () => resourceActivity.desktopState,
+      subscribeDesktopActivity: (listener) => resourceActivity.subscribeDesktop(listener),
+      onChanged: (snapshot) => {
+        broadcastToRenderers('settings:team-notifications-changed', snapshot)
+      },
+      onAuthBlocked: () => {
+        void this.team.check().catch(() => undefined)
+      },
+      onRecoverUnreachable: () => {
+        void this.team.check().catch(() => undefined)
+      }
+    })
     this.providers = new ProviderAccountsModule({
       commitSharedDestination: (write) => this.notebookNetwork.commitSharedDestination(write),
       repository: this.repository,
@@ -695,7 +821,8 @@ class SettingsService {
       userClaudeDir: this.userClaudeDir,
       userCodexDir,
       allocateSettingsIdSequence,
-      resolveCodeBuddyExecutable: (path) => this.runtimeManager.resolveCodeBuddyExecutable(path),
+      resolveCodeBuddyExecutable: (path, site, signal) =>
+        this.runtimeManager.resolveCodeBuddyExecutable(path, site, signal),
       resolveCodexExecutable: async (adapterPath, nativePath, prepareForHarness) => {
         if (
           prepareForHarness ||
@@ -1565,7 +1692,9 @@ class SettingsService {
 
   // Deletes a personal or imported skill, returning the refreshed list.
   async deleteSkill(request: DeleteSkillRequest): Promise<SkillView[]> {
-    return this.skills.deleteSkill(request, this.skillDeletionGuard)
+    const next = await this.skills.deleteSkill(request, this.skillDeletionGuard)
+    this.teamNotifications.handleLocalSkillsChanged()
+    return next
   }
 
   setSkillDeletionGuard(guard: (request: DeleteSkillRequest) => Promise<void>): void {
@@ -1986,12 +2115,22 @@ class SettingsService {
     return this.team
   }
 
-  executeTeamSkill(
+  async executeTeamSkill(
     request: unknown,
     connection: string,
     signal: AbortSignal
   ): ReturnType<TeamSkillService['execute']> {
-    return this.teamSkills.execute(request, connection, signal)
+    const result = await this.teamSkills.execute(request, connection, signal)
+    if (
+      result.ok &&
+      typeof request === 'object' &&
+      request !== null &&
+      'action' in request &&
+      (request.action === 'install' || request.action === 'publish')
+    ) {
+      this.teamNotifications.handleLocalSkillsChanged()
+    }
+    return result
   }
 
   listTeamCases(query: ListTeamCasesQuery = {}, signal?: AbortSignal): Promise<TeamCasesPage> {
@@ -2036,6 +2175,47 @@ class SettingsService {
 
   logoutTeam(): Promise<TeamView> {
     return this.team.logout()
+  }
+
+  getTeamNotificationsSnapshot(): TeamNotificationSnapshot {
+    return this.teamNotifications.getSnapshot()
+  }
+
+  refreshTeamNotifications(): Promise<TeamNotificationSnapshot> {
+    return this.teamNotifications.refresh()
+  }
+
+  loadMoreTeamAnnouncements(): Promise<TeamNotificationSnapshot> {
+    return this.teamNotifications.loadMoreAnnouncements()
+  }
+
+  getTeamAnnouncementDetail(
+    id: string,
+    connectionKey: string
+  ): Promise<TeamAnnouncementDetailResult> {
+    return this.teamNotifications.getAnnouncementDetail(id, connectionKey)
+  }
+
+  markTeamAnnouncementRead(
+    id: string,
+    connectionKey: string
+  ): Promise<TeamAnnouncementMarkReadResult> {
+    return this.teamNotifications.markAnnouncementRead(id, connectionKey)
+  }
+
+  acknowledgeTeamSkillChanges(
+    keys: readonly string[],
+    connectionKey: string
+  ): TeamNotificationSnapshot {
+    return this.teamNotifications.acknowledgeSkillChanges(keys, connectionKey)
+  }
+
+  notifyTeamNotificationsOnline(): void {
+    this.teamNotifications.notifyOnline()
+  }
+
+  handleLocalSkillsChangedForTeamNotifications(): void {
+    this.teamNotifications.handleLocalSkillsChanged()
   }
 
   cancelCodexLogin(signInInstallId?: string): void | Promise<void> {

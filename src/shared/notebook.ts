@@ -398,6 +398,8 @@ export type NotebookHelperEvidenceStatus =
     }
 
 // Stores one durable notebook execution, including code, output, and generated-file references.
+export type ShellCommandState = 'not-submitted' | 'receipt-missing' | 'receipt-complete'
+
 export type NotebookRunRecord = {
   runId: string
   executionMode?: 'foreground' | 'background'
@@ -498,6 +500,9 @@ export type NotebookRunRecord = {
   truncated?: boolean
   // Exact shell outcome. Optional keeps non-shell and historical records compatible.
   exitCode?: number | null
+  // Evidence captured at settlement, independent of the interpreter's subsequent availability.
+  shellCommandState?: ShellCommandState
+  shellCleanupFailure?: import('./notebook-execution-error').NotebookStopStage
   shellRuntimeStatus?: 'unavailable'
   recovery?: import('./execution-recovery').NotebookExecutionRecovery
   shellErrorCode?:

@@ -123,20 +123,25 @@ describe('provider registry', () => {
     })
   })
 
-  it.each(['claude-sonnet-5-5', 'claude-haiku-5-5', 'claude-fable-5-2'])(
-    'offers %s with its published capabilities and preserves the default',
-    (model) => {
-      expect(getVendorModelIds('anthropic')).toContain(model)
-
-      expect(getVendorModelContextWindow('anthropic', model)).toBe(1_000_000)
-      expect(isVendorModelMultimodal('anthropic', model)).toBe(true)
-      expect(resolveVendorModelApiEndpoints('anthropic', model)).toEqual(['messages'])
-      expect(getVendorModelReasoningCapability('anthropic', model)).toEqual({
-        supported: true,
-        values: ['low', 'medium', 'high', 'xhigh', 'max']
-      })
-    }
-  )
+  it.each([
+    'claude-sonnet-5-6',
+    'claude-opus-5-6',
+    'claude-sonnet-5-5',
+    'claude-haiku-5-5',
+    'claude-fable-5-2'
+  ])('offers %s with its published capabilities on the Anthropic Messages API', (model) => {
+    expect(getVendorModelIds('anthropic')).toContain(model)
+    expect(
+      getOfficialVendor('anthropic')?.models.find(({ id }) => id === model)?.maxOutputTokens
+    ).toBe(128_000)
+    expect(getVendorModelContextWindow('anthropic', model)).toBe(1_000_000)
+    expect(isVendorModelMultimodal('anthropic', model)).toBe(true)
+    expect(resolveVendorModelApiEndpoints('anthropic', model)).toEqual(['messages'])
+    expect(getVendorModelReasoningCapability('anthropic', model)).toEqual({
+      supported: true,
+      values: ['low', 'medium', 'high', 'xhigh', 'max']
+    })
+  })
 
   it('defines a static endpoint and catalog unless the connection supplies both', () => {
     for (const vendor of OFFICIAL_VENDORS) {

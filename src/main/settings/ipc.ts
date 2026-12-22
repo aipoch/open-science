@@ -81,6 +81,9 @@ import type {
 } from '../../shared/wsl-setup'
 import { SettingsService } from './service'
 import type {
+  AddSkillMarketplaceSourceRequest,
+  InspectSkillMarketplaceSourceRequest,
+  RemoveSkillMarketplaceSourceRequest,
   SkillMarketplaceDetailRequest,
   SkillMarketplaceCatalogRequest,
   SkillMarketplaceBatchRequest,
@@ -410,6 +413,50 @@ const registerSettingsIpcHandlers = ({
   )
   ipcMainHandle('settings:lab-refresh', () => snapshotCommits.projectAfter(service.refreshTeam()))
   ipcMainHandle('settings:lab-logout', () => snapshotCommits.projectAfter(service.logoutTeam()))
+  ipcMainHandle('settings:team-notifications-snapshot', () =>
+    service.getTeamNotificationsSnapshot()
+  )
+  ipcMainHandle('settings:team-notifications-refresh', () => service.refreshTeamNotifications())
+  ipcMainHandle('settings:team-notifications-load-more', () => service.loadMoreTeamAnnouncements())
+  ipcMainHandle(
+    'settings:team-notifications-detail',
+    (_event, id: unknown, connectionKey: unknown) => {
+      if (typeof id !== 'string' || !id.trim()) {
+        return { ok: false as const, code: 'not-found' as const }
+      }
+      return service.getTeamAnnouncementDetail(
+        id,
+        typeof connectionKey === 'string' ? connectionKey : ''
+      )
+    }
+  )
+  ipcMainHandle(
+    'settings:team-notifications-mark-read',
+    (_event, id: unknown, connectionKey: unknown) => {
+      if (typeof id !== 'string' || !id.trim()) {
+        return { ok: false as const, code: 'not-found' as const }
+      }
+      return service.markTeamAnnouncementRead(
+        id,
+        typeof connectionKey === 'string' ? connectionKey : ''
+      )
+    }
+  )
+  ipcMainHandle(
+    'settings:team-notifications-ack-skills',
+    (_event, keys: unknown, connectionKey: unknown) => {
+      const validKeys = Array.isArray(keys)
+        ? keys.filter((entry): entry is string => typeof entry === 'string' && entry.length > 0)
+        : []
+      return service.acknowledgeTeamSkillChanges(
+        validKeys,
+        typeof connectionKey === 'string' ? connectionKey : ''
+      )
+    }
+  )
+  ipcMainHandle('settings:team-notifications-online', () => {
+    service.notifyTeamNotificationsOnline()
+  })
   ipcMainHandle(
     'settings:refresh-provider-models',
     (_event, request: RefreshProviderModelsRequest) =>
@@ -486,6 +533,24 @@ const registerSettingsIpcHandlers = ({
   ipcMainHandle(
     'settings:list-skill-marketplace',
     (_event, request?: SkillMarketplaceCatalogRequest) => service.listSkillMarketplace(request)
+  )
+  ipcMainHandle('settings:list-skill-marketplace-sources', () =>
+    service.listSkillMarketplaceSources()
+  )
+  ipcMainHandle(
+    'settings:inspect-skill-marketplace-source',
+    (_event, request: InspectSkillMarketplaceSourceRequest) =>
+      service.inspectSkillMarketplaceSource(request)
+  )
+  ipcMainHandle(
+    'settings:add-skill-marketplace-source',
+    (_event, request: AddSkillMarketplaceSourceRequest) =>
+      service.addSkillMarketplaceSource(request)
+  )
+  ipcMainHandle(
+    'settings:remove-skill-marketplace-source',
+    (_event, request: RemoveSkillMarketplaceSourceRequest) =>
+      service.removeSkillMarketplaceSource(request)
   )
   ipcMainHandle('settings:get-skill-marketplace-batch', () => service.getSkillMarketplaceBatch())
   ipcMainHandle('settings:stop-skill-marketplace-batch', (_event, id: string) =>

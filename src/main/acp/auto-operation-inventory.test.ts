@@ -167,6 +167,7 @@ describe('Auto operation completeness against real tool registrations', () => {
     )
     const sharedContracts = {
       literatureDiscovery: digest(readSource(join(mainRoot, 'literature/discovery-contract.ts'))),
+      notebookInputs: digest(readSource(join(mainRoot, 'notebook/mcp-inputs.ts'))),
       planSchema: digest(z.toJSONSchema(generatePlanToolSchema)),
       planValidation: digest(readSource(join(mainRoot, '../shared/session-plan/contract.ts'))),
       activityDeclaration: digest(readSource(join(mainRoot, '../shared/activity-groups.ts'))),
@@ -174,10 +175,10 @@ describe('Auto operation completeness against real tool registrations', () => {
     }
     expect({ definitions, notebookSchemas, sharedContracts }).toEqual({
       definitions: {
-        // Reviewed: errors name a code and next step, and legacy top-level content/encoding is
-        // rejected in favor of source. Allow-once disposition and owner-checked source access are unchanged.
+        // Reviewed: writes reopen the turn file and reuse context only for the same environment
+        // and file identity. Live RPC authorization and the allow-once disposition are unchanged.
         'artifacts/mcp-server.ts':
-          '9e0e7684e9ce91f56ba4e6bfc49bcd2a1bb97bf6dd2a22bd686307c9d634dde2',
+          '2a6106905c6a81777531d1e9992c8cbff7662ddc53f542cf0456e00d9795ee62',
         // Reviewed: size guidance now includes the preset minimum edge. Image tool identities,
         // allow-once decisions, turn capabilities and source ownership checks are unchanged.
         'image-model/mcp-server.ts':
@@ -227,8 +228,12 @@ describe('Auto operation completeness against real tool registrations', () => {
         // schema and projection. Its RPC method, input schema and Auto disposition are unchanged.
         // Reviewed: the advertised Notebook catalog includes WSL setup tools for the managed
         // OpenCode route. Tool schemas, RPC dispatch and authorization paths are unchanged.
+        // Reviewed: Shell receipts and cleanup stages only change output projection and guidance.
+        // The Auto operation classifier, input schemas and RPC dispatch remain unchanged.
+        // Reviewed: MCP and OpenCode share the input definitions below. Background query/cancel
+        // and environment listing retain their existing RPC methods and Auto classifications.
         'notebook/mcp-server.ts':
-          '9800540e5b5f0c6e1c1bcbd87aebb23a3da8079551ba86fa6083f0a80c011bf8',
+          'e6980b51a833b2306494ebf4fc8a85f4b955aee8f0f5d969a53a6389d1152c36',
 
         // Reviewed: explicit decisions take precedence over legacy approval and still reach
         // the existing Plan authorization checks. Decisions mixed with Plan content are rejected.
@@ -251,6 +256,7 @@ describe('Auto operation completeness against real tool registrations', () => {
         request_network_access: '019beadbad4627d5ad4dc2c1bfbf5cc3f777ecf5382df20291952cadbba3eeaf'
       },
       sharedContracts: {
+        notebookInputs: 'ada85438216b9416c66ce1ec43d40473bb1c76f51e37c775b5f9f7ed15e9baad',
         activityDeclaration: '1739b6cfadd2912aa53f4d11bf69d908da37d5f822476a998b928e9de7ddffdc',
         literatureDiscovery: '3ded9eab859b472f0d20d7a232c8971a517f3b493db318efb0a07753278fdee6',
         planSchema: 'c2ad11adc69debd0b7bc3ef591f1b6f4f7b50f3a80e7ecb35158788878dbe002',

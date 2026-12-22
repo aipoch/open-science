@@ -96,6 +96,7 @@
         "scripts/package-verification-plan.mjs",
         "scripts/package-verification-plan.test.ts",
         "scripts/build-backend.mjs",
+        "scripts/bundle-notebook-inputs.mjs",
         "scripts/windows-signing-policy.mjs",
         "scripts/windows-signing-policy.test.ts",
         "scripts/wsl2-build-flags.mjs",
@@ -247,6 +248,7 @@
         "src/main/agent-framework/codebuddy.ts",
         "src/main/agent-framework/codex.ts",
         "src/main/agent-framework/opencode-desktop-probe.ts",
+        "src/main/agent-framework/opencode-notebook-plugin.ts",
         "src/main/agent-framework/opencode.ts",
         "src/main/agent-framework/pi-runtime.ts",
         "src/main/agent-framework/reviewer-mcp-transport.ts",
@@ -255,7 +257,11 @@
         "packages/reproducibility/**",
         "src/main/artifacts/artifact-reproducibility-export.ts",
         "src/main/artifacts/durability.ts",
+        "src/main/artifacts/execution-evidence-log.ts",
+        "src/main/artifacts/mcp-server.ts",
+        "src/main/artifacts/pending-file-transaction.ts",
         "src/main/artifacts/publication-owner.ts",
+        "src/main/artifacts/storage-access.ts",
         "src/main/cli-install/launcher.ts",
         "src/main/composition/notebook-bridge.ts",
         "src/main/composition/settings-effects.ts",
@@ -314,6 +320,7 @@
         "src/main/notebook/kernel-executable-read-root.ts",
         "src/main/notebook/local-rpc-server.ts",
         "src/main/notebook/managed-runtime-guard.ts",
+        "src/main/notebook/mcp-inputs.ts",
         "src/main/notebook/mcp-server.ts",
         "packages/environment/src/micromamba-cache-recovery.ts",
         "packages/environment/src/micromamba-cache.ts",
@@ -359,6 +366,7 @@
         "src/main/settings/claude-install.ts",
         "src/main/settings/codebuddy-auth.ts",
         "src/main/settings/codebuddy-detect.ts",
+        "src/main/settings/codebuddy-probe.ts",
         "src/main/settings/codebuddy-profile.ts",
         "src/main/settings/codex-auth.ts",
         "src/main/settings/codex-harness-auth.ts",
@@ -895,6 +903,19 @@
         "e2e/fixtures/session-outcome-fault.ts"
       ],
       "tests": ["scripts/fake-agent-session-write-fault.test.ts"],
+      "capabilities": ["desktop_e2e_unit_readers"]
+    },
+    {
+      "id": "desktop_e2e_reader_codebuddy_detection",
+      "role": "overlay",
+      "paths": [
+        "e2e/fixtures/fake-opencode.mjs",
+        "e2e/fixtures/kernel-fence.mjs",
+        "e2e/fixtures/macos-acceptance.mjs",
+        "e2e/fixtures/research-analysis.mjs",
+        "e2e/fixtures/upload-manifest.mjs"
+      ],
+      "tests": ["src/main/settings/codebuddy-detect.test.ts"],
       "capabilities": ["desktop_e2e_unit_readers"]
     },
     {

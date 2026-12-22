@@ -3466,7 +3466,9 @@ class NotebookLocalRpcServer {
                         recordStopFailure(error)
                         activeRequest.settle()
                       }
-                    : undefined,
+                    : method === 'executeShell'
+                      ? recordStopFailure
+                      : undefined,
                   artifactCapability
                 )
               )

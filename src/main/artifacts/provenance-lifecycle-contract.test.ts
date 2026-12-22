@@ -341,9 +341,9 @@ describe('artifact provenance durable lifecycle contract', () => {
         return Reflect.apply(findMany, value.client.artifactVersion, args)
       })
 
-    await expect(
-      repository.finalizeRun(finalizationRequest(version.versionId, session))
-    ).resolves.toHaveLength(1)
+    const request = finalizationRequest(version.versionId, session)
+    await expect(repository.finalizeRun(request)).resolves.toHaveLength(1)
+    await expect(repository.finalizeRun(request, { projectFiles: false })).resolves.toEqual([])
     expect(read).toHaveBeenCalledOnce()
     await expect(
       value.client.artifactVersion.findUniqueOrThrow({ where: { id: version.versionId } })

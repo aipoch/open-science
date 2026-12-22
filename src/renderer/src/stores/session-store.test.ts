@@ -8740,6 +8740,82 @@ describe('truncateSessionFromMessage', () => {
     })
   })
 
+  it('keeps ordinary form inputs before the activity arrives and clears only matching edits', () => {
+    seedSession({ activities: [] })
+    const owner = useSessionStore.getState()
+    const request = {
+      sessionId: 'session-1',
+      toolCallId: 'form',
+      requestId: 'request-1',
+      message: 'Dataset settings',
+      fields: [
+        { id: 'enabled', label: 'Enabled', kind: 'boolean' as const },
+        { id: 'count', label: 'Count', kind: 'integer' as const },
+        { id: 'weight', label: 'Weight', kind: 'number' as const },
+        { id: 'note', label: 'Note', kind: 'text' as const, minLength: 5 },
+        {
+          id: 'tags',
+          label: 'Tags',
+          kind: 'multi-select' as const,
+          minItems: 2,
+          options: [
+            { value: 'a', label: 'Alpha' },
+            { value: 'b', label: 'Beta' }
+          ]
+        }
+      ]
+    }
+    const draft = {
+      ...editSnapshot,
+      values: { enabled: false, count: 0, weight: 0.5, note: 'part', tags: ['b'] }
+    }
+    owner.setElicitationEditDraft(
+      'session-1',
+      'form',
+      'request-1',
+      {
+        ...draft,
+        activeQuestionIndex: 1
+      },
+      request
+    )
+    expect(useSessionStore.getState().sessions[0].elicitationEditDrafts?.form).toBeUndefined()
+    owner.setElicitationEditDraft('session-1', 'form', 'request-1', draft, request)
+    owner.setElicitationEditDraft('session-1', 'form', 'old-request', undefined)
+    expect(useSessionStore.getState().sessions[0].elicitationEditDrafts?.form).toEqual(draft)
+    owner.setElicitationEditDraft('session-1', 'form', 'request-1', undefined)
+    expect(useSessionStore.getState().sessions[0].elicitationEditDrafts?.form).toBeUndefined()
+  })
+
+  it('retains a live edit when a save receipt arrives before its activity', () => {
+    seedSession({ activities: [] })
+    const owner = useSessionStore.getState()
+    owner.setElicitationPending('session-1', true, { liveProjection: 'writer' })
+    const draft = { ...editSnapshot, values: { dataset: 'beta' } }
+    owner.setElicitationEditDraft('session-1', 'form', 'request-1', draft, {
+      sessionId: 'session-1',
+      toolCallId: 'form',
+      requestId: 'request-1',
+      message: 'Dataset',
+      fields: [
+        {
+          id: 'dataset',
+          label: 'Dataset',
+          kind: 'single-select',
+          options: [{ value: 'beta', label: 'Beta' }]
+        }
+      ]
+    })
+    const source = useSessionStore.getState().sessions[0]
+    expect(source.elicitationEditDrafts?.form).toEqual(draft)
+    owner.applyDurableSessionProjection({
+      source,
+      session: toPersistedSession(source),
+      mode: 'replace-persisted-if-current'
+    })
+    expect(useSessionStore.getState().sessions[0].elicitationEditDrafts?.form).toEqual(draft)
+  })
+
   it('keeps bounded elicitation edits in memory across save acknowledgements', () => {
     seedEditableElicitation()
     const before = useSessionStore.getState().sessions[0]

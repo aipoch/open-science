@@ -437,6 +437,60 @@ describe('Team account owner', () => {
     })
   })
 
+  it.each([
+    new TeamApiError('timeout', 'Lost refresh response'),
+    new TeamApiError('network', 'Connection reset'),
+    new TeamApiError('server-error', 'Bad gateway', 502)
+  ])('does not replay a refresh token after an ambiguous $code failure', async (error) => {
+    const dir = await createRoot()
+    await seedSettings(dir)
+    const api = createApi()
+    api.refreshToken.mockRejectedValue(error)
+    const { owner, credentials } = await createOwner(dir, api)
+    await seedSession(credentials, { tokenExpiresAt: Date.now() - 1_000 })
+
+    await owner.initialize()
+    expect(owner.getView().state).toBe('expired')
+    expect(await credentials.readSession()).toBeUndefined()
+    await owner.check()
+    expect(api.refreshToken).toHaveBeenCalledTimes(1)
+  })
+
+  it('shares the token endpoint Retry-After across restore, checks and forced refresh', async () => {
+    const dir = await createRoot()
+    await seedSettings(dir)
+    const api = createApi()
+    let now = Date.now()
+    api.refreshToken
+      .mockRejectedValueOnce(
+        new TeamApiError('rate-limited', 'Wait', 429, 'RATE_LIMITED', undefined, 60_000)
+      )
+      .mockResolvedValueOnce({
+        accessToken: 'at_recovered',
+        refreshToken: 'rt_recovered',
+        expiresIn: 900,
+        tokenExpiresAt: now + 900_000
+      })
+    const { owner, credentials } = await createOwner(dir, api, { now: () => now })
+    await seedSession(credentials, { tokenExpiresAt: now - 1_000 })
+
+    await owner.initialize()
+    expect(owner.getView().state).toBe('unreachable')
+    expect(await credentials.readSession()).toMatchObject({ refreshToken: 'rt_1' })
+    now += 15_000
+    await owner.check()
+    await expect(owner.getAccessToken(true)).rejects.toMatchObject({
+      status: 429,
+      retryAfterMs: 45_000
+    })
+    expect(api.refreshToken).toHaveBeenCalledTimes(1)
+
+    now += 45_000
+    expect((await owner.check()).state).toBe('authenticated')
+    expect(api.refreshToken).toHaveBeenCalledTimes(2)
+    expect(await credentials.readSession()).toMatchObject({ refreshToken: 'rt_recovered' })
+  })
+
   it('removes the Team provider on logout and restores the previous personal model', async () => {
     const dir = await createRoot()
     await seedSettings(dir)

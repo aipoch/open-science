@@ -301,6 +301,37 @@ describe('Main terminal commit recovery', () => {
     expect(h.mutateSession).toHaveBeenCalledTimes(2)
     expect(h.sessions.get(turn.sessionId)?.activeRun).toBeUndefined()
   })
+  it('admits a retry when a provider error predates the Web run timestamp', async () => {
+    const { owner, sessions } = harness()
+    const turn = scope()
+    await owner.begin(turn)
+    const publish = vi.fn()
+    await owner.commitTerminal(
+      {
+        id: 'early-failure',
+        kind: 'error',
+        level: 'error',
+        timestamp: 0,
+        sessionId: turn.sessionId,
+        promptMessageId: turn.promptMessageId,
+        promptExecutionId: turn.executionId,
+        text: 'HTTP 400'
+      },
+      publish
+    )
+    const durable = sessions.get(turn.sessionId)!
+    expect(durable.messages[0].turnOutcome).toMatchObject({ kind: 'failed', settledAt: 1 })
+    expect(publish).toHaveBeenCalledWith(expect.objectContaining({ timestamp: 1 }))
+    const run = { promptMessageId: turn.promptMessageId, startedAt: 10 }
+    sessions.set(
+      turn.sessionId,
+      applySessionConversationCommands(durable, [
+        { id: 'retry', kind: 'resume-run', timestamp: 10, run }
+      ])
+    )
+    await owner.begin({ ...turn, executionId: 'retry' })
+  })
+
   it('drops old cleanup terminals after a new execution resumes the same prompt', async () => {
     const h = harness()
     const turn = scope()

@@ -1,4 +1,9 @@
-import { TaskRunTracingError, type TaskUploadInput } from './task-control-ports'
+import { summarizeSession } from './task-session-summaries'
+import {
+  TaskRunTracingError,
+  type TaskControlPorts,
+  type TaskUploadInput
+} from './task-control-ports'
 import { selectReplayHistoryMessages } from '../../shared/session-history-replay'
 import { needsFreshBranchAttachment } from '../../shared/session-branch-source'
 import { DEFAULT_AGENT_FRAMEWORK_ID } from '../../shared/agent-framework-id'
@@ -96,7 +101,6 @@ import type {
   TaskRunReview,
   TaskRunStatus,
   TaskSessionConfiguration,
-  TaskSessionOrigin,
   TaskSessionSummary,
   UpdateTaskProjectRequest
 } from '../../shared/task-api'
@@ -142,6 +146,7 @@ type TaskSessionReadRequest = {
 }
 
 type TaskSessionPort = {
+  listSummaries?: TaskControlPorts['listSessionSummaries']
   find?(sessionId: string): Promise<PersistedChatSession | undefined>
   findArtifact?(
     artifactId: string
@@ -658,44 +663,6 @@ const consumePendingHistoryReplay = (session: PersistedChatSession): PersistedCh
   return accepted
 }
 
-const summarizeSessionOrigin = ({
-  importId,
-  sourceProjectId,
-  sourceSessionId,
-  importedAt,
-  manifestChecksum
-}: TaskSessionOrigin): TaskSessionOrigin => ({
-  importId,
-  sourceProjectId,
-  sourceSessionId,
-  importedAt,
-  manifestChecksum
-})
-
-const summarizeSession = (session: PersistedChatSession): TaskSessionSummary => ({
-  id: session.id,
-  projectId: session.projectId,
-  title: session.title,
-  status: session.status,
-  permissionProfile: session.permissionProfile,
-  autoReviewEnabled: session.autoReviewEnabled === true,
-  specialistId: session.specialistId,
-  delegationPolicy: session.delegationPolicy === 'deny' ? 'deny' : 'allow',
-  pinned: session.pinned === true,
-  ...(session.revision !== undefined ? { revision: session.revision } : {}),
-  archivedAt: session.archivedAt,
-  createdAt: session.createdAt,
-  updatedAt: session.updatedAt,
-  output: [...session.messages].reverse().find((message) => message.role === 'agent')?.content,
-  error: session.error,
-  artifactCount: session.artifacts?.length ?? 0,
-  readOnly: Boolean(session.packageOrigin),
-  ...(session.packageOrigin
-    ? { packageOrigin: summarizeSessionOrigin(session.packageOrigin) }
-    : {}),
-  ...(session.forkOrigin ? { forkOrigin: summarizeSessionOrigin(session.forkOrigin) } : {})
-})
-
 const projectTaskProjection = (project: Project): TaskProject => ({
   id: project.id,
   name: project.name,
@@ -1068,13 +1035,17 @@ class TaskRunner {
     projectId?: string,
     options: { includeArchived?: boolean } = {}
   ): Promise<TaskSessionSummary[]> {
-    const sessions = await this.dependencies.sessions.list()
-    const visible = sessions.filter(
-      (session) => options.includeArchived === true || session.archivedAt === undefined
-    )
-    if (!projectId) return visible.map(summarizeSession)
-    const resolved = await this.resolveProject(projectId)
-    return visible.filter((session) => session.projectId === resolved.id).map(summarizeSession)
+    const project = projectId ? await this.resolveProject(projectId) : undefined
+    const { sessions } = this.dependencies
+    if (sessions.listSummaries)
+      return sessions.listSummaries(project?.id, options.includeArchived === true)
+    return (await sessions.list())
+      .filter(
+        (session) =>
+          (!project || session.projectId === project.id) &&
+          (options.includeArchived === true || session.archivedAt === undefined)
+      )
+      .map(summarizeSession)
   }
 
   async updateSessionArchive(request: UpdateSessionArchiveRequest): Promise<TaskSessionSummary> {

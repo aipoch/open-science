@@ -157,7 +157,7 @@ test('Send now defers to the main queue while a Side chat is running and injecti
   await expect(
     page
       .getByRole('region', { name: 'Message queue' })
-      .getByText('Queued message will send after the current run finishes.', { exact: true })
+      .getByText('Sends after this run', { exact: true })
   ).toBeVisible()
   await expect(sendNow).toBeEnabled()
   await sendNow.click()

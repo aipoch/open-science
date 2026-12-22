@@ -109,6 +109,10 @@ type FakeSettingsService = Record<
   | 'listSkills'
   | 'startSkillMarketplaceBatch'
   | 'listSkillMarketplace'
+  | 'listSkillMarketplaceSources'
+  | 'inspectSkillMarketplaceSource'
+  | 'addSkillMarketplaceSource'
+  | 'removeSkillMarketplaceSource'
   | 'getSkillMarketplaceBatch'
   | 'stopSkillMarketplaceBatch'
   | 'getSkillDetail'
@@ -283,6 +287,23 @@ const createFakeService = (): FakeSettingsService => ({
   listSkills: vi.fn().mockResolvedValue([]),
   startSkillMarketplaceBatch: vi.fn().mockReturnValue({ ok: false, error: 'busy' }),
   listSkillMarketplace: vi.fn().mockResolvedValue({ ok: true, value: { entries: [] } }),
+  listSkillMarketplaceSources: vi.fn().mockResolvedValue([]),
+  inspectSkillMarketplaceSource: vi.fn().mockResolvedValue({
+    candidateToken: 'tok',
+    kind: 'github',
+    name: 'Repo',
+    url: 'https://github.com/o/r',
+    trust: 'user-approved'
+  }),
+  addSkillMarketplaceSource: vi.fn().mockResolvedValue({
+    id: 'github-1',
+    kind: 'github',
+    name: 'Repo',
+    url: 'https://github.com/o/r',
+    trust: 'user-approved',
+    removable: true
+  }),
+  removeSkillMarketplaceSource: vi.fn().mockResolvedValue(true),
   getSkillMarketplaceBatch: vi.fn().mockReturnValue(null),
   stopSkillMarketplaceBatch: vi.fn().mockReturnValue(true),
   getSkillDetail: vi.fn().mockResolvedValue({
@@ -483,6 +504,21 @@ describe('settings IPC handlers', () => {
       await invoke('settings:list-skill-marketplace', request)
       expect(fake.listSkillMarketplace).toHaveBeenLastCalledWith(request)
     }
+  })
+  it('forwards Skill Marketplace source management requests to the service', async () => {
+    const fake = createFakeService()
+    registerTestSettingsIpcHandlers({ service: asService(fake) })
+    await invoke('settings:list-skill-marketplace-sources')
+    expect(fake.listSkillMarketplaceSources).toHaveBeenCalledWith()
+    await invoke('settings:inspect-skill-marketplace-source', { url: 'owner/repo' })
+    expect(fake.inspectSkillMarketplaceSource).toHaveBeenCalledWith({ url: 'owner/repo' })
+    await invoke('settings:add-skill-marketplace-source', { candidateToken: 'tok', name: 'Custom' })
+    expect(fake.addSkillMarketplaceSource).toHaveBeenCalledWith({
+      candidateToken: 'tok',
+      name: 'Custom'
+    })
+    await invoke('settings:remove-skill-marketplace-source', { sourceId: 'github-1' })
+    expect(fake.removeSkillMarketplaceSource).toHaveBeenCalledWith({ sourceId: 'github-1' })
   })
   it('routes batch start, progress and stop through the shared owners', async () => {
     const fake = createFakeService()

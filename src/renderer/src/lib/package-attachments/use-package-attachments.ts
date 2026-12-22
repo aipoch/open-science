@@ -92,6 +92,23 @@ function createProjectQuery(projectId: string): ProjectQuery {
   }
 }
 
+export function importedAttachmentGroup(
+  groups: PackageAttachmentGroup[],
+  projectId: string,
+  sessionId: string
+): PackageAttachmentGroup | undefined {
+  return groups.find(
+    (g) => g.readOnly && g.index.sessionId === sessionId && g.index.projectId === projectId
+  )
+}
+
+// A receipt can outlive its guide tab. Only a settled lookup can confirm an inline import.
+export function hasImportedAttachments(projectId: string, sessionId: string): boolean | undefined {
+  const result = projectQueries.get(projectId)?.getSnapshot()
+  if (!result || result === EMPTY_RESULT || result.awaitingImport || result.error) return undefined
+  return Boolean(importedAttachmentGroup(result.groups, projectId, sessionId))
+}
+
 export function invalidateImportedAttachments(projectId: string): void {
   projectQueries.get(projectId)?.invalidateImport()
 }

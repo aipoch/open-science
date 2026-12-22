@@ -110,6 +110,35 @@ afterEach(async () => {
 })
 
 describe('Compute evidence Project batch recovery with the real worker', () => {
+  it('rechecks a view changed between preflight and settlement', async () => {
+    await setup()
+    const first = await publish('session-a', 'job-first')
+    await reconcileComputeJobFileEvidence(storageRoot, [first])
+    const second = await publish('session-a', 'job-second')
+    const directory = join(sessionRoot('session-a'), '.shadow-evidence')
+    const log = join(directory, 'log.jsonl')
+    const original = await readFile(log, 'utf8')
+    const { post } = JSON.parse(original.split('\t')[0])
+    const view = join(directory, 'views', post)
+    const bytes = await readFile(view)
+    await writeFile(view, Buffer.alloc(bytes.length, 32))
+    await expect(reconcileComputeJobFileEvidence(storageRoot, [first, second])).rejects.toThrow()
+    expect(await readFile(log, 'utf8')).toBe(original)
+    await writeFile(view, bytes)
+    await reconcileComputeJobFileEvidence(storageRoot, [first, second])
+    await expectSharedBlob(second)
+  })
+
+  it('rejects a same-size rewrite of a previously verified pool object', async () => {
+    await setup()
+    await begin('session-a', 'job-original')
+    await begin('session-b', 'job-verified')
+    const name = 'sha256-' + createHash('sha256').update(sharedBytes).digest('hex')
+    const path = join(storageRoot, 'execution-file-evidence', projectId, 'blobs', name)
+    await writeFile(path, sharedBytes.toUpperCase())
+    await expect(begin('session-c', 'job-damaged')).rejects.toThrow(/blob checksum mismatch/)
+  })
+
   it('retains committed, live, and Notebook evidence while reclaiming abandoned captures across Sessions', async () => {
     await setup()
     const committed = await publish('session-committed', 'job-committed')

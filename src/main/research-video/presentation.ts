@@ -1422,7 +1422,9 @@ export function createResearchVideoPresentationOwner(options: {
         diskFailure ??
         (external && error instanceof ResearchVideoWorkerError && error.workerRole === 'speech'
           ? new Error(
-              /HTTP (401|403|400|404|422)/.test(error.message)
+              /HTTP (401|403|400|404|422)|API key rejected|speech configuration rejected/.test(
+                error.message
+              )
                 ? SPEECH_UNAVAILABLE
                 : /WAV|audio|too large/i.test(error.message)
                   ? SPEECH_FORMAT

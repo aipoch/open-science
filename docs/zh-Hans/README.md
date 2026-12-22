@@ -53,17 +53,17 @@
 
 > 本文档是英文 `README.md` 的翻译。如内容存在差异，请以[英文原文](../../README.md)为准。
 
-### 💡 AIPOCH Open-Science v1.4.5 更新
+### 💡 AIPOCH Open-Science v1.4.6 更新
 
-_2026 年 12 月 17 日_
+_2026 年 12 月 20 日_
 
-- **团队共享文献库**：与团队共享文献、PDF 和 AI 概览，同步期刊数据集和 CSL 引用样式，并把团队文献保存到个人文献库。
-- **更丰富的 `.science` 包介绍**：支持添加交互式 HTML 介绍、拖动附件分类调整顺序，并在专属的工作区导览标签页中打开导入的包。
-- **多语言研究影片旁白**：接入外部语音合成服务，为影片生成英语、中文、日语、法语、西班牙语、德语、韩语或俄语旁白。
-- **智能体内置浏览器跳转**：外部智能体可通过短期有效的一次性链接，在宿主应用的内置浏览器中直接打开 Open-Science。
-- **更快捷的文献与会话流程**：按住 Shift 点击可选中一段文献，单独重试失败的批量查询，并在重试和编辑时保留确切的上传版本。
+- **消息中心团队动态**：阅读团队公告，接收新团队技能和共享团队案例通知，并通过实时同步查看已安装团队技能的更新或下架状态。
+- **离线 3D 素材场景**：使用内置 3D 素材技能中的 JavaScript 工具，根据会话中的图表、数据和 Notebook 结果生成可编辑的独立 HTML 场景。
+- **MiniMax 旁白预设**：配置适用于中国或全局区域的 Speech 2.8 HD 或 Turbo 音色，为研究影片生成八种语言的旁白。
+- **从文献列表预览附件**：直接打开 PDF，并按表格、图片和其他文件浏览归类后的非 PDF 附件。
+- **更顺畅的包与文件夹权限流程**：从附件文件夹导入介绍，在整个工作区拖放 `.science` 包。撤销或收窄文件夹权限后，新任务立即按新权限执行。运行中的 Notebook 不会中断，可能保留原有权限，直到退出或在空闲时重启。
 
-[查看 v1.4.5 完整版本说明](https://github.com/aipoch/open-science/releases/tag/v1.4.5)
+[查看 v1.4.6 完整版本说明](https://github.com/aipoch/open-science/releases/tag/v1.4.6)
 
 <a id="share-your-research"></a>
 
@@ -173,6 +173,7 @@ AIPOCH 对 AIPOCH Open-Science 进行了评测，任务涵盖查找论文、回�
 | 复现已发表的结果 | CORE-Bench-Hard                        | CORE-Bench-Hard — 本地评测答对 37 项测试任务中的 36 项（97.30%），最终统计包含复测。                                                        |
 | 根据数据提出假设 | DiscoveryBench                         | DiscoveryBench — 在验证集的 25 项任务上，本地模型评分的均值为 0.7467/1。                                                                    |
 | 比较研究论文     | ArxivDIGESTables-Clean, 100 项测试任务 | **49.03%** (`score_tables/mean`). 使用替代评审模型的本地评测.                                                                               |
+| 计算材料科学     | CompMat-Bench Tasks (SF)               | 使用 GPT-6.2 Astra 本地评测，在 94 项提供完整指引的单步任务中通过了 93 项（**98.9%**）。                                                    |
 
 <details>
 <summary>评测范围与报告</summary>
@@ -184,6 +185,8 @@ AIPOCH 对 AIPOCH Open-Science 进行了评测，任务涵盖查找论文、回�
 [CORE-Bench-Hard · 复现评测报告](https://aipoch.com/blog/aipoch-open-science-core-bench-hard)
 
 [ArxivDIGESTables-Clean · 评测报告](https://aipoch.com/blog/aipoch-open-science-arxivdigestables-clean)
+
+[CompMat-Bench · 评测报告](https://aipoch.com/blog/aipoch-open-science-compmat-bench)
 
 </details>
 
