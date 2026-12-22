@@ -111,6 +111,8 @@ export type SkillMarketplaceEntry = {
   sourceKind?: SkillMarketplaceSourceKind
   sourceName?: string
   skillName?: string
+  /** Stable source-scoped local identity. The card continues to display displayName. */
+  installationKey?: string
   remoteId?: string
   installable?: boolean
   categoryLabel?: string

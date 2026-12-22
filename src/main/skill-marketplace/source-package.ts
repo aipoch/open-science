@@ -33,6 +33,7 @@ export const subscribedMarketplaceReceiptSchema = z.strictObject({
   sourceId: z.string().min(1).max(128),
   remoteId: z.string().min(1).max(512),
   id: z.string().regex(SAFE_SKILL_NAME).refine(isUsableSkillName),
+  legacyId: z.string().regex(SAFE_SKILL_NAME).refine(isUsableSkillName).optional(),
   version: z.string().min(1).max(128),
   descriptorSha256: hash,
   contentSha256: hash,
@@ -56,6 +57,16 @@ export function normalizeMarketplaceSkillName(name: string, fallbackKey?: string
     return `skill-${sha256(Buffer.from(fallbackKey)).slice(0, 12)}`
   }
   return 'skill'
+}
+
+export function subscribedInstallationKey(
+  sourceId: string,
+  remoteId: string,
+  skillName: string
+): string {
+  const suffix = sha256(Buffer.from(`${sourceId}\0${remoteId}`)).slice(0, 10)
+  const base = normalizeMarketplaceSkillName(skillName, remoteId)
+  return normalizeMarketplaceSkillName(`${base.slice(0, 53)}-${suffix}`, remoteId)
 }
 
 // Protocol v1 hashes exact UTF-8 path bytes and contents, with unsigned 64-bit length framing.

@@ -69,15 +69,24 @@ export class MarketplaceSkillRepository extends Repository {
   ): ReturnType<Repository['installRelease']> {
     const resolvedPolicy =
       policy ?? ('policy' in pkg && pkg.policy ? pkg.policy : marketplaceReleasePolicy)
-    return this.installRelease(
-      resolvedPolicy,
-      pkg,
-      expectedVersion,
-      reservedNames,
-      updateToken,
-      impact,
-      withImpactLock
-    )
+    const install = (value: AnyMarketplacePackage): ReturnType<Repository['installRelease']> =>
+      this.installRelease(
+        resolvedPolicy,
+        value,
+        expectedVersion,
+        reservedNames,
+        updateToken,
+        impact,
+        withImpactLock
+      )
+    return install(pkg).catch((error) => {
+      const legacyId = 'legacyId' in pkg.receipt ? pkg.receipt.legacyId : undefined
+      if (!(error instanceof Error) || !legacyId || updateToken !== undefined) throw error
+      return install({
+        ...pkg,
+        receipt: { ...pkg.receipt, id: legacyId, legacyId: undefined }
+      } as AnyMarketplacePackage)
+    })
   }
   previewMarketplaceUpdate(
     pkg: AnyMarketplacePackage,

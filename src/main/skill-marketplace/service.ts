@@ -54,6 +54,7 @@ import {
   toSkillMarketplaceSourceView,
   type StoredSkillMarketplaceSource
 } from './source-repository'
+import { subscribedInstallationKey } from './source-package'
 
 const CATALOG_TTL_MS = 5 * 60 * 1000
 const DETAIL_CACHE_LIMIT = 128
@@ -692,6 +693,14 @@ export class SkillMarketplaceService {
         resolveHostAddresses: this.resolveHostAddresses
       }
       const loaded = await loadSubscribedSourceCatalog(stored, request, dependencies)
+      for (const entry of loaded.entries) {
+        const legacyName = entry.skillName ?? entry.id
+        entry.installationKey = subscribedInstallationKey(
+          stored.id,
+          entry.remoteId ?? entry.id,
+          legacyName
+        )
+      }
       // Avoid downloading an entire leaderboard. Resolve mutable entries for installed
       // skills on refresh, and for other entries on first inspection or installation.
       const mutable = remoteSearch

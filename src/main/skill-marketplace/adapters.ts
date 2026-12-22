@@ -1559,7 +1559,8 @@ function buildSubscribedPackage(
   descriptorSeed: unknown
 ): DownloadedSourcePackage {
   const files = normalizeSkillMarkdownFile(rawFiles)
-  const localName = entry.skillName ?? normalizeMarketplaceSkillName(entry.id, entry.id)
+  const legacyName = entry.skillName ?? normalizeMarketplaceSkillName(entry.id, entry.id)
+  const localName = entry.installationKey ?? legacyName
   const policy = subscribedSourceReleasePolicy(source.id, entry.remoteId ?? entry.id, source.name)
   const contentSha256 = marketplaceContentDigest(files)
   const descriptorSha256 = sha256(Buffer.from(JSON.stringify(descriptorSeed)))
@@ -1569,6 +1570,7 @@ function buildSubscribedPackage(
       sourceId: source.id,
       remoteId: entry.remoteId ?? entry.id,
       id: localName,
+      ...(localName !== legacyName ? { legacyId: legacyName } : {}),
       version:
         (source.kind === 'skills-sh' || source.kind === 'skillhub') &&
         (entry.version === 'latest' || /^sha256-[a-f0-9]{64}$/.test(entry.version))

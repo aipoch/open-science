@@ -758,7 +758,8 @@ class SkillCatalogModule {
     const installations: Record<string, SkillMarketplaceInstallation> = {}
     // Only local candidates need content hashing; catalog size must not multiply full disk scans.
     for (const entry of entries) {
-      const localName = entry.skillName ?? entry.id
+      const localName = entry.installationKey ?? entry.skillName ?? entry.id
+      const legacyName = entry.skillName ?? entry.id
       const isSubscribed = Boolean(
         entry.sourceId && entry.sourceId !== OFFICIAL_SKILL_MARKETPLACE_SOURCE_ID
       )
@@ -775,6 +776,20 @@ class SkillCatalogModule {
               policy
             )
           : await this.marketplaceInstallation(localName, entry.version, reservedNames, localSkills)
+        if (
+          policy &&
+          installations[entry.id]?.kind === 'not-installed' &&
+          legacyName !== localName
+        ) {
+          const legacy = await this.marketplaceInstallation(
+            legacyName,
+            entry.version,
+            reservedNames,
+            localSkills,
+            policy
+          )
+          if (legacy.kind !== 'not-installed') installations[entry.id] = legacy
+        }
       } else if (takenNames.has(localName.toLowerCase())) {
         installations[entry.id] = { kind: 'conflict', reason: 'name-taken' }
       } else if (entry.installable !== false) {

@@ -491,15 +491,31 @@ class SettingsService {
       result.value.entry.sourceId &&
       result.value.entry.sourceId !== OFFICIAL_SKILL_MARKETPLACE_SOURCE_ID
     )
-    const installation = isSubscribed
+    let installation = isSubscribed
       ? await this.skills.marketplaceInstallation(
-          result.value.entry.skillName ?? result.value.entry.id,
+          result.value.entry.installationKey ??
+            result.value.entry.skillName ??
+            result.value.entry.id,
           result.value.entry.version,
           undefined,
           undefined,
           policyForSkillMarketplaceEntry(result.value.entry)
         )
       : await this.skills.marketplaceInstallation(result.value.entry.id, result.value.entry.version)
+    if (
+      isSubscribed &&
+      installation.kind === 'not-installed' &&
+      result.value.entry.skillName &&
+      result.value.entry.skillName !== result.value.entry.installationKey
+    ) {
+      installation = await this.skills.marketplaceInstallation(
+        result.value.entry.skillName,
+        result.value.entry.version,
+        undefined,
+        undefined,
+        policyForSkillMarketplaceEntry(result.value.entry)
+      )
+    }
     return {
       ok: true,
       value: {
