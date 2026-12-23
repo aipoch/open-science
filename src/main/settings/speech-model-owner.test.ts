@@ -4,10 +4,12 @@ import { join } from 'node:path'
 import { tmpdir } from 'node:os'
 import { afterEach, beforeEach, it, expect, vi } from 'vitest'
 import { encodeWav, remoteSpeechIdentity } from '@aipoch/speech'
+import { miniMaxSpeech } from '@aipoch/speech/contracts'
+import { AnswerSpeechOwner } from '../speech/answer-speech-owner'
 import { SettingsRepository } from './repository'
 import { fetchSpeech, SpeechModelOwner } from './speech-model-owner'
 import { netFetchStandard } from '../network-fetch'
-import { speechBaseUrl } from '../../shared/speech-model-settings'
+import { resolveSpeechFilmOverride, speechBaseUrl } from '../../shared/speech-model-settings'
 vi.mock('../network-fetch', () => ({ netFetchStandard: vi.fn() }))
 vi.mock('./crypto', async (original) => ({
   ...(await original<typeof import('./crypto')>()),
@@ -105,6 +107,167 @@ it('reads old choices as English and distinguishes languages on the same voice',
   })
   expect(await owner.resolve()).toMatchObject({ speech: { language: 'zh' } })
 })
+it('preserves legacy film-only consent across unrelated settings writes, migration and unbinding', async () => {
+  const path = join(dir, 'settings.json')
+  const saved = await new SpeechModelOwner(repo).mutate(save)
+  const legacy = { ...JSON.parse(await readFile(path, 'utf8')), filmSpeech: binding }
+  await writeFile(path, JSON.stringify(legacy))
+  await repo.setLocalePreference('en')
+  const owner = new SpeechModelOwner(new SettingsRepository(dir))
+  expect(await owner.snapshot()).toMatchObject({ defaultBinding: null, filmBinding: binding })
+  expect(await owner.selection('assistant')).toEqual({ kind: 'local' })
+  expect(await owner.resolve('assistant')).toEqual({ kind: 'local' })
+  expect(await owner.resolve('film')).toMatchObject({ kind: 'external' })
+  const updated = await owner.mutate({ ...save, revision: saved.revision, key: 'keep' })
+  const stored = JSON.parse(await readFile(path, 'utf8'))
+  expect(stored.speechFilmBinding).toEqual(binding)
+  expect(stored).not.toHaveProperty('filmSpeech')
+  expect(stored).not.toHaveProperty('speechDefaultBinding')
+  await owner.mutate({ kind: 'bind', target: 'film', revision: updated.revision })
+  expect(await new SpeechModelOwner(new SettingsRepository(dir)).resolve('film')).toEqual({
+    kind: 'local'
+  })
+})
+
+it('never posts answers with film-only consent, even without Kokoro, until the user opts in', async () => {
+  const path = join(dir, 'settings.json')
+  const saved = await new SpeechModelOwner(repo).mutate(save)
+  await writeFile(
+    path,
+    JSON.stringify({ ...JSON.parse(await readFile(path, 'utf8')), filmSpeech: binding })
+  )
+  const models = new SpeechModelOwner(new SettingsRepository(dir))
+  const transport = vi.fn<typeof fetch>(
+    async () => new Response(new Uint8Array(encodeWav(new Float32Array([0.25, -0.25]), 24000)))
+  )
+  const acquireUse = vi.fn(async (): Promise<never> => {
+    throw new Error('Kokoro not installed')
+  })
+  const owner = new AnswerSpeechOwner(models, { acquireUse }, transport)
+  const content = 'A 组 p < 0.05，B 组 p > 0.10。'
+  const client = {}
+  const read = (): ReturnType<AnswerSpeechOwner['readSegment']> =>
+    owner.readSegment(
+      client,
+      { requestId: randomUUID(), messageId: 'answer', content, sequence: 0 },
+      new AbortController().signal
+    )
+  await expect(read()).rejects.toThrow('Kokoro not installed')
+  expect(transport).not.toHaveBeenCalled()
+  const enabled = await models.mutate({
+    kind: 'bind',
+    target: 'assistant',
+    binding,
+    revision: saved.revision
+  })
+  await expect(read()).resolves.toMatchObject({ isLast: true })
+  expect(JSON.parse(String(transport.mock.calls[0][1]?.body))).toMatchObject({
+    input: content,
+    voice: 'voice-b'
+  })
+  const disabled = await models.mutate({
+    kind: 'bind',
+    target: 'assistant',
+    revision: enabled.revision
+  })
+  await expect(read()).rejects.toThrow('Kokoro not installed')
+  expect(transport).toHaveBeenCalledOnce()
+  expect(await models.resolve('film')).toMatchObject({ kind: 'external' })
+  await models.mutate({ kind: 'remove', id: service.id, revision: disabled.revision })
+  const reopened = new SpeechModelOwner(new SettingsRepository(dir))
+  expect(await reopened.resolve('film')).toEqual({ kind: 'local' })
+  expect(await reopened.resolve('assistant')).toEqual({ kind: 'local' })
+  await owner.close()
+})
+
+it('does not restore a mirrored legacy alias when clearing an explicit shared voice', async () => {
+  const owner = new SpeechModelOwner(repo)
+  const saved = await owner.mutate(save)
+  const path = join(dir, 'settings.json')
+  await writeFile(
+    path,
+    JSON.stringify({
+      ...JSON.parse(await readFile(path, 'utf8')),
+      speechDefaultBinding: binding,
+      filmSpeech: binding
+    })
+  )
+  expect((await owner.snapshot()).filmBinding).toBeUndefined()
+  expect(await owner.resolve('assistant')).toMatchObject({ kind: 'external' })
+  await owner.mutate({ kind: 'bind', target: 'default', revision: saved.revision })
+  expect(await owner.resolve('assistant')).toEqual({ kind: 'local' })
+  expect(await owner.resolve('film')).toEqual({ kind: 'local' })
+})
+
+it('keeps AI answer and research film bindings independent with a shared default', async () => {
+  const owner = new SpeechModelOwner(repo)
+  const saved = await owner.mutate(save)
+  const defaultBinding = { serviceId: service.id, choiceId: service.choices[0].id }
+  const filmBinding = { serviceId: service.id, choiceId: service.choices[1].id }
+  const afterDefault = await owner.mutate({
+    kind: 'bind',
+    target: 'default',
+    binding: defaultBinding,
+    revision: saved.revision
+  })
+  const afterAssistant = await owner.mutate({
+    kind: 'bind',
+    target: 'assistant',
+    binding: defaultBinding,
+    revision: afterDefault.revision
+  })
+  await owner.mutate({
+    kind: 'bind',
+    target: 'film',
+    binding: filmBinding,
+    revision: afterAssistant.revision
+  })
+  expect(await owner.resolve('assistant')).toMatchObject({
+    kind: 'external',
+    speech: { voice: service.choices[0].voiceId }
+  })
+  expect(await owner.resolve('film')).toMatchObject({
+    kind: 'external',
+    speech: { voice: service.choices[1].voiceId }
+  })
+})
+it('does not promote a film-only override into the default or AI answer binding', async () => {
+  const owner = new SpeechModelOwner(repo)
+  const saved = await owner.mutate(save)
+  await owner.mutate({
+    kind: 'bind',
+    target: 'film',
+    binding,
+    revision: saved.revision
+  })
+
+  expect(await owner.resolve('film')).toMatchObject({ kind: 'external' })
+  expect(await owner.resolve('assistant')).toEqual({ kind: 'local' })
+  expect((await owner.snapshot()).defaultBinding).toBeNull()
+})
+it('only interprets the legacy alias as a film override on old snapshots', () => {
+  expect(resolveSpeechFilmOverride({ defaultBinding: undefined, binding })).toBeUndefined()
+  expect(resolveSpeechFilmOverride({ binding })).toEqual(binding)
+})
+it('does not expose a film-only override as the default selection', async () => {
+  const owner = new SpeechModelOwner(repo)
+  const saved = await owner.mutate(save)
+  await owner.mutate({ kind: 'bind', target: 'film', binding, revision: saved.revision })
+  const snapshot = await owner.snapshot()
+  expect(snapshot.defaultBinding).toBeNull()
+  expect(snapshot.filmBinding).toEqual(binding)
+})
+it('keeps a local default after JSON transport when only film is overridden', async () => {
+  const owner = new SpeechModelOwner(repo)
+  const saved = await owner.mutate(save)
+  await owner.mutate({ kind: 'bind', target: 'film', binding, revision: saved.revision })
+  const transported = JSON.parse(JSON.stringify(await owner.snapshot())) as Awaited<
+    ReturnType<typeof owner.snapshot>
+  >
+  expect(transported.defaultBinding).toBeNull()
+  expect(transported.binding).toEqual(binding)
+  expect(resolveSpeechFilmOverride(transported)).toEqual(binding)
+})
 const save = {
   kind: 'save',
   revision: 'initial',
@@ -154,6 +317,207 @@ it('requires explicit binding and isolates revisions, destinations and credentia
   }
   await expect(fresh.mutate({ ...changed, key: 'keep' })).rejects.toThrow('key')
   expect((await fresh.mutate(changed)).binding).toBeUndefined()
+})
+
+it.each([
+  [
+    'bailian',
+    'https://ws-demo.cn-beijing.maas.aliyuncs.com',
+    'qwen-audio-3.1-tts-plus',
+    '/api/v1/services/audio/tts/SpeechSynthesizer'
+  ],
+  [
+    'bailian',
+    'https://llm-n9tdz8eokgkk7gga.ap-southeast-1.maas.aliyuncs.com',
+    'qwen-audio-3.1-tts-flash',
+    '/api/v1/services/audio/tts/SpeechSynthesizer'
+  ],
+  [
+    'bailian',
+    'https://llm-n9tdz8eokgkk7gga.eu-central-1.maas.aliyuncs.com',
+    'qwen-audio-3.1-tts-flash',
+    '/api/v1/services/audio/tts/SpeechSynthesizer'
+  ],
+  [
+    'volcengine',
+    'https://voice.cn-beijing.volces.com',
+    'doubao-seed-tts-3.0',
+    '/api/v3/text-to-speech/private_voice/streaming'
+  ]
+] as const)(
+  'uses the same %s voice for a preview and a persisted film selection',
+  async (vendorId, baseUrl, modelId, path) => {
+    const response =
+      vendorId === 'bailian'
+        ? 'data:{"output":{"audio":{"data":"AEA="}}}\n\ndata:{"output":{"finish_reason":"stop"}}\n\n'
+        : '{"event":"audio","audio":"AEA="}\n{"event":"final","reason":"TTS_STREAM_FINAL_REASON_CLOSED","is_final":true}\n'
+    const send = vi.fn<typeof fetch>(async () => new Response(response))
+    const owner = new SpeechModelOwner(repo, send)
+    const choice = { ...service.choices[1], voiceId: 'private_voice', modelId }
+    const config = { ...service, vendorId, baseUrl, choices: [choice] }
+    const saved = await owner.mutate({ ...save, service: config })
+    expect(saved.binding).toBeUndefined()
+    const test = {
+      service: config,
+      revision: saved.revision,
+      key: 'keep' as const,
+      choiceId: choice.id,
+      requestId: randomUUID()
+    }
+    expect(await owner.test('client', test)).toMatchObject({ ok: true })
+    expect(send.mock.calls[0][0]).toBe(baseUrl + path)
+    for (const destination of [
+      baseUrl + '.example.org',
+      baseUrl + '/other',
+      'https://ws-other.cn-beijing.maas.aliyuncs.com'
+    ]) {
+      expect(
+        (await owner.test('client', { ...test, service: { ...config, baseUrl: destination } })).ok
+      ).toBe(false)
+    }
+    expect(send).toHaveBeenCalledOnce()
+    await owner.mutate({ kind: 'bind', binding, revision: saved.revision })
+    const reopened = new SpeechModelOwner(new SettingsRepository(dir))
+    expect(await reopened.resolve()).toMatchObject({
+      kind: 'external',
+      speech: { style: vendorId, endpoint: baseUrl + path, voice: choice.voiceId, model: modelId }
+    })
+    expect(JSON.stringify(await reopened.selection())).not.toContain('private-credential')
+  }
+)
+it('persists and resolves a MiniMax service without treating it as custom Audio Speech', async () => {
+  const owner = new SpeechModelOwner(repo, async (_url, init) => {
+    const body = JSON.parse(String(init?.body))
+    expect(body.model).toBe('speech-2.8-hd')
+    expect(body.voice_setting.voice_id).toBe('Chinese (Mandarin)_News_Anchor')
+    return new Response(
+      JSON.stringify({
+        base_resp: { status_code: 0 },
+        data: { status: 2, audio: encodeWav(new Float32Array([0.2, -0.2]), 24000).toString('hex') }
+      })
+    )
+  })
+  const mini = {
+    ...service,
+    name: 'MiniMax voices',
+    vendorId: miniMaxSpeech.id,
+    baseUrl: miniMaxSpeech.regions[0].baseUrl,
+    choices: [
+      {
+        id: randomUUID(),
+        modelId: 'speech-2.8-hd',
+        voiceId: 'Chinese (Mandarin)_News_Anchor',
+        language: 'zh' as const
+      }
+    ]
+  }
+  const saved = await owner.mutate({
+    kind: 'save',
+    revision: 'initial',
+    service: mini,
+    key: save.key
+  })
+  expect(saved.services[0]).toMatchObject({
+    vendorId: 'minimax',
+    baseUrl: 'https://api.minimax.cn/v1'
+  })
+  await owner.mutate({
+    kind: 'bind',
+    revision: saved.revision,
+    binding: { serviceId: mini.id, choiceId: mini.choices[0].id }
+  })
+  const fresh = new SpeechModelOwner(new SettingsRepository(dir))
+  const resolved = await fresh.resolve()
+  expect(resolved).toMatchObject({
+    kind: 'external',
+    speech: {
+      style: 'minimax',
+      endpoint: 'https://api.minimax.cn/v1/t2a_v2',
+      model: 'speech-2.8-hd',
+      voice: 'Chinese (Mandarin)_News_Anchor',
+      language: 'zh'
+    }
+  })
+  const preview = await owner.test('mini-client', {
+    revision: (await owner.snapshot()).revision,
+    service: mini,
+    key: save.key,
+    choiceId: mini.choices[0].id,
+    requestId: randomUUID()
+  })
+  expect(preview.ok).toBe(true)
+  const revision = (await fresh.snapshot()).revision
+  const changed = {
+    ...save,
+    revision,
+    service: { ...mini, baseUrl: miniMaxSpeech.regions[1].baseUrl }
+  }
+  await expect(fresh.mutate({ ...changed, key: 'keep' })).rejects.toThrow('key')
+  expect((await fresh.mutate(changed)).binding).toBeUndefined()
+})
+it.each([
+  [1001, 'timeout'],
+  [1002, 'rate-limit'],
+  [1004, 'credentials'],
+  [1008, 'quota'],
+  [2013, 'configuration'],
+  [20132, 'configuration']
+] as const)(
+  'classifies MiniMax preview error %i without forwarding provider messages',
+  async (status_code, code) => {
+    const owner = new SpeechModelOwner(repo, async () =>
+      Response.json({ base_resp: { status_code, status_msg: 'private' } })
+    )
+    const mini = {
+      ...service,
+      vendorId: miniMaxSpeech.id,
+      baseUrl: miniMaxSpeech.regions[0].baseUrl,
+      choices: service.choices.map((c) => ({ ...c, modelId: 'speech-2.8-turbo' }))
+    }
+    const result = await owner.test('client', {
+      revision: 'initial',
+      service: mini,
+      key: save.key,
+      choiceId: binding.choiceId,
+      requestId: randomUUID()
+    })
+    expect(result).toEqual({ ok: false, code })
+  }
+)
+it('keeps unknown stored MiniMax models on disk but never binds, previews or resolves them', async () => {
+  const send = vi.fn()
+  const owner = new SpeechModelOwner(repo, send)
+  const mini = {
+    ...service,
+    vendorId: miniMaxSpeech.id,
+    baseUrl: miniMaxSpeech.regions[0].baseUrl,
+    choices: service.choices.map((c) => ({ ...c, modelId: 'speech-2.8-hd' }))
+  }
+  await expect(
+    owner.mutate({ ...save, service: { ...mini, baseUrl: service.baseUrl } })
+  ).rejects.toThrow('Invalid')
+  const saved = await owner.mutate({ ...save, service: mini })
+  const { revision } = await owner.mutate({ kind: 'bind', binding, revision: saved.revision })
+  const path = join(dir, 'settings.json')
+  const doc = JSON.parse(await readFile(path, 'utf8'))
+  mini.choices[1].modelId = 'future-model'
+  doc.speechServices[0].choices = mini.choices
+  await writeFile(path, JSON.stringify(doc))
+  await repo.setLocalePreference('en')
+  expect(JSON.parse(await readFile(path, 'utf8')).speechServices).toEqual(doc.speechServices)
+  expect(await owner.resolve()).toEqual({ kind: 'unavailable' })
+  expect(await owner.selection()).toEqual({ kind: 'unavailable' })
+  await expect(owner.mutate({ kind: 'bind', binding, revision })).rejects.toThrow('unavailable')
+  expect(
+    await owner.test('test', {
+      revision,
+      service: mini,
+      key: 'keep',
+      choiceId: binding.choiceId,
+      requestId: randomUUID()
+    })
+  ).toEqual({ ok: false, code: 'configuration' })
+  expect(send).not.toHaveBeenCalled()
 })
 it('probes one fixed sentence, without saving or disclosing the key to another endpoint', async () => {
   const fetch = vi.fn(

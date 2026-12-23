@@ -103,6 +103,7 @@ import type { AcpModelChangeWorkflow } from './model-change-workflow'
 import {
   AcpNativeFollowUpWorkflow,
   finalizeNativeFollowUpPreparedContent,
+  nativeFollowUpMessageEvent,
   type NativeFollowUpPreparedContent
 } from './native-follow-up-workflow'
 import { type AppPermissionRequest, type RestoredPermissionContinuation } from './permission-broker'
@@ -541,6 +542,7 @@ class AcpRuntime {
     this.promptTurnWorkflow = prompt.promptTurnWorkflow
     this.promptContent = base.promptContentOwner
     this.nativeFollowUp = new AcpNativeFollowUpWorkflow({
+      runtimeSessions: options.runtimeSessions,
       connection: () => this.connection,
       capabilities: () => this.connectionResources.capabilities,
       frameworkId: () => this.framework.id,
@@ -564,7 +566,8 @@ class AcpRuntime {
       ...(this.options.notebook?.prepareTurnInputs
         ? { prepareTurnInputs: this.options.notebook.prepareTurnInputs }
         : {}),
-      publishUserMessage: ({ sessionId, messageId, text, steeringOrigin, uploads, parts }) => {
+      publishUserMessage: (message) => {
+        const { sessionId, messageId } = message
         // Native injection clarifies the currently running dispatch. It never mints another
         // Notebook grant, including when its original intent has already been refused.
         const intent = base.sessionCapabilities.notebookExecutionIntentFor(sessionId)
@@ -574,23 +577,7 @@ class AcpRuntime {
             messageId,
             intent
           )
-        this.publication.pushEvent({
-          kind: 'message',
-          level: 'info',
-          sessionId,
-          messageId,
-          role: 'user',
-          text,
-          ...(steeringOrigin
-            ? {
-                steering: true as const,
-                promptMessageId: steeringOrigin.promptMessageId,
-                promptExecutionId: steeringOrigin.executionId
-              }
-            : {}),
-          ...(uploads && uploads.length > 0 ? { uploads: [...uploads] } : {}),
-          ...(parts && parts.length > 0 ? { parts: [...parts] } : {})
-        })
+        this.publication.pushEvent(nativeFollowUpMessageEvent(message))
       }
     })
     const lifecycle = composeAcpRuntimeLifecycleOwners(options, base, session, {
@@ -709,7 +696,8 @@ class AcpRuntime {
   }
 
   private activeSessionFor(appSessionId: string): ActiveSession | undefined {
-    return this.sessionRegistry.lookup(appSessionId)?.attachment?.session
+    const entry = this.sessionRegistry.lookup(appSessionId)
+    return entry?.deleting ? undefined : entry?.attachment?.session
   }
 
   private activeSessionEntries(): Array<readonly [string, ActiveSession]> {
@@ -1317,8 +1305,8 @@ class AcpRuntime {
     return this.sessionRegistry.lookup(sessionId)?.aggregate.snapshot().frameworkId
   }
 
-  clearFreshMainContext(sessionId: string): void {
-    this.sessionRegistry.lookup(sessionId)?.aggregate.clearFreshMainContext()
+  supersedeSessionAffinity(sessionId: string): void {
+    this.sessionRegistry.supersedeSessionAffinity(sessionId)
   }
 
   // Invokes the framework's own context compaction command on the attached agent session. The
@@ -1730,8 +1718,7 @@ class AcpRuntime {
   }
 
   // Side-band follow-up into the live prompt. Does not open a second prompt interaction.
-  captureBuiltInSteeringTurn(sessionId: string): (() => boolean) | undefined {
-    if (this.framework.id !== 'open-science-agent') return undefined
+  captureSteeringTurn(sessionId: string): () => boolean {
     const live = this.sessionInteractions.current(sessionId)
     return () =>
       live?.kind === 'prompt' &&
@@ -1918,11 +1905,16 @@ class AcpRuntime {
       onPromptAdmitted?: () => Promise<AcpPromptRequest['provenanceContext']>
     }
   ): Promise<PromptResponse> {
-    return this.withOperationLease(() =>
-      this.runPromptTurn(
-        request,
+    return this.withOperationLease(async () => {
+      const replay = await this.durableContinuationContext.prepareApplicationReplay(
+        this.resolveSessionProjectId(request.sessionId),
+        request
+      )
+      return this.runPromptTurn(
+        replay?.request ?? request,
         {
           kind: 'application',
+          ...(replay && { reset: replay.reset }),
           attribution,
           beforeSessionWrite: options?.beforeSessionWrite,
           ...(options?.promptAttemptId === undefined
@@ -1931,7 +1923,7 @@ class AcpRuntime {
         },
         options?.onPromptAdmitted
       )
-    )
+    })
   }
 
   // App-owned continuations participate in the same prompt ownership, cancellation, provenance, and
@@ -2180,7 +2172,10 @@ class AcpRuntime {
     )
   }
 
-  // Closes the agent-side session when supported, then removes local routing state.
+  hasPendingProviderDeletion(sessionId: string): boolean {
+    return this.sessionRegistry.lookup(sessionId)?.pendingDeletion !== undefined
+  }
+
   async deleteSession(request: AcpDeleteSessionRequest): Promise<AcpStateSnapshot> {
     this.planContinuations.clearRetry(request.sessionId)
     this.sessionPlanWorkflow.sessionDeleted(request.sessionId)

@@ -7,6 +7,143 @@ import {
 } from './remote-speech.js'
 import { decodeWav } from './wav.js'
 
+describe('streaming speech presets', () => {
+  const bailian: RemoteSpeechConfig = {
+    kind: 'remote-http',
+    style: 'bailian',
+    model: 'qwen-audio-3.1-tts-flash',
+    voice: 'longanhuan_v3.1',
+    apiKey: 'demo',
+    endpoint:
+      'https://ws-demo.cn-beijing.maas.aliyuncs.com/api/v1/services/audio/tts/SpeechSynthesizer'
+  }
+  const seed: RemoteSpeechConfig = {
+    ...bailian,
+    style: 'volcengine',
+    model: 'doubao-seed-tts-3.0',
+    voice: 'voice_1',
+    endpoint: 'https://voice.cn-beijing.volces.com/api/v3/text-to-speech/voice_1/streaming'
+  }
+  const sse = (output: unknown): string =>
+    `event:result\r\ndata:${JSON.stringify({ output })}\r\n\r\n`
+  const stop = sse({ finish_reason: 'stop', audio: { data: '', url: 'https://example.invalid' } })
+  const final = '{"event":"final","reason":"TTS_STREAM_FINAL_REASON_CLOSED","is_final":true}'
+  const chunk = sse({ type: 'sentence-synthesis', finish_reason: 'null', audio: { data: 'AEA=' } })
+  const audio = '{"event":"audio","audio":"AEA="}\n'
+  it.each([bailian, { ...bailian, model: 'qwen-audio-3.1-tts-plus' }, seed])(
+    'decodes fragmented $model data with the correct request',
+    async (config) => {
+      const ali = config.style === 'bailian'
+      const body = ali
+        ? ': heartbeat\r\n\r\n' +
+          sse({ type: 'sentence-begin', original_text: '你好' }) +
+          chunk +
+          sse({ type: 'sentence-end' }) +
+          sse({ type: 'sentence-synthesis', audio: { data: 'AMA=' } }) +
+          stop
+        : '{"event":"ready"}\n' + audio + '{"event":"audio","audio":"AMA="}\n' + final
+      const send = vi.fn<typeof fetch>(
+        async () =>
+          new Response(
+            new ReadableStream({
+              start(c) {
+                for (const byte of Buffer.from(body)) c.enqueue(Uint8Array.of(byte))
+                c.close()
+              }
+            })
+          )
+      )
+      const synth = createRemoteSpeechSynthesizer(config, { fetch: send })
+      const result = await synth.synthesize('你好')
+      expect(result.sampleRate).toBe(24000)
+      expect([...result.samples]).toEqual([0.5, -0.5])
+      expect(send).toHaveBeenCalledTimes(1)
+      const [url, init] = send.mock.calls[0]
+      expect(url).toBe(config.endpoint)
+      const headers = new Headers(init?.headers)
+      expect(headers.get('authorization')).toBe(ali ? 'Bearer demo' : null)
+      expect(headers.get('X-Api-Key')).toBe(ali ? null : 'demo')
+      expect(headers.get('X-DashScope-SSE')).toBe(ali ? 'enable' : null)
+      expect(JSON.parse(String(init?.body))).toEqual(
+        ali
+          ? {
+              model: config.model,
+              input: { text: '你好', voice: config.voice, format: 'pcm', sample_rate: 24000 }
+            }
+          : {
+              model_id: config.model,
+              text: '你好',
+              enable_subtitle: false,
+              output_format: { format: 'pcm', sample_rate: 24000 }
+            }
+      )
+    }
+  )
+  it.each([
+    [bailian, chunk + sse({ type: 'sentence-end' })],
+    [bailian, stop],
+    [bailian, chunk + sse({ finish_reason: 'length' })],
+    [bailian, chunk + 'event:error\ndata:{"message":"sensitive"}\n\n' + stop],
+    [bailian, sse({ type: 'sentence-synthesis', audio: { data: '???=' } }) + stop],
+    [seed, audio],
+    [seed, audio + final.replace('CLOSED', 'FAILED')],
+    [seed, audio + final.replace('true', 'false')],
+    [seed, audio.replace('AEA=', 'AAA=') + final],
+    [seed, audio.replace('AEA=', 'AA==') + final],
+    [seed, audio + '{"event":"error","message":"sensitive"}\n' + final]
+  ] as const)('rejects incomplete or invalid $0.style audio', async (config, body) => {
+    const synth = createRemoteSpeechSynthesizer(config, { fetch: async () => new Response(body) })
+    await expect(synth.synthesize('hello')).rejects.toThrow(/audio|request failed/)
+  })
+  it.each([bailian, seed])('isolates $style origins, models and voice IDs', (config) => {
+    for (const patch of [
+      { apiKey: '' },
+      { voice: '../other' },
+      { model: 'wrong' },
+      { endpoint: config.endpoint.replace('https://', 'https://bad/path/') },
+      { endpoint: config.endpoint + '?key=test' }
+    ]) {
+      expect(() => createRemoteSpeechSynthesizer({ ...config, ...patch })).toThrow()
+    }
+  })
+  it('rejects Bailian workspace URLs with an extra path', () => {
+    expect(() =>
+      createRemoteSpeechSynthesizer({
+        ...bailian,
+        endpoint: bailian.endpoint.replace('/api/v1/', '/other/api/v1/')
+      })
+    ).toThrow('Bailian')
+  })
+  it.each([
+    'http://ws-demo.cn-beijing.maas.aliyuncs.com/api/v1/services/audio/tts/SpeechSynthesizer',
+    'https://ws-demo.cn-beijing.maas.aliyuncs.com:8443/api/v1/services/audio/tts/SpeechSynthesizer'
+  ])('rejects insecure or non-default Bailian endpoints: %s', (endpoint) => {
+    expect(() => createRemoteSpeechSynthesizer({ ...bailian, endpoint })).toThrow('Bailian')
+  })
+  it('enforces response limits and cancels a pending stream', async () => {
+    const send = async (): Promise<Response> => new Response(chunk + stop)
+    await expect(
+      createRemoteSpeechSynthesizer(bailian, { fetch: send, maxResponseBytes: 10 }).synthesize('x')
+    ).rejects.toThrow('too large')
+    const controller = new AbortController()
+    const cancel = vi.fn()
+    const stream = new ReadableStream({
+      start(c) {
+        c.enqueue(Buffer.from(chunk))
+      },
+      cancel
+    })
+    const request = createRemoteSpeechSynthesizer(bailian, {
+      fetch: async () => new Response(stream),
+      signal: controller.signal
+    }).synthesize('test')
+    await vi.waitFor(() => expect(stream.locked).toBe(true))
+    controller.abort()
+    await expect(request).rejects.toThrow('cancelled')
+    expect(cancel).toHaveBeenCalledOnce()
+  })
+})
+
 const wav = (samples: number[], sampleRate = 24000, channels = 1, bits = 16): Buffer => {
   const bytesPerSample = bits / 8
   const data = Buffer.alloc(samples.length * bytesPerSample)
@@ -186,6 +323,131 @@ const listen = async (
 }
 
 describe('createRemoteSpeechSynthesizer', () => {
+  it.each([
+    ['https://api.minimax.cn/v1/t2a_v2', 'speech-2.8-hd'],
+    ['https://api.minimax.cn/v1/t2a_v2', 'speech-2.8-turbo'],
+    ['https://api.minimax.io/v1/t2a_v2', 'speech-2.8-hd'],
+    ['https://api.minimax.io/v1/t2a_v2', 'speech-2.8-turbo']
+  ])('posts bearer-only T2A to %s with %s and decodes hex WAV', async (endpoint, model) => {
+    const payload = wav([0.1, -0.2, 0.3])
+    const requests: { url: string; body: string; authorization: string | null }[] = []
+    const synth = createRemoteSpeechSynthesizer(
+      {
+        kind: 'remote-http',
+        style: 'minimax',
+        endpoint,
+        model,
+        voice: 'Chinese (Mandarin)_News_Anchor',
+        apiKey: 'test-key'
+      },
+      {
+        fetch: async (url, init) => {
+          requests.push({
+            url: String(url),
+            body: String(init?.body),
+            authorization: new Headers(init?.headers).get('authorization')
+          })
+          return Response.json({
+            base_resp: { status_code: 0 },
+            data: { status: 2, audio: payload.toString('hex') }
+          })
+        }
+      }
+    )
+    const audio = await synth.synthesize('你好，语音测试。')
+    expect(audio.samples).toHaveLength(3)
+    expect(requests).toHaveLength(1)
+    expect(requests[0].url).toBe(endpoint)
+    expect(requests[0].authorization).toBe('Bearer test-key')
+    expect(JSON.parse(requests[0].body)).toEqual({
+      model,
+      text: '你好，语音测试。',
+      stream: false,
+      voice_setting: { voice_id: 'Chinese (Mandarin)_News_Anchor' },
+      audio_setting: { sample_rate: 24000, format: 'wav', channel: 1 },
+      output_format: 'hex',
+      language_boost: 'auto'
+    })
+  })
+
+  const mini: RemoteSpeechConfig = {
+    kind: 'remote-http',
+    style: 'minimax',
+    endpoint: 'https://api.minimax.cn/v1/t2a_v2',
+    model: 'speech-2.8-turbo',
+    voice: 'male-qn-qingse',
+    apiKey: 'test-key'
+  }
+  it.each([
+    [1001, 'timed out'],
+    [1002, 'rate limited'],
+    [1004, 'API key rejected'],
+    [1008, 'quota exceeded'],
+    [2013, 'configuration'],
+    [20132, 'configuration'],
+    [9999, 'request failed']
+  ] as const)('maps MiniMax status %i to a safe error', async (status, message) => {
+    const synth = createRemoteSpeechSynthesizer(mini, {
+      fetch: async () =>
+        Response.json({ base_resp: { status_code: status, status_msg: 'private-text' } })
+    })
+    const task = synth.synthesize('test')
+    await expect(task).rejects.toThrow(message)
+    await expect(task).rejects.not.toThrow(/private-text|test-key/)
+  })
+
+  it.each([
+    {},
+    { audio: '' },
+    { audio: 'abc' },
+    { audio: 'zz' },
+    { audio: 123 },
+    { status: 1, audio: '00' }
+  ])('rejects incomplete MiniMax audio %j', async (data) => {
+    const synth = createRemoteSpeechSynthesizer(mini, {
+      fetch: async () => Response.json({ base_resp: { status_code: 0 }, data })
+    })
+    await expect(synth.synthesize('text')).rejects.toThrow('Invalid MiniMax audio')
+  })
+
+  it('rejects invalid MiniMax configuration and respects cancellation before sending', async () => {
+    for (const patch of [
+      { model: 'unknown' },
+      { endpoint: 'https://api.minimax.io/v1/t2a_v2', model: 'unknown' },
+      { endpoint: 'https://api.minimax.cn/v1/t2a_v2?GroupId=123' },
+      { voice: ' ' },
+      { apiKey: ' ' },
+      { endpoint: 'https://example.org/v1/t2a_v2' }
+    ]) {
+      expect(() => createRemoteSpeechSynthesizer({ ...mini, ...patch })).toThrow('MiniMax')
+    }
+    const send = vi.fn()
+    const synth = createRemoteSpeechSynthesizer(mini, { fetch: send, signal: AbortSignal.abort() })
+    await expect(synth.synthesize('cancel')).rejects.toThrow('cancelled')
+    expect(send).not.toHaveBeenCalled()
+  })
+
+  it('rejects MiniMax services with an unsupported base URL or model', () => {
+    expect(() =>
+      remoteSpeechIdentity({
+        kind: 'remote-http',
+        style: 'minimax',
+        endpoint: 'https://api.minimax.io/v1/t2a_v2',
+        model: 'speech-2.8-hd',
+        voice: 'voice'
+      })
+    ).not.toThrow()
+    expect(() =>
+      remoteSpeechIdentity({
+        kind: 'remote-http',
+        style: 'minimax',
+        endpoint: 'https://api.minimax.cn/v1/audio/speech',
+        model: 'speech-2.8-hd',
+        voice: 'voice'
+      })
+    ).toThrow('MiniMax')
+  })
+
   const target: RemoteSpeechConfig = {
     kind: 'remote-http',
     style: 'audio-speech',

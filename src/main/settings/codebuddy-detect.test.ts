@@ -1,7 +1,11 @@
+import { chmod, mkdtemp, rm, writeFile } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { join, resolve } from 'node:path'
 import { describe, expect, it, vi } from 'vitest'
 
 import { CODEBUDDY_VERSION } from './codebuddy-install'
 import { detectCodeBuddy, type CodeBuddyDetectDeps } from './codebuddy-detect'
+import { probeCodeBuddy, readCodeBuddyVersion } from './codebuddy-probe'
 
 const deps = (installed: Record<string, string>): CodeBuddyDetectDeps => ({
   env: { PATH: '/usr/bin:/usr/local/bin' },
@@ -94,4 +98,40 @@ describe('codebuddy detection', () => {
     )
     expect(probe).toHaveBeenCalledWith('/usr/bin/cbc', undefined, controller.signal)
   })
+
+  it('accepts the cross-framework E2E fake agent executable under the CodeBuddy ACP probe', async () => {
+    const fakeAgentPath = resolve('e2e/fixtures/fake-opencode.mjs')
+    const root = await mkdtemp(join(tmpdir(), 'open-science-codebuddy-e2e-probe-'))
+    const shellQuote = (value: string): string => `'${value.replace(/'/g, "'\\''")}'`
+    try {
+      const codebuddyPath = join(root, process.platform === 'win32' ? 'codebuddy.cmd' : 'codebuddy')
+      await writeFile(
+        codebuddyPath,
+        process.platform === 'win32'
+          ? `@echo off\r\nif "%~1"=="--version" (echo ${CODEBUDDY_VERSION} & exit /b 0)\r\n"${process.execPath}" "${fakeAgentPath}" %*\r\n`
+          : `#!/bin/sh\nif [ "$1" = "--version" ]; then echo ${CODEBUDDY_VERSION}; exit 0; fi\nexec ${shellQuote(process.execPath)} ${shellQuote(fakeAgentPath)} "$@"\n`,
+        'utf8'
+      )
+      if (process.platform !== 'win32') await chmod(codebuddyPath, 0o755)
+
+      await expect(probeCodeBuddy(codebuddyPath, undefined)).resolves.toBe(true)
+
+      const detected = await detectCodeBuddy(
+        {
+          env: { PATH: '' },
+          homePath: root,
+          platform: process.platform,
+          isExecutable: async (candidate) => candidate === codebuddyPath,
+          probe: probeCodeBuddy,
+          getVersion: readCodeBuddyVersion,
+          resolveNpmBinDirs: async () => []
+        },
+        undefined,
+        { storedPath: codebuddyPath, includeVersion: false }
+      )
+      expect(detected).toEqual({ resolvedPath: codebuddyPath })
+    } finally {
+      await rm(root, { recursive: true, force: true })
+    }
+  }, 20_000)
 })

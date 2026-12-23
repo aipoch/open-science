@@ -9,6 +9,7 @@ import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js'
 import { NotebookNetworkSandbox } from '@aipoch/notebook-network-sandbox'
 import { expect, it, vi } from 'vitest'
 import { configureTestRuntimeMetadata } from '../../../test/runtime-metadata'
+import type { NotebookRunDocument } from '../../shared/notebook'
 import { DEFAULT_NOTEBOOK_NETWORK_SETTINGS } from '../../shared/notebook-network'
 import * as processTree from '../process-tree'
 import { windowsProcessStartTicks } from '../windows-process-query'
@@ -314,7 +315,10 @@ it
       const content = reply.content as Array<{ type: string; text?: string }>
       const raw = content.find((item) => item.type === 'text')?.text ?? ''
       const result = JSON.parse(raw)
-      expect(Boolean(reply.isError), raw).toBe(result.status === 'failed')
+      const isExecution = ['bash_execute', 'notebook_execute', 'repl_execute'].includes(name)
+      expect(Boolean(reply.isError), raw).toBe(
+        isExecution && ['failed', 'timeout', 'interrupted'].includes(result.status)
+      )
       return result
     }
     const runPython = (client: Client, code: string): Promise<Record<string, unknown>> =>
@@ -339,7 +343,8 @@ it
         status: 'completed',
         stdout: '42\n'
       })
-      expect(await runRepl(a, 'globalThis.retained = 73; console.log(retained)')).toMatchObject({
+      const originalRepl = await runRepl(a, 'globalThis.retained = 73; console.log(retained)')
+      expect(originalRepl, JSON.stringify(originalRepl)).toMatchObject({
         status: 'completed',
         stdout: '73\n'
       })
@@ -350,15 +355,13 @@ it
         })
       }
       const existingCommands = await readdir(commandRoot)
-      const marker = join(
-        getNotebookSessionRoot(root, 'stdio-project', 'session-a'),
-        'handoff',
-        'shell.txt'
-      )
+      const sessionRoot = getNotebookSessionRoot(root, 'stdio-project', 'session-a')
+      const marker = join(sessionRoot, 'handoff', 'shell.txt')
       const stalled = await call(a, 'bash_execute', {
         command: `$dir = $env:OPEN_SCIENCE_HANDOFF_DIR
 [IO.File]::AppendAllText((Join-Path $dir 'shell.txt'), "$PID;")
 Write-Output 'shell-started'
+[Console]::Error.WriteLine('shell-stderr')
 for ($i = 0; $i -lt 900; $i++) {
   if (Test-Path -LiteralPath (Join-Path $dir 'ping')) { break }
   Start-Sleep -Milliseconds 100
@@ -367,8 +370,17 @@ for ($i = 0; $i -lt 900; $i++) {
 Start-Sleep -Seconds 25`,
         timeoutMs: 5_000
       })
-      expect(stalled).toMatchObject({ errorCode: 'shell-cleanup-incomplete' })
-      expect(stalled.stdout).toContain('shell-started')
+      const outcome = {
+        status: 'timeout',
+        exitCode: null,
+        shellCommandState: 'receipt-missing',
+        shellCleanupFailure: 'process'
+      }
+      expect(stalled).toMatchObject({
+        ...outcome,
+        stdout: expect.stringContaining('shell-started'),
+        stderr: expect.stringContaining('shell-stderr')
+      })
       expect(launches).toEqual([mode === 'standard' ? 'supervise' : 'launch'])
       const once = await readFile(marker, 'utf8')
       expect(once).toMatch(/^\d+;$/)
@@ -464,7 +476,8 @@ print(fresh)`
       const blocked = await call(b, 'bash_execute', { command: "Write-Output 'new-shell'" })
       expect(blocked).toMatchObject({
         errorCode: 'shell-cleanup-incomplete',
-        recovery: { execution: 'not-started', retryAfter: 'cleanup-verified' }
+        shellCommandState: 'not-submitted',
+        shellCleanupFailure: expect.any(String)
       })
       expect(await readdir(commandRoot)).toEqual(expect.arrayContaining(shellReceipts))
       revealProof = true
@@ -473,6 +486,20 @@ print(fresh)`
         stdout: expect.stringContaining('new-shell')
       })
       expect(await readFile(marker, 'utf8')).toBe(once)
+      for (const stream of ['stdout', 'stderr'] as const) {
+        expect(
+          await call(a, 'notebook_state', { runIds: [stalled.runId], outputStream: stream })
+        ).toMatchObject({ ...outcome, runId: stalled.runId, stream, text: stalled[stream] })
+      }
+      const history = JSON.parse(
+        await readFile(join(sessionRoot, 'run.json'), 'utf8')
+      ) as NotebookRunDocument
+      expect(history.runs.filter((run) => run.runId === stalled.runId)).toEqual([
+        expect.objectContaining({
+          ...outcome,
+          text: expect.objectContaining({ stdout: stalled.stdout, stderr: stalled.stderr })
+        })
+      ])
       expect(await runRepl(a, 'console.log(fresh)')).toMatchObject({
         status: 'completed',
         stdout: 'fresh-repl\n'

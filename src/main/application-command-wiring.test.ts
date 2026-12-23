@@ -110,9 +110,9 @@ describe('production application command wiring', () => {
     expect(source).toContain(
       'sessionPackageDesktopLifecycle.close = async () => { browserPackageImport.stop() await sessionPackageDesktop.close() await browserPackageImport.close() }'
     )
-    expect(source).toContain(
-      'await Promise.all([service.close(), sessionPackageDesktopLifecycle.close()])'
-    )
+    expect(source).toContain('await sessionPackageDesktopLifecycle.close()')
+    expect(source).toContain('await service.close()')
+    expect(source).toContain("new AggregateError(errors, 'Session package disposal failed.')")
     expect(dependencyBlock).toContain(
       "invocation.callerContext.surface === 'electron' ? sessionPackageSurfaces.sessionPackageDesktop.respond( invocation.args[0], invocation.callerContext.clientId ) : sessionPackageSurfaces.sessionPackageDesktop.respond(invocation.args[0])"
     )
@@ -849,6 +849,58 @@ async function startDesktopTestRuntime(
   })
   return { result, moduleRecords, events, phase }
 }
+
+it('runs headless shell probes after grant setup and before resolving artifact sessions', async () => {
+  const configRoot = await mkdtemp(resolve(tmpdir(), 'headless-certification-'))
+  const native = vi.spyOn(
+    await import('./notebook/native-shell-certification'),
+    'certifyNativeShell'
+  )
+  const wsl = vi.spyOn(
+    await import('./wsl/wsl2-packaged-restart-certification'),
+    'runPackagedWsl2RestartCertification'
+  )
+  onTestFinished(async () => {
+    native.mockRestore()
+    wsl.mockRestore()
+    await rm(configRoot, { recursive: true, force: true })
+  })
+  vi.mocked(composeManagedFiles).mockClear()
+  const notebookNetworkSandbox = { wrap: vi.fn() }
+  const session = { projectId: 'project', sessionId: 'session' }
+  const { result, moduleRecords } = await startDesktopTestRuntime(
+    {
+      configRoot,
+      notebookNetworkSandbox,
+      createDeferredRecovery: () => ({ start: vi.fn(), dispose: vi.fn() }),
+      journalAttributes: { dispose: vi.fn() },
+      findSessionAfterCatalogHydration: async () => session,
+      sessionRepository: { findArtifactSessions: async () => [session] }
+    },
+    { headless: true }
+  )
+  for (const probe of [native, wsl]) {
+    expect(probe).toHaveBeenCalledOnce()
+    expect(probe).toHaveBeenCalledAfter(vi.mocked(composeManagedFiles))
+    expect(probe).toHaveBeenCalledWith(
+      expect.objectContaining({
+        headless: true,
+        storageRoot: configRoot,
+        processSandbox: notebookNetworkSandbox
+      })
+    )
+  }
+  try {
+    for (const record of moduleRecords) await record.start?.()
+    const { taskControls } = result
+    const [owner] = await taskControls.findArtifactSessions!('artifact')
+    expect(await taskControls.findSessionAfterCatalogHydration!(owner.sessionId)).toEqual(session)
+  } finally {
+    for (const record of [...moduleRecords].reverse()) {
+      if (record.name !== 'session-schedules') await record.dispose?.()
+    }
+  }
+})
 
 it.each(['compatible', 'cleanup-only', 'empty'] as const)(
   'exposes and disposes dictation services for a %s catalog',

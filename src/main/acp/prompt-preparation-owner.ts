@@ -81,6 +81,13 @@ export const withComposerSend = (request: AcpPromptRequest, send: ComposerSend):
 export const composerSend = (request: AcpPromptRequest): ComposerSend | undefined =>
   (request as { [composerSendKey]?: ComposerSend })[composerSendKey]
 
+export function withoutComposerSend(request: AcpPromptRequest): AcpPromptRequest {
+  if (!composerSend(request)) return request
+  const copy: AcpPromptRequest & { [composerSendKey]?: ComposerSend } = { ...request }
+  delete copy[composerSendKey]
+  return copy
+}
+
 const log = createLogger('acp-prompt-preparation-owner')
 type SelectBridgeSkills = NonNullable<
   ResolvedAgentBackend['responsesTransportLease']
@@ -750,28 +757,24 @@ class AcpPromptPreparationOwner {
       if (await cancelled()) return cancelPrepared()
 
       let notebookInputs: readonly NotebookPromptInput[] = []
-      const bindingUploads = input.request.historyAttachmentBindings ?? []
-      const currentVersionIds = new Set(
-        (input.request.attachments ?? []).map((upload) => upload.versionId)
-      )
-      const historicalUploads = referenceOnlyUploads
-        ? [
-            ...new Map(
-              [...bindingUploads, ...historyUploads]
-                .filter(
-                  (upload) =>
-                    upload.versionId &&
-                    !currentVersionIds.has(upload.versionId) &&
-                    !taskUploadKeys.has(uploadIdentityKey(upload))
-                )
-                .map((upload) => [upload.versionId, upload])
-            ).values()
-          ]
+      const turnUploads = prepared.turnInputs?.uploads ?? []
+      const currentInputUploads = prepared.turnInputs?.currentUploads ?? turnUploads
+      const currentVersionIds = new Set(currentInputUploads.map((upload) => upload.versionId))
+      const bindingUploads = referenceOnlyUploads
+        ? (input.request.historyAttachmentBindings ?? [])
         : []
-      const historicalIds = new Set(historicalUploads.map((upload) => upload.versionId))
-      const currentInputUploads = (prepared.turnInputs?.uploads ?? []).filter(
-        (upload) => !historicalIds.has(upload.versionId)
-      )
+      const historicalUploads = [
+        ...new Map(
+          [...bindingUploads, ...turnUploads]
+            .filter(
+              (upload) =>
+                upload.versionId &&
+                !currentVersionIds.has(upload.versionId) &&
+                !taskUploadKeys.has(uploadIdentityKey(upload))
+            )
+            .map((upload) => [upload.versionId, upload])
+        ).values()
+      ]
       const registerTurnInputs = this.options.notebook?.registerTurnInputs
       if (registerTurnInputs) {
         const registration = {

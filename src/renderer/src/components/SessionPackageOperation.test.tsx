@@ -1,3 +1,5 @@
+import { parseReferences } from './package-note-references'
+import { changeNote, noteText, noteView } from './source-editor/test-helpers'
 import { ImportedSessionControls } from '@/pages/workspace/ImportedSessionActions'
 import { useSessionStore } from '@/stores/session-store'
 import {
@@ -217,7 +219,7 @@ it('opens hidden export setup from the compact control without discarding choice
 beforeEach(() => {
   vi.stubGlobal(
     'matchMedia',
-    vi.fn(() => ({ matches: false }))
+    vi.fn(() => ({ matches: false, addListener: vi.fn(), removeListener: vi.fn() }))
   )
   usePackageOperationStore.setState({ browserReceipt: undefined })
   const container = document.createElement('div')
@@ -361,7 +363,7 @@ it('uploads to a running backend and distinguishes inspection failures from inva
   })
   usePackageOperationStore.getState().receive(operation)
   await act(async () => root.render(<SessionPackageOperation />))
-  act(() => getByRole(document.body, 'button', { name: 'Attachments' }).click())
+  await act(async () => getByRole(document.body, 'button', { name: 'Attachments' }).click())
   act(() =>
     fireEvent.keyDown(getByRole(document.body, 'tab', { name: 'Skills' }), { key: 'Enter' })
   )
@@ -451,10 +453,10 @@ it('keeps the attachment editor independent of file customization and preserves 
   await act(async () => root.render(<SessionPackageOperation />))
 
   const attachments = getByRole(document.body, 'button', { name: 'Attachments' })
-  const editor = (): HTMLTextAreaElement =>
-    getByRole(document.body, 'textbox', { name: 'introduction.md' }) as HTMLTextAreaElement
+  const editor = (): HTMLElement =>
+    getByRole(document.body, 'textbox', { name: 'introduction.md' }) as HTMLElement
   expect(attachments.getAttribute('aria-expanded')).toBe('false')
-  act(() => attachments.click())
+  await act(async () => attachments.click())
   expect(attachments.getAttribute('aria-expanded')).toBe('true')
   for (const [tab, kind, format] of [
     ['Skills', 'Skill', 'ZIP'],
@@ -487,7 +489,7 @@ it('keeps the attachment editor independent of file customization and preserves 
   act(() => fireEvent.keyDown(resize, { key: 'ArrowDown' }))
   const expandedHeight = Number(resize.getAttribute('aria-valuenow'))
   expect(expandedHeight).toBeGreaterThan(initialHeight)
-  await act(async () => fireEvent.change(editor(), { target: { value: '**Methods**' } }))
+  await act(async () => changeNote(editor(), '**Methods**'))
   const source = getByRole(document.body, 'radio', { name: 'Source', checked: true })
   const preview = getByRole(document.body, 'radio', { name: 'Preview', checked: false })
   act(() => preview.click())
@@ -495,12 +497,12 @@ it('keeps the attachment editor independent of file customization and preserves 
   expect(getByRole(document.body, 'region', { name: 'Preview' }).textContent).toBe('Methods')
   act(() => source.click())
   expect(source.getAttribute('aria-checked')).toBe('true')
-  act(() => attachments.click())
+  await act(async () => attachments.click())
   expect(attachments.getAttribute('aria-expanded')).toBe('false')
   act(() => button('Customize contents').click())
   expect(attachments.getAttribute('aria-expanded')).toBe('false')
-  act(() => attachments.click())
-  expect(editor().value).toBe('**Methods**')
+  await act(async () => attachments.click())
+  expect(noteText(editor())).toBe('**Methods**')
   expect(resize.getAttribute('aria-valuenow')).toBe(String(expandedHeight))
   expect(packageOperation).toHaveBeenCalledWith({
     action: 'update-attachment-draft',
@@ -529,7 +531,7 @@ it('keeps export unavailable until the latest attachment note has been saved', a
   await act(async () => root.render(<SessionPackageOperation />))
   await act(async () => button('Attachments').click())
   const editor = getByRole(document.body, 'textbox', { name: 'introduction.md' })
-  await act(async () => fireEvent.change(editor, { target: { value: 'Final text to export' } }))
+  await act(async () => changeNote(editor, 'Final text to export'))
   const submit = button('Choose save location…')
   expect(submit.disabled).toBe(true)
   await act(async () => button('Dismiss').click())
@@ -560,7 +562,7 @@ async function setupIntroductionExport(resume?: string): Promise<{
     (request: PackageOperationRequest) => Promise<PackageOperationSnapshot>
   >
   selectFormat: (name: 'html' | 'md') => Promise<void>
-  editor: (name: string) => HTMLTextAreaElement
+  editor: (name: string) => HTMLElement
 }> {
   const operation: PackageOperationSnapshot = {
     ...snapshot,
@@ -605,8 +607,8 @@ async function setupIntroductionExport(resume?: string): Promise<{
     const option = getByRole(document.body, 'option', { name })
     await act(async () => fireEvent.keyDown(option, { key: 'Enter' }))
   }
-  const editor = (name: string): HTMLTextAreaElement =>
-    getByRole(document.body, 'textbox', { name }) as HTMLTextAreaElement
+  const editor = (name: string): HTMLElement =>
+    getByRole(document.body, 'textbox', { name }) as HTMLElement
   return { operation, state, packageOperation, selectFormat, editor }
 }
 
@@ -616,11 +618,9 @@ it('restores format drafts and export options when the same export returns to se
   const pdfNotes = /Include shared PDF notes and annotations/
   const researchFilms = /Include research films/
   const html = '<p>' + 'x'.repeat(PACKAGE_NOTE_INLINE_BYTES) + '</p>'
-  await act(async () =>
-    fireEvent.change(editor('introduction.md'), { target: { value: '# Markdown draft' } })
-  )
+  await act(async () => changeNote(editor('introduction.md'), '# Markdown draft'))
   await selectFormat('html')
-  await act(async () => fireEvent.change(editor('introduction.html'), { target: { value: html } }))
+  await act(async () => changeNote(editor('introduction.html'), html))
   await act(async () => getByRole(document.body, 'checkbox', { name: pdfNotes }).click())
   await act(async () => getByRole(document.body, 'checkbox', { name: researchFilms }).click())
   await act(async () => button('Choose save location…').click())
@@ -644,9 +644,9 @@ it('restores format drafts and export options when the same export returns to se
   )
   await act(async () => root.render(<SessionPackageOperation key="remounted-after-save" />))
   await act(async () => button('Attachments').click())
-  expect(editor('introduction.html').value).toBe(html)
+  expect(noteText(editor('introduction.html'))).toBe(html)
   await selectFormat('md')
-  expect(editor('introduction.md').value).toBe('# Markdown draft')
+  expect(noteText(editor('introduction.md'))).toBe('# Markdown draft')
   expect(getByRole(document.body, 'checkbox', { name: pdfNotes, checked: true })).toBeDefined()
   expect(getByRole(document.body, 'checkbox', { name: researchFilms, checked: true })).toBeDefined()
 
@@ -678,13 +678,13 @@ it('restores format drafts and export options when the same export returns to se
   expect(packageOperation.mock.lastCall?.[0]).not.toHaveProperty('includeResearchFilms')
   await act(async () => button('Attachments').click())
   await selectFormat('html')
-  expect(editor('introduction.html').value).toBe('')
+  expect(noteText(editor('introduction.html'))).toBe('')
 })
 
 it('recovers an active HTML draft in a fresh renderer and reuses its version until a failed save', async () => {
   const introduction = '<h1>New proposal</h1>'
   const { operation, editor, packageOperation } = await setupIntroductionExport(introduction)
-  expect(editor('introduction.html').value).toBe(introduction)
+  expect(noteText(editor('introduction.html'))).toBe(introduction)
   const { queue } = usePackageOperationStore.getState().introductionEditor!
   const draft = {
     ...operation.packageAttachmentDraft!,
@@ -716,12 +716,12 @@ it('recovers an active HTML draft in a fresh renderer and reuses its version unt
 it('blocks an oversized HTML edit and submits the final shortened text', async () => {
   const { operation, packageOperation, selectFormat, editor } = await setupIntroductionExport()
   await selectFormat('html')
-  const htmlEditor = (): HTMLTextAreaElement => editor('introduction.html')
+  const htmlEditor = (): HTMLElement => editor('introduction.html')
   const oversized = 'é'.repeat(PACKAGE_INTRODUCTION_HTML_MAX_BYTES / 2) + 'x'
   const calls = packageOperation.mock.calls.length
-  await act(async () => fireEvent.change(htmlEditor(), { target: { value: oversized } }))
-  expect(htmlEditor().value).toBe(oversized)
-  expect(htmlEditor().readOnly).toBe(false)
+  await act(async () => changeNote(htmlEditor(), oversized))
+  expect(noteText(htmlEditor())).toBe(oversized)
+  expect(noteView(htmlEditor()).state.readOnly).toBe(false)
   expect(button('Choose save location…').disabled).toBe(true)
   expect(packageOperation.mock.calls).toHaveLength(calls)
 
@@ -739,9 +739,9 @@ it('blocks an oversized HTML edit and submits the final shortened text', async (
   )
   await act(async () => root.render(<SessionPackageOperation key="resume" />))
   await act(async () => button('Attachments').click())
-  expect(htmlEditor().value === oversized).toBe(true)
+  expect(noteText(htmlEditor()) === oversized).toBe(true)
   expect(button('Choose save location…').disabled).toBe(true)
-  await act(async () => fireEvent.change(htmlEditor(), { target: { value: '<p>Shortened</p>' } }))
+  await act(async () => changeNote(htmlEditor(), '<p>Shortened</p>'))
   const submit = button('Choose save location…')
   await act(async () => fireEvent.focusOut(htmlEditor(), { relatedTarget: submit }))
   expect(submit.disabled).toBe(false)
@@ -782,21 +782,17 @@ it('keeps punctuation in clickable note mentions and honors an escaped @', async
     )
   }
   await act(async () => root.render(<Note />))
-  const editor = getByRole(document.body, 'textbox') as HTMLTextAreaElement
+  const editor = getByRole(document.body, 'textbox') as HTMLElement
   const preview = getByRole(document.body, 'region', { name: 'Preview' })
   editor.style.cssText = 'width: 480px; height: 240px; line-height: 20px'
-  vi.spyOn(editor, 'getBoundingClientRect').mockReturnValue(new DOMRect(0, 0, 480, 240))
-  const createRange = document.createRange.bind(document)
-  const range = vi.spyOn(document, 'createRange').mockImplementation(() =>
-    Object.assign(createRange(), {
-      getBoundingClientRect: () => new DOMRect(26, 8, 8, 18)
-    })
-  )
+  vi.spyOn(
+    editor.closest('.source-editor')!.parentElement!,
+    'getBoundingClientRect'
+  ).mockReturnValue(new DOMRect(0, 0, 480, 240))
+  const range = vi.spyOn(noteView(editor), 'coordsAtPos').mockReturnValue(new DOMRect(26, 8, 8, 18))
   const edit = (input: string, suffix = ''): void =>
     act(() => {
-      fireEvent.change(editor, {
-        target: { value: input + suffix, selectionStart: input.length, selectionEnd: input.length }
-      })
+      changeNote(editor, input + suffix, input.length)
     })
   const picker = (): HTMLElement | null =>
     queryByRole(document.body, 'listbox', { name: 'Insert attachment link' })
@@ -812,7 +808,7 @@ it('keeps punctuation in clickable note mentions and honors an escaped @', async
       edit(prefix + '@results', ' after.')
       const option = getByRole(document.body, 'option', { name: /^results\.csv/ })
       act(() => fireEvent.keyDown(editor, { key: 'Enter', isComposing: true }))
-      expect(editor.value).toBe(prefix + '@results after.')
+      expect(noteText(editor)).toBe(prefix + '@results after.')
       act(() => option.click())
 
       const link = getByRole(preview, 'link', { name: 'results.csv' })
@@ -821,21 +817,21 @@ it('keeps punctuation in clickable note mentions and honors an escaped @', async
       act(() => link.click())
       expect(onOpenLink).toHaveBeenCalledExactlyOnceWith(destination)
       const inserted = markdown + '[results.csv](./results.csv)'
-      expect(editor.value).toBe(inserted + ' after.')
-      expect(editor.selectionStart).toBe(inserted.length)
-      expect(editor.selectionEnd).toBe(inserted.length)
+      expect(noteText(editor)).toBe(inserted + ' after.')
+      expect(noteView(editor).state.selection.main.from).toBe(inserted.length)
+      expect(noteView(editor).state.selection.main.to).toBe(inserted.length)
       expect(document.activeElement).toBe(editor)
     }
 
     const escaped = String.raw`查看\@results.csv`
     edit(escaped)
     expect(picker()).toBeNull()
-    expect(editor.value).toBe(escaped)
+    expect(noteText(editor)).toBe(escaped)
     expect(preview.textContent).toBe('查看@results.csv')
 
     edit('user@results.csv')
     expect(picker()).toBeNull()
-    expect(editor.value).toBe('user@results.csv')
+    expect(noteText(editor)).toBe('user@results.csv')
   } finally {
     range.mockRestore()
   }
@@ -876,41 +872,35 @@ it('inserts selected attachments and resources at the note caret', async () => {
   })
   usePackageOperationStore.getState().receive(operation)
   await act(async () => root.render(<SessionPackageOperation />))
-  act(() => getByRole(document.body, 'button', { name: 'Attachments' }).click())
+  await act(async () => getByRole(document.body, 'button', { name: 'Attachments' }).click())
   const editor = getByRole(document.body, 'textbox', {
     name: 'introduction.md'
-  }) as HTMLTextAreaElement
-  // jsdom does not lay out the textarea or its text. Electron covers actual popup geometry.
+  }) as HTMLElement
+  // jsdom does not lay out the editor or its text. Electron covers actual popup geometry.
   editor.style.cssText = 'width: 480px; height: 240px; line-height: 20px'
   const bounds = new DOMRect(0, 0, 480, 240)
-  vi.spyOn(editor, 'getBoundingClientRect').mockReturnValue(bounds)
+  vi.spyOn(
+    editor.closest('.source-editor')!.parentElement!,
+    'getBoundingClientRect'
+  ).mockReturnValue(bounds)
   vi.spyOn(editor.closest('[data-workflow-body]')!, 'getBoundingClientRect').mockReturnValue(bounds)
-  const createRange = document.createRange.bind(document)
-  const range = vi.spyOn(document, 'createRange').mockImplementation(() =>
-    Object.assign(createRange(), {
-      getBoundingClientRect: () => new DOMRect(26, 8, 8, 18)
-    })
-  )
+  const range = vi.spyOn(noteView(editor), 'coordsAtPos').mockReturnValue(new DOMRect(26, 8, 8, 18))
   editor.focus()
   try {
-    await act(async () =>
-      fireEvent.change(editor, {
-        target: { value: '查看@ after.', selectionStart: 3, selectionEnd: 3 }
-      })
-    )
+    await act(async () => changeNote(editor, '查看@ after.', 3))
   } finally {
     range.mockRestore()
   }
   expect(queryByRole(document.body, 'option', { name: /Hidden connector/ })).toBeNull()
   expect(getByRole(document.body, 'option', { name: /Data \[A\]\.csv/ })).toBeTruthy()
   await act(async () => fireEvent.keyDown(editor, { key: 'Enter', isComposing: true }))
-  expect(editor.value).toBe('查看@ after.')
+  expect(noteText(editor)).toBe('查看@ after.')
   await act(async () => fireEvent.keyDown(editor, { key: 'ArrowDown' }))
   await act(async () => fireEvent.keyDown(editor, { key: 'Enter' }))
   const text = '查看[Methods](./.resources/skill/methods)'
-  expect(editor.value).toBe(text + ' after.')
-  expect(editor.selectionStart).toBe(text.length)
-  expect(editor.selectionEnd).toBe(text.length)
+  expect(noteText(editor)).toBe(text + ' after.')
+  expect(noteView(editor).state.selection.main.from).toBe(text.length)
+  expect(noteView(editor).state.selection.main.to).toBe(text.length)
   expect(document.activeElement).toBe(editor)
   expect(packageOperation).toHaveBeenCalledWith({
     action: 'update-attachment-draft',
@@ -919,11 +909,10 @@ it('inserts selected attachments and resources at the note caret', async () => {
   })
 
   await act(async () =>
-    fireEvent.change(editor, {
-      target: {
-        value: text + '\n\n[Data](Data%20%5BA%5D.csv)\n\n[Excluded](./.resources/connector/hidden)'
-      }
-    })
+    changeNote(
+      editor,
+      text + '\n\n[Data](Data%20%5BA%5D.csv)\n\n[Excluded](./.resources/connector/hidden)'
+    )
   )
   const category = getByRole(document.body, 'button', { name: 'Measurements' })
   act(() => category.click())
@@ -4259,3 +4248,56 @@ it('preserves edited org-case draft across Try again on upload failure and clear
   )
   expect(document.querySelector('input[value="Saved Draft Name"]')).toBeNull()
 })
+
+it.each([
+  ['md', '[下载](gone.csv)', '[下载](./data.csv)'],
+  ['md', '[下载](<gone file.csv>)', '[下载](<./data.csv>)'],
+  ['html', '<a href="gone.csv">下载</a>', '<a href="./data.csv">下载</a>'],
+  ['html', '<a href=gone.csv>下载</a>', '<a href=./data.csv>下载</a>'],
+  ['md', '<file:///gone.csv>', '[数据.csv](./data.csv)'],
+  ['md', '![图](gone.csv)', '![图](./data.png)']
+] as const)(
+  'replaces the selected path through composition in %s %s',
+  async (format, initial, expected) => {
+    const [warning] = parseReferences(format, initial)
+    function Note(): React.JSX.Element {
+      const [value, setValue] = useState<string>(initial)
+      return (
+        <PackageNoteEditor
+          format={format}
+          value={value}
+          readOnly={false}
+          warnings={value === initial ? [warning] : []}
+          candidates={[
+            { name: '数据.csv', detail: 'data.csv', destination: './data.csv', group: 'Files' },
+            {
+              name: '数据.png',
+              detail: 'data.png',
+              destination: './data.png',
+              group: 'Files',
+              image: true
+            }
+          ]}
+          onEdit={(text) => {
+            setValue(text)
+            return true
+          }}
+        />
+      )
+    }
+    await act(async () => root.render(<Note />))
+    const editor = getByRole(document.body, 'textbox')
+    const view = noteView(editor)
+    const type = (text: string): void => act(() => view.dispatch(view.state.replaceSelection(text)))
+    act(() => view.dispatch({ selection: { anchor: warning.from, head: warning.to } }))
+    type('@')
+    act(() => fireEvent.compositionStart(editor))
+    type('数据')
+    act(() => fireEvent.compositionEnd(editor, { data: '数据' }))
+    const options = document.querySelectorAll<HTMLElement>('[role=option]')
+    expect(options.length).toBeGreaterThan(0)
+    act(() => options[0].click())
+    expect(noteText(editor)).toBe(expected)
+    expect(options.length).toBe(warning.image ? 1 : 2)
+  }
+)

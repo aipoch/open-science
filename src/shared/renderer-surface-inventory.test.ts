@@ -201,6 +201,7 @@ const REMOTE_LOCAL_ONLY_CHANNELS: GroupedInventory = {
   'local-models': ['prepare-transcription', 'transcribe', 'cancel-transcription'],
   connectors: ['credential-replay-pending', 'credential-respond'],
   literature: ['team'],
+  speech: ['cancel-read-answer', 'read-answer-segment'],
   specialist: [
     'cancel-handoff',
     'create',
@@ -295,6 +296,7 @@ const REMOTE_LOCAL_ONLY_CHANNELS: GroupedInventory = {
     'org-case-import',
     'org-cases-list',
     'use-case-catalog',
+    'use-case-has-attachments',
     'use-case-introduction'
   ],
   runtime: [
@@ -308,6 +310,9 @@ const REMOTE_LOCAL_ONLY_CHANNELS: GroupedInventory = {
   ],
   settings: [
     'import-agent-home-skills',
+    'inspect-skill-marketplace-source',
+    'add-skill-marketplace-source',
+    'remove-skill-marketplace-source',
     'list-agent-home-skills',
     'preview-agent-home-skill',
     'organization-skill',
@@ -390,6 +395,13 @@ const REMOTE_LOCAL_ONLY_CHANNELS: GroupedInventory = {
     'set-notebook-folder-restriction-enabled',
     'set-project-files-filter',
     'switch-local-shell-to-powershell',
+    'team-notifications-ack-skills',
+    'team-notifications-detail',
+    'team-notifications-load-more',
+    'team-notifications-mark-read',
+    'team-notifications-online',
+    'team-notifications-refresh',
+    'team-notifications-snapshot',
     'test-classification',
     'test-image-model',
     'test-speech-model',

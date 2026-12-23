@@ -2,7 +2,7 @@ import { join } from 'node:path'
 import { mkdir, mkdtemp, readFile, readdir, rename, rm, writeFile } from 'node:fs/promises'
 import * as fsPromises from 'node:fs/promises'
 import { tmpdir } from 'node:os'
-import { execFile, execFileSync, spawn } from 'node:child_process'
+import { execFile, execFileSync, spawn, type ChildProcess } from 'node:child_process'
 import { once } from 'node:events'
 import { randomUUID } from 'node:crypto'
 import { promisify } from 'node:util'
@@ -52,15 +52,20 @@ const POWERSHELL_TEST_TIMEOUT_MS = POWERSHELL_PROCESS_TIMEOUT_MS + 5_000
 // independent of machine PowerShell startup speed, network access, and AppContainer installation.
 const fixtureSandbox = (
   root: string,
-  code: string,
+  code: string | ((pipeName: string) => string),
   observe?: (event: Record<string, unknown>) => void
 ): NotebookProcessSandbox => ({
   wrap: async (invocation) => {
+    const controlPipe = typeof code === 'function' ? invocation.windowsShellControlPipe : undefined
+    if (typeof code === 'function' && (!controlPipe || !invocation.superviseProcessTree))
+      throw new Error('The fixture requires a supervised Shell control pipe')
+    const workload = typeof code === 'string' ? code : code(controlPipe!)
     const launch = invocation.superviseProcessTree
       ? windowsSupervisedLaunch({
           executable: process.execPath,
-          args: ['-e', code],
+          args: ['-e', workload],
           command: '',
+          windowsShellControlPipe: controlPipe,
           cwd: root,
           env: { ...invocation.env, TEMP: root },
           gatewayPort: 1,
@@ -73,7 +78,7 @@ const fixtureSandbox = (
           ),
           ownershipRoot: root
         })
-      : { argv: [process.execPath, '-e', code], env: invocation.env }
+      : { argv: [process.execPath, '-e', workload], env: invocation.env }
     return {
       executable: launch.argv[0],
       args: launch.argv.slice(1),
@@ -107,8 +112,34 @@ const fixtureSandbox = (
   }
 })
 
+// The supervised Node fixture stands in for the interpreter. Read the real frame before
+// exiting, without emitting either PowerShell receipt marker.
+const FIXTURE_SHELL_COMMAND = 'short-lived command'
+
+const fixtureAfterShellFrame =
+  (code: string) =>
+  (pipeName: string): string => `
+const fs = require('node:fs');
+const pipe = fs.openSync(${JSON.stringify(`\\\\.\\pipe\\${pipeName}`)}, 'r');
+const chunk = Buffer.alloc(4096);
+let frame = '';
+try {
+  while (!frame.includes('\\n')) {
+    const count = fs.readSync(pipe, chunk);
+    if (!count) throw new Error('Shell closed the control pipe before writing a frame');
+    frame += chunk.toString('ascii', 0, count);
+  }
+} finally {
+  fs.closeSync(pipe);
+}
+const command = ${JSON.stringify(Buffer.from(FIXTURE_SHELL_COMMAND).toString('base64'))};
+if (!Buffer.from(frame, 'base64').toString('utf8').includes(command))
+  throw new Error('Expected the Shell command frame');
+${code}
+`
+
 const shellRequest = (root: string): NotebookShellProcessRequest => ({
-  command: 'short-lived command',
+  command: FIXTURE_SHELL_COMMAND,
   runId: 'notebook-run-short-process',
   cwd: root,
   handoffDir: root,
@@ -470,8 +501,9 @@ async function kernelDuringShellCleanupRetry(useR: boolean, protectedMode = fals
     stop.abort()
     await expect(original).resolves.toMatchObject({
       cancelled: true,
-      errorCode: 'shell-cleanup-incomplete',
-      recovery: { execution: 'may-have-run', retryAfter: 'cleanup-verified' }
+      exitCode: null,
+      shellCommandState: 'receipt-missing',
+      stopFailure: { stage: 'process' }
     })
     expect(registry.hasReceipts()).toBe(true)
     await expect(confirmRealProof!()).resolves.toBe(true)
@@ -509,7 +541,10 @@ async function kernelDuringShellCleanupRetry(useR: boolean, protectedMode = fals
     expect(registry.hasReceipts()).toBe(true)
     releaseRetry.resolve()
     const result = await successor
-    expect(result, result.stderr).toMatchObject({ exitCode: 0 })
+    expect(result, result.stderr).toMatchObject({
+      exitCode: null,
+      shellCommandState: 'receipt-missing'
+    })
     expect(result.stdout.trim()).toBe('SUCCESSOR_SHELL')
     expect(registry.hasReceipts()).toBe(false)
     expect(await readFile(marker, 'utf8')).toBe(originalPid)
@@ -595,7 +630,7 @@ it.runIf(process.platform === 'win32')(
       const [resource] = adapter.resources()
       await expect(resource.release()).resolves.toMatchObject({ reaped: false })
       await expect(resource.release()).resolves.toMatchObject({ reaped: false })
-      await expect(execution).resolves.toMatchObject({ errorCode: 'shell-cleanup-incomplete' })
+      await expect(execution).resolves.toMatchObject({ ownedTreeReaped: false })
       expect(requestTermination).toHaveBeenCalledOnce()
       expect(registry.hasReceipts()).toBe(true)
       expect(resource.hasLiveProcess?.()).toBe(true)
@@ -661,7 +696,7 @@ it.runIf(process.platform === 'win32')(
     let birth: string | undefined
     try {
       await expect(adapter.execute(shellRequest(root))).resolves.toMatchObject({
-        errorCode: 'shell-cleanup-incomplete'
+        ownedTreeReaped: false
       })
       await vi.waitFor(async () => expect(await readFile(pidPath, 'utf8')).toMatch(/^\d+$/), {
         timeout: 10_000
@@ -905,6 +940,85 @@ $raw = & cmd.exe /d /c 'echo sample& echo advisory 1>&2& exit /b 7' 2>$null
       }
     }, 60_000)
 
+    it(
+      'stops a standard supervised PowerShell at spawn using its original Job proof',
+      async () => {
+        const root = await mkdtemp(join(tmpdir(), 'shell-standard-stop-at-spawn-'))
+        const marker = join(root, 'stop-marker')
+        vi.stubEnv('OPEN_SCIENCE_E2E_STORAGE_ROOT', root)
+        const owner = nativeWindowsTestOwner(root)
+        const registry = new ShellProcessOwnershipRegistry(root)
+        const claimed = Promise.withResolvers<ChildProcess>()
+        const beginLaunch = registry.beginLaunch.bind(registry)
+        vi.spyOn(registry, 'beginLaunch').mockImplementation((metadata) => {
+          const launch = beginLaunch(metadata)
+          return {
+            ...launch,
+            claim(child, platform) {
+              try {
+                return launch.claim(child, platform)
+              } finally {
+                claimed.resolve(child)
+              }
+            }
+          }
+        })
+        const proofs: boolean[] = []
+        const wrap = owner.wrap.bind(owner)
+        vi.spyOn(owner, 'wrap').mockImplementation(async (invocation) => {
+          const wrapped = await wrap(invocation)
+          expect(wrapped.args[0]).toBe('supervise')
+          return {
+            ...wrapped,
+            requestProcessTreeTermination: async () => {
+              const proved = await wrapped.requestProcessTreeTermination!()
+              proofs.push(proved)
+              return proved
+            }
+          }
+        })
+        const adapter = new NotebookShellProcessAdapter('win32', owner, registry)
+        try {
+          const running = adapter.execute({
+            ...shellRequest(root),
+            runtimeRoot: join(root, 'runtime'),
+            command:
+              '[IO.File]::WriteAllText((Join-Path (Get-Location) stop-marker), "cell executed")'
+          })
+          const child = await Promise.race([
+            claimed.promise,
+            running.then((result) => {
+              throw new Error(result.stderr)
+            })
+          ])
+          const [owned] = adapter.monitoredProcesses()
+          expect(owned.identity).toBe(child)
+          expect(owned).toMatchObject({ status: 'running', pid: child.pid })
+          expect(owned.lastCell).toBeUndefined()
+          expect(registry.hasReceipts()).toBe(true)
+          const [, result] = await Promise.all([owned.terminate(), running])
+          expect(result).toMatchObject({
+            cancelled: true,
+            exitCode: null,
+            shellCommandState: 'not-submitted'
+          })
+          await expect(readFile(marker, 'utf8')).rejects.toMatchObject({ code: 'ENOENT' })
+          expect(proofs).toEqual([true])
+          expect(adapter.monitoredProcesses()).toEqual([])
+          expect(registry.hasReceipts()).toBe(false)
+        } finally {
+          try {
+            expect(await adapter.shutdown()).toEqual({ reaped: true })
+          } finally {
+            await owner.dispose()
+            vi.unstubAllEnvs()
+            await rm(root, { recursive: true, force: true, maxRetries: 5 })
+          }
+        }
+      },
+      POWERSHELL_TEST_TIMEOUT_MS
+    )
+
     it('cleans up successive PowerShell launches under a directory junction', async () => {
       const root = await mkdtemp(join(tmpdir(), 'shell-junction-'))
       const target = join(root, 'target')
@@ -920,7 +1034,11 @@ $raw = & cmd.exe /d /c 'echo sample& echo advisory 1>&2& exit /b 7' 2>$null
             runtimeRoot: join(root, 'runtime'),
             command: `Write-Output '${value}'; exit 0`
           })
-          expect.soft(result).toMatchObject({ exitCode: 0, stdout: expect.stringContaining(value) })
+          expect.soft(result).toMatchObject({
+            exitCode: null,
+            shellCommandState: 'receipt-missing',
+            stdout: expect.stringContaining(value)
+          })
           expect.soft(result.errorCode).toBeUndefined()
           expect.soft(await readdir(target)).toEqual([])
         }
@@ -1548,7 +1666,12 @@ describe.runIf(process.platform === 'win32')('Windows notebook shell integration
           ...scope('A'),
           command: `Write-Output '${nonceA}'; exit 0`
         })
-        expect(a).toMatchObject({ errorCode: 'shell-cleanup-incomplete' })
+        expect(a).toMatchObject({
+          status: 'failed',
+          exitCode: null,
+          shellCommandState: 'receipt-missing',
+          shellCleanupFailure: 'process'
+        })
         expect(a.stdout).toContain(nonceA)
         expect(info).toHaveBeenCalledWith(
           'sandbox cleanup completed',
@@ -1571,7 +1694,8 @@ describe.runIf(process.platform === 'win32')('Windows notebook shell integration
           })
           expect(blocked).toMatchObject({
             errorCode: 'shell-cleanup-incomplete',
-            recovery: { execution: 'not-started', retryAfter: 'cleanup-verified' }
+            shellCommandState: 'not-submitted',
+            shellCleanupFailure: expect.any(String)
           })
           expect(blocked.stderr).toContain('SHELL_CLEANUP_INCOMPLETE')
           expect(proofs).toHaveLength(1)
@@ -1607,7 +1731,11 @@ describe.runIf(process.platform === 'win32')('Windows notebook shell integration
           ...scope('B'),
           command: `Write-Output '${nonceB}'; exit 0`
         })
-        expect(b).toMatchObject({ exitCode: 0 })
+        expect(b).toMatchObject({
+          exitCode: null,
+          shellCommandState: 'receipt-missing',
+          status: 'failed'
+        })
         expect(b.errorCode).toBeUndefined()
         expect(b.stdout.trim()).toBe(nonceB)
         expect(proofs).toHaveLength(2)
@@ -1615,9 +1743,9 @@ describe.runIf(process.platform === 'win32')('Windows notebook shell integration
         expect((await service.state(scope('A'))).runs).toHaveLength(1)
         const bRuns = (await service.state(scope('B'))).runs
         expect(bRuns).toHaveLength(receiptRetry ? 4 : 3)
-        const completed = bRuns.filter((run) => run.status === 'completed')
-        expect(completed).toHaveLength(1)
-        expect(completed[0].text.stdout.trim()).toBe(nonceB)
+        const dispatched = bRuns.filter((run) => run.shellCommandState === 'receipt-missing')
+        expect(dispatched).toHaveLength(1)
+        expect(dispatched[0].text.stdout.trim()).toBe(nonceB)
         expect(await readdir(join(root, 'commands'))).toEqual([])
         expect(registry.hasReceipts()).toBe(false)
         expect(sentinel.exitCode).toBeNull()
@@ -1638,7 +1766,9 @@ describe.runIf(process.platform === 'win32')('Windows notebook shell integration
     },
     60_000
   )
+})
 
+describe.runIf(process.platform === 'win32')('Windows notebook Shell without protection', () => {
   it.each([undefined, '0'])(
     'preserves the Shell workload Node-mode environment: %s',
     async (nodeMode) => {
@@ -1647,15 +1777,23 @@ describe.runIf(process.platform === 'win32')('Windows notebook shell integration
         const registry = new ShellProcessOwnershipRegistry(root)
         const adapter = new NotebookShellProcessAdapter(
           'win32',
-          fixtureSandbox(root, 'process.stdout.write(process.env.ELECTRON_RUN_AS_NODE ?? "unset")'),
+          fixtureSandbox(
+            root,
+            fixtureAfterShellFrame(
+              'process.stdout.write(process.env.ELECTRON_RUN_AS_NODE ?? "unset")'
+            )
+          ),
           registry
         )
         const result = await adapter.execute({
           ...shellRequest(root),
           environment: { ...process.env, ELECTRON_RUN_AS_NODE: nodeMode }
         })
-        expect(result.stdout).toBe(nodeMode ?? 'unset')
-        expect(result.exitCode).toBe(0)
+        expect(result).toMatchObject({
+          stdout: nodeMode ?? 'unset',
+          exitCode: null,
+          shellCommandState: 'receipt-missing'
+        })
         expect(registry.hasReceipts()).toBe(false)
       } finally {
         await rm(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 })
@@ -1743,7 +1881,7 @@ describe.runIf(process.platform === 'win32')('Windows notebook shell integration
       const registry = new ShellProcessOwnershipRegistry(root)
       const adapter = new NotebookShellProcessAdapter(
         'win32',
-        fixtureSandbox(root, 'process.stdout.write("finished")'),
+        fixtureSandbox(root, fixtureAfterShellFrame('process.stdout.write("finished")')),
         registry
       )
       try {
@@ -1760,8 +1898,12 @@ describe.runIf(process.platform === 'win32')('Windows notebook shell integration
         await expect(lifecycle.status(), JSON.stringify(result)).resolves.toMatchObject({
           provisioning: false
         })
-        expect(result).toMatchObject({ stdout: 'finished', exitCode: 0 })
-        expect(result.stderr).toContain('interpreter state was reset')
+        expect(result).toMatchObject({
+          stdout: 'finished',
+          exitCode: null,
+          shellCommandState: 'receipt-missing'
+        })
+        expect(result.stderr).toContain('Shell interpreter exited')
         expect(registry.hasReceipts()).toBe(false)
         const service = new NotebookRuntimeService({
           memoryPolicy: healthyNotebookMemoryPolicy(),
@@ -1779,7 +1921,7 @@ describe.runIf(process.platform === 'win32')('Windows notebook shell integration
     POWERSHELL_TEST_TIMEOUT_MS
   )
 
-  it('reports unconfirmed launch cleanup as a failure that requires cleanup verification', async () => {
+  it('preserves an unsubmitted command and retains unconfirmed launch cleanup evidence', async () => {
     const root = await mkdtemp(join(tmpdir(), 'shell-unconfirmed-launch-'))
     // Keep identity capture unavailable without racing the short-lived child against the query.
     const registry = new ShellProcessOwnershipRegistry(root, {
@@ -1816,8 +1958,10 @@ describe.runIf(process.platform === 'win32')('Windows notebook shell integration
       const result = await service.executeShell(request)
       expect(termination).toHaveBeenCalledOnce()
       expect(result).toMatchObject({
-        errorCode: 'shell-cleanup-incomplete',
-        recovery: { execution: 'may-have-run', retryAfter: 'cleanup-verified' }
+        status: 'failed',
+        exitCode: null,
+        shellCommandState: 'not-submitted',
+        shellCleanupFailure: 'unknown'
       })
       expect((await service.state(request)).runs[0]).toMatchObject({ status: 'failed' })
       expect(info).toHaveBeenCalledWith(
@@ -1891,7 +2035,7 @@ ${ending === 'exit' ? '' : 'setInterval(() => {}, 1000);'}
       const registry = new ShellProcessOwnershipRegistry(root)
       const adapter = new NotebookShellProcessAdapter(
         'win32',
-        fixtureSandbox(root, code, observe),
+        fixtureSandbox(root, fixtureAfterShellFrame(code), observe),
         registry
       )
       const controller = new AbortController()
@@ -1930,7 +2074,8 @@ ${ending === 'exit' ? '' : 'setInterval(() => {}, 1000);'}
         })
         expect(result.errorCode, diagnostic).toBeUndefined()
         expect(result.ownedTreeReaped).not.toBe(false)
-        if (ending === 'exit') expect(result.exitCode).toBe(0)
+        if (ending === 'exit')
+          expect(result).toMatchObject({ exitCode: null, shellCommandState: 'receipt-missing' })
         if (ending === 'timeout')
           expect(result.stderr).toContain(`timed out after ${POWERSHELL_PROCESS_TIMEOUT_MS}ms`)
         if (ending === 'cancel') expect(result.cancelled).toBe(true)
@@ -1952,7 +2097,10 @@ ${ending === 'exit' ? '' : 'setInterval(() => {}, 1000);'}
     async () => {
       const root = await mkdtemp(join(tmpdir(), 'shell-cleanup-retry-'))
       const registry = new ShellProcessOwnershipRegistry(root)
-      const sandbox = fixtureSandbox(root, 'process.stdout.write("finished")')
+      const sandbox = fixtureSandbox(
+        root,
+        fixtureAfterShellFrame('process.stdout.write("finished")')
+      )
       const outcomes: boolean[] = []
       const adapter = new NotebookShellProcessAdapter(
         'win32',
@@ -1973,7 +2121,11 @@ ${ending === 'exit' ? '' : 'setInterval(() => {}, 1000);'}
       )
       try {
         const result = await adapter.execute(shellRequest(root))
-        expect(result).toMatchObject({ errorCode: 'shell-cleanup-incomplete', stdout: 'finished' })
+        expect(result).toMatchObject({
+          ownedTreeReaped: false,
+          stdout: 'finished',
+          stopFailure: { stage: 'files' }
+        })
         expect(outcomes).toEqual([true])
         expect(registry.hasReceipts()).toBe(true)
         expect(await adapter.shutdown()).toEqual({ reaped: true })
@@ -1990,7 +2142,11 @@ ${ending === 'exit' ? '' : 'setInterval(() => {}, 1000);'}
   it('retains the receipt when the native termination proof cannot be verified', async () => {
     const root = await mkdtemp(join(tmpdir(), 'shell-missing-proof-'))
     const registry = new ShellProcessOwnershipRegistry(root)
-    const sandbox = fixtureSandbox(root, 'process.exit(0)')
+    const sandbox = fixtureSandbox(
+      root,
+      fixtureAfterShellFrame('process.stdout.write("frame read")')
+    )
+    let proofAvailable = false
     const adapter = new NotebookShellProcessAdapter(
       'win32',
       {
@@ -2000,11 +2156,13 @@ ${ending === 'exit' ? '' : 'setInterval(() => {}, 1000);'}
             ...wrapped,
             confirmProcessTreeTermination: async () => {
               // Reap the real fixture but model an unreadable proof at the existing system port.
-              await wrapped.confirmProcessTreeTermination?.()
-              return false
+              const confirmed = await wrapped.confirmProcessTreeTermination?.()
+              return proofAvailable && confirmed === true
             },
-            requestProcessTreeTermination: async () => false,
-            confirmProcessState: async () => 'termination-unknown' as const
+            requestProcessTreeTermination: async () =>
+              proofAvailable && (await wrapped.requestProcessTreeTermination?.()) === true,
+            confirmProcessState: async () =>
+              (proofAvailable && (await wrapped.confirmProcessState?.())) || 'termination-unknown'
           }
         }
       },
@@ -2013,23 +2171,37 @@ ${ending === 'exit' ? '' : 'setInterval(() => {}, 1000);'}
     try {
       const result = await adapter.execute(shellRequest(root))
       expect(result).toMatchObject({
-        errorCode: 'shell-cleanup-incomplete',
-        ownedTreeReaped: false
+        stdout: 'frame read',
+        exitCode: null,
+        shellCommandState: 'receipt-missing',
+        ownedTreeReaped: false,
+        stopFailure: { stage: 'process' }
       })
       expect(registry.hasReceipts()).toBe(true)
+      const [target] = adapter.monitoredProcesses()
+      expect(target.identity).toBe(result.stopIdentity)
+      await expect(target.terminate(false)).rejects.toThrow('SHELL_CLEANUP_INCOMPLETE')
+      expect(adapter.monitoredProcesses()[0]?.identity).toBe(target.identity)
+      expect(registry.hasReceipts()).toBe(true)
     } finally {
-      await rm(root, { recursive: true, force: true })
+      proofAvailable = true
+      await adapter.monitoredProcesses()[0]?.terminate(false)
+      await expect(adapter.shutdown()).resolves.toEqual({ reaped: true })
+      expect(registry.hasReceipts()).toBe(false)
+      await rm(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 })
     }
   })
 
-  it('preserves multi-chunk output from a normally exiting supervised command', async () => {
+  it('preserves multi-chunk output after the supervised interpreter exits without a receipt', async () => {
     const root = await mkdtemp(join(tmpdir(), 'shell-supervised-output-'))
     const registry = new ShellProcessOwnershipRegistry(root)
     const adapter = new NotebookShellProcessAdapter(
       'win32',
       fixtureSandbox(
         root,
-        'process.stdout.write("x".repeat(256 * 1024)); process.stderr.write("y".repeat(12 * 1024))'
+        fixtureAfterShellFrame(
+          'process.stdout.write("x".repeat(256 * 1024)); process.stderr.write("y".repeat(12 * 1024))'
+        )
       ),
       registry
     )
@@ -2037,8 +2209,11 @@ ${ending === 'exit' ? '' : 'setInterval(() => {}, 1000);'}
       const result = await adapter.execute(shellRequest(root))
       expect(result).toMatchObject({
         stdout: 'x'.repeat(256 * 1024),
-        stderr: 'y'.repeat(12 * 1024) + '\nShell interpreter exited; interpreter state was reset.',
-        exitCode: 0
+        stderr:
+          'y'.repeat(12 * 1024) +
+          '\nShell interpreter exited before the command receipt was complete.',
+        exitCode: null,
+        shellCommandState: 'receipt-missing'
       })
       expect(result.truncated).not.toBe(true)
       expect(registry.hasReceipts()).toBe(false)

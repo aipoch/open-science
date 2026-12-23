@@ -24,6 +24,7 @@
     "src/main/agent-framework/opencode-skill-reference.integration.test.ts",
     "src/main/agent-framework/opencode-v2-skill-loading.integration.test.ts",
     "src/main/agent-framework/opencode.test.ts",
+    "src/main/agent-framework/opencode-transport-provider.ts",
     "src/main/agent-framework/opencode.ts",
     "src/main/agent-framework/pi-runtime.test.ts",
     "src/main/agent-framework/pi-runtime.ts",

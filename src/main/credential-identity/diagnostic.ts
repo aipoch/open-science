@@ -27,7 +27,7 @@ export const credentialReasonSchema = z.enum([
 ])
 
 // Diagnostic categories, not credential states. No paths, native output or secret bytes.
-const systemCodeSchema = z.enum([
+export const systemCodeSchema = z.enum([
   'EACCES',
   'EPERM',
   'EBUSY',

@@ -25,6 +25,7 @@ import { useComputeStore } from '@/stores/compute-store'
 import { useNavigationStore, type NavigationView } from '@/stores/navigation-store'
 import { useNotificationInboxStore } from '@/stores/notification-inbox-store'
 import { usePermissionGrantsStore } from '@/stores/permission-grants-store'
+import { useTeamNotificationsStore } from '@/stores/team-notifications-store'
 import { usePreviewWorkbenchStore } from '@/stores/preview-workbench-store'
 import { useSessionJobStore } from '@/stores/session-job-store'
 import { useSessionStore } from '@/stores/session-store'
@@ -138,6 +139,7 @@ const useApplicationEventBindings = ({
   )
   const listenForPermissionChanges = usePermissionGrantsStore((state) => state.listen)
   const listenForNotificationChanges = useNotificationInboxStore((state) => state.listen)
+  const listenForTeamNotificationChanges = useTeamNotificationsStore((state) => state.listen)
   const [isCloseConfirmOpen, setIsCloseConfirmOpen] = useState(false)
   const [isGlobalSearchOpen, setIsGlobalSearchOpen] = useState(false)
   const [unavailableNotificationToken, setUnavailableNotificationToken] = useState<number>()
@@ -339,6 +341,7 @@ const useApplicationEventBindings = ({
 
   useEffect(() => listenForPermissionChanges(), [listenForPermissionChanges])
   useEffect(() => listenForNotificationChanges(), [listenForNotificationChanges])
+  useEffect(() => listenForTeamNotificationChanges(), [listenForTeamNotificationChanges])
 
   // Listener-before-replay ordering recovers requests emitted while no renderer existed.
   useEffect(() => {

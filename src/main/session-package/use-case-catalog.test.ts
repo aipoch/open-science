@@ -24,6 +24,27 @@ afterEach(async () => {
   await rm(directory, { recursive: true, force: true })
 })
 
+it('only probes published attachment indexes for known cases and fails closed on each error', async () => {
+  await writeFile(cachePath, JSON.stringify(manifest('Cached')))
+  const catalog = new UseCaseCatalog(directory)
+  const fetcher = vi.fn<typeof fetch>()
+  vi.stubGlobal('fetch', fetcher)
+  expect(await catalog.hasAttachments('unknown')).toBe(false)
+  expect(fetcher).not.toHaveBeenCalled()
+  for (const status of [200, 403, 404, 503, 204]) {
+    fetcher.mockResolvedValueOnce(new Response(null, { status }))
+    expect(await catalog.hasAttachments('research')).toBe(status === 200)
+  }
+  expect(fetcher).toHaveBeenCalledWith(
+    'https://statics.aipoch.com/open-science/usecases/research/attachment/attachment.json',
+    expect.objectContaining({ method: 'HEAD', redirect: 'error', signal: expect.any(AbortSignal) })
+  )
+  fetcher.mockRejectedValueOnce(new Error('offline'))
+  expect(await catalog.hasAttachments('research')).toBe(false)
+  fetcher.mockResolvedValueOnce(new Response(null))
+  expect(await catalog.hasAttachments('research')).toBe(true)
+})
+
 it('serves cached cases while refreshing once and persists the successful replacement', async () => {
   await writeFile(cachePath, JSON.stringify(manifest('Cached')))
   let finish!: (response: Response) => void

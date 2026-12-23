@@ -73,7 +73,12 @@ import {
   buildShellEnv,
   type NotebookShellProcess
 } from './shell-process'
-import type { NotebookShellResult } from './shell-process-contract'
+import {
+  hasIncompleteShellCleanup,
+  retiredShellDispatchResult,
+  type NotebookShellDispatchBinding,
+  type NotebookShellResult
+} from './shell-process-contract'
 import {
   captureShellRuntimeBinding,
   defaultShellRuntimeBinding,
@@ -364,7 +369,11 @@ const publicShellResult = (
   stdout: live?.stdout ?? run.text.stdout,
   stderr: live?.stderr ?? run.text.stderr,
   exitCode: run.exitCode ?? null,
-  ...(run.exitCode == null ? { status: run.status } : {}),
+  ...(run.exitCode == null || run.shellCommandState || run.shellCleanupFailure
+    ? { status: run.status }
+    : {}),
+  ...(run.shellCommandState ? { shellCommandState: run.shellCommandState } : {}),
+  ...(run.shellCleanupFailure ? { shellCleanupFailure: run.shellCleanupFailure } : {}),
   executionStarted: run.executionStarted,
   kernelDispatched: run.kernelDispatched,
   ...(run.shellRuntimeStatus ? { runtimeStatus: run.shellRuntimeStatus } : {}),
@@ -1638,7 +1647,9 @@ class NotebookExecutionOwner {
     session: NotebookSessionAggregate,
     request: ExecuteShellRequest,
     signal?: AbortSignal,
-    onAdmitted?: (run: NotebookRunRecord) => void
+    onAdmitted?: (run: NotebookRunRecord) => void,
+    onStopFailure?: (error: NotebookExecutionStopError) => void,
+    dispatchBinding?: NotebookShellDispatchBinding
   ): Promise<NotebookShellResult> {
     const runtimeBinding = captureShellRuntimeBinding(
       request.shellRuntime ?? this.shellRuntimeBinding
@@ -1895,6 +1906,11 @@ class NotebookExecutionOwner {
             queuedRun: durableAdmission.run,
             invoke: async () => ({
               ...result,
+              shellCommandState: 'not-submitted',
+              executionStarted: false,
+              shellCleanupFailure: hasIncompleteShellCleanup(result)
+                ? (result.stopFailure?.stage ?? 'unknown')
+                : undefined,
               status: 'failed',
               traceback: '',
               cwdAfter: frozenShellContext.cwd,
@@ -1927,31 +1943,49 @@ class NotebookExecutionOwner {
               shellConcurrency: { limit: lease.limit, slot: lease.slot }
             },
             invoke: async () => {
-              await this.options.reviewCode?.(
-                session,
-                durableAdmission.run,
-                undefined,
-                lifecycleSignal,
-                readTrustedNotebookBindingPermissionPrompts(request)
-              )
+              let workingFileObservation: Awaited<ReturnType<typeof startWorkingFileObservation>>
               try {
+                lifecycleSignal.throwIfAborted()
+                await this.options.reviewCode?.(
+                  session,
+                  durableAdmission.run,
+                  undefined,
+                  lifecycleSignal,
+                  readTrustedNotebookBindingPermissionPrompts(request)
+                )
                 await prepareNotebookExecution(request, 'dispatch')
+                lifecycleSignal.throwIfAborted()
+                workingFileObservation = await startWorkingFileObservation({
+                  dataRoot: session.dataRoot,
+                  notebookSessionRoot: frozenShellContext.notebookSessionRoot,
+                  ...this.fileEvidenceLocation(session),
+                  runId: runId!,
+                  ...observationInputs(
+                    durableAdmission.run.inputFiles,
+                    request.historicalInputCandidates
+                  ),
+                  signal: lifecycleSignal
+                })
               } catch (error) {
-                if (!(error instanceof NotebookExecutionAdmissionError)) throw error
-                return { ...errorToExecutionResult(error, frozenShellContext.cwd), exitCode: 1 }
+                if (!lifecycleSignal.aborted && !(error instanceof NotebookExecutionAdmissionError))
+                  throw error
+                const result = errorToExecutionResult(error, frozenShellContext.cwd)
+                return {
+                  ...result,
+                  ...(lifecycleSignal.aborted
+                    ? {
+                        status: 'cancelled' as const,
+                        stderr: SHELL_CANCELLED_MESSAGE,
+                        traceback: '',
+                        recovery: undefined,
+                        outputs: []
+                      }
+                    : {}),
+                  exitCode: null,
+                  shellCommandState: 'not-submitted' as const,
+                  executionStarted: false
+                }
               }
-              lifecycleSignal.throwIfAborted()
-              const workingFileObservation = await startWorkingFileObservation({
-                dataRoot: session.dataRoot,
-                notebookSessionRoot: frozenShellContext.notebookSessionRoot,
-                ...this.fileEvidenceLocation(session),
-                runId: runId!,
-                ...observationInputs(
-                  durableAdmission.run.inputFiles,
-                  request.historicalInputCandidates
-                ),
-                signal: lifecycleSignal
-              })
               let workingFiles: NotebookWorkingFile[] = []
               let fileEvidence: ExecutionFileEvidenceSummary | undefined
               let confirmedReadPaths: string[] | undefined
@@ -1964,24 +1998,33 @@ class NotebookExecutionOwner {
               })
               let shellResult: NotebookShellResult | undefined
               try {
-                shellResult = await (blockedMutation
-                  ? Promise.resolve<NotebookShellResult>({
-                      stdout: '',
-                      stderr: `MANAGED_RUNTIME_MUTATION_BLOCKED: ${blockedMutation.message}`,
-                      exitCode: 1
-                    })
-                  : preparedShell
-                    ? preparedShell.execute(lifecycleSignal)
-                    : this.shellProcess.execute({
-                        ...shellProcessRequest,
-                        signal: lifecycleSignal
-                      }))
+                shellResult = await (dispatchBinding && !dispatchBinding.isCurrent()
+                  ? Promise.resolve(retiredShellDispatchResult())
+                  : blockedMutation
+                    ? Promise.resolve<NotebookShellResult>({
+                        stdout: '',
+                        stderr: `MANAGED_RUNTIME_MUTATION_BLOCKED: ${blockedMutation.message}`,
+                        exitCode: null,
+                        shellCommandState: 'not-submitted',
+                        executionStarted: false
+                      })
+                    : preparedShell
+                      ? preparedShell.execute(lifecycleSignal)
+                      : this.shellProcess.execute({
+                          ...shellProcessRequest,
+                          signal: lifecycleSignal
+                        }))
               } finally {
+                // An interpreter can exit without a command receipt after writing files.
+                const exitedWithoutReceipt =
+                  shellResult?.shellCommandState === 'receipt-missing' &&
+                  !shellResult.timedOut &&
+                  !hasIncompleteShellCleanup(shellResult)
                 const observation = await workingFileObservation.finish(
                   shellResult === undefined ||
                     signal?.aborted ||
                     shellResult.cancelled ||
-                    shellResult.exitCode === null
+                    (shellResult.exitCode === null && !exitedWithoutReceipt)
                     ? AbortSignal.abort()
                     : signal
                 )
@@ -1991,9 +2034,7 @@ class NotebookExecutionOwner {
               }
               if (!shellResult)
                 throw new Error('Notebook shell execution completed without a result.')
-              ownedTreeReaped =
-                shellResult.ownedTreeReaped !== false &&
-                shellResult.errorCode !== 'shell-cleanup-incomplete'
+              ownedTreeReaped = !hasIncompleteShellCleanup(shellResult)
               if (!ownedTreeReaped) {
                 shellStop = {
                   ...(shellResult.stopFailure ?? { stage: 'unknown' }),
@@ -2005,17 +2046,13 @@ class NotebookExecutionOwner {
                     : {})
                 }
               }
-              const status: NotebookRunStatus = !ownedTreeReaped
-                ? 'failed'
-                : shellResult.cancelled
-                  ? 'cancelled'
-                  : shellResult.runtimeStatus === 'unavailable'
-                    ? 'failed'
-                    : shellResult.exitCode === 0
-                      ? 'completed'
-                      : shellResult.timedOut
-                        ? 'timeout'
-                        : 'failed'
+              const status: NotebookRunStatus = shellResult.cancelled
+                ? 'cancelled'
+                : shellResult.timedOut
+                  ? 'timeout'
+                  : shellResult.exitCode === 0
+                    ? 'completed'
+                    : 'failed'
               this.options.logger.info?.('shell execution completed', {
                 executionId: runId,
                 runtime: runtimeBinding.kind,
@@ -2025,16 +2062,16 @@ class NotebookExecutionOwner {
                 stage:
                   shellResult.runtimeStatus === 'unavailable' ? 'sandbox-prepare' : 'execution',
                 status,
-                terminationReason: !ownedTreeReaped
-                  ? 'cleanup-incomplete'
-                  : shellResult.cancelled
-                    ? 'cancel'
-                    : status === 'timeout'
-                      ? 'timeout'
-                      : shellResult.exitCode !== null
-                        ? 'exit'
-                        : undefined,
+                terminationReason: shellResult.cancelled
+                  ? 'cancel'
+                  : status === 'timeout'
+                    ? 'timeout'
+                    : shellResult.exitCode !== null
+                      ? 'exit'
+                      : undefined,
                 cleanupState: ownedTreeReaped ? 'complete' : 'incomplete',
+                shellCommandState: shellResult.shellCommandState,
+                shellCleanupFailure: shellStop?.stage,
                 exitCode: shellResult.exitCode,
                 stdoutByteCount: Buffer.byteLength(shellResult.stdout, 'utf8'),
                 stderrByteCount: Buffer.byteLength(shellResult.stderr, 'utf8'),
@@ -2067,14 +2104,15 @@ class NotebookExecutionOwner {
                 errorCode: shellResult.errorCode,
                 recovery: shellResult.recovery,
                 kernelDispatched: shellResult.kernelDispatched,
-                executionStarted: shellResult.executionStarted
+                executionStarted: shellResult.executionStarted,
+                shellCommandState: shellResult.shellCommandState,
+                shellCleanupFailure: shellStop?.stage
               }
             }
           })
-          // Cancellation must report an unconfirmed stop to its owning turn. Ordinary launch/exit
-          // cleanup failures retain the existing result and recovery instructions for their caller.
-          if (!ownedTreeReaped && lifecycleSignal.aborted)
-            throw new NotebookExecutionStopError(undefined, { stop: shellStop })
+          // The owning turn still needs the live stop target even though the Run has settled.
+          if (shellStop && lifecycleSignal.aborted)
+            onStopFailure?.(new NotebookExecutionStopError(undefined, { stop: shellStop }))
           return publicShellResult(terminalized.run, terminalized.result)
         }
       } finally {

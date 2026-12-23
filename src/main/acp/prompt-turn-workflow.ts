@@ -26,7 +26,11 @@ import type {
 } from '../../shared/session-plan/contract'
 import { formatPlanProtectedContext } from '../../shared/session-plan/contract'
 import type { AgentFramework } from '../agent-framework/types'
-import type { RuntimeSessionContinuationAdmission } from '../session-persistence/runtime-session-owner'
+import type {
+  ApplicationReplaySnapshot,
+  RuntimeSessionContinuationAdmission,
+  RuntimeSessionAdmission
+} from '../session-persistence/runtime-session-owner'
 import { OPEN_SCIENCE_SKILL_RUNTIME_SESSION_OPTION } from '../skills/runtime-mcp-constants'
 import { DelegateMessagePreAcceptanceError } from '../delegation/execution-port'
 import { PLAN_FIRST_TURN_PROMPT_REMINDER } from '../session-plan/guidance'
@@ -79,6 +83,7 @@ type AcpPromptTurnMode =
   | Readonly<{
       kind: 'application'
       attribution: MessageAttribution
+      reset?: ApplicationReplaySnapshot
       beforeSessionWrite?: () => Promise<void>
       promptAttemptId?: string
     }>
@@ -316,11 +321,7 @@ type AcpPromptTurnWorkflowOptions = Readonly<{
     reviewOwner: 'task' | 'renderer',
     planDeliveryCommandId?: string,
     delegatedMessageId?: string,
-    applicationPrompt?: {
-      text: string
-      attribution: MessageAttribution
-      beforeSessionWrite?: () => Promise<void>
-    },
+    applicationPrompt?: RuntimeSessionAdmission['applicationPrompt'],
     approvedHandoffContinuation?: boolean,
     continuationAdmission?: RuntimeSessionContinuationAdmission,
     ordinarySend?: RuntimeSessionOrdinarySend
@@ -600,7 +601,23 @@ class AcpPromptTurnWorkflow {
       plan = admittedPlan instanceof Promise ? await admittedPlan : admittedPlan
       // Admission-dependent state may commit only while this interaction owns the Session. A
       // rejected commit releases ownership below without publishing prompt start or dispatching.
-      const admittedProvenanceContext = await onPromptAdmitted?.()
+      let admittedProvenanceContext = await onPromptAdmitted?.()
+      // The writer guard always runs. Only a returned review context revalidates the source path.
+      if (admittedProvenanceContext && mode.kind === 'application' && mode.reset) {
+        const target = request.provenanceContext
+        if (
+          !target ||
+          admittedProvenanceContext.promptMessageId !== target.promptMessageId ||
+          admittedProvenanceContext.agentFrameId !== target.agentFrameId ||
+          admittedProvenanceContext.messageBranchId !== target.messageBranchId ||
+          admittedProvenanceContext.runtimeSegmentId !== mode.reset.previousSegmentId
+        )
+          throw new Error('Application prompt conversation path changed before admission.')
+        admittedProvenanceContext = {
+          ...admittedProvenanceContext,
+          runtimeSegmentId: target.runtimeSegmentId
+        }
+      }
       if (admittedProvenanceContext) {
         this.options.interactions.updatePromptProvenance(
           interaction,
@@ -635,6 +652,7 @@ class AcpPromptTurnWorkflow {
               ? {
                   text: admittedRequest.text ?? '',
                   attribution: mode.attribution,
+                  ...(mode.reset && { reset: mode.reset }),
                   ...(mode.beforeSessionWrite
                     ? { beforeSessionWrite: mode.beforeSessionWrite }
                     : {})
@@ -1346,7 +1364,8 @@ class AcpPromptTurnWorkflow {
   }
 
   private activeSession(sessionId: string): ActiveSession | undefined {
-    return this.options.registry.lookup(sessionId)?.attachment?.session
+    const entry = this.options.registry.lookup(sessionId)
+    return entry?.deleting ? undefined : entry?.attachment?.session
   }
 
   private assertSessionIdle(sessionId: string): void {

@@ -282,6 +282,8 @@ class NotebookInputRegistry {
     const key = turnKey(request)
     const existing = this.turns.get(key)
     if (
+      // Replay candidates are retained separately and never replace the root registration.
+      !request.materializeOnly &&
       !request.appendToTurn &&
       existing?.rootFingerprint !== undefined &&
       existing.rootFingerprint !== fingerprint

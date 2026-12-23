@@ -52,7 +52,14 @@ const expectedChannels = [
   'settings:lab-wait-login',
   'settings:lab-cancel-login',
   'settings:lab-refresh',
-  'settings:lab-logout'
+  'settings:lab-logout',
+  'settings:team-notifications-snapshot',
+  'settings:team-notifications-refresh',
+  'settings:team-notifications-load-more',
+  'settings:team-notifications-detail',
+  'settings:team-notifications-mark-read',
+  'settings:team-notifications-ack-skills',
+  'settings:team-notifications-online'
 ] as const
 
 const callerLease = (): ApplicationCallerLease =>

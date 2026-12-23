@@ -120,6 +120,10 @@ type PreloadApi = {
     listSkillSources: () => unknown
     addSkillSource: (request: unknown) => unknown
     removeSkillSource: (request: unknown) => unknown
+    listSkillMarketplaceSources: () => unknown
+    inspectSkillMarketplaceSource: (request: unknown) => unknown
+    addSkillMarketplaceSource: (request: unknown) => unknown
+    removeSkillMarketplaceSource: (request: unknown) => unknown
     previewGitHubSkill: (request: unknown) => unknown
     previewAgentHomeSkill: (request: unknown) => unknown
     exportSkill: (request: unknown) => unknown
@@ -750,9 +754,11 @@ describe('preload bridge — public surface inventory', () => {
       'sessions.unlinkPdfContext',
       'sessions.updateArchive',
       'sessions.useCaseCatalog',
+      'sessions.useCaseHasAttachments',
       'sessions.useCaseIntroduction',
       'settings.addCustomServer',
       'settings.addOnboardingKiloProvider',
+      'settings.addSkillMarketplaceSource',
       'settings.addSkillSource',
       'settings.authenticateCustomServer',
       'settings.authenticateDeviceCredential',
@@ -801,6 +807,7 @@ describe('preload bridge — public surface inventory', () => {
       'settings.importSkill',
       'settings.importSkillZip',
       'settings.importSkillZipBatch',
+      'settings.inspectSkillMarketplaceSource',
       'settings.installClaude',
       'settings.installCodeBuddy',
       'settings.installCodex',
@@ -825,6 +832,7 @@ describe('preload bridge — public surface inventory', () => {
       'settings.listConnectors',
       'settings.listDeviceCredentials',
       'settings.listSkillMarketplace',
+      'settings.listSkillMarketplaceSources',
       'settings.listSkillSources',
       'settings.listSkills',
       'settings.loginIsolatedClaude',
@@ -846,6 +854,7 @@ describe('preload bridge — public surface inventory', () => {
       'settings.onSkillCatalogChanged',
       'settings.onSkillImportApprovalRequest',
       'settings.onSkillImportApprovalSettled',
+      'settings.onTeamNotificationsChanged',
       'settings.onWslSetupChanged',
       'settings.openWslTerminal',
       'settings.organizationSkill',
@@ -860,6 +869,7 @@ describe('preload bridge — public surface inventory', () => {
       'settings.removeDeviceCredential',
       'settings.removeGitHubToken',
       'settings.removeNotebookNetwork',
+      'settings.removeSkillMarketplaceSource',
       'settings.removeSkillSource',
       'settings.replayConnectorApproval',
       'settings.replayPendingConnectorApprovals',
@@ -909,6 +919,13 @@ describe('preload bridge — public surface inventory', () => {
       'settings.stopSkillMarketplaceBatch',
       'settings.switchLocalShellToPowerShell',
       'settings.teamCallPoints',
+      'settings.teamNotificationsAckSkillChanges',
+      'settings.teamNotificationsGetDetail',
+      'settings.teamNotificationsGetSnapshot',
+      'settings.teamNotificationsLoadMore',
+      'settings.teamNotificationsMarkRead',
+      'settings.teamNotificationsNotifyOnline',
+      'settings.teamNotificationsRefresh',
       'settings.testClassification',
       'settings.testImageModel',
       'settings.testSpeechModel',
@@ -972,6 +989,8 @@ describe('preload bridge — public surface inventory', () => {
       'specialist.setEnabled',
       'specialist.setSessionSpecialist',
       'specialist.update',
+      'speech.cancelReadAnswer',
+      'speech.readAnswerSegment',
       'storage.acceptMissingDataRoot',
       'storage.ackDataRootHandoffFlush',
       'storage.cancelMigrate',
@@ -1169,6 +1188,7 @@ describe('preload bridge — core renderer contract catalog', () => {
       'remote-access',
       'reviewer',
       'sessions',
+      'speech',
       'side-chat',
       'storage',
       'update',
@@ -1996,6 +2016,30 @@ const cases: ForwardingCase[] = [
     invoke: (a) => a.settings.removeSkillSource({ id: 'saved' }),
     channel: 'settings:remove-skill-source',
     args: [{ id: 'saved' }]
+  },
+  {
+    name: 'settings.listSkillMarketplaceSources',
+    invoke: (a) => a.settings.listSkillMarketplaceSources(),
+    channel: 'settings:list-skill-marketplace-sources',
+    args: []
+  },
+  {
+    name: 'settings.inspectSkillMarketplaceSource',
+    invoke: (a) => a.settings.inspectSkillMarketplaceSource({ url: 'o/r' }),
+    channel: 'settings:inspect-skill-marketplace-source',
+    args: [{ url: 'o/r' }]
+  },
+  {
+    name: 'settings.addSkillMarketplaceSource',
+    invoke: (a) => a.settings.addSkillMarketplaceSource({ candidateToken: 'tok' }),
+    channel: 'settings:add-skill-marketplace-source',
+    args: [{ candidateToken: 'tok' }]
+  },
+  {
+    name: 'settings.removeSkillMarketplaceSource',
+    invoke: (a) => a.settings.removeSkillMarketplaceSource({ sourceId: 'github-1' }),
+    channel: 'settings:remove-skill-marketplace-source',
+    args: [{ sourceId: 'github-1' }]
   },
   // command-line launcher install/uninstall/status
   {

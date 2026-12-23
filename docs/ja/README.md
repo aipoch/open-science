@@ -53,17 +53,17 @@
 
 > このドキュメントは英語版 `README.md` の翻訳です。内容に相違がある場合は、[英語版](../../README.md)が優先されます。
 
-### 💡 AIPOCH Open-Science v1.4.5 の更新
+### 💡 AIPOCH Open-Science v1.4.7 の更新
 
-_2026 年 12 月 17 日_
+_2026 年 12 月 22 日_
 
-- **チームで共有する文献ライブラリ**：参考文献、PDF、AI 概要をチームと共有し、ジャーナルデータセットや CSL 引用スタイルを同期し、チームの項目を個人ライブラリに保存できます。
-- **充実した `.science` パッケージの紹介文**：インタラクティブな HTML の紹介文を追加し、添付カテゴリをドラッグして並べ替え、インポートしたパッケージを専用のワークスペースガイドタブで開けます。
-- **研究フィルムの多言語ナレーション**：外部のテキスト読み上げサービスに接続して、英語、中国語、日本語、フランス語、スペイン語、ドイツ語、韓国語、ロシア語でフィルムをナレーションできます。
-- **エージェントの内蔵ブラウザ連携**：外部のエージェントが、短期間だけ有効な使い切りのリンクを使って、ホストの内蔵ブラウザで Open-Science を直接開けます。
-- **より速い文献とセッションのワークフロー**：Shift キーを押しながらクリックして参考文献を範囲選択し、失敗した一括照会を個別に再試行し、再試行や編集をまたいでも正確なアップロードバージョンを保持します。
+- **Claude Opus 5.6 と Sonnet 5.6**：新しい Anthropic 接続は既定で Sonnet 5.6 で、Opus 5.6 も利用可能 — どちらも 1M コンテキストと最大 128K 出力に対応します。
+- **ナレーションプロバイダーが 2 社追加**：Alibaba Cloud Bailian（Qwen Audio 3.1 TTS、3 リージョン）と Volcengine（Seed TTS 3.0）が、研究フィルムのナレーションのために MiniMax やカスタムサービスに加わり、それぞれ厳選された音声とカスタム音声 ID に対応します。
+- **複数のマーケットプレイスからスキルを**：設定で追加のスキルソースを購読し、出自を維持したまま各カタログを参照して、暗号化されたトークン保存でインストールできます。
+- **1 つのゲートウェイで複数のモデル**：カスタムゲートウェイ接続は、オンデマンドで取得した複数のモデルを保持し、検索、フィルター、手動フォールバックに対応します。
+- **紹介文を自分で確認するパッケージ**：共有のソースエディターは、添付下書きにないローカルリンクを検出し、PDF ツールバーには 50% 〜 300% のズームプリセットが追加されました。
 
-[v1.4.5 のリリースノート全文](https://github.com/aipoch/open-science/releases/tag/v1.4.5)
+[v1.4.7 のリリースノート全文](https://github.com/aipoch/open-science/releases/tag/v1.4.7)
 
 <a id="share-your-research"></a>
 
@@ -173,6 +173,7 @@ AIPOCH は AIPOCH Open-Science を、論文の検索から内容に関する質�
 | 公表された結果の再現       | CORE-Bench-Hard                       | CORE-Bench-Hard — ローカル評価ではテスト37件中36件に正答（97.30%）。最終集計には再試行を含みます。                                                               |
 | データからの仮説の発見     | DiscoveryBench                        | DiscoveryBench — 検証セットから選んだ25件に対するローカルのモデル採点は平均0.7467/1でした。                                                                      |
 | 研究論文の比較             | ArxivDIGESTables-Clean, テスト100課題 | **49.03%** (`score_tables/mean`). 別の評価モデルを用いたローカル評価.                                                                                            |
+| 計算材料科学               | CompMat-Bench Tasks (SF)              | GPT-6.2 Astra を用いたローカル評価で、手順がすべて示されたシングルステップのタスク 94 件中 93 件に合格（**98.9%**）。                                            |
 
 <details>
 <summary>評価範囲とレポート</summary>
@@ -184,6 +185,8 @@ AIPOCH は AIPOCH Open-Science を、論文の検索から内容に関する質�
 [CORE-Bench-Hard · 再現性評価レポート](https://aipoch.com/blog/aipoch-open-science-core-bench-hard)
 
 [ArxivDIGESTables-Clean · 評価レポート](https://aipoch.com/blog/aipoch-open-science-arxivdigestables-clean)
+
+[CompMat-Bench · 評価レポート](https://aipoch.com/blog/aipoch-open-science-compmat-bench)
 
 </details>
 

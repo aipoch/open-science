@@ -1,0 +1,103 @@
+import { describe, expect, it } from 'vitest'
+import { extractSpeakableAnswer, splitSpeakableAnswer } from './answer-text'
+
+describe('answer speech text preparation', () => {
+  it('keeps prose while removing presentation-only Markdown', () => {
+    expect(
+      extractSpeakableAnswer(
+        '# Result\n\n- [Read the paper](https://example.com)\n- `p < 0.05`\n\n```ts\nconsole.log(1)\n```'
+      )
+    ).toBe('Result\n\nRead the paper\np < 0.05')
+  })
+
+  it('skips Markdown tables', () => {
+    expect(extractSpeakableAnswer('Before\n\n| A | B |\n|---|---|\n| 1 | 2 |\n\nAfter')).toBe(
+      'Before\n\nAfter'
+    )
+  })
+
+  it('keeps prose immediately after a Markdown table', () => {
+    expect(extractSpeakableAnswer('\n| A | B |\n|---|---|\n| 1 | 2 |\nAfter the table.')).toBe(
+      'After the table.'
+    )
+  })
+
+  it('splits long answers at sentence boundaries and then hard limits', () => {
+    expect(splitSpeakableAnswer('First sentence. Second sentence! Third sentence?', 30)).toEqual([
+      'First sentence.',
+      'Second sentence!',
+      'Third sentence?'
+    ])
+    expect(splitSpeakableAnswer('a'.repeat(55), 20)).toEqual([
+      'a'.repeat(20),
+      'a'.repeat(20),
+      'a'.repeat(15)
+    ])
+  })
+})
+
+describe('scientific answer fidelity', () => {
+  it.each([
+    '3.14',
+    '0.001',
+    'p = 0.032',
+    'p < 0.05',
+    'p > 0.10',
+    'p ≤ 0.05',
+    'p ≥ 0.01',
+    'A 组 p < 0.05，B 组 p > 0.10。',
+    'p<0.05, q>0.1',
+    '95% CI: 1.23–2.45',
+    'OR = 1.52',
+    'β = -0.032',
+    '3.14 × 10^-3',
+    '1.2e-5',
+    'x_i * y_i',
+    '2*3*4',
+    'x<y>z',
+    'A<B>C',
+    'x**2+y**2',
+    '0.1~0.2~0.3',
+    '37.5°C',
+    '0.9% NaCl',
+    '~0.05',
+    'First.Second. 中文。下一句！',
+    'p_value = 0.05'
+  ])('preserves %s', (value) => {
+    expect(splitSpeakableAnswer(extractSpeakableAnswer(value))).toEqual([value])
+  })
+  it('keeps visible prose, accessible image descriptions and comparisons but not destinations or hidden markup', () => {
+    expect(
+      extractSpeakableAnswer(
+        '> **Result**: <em>p</em> &lt; 0.05. [Paper](https://example.test) ![Plot](chart.png)'
+      )
+    ).toBe('Result: p < 0.05. Paper Plot')
+    expect(extractSpeakableAnswer('<p>p < 0.05 and q > 0.10</p><script>secret()</script>')).toBe(
+      'p < 0.05 and q > 0.10'
+    )
+    expect(extractSpeakableAnswer('A<i>p</i><em>q</em>')).toBe('Apq')
+    expect(extractSpeakableAnswer('<p>p < 0.05</p>')).toBe('p < 0.05')
+    expect(extractSpeakableAnswer('A<i>p</i> &lt; 0.05 和**正文**内容')).toBe(
+      'Ap < 0.05 和正文内容'
+    )
+    expect(extractSpeakableAnswer('~~~js\nsecret()\n~~~\n\n[A](https://example.test)')).toBe('A')
+    expect(extractSpeakableAnswer('A | B\n---|---\n1 | 2\n**After** 0.01')).toBe('After 0.01')
+  })
+  it.each(['p < 0.05', '3.14 × 10^-3', '1.2e-5', '37.5°C', '0.9% NaCl'])(
+    'keeps %s together at the segment boundary',
+    (value) => {
+      for (let i = 1; i < value.length; i++) {
+        const chunks = splitSpeakableAnswer('甲'.repeat(480 - i) + value + '。')
+        expect(chunks.some((chunk) => chunk.includes(value))).toBe(true)
+        expect(chunks.every((chunk) => chunk.length <= 480)).toBe(true)
+      }
+    }
+  )
+  it('keeps surrogate pairs intact and coalesces short paragraphs', () => {
+    const input = 'a'.repeat(479) + '🌙 end'
+    const chunks = splitSpeakableAnswer(input)
+    expect(chunks.join('')).toBe(input)
+    expect(chunks.every((chunk) => chunk.isWellFormed())).toBe(true)
+    expect(splitSpeakableAnswer('Short.\n\nAgain.')).toEqual(['Short.\n\nAgain.'])
+  })
+})

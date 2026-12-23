@@ -58,6 +58,7 @@ beforeEach(() => {
   vi.stubGlobal('api', {
     sessions: {
       importPackage: vi.fn(async () => null),
+      useCaseHasAttachments: vi.fn(async () => false),
       useCaseIntroduction: vi.fn(async () => '# Published findings\n\nA reproducible example.'),
       useCaseCatalog: vi.fn(async () => parseUseCases(items))
     }
@@ -119,6 +120,7 @@ it('opens details inside the app and imports through the existing flow', async (
   await act(async () => fireEvent.click(card.getByRole('button', { name: 'Case 1' })))
   const dialog = within(within(document.body).getByRole('dialog', { name: 'Case details' }))
   expect(dialog.getByText('A reproducible example.')).toBeTruthy()
+  expect(dialog.queryByRole('button', { name: 'Science package attachments' })).toBeNull()
   expect(window.api.sessions.useCaseIntroduction).toHaveBeenCalledWith('case-1')
   const importButton = dialog.getByRole('button', { name: 'Import' })
   expect(importButton.parentElement?.className).toContain('justify-end')
@@ -160,7 +162,49 @@ const openCaseDetails = async (): Promise<ReturnType<typeof within>> => {
   return within(within(document.body).getByRole('dialog', { name: 'Case details' }))
 }
 
+it('hides attachments while checking and ignores a late success after switching cases', async () => {
+  const pending = Promise.withResolvers<boolean>()
+  const probe = vi.mocked(window.api.sessions.useCaseHasAttachments)
+  probe.mockReturnValueOnce(pending.promise).mockRejectedValueOnce(new Error('offline'))
+  await act(async () => root.render(<UseCaseCarousel variant="marketplace" />))
+  const ui = within(document.body)
+  const open = async (name: string): Promise<void> => {
+    await act(async () => fireEvent.click(ui.getByRole('button', { name })))
+  }
+  const banner = (): HTMLElement | null =>
+    ui.queryByRole('button', { name: 'Science package attachments' })
+  expect(probe).not.toHaveBeenCalled()
+  await open('Case 1')
+  expect(banner()).toBeNull()
+  await open('Close')
+  await open('Case 2')
+  await act(async () => pending.resolve(true))
+  expect(banner()).toBeNull()
+  expect(ui.getByRole('button', { name: 'Import' })).toBeTruthy()
+  expect(probe.mock.calls).toEqual([['case-1'], ['case-2']])
+})
+
+it('checks a replacement package for the same slug before showing its banner', async () => {
+  const replacement = Promise.withResolvers<boolean>()
+  const probe = vi.mocked(window.api.sessions.useCaseHasAttachments)
+  probe.mockResolvedValueOnce(true).mockReturnValueOnce(replacement.promise)
+  await openCaseDetails()
+  const ui = within(document.body)
+  const banner = (): HTMLElement | null =>
+    ui.queryByRole('button', { name: 'Science package attachments' })
+  expect(banner()).toBeTruthy()
+  const catalog = parseUseCases(items)
+  catalog[0].sha256 = 'b'.repeat(64)
+  await act(async () => useUseCaseGalleryStore.getState().receive(catalog))
+  expect(banner()).toBeNull()
+  await act(async () => replacement.resolve(false))
+  expect(ui.getByRole('dialog').getAttribute('data-attachment-check')).toBe('unavailable')
+  expect(banner()).toBeNull()
+  expect(probe).toHaveBeenCalledTimes(2)
+})
+
 it('lazily opens official attachments, handles note links in the same dialog and resets on collapse', async () => {
+  vi.mocked(window.api.sessions.useCaseHasAttachments).mockResolvedValue(true)
   const open = vi.fn<CaseAttachmentApi['open']>(async () => ({ index: caseAttachmentIndex }))
   const close = vi.fn(async () => undefined)
   const read = vi.fn(async ({ attachmentId }: { attachmentId: string }) => ({

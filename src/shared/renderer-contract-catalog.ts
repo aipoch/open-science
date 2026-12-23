@@ -30,6 +30,7 @@ import * as settingsSkills from './renderer-contracts/settings-skills'
 import * as settingsPreferences from './renderer-contracts/settings-preferences'
 import * as specialist from './renderer-contracts/specialist'
 import * as storage from './renderer-contracts/storage'
+import * as speech from './renderer-contracts/speech'
 import * as update from './renderer-contracts/update'
 import * as window from './renderer-contracts/window'
 
@@ -124,6 +125,7 @@ export const RENDERER_API_CONTRACT = composeRendererApiContract(
   settingsModels.settingsSetVisionModelContracts,
   settingsModels.settingsSpeechModelsContracts,
   settingsModels.settingsImageModelsContracts,
+  speech.contracts,
   settingsConnectors.settingsUpdateCustomServerContracts,
   settingsSkills.settingsUpdateSkillContracts,
   settingsModels.settingsUpsertProviderContracts,
@@ -207,6 +209,7 @@ const RENDERER_CAPABILITY_ORDER = Object.freeze([
   'runtime',
   'sessions',
   'settings',
+  'speech',
   'side-chat',
   'specialist',
   'storage',

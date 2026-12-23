@@ -2,7 +2,11 @@ import { useState } from 'react'
 import { classifyFailure } from '../../../../shared/failure/classify'
 import type { ClassifiedFailure, FailureFacts } from '../../../../shared/failure/contract'
 import type { TurnOutcome } from '../../../../shared/session-turn-outcome-contract'
-import { noticePriority, type ComposerNotice } from '@/components/notices/composer-notice-catalog'
+import {
+  isSessionInUse,
+  noticePriority,
+  type ComposerNotice
+} from '@/components/notices/composer-notice-catalog'
 
 export type ComposerOperationFailure = Readonly<{
   id: string
@@ -125,7 +129,11 @@ export const useComposerNotices = (input: {
       .filter((notice) => !dismissed.has(notice.id))
       .sort((a, b) => noticePriority(a) - noticePriority(b) || b.occurredAt - a.occurredAt),
     dismiss: (notice) => {
-      if (notice.source === 'session' || notice.failure.category === 'session') return
+      if (
+        notice.source === 'session' ||
+        (notice.failure.category === 'session' && !isSessionInUse(notice.failure))
+      )
+        return
       setDismissed((current) => new Set([...current, notice.id]))
     }
   }

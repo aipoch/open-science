@@ -117,9 +117,11 @@ test('exports checkpoint lock contention and its outcome for each send attempt',
     await holdLock()
     await submitPromptViaUi(page, blocked)
     await expect.poll(waitStarts).toBe(1)
-    await expect(page.getByTestId('open-science-thinking-indicator')).toBeVisible()
+    const sending = page.getByRole('status').filter({ hasText: 'Sending…' })
+    await expect(sending).toBeVisible()
     await expect(page.getByTestId('composer-notice-slot')).toBeVisible({ timeout: 40_000 })
     await expect(page.getByTestId('open-science-thinking-indicator')).toHaveCount(0)
+    await expect(sending).toHaveCount(0)
     expect(providerRequests).toEqual([seed])
     await releaseLock!()
 

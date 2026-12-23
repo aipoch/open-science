@@ -2,7 +2,7 @@ import { expect, type Page } from '@playwright/test'
 
 import { createProject, sendPrompt } from './certification/helpers'
 import { test } from './fixtures/electron-app'
-import { opencodeTransportProviderId } from '../src/main/agent-framework/opencode'
+import { opencodeTransportProviderId } from '../src/main/agent-framework/opencode-transport-provider'
 import { openSettingsPage } from './fixtures/settings-preferences'
 
 const TERMINAL_PROMPT = 'Run the production delegation terminal journey.'

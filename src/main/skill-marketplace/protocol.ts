@@ -1,10 +1,16 @@
-import { createHash, createPublicKey, verify } from 'node:crypto'
+import { createPublicKey, verify } from 'node:crypto'
 import { isDeepStrictEqual } from 'node:util'
 import { z } from 'zod'
 import {
   skillMarketplaceCategories,
   type SkillMarketplaceEntry
 } from '../../shared/skill-marketplace'
+
+import { marketplacePath, sha256 } from './source-package'
+export { marketplacePath, sha256 }
+
+const json = (bytes: Uint8Array): unknown =>
+  JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(bytes))
 
 // Protocol v1: aipoch/openscience-skill-marketplace/protocol/schemas (Apache-2.0).
 // Wire names stay at this boundary. Unknown fields fail closed until explicitly supported.
@@ -13,23 +19,6 @@ const hash = z.string().regex(/^[a-f0-9]{64}$/)
 const id = text(128).regex(/^[a-z0-9]+(?:-[a-z0-9]+)*$/)
 const version = text(128).regex(
   /^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(?:-((?:0|[1-9][0-9]*|[0-9]*[A-Za-z-][0-9A-Za-z-]*)(?:\.(?:0|[1-9][0-9]*|[0-9]*[A-Za-z-][0-9A-Za-z-]*))*))?(?:\+[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?$/
-)
-export const marketplacePath = text(1024).refine(
-  (value) =>
-    value === value.normalize('NFC') &&
-    // eslint-disable-next-line no-control-regex -- Protocol paths must reject ASCII controls.
-    !/[\\\x00-\x1f\x7f<>:"|?*]/.test(value) &&
-    value
-      .split('/')
-      .every(
-        (part) =>
-          part &&
-          Buffer.byteLength(part) <= 255 &&
-          part !== '.' &&
-          part !== '..' &&
-          !/[. ]$/.test(part) &&
-          !/^(con|prn|aux|nul|com[0-9]|lpt[0-9])(?:\.|$)/i.test(part)
-      )
 )
 const path = marketplacePath
 const https = text(4096).refine((value) => {
@@ -157,10 +146,6 @@ const publicKey = createPublicKey({
   format: 'der',
   type: 'spki'
 })
-export const sha256 = (bytes: Uint8Array): string =>
-  createHash('sha256').update(bytes).digest('hex')
-const json = (bytes: Uint8Array): unknown =>
-  JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(bytes))
 
 export type MarketplaceRoot = z.infer<typeof rootSchema>
 

@@ -3,6 +3,7 @@ import {
   TeamSkillShareButton,
   TeamSkillUpdateBadge
 } from '../settings/team-skills/TeamSkillProvider'
+import { useTeamSkillContext } from '../settings/team-skills/team-skill-api'
 import { ConnectorsNavIcon } from '../settings/connector-icons'
 import { ResourceDetailActions, ResourceDetailActionsProvider } from './ResourceDetailLayout'
 import { SkillUsageAgents } from '../settings/SkillUsageAgents'
@@ -143,18 +144,45 @@ const RetainedResourceCatalogs = ({
   )
 }
 
+function TeamSkillIntentBridge({
+  pendingIntent,
+  onConsumed
+}: {
+  pendingIntent?: { skillId?: string }
+  onConsumed: () => void
+}): null {
+  const { openTeamMarket } = useTeamSkillContext()
+  useEffect(() => {
+    if (!pendingIntent || !openTeamMarket) return
+    if (openTeamMarket(pendingIntent.skillId)) {
+      onConsumed()
+    }
+  }, [onConsumed, openTeamMarket, pendingIntent])
+  return null
+}
+
 function ResourceCenterContexts({
   navigation,
   skillsActive,
+  pendingTeamSkillIntent,
+  onTeamSkillIntentConsumed,
   children
 }: {
   navigation: ReactNode
   skillsActive: boolean
+  pendingTeamSkillIntent?: { skillId?: string }
+  onTeamSkillIntentConsumed: () => void
   children: ReactNode
 }): React.JSX.Element {
   return (
     <ResourceNavigationProvider navigation={navigation}>
-      <TeamSkillProvider active={skillsActive}>{children}</TeamSkillProvider>
+      <TeamSkillProvider active={skillsActive}>
+        <TeamSkillIntentBridge
+          pendingIntent={pendingTeamSkillIntent}
+          onConsumed={onTeamSkillIntentConsumed}
+        />
+        {children}
+      </TeamSkillProvider>
     </ResourceNavigationProvider>
   )
 }
@@ -207,7 +235,30 @@ export const SharingMarketplacePage = ({
     () => new Set([activeResource])
   )
   const [marketplaceRevision, setMarketplaceRevision] = useState(0)
-  const [skillsView, setSkillsView] = useState<SkillsView>({ kind: 'list' })
+  const [skillsView, setSkillsView] = useState<SkillsView>(() =>
+    initialIntent?.resource === 'skills' &&
+    (initialIntent.teamSkillId || initialIntent.teamMarketplace)
+      ? { kind: 'marketplace' }
+      : { kind: 'list' }
+  )
+  const [pendingTeamSkillIntent, setPendingTeamSkillIntent] = useState<
+    { skillId?: string } | undefined
+  >(() =>
+    initialIntent?.resource === 'skills' &&
+    (initialIntent.teamSkillId || initialIntent.teamMarketplace)
+      ? { skillId: initialIntent.teamSkillId }
+      : undefined
+  )
+  const clearPendingTeamSkillIntent = useCallback(() => setPendingTeamSkillIntent(undefined), [])
+  const [pendingTeamCaseIntent, setPendingTeamCaseIntent] = useState<
+    { caseId?: string; teamSource?: boolean } | undefined
+  >(() =>
+    initialIntent?.resource === 'marketplace' &&
+    (initialIntent.teamCaseId || initialIntent.teamSource)
+      ? { caseId: initialIntent.teamCaseId, teamSource: initialIntent.teamSource }
+      : undefined
+  )
+  const clearPendingTeamCaseIntent = useCallback(() => setPendingTeamCaseIntent(undefined), [])
   const [specialistsView, setSpecialistsView] = useState<SpecialistsView>({ kind: 'list' })
   const [connectorsView, setConnectorsView] = useState<ConnectorsView>(
     initialIntent?.resource === 'connectors' && initialIntent.view?.kind !== 'detail'
@@ -363,6 +414,7 @@ export const SharingMarketplacePage = ({
   useEffect(() => {
     if (!intent) return
     if (appliedIntent.current !== intent) {
+      if (editorBusy || leaveState?.busy) return
       appliedIntent.current = intent
       requestLeave(() => {
         setSettingsOrigin(intent.settingsOrigin)
@@ -373,6 +425,15 @@ export const SharingMarketplacePage = ({
           const view = intent.view ?? { kind: 'list' }
           if (view.kind === 'detail') setDetail({ resource: 'connectors', view })
           else setConnectorsView(view)
+        } else if (intent.resource === 'marketplace' && (intent.teamCaseId || intent.teamSource)) {
+          setPendingTeamCaseIntent({
+            caseId: intent.teamCaseId,
+            teamSource: intent.teamSource
+          })
+        } else if (intent.resource === 'skills' && (intent.teamSkillId || intent.teamMarketplace)) {
+          setSkillsView({ kind: 'marketplace' })
+          skillHistory.current = []
+          setPendingTeamSkillIntent({ skillId: intent.teamSkillId })
         } else if (intent.resource === 'skills' && !intent.skillId) {
           setSkillsView({ kind: 'list' })
           skillHistory.current = []
@@ -391,9 +452,11 @@ export const SharingMarketplacePage = ({
           })
         }
       })
+      if (!embedded) clearResourceCenterIntent()
+    } else if (!embedded) {
+      clearResourceCenterIntent()
     }
-    if (!embedded) clearResourceCenterIntent()
-  }, [clearResourceCenterIntent, intent, embedded, requestLeave])
+  }, [clearResourceCenterIntent, editorBusy, embedded, intent, leaveState?.busy, requestLeave])
 
   const commitResourceSelection = (resource: ResourceCenterResource): void => {
     setActiveResource(resource)
@@ -738,7 +801,12 @@ export const SharingMarketplacePage = ({
   // Resource center keeps discovery and installed-resource lifecycle actions in one surface. The
   // existing panels remain the owners of their stores, IPC mutations, and detail flows.
   return (
-    <ResourceCenterContexts navigation={resourceNavigation} skillsActive>
+    <ResourceCenterContexts
+      navigation={resourceNavigation}
+      skillsActive
+      pendingTeamSkillIntent={pendingTeamSkillIntent}
+      onTeamSkillIntentConsumed={clearPendingTeamSkillIntent}
+    >
       <div
         className={cn(
           'isolate flex min-h-0 overflow-hidden bg-bg-10 text-text-000',
@@ -903,6 +971,9 @@ export const SharingMarketplacePage = ({
               variant="marketplace"
               compact={embedded}
               active={activeResource === 'marketplace'}
+              teamCaseId={pendingTeamCaseIntent?.caseId}
+              teamSource={pendingTeamCaseIntent?.teamSource}
+              onTeamCaseIdConsumed={clearPendingTeamCaseIntent}
             />
           </div>
           {visitedResources.has('skills') && (

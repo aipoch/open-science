@@ -53,17 +53,17 @@
 
 > 本文件是英文 `README.md` 的翻譯。若內容有差異，請以[英文原文](../../README.md)為準。
 
-### 💡 AIPOCH Open-Science v1.4.5 更新
+### 💡 AIPOCH Open-Science v1.4.7 更新
 
-_2026 年 12 月 17 日_
+_2026 年 12 月 22 日_
 
-- **團隊共用的文獻庫**：與團隊分享引用、PDF 與 AI 總覽，同步期刊資料集與 CSL 引用格式，並將團隊項目存到個人文獻庫。
-- **更豐富的 `.science` 套件簡介**：加入互動式 HTML 簡介，拖曳附件分類來調整順序，並在專屬的工作區導覽分頁中開啟已匯入的套件。
-- **研究影片的多語言旁白**：連接外部語音合成服務，以英語、中文、日語、法語、西班牙語、德語、韓語或俄語為影片配音。
-- **智能體的內建瀏覽器交接**：外部智能體可以透過有效期短、單次使用的連結，直接在宿主應用程式的內建瀏覽器中開啟 Open-Science。
-- **更快的文獻與工作階段工作流程**：按住 Shift 點擊可選取一段引用，單獨重試失敗的批次查詢，並在重試與編輯時保留確切的上傳版本。
+- **Claude Opus 5.6 與 Sonnet 5.6**：新的 Anthropic 連線預設使用 Sonnet 5.6，也可並用 Opus 5.6——兩者皆具備 1M 上下文與 128K 最大輸出。
+- **兩家新的旁白服務商**：阿里雲百煉（Qwen Audio 3.1 TTS，三個區域）與 Volcengine（Seed TTS 3.0）加入 MiniMax 與自訂服務，用於研究影片旁白，各自提供精選音色與自訂音色 ID。
+- **來自多個市集的技能**：在設定中訂閱其他技能來源，以完整出處資訊瀏覽各目錄，並以加密權杖儲存安裝。
+- **一座閘道，多個模型**：自訂閘道連線現在承載多個依需求擷取的模型，並支援搜尋、篩選與手動回退。
+- **會自我檢查的套件**：共享來源編輯器會標記附件草稿中缺少的本地連結，PDF 工具列則新增 50% 至 300% 的縮放預設。
 
-[查看 v1.4.5 完整版本說明](https://github.com/aipoch/open-science/releases/tag/v1.4.5)
+[查看 v1.4.7 完整版本說明](https://github.com/aipoch/open-science/releases/tag/v1.4.7)
 
 <a id="share-your-research"></a>
 
@@ -173,6 +173,7 @@ AIPOCH 對 AIPOCH Open-Science 進行了評測，任務涵蓋尋找論文、回�
 | 重現已發表的結果 | CORE-Bench-Hard                        | CORE-Bench-Hard — 本機評測答對 37 項測試任務中的 36 項（97.30%），最終統計包含複測。                                                        |
 | 根據資料提出假設 | DiscoveryBench                         | DiscoveryBench — 在驗證集的 25 項任務上，本機模型評分平均為 0.7467/1。                                                                      |
 | 比較研究論文     | ArxivDIGESTables-Clean, 100 項測試任務 | **49.03%** (`score_tables/mean`). 使用替代評分模型的本機評測.                                                                               |
+| 計算材料科學     | CompMat-Bench Tasks (SF)               | 使用 GPT-6.2 Astra 進行本機評測，在 94 項提供完整指引的單步任務中通過 93 項（**98.9%**）。                                                  |
 
 <details>
 <summary>評測範圍與報告</summary>
@@ -184,6 +185,8 @@ AIPOCH 對 AIPOCH Open-Science 進行了評測，任務涵蓋尋找論文、回�
 [CORE-Bench-Hard · 重現性評測報告](https://aipoch.com/blog/aipoch-open-science-core-bench-hard)
 
 [ArxivDIGESTables-Clean · 評測報告](https://aipoch.com/blog/aipoch-open-science-arxivdigestables-clean)
+
+[CompMat-Bench · 評測報告](https://aipoch.com/blog/aipoch-open-science-compmat-bench)
 
 </details>
 

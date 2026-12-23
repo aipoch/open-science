@@ -619,6 +619,23 @@ const syncWorkspaceElicitationState = (requests: PendingElicitationRequest[]): v
       store.setElicitationPending(sessionId, false, { liveProjection })
   }
   for (const session of store.sessions) {
+    // An edit made before its activity arrives belongs only to that live request.
+    for (const [id, draft] of Object.entries(session.elicitationEditDrafts ?? {})) {
+      const activity =
+        session.activities?.find((item) => item.id === id) ??
+        session.conversationGraph?.activities.find((item) => item.id === id)
+      if (activity?.elicitation?.state === 'pending') continue
+      if (
+        !requests.some(
+          (request) =>
+            request.sessionId === session.id &&
+            request.toolCallId === id &&
+            request.requestId === draft.requestId
+        )
+      ) {
+        store.setElicitationEditDraft(session.id, id, draft.requestId, undefined)
+      }
+    }
     if (
       liveProjection === 'writer' &&
       (session.status === 'waiting-for-user' || session.status === 'waiting-permission') &&

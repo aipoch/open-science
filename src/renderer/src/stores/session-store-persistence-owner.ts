@@ -297,6 +297,7 @@ export const toPersistedSession = (
     isPending,
     pendingRetryable,
     pendingBindingSessionId,
+    pendingDiagnosticSessionId,
     firstPromptDraft,
     wslSetup,
     delegationPolicyAuthorityPending,
@@ -336,6 +337,7 @@ export const toPersistedSession = (
   void pendingRetryable
   void firstPromptDraft
   void pendingBindingSessionId
+  void pendingDiagnosticSessionId
   void wslSetup
   void delegationPolicyAuthorityPending
   void unsavedTitle
@@ -637,6 +639,7 @@ const withTransientSessionState = (
     pendingRetryable: source.pendingRetryable,
     firstPromptDraft: source.firstPromptDraft,
     pendingBindingSessionId: source.pendingBindingSessionId,
+    pendingDiagnosticSessionId: source.pendingDiagnosticSessionId,
     wslSetup: source.wslSetup,
     needsStartupRecovery: source.needsStartupRecovery,
     interrupted: source.interrupted ?? hydrated.interrupted,
@@ -655,6 +658,13 @@ const withTransientSessionState = (
         const activity =
           hydrated.activities?.find((item) => item.id === id) ??
           hydrated.conversationGraph?.activities.find((item) => item.id === id)
+        // A live request can precede its activity. The runtime clears it when the request leaves.
+        if (!activity?.elicitation && source.liveInteractionState?.elicitation) {
+          return (
+            !source.activities?.some((item) => item.id === id && item.elicitation) &&
+            !source.conversationGraph?.activities.some((item) => item.id === id && item.elicitation)
+          )
+        }
         return (
           activity?.elicitation?.state === 'pending' &&
           (!activity.elicitation.durable ||

@@ -424,6 +424,47 @@ it('recognizes only an absent protection receipt as standard mode without elevat
   )
 })
 
+it('keeps concurrent kernel configuration reads from contending for the native lock', async () => {
+  let locked = false
+  let configured = false
+  const spawn = (): EventEmitter => {
+    const child = Object.assign(new EventEmitter(), {
+      stdout: new PassThrough(),
+      stderr: new PassThrough()
+    })
+    const busy = locked
+    locked = true
+    setImmediate(() => {
+      if (busy) {
+        child.stderr.end(
+          'Windows protection configuration is changing; retry after the operation completes'
+        )
+        child.emit('close', 1)
+        return
+      }
+      locked = false
+      child.stdout.end(JSON.stringify(configured))
+      configured = true
+      child.emit('close', 0)
+    })
+    return child
+  }
+  host.spawn.mockImplementationOnce(spawn).mockImplementationOnce(spawn)
+  const read = (): Promise<boolean> =>
+    isWindowsProtectionConfigured('host.exe', 'installation', 'owner-root')
+  await expect(Promise.all([read(), read()])).resolves.toEqual([false, true])
+})
+
+it('checks protection again for a queued kernel after the previous read failed', async () => {
+  reply(null, 1)
+  reply(true)
+  const read = (): Promise<boolean> =>
+    isWindowsProtectionConfigured('host.exe', 'installation', 'owner-root')
+  const [first, second] = await Promise.allSettled([read(), read()])
+  expect(first).toMatchObject({ status: 'rejected', reason: new Error('pending owned operation') })
+  expect(second).toEqual({ status: 'fulfilled', value: true })
+})
+
 it('retains configured protection without requiring a readiness probe', async () => {
   reply(true)
   await expect(

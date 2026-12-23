@@ -25,6 +25,12 @@
 .skill-marketplace-grid {
   grid-template-columns: repeat(auto-fill, minmax(min(100%, 19rem), 1fr));
 }
+.skill-marketplace-browse-bar {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  align-items: center;
+  gap: 0.75rem;
+}
 .skill-marketplace-filters > [role='combobox'] {
   flex-grow: 1;
   min-width: 0;
@@ -106,7 +112,7 @@
   }
 }
 @media (pointer: coarse) {
-  [data-slot='skill-marketplace'] button:not([role='switch']),
+  [data-slot='skill-marketplace'] button:not([role='switch']):not([data-rail-scroll]),
   [data-slot='skill-marketplace'] input {
     min-height: 2.75rem;
   }

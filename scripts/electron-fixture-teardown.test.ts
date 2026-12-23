@@ -136,7 +136,7 @@ afterEach(async () => {
 })
 
 it('gives Windows startup an independent bounded fixture budget', () => {
-  expect(boundary.fixtureTimeout).toBe(process.platform === 'win32' ? 240_000 : undefined)
+  expect(boundary.fixtureTimeout).toBe(process.platform === 'win32' ? 420_000 : undefined)
 })
 
 it('removes the owned root after successful fixture teardown', async () => {

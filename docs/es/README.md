@@ -53,17 +53,17 @@
 
 > Este documento es una traducción del `README.md` en inglés. En caso de discrepancia, prevalece la [versión en inglés](../../README.md).
 
-### 💡 AIPOCH Open-Science v1.4.5 — Novedades
+### 💡 AIPOCH Open-Science v1.4.7 — Novedades
 
-_17 de diciembre de 2026_
+_22 de diciembre de 2026_
 
-- **Una biblioteca de literatura compartida por el equipo**: comparta referencias, PDF y descripciones generales con IA con su equipo, sincronice conjuntos de datos de revistas y estilos de cita CSL, y guarde elementos del equipo en su biblioteca personal.
-- **Introducciones más ricas para paquetes `.science`**: añada una introducción HTML interactiva, arrastre las categorías de archivos adjuntos para reordenarlas y abra los paquetes importados en una pestaña dedicada de guía del espacio de trabajo.
-- **Narración multilingüe para películas de investigación**: conecte un servicio externo de síntesis de voz para narrar películas en inglés, chino, japonés, francés, español, alemán, coreano o ruso.
-- **Apertura en el navegador integrado para agentes**: los agentes externos pueden abrir Open-Science directamente en el navegador integrado de un host con un enlace de un solo uso y corta duración.
-- **Flujos de trabajo de literatura y sesiones más rápidos**: haga clic con Mayús para seleccionar un rango de referencias, reintente por separado los elementos fallidos de las búsquedas por lotes y conserve las versiones exactas de las subidas al reintentar y editar.
+- **Claude Opus 5.6 y Sonnet 5.6**: las nuevas conexiones de Anthropic utilizan Sonnet 5.6 de forma predeterminada, junto a Opus 5.6; ambas con contexto de 1M y salida máxima de 128K.
+- **Dos nuevos proveedores de narración**: Alibaba Cloud Bailian (Qwen Audio 3.1 TTS, tres regiones) y Volcengine (Seed TTS 3.0) se suman a MiniMax y a los servicios personalizados para narrar películas de investigación, cada uno con voces seleccionadas e ID de voz personalizados.
+- **Habilidades de más de un marketplace**: suscriba fuentes de habilidades adicionales en Configuración, explore cada catálogo con su procedencia intacta e instale con almacenamiento cifrado de tokens.
+- **Una puerta de enlace, muchos modelos**: una conexión de puerta de enlace personalizada ahora incluye varios modelos obtenidos bajo demanda, con búsqueda, filtros y entrada manual alternativa.
+- **Paquetes que comprueban sus propias presentaciones**: el editor de fuentes compartido señala los enlaces locales que faltan en el borrador de adjuntos, y la barra de herramientas de PDF añade ajustes predefinidos de zoom del 50 % al 300 %.
 
-[Notas completas v1.4.5](https://github.com/aipoch/open-science/releases/tag/v1.4.5)
+[Notas completas v1.4.7](https://github.com/aipoch/open-science/releases/tag/v1.4.7)
 
 <a id="share-your-research"></a>
 
@@ -173,6 +173,7 @@ AIPOCH evaluó AIPOCH Open-Science en tareas que abarcan encontrar un artículo,
 | Reproducir resultados publicados     | CORE-Bench-Hard                              | CORE-Bench-Hard — 36 de 37 tareas de prueba correctas (97,30 %) en la evaluación local. El recuento incluye repeticiones.                                                                                  |
 | Formular hipótesis a partir de datos | DiscoveryBench                               | DiscoveryBench — En un subconjunto de 25 tareas de validación, la puntuación media del modelo evaluador local fue de 0,7467/1.                                                                             |
 | Comparar artículos científicos       | ArxivDIGESTables-Clean, 100 tareas de prueba | **49.03%** (`score_tables/mean`). Evaluación local con un modelo evaluador alternativo.                                                                                                                    |
+| Ciencia de materiales computacional  | CompMat-Bench Tasks (SF)                     | En una evaluación local con GPT-6.2 Astra se completaron 93 de 94 tareas de un solo paso con guía completa (**98.9%**).                                                                                    |
 
 <details>
 <summary>Alcance de la evaluación e informes</summary>
@@ -184,6 +185,8 @@ Consulte el [informe de AstaBench y ASI-Bench](https://aipoch.com/benchmark/open
 [CORE-Bench-Hard · Informe de reproducibilidad](https://aipoch.com/blog/aipoch-open-science-core-bench-hard)
 
 [ArxivDIGESTables-Clean · Informe](https://aipoch.com/blog/aipoch-open-science-arxivdigestables-clean)
+
+[CompMat-Bench · Informe](https://aipoch.com/blog/aipoch-open-science-compmat-bench)
 
 </details>
 

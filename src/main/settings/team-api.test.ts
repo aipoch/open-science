@@ -105,6 +105,21 @@ describe('Team API client', () => {
     await pending
   })
 
+  it('preserves the full token endpoint Retry-After beyond the notification poll cap', async () => {
+    const api = new TeamApi({
+      fetch: vi.fn<typeof fetch>().mockResolvedValue(
+        new Response('{}', {
+          status: 429,
+          headers: { 'Retry-After': '600' }
+        })
+      )
+    })
+    await expect(api.refreshToken(SERVER, 'rt_old')).rejects.toMatchObject({
+      code: 'rate-limited',
+      retryAfterMs: 600_000
+    })
+  })
+
   it('treats invalid_grant on refresh as an expired sign-in', async () => {
     const fetchMock = vi
       .fn<typeof fetch>()
@@ -939,5 +954,325 @@ describe('Team literature API', () => {
       fetchTeamLiteratureBlob('https://objects.example.test/blob', signal, SERVER, network)
     ).resolves.toBeInstanceOf(Response)
     expect(network).toHaveBeenCalledTimes(2)
+  })
+})
+
+describe('Team API notifications and SSE sync', () => {
+  const sseStreamResponse = (
+    chunks: readonly string[],
+    options: { status?: number; contentType?: string } = {}
+  ): Response => {
+    const encoder = new TextEncoder()
+    const stream = new ReadableStream<Uint8Array>({
+      start(controller) {
+        for (const chunk of chunks) {
+          controller.enqueue(encoder.encode(chunk))
+        }
+        controller.close()
+      }
+    })
+    return new Response(stream, {
+      status: options.status ?? 200,
+      headers: { 'content-type': options.contentType ?? 'text/event-stream; charset=utf-8' }
+    })
+  }
+
+  it('sends If-None-Match, handles 304 Not Modified, and parses conditional 200 sync with ETag', async () => {
+    const fetchMock = vi
+      .fn<typeof fetch>()
+      .mockResolvedValueOnce(
+        new Response(
+          JSON.stringify({
+            enabled: true,
+            server_time: '2026-12-16T08:00:00Z',
+            announcement_revision: '4',
+            skills_revision: '2',
+            skills_enabled: true
+          }),
+          {
+            status: 200,
+            headers: { 'content-type': 'application/json', etag: '"rev-4-2"' }
+          }
+        )
+      )
+      .mockResolvedValueOnce(
+        new Response(null, {
+          status: 304,
+          headers: { etag: '"rev-4-2"' }
+        })
+      )
+      .mockResolvedValueOnce(new Response(null, { status: 304 }))
+
+    const api = new TeamApi({ fetch: fetchMock })
+    const first = await api.syncTeamNotificationsConditional(SERVER, 'tok_1')
+    expect(first).toEqual({
+      notModified: false,
+      etag: '"rev-4-2"',
+      sync: {
+        enabled: true,
+        server_time: '2026-12-16T08:00:00Z',
+        announcement_revision: '4',
+        skills_revision: '2',
+        skills_enabled: true
+      }
+    })
+    expect(
+      (fetchMock.mock.calls[0]![1]?.headers as Record<string, string>)['if-none-match']
+    ).toBeUndefined()
+
+    const second = await api.syncTeamNotificationsConditional(SERVER, 'tok_1', {
+      ifNoneMatch: '"rev-4-2"'
+    })
+    expect((fetchMock.mock.calls[1]![1]?.headers as Record<string, string>)['if-none-match']).toBe(
+      '"rev-4-2"'
+    )
+    expect(second).toEqual({ notModified: true, etag: '"rev-4-2"' })
+
+    // Missing ETag header on 304 preserves the caller's If-None-Match value.
+    const third = await api.syncTeamNotificationsConditional(SERVER, 'tok_1', {
+      ifNoneMatch: '"rev-4-2"'
+    })
+    expect(third).toEqual({ notModified: true, etag: '"rev-4-2"' })
+  })
+
+  it('rejects redirects, invalid schemas, and clamps numeric/HTTP-date Retry-After on 429', async () => {
+    const nowMs = Date.parse('2026-12-16T08:00:00Z')
+    const fetchMock = vi
+      .fn<typeof fetch>()
+      .mockResolvedValueOnce(
+        new Response('', { status: 302, headers: { location: 'https://other.example.com' } })
+      )
+      .mockResolvedValueOnce(
+        new Response(JSON.stringify({ error: { code: 'RATE_LIMITED' } }), {
+          status: 429,
+          headers: { 'content-type': 'application/json', 'retry-after': '12' }
+        })
+      )
+      .mockResolvedValueOnce(
+        new Response(JSON.stringify({ error: { code: 'RATE_LIMITED' } }), {
+          status: 429,
+          headers: {
+            'content-type': 'application/json',
+            'retry-after': 'Wed, 16 Dec 2026 08:10:00 GMT'
+          }
+        })
+      )
+      .mockResolvedValueOnce(jsonResponse(200, { enabled: true, bad: true }))
+
+    const api = new TeamApi({ fetch: fetchMock, now: () => nowMs })
+
+    await expect(api.syncTeamNotificationsConditional(SERVER, 'tok_1')).rejects.toMatchObject({
+      code: 'server-error'
+    })
+    await expect(api.syncTeamNotificationsConditional(SERVER, 'tok_1')).rejects.toMatchObject({
+      code: 'rate-limited',
+      status: 429,
+      retryAfterMs: 12_000
+    })
+    // 10 minutes HTTP-date is clamped to the 300_000ms ceiling.
+    await expect(api.syncTeamNotificationsConditional(SERVER, 'tok_1')).rejects.toMatchObject({
+      code: 'rate-limited',
+      status: 429,
+      retryAfterMs: 300_000
+    })
+    await expect(api.syncTeamNotificationsConditional(SERVER, 'tok_1')).rejects.toMatchObject({
+      code: 'invalid-response'
+    })
+  })
+
+  it('parses SSE ready/sync frames across split CRLF chunks and ignores ping comments', async () => {
+    const fetchMock = vi
+      .fn<typeof fetch>()
+      .mockResolvedValueOnce(
+        sseStreamResponse([
+          ': ping\r\n\r\n',
+          'event: ready\r',
+          '\n\r\n',
+          'event: sync\ndata: {}\n\n',
+          'event: unknown\n\n',
+          'event: sync\r\r'
+        ])
+      )
+    const api = new TeamApi({ fetch: fetchMock })
+    const onReady = vi.fn()
+    const onSync = vi.fn()
+    const controller = new AbortController()
+
+    await api.streamTeamNotifications(SERVER, 'tok_1', { onReady, onSync }, controller.signal)
+    expect(onReady).toHaveBeenCalledTimes(1)
+    expect(onSync).toHaveBeenCalledTimes(2)
+  })
+
+  it('rejects non-event-stream SSE responses, 429 Retry-After, and oversized SSE lines while accepting >64 KiB multi-frame chunks', async () => {
+    const manyValidFramesChunk = `${': ping\n'.repeat(10_000)}event: sync\n\n`
+    expect(manyValidFramesChunk.length).toBeGreaterThan(64 * 1024)
+
+    const fetchMock = vi
+      .fn<typeof fetch>()
+      .mockResolvedValueOnce(jsonResponse(200, { ok: true }))
+      .mockResolvedValueOnce(
+        new Response(JSON.stringify({ error: { code: 'RATE_LIMITED' } }), {
+          status: 429,
+          headers: { 'content-type': 'application/json', 'retry-after': '30' }
+        })
+      )
+      .mockResolvedValueOnce(sseStreamResponse([manyValidFramesChunk]))
+      .mockResolvedValueOnce(sseStreamResponse(['a'.repeat(65 * 1024)]))
+      .mockResolvedValueOnce(sseStreamResponse([`${'a'.repeat(65 * 1024)}\n`]))
+
+    const api = new TeamApi({ fetch: fetchMock })
+    const handlers = { onReady: vi.fn(), onSync: vi.fn() }
+    const signal = new AbortController().signal
+
+    await expect(
+      api.streamTeamNotifications(SERVER, 'tok_1', handlers, signal)
+    ).rejects.toMatchObject({
+      code: 'invalid-response'
+    })
+    await expect(
+      api.streamTeamNotifications(SERVER, 'tok_1', handlers, signal)
+    ).rejects.toMatchObject({
+      code: 'rate-limited',
+      status: 429,
+      retryAfterMs: 30_000
+    })
+    await expect(
+      api.streamTeamNotifications(SERVER, 'tok_1', handlers, signal)
+    ).resolves.toBeUndefined()
+    expect(handlers.onSync).toHaveBeenCalledTimes(1)
+    await expect(
+      api.streamTeamNotifications(SERVER, 'tok_1', handlers, signal)
+    ).rejects.toMatchObject({
+      code: 'invalid-response'
+    })
+    await expect(
+      api.streamTeamNotifications(SERVER, 'tok_1', handlers, signal)
+    ).rejects.toMatchObject({
+      code: 'invalid-response'
+    })
+  })
+
+  it('times out inactive SSE streams via the watchdog and cancels reader on external abort', async () => {
+    vi.useFakeTimers()
+    const cancelWatchdog = vi.fn(async () => undefined)
+    const fetchMock = vi
+      .fn<typeof fetch>()
+      .mockImplementationOnce(async (_input, init) => {
+        const stream = new ReadableStream<Uint8Array>({
+          start(controller) {
+            init?.signal?.addEventListener(
+              'abort',
+              () => controller.error(new DOMException('Aborted', 'AbortError')),
+              { once: true }
+            )
+          },
+          cancel: cancelWatchdog
+        })
+        return new Response(stream, {
+          status: 200,
+          headers: { 'content-type': 'text/event-stream' }
+        })
+      })
+      .mockImplementationOnce(async (_input, init) => {
+        const stream = new ReadableStream<Uint8Array>({
+          start(controller) {
+            init?.signal?.addEventListener(
+              'abort',
+              () => controller.error(new DOMException('Aborted', 'AbortError')),
+              { once: true }
+            )
+          }
+        })
+        return new Response(stream, {
+          status: 200,
+          headers: { 'content-type': 'text/event-stream' }
+        })
+      })
+
+    const api = new TeamApi({ fetch: fetchMock })
+    const handlers = { onReady: vi.fn(), onSync: vi.fn() }
+
+    const timeoutPromise = api
+      .streamTeamNotifications(SERVER, 'tok_1', handlers, new AbortController().signal)
+      .catch((error: unknown) => error)
+    await vi.advanceTimersByTimeAsync(65_001)
+    await expect(timeoutPromise).resolves.toMatchObject({ code: 'timeout' })
+
+    const abortController = new AbortController()
+    const abortPromise = api
+      .streamTeamNotifications(SERVER, 'tok_1', handlers, abortController.signal)
+      .catch((error: unknown) => error)
+    await vi.advanceTimersByTimeAsync(0)
+    abortController.abort()
+    await expect(abortPromise).resolves.toMatchObject({ code: 'cancelled' })
+  })
+
+  it('encodes announcement queries, ids, and read mutations and surfaces 409/404 reasons', async () => {
+    const fetchMock = vi
+      .fn<typeof fetch>()
+      .mockResolvedValueOnce(
+        jsonResponse(200, {
+          announcement_revision: '5',
+          server_time: '2026-12-16T08:00:00Z',
+          unread_count: 1,
+          next_expiry_at: null,
+          next_cursor: 'cur_2',
+          items: [
+            {
+              id: 'ann/1',
+              kind: 'announcement',
+              title: 'Notice',
+              priority: 'important',
+              publisher: 'Admin',
+              published_at: '2026-12-16T08:00:00Z',
+              expires_at: null,
+              read_at: null
+            }
+          ]
+        })
+      )
+      .mockResolvedValueOnce(
+        jsonResponse(409, { error: { code: 'ANNOUNCEMENT_LIST_CHANGED', message: 'Stale cursor' } })
+      )
+      .mockResolvedValueOnce(
+        jsonResponse(200, {
+          id: 'ann/1',
+          kind: 'announcement',
+          title: 'Notice',
+          body: 'Hello',
+          priority: 'important',
+          publisher: 'Admin',
+          published_at: '2026-12-16T08:00:00Z',
+          expires_at: null,
+          read_at: null
+        })
+      )
+      .mockResolvedValueOnce(jsonResponse(200, { id: 'ann/1', read_at: '2026-12-16T08:01:00Z' }))
+      .mockResolvedValueOnce(
+        jsonResponse(404, { error: { code: 'ANNOUNCEMENT_NOT_FOUND', message: 'Gone' } })
+      )
+
+    const api = new TeamApi({ fetch: fetchMock })
+    const page = await api.listTeamAnnouncements(SERVER, 'tok_1', { limit: 20, cursor: 'cur_1' })
+    expect(fetchMock.mock.calls[0]![0]).toBe(`${SERVER}/api/me/announcements?limit=20&cursor=cur_1`)
+    expect(page.items).toHaveLength(1)
+
+    await expect(
+      api.listTeamAnnouncements(SERVER, 'tok_1', { cursor: 'stale' })
+    ).rejects.toMatchObject({ status: 409, reason: 'ANNOUNCEMENT_LIST_CHANGED' })
+
+    const detail = await api.getTeamAnnouncement(SERVER, 'tok_1', 'ann/1')
+    expect(fetchMock.mock.calls[2]![0]).toBe(`${SERVER}/api/me/announcements/ann%2F1`)
+    expect(detail.body).toBe('Hello')
+
+    const read = await api.markTeamAnnouncementRead(SERVER, 'tok_1', 'ann/1')
+    expect(fetchMock.mock.calls[3]![0]).toBe(`${SERVER}/api/me/announcements/ann%2F1/read`)
+    expect(fetchMock.mock.calls[3]![1]?.method).toBe('PUT')
+    expect(read.read_at).toBe('2026-12-16T08:01:00Z')
+
+    await expect(api.getTeamAnnouncement(SERVER, 'tok_1', 'missing')).rejects.toMatchObject({
+      status: 404,
+      reason: 'ANNOUNCEMENT_NOT_FOUND'
+    })
   })
 })

@@ -1,4 +1,5 @@
 import type { ImageVendorId } from '../../../shared/image-model-settings'
+import type { SpeechVendorId } from '../../../shared/speech-model-settings'
 import type { ComputeAccountProvider } from '../../../shared/compute-accounts'
 import type {
   EnvironmentCheckId,
@@ -11,9 +12,9 @@ export type NavigationView = 'home' | 'library' | 'marketplace' | 'workspace'
 export type ResourceCenterIntent = {
   settingsOrigin?: { view: NavigationView; route: SettingsRoute }
 } & (
-  | { resource: 'marketplace' }
+  | { resource: 'marketplace'; teamCaseId?: string; teamSource?: boolean }
   | { resource: 'connectors'; view?: ConnectorsView }
-  | { resource: 'skills'; skillId?: string }
+  | { resource: 'skills'; skillId?: string; teamSkillId?: string; teamMarketplace?: boolean }
   | { resource: 'specialists'; specialistId?: string; specialistKind?: 'builtin' | 'edit' }
 )
 
@@ -110,7 +111,14 @@ export type ModelView =
 export type SkillMarketplaceView =
   | { kind: 'marketplace' }
   | { kind: 'marketplace-batch' }
-  | { kind: 'marketplace-detail'; id: string; displayName: string; snapshotId: string }
+  | { kind: 'marketplace-sources' }
+  | {
+      kind: 'marketplace-detail'
+      id: string
+      displayName: string
+      snapshotId: string
+      sourceId?: string
+    }
 
 export type SpecialistMarketplaceView =
   | { kind: 'marketplace' }
@@ -130,7 +138,7 @@ export type SpecialistMarketplaceView =
 
 export type SpeechServicesView =
   | { kind: 'speech-services' }
-  | { kind: 'speech-service-create' }
+  | { kind: 'speech-service-create'; vendorId?: SpeechVendorId | 'custom' }
   | { kind: 'speech-service-edit'; serviceId: string }
 
 export type ImageServicesView =

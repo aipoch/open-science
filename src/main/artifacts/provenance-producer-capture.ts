@@ -1,4 +1,4 @@
-import { readFile, realpath, stat } from 'node:fs/promises'
+import { realpath, stat } from 'node:fs/promises'
 import { isAbsolute, relative, resolve, sep } from 'node:path'
 
 import type { Prisma } from '@prisma/client'
@@ -40,8 +40,20 @@ import {
   inputEvidence,
   resolveRunEnvironmentCapture
 } from './provenance-execution-evidence'
-import { readNativeEvidence } from './execution-evidence-log'
 import { sealArtifactAnalysisRevision } from './provenance-analysis-revision'
+import { digestFileWithinBudget } from '../bounded-file-io'
+import { verifyImportedSource } from './pending-file-transaction'
+import type { PreparedMirror } from './provenance-storage'
+import {
+  createCaptureEvidenceReaderFactory,
+  type GraphEvidenceReader
+} from './execution-evidence-log'
+
+// Hash the exact buffer that will be written once the allocation succeeds.
+const prepareMirror = (json: string): PreparedMirror => {
+  const bytes = Buffer.from(json, 'utf8')
+  return { json, bytes, checksum: sha256(bytes) }
+}
 
 const CONNECTOR_ARGUMENTS_MAX_BYTES = 64 * 1024
 // Image prompts allow 32,000 characters; JSON escaping can require six bytes per character.
@@ -133,8 +145,7 @@ type ArtifactVersionProducerCapture =
       kernelKind: NotebookRunRecord['kernelKind']
       environmentName?: string
       reproductionCode: string
-      executionJson: string
-      executionChecksum: string
+      execution: PreparedMirror
       inputFiles: NotebookRunInputFile[]
       environmentCapture: NotebookRunEnvironmentCapture
       environmentManifest?: NotebookEnvironmentManifest
@@ -156,16 +167,14 @@ type PreparedArtifactVersionPersistence = {
   notebookSessionId?: string
   producerRunId?: string
   producerRunIndex?: number
-  evidenceJson: string
-  evidenceChecksum: string
-  executionSnapshotJson?: string
-  executionSnapshotChecksum?: string
+  evidence: PreparedMirror
+  execution?: PreparedMirror
   inputs?: Prisma.ArtifactVersionUncheckedCreateInput['inputs']
 }
 type ArtifactProvenanceProducerCaptureOptions = {
   inputAuthority: Pick<ImmutableInputAuthority, 'validateVersion'>
   notebookRepository: Pick<NotebookRunRepository, 'readSessionDocuments'> &
-    Partial<Pick<NotebookRunRepository, 'readSessionRun'>>
+    Partial<Pick<NotebookRunRepository, 'readSessionRun' | 'hydrateRunEnvironment'>>
   storageRoot: string
   createId: () => string
   dependencyAnalyzer?: Pick<NotebookDependencyAnalyzer, 'project'>
@@ -174,21 +183,19 @@ type ArtifactProvenanceProducerCaptureOptions = {
       projectId: string,
       sessionId: string,
       producerRunId: string,
-      priorityJobIds?: readonly string[]
+      source?: {
+        observation: SourceFileObservation
+        checksum: string
+        findMatches: GraphEvidenceReader['findMatches']
+      }
     ): Promise<{
+      ownerCount: number
       activities: Array<{
         evidence: ArtifactComputeExecutionEvidence
         fileEvidence?: ExecutionFileEvidenceSummary
       }>
       omittedActivityCount: number
     }>
-    findOutputOwners(
-      projectId: string,
-      sessionId: string,
-      producerRunId: string,
-      observation: SourceFileObservation,
-      artifactChecksum: string
-    ): Promise<string[]>
   }
 }
 type ArtifactVersionTargetCapture = {
@@ -229,6 +236,21 @@ const isStrictDescendant = (root: string, candidate: string): boolean => {
 
 const canonicalPath = async (path: string): Promise<string> =>
   realpath(resolve(path)).catch(() => resolve(path))
+
+// Resolve repeated working paths once per comparison, not across ownership
+// checks or across the intervening evidence reads.
+const createPathResolver = (): ((path: string) => Promise<string>) => {
+  const paths = new Map<string, Promise<string>>()
+  return (path) => {
+    let pending = paths.get(path)
+    if (!pending) {
+      pending = canonicalPath(path)
+      paths.set(path, pending)
+    }
+    return pending
+  }
+}
+
 const producerScopeMismatch = (
   run: NotebookRunRecord,
   scope: ProducerScope
@@ -246,7 +268,14 @@ const producerScopeMismatch = (
 }
 
 class ArtifactProvenanceProducerCapture {
-  constructor(private readonly options: ArtifactProvenanceProducerCaptureOptions) {}
+  private readonly createEvidenceReader: () => GraphEvidenceReader
+
+  constructor(private readonly options: ArtifactProvenanceProducerCaptureOptions) {
+    this.createEvidenceReader = createCaptureEvidenceReaderFactory(
+      options.storageRoot,
+      MAX_GRAPH_SOURCE_BYTES
+    )
+  }
 
   async captureProducer(
     request: CreateArtifactVersionRequest,
@@ -384,23 +413,29 @@ class ArtifactProvenanceProducerCapture {
     if (!document || !producerRun || producerRunIndex < 0) {
       throw new Error(`Notebook producer run not found: ${producerRunId}`)
     }
-    const hydratedProducerRun = this.options.notebookRepository.readSessionRun
-      ? await this.options.notebookRepository.readSessionRun(
-          request.projectId,
-          request.notebookSessionId,
-          producerRunId
-        )
-      : undefined
-    if (hydratedProducerRun) {
+    const { notebookRepository } = this.options
+    // Re-read in-flight producers and let the repository resolve duplicate IDs
+    // in older histories using its usual lane and index order.
+    const reuseProducer =
+      producerRun.status === 'completed' &&
+      !documents.some((candidate) =>
+        candidate.runs.some((run) => run !== producerRun && run.runId === producerRunId)
+      )
+    const hydratedProducerRun =
+      reuseProducer && notebookRepository.hydrateRunEnvironment
+        ? await notebookRepository.hydrateRunEnvironment(producerRun)
+        : await notebookRepository.readSessionRun?.(
+            request.projectId,
+            request.notebookSessionId,
+            producerRunId
+          )
+    if (hydratedProducerRun && hydratedProducerRun !== producerRun) {
       document = {
         ...document,
         runs: document.runs.map((run) => (run.runId === producerRunId ? hydratedProducerRun : run))
       }
     }
-    const selectedProducerRun = document.runs[producerRunIndex]
-    if (!selectedProducerRun) {
-      throw new Error(`Notebook producer run not found: ${producerRunId}`)
-    }
+    const selectedProducerRun = hydratedProducerRun ?? producerRun
     const scopeMismatch = producerScopeMismatch(selectedProducerRun, scope)
     if (scopeMismatch) {
       if (scopeMismatch === 'agentFrameId') {
@@ -412,27 +447,31 @@ class ArtifactProvenanceProducerCapture {
         `Notebook producer run does not belong to the active Artifact ${scopeMismatch}: ${producerRunId}`
       )
     }
-    let computeOutputOwners: string[] = []
-    if (request.producerRunId && sourceFileObservation) {
-      const observedOwners = await this.findObservedWorkingFileRunIds(
-        document,
-        sourceFileObservation,
-        scope
-      )
-      computeOutputOwners =
-        (await this.options.computeJobReader?.findOutputOwners(
-          request.projectId,
-          request.notebookSessionId,
-          request.producerRunId,
-          sourceFileObservation,
-          target.checksum
-        )) ?? []
+    const graphReader = this.createEvidenceReader()
+    const source =
+      request.producerRunId && sourceFileObservation
+        ? {
+            observation: sourceFileObservation,
+            checksum: target.checksum,
+            findMatches: graphReader.findMatches
+          }
+        : undefined
+    const observedOwners = source
+      ? await this.findObservedWorkingFileRunIds(document, source.observation, scope)
+      : undefined
+    const computeResult = (await this.options.computeJobReader?.findByProducer(
+      request.projectId,
+      request.notebookSessionId,
+      producerRunId,
+      source
+    )) ?? { ownerCount: 0, activities: [], omittedActivityCount: 0 }
+    if (observedOwners && request.producerRunId) {
       if (observedOwners.length > 0 && !observedOwners.includes(request.producerRunId)) {
         throw new Error(
           `Declared producer source belongs to another Notebook run: ${observedOwners.join(', ')}`
         )
       }
-      if (observedOwners.length + computeOutputOwners.length !== 1) {
+      if (observedOwners.length + computeResult.ownerCount !== 1) {
         throw new Error(
           `Producer source must have exactly one Run owner: ${request.producerRunId}. ` +
             'For a harvested Compute output, pass producerRunId from attachJob(jobId).result().producer_run_id.'
@@ -445,59 +484,37 @@ class ArtifactProvenanceProducerCapture {
       .map((run, runIndex) => ({ run, runIndex }))
       .filter(({ run }) => producerScopeMismatch(run, scope) === null)
     const graphRuns = eligibleRuns.slice(-MAX_GRAPH_ACTIVITY_COUNT)
-    let remainingGraphSourceBytes = MAX_GRAPH_SOURCE_BYTES
-    const loadEvidenceJson = async (
-      summary: ExecutionFileEvidenceSummary | undefined
-    ): Promise<string | undefined> => {
-      if (!hasImmutableExecutionFileEvidenceReference(summary)) return undefined
-      try {
-        const bytes = await readNativeEvidence(
-          this.options.storageRoot,
-          summary.storageKey,
-          summary.checksum,
-          remainingGraphSourceBytes
-        )
-        remainingGraphSourceBytes -= bytes.byteLength
-        return bytes.toString('utf8')
-      } catch {
-        return undefined
-      }
+    // Spend the graph byte budget on the producer, then Compute jobs, then
+    // earlier Notebook activities in reverse order, once per run ID.
+    const sources: Array<ExecutionFileEvidenceSummary | undefined> = []
+    const runSlots = new Map<string, number>()
+    const includeRun = (run: NotebookRunRecord): void => {
+      if (runSlots.has(run.runId)) return
+      runSlots.set(run.runId, sources.length)
+      sources.push(run.fileEvidence)
     }
-    const computeResult = (await this.options.computeJobReader?.findByProducer(
-      request.projectId,
-      request.notebookSessionId,
-      producerRunId,
-      computeOutputOwners
-    )) ?? { activities: [], omittedActivityCount: 0 }
-    const graphRunEvidenceJson = new Map<string, string | undefined>()
     const producerGraphRun = graphRuns.find((eligible) => eligible.run.runId === producerRunId)
-    if (producerGraphRun) {
-      graphRunEvidenceJson.set(
-        producerRunId,
-        await loadEvidenceJson(producerGraphRun.run.fileEvidence)
+    if (producerGraphRun) includeRun(producerGraphRun.run)
+    const computeStart = sources.length
+    for (const compute of computeResult.activities) sources.push(compute.fileEvidence)
+    for (const { run } of [...graphRuns].reverse()) includeRun(run)
+    const evidence = await graphReader.readBatch(
+      sources.map((source) =>
+        hasImmutableExecutionFileEvidenceReference(source) ? source : undefined
       )
-    }
-    const computeGraphActivities: ArtifactProvenanceComputeActivityInput[] = []
-    for (const [ordinal, compute] of computeResult.activities.entries()) {
-      computeGraphActivities.push({
+    )
+    const computeGraphActivities: ArtifactProvenanceComputeActivityInput[] =
+      computeResult.activities.map((compute, ordinal) => ({
         activityId: compute.evidence.activity_id,
         parentActivityId: producerRunId,
         ordinal,
         fileEvidence: compute.fileEvidence,
-        evidenceJson: await loadEvidenceJson(compute.fileEvidence)
-      })
-    }
-    for (const eligible of [...graphRuns].reverse()) {
-      if (graphRunEvidenceJson.has(eligible.run.runId)) continue
-      graphRunEvidenceJson.set(
-        eligible.run.runId,
-        await loadEvidenceJson(eligible.run.fileEvidence)
-      )
-    }
+        evidenceJson: evidence[computeStart + ordinal]
+      }))
     const notebookGraphActivities: ArtifactProvenanceNotebookActivityInput[] = graphRuns.map(
       (eligible) => ({
         ...eligible,
-        evidenceJson: graphRunEvidenceJson.get(eligible.run.runId)
+        evidenceJson: evidence[runSlots.get(eligible.run.runId)!]
       })
     )
     const sourceGenerationId = sourceFileObservation
@@ -562,10 +579,10 @@ class ArtifactProvenanceProducerCapture {
         ? 'agent-declared-and-session-validated'
         : 'server-inferred-file-observation',
       kernelKind: selectedProducerRun.kernelKind,
-      environmentName: selectedProducerRun.environment,
+      environmentName: executionSnapshot.runs.find((run) => run.runId === producerRunId)
+        ?.environmentName,
       reproductionCode: selectedProducerRun.script,
-      executionJson,
-      executionChecksum: sha256(executionJson),
+      execution: prepareMirror(executionJson),
       inputFiles,
       environmentCapture: environment.capture,
       computeExecutions: computeExecutions.slice(0, 100),
@@ -630,7 +647,7 @@ class ArtifactProvenanceProducerCapture {
       ...(producer.state === 'available'
         ? notebookProducer
           ? {
-              execution_snapshot_checksum: producer.executionChecksum,
+              execution_snapshot_checksum: producer.execution.checksum,
               reproduction_code: producer.reproductionCode
             }
           : {
@@ -686,10 +703,8 @@ class ArtifactProvenanceProducerCapture {
       notebookSessionId: notebookProducer ? producer.notebookSessionId : undefined,
       producerRunId: notebookProducer ? producer.producerRunId : undefined,
       producerRunIndex: notebookProducer ? producer.producerRunIndex : undefined,
-      evidenceJson,
-      evidenceChecksum: sha256(evidenceJson),
-      executionSnapshotJson: notebookProducer ? producer.executionJson : undefined,
-      executionSnapshotChecksum: notebookProducer ? producer.executionChecksum : undefined,
+      evidence: prepareMirror(evidenceJson),
+      execution: notebookProducer ? producer.execution : undefined,
       ...(producerInputs.length > 0
         ? {
             inputs: {
@@ -736,21 +751,29 @@ class ArtifactProvenanceProducerCapture {
     observation: SourceFileObservation,
     artifactChecksum: string
   ): Promise<string | undefined> {
-    const observedPath = await canonicalPath(observation.path)
+    const candidates = run.workingFiles.filter(
+      (file) =>
+        file.createdByRunId === run.runId &&
+        file.generationId &&
+        file.checksum === artifactChecksum &&
+        file.size === observation.sizeBytes
+    )
+    if (!candidates.length) return undefined
+    // Another path may alias the same file with a conflicting generation.
+    if (candidates.length === 1 && candidates[0].path === observation.path)
+      return candidates[0].generationId
+
+    const resolvePath = createPathResolver()
     const matches = (
       await Promise.all(
-        run.workingFiles.map(async (file) =>
-          file.createdByRunId === run.runId &&
-          file.generationId &&
-          file.checksum === artifactChecksum &&
-          file.size === observation.sizeBytes &&
-          (await canonicalPath(file.path)) === observedPath
+        candidates.map(async (file) =>
+          (await resolvePath(file.path)) === (await resolvePath(observation.path))
             ? file.generationId
             : undefined
         )
       )
     ).filter((generationId): generationId is string => generationId !== undefined)
-    return [...new Set(matches)].length === 1 ? matches[0] : undefined
+    return new Set(matches).size === 1 ? matches[0] : undefined
   }
 
   // Main re-observes the untrusted RPC path under durable roots and proves its bytes match the
@@ -762,9 +785,12 @@ class ArtifactProvenanceProducerCapture {
     notebookSessionRoot: string
   ): Promise<SourceFileObservationAssessment> {
     const observedPath = await canonicalPath(observation.path)
-    const rootPaths = [notebookSessionRoot, ...(document ? [document.workspaceCwd] : [])]
-    const roots = await Promise.all(rootPaths.map(canonicalPath))
-    const assessment = { notebookSessionOwned: isStrictDescendant(roots[0], observedPath) }
+    const assessment = {
+      notebookSessionOwned: isStrictDescendant(
+        await canonicalPath(notebookSessionRoot),
+        observedPath
+      )
+    }
     if (
       !Number.isFinite(observation.sizeBytes) ||
       observation.sizeBytes < 0 ||
@@ -773,9 +799,16 @@ class ArtifactProvenanceProducerCapture {
     ) {
       return assessment
     }
-    if (!roots.some((root) => isStrictDescendant(root, observedPath))) {
+    if (
+      !assessment.notebookSessionOwned &&
+      (!document || !isStrictDescendant(await canonicalPath(document.workspaceCwd), observedPath))
+    ) {
       return assessment
     }
+    // A matching import already checked the current file identity, size and
+    // nanosecond timestamps. Only unproven sources need a separate stat.
+    const verified = await verifyImportedSource(observation, observedPath, artifactChecksum)
+    if (verified) return { ...assessment, verified }
     const before = await stat(observedPath).catch(() => undefined)
     if (
       !before?.isFile() ||
@@ -784,14 +817,19 @@ class ArtifactProvenanceProducerCapture {
     ) {
       return assessment
     }
-    const bytes = await readFile(observedPath).catch(() => undefined)
+    const digest = await digestFileWithinBudget(
+      observedPath,
+      observation.sizeBytes,
+      undefined,
+      before.size
+    ).catch(() => undefined)
     const after = await stat(observedPath).catch(() => undefined)
     if (
-      !bytes ||
+      digest?.checksum !== artifactChecksum ||
       !after?.isFile() ||
       after.size !== before.size ||
       after.mtimeMs !== before.mtimeMs ||
-      sha256(bytes) !== artifactChecksum
+      digest.sizeBytes !== before.size
     ) {
       return assessment
     }
@@ -815,37 +853,48 @@ class ArtifactProvenanceProducerCapture {
       return []
     }
 
-    const observedPath = await canonicalPath(observation.path)
-    const documentRoots = await Promise.all(
-      [document.notebookSessionRoot, document.workspaceCwd].map(canonicalPath)
-    )
-    const isInsideDocumentRoot = documentRoots.some((root) =>
-      isStrictDescendant(root, observedPath)
-    )
-    if (!isInsideDocumentRoot) return []
-
-    const candidates = document.runs.filter((run) => producerScopeMismatch(run, scope) === null)
-    const workingFileMatches = (
-      await Promise.all(
-        candidates.map(async (run) => {
-          for (const file of run.workingFiles) {
-            if (
-              (await canonicalPath(file.path)) === observedPath &&
-              file.createdByRunId === run.runId &&
-              file.size === observation.sizeBytes &&
-              file.mtimeMs === observation.mtimeMs
-            ) {
-              return run.runId
-            }
-          }
-          return undefined
-        })
+    const resolvePath = createPathResolver()
+    let observedPath: string | undefined
+    const matchAlias = async (
+      runId: string,
+      sourcePath: string,
+      files: NotebookRunRecord['workingFiles']
+    ): Promise<string | undefined> => {
+      for (const file of files) {
+        if ((await resolvePath(file.path)) === sourcePath) return runId
+      }
+      return undefined
+    }
+    const matches: (string | Promise<string | undefined>)[] = []
+    for (const run of document.runs) {
+      if (producerScopeMismatch(run, scope) !== null) continue
+      const candidates = run.workingFiles.filter(
+        (file) =>
+          file.createdByRunId === run.runId &&
+          file.size === observation.sizeBytes &&
+          file.mtimeMs === observation.mtimeMs
       )
-    ).filter((runId): runId is string => runId !== undefined)
+      if (!candidates.length) continue
+      // A harvested output may have no Notebook working-file candidates.
+      if (!observedPath) {
+        observedPath = await resolvePath(observation.path)
+        if (
+          !isStrictDescendant(await resolvePath(document.notebookSessionRoot), observedPath) &&
+          !isStrictDescendant(await resolvePath(document.workspaceCwd), observedPath)
+        )
+          return []
+      }
+      matches.push(
+        candidates.some((file) => file.path === observation.path)
+          ? run.runId
+          : matchAlias(run.runId, observedPath, candidates)
+      )
+    }
 
     // mtime is diagnostic context, not a causal execution receipt. Only a WorkingFile observation
     // attributed to one run may promote an omitted declaration to available producer evidence.
-    return [...new Set(workingFileMatches)]
+    const owners = (await Promise.all(matches)).filter((id): id is string => id !== undefined)
+    return [...new Set(owners)]
   }
 
   private async validateInputReferences(

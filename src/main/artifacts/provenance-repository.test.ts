@@ -1,3 +1,4 @@
+import { defaultFileDurability } from '@aipoch/durable-files'
 import { persistentContentReferences } from '../storage/prisma-content-references'
 import { createHash } from 'node:crypto'
 import {
@@ -1037,18 +1038,22 @@ describe('artifact provenance repository', () => {
     ).rejects.toMatchObject({ dimension: 'session' })
   })
 
-  it('releases a write reservation after a successful Version write', async () => {
+  it('releases the original reservation and counts a re-reserved Version only once', async () => {
     storageRoot = await mkdtemp(join(tmpdir(), 'open-science-artifact-reservation-success-'))
     const client = createProjectDbClient(storageRoot)
     disconnect = () => client.$disconnect()
     await migrateApplicationDatabase(client)
     const compatibilityRepository = new ArtifactRepository(storageRoot)
+    const content = createPngBytes('reserved success')
     const repository = new ArtifactProvenanceRepository({
       storageRoot,
       getClient: () => Promise.resolve(client),
-      compatibilityRepository
+      compatibilityRepository,
+      resourceBudgets: {
+        artifactTurnBytes: content.byteLength + 1,
+        artifactSessionBytes: content.byteLength + 1
+      }
     })
-    const content = createPngBytes('reserved success')
     const reservationRequest = {
       projectId: 'project-1',
       appSessionId: 'session-1',
@@ -1082,15 +1087,24 @@ describe('artifact provenance repository', () => {
       resourceChecksum: createHash('sha256').update(content).digest('hex')
     })
 
+    await expect(
+      repository.reserveWrite({ ...reservationRequest, fileBytes: content.byteLength + 1 })
+    ).rejects.toThrow('reused with a different size')
     const replacement = await repository.reserveWrite(reservationRequest)
     expect(replacement.id).not.toBe(reservation.id)
-    await repository.releaseWriteReservation({
-      projectId: reservationRequest.projectId,
-      appSessionId: reservationRequest.appSessionId,
-      artifactStorageSessionId: reservationRequest.artifactStorageSessionId,
-      artifactRunId: reservationRequest.artifactRunId,
-      reservationId: replacement.id
+    // A retry still holds a reservation for the persisted bytes. Only one byte remains.
+    const next = {
+      ...reservationRequest,
+      writeOperationId: 'write-last-byte',
+      filename: 'last.txt'
+    }
+    await expect(repository.reserveWrite({ ...next, fileBytes: 2 })).rejects.toMatchObject({
+      dimension: 'turn'
     })
+    await expect(repository.reserveWrite({ ...next, fileBytes: 1 })).resolves.toMatchObject({
+      fileBytes: 1
+    })
+    await repository.releaseAllWriteReservations()
   })
 
   it('keeps immutable bytes while same-session same-name saves advance one lineage', async () => {
@@ -1148,12 +1162,14 @@ describe('artifact provenance repository', () => {
     const second = await repository.createVersion({
       ...common,
       filename: replacementFilename,
+      titleSnapshot: 'Updated analysis',
       writeOperationId: 'write-2',
       writeRequestChecksum: 'b'.repeat(64)
     })
     const third = await repository.createVersion({
       ...common,
       filename: replacementFilename,
+      titleSnapshot: undefined,
       writeOperationId: 'write-3',
       writeRequestChecksum: 'c'.repeat(64)
     })
@@ -1185,6 +1201,13 @@ describe('artifact provenance repository', () => {
     expect(third.versionNumber).toBe(3)
     expect(third.checksum).toBe(second.checksum)
     expect(separateLineage.artifactId).not.toBe(first.artifactId)
+    await expect(
+      client.fileOriginSession.findUniqueOrThrow({
+        where: {
+          projectId_sessionId: { projectId: common.projectId, sessionId: common.appSessionId }
+        }
+      })
+    ).resolves.toMatchObject({ titleSnapshot: 'Updated analysis' })
     expect(separateLineage.versionNumber).toBe(1)
     expect(await readFile(first.path)).toEqual(createPngBytes('version one'))
     expect(await readFile(second.path)).toEqual(createPngBytes('version two'))
@@ -2178,12 +2201,20 @@ describe('artifact provenance repository', () => {
       })
     ).resolves.toMatchObject({ state: 'staging' })
 
+    const syncDirectory = vi.fn(defaultFileDurability.syncDirectory)
     const recovered = new ArtifactProvenanceRepository({
       storageRoot,
       getClient: () => Promise.resolve(client),
-      compatibilityRepository
+      compatibilityRepository,
+      durability: { ...defaultFileDurability, syncDirectory }
     })
-    await expect(recovered.createVersion(request)).resolves.toMatchObject({ versionNumber: 1 })
+    // The final directory can already contain every file when its sync failed.
+    syncDirectory.mockRejectedValueOnce(new Error('interrupted directory sync'))
+    await expect(recovered.createVersion(request)).rejects.toThrow('interrupted directory sync')
+    const version = await recovered.createVersion(request)
+    expect(version.versionNumber).toBe(1)
+    expect(syncDirectory).toHaveBeenNthCalledWith(1, dirname(version.path))
+    expect(syncDirectory).toHaveBeenNthCalledWith(2, dirname(version.path))
     await expect(
       client.artifactVersion.findUniqueOrThrow({
         where: { writeOperationId: request.writeOperationId }
@@ -2897,7 +2928,7 @@ describe('artifact provenance repository', () => {
       source: createPngInlineSource('plot bytes')
     })
 
-    const version = await repository.createVersion({
+    const versionRequest = {
       projectId: 'project-1',
       appSessionId: 'session-1',
       artifactStorageSessionId: 'artifact-session-1',
@@ -2916,7 +2947,11 @@ describe('artifact provenance repository', () => {
       },
       filename: 'sin.png',
       contentType: 'image/png'
-    })
+    }
+    const version = await repository.createVersion(versionRequest)
+    expect(version.environment).toBe('analysis-python')
+    await expect(repository.createVersion(versionRequest)).resolves.toEqual(version)
+    await expect(repository.replayVersion(versionRequest)).resolves.toEqual(version)
     const row = requireAgentArtifactVersion(
       await client.artifactVersion.findUniqueOrThrow({ where: { id: version.versionId } })
     )
@@ -2944,6 +2979,7 @@ describe('artifact provenance repository', () => {
           dependencyActivityId?: string
         }>
       }
+      analysisRevision: { graphChecksum: string }
       reproducibilityRecipe: {
         schemaVersion: number
         targetVersionId: string
@@ -2998,6 +3034,9 @@ describe('artifact provenance repository', () => {
       }
     })
     expect(execution.reproducibilityRecipe.graphChecksum).toHaveLength(64)
+    expect(execution.analysisRevision.graphChecksum).toBe(
+      execution.reproducibilityRecipe.graphChecksum
+    )
     expect(execution.provenanceGraph.edges).toContainEqual({
       kind: 'depends-on',
       activityId: 'notebook-run-2',
@@ -3916,6 +3955,7 @@ describe('artifact provenance repository', () => {
       sizeBytes: sourceStat.size,
       mtimeMs: sourceStat.mtimeMs
     }
+    const readDocuments = vi.spyOn(notebookRepository, 'readSessionDocuments')
     const inferred = await repository.createVersion({
       projectId: 'project-1',
       appSessionId: 'session-1',
@@ -3929,6 +3969,8 @@ describe('artifact provenance repository', () => {
       filename: 'plot.png',
       contentType: 'image/png'
     })
+    expect(readDocuments).toHaveBeenCalledTimes(1)
+    readDocuments.mockRestore()
     const inferredRow = requireAgentArtifactVersion(
       await client.artifactVersion.findUniqueOrThrow({ where: { id: inferred.versionId } })
     )

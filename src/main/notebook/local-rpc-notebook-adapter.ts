@@ -279,7 +279,11 @@ type NotebookLocalRpcCapability = {
     signal?: AbortSignal,
     onExecutionSettled?: (error?: unknown) => void
   ): Promise<unknown>
-  executeShell(request: ExecuteShellRequest, signal?: AbortSignal): Promise<unknown>
+  executeShell(
+    request: ExecuteShellRequest,
+    signal?: AbortSignal,
+    onStopFailure?: (error: unknown) => void
+  ): Promise<unknown>
   executeShellBackground(request: ExecuteShellRequest, signal?: AbortSignal): Promise<unknown>
   requestNetworkAccess(
     request: RequestNotebookNetworkAccessRequest,
@@ -425,11 +429,11 @@ const resolveNotebookLocalRpcHandler = (
           { consumer: 'agent' }
         )
     case 'executeShell':
-      return (request, signal) => {
+      return (request, signal, onStopFailure) => {
         const parsed = parseNotebookLocalRpcRequest('executeShell', request)
         return parsed.background
           ? capability.executeShellBackground(parsed, signal)
-          : capability.executeShell(parsed, signal)
+          : capability.executeShell(parsed, signal, onStopFailure)
       }
     case 'requestNetworkAccess':
       return (request, signal) =>

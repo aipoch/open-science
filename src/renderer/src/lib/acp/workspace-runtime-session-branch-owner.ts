@@ -1,5 +1,4 @@
 import { reportWorkspaceOperationError } from './workspace-operation-error'
-import { DEFAULT_PERMISSION_PROFILE } from '../../../../shared/permission-profiles'
 import {
   MAX_COMPOSER_ATTACHMENTS,
   toPersistedUploadedAttachment,
@@ -19,7 +18,7 @@ import {
 import { usePreviewWorkbenchStore } from '../../stores/preview-workbench-store'
 import { toPersistedSession, useSessionStore } from '../../stores/session-store'
 import type { ChatMessage } from '../../stores/session-store-contract'
-import type { useAcpRuntime } from './useAcpRuntime'
+import { acquireWorkspacePromptPreparation } from './workspace-prompt-preparation-lock'
 
 export type BranchWorkspaceSessionFromMessageIntent = {
   sourceSessionId: string
@@ -36,9 +35,6 @@ export type BranchWorkspaceSessionFromMessageResult = {
   sessionId: string
   messageId: string
 }
-
-type WorkspaceSessionBranchRuntime = Pick<ReturnType<typeof useAcpRuntime>, 'createSession'> &
-  Partial<Pick<ReturnType<typeof useAcpRuntime>, 'deleteSession'>>
 
 export const reconcileBranchedAttachments = async (
   sourceSessionId: string,
@@ -88,16 +84,16 @@ export const reconcileBranchedAttachments = async (
 }
 
 export const branchWorkspaceSessionFromMessage = async (
-  runtime: WorkspaceSessionBranchRuntime,
   input: BranchWorkspaceSessionFromMessageIntent,
   onSessionSizeLimit?: (sessionId: string) => void
 ): Promise<BranchWorkspaceSessionFromMessageResult | undefined> => {
   const pending = useSessionStore.getState().branchInNewSession(input)
   if (!pending || pending.messageId) return undefined
 
+  const { sessionId } = pending
   const pendingSession = useSessionStore
     .getState()
-    .sessions.find((session) => session.id === pending.sessionId)
+    .sessions.find((session) => session.id === sessionId)
   if (!pendingSession) return undefined
   const pdfContext = pendingSession.messages.findLast((message) => message.pdfContext)?.pdfContext
   const pdfContextSources = pdfContext
@@ -115,73 +111,40 @@ export const branchWorkspaceSessionFromMessage = async (
       ]
     : []
 
-  let createdSessionId: string | undefined
+  const releasePreparation = acquireWorkspacePromptPreparation(sessionId)
   let persistenceAttempted = false
   try {
+    if (!releasePreparation) throw new Error('Branched Session is already being prepared.')
     await reconcileBranchedAttachments(
       input.sourceSessionId,
-      pending.sessionId,
+      sessionId,
       pendingSession.messages,
       pendingSession.projectId
     )
-    const target =
-      input.agentFrameworkId && input.agentConfiguration
-        ? { frameworkId: input.agentFrameworkId, ...input.agentConfiguration }
-        : undefined
-    const created = target
-      ? await runtime.createSession(
-          pendingSession.cwd || undefined,
-          pendingSession.projectId,
-          pendingSession.permissionProfile ?? DEFAULT_PERMISSION_PROFILE,
-          pendingSession.specialistId,
-          target,
-          pendingSession.memoryEnabled !== false,
-          ...(pdfContextSources.length > 0 ? ([true] as const) : [])
-        )
-      : await runtime.createSession(
-          pendingSession.cwd || undefined,
-          pendingSession.projectId,
-          pendingSession.permissionProfile ?? DEFAULT_PERMISSION_PROFILE,
-          pendingSession.specialistId,
-          undefined,
-          pendingSession.memoryEnabled !== false,
-          ...(pdfContextSources.length > 0 ? ([true] as const) : [])
-        )
-    const sessionId = created?.sessionId
-    if (!sessionId) throw new Error('Agent session could not be created.')
-    createdSessionId = sessionId
-
-    const bound = useSessionStore.getState().bindPendingSession({
-      pendingSessionId: pending.sessionId,
-      sessionId,
-      cwd: created.cwd,
-      agentFrameworkId: created.frameworkId,
-      agentBackendId: created.backendId,
-      providerSessionId: created.providerSessionId,
-      providerContinuityToken: created.providerContinuityToken
+    // Finalizing uploads can replace the staged messages while the branch is pending.
+    const { sessions } = useSessionStore.getState()
+    const staged = sessions.find((session) => session.id === sessionId)
+    if (!staged?.isPending) return undefined
+    const branch = { ...staged, isPending: false }
+    useSessionStore.setState({
+      sessions: sessions.map((session) => (session === staged ? branch : session))
     })
-    if (!bound) throw new Error('Branched Session could not be created.')
-
-    const boundSession = useSessionStore
-      .getState()
-      .sessions.find((session) => session.id === sessionId)
-    if (!boundSession) throw new Error('Branched Session could not be created.')
     persistenceAttempted = true
-    await confirmPendingDelegationPolicyAuthority(boundSession)
+    await confirmPendingDelegationPolicyAuthority(branch)
     if (pdfContextSources.length > 0) {
-      if (!boundSession.projectId) throw new Error('PDF context requires a Project.')
+      if (!branch.projectId) throw new Error('PDF context requires a Project.')
       const runtimeContext = await window.api.sessions.linkPdfContext({
-        projectId: boundSession.projectId,
+        projectId: branch.projectId,
         sessionId,
-        expectedRevision: boundSession.runtimeContext?.revision ?? 0,
+        expectedRevision: branch.runtimeContext?.revision ?? 0,
         sources: pdfContextSources
       })
       useSessionStore.getState().applyDurableSessionProjection({
-        source: boundSession,
+        source: branch,
         session: {
-          ...toPersistedSession(boundSession),
+          ...toPersistedSession(branch),
           runtimeContext,
-          updatedAt: Math.max(boundSession.updatedAt, Date.now())
+          updatedAt: Math.max(branch.updatedAt, Date.now())
         },
         mode: 'runtime-context-authority'
       })
@@ -193,33 +156,29 @@ export const branchWorkspaceSessionFromMessage = async (
     }
     return { sessionId, messageId: input.sourceMessageId }
   } catch (error) {
-    const failedSessionId = createdSessionId ?? pending.sessionId
     if (isSessionSizeLimitError(error)) {
-      onSessionSizeLimit?.(createdSessionId ?? input.sourceSessionId)
+      onSessionSizeLimit?.(input.sourceSessionId)
     }
-    if (createdSessionId && persistenceAttempted) {
+    if (persistenceAttempted) {
       // The policy/PDF steps may already have saved the child. Use the existing terminal
       // deletion owner, which removes runtime, JSON and file relations in order.
       const result = await deleteSession({
         projectId: pendingSession.projectId,
-        sessionId: createdSessionId
+        sessionId
       }).catch(() => undefined)
       if (result?.status !== 'deleted') {
         // Keep failed compensation visible so the user can retry deletion; never hide a saved child.
         reportWorkspaceOperationError(
-          failedSessionId,
+          sessionId,
           error instanceof Error ? error.message : String(error)
         )
         throw error
       }
-    } else if (createdSessionId && runtime.deleteSession) {
-      await runtime.deleteSession(createdSessionId).catch(() => undefined)
     }
     const store = useSessionStore.getState()
     const source = store.sessions.find((session) => session.id === input.sourceSessionId)
     if (
-      (store.selectedSessionId === failedSessionId ||
-        store.selectedSessionId === pending.sessionId) &&
+      store.selectedSessionId === sessionId &&
       source &&
       source.projectId === pendingSession.projectId &&
       !source.isPending &&
@@ -227,9 +186,9 @@ export const branchWorkspaceSessionFromMessage = async (
     ) {
       store.selectSession(source.id)
     }
-    useSessionStore.getState().deleteSession(failedSessionId)
-    if (failedSessionId !== pending.sessionId)
-      useSessionStore.getState().deleteSession(pending.sessionId)
+    useSessionStore.getState().deleteSession(sessionId)
     throw error
+  } finally {
+    releasePreparation?.()
   }
 }

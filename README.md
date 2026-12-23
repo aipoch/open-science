@@ -51,17 +51,17 @@
   <a href="./docs/es/README.md"><img alt="Español README" src="https://img.shields.io/badge/Español-d9d9d9"></a>
 </p>
 
-### 💡 AIPOCH Open-Science v1.4.5 updates
+### 💡 AIPOCH Open-Science v1.4.7 updates
 
-_December 17, 2026_
+_December 22, 2026_
 
-- **A shared team literature library**: share references, PDFs, and AI overviews with your team, sync journal datasets and CSL citation styles, and save team items to your personal library.
-- **Richer `.science` package introductions**: add an interactive HTML introduction, drag attachment categories to reorder them, and open imported packages in a dedicated workspace guide tab.
-- **Multilingual research film narration**: connect an external text-to-speech service to narrate films in English, Chinese, Japanese, French, Spanish, German, Korean, or Russian.
-- **Built-in browser handoff for agents**: external agents can open Open-Science directly in a host's built-in browser with a short-lived, single-use link.
-- **Faster literature and session workflows**: Shift-click to select a range of references, retry failed batch lookups on their own, and keep exact upload versions across retries and edits.
+- **Claude Opus 5.6 and Sonnet 5.6**: new Anthropic connections default to Sonnet 5.6, with Opus 5.6 alongside it — both with 1M context and 128K maximum output.
+- **Two new narration providers**: Alibaba Cloud Bailian (Qwen Audio 3.1 TTS, three regions) and Volcengine (Seed TTS 3.0) join MiniMax and custom services for research-film narration, each with curated voices and custom voice IDs.
+- **Skills from more than one marketplace**: subscribe to additional skill sources in Settings, browse each catalog with provenance intact, and install with encrypted token storage.
+- **One gateway, many models**: a custom gateway connection now carries multiple models fetched on demand, with search, filters, and manual fallback.
+- **Packages that check their own introductions**: the shared source editor flags local links missing from the attachment draft, and the PDF toolbar adds zoom presets from 50% to 300%.
 
-[View the full v1.4.5 release notes](https://github.com/aipoch/open-science/releases/tag/v1.4.5)
+[View the full v1.4.7 release notes](https://github.com/aipoch/open-science/releases/tag/v1.4.7)
 
 <a id="share-your-research"></a>
 
@@ -365,13 +365,14 @@ AIPOCH evaluated Open-Science on research tasks ranging from literature search t
 | Analyze biomedical data               | BiomniBench-DA, Public 50                 | **79.05** mean judge score (81.04 and 77.06, weighted equally).                         |
 | Generate hypotheses                   | DiscoveryBench, 25 validation tasks       | **0.7467/1** mean score using a local model judge.                                      |
 | Compare research papers               | ArxivDIGESTables-Clean, 100 test tasks    | **49.03%** (`score_tables/mean`). Local run with an alternate judge.                    |
+| Computational materials science       | CompMat-Bench Tasks (SF)                  | **98.9%** (93/94) on fully guided single-step tasks in a local run with GPT-6.2 Astra.  |
 
 <details>
 <summary>Evaluation scope and reports</summary>
 
 These local runs used different metrics, models, and task sets from August to December 2026. The scores describe those runs. They were not rerun for this release.
 
-[Evaluation overview](https://aipoch.com/benchmark/open-science) · [CORE-Bench-Hard report](https://aipoch.com/blog/aipoch-open-science-core-bench-hard) · [BiomniBench-DA report](https://aipoch.com/blog/open-science-biomnibench-da) · [TB-Science 0.1 local result](https://aipoch.com/blog/aipoch-open-science-terminal-bench-science-local-result) · [SUPER-Expert local result](https://aipoch.com/blog/aipoch-open-science-astabench-super-expert-local-result) · [SWE-bench Science local result](https://aipoch.com/blog/aipoch-open-science-swe-bench-science-local-result) · [ArxivDIGESTables-Clean · report](https://aipoch.com/blog/aipoch-open-science-arxivdigestables-clean)
+[Evaluation overview](https://aipoch.com/benchmark/open-science) · [CORE-Bench-Hard report](https://aipoch.com/blog/aipoch-open-science-core-bench-hard) · [BiomniBench-DA report](https://aipoch.com/blog/open-science-biomnibench-da) · [TB-Science 0.1 local result](https://aipoch.com/blog/aipoch-open-science-terminal-bench-science-local-result) · [SUPER-Expert local result](https://aipoch.com/blog/aipoch-open-science-astabench-super-expert-local-result) · [SWE-bench Science local result](https://aipoch.com/blog/aipoch-open-science-swe-bench-science-local-result) · [ArxivDIGESTables-Clean · report](https://aipoch.com/blog/aipoch-open-science-arxivdigestables-clean) · [CompMat-Bench · report](https://aipoch.com/blog/aipoch-open-science-compmat-bench)
 
 </details>
 

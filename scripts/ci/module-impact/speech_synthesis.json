@@ -1,24 +1,37 @@
 {
   "ownerPaths": [
+    "src/main/speech/answer-speech-owner.ts",
+    "src/main/speech/answer-text.test.ts",
+    "src/main/speech/answer-text.ts",
+    "src/main/speech/application-commands.ts",
+    "src/shared/speech-answer.ts",
     "packages/speech/LICENSE",
     "packages/speech/README.md",
     "packages/speech/package.json",
+    "packages/speech/src/bailian.ts",
     "packages/speech/src/contracts.ts",
     "packages/speech/src/index.ts",
     "packages/speech/src/kokoro-duration.test.ts",
     "packages/speech/src/kokoro-duration.ts",
     "packages/speech/src/kokoro.test.ts",
     "packages/speech/src/kokoro.ts",
+    "packages/speech/src/minimax.ts",
     "packages/speech/src/remote-speech.test.ts",
     "packages/speech/src/remote-speech.ts",
     "packages/speech/src/runtime-assets.json",
     "packages/speech/src/runtime.ts",
+    "packages/speech/src/streaming-audio.ts",
+    "packages/speech/src/volcengine.ts",
     "packages/speech/src/wav.ts",
     "packages/speech/tsconfig.dev.json",
     "packages/speech/tsconfig.json",
-    "packages/speech/vitest.config.ts"
+    "packages/speech/vitest.config.ts",
+    "src/main/speech/answer-speech-owner.test.ts"
   ],
   "interfacePaths": [
+    "src/main/speech/answer-speech-owner.ts",
+    "src/main/speech/application-commands.ts",
+    "src/shared/speech-answer.ts",
     "packages/speech/src/contracts.ts",
     "packages/speech/src/index.ts",
     "packages/speech/src/kokoro.ts",
@@ -36,7 +49,9 @@
     "owner": [
       "packages/speech/src/kokoro-duration.test.ts",
       "packages/speech/src/kokoro.test.ts",
-      "packages/speech/src/remote-speech.test.ts"
+      "packages/speech/src/remote-speech.test.ts",
+      "src/main/speech/answer-speech-owner.test.ts",
+      "src/main/speech/answer-text.test.ts"
     ],
     "contract": ["packages/research-film/src/runtime.test.ts"],
     "consumer": [

@@ -946,6 +946,8 @@ const composeAcpRuntimePromptOwners = (
               .lookup(request.sessionId)
               ?.aggregate.snapshot()
             const backend = base.backendGeneration.current
+            // A bridge may use a different model ID for the native session.
+            const agentModel = backend.context.model ?? backend.session.model
             const scope = {
               projectId: projectId(request.sessionId),
               sessionId: request.sessionId,
@@ -966,7 +968,7 @@ const composeAcpRuntimePromptOwners = (
                   : {}),
                 agentFrameworkId: backend.framework.id,
                 ...(backend.backendId ? { agentBackendId: backend.backendId } : {}),
-                ...(backend.session.model ? { agentModel: backend.session.model } : {}),
+                ...(agentModel ? { agentModel } : {}),
                 reviewOwner,
                 ...(planDeliveryCommandId ? { planDeliveryCommandId } : {}),
                 ...(delegatedMessageId ? { delegatedMessageId } : {}),

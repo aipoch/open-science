@@ -94,6 +94,13 @@ const project = (id: string): Project => ({
 const dependencies = (): ApplicationCommandCompositionDependencies =>
   ({
     pdfTranslation: EMPTY_OWNER,
+    sideChat: {
+      list: vi.fn(),
+      start: vi.fn(),
+      send: vi.fn(),
+      cancel: vi.fn(),
+      close: vi.fn()
+    } as never,
     acp: EMPTY_OWNER,
     notebook: {
       workflows: { configureResourceReleaseGuard: vi.fn() }
@@ -114,12 +121,25 @@ const dependencies = (): ApplicationCommandCompositionDependencies =>
     } as unknown as ApplicationCommandCompositionDependencies['specialist'],
     memory: EMPTY_OWNER,
     literature: EMPTY_OWNER,
+    schedules: {
+      history: vi.fn(),
+      summaries: vi.fn(),
+      get: vi.fn(),
+      create: vi.fn(),
+      delete: vi.fn(),
+      edit: vi.fn()
+    },
     bookmarks: EMPTY_OWNER,
     sessionReplay: EMPTY_OWNER,
     pdfAnnotations: EMPTY_OWNER,
     dataContent: EMPTY_OWNER,
+    speech: {
+      readSegment: vi.fn(),
+      cancel: vi.fn(),
+      close: vi.fn(async () => {})
+    } as never,
     host: EMPTY_OWNER
-  }) as ApplicationCommandCompositionDependencies
+  }) as unknown as ApplicationCommandCompositionDependencies
 
 const expectedLocalWebCommands = (): string[] =>
   RENDERER_CONTRACT_CATALOG.flatMap(({ channel, kind, surfaceInstallation }) =>
@@ -361,8 +381,11 @@ describe('application command composition', () => {
       'sessions:unlink-pdf-context',
       'sessions:update-archive',
       'sessions:use-case-catalog',
+      'sessions:use-case-has-attachments',
       'sessions:use-case-introduction',
       'settings:get-settings',
+      'speech:cancel-read-answer',
+      'speech:read-answer-segment',
       'tags:create',
       'tags:delete',
       'tags:reorder',
@@ -988,6 +1011,60 @@ it('routes Task doctor prerequisites to the existing Settings owners', async () 
   )
   await composition.dispose()
 })
+
+it.each(['desktop', 'localWeb'] as const)(
+  'validates speech pulls and cancellation only on local surfaces: %s',
+  async (surface) => {
+    const requestId = crypto.randomUUID()
+    const messageId = 'message'
+    const first = { requestId, messageId, content: 'Read aloud.', sequence: 0 }
+    const next = { requestId, sequence: 1 }
+    const readSegment = vi.fn(async (_client: object, { sequence }: { sequence: number }) => ({
+      requestId,
+      messageId,
+      sequence,
+      audioBase64: 'AQ==',
+      isLast: sequence === 1
+    }))
+    const cancel = vi.fn()
+    const close = vi.fn(async () => {})
+    const composition = createApplicationCommandComposition({
+      ...dependencies(),
+      speech: { readSegment, cancel, close } as never
+    })
+    const caller = invocation()
+    const channel = 'speech:read-answer-segment'
+    for (const invalid of [
+      { ...first, content: 'a'.repeat(200001) },
+      { ...first, sequence: 1 },
+      { ...next, sequence: 0 },
+      { ...next, sequence: 128 }
+    ]) {
+      await expect(
+        composition[surface].invoke(channel, { ...caller, args: [invalid] })
+      ).rejects.toThrow()
+    }
+    for (const view of [composition.remoteWeb, composition.task]) {
+      expect(view.commandNames()).not.toContain(channel)
+      expect(view.commandNames()).not.toContain('speech:cancel-read-answer')
+    }
+    expect(readSegment).not.toHaveBeenCalled()
+    for (const request of [first, next]) {
+      await expect(
+        composition[surface].invoke(channel, { ...caller, args: [request] })
+      ).resolves.toMatchObject({ requestId, sequence: request.sequence })
+      expect(readSegment).toHaveBeenLastCalledWith(
+        caller.callerLease,
+        request,
+        caller.callerLease.signal
+      )
+    }
+    await composition[surface].invoke('speech:cancel-read-answer', { ...caller, args: [requestId] })
+    expect(cancel).toHaveBeenCalledWith(caller.callerLease, requestId)
+    await composition.dispose()
+    expect(close).toHaveBeenCalledOnce()
+  }
+)
 
 it('validates bounded reference exports through the shared Web command boundary', async () => {
   const exported = { chunk: '{"title":"Reference"}', digest: 'a'.repeat(64) }
