@@ -123,16 +123,19 @@ it('cancels the pending approval for one page and keeps its siblings available',
   const route = await host.createOpenCodeNotebookRoute()
   const callTool = vi.fn(async () => ({ content: [] }))
   route.bindTurn('provider', 'session', 'prompt', { listTools, callTool })
-  const post = (callID: string, body: Record<string, unknown> = {}) =>
+  const post = (callID: string, body: Record<string, unknown> = {}): Promise<Response> =>
     fetch(route.connection.endpoint, {
       method: 'POST',
       headers: { authorization: 'Bearer ' + route.connection.token },
       body: JSON.stringify({ sessionID: 'provider', callID, ...body })
     })
-  for (const page of [4, 5, 6]) {
+  const pages = [4, 5, 6]
+  const admissions = await Promise.all(pages.map((page) => post('page-' + page)))
+  const { turn } = await admissions[0].json()
+  expect(admissions.map((response) => response.status)).toEqual([200, 200, 200])
+  expect((await post('page-5', { turn, abandon: true })).status).toBe(200)
+  for (const page of pages) {
     const call = 'page-' + page
-    const { turn } = await (await post(call)).json()
-    if (page === 5) expect((await post(call, { turn, abandon: true })).status).toBe(200)
     route.authorize(
       {
         sessionId: 'session',
@@ -143,8 +146,9 @@ it('cancels the pending approval for one page and keeps its siblings available',
       },
       call
     )
-    expect((await post(call, { turn })).status).toBe(page === 5 ? 403 : 200)
   }
+  const results = await Promise.all(pages.map((page) => post('page-' + page, { turn })))
+  expect(results.map((response) => response.status)).toEqual([200, 403, 200])
   expect(callTool).toHaveBeenCalledTimes(2)
 })
 
