@@ -412,15 +412,17 @@ const composeAcpRuntimeSessionOwners = (options: AcpRuntimeOptions, base: AcpRun
     },
     onNotebookExecutionAuthorized: (authorization) => {
       const managed = options.mcpHttpHost?.openCodeNotebookRoute?.authorizeManaged(authorization)
-      const executionInvocationId = managed
-        ? managed.executionInvocationId
-        : options.notebook?.authorizeExecution?.({
-            sessionId: authorization.sessionId,
-            toolCallId: authorization.toolCallId,
-            promptMessageId: authorization.promptMessageId,
-            method: authorization.method,
-            rawInput: authorization.executionInput
-          })
+      if (managed?.status === 'rejected') return
+      const executionInvocationId =
+        managed?.status === 'authorized'
+          ? managed.executionInvocationId
+          : options.notebook?.authorizeExecution?.({
+              sessionId: authorization.sessionId,
+              toolCallId: authorization.toolCallId,
+              promptMessageId: authorization.promptMessageId,
+              method: authorization.method,
+              rawInput: authorization.executionInput
+            })
       if (!executionInvocationId) return
       publication.pushEvent({
         kind: 'tool',

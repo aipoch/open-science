@@ -1,4 +1,6 @@
 import type { ChildProcessWithoutNullStreams } from 'node:child_process'
+import { createServer } from 'node:http'
+import { AgentMcpHttpHost } from '../acp/mcp-http-host'
 import { join } from 'node:path'
 
 import { describe, expect, it, vi } from 'vitest'
@@ -329,6 +331,82 @@ it.each([
   await expect(result).rejects.toThrow(`${lookup} ${submission}`)
   expect(invoke).toHaveBeenCalledTimes(2)
 })
+
+it.each(['decode', 'disconnect', 'missing', 'failed', 'refused'])(
+  'distinguishes lost receipts from known failures through managed MCP (%s)',
+  async (callID) => {
+    const host = new AgentMcpHttpHost()
+    let requests = 0
+    const rpc = createServer((request, response) => {
+      request.resume()
+      requests++
+      if (callID === 'decode') return response.end('private truncated response')
+      if (callID === 'disconnect') return response.destroy()
+      if (callID === 'missing') return response.end('{}')
+      if (callID === 'failed') return response.end(JSON.stringify({ result: { status: 'failed' } }))
+      return response.writeHead(403).end(JSON.stringify({ error: 'approval expired' }))
+    })
+    await new Promise<void>((resolve) => rpc.listen(0, '127.0.0.1', resolve))
+    try {
+      const address = rpc.address()
+      if (!address || typeof address === 'string') throw new Error('Missing test RPC port')
+      const route = await host.createOpenCodeNotebookRoute()
+      host.registerNotebook('s', {
+        sessionId: 's',
+        projectId: 'p',
+        workspaceCwd: process.cwd(),
+        endpoint: 'http://127.0.0.1:' + address.port,
+        token: 'fixture',
+        bindManagedTurn: () => ({
+          grant: () => ({ proof: 'private-proof', release: () => {} }),
+          close: () => {}
+        })
+      })
+      host.bindOpenCodeNotebookTurn('s', 's', 's', 'prompt')
+      const invoke = vi.fn((_: string, init: RequestInit) =>
+        fetch(route.connection.endpoint, {
+          ...init,
+          headers: { ...init.headers, authorization: 'Bearer ' + route.connection.token }
+        })
+      )
+      const entry = (await notebookCatalog(invoke)).open_science_notebook_bash_execute
+      const input = { command: 'pwd', background: callID === 'disconnect' }
+      let id: string | undefined
+      const result = entry.execute(input, {
+        sessionID: 's',
+        callID,
+        ask: () => {
+          const approval = route.authorizeManaged({
+            sessionId: 's',
+            promptMessageId: 'prompt',
+            toolCallId: callID,
+            method: 'executeShell',
+            executionInput: input
+          })
+          if (approval.status === 'authorized') id = approval.executionInvocationId
+        }
+      })
+      await expect(result).rejects.not.toThrow(/private/)
+      expect(id).toBeTypeOf('string')
+      if (callID === 'failed' || callID === 'refused') {
+        await expect(result).rejects.toThrow(callID === 'failed' ? /failed/ : /approval expired/)
+        await expect(result).rejects.not.toThrow(/result unknown/)
+      } else {
+        const lookup = input.background
+          ? 'background_run with submissionIdentity'
+          : 'notebook_state for executionInvocationId'
+        await expect(result).rejects.toThrow(
+          new RegExp('result unknown.*Do not replay.*' + lookup + ' ' + id)
+        )
+      }
+      expect(requests).toBe(1)
+    } finally {
+      await host.close()
+      rpc.closeAllConnections()
+      await new Promise<void>((resolve) => rpc.close(() => resolve()))
+    }
+  }
+)
 
 it('identifies an unreadable successful response without leaking or replaying it', async () => {
   const invoke = vi.fn().mockResolvedValue(new Response('private response'))

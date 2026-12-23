@@ -3,6 +3,7 @@ import type { IncomingMessage, ServerResponse } from 'node:http'
 import type { Client } from '@modelcontextprotocol/sdk/client/index.js'
 import {
   notebookExecutionProofMetaKey,
+  notebookReceiptUnknownMetaKey,
   type ManagedNotebookTurn,
   type ManagedNotebookApproval
 } from '../notebook/mcp-server'
@@ -181,11 +182,14 @@ export class OpenCodeNotebookRoute {
       sessionId: string
       promptMessageId: string
     }
-  ): { executionInvocationId?: string } | undefined {
+  ):
+    | { status: 'unmanaged' }
+    | { status: 'rejected' }
+    | { status: 'authorized'; executionInvocationId: string } {
     const turn = Array.from(this.turns.values()).find(
       (candidate) => candidate.sessionId === approval.sessionId
     )
-    if (!turn) return undefined
+    if (!turn) return { status: 'unmanaged' }
     const pending = turn.pending.get(approval.toolCallId)
     if (
       turn.promptMessageId !== approval.promptMessageId ||
@@ -193,19 +197,19 @@ export class OpenCodeNotebookRoute {
       typeof pending !== 'object' ||
       !('executionInvocationId' in pending)
     )
-      return {}
+      return { status: 'rejected' }
     const tool = {
       executeControl: 'repl_execute',
       execute: 'notebook_execute',
       executeShell: 'bash_execute'
     }[approval.method]
     const input = notebookArguments.safeParse(approval.executionInput)
-    if (pending.tool !== tool || !input.success) return {}
+    if (pending.tool !== tool || !input.success) return { status: 'rejected' }
     const executionInvocationId = pending.executionInvocationId
     const grant = turn.managed?.grant({ ...approval, executionInvocationId })
-    if (!grant) return {}
+    if (!grant) return { status: 'rejected' }
     turn.pending.set(approval.toolCallId, { tool, arguments: input.data, ...grant })
-    return { executionInvocationId }
+    return { status: 'authorized', executionInvocationId }
   }
 
   close(): void {
@@ -334,6 +338,14 @@ export class OpenCodeNotebookRoute {
         resetTimeoutOnProgress: true
       }
     )
+    if (
+      executionProof &&
+      result.isError &&
+      result._meta?.[notebookReceiptUnknownMetaKey] === true
+    ) {
+      reply(response, 502, { error: 'Notebook receipt unavailable.' })
+      return
+    }
     reply(response, 200, { content: result.content, isError: result.isError === true })
   }
 }

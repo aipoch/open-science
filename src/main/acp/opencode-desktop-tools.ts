@@ -120,6 +120,16 @@ async function matchesNotebookPdf(
   path: string
 ): Promise<boolean> {
   const absolute = (value: string): string => resolve(pdfs.cwd, value.replaceAll('\\', '/'))
+  // On POSIX a backslash can be part of a native filename. Only try the
+  // Windows-style virtual alias when that literal path is absent.
+  if (sep === '/' && path.includes('\\')) {
+    try {
+      await stat(resolve(pdfs.cwd, path))
+      return false
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== 'ENOENT') return false
+    }
+  }
   const requested = absolute(path)
   const aliases = pdfs.paths.map(absolute)
   if (aliases.includes(requested)) return true

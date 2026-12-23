@@ -60,7 +60,10 @@ it('dispatches the approved Notebook arguments once in the registered Session an
     executionInput: { code: '1+1' }
   }
   expect((await post('provider-A', 'call', a.turn)).status).toBe(403)
-  processRoute.authorizeManaged(approval)
+  expect(processRoute.authorizeManaged({ ...approval, sessionId: 'unbound' })).toEqual({
+    status: 'unmanaged'
+  })
+  expect(processRoute.authorizeManaged(approval)).toMatchObject({ status: 'authorized' })
   expect((await post('provider-B', 'call', b.turn)).status).toBe(403)
   expect((await post('provider-A', 'call', a.turn)).status).toBe(200)
   expect(client.callTool).toHaveBeenCalledWith(
@@ -85,7 +88,7 @@ it('dispatches the approved Notebook arguments once in the registered Session an
   )
   first()
   const next = await (await post('provider-A', 'call')).json()
-  processRoute.authorizeManaged(approval)
+  expect(processRoute.authorizeManaged(approval)).toEqual({ status: 'rejected' })
   expect((await post('provider-A', 'call', next.turn)).status).toBe(403)
   processRoute.authorizeManaged({ ...approval, promptMessageId: 'two' })
   expect((await post('provider-A', 'call', a.turn)).status).toBe(403)
@@ -330,10 +333,12 @@ it.each([
     const { turn, executionInvocationId } = await initial.json()
     const method = executionMethods[tool]
     const approval = { sessionId, promptMessageId, toolCallId: callID, method } as const
-    const invocation = route.authorizeManaged({
+    const decision = route.authorizeManaged({
       ...approval,
       executionInput: args
-    })?.executionInvocationId
+    })
+    if (decision.status !== 'authorized') throw new Error('Expected managed approval')
+    const invocation = decision.executionInvocationId
     expect(invocation).toBe(executionInvocationId)
     return { invocation, dispatch: () => post(turn) }
   }

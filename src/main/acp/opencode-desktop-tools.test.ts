@@ -185,6 +185,16 @@ it.each([false, true])('binds native reads to one live turn, dedicated=%s', asyn
       expect((await prepare('A', path, id)).status).toBe(caseStatus)
       if (caseStatus === 422) expect(await gateway.takeRead('A', id, cwd, [])).toBeUndefined()
     }
+    if (process.platform !== 'win32') {
+      const literal = pdf.replaceAll('/', '\\')
+      await writeFile(join(cwd, literal), 'native file')
+      expect((await prepare('A', literal, 'literal')).status).toBe(204)
+      expect(await gateway.takeRead('A', 'literal', cwd, [])).toMatchObject({
+        local: true,
+        path: await fs.realpath(join(cwd, literal))
+      })
+      expect((await prepare('A', pdf, 'registered')).status).toBe(422)
+    }
     const variant = 'inputs/测试 PAPER-123.PDF'
     await mkdir(join(cwd, 'inputs'))
     await writeFile(join(cwd, variant), 'separate native file')

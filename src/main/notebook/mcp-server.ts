@@ -69,6 +69,7 @@ const NOTEBOOK_SYSTEM_PROMPT_APPEND = [
 ].join('\n')
 
 export const notebookExecutionProofMetaKey = 'open-science-execution-proof'
+export const notebookReceiptUnknownMetaKey = 'open-science-receipt-unknown'
 export const notebookExecutionProofHeader = 'x-open-science-execution-proof'
 
 export type ManagedNotebookApproval = {
@@ -339,6 +340,8 @@ const createNotebookMcpEnvironmentFromProcess = (
 // Sends a tool request to the app-local notebook RPC server and returns its raw result payload.
 const terminationNotices = new WeakMap<object, string>()
 
+class UnknownNotebookReceipt extends Error {}
+
 const callNotebookRpc = async (
   environment: NotebookMcpEnvironment,
   method: string,
@@ -348,6 +351,10 @@ const callNotebookRpc = async (
   executionProof?: string
 ): Promise<unknown> => {
   const projectId = resolveProjectId(environment)
+  const receiptFailure = (error: unknown): never => {
+    if (executionProof) throw new UnknownNotebookReceipt()
+    throw error
+  }
   const response = await fetchRpc(
     environment,
     {
@@ -378,9 +385,11 @@ const callNotebookRpc = async (
       signal: notebookRpcSignal(method, signal)
     },
     'Notebook RPC'
-  )
+  ).catch(receiptFailure)
 
-  const payload = (await response.json()) as RpcResponse
+  const payload = (await response.json().catch(receiptFailure)) as RpcResponse
+  if (executionProof && response.ok && !payload?.error && !asRecord(payload?.result))
+    throw new UnknownNotebookReceipt()
   const terminationNotice = payload.manualKernelTerminations?.length
     ? 'User manually requested kernel termination. Comments are user-provided feedback. Account for this before recreating kernels.\n' +
       JSON.stringify(payload.manualKernelTerminations)
@@ -1336,6 +1345,15 @@ const registerNotebookRpcTool = (
           content: buildNotebookToolContent(raw, definition, input),
           ...(structured ? { structuredContent: structured } : {}),
           ...(rejected || notebookRunFailed(rpcMethod, input, raw) ? { isError: true } : {})
+        }
+      } catch (error) {
+        if (!(error instanceof UnknownNotebookReceipt)) throw error
+        // The SDK turns thrown errors into ordinary tool failures. Preserve the
+        // distinction so the host can recover using its original invocation ID.
+        return {
+          isError: true,
+          _meta: { [notebookReceiptUnknownMetaKey]: true },
+          content: [{ type: 'text' as const, text: 'Notebook result unknown. Do not replay.' }]
         }
       } finally {
         if (heartbeat) clearInterval(heartbeat)
