@@ -831,7 +831,6 @@
 
   .katex-display {
     @apply my-[0.7em] py-1 text-center;
-    overflow: visible;
   }
 
   .katex,
