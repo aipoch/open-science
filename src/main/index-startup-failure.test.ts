@@ -194,6 +194,7 @@ vi.mock('./windows', () => ({
 }))
 vi.mock('./window-shortcuts', () => ({
   applyInterfaceScaleShortcut: vi.fn(),
+  dispatchInterfaceScaleShortcut: vi.fn(),
   installWindowShortcuts: vi.fn()
 }))
 vi.mock('./window-ipc', () => ({

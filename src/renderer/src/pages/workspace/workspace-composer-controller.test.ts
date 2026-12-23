@@ -640,9 +640,11 @@ describe('workspace composer controller', () => {
     configureComposerDraftStorage('scope')
     const hook = renderController()
     mounted.push(hook)
-    using storage = vi.spyOn(Storage.prototype, 'setItem').mockImplementation(() => {
-      throw new Error('Storage unavailable')
-    })
+    using storage = vi
+      .spyOn(Object.getPrototypeOf(sessionStorage), 'setItem')
+      .mockImplementation(() => {
+        throw new Error('Storage unavailable')
+      })
     act(() => hook.result.current.actions.changeDoc(textDoc('unsent draft')))
     expect(hook.result.current.view.error).toBe(
       'Draft storage is unavailable. Copy your draft before leaving this page.'

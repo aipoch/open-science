@@ -34,6 +34,10 @@ import * as pdfTranslations from '@aipoch/pdf-translation/reader'
 import { PdfGenerationError } from '@aipoch/pdf-translation/contracts'
 import type { PdfStructureResult } from '@aipoch/pdf-structure/result'
 import { type PdfTranslationCheckpoint } from '../../../../../../shared/pdf-translation'
+import {
+  INTERFACE_SCALE_SHORTCUT_EVENT,
+  type InterfaceScaleShortcut
+} from '../../../../../../shared/interface-scale'
 
 import { renderPdfNativeLinks } from './pdf-native-links'
 import * as translationJobs from './use-pdf-translation-job'
@@ -327,6 +331,35 @@ describe('PdfPreviewContent', () => {
         expect(window.api.previewResources.acquire).toHaveBeenCalledTimes(1)
       }
     )
+
+    it('lets the focused single-page PDF body consume keyboard zoom intents', async () => {
+      vi.mocked(createManagedPdfLoadingTask).mockReturnValue({
+        promise: Promise.resolve(singleDocument()),
+        destroy: vi.fn()
+      } as never)
+      await act(async () => root.render(<PdfPreviewContent path="plot.pdf" name="plot.pdf" />))
+      await waitFor(() =>
+        expect(container.querySelector('[data-pdf-keyboard-zoom-surface]')).not.toBeNull()
+      )
+
+      const surface = container.querySelector<HTMLElement>('[data-pdf-keyboard-zoom-surface]')!
+      dispatchPointer(surface, 'pointerdown', { button: 0 })
+      expect(document.activeElement).toBe(surface)
+      const shortcut = new CustomEvent<InterfaceScaleShortcut>(INTERFACE_SCALE_SHORTCUT_EVENT, {
+        bubbles: true,
+        cancelable: true,
+        detail: 'increase'
+      })
+      surface.dispatchEvent(shortcut)
+
+      await waitFor(() => {
+        const transform = container.querySelector<HTMLElement>(
+          '[data-pdf-keyboard-zoom-surface] .react-transform-component'
+        )?.style.transform
+        expect(transform).toMatch(/scale\(1\.2[0-9]\)/)
+      })
+      expect(shortcut.defaultPrevented).toBe(true)
+    })
 
     it('shows a low-resolution poster before refining a dense single-page PDF', async () => {
       vi.spyOn(HTMLElement.prototype, 'clientWidth', 'get').mockReturnValue(600)

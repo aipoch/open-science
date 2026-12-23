@@ -19,7 +19,7 @@ vi.mock('electron', () => ({
   Menu: { buildFromTemplate: mocks.build },
   shell: { openExternal: mocks.openExternal }
 }))
-vi.mock('./window-shortcuts', () => ({ applyInterfaceScaleShortcut: mocks.scale }))
+vi.mock('./window-shortcuts', () => ({ dispatchInterfaceScaleShortcut: mocks.scale }))
 import { registerWindowsTitleBarIpc } from './windows-titlebar'
 
 describe('Windows title bar native adapter', () => {

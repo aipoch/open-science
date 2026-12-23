@@ -3,11 +3,17 @@ import { optimizer, type shortcutOptions } from '@electron-toolkit/utils'
 
 import {
   INTERFACE_SCALE_SHORTCUT_CHANNEL,
+  INTERFACE_SCALE_SHORTCUT_INTENT_CHANNEL,
   isInterfaceScale,
   resolveInterfaceScaleShortcut,
   type InterfaceScaleShortcut
 } from '../shared/interface-scale'
 import { repositionFindOverlay } from './find-overlay-registry'
+import {
+  clearInterfaceScaleShortcutReady,
+  isInterfaceScaleShortcutReady,
+  markInterfaceScaleShortcutUnavailable
+} from './interface-scale-shortcut-readiness'
 
 const scaleShortcutForInput = (input: Input): InterfaceScaleShortcut | undefined => {
   const modifierPressed = process.platform === 'darwin' ? input.meta : input.control
@@ -33,6 +39,18 @@ const applyInterfaceScaleShortcut = (
   webContents.setZoomFactor(next)
   repositionFindOverlay(webContents)
   webContents.send(INTERFACE_SCALE_SHORTCUT_CHANNEL, next)
+}
+
+const dispatchInterfaceScaleShortcut = (
+  webContents: WebContents,
+  shortcut: InterfaceScaleShortcut
+): void => {
+  if (!isInterfaceScaleShortcutReady(webContents)) {
+    applyInterfaceScaleShortcut(webContents, shortcut)
+    return
+  }
+
+  webContents.send(INTERFACE_SCALE_SHORTCUT_INTENT_CHANNEL, shortcut)
 }
 
 // Main-window shortcuts and the Settings control use the same Electron zoom factor. Other windows
@@ -64,9 +82,23 @@ const installWindowShortcuts = (
       if (!shortcut) return
 
       event.preventDefault()
-      applyInterfaceScaleShortcut(window.webContents, shortcut)
+      dispatchInterfaceScaleShortcut(window.webContents, shortcut)
+    })
+    window.webContents.on('did-start-loading', () => {
+      clearInterfaceScaleShortcutReady(window.webContents)
+    })
+    window.webContents.on('unresponsive', () => {
+      markInterfaceScaleShortcutUnavailable(window.webContents)
+    })
+    window.webContents.on('render-process-gone', () => {
+      markInterfaceScaleShortcutUnavailable(window.webContents)
     })
   })
 }
 
-export { applyInterfaceScaleShortcut, installWindowShortcuts, scaleShortcutForInput }
+export {
+  applyInterfaceScaleShortcut,
+  dispatchInterfaceScaleShortcut,
+  installWindowShortcuts,
+  scaleShortcutForInput
+}

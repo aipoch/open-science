@@ -104,6 +104,10 @@ import {
   sanitizePdfDocumentSource,
   type PdfDocumentSource
 } from '../../../../../../shared/pdf-document-source'
+import {
+  INTERFACE_SCALE_SHORTCUT_EVENT,
+  type InterfaceScaleShortcut
+} from '../../../../../../shared/interface-scale'
 import { joinPdfTextItems, type PdfTextItem } from '../../../../../../shared/pdf-text'
 import { TagSelection } from '../../../settings/ResourceTagControls'
 import { createPreviewFileItemForManagedVersion } from '../../preview-file-item'
@@ -3978,7 +3982,27 @@ const PdfReaderContent = ({
     })
   }, [annotationProps?.item, document, effectiveRendition, scrollToPage])
 
-  const zoomBy = (delta: number): void => updateZoom((current) => clampZoom(current + delta))
+  const zoomBy = useCallback(
+    (delta: number): void => updateZoom((current) => clampZoom(current + delta)),
+    [updateZoom]
+  )
+  useEffect(() => {
+    const scroll = scrollRef.current
+    if (!scroll || presentation === 'search' || readingMode !== 'original') return
+
+    const handleInterfaceScaleShortcut = (event: Event): void => {
+      const shortcut = (event as CustomEvent<InterfaceScaleShortcut>).detail
+      if (shortcut === 'increase') zoomBy(ZOOM_BUTTON_STEP)
+      else if (shortcut === 'decrease') zoomBy(-ZOOM_BUTTON_STEP)
+      else if (shortcut === 'reset') updateZoom(() => 1)
+      else return
+      event.preventDefault()
+    }
+
+    scroll.addEventListener(INTERFACE_SCALE_SHORTCUT_EVENT, handleInterfaceScaleShortcut)
+    return () =>
+      scroll.removeEventListener(INTERFACE_SCALE_SHORTCUT_EVENT, handleInterfaceScaleShortcut)
+  }, [presentation, readingMode, updateZoom, zoomBy])
   const changeCursorMode = useCallback((mode: PdfCursorMode): void => {
     panGestureRef.current = undefined
     setPanning(false)
@@ -4899,6 +4923,14 @@ const PdfReaderContent = ({
                   role="region"
                   aria-label={t('{{name}} scrollable preview', { name })}
                   onPointerDown={(event) => {
+                    if (
+                      presentation !== 'search' &&
+                      readingMode === 'original' &&
+                      event.button === 0 &&
+                      event.isPrimary
+                    ) {
+                      event.currentTarget.focus({ preventScroll: true })
+                    }
                     if (cursorMode !== 'hand' || event.button !== 0 || !event.isPrimary) return
                     event.preventDefault()
                     event.currentTarget.setPointerCapture(event.pointerId)
