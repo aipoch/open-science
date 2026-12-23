@@ -64,6 +64,20 @@ describe('CLI help in notebook output', () => {
   })
 })
 
+describe('streamed JSON string decoding', () => {
+  it('falls back to the raw scan when a retained window starts in an escape', () => {
+    const text = JSON.stringify({
+      result: '\\\\'.repeat(8190) + 'password=synthetic-private-value'
+    })
+    const scanner = new PackageTextScanner()
+
+    for (let offset = 0; offset < text.length; offset += 4096)
+      scanner.write(text.slice(offset, offset + 4096))
+
+    expect(scanner.finish()).toBeDefined()
+  })
+})
+
 describe('quoted punctuation in parser diagnostics', () => {
   const diagnostic = "SyntaxError: Unexpected token ':' while parsing 'LDHA'"
 

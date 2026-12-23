@@ -1992,7 +1992,8 @@ const handleTaskApiRequest = async (
       }
       if (url.pathname === '/api/v1/sessions' && request.method === 'GET') {
         assertExternalAuthorizationCurrent(externalAuthorization)
-        const projectId = url.searchParams.get('project') ?? undefined
+        const projectId =
+          url.searchParams.get('project') ?? url.searchParams.get('projectId') ?? undefined
         const includeArchived = url.searchParams.get('includeArchived') === 'true'
         reply(200, {
           data: includeArchived

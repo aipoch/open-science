@@ -2225,6 +2225,7 @@ describe('mandatory product glossary', () => {
     /ssh-agent/g,
     /setup-token/g,
     /\bopen-science\b/g,
+    /\bskills\.sh\b/g,
     /\bRemote\.It\b/g,
     oauthIdentifierPattern,
     /\bZIP\b/g,

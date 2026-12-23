@@ -64,10 +64,7 @@ import type { NotebookSessionReference } from '../../../../shared/notebook'
 import type { PermissionProfileId } from '../../../../shared/permission-profiles'
 import { useWorkspaceAgentRuntime } from '@/lib/acp/useWorkspaceAgentRuntime'
 import { useWorkspaceOperationErrors } from '@/lib/acp/workspace-operation-error'
-import {
-  pendingWorkspaceElicitations,
-  useWorkspaceElicitation
-} from '@/lib/acp/useWorkspaceElicitation'
+import { useWorkspaceElicitation } from '@/lib/acp/useWorkspaceElicitation'
 import { usePreviewPersistence } from '@/lib/preview-persistence/preview-persistence'
 import type { SessionWriteIssue } from '@/lib/session-persistence/session-write-recovery'
 import {
@@ -102,6 +99,7 @@ import {
 } from '@/stores/preview-workbench-store'
 import {
   projectSessionActionability,
+  resolveWorkspaceElicitation,
   resolveRootPermissionPending,
   sessionAwaitsHistoryReplay
 } from '@/stores/session-actionability'
@@ -631,6 +629,7 @@ const WorkspaceConversationOwner = ({
     actionError,
     clearActionError,
     pendingPermissions,
+    pendingElicitations,
     permissionProfiles,
     permissionGrants,
     contextUsageBySession,
@@ -650,6 +649,7 @@ const WorkspaceConversationOwner = ({
   )
   const { respondToElicitation } = useWorkspaceElicitation(
     runtime.resolveSessionRuntimeSelection,
+    runtime.respondToElicitation,
     onSessionSizeLimit
   )
 
@@ -989,10 +989,6 @@ const WorkspaceConversationOwner = ({
       ),
     [activeSession?.conversationGraph, activeSession?.id, pendingPermissions]
   )
-  const visibleElicitationRequests = useMemo(
-    () => pendingWorkspaceElicitations(activeSession),
-    [activeSession]
-  )
   const visibleCredentialRequests = useMemo(
     () =>
       activeSession
@@ -1007,6 +1003,8 @@ const WorkspaceConversationOwner = ({
         rootPermissionPending:
           pendingInteractionFactsBySession.get(activeSession.id)?.rootPermissionPending ||
           resolveRootPermissionPending(pendingPermissions, activeSession.id),
+        elicitationPending: resolveWorkspaceElicitation(activeSession, pendingElicitations)
+          .elicitationPending,
         credentialPending: visibleCredentialRequests.length > 0,
         presentedWaitReason: pendingInteractionFactsBySession.get(activeSession.id)
           ?.rootPermissionPending
@@ -2204,7 +2202,7 @@ const WorkspaceConversationOwner = ({
           clearGrants: clearActivePermissionGrants
         }}
         elicitation={{
-          requests: visibleElicitationRequests,
+          requests: pendingElicitations,
           respond: respondToElicitation
         }}
         agentControls={{

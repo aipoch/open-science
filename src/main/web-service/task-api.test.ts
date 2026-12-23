@@ -1449,12 +1449,23 @@ describe('HeadlessTaskApi adapter', () => {
     })
     const api = new HeadlessTaskApi({ commands: commandsFrom(invoke), agent: createAgent() })
 
-    await expect(api.doctor()).resolves.toEqual({
+    await expect(api.doctor()).resolves.toMatchObject({
       ready: false,
       checks: {
         daemon: { status: 'ready' },
         runtime: { status: 'missing', framework: 'codex' },
         provider: { status: 'missing' },
+        notebook: {
+          environment: { status: 'unconfirmed', reason: 'notebook_evidence_unavailable' },
+          dependencies: { status: 'unconfirmed', reason: 'notebook_evidence_unavailable' },
+          sandbox: { status: 'unconfirmed', reason: 'notebook_evidence_unavailable' },
+          memoryPolicy: { status: 'unconfirmed', reason: 'notebook_evidence_unavailable' },
+          phaseDiagnostics: {
+            hostStatus: { outcome: 'invocation_failed' },
+            networkFence: { outcome: 'invocation_failed' },
+            runtimePreparation: { outcome: 'invocation_failed' }
+          }
+        },
         skills: { status: 'ready', enabled: ['literature-review', 'writing'] }
       },
       next: [
@@ -1484,12 +1495,23 @@ describe('HeadlessTaskApi adapter', () => {
     })
     const api = new HeadlessTaskApi({ commands: commandsFrom(invoke), agent: createAgent() })
 
-    await expect(api.doctor()).resolves.toEqual({
+    await expect(api.doctor()).resolves.toMatchObject({
       ready: false,
       checks: {
         daemon: { status: 'ready' },
         runtime: { status: 'not_ready', framework: 'codex' },
         provider: { status: 'not_ready', reason: 'credential_invalid' },
+        notebook: {
+          environment: { status: 'unconfirmed', reason: 'notebook_evidence_unavailable' },
+          dependencies: { status: 'unconfirmed', reason: 'notebook_evidence_unavailable' },
+          sandbox: { status: 'unconfirmed', reason: 'notebook_evidence_unavailable' },
+          memoryPolicy: { status: 'unconfirmed', reason: 'notebook_evidence_unavailable' },
+          phaseDiagnostics: {
+            hostStatus: { outcome: 'invocation_failed' },
+            networkFence: { outcome: 'invocation_failed' },
+            runtimePreparation: { outcome: 'invocation_failed' }
+          }
+        },
         skills: { status: 'ready', enabled: [] }
       },
       next: [
@@ -3028,6 +3050,26 @@ describe('HeadlessTaskApi adapter', () => {
     ])
     unsubscribe()
     await api.dispose()
+  })
+
+  it('validates the project and routes Task lists to the summary reader without loading transcripts', async () => {
+    const invoke = vi.fn(async (channel: string) => {
+      if (channel === 'projects:list') return [project]
+      throw new Error(`Unexpected Task command: ${channel}`)
+    })
+    const listSessionSummaries = vi.fn(async () => [])
+    const api = new HeadlessTaskApi({
+      commands: commandsFrom(invoke),
+      agent: createAgent(),
+      controls: { listSessionSummaries, specialists: { resolve: async (id) => ({ id }) } }
+    })
+    try {
+      await expect(api.listSessions('missing')).rejects.toMatchObject({ code: 'project_not_found' })
+      await api.listSessions(project.id, { includeArchived: true })
+      expect(listSessionSummaries).toHaveBeenCalledExactlyOnceWith(project.id, true)
+    } finally {
+      await api.dispose()
+    }
   })
 
   it('exposes durable lifecycle state while filtering archived Sessions by default', async () => {

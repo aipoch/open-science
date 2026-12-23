@@ -211,6 +211,57 @@ async function createStartupHarness(
   }
 }
 
+it('reuses recovered Task summaries and reads only the changed authority', async () => {
+  const { composed, repository, historical, makeSession, reads } = await createStartupHarness()
+  const archived = await repository.saveSession({ ...historical, archivedAt: 2 })
+  const journal = await repository.saveSession({
+    ...makeSession('journal'),
+    messages: [{ ...makeSession('journal').messages[0], role: 'agent', content: 'Last answer' }]
+  })
+  const recovery = composed.createDeferredRecovery(async () => undefined)
+  recovery.start()
+  await recovery.settled()
+  reads.length = 0
+  const load = vi.spyOn(repository, 'loadSession')
+  const scan = vi.spyOn(repository, 'loadAllWithDiagnostics')
+  const list = (): ReturnType<typeof composed.listTaskSessions> =>
+    composed.listTaskSessions('project', false)
+  expect(await list()).toHaveLength(3)
+  expect(await composed.listTaskSessions('project', true)).toHaveLength(4)
+  expect(load).not.toHaveBeenCalled()
+  expect(reads).toEqual([])
+
+  // Restoring an unarchived snapshot can leave the same revision and a stale archive flag.
+  await writeFile(
+    join(root, 'sessions', 'project', 'historical.json'),
+    JSON.stringify(createSessionFile({ ...archived, archivedAt: undefined, title: 'Replaced' }))
+  )
+  expect(await list()).toContainEqual(
+    expect.objectContaining({ id: historical.id, title: 'Replaced' })
+  )
+  expect(load).toHaveBeenCalledExactlyOnceWith('project', historical.id)
+  load.mockClear()
+
+  const updated = await repository.saveSession({
+    ...journal,
+    title: 'Updated',
+    delegationPolicy: 'deny'
+  })
+  const result = await list()
+  expect(result).toContainEqual(
+    expect.objectContaining({
+      id: journal.id,
+      title: 'Updated',
+      output: 'Last answer',
+      revision: updated.revision,
+      delegationPolicy: 'deny'
+    })
+  )
+  expect(await list()).toEqual(result)
+  expect(load).toHaveBeenCalledExactlyOnceWith('project', journal.id)
+  expect(scan).not.toHaveBeenCalled()
+})
+
 it('waits for startup authority when a Task session is absent from the partial catalog', async () => {
   const { composed, repository, projection, historical, makeSession } = await createStartupHarness()
   await projection.replaceAll([])

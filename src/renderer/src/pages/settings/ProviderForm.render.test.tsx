@@ -72,6 +72,69 @@ const render = (
 }
 
 describe('ProviderForm field switching', () => {
+  it('opens model discovery for an HTTP gateway and undoes imports without changing the original draft', () => {
+    const initial = createEmptyProviderFormValue({
+      type: 'custom',
+      baseUrl: 'http://gateway.test/v1',
+      key: 'fixture',
+      model: 'original',
+      contextWindow: '8192'
+    })
+    const refresh = vi.fn()
+    const renderDraft = (value: ProviderFormValue): void => {
+      root.render(
+        <ProviderForm
+          value={value}
+          onChange={(patch) => renderDraft({ ...value, ...patch })}
+          onRefreshModels={refresh}
+          modelCatalog={{ fetchedAt: 1, models: [{ id: 'original' }, { id: 'new-model' }] }}
+        />
+      )
+    }
+    act(() => renderDraft(initial))
+    const trigger = container.querySelector<HTMLButtonElement>(
+      'button[aria-haspopup="dialog"][aria-expanded]'
+    )!
+    act(() => trigger.click())
+    expect(refresh).toHaveBeenCalledOnce()
+    const dialog = document.querySelector<HTMLElement>('[role="dialog"]')!
+    expect(dialog.querySelector('input[type="search"]')).toBe(document.activeElement)
+    expect(dialog.querySelector('input[type="checkbox"]')).toBeNull()
+    expect(dialog.textContent).toContain('gateway.test/v1')
+    const group = dialog.querySelector<HTMLButtonElement>('button[aria-controls][aria-expanded]')!
+    expect(group.getAttribute('aria-expanded')).toBe('false')
+    expect(dialog.textContent).not.toContain('original')
+    act(() => group.click())
+    expect(dialog.textContent).toContain('original')
+    expect(dialog.textContent).toContain('Configured')
+    act(() => group.click())
+    const input = dialog.querySelector<HTMLInputElement>('input[type="search"]')!
+    act(() => {
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(
+        input,
+        'GIN ori'
+      )
+      input.dispatchEvent(new Event('input', { bubbles: true }))
+    })
+    expect(dialog.textContent).toContain('original')
+    expect(dialog.textContent).not.toContain('new-model')
+    expect(dialog.querySelector('button[aria-controls]')?.getAttribute('aria-expanded')).toBe(
+      'true'
+    )
+    act(() => dialog.querySelector<HTMLButtonElement>('[aria-label="Clear search"]')!.click())
+    act(() =>
+      dialog.querySelector<HTMLButtonElement>('[aria-label="Add model · new-model"]')!.click()
+    )
+    expect(container.querySelectorAll('input[aria-label="Model ID"]')).toHaveLength(2)
+    act(() =>
+      dialog.querySelector<HTMLButtonElement>('[aria-label="Remove model · new-model"]')!.click()
+    )
+    expect(container.querySelector<HTMLInputElement>('#provider-model')?.value).toBe('original')
+    expect(container.querySelector<HTMLInputElement>('#provider-context-window')?.value).toBe(
+      '8192'
+    )
+  })
+
   it('shows the picked provider with a Change action instead of the type dropdown', () => {
     const onChangeProviderKind = vi.fn()
     const value = createEmptyProviderFormValue({

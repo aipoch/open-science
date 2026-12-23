@@ -200,6 +200,7 @@ export const ResourceMarketplaceCardContent = ({
   name,
   publisher,
   summary,
+  meta,
   status,
   selection,
   primaryAction,
@@ -209,6 +210,7 @@ export const ResourceMarketplaceCardContent = ({
   name: string
   publisher: string
   summary: string
+  meta?: ReactNode
   status?: ReactNode
   selection?: ReactNode
   primaryAction?: ReactNode
@@ -227,6 +229,7 @@ export const ResourceMarketplaceCardContent = ({
             onOpen={onOpen}
           />
         </div>
+        {meta}
         <ResourceCardFooter
           selectionMode={Boolean(selection)}
           leading={

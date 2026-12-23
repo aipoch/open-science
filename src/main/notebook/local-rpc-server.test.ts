@@ -3563,9 +3563,11 @@ describe('notebook local RPC server', () => {
       })
 
       expect(response.status).toBe(200)
-      await expect(
-        readFile(join(root, 'notebooks', 'default-project', 'real-session-1', 'run.json'), 'utf8')
-      ).resolves.toContain('"sessionId": "real-session-1"')
+      const run = await readFile(
+        join(root, 'notebooks', 'default-project', 'real-session-1', 'run.json'),
+        'utf8'
+      )
+      expect(JSON.parse(run)).toMatchObject({ sessionId: 'real-session-1' })
     } finally {
       await server.close()
     }

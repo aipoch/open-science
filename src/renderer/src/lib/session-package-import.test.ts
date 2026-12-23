@@ -1,7 +1,10 @@
 // @vitest-environment jsdom
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { importSessionPackage } from './session-package-import'
-import { sessionPackageImportAvailable } from './session-package-capabilities'
+import {
+  sessionPackageImportAvailable,
+  speechAnswerAvailable
+} from './session-package-capabilities'
 import { usePackageOperationStore } from '@/stores/package-operation-store'
 import {
   ApplicationCommandError,
@@ -23,6 +26,25 @@ afterEach(() => {
   vi.unstubAllGlobals()
   document.documentElement.removeAttribute(WEB_EVENT_SURFACE_ATTRIBUTE)
   document.documentElement.removeAttribute(WEB_CALLER_LOCATION_ATTRIBUTE)
+})
+
+it('does not advertise speech during SSR without a window', () => {
+  vi.stubGlobal('window', undefined)
+  expect(speechAnswerAvailable()).toBe(false)
+})
+
+it('requires both speech commands and hides remote Web rejecting stubs', () => {
+  const readAnswerSegment = vi.fn()
+  vi.stubGlobal('api', { speech: { readAnswerSegment } })
+  expect(speechAnswerAvailable()).toBe(false)
+  vi.stubGlobal('api', { speech: { readAnswerSegment, cancelReadAnswer: vi.fn() } })
+  expect(speechAnswerAvailable()).toBe(true)
+  document.documentElement.setAttribute(WEB_EVENT_SURFACE_ATTRIBUTE, 'true')
+  expect(speechAnswerAvailable()).toBe(false)
+  document.documentElement.setAttribute(WEB_CALLER_LOCATION_ATTRIBUTE, 'local')
+  expect(speechAnswerAvailable()).toBe(true)
+  document.documentElement.setAttribute(WEB_CALLER_LOCATION_ATTRIBUTE, 'remote')
+  expect(speechAnswerAvailable()).toBe(false)
 })
 
 it('opens native import directly for the current project', async () => {

@@ -9,7 +9,14 @@ import {
   type ComponentType
 } from 'react'
 import { Tabs } from 'radix-ui'
-import { ChevronDown, Ellipsis, LoaderCircle, RefreshCw, SlidersHorizontal } from 'lucide-react'
+import {
+  ChevronDown,
+  Ellipsis,
+  ListChecks,
+  LoaderCircle,
+  RefreshCw,
+  SlidersHorizontal
+} from 'lucide-react'
 import { Popover, PopoverPanel, PopoverTrigger } from '@/components/ui/popover'
 import { Button } from '@/components/ui/button'
 import {
@@ -68,6 +75,7 @@ export const ResourceCatalogHeader = ({
   icon,
   actions,
   children,
+  sourceBar,
   toolbar,
   selectionBar,
   className,
@@ -77,6 +85,7 @@ export const ResourceCatalogHeader = ({
   icon?: ComponentType<{ className?: string }>
   actions?: ReactNode
   children?: ReactNode
+  sourceBar?: ReactNode
   toolbar?: ReactNode
   selectionBar?: ReactNode
   className?: string
@@ -86,47 +95,76 @@ export const ResourceCatalogHeader = ({
     ref={ref}
     className={cn(
       '@container sticky top-0 z-20 -mx-5 -mt-5 mb-4 border-b border-border/60 bg-card px-5 py-3',
+      sourceBar && 'pb-2.5',
       className
     )}
     data-slot="resource-catalog-header"
   >
-    <div
-      className={cn(
-        'grid min-h-10 grid-cols-[minmax(0,1fr)_auto] items-center gap-x-2 gap-y-2',
-        children
-          ? '@min-[26rem]:grid-cols-[auto_minmax(0,1fr)] @min-[48rem]:grid-cols-[auto_auto_minmax(0,1fr)_auto]'
-          : '@min-[48rem]:grid-cols-[auto_minmax(0,1fr)_auto]'
-      )}
-    >
-      <div className="flex min-h-8 min-w-0 items-center">
-        <ResourceHeading title={title} icon={icon} />
-      </div>
-      {children ? (
-        <div className="col-span-2 row-start-2 flex min-h-8 min-w-0 items-center @min-[26rem]:col-span-1 @min-[48rem]:col-start-2 @min-[48rem]:row-start-1 @min-[48rem]:ml-2">
-          {children}
+    {sourceBar || !toolbar ? (
+      <>
+        <div className="flex min-h-10 flex-wrap items-center justify-between gap-x-4 gap-y-2">
+          <div className="flex min-w-0 flex-wrap items-center gap-x-4 gap-y-2">
+            <div className="flex min-h-8 min-w-0 items-center">
+              <ResourceHeading title={title} icon={icon} />
+            </div>
+            {children ? <div className="flex min-h-8 min-w-0 items-center">{children}</div> : null}
+          </div>
+          <div className="flex shrink-0 items-center justify-end gap-2 empty:hidden [&_button]:h-8 @max-[20rem]:[&_button]:w-8 @max-[20rem]:[&_button]:min-w-0 @max-[20rem]:[&_button]:gap-0 @max-[20rem]:[&_button]:px-0 @max-[20rem]:[&_button]:text-[0px] @max-[20rem]:[&_button>svg:not(:first-child)]:hidden">
+            {actions}
+          </div>
         </div>
-      ) : null}
-      {toolbar ? (
-        <div
-          className={cn(
-            'col-span-2 min-w-0 @min-[48rem]:col-span-1 @min-[48rem]:row-start-1',
-            children
-              ? 'row-start-3 @min-[26rem]:col-span-1 @min-[26rem]:col-start-2 @min-[26rem]:row-start-2 @min-[48rem]:col-start-3'
-              : 'row-start-2 @min-[48rem]:col-start-2'
-          )}
-        >
-          {toolbar}
-        </div>
-      ) : null}
+        {sourceBar ? (
+          <div
+            data-slot="resource-catalog-subbar"
+            className={cn(
+              '-mx-5 mt-3 border-t border-border/60 px-5 pt-2.5',
+              toolbar && 'space-y-2.5'
+            )}
+          >
+            {sourceBar}
+            {toolbar ? <div className="min-w-0">{toolbar}</div> : null}
+          </div>
+        ) : null}
+      </>
+    ) : (
       <div
         className={cn(
-          'col-start-2 row-start-1 flex items-center justify-end gap-2 empty:hidden [&_button]:h-8 @max-[20rem]:[&_button]:w-8 @max-[20rem]:[&_button]:min-w-0 @max-[20rem]:[&_button]:gap-0 @max-[20rem]:[&_button]:px-0 @max-[20rem]:[&_button]:text-[0px] @max-[20rem]:[&_button>svg:not(:first-child)]:hidden',
-          children ? '@min-[48rem]:col-start-4' : '@min-[48rem]:col-start-3'
+          'grid min-h-10 grid-cols-[minmax(0,1fr)_auto] items-center gap-x-2 gap-y-2',
+          children
+            ? '@min-[26rem]:grid-cols-[auto_minmax(0,1fr)] @min-[48rem]:grid-cols-[auto_auto_minmax(0,1fr)_auto]'
+            : '@min-[48rem]:grid-cols-[auto_minmax(0,1fr)_auto]'
         )}
       >
-        {actions}
+        <div className="flex min-h-8 min-w-0 items-center">
+          <ResourceHeading title={title} icon={icon} />
+        </div>
+        {children ? (
+          <div className="col-span-2 row-start-2 flex min-h-8 min-w-0 items-center @min-[26rem]:col-span-1 @min-[48rem]:col-start-2 @min-[48rem]:row-start-1 @min-[48rem]:ml-2">
+            {children}
+          </div>
+        ) : null}
+        {toolbar ? (
+          <div
+            className={cn(
+              'col-span-2 min-w-0 @min-[48rem]:col-span-1 @min-[48rem]:row-start-1',
+              children
+                ? 'row-start-3 @min-[26rem]:col-span-1 @min-[26rem]:col-start-2 @min-[26rem]:row-start-2 @min-[48rem]:col-start-3'
+                : 'row-start-2 @min-[48rem]:col-start-2'
+            )}
+          >
+            {toolbar}
+          </div>
+        ) : null}
+        <div
+          className={cn(
+            'col-start-2 row-start-1 flex items-center justify-end gap-2 empty:hidden [&_button]:h-8 @max-[20rem]:[&_button]:w-8 @max-[20rem]:[&_button]:min-w-0 @max-[20rem]:[&_button]:gap-0 @max-[20rem]:[&_button]:px-0 @max-[20rem]:[&_button]:text-[0px] @max-[20rem]:[&_button>svg:not(:first-child)]:hidden',
+            children ? '@min-[48rem]:col-start-4' : '@min-[48rem]:col-start-3'
+          )}
+        >
+          {actions}
+        </div>
       </div>
-    </div>
+    )}
     {selectionBar}
   </header>
 )
@@ -333,14 +371,16 @@ export const ResourceCatalogActions = ({
   onRefresh,
   refreshing = false,
   refreshDisabled = false,
-  items,
+  items = [],
+  onSelectMultiple,
   menuTriggerRef,
   children
 }: {
   onRefresh?: () => void
   refreshing?: boolean
   refreshDisabled?: boolean
-  items: readonly { label: string; onSelect: () => void; disabled?: boolean }[]
+  onSelectMultiple?: () => void
+  items?: readonly { label: string; onSelect: () => void; disabled?: boolean }[]
   menuTriggerRef?: React.Ref<HTMLButtonElement>
   children?: ReactNode
 }): React.JSX.Element => {
@@ -361,6 +401,12 @@ export const ResourceCatalogActions = ({
             className={cn('size-4', refreshing && 'animate-spin motion-reduce:animate-none')}
             aria-hidden="true"
           />
+        </Button>
+      ) : null}
+      {onSelectMultiple ? (
+        <Button variant="ghost" size="sm" onClick={onSelectMultiple}>
+          <ListChecks className="size-3.5" aria-hidden="true" />
+          {t('Select multiple')}
         </Button>
       ) : null}
       {items.length > 0 ? (

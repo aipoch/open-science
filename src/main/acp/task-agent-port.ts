@@ -13,6 +13,7 @@ import { withTaskPromptOwner } from '../../shared/task-continuation'
 import type { AcpCreateSessionWorkflow } from './create-session-workflow'
 import { taskUploadReference } from './file-reference-resolver'
 import {
+  freshSessionAttachment,
   toSessionAgentConfiguration,
   type DefaultSessionAgentTargetResolver,
   type SessionAgentTargetResolver
@@ -133,6 +134,7 @@ const createAcpTaskAgentPort = (
       ? runtime.resetSessionContext.bind(runtime)
       : runtime.resumeSession.bind(runtime)
     const response = await resume({
+      ...(request.freshAttachment ? { [freshSessionAttachment]: true } : {}),
       ...(request.otelTraces ? { [taskRunTracing]: true } : {}),
       sessionId: request.sessionId,
       cwd: request.cwd,

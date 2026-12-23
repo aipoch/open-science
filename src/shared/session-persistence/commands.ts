@@ -342,7 +342,7 @@ export const sessionDeletionResultSchema = z.union([
     .object({
       status: z.literal('failed'),
       reason: z.literal('runtime'),
-      runtimeDetached: z.literal(false)
+      runtimeDetached: z.boolean()
     })
     .strict(),
   z

@@ -1,4 +1,11 @@
-import { TaskRunTracingError, type TaskUploadInput } from './task-control-ports'
+import { summarizeSession } from './task-session-summaries'
+import {
+  TaskRunTracingError,
+  type TaskControlPorts,
+  type TaskUploadInput
+} from './task-control-ports'
+import { selectReplayHistoryMessages } from '../../shared/session-history-replay'
+import { needsFreshBranchAttachment } from '../../shared/session-branch-source'
 import { DEFAULT_AGENT_FRAMEWORK_ID } from '../../shared/agent-framework-id'
 import { constants } from 'node:fs'
 import { access, realpath, stat } from 'node:fs/promises'
@@ -94,7 +101,6 @@ import type {
   TaskRunReview,
   TaskRunStatus,
   TaskSessionConfiguration,
-  TaskSessionOrigin,
   TaskSessionSummary,
   UpdateTaskProjectRequest
 } from '../../shared/task-api'
@@ -140,6 +146,7 @@ type TaskSessionReadRequest = {
 }
 
 type TaskSessionPort = {
+  listSummaries?: TaskControlPorts['listSessionSummaries']
   find?(sessionId: string): Promise<PersistedChatSession | undefined>
   findArtifact?(
     artifactId: string
@@ -217,6 +224,7 @@ type TaskAgentCreateSessionRequest = {
 type TaskAgentResumeSessionRequest = {
   otelTraces?: true
   resetContext?: true
+  freshAttachment?: true
   sessionId: string
   providerSessionId?: string
   providerContinuityToken?: string
@@ -639,33 +647,6 @@ const toPersistedArtifact = (
   }
 }
 
-const selectTaskHistoryMessages = (session: PersistedChatSession): PersistedChatMessage[] => {
-  const cutoffMessageIds = [
-    session.pendingHistoryReplay?.kind === 'before-message'
-      ? session.pendingHistoryReplay.messageId
-      : undefined,
-    session.resumeRecovery?.promptMessageId
-  ].filter((messageId): messageId is string => Boolean(messageId))
-  let cutoffIndex = session.messages.length
-
-  for (const messageId of cutoffMessageIds) {
-    const index = session.messages.findIndex((message) => message.id === messageId)
-    // A stale recovery reference must not turn an interrupted prompt into replay history.
-    if (index < 0) {
-      // A confirmed branch change can leave a cutoff on the previous branch.
-      if (
-        session.branchContextResetRequired &&
-        session.conversationGraph?.messages.some(({ id }) => id === messageId)
-      )
-        continue
-      return []
-    }
-    cutoffIndex = Math.min(cutoffIndex, index)
-  }
-
-  return session.messages.slice(0, cutoffIndex)
-}
-
 const createHistoryPreamble = (messages: PersistedChatMessage[]): string | undefined => {
   if (messages.length === 0) return undefined
   const transcript = messages
@@ -681,44 +662,6 @@ const consumePendingHistoryReplay = (session: PersistedChatSession): PersistedCh
   delete accepted.pendingHistoryReplay
   return accepted
 }
-
-const summarizeSessionOrigin = ({
-  importId,
-  sourceProjectId,
-  sourceSessionId,
-  importedAt,
-  manifestChecksum
-}: TaskSessionOrigin): TaskSessionOrigin => ({
-  importId,
-  sourceProjectId,
-  sourceSessionId,
-  importedAt,
-  manifestChecksum
-})
-
-const summarizeSession = (session: PersistedChatSession): TaskSessionSummary => ({
-  id: session.id,
-  projectId: session.projectId,
-  title: session.title,
-  status: session.status,
-  permissionProfile: session.permissionProfile,
-  autoReviewEnabled: session.autoReviewEnabled === true,
-  specialistId: session.specialistId,
-  delegationPolicy: session.delegationPolicy === 'deny' ? 'deny' : 'allow',
-  pinned: session.pinned === true,
-  ...(session.revision !== undefined ? { revision: session.revision } : {}),
-  archivedAt: session.archivedAt,
-  createdAt: session.createdAt,
-  updatedAt: session.updatedAt,
-  output: [...session.messages].reverse().find((message) => message.role === 'agent')?.content,
-  error: session.error,
-  artifactCount: session.artifacts?.length ?? 0,
-  readOnly: Boolean(session.packageOrigin),
-  ...(session.packageOrigin
-    ? { packageOrigin: summarizeSessionOrigin(session.packageOrigin) }
-    : {}),
-  ...(session.forkOrigin ? { forkOrigin: summarizeSessionOrigin(session.forkOrigin) } : {})
-})
 
 const projectTaskProjection = (project: Project): TaskProject => ({
   id: project.id,
@@ -1092,13 +1035,17 @@ class TaskRunner {
     projectId?: string,
     options: { includeArchived?: boolean } = {}
   ): Promise<TaskSessionSummary[]> {
-    const sessions = await this.dependencies.sessions.list()
-    const visible = sessions.filter(
-      (session) => options.includeArchived === true || session.archivedAt === undefined
-    )
-    if (!projectId) return visible.map(summarizeSession)
-    const resolved = await this.resolveProject(projectId)
-    return visible.filter((session) => session.projectId === resolved.id).map(summarizeSession)
+    const project = projectId ? await this.resolveProject(projectId) : undefined
+    const { sessions } = this.dependencies
+    if (sessions.listSummaries)
+      return sessions.listSummaries(project?.id, options.includeArchived === true)
+    return (await sessions.list())
+      .filter(
+        (session) =>
+          (!project || session.projectId === project.id) &&
+          (options.includeArchived === true || session.archivedAt === undefined)
+      )
+      .map(summarizeSession)
   }
 
   async updateSessionArchive(request: UpdateSessionArchiveRequest): Promise<TaskSessionSummary> {
@@ -1164,7 +1111,9 @@ class TaskRunner {
     const attachedSessionIds = await this.dependencies.agent.listAttachedSessionIds()
     if (attachedSessionIds.includes(session.id)) return session
 
-    await this.dependencies.agent.resumeSession({
+    const fresh = needsFreshBranchAttachment(session)
+    const attached = await this.dependencies.agent.resumeSession({
+      ...(fresh ? { freshAttachment: true } : {}),
       sessionId: session.id,
       cwd: session.cwd,
       projectId: session.projectId,
@@ -1179,7 +1128,22 @@ class TaskRunner {
       ...(session.specialistBindingPending === true ? { specialistBindingPending: true } : {}),
       ...(session.agentConfiguration ? { agentConfiguration: session.agentConfiguration } : {})
     })
-    return session
+    if (!fresh && !attached.contextReset) return session
+    return this.dependencies.sessions.bindSession({
+      session: {
+        id: session.id,
+        projectId: session.projectId,
+        cwd: attached.cwd ?? session.cwd,
+        permissionProfile: session.permissionProfile,
+        agentFrameworkId: attached.frameworkId ?? session.agentFrameworkId,
+        agentBackendId: attached.backendId ?? session.agentBackendId,
+        providerSessionId: attached.providerSessionId,
+        providerContinuityToken: attached.providerContinuityToken,
+        agentConfiguration: attached.agentConfiguration ?? session.agentConfiguration,
+        updatedAt: this.dependencies.now()
+      },
+      contextReset: true
+    })
   }
 
   async getSessionConfiguration(
@@ -2498,7 +2462,11 @@ class TaskRunner {
       } else {
         sessionInfo = await this.dependencies.agent.resumeSession({
           ...(request.otelTraces ? { otelTraces: true } : {}),
-          ...(branchContextReset ? { resetContext: true } : {}),
+          ...(branchContextReset
+            ? { resetContext: true }
+            : needsFreshBranchAttachment(existing)
+              ? { freshAttachment: true }
+              : {}),
           sessionId: existing.id,
           cwd: existing.cwd,
           projectId: project.id,
@@ -2699,7 +2667,7 @@ class TaskRunner {
 
     const persistOnPromptAdmission = existing !== undefined
     const previousHistoryPreamble = existing
-      ? createHistoryPreamble(selectTaskHistoryMessages(existing))
+      ? createHistoryPreamble(selectReplayHistoryMessages(existing))
       : undefined
     return {
       session: sessionToCommit,

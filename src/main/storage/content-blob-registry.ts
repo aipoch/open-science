@@ -1,5 +1,5 @@
-import type { Prisma } from '@prisma/client'
-import { registerPublishedPdfContent } from '../pdf-documents/identity'
+import { Prisma } from '@prisma/client'
+import { isPublishedPdfContent, registerPublishedPdfContent } from '../pdf-documents/identity'
 
 type ContentBlobRegistration = {
   id: string
@@ -43,10 +43,10 @@ const assertMatchingContent = (
   }
 }
 
-const registerContentBlob = async (
+const findMatchingContentBlob = async (
   transaction: Prisma.TransactionClient,
   input: ContentBlobRegistration
-): Promise<void> => {
+): Promise<{ state: string; verifiedAt: Date | null; pdfDocumentId: string | null } | null> => {
   const existing = await transaction.contentBlob.findFirst({
     where: { OR: [{ id: input.id }, { storageKey: input.storageKey }] }
   })
@@ -55,11 +55,16 @@ const registerContentBlob = async (
     if (existing.state === 'quarantined') {
       throw new Error(`Quarantined content blob cannot acquire a new owner: ${existing.id}`)
     }
-    if (existing.state === 'available' && existing.verifiedAt)
-      await registerPublishedPdfContent(transaction, existing)
-    return
   }
+  return existing
+}
+
+const createContentBlob = async (
+  transaction: Prisma.TransactionClient,
+  input: ContentBlobRegistration
+): Promise<void> => {
   await transaction.contentBlob.create({
+    select: { id: true },
     data: {
       id: input.id,
       storageKey: input.storageKey,
@@ -71,8 +76,45 @@ const registerContentBlob = async (
       verifiedAt: input.verifiedAt
     }
   })
-  if (input.state === 'available' && input.verifiedAt)
+}
+
+const registerContentBlob = async (
+  transaction: Prisma.TransactionClient,
+  input: ContentBlobRegistration
+): Promise<void> => {
+  const existing = await findMatchingContentBlob(transaction, input)
+  if (!existing) await createContentBlob(transaction, input)
+  const registered = existing ?? input
+  if (registered.state === 'available' && registered.verifiedAt)
     await registerPublishedPdfContent(transaction, input)
+}
+
+// Verified bytes can be published directly when registration and promotion share a
+// transaction. An existing blob may already have a PDF identity from another source.
+const publishVerifiedContentBlob = async (
+  transaction: Prisma.TransactionClient,
+  input: Omit<ContentBlobRegistration, 'state' | 'verifiedAt'>
+): Promise<{ hasPdfDocument: boolean }> => {
+  const verifiedAt = new Date()
+  let hasPdfDocument = isPublishedPdfContent(input)
+  // New versions normally own a fresh ID and storage key. Let SQLite check
+  // both unique constraints before reading an existing registration.
+  try {
+    await createContentBlob(transaction, { ...input, state: 'available', verifiedAt })
+  } catch (error) {
+    if (!(error instanceof Prisma.PrismaClientKnownRequestError) || error.code !== 'P2002')
+      throw error
+    const existing = await findMatchingContentBlob(transaction, input)
+    if (!existing) throw error
+    hasPdfDocument ||= !!existing.pdfDocumentId
+    await transaction.contentBlob.update({
+      where: { id: input.id },
+      data: { state: 'available', verifiedAt },
+      select: { id: true }
+    })
+  }
+  await registerPublishedPdfContent(transaction, input)
+  return { hasPdfDocument }
 }
 
 const markContentBlobAvailable = async (
@@ -104,6 +146,7 @@ export {
   contentBlobIdForVersion,
   deleteStagingContentBlob,
   markContentBlobAvailable,
+  publishVerifiedContentBlob,
   registerContentBlob
 }
 export type { ContentBlobIdentity, ContentBlobRegistration }

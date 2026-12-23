@@ -48,9 +48,7 @@ export type SessionActionInvocation = Readonly<{
   presentedStatus: SessionStatus
 }>
 
-export const isImportedSession = (session: ChatSession): boolean =>
-  Boolean(session.packageOrigin) ||
-  (session.contentLoaded === false && session.id.startsWith('import-'))
+export { isImportedSession } from '@/stores/session-actionability'
 
 export const SESSION_ACTION_CATALOG = {
   'toggle-pin': { labelKey: 'Pin', icon: Pin },

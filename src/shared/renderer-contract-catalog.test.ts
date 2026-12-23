@@ -56,19 +56,35 @@ describe('renderer contract catalog', () => {
     }
   })
 
-  it('exposes Skill Marketplace browsing and installation on Electron, local Web and remote Web', () => {
+  it('exposes Skill Marketplace browsing, installation, and source listing while keeping source mutations local', () => {
     for (const publicPath of [
       'settings.listSkillMarketplace',
       'settings.getSkillMarketplaceDetail',
       'settings.installSkillMarketplace',
       'settings.startSkillMarketplaceBatch',
       'settings.getSkillMarketplaceBatch',
-      'settings.stopSkillMarketplaceBatch'
+      'settings.stopSkillMarketplaceBatch',
+      'settings.listSkillMarketplaceSources'
     ]) {
       expect(
         RENDERER_CONTRACT_CATALOG.find((contract) => contract.publicPath === publicPath)
       ).toMatchObject({
         surfaceInstallation: { electron: 'preload', localWeb: 'web-rpc', remoteWeb: 'web-rpc' }
+      })
+    }
+    for (const publicPath of [
+      'settings.inspectSkillMarketplaceSource',
+      'settings.addSkillMarketplaceSource',
+      'settings.removeSkillMarketplaceSource'
+    ]) {
+      expect(
+        RENDERER_CONTRACT_CATALOG.find((contract) => contract.publicPath === publicPath)
+      ).toMatchObject({
+        surfaceInstallation: {
+          electron: 'preload',
+          localWeb: 'web-rpc',
+          remoteWeb: 'unavailable'
+        }
       })
     }
   })
@@ -693,6 +709,8 @@ describe('renderer contract catalog', () => {
       'sessions.useCaseHasAttachments',
       'sessions.useCaseIntroduction',
       'settings.getSettings',
+      'speech.cancelReadAnswer',
+      'speech.readAnswerSegment',
       'tags.create',
       'tags.delete',
       'tags.reorder',
@@ -821,6 +839,8 @@ describe('renderer contract catalog', () => {
       'sessions:use-case-has-attachments',
       'sessions:use-case-introduction',
       'settings:get-settings',
+      'speech:cancel-read-answer',
+      'speech:read-answer-segment',
       'tags:create',
       'tags:delete',
       'tags:reorder',

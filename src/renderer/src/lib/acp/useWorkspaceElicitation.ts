@@ -3,16 +3,13 @@ import { useCallback } from 'react'
 import type {
   AcpResumeSessionRequest,
   AcpSessionAgentTarget,
-  AcpStateCommandResponse,
-  AcpStateSnapshot,
-  ElicitationResponse,
-  PendingElicitationRequest
+  ElicitationResponse
 } from '../../../../shared/acp'
+import { DesktopRuntimeWriteNotSubmittedError } from '../../../../shared/desktop-runtime-recovery'
 import type { PermissionProfileId } from '../../../../shared/permission-profiles'
 import { isSessionSizeLimitError } from '../../../../shared/session-persistence'
-import { isCurrentSavedQuestion } from '../../stores/session-actionability'
 import { useSessionStore } from '../../stores/session-store'
-import type { ChatSession } from '../../stores/session-store-contract'
+import { getAcpRuntimeSnapshotScope } from './runtime-snapshot-revision-owner'
 import type { WorkspaceSessionRuntimeSelection } from './useWorkspaceAgentRuntime'
 import {
   respondToWorkspaceElicitation,
@@ -23,51 +20,7 @@ import {
   useWorkspaceElicitationFailures
 } from './workspace-operation-error'
 
-const pendingWorkspaceElicitations = (
-  session: ChatSession | undefined
-): PendingElicitationRequest[] => {
-  if (!session || session.packageOrigin) return []
-  const requests = (session.activities ?? []).flatMap((activity) => {
-    const elicitation = activity.elicitation
-    return elicitation &&
-      (elicitation.state === 'pending' ||
-        elicitation.continuationRecovery ||
-        (elicitation.continuationPending &&
-          (elicitation.state === 'answered' || elicitation.state === 'declined'))) &&
-      elicitation.durable &&
-      isCurrentSavedQuestion(session, activity)
-      ? [
-          {
-            requestId: elicitation.durable.requestId,
-            sessionId: session.id,
-            toolCallId: activity.id,
-            message: elicitation.message,
-            fields: elicitation.fields,
-            durable: elicitation.durable
-          }
-        ]
-      : []
-  })
-  // A recorded pending projection can outlive its request. Only a live wait, a recoverable
-  // Session wait, or Main's current durable question while its live request is lost may reserve
-  // the composer. Observer projections and running/idle/error history cannot.
-  const mainDurableRecovery =
-    session.runtimeTranscriptOwner === 'main' &&
-    session.status === 'running' &&
-    session.liveInteractionState?.presentationOnly !== true &&
-    !session.error &&
-    !session.resumeRecovery &&
-    requests.length > 0
-  const waiting =
-    session.liveInteractionState?.elicitation ||
-    ((session.status === 'waiting-for-user' || session.status === 'waiting-permission') &&
-      session.interactionState?.elicitation !== false) ||
-    mainDurableRecovery
-  return waiting ? requests : []
-}
-
-const createWorkspaceElicitationRuntime = async (): Promise<WorkspaceElicitationRuntime> => ({
-  state: await window.api.acp.getState(),
+const sessionCommands = {
   resumeSession: (
     sessionId: AcpResumeSessionRequest['sessionId'],
     cwd: AcpResumeSessionRequest['cwd'],
@@ -109,16 +62,29 @@ const createWorkspaceElicitationRuntime = async (): Promise<WorkspaceElicitation
       projectId,
       permissionProfile,
       memoryEnabled
-    }),
-  respondToElicitation: async (response) => {
-    const commandResponse = (await window.api.acp.respondToElicitation(response)) as
-      AcpStateCommandResponse | AcpStateSnapshot
-    return 'result' in commandResponse ? commandResponse.result : commandResponse
+    })
+} satisfies Pick<WorkspaceElicitationRuntime, 'resumeSession' | 'resetSessionContext'>
+
+const createWorkspaceElicitationRuntime = async (
+  submit: WorkspaceElicitationRuntime['respondToElicitation']
+): Promise<WorkspaceElicitationRuntime> => {
+  const scope = getAcpRuntimeSnapshotScope()
+  const state = await window.api.acp.getState()
+  if (scope !== getAcpRuntimeSnapshotScope()) throw new DesktopRuntimeWriteNotSubmittedError()
+
+  return {
+    state,
+    ...sessionCommands,
+    respondToElicitation: async (response) => {
+      if (scope !== getAcpRuntimeSnapshotScope()) throw new DesktopRuntimeWriteNotSubmittedError()
+      return submit(response)
+    }
   }
-})
+}
 
 const useWorkspaceElicitation = (
   resolveSessionRuntimeSelection: (sessionId: string) => WorkspaceSessionRuntimeSelection,
+  submit: WorkspaceElicitationRuntime['respondToElicitation'],
   onSessionSizeLimit?: (sessionId: string) => void
 ): {
   respondToElicitation: (response: ElicitationResponse) => Promise<void>
@@ -135,7 +101,8 @@ const useWorkspaceElicitation = (
         ? useWorkspaceElicitationFailures.getState().failures[sessionId]
         : undefined
       try {
-        await respondToWorkspaceElicitation(await createWorkspaceElicitationRuntime(), response, {
+        const runtime = await createWorkspaceElicitationRuntime(submit)
+        await respondToWorkspaceElicitation(runtime, response, {
           supportsImageInput: selected
             ? selected.supportsImageInput || selected.supportsImageRelay
             : undefined,
@@ -177,7 +144,7 @@ const useWorkspaceElicitation = (
         throw error
       }
     },
-    [onSessionSizeLimit, resolveSessionRuntimeSelection]
+    [onSessionSizeLimit, resolveSessionRuntimeSelection, submit]
   )
 
   return { respondToElicitation }
@@ -185,7 +152,8 @@ const useWorkspaceElicitation = (
 
 export {
   createWorkspaceElicitationRuntime,
-  pendingWorkspaceElicitations,
   useWorkspaceElicitation,
   useWorkspaceElicitationFailures
 }
+
+export { pendingWorkspaceElicitations } from '../../stores/session-actionability'

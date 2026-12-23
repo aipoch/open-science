@@ -13,16 +13,22 @@ import {
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { defaultFileDurability } from '@aipoch/durable-files'
 
 import {
   copyFileWithinBudget,
   copyOpenFileWithinBudget,
+  digestFileWithinBudget,
+  digestInlineContent,
+  type FileDigest,
+  inlineDecodedSize,
   readFilePageAndDigest,
   readVerifiedFilePage,
   observeFile,
   sameFileObservation,
   writeInlineWithinBudget
 } from './bounded-file-io'
+import { withFileIoPacing } from './file-io-pacing'
 import { ResourceBudgetExceededError } from './resource-budget'
 
 let root: string | undefined
@@ -89,6 +95,71 @@ describe('bounded file IO', () => {
     await expect(readFile(target, 'utf8')).resolves.toBe('existing')
   })
 
+  it('batches large imports without dropping the tail or increasing paced bursts', async () => {
+    root = await mkdtemp(join(tmpdir(), 'bounded-file-io-'))
+    const source = join(root, 'source')
+    const content = Buffer.alloc(1024 * 1024 + 1, 7)
+    content[content.length - 1] = 42
+    await writeFile(source, content)
+    const handle = await open(source, 'r')
+    try {
+      const copy = (target: string, chunks: number[]): Promise<FileDigest> =>
+        copyOpenFileWithinBudget(
+          handle,
+          target,
+          content.length,
+          undefined,
+          (chunk) => chunks.push(chunk.length),
+          { recheckedSizeBytes: content.length }
+        )
+      const normal: number[] = []
+      const paced: number[] = []
+      const reads = vi.spyOn(handle, 'read')
+      const digest = await copy(join(root, 'normal'), normal)
+      expect(digest.checksum).toBe(createHash('sha256').update(content).digest('hex'))
+      expect(reads).toHaveBeenCalledTimes(1)
+      reads.mockRestore()
+      const pacedTarget = join(root, 'paced')
+      await expect(
+        withFileIoPacing(
+          async () => undefined,
+          () => copy(pacedTarget, paced)
+        )
+      ).resolves.toEqual(digest)
+      expect(normal.length).toBeLessThan(paced.length)
+      expect(Math.max(...paced)).toBeLessThanOrEqual(64 * 1024)
+    } finally {
+      await handle.close()
+    }
+  })
+
+  it('uses a size hint without truncating verification or relaxing pacing and budgets', async () => {
+    root = await mkdtemp(join(tmpdir(), 'bounded-file-io-'))
+    const source = join(root, 'source')
+    const content = Buffer.alloc(1024 * 1024 + 1, 7)
+    await writeFile(source, content)
+    const sizeHint = 512 * 1024
+    const digest = (limit: number): Promise<FileDigest> =>
+      digestFileWithinBudget(source, limit, undefined, sizeHint)
+    const expected = {
+      sizeBytes: content.length,
+      checksum: createHash('sha256').update(content).digest('hex')
+    }
+    await expect(digest(content.length)).resolves.toEqual(expected)
+    const bursts: number[] = []
+    await expect(
+      withFileIoPacing(
+        async (bytes) => {
+          bursts.push(bytes)
+        },
+        () => digest(content.length)
+      )
+    ).resolves.toEqual(expected)
+    expect(bursts.reduce((total, bytes) => total + bytes, 0)).toBe(content.length)
+    expect(Math.max(...bursts)).toBeLessThanOrEqual(64 * 1024)
+    await expect(digest(content.length - 1)).rejects.toBeInstanceOf(ResourceBudgetExceededError)
+  })
+
   it('leaves an open source handle owned by the caller after a budget failure', async () => {
     root = await mkdtemp(join(tmpdir(), 'bounded-file-io-'))
     const source = join(root, 'source')
@@ -97,9 +168,15 @@ describe('bounded file IO', () => {
     const sourceHandle = await open(source, 'r')
 
     try {
-      await expect(copyOpenFileWithinBudget(sourceHandle, target, 5)).rejects.toBeInstanceOf(
-        ResourceBudgetExceededError
-      )
+      // Even when the size hint fits exactly, the next byte must still be charged.
+      await expect(
+        copyOpenFileWithinBudget(sourceHandle, target, 5, undefined, undefined, 5)
+      ).rejects.toBeInstanceOf(ResourceBudgetExceededError)
+      await expect(
+        copyOpenFileWithinBudget(sourceHandle, target, 5, undefined, undefined, {
+          recheckedSizeBytes: 5
+        })
+      ).rejects.toBeInstanceOf(ResourceBudgetExceededError)
       await expect(sourceHandle.stat()).resolves.toMatchObject({ size: 10 })
       await expect(readFile(target)).rejects.toMatchObject({ code: 'ENOENT' })
     } finally {
@@ -161,9 +238,13 @@ describe('bounded file IO', () => {
     root = await mkdtemp(join(tmpdir(), 'bounded-file-io-'))
     const target = join(root, 'target')
     const bytes = Buffer.from('x'.repeat(128 * 1024))
-    const encoded = bytes.toString('base64').replace(/.{73}/gu, (line) => `${line}\n`)
+    const encoded = bytes.toString('base64')
+    const wrapped = encoded.replace(/.{73}/gu, (line) => `${line}\n`)
 
-    const digest = await writeInlineWithinBudget(target, encoded, 'base64', bytes.byteLength)
+    expect(inlineDecodedSize(encoded, 'base64')).toBe(bytes.byteLength)
+    expect(inlineDecodedSize(wrapped, 'base64')).toBe(bytes.byteLength)
+    const digest = await writeInlineWithinBudget(target, wrapped, 'base64', bytes.byteLength)
+    expect(digestInlineContent(wrapped, 'base64')).toEqual(digest)
 
     expect(await readFile(target)).toEqual(bytes)
     expect(digest.sizeBytes).toBe(bytes.byteLength)
@@ -241,6 +322,73 @@ describe('clone-first file copy', () => {
     expect(written).toEqual(content)
     expect(digest).toEqual({ sizeBytes: written.byteLength, checksum: sha256(written) })
     expect(progress.at(-1)).toBe(content.byteLength)
+  })
+
+  it('reuses a stable expected digest after a clone', async () => {
+    const content = Buffer.alloc(200 * 1024, 7)
+    const { source, target } = await fixture(content)
+    const sourceStat = await stat(source, { bigint: true })
+    const expected = { sizeBytes: content.length, checksum: sha256(content) }
+
+    await expect(
+      copyFileWithinBudget(
+        source,
+        target,
+        content.byteLength,
+        undefined,
+        undefined,
+        undefined,
+        sourceStat,
+        undefined,
+        expected
+      )
+    ).resolves.toEqual(expected)
+    await expect(readFile(target)).resolves.toEqual(content)
+  })
+
+  it('syncs the verified clone by handle and the completed stream by path', async () => {
+    const content = Buffer.alloc(2 * 1024 * 1024 + 17, 7)
+    const { source, target } = await fixture(content)
+    const syncFile = vi.fn(defaultFileDurability.syncFile)
+    const copy = (path: string, onChunk?: (chunk: Buffer) => void): Promise<FileDigest> =>
+      copyFileWithinBudget(source, path, content.length, undefined, undefined, onChunk, undefined, {
+        syncFile
+      })
+
+    const digest = await copy(target)
+    expect(digest).toEqual({ sizeBytes: content.length, checksum: sha256(content) })
+    expect(syncFile).toHaveBeenCalledWith(
+      target,
+      expect.objectContaining({ sync: expect.any(Function) })
+    )
+    const streamed = join(root!, 'streamed')
+    await expect(copy(streamed, () => undefined)).resolves.toEqual(digest)
+    expect(syncFile).toHaveBeenCalledWith(streamed)
+    expect(syncFile).toHaveBeenCalledTimes(2)
+  })
+
+  it.each(['grows', 'shrinks'])('checks mode and digest when a clone %s', async (change) => {
+    const content = Buffer.alloc(64 * 1024 + 1, 7)
+    const initialSize = content.length + (change === 'grows' ? -1 : 1)
+    const { source, target } = await fixture(Buffer.alloc(initialSize))
+    const before = await stat(source, { bigint: true })
+    await writeFile(source, content)
+    await chmod(source, 0o755)
+
+    const digest = await copyFileWithinBudget(
+      source,
+      target,
+      Math.max(initialSize, content.length),
+      undefined,
+      undefined,
+      undefined,
+      before,
+      defaultFileDurability
+    )
+    expect(digest).toEqual({ sizeBytes: content.length, checksum: sha256(content) })
+    if (process.platform !== 'win32' && typeof process.umask === 'function') {
+      expect((await stat(target)).mode & 0o7777).toBe(0o666 & ~process.umask())
+    }
   })
 
   it('gives the target a freshly created file mode instead of the source mode', async () => {

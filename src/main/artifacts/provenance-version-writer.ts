@@ -1,14 +1,16 @@
 import { bindManagedPdfVersion } from '../pdf-annotations/source-bindings'
-import { mkdir, rename, rm, stat, writeFile } from 'node:fs/promises'
+import { lstat, mkdir, rename, rm } from 'node:fs/promises'
 import { dirname, join } from 'node:path'
 
-import type { PrismaClient } from '@prisma/client'
+import { Prisma, type ArtifactVersion, type PrismaClient } from '@prisma/client'
 
 import type {
   ArtifactVersionFile,
-  CreateArtifactVersionRequest
+  CreateArtifactVersionRequest,
+  ReserveArtifactWriteRequest
 } from '../../shared/artifact-provenance'
 import type { FileDurability } from '@aipoch/durable-files'
+import type { PendingFileDigest, PendingFileReference } from './pending-file-contract'
 import { artifactFailureDiagnostic } from './pending-file-transaction'
 import { normalizeArtifactFilename } from './storage-layout'
 import type {
@@ -17,25 +19,34 @@ import type {
   PreparedArtifactVersionPersistence
 } from './provenance-producer-capture'
 import type { ArtifactRepository } from './repository'
-import { requireGeneratedArtifactVersion } from './provenance-version-kind'
-import type { ArtifactWriteBudgetOwner } from './write-budget-owner'
-import { assertDiskReserve, copyFileWithinBudget, digestFileWithinBudget } from '../bounded-file-io'
 import {
-  LOCAL_RESOURCE_BUDGETS,
-  assertWithinResourceBudget,
-  type LocalResourceBudgetOverrides
-} from '../resource-budget'
+  requireGeneratedArtifactVersion,
+  requireAgentArtifactMetadata,
+  type ArtifactVersionWithNullableAgentProvenance
+} from './provenance-version-kind'
+import type {
+  ArtifactBudgetUsage,
+  ArtifactWriteBudgetOwner,
+  ReservationUsage
+} from './write-budget-owner'
+import type { ArtifactVersionMirrors } from './provenance-storage'
+import { assertDiskReserve, canReuseFileDigest, copyFileWithinBudget } from '../bounded-file-io'
+import { LOCAL_RESOURCE_BUDGETS, type LocalResourceBudgetOverrides } from '../resource-budget'
 import { availableBytes } from '../storage/usage'
 import {
   contentBlobIdForVersion,
-  markContentBlobAvailable,
-  registerContentBlob
+  publishVerifiedContentBlob
 } from '../storage/content-blob-registry'
 import type { PreparedArtifactLiteratureManifest } from './literature-manifest'
 
 const SAFE_SEGMENT_PATTERN = /^[A-Za-z0-9][A-Za-z0-9._-]*$/
 const SHA256_PATTERN = /^[a-f0-9]{64}$/
 const VERSION_ALLOCATION_MAX_ATTEMPTS = 3
+
+// Preserve the stream's cancellation diagnostic without exposing a caller's abort reason.
+const checkMirrorCancellation = (signal?: AbortSignal): void => {
+  if (signal?.aborted) throw new DOMException('The operation was aborted', 'AbortError')
+}
 
 const assertSafeSegment = (value: unknown, label: string): string => {
   if (typeof value !== 'string' || value.length === 0 || !SAFE_SEGMENT_PATTERN.test(value)) {
@@ -81,7 +92,127 @@ const withVersionAllocationRetry = async <T>(operation: () => Promise<T>): Promi
   }
 }
 
+const COUNTED_VERSION_STATES = ['staging', 'pending', 'finalized']
+
+// Share the query, never its result. The allocation transaction must see
+// writes made since reservation, including writes in other storage sessions.
+const usageQuery = ({
+  projectId,
+  appSessionId,
+  artifactRunId
+}: Pick<
+  ReserveArtifactWriteRequest,
+  'projectId' | 'appSessionId' | 'artifactRunId'
+>): Prisma.Sql => {
+  const states = Prisma.join(COUNTED_VERSION_STATES)
+  return Prisma.sql`
+    SELECT
+      (SELECT SUM(sizeBytes) FROM ArtifactVersion
+       WHERE artifactRunId = ${artifactRunId} AND state IN (${states})) AS turnBytes,
+      (SELECT SUM(v.sizeBytes) FROM ArtifactLineage AS a
+       JOIN ArtifactVersion AS v ON v.artifactId = a.id
+       WHERE a.projectId = ${projectId} AND a.sessionId = ${appSessionId}
+         AND v.state IN (${states})) AS sessionBytes
+  `
+}
+
+// Read ownership and totals from one SQLite snapshot so a version
+// published during reservation cannot be counted twice. One JSON
+// parameter keeps large batches below SQLite's bind variable limit.
+export async function readReservationUsage(
+  client: PrismaClient,
+  request: ReserveArtifactWriteRequest,
+  operationIds: string[]
+): Promise<ReservationUsage> {
+  const persisted = operationIds.length
+    ? Prisma.sql`, (SELECT json_group_array(writeOperationId) FROM ArtifactVersion
+          WHERE writeOperationId IN (
+            SELECT value FROM json_each(${JSON.stringify(operationIds)})
+          ) AND state IN (${Prisma.join(COUNTED_VERSION_STATES)})) AS persistedIds`
+    : Prisma.empty
+  const [usage] = await client.$queryRaw<ReservationUsage[]>`
+    SELECT (SELECT sizeBytes FROM ArtifactVersion
+            WHERE writeOperationId = ${request.writeOperationId}) AS operationBytes,
+           usage.turnBytes, usage.sessionBytes ${persisted}
+    FROM (${usageQuery(request)}) AS usage
+  `
+  return usage
+}
+
+type VersionAllocation = ArtifactBudgetUsage & {
+  originState: string | null
+  lineageId: string | null
+  lineageFilename: string | null
+  basedOnVersionId: string | null
+  versionNumber: number | bigint | null
+}
+
+// Every state reserves its number. Only the current version or an eligible
+// same-run version can supply the implicit base. Image edits supply their own.
+const readVersionAllocation = async (
+  transaction: Prisma.TransactionClient,
+  {
+    projectId,
+    sessionId,
+    normalizedFilename,
+    usage,
+    sourceId,
+    baseRunId
+  }: {
+    projectId: string
+    sessionId: string
+    normalizedFilename: string
+    usage: Prisma.Sql
+    sourceId?: string
+    baseRunId?: string
+  }
+): Promise<VersionAllocation> => {
+  const source = sourceId
+    ? await transaction.artifactLineage.findFirst({
+        where: { id: sourceId, projectId },
+        select: { sessionId: true }
+      })
+    : undefined
+  // Cross-session outputs belong to the task session. The input edge records their origin.
+  const target =
+    source?.sessionId === sessionId
+      ? Prisma.sql`a.id = ${sourceId}`
+      : Prisma.sql`a.normalizedFilename = ${normalizedFilename}`
+  // A null SUM means no counted versions, even though a zero SUM can
+  // include empty files. Only the former can skip the same-run search.
+  const base =
+    baseRunId === undefined
+      ? Prisma.sql`NULL`
+      : Prisma.sql`
+          CASE WHEN usage.turnBytes IS NULL THEN
+            (SELECT id FROM ArtifactVersion WHERE artifactId = a.id AND id = a.currentVersionId)
+          ELSE
+            (SELECT id FROM ArtifactVersion WHERE artifactId = a.id
+               AND (id = a.currentVersionId OR
+                    (artifactRunId = ${baseRunId} AND state IN ('pending', 'finalized')))
+             ORDER BY versionNumber DESC LIMIT 1)
+          END`
+  const [allocation] = await transaction.$queryRaw<VersionAllocation[]>`
+    SELECT o.state AS originState, a.id AS lineageId, a.filename AS lineageFilename,
+           usage.turnBytes, usage.sessionBytes,
+           (SELECT versionNumber FROM ArtifactVersion WHERE artifactId = a.id
+            ORDER BY versionNumber DESC LIMIT 1) AS versionNumber,
+           ${base} AS basedOnVersionId
+    FROM (${usage}) AS usage
+    LEFT JOIN FileOriginSession AS o
+      ON o.projectId = ${projectId} AND o.sessionId = ${sessionId}
+    LEFT JOIN ArtifactLineage AS a
+      ON a.projectId = ${projectId} AND a.sessionId = ${sessionId} AND ${target}
+  `
+  if (allocation.originState !== null && allocation.originState !== 'active') {
+    throw new Error('Artifact origin Session is being deleted and cannot accept a Version.')
+  }
+  if (sourceId && !source) throw new Error('Source artifact lineage is unavailable.')
+  return allocation
+}
+
 type CompatibilityRoutingPublicationOptions = {
+  pendingDigest?: PendingFileDigest
   allowRoutingReplacement?: boolean
   replaceUnroutedBytes?: boolean
   signal?: AbortSignal
@@ -111,17 +242,123 @@ type StagingArtifactVersionRecord = PersistedVersionFileRecord & {
   evidenceChecksum: string
   executionSnapshotChecksum: string | null
   executionSnapshotStorageKey: string | null
-  artifact: { id: string; filename: string }
 }
+type CompatibilityRoutingVersion = Pick<
+  PersistedVersionFileRecord,
+  | 'id'
+  | 'artifactId'
+  | 'artifactRunId'
+  | 'versionNumber'
+  | 'contentStorageKey'
+  | 'contentType'
+  | 'sizeBytes'
+  | 'checksum'
+>
+type ReplayRoute = Omit<CompatibilityRoutingVersion, 'artifactRunId'> &
+  Omit<ArtifactVersionWithNullableAgentProvenance, 'evidenceJson'> & {
+    filename: string
+    evidenceBytes: bigint | null
+  }
+
+type ReplayVersion = ReplayRoute &
+  Omit<PersistedVersionFileRecord, 'artifactRunId' | 'originKind'> &
+  Pick<
+    ArtifactVersion,
+    | 'writeRequestChecksum'
+    | 'evidenceJson'
+    | 'executionSnapshotChecksum'
+    | 'executionSnapshotStorageKey'
+  > & {
+    projectId: string | null
+    sessionId: string | null
+    normalizedFilename: string | null
+    isLatestPending: bigint | null
+    snapshot?: { environmentName?: string }
+  }
+
+const replayRouteColumns = Prisma.sql`
+  v.id, v.artifactId, v.versionNumber, v.filename, v.artifactRunId, v.contentStorageKey,
+  v.contentType, v.sizeBytes, v.checksum, v.originKind, v.rootFrameId, v.agentFrameId,
+  v.messageBranchId, v.runtimeSegmentId, v.promptMessageId, v.evidenceStorageKey,
+  v.evidenceChecksum, v.evidenceSchemaVersion, octet_length(v.evidenceJson) AS evidenceBytes
+`
+
+export async function readReplayVersion(
+  client: PrismaClient,
+  writeOperationId: string,
+  inferProducer = false
+): Promise<ReplayVersion | undefined> {
+  // Keep the owner and version in one SQLite read. Recovery, standalone
+  // image tasks and producer inference still need the full evidence body.
+  // Only the latest pending version can skip the same-run lookup. Check
+  // for any higher number using the covering (artifactId, versionNumber) index.
+  // A bounded snapshot can omit earlier runs. Match by ID in array order, as
+  // Array.find does. Keep the original parser for missing matches, non-arrays
+  // and a null element before the producer (which must still fail on access).
+  const [existing] = await client.$queryRaw<(ReplayVersion & { environmentJson: string | null })[]>`
+    SELECT ${replayRouteColumns}, v.state, v.managedVisibleAt, v.createdAt, v.contentBlobId,
+           v.writeRequestChecksum, v.producerRunId, v.executionSnapshotChecksum,
+           v.executionSnapshotStorageKey,
+           CASE WHEN v.state = 'pending' THEN NOT EXISTS (
+             SELECT 1 FROM ArtifactVersion AS newer
+             WHERE newer.artifactId = v.artifactId AND newer.versionNumber > v.versionNumber
+           ) END AS isLatestPending,
+           CASE WHEN v.state = 'staging' OR (v.producerRunId IS NOT NULL AND
+                     (typeof(r.key) <> 'integer' OR r.type <> 'object'))
+                THEN v.executionSnapshotJson END AS executionSnapshotJson,
+           CASE WHEN r.type = 'object' THEN r.value -> '$.environmentName' END AS environmentJson,
+           CASE WHEN v.state = 'staging' OR COALESCE(v.promptMessageId, '') = ''
+                  OR (${inferProducer} AND v.producerRunId IS NOT NULL)
+                THEN v.evidenceJson END AS evidenceJson,
+           a.projectId, a.sessionId, a.normalizedFilename
+    FROM ArtifactVersion AS v LEFT JOIN ArtifactLineage AS a ON a.id = v.artifactId
+    LEFT JOIN json_each(
+      CASE WHEN v.state IN ('pending', 'finalized') AND v.producerRunId <> ''
+                AND json_valid(v.executionSnapshotJson) THEN v.executionSnapshotJson END,
+      '$.runs'
+    ) AS r ON CASE r.type
+      WHEN 'null' THEN 1
+      WHEN 'object' THEN json_type(r.value, '$.runId') = 'text'
+                         AND json_extract(r.value, '$.runId') = v.producerRunId
+    END
+    WHERE v.writeOperationId = ${writeOperationId}
+    ORDER BY r.key LIMIT 1
+  `
+  if (existing?.environmentJson && !existing.executionSnapshotJson) {
+    existing.snapshot = { environmentName: JSON.parse(existing.environmentJson) as string }
+  }
+  return existing
+}
+
+export async function readReplaySuccessor(
+  client: PrismaClient,
+  version: CompatibilityRoutingVersion
+): Promise<ReplayRoute | undefined> {
+  const [successor] = await client.$queryRaw<ReplayRoute[]>`
+    SELECT ${replayRouteColumns} FROM ArtifactVersion AS v
+    WHERE v.artifactId = ${version.artifactId} AND v.artifactRunId = ${version.artifactRunId}
+      AND v.versionNumber > ${version.versionNumber} AND v.state IN ('pending', 'finalized')
+    ORDER BY v.versionNumber DESC LIMIT 1
+  `
+  return successor
+}
+
 type PublishCompatibilityRouting = (
-  version: PersistedVersionFileRecord,
+  version: CompatibilityRoutingVersion,
   options?: CompatibilityRoutingPublicationOptions
 ) => Promise<void>
+type VersionWriteContext = {
+  inlineReplay?: ReplayVersion
+  replayChecked?: boolean
+  appGeneratedProducer?: AppGeneratedArtifactWriteProducer
+  pendingFile?: PendingFileReference
+  deferNotebookMirrors?: boolean
+}
 type WriteVersionWithinSession = (
   request: CreateArtifactVersionRequest,
   publishCompatibilityRouting: PublishCompatibilityRouting,
   signal?: AbortSignal,
-  appGeneratedProducer?: AppGeneratedArtifactWriteProducer
+  context?: VersionWriteContext
 ) => Promise<ArtifactVersionFile>
 
 type ArtifactProvenanceVersionWriterOptions = {
@@ -132,7 +369,11 @@ type ArtifactProvenanceVersionWriterOptions = {
   now: () => Date
   durability: FileDurability
   resourceBudgets?: LocalResourceBudgetOverrides
-  writeBudgetOwner: Pick<ArtifactWriteBudgetOwner, 'assertReserved' | 'release'>
+  mirrors: Pick<ArtifactVersionMirrors, 'stage'>
+  writeBudgetOwner: Pick<
+    ArtifactWriteBudgetOwner,
+    'assertReserved' | 'assertAllocation' | 'release'
+  >
   captureProducer: (
     request: CreateArtifactVersionRequest,
     createdAt: Date,
@@ -163,7 +404,8 @@ type ArtifactProvenanceVersionWriterOptions = {
   projectVersionFile: (
     version: PersistedVersionFileRecord,
     projectId: string,
-    appSessionId: string
+    appSessionId: string,
+    snapshot?: { environmentName?: string }
   ) => Promise<ArtifactVersionFile>
 }
 
@@ -181,7 +423,7 @@ class ArtifactProvenanceVersionWriter {
     appGeneratedProducer?: AppGeneratedArtifactWriteProducer
   ): Promise<ArtifactVersionFile> {
     return this.withSessionWrite(request, (writeVersion) =>
-      writeVersion(request, publishCompatibilityRouting, signal, appGeneratedProducer)
+      writeVersion(request, publishCompatibilityRouting, signal, { appGeneratedProducer })
     )
   }
 
@@ -246,7 +488,7 @@ class ArtifactProvenanceVersionWriter {
     request: CreateArtifactVersionRequest,
     publishCompatibilityRouting: PublishCompatibilityRouting,
     signal?: AbortSignal,
-    appGeneratedProducer?: AppGeneratedArtifactWriteProducer
+    context?: VersionWriteContext
   ): Promise<ArtifactVersionFile> {
     if (request.resourceReservationId) {
       if (
@@ -277,7 +519,7 @@ class ArtifactProvenanceVersionWriter {
         request,
         publishCompatibilityRouting,
         signal,
-        appGeneratedProducer
+        context
       )
     } catch (error) {
       if (request.resourceReservationId) {
@@ -312,7 +554,13 @@ class ArtifactProvenanceVersionWriter {
     request: CreateArtifactVersionRequest,
     publishCompatibilityRouting: PublishCompatibilityRouting,
     signal?: AbortSignal,
-    appGeneratedProducer?: AppGeneratedArtifactWriteProducer
+    {
+      appGeneratedProducer,
+      inlineReplay,
+      replayChecked,
+      pendingFile: writtenFile,
+      deferNotebookMirrors
+    }: VersionWriteContext = {}
   ): Promise<ArtifactVersionFile> {
     const projectId = assertSafeSegment(request.projectId, 'project id')
     const appSessionId = assertSafeSegment(request.appSessionId, 'session id')
@@ -328,21 +576,21 @@ class ArtifactProvenanceVersionWriter {
     )
     const normalizedFilename = normalizeArtifactFilename(request.filename)
     const client = await this.options.getClient()
-    const existing = await client.artifactVersion.findUnique({
-      where: { writeOperationId },
-      include: {
-        artifact: true,
-        messageSnapshot: true,
-        inputs: { orderBy: { ordinal: 'asc' } }
-      }
-    })
+    // Inline hits go straight from lookup to request validation under this session lock.
+    // A miss still needs a fresh lookup after preparing the pending file.
+    const existing =
+      inlineReplay ??
+      (replayChecked ? undefined : await readReplayVersion(client, writeOperationId))
 
     if (existing) {
-      const agentVersion = requireGeneratedArtifactVersion(existing)
+      const agentVersion =
+        existing.promptMessageId || existing.runtimeSegmentId
+          ? requireAgentArtifactMetadata(existing, !!existing.evidenceBytes)
+          : requireGeneratedArtifactVersion(existing)
       if (
         agentVersion.writeRequestChecksum !== writeRequestChecksum ||
-        agentVersion.artifact.projectId !== projectId ||
-        agentVersion.artifact.sessionId !== appSessionId
+        agentVersion.projectId !== projectId ||
+        agentVersion.sessionId !== appSessionId
       ) {
         throw new Error(
           `Artifact write operation was reused for a different request: ${writeOperationId}`
@@ -350,7 +598,7 @@ class ArtifactProvenanceVersionWriter {
       }
       if (agentVersion.state === 'staging') {
         return this.options.recoverStagingVersion(
-          agentVersion,
+          requireGeneratedArtifactVersion(agentVersion),
           projectId,
           appSessionId,
           request.filename,
@@ -364,17 +612,23 @@ class ArtifactProvenanceVersionWriter {
       if (agentVersion.state === 'pending') {
         await publishCompatibilityRouting(agentVersion, { replaceUnroutedBytes: true, signal })
       }
-      return this.options.projectVersionFile(agentVersion, projectId, appSessionId)
+      return this.options.projectVersionFile(
+        agentVersion,
+        projectId,
+        appSessionId,
+        agentVersion.snapshot
+      )
     }
 
-    const pendingFiles = await this.options.compatibilityRepository.listPendingRunFiles({
-      projectId: projectId,
-      sessionId: artifactStorageSessionId,
-      runId: artifactRunId
-    })
-    const matchingPendingFiles = pendingFiles.filter(
-      (file) => normalizeArtifactFilename(file.name) === normalizedFilename
-    )
+    // A live transaction already resolved the exact file under the pending write lock.
+    // Keep the alias and ambiguity checks for standalone writes and alternate spellings.
+    const matchingPendingFiles =
+      writtenFile?.name === request.filename
+        ? [writtenFile]
+        : await this.options.compatibilityRepository.listPendingRunFiles(
+            { projectId, sessionId: artifactStorageSessionId, runId: artifactRunId },
+            (name) => normalizeArtifactFilename(name) === normalizedFilename
+          )
     const pendingFile =
       matchingPendingFiles.find((file) => file.name === request.filename) ??
       (matchingPendingFiles.length === 1 ? matchingPendingFiles[0] : undefined)
@@ -403,19 +657,30 @@ class ArtifactProvenanceVersionWriter {
     let versionCommitted = false
     try {
       await mkdir(stagingDirectory, { recursive: true })
-      const pendingStat = await stat(pendingFile.path)
+      const freeBytes = await availableBytes(stagingDirectory)
+      const pendingStat = await lstat(pendingFile.path, { bigint: true })
+      if (!pendingStat.isFile())
+        throw new Error(`Pending artifact file not found: ${request.filename}`)
       assertDiskReserve(
-        await availableBytes(stagingDirectory),
-        pendingStat.size,
+        freeBytes,
+        Number(pendingStat.size),
         this.options.resourceBudgets?.diskReserveBytes ?? LOCAL_RESOURCE_BUDGETS.diskReserveBytes
       )
+      // A standalone reservation supplies an expectation, not a verified file identity.
+      const digest = writtenFile?.path === pendingFile.path ? writtenFile.digest : undefined
       const contentDigest = await copyFileWithinBudget(
         pendingFile.path,
         stagingContentPath,
         this.options.resourceBudgets?.artifactFileBytes ?? LOCAL_RESOURCE_BUDGETS.artifactFileBytes,
-        signal
+        signal,
+        undefined,
+        undefined,
+        pendingStat,
+        this.options.durability,
+        digest && canReuseFileDigest(digest.stats, pendingStat)
+          ? { sizeBytes: Number(pendingStat.size), checksum: digest.checksum }
+          : undefined
       )
-      await this.options.durability.syncFile(stagingContentPath)
       const { checksum, sizeBytes } = contentDigest
       if (request.resourceChecksum && request.resourceChecksum !== checksum) {
         throw new Error('Artifact write reservation checksum does not match staged content.')
@@ -432,84 +697,66 @@ class ArtifactProvenanceVersionWriter {
         appSessionId,
         promptMessageId: request.promptMessageId
       })
-      const persisted = await withVersionAllocationRetry(() =>
+      const imageEdit =
+        request.imageTaskId ||
+        (appGeneratedProducer?.kind === 'connector' &&
+          appGeneratedProducer.connectorId === 'image-model' &&
+          appGeneratedProducer.toolId === 'edit_image')
+      const {
+        persisted,
+        prepared,
+        lineageFilename: previousLineageFilename
+      } = await withVersionAllocationRetry(() =>
         client.$transaction(async (transaction) => {
-          const origin = await transaction.fileOriginSession.upsert({
-            where: { projectId_sessionId: { projectId, sessionId: appSessionId } },
-            create: {
-              projectId,
-              sessionId: appSessionId,
-              titleSnapshot: request.titleSnapshot
-            },
-            update: request.titleSnapshot ? { titleSnapshot: request.titleSnapshot } : {}
+          const originKey = { projectId, sessionId: appSessionId }
+          // Only the origin and an empty lineage can be written before the
+          // budget check. Neither changes the version totals in this transaction.
+          const allocation = await readVersionAllocation(transaction, {
+            ...originKey,
+            normalizedFilename,
+            usage: usageQuery({ projectId, appSessionId, artifactRunId }),
+            sourceId: request.lineageId,
+            baseRunId: imageEdit ? undefined : artifactRunId
           })
-          if (origin.state !== 'active') {
-            throw new Error('Artifact origin Session is being deleted and cannot accept a Version.')
-          }
-
-          const sourceLineage = request.lineageId
-            ? await transaction.artifactLineage.findFirst({
-                where: { id: request.lineageId, projectId }
-              })
-            : undefined
-          if (request.lineageId && !sourceLineage)
-            throw new Error('Source artifact lineage is unavailable.')
-          // Cross-session outputs belong to the task session. The input edge records their origin.
-          let lineage =
-            sourceLineage?.sessionId === appSessionId
-              ? sourceLineage
-              : await transaction.artifactLineage.findUnique({
-                  where: {
-                    projectId_sessionId_normalizedFilename: {
-                      projectId,
-                      sessionId: appSessionId,
-                      normalizedFilename
-                    }
-                  }
-                })
-          if (!lineage) {
-            lineage = await transaction.artifactLineage.create({
-              data: {
-                id: this.options.createId(),
-                projectId,
-                sessionId: appSessionId,
-                normalizedFilename,
-                filename: request.filename
-              }
+          if (allocation.originState === null) {
+            await transaction.fileOriginSession.create({
+              data: { ...originKey, titleSnapshot: request.titleSnapshot },
+              select: { state: true }
+            })
+          } else if (request.titleSnapshot) {
+            await transaction.fileOriginSession.update({
+              where: { projectId_sessionId: originKey },
+              data: { titleSnapshot: request.titleSnapshot },
+              select: { state: true }
             })
           }
 
-          const imageEdit =
-            request.imageTaskId ||
-            (appGeneratedProducer?.kind === 'connector' &&
-              appGeneratedProducer.connectorId === 'image-model' &&
-              appGeneratedProducer.toolId === 'edit_image')
-          const [latest, basedOnVersion] = await Promise.all([
-            transaction.artifactVersion.aggregate({
-              where: { artifactId: lineage.id },
-              _max: { versionNumber: true }
-            }),
-            imageEdit
-              ? undefined
-              : transaction.artifactVersion.findFirst({
-                  where: {
-                    artifactId: lineage.id,
-                    OR: [
-                      { artifactRunId, state: { in: ['pending', 'finalized'] } },
-                      ...(lineage.currentVersionId ? [{ id: lineage.currentVersionId }] : [])
-                    ]
-                  },
-                  orderBy: { versionNumber: 'desc' },
-                  select: { id: true }
-                })
-          ])
-          const versionNumber = (latest._max.versionNumber ?? 0) + 1
+          const lineageId = allocation.lineageId ?? this.options.createId()
+          if (allocation.lineageId === null) {
+            await transaction.artifactLineage.create({
+              data: {
+                id: lineageId,
+                ...originKey,
+                normalizedFilename,
+                filename: request.filename
+              },
+              select: { id: true }
+            })
+          }
+
+          const versionNumber = Number(allocation.versionNumber ?? 0) + 1
+          const basedOnVersionId = imageEdit
+            ? appGeneratedProducer?.inputFiles?.find(
+                (input) =>
+                  input.sourceKind === 'artifact-version' && input.sourceFileId === lineageId
+              )?.inputFileVersionId
+            : (allocation.basedOnVersionId ?? undefined)
           const contentStorageKey = storageKey(
             'artifacts',
             projectId,
             appSessionId,
             '.provenance',
-            lineage.id,
+            lineageId,
             'versions',
             versionId,
             'content'
@@ -519,7 +766,7 @@ class ArtifactProvenanceVersionWriter {
             projectId,
             appSessionId,
             '.provenance',
-            lineage.id,
+            lineageId,
             'versions',
             versionId,
             'evidence.json'
@@ -527,20 +774,20 @@ class ArtifactProvenanceVersionWriter {
           const prepared = this.options.prepareVersionPersistence({
             request,
             producer,
-            artifactId: lineage.id,
+            artifactId: lineageId,
             versionId,
             versionNumber,
             checksum,
             sizeBytes,
             createdAt
           })
-          const executionSnapshotStorageKey = prepared.executionSnapshotJson
+          const executionSnapshotStorageKey = prepared.execution?.json
             ? storageKey(
                 'artifacts',
                 projectId,
                 appSessionId,
                 '.provenance',
-                lineage.id,
+                lineageId,
                 'versions',
                 versionId,
                 'execution.json'
@@ -548,133 +795,138 @@ class ArtifactProvenanceVersionWriter {
             : undefined
           const contentBlobId = contentBlobIdForVersion('artifact-version', versionId)
 
-          const countedStates = ['staging', 'pending', 'finalized']
-          const [turnUsage, sessionUsage] = await Promise.all([
-            transaction.artifactVersion.aggregate({
-              where: { artifactRunId, state: { in: countedStates } },
-              _sum: { sizeBytes: true }
-            }),
-            transaction.artifactVersion.aggregate({
-              where: {
-                artifact: { projectId, sessionId: appSessionId },
-                state: { in: countedStates }
-              },
-              _sum: { sizeBytes: true }
-            })
-          ])
-          assertWithinResourceBudget(
-            'turn',
-            Number(turnUsage._sum.sizeBytes ?? 0n) + sizeBytes,
-            this.options.resourceBudgets?.artifactTurnBytes ??
-              LOCAL_RESOURCE_BUDGETS.artifactTurnBytes
-          )
-          assertWithinResourceBudget(
-            'session',
-            Number(sessionUsage._sum.sizeBytes ?? 0n) + sizeBytes,
-            this.options.resourceBudgets?.artifactSessionBytes ??
-              LOCAL_RESOURCE_BUDGETS.artifactSessionBytes
-          )
+          this.options.writeBudgetOwner.assertAllocation(allocation, sizeBytes)
 
-          return requireGeneratedArtifactVersion(
-            await transaction.artifactVersion.create({
-              data: {
-                id: versionId,
-                artifactId: lineage.id,
-                versionNumber,
-                filename: request.filename,
-                basedOnVersionId: imageEdit
-                  ? appGeneratedProducer?.inputFiles?.find(
-                      (input) =>
-                        input.sourceKind === 'artifact-version' && input.sourceFileId === lineage.id
-                    )?.inputFileVersionId
-                  : basedOnVersion?.id,
-                artifactRunId,
-                writeOperationId,
-                writeRequestChecksum,
-                rootFrameId: assertSafeSegment(request.rootFrameId, 'root frame id'),
-                agentFrameId: assertSafeSegment(request.agentFrameId, 'agent frame id'),
-                messageBranchId: assertSafeSegment(request.messageBranchId, 'message branch id'),
-                runtimeSegmentId:
-                  request.runtimeSegmentId === null
-                    ? null
-                    : assertSafeSegment(request.runtimeSegmentId, 'runtime segment id'),
-                promptMessageId:
-                  request.promptMessageId === null
-                    ? null
-                    : assertSafeSegment(request.promptMessageId, 'prompt message id'),
-                notebookSessionId: prepared.notebookSessionId,
-                producerRunId: prepared.producerRunId,
-                producerRunIndex: prepared.producerRunIndex,
-                state: 'staging',
-                contentBlobId,
-                contentStorageKey,
-                evidenceStorageKey,
-                contentType: request.contentType,
-                sizeBytes: BigInt(sizeBytes),
-                checksum,
-                evidenceJson: prepared.evidenceJson,
-                evidenceChecksum: prepared.evidenceChecksum,
-                evidenceSchemaVersion: 1,
-                executionSnapshotJson: prepared.executionSnapshotJson,
-                executionSnapshotChecksum: prepared.executionSnapshotChecksum,
-                executionSnapshotStorageKey,
-                executionSnapshotSchemaVersion: prepared.executionSnapshotJson ? 2 : undefined,
-                ...(prepared.inputs ? { inputs: prepared.inputs } : {}),
-                ...(literatureManifest
-                  ? {
-                      literatureManifest: {
-                        create: {
-                          schemaVersion: literatureManifest.schemaVersion,
-                          styleId: literatureManifest.styleId,
-                          locale: literatureManifest.locale,
-                          manifestJson: literatureManifest.manifestJson,
-                          checksum: literatureManifest.checksum,
-                          createdAt
-                        }
+          // Reuse the scalar values from this insert only. Keep nested writes out
+          // of the version passed to routing and mirror publication.
+          const version = {
+            id: versionId,
+            artifactId: lineageId,
+            versionNumber,
+            filename: request.filename,
+            basedOnVersionId,
+            artifactRunId,
+            writeOperationId,
+            writeRequestChecksum,
+            rootFrameId: assertSafeSegment(request.rootFrameId, 'root frame id'),
+            agentFrameId: assertSafeSegment(request.agentFrameId, 'agent frame id'),
+            messageBranchId: assertSafeSegment(request.messageBranchId, 'message branch id'),
+            runtimeSegmentId:
+              request.runtimeSegmentId === null
+                ? null
+                : assertSafeSegment(request.runtimeSegmentId, 'runtime segment id'),
+            promptMessageId:
+              request.promptMessageId === null
+                ? null
+                : assertSafeSegment(request.promptMessageId, 'prompt message id'),
+            notebookSessionId: prepared.notebookSessionId,
+            producerRunId: prepared.producerRunId,
+            producerRunIndex: prepared.producerRunIndex,
+            state: 'staging',
+            contentBlobId,
+            contentStorageKey,
+            evidenceStorageKey,
+            contentType: request.contentType,
+            sizeBytes: BigInt(sizeBytes),
+            checksum,
+            evidenceJson: prepared.evidence.json,
+            evidenceChecksum: prepared.evidence.checksum,
+            evidenceSchemaVersion: 1,
+            executionSnapshotJson: prepared.execution?.json,
+            executionSnapshotChecksum: prepared.execution?.checksum,
+            executionSnapshotStorageKey,
+            executionSnapshotSchemaVersion: prepared.execution?.json ? 2 : undefined,
+            createdAt
+          }
+          const stored = await transaction.artifactVersion.create({
+            data: {
+              ...version,
+              ...(prepared.inputs ? { inputs: prepared.inputs } : {}),
+              ...(literatureManifest
+                ? {
+                    literatureManifest: {
+                      create: {
+                        schemaVersion: literatureManifest.schemaVersion,
+                        styleId: literatureManifest.styleId,
+                        locale: literatureManifest.locale,
+                        manifestJson: literatureManifest.manifestJson,
+                        checksum: literatureManifest.checksum,
+                        createdAt
                       }
                     }
-                  : {}),
-                createdAt
-              }
-            })
-          )
+                  }
+                : {})
+            },
+            // Read database defaults and nullable values, and independently
+            // check the stored checksums against the freshly prepared mirrors.
+            select: {
+              originKind: true,
+              managedVisibleAt: true,
+              updatedAt: true,
+              producerRunId: true,
+              contentType: true,
+              executionSnapshotStorageKey: true,
+              evidenceChecksum: true,
+              executionSnapshotChecksum: true
+            }
+          })
+          const persisted = requireGeneratedArtifactVersion({
+            ...version,
+            ...stored,
+            executionSnapshotJson: version.executionSnapshotJson ?? null
+          })
+          return {
+            persisted,
+            prepared,
+            lineageFilename: allocation.lineageFilename ?? request.filename
+          }
         })
       )
       stagingRowPersisted = true
 
-      const evidencePath = join(stagingDirectory, 'evidence.json')
-      await writeFile(evidencePath, persisted.evidenceJson, 'utf8')
-      await this.syncAndVerifyFile(
-        evidencePath,
-        persisted.evidenceChecksum,
-        `Artifact Version evidence mirror is corrupt: ${persisted.id}`,
+      checkMirrorCancellation(signal)
+      const registerMirrors = await this.options.mirrors.stage(
+        persisted,
+        prepared,
+        stagingDirectory,
+        !!deferNotebookMirrors,
         signal
       )
-      if (persisted.executionSnapshotJson) {
-        const executionPath = join(stagingDirectory, 'execution.json')
-        await writeFile(executionPath, persisted.executionSnapshotJson, 'utf8')
-        await this.syncAndVerifyFile(
-          executionPath,
-          persisted.executionSnapshotChecksum!,
-          `Artifact Version execution mirror is corrupt: ${persisted.id}`,
-          signal
-        )
-      }
       const finalContentPath = join(
         this.options.storageRoot,
         ...persisted.contentStorageKey.split('/')
       )
-      await mkdir(dirname(dirname(finalContentPath)), { recursive: true })
-      await this.options.durability.syncDirectory(stagingDirectory)
       const finalDirectory = dirname(finalContentPath)
-      await rename(stagingDirectory, finalDirectory)
-      await this.options.durability.syncDirectory(dirname(finalDirectory))
+      const versionsDirectory = dirname(finalDirectory)
+      const firstVersion = persisted.versionNumber === 1
+      if (firstVersion) await mkdir(versionsDirectory, { recursive: true })
+      await this.options.durability.syncDirectory(stagingDirectory)
+      checkMirrorCancellation(signal)
+      try {
+        await rename(stagingDirectory, finalDirectory)
+      } catch (error) {
+        // Later versions normally share an existing directory. An earlier
+        // allocation may still be staging, or its directory may be missing.
+        if (firstVersion || (error as NodeJS.ErrnoException)?.code !== 'ENOENT') throw error
+        if (!(await lstat(stagingDirectory)).isDirectory()) throw error
+        await mkdir(versionsDirectory, { recursive: true })
+        checkMirrorCancellation(signal)
+        await rename(stagingDirectory, finalDirectory)
+      }
+      await this.options.durability.syncDirectory(versionsDirectory)
 
-      await publishCompatibilityRouting(persisted, { allowRoutingReplacement: true, signal })
-      const finalized = await client.$transaction(async (transaction) => {
+      await publishCompatibilityRouting(persisted, {
+        allowRoutingReplacement: true,
+        signal,
+        pendingDigest:
+          writtenFile && pendingStat.size === BigInt(sizeBytes)
+            ? { stats: pendingStat, checksum }
+            : undefined
+      })
+      const commit = client.$transaction(async (transaction) => {
         const contentBlobId =
           persisted.contentBlobId ?? contentBlobIdForVersion('artifact-version', persisted.id)
-        await registerContentBlob(transaction, {
+        const { hasPdfDocument } = await publishVerifiedContentBlob(transaction, {
           id: contentBlobId,
           storageKey: persisted.contentStorageKey,
           checksum: persisted.checksum,
@@ -682,26 +934,53 @@ class ArtifactProvenanceVersionWriter {
           contentType: persisted.contentType,
           createdAt: persisted.createdAt
         })
-        await markContentBlobAvailable(transaction, {
-          id: contentBlobId,
-          storageKey: persisted.contentStorageKey,
-          checksum: persisted.checksum,
-          sizeBytes: persisted.sizeBytes
-        })
-        await bindManagedPdfVersion(transaction, 'artifact-version', persisted.id)
-        await transaction.artifactLineage.update({
-          where: { id: persisted.artifactId },
-          data: { filename: request.filename }
-        })
-        return requireGeneratedArtifactVersion(
-          await transaction.artifactVersion.update({
-            where: { id: persisted.id },
+        if (hasPdfDocument)
+          await bindManagedPdfVersion(transaction, 'artifact-version', persisted.id)
+        if (previousLineageFilename !== request.filename) {
+          await transaction.artifactLineage.update({
+            where: { id: persisted.artifactId },
+            data: { filename: request.filename },
+            select: { id: true }
+          })
+        }
+        // The staging payloads have already been validated for the mirrors.
+        // Skip returning them from SQLite only for the same Notebook revision.
+        if (producer.state === 'available' && producer.kind === 'notebook') {
+          const updated = await transaction.artifactVersion.updateMany({
+            where: {
+              id: persisted.id,
+              state: 'staging',
+              updatedAt: persisted.updatedAt,
+              evidenceChecksum: persisted.evidenceChecksum,
+              executionSnapshotChecksum: persisted.executionSnapshotChecksum
+            },
             data: { state: 'pending' }
           })
-        )
+          if (updated.count === 1) {
+            return {
+              version: { ...persisted, state: 'pending' },
+              snapshot: { environmentName: producer.environmentName }
+            }
+          }
+        }
+        return {
+          version: requireGeneratedArtifactVersion(
+            await transaction.artifactVersion.update({
+              where: { id: persisted.id },
+              data: { state: 'pending' }
+            })
+          )
+        }
       })
+      registerMirrors?.(finalDirectory, commit)
+      const finalized = await commit
       versionCommitted = true
-      return await this.options.projectVersionFile(finalized, projectId, appSessionId)
+      return await this.options.projectVersionFile(
+        finalized.version,
+        projectId,
+        appSessionId,
+        finalized.snapshot
+      )
     } catch (error) {
       // Once SQLite owns the staging row, its copied bytes are recovery state for an idempotent
       // transport retry. Removing them here would force a retry to reread a mutable pending source.
@@ -718,26 +997,12 @@ class ArtifactProvenanceVersionWriter {
       )
     }
   }
-
-  private async syncAndVerifyFile(
-    path: string,
-    expectedChecksum: string,
-    corruptMessage: string,
-    signal?: AbortSignal
-  ): Promise<void> {
-    await this.options.durability.syncFile(path)
-    const { checksum } = await digestFileWithinBudget(
-      path,
-      this.options.resourceBudgets?.artifactFileBytes ?? LOCAL_RESOURCE_BUDGETS.artifactFileBytes,
-      signal
-    )
-    if (checksum !== expectedChecksum) throw new Error(corruptMessage)
-  }
 }
 
 export { ArtifactProvenanceVersionWriter, normalizeArtifactFilename }
 export type {
   CompatibilityRoutingPublicationOptions,
+  CompatibilityRoutingVersion,
   PersistedVersionFileRecord,
   PublishCompatibilityRouting,
   StagingArtifactVersionRecord

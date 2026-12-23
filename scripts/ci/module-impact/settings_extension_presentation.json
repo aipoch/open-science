@@ -42,6 +42,8 @@
     "src/renderer/src/pages/settings/SkillMarketplace.tsx",
     "src/renderer/src/pages/settings/SkillMarketplaceBatch.render.test.tsx",
     "src/renderer/src/pages/settings/SkillMarketplaceBatch.tsx",
+    "src/renderer/src/pages/settings/SkillMarketplaceSourceBar.tsx",
+    "src/renderer/src/pages/settings/SkillMarketplaceSourcesDialog.tsx",
     "src/renderer/src/pages/settings/SkillMarketplaceUpdateDialog.tsx",
     "src/renderer/src/pages/settings/SkillUploadView.render.test.tsx",
     "src/renderer/src/pages/settings/SkillUploadView.tsx",

@@ -5,6 +5,7 @@ import { codeBuddyStorageDir } from '../agent-framework/codebuddy'
 import { codexStorageDir, codexSubscriptionStorageDir } from '../agent-framework/codex'
 import { opencodeStorageDir } from '../agent-framework/opencode'
 import { getAppClaudeConfigDir } from '../settings/provider-env'
+import { ApplicationCommandError } from '../../shared/application-command-contract'
 import type { SessionPermissionProfileState } from '../../shared/permission-profiles'
 import { SESSION_PLAN_SYSTEM_PROMPT_APPEND } from '../session-plan/guidance'
 import { SESSION_PLAN_FILE_SYSTEM_PROMPT_APPEND } from '../session-plan/plan-context-guidance'
@@ -158,7 +159,8 @@ const composeAcpRuntimeSessionOwners = (options: AcpRuntimeOptions, base: AcpRun
         reviewerSessions.hasPendingSessionId(sessionId)
       )
       if (pendingReviewerCollision) {
-        return new Error(
+        return new ApplicationCommandError(
+          'session-in-use',
           `Primary session id collision with pending reviewer: ${pendingReviewerCollision}`
         )
       }
@@ -166,7 +168,10 @@ const composeAcpRuntimeSessionOwners = (options: AcpRuntimeOptions, base: AcpRun
         reviewerSessions.hasActiveSessionId(sessionId)
       )
       return activeReviewerCollision
-        ? new Error(`Primary session id collision with reviewer: ${activeReviewerCollision}`)
+        ? new ApplicationCommandError(
+            'session-in-use',
+            `Primary session id collision with reviewer: ${activeReviewerCollision}`
+          )
         : undefined
     },
     removeStartupBlocker: (token) => base.generationActivity.releaseStartup(token)
@@ -202,6 +207,8 @@ const composeAcpRuntimeSessionOwners = (options: AcpRuntimeOptions, base: AcpRun
     options.permissionWait?.sessions,
     options.permissionWait?.onContinuationSessionUpdated,
     {
+      providerSessionId: (sessionId) =>
+        sessionRegistry.lookup(sessionId)?.attachment?.providerSessionId,
       descriptor: () => {
         const backend = base.backendGeneration.current
         const target =

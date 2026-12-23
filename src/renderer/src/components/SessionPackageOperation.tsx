@@ -1,6 +1,19 @@
 import { copyText } from '@/lib/clipboard'
-import { openPackageAttachment } from '@/lib/package-attachments/package-attachment-actions'
-import { getPackageIntroduction } from '../../../shared/package-attachment'
+import {
+  hasImportedAttachments,
+  invalidateImportedAttachments
+} from '@/lib/package-attachments/use-package-attachments'
+import { usePreviewWorkbenchStore } from '@/stores/preview-workbench-store'
+import {
+  openPackageAttachment,
+  openPackageGuide,
+  packageGuideId,
+  revealPackageGuide
+} from '@/lib/package-attachments/package-attachment-actions'
+import {
+  getPackageIntroduction,
+  type PackageAttachmentGroup
+} from '../../../shared/package-attachment'
 import { PackageWebOmissions } from './PackageWebOmissions'
 import { importSessionPackage } from '@/lib/session-package-import'
 import {
@@ -72,9 +85,8 @@ import { useNavigationStore } from '@/stores/navigation-store'
 import { useProjectStore } from '@/stores/project-store'
 import { useSessionStore } from '@/stores/session-store'
 import { useSettingsStore } from '@/stores/settings-store'
-import { usePreviewWorkbenchStore } from '@/stores/preview-workbench-store'
 import { useTeamCaseStore } from '@/stores/team-cases-store'
-import { createSessionReplayItem } from '@/pages/workspace/workspace-session-actions'
+import { previewTab, sessionTab, useWorkspaceTabs } from '@/stores/workspace-tabs-store'
 import { drainWorkspaceRuntimeEventsForPersistence } from '@/lib/acp/useWorkspaceAgentRuntime'
 import { forkSession } from '@/lib/session-fork'
 import { flushSessionPersistence } from '@/lib/session-persistence/session-persistence'
@@ -93,27 +105,48 @@ const openPackageSession = (operation: PackageOperationSnapshot): boolean => {
   if (operation.kind !== 'import')
     return useNavigationStore.getState().openSession(projectId, sessionId, 'user')
   return useNavigationStore.getState().openSession(projectId, sessionId, 'user', () => {
-    const session = useSessionStore.getState().sessions.find((item) => item.id === sessionId)
     const revision = useNavigationStore.getState().explicitNavigationRevision
-    void window.api.packageAttachments
-      ?.list({ projectId })
-      .then((groups) => {
-        const group = groups.find((g) => g.index.sessionId === sessionId)
-        const note = getPackageIntroduction(group?.index)
+    const initial = useWorkspaceTabs.getState().projects[projectId]
+    const panel = usePreviewWorkbenchStore.getState().panelState
+    // The imported conversation owns the first fresh read, including any retry.
+    invalidateImportedAttachments(projectId)
+    const open = (): void => {
+      const navigation = useNavigationStore.getState()
+      const current = useWorkspaceTabs.getState().projects[projectId]
+      if (
+        !initial ||
+        current?.conversation !== initial.conversation ||
+        current.preview !== initial.preview ||
+        current.conversationCollapsed !== initial.conversationCollapsed ||
+        usePreviewWorkbenchStore.getState().panelState !== panel ||
+        navigation.explicitNavigationRevision !== revision ||
+        navigation.view !== 'workspace' ||
+        navigation.activeProjectId !== projectId ||
+        useSessionStore.getState().selectedSessionId !== sessionId
+      )
+        return
+      const source = initial.conversation
+      let consumed = false
+      openPackageGuide(projectId, sessionId, (group?: PackageAttachmentGroup) => {
+        if (consumed) return
+        consumed = true
+        if (!group) return
+        const note = getPackageIntroduction(group.index)
+        const layout = useWorkspaceTabs.getState().projects[projectId]
         if (
-          group &&
           note &&
+          layout?.conversation === source &&
+          source.active === sessionTab(sessionId) &&
+          layout.preview.active === previewTab(packageGuideId(projectId, sessionId)) &&
+          !layout.conversationCollapsed &&
           useNavigationStore.getState().explicitNavigationRevision === revision &&
           useSessionStore.getState().selectedSessionId === sessionId
-        )
-          openPackageAttachment(group, note)
+        ) {
+          openPackageAttachment(group, note, 'conversation')
+        }
       })
-      .catch(() => undefined)
-    usePreviewWorkbenchStore
-      .getState()
-      .upsertAndActivateItem(
-        createSessionReplayItem(projectId, sessionId, session?.title ?? sessionId)
-      )
+    }
+    usePackageOperationStore.setState({ pendingGuide: { projectId, sessionId, open } })
   })
 }
 
@@ -1055,6 +1088,30 @@ export const SessionPackageOperation = ({
   const openImported = async (): Promise<void> => {
     try {
       await useProjectStore.getState().loadProjects()
+      // The desktop success receipt can still be open after automatic navigation.
+      const imported = operation.result?.imported
+      if (
+        operation.kind === 'import' &&
+        openedImport.current === operation.id &&
+        imported &&
+        useNavigationStore.getState().view === 'workspace' &&
+        useNavigationStore.getState().activeProjectId === imported.projectId
+      ) {
+        if (revealPackageGuide(imported.projectId, imported.sessionId, dismiss)) return
+        const layout = useWorkspaceTabs.getState().projects[imported.projectId]
+        if (
+          useSessionStore.getState().selectedSessionId === imported.sessionId &&
+          layout?.conversation.active === sessionTab(imported.sessionId) &&
+          !layout.conversationCollapsed
+        ) {
+          const hasAttachments = hasImportedAttachments(imported.projectId, imported.sessionId)
+          if (hasAttachments !== undefined) {
+            if (hasAttachments) openPackageGuide(imported.projectId, imported.sessionId)
+            dismiss()
+            return
+          }
+        }
+      }
       if (openPackageSession(operation)) dismiss()
     } catch (caught) {
       setError({

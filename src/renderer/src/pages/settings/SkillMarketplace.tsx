@@ -1,3 +1,4 @@
+import { isRemoteWebSurface } from '@/lib/session-package-capabilities'
 import { TeamSkillMarket } from './team-skills/TeamSkillMarket'
 import { useTeamSkillConnection, useTeamSkillContext } from './team-skills/team-skill-api'
 import { TeamSkillUpdateBadge } from './team-skills/TeamSkillProvider'
@@ -5,16 +6,31 @@ import { ResourceDetailActions, ResourceDetailHeader } from '../marketplace/Reso
 import { ScrollText } from 'lucide-react'
 import type { SkillMarketplaceView } from '../../lib/settings-navigation'
 import { SkillMarketplaceUpdateDialog } from './SkillMarketplaceUpdateDialog'
+import {
+  SkillMarketplaceSourcesDialog,
+  SkillMarketplaceAddSourceDialog
+} from './SkillMarketplaceSourcesDialog'
+import {
+  SkillMarketplaceCategoryBar,
+  SkillMarketplaceSourceBar,
+  SkillMarketplaceSourceIcon,
+  type SourceBarItem
+} from './SkillMarketplaceSourceBar'
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
-import { CircleCheck, ChevronDown, Download, LoaderCircle, Trash2 } from 'lucide-react'
+import { CircleCheck, ChevronDown, Download, LoaderCircle, Star, Trash2 } from 'lucide-react'
 import { useSettingsStore } from '@/stores/settings-store'
-import { skillMarketplaceStableVersionPattern } from '../../../../shared/skill-marketplace'
+import {
+  OFFICIAL_SKILL_MARKETPLACE_SOURCE_ID,
+  isSkillMarketplaceEntryInstallable
+} from '../../../../shared/skill-marketplace'
 import type {
   SkillMarketplaceCatalog,
   SkillMarketplaceCatalogRequest,
+  SkillMarketplaceDetailRequest,
   SkillMarketplaceInstallation,
   SkillMarketplaceInstallResult,
-  SkillMarketplaceResult
+  SkillMarketplaceResult,
+  SkillMarketplaceSourceView
 } from '../../../../shared/skill-marketplace'
 import type {
   SkillMarketplaceUpdatePreview,
@@ -34,7 +50,7 @@ import {
   SelectValue
 } from '@/components/ui/select'
 import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from '@/components/ui/tooltip'
-import { SettingsSearchInput } from './SettingsSearchInput'
+import { SettingsSearchForm } from './SettingsSearchInput'
 import { SkillMarketplaceBatchControls, type MarketplaceBatchMode } from './SkillMarketplaceBatch'
 import {
   ResourceCatalogHeader,
@@ -59,6 +75,73 @@ import {
 import './skill-marketplace.css'
 
 export type { SkillMarketplaceView } from '../../lib/settings-navigation'
+
+const OFFICIAL_FALLBACK_SOURCE: SkillMarketplaceSourceView = {
+  id: OFFICIAL_SKILL_MARKETPLACE_SOURCE_ID,
+  kind: 'official',
+  name: 'Official',
+  url: 'https://statics.aipoch.com/open-science/skill-marketplace/v1/marketplace.json',
+  trust: 'official',
+  removable: false,
+  remoteSearch: false,
+  supportsBatch: true
+}
+
+const TEAM_SOURCE_BAR_ID = '__team__'
+
+function formatCompactStat(value: number): string {
+  if (!Number.isFinite(value) || value < 1000) return String(value)
+  return new Intl.NumberFormat(undefined, {
+    notation: 'compact',
+    maximumFractionDigits: 1
+  }).format(value)
+}
+
+function formatMarketplaceVersion(version: string): string {
+  if (version === 'latest') return 'latest'
+  const digest = version.match(/^sha256-([a-f0-9]{64})$/i)?.[1]
+  if (digest) return digest.slice(0, 8)
+  return version.startsWith('v') ? version : `v${version}`
+}
+
+const SORT_LABEL_KEYS = {
+  name: 'Name A–Z',
+  manifest: 'Catalog order',
+  downloads: 'Most downloaded',
+  updated_at: 'Recently updated',
+  stars: 'Most starred',
+  score: 'Top rated',
+  'all-time': 'All time',
+  trending: 'Trending',
+  hot: 'Hot'
+} as const
+
+const AUDIT_STATUS_LABEL_KEYS = {
+  pass: 'Pass',
+  warn: 'Warning',
+  fail: 'Fail',
+  unknown: 'Unknown'
+} as const
+
+function safeUpstreamRepositoryHref(entry: SkillMarketplaceEntry): string {
+  const { repository, commit, path } = entry.source
+  if (
+    /^https:\/\/github\.com\/[^/]+\/[^/]+\/?$/i.test(repository) &&
+    commit &&
+    !/^0{40}$/.test(commit)
+  ) {
+    const base = repository.replace(/\/+$/, '')
+    const encodedPath = path.split('/').filter(Boolean).map(encodeURIComponent).join('/')
+    return encodedPath ? `${base}/tree/${commit}/${encodedPath}` : `${base}/tree/${commit}`
+  }
+  return repository
+}
+
+function defaultSortForSource(source: SkillMarketplaceSourceView): string {
+  if (source.kind === 'skillhub') return 'downloads'
+  if (source.kind === 'skills-sh') return 'all-time'
+  return 'name'
+}
 
 function MetadataLink({
   href,
@@ -122,7 +205,7 @@ function MarketplaceInstallControls({
       active.current = false
     }
   }, [])
-  if (!skillMarketplaceStableVersionPattern.test(entry.version)) {
+  if (!isSkillMarketplaceEntryInstallable(entry)) {
     return (
       <span
         className="text-xs text-muted-foreground"
@@ -171,10 +254,15 @@ function MarketplaceInstallControls({
     setPending('preview')
     setFailure(undefined)
     setUpdateError(undefined)
+    const entrySourceId =
+      entry.sourceId && entry.sourceId !== OFFICIAL_SKILL_MARKETPLACE_SOURCE_ID
+        ? entry.sourceId
+        : undefined
     try {
       const result = await window.api.settings.getSkillMarketplaceDetail({
         id: entry.id,
         snapshotId,
+        ...(entrySourceId ? { sourceId: entrySourceId } : {}),
         previewUpdate: true
       })
       if (!active.current) return
@@ -233,11 +321,16 @@ function MarketplaceInstallControls({
     inFlight.current = true
     setPending('install')
     setFailure(undefined)
+    const entrySourceId =
+      entry.sourceId && entry.sourceId !== OFFICIAL_SKILL_MARKETPLACE_SOURCE_ID
+        ? entry.sourceId
+        : undefined
     let result: SkillMarketplaceInstallResult
     try {
       result = await window.api.settings.installSkillMarketplace({
         id: entry.id,
         snapshotId,
+        ...(entrySourceId ? { sourceId: entrySourceId } : {}),
         expectedVersion: installed?.version ?? null,
         ...(updateToken ? { updateToken } : {})
       })
@@ -560,70 +653,203 @@ function MarketplaceInstallControls({
 }
 
 export function SkillMarketplace(
-  props: Omit<Parameters<typeof OfficialSkillMarketplace>[0], 'sourceSwitch'>
+  props: Omit<
+    Parameters<typeof OfficialSkillMarketplace>[0],
+    'sourceSwitch' | 'activeSource' | 'sourcesDialog' | 'addAction'
+  > & {
+    renderAddAction?: (onAddSource?: () => void) => React.ReactNode
+    addTriggerRef?: React.RefObject<HTMLButtonElement | null>
+  }
 ): React.JSX.Element {
   const { t } = useTranslation()
   const connection = useTeamSkillConnection()
   const { marketIntent } = useTeamSkillContext()
+  const canListSources = typeof window.api?.settings?.listSkillMarketplaceSources === 'function'
+  const sourcesManageable =
+    canListSources &&
+    !isRemoteWebSurface() &&
+    typeof window.api.settings.inspectSkillMarketplaceSource === 'function' &&
+    typeof window.api.settings.addSkillMarketplaceSource === 'function' &&
+    typeof window.api.settings.removeSkillMarketplaceSource === 'function'
+  const [sources, setSources] = useState<SkillMarketplaceSourceView[]>([OFFICIAL_FALLBACK_SOURCE])
+  const [sourcesError, setSourcesError] = useState<string>()
+  const [activeSourceId, setActiveSourceId] = useState<string>(OFFICIAL_SKILL_MARKETPLACE_SOURCE_ID)
   const [source, setSource] = useState({ connection, team: false, intentKey: 0 })
   const [teamBatchActive, setTeamBatchActive] = useState(false)
+  const [addingSource, setAddingSource] = useState(false)
+  const sourcesTriggerRef = useRef<HTMLButtonElement>(null)
+
+  const loadSources = useCallback(
+    async (selectSourceId?: string): Promise<void> => {
+      if (!canListSources) return
+      try {
+        const loaded = await window.api.settings.listSkillMarketplaceSources()
+        const normalized = loaded.length > 0 ? loaded : [OFFICIAL_FALLBACK_SOURCE]
+        setSources(normalized)
+        setSourcesError(undefined)
+        if (selectSourceId) {
+          setActiveSourceId(
+            normalized.some((item) => item.id === selectSourceId)
+              ? selectSourceId
+              : OFFICIAL_SKILL_MARKETPLACE_SOURCE_ID
+          )
+          setSource((current) => ({ ...current, team: false }))
+        } else {
+          setActiveSourceId((current) =>
+            normalized.some((item) => item.id === current)
+              ? current
+              : OFFICIAL_SKILL_MARKETPLACE_SOURCE_ID
+          )
+        }
+      } catch {
+        setSourcesError(t('Could not load Marketplace sources.'))
+      }
+    },
+    [canListSources, t]
+  )
+
+  useEffect(() => {
+    if (!canListSources) return
+    let active = true
+    void window.api.settings
+      .listSkillMarketplaceSources()
+      .then((loaded) => {
+        if (!active) return
+        const normalized = loaded.length > 0 ? loaded : [OFFICIAL_FALLBACK_SOURCE]
+        setSources(normalized)
+        setSourcesError(undefined)
+        setActiveSourceId((current) =>
+          normalized.some((item) => item.id === current)
+            ? current
+            : OFFICIAL_SKILL_MARKETPLACE_SOURCE_ID
+        )
+      })
+      .catch(() => {
+        if (active) setSourcesError(t('Could not load Marketplace sources.'))
+      })
+    return () => {
+      active = false
+    }
+  }, [canListSources, t])
+
   if (source.connection !== connection) {
     setSource({ connection, team: false, intentKey: marketIntent?.key ?? 0 })
     if (teamBatchActive) setTeamBatchActive(false)
   } else if (marketIntent && marketIntent.key !== source.intentKey) {
     setSource({ connection, team: true, intentKey: marketIntent.key })
   }
+  const activeSource =
+    sources.find((item) => item.id === activeSourceId) ?? OFFICIAL_FALLBACK_SOURCE
+  const subscribedSources = sources.filter(
+    (item) => item.id !== OFFICIAL_SKILL_MARKETPLACE_SOURCE_ID
+  )
   const showTeam =
     source.connection === connection && source.team && props.view.kind === 'marketplace'
+  const showSourceGroup =
+    (Boolean(connection) || subscribedSources.length > 0 || sourcesManageable) &&
+    (props.view.kind === 'marketplace' || props.view.kind === 'marketplace-sources')
+  const selectSource = (sourceId: string): void => {
+    if (sourceId === TEAM_SOURCE_BAR_ID) {
+      if (connection) setSource({ connection, team: true, intentKey: source.intentKey })
+      return
+    }
+    setActiveSourceId(sourceId)
+    setSource((current) => ({ ...current, team: false }))
+    if (props.view.kind === 'marketplace-sources') {
+      props.onNavigate({ kind: 'marketplace' })
+    }
+  }
+
+  const sourceItems: SourceBarItem[] = [
+    {
+      id: OFFICIAL_SKILL_MARKETPLACE_SOURCE_ID,
+      kind: 'official',
+      label: t('Official'),
+      disabled: showTeam && teamBatchActive
+    },
+    ...subscribedSources.map((item) => ({
+      id: item.id,
+      kind: item.kind,
+      label: item.name,
+      disabled: showTeam && teamBatchActive
+    })),
+    ...(connection
+      ? [
+          {
+            id: TEAM_SOURCE_BAR_ID,
+            kind: 'team' as const,
+            label: t('Team'),
+            badge: <TeamSkillUpdateBadge />
+          }
+        ]
+      : [])
+  ]
+  const canManageSourcesUi =
+    sourcesManageable &&
+    (props.view.kind === 'marketplace' || props.view.kind === 'marketplace-sources')
   const sourceSwitch =
-    connection && props.view.kind === 'marketplace' ? (
-      <div
-        role="group"
-        aria-label={t('Marketplace source')}
-        className="inline-flex h-8 items-center rounded-lg border border-border/70 bg-muted/60 p-0.5"
-      >
-        <button
-          type="button"
-          aria-pressed={!showTeam}
-          disabled={showTeam && teamBatchActive}
-          onClick={() => setSource({ connection, team: false, intentKey: source.intentKey })}
-          className={`inline-flex h-7 cursor-pointer items-center rounded-md px-2.5 text-xs font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:cursor-not-allowed disabled:opacity-50 ${
-            !showTeam
-              ? 'bg-background text-foreground shadow-xs'
-              : 'text-muted-foreground hover:text-foreground'
-          }`}
-        >
-          {t('Official')}
-        </button>
-        <button
-          type="button"
-          aria-pressed={showTeam}
-          onClick={() => setSource({ connection, team: true, intentKey: source.intentKey })}
-          className={`inline-flex h-7 cursor-pointer items-center gap-1.5 rounded-md px-2.5 text-xs font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring ${
-            showTeam
-              ? 'bg-background text-foreground shadow-xs'
-              : 'text-muted-foreground hover:text-foreground'
-          }`}
-        >
-          <span>{t('Team')}</span>
-          <TeamSkillUpdateBadge />
-        </button>
-      </div>
+    showSourceGroup || canManageSourcesUi ? (
+      <SkillMarketplaceSourceBar
+        items={sourceItems}
+        activeId={showTeam ? TEAM_SOURCE_BAR_ID : activeSource.id}
+        onSelect={selectSource}
+        onManageSources={
+          canManageSourcesUi ? () => props.onNavigate({ kind: 'marketplace-sources' }) : undefined
+        }
+        sourcesTriggerRef={sourcesTriggerRef}
+        showSourceGroup={showSourceGroup}
+        disabled={showTeam && teamBatchActive}
+      />
     ) : undefined
-  return showTeam ? (
-    <TeamSkillMarket
-      key={connection}
-      sourceSwitch={sourceSwitch}
-      addAction={props.addAction}
-      onImportFromGitHub={props.onImportFromGitHub}
-      onInstalled={props.onInstallationChanged}
-      localRevisionKey={props.localRevisionKey}
-      onManageLocal={props.onManageLocal}
-      onInstalledTab={() => props.onManageLocal?.()}
-      onBatchActiveChange={setTeamBatchActive}
+
+  const sourcesDialog = sourcesManageable ? (
+    <SkillMarketplaceSourcesDialog
+      open={props.view.kind === 'marketplace-sources'}
+      sources={sources}
+      activeSourceId={activeSource.id}
+      sourcesError={sourcesError}
+      onClose={() => props.onNavigate({ kind: 'marketplace' })}
+      onSelectSource={selectSource}
+      onSourcesChanged={loadSources}
+      returnFocusTo={sourcesTriggerRef}
     />
-  ) : (
-    <OfficialSkillMarketplace {...props} sourceSwitch={sourceSwitch} />
+  ) : undefined
+
+  const canAddSource =
+    sourcesManageable && props.view.kind === 'marketplace' && !(showTeam && teamBatchActive)
+  const addAction = props.renderAddAction?.(canAddSource ? () => setAddingSource(true) : undefined)
+  return (
+    <>
+      {showTeam ? (
+        <TeamSkillMarket
+          key={connection}
+          sourceSwitch={sourceSwitch}
+          addAction={addAction}
+          onImportFromGitHub={props.onImportFromGitHub}
+          onInstalled={props.onInstallationChanged}
+          localRevisionKey={props.localRevisionKey}
+          onManageLocal={props.onManageLocal}
+          onInstalledTab={() => props.onManageLocal?.()}
+          onBatchActiveChange={setTeamBatchActive}
+        />
+      ) : (
+        <OfficialSkillMarketplace
+          {...props}
+          addAction={addAction}
+          activeSource={activeSource}
+          sourceSwitch={sourceSwitch}
+          sourcesDialog={sourcesDialog}
+        />
+      )}
+      {addingSource && canAddSource ? (
+        <SkillMarketplaceAddSourceDialog
+          sources={sources}
+          onClose={() => setAddingSource(false)}
+          onSourcesChanged={loadSources}
+          returnFocusTo={props.addTriggerRef}
+        />
+      ) : null}
+    </>
   )
 }
 
@@ -635,7 +861,9 @@ function OfficialSkillMarketplace({
   onInstallationChanged,
   addAction,
   onManageLocal,
-  sourceSwitch
+  sourceSwitch,
+  activeSource,
+  sourcesDialog
 }: {
   view: SkillMarketplaceView
   onNavigate: (view: SkillMarketplaceView) => void
@@ -645,8 +873,13 @@ function OfficialSkillMarketplace({
   addAction?: React.ReactNode
   onImportFromGitHub?: () => void
   sourceSwitch?: React.ReactNode
+  activeSource: SkillMarketplaceSourceView
+  sourcesDialog?: React.ReactNode
 }): React.JSX.Element {
   const { t, i18n } = useTranslation()
+  const isOfficial = activeSource.id === OFFICIAL_SKILL_MARKETPLACE_SOURCE_ID
+  const isRemoteSearch = !isOfficial && Boolean(activeSource.remoteSearch)
+  const isZh = i18n.language.toLowerCase().startsWith('zh')
   const installedCount = useSettingsStore(
     (state) => state.skills.filter((skill) => skill.available !== false).length
   )
@@ -656,18 +889,24 @@ function OfficialSkillMarketplace({
   )
   const heading = useRef<HTMLHeadingElement>(null)
   const surface = useRef<HTMLDivElement>(null)
+  const resultsRef = useRef<HTMLParagraphElement>(null)
   const listScrollTop = useRef(0)
   const appendedFrom = useRef<number | undefined>(undefined)
   const restoreFocus = useRef(false)
+  const [trackedSourceId, setTrackedSourceId] = useState(activeSource.id)
   const [query, setQuery] = useState('')
+  const [debouncedQuery, setDebouncedQuery] = useState('')
   const [category, setCategory] = useState('all')
-  const [sort, setSort] = useState('name')
+  const [sort, setSort] = useState(defaultSortForSource(activeSource))
   const [statusFilter, setStatusFilter] = useState('all')
   const isBatch = view.kind === 'marketplace-batch'
   const [batchMode, setBatchMode] = useState<MarketplaceBatchMode>('install')
   const [batchBusy, setBatchBusy] = useState(true)
   const [selectedIds, setSelectedIds] = useState<Set<string>>(() => new Set())
   const [visibleCount, setVisibleCount] = useState(SKILL_MARKETPLACE_PAGE_SIZE)
+  const [remotePaging, setRemotePaging] = useState({ page: 1, attempt: 0 })
+  const [appendingPage, setAppendingPage] = useState(false)
+  const [loadMoreError, setLoadMoreError] = useState(false)
   const [browseSnapshot, setBrowseSnapshot] = useState<
     | {
         query: string
@@ -678,8 +917,42 @@ function OfficialSkillMarketplace({
       }
     | undefined
   >(undefined)
-  // Adjust on route transitions before committing DOM so scroll restoration sees the saved cards.
-  if (isBatch && !browseSnapshot) {
+  const [refresh, setRefresh] = useState({ token: 0, force: false })
+  const [localRefresh, setLocalRefresh] = useState(0)
+  const [localSyncError, setLocalSyncError] = useState(false)
+  const [localSyncPending, setLocalSyncPending] = useState(false)
+  const localReconciled = useRef(0)
+  const externalReconciled = useRef(localRevisionKey)
+  const skillsReconciled = useRef(skillCatalogRevision)
+  const localRevision = useRef(0)
+  const [detailRefresh, setDetailRefresh] = useState(0)
+  const [catalogResponse, setCatalog] = useState<{
+    key: string
+    result: SkillMarketplaceResult<SkillMarketplaceCatalog>
+  }>()
+  const [detail, setDetail] = useState<{
+    key: string
+    result: SkillMarketplaceResult<SkillMarketplaceDetail>
+  }>()
+
+  if (trackedSourceId !== activeSource.id) {
+    setTrackedSourceId(activeSource.id)
+    setQuery('')
+    setDebouncedQuery('')
+    setCategory('all')
+    setStatusFilter('all')
+    setSort(defaultSortForSource(activeSource))
+    setVisibleCount(SKILL_MARKETPLACE_PAGE_SIZE)
+    setRemotePaging({ page: 1, attempt: 0 })
+    setAppendingPage(false)
+    setLoadMoreError(false)
+    setSelectedIds(new Set())
+    setBrowseSnapshot(undefined)
+    setCatalog(undefined)
+    setDetail(undefined)
+    setRefresh((current) => ({ token: current.token + 1, force: false }))
+  } else if (isBatch && !browseSnapshot) {
+    // Adjust on route transitions before committing DOM so scroll restoration sees the saved cards.
     setBrowseSnapshot({ query, category, sort, statusFilter, visibleCount })
   } else if (view.kind === 'marketplace' && browseSnapshot) {
     // Inspecting a detail is not an exit: keep the batch selection and mode for Back.
@@ -692,14 +965,13 @@ function OfficialSkillMarketplace({
     setSelectedIds(new Set())
     setBatchMode('install')
   }
-  const [refresh, setRefresh] = useState(0)
-  const [localRefresh, setLocalRefresh] = useState(0)
-  const [localSyncError, setLocalSyncError] = useState(false)
-  const [localSyncPending, setLocalSyncPending] = useState(false)
-  const localReconciled = useRef(0)
-  const externalReconciled = useRef(localRevisionKey)
-  const skillsReconciled = useRef(skillCatalogRevision)
-  const localRevision = useRef(0)
+
+  useEffect(() => {
+    if (!isRemoteSearch) return
+    const timer = setTimeout(() => setDebouncedQuery(query), 250)
+    return () => clearTimeout(timer)
+  }, [query, isRemoteSearch])
+
   const readCatalog = useCallback(async (request?: SkillMarketplaceCatalogRequest) => {
     let revision = localRevision.current
     let result = await window.api.settings.listSkillMarketplace(request)
@@ -707,7 +979,8 @@ function OfficialSkillMarketplace({
     while (result.ok && revision !== localRevision.current) {
       revision = localRevision.current
       const local = await window.api.settings.listSkillMarketplace({
-        snapshotId: result.value.snapshotId
+        snapshotId: result.value.snapshotId,
+        ...(request?.sourceId ? { sourceId: request.sourceId } : {})
       })
       if (!local.ok) return local
       result = {
@@ -717,42 +990,155 @@ function OfficialSkillMarketplace({
     }
     return result
   }, [])
-  const [detailRefresh, setDetailRefresh] = useState(0)
-  const [catalogResponse, setCatalog] = useState<{
-    key: number
-    result: SkillMarketplaceResult<SkillMarketplaceCatalog>
-  }>()
-  const refreshing = catalogResponse?.key !== refresh
+
+  const remoteQueryKey = isRemoteSearch
+    ? JSON.stringify({
+        query: debouncedQuery.trim(),
+        category,
+        sort
+      })
+    : ''
+  const catalogRequestKey = `${activeSource.id}:${refresh.token}:${remoteQueryKey}`
+  const catalogFetchKey = isRemoteSearch
+    ? JSON.stringify({
+        sourceId: activeSource.id,
+        isOfficial: false,
+        isRemoteSearch: true,
+        force: refresh.force,
+        refreshToken: refresh.token,
+        query: debouncedQuery.trim(),
+        category,
+        sort,
+        page: remotePaging.page,
+        attempt: remotePaging.attempt,
+        locale: i18n.language
+      })
+    : JSON.stringify({
+        sourceId: activeSource.id,
+        isOfficial,
+        isRemoteSearch: false,
+        force: refresh.force,
+        refreshToken: refresh.token
+      })
+  const refreshing = catalogResponse?.key !== catalogRequestKey && remotePaging.page === 1
   // Network failures may return a stale verified catalog; integrity errors replace it.
   const catalog = !refreshing || catalogResponse?.result.ok ? catalogResponse?.result : undefined
-  const [detail, setDetail] = useState<{
-    key: string
-    result: SkillMarketplaceResult<SkillMarketplaceDetail>
-  }>()
   const detailId = view.kind === 'marketplace-detail' ? view.id : undefined
   const snapshotId = view.kind === 'marketplace-detail' ? view.snapshotId : undefined
-  const detailKey = `${snapshotId}/${detailId}/${detailRefresh}`
+  const detailSourceId =
+    view.kind === 'marketplace-detail' &&
+    view.sourceId &&
+    view.sourceId !== OFFICIAL_SKILL_MARKETPLACE_SOURCE_ID
+      ? view.sourceId
+      : !isOfficial
+        ? activeSource.id
+        : undefined
+  const detailKey = `${snapshotId}/${detailSourceId ?? 'official'}/${detailId}/${detailRefresh}`
+
   useEffect(() => {
     let active = true
+    const spec = JSON.parse(catalogFetchKey) as {
+      sourceId: string
+      isOfficial: boolean
+      isRemoteSearch: boolean
+      force: boolean
+      query?: string
+      category?: string
+      sort?: string
+      page?: number
+      locale?: string
+    }
+    const targetPage = spec.isRemoteSearch ? (spec.page ?? 1) : 1
+    const baseRequest: SkillMarketplaceCatalogRequest | undefined = spec.isOfficial
+      ? spec.force
+        ? { forceRefresh: true }
+        : undefined
+      : {
+          sourceId: spec.sourceId,
+          ...(spec.force ? { forceRefresh: true } : {}),
+          ...(spec.isRemoteSearch
+            ? {
+                ...(spec.query ? { query: spec.query } : {}),
+                ...(spec.category && spec.category !== 'all' ? { category: spec.category } : {}),
+                sort: spec.sort,
+                page: targetPage,
+                pageSize: SKILL_MARKETPLACE_PAGE_SIZE,
+                locale: spec.locale
+              }
+            : {})
+        }
+
     const load = async (): Promise<void> => {
+      if (spec.isRemoteSearch && targetPage > 1) {
+        setAppendingPage(true)
+        setLoadMoreError(false)
+      }
       try {
-        let result = await readCatalog(refresh ? { forceRefresh: true } : undefined)
+        let result = await readCatalog(baseRequest)
         if (!active) return
-        const revalidate = refresh === 0 && result.ok && result.value.revalidate
-        setCatalog({ key: revalidate ? refresh - 1 : refresh, result })
+        if (spec.isRemoteSearch && targetPage > 1) {
+          if (!result.ok) {
+            setLoadMoreError(true)
+            return
+          }
+          setCatalog((current) => {
+            if (!result.ok || !current?.result.ok) {
+              return { key: catalogRequestKey, result }
+            }
+            const previous = current.result.value
+            const seen = new Set(previous.entries.map((entry) => entry.id))
+            const mergedEntries = [
+              ...previous.entries,
+              ...result.value.entries.filter((entry) => !seen.has(entry.id))
+            ]
+            return {
+              key: catalogRequestKey,
+              result: {
+                ok: true,
+                value: {
+                  ...result.value,
+                  entries: mergedEntries,
+                  installations: {
+                    ...previous.installations,
+                    ...result.value.installations
+                  }
+                }
+              }
+            }
+          })
+          return
+        }
+
+        const revalidate = !spec.force && targetPage === 1 && result.ok && result.value.revalidate
+        setCatalog({
+          key: revalidate ? `${catalogRequestKey}:stale` : catalogRequestKey,
+          result
+        })
         if (revalidate) {
-          result = await readCatalog({ forceRefresh: true })
-          if (active) setCatalog({ key: refresh, result })
+          const forceReq: SkillMarketplaceCatalogRequest = spec.isOfficial
+            ? { forceRefresh: true }
+            : { ...(baseRequest ?? { sourceId: spec.sourceId }), forceRefresh: true }
+          result = await readCatalog(forceReq)
+          if (active) setCatalog({ key: catalogRequestKey, result })
         }
       } catch {
-        if (active) setCatalog({ key: refresh, result: { ok: false, error: 'network' } })
+        if (!active) return
+        if (spec.isRemoteSearch && targetPage > 1) {
+          setLoadMoreError(true)
+        } else {
+          setCatalog({ key: catalogRequestKey, result: { ok: false, error: 'network' } })
+        }
+      } finally {
+        if (active && spec.isRemoteSearch && targetPage > 1) {
+          setAppendingPage(false)
+        }
       }
     }
     void load()
     return () => {
       active = false
     }
-  }, [refresh, readCatalog])
+  }, [catalogFetchKey, catalogRequestKey, readCatalog])
   const catalogSnapshotId = catalog?.ok ? catalog.value.snapshotId : undefined
   useEffect(() => {
     if (
@@ -765,7 +1151,10 @@ function OfficialSkillMarketplace({
     let active = true
     setLocalSyncPending(true)
     setLocalSyncError(false)
-    void readCatalog({ snapshotId: catalogSnapshotId })
+    const syncRequest: SkillMarketplaceCatalogRequest = isOfficial
+      ? { snapshotId: catalogSnapshotId }
+      : { snapshotId: catalogSnapshotId, sourceId: activeSource.id }
+    void readCatalog(syncRequest)
       .then(
         (result) => {
           if (!active) return
@@ -814,20 +1203,30 @@ function OfficialSkillMarketplace({
     return () => {
       active = false
     }
-  }, [catalogSnapshotId, localRefresh, localRevisionKey, skillCatalogRevision, readCatalog])
+  }, [
+    catalogSnapshotId,
+    activeSource.id,
+    isOfficial,
+    localRefresh,
+    localRevisionKey,
+    skillCatalogRevision,
+    readCatalog
+  ])
   useEffect(() => {
     if (!detailId || !snapshotId) return
     let active = true
     const load = async (): Promise<void> => {
       try {
         let revision = localRevision.current
-        let result = await window.api.settings.getSkillMarketplaceDetail({
-          id: detailId,
-          snapshotId
-        })
+        const request: SkillMarketplaceDetailRequest = detailSourceId
+          ? { id: detailId, snapshotId, sourceId: detailSourceId }
+          : { id: detailId, snapshotId }
+        let result = await window.api.settings.getSkillMarketplaceDetail(request)
         while (active && result.ok && revision !== localRevision.current) {
           revision = localRevision.current
-          const local = await readCatalog({ snapshotId })
+          const local = await readCatalog(
+            detailSourceId ? { snapshotId, sourceId: detailSourceId } : { snapshotId }
+          )
           result = local.ok
             ? {
                 ok: true,
@@ -847,25 +1246,28 @@ function OfficialSkillMarketplace({
     return () => {
       active = false
     }
-  }, [detailId, snapshotId, detailKey, readCatalog])
+  }, [detailId, snapshotId, detailSourceId, detailKey, readCatalog])
   const detailResult = detail?.key === detailKey ? detail.result : undefined
   const result = view.kind === 'marketplace-detail' ? detailResult : catalog
   const items = useMemo(() => (catalog?.ok ? catalog.value.entries : []), [catalog])
   const selected = detailResult?.ok ? detailResult.value.entry : undefined
-  const labels: Record<string, string> = {
-    'Academic Writing': t('Academic writing'),
-    'Data Analysis': t('Data analysis'),
-    'Evidence Insight': t('Evidence insight'),
-    'Protocol Design': t('Protocol design'),
-    Other: t('Other')
-  }
+  const labels = useMemo<Record<string, string>>(
+    () => ({
+      'Academic Writing': t('Academic writing'),
+      'Data Analysis': t('Data analysis'),
+      'Evidence Insight': t('Evidence insight'),
+      'Protocol Design': t('Protocol design'),
+      Other: t('Other')
+    }),
+    [t]
+  )
   const installations = catalog?.ok ? catalog.value.installations : undefined
   const modeCounts = useMemo(() => {
     let install = 0
     let update = 0
     if (installations)
       for (const item of items) {
-        if (!skillMarketplaceStableVersionPattern.test(item.version)) continue
+        if (!isSkillMarketplaceEntryInstallable(item)) continue
         const state = installations[item.id]
         if (!state || state.kind === 'not-installed') install++
         else if (state.kind === 'installed' && state.canUpdate && !state.requiresPreview) update++
@@ -874,7 +1276,7 @@ function OfficialSkillMarketplace({
   }, [items, installations])
   const canSelect = useCallback(
     (item: SkillMarketplaceEntry): boolean => {
-      if (!installations || !skillMarketplaceStableVersionPattern.test(item.version)) return false
+      if (!installations || !isSkillMarketplaceEntryInstallable(item)) return false
       const state = installations[item.id]
       return batchMode === 'update'
         ? state?.kind === 'installed' && state.canUpdate && !state.requiresPreview
@@ -887,14 +1289,63 @@ function OfficialSkillMarketplace({
     [items, isBatch, canSelect]
   )
   const filteredItems = useMemo(
-    () => filterSkillMarketplace(modeItems, query, category, sort, i18n.language),
-    [modeItems, query, category, sort, i18n.language]
+    () =>
+      isRemoteSearch
+        ? modeItems
+        : filterSkillMarketplace(modeItems, query, category, sort, i18n.language),
+    [isRemoteSearch, modeItems, query, category, sort, i18n.language]
   )
   const categoryCounts = useMemo(() => {
     const counts = new Map<string, number>()
     for (const item of modeItems) counts.set(item.category, (counts.get(item.category) ?? 0) + 1)
     return counts
   }, [modeItems])
+  const availableCategories = useMemo(() => {
+    if (isOfficial) {
+      return skillMarketplaceCategories.map((id) => ({
+        id,
+        label: labels[id] ?? id,
+        count: categoryCounts.get(id) ?? 0
+      }))
+    }
+    const remoteCategories = catalog?.ok ? catalog.value.categories : undefined
+    if (remoteCategories?.length) {
+      return remoteCategories.map((cat) => ({
+        id: cat.id,
+        label: isZh ? cat.labelZh || cat.label : cat.label,
+        count: isRemoteSearch ? undefined : (categoryCounts.get(cat.id) ?? 0)
+      }))
+    }
+    return [...categoryCounts.keys()]
+      .sort((left, right) => left.localeCompare(right, i18n.language))
+      .map((id) => ({
+        id,
+        label: labels[id] ?? id,
+        count: categoryCounts.get(id) ?? 0
+      }))
+  }, [isOfficial, isRemoteSearch, isZh, catalog, categoryCounts, labels, i18n.language])
+  const availableSorts = useMemo(() => {
+    const remoteSorts = catalog?.ok ? catalog.value.sortOptions : undefined
+    if (!isOfficial && remoteSorts?.length) {
+      return remoteSorts.map((option) => ({
+        id: option.id,
+        label:
+          option.id in SORT_LABEL_KEYS
+            ? t(SORT_LABEL_KEYS[option.id as keyof typeof SORT_LABEL_KEYS])
+            : option.labelKey
+      }))
+    }
+    return [
+      { id: 'name', label: t(SORT_LABEL_KEYS.name) },
+      { id: 'manifest', label: t(SORT_LABEL_KEYS.manifest) }
+    ]
+  }, [isOfficial, catalog, t])
+  const selectedCategoryLabel =
+    category === 'all'
+      ? t('All')
+      : (availableCategories.find((cat) => cat.id === category)?.label ??
+        labels[category] ??
+        category)
   const matches = useMemo(
     () =>
       filteredItems.filter((item) => {
@@ -985,7 +1436,9 @@ function OfficialSkillMarketplace({
       return
     }
     restoreFocus.current = true
-    setRefresh((value) => value + 1)
+    setLoadMoreError(false)
+    setRemotePaging({ page: 1, attempt: 0 })
+    setRefresh((value) => ({ token: value.token + 1, force: true }))
     setDetailRefresh((value) => value + 1)
   }
   useEffect(() => {
@@ -1002,6 +1455,8 @@ function OfficialSkillMarketplace({
     set(value)
     if (isBatch && clearSelection) setSelectedIds(new Set())
     setVisibleCount(SKILL_MARKETPLACE_PAGE_SIZE)
+    setRemotePaging({ page: 1, attempt: 0 })
+    setLoadMoreError(false)
   }
   const openDetail = (item: SkillMarketplaceEntry): void => {
     if (catalog?.ok)
@@ -1009,24 +1464,48 @@ function OfficialSkillMarketplace({
         kind: 'marketplace-detail',
         id: item.id,
         displayName: item.displayName,
-        snapshotId: catalog.value.snapshotId
+        snapshotId: catalog.value.snapshotId,
+        ...(!isOfficial ? { sourceId: activeSource.id } : {})
       })
   }
+  const defaultSort = defaultSortForSource(activeSource)
+  const activeFilterCount =
+    Number(category !== 'all') + Number(statusFilter !== 'all') + Number(sort !== defaultSort)
+  const totalCount =
+    isRemoteSearch && catalog?.ok && catalog.value.pagination?.total !== undefined
+      ? catalog.value.pagination.total
+      : modeItems.length
+  const searchForm = (
+    <SettingsSearchForm
+      aria-label={t('Search skills')}
+      placeholder={t('Search skills…')}
+      value={query}
+      disabled={isBatch && batchBusy}
+      onChange={(event) => resetFilter(setQuery, event.target.value)}
+      onSearch={() => {
+        if (isRemoteSearch) setDebouncedQuery(query)
+        resultsRef.current?.focus()
+      }}
+    />
+  )
   const renderCatalogToolbar = (toolbarActions: React.ReactNode): React.JSX.Element => (
     <ResourceCatalogToolbar
       onResetFilters={() => {
         resetFilter(setCategory, 'all')
         resetFilter(setStatusFilter, 'all')
-        resetFilter(setSort, 'name', false)
+        resetFilter(setSort, defaultSort, false)
       }}
-      activeFilterCount={
-        Number(category !== 'all') + Number(statusFilter !== 'all') + Number(sort !== 'name')
-      }
+      activeFilterCount={activeFilterCount}
       resetFiltersDisabled={isBatch && batchBusy}
       data-batch={isBatch || undefined}
       trailing={
         <>
-          <p role="status" className="ml-auto text-xs tabular-nums text-muted-foreground">
+          <p
+            ref={resultsRef}
+            tabIndex={-1}
+            role="status"
+            className="ml-auto text-xs tabular-nums text-muted-foreground"
+          >
             {refreshing ? (
               <LoaderCircle
                 className="mr-2 inline size-3 animate-spin motion-reduce:animate-none"
@@ -1035,21 +1514,13 @@ function OfficialSkillMarketplace({
             ) : null}
             {t('Results: {{results}} / {{total}}', {
               results: matches.length,
-              total: modeItems.length
+              total: totalCount
             })}
           </p>
           {toolbarActions}
         </>
       }
-      search={
-        <SettingsSearchInput
-          aria-label={t('Search skills')}
-          placeholder={t('Search skills…')}
-          value={query}
-          disabled={isBatch && batchBusy}
-          onChange={(event) => resetFilter(setQuery, event.target.value)}
-        />
-      }
+      search={searchForm}
     >
       <ResourceCatalogFilter label={t('Category')}>
         <Select
@@ -1058,15 +1529,21 @@ function OfficialSkillMarketplace({
           onValueChange={(value) => resetFilter(setCategory, value)}
         >
           <SelectTrigger aria-label={t('Category')} className="w-44">
-            <span className="truncate">{category === 'all' ? t('All') : labels[category]}</span>
+            <span className="truncate">{selectedCategoryLabel}</span>
           </SelectTrigger>
           <SelectContent>
-            {['all', ...skillMarketplaceCategories].map((value) => (
-              <SelectItem key={value} value={value}>
-                {value === 'all' ? t('All') : labels[value]}
-                <span className="ml-2 tabular-nums text-muted-foreground">
-                  {value === 'all' ? modeItems.length : (categoryCounts.get(value) ?? 0)}
-                </span>
+            <SelectItem key="all" value="all">
+              {t('All')}
+              {!isRemoteSearch ? (
+                <span className="ml-2 tabular-nums text-muted-foreground">{modeItems.length}</span>
+              ) : null}
+            </SelectItem>
+            {availableCategories.map((cat) => (
+              <SelectItem key={cat.id} value={cat.id}>
+                {cat.label}
+                {cat.count !== undefined ? (
+                  <span className="ml-2 tabular-nums text-muted-foreground">{cat.count}</span>
+                ) : null}
               </SelectItem>
             ))}
           </SelectContent>
@@ -1105,8 +1582,11 @@ function OfficialSkillMarketplace({
             <SelectValue />
           </SelectTrigger>
           <SelectContent>
-            <SelectItem value="name">{t('Name A–Z')}</SelectItem>
-            <SelectItem value="manifest">{t('Catalog order')}</SelectItem>
+            {availableSorts.map((option) => (
+              <SelectItem key={option.id} value={option.id}>
+                {option.label}
+              </SelectItem>
+            ))}
           </SelectContent>
         </Select>
       </ResourceCatalogFilter>
@@ -1124,13 +1604,21 @@ function OfficialSkillMarketplace({
         expanded={isBatch}
         onOpen={() => onNavigate({ kind: 'marketplace-batch' })}
         onExit={() => onNavigate({ kind: 'marketplace' })}
+        batchAvailable={activeSource.supportsBatch !== false}
         onRefresh={
-          view.kind !== 'marketplace-detail' ? () => setRefresh((value) => value + 1) : undefined
+          view.kind !== 'marketplace-detail'
+            ? () => {
+                setLoadMoreError(false)
+                setRemotePaging({ page: 1, attempt: 0 })
+                setRefresh((value) => ({ token: value.token + 1, force: true }))
+              }
+            : undefined
         }
         request={
           catalog?.ok
             ? {
                 snapshotId: catalog.value.snapshotId,
+                ...(!isOfficial ? { sourceId: activeSource.id } : {}),
                 items: selectedItems.map(({ id, version }) => {
                   const state = installations?.[id]
                   return {
@@ -1171,20 +1659,125 @@ function OfficialSkillMarketplace({
                     </Button>
                   ) : undefined)
                 }
+                sourceBar={sourceSwitch}
                 selectionBar={selectionControls}
-                toolbar={renderCatalogToolbar(toolbarActions)}
+                toolbar={isBatch ? renderCatalogToolbar(toolbarActions) : undefined}
               >
-                <div className="flex flex-wrap items-center gap-2">
-                  <ResourceCenterModeTabs
-                    count={installedCount}
-                    value="marketplace"
-                    onChange={(value) => {
-                      if (value === 'installed') onManageLocal?.()
-                    }}
-                  />
-                  {sourceSwitch}
-                </div>
+                <ResourceCenterModeTabs
+                  count={installedCount}
+                  value="marketplace"
+                  onChange={(value) => {
+                    if (value === 'installed') onManageLocal?.()
+                  }}
+                />
               </ResourceCatalogHeader>
+            ) : null}
+            {view.kind !== 'marketplace-detail' && !isBatch ? (
+              <div data-slot="skill-marketplace-active-source-controls" className="space-y-3">
+                <div
+                  data-slot="skill-marketplace-browse-bar"
+                  className="skill-marketplace-browse-bar @container"
+                >
+                  {availableCategories.length > 0 ? (
+                    <SkillMarketplaceCategoryBar
+                      categories={availableCategories}
+                      value={category}
+                      onChange={(nextCategory) => resetFilter(setCategory, nextCategory)}
+                      totalCount={!isRemoteSearch ? modeItems.length : undefined}
+                    />
+                  ) : null}
+                  <div
+                    data-slot="skill-marketplace-search-row"
+                    className="grid min-w-0 grid-cols-1 items-start gap-3 @min-[54rem]:grid-cols-2"
+                  >
+                    {searchForm}
+                    <div className="flex min-w-0 flex-wrap items-center gap-2 @min-[54rem]:justify-end [&_[data-slot=resource-catalog-filter]]:gap-2">
+                      {installations ? (
+                        <ResourceCatalogFilter label={t('Installation status')}>
+                          <Select
+                            value={statusFilter}
+                            onValueChange={(value) => resetFilter(setStatusFilter, value)}
+                          >
+                            <SelectTrigger
+                              aria-label={t('Installation status')}
+                              className="w-auto min-w-24 text-xs"
+                            >
+                              <span className="truncate">
+                                {statusFilter === 'all'
+                                  ? t('All')
+                                  : statusFilter === 'installed'
+                                    ? t('Installed')
+                                    : t('Update available')}
+                              </span>
+                            </SelectTrigger>
+                            <SelectContent>
+                              <SelectItem value="all">{t('All')}</SelectItem>
+                              <SelectItem value="installed">{t('Installed')}</SelectItem>
+                              <SelectItem value="updates">{t('Update available')}</SelectItem>
+                            </SelectContent>
+                          </Select>
+                        </ResourceCatalogFilter>
+                      ) : null}
+                      <ResourceCatalogFilter label={t('Sort by')}>
+                        <Select
+                          value={sort}
+                          onValueChange={(value) => resetFilter(setSort, value, false)}
+                        >
+                          <SelectTrigger
+                            aria-label={t('Sort by')}
+                            className="w-auto min-w-28 text-xs"
+                          >
+                            <SelectValue />
+                          </SelectTrigger>
+                          <SelectContent>
+                            {availableSorts.map((option) => (
+                              <SelectItem key={option.id} value={option.id}>
+                                {option.label}
+                              </SelectItem>
+                            ))}
+                          </SelectContent>
+                        </Select>
+                      </ResourceCatalogFilter>
+                      {activeFilterCount > 0 ? (
+                        <Button
+                          type="button"
+                          variant="ghost"
+                          size="sm"
+                          className="h-8 px-2 text-xs"
+                          onClick={() => {
+                            resetFilter(setCategory, 'all')
+                            resetFilter(setStatusFilter, 'all')
+                            resetFilter(setSort, defaultSort, false)
+                          }}
+                        >
+                          {t('Reset filters')}
+                        </Button>
+                      ) : null}
+                      <div className="flex shrink-0 items-center gap-2 [&_button]:h-8">
+                        {toolbarActions}
+                      </div>
+                    </div>
+                  </div>
+                </div>
+                <p
+                  ref={resultsRef}
+                  tabIndex={-1}
+                  data-slot="skill-marketplace-meta-bar"
+                  role="status"
+                  className="pt-0.5 text-xs font-medium tabular-nums text-foreground"
+                >
+                  {refreshing ? (
+                    <LoaderCircle
+                      className="mr-1.5 inline size-3 animate-spin motion-reduce:animate-none"
+                      aria-label={t('Loading…')}
+                    />
+                  ) : null}
+                  {t('Results: {{results}} / {{total}}', {
+                    results: matches.length,
+                    total: totalCount
+                  })}
+                </p>
+              </div>
             ) : null}
             {view.kind !== 'marketplace-detail' ? (
               <h2 ref={heading} tabIndex={-1} className="sr-only">
@@ -1199,6 +1792,18 @@ function OfficialSkillMarketplace({
                 level="warning"
                 role="status"
                 title={t('Could not refresh Marketplace. Showing the last available data.')}
+              />
+            ) : null}
+            {view.kind !== 'marketplace-detail' &&
+            !refreshing &&
+            catalog?.ok &&
+            catalog.value.notice === 'github-metadata-truncated' ? (
+              <Alert
+                level="warning"
+                role="status"
+                title={t(
+                  'Showing metadata for the first 60 skills. Open any skill to inspect full details.'
+                )}
               />
             ) : null}
             {localSyncError ? (
@@ -1267,10 +1872,14 @@ function OfficialSkillMarketplace({
                     onClick: () => {
                       if (result.error === 'snapshot-unavailable') {
                         onNavigate({ kind: 'marketplace' })
-                        setRefresh((value) => value + 1)
-                      } else if (view.kind !== 'marketplace-detail')
-                        setRefresh((value) => value + 1)
-                      else setDetailRefresh((value) => value + 1)
+                        setLoadMoreError(false)
+                        setRemotePaging({ page: 1, attempt: 0 })
+                        setRefresh((value) => ({ token: value.token + 1, force: true }))
+                      } else if (view.kind !== 'marketplace-detail') {
+                        setLoadMoreError(false)
+                        setRemotePaging({ page: 1, attempt: 0 })
+                        setRefresh((value) => ({ token: value.token + 1, force: true }))
+                      } else setDetailRefresh((value) => value + 1)
                     }
                   }
                 }}
@@ -1290,7 +1899,7 @@ function OfficialSkillMarketplace({
                     description={selected.summary}
                   >
                     <span data-slot="skill-marketplace-detail-category">
-                      {labels[selected.category]}
+                      {labels[selected.category] ?? selected.categoryLabel ?? selected.category}
                     </span>
                     <span>
                       {t('Publisher: {{publisher}}', { publisher: selected.publisher.name })}
@@ -1312,6 +1921,29 @@ function OfficialSkillMarketplace({
                     <span>
                       {t('License')}: {selected.license}
                     </span>
+                    {selected.providedBySpecialist ? (
+                      <span>
+                        {t('Provided by Specialist: {{name}} ({{version}})', {
+                          name: selected.providedBySpecialist.displayName,
+                          version: selected.providedBySpecialist.version
+                        })}
+                      </span>
+                    ) : null}
+                    {selected.stats?.downloads !== undefined ? (
+                      <span className="tabular-nums">
+                        {t('Downloads: {{total}}', { total: selected.stats.downloads })}
+                      </span>
+                    ) : null}
+                    {selected.stats?.installs !== undefined ? (
+                      <span className="tabular-nums">
+                        {t('Installs: {{total}}', { total: selected.stats.installs })}
+                      </span>
+                    ) : null}
+                    {selected.stats?.stars !== undefined ? (
+                      <span className="tabular-nums">
+                        {t('Stars: {{total}}', { total: selected.stats.stars })}
+                      </span>
+                    ) : null}
                     {selected.evaluation ? (
                       <TooltipProvider>
                         <Tooltip>
@@ -1391,37 +2023,122 @@ function OfficialSkillMarketplace({
                       </dd>
                       <dt>{t('Upstream source')}</dt>
                       <dd>
-                        <MetadataLink
-                          href={`${selected.source.repository}/tree/${selected.source.commit}/${selected.source.path.split('/').map(encodeURIComponent).join('/')}`}
-                        >
+                        <MetadataLink href={safeUpstreamRepositoryHref(selected)}>
                           {selected.source.repository.replace('https://github.com/', '')}
                         </MetadataLink>
                         <p className="break-all text-xs text-muted-foreground">
                           {selected.source.path}
                         </p>
-                        <p className="break-all text-xs text-muted-foreground">
-                          {selected.source.commit}
-                        </p>
+                        {!/^0{40}$/.test(selected.source.commit) ? (
+                          <p className="break-all text-xs text-muted-foreground">
+                            {selected.source.commit}
+                          </p>
+                        ) : null}
                       </dd>
                       <dt>{t('Marketplace')}</dt>
                       <dd>
-                        <MetadataLink href={skillMarketplaceRepository}>
-                          {t('Marketplace')}
+                        <MetadataLink
+                          href={
+                            isOfficial
+                              ? skillMarketplaceRepository
+                              : ((detailResult?.ok ? detailResult.value.sourceUrl : undefined) ??
+                                activeSource.url)
+                          }
+                        >
+                          {isOfficial ? t('Marketplace') : activeSource.name}
                         </MetadataLink>
                       </dd>
-                      <dt>{t('License evidence')}</dt>
-                      <dd className="space-y-2">
-                        {detailResult?.ok &&
-                          detailResult.value.licenseEvidence.map((evidence) => (
-                            <div key={evidence.url}>
-                              <MetadataLink href={evidence.url}>
-                                {evidence.url.split('/').at(-1)}
-                              </MetadataLink>
-                            </div>
-                          ))}
-                      </dd>
+                      {isOfficial ||
+                      (detailResult?.ok && detailResult.value.licenseEvidence.length > 0) ? (
+                        <>
+                          <dt>{t('License evidence')}</dt>
+                          <dd className="space-y-2">
+                            {detailResult?.ok &&
+                              detailResult.value.licenseEvidence.map((evidence) => (
+                                <div key={evidence.url}>
+                                  <MetadataLink href={evidence.url}>
+                                    {evidence.url.split('/').at(-1)}
+                                  </MetadataLink>
+                                </div>
+                              ))}
+                          </dd>
+                        </>
+                      ) : null}
                     </dl>
                   </details>
+                  {detailResult?.ok && detailResult.value.securityAudits?.length ? (
+                    <details
+                      className="skill-marketplace-disclosure border-t border-border pt-4"
+                      data-slot="skill-marketplace-security-audits"
+                    >
+                      <summary>
+                        <span>{t('Security checks')}</span>
+                        <ChevronDown className="size-4" aria-hidden="true" />
+                      </summary>
+                      <ul className="mt-3 space-y-2 text-xs">
+                        {detailResult.value.securityAudits.map((audit) => (
+                          <li
+                            key={audit.provider}
+                            className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-border px-3 py-2"
+                          >
+                            <div className="min-w-0 space-y-0.5">
+                              <span className="font-medium text-foreground">{audit.provider}</span>
+                              {audit.summary ? (
+                                <p className="text-muted-foreground">{audit.summary}</p>
+                              ) : null}
+                            </div>
+                            <div className="flex shrink-0 items-center gap-2">
+                              <span
+                                className={
+                                  audit.status === 'pass'
+                                    ? 'font-medium text-status-success-foreground dark:text-status-success-dark-foreground'
+                                    : audit.status === 'fail'
+                                      ? 'font-medium text-destructive'
+                                      : audit.status === 'warn'
+                                        ? 'font-medium text-status-warning-foreground dark:text-status-warning-dark-foreground'
+                                        : 'text-muted-foreground'
+                                }
+                              >
+                                {t(AUDIT_STATUS_LABEL_KEYS[audit.status])}
+                              </span>
+                              {audit.reportUrl ? (
+                                <MetadataLink href={audit.reportUrl}>{t('Details')}</MetadataLink>
+                              ) : null}
+                            </div>
+                          </li>
+                        ))}
+                      </ul>
+                    </details>
+                  ) : null}
+                  {detailResult?.ok && detailResult.value.files?.length ? (
+                    <details
+                      className="skill-marketplace-disclosure border-t border-border pt-4"
+                      data-slot="skill-marketplace-files"
+                    >
+                      <summary>
+                        <span>{t('Files')}</span>
+                        <ChevronDown className="size-4" aria-hidden="true" />
+                      </summary>
+                      <ul className="mt-3 max-h-60 space-y-1 overflow-auto font-mono text-xs text-muted-foreground">
+                        {detailResult.value.files.map((filePath) => (
+                          <li key={filePath} className="break-all">
+                            {filePath}
+                          </li>
+                        ))}
+                      </ul>
+                    </details>
+                  ) : null}
+                  {detailResult?.ok && detailResult.value.readmeMarkdown ? (
+                    <section
+                      className="space-y-2 border-t border-border pt-4"
+                      data-slot="skill-marketplace-overview"
+                    >
+                      <h3 className="text-sm font-medium text-foreground">{t('Overview')}</h3>
+                      <pre className="max-h-96 overflow-auto whitespace-pre-wrap break-words rounded-lg border border-border bg-muted/30 p-3 font-sans text-xs leading-5 text-foreground">
+                        {detailResult.value.readmeMarkdown}
+                      </pre>
+                    </section>
+                  ) : null}
                   {selected.evaluation ? (
                     <details
                       className="skill-marketplace-disclosure space-y-2 border-t border-border pt-4 text-sm"
@@ -1490,7 +2207,7 @@ function OfficialSkillMarketplace({
               <>
                 <TooltipProvider skipDelayDuration={300}>
                   <div className="resource-marketplace-grid grid grid-cols-[repeat(auto-fill,minmax(min(100%,19rem),1fr))] gap-3">
-                    {matches.slice(0, visibleCount).map((item) => {
+                    {(isRemoteSearch ? matches : matches.slice(0, visibleCount)).map((item) => {
                       const installation = installations?.[item.id]
                       return (
                         <article
@@ -1505,29 +2222,69 @@ function OfficialSkillMarketplace({
                             name={item.displayName}
                             publisher={skillMarketplaceAttribution(item)}
                             summary={item.summary}
+                            meta={
+                              <div
+                                data-slot="skill-marketplace-card-meta"
+                                className="flex min-w-0 items-center gap-3 text-xs text-muted-foreground"
+                              >
+                                <span
+                                  title={item.version}
+                                  className="inline-flex shrink-0 items-center rounded-md bg-muted px-1.5 py-0.5 font-mono text-[11px] font-medium text-foreground/80"
+                                >
+                                  {formatMarketplaceVersion(item.version)}
+                                </span>
+                                {item.stats?.downloads !== undefined ||
+                                item.stats?.installs !== undefined ? (
+                                  <span className="inline-flex shrink-0 items-center gap-1 tabular-nums">
+                                    <Download className="size-3" aria-hidden="true" />
+                                    {formatCompactStat(
+                                      item.stats.downloads ?? item.stats.installs ?? 0
+                                    )}
+                                  </span>
+                                ) : null}
+                                {item.stats?.stars !== undefined ? (
+                                  <span className="inline-flex shrink-0 items-center gap-1 tabular-nums">
+                                    <Star className="size-3" aria-hidden="true" />
+                                    {formatCompactStat(item.stats.stars)}
+                                  </span>
+                                ) : null}
+                                <span className="ml-auto inline-flex min-w-0 max-w-36 items-center gap-1 text-[11px] text-muted-foreground">
+                                  <SkillMarketplaceSourceIcon
+                                    kind={activeSource.kind}
+                                    className="size-3"
+                                  />
+                                  <span className="truncate">
+                                    {isOfficial ? t('Official') : activeSource.name}
+                                  </span>
+                                </span>
+                              </div>
+                            }
                             onOpen={() => openDetail(item)}
                             primaryAction={
                               !isBatch &&
                               catalog?.ok &&
                               installations &&
-                              skillMarketplaceStableVersionPattern.test(item.version) &&
-                              installation?.kind !== 'conflict' ? (
-                                <MarketplaceInstallControls
-                                  compact
-                                  entry={item}
-                                  snapshotId={catalog.value.snapshotId}
-                                  installation={installation ?? { kind: 'not-installed' }}
-                                  disabled={batchBusy || localSyncPending || localSyncError}
-                                  onChanged={(next) =>
-                                    changed(next ? { id: item.id, installation: next } : undefined)
-                                  }
-                                  onOpenDetail={() => openDetail(item)}
-                                  onManageLocal={onManageLocal}
-                                />
+                              isSkillMarketplaceEntryInstallable(item) ? (
+                                item.version !== 'latest' && installation?.kind !== 'conflict' ? (
+                                  <MarketplaceInstallControls
+                                    compact
+                                    entry={item}
+                                    snapshotId={catalog.value.snapshotId}
+                                    installation={installation ?? { kind: 'not-installed' }}
+                                    disabled={batchBusy || localSyncPending || localSyncError}
+                                    onChanged={(next) =>
+                                      changed(
+                                        next ? { id: item.id, installation: next } : undefined
+                                      )
+                                    }
+                                    onOpenDetail={() => openDetail(item)}
+                                    onManageLocal={onManageLocal}
+                                  />
+                                ) : null
                               ) : null
                             }
                             status={
-                              !skillMarketplaceStableVersionPattern.test(item.version)
+                              !isSkillMarketplaceEntryInstallable(item)
                                 ? t('Unavailable')
                                 : installation?.kind === 'conflict'
                                   ? t('Local conflict')
@@ -1572,17 +2329,28 @@ function OfficialSkillMarketplace({
                       variant="outline"
                       onClick={() => {
                         setQuery('')
+                        setDebouncedQuery('')
                         setCategory('all')
                         setStatusFilter('all')
+                        setSort(defaultSort)
                         setSelectedIds(new Set())
                         setVisibleCount(SKILL_MARKETPLACE_PAGE_SIZE)
+                        setRemotePaging({ page: 1, attempt: 0 })
+                        setLoadMoreError(false)
                       }}
                     >
                       {t('Clear filters')}
                     </Button>
                   </div>
                 ) : null}
-                {visibleCount < matches.length ? (
+                {loadMoreError ? (
+                  <Alert level="warning" role="alert" title={t('Unable to load Marketplace')} />
+                ) : null}
+                {(
+                  isRemoteSearch
+                    ? Boolean(catalog?.ok && catalog.value.pagination?.hasMore)
+                    : visibleCount < matches.length
+                ) ? (
                   <div
                     data-slot="skill-marketplace-load-more"
                     className="flex items-center gap-4 py-2"
@@ -1590,14 +2358,32 @@ function OfficialSkillMarketplace({
                     <span aria-hidden="true" className="h-px min-w-0 flex-1 bg-border" />
                     <Button
                       variant="secondary"
+                      disabled={appendingPage}
+                      aria-busy={appendingPage || undefined}
                       className="h-11 gap-2 rounded-full px-5 transition-none"
                       onClick={() => {
+                        if (isRemoteSearch) {
+                          setRemotePaging((current) =>
+                            loadMoreError
+                              ? { page: current.page, attempt: current.attempt + 1 }
+                              : { page: current.page + 1, attempt: 0 }
+                          )
+                          return
+                        }
                         appendedFrom.current = visibleCount
                         setVisibleCount((count) => count + SKILL_MARKETPLACE_PAGE_SIZE)
                       }}
                     >
+                      {appendingPage ? (
+                        <LoaderCircle
+                          className="size-4 animate-spin motion-reduce:animate-none"
+                          aria-hidden="true"
+                        />
+                      ) : null}
                       {t('Load more')}
-                      <ChevronDown aria-hidden="true" className="size-4" />
+                      {!appendingPage ? (
+                        <ChevronDown aria-hidden="true" className="size-4" />
+                      ) : null}
                     </Button>
                     <span aria-hidden="true" className="h-px min-w-0 flex-1 bg-border" />
                   </div>
@@ -1607,6 +2393,7 @@ function OfficialSkillMarketplace({
           </>
         )}
       </SkillMarketplaceBatchControls>
+      {sourcesDialog}
     </div>
   )
 }

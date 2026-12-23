@@ -2667,6 +2667,59 @@ if (process.argv.includes('--version')) {
             update: { sessionUpdate: 'tool_call_update', toolCallId, status: 'completed' }
           })
           reply = 'Restart verification: Plan review returned.'
+        } else if (prompt.includes('Ask which dataset to analyze.')) {
+          const response = await context.client.request(acp.methods.client.elicitation.create, {
+            mode: 'form',
+            sessionId: context.params.sessionId,
+            toolCallId: 'e2e-live-dataset',
+            message: 'Which dataset should I analyze?',
+            requestedSchema: {
+              type: 'object',
+              properties: {
+                dataset: {
+                  type: 'string',
+                  title: 'Dataset',
+                  oneOf: [
+                    { const: 'alpha', title: 'Dataset Alpha' },
+                    { const: 'beta', title: 'Dataset Beta' }
+                  ]
+                }
+              },
+              required: ['dataset']
+            }
+          })
+          if (response.action !== 'accept') {
+            reply = `Dataset selection: ${response.action}.`
+          } else if (prompt.includes('Then ask for the period.')) {
+            const period = await context.client.request(acp.methods.client.elicitation.create, {
+              mode: 'form',
+              sessionId: context.params.sessionId,
+              toolCallId: 'e2e-live-period',
+              message: 'How should I group the data?',
+              requestedSchema: {
+                type: 'object',
+                properties: {
+                  period: {
+                    type: 'string',
+                    title: 'Period',
+                    oneOf: [
+                      { const: 'monthly', title: 'Monthly' },
+                      { const: 'yearly', title: 'Yearly' }
+                    ]
+                  }
+                },
+                required: ['period']
+              }
+            })
+            reply =
+              period.action === 'accept'
+                ? `Analyzing dataset ${response.content.dataset} ${period.content.period}.`
+                : `Period selection: ${period.action}.`
+          } else {
+            reply = `Analyzing dataset ${response.content.dataset}.`
+          }
+        } else if (prompt.lastIndexOf('你好？') > prompt.lastIndexOf('Monthly, please.')) {
+          reply = 'Monthly or yearly?'
         } else if (
           prompt.includes('Ask a restart verification question. Include four questions.')
         ) {

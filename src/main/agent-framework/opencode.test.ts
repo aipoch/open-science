@@ -2,6 +2,7 @@ import type { ChildProcessWithoutNullStreams } from 'node:child_process'
 import { join } from 'node:path'
 
 import { describe, expect, it, vi } from 'vitest'
+import { z } from 'zod'
 
 import {
   OPENCODE_NOTEBOOK_CHECK_COMMAND,
@@ -10,7 +11,11 @@ import {
   createOpencodeFramework,
   opencodeFramework
 } from './opencode'
-import { buildOpenCodeNotebookPlugin } from './opencode-notebook-plugin'
+import {
+  buildOpenCodeNotebookPlugin,
+  notebookRouteEndpointEnv,
+  notebookRouteTokenEnv
+} from './opencode-notebook-plugin'
 import { desktopToolsPlugin } from './opencode-desktop-plugin'
 import { modelFacingAppMcpToolName } from './app-mcp-names'
 import { NOTEBOOK_RPC_TOOLS, WSL_SETUP_RPC_TOOLS } from '../notebook/mcp-server'
@@ -23,15 +28,255 @@ const reviewerTools = [
   'open-science-reviewer_submit_findings'
 ]
 
-it('generates the complete managed Notebook tool catalog without desktop interception', () => {
+type NotebookCatalog = Record<
+  string,
+  {
+    description: string
+    args: z.ZodRawShape
+    execute(input: unknown, ctx: unknown): Promise<unknown>
+  }
+>
+
+async function notebookCatalog(invoke = vi.fn()): Promise<NotebookCatalog> {
   const notebook = buildOpenCodeNotebookPlugin('repl description')
-  for (const tool of [...NOTEBOOK_RPC_TOOLS, ...WSL_SETUP_RPC_TOOLS])
-    expect(notebook).toContain(
-      JSON.stringify(modelFacingAppMcpToolName('opencode', 'open-science-notebook', tool.name))
+  const tool = Object.assign((definition: unknown) => definition, { schema: z })
+  const managed = new Function(
+    'tool',
+    'fetch',
+    'process',
+    notebook.replace(/^import .*\n/, '').replace('export const managedNotebook =', 'return')
+  )(tool, invoke, {
+    env: { [notebookRouteEndpointEnv]: 'test', [notebookRouteTokenEnv]: 'test' },
+    platform: process.platform
+  })
+  return (await managed()).tool
+}
+
+function checkNotebookCatalog(catalog: NotebookCatalog): void {
+  const original = [...NOTEBOOK_RPC_TOOLS, ...WSL_SETUP_RPC_TOOLS]
+  expect(Object.keys(catalog)).toHaveLength(original.length)
+  for (const definition of original) {
+    const name = modelFacingAppMcpToolName('opencode', 'open-science-notebook', definition.name)
+    const entry = catalog[name]
+    expect(entry?.args, name).toBeTypeOf('object')
+    expect(Object.keys(entry.args).sort(), name).toEqual(Object.keys(definition.inputSchema).sort())
+    const sharedShell = definition.name === 'bash_execute' && process.platform === 'win32'
+    if (!sharedShell)
+      expect(entry.description).toBe(
+        definition.name === 'repl_execute' ? 'repl description' : definition.description
+      )
+    const expected = sharedShell
+      ? {
+          ...definition.inputSchema,
+          command: definition.inputSchema.command.describe(
+            'Use the command syntax specified for this Session.'
+          )
+        }
+      : definition.inputSchema
+    expect(z.toJSONSchema(z.object(entry.args), { io: 'input' }), name).toEqual(
+      z.toJSONSchema(z.object(expected), { io: 'input' })
     )
-  expect(notebook).toContain('tool:notebookTool')
-  expect(notebook).toContain('ask_user_question')
+  }
+}
+
+it.runIf(process.platform === 'win32')(
+  'leaves the shared Shell dialect to the Session binding',
+  async () => {
+    const shell = (await notebookCatalog()).open_science_notebook_bash_execute
+    expect(shell.description).not.toMatch(/Windows PowerShell 5.1|Target PowerShell/)
+    expect(shell.description).toContain('Stop if approval is denied')
+  }
+)
+
+it('publishes every Notebook input contract to OpenCode without desktop interception', async () => {
+  const catalog = await notebookCatalog()
+  checkNotebookCatalog(catalog)
   expect(desktopToolsPlugin()).not.toContain('open_science_notebook_')
+
+  // Simulate a stale bundle after the MCP contract gains a field.
+  const shell =
+    catalog[modelFacingAppMcpToolName('opencode', 'open-science-notebook', 'bash_execute')]
+  shell.args = { command: shell.args.command, background: shell.args.background }
+  expect(() => checkNotebookCatalog(catalog)).toThrow(/bash_execute/)
+})
+
+it('preserves parsing, defaults and refinements in the generated Notebook plugin', async () => {
+  const catalog = await notebookCatalog()
+  const question = (label: string): unknown => ({
+    questions: [{ question: 'Choose', options: [{ label: 'A' }, { label }] }]
+  })
+  const analysis = {
+    scope: 'project',
+    durability: 'cross-session',
+    evidence: 'user-stated',
+    subject: 'x',
+    reason: 'y'
+  }
+  const cases: [string, unknown, boolean][] = [
+    ['bash_execute', { command: 'pwd' }, true],
+    ['bash_execute', { command: 4 }, false],
+    ['bash_execute', { command: 'pwd', timeoutMs: 0 }, false],
+    ['repl_execute', { code: '1', extra: true }, true],
+    ['repl_execute', { code: '1', timeoutMs: 1_815_000 }, true],
+    ['repl_execute', { code: '1', timeoutMs: 50 }, true],
+    ['notebook_execute', { code: '1', language: 'r', kernelSkillIds: ['x'] }, true],
+    ['notebook_execute', { code: '1', language: 'js' }, false],
+    ['notebook_execute', { code: '1', kernelSkillIds: [''] }, false],
+    ['search_memories', { query: ' ' + 'x'.repeat(4000) + ' ' }, true],
+    ['search_memories', { query: 'x'.repeat(4001) }, false],
+    ['search_memories', { query: '  ' }, false],
+    ['remember_memory', { content: 'text', analysis }, true],
+    ['remember_memory', { content: 'text', analysis: { ...analysis, extra: true } }, false],
+    ['ask_user_question', question(' B '), true],
+    ['ask_user_question', question(' A '), false],
+    ['ask_user_question', question(' '), false],
+    ['list_authorized_directories', {}, true]
+  ]
+  for (const [name, input, valid] of cases) {
+    const schema = NOTEBOOK_RPC_TOOLS.find((tool) => tool.name === name)!.inputSchema
+    const entry = catalog[modelFacingAppMcpToolName('opencode', 'open-science-notebook', name)]
+    const actual = z.object(entry.args).safeParse(input)
+    expect(actual.success, name).toBe(valid)
+    expect(actual.data, name).toEqual(z.object(schema).safeParse(input).data)
+  }
+})
+
+it.each([
+  ['bash_execute', { command: '  pwd  ', background: true, timeoutMs: 3000 }],
+  ['bash_execute', { command: 'pwd', note: 'metadata', script: 'ignore' }],
+  ['notebook_execute', { code: '1', note: 'metadata' }],
+  ['notebook_execute', { code: '#'.repeat(40_000), language: 'python' }],
+  ['repl_execute', { code: 'return 1', ignored: true, command: 'ignore', script: 'ignore' }]
+] as const)('forwards %s unchanged across approval and preserves results', async (name, input) => {
+  const invoke = vi
+    .fn()
+    .mockResolvedValueOnce(Response.json({ turn: 't' }))
+    .mockResolvedValueOnce(
+      Response.json({
+        content: [
+          { type: 'text', text: 'done' },
+          { type: 'image', mimeType: 'image/png', data: 'aQ==' }
+        ]
+      })
+    )
+    .mockResolvedValueOnce(Response.json({ content: [{ type: 'text', text: 'already allowed' }] }))
+    .mockResolvedValueOnce(
+      Response.json({ isError: true, content: [{ type: 'text', text: 'failed' }] })
+    )
+  const catalog = await notebookCatalog(invoke)
+  const entry = catalog[modelFacingAppMcpToolName('opencode', 'open-science-notebook', name)]
+  const ctx = { sessionID: 's', callID: 'c', ask: vi.fn() }
+  await expect(entry.execute(input, ctx)).resolves.toMatchObject({
+    title: name,
+    output: 'done',
+    attachments: [{ type: 'file', mime: 'image/png', url: 'data:image/png;base64,aQ==' }]
+  })
+  const request = { sessionID: 's', callID: 'c', tool: name, arguments: input }
+  expect(invoke.mock.calls.map(([, opts]) => JSON.parse(opts.body))).toEqual([
+    request,
+    { ...request, turn: 't' }
+  ])
+  expect(ctx.ask).toHaveBeenCalledTimes(1)
+  await expect(entry.execute(input, ctx)).resolves.toBe('already allowed')
+  await expect(entry.execute(input, ctx)).rejects.toThrow('failed')
+  expect(ctx.ask).toHaveBeenCalledTimes(1)
+  expect(invoke).toHaveBeenCalledTimes(4)
+})
+
+it.each([
+  ['bash_execute', 'command'],
+  ['notebook_execute', 'code'],
+  ['repl_execute', 'code']
+])('rejects malformed %s before requesting approval', async (name, field) => {
+  const invoke = vi.fn()
+  const catalog = await notebookCatalog(invoke)
+  const entry = catalog[modelFacingAppMcpToolName('opencode', 'open-science-notebook', name)]
+  const ctx = { sessionID: 's', callID: 'c', ask: vi.fn() }
+  for (const input of [
+    {},
+    { def: { [field]: 'private' } },
+    { [field]: 42 },
+    { [field]: 'one', arguments: { note: 'metadata' } },
+    { [field]: 'one', arguments: { [field]: 'one' } },
+    { [field]: 'one', arguments: { [field]: 'one', timeoutMs: 4321 } },
+    { [field]: 'one', arguments: { [field]: 'two' } },
+    ...(field === 'command' ? [{ command: 'one', code: 'two' }] : [])
+  ]) {
+    await expect(entry.execute(input, ctx)).rejects.toThrow(
+      new RegExp(`before approval.*top-level ${field}.*once`)
+    )
+  }
+  expect(invoke).not.toHaveBeenCalled()
+  expect(ctx.ask).not.toHaveBeenCalled()
+})
+
+it('keeps trusted route errors and status without disclosing arbitrary responses or retrying', async () => {
+  const invoke = vi.fn()
+  const catalog = await notebookCatalog(invoke)
+  const entry = catalog['open_science_notebook_bash_execute']
+  const ctx = { sessionID: 's', callID: 'c', ask: vi.fn() }
+  const input = { command: 'pwd' }
+  for (const [status, body, reason] of [
+    [403, '{"error":"No current approval for this call.","debug":"secret"}', 'No current approval'],
+    [
+      401,
+      '{"error":"Invalid managed Notebook connection."}',
+      'Invalid managed Notebook connection'
+    ],
+    [404, '{"error":"Notebook turn unavailable."}', 'Notebook turn unavailable'],
+    [403, '{"error":"secret"}', ''],
+    [500, '<html>secret</html>', ''],
+    [404, '', '']
+  ] as const) {
+    invoke.mockResolvedValueOnce(new Response(body, { status }))
+    const result = entry.execute(input, ctx)
+    await expect(result).rejects.toThrow(new RegExp(`${status}.*${reason}.*Do not replay`))
+    await expect(result).rejects.not.toThrow(/secret|Correct only|Nothing dispatched/)
+  }
+  expect(invoke).toHaveBeenCalledTimes(6)
+  expect(ctx.ask).not.toHaveBeenCalled()
+})
+
+it('respects cancellation before correction and during approval', async () => {
+  const invoke = vi.fn().mockResolvedValueOnce(Response.json({ turn: 't' }))
+  const catalog = await notebookCatalog(invoke)
+  const entry = catalog['open_science_notebook_bash_execute']
+  const controller = new AbortController()
+  const ctx = { abort: controller.signal, ask: vi.fn(() => controller.abort()) }
+  await expect(entry.execute({ command: 'pwd' }, ctx)).rejects.toMatchObject({ name: 'AbortError' })
+  await expect(entry.execute({}, ctx)).rejects.toMatchObject({ name: 'AbortError' })
+  expect(invoke).toHaveBeenCalledTimes(1)
+  expect(ctx.ask).toHaveBeenCalledTimes(1)
+})
+
+it('keeps a lost execution result uncertain without replaying the call', async () => {
+  const invoke = vi
+    .fn()
+    .mockResolvedValueOnce(Response.json({ turn: 't' }))
+    .mockRejectedValueOnce(new Error('secret connection details'))
+  const catalog = await notebookCatalog(invoke)
+  const entry = catalog['open_science_notebook_bash_execute']
+  const ctx = { sessionID: 's', callID: 'c', ask: vi.fn() }
+  const result = entry.execute({ command: 'pwd' }, ctx)
+  await expect(result).rejects.toThrow(
+    /unknown.*bash_execute.*request failed.*Do not replay.*authorized records/
+  )
+  await expect(result).rejects.not.toThrow(/secret/)
+  expect(invoke).toHaveBeenCalledTimes(2)
+  expect(ctx.ask).toHaveBeenCalledTimes(1)
+})
+
+it('identifies an unreadable successful response without leaking or replaying it', async () => {
+  const invoke = vi.fn().mockResolvedValue(new Response('private response'))
+  const entry = (await notebookCatalog(invoke)).open_science_notebook_repl_execute
+  const ask = vi.fn()
+  const result = entry.execute({ code: 'private code' }, { sessionID: 's', callID: 'c', ask })
+  await expect(result).rejects.toThrow(
+    /unknown.*repl_execute.*response decoding failed.*Do not replay/
+  )
+  await expect(result).rejects.not.toThrow(/private/)
+  expect(invoke).toHaveBeenCalledTimes(1)
+  expect(ask).not.toHaveBeenCalled()
 })
 
 it('generates a 2.x plugin that exposes app MCP identities without changing foreign servers', async () => {

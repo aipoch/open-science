@@ -108,38 +108,74 @@ it
         'var sessionValue="B"; require("node:fs").unlinkSync("owned-marker.txt"); console.log("DONE_"+sessionValue)'
     }
     const issued = new Set<string>()
+    const malformed = [
+      { name: 'bash_execute', field: 'command', input: { def: { command: 'Get-Location' } } },
+      { name: 'notebook_execute', field: 'code', input: {} },
+      { name: 'repl_execute', field: 'code', input: { code: 42 } }
+    ]
+    const feedback = new Map<string, unknown>()
+    const parameters = new Map<string, unknown>()
     const errors: string[] = []
+    const modelToolSchemas: Record<string, unknown>[] = []
     const model = createServer(async (req, res) => {
       try {
         const chunks = []
         for await (const chunk of req) chunks.push(chunk)
         const body = JSON.parse(Buffer.concat(chunks).toString()) as {
-          messages: { role: string; content: unknown }[]
-          tools?: { function: { name: string } }[]
+          messages: { role: string; content: unknown; tool_call_id?: string }[]
+          tools?: {
+            function: { name: string; parameters: Record<string, unknown> }
+          }[]
           model: string
         }
         const lastUser = body.messages?.filter((m) => m.role === 'user').at(-1)
         const marker = JSON.stringify(lastUser ?? '').match(/MAIN_PROBE_(INIT_A|INIT_B)/)?.[1]
-        const isPrompt = marker && body.tools?.length
+        const declaration = body.tools?.find((t) =>
+          t.function.name.endsWith('repl_execute')
+        )?.function
         let delta: Record<string, unknown> = { role: 'assistant', content: 'OK' }
-        if (isPrompt) {
-          if (!issued.has(marker)) {
-            issued.add(marker)
-            const name = body.tools!.find((t) => t.function.name.endsWith('repl_execute'))!.function
-              .name
+        if (marker && declaration) {
+          if (processRoute && marker === 'INIT_A' && !issued.has('invalid')) {
+            issued.add('invalid')
             delta = {
               role: 'assistant',
-              tool_calls: [
-                {
-                  index: 0,
-                  id: 'call_' + marker,
+              tool_calls: malformed.map(({ name, input }, index) => {
+                const tool = body.tools!.find((t) => t.function.name.endsWith(name))!.function
+                parameters.set(name, tool.parameters)
+                return {
+                  index,
+                  id: 'bad_' + name,
                   type: 'function',
-                  function: {
-                    name,
-                    arguments: JSON.stringify({ code: codes[marker] })
-                  }
+                  function: { name: tool.name, arguments: JSON.stringify(input) }
                 }
-              ]
+              })
+            }
+          } else if (!issued.has(marker)) {
+            issued.add(marker)
+            if (processRoute && marker === 'INIT_A')
+              for (const message of body.messages)
+                if (message.role === 'tool' && message.tool_call_id)
+                  feedback.set(message.tool_call_id, message.content)
+            modelToolSchemas.push(declaration.parameters)
+            const properties = declaration.parameters.properties as
+              Record<string, { type?: string }> | undefined
+            delta = {
+              role: 'assistant',
+              ...(properties?.code?.type === 'string'
+                ? {
+                    tool_calls: [
+                      {
+                        index: 0,
+                        id: 'call_' + marker,
+                        type: 'function',
+                        function: {
+                          name: declaration.name,
+                          arguments: JSON.stringify({ code: codes[marker] })
+                        }
+                      }
+                    ]
+                  }
+                : { content: 'Notebook tool declaration has no string code field.' })
             }
           } else {
             delta = { role: 'assistant', content: 'done' }
@@ -276,6 +312,7 @@ it
       }
     })
     service.setExecutionApproval((request) => permissionContext.requestAppApproval(request))
+    let providerRequests = 0
     const start = async (): Promise<acp.ClientContext> => {
       const child = framework.spawn({
         executablePath: exe,
@@ -289,9 +326,10 @@ it
         stop = Promise.withResolvers<void>()
       const finished = acp
         .client({ name: 'main-session-probe' })
-        .onRequest(acp.methods.client.session.requestPermission, (ctx) =>
-          permissionContext.handleProviderRequest(ctx.params)
-        )
+        .onRequest(acp.methods.client.session.requestPermission, (ctx) => {
+          providerRequests++
+          return permissionContext.handleProviderRequest(ctx.params)
+        })
         .connectWith(
           acp.ndJsonStream(
             Writable.toWeb(child.stdin) as WritableStream<Uint8Array>,
@@ -368,6 +406,28 @@ it
         })
       )
       expect(errors).toEqual([])
+      if (processRoute) {
+        expect(providerRequests).toBe(2)
+        for (const { name, field } of malformed) {
+          expect(parameters.get(name)).toMatchObject({
+            properties: { [field]: { type: 'string' } },
+            required: [field]
+          })
+          const error = feedback.get('bad_' + name)
+          expect(error).toContain('top-level ' + field)
+          expect(error).not.toContain('403')
+        }
+      }
+      expect(modelToolSchemas).toHaveLength(2)
+      for (const schema of modelToolSchemas) {
+        expect(schema.properties).toMatchObject({
+          code: { type: 'string' },
+          background: { type: 'boolean' },
+          timeoutMs: { type: 'integer', default: expect.any(Number) }
+        })
+        expect(schema.properties).not.toHaveProperty('def')
+        expect(schema.required).toEqual(['code'])
+      }
       expect(children).toHaveLength(mode === 'managed' ? 1 : 2)
       expect(decisionsSeen).toHaveLength(2)
       expect(authorizations).toHaveLength(2)
