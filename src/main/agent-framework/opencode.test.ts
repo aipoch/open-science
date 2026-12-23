@@ -266,6 +266,21 @@ it('keeps a lost execution result uncertain without replaying the call', async (
   expect(ctx.ask).toHaveBeenCalledTimes(1)
 })
 
+it('keeps the original background submission identity when its receipt is lost', async () => {
+  const submission = 'ab2546ab-0717-4379-b416-6a945b454d12'
+  const invoke = vi
+    .fn()
+    .mockResolvedValueOnce(Response.json({ turn: 't', executionInvocationId: submission }))
+    .mockRejectedValueOnce(new Error('connection closed'))
+  const entry = (await notebookCatalog(invoke)).open_science_notebook_bash_execute
+  const result = entry.execute(
+    { command: 'pwd', background: true },
+    { sessionID: 's', callID: 'a', ask: vi.fn() }
+  )
+  await expect(result).rejects.toThrow(`background_run with submissionIdentity ${submission}`)
+  expect(invoke).toHaveBeenCalledTimes(2)
+})
+
 it('identifies an unreadable successful response without leaking or replaying it', async () => {
   const invoke = vi.fn().mockResolvedValue(new Response('private response'))
   const entry = (await notebookCatalog(invoke)).open_science_notebook_repl_execute
