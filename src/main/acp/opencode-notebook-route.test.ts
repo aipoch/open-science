@@ -1,4 +1,6 @@
 import { afterEach, expect, it, vi } from 'vitest'
+import { NotebookExecutionIntent } from '../notebook/execution-intent'
+import { NotebookLocalRpcServer } from '../notebook/local-rpc-server'
 import { AgentMcpHttpHost } from './mcp-http-host'
 
 const host = new AgentMcpHttpHost()
@@ -190,4 +192,123 @@ it('requires app authorization before forwarding side-effecting Notebook tools',
     undefined,
     expect.objectContaining({ signal: expect.any(AbortSignal) })
   )
+})
+
+it.each([
+  'A first',
+  'B first',
+  'identical input',
+  'serial',
+  'different methods',
+  'different sessions'
+])('matches managed Notebook approvals to MCP and local RPC executions: %s', async (scenario) => {
+  const runs: { sessionId: string; input: string; invocation?: string }[] = []
+  const execute = async (request: {
+    sessionId: string
+    code?: string
+    command?: string
+    executionInvocationId?: string
+  }): Promise<unknown> => {
+    const input = request.code ?? request.command!
+    runs.push({ sessionId: request.sessionId, input, invocation: request.executionInvocationId })
+    return {
+      runId: 'run-' + runs.length,
+      status: 'completed',
+      executionInvocationId: request.executionInvocationId
+    }
+  }
+  const rpc = new NotebookLocalRpcServer(
+    { executeControl: execute, executeShell: execute } as never,
+    { transport: 'tcp' }
+  )
+  const route = await host.createOpenCodeNotebookRoute()
+  const projectId = 'project'
+  const promptMessageId = 'prompt'
+  const secondSession = scenario === 'different sessions' ? 'other' : 'main'
+  const secondInput = scenario === 'identical input' ? 'return 1' : 'return 2'
+  const approve = async (
+    sessionId: string,
+    callID: string,
+    input: string
+  ): Promise<{ invocation: string | undefined; dispatch(): Promise<Response> }> => {
+    const shell = scenario === 'different methods' && callID === 'B'
+    const tool = shell ? 'bash_execute' : 'repl_execute'
+    const args = shell ? { command: input } : { code: input }
+    const post = (turn?: string): Promise<Response> =>
+      fetch(route.connection.endpoint, {
+        method: 'POST',
+        headers: {
+          authorization: 'Bearer ' + route.connection.token,
+          'content-type': 'application/json'
+        },
+        body: JSON.stringify({ sessionID: sessionId, callID, tool, arguments: args, turn })
+      })
+    const initial = await post()
+    expect(initial.status).toBe(200)
+    const { turn } = await initial.json()
+    const method = shell ? 'executeShell' : 'executeControl'
+    const approval = { sessionId, promptMessageId, toolCallId: callID, method } as const
+    const invocation = rpc.authorizeExecution({ ...approval, rawInput: args })
+    if (invocation) route.authorize({ ...approval, executionInput: args }, invocation)
+    return { invocation, dispatch: () => post(turn) }
+  }
+  try {
+    for (const sessionId of new Set(['main', secondSession])) {
+      const agentFrameId = 'root-frame-' + sessionId
+      rpc.setArtifactTurnBinding(sessionId, {
+        ownerExecutionId: 'owner-' + sessionId,
+        projectId,
+        provenanceContext: {
+          agentFrameId,
+          rootFrameId: agentFrameId,
+          messageBranchId: 'branch',
+          runtimeSegmentId: 'segment',
+          promptMessageId
+        }
+      })
+      const connection = await rpc.issueSessionConnection(
+        sessionId,
+        projectId,
+        agentFrameId,
+        true,
+        new NotebookExecutionIntent({ projectId, sessionId })
+      )
+      host.registerNotebook(sessionId, {
+        ...connection,
+        sessionId,
+        projectId,
+        workspaceCwd: process.cwd()
+      })
+      host.bindOpenCodeNotebookTurn(sessionId, sessionId, sessionId, promptMessageId)
+    }
+    // Hold A's second POST until both approvals exist, except in the serial control.
+    const a = await approve('main', 'A', 'return 1')
+    const serial = scenario === 'serial' ? await a.dispatch() : undefined
+    const b = await approve(secondSession, 'B', secondInput)
+    const reverse = scenario === 'B first'
+    const first = serial ?? (await (reverse ? b : a).dispatch())
+    const second = await (reverse ? a : b).dispatch()
+    const [resultA, resultB] = reverse ? [second, first] : [first, second]
+    expect(resultA.status).toBe(200)
+    // Baseline for #205. Remove this branch once #206 preserves both approvals.
+    if (scenario === 'A first' || reverse || scenario === 'identical input') {
+      expect(resultB.status).toBe(403)
+      expect(await resultB.json()).toEqual({ error: 'No current approval for this call.' })
+      expect(a.invocation).toBeTypeOf('string')
+      expect(b.invocation).toBeUndefined()
+      expect(runs).toEqual([{ sessionId: 'main', input: 'return 1', invocation: undefined }])
+      return
+    }
+    expect(resultB.status).toBe(200)
+    expect(a.invocation).toBeTypeOf('string')
+    expect(b.invocation).toBeTypeOf('string')
+    expect(a.invocation).not.toBe(b.invocation)
+    const expected = [
+      { sessionId: 'main', input: 'return 1', invocation: a.invocation },
+      { sessionId: secondSession, input: secondInput, invocation: b.invocation }
+    ]
+    expect(runs).toEqual(reverse ? expected.reverse() : expected)
+  } finally {
+    await rpc.close()
+  }
 })
