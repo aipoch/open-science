@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto'
-import { lstat, readdir } from 'node:fs/promises'
+import { readdir } from 'node:fs/promises'
 import { join } from 'node:path'
 import { createLogger, errorLogFields } from '@aipoch/diagnostics/node'
 import {
@@ -22,6 +22,7 @@ import { isImportedResearchSession } from '../storage/session-package-state'
 import type { UploadCommandOwner } from '../uploads/command-owner'
 import type { ApplicationInvocation } from '../application-command-router'
 import { fileChecksum } from './archive'
+import { hasIntroductionDirectory } from './attachment-archive-index'
 import type { SessionPackageService } from './service'
 
 export function createPackageAttachmentCommands(
@@ -83,18 +84,14 @@ export function createPackageAttachmentCommands(
           })
           if (index && (index.files.length || index.resourceReferences?.length)) {
             const readOnly = await isImportedResearchSession(root, projectId, source.id)
-            const directory =
+            const hasDirectory =
               getPackageIntroduction(index) &&
-              (await lstat(join(root, key, child.name, 'introduction')).catch(
-                (error: NodeJS.ErrnoException) => {
-                  if (error.code !== 'ENOENT') throw error
-                }
-              ))
+              (await hasIntroductionDirectory(join(root, key, child.name)))
             groups.push({
               index,
               title: source.title,
               readOnly,
-              ...(directory?.isDirectory() && { hasIntroductionDirectory: true })
+              ...(hasDirectory && { hasIntroductionDirectory: true })
             })
           }
         } catch (error) {

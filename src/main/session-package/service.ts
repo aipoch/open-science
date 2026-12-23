@@ -1,6 +1,7 @@
 import { buffer as readStreamBuffer } from 'node:stream/consumers'
 import { CONNECTOR_TEMPLATE_ZIP_MAX_BYTES } from '../../shared/package-resource-input'
 import { readPackageConnectorTemplate } from './package-connector-template'
+import { hasIntroductionDirectory } from './attachment-archive-index'
 import { PackageAttachmentStore } from './package-attachment-store'
 import {
   snapshotPackageAttachments,
@@ -1765,19 +1766,18 @@ export class SessionPackageService {
             this.signal
           )
           forwarded.requiredFeatures = forwarded.requiredFeatures?.filter(
-            (feature) =>
-              feature !== 'attachment' &&
-              feature !== 'attachment-resources-v1' &&
-              feature !== 'attachment-connector-zip-v1' &&
-              feature !== 'attachment-introduction-html-v1' &&
-              feature !== 'attachment-folders-v1' &&
-              feature !== 'attachment-capacity-v1'
+            (feature) => feature !== 'attachment' && !feature.startsWith('attachment-')
           )
           if (attachmentIndex) {
             if (!options.consumeSnapshot)
               await checkAttachmentSnapshot(staging, attachmentIndex, forwardedWeb)
             const features = (forwarded.requiredFeatures ??= [])
-            features.push(...packageAttachmentFeatures(attachmentIndex))
+            features.push(
+              ...packageAttachmentFeatures(
+                attachmentIndex,
+                await hasIntroductionDirectory(join(staging, 'attachment'))
+              )
+            )
           }
           if (selection.includeResearchFilms || options.consumeSnapshot)
             await appendFilms(staging, records, forwarded, forwardedFilms, forwardedWeb)
@@ -2401,7 +2401,10 @@ export class SessionPackageService {
         if (attachmentIndex && !options.consumeSnapshot)
           await checkAttachmentSnapshot(directory, attachmentIndex, webProjection)
         const requiredFeatures = [
-          ...packageAttachmentFeatures(attachmentIndex),
+          ...packageAttachmentFeatures(
+            attachmentIndex,
+            !!attachmentIndex && (await hasIntroductionDirectory(join(directory, 'attachment')))
+          ),
           ...(publicRecords.logEvidence ? (['log-evidence'] as const) : []),
           ...(hasComputeLogEvidence(publicRecords.logEvidence)
             ? (['compute-log-evidence'] as const)

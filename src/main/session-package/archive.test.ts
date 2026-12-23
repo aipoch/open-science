@@ -1198,6 +1198,7 @@ it('round trips an attachment index containing only resource references', async 
 })
 
 const htmlFeature = 'attachment-introduction-html-v1'
+const directoryFeature = 'attachment-introduction-directory-v1'
 type IntroductionMember = { path: string; size: number; sha256: string; mimeType: string }
 async function introductionArchiveFixture(format: 'md' | 'html'): Promise<
   Awaited<ReturnType<typeof attachmentArchiveFixture>> & {
@@ -1208,7 +1209,7 @@ async function introductionArchiveFixture(format: 'md' | 'html'): Promise<
     files: IntroductionMember[]
   }
 > {
-  const requiredFeatures = ['attachment']
+  const requiredFeatures = ['attachment', directoryFeature]
   if (format === 'html') requiredFeatures.push(htmlFeature)
   const { directory, manifest } = await attachmentArchiveFixture(requiredFeatures)
   const { projectId, sessionId } = manifest.source
@@ -1273,8 +1274,10 @@ it.each(['md', 'html'] as const)(
     expect(await readPackageArchive(await repack(), extracted)).toEqual(manifest)
     const index = await readArchivePackageAttachments(extracted)
     expect(index).toEqual(wire)
-    expect(packageAttachmentFeatures(index)).toEqual(
-      format === 'html' ? ['attachment', htmlFeature] : ['attachment']
+    expect(packageAttachmentFeatures(index, true)).toEqual(
+      format === 'html'
+        ? ['attachment', htmlFeature, directoryFeature]
+        : ['attachment', directoryFeature]
     )
     const archive = join(directory, 'export.science')
     await writePackageArchive(extracted, archive)
@@ -1287,6 +1290,15 @@ it.each(['md', 'html'] as const)(
       )
   }
 )
+
+it('rejects a directory declaration on a flat introduction', async () => {
+  const { directory, introduction, repack } = await introductionArchiveFixture('md')
+  await rename(join(introduction, 'introduction.md'), join(directory, 'attachment/introduction.md'))
+  await rm(introduction, { recursive: true })
+  await expect(readPackageArchive(await repack(), join(directory, 'flat'))).rejects.toThrow(
+    /declaration/
+  )
+})
 
 it('rejects a special introduction member skipped by the tar parser', async () => {
   const { directory, repack } = await introductionArchiveFixture('html')
@@ -1371,7 +1383,11 @@ it('checks introduction directory declarations, owner and portable metadata on i
       writePackageArchive(directory, join(directory, 'invalid.science'))
     ).rejects.toThrow()
   }
-  for (const requiredFeatures of [['attachment'], [htmlFeature]]) {
+  for (const requiredFeatures of [
+    ['attachment', htmlFeature],
+    ['attachment', directoryFeature],
+    [htmlFeature, directoryFeature]
+  ]) {
     await writeFile(manifestPath, JSON.stringify({ ...manifest, requiredFeatures }))
     await reject()
   }

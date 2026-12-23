@@ -5867,7 +5867,10 @@ test('round trips an introduction folder with isolated assets and same-name busi
   const unpacked = testInfo.outputPath('directory-export')
   const manifest = await readPackageArchive(archive, unpacked)
   expect(manifest.requiredFeatures).toEqual(
-    expect.arrayContaining(['attachment-introduction-html-v1'])
+    expect.arrayContaining([
+      'attachment-introduction-html-v1',
+      'attachment-introduction-directory-v1'
+    ])
   )
   const root = join(unpacked, 'attachment')
   const index = JSON.parse(await readFile(join(root, 'attachment.json'), 'utf8'))

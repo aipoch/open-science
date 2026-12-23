@@ -57,6 +57,13 @@ export async function introductionFilePath(root: string, path: string): Promise<
   return join(root, parent)
 }
 
+export async function hasIntroductionDirectory(root: string): Promise<boolean> {
+  const info = await lstat(join(root, 'introduction')).catch((error: NodeJS.ErrnoException) => {
+    if (error.code !== 'ENOENT') throw error
+  })
+  return info?.isDirectory() ?? false
+}
+
 // Resolve the files from the actual tree. No directory inventory travels in the index.
 export async function readIntroductionDirectory(
   root: string,

@@ -22,7 +22,10 @@ availability, scientific conclusions or byte-for-byte reproduction of an analysi
 A `.science` package can include either `introduction.md` or `introduction.html`.
 The v1 attachment index lists the selected entry in its root files. Optional presentation
 files are read relative to the attachment/introduction/ directory. The package digest covers
-these files. The selected HTML entry still requires the HTML introduction feature.
+these files. Declare `attachment-introduction-directory-v1` in `manifest.json.requiredFeatures`
+whenever that directory is present, including an entry mirror without other assets. A flat
+introduction omits the directory feature. HTML also requires `attachment-introduction-html-v1`.
+Older clients that do not recognize a required feature prompt the user to update.
 
 Use `./assets/...` for presentation assets, `./...` for business attachments and
 `./.resources/...` for Skills. Markdown accepts presentation images. HTML uses the sandboxed

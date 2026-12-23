@@ -180,11 +180,13 @@ const hasHtmlIntroduction = (index: PackageAttachmentIndex | null): boolean =>
   index?.introductionFormat === 'html' && Boolean(getPackageIntroduction(index))
 
 export const packageAttachmentFeatures = (
-  index: PackageAttachmentIndex | null
+  index: PackageAttachmentIndex | null,
+  hasDirectory = false
 ): NonNullable<SessionPackageManifest['requiredFeatures']> => {
   if (!index) return []
   const features: NonNullable<SessionPackageManifest['requiredFeatures']> = ['attachment']
   if (hasHtmlIntroduction(index)) features.push(htmlFeature)
+  if (hasDirectory) features.push('attachment-introduction-directory-v1')
   if (hasPackageResources(index)) features.push('attachment-resources-v1')
   if (hasPackageConnectorArchives(index)) features.push('attachment-connector-zip-v1')
   if (hasNestedPackageAttachmentFolders(index)) features.push('attachment-folders-v1')
@@ -213,7 +215,10 @@ async function declaredAttachments(
     (index.sessionId !== manifest.source.sessionId || index.projectId !== manifest.source.projectId)
   )
     throw new Error('Session package attachment ownership mismatch.')
-  const expected = packageAttachmentFeatures(index)
+  const expected = packageAttachmentFeatures(
+    index,
+    members.some(({ archive }) => archive.startsWith('introduction/'))
+  )
   if (declared.includes(htmlFeature) !== expected.includes(htmlFeature))
     throw new Error('Session package HTML introduction declaration is invalid.')
   const actual = declared.filter((feature) => feature.startsWith('attachment'))

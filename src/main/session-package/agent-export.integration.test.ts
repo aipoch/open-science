@@ -1223,7 +1223,8 @@ it('preserves HTML introductions and attached resources through real CLI and Cor
       const extracted = join(root, 'html-source')
       const { inventory, requiredFeatures } = await readPackageArchive(destinationPath, extracted)
       const htmlFeature = 'attachment-introduction-html-v1'
-      expect(requiredFeatures).toEqual(expect.arrayContaining([htmlFeature]))
+      const directoryFeature = 'attachment-introduction-directory-v1'
+      expect(requiredFeatures).toEqual(expect.arrayContaining([htmlFeature, directoryFeature]))
       const attachmentDir = join(extracted, 'attachment')
       const index = await readArchivePackageAttachments(extracted)
       const note = getPackageIntroduction(index)!
@@ -1238,7 +1239,9 @@ it('preserves HTML introductions and attached resources through real CLI and Cor
       for (const path of [directoryForwarded, forked]) {
         const unpacked = path + '.extracted'
         const manifest = await readPackageArchive(path, unpacked)
-        expect(manifest.requiredFeatures).toEqual(expect.arrayContaining([htmlFeature]))
+        expect(manifest.requiredFeatures).toEqual(
+          expect.arrayContaining([htmlFeature, directoryFeature])
+        )
         const decoded = await readArchivePackageAttachments(unpacked)
         expect(decoded.files.map((f) => f.name)).toEqual(index.files.map((f) => f.name))
         expect(await readFile(join(unpacked, 'attachment/introduction', asset))).toEqual(png)
@@ -1259,11 +1262,16 @@ it('preserves HTML introductions and attached resources through real CLI and Cor
       }
       const manifestPath = join(extracted, 'manifest.json')
       const manifest = JSON.parse(await readFile(manifestPath, 'utf8'))
+      manifest.requiredFeatures = requiredFeatures?.filter(
+        (feature) => feature !== directoryFeature
+      )
       await writeFile(
         manifestPath,
         JSON.stringify({
           ...manifest,
-          requiredFeatures: requiredFeatures?.filter((feature) => feature !== htmlFeature)
+          requiredFeatures: requiredFeatures?.filter(
+            (feature) => feature !== htmlFeature && feature !== directoryFeature
+          )
         })
       )
       const unselected = join(root, 'legacy-html-only.science')
