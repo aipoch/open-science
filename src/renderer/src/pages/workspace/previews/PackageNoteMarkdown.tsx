@@ -7,6 +7,7 @@ import {
   useRef,
   useState,
   type ComponentProps,
+  type CSSProperties,
   type ReactNode
 } from 'react'
 import { useTranslation } from 'react-i18next'
@@ -134,7 +135,10 @@ function PackageNoteImage({
     url: string
   }>()
   const [failed, setFailed] = useState<string>()
-  const [dimensions, setDimensions] = useState<{ width: number; aspectRatio: string }>()
+  const [placeholder, setPlaceholder] = useState<{
+    identity: typeof identity
+    style: CSSProperties
+  }>()
   const retain = useEffectEvent(() => image && images.retain(image))
   useEffect(() => {
     const element = container.current
@@ -145,10 +149,17 @@ function PackageNoteImage({
         const inView = entry.isIntersecting || element.contains(document.activeElement)
         setVisible(inView)
         if (!inView) {
-          // Preserve the whole Markdown box, including the prose image margins.
-          if (element.querySelector('img')?.naturalWidth) {
-            const { width, height } = entry.boundingClientRect
-            if (width && height) setDimensions({ width, aspectRatio: width + ' / ' + height })
+          const img = element.querySelector('img')
+          if (img?.naturalWidth && img.naturalHeight) {
+            // Only the image scales when the pane resizes. Keep prose spacing fixed.
+            setPlaceholder({
+              identity,
+              style: {
+                width: img.naturalWidth,
+                aspectRatio: img.naturalWidth + ' / ' + img.naturalHeight,
+                paddingBottom: entry.boundingClientRect.height - img.getBoundingClientRect().height
+              }
+            })
           }
           setLoaded(undefined)
         }
@@ -157,7 +168,7 @@ function PackageNoteImage({
     )
     observer.observe(element)
     return () => observer.disconnect()
-  }, [])
+  }, [identity])
   useEffect(() => {
     if (!visible) return
     const lease = retain()
@@ -176,7 +187,11 @@ function PackageNoteImage({
   const className = 'inline-block max-w-full align-top'
   if (!url || url === failed)
     return (
-      <span ref={container} className={className} style={dimensions}>
+      <span
+        ref={container}
+        className={className + ' box-content'}
+        style={placeholder?.identity === identity ? placeholder?.style : undefined}
+      >
         {label || t('Image unavailable')}
       </span>
     )

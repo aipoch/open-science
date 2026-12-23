@@ -1873,12 +1873,18 @@ test('keeps visible Markdown images stable and reloads released images', async (
     note
       .locator('h2')
       .evaluateAll(([a, b]) => b.getBoundingClientRect().top - a.getBoundingClientRect().top)
-  const initial = await spacing()
-  await note.getByRole('heading', { name: 'Figure 39' }).scrollIntoViewIfNeeded()
-  await expect(first).toHaveCount(0)
-  expect(await spacing()).toBeCloseTo(initial, 0)
-  await note.getByRole('heading', { name: 'Figure 0', exact: true }).scrollIntoViewIfNeeded()
-  await expect(first).toHaveJSProperty('naturalWidth', 600)
+  for (const width of [1600, 1200]) {
+    const initial = await spacing()
+    await note.getByRole('heading', { name: 'Figure 39' }).scrollIntoViewIfNeeded()
+    await expect(first).toHaveCount(0)
+    expect(await spacing()).toBeCloseTo(initial, 0)
+    await page.setViewportSize({ width, height: 800 })
+    await expect.poll(spacing).not.toBeCloseTo(initial, 0)
+    const reserved = await spacing()
+    await note.getByRole('heading', { name: 'Figure 0', exact: true }).scrollIntoViewIfNeeded()
+    await expect(first).toHaveJSProperty('naturalWidth', 600)
+    expect(await spacing()).toBeCloseTo(reserved, 0)
+  }
   expect(await first.getAttribute('src')).not.toBe(src)
   // Once the first viewport settles, images near its edge must stop cycling.
   await expect(note.locator('img[alt="Chart 1"]')).toHaveJSProperty('naturalWidth', 600)
