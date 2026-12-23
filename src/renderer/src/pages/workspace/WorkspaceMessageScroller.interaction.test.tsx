@@ -1,4 +1,5 @@
 // @vitest-environment jsdom
+import { useDesktopRuntimeRecoveryStore } from '@/stores/desktop-runtime-recovery-store'
 import { createLiteratureTestRenderer } from '../../../../../test/renderer/literature'
 import {
   createInitialGrantedFoldersState,
@@ -521,6 +522,35 @@ describe('WorkspaceMessageScroller artifact click behavior', () => {
     vi.useRealTimers()
     vi.unstubAllGlobals()
     container.remove()
+  })
+
+  it('refreshes reviews on focus only while the desktop runtime is available', async () => {
+    const { WorkspaceMessageScroller } = await import('./WorkspaceMessageScroller')
+    const session = createSession({ status: 'idle' })
+    root = createRoot(container)
+    await act(async () => {
+      root.render(
+        <WorkspaceMessageScroller activeSession={session} onSendEditedMessage={vi.fn()} />
+      )
+    })
+    const refresh = vi.mocked(window.api.reviewer.getForSession)
+    refresh.mockClear()
+    const initial = useDesktopRuntimeRecoveryStore.getState()
+    try {
+      for (const state of [{ closing: true }, { closing: false, phase: 'reconnecting' }] as const) {
+        useDesktopRuntimeRecoveryStore.setState(state)
+        await act(async () => {
+          window.dispatchEvent(new Event('focus'))
+        })
+        expect(refresh).not.toHaveBeenCalled()
+      }
+    } finally {
+      useDesktopRuntimeRecoveryStore.setState(initial, true)
+    }
+    await act(async () => {
+      window.dispatchEvent(new Event('focus'))
+    })
+    expect(refresh).toHaveBeenCalledOnce()
   })
 
   it('resolves current candidate states only in original local sessions across session switches', async () => {
