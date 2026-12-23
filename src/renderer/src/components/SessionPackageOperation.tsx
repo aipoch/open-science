@@ -74,7 +74,10 @@ import type {
 } from '../../../shared/session-package'
 
 import { PackageFileSelection } from './PackageFileSelection'
-import type { PackageAttachmentSize } from './PackageAttachmentSelection'
+import type {
+  PackageAttachmentPreviewDialog,
+  PackageAttachmentSize
+} from './PackageAttachmentSelection'
 import {
   formatPackageBytes as bytes,
   PACKAGE_IO_RATE_OPTIONS,
@@ -653,9 +656,11 @@ const WebPackageDownloadButton = ({ filePath }: { filePath: string }): React.JSX
 }
 
 export const SessionPackageOperation = ({
-  deferImports = false
+  deferImports = false,
+  attachmentPreviewDialog
 }: {
   deferImports?: boolean
+  attachmentPreviewDialog?: PackageAttachmentPreviewDialog
 }): React.JSX.Element | null => {
   const { t } = useTranslation()
   const speedId = useId()
@@ -1601,6 +1606,7 @@ export const SessionPackageOperation = ({
                   key={operation.id}
                   operationId={operation.id}
                   attachmentDraft={operation.packageAttachmentDraft}
+                  attachmentPreviewDialog={attachmentPreviewDialog}
                   files={operation.files ?? []}
                   summary={operation.summary}
                   defaultTitle={operation.sessionTitle ?? fallbackSessionTitle}

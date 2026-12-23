@@ -1,5 +1,6 @@
 import {
   PackageAttachmentSelection,
+  type PackageAttachmentPreviewDialog,
   type PackageAttachmentSize
 } from './PackageAttachmentSelection'
 import type { PackageAttachmentDraft } from '../../../shared/package-attachment'
@@ -130,6 +131,7 @@ export const PackageFileSelection = ({
   files,
   operationId,
   attachmentDraft,
+  attachmentPreviewDialog,
   summary,
   defaultTitle,
   canUploadToTeam = false,
@@ -144,6 +146,7 @@ export const PackageFileSelection = ({
 }: {
   operationId?: string
   attachmentDraft?: PackageAttachmentDraft
+  attachmentPreviewDialog?: PackageAttachmentPreviewDialog
   files: PackageSelectableFile[]
   summary?: PackageSelectionSummary
   defaultTitle?: string
@@ -974,6 +977,7 @@ export const PackageFileSelection = ({
               key={operationId}
               onSize={onAttachmentSizeChange}
               saved={attachmentDraft}
+              attachmentPreviewDialog={attachmentPreviewDialog}
               onBusy={handleBusy}
               onBlocked={setAttachmentBlocked}
               saveRef={attachmentSave}

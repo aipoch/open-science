@@ -899,7 +899,9 @@ async function scrollToRowEnd(page: Page, start: Locator, end: Locator): Promise
   await expect(end).toBeInViewport({ ratio: 0.99 })
 }
 
-test('previews resource ZIPs in the imported attachment File Tab', async ({ app }, testInfo) => {
+test('previews imported resource ZIPs in the File Tab and read-only export dialog', async ({
+  app
+}, testInfo) => {
   const page = await app.completeOnboarding()
   await createProjectViaUi(page, 'Archive previews')
   const findProject = (): Promise<Project | undefined> =>
@@ -967,7 +969,7 @@ test('previews resource ZIPs in the imported attachment File Tab', async ({ app 
       id: 'att_' + files.length,
       name,
       originalName: name,
-      categoryId: null,
+      categoryId: name === 'method.zip' ? 'cat_methods' : null,
       size: bytes.length,
       sha256: createHash('sha256').update(bytes).digest('hex'),
       mimeType,
@@ -981,7 +983,7 @@ test('previews resource ZIPs in the imported attachment File Tab', async ({ app 
       sessionId: manifest.source.sessionId,
       schemaVersion: 1,
       revision: 1,
-      categories: [],
+      categories: [{ id: 'cat_methods', name: 'Methods', createdAt: '2026-01-01T00:00:00Z' }],
       files
     })
   )
@@ -1077,6 +1079,30 @@ test('previews resource ZIPs in the imported attachment File Tab', async ({ app 
       path: testInfo.outputPath(`attachment-${kind.toLowerCase()}-zip.png`)
     })
   }
+
+  const importedId = await page.evaluate(async (projectId) => {
+    const [group] = await window.api.packageAttachments.list({ projectId })
+    return group.index.sessionId
+  }, project.id)
+  await startFixtureExport(page, project.id, importedId)
+  const dialog = page.getByRole('dialog', { name: 'Export Session package', exact: true })
+  await dialog.getByRole('button', { name: 'Attachments', exact: true }).click()
+  await expect(dialog.getByRole('button', { name: 'Methods', exact: true })).toBeVisible()
+  await expect(dialog.getByRole('button', { name: 'New category', exact: true })).toBeDisabled()
+  await expect(dialog.getByRole('combobox', { name: 'Move to category' })).toHaveCount(0)
+  const row = dialog.locator('[data-package-note-row]').filter({ hasText: 'method.zip' })
+  await expect(row).toHaveAttribute('draggable', 'false')
+  await expect(row.getByRole('button', { name: 'Remove attachment method.zip' })).toBeDisabled()
+  const button = row.getByRole('button', { name: 'Preview', exact: true })
+  await button.hover()
+  await expect(row.locator('[data-slot="attachment-row-actions"]')).toHaveCSS('opacity', '1')
+  await dialog.screenshot({ path: testInfo.outputPath('read-only.png') })
+  await button.click()
+  const archivePreview = page.getByRole('dialog', { name: 'Preview method.zip' })
+  await expect(archivePreview.getByRole('heading', { name: 'Evidence extraction' })).toBeVisible()
+  await archivePreview.screenshot({ path: testInfo.outputPath('archive.png') })
+  await archivePreview.getByRole('button', { name: 'Close preview of method.zip' }).click()
+  await expect(button).toBeFocused()
 })
 
 test('receives a package from cold launch arguments and a subsequent file-open event', async ({
@@ -2576,6 +2602,21 @@ test('package guide: opens the imported HTML chart, reuses moved tabs and reopen
   )
 })
 
+async function expectAttachmentActions(
+  actions: Locator,
+  count: number,
+  size: number,
+  gap: number
+): Promise<void> {
+  const buttons = actions.locator('button')
+  await expect(buttons).toHaveCount(count)
+  await expect(actions).toHaveCSS('column-gap', gap + 'px')
+  for (const button of await buttons.all()) {
+    await expect(button).toHaveCSS('width', size + 'px')
+    await expect(button).toHaveCSS('height', size + 'px')
+  }
+}
+
 test('commits supplemental files and Markdown only after confirming the package selection', async ({
   app
 }, testInfo) => {
@@ -2885,6 +2926,8 @@ test('commits supplemental files and Markdown only after confirming the package 
   await dataCategory.hover()
   await expect(categoryActions).toHaveCSS('opacity', '1')
   await expect(categoryHeader).not.toHaveCSS('background-color', restingCategoryBackground)
+  await expectAttachmentActions(categoryActions, 4, 28, 4)
+  await categoryHeader.screenshot({ path: testInfo.outputPath('category-row.png') })
   const headerBounds = (await categoryHeader.boundingBox())!
   const actionBounds = (await categoryActions.boundingBox())!
   expect(actionBounds.x + actionBounds.width).toBeLessThanOrEqual(
@@ -3095,10 +3138,12 @@ test('commits supplemental files and Markdown only after confirming the package 
   await fileName.hover()
   await expect(fileActions).toHaveCSS('opacity', '1')
   await expect(fileRow).not.toHaveCSS('background-color', restingFileBackground, { timeout: 5000 })
+  await expectAttachmentActions(fileActions, 2, 24, 0)
   await expect(moveCategory).toHaveCSS('background-color', 'rgba(0, 0, 0, 0)')
   await moveCategory.hover()
   await expect(moveCategory).not.toHaveCSS('background-color', 'rgba(0, 0, 0, 0)')
   await expect(moveCategory).toHaveCSS('border-top-width', '0px')
+  await fileRow.screenshot({ path: testInfo.outputPath('pending-file.png') })
   const removeMeasurement = dialog.getByRole('button', {
     name: 'Remove attachment measurements.csv'
   })
@@ -3318,14 +3363,18 @@ test('closing an attachment preview preserves the export selection and draft', a
   const { page, dialog, open, archive } = await openIntroductionExport(app, title)
   const save = dialog.getByRole('button', { name: 'Choose save location…' })
   const exported = dialog.getByText('Session package exported', { exact: true })
+  const figure = Buffer.from(
+    '<svg xmlns="http://www.w3.org/2000/svg" width="100" height="60"><circle cx="50" cy="30" r="24" fill="teal"/></svg>'
+  )
   await dialog.locator('input[type=file][multiple]').setInputFiles({
     name: 'figure.svg',
     mimeType: 'image/svg+xml',
-    buffer: Buffer.from(
-      '<svg xmlns="http://www.w3.org/2000/svg" width="100" height="60"><circle cx="50" cy="30" r="24" fill="teal"/></svg>'
-    )
+    buffer: figure
   })
-  await expect(dialog.getByTitle('figure.svg')).toBeVisible()
+  const figureRow = dialog.locator('[data-package-note-row]').filter({ hasText: 'figure.svg' })
+  const previewButton = figureRow.getByRole('button', { name: 'Preview', exact: true })
+  await expect(figureRow).toBeVisible()
+  await expect(previewButton).toHaveCount(0)
   await save.click()
   await expect(exported).toBeVisible({ timeout: 60_000 })
   await dialog.getByRole('button', { name: 'Close', exact: true }).click()
@@ -3338,19 +3387,47 @@ test('closing an attachment preview preserves the export selection and draft', a
   const editor = dialog.getByRole('textbox', { name: 'introduction.md' })
   const note = 'Keep this draft after preview'
   const preview = page.getByRole('dialog', { name: 'Preview figure.svg' })
+  const move = figureRow.getByRole('combobox', { name: 'Move to category' })
+  await expect(move).toHaveCount(0)
+  const actions = figureRow.locator('[data-slot="attachment-row-actions"]')
+  await previewButton.hover()
+  await expect(actions).toHaveCSS('opacity', '1')
+  await expectAttachmentActions(actions, 2, 24, 0)
+  await expect(previewButton).not.toHaveCSS('background-color', 'rgba(0, 0, 0, 0)')
+  await dialog.screenshot({ path: testInfo.outputPath('no-category.png') })
   const closePreview = async (method: 'button' | 'Escape'): Promise<void> => {
-    await dialog.getByRole('button', { name: 'Preview', exact: true }).click()
+    await previewButton.click()
     await expect(preview.locator('img')).toBeVisible()
     if (method === 'button') {
       await preview.getByRole('button', { name: 'Close preview of figure.svg' }).click()
     } else {
+      await preview.getByTestId('preview-file-content-region').click({ button: 'right' })
+      const menu = page.getByTestId('preview-content-context-menu')
+      await expect(menu.getByRole('menuitem', { name: 'Close', exact: true })).toBeVisible()
+      await expect(menu.getByRole('menuitem', { name: 'Add to chat' })).toHaveCount(0)
+      await page.screenshot({ path: testInfo.outputPath('preview-menu.png') })
+      await page.keyboard.press('Escape')
+      await expect(menu).toBeHidden()
+      await expect(preview).toBeVisible()
       await page.keyboard.press('Escape')
     }
     await expect(preview).toBeHidden()
+    await expect(previewButton).toBeFocused()
     await expect(save).toBeEnabled()
   }
   // Outside dismissal cancels a clean export and prompts to discard a dirty one.
   await closePreview('button')
+  await dialog.getByRole('button', { name: 'New category', exact: true }).click()
+  const input = dialog.getByRole('textbox', { name: 'Category', exact: true })
+  await input.fill('Figures')
+  await input.press('Enter')
+  await move.hover()
+  await expect(actions).toHaveCSS('opacity', '1')
+  await expectAttachmentActions(actions, 3, 24, 0)
+  await expect(move).not.toHaveCSS('background-color', 'rgba(0, 0, 0, 0)')
+  await dialog.screenshot({ path: testInfo.outputPath('with-category.png') })
+  await move.click()
+  await page.getByRole('option', { name: 'Figures', exact: true }).click()
   await fillSource(editor, note)
   await closePreview('button')
   await expect.poll(() => visibleSource(editor)).toBe(note)
@@ -3361,6 +3438,7 @@ test('closing an attachment preview preserves the export selection and draft', a
   const unpacked = testInfo.outputPath('after-preview')
   await readPackageArchive(archive, unpacked)
   expect(await readFile(join(unpacked, 'attachment', 'introduction.md'), 'utf8')).toBe(note)
+  expect(await readFile(join(unpacked, 'attachment', 'figure.svg'))).toEqual(figure)
 })
 
 test('permanently removes a saved attachment as soon as removal is confirmed', async ({

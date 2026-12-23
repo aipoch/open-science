@@ -23,13 +23,9 @@ import { usePackageOperationStore } from '../stores/package-operation-store'
 import type { PreviewFileItem } from '../stores/preview-workbench-contract'
 import { PackageAttachmentSelection } from './PackageAttachmentSelection'
 
-const previewSurface = vi.fn()
-vi.mock('@/pages/workspace/PreviewFileSurface', () => ({
-  PreviewFileSurface: ({ item, onClose }: { item: PreviewFileItem; onClose: () => void }) => {
-    previewSurface(item)
-    return <button onClick={onClose}>Close preview</button>
-  }
-}))
+const TestPreview = vi.fn(({ item, onClose }: { item?: PreviewFileItem; onClose: () => void }) =>
+  item ? <button onClick={onClose}>Close preview</button> : null
+)
 
 // Exercise the last slot without mounting 1000 file rows in jsdom.
 vi.mock('../../../shared/package-attachment', async (importOriginal) => ({
@@ -153,6 +149,7 @@ async function render(
     root.render(
       <PackageAttachmentSelection
         operationId={operationId}
+        attachmentPreviewDialog={TestPreview}
         selection={{ index, readOnly: false, introduction, reservedFileCount, legacyHtmlSource }}
         saved={saved}
         saveRef={saveRef}
@@ -224,36 +221,28 @@ it('loads legacy HTML only on manual switch, keeps it in source mode and respect
   ).toHaveLength(1)
 })
 
-it('opens a stored attachment in the large preview dialog', async () => {
+it('mounts a restricted dialog only when previewing a stored attachment', async () => {
   const { ui } = await render(savedIndex(1))
-
-  expect(ui.queryByLabelText('Move to category')).toBeNull()
-  const preview = ui.getByRole('button', { name: 'Preview' })
-  const actions = preview.closest('[data-slot="attachment-row-actions"]')!
-  expect(actions.classList.contains('gap-0')).toBe(true)
-  expect(preview.getAttribute('data-size')).toBe('icon-xs')
-  await act(async () => preview.click())
-
-  const body = within(document.body)
-  const dialog = body.getByRole('dialog', { name: 'Preview original-0.txt' })
-  expect(previewSurface).toHaveBeenCalledWith(
-    expect.objectContaining({
-      source: 'packageAttachment',
-      name: 'original-0.txt',
-      mimeType: 'text/plain',
-      size: 1
-    })
-  )
-  await act(async () => within(dialog).getByRole('button', { name: 'Close preview' }).click())
-  expect(body.queryByRole('dialog')).toBeNull()
+  expect(TestPreview).not.toHaveBeenCalled()
+  await act(async () => ui.getByRole('button', { name: 'Preview' }).click())
+  expect(TestPreview.mock.calls[0][0]).toMatchObject({
+    allowAddToChat: false,
+    allowReadingContext: false,
+    item: { source: 'packageAttachment', name: 'original-0.txt', mimeType: 'text/plain', size: 1 }
+  })
+  await act(async () => ui.getByRole('button', { name: 'Close preview' }).click())
+  expect(ui.queryByRole('button', { name: 'Close preview' })).toBeNull()
   expect(ui.getByTitle('original-0.txt')).toBeDefined()
 })
 
-it('keeps the move-to-category control compact when categories exist', async () => {
-  const { ui } = await render(savedIndex(1, 1))
-
-  const moveToCategory = ui.getByRole('combobox', { name: 'Move to category' })
-  expect(moveToCategory.className).toContain('size-6')
+it('does not preview old bytes when a saved file has a pending replacement', async () => {
+  const index = savedIndex(1, 1)
+  const draft = packageAttachmentDraftFromIndex(index)
+  Object.assign(draft.files[0], { pendingId: crypto.randomUUID(), size: 10 })
+  const { ui } = await render(index, undefined, draft)
+  expect(ui.getByText('10 B')).toBeDefined()
+  expect(ui.getByRole('combobox', { name: 'Move to category' })).toBeDefined()
+  expect(ui.queryByRole('button', { name: 'Preview' })).toBeNull()
 })
 
 it('keeps Markdown on a failed legacy read and ignores a late retry after unmount', async () => {
@@ -1371,7 +1360,7 @@ it.each([PACKAGE_ATTACHMENT_FILE_LIMIT - 1, PACKAGE_ATTACHMENT_FILE_LIMIT])(
 )
 
 it('keeps progress and cancellation in Files and stops the remaining selection', async () => {
-  const { ui, stageLocalFile, updates } = await render(savedIndex())
+  const { ui, stageLocalFile, updates } = await render(savedIndex(1))
   const gate = Promise.withResolvers<void>()
   const stage = stageLocalFile.getMockImplementation()!
   stageLocalFile.mockImplementationOnce(async (file: File) => {
@@ -1379,6 +1368,7 @@ it('keeps progress and cancellation in Files and stops the remaining selection',
     return stage(file)
   })
   const panel = within(ui.getByRole('tabpanel', { name: 'Files' }))
+  const preview = panel.getByRole('button', { name: 'Preview' })
   const input = panel
     .getByRole('button', { name: 'Upload files' })
     .closest('[role="tabpanel"]')!
@@ -1388,10 +1378,12 @@ it('keeps progress and cancellation in Files and stops the remaining selection',
       target: { files: [new File(['one'], 'one.txt'), new File(['two'], 'two.txt')] }
     })
   )
+  expect(preview.matches(':disabled')).toBe(true)
   expect(panel.getByRole('status').textContent).toBe('Processing selected files…')
   expect(panel.getByRole('progressbar', { name: 'Upload progress' })).toBeDefined()
   await act(async () => panel.getByRole('button', { name: 'Cancel' }).click())
   await act(async () => gate.resolve())
+  expect(preview.matches(':disabled')).toBe(false)
   expect(panel.queryByRole('progressbar')).toBeNull()
   expect(stageLocalFile).toHaveBeenCalledTimes(1)
   expect(updates).toEqual([])

@@ -153,9 +153,13 @@ import { MAX_UPLOAD_FILE_BYTES, type UploadedAttachment } from '../../../shared/
 const PackageNoteEditor = lazy(async () => ({
   default: (await import('./PackageNoteEditor')).PackageNoteEditor
 }))
-const FilePreviewDialog = lazy(async () => ({
-  default: (await import('@/pages/workspace/FilePreviewDialog')).FilePreviewDialog
-}))
+// The app composes the workspace preview. Importing it here would create a module cycle.
+export type PackageAttachmentPreviewDialog = React.ComponentType<{
+  item: PreviewFileItem | undefined
+  onClose: () => void
+  allowReadingContext: boolean
+  allowAddToChat: boolean
+}>
 
 type Selection = NonNullable<PackageSelectionSummary['packageAttachments']>
 type FolderReview = {
@@ -191,11 +195,17 @@ const categoryInputClassName =
   'h-7 flex-1 text-xs focus-visible:ring-2 focus-visible:ring-inset md:text-xs forced-colors:focus-visible:keyboard-focus forced-colors:focus-visible:-outline-offset-2'
 const attachmentRowHighlightClassName =
   'hover:bg-muted focus-within:bg-muted has-[>div[data-slot=attachment-row-actions]_button[aria-expanded=true]]:bg-muted dark:hover:bg-muted/50 dark:focus-within:bg-muted/50'
+const attachmentActionClassName =
+  'rounded-md border-0 text-muted-foreground hover:bg-foreground/8 hover:text-foreground dark:hover:bg-foreground/12'
 const attachmentRowActionsClassName =
-  'flex shrink-0 items-center gap-0 opacity-0 transition-opacity duration-150 group-hover/attachment-row:opacity-100 group-focus-within/attachment-row:opacity-100 group-focus-within/attachment-row:transition-none has-[[aria-expanded=true]]:opacity-100 [@media(hover:none),(any-pointer:coarse)]:opacity-100 motion-reduce:transition-none'
+  'flex shrink-0 items-center gap-1 opacity-0 transition-opacity duration-150 group-hover/attachment-row:opacity-100 group-focus-within/attachment-row:opacity-100 group-focus-within/attachment-row:transition-none has-[[aria-expanded=true]]:opacity-100 [@media(hover:none),(any-pointer:coarse)]:opacity-100 motion-reduce:transition-none'
 
 const clampPaneHeight = (height: number): number =>
   Math.max(MIN_PANE_HEIGHT, Math.min(MAX_PANE_HEIGHT, height))
+
+function guardTooltipFocus(event: React.FocusEvent<HTMLElement>): void {
+  if (!event.currentTarget.matches(':focus-visible')) event.preventDefault()
+}
 
 function resolveUploadFolders(
   categories: readonly PackageAttachmentCategory[],
@@ -234,12 +244,14 @@ function AttachmentDeleteButton({
   confirmLabel,
   disabled,
   folder,
+  compact,
   onConfirm
 }: {
   label: string
   prompt: string
   confirmLabel: string
   disabled: boolean
+  compact?: boolean
   folder?: Pick<FolderReview, 'id' | 'name' | 'draft'>
   onConfirm: (review?: FolderReview) => void
 }): React.JSX.Element {
@@ -250,28 +262,21 @@ function AttachmentDeleteButton({
     <Button
       type="button"
       variant="ghost"
-      size="icon-xs"
+      size={compact ? 'icon-xs' : 'icon-sm'}
       aria-label={label}
       disabled={disabled}
-      className="rounded-md border-0 text-muted-foreground hover:bg-foreground/8 hover:text-destructive dark:hover:bg-foreground/12"
+      className={cn(attachmentActionClassName, 'hover:text-destructive')}
     >
       <Trash2 className="size-3.5" aria-hidden="true" />
     </Button>
   )
   const trigger = (
-    <TooltipProvider>
-      <Tooltip>
-        <TooltipTrigger
-          asChild
-          onFocus={(event) => {
-            if (!event.currentTarget.matches(':focus-visible')) event.preventDefault()
-          }}
-        >
-          <PopoverTrigger asChild>{button}</PopoverTrigger>
-        </TooltipTrigger>
-        <TooltipContent>{label}</TooltipContent>
-      </Tooltip>
-    </TooltipProvider>
+    <Tooltip>
+      <TooltipTrigger asChild onFocus={guardTooltipFocus}>
+        <PopoverTrigger asChild>{button}</PopoverTrigger>
+      </TooltipTrigger>
+      <TooltipContent>{label}</TooltipContent>
+    </Tooltip>
   )
   return (
     <Popover
@@ -441,27 +446,25 @@ function AttachmentCategory({
           </Button>
         )}
         <div data-slot="attachment-row-actions" className={attachmentRowActionsClassName}>
-          <TooltipProvider>
-            {uploadButton}
-            {createButton}
-            <Tooltip>
-              <TooltipTrigger asChild>
-                <Button
-                  ref={editButton}
-                  type="button"
-                  variant="ghost"
-                  size="icon-sm"
-                  aria-label={renameLabel}
-                  disabled={disabled}
-                  className="rounded-md border-0 text-muted-foreground hover:bg-foreground/8 dark:hover:bg-foreground/12"
-                  onClick={() => setEditing(true)}
-                >
-                  <Pencil className="size-3.5" aria-hidden="true" />
-                </Button>
-              </TooltipTrigger>
-              <TooltipContent>{renameLabel}</TooltipContent>
-            </Tooltip>
-          </TooltipProvider>
+          {uploadButton}
+          {createButton}
+          <Tooltip>
+            <TooltipTrigger asChild>
+              <Button
+                ref={editButton}
+                type="button"
+                variant="ghost"
+                size="icon-sm"
+                aria-label={renameLabel}
+                disabled={disabled}
+                className="rounded-md border-0 text-muted-foreground hover:bg-foreground/8 dark:hover:bg-foreground/12"
+                onClick={() => setEditing(true)}
+              >
+                <Pencil className="size-3.5" aria-hidden="true" />
+              </Button>
+            </TooltipTrigger>
+            <TooltipContent>{renameLabel}</TooltipContent>
+          </Tooltip>
           {deleteButton}
         </div>
       </div>
@@ -759,6 +762,7 @@ function IntroductionHelp({
 export function PackageAttachmentSelection({
   operationId,
   selection,
+  attachmentPreviewDialog: FilePreviewDialog,
   saved,
   onSize,
   onBusy,
@@ -767,6 +771,7 @@ export function PackageAttachmentSelection({
 }: {
   operationId: string
   selection: Selection
+  attachmentPreviewDialog?: PackageAttachmentPreviewDialog
   saved?: PackageAttachmentDraft
   onSize: (size: PackageAttachmentSize) => void
   onBusy: (busy: boolean, unsaved: boolean) => void
@@ -780,7 +785,8 @@ export function PackageAttachmentSelection({
   const noteErrorId = useId()
   const categoryEditorId = useId()
   const [expanded, setExpanded] = useState(false)
-  const [previewItem, setPreviewItem] = useState<PreviewFileItem>()
+  // Mount on first use, then keep the dialog mounted for its exit animation and focus return.
+  const [previewDialog, setPreviewDialog] = useState<{ item?: PreviewFileItem }>()
   const [paneHeight, setPaneHeight] = useState(DEFAULT_PANE_HEIGHT)
   const panesRef = useRef<HTMLDivElement>(null)
   useLayoutEffect(() => {
@@ -2004,6 +2010,7 @@ export function PackageAttachmentSelection({
       const mimeType = introductionImageMimeType(detail, row.size, stored?.mimeType)
       return {
         row,
+        stored,
         detail,
         mimeType,
         name: row.originalName,
@@ -2016,15 +2023,6 @@ export function PackageAttachmentSelection({
       }
     })
   }, [selection.index, draft.files, files, storedFiles, t])
-  const fileDestinations = new Map(fileCandidates.map(({ row, destination }) => [row, destination]))
-  const previewPackageAttachment = (row: Row): void => {
-    if (!row.id || !selection.index) return
-    const file = storedFiles.get(row.id)
-    if (!file) return
-    setPreviewItem(
-      packageAttachmentPreviewItem({ index: selection.index, readOnly: selection.readOnly }, file)
-    )
-  }
   const editorText = noteContent.includes('\r') ? noteContent.replace(/\r\n?/g, '\n') : noteContent
   const documentId = JSON.stringify([operationId, format, sourceKey, replacement])
   const check = usePackageNoteCheck({
@@ -2085,13 +2083,12 @@ export function PackageAttachmentSelection({
     const canonical = packageNoteFileDestination(target.name)
     const candidate = fileCandidates.find((file) => file.destination === canonical)
     if (!candidate?.mimeType) return undefined
-    const { row, mimeType } = candidate
+    const { row, mimeType, stored } = candidate
     if (row.pendingId) {
       const file = uploadedImages.get(row.pendingId)
       return file ? { file, mimeType } : undefined
     }
     const index = selection.index
-    const stored = row.id && storedFiles.get(row.id)
     if (!index || !stored) return undefined
     return { ...introductionAttachment(index, stored), mimeType, size: stored.size }
   }
@@ -2176,6 +2173,7 @@ export function PackageAttachmentSelection({
     </form>
   )
   const renderCategories = (parentId?: string): React.JSX.Element[] => {
+    const { index, readOnly } = selection
     const categories = [
       ...draft.categories.filter((category) => category.parentId === parentId),
       ...(!parentId ? [{ id: null, name: '', parentId: undefined }] : [])
@@ -2183,14 +2181,14 @@ export function PackageAttachmentSelection({
     return categories.map(renderCategory)
 
     function renderCategory(c: (typeof categories)[number]): React.JSX.Element {
-      const rows = files
-        .filter((f) => f.categoryId === c.id)
-        .map((f) => (
+      const rows = fileCandidates
+        .filter(({ categoryId }) => categoryId === c.id)
+        .map(({ row: f, stored, destination }) => (
           <div
             className={attachmentItemRowClassName}
             key={f.id ?? f.pendingId}
             tabIndex={-1}
-            data-package-note-row={fileDestinations.get(f)}
+            data-package-note-row={destination}
             draggable={!editingDisabled}
             onDragStart={(event) => startFileDrag(event, f)}
           >
@@ -2213,58 +2211,49 @@ export function PackageAttachmentSelection({
                 ]}
               />
             </div>
-            <div data-slot="attachment-row-actions" className={attachmentRowActionsClassName}>
-              {f.id && selection.index && (
-                <TooltipProvider>
-                  <Tooltip>
-                    <TooltipTrigger
-                      asChild
-                      onFocus={(event) => {
-                        if (!event.currentTarget.matches(':focus-visible')) event.preventDefault()
+            <div
+              data-slot="attachment-row-actions"
+              className={cn(attachmentRowActionsClassName, 'gap-0')}
+            >
+              {stored && index && FilePreviewDialog && (
+                <Tooltip>
+                  <TooltipTrigger asChild onFocus={guardTooltipFocus}>
+                    <Button
+                      type="button"
+                      variant="ghost"
+                      size="icon-xs"
+                      aria-label={t('Preview')}
+                      className={attachmentActionClassName}
+                      onClick={() => {
+                        const item = packageAttachmentPreviewItem({ index, readOnly }, stored)
+                        if (item) setPreviewDialog({ item })
                       }}
                     >
-                      <Button
-                        type="button"
-                        variant="ghost"
-                        size="icon-xs"
-                        aria-label={t('Preview')}
-                        className="rounded-md border-0 text-muted-foreground hover:bg-foreground/8 hover:text-foreground dark:hover:bg-foreground/12"
-                        onClick={() => previewPackageAttachment(f)}
-                      >
-                        <Eye className="size-3.5" aria-hidden="true" />
-                      </Button>
-                    </TooltipTrigger>
-                    <TooltipContent>{t('Preview')}</TooltipContent>
-                  </Tooltip>
-                </TooltipProvider>
+                      <Eye className="size-3.5" aria-hidden="true" />
+                    </Button>
+                  </TooltipTrigger>
+                  <TooltipContent>{t('Preview')}</TooltipContent>
+                </Tooltip>
               )}
-              {draft.categories.length > 0 && (
+              {!readOnly && draft.categories.length > 0 && (
                 <Select
                   disabled={editingDisabled}
                   value={f.categoryId ?? UNCATEGORIZED_VALUE}
                   onValueChange={(value) => move(f, value === UNCATEGORIZED_VALUE ? null : value)}
                 >
-                  <TooltipProvider>
-                    <Tooltip>
-                      <TooltipTrigger
-                        asChild
-                        onFocus={(event) => {
-                          if (!event.currentTarget.matches(':focus-visible')) {
-                            event.preventDefault()
-                          }
-                        }}
-                      >
-                        <SelectTrigger
-                          aria-label={t('Move to category')}
-                          indicator={
-                            <FolderInput className="size-3.5 shrink-0" aria-hidden="true" />
-                          }
-                          className="size-6 shrink-0 justify-center rounded-md border-0 bg-transparent p-0 text-muted-foreground hover:bg-foreground/8 hover:text-foreground aria-expanded:bg-foreground/8 aria-expanded:text-foreground dark:hover:bg-foreground/12"
-                        />
-                      </TooltipTrigger>
-                      <TooltipContent>{t('Move to category')}</TooltipContent>
-                    </Tooltip>
-                  </TooltipProvider>
+                  <Tooltip>
+                    <TooltipTrigger asChild onFocus={guardTooltipFocus}>
+                      <SelectTrigger
+                        aria-label={t('Move to category')}
+                        indicator={<FolderInput className="size-3.5 shrink-0" aria-hidden="true" />}
+                        className={cn(
+                          attachmentActionClassName,
+                          'size-6 shrink-0 justify-center bg-transparent p-0 aria-expanded:bg-foreground/8 aria-expanded:text-foreground'
+                        )}
+                      />
+                    </TooltipTrigger>
+                    <TooltipContent>{t('Move to category')}</TooltipContent>
+                  </Tooltip>
                   <SelectContent align="end">
                     <SelectItem value={UNCATEGORIZED_VALUE}>{t('Uncategorized')}</SelectItem>
                     {draft.categories.map((category) => (
@@ -2278,6 +2267,7 @@ export function PackageAttachmentSelection({
                 </Select>
               )}
               <AttachmentDeleteButton
+                compact
                 label={t('Remove attachment {{name}}', { name: f.originalName })}
                 prompt={
                   f.id
@@ -2327,12 +2317,7 @@ export function PackageAttachmentSelection({
               uploadButton={
                 <DropdownMenu modal={false}>
                   <Tooltip>
-                    <TooltipTrigger
-                      asChild
-                      onFocus={(event) => {
-                        if (!event.currentTarget.matches(':focus-visible')) event.preventDefault()
-                      }}
-                    >
+                    <TooltipTrigger asChild onFocus={guardTooltipFocus}>
                       <DropdownMenuTrigger asChild disabled={editingDisabled}>
                         <Button
                           type="button"
@@ -2447,12 +2432,13 @@ export function PackageAttachmentSelection({
   return (
     <section className={dialogSectionClassName}>
       {/* Keep the preview portal in the export dialog's React tree so its clicks stay inside. */}
-      {expanded && selection.index && (
+      {previewDialog && FilePreviewDialog && (
         <Suspense fallback={null}>
           <FilePreviewDialog
-            item={previewItem}
+            item={previewDialog.item}
+            allowAddToChat={false}
             allowReadingContext={false}
-            onClose={() => setPreviewItem(undefined)}
+            onClose={() => setPreviewDialog({})}
           />
         </Suspense>
       )}
@@ -2956,13 +2942,7 @@ export function PackageAttachmentSelection({
                         </TooltipContent>
                       </Tooltip>
                       <Tooltip>
-                        <TooltipTrigger
-                          asChild
-                          onFocus={(event) => {
-                            if (!event.currentTarget.matches(':focus-visible'))
-                              event.preventDefault()
-                          }}
-                        >
+                        <TooltipTrigger asChild onFocus={guardTooltipFocus}>
                           <SplitButtonTrigger
                             size="icon-sm"
                             className="h-auto min-h-7 border-0"
@@ -3006,9 +2986,9 @@ export function PackageAttachmentSelection({
                 </Button>
               </div>
               <AttachmentCategoryList
-                disabled={editingDisabled}
+                disabled={attachmentsChanging}
                 draft={draft}
-                canDrag={expanded && tab === 'files' && !categoryEditor}
+                canDrag={!selection.readOnly && expanded && tab === 'files' && !categoryEditor}
                 onMove={(next, parentId) => {
                   if (draftRef.current !== draft || controller.current || deleting.current) return
                   update(next)
@@ -3016,9 +2996,10 @@ export function PackageAttachmentSelection({
                 }}
               >
                 {rootCategoryEditorOpen && categoryEditorForm}
-                {renderCategories()}
+                <TooltipProvider>{renderCategories()}</TooltipProvider>
                 <input
                   type="file"
+                  disabled={editingDisabled}
                   multiple
                   hidden
                   ref={input}
@@ -3032,6 +3013,7 @@ export function PackageAttachmentSelection({
                 />
                 <input
                   type="file"
+                  disabled={editingDisabled}
                   hidden
                   ref={(element) => {
                     folderInput.current = element
@@ -3067,13 +3049,15 @@ export function PackageAttachmentSelection({
                         data-slot="attachment-row-actions"
                         className={attachmentRowActionsClassName}
                       >
-                        <AttachmentDeleteButton
-                          label={t('Remove {{name}}', { name: resource.name })}
-                          prompt={t('Remove “{{name}}”?', { name: resource.name })}
-                          confirmLabel={t('Remove')}
-                          disabled={editingDisabled}
-                          onConfirm={() => removeResource(resource)}
-                        />
+                        <TooltipProvider>
+                          <AttachmentDeleteButton
+                            label={t('Remove {{name}}', { name: resource.name })}
+                            prompt={t('Remove “{{name}}”?', { name: resource.name })}
+                            confirmLabel={t('Remove')}
+                            disabled={editingDisabled}
+                            onConfirm={() => removeResource(resource)}
+                          />
+                        </TooltipProvider>
                       </div>
                     ) : null
                   }
