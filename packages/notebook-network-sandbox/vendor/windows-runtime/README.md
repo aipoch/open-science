@@ -43,6 +43,24 @@ Packaged applications prepare separate verified CDN components only when protect
 is enabled. Standard development does not require these source-build fixtures.
 Rebuilding is a maintainer task when sources or patches change.
 
+### Verifying signed runtime files
+
+The Windows runtime executables are Authenticode-signed through Azure Artifact Signing. To verify an extracted runtime (for example after downloading a signed runtime artifact or CDN archive):
+
+```powershell
+Get-ChildItem x64 -Recurse -File |
+  Where-Object { $_.Extension -in '.exe', '.dll', '.node' } |
+  ForEach-Object {
+    $signature = Get-AuthenticodeSignature -LiteralPath $_.FullName
+    if ($signature.Status -ne 'Valid' -or -not $signature.TimeStamperCertificate) {
+      throw "$($_.FullName): $($signature.Status)"
+    }
+    "$($_.Name): signed by $($signature.SignerCertificate.Subject)"
+  }
+```
+
+Every PE file must report a `Valid` signature with a timestamp before it is staged or published.
+
 ## On-demand distribution
 
 Application packages omit Node and PowerShell. Standard-mode new Sessions retain
