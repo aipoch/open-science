@@ -2316,9 +2316,11 @@ test('switches introduction formats and saves only the selected HTML draft', asy
   await expect(warning).toHaveCount(0)
   await expect(preview).toBeFocused()
   await expect(previewFrame.getByRole('button', { name: '3' })).toBeVisible()
-  // The warning and the attachment checks both change the available preview height.
-  await missing.scrollIntoViewIfNeeded()
-  await expect(missing).toBeInViewport({ ratio: 1 })
+  // Dismissing the warning can resize the preview after the first scroll.
+  await expect(async () => {
+    await missing.scrollIntoViewIfNeeded()
+    await expect(missing).toBeInViewport({ ratio: 1, timeout: 1000 })
+  }).toPass({ timeout: 20_000 })
   await missing.click()
   await expect(warning).toBeVisible()
   await dialog.getByRole('tab', { name: 'Skills' }).click()
