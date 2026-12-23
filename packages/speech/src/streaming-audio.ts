@@ -40,7 +40,8 @@ export async function* streamPcmChunks(
   sse: boolean,
   parse: (value: Record<string, unknown>) => AudioFrame
 ): AsyncGenerator<SpeechPcmChunk> {
-  let receivedAudio = false
+  let nonSilent = false
+  let carry: number | undefined
   for await (const record of records(chunks, sse)) {
     let value: unknown
     try {
@@ -54,14 +55,19 @@ export async function* streamPcmChunks(
     if (data != null && data !== '') {
       if (typeof data !== 'string' || data.length % 4 || /[^A-Za-z0-9+/=]/.test(data))
         throw new Error('Invalid speech audio data')
-      const bytes = Buffer.from(data, 'base64')
-      if (bytes.toString('base64') !== data || bytes.length % 2)
-        throw new Error('Invalid speech audio data')
-      receivedAudio = true
-      yield { data: bytes, sampleRate: pcmRate, channels: 1, isLast: false }
+      let bytes = Buffer.from(data, 'base64')
+      if (bytes.toString('base64') !== data) throw new Error('Invalid speech audio data')
+      if (carry !== undefined) bytes = Buffer.concat([Buffer.from([carry]), bytes])
+      carry = bytes.length % 2 ? bytes.at(-1) : undefined
+      const aligned = bytes.subarray(0, bytes.length - (bytes.length % 2))
+      if (aligned.length) {
+        nonSilent ||= aligned.some((byte) => byte !== 0)
+        yield { data: aligned, sampleRate: pcmRate, channels: 1, isLast: false }
+      }
     }
     if (done) {
-      if (!receivedAudio) throw new Error('Incomplete speech audio stream')
+      if (carry !== undefined || !nonSilent)
+        throw new Error('Invalid speech audio length or silence')
       yield { data: new Uint8Array(), sampleRate: pcmRate, channels: 1, isLast: true }
       return
     }

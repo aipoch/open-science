@@ -26,6 +26,7 @@ class TestAudio {
 }
 
 const sources: TestSource[] = []
+const contexts: TestAudioContext[] = []
 class TestSource {
   onended: (() => void) | null = null
   buffer = { duration: 0 }
@@ -38,6 +39,9 @@ class TestSource {
   }
 }
 class TestAudioContext {
+  constructor() {
+    contexts.push(this)
+  }
   currentTime = 0
   state: AudioContextState = 'running'
   destination = {}
@@ -77,6 +81,7 @@ const start = async (result: {
 beforeEach(() => {
   audios.length = 0
   sources.length = 0
+  contexts.length = 0
   vi.clearAllMocks()
   play.mockReset().mockResolvedValue(undefined)
   readAnswerSegment.mockReset().mockImplementation(async (request) => page(request, true))
@@ -119,14 +124,64 @@ describe('useAnswerSpeech', () => {
     vi.stubGlobal('crypto', { randomUUID: () => '00000000-0000-4000-8000-000000000001' })
     vi.stubGlobal('api', { speech: { readAnswerPcmChunk, readAnswerSegment, cancelReadAnswer } })
     const { result } = mount()
+    const { reading } = await start(result)
+    expect(contexts[0].close).not.toHaveBeenCalled()
     await act(async () => {
-      await result.current.read('message-1', 'Answer text')
+      sources[0].onended?.()
+      await reading
     })
+    expect(contexts[0].close).toHaveBeenCalledOnce()
+    expect(sources[0].disconnect).toHaveBeenCalledOnce()
     expect(readAnswerPcmChunk).toHaveBeenCalledTimes(2)
     expect(readAnswerSegment).not.toHaveBeenCalled()
+    expect(play).toHaveBeenCalledBefore(readAnswerPcmChunk)
     expect(sources).toHaveLength(1)
     expect(sources[0]?.start).toHaveBeenCalledOnce()
     expect(result.current.readingStatus).toBe('idle')
+  })
+
+  it('does not dispatch audio or fall back after stopping while waiting for the first PCM response', async () => {
+    const pending = Promise.withResolvers<SpeechPcmChunkResult>()
+    const readAnswerPcmChunk = vi
+      .fn<(request: SpeechPcmChunkRequest) => Promise<SpeechPcmChunkResult>>()
+      .mockReturnValue(pending.promise)
+    vi.stubGlobal('api', { speech: { readAnswerPcmChunk, readAnswerSegment, cancelReadAnswer } })
+    const { result } = mount()
+    const { reading } = await start(result)
+    const request = readAnswerPcmChunk.mock.calls[0][0]
+    act(() => result.current.stop())
+    await reading
+    await act(async () =>
+      pending.resolve({
+        supported: false,
+        requestId: request.requestId,
+        messageId: 'message-1',
+        sequence: 0
+      })
+    )
+    expect(contexts[0].close).toHaveBeenCalledOnce()
+    expect(readAnswerSegment).not.toHaveBeenCalled()
+    expect(sources).toHaveLength(0)
+  })
+
+  it('falls back before requesting PCM if the Web Audio context cannot resume', async () => {
+    const readAnswerPcmChunk = vi.fn()
+    class BlockedContext extends TestAudioContext {
+      override resume = vi.fn(async () => {
+        throw new Error('playback unavailable')
+      })
+    }
+    vi.stubGlobal('AudioContext', BlockedContext)
+    vi.stubGlobal('api', { speech: { readAnswerPcmChunk, readAnswerSegment, cancelReadAnswer } })
+    const { result } = mount()
+    const { reading } = await start(result)
+    expect(readAnswerPcmChunk).not.toHaveBeenCalled()
+    expect(readAnswerSegment).toHaveBeenCalledOnce()
+    await act(async () => {
+      audios[0].onended?.()
+      await reading
+    })
+    expect(contexts[0].close).toHaveBeenCalledOnce()
   })
 
   it('never starts a disabled read', async () => {

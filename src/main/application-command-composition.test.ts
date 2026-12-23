@@ -1077,7 +1077,7 @@ it.each(['desktop', 'localWeb'] as const)(
       requestId,
       messageId,
       sequence: request.sequence,
-      pcmBase64: request.sequence === 0 ? 'AQID' : '',
+      pcmBase64: request.sequence === 0 ? 'AEA=' : '',
       sampleRate: 24_000 as const,
       channels: 1 as const,
       isLast: request.sequence === 1

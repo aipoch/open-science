@@ -423,14 +423,17 @@ describe('answer speech provider PCM streaming', () => {
     `event:result\ndata:${JSON.stringify({ output })}\r\n\r\n`
 
   it('pulls Bailian PCM chunks without waiting for the final marker', async () => {
-    const first = Buffer.alloc(4_800, 1).toString('base64')
-    const transport = vi.fn<typeof fetch>(
-      async () =>
-        new Response(
-          sse({ type: 'sentence-synthesis', finish_reason: 'null', audio: { data: first } }) +
-            sse({ finish_reason: 'stop', audio: { data: '' } })
-        )
-    )
+    const first = Buffer.alloc(14_400, 1).toString('base64')
+    const cancel = vi.fn()
+    let writer!: ReadableStreamDefaultController<Uint8Array>
+    const body = new ReadableStream<Uint8Array>({
+      start(controller) {
+        writer = controller
+      },
+      cancel
+    })
+    writer.enqueue(Buffer.from(sse({ type: 'sentence-synthesis', audio: { data: first } })))
+    const transport = vi.fn<typeof fetch>(async () => new Response(body))
     const resolve = vi.fn(async () => ({
       kind: 'external' as const,
       revision: 'revision',
@@ -456,12 +459,22 @@ describe('answer speech provider PCM streaming', () => {
       channels: 1,
       isLast: false
     })
-    const lastChunk = await owner.readPcmChunk(
-      client,
-      { requestId: firstRequest.requestId, sequence: 1 },
-      new AbortController().signal
-    )
-    expect(lastChunk).toMatchObject({ supported: true, sequence: 1, pcmBase64: '', isLast: true })
+    expect(firstChunk.supported && Buffer.byteLength(firstChunk.pcmBase64, 'base64')).toBe(9600)
+    const next = { requestId: firstRequest.requestId, sequence: 1 }
+    await expect(owner.readPcmChunk({}, next, signal)).rejects.toThrow()
+    const second = await owner.readPcmChunk(client, next, signal)
+    expect(second.supported && Buffer.byteLength(second.pcmBase64, 'base64')).toBe(4800)
+    writer.enqueue(Buffer.from(sse({ finish_reason: 'stop' })))
+    const last = { ...next, sequence: 2 }
+    await expect(owner.readPcmChunk(client, last, signal)).resolves.toMatchObject({
+      supported: true,
+      sequence: 2,
+      pcmBase64: '',
+      isLast: true
+    })
+    expect(body.locked).toBe(false)
+    expect(cancel).toHaveBeenCalledOnce()
+    await expect(owner.readPcmChunk(client, { ...last, sequence: 3 }, signal)).rejects.toThrow()
     expect(transport).toHaveBeenCalledOnce()
     await owner.close()
   })
@@ -485,7 +498,9 @@ describe('answer speech provider PCM streaming', () => {
     const client = {}
     const first = request()
     const pending = owner.readPcmChunk(client, first, new AbortController().signal)
+    await expect(owner.readPcmChunk(client, first, signal)).rejects.toThrow('already used')
     owner.cancel(client, first.requestId)
+    await expect(pending).rejects.toThrow('cancelled')
     resolver.resolve({
       kind: 'external',
       revision: 'revision',
@@ -500,9 +515,8 @@ describe('answer speech provider PCM streaming', () => {
         apiKey: 'key'
       }
     })
-    await expect(pending).rejects.toThrow()
-    expect(transport).not.toHaveBeenCalled()
     await owner.close()
+    expect(transport).not.toHaveBeenCalled()
   })
 
   it('keeps long answers segmented while streaming PCM chunks', async () => {

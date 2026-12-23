@@ -5,6 +5,7 @@ import type {
   SpeechSegmentResult
 } from '../../../../shared/speech-answer'
 import { useCallback, useEffect, useRef, useState } from 'react'
+import { projectRendererFailure } from '../../renderer-diagnostics'
 
 const decodeAudio = (base64: string): Blob => {
   const binary = atob(base64)
@@ -64,14 +65,12 @@ export const useAnswerSpeech = (scopeId?: string, enabled = true): AnswerSpeechC
       const cancelled = Promise.withResolvers<void>()
       let audio: HTMLAudioElement | undefined
       let context: AudioContext | undefined
-      try {
-        if (typeof AudioContext !== 'undefined') context = new AudioContext()
-      } catch {
-        context = undefined
-      }
+      let activation: Promise<boolean> | undefined
+      let timer: number | undefined
+      let failureContext: 'speech-playback' | 'speech-pull' = 'speech-playback'
       let url: string | undefined
       const sources = new Set<AudioBufferSourceNode>()
-      const release = (): void => {
+      const releaseMedia = (): void => {
         if (audio) {
           audio.onended = null
           audio.onerror = null
@@ -79,7 +78,14 @@ export const useAnswerSpeech = (scopeId?: string, enabled = true): AnswerSpeechC
           audio.removeAttribute('src')
         }
         audio = undefined
+        if (url) URL.revokeObjectURL(url)
+        url = undefined
+      }
+      const release = (): void => {
+        window.clearTimeout(timer)
+        releaseMedia()
         for (const source of sources) {
+          source.onended = null
           try {
             source.stop()
           } catch {
@@ -90,8 +96,6 @@ export const useAnswerSpeech = (scopeId?: string, enabled = true): AnswerSpeechC
         sources.clear()
         if (context && context.state !== 'closed') void context.close().catch(() => undefined)
         context = undefined
-        if (url) URL.revokeObjectURL(url)
-        url = undefined
       }
       const active = {
         cancel: (): void => {
@@ -125,6 +129,7 @@ export const useAnswerSpeech = (scopeId?: string, enabled = true): AnswerSpeechC
       ): Promise<SpeechPcmChunkResult | undefined> => {
         const readPcmChunk = window.api.speech.readAnswerPcmChunk
         if (typeof readPcmChunk !== 'function') return undefined
+        failureContext = 'speech-pull'
         const result = await readPcmChunk(request)
         if (
           result.requestId !== requestId ||
@@ -134,33 +139,37 @@ export const useAnswerSpeech = (scopeId?: string, enabled = true): AnswerSpeechC
           throw new Error('Stale speech PCM response.')
         return result
       }
-      const playSegments = async (): Promise<void> => {
+      const primeMedia = (): void => {
         audio = new Audio()
         url = URL.createObjectURL(decodeAudio(SILENT_WAV_BASE64))
         audio.src = url
         void audio.play().catch(() => undefined)
+      }
+      const playSegments = async (): Promise<void> => {
+        const media = audio
+        if (!media) throw new Error('Speech media is unavailable.')
         let next = pullSegments({ requestId, messageId, content, sequence: 0 })
         while (activeRef.current === active) {
           const segment = await Promise.race([next, cancelled.promise])
           if (activeRef.current !== active) return
-          if (!segment) throw new Error('Unable to load speech audio.')
-          audio.pause()
-          audio.onended = null
-          audio.onerror = null
+          if (!segment) throw new Error('Unable to load speech media.')
+          media.pause()
+          media.onended = null
+          media.onerror = null
           if (url) URL.revokeObjectURL(url)
           url = URL.createObjectURL(decodeAudio(segment.audioBase64))
-          audio.src = url
+          media.src = url
           const ended = Promise.withResolvers<boolean>()
-          audio.onended = () => ended.resolve(true)
-          audio.onerror = () => ended.resolve(false)
-          const started = await Promise.race([audio.play(), ended.promise, cancelled.promise])
-          if (started === false) throw new Error('Unable to start speech audio.')
+          media.onended = () => ended.resolve(true)
+          media.onerror = () => ended.resolve(false)
+          const started = await Promise.race([media.play(), ended.promise, cancelled.promise])
+          if (started === false) throw new Error('Unable to start speech media.')
           if (activeRef.current !== active) return
           setReadingStatus('playing')
           if (!segment.isLast) next = pullSegments({ requestId, sequence: segment.sequence + 1 })
           const ok = await Promise.race([ended.promise, cancelled.promise])
           if (activeRef.current !== active) return
-          if (!ok) throw new Error('Unable to play speech audio.')
+          if (!ok) throw new Error('Unable to play speech media.')
           if (url) URL.revokeObjectURL(url)
           url = undefined
           if (segment.isLast) {
@@ -171,67 +180,106 @@ export const useAnswerSpeech = (scopeId?: string, enabled = true): AnswerSpeechC
         }
       }
       const playPcm = async (
+        player: AudioContext,
         first: Extract<SpeechPcmChunkResult, { supported: true }>
       ): Promise<void> => {
-        context ??= new AudioContext({ sampleRate: first.sampleRate })
-        await context.resume()
-        let nextTime = context.currentTime
-        let chunk: Extract<SpeechPcmChunkResult, { supported: true }> | undefined = first
-        while (chunk && activeRef.current === active) {
+        let nextTime = player.currentTime
+        let lastEnded: Promise<void> | undefined
+        let chunk = first
+        while (activeRef.current === active) {
+          failureContext = 'speech-playback'
           if (chunk.pcmBase64) {
-            const buffer = decodePcm(context, chunk.pcmBase64, chunk.sampleRate)
-            const source = context.createBufferSource()
+            const buffer = decodePcm(player, chunk.pcmBase64, chunk.sampleRate)
+            const source = player.createBufferSource()
             source.buffer = buffer
-            source.connect(context.destination)
-            const startAt = Math.max(nextTime, context.currentTime + 0.01)
-            source.start(startAt)
+            source.connect(player.destination)
+            const now = player.currentTime
+            const startAt = nextTime > now ? nextTime : now + 0.01
+            const ended = Promise.withResolvers<void>()
             source.onended = () => {
               sources.delete(source)
               source.disconnect()
+              ended.resolve()
+              if (activeRef.current === active && !sources.size) setReadingStatus('loading')
             }
             sources.add(source)
+            source.start(startAt)
+            lastEnded = ended.promise
             nextTime = startAt + buffer.duration
             setReadingStatus('playing')
           }
           if (chunk.isLast) break
-          const waitMs = Math.max(0, (nextTime - context.currentTime - 0.25) * 1000)
-          if (waitMs > 0)
+          // At most 250 ms already scheduled before a single new block of up to 200 ms.
+          let waitMs = (nextTime - player.currentTime - 0.25) * 1000
+          while (waitMs > 0 && activeRef.current === active) {
             await Promise.race([
-              new Promise<void>((resolve) => window.setTimeout(resolve, waitMs)),
+              new Promise<void>((resolve) => {
+                timer = window.setTimeout(resolve, Math.ceil(waitMs))
+              }),
               cancelled.promise
             ])
+            waitMs = (nextTime - player.currentTime - 0.25) * 1000
+          }
           if (activeRef.current !== active) return
-          const next = await pullPcm({ requestId, sequence: chunk.sequence + 1 })
-          if (!next || !next.supported) throw new Error('Speech PCM stream is unavailable.')
+          const next = await Promise.race([
+            pullPcm({ requestId, sequence: chunk.sequence + 1 }),
+            cancelled.promise
+          ])
+          if (activeRef.current !== active) return
+          if (!next?.supported) throw new Error('Speech PCM stream is unavailable.')
           chunk = next
         }
-        if (activeRef.current !== active || !context) return
-        const remainingMs = Math.max(0, (nextTime - context.currentTime) * 1000 + 50)
-        await Promise.race([
-          new Promise<void>((resolve) => window.setTimeout(resolve, remainingMs)),
-          cancelled.promise
-        ])
+        if (lastEnded) await Promise.race([lastEnded, cancelled.promise])
       }
 
       try {
-        const firstPcm = context
-          ? await Promise.race([
-              pullPcm({ requestId, messageId, content, sequence: 0 }),
-              cancelled.promise
-            ])
-          : undefined
+        // Both playback paths need the original click, before a provider or IPC await.
+        primeMedia()
+        if (
+          typeof window.api.speech.readAnswerPcmChunk === 'function' &&
+          typeof AudioContext !== 'undefined'
+        ) {
+          try {
+            context = new AudioContext()
+            activation = context.resume().then(
+              () => true,
+              () => false
+            )
+          } catch {
+            // No provider request has started; keep the primed WAV path.
+          }
+        }
+        const ready = activation ? await Promise.race([activation, cancelled.promise]) : false
         if (activeRef.current !== active) return
-        if (firstPcm?.supported) await playPcm(firstPcm)
-        else await playSegments()
+        const firstPcm =
+          context && ready
+            ? await Promise.race([
+                pullPcm({ requestId, messageId, content, sequence: 0 }),
+                cancelled.promise
+              ])
+            : undefined
+        if (activeRef.current !== active) return
+        if (context && firstPcm?.supported) {
+          releaseMedia()
+          await playPcm(context, firstPcm)
+        } else await playSegments()
         if (activeRef.current === active) setReadingStatus('idle')
-      } catch {
+      } catch (error) {
         if (activeRef.current === active) {
+          try {
+            window.api?.diagnostics?.reportRendererFailure(
+              projectRendererFailure('handled-error', error, 'workspace', failureContext)
+            )
+          } catch {
+            // Diagnostics must not interfere with playback cleanup.
+          }
           active.cancel()
           setFailedMessageId(messageId)
           setReadingStatus('error')
         }
       } finally {
         if (activeRef.current === active) {
+          release()
           activeRef.current = undefined
           setReadingMessageId(undefined)
         }

@@ -11,22 +11,29 @@ import { initI18n } from '@/i18n'
 
 initI18n('en')
 
-const pcm = btoa(String.fromCharCode(0, 16, 0, 16))
+const pcm = btoa(
+  Array.from({ length: 4_800 }, (_, sample) => {
+    const value = Math.round(2048 * Math.sin(sample * ((2 * Math.PI * 440) / 24_000)))
+    return String.fromCharCode(value & 255, (value >> 8) & 255)
+  }).join('')
+)
+const nextAudio = Promise.withResolvers<void>()
 let reads = 0
+let cancellations = 0
 const readAnswerPcmChunk = async (
   request: SpeechPcmChunkRequest
 ): Promise<SpeechPcmChunkResult> => {
-  await new Promise((resolve) => window.setTimeout(resolve, 30))
+  if (request.sequence === 1) await nextAudio.promise
   reads++
   return {
     supported: true,
     requestId: request.requestId,
     messageId: 'message-1',
     sequence: request.sequence,
-    pcmBase64: request.sequence === 0 ? pcm : '',
+    pcmBase64: request.sequence < 2 ? pcm : '',
     sampleRate: 24_000,
     channels: 1,
-    isLast: request.sequence === 1
+    isLast: request.sequence === 2
   }
 }
 const readAnswerSegment = async (request: SpeechSegmentRequest): Promise<SpeechSegmentResult> => ({
@@ -40,7 +47,9 @@ window.api = {
   speech: {
     readAnswerPcmChunk,
     readAnswerSegment,
-    cancelReadAnswer: async () => undefined
+    cancelReadAnswer: async (): Promise<void> => {
+      cancellations++
+    }
   }
 } as unknown as typeof window.api
 
@@ -52,8 +61,10 @@ export function App(): React.JSX.Element {
         Read aloud
       </button>
       <button onClick={speech.stop}>Stop</button>
+      <button onClick={() => nextAudio.resolve()}>Release second PCM chunk</button>
       <output data-testid="status">{speech.readingStatus}</output>
       <output data-testid="reads">{reads}</output>
+      <output data-testid="cancellations">{cancellations}</output>
     </main>
   )
 }
