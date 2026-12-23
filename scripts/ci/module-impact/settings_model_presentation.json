@@ -6,6 +6,7 @@
     "src/renderer/src/pages/settings/AgentFrameworkCard.render.test.tsx",
     "src/renderer/src/pages/settings/AgentFrameworkCard.tsx",
     "src/renderer/src/pages/settings/AgentPanel.tsx",
+    "src/renderer/src/pages/settings/GatewayModelCandidates.tsx",
     "src/renderer/src/pages/settings/ModelFrameworkCompatibilityAlert.render.test.tsx",
     "src/renderer/src/pages/settings/ModelFrameworkCompatibilityAlert.tsx",
     "src/renderer/src/pages/settings/ModelPanel.render.test.tsx",

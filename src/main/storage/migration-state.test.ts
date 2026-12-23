@@ -70,6 +70,14 @@ describe('migration-state', () => {
     expect(events).toEqual(['recovery', 'write'])
   })
 
+  it('fails immediately when a write cannot wait for a missing data root', async () => {
+    initializeDataRootWriteAvailability(true)
+
+    await expect(
+      withDataRootWrite(async () => 'written', {}, { waitForAvailability: false })
+    ).rejects.toThrow(/configured data folder is unavailable/i)
+  })
+
   it('keeps writers blocked when reconnect recovery fails and retries the failed recovery', async () => {
     initializeDataRootWriteAvailability(true)
     const recovery = vi

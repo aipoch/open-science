@@ -1,61 +1,35 @@
 import { parsePackageNoteDestination } from '../../../../shared/package-attachment'
 import { prepareIntroduction } from '../../../../shared/introduction-runtime'
 import { directoryReader, type IntroductionSources } from './package-introduction-assets'
-import {
-  introductionImageIdentity,
-  PackageIntroductionImages,
-  type ResolvePackageIntroductionImage
+import type {
+  IntroductionImage,
+  ResolvePackageIntroductionImage
 } from './package-introduction-images'
 
-type ImagePart = { blob: Blob; destination: string }
+type ImageReference = { destination: string; image: IntroductionImage }
 
+// Directory dependencies must be ready before the authored scripts run. Business images
+// only need an identity here, and the frame acquires them as they enter the viewport.
 export async function introductionDocumentParts(
   content: string,
   resolveImage: ResolvePackageIntroductionImage,
   signal: AbortSignal,
-  images = new PackageIntroductionImages(),
   assets?: IntroductionSources,
   onCount?: (count: number) => void
-): ReturnType<typeof prepareIntroduction<ImagePart>> {
-  signal.throwIfAborted()
-  const byIdentity = new Map<
-    ReturnType<typeof introductionImageIdentity>,
-    Promise<ImagePart | undefined>
-  >()
-  const releases: Array<() => void> = []
-  const releaseImages = (): void => {
-    for (const release of releases) release()
-  }
-  signal.addEventListener('abort', releaseImages, { once: true })
-  try {
-    return await prepareIntroduction(content, {
-      signal,
-      readAsset: directoryReader(assets),
-      onCount,
-      async businessImage(destination) {
-        const normalizedSource = destination.trim()
-        if (!parsePackageNoteDestination(normalizedSource)) return
-        const image = resolveImage(normalizedSource)
-        if (!image) return
-        const identity = introductionImageIdentity(image)
-        if (!byIdentity.has(identity)) {
-          const lease = images.retain(image)
-          if (lease) releases.push(lease.release)
-          const target = parsePackageNoteDestination(normalizedSource)
-          const normalizedDestination =
-            target && 'name' in target ? encodeURIComponent(target.name) : normalizedSource
-          byIdentity.set(
-            identity,
-            Promise.resolve(lease?.blob).then((blob) =>
-              blob ? { blob, destination: normalizedDestination } : undefined
-            )
-          )
-        }
-        return byIdentity.get(identity)
-      }
-    })
-  } finally {
-    signal.removeEventListener('abort', releaseImages)
-    releaseImages()
-  }
+): ReturnType<typeof prepareIntroduction<ImageReference & { id: string }>> {
+  const parts = await prepareIntroduction<ImageReference>(content, {
+    signal,
+    readAsset: directoryReader(assets),
+    onCount,
+    async businessImage(src) {
+      const destination = src.trim()
+      if (!parsePackageNoteDestination(destination)) return
+      const image = resolveImage(destination)
+      return image ? { destination, image } : undefined
+    }
+  })
+  let next = 0
+  return parts.map((part) =>
+    typeof part === 'string' || 'asset' in part ? part : { ...part, id: `image-${next++}` }
+  )
 }

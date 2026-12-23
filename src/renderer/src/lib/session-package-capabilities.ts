@@ -32,3 +32,9 @@ export const teamSettingsAvailable = (): boolean => localSettingsCommandsAvailab
 
 export const speechSettingsAvailable = (): boolean =>
   !isRemoteWebSurface() && typeof window.api?.settings?.getSpeechModels === 'function'
+
+export const speechAnswerAvailable = (): boolean =>
+  typeof window !== 'undefined' &&
+  !isRemoteWebSurface() &&
+  typeof window.api?.speech?.readAnswerSegment === 'function' &&
+  typeof window.api?.speech?.cancelReadAnswer === 'function'

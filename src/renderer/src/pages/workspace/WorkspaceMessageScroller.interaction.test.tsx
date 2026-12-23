@@ -1525,6 +1525,7 @@ describe('WorkspaceMessageScroller artifact click behavior', () => {
     )
     vi.stubGlobal('cancelAnimationFrame', (frameId: number) => clearTimeout(frameId))
     const { WorkspaceMessageScroller } = await import('./WorkspaceMessageScroller')
+    const speech = vi.spyOn(await import('./use-answer-speech'), 'useAnswerSpeech')
     const promptA = createMessage({ id: 'prompt-branch-a', sortIndex: 1, createdAt: 100 })
     const replyA = createMessage({
       id: 'reply-branch-a',
@@ -1583,7 +1584,12 @@ describe('WorkspaceMessageScroller artifact click behavior', () => {
       'R'
     )
 
+    expect(speech.mock.lastCall?.[0]).toBe(
+      JSON.stringify(['branched-stream-session', streamingGraphA.frames[0].activeBranchId])
+    )
     await render(sessionFromGraph(branchBGraph))
+    expect(speech.mock.lastCall?.[0]).toBe(JSON.stringify(['branched-stream-session', 'branch-b']))
+    speech.mockRestore()
 
     expect(container.querySelector('[data-testid="presented-agent-markdown"]')?.textContent).toBe(
       replyA.content

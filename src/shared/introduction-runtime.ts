@@ -146,7 +146,7 @@ class IntroductionTokenizer extends Tokenizer {
 
 type Span = { startOffset: number; endOffset: number }
 type Replacement = Span & { image?: string; parts?: (string | IntroductionAssetPart)[] }
-type BusinessImage = { blob: Blob; destination?: string; fileId?: string }
+type BusinessImage = { blob: Blob; fileId?: string } | { destination: string }
 type PrepareOptions<T extends BusinessImage> = {
   readAsset?: (path: string, signal: AbortSignal) => Promise<Blob>
   onCount?: (count: number) => void

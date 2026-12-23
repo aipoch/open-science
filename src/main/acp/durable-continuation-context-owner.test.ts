@@ -6,6 +6,7 @@ import { join } from 'node:path'
 import {
   createLinearConversationGraph,
   forkConversationAfterActivity,
+  getActiveConversationContext,
   synchronizeActiveConversationActivities,
   synchronizeActiveConversationMessages
 } from '../../shared/conversation-graph'
@@ -101,6 +102,52 @@ const setActivities = (
 }
 
 describe('AcpDurableContinuationContextOwner', () => {
+  it('checks durable replay on ordinary application turns and excludes the saved retry prompt', async () => {
+    const session = createSession([
+      message('source', 'Earlier question'),
+      message('delivery', 'Result')
+    ])
+    const request = {
+      sessionId: session.id,
+      text: 'Result',
+      provenanceContext: getActiveConversationContext(session.conversationGraph!, 'delivery')
+    }
+    const owner = new AcpDurableContinuationContextOwner(
+      {
+        loadSessionForContinuation: async () => session
+      },
+      undefined,
+      {
+        providerSessionId: () => 'new-thread',
+        descriptor: () => ({ target: 'claude-code' }),
+        supportsImageInput: async () => false
+      }
+    )
+    expect(
+      await new AcpDurableContinuationContextOwner().prepareApplicationReplay(
+        session.projectId,
+        request
+      )
+    ).toBeUndefined()
+    expect(await owner.prepareApplicationReplay(session.projectId, request)).toBeUndefined()
+    session.pendingHistoryReplay = { kind: 'all' }
+    const pending = await owner.prepareApplicationReplay(session.projectId, request)
+    expect(pending?.request.historyPreamble).toContain('Earlier question')
+    expect(pending?.request.historyPreamble).not.toContain('Result')
+    expect(pending?.request.provenanceContext).toEqual(request.provenanceContext)
+    owner.markContextReset(session.id)
+    const replacement = await owner.prepareApplicationReplay(session.projectId, request)
+    expect(replacement?.request.provenanceContext?.runtimeSegmentId).not.toBe(
+      request.provenanceContext.runtimeSegmentId
+    )
+    expect(replacement?.request.historyPreamble).toEqual(pending?.request.historyPreamble)
+    session.providerSessionId = 'new-thread'
+    const rejectedRetry = await owner.prepareApplicationReplay(session.projectId, request)
+    expect(rejectedRetry?.request.provenanceContext).toEqual(request.provenanceContext)
+    expect(rejectedRetry?.request.historyPreamble).toEqual(pending?.request.historyPreamble)
+    expect(session.pendingHistoryReplay).toEqual({ kind: 'all' })
+  })
+
   it('keeps reset replay pending until cleared and honors an explicit reload without a reset', async () => {
     const session = createSession([message('prompt-active', 'Continue the analysis.')])
     const order: string[] = []

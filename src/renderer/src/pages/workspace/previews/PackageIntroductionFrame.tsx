@@ -9,6 +9,7 @@ import {
 import { HtmlPreviewFrame } from './HtmlPreviewFrame'
 import { PreviewLoadingContent } from './PreviewFallback'
 import type {
+  IntroductionImage,
   PackageIntroductionAttachment,
   ResolvePackageIntroductionImage
 } from '@/lib/package-attachments/package-introduction-images'
@@ -28,6 +29,7 @@ import {
   type IntroductionSources
 } from '@/lib/package-attachments/package-introduction-assets'
 import { introductionDocumentParts } from '@/lib/package-attachments/package-introduction-document'
+import { PackageIntroductionImages } from '@/lib/package-attachments/package-introduction-images'
 import { Alert } from '@/components/ui/alert'
 
 const INTRODUCTION_FRAME_TIMEOUT_MS = 60_000
@@ -38,6 +40,23 @@ function introductionFrameTimeoutMs(assetCount: number): number {
   return Math.min(
     INTRODUCTION_FRAME_TIMEOUT_MAX_MS,
     INTRODUCTION_FRAME_TIMEOUT_MS + batches * 5_000
+  )
+}
+
+type ImageRequest = { id: string; requestId: number }
+export type FrameImageMessage = ImageRequest & {
+  type: 'package-image-request' | 'package-image-release'
+}
+type ImageReply = ImageRequest &
+  ({ type: 'package-image-response'; blob: Blob } | { type: 'package-image-error' })
+
+function isImageMessage(data: Partial<FrameImageMessage> | null): data is FrameImageMessage {
+  return (
+    (data?.type === 'package-image-request' || data?.type === 'package-image-release') &&
+    typeof data.id === 'string' &&
+    typeof data.requestId === 'number' &&
+    Number.isSafeInteger(data.requestId) &&
+    data.requestId > 0
   )
 }
 
@@ -79,6 +98,17 @@ export function PackageIntroductionFrame({
     const { signal } = controller
     const nonce = crypto.randomUUID()
     let port: MessagePort | undefined
+    const images = new PackageIntroductionImages()
+    const imageById = new Map<string, IntroductionImage>()
+    const leases = new Map<string, { requestId: number; release: () => void }>()
+    signal.addEventListener(
+      'abort',
+      () => {
+        for (const lease of leases.values()) lease.release()
+        leases.clear()
+      },
+      { once: true }
+    )
     const { content, request, assets } = frameInput
     const fail = (): void => {
       if (signal.aborted) return
@@ -109,8 +139,41 @@ export function PackageIntroductionFrame({
       const acceptOpen = introductionOpens(nonce)
       const requestAsset = introductionRequests(nonce, signal, directoryReader(assets))
       let ready = false
-      port.onmessage = ({ data }) => {
-        if (signal.aborted) return
+      const channel = port
+      const reply = (message: ImageReply): void => channel.postMessage(message)
+      channel.onmessage = ({ data }) => {
+        if (signal.aborted || port !== channel) return
+        if (isImageMessage(data)) {
+          const { id, requestId } = data
+          if (data.type === 'package-image-release') {
+            const active = leases.get(id)
+            if (active?.requestId === requestId) {
+              active.release()
+              leases.delete(id)
+            }
+            return
+          }
+          const image = imageById.get(id)
+          if (!image || leases.has(id)) return
+          const lease = images.retain(image)
+          if (!lease) {
+            reply({ type: 'package-image-error', id, requestId })
+            return
+          }
+          const active = { requestId, release: lease.release }
+          leases.set(id, active)
+          void lease.blob.then((blob) => {
+            if (signal.aborted || leases.get(id) !== active) return
+            if (!blob) {
+              lease.release()
+              leases.delete(id)
+              reply({ type: 'package-image-error', id, requestId })
+              return
+            }
+            reply({ type: 'package-image-response', id, requestId, blob })
+          })
+          return
+        }
         if (requestAsset(data, channel)) return
         if (!ready) {
           if (data?.introductionReady !== INTRODUCTION_PROTOCOL.version || data.nonce !== nonce)
@@ -131,9 +194,8 @@ export function PackageIntroductionFrame({
         const href = acceptOpen(data)?.href
         if (href && parsePackageNoteDestination(href)) open(href)
       }
-      const channel = port
       // Dynamic reads share the selected entry scope and lifetime.
-      void introductionDocumentParts(content, resolve, signal, undefined, assets, (count) => {
+      void introductionDocumentParts(content, resolve, signal, assets, (count) => {
         window.clearTimeout(timeout)
         timeout = window.setTimeout(fail, introductionFrameTimeoutMs(count))
       })
@@ -141,7 +203,12 @@ export function PackageIntroductionFrame({
           if (signal.aborted) return
           window.clearTimeout(timeout)
           timeout = window.setTimeout(fail, INTRODUCTION_FRAME_TIMEOUT_MS)
-          channel.postMessage({ parts, nonce })
+          const payload = parts.map((part) => {
+            if (typeof part === 'string' || 'asset' in part) return part
+            imageById.set(part.id, part.image)
+            return { id: part.id, destination: part.destination }
+          })
+          channel.postMessage({ parts: payload, nonce })
         })
         .catch(fail)
     }

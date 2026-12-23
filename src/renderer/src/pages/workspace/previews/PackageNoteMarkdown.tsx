@@ -14,8 +14,10 @@ import {
   useEffect,
   useEffectEvent,
   useMemo,
+  useRef,
   useState,
   type ComponentProps,
+  type CSSProperties,
   type ReactNode
 } from 'react'
 import { useTranslation } from 'react-i18next'
@@ -142,14 +144,49 @@ function PackageNoteImage({
   const image = asset ? { asset } : source && !path ? resolveImage?.(source) : undefined
   const { t } = useTranslation()
   const identity = image && introductionImageIdentity(image)
+  const container = useRef<HTMLSpanElement>(null)
+  const [visible, setVisible] = useState(() => typeof IntersectionObserver === 'undefined')
   const [loaded, setLoaded] = useState<{
     images: PackageIntroductionImages
     identity: typeof identity
     url: string
   }>()
   const [failed, setFailed] = useState<string>()
+  const [placeholder, setPlaceholder] = useState<{
+    identity: typeof identity
+    style: CSSProperties
+  }>()
   const retain = useEffectEvent(() => image && images.retain(image))
   useEffect(() => {
+    const element = container.current
+    if (!element) return
+    if (typeof IntersectionObserver === 'undefined') return
+    const observer = new IntersectionObserver(
+      ([entry]) => {
+        const inView = entry.isIntersecting || element.contains(document.activeElement)
+        setVisible(inView)
+        if (!inView) {
+          const img = element.querySelector('img')
+          if (img?.naturalWidth && img.naturalHeight) {
+            // Only the image scales when the pane resizes. Keep prose spacing fixed.
+            setPlaceholder({
+              identity,
+              style: {
+                width: img.naturalWidth,
+                aspectRatio: img.naturalWidth + ' / ' + img.naturalHeight,
+                paddingBottom: entry.boundingClientRect.height - img.getBoundingClientRect().height
+              }
+            })
+          }
+        }
+      },
+      { rootMargin: '256px' }
+    )
+    observer.observe(element)
+    return () => observer.disconnect()
+  }, [identity])
+  useEffect(() => {
+    if (!visible) return
     const lease = retain()
     if (!lease) return
     void lease.blob
@@ -159,10 +196,23 @@ function PackageNoteImage({
       })
       .catch(() => undefined)
     return lease.release
-  }, [identity, images])
+  }, [identity, images, visible])
 
-  const url = loaded?.images === images && loaded.identity === identity ? loaded.url : undefined
-  if (!url || url === failed) return <span>{label || t('Image unavailable')}</span>
+  const url =
+    visible && loaded?.images === images && loaded.identity === identity ? loaded.url : undefined
+  // A read can finish after the observer fires but before React commits the exit.
+  if (loaded && !url) setLoaded(undefined)
+  const className = 'inline-block max-w-full align-top'
+  if (!url || url === failed)
+    return (
+      <span
+        ref={container}
+        className={className + ' box-content'}
+        style={placeholder?.identity === identity ? placeholder?.style : undefined}
+      >
+        {label || t('Image unavailable')}
+      </span>
+    )
   const node = (
     <img
       src={url}
@@ -172,11 +222,16 @@ function PackageNoteImage({
       onError={() => setFailed(url)}
     />
   )
-  if (!source || asset || inAuthorLink || inFallbackLink) return node
   return (
-    <PackageNoteLink destination={source} imageLabel={label || source}>
-      {node}
-    </PackageNoteLink>
+    <span ref={container} className={className}>
+      {!source || asset || inAuthorLink || inFallbackLink ? (
+        node
+      ) : (
+        <PackageNoteLink destination={source} imageLabel={label || source}>
+          {node}
+        </PackageNoteLink>
+      )}
+    </span>
   )
 }
 

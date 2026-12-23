@@ -76,7 +76,7 @@ export function introductionAssetPath(src: string, fromCSS?: string): string | u
 
 // The only guest code trusted by the adapter. Build from platform sources and run
 // before document.write so no authored script can capture the private MessagePort.
-export const introductionBootstrap = `(port,parts,web,nonce) => {
+export const introductionBootstrap = `(port,parts,web,nonce,bindImages) => {
   port.onmessage = null;
   const send = port.postMessage.bind(port);
   const close = port.close.bind(port);
@@ -84,6 +84,7 @@ export const introductionBootstrap = `(port,parts,web,nonce) => {
   document.open();
   const urls = new Map();
   const destinations = new Map();
+  const observeImages = bindImages?.(port, parts, destinations);
   const images = new Map();
   const texts = new Map();
   const urlFor = (key, blob) => {
@@ -98,6 +99,7 @@ export const introductionBootstrap = `(port,parts,web,nonce) => {
   });
   const html = parts.map(part => {
     if (typeof part === 'string') return part;
+    if (part.id && observeImages) return 'data-open-science-image-id="' + part.id + '"';
     if (!part.asset) {
       const url = urlFor(part, part.blob);
       destinations.set(url, web ? part.fileId : part.destination);
@@ -265,5 +267,6 @@ export const introductionBootstrap = `(port,parts,web,nonce) => {
   }
   document.write(html);
   document.close();
+  observeImages?.();
   send({ introductionReady: ${INTRODUCTION_PROTOCOL.version}, nonce });
 }`

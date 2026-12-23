@@ -5,10 +5,11 @@ import { tmpdir } from 'node:os'
 import { afterEach, beforeEach, it, expect, vi } from 'vitest'
 import { encodeWav, remoteSpeechIdentity } from '@aipoch/speech'
 import { miniMaxSpeech } from '@aipoch/speech/contracts'
+import { AnswerSpeechOwner } from '../speech/answer-speech-owner'
 import { SettingsRepository } from './repository'
 import { fetchSpeech, SpeechModelOwner } from './speech-model-owner'
 import { netFetchStandard } from '../network-fetch'
-import { speechBaseUrl } from '../../shared/speech-model-settings'
+import { resolveSpeechFilmOverride, speechBaseUrl } from '../../shared/speech-model-settings'
 vi.mock('../network-fetch', () => ({ netFetchStandard: vi.fn() }))
 vi.mock('./crypto', async (original) => ({
   ...(await original<typeof import('./crypto')>()),
@@ -105,6 +106,167 @@ it('reads old choices as English and distinguishes languages on the same voice',
     )
   })
   expect(await owner.resolve()).toMatchObject({ speech: { language: 'zh' } })
+})
+it('preserves legacy film-only consent across unrelated settings writes, migration and unbinding', async () => {
+  const path = join(dir, 'settings.json')
+  const saved = await new SpeechModelOwner(repo).mutate(save)
+  const legacy = { ...JSON.parse(await readFile(path, 'utf8')), filmSpeech: binding }
+  await writeFile(path, JSON.stringify(legacy))
+  await repo.setLocalePreference('en')
+  const owner = new SpeechModelOwner(new SettingsRepository(dir))
+  expect(await owner.snapshot()).toMatchObject({ defaultBinding: null, filmBinding: binding })
+  expect(await owner.selection('assistant')).toEqual({ kind: 'local' })
+  expect(await owner.resolve('assistant')).toEqual({ kind: 'local' })
+  expect(await owner.resolve('film')).toMatchObject({ kind: 'external' })
+  const updated = await owner.mutate({ ...save, revision: saved.revision, key: 'keep' })
+  const stored = JSON.parse(await readFile(path, 'utf8'))
+  expect(stored.speechFilmBinding).toEqual(binding)
+  expect(stored).not.toHaveProperty('filmSpeech')
+  expect(stored).not.toHaveProperty('speechDefaultBinding')
+  await owner.mutate({ kind: 'bind', target: 'film', revision: updated.revision })
+  expect(await new SpeechModelOwner(new SettingsRepository(dir)).resolve('film')).toEqual({
+    kind: 'local'
+  })
+})
+
+it('never posts answers with film-only consent, even without Kokoro, until the user opts in', async () => {
+  const path = join(dir, 'settings.json')
+  const saved = await new SpeechModelOwner(repo).mutate(save)
+  await writeFile(
+    path,
+    JSON.stringify({ ...JSON.parse(await readFile(path, 'utf8')), filmSpeech: binding })
+  )
+  const models = new SpeechModelOwner(new SettingsRepository(dir))
+  const transport = vi.fn<typeof fetch>(
+    async () => new Response(new Uint8Array(encodeWav(new Float32Array([0.25, -0.25]), 24000)))
+  )
+  const acquireUse = vi.fn(async (): Promise<never> => {
+    throw new Error('Kokoro not installed')
+  })
+  const owner = new AnswerSpeechOwner(models, { acquireUse }, transport)
+  const content = 'A 组 p < 0.05，B 组 p > 0.10。'
+  const client = {}
+  const read = (): ReturnType<AnswerSpeechOwner['readSegment']> =>
+    owner.readSegment(
+      client,
+      { requestId: randomUUID(), messageId: 'answer', content, sequence: 0 },
+      new AbortController().signal
+    )
+  await expect(read()).rejects.toThrow('Kokoro not installed')
+  expect(transport).not.toHaveBeenCalled()
+  const enabled = await models.mutate({
+    kind: 'bind',
+    target: 'assistant',
+    binding,
+    revision: saved.revision
+  })
+  await expect(read()).resolves.toMatchObject({ isLast: true })
+  expect(JSON.parse(String(transport.mock.calls[0][1]?.body))).toMatchObject({
+    input: content,
+    voice: 'voice-b'
+  })
+  const disabled = await models.mutate({
+    kind: 'bind',
+    target: 'assistant',
+    revision: enabled.revision
+  })
+  await expect(read()).rejects.toThrow('Kokoro not installed')
+  expect(transport).toHaveBeenCalledOnce()
+  expect(await models.resolve('film')).toMatchObject({ kind: 'external' })
+  await models.mutate({ kind: 'remove', id: service.id, revision: disabled.revision })
+  const reopened = new SpeechModelOwner(new SettingsRepository(dir))
+  expect(await reopened.resolve('film')).toEqual({ kind: 'local' })
+  expect(await reopened.resolve('assistant')).toEqual({ kind: 'local' })
+  await owner.close()
+})
+
+it('does not restore a mirrored legacy alias when clearing an explicit shared voice', async () => {
+  const owner = new SpeechModelOwner(repo)
+  const saved = await owner.mutate(save)
+  const path = join(dir, 'settings.json')
+  await writeFile(
+    path,
+    JSON.stringify({
+      ...JSON.parse(await readFile(path, 'utf8')),
+      speechDefaultBinding: binding,
+      filmSpeech: binding
+    })
+  )
+  expect((await owner.snapshot()).filmBinding).toBeUndefined()
+  expect(await owner.resolve('assistant')).toMatchObject({ kind: 'external' })
+  await owner.mutate({ kind: 'bind', target: 'default', revision: saved.revision })
+  expect(await owner.resolve('assistant')).toEqual({ kind: 'local' })
+  expect(await owner.resolve('film')).toEqual({ kind: 'local' })
+})
+
+it('keeps AI answer and research film bindings independent with a shared default', async () => {
+  const owner = new SpeechModelOwner(repo)
+  const saved = await owner.mutate(save)
+  const defaultBinding = { serviceId: service.id, choiceId: service.choices[0].id }
+  const filmBinding = { serviceId: service.id, choiceId: service.choices[1].id }
+  const afterDefault = await owner.mutate({
+    kind: 'bind',
+    target: 'default',
+    binding: defaultBinding,
+    revision: saved.revision
+  })
+  const afterAssistant = await owner.mutate({
+    kind: 'bind',
+    target: 'assistant',
+    binding: defaultBinding,
+    revision: afterDefault.revision
+  })
+  await owner.mutate({
+    kind: 'bind',
+    target: 'film',
+    binding: filmBinding,
+    revision: afterAssistant.revision
+  })
+  expect(await owner.resolve('assistant')).toMatchObject({
+    kind: 'external',
+    speech: { voice: service.choices[0].voiceId }
+  })
+  expect(await owner.resolve('film')).toMatchObject({
+    kind: 'external',
+    speech: { voice: service.choices[1].voiceId }
+  })
+})
+it('does not promote a film-only override into the default or AI answer binding', async () => {
+  const owner = new SpeechModelOwner(repo)
+  const saved = await owner.mutate(save)
+  await owner.mutate({
+    kind: 'bind',
+    target: 'film',
+    binding,
+    revision: saved.revision
+  })
+
+  expect(await owner.resolve('film')).toMatchObject({ kind: 'external' })
+  expect(await owner.resolve('assistant')).toEqual({ kind: 'local' })
+  expect((await owner.snapshot()).defaultBinding).toBeNull()
+})
+it('only interprets the legacy alias as a film override on old snapshots', () => {
+  expect(resolveSpeechFilmOverride({ defaultBinding: undefined, binding })).toBeUndefined()
+  expect(resolveSpeechFilmOverride({ binding })).toEqual(binding)
+})
+it('does not expose a film-only override as the default selection', async () => {
+  const owner = new SpeechModelOwner(repo)
+  const saved = await owner.mutate(save)
+  await owner.mutate({ kind: 'bind', target: 'film', binding, revision: saved.revision })
+  const snapshot = await owner.snapshot()
+  expect(snapshot.defaultBinding).toBeNull()
+  expect(snapshot.filmBinding).toEqual(binding)
+})
+it('keeps a local default after JSON transport when only film is overridden', async () => {
+  const owner = new SpeechModelOwner(repo)
+  const saved = await owner.mutate(save)
+  await owner.mutate({ kind: 'bind', target: 'film', binding, revision: saved.revision })
+  const transported = JSON.parse(JSON.stringify(await owner.snapshot())) as Awaited<
+    ReturnType<typeof owner.snapshot>
+  >
+  expect(transported.defaultBinding).toBeNull()
+  expect(transported.binding).toEqual(binding)
+  expect(resolveSpeechFilmOverride(transported)).toEqual(binding)
 })
 const save = {
   kind: 'save',

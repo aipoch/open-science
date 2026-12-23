@@ -76,7 +76,10 @@ function inputOf(
   const result: unknown[] = []
   for (const message of request.messages) {
     const content = message.content.map((block) => {
-      if (block.type === 'text') return { type: 'input_text', text: block.text }
+      if (block.type === 'text')
+        return message.role === 'assistant'
+          ? { type: 'output_text', text: block.text, annotations: [] }
+          : { type: 'input_text', text: block.text }
       if (message.role === 'assistant' || message.role === 'summary') return fail()
       return nativeMedia(block, 'responses', adapterId, capabilities)
     })
@@ -97,6 +100,7 @@ function inputOf(
       }
       if (content.length)
         result.push({
+          ...(message.role === 'assistant' ? { type: 'message' } : {}),
           role: message.role === 'summary' ? 'user' : message.role,
           content
         })

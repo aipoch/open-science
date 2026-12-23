@@ -362,7 +362,7 @@ test('configures Beijing speech presets and selects a saved voice without a paid
   await button('Close settings').click()
   await openSettingsPage(page, 'Model')
   if ((await row.getAttribute('aria-expanded')) !== 'true') await row.click()
-  const selector = settings.getByRole('combobox', { name: 'Text to speech', exact: true })
+  const selector = settings.getByRole('combobox', { name: 'Default voice', exact: true })
   await expect(selector).toContainText('Local Kokoro')
   for (const model of [
     'qwen-audio-3.1-tts-flash',
@@ -495,7 +495,7 @@ test('previews a speech service without enabling it and explicitly selects a TTS
     await expect(row).toContainText('Local Kokoro · English')
     await row.click()
     await expect(
-      settings.getByRole('combobox', { name: 'Text to speech', exact: true })
+      settings.getByRole('combobox', { name: 'Default voice', exact: true })
     ).toContainText('Local Kokoro · English')
     await expect(settings.getByText('Install before first use.')).toBeVisible()
     await settings.getByRole('button', { name: 'Manage local model' }).click()
@@ -624,7 +624,7 @@ test('previews a speech service without enabling it and explicitly selects a TTS
     await settings.getByRole('button', { name: 'Close settings' }).click()
     await openSettingsPage(page, 'Model')
     if ((await row.getAttribute('aria-expanded')) !== 'true') await row.click()
-    await settings.getByRole('combobox', { name: 'Text to speech', exact: true }).click()
+    await settings.getByRole('combobox', { name: 'Default voice', exact: true }).click()
     await page.getByRole('option', { name: voiceOption, exact: true }).click()
     await expect(row).toContainText('Demo voice')
     await expect(
@@ -640,7 +640,7 @@ test('previews a speech service without enabling it and explicitly selects a TTS
       const localRow = localSettings.locator('[data-scenario-model="text-to-speech"]')
       await expect(localRow).toContainText('Demo voice')
       await localRow.click()
-      await localSettings.getByRole('combobox', { name: 'Text to speech', exact: true }).click()
+      await localSettings.getByRole('combobox', { name: 'Default voice', exact: true }).click()
       const option = web.getByRole('option', { name: voiceOption, exact: true })
       await expect(option).toBeVisible()
       const optionBox = (await option.boundingBox())!
@@ -694,10 +694,37 @@ test('previews a speech service without enabling it and explicitly selects a TTS
       await expect(localSettings.locator('audio')).toBeVisible()
       expect((await narrowPreview.boundingBox())!.height).toBe(idleHeight)
       await web.screenshot({ path: testInfo.outputPath('web-speech.png') })
+      await expect(settings.getByText(/Reading aloud sends the AI answer text/)).toBeVisible()
+      // Exercise both bridges against the loopback service, including lease continuity.
+      for (const surface of [page, web]) {
+        const result = await surface.evaluate(async () => {
+          const requestId = crypto.randomUUID()
+          const first = await window.api.speech.readAnswerSegment({
+            requestId,
+            messageId: 'answer',
+            content: 'A 组 p < 0.05，B 组 p > 0.10。\n\n' + 'b'.repeat(475),
+            sequence: 0
+          })
+          const last = await window.api.speech.readAnswerSegment({ requestId, sequence: 1 })
+          return [first, last].map(({ sequence, isLast, audioBase64 }) => [
+            sequence,
+            isLast,
+            atob(audioBase64).slice(0, 4)
+          ])
+        })
+        expect(result).toEqual([
+          [0, false, 'RIFF'],
+          [1, true, 'RIFF']
+        ])
+      }
     } finally {
       await web.close()
     }
-    expect(requests).toHaveLength(5)
+    expect(requests).toHaveLength(9)
+    for (const offset of [5, 7]) {
+      expect(requests[offset]).toMatchObject({ body: { input: 'A 组 p < 0.05，B 组 p > 0.10。' } })
+      expect(requests[offset + 1]).toMatchObject({ body: { input: 'b'.repeat(475) } })
+    }
     expect(requests[1]).toEqual(requests[0])
     expect(requests[2]).toMatchObject({ path: '/v1/audio/speech', body: { voice: 'second' } })
     expect(requests[3]).toEqual(requests[0])

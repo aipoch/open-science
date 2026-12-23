@@ -1104,6 +1104,40 @@ describe('AcpPromptTurnWorkflow', () => {
     )
   })
 
+  it('keeps the replay segment when the runtime only checks writer availability', async () => {
+    const begin = vi.fn(async () => undefined)
+    const harness = createHarness({ beginRuntimeSessionTurn: begin })
+    const prompt = {
+      ...request(),
+      provenanceContext: { promptMessageId: 'message-1', runtimeSegmentId: 'new' }
+    }
+    const reset = { previousSegmentId: 'old', revision: 1 }
+    const guard = vi.fn(async () => undefined)
+    await harness.workflow.run(
+      prompt,
+      {
+        kind: 'application',
+        attribution: {
+          kind: 'application',
+          feature: 'background-results',
+          purpose: 'agent-result-delivery',
+          deliveryKey: 'delivery-1',
+          deliveryIds: ['local-run:run-1']
+        },
+        reset
+      },
+      guard
+    )
+    expect(guard).toHaveBeenCalledOnce()
+    expect(begin.mock.calls[0]).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ provenanceContext: prompt.provenanceContext }),
+        expect.objectContaining({ reset })
+      ])
+    )
+    expect(harness.executor).toHaveBeenCalledOnce()
+  })
+
   it('rejects a parent continuation before provider dispatch when durable admission fails', async () => {
     const begin = vi.fn(async () => {
       throw new Error('durable command unavailable')

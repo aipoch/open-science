@@ -7,12 +7,21 @@ import {
   projectSessionAttention
 } from '../../../shared/session-persistence'
 import type { SessionAttention } from '../../../shared/session-attention-contract'
-import type { PersistedChatSession, SessionWaitReason } from '../../../shared/session-persistence'
+import type {
+  PersistedChatSession,
+  SessionDeletionResult,
+  SessionWaitReason
+} from '../../../shared/session-persistence'
 import type { SessionInteractionState } from './session-interaction-contract'
 import type { ChatSession, SessionStatus } from './session-store-contract'
 export type { SessionInteractionState } from './session-interaction-contract'
 
 export type { SessionWaitReason } from '../../../shared/session-persistence'
+
+export const sessionDeletionError = (
+  result: Extract<SessionDeletionResult, { status: 'failed' }>
+): 'runtime' | 'detached' | 'persistence' =>
+  result.reason === 'runtime' && result.runtimeDetached ? 'detached' : result.reason
 
 export type SessionBlockingInteraction = 'permission' | 'credential' | 'elicitation' | 'plan'
 

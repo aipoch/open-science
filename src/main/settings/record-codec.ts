@@ -434,21 +434,20 @@ export const sanitizeProvider = (value: unknown): StoredProvider | undefined => 
     resolveLocalModelCatalogOptions(localPresetId)?.allowEmpty
   )
   if (type === 'custom') {
-    if (localPresetId) {
-      provider.localPresetId = localPresetId
-      // Preserve an explicit empty list when sync confirms no models, avoiding fallback to a stale default.
-      const models = decodeLocalProviderModels(value.localModels, modelCatalog?.models.length === 0)
-      if (models) {
-        provider.localModels = normalizeLocalModelReasoningOverrides(
-          provider.localPresetId,
-          models,
-          modelCatalog !== undefined
-        )
-        provider.model = selectConfiguredModelId(
-          provider.model,
-          models.map(({ id }) => id)
-        )
-      }
+    if (localPresetId) provider.localPresetId = localPresetId
+    // Only a synchronized local preset can explicitly have no models.
+    const models = decodeLocalProviderModels(
+      value.localModels,
+      Boolean(localPresetId && modelCatalog?.models.length === 0)
+    )
+    if (models) {
+      provider.localModels = localPresetId
+        ? normalizeLocalModelReasoningOverrides(localPresetId, models, modelCatalog !== undefined)
+        : models
+      provider.model = selectConfiguredModelId(
+        provider.model,
+        models.map(({ id }) => id)
+      )
     }
     if (maxInputTokens !== undefined) provider.maxInputTokens = maxInputTokens
     if (maxOutputTokens !== undefined) provider.maxOutputTokens = maxOutputTokens
@@ -707,18 +706,38 @@ const storedSpeech = speechServiceRecordSchema.safeExtend({
 })
 export const sanitizeSpeechSettings = (
   value: Record<string, unknown>
-): Pick<StoredSettings, 'speechServices' | 'filmSpeech' | 'speechRevision'> => {
+): Pick<
+  StoredSettings,
+  | 'speechServices'
+  | 'filmSpeech'
+  | 'speechRevision'
+  | 'speechDefaultBinding'
+  | 'speechAssistantBinding'
+  | 'speechFilmBinding'
+> => {
   const services: NonNullable<StoredSettings['speechServices']> = []
   for (const item of Array.isArray(value.speechServices) ? value.speechServices.slice(0, 16) : []) {
     const parsed = storedSpeech.safeParse(item)
     if (parsed.success && !services.some((s) => s.id === parsed.data.id)) services.push(parsed.data)
   }
-  const binding = speechBindingSchema.safeParse(value.filmSpeech).data
+  // Older builds only authorized film narration. Some development builds also
+  // mirrored an explicit shared default into filmSpeech; never revive that mirror.
+  const legacyFilm = ['speechDefaultBinding', 'speechAssistantBinding', 'speechFilmBinding'].some(
+    (field) => Object.hasOwn(value, field)
+  )
+    ? undefined
+    : speechBindingSchema.safeParse(value.filmSpeech).data
+  const defaultBinding = speechBindingSchema.safeParse(value.speechDefaultBinding).data
+  const assistantBinding = speechBindingSchema.safeParse(value.speechAssistantBinding).data
+  const filmBinding = speechBindingSchema.safeParse(value.speechFilmBinding).data
   const revision = z.uuid().safeParse(value.speechRevision).data
   return {
     ...(services?.length ? { speechServices: services } : {}),
     ...(revision && { speechRevision: revision }),
-    ...(binding && { filmSpeech: binding })
+    ...(legacyFilm && { filmSpeech: legacyFilm }),
+    ...(defaultBinding && { speechDefaultBinding: defaultBinding }),
+    ...(assistantBinding && { speechAssistantBinding: assistantBinding }),
+    ...(filmBinding && { speechFilmBinding: filmBinding })
   }
 }
 
