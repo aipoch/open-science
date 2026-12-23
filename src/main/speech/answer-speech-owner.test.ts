@@ -38,7 +38,14 @@ const remote = (
       voice: 'voice'
     }
   }))
-  const owner = new AnswerSpeechOwner({ resolve }, { acquireUse: vi.fn() }, transport)
+  const owner = new AnswerSpeechOwner(
+    { resolve },
+    {
+      acquireUse: vi.fn(),
+      getSnapshot: vi.fn(async () => ({ installedRevision: 'test' }) as never)
+    },
+    transport
+  )
   return { owner, transport, resolve }
 }
 const client = {}
@@ -138,6 +145,262 @@ describe('answer speech pulls', () => {
   })
 })
 
+const pullAll = async (
+  owner: AnswerSpeechOwner,
+  caller: object,
+  first: Extract<SpeechSegmentRequest, { content: string }>,
+  signal: AbortSignal = new AbortController().signal
+): Promise<Awaited<ReturnType<AnswerSpeechOwner['readSegment']>>[]> => {
+  const results: Awaited<ReturnType<AnswerSpeechOwner['readSegment']>>[] = []
+  let request: SpeechSegmentRequest = first
+  while (true) {
+    const result = await owner.readSegment(caller, request, signal)
+    results.push(result)
+    if (result.isLast) return results
+    request = { requestId: first.requestId, sequence: result.sequence + 1 }
+  }
+}
+
+describe('answer speech cache and metrics', () => {
+  it('reuses a complete answer without another provider request', async () => {
+    const { transport, resolve } = remote()
+    const metrics = vi.fn()
+    const owner = new AnswerSpeechOwner(
+      { resolve },
+      {
+        acquireUse: vi.fn(),
+        getSnapshot: vi.fn(async () => ({ installedRevision: 'test' }) as never)
+      },
+      transport,
+      metrics
+    )
+    const first = request('Repeat this completed answer.')
+    const firstResults = await pullAll(owner, {}, first)
+    const requestCount = transport.mock.calls.length
+    const secondResults = await pullAll(owner, {}, request('Repeat this completed answer.'))
+
+    expect(
+      secondResults.map(({ audioBase64, sequence, isLast }) => ({ audioBase64, sequence, isLast }))
+    ).toEqual(
+      firstResults.map(({ audioBase64, sequence, isLast }) => ({ audioBase64, sequence, isLast }))
+    )
+    expect(transport).toHaveBeenCalledTimes(requestCount)
+    expect(metrics).toHaveBeenCalledWith(
+      expect.objectContaining({ event: 'first-segment', cacheHit: true })
+    )
+    expect(metrics).toHaveBeenCalledWith(
+      expect.objectContaining({ event: 'completed', cacheHit: true })
+    )
+    await owner.close()
+  })
+
+  it('invalidates the cache when the voice identity changes', async () => {
+    const { transport, resolve } = remote()
+    const owner = new AnswerSpeechOwner(
+      { resolve },
+      {
+        acquireUse: vi.fn(),
+        getSnapshot: vi.fn(async () => ({ installedRevision: 'test' }) as never)
+      },
+      transport
+    )
+    const content = 'The same answer with two voices.'
+    await pullAll(owner, {}, request(content))
+    resolve.mockResolvedValueOnce({
+      kind: 'external',
+      revision: 'revision',
+      label: 'other voice',
+      speech: {
+        kind: 'remote-http',
+        style: 'audio-speech',
+        endpoint: 'https://speech.example.test/v1/audio/speech',
+        model: 'model',
+        voice: 'other-voice'
+      }
+    })
+    await pullAll(owner, {}, request(content))
+    expect(transport).toHaveBeenCalledTimes(2)
+    await owner.close()
+  })
+
+  it('does not cache a failed multi-segment synthesis', async () => {
+    const { transport, resolve } = remote()
+    transport.mockImplementationOnce(async () => response())
+    transport.mockRejectedValueOnce(new Error('provider failed'))
+    const owner = new AnswerSpeechOwner(
+      { resolve },
+      {
+        acquireUse: vi.fn(),
+        getSnapshot: vi.fn(async () => ({ installedRevision: 'test' }) as never)
+      },
+      transport
+    )
+    const content = 'a'.repeat(600)
+    await expect(pullAll(owner, {}, request(content))).rejects.toThrow()
+    transport.mockImplementation(async () => response())
+    await pullAll(owner, {}, request(content))
+    expect(transport).toHaveBeenCalledTimes(4)
+    await owner.close()
+  })
+
+  it('does not cache a request cancelled during synthesis', async () => {
+    const { transport, resolve } = remote()
+    transport.mockImplementationOnce(
+      async (_input, init) =>
+        new Promise<Response>((_, reject) => {
+          init?.signal?.addEventListener('abort', () => reject(new Error('cancelled')), {
+            once: true
+          })
+        })
+    )
+    const owner = new AnswerSpeechOwner(
+      { resolve },
+      {
+        acquireUse: vi.fn(),
+        getSnapshot: vi.fn(async () => ({ installedRevision: 'test' }) as never)
+      },
+      transport
+    )
+    const caller = {}
+    const first = request('cancel this answer')
+    const pending = owner.readSegment(caller, first, new AbortController().signal)
+    await vi.waitFor(() => expect(transport).toHaveBeenCalledOnce())
+    owner.cancel(caller, first.requestId)
+    await expect(pending).rejects.toThrow()
+    transport.mockImplementation(async () => response())
+    await pullAll(owner, caller, request('cancel this answer'))
+    expect(transport).toHaveBeenCalledTimes(2)
+    await owner.close()
+  })
+
+  it('does not retain a cache candidate after the 16 MiB budget is exceeded', async () => {
+    const { resolve } = remote()
+    const transport = vi.fn<typeof fetch>(async () => response(3_000_000))
+    const owner = new AnswerSpeechOwner(
+      { resolve },
+      {
+        acquireUse: vi.fn(),
+        getSnapshot: vi.fn(async () => ({ installedRevision: 'test' }) as never)
+      },
+      transport
+    )
+    const content = ['a'.repeat(300), 'b'.repeat(300), 'c'.repeat(300)].join('\n\n')
+    await pullAll(owner, {}, request(content))
+    const firstRequestCount = transport.mock.calls.length
+    await pullAll(owner, {}, request(content))
+    expect(firstRequestCount).toBe(3)
+    expect(transport).toHaveBeenCalledTimes(6)
+    await owner.close()
+  })
+
+  it('invalidates local cache entries when the installed model revision changes', async () => {
+    let revision = 'kokoro-revision-1'
+    const acquireUse = vi.fn(async () => ({
+      assets: [
+        {
+          file: 'model_quantized.onnx',
+          path: '/models/model_quantized.onnx',
+          size: 1,
+          sha256: 'model'
+        }
+      ],
+      revision,
+      release: vi.fn()
+    }))
+    const getSnapshot = vi.fn(async () => ({ installedRevision: revision }) as never)
+    const makeChild = (): EventEmitter & {
+      kill: ReturnType<typeof vi.fn>
+      send: ReturnType<typeof vi.fn>
+    } => {
+      const child = new EventEmitter() as EventEmitter & {
+        kill: ReturnType<typeof vi.fn>
+        send: ReturnType<typeof vi.fn>
+      }
+      child.kill = vi.fn(() => child.emit('exit', 0))
+      child.send = vi.fn(() => {
+        child.emit('message', {
+          kind: 'speech-result',
+          lane: 0,
+          audio: { sampleRate: 24_000, samples: new Float32Array([0.1]) }
+        })
+      })
+      return child
+    }
+    vi.mocked(forkSpeechProcess).mockImplementation(makeChild as never)
+    const owner = new AnswerSpeechOwner(
+      { resolve: async () => ({ kind: 'local' }) },
+      { acquireUse, getSnapshot },
+      vi.fn()
+    )
+    const content = 'The same local answer.'
+    await pullAll(owner, {}, request(content))
+    revision = 'kokoro-revision-2'
+    await pullAll(owner, {}, request(content))
+    expect(getSnapshot).toHaveBeenCalledTimes(2)
+    expect(acquireUse).toHaveBeenCalledTimes(2)
+    expect(forkSpeechProcess).toHaveBeenCalledTimes(2)
+    await owner.close()
+  })
+
+  it('evicts the least recently used answer after three cached answers', async () => {
+    const { transport, resolve } = remote()
+    const owner = new AnswerSpeechOwner(
+      { resolve },
+      {
+        acquireUse: vi.fn(),
+        getSnapshot: vi.fn(async () => ({ installedRevision: 'test' }) as never)
+      },
+      transport
+    )
+    for (const content of ['answer-a', 'answer-b', 'answer-c'])
+      await pullAll(owner, {}, request(content))
+    await pullAll(owner, {}, request('answer-a'))
+    await pullAll(owner, {}, request('answer-d'))
+    await pullAll(owner, {}, request('answer-b'))
+    expect(transport).toHaveBeenCalledTimes(5)
+    await owner.close()
+  })
+
+  it('expires cached answers after ten minutes', async () => {
+    vi.useFakeTimers()
+    const { transport, resolve } = remote()
+    const owner = new AnswerSpeechOwner(
+      { resolve },
+      {
+        acquireUse: vi.fn(),
+        getSnapshot: vi.fn(async () => ({ installedRevision: 'test' }) as never)
+      },
+      transport
+    )
+    await pullAll(owner, {}, request('short-lived answer'))
+    vi.advanceTimersByTime(10 * 60_000 + 1)
+    await pullAll(owner, {}, request('short-lived answer'))
+    expect(transport).toHaveBeenCalledTimes(2)
+    await owner.close()
+  })
+
+  it('reports only redacted speech metrics', async () => {
+    const { transport, resolve } = remote()
+    const metrics = vi.fn()
+    const owner = new AnswerSpeechOwner(
+      { resolve },
+      {
+        acquireUse: vi.fn(),
+        getSnapshot: vi.fn(async () => ({ installedRevision: 'test' }) as never)
+      },
+      transport,
+      metrics
+    )
+    const content = 'private answer text that must not be logged'
+    await pullAll(owner, {}, request(content))
+    expect(JSON.stringify(metrics.mock.calls)).not.toContain(content)
+    expect(metrics).toHaveBeenCalledWith(
+      expect.objectContaining({ event: 'first-segment', providerKind: 'external' })
+    )
+    await owner.close()
+  })
+})
+
 describe('Kokoro ownership', () => {
   it.each(['finished', 'disconnected', 'idle', 'shutdown', 'worker error'])(
     'reuses a single worker and releases scratch storage and lease on %s',
@@ -169,7 +432,7 @@ describe('Kokoro ownership', () => {
       const transport = vi.fn()
       const owner = new AnswerSpeechOwner(
         { resolve: async () => ({ kind: 'local' }) },
-        { acquireUse },
+        { acquireUse, getSnapshot: vi.fn(async () => ({ installedRevision: 'test' }) as never) },
         transport
       )
       const caller = new AbortController()

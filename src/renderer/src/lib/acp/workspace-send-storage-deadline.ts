@@ -28,9 +28,10 @@ export class WorkspaceSendStorageTimeout extends Error {
 export async function waitForWorkspaceSendStorage<Result>(
   wait: SendStorageWait,
   work: Promise<Result>,
-  trace?: WorkspaceSendAttemptTrace
+  trace?: WorkspaceSendAttemptTrace,
+  timeoutMs = SEND_STORAGE_DEADLINE_MS
 ): Promise<Result> {
-  const finish = trace?.start(wait.operation, { timeoutMs: SEND_STORAGE_DEADLINE_MS })
+  const finish = trace?.start(wait.operation, { timeoutMs })
   const startedAt = performance.now()
   let timer: ReturnType<typeof setTimeout> | undefined
   try {
@@ -60,7 +61,7 @@ export async function waitForWorkspaceSendStorage<Result>(
           } catch {
             // A diagnostics failure must leave the send deadline in effect.
           }
-        }, SEND_STORAGE_DEADLINE_MS)
+        }, timeoutMs)
       })
     ])
     finish?.('completed', 'acknowledged')
