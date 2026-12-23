@@ -247,11 +247,11 @@ export function retainBrowserApplication(
 ): void {
   const applicationId = resource.application?.id
   if (!applicationId || !/^[a-f0-9]{64}$/.test(applicationId)) return
-  const partition = applicationPartition(applicationId)
+  const partition = applicationPartition(applicationId, process.platform)
   let profile = profiles.get(partition)
   if (!profile) {
     const session = electronSession.fromPartition(partition)
-    const origin = applicationOrigin(applicationId)
+    const origin = applicationOrigin(applicationId, process.platform)
     const leases = new Map<string, BrowserLease>()
     profile = { origin, session, leases }
     profiles.set(partition, profile)
@@ -782,7 +782,7 @@ async function manageData(
   }
   const online = getSourcePreviewSession()
   const appSession = (app: string): Electron.Session =>
-    electronSession.fromPartition(applicationPartition(app))
+    electronSession.fromPartition(applicationPartition(app, process.platform))
   if (request.action === 'cache') {
     for (const session of new Set([
       online,
@@ -874,9 +874,9 @@ async function manageData(
       view.webContents.close()
     }
   }
-  const url = applicationOrigin(request.app) + '/' + randomUUID()
+  const url = applicationOrigin(request.app, process.platform) + '/' + randomUUID()
   const scheme = 'open-science-preview'
-  const temporary = !profiles.has(applicationPartition(request.app))
+  const temporary = !profiles.has(applicationPartition(request.app, process.platform))
   const view = new WebContentsView({
     webPreferences: { session, sandbox: true, nodeIntegration: false, contextIsolation: true }
   })

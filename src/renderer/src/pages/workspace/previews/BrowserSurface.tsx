@@ -252,7 +252,7 @@ function BrowserContent({
   const [zoom, setZoom] = useState(() => readBrowserLibrary().zoom)
   const [find, setFind] = useState(false)
   const application = resource?.application
-  const origin = application ? applicationOrigin(application.id) : ''
+  const origin = application ? applicationOrigin(application.id, window.api.platform) : ''
   const initial = application
     ? origin + '/' + application.path.split('/').map(encodeURIComponent).join('/')
     : ''
@@ -776,7 +776,11 @@ function BrowserContent({
                   : (context.history?.entries[context.history.index]?.title ??
                     t('Source preview: {{title}}', { title: item.title }))
               }
-              partition={engine === 'file' ? applicationPartition(application!.id) : undefined}
+              partition={
+                engine === 'file'
+                  ? applicationPartition(application!.id, window.api.platform)
+                  : undefined
+              }
               webviewRef={engine === 'file' ? fileRef : inactive ? parked!.web.native : webRef}
               onState={(load) => {
                 if (!inactive) handleLoad(engine, load)

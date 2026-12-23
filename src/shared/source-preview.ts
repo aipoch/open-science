@@ -75,5 +75,12 @@ export type BrowserGuestEvent = { guestId: number } & (
   | { type: 'download-ended' }
   | { type: 'traverse'; offset: -1 | 1 }
 )
-export const applicationOrigin = (id: string): string => 'open-science-preview://app-' + id
-export const applicationPartition = (id: string): string => 'persist:open-science-app-' + id
+// Chromium repeats the origin below the profile in its IndexedDB filenames.
+// Keep every bit of the fixed-width id in the case-insensitive Windows directory.
+export const compactBrowserId = (hex: string): string => BigInt('0x' + hex).toString(36)
+
+export const applicationOrigin = (id: string, platform: string): string =>
+  'open-science-preview://app-' + (platform === 'win32' ? id.slice(0, 32) : id)
+
+export const applicationPartition = (id: string, platform: string): string =>
+  platform === 'win32' ? 'persist:p-' + compactBrowserId(id) : 'persist:open-science-app-' + id

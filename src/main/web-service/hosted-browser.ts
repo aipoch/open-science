@@ -10,7 +10,7 @@ import {
 } from '../../shared/browser-command'
 import { browserAddress } from '../../shared/browser-navigation'
 import type { ManagedPreviewResource } from '../../shared/preview-resources'
-import { applicationOrigin } from '../../shared/source-preview'
+import { applicationOrigin, compactBrowserId } from '../../shared/source-preview'
 import {
   observeApplication,
   applicationMessage,
@@ -62,27 +62,30 @@ type Tab = {
   background?: boolean
 }
 const hostedOrigin = (id: string): string =>
-  'https://' + id.slice(0, 32) + '.' + id.slice(32) + '.invalid'
-const profileName = (principal: string): string =>
-  createHash('sha256').update(principal).digest('hex')
+  'https://' +
+  (process.platform === 'win32' ? compactBrowserId(id) : id.slice(0, 32) + '.' + id.slice(32)) +
+  '.invalid'
+const profilePath = (root: string, principal: string): string => {
+  const id = createHash('sha256').update(principal).digest('hex')
+  return process.platform === 'win32' && principal.startsWith('application:')
+    ? join(root, 'bp', compactBrowserId(id))
+    : join(root, 'browser-profiles', id)
+}
 async function launch(root: string, principal: string): Promise<BrowserContext> {
   const { chromium } = await import('playwright-core')
   for (const channel of ['chrome', 'msedge', undefined]) {
     try {
-      const profile = await chromium.launchPersistentContext(
-        join(root, 'browser-profiles', profileName(principal)),
-        {
-          channel,
-          headless: true,
-          chromiumSandbox: true,
-          acceptDownloads: true,
-          serviceWorkers: principal.startsWith('application:') ? 'block' : 'allow',
-          permissions: [],
-          timeout: 15000,
-          ignoreHTTPSErrors: false,
-          args: ['--disable-extensions', '--disable-background-networking', '--no-first-run']
-        }
-      )
+      const profile = await chromium.launchPersistentContext(profilePath(root, principal), {
+        channel,
+        headless: true,
+        chromiumSandbox: true,
+        acceptDownloads: true,
+        serviceWorkers: principal.startsWith('application:') ? 'block' : 'allow',
+        permissions: [],
+        timeout: 15000,
+        ignoreHTTPSErrors: false,
+        args: ['--disable-extensions', '--disable-background-networking', '--no-first-run']
+      })
       // Do not restore pages left behind by an unclean process exit.
       for (const page of profile.pages()) await page.close()
       return profile
@@ -400,7 +403,8 @@ export class HostedBrowsers {
       id: String(id),
       url:
         tab.origin && url.startsWith(tab.origin + '/')
-          ? applicationOrigin(tab.resource!.application.id) + url.slice(tab.origin.length)
+          ? applicationOrigin(tab.resource!.application.id, process.platform) +
+            url.slice(tab.origin.length)
           : url,
       title
     }))
