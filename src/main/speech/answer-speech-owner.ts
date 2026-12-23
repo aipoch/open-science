@@ -70,6 +70,7 @@ type ActivePcmRead = {
   controller: AbortController
   stream?: AsyncGenerator<import('@aipoch/speech').SpeechPcmChunk>
   initializing: Promise<void>
+  rejectInitialization: (error: unknown) => void
   supported?: boolean
   sequence: number
   busy: boolean
@@ -569,6 +570,7 @@ export class AnswerSpeechOwner {
         messageId: request.messageId,
         controller,
         initializing,
+        rejectInitialization: rejectInit,
         sequence: 0,
         busy: true,
         detach: () => signal.removeEventListener('abort', abort)
@@ -706,6 +708,7 @@ export class AnswerSpeechOwner {
     if (read?.id !== requestId && pcm?.id !== requestId) return
     if (pcm?.id === requestId) {
       pcm.controller.abort()
+      pcm.rejectInitialization(new Error('Speech PCM request cancelled.'))
       if (pcm.stream) this.drainPcm(client, pcm)
       else {
         this.detachPcm(client, pcm)

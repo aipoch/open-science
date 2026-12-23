@@ -289,7 +289,10 @@ export const createRemoteSpeechPcmStream = (
       response = await transport(url, init)
     } catch (error) {
       checkCancellation(init.signal)
-      throw new Error((error as Error | null)?.message || 'Remote speech request failed')
+      const name = (error as Error | null)?.name
+      if (name === 'TimeoutError' || name === 'AbortError')
+        throw new Error('Remote speech request timed out')
+      throw new Error('Remote speech request failed')
     }
     if (!response.ok || init.signal.aborted) {
       void response.body?.cancel().catch(() => undefined)
