@@ -1953,6 +1953,11 @@ test.describe('Film', () => {
             const surface = browserSurface(page)
             await expect(surface).toBeVisible({ timeout: 20000 })
             await expect(share).toBeVisible({ timeout: 15000 })
+            const closePreview = async (): Promise<void> => {
+              await page.getByRole('button', { name: 'Close preview of ' + name }).click()
+              await expect(share).toHaveCount(0)
+              await expect(surface).toHaveCount(0)
+            }
             const guest = guestPage(page)
             if (!render) {
               if (web) {
@@ -2018,6 +2023,7 @@ test.describe('Film', () => {
               await page.getByRole('button', { name: 'Show rendered HTML' }).click()
               await expect(surface).toBeVisible()
               if (guest) expect(page.context().pages()).toContain(guest)
+              await closePreview()
               return
             }
             const path = join(dir, platform + '-film.mp4')
@@ -2032,8 +2038,7 @@ test.describe('Film', () => {
               animations: 'disabled',
               path: join(root, platform + '-film-encoding.png')
             })
-            await page.getByRole('button', { name: 'Close preview of ' + name }).click()
-            await expect(share).toHaveCount(0)
+            await closePreview()
             await open.click()
             await expect(share).toBeVisible()
             if (download) await (await download).saveAs(path)
@@ -2069,6 +2074,7 @@ test.describe('Film', () => {
             execFileSync('ffmpeg', ['-v', 'error', '-xerror', '-i', path, '-f', 'null', '-'])
             await writeFile(join(root, platform + '-film.mp4'), await readFile(path))
             expect((await readFile(playerPath)).equals(original)).toBe(true)
+            await closePreview()
           } finally {
             await web?.close()
           }

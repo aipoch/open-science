@@ -6075,12 +6075,9 @@ for (const archiveKind of ['skill', 'web'] as const)
           }
           await dialog.getByRole('button', { name: 'Import', exact: true }).click()
           await dialog.getByRole('button', { name: 'Open imported Session', exact: true }).click()
-          const banner = page.getByRole('region', {
-            name: 'Science package attachments',
-            exact: true
-          })
-          await banner.getByRole('button', { name: 'introduction.md', exact: true }).click()
-          await page.getByRole('link', { name: 'Open optics' }).click()
+          await expect(dialog).toBeHidden()
+          const introduction = page.getByRole('tabpanel', { name: 'introduction.md', exact: true })
+          await introduction.getByRole('link', { name: 'Open optics' }).click()
           if (archiveKind === 'skill') {
             await expect(page.getByRole('heading', { name: 'Evidence extraction' })).toBeVisible()
             const open = page.getByRole('button', { name: 'optics.html', exact: true })
