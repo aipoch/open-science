@@ -484,12 +484,19 @@ for (const width of [320, 768]) {
     }
     const retry = page.getByTestId('compact-retry')
     const text = (await retry.locator('p').boundingBox())!
+    expect(text.width).toBeGreaterThan(120)
     expect(text.height).toBeGreaterThan(24)
     for (const control of [retry.locator('svg'), retry.getByRole('button')]) {
       const box = (await control.boundingBox())!
       expect(box.y + box.height / 2).toBeCloseTo(text.y + 12, 0)
     }
     expect(await retry.evaluate((node) => node.scrollWidth <= node.clientWidth)).toBe(true)
+    const scrollHost = page.getByTestId('scroll-host')
+    const shortMessage = scrollHost.getByRole('alert')
+    await expect(shortMessage).toBeVisible()
+    await shortMessage.hover()
+    await page.mouse.wheel(0, 100)
+    await expect.poll(() => scrollHost.evaluate((node) => node.scrollTop)).toBeGreaterThan(0)
     await page.getByTestId('inline-dismiss').getByRole('button').click()
     await page.getByTestId('inline-retry').getByRole('button').click()
     await expect(page.getByTestId('actions')).toHaveText('2')

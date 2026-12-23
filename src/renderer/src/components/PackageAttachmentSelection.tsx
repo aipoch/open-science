@@ -56,7 +56,7 @@ import {
 } from './ui/split-button'
 import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from './ui/tooltip'
 import { FieldHelp } from './FieldHelp'
-import { Alert, AlertDiagnostics } from '@/components/ui/alert'
+import { Alert } from '@/components/ui/alert'
 import { AttachmentCategoryList } from './AttachmentCategoryList'
 import { PackageAttachmentResizeHandle } from './PackageAttachmentResizeHandle'
 import { PackageAttachmentResourceTab } from './PackageAttachmentResourceTab'
@@ -1891,25 +1891,13 @@ export function PackageAttachmentSelection({
             density="compact"
             key={activeUploadNotice.details ?? activeUploadNotice.message}
             className="mb-1"
-            description={
-              <div className="max-h-24 overflow-y-auto overscroll-contain">
-                <p
-                  role={activeUploadNotice.level === 'success' ? 'status' : 'alert'}
-                  aria-atomic="true"
-                >
-                  {activeUploadNotice.message}
-                </p>
-                {activeUploadNotice.details !== undefined && (
-                  <div className="flex flex-wrap gap-2">
-                    <AlertDiagnostics
-                      mode="disclosure"
-                      label={t('Technical details')}
-                      text={activeUploadNotice.details}
-                    />
-                  </div>
-                )}
-              </div>
-            }
+            role={activeUploadNotice.level === 'success' ? 'status' : 'alert'}
+            description={activeUploadNotice.message}
+            diagnostics={{
+              mode: 'disclosure',
+              label: t('Technical details'),
+              text: activeUploadNotice.details
+            }}
             dismissLabel={
               activeUploadNotice.level === 'success' ? t('Dismiss') : t('Dismiss error')
             }

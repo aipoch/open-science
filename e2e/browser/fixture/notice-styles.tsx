@@ -9,6 +9,7 @@ import { NotebookNetworkProtectionBanner } from '@/pages/settings/NotebookNetwor
 import { SessionPersistenceAlert } from '@/components/SessionPersistenceAlert'
 import { DataRootWarning } from '@/components/DataRootWarning'
 import { Alert } from '@/components/ui/alert'
+import { LiteratureAlert } from '@/pages/literature/LiteratureAlert'
 import '@/assets/main.css'
 import { useState } from 'react'
 import { createRoot } from 'react-dom/client'
@@ -127,14 +128,23 @@ export function Fixture(): React.JSX.Element | null {
             }
           }}
         />
-        <Alert
-          density="compact"
-          level="warning"
-          data-testid="compact-retry"
-          className="max-w-xs"
-          description="The update could not be confirmed. Check the Inbox before trying again."
-          actions={{ primary: { label: 'Retry', onClick: () => setActions(actions + 1) } }}
-        />
+        <div className="max-w-xs">
+          <LiteratureAlert
+            density="compact"
+            className="w-fit max-w-full"
+            data-testid="compact-retry"
+            description="The update could not be confirmed. Check the Inbox before trying again."
+            actions={{ primary: { label: 'Retry', onClick: () => setActions(actions + 1) } }}
+          />
+        </div>
+        <div className="h-14 overflow-y-auto" data-testid="scroll-host">
+          <LiteratureAlert
+            density="compact"
+            className="w-fit max-w-full"
+            description="Library unavailable."
+          />
+          <div className="h-40" />
+        </div>
         <Alert
           title="Saved"
           data-testid="title-only"
