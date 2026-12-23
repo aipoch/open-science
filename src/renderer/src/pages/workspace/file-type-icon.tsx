@@ -80,6 +80,8 @@ export const LocalFileIcon = ({
   name,
   ...props
 }: LucideProps & { name: string }): React.JSX.Element => {
-  const Icon = getFileIconKind(name) === 'science' ? SciencePackageIcon : File
-  return <Icon {...props} aria-hidden="true" />
+  if (getFileIconKind(name) === 'science') {
+    return <SciencePackageIcon {...props} strokeWidth={2} aria-hidden="true" />
+  }
+  return <File {...props} aria-hidden="true" />
 }

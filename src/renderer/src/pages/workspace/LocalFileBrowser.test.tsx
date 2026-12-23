@@ -395,7 +395,9 @@ it('distinguishes a Science package from a folder with the same suffix and a zip
   await act(async () => root.render(<LocalFileBrowser />))
   const rows = container.querySelectorAll('[aria-label="Directory contents"] li')
   expect(rows[0].querySelector('.lucide-folder')).not.toBeNull()
-  expect(rows[1].querySelector('.lucide-science-package[aria-hidden="true"]')).not.toBeNull()
+  const packageIcon = rows[1].querySelector('.lucide-science-package[aria-hidden="true"]')
+  expect(packageIcon?.querySelector('path[fill="currentColor"][stroke="none"]')).toBeTruthy()
+  expect(packageIcon?.getAttribute('stroke-width')).toBe('2')
   expect(rows[2].querySelector('.lucide-file')).not.toBeNull()
 })
 
