@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { notifyMaintenance, subscribeMaintenance } from './browser-maintenance'
+import { maintenanceEvent, notifyMaintenance, subscribeMaintenance } from './browser-maintenance'
 import { beforeEach, expect, it } from 'vitest'
 import { createBrowserTab } from '../../../../../shared/browser-navigation'
 import {
@@ -169,10 +169,25 @@ it('keeps matching attachment paths in separate imported sessions across visits 
 
 it('delivers one maintenance update per window and detaches subscribers', async () => {
   const events: string[] = []
-  const stop = subscribeMaintenance((id) => events.push(id))
-  notifyMaintenance('app')
-  await new Promise((resolve) => setTimeout(resolve, 20))
-  stop()
-  notifyMaintenance('other')
-  expect(events).toEqual(['app'])
+  const other = new BroadcastChannel(maintenanceEvent)
+  const received: string[] = []
+  other.onmessage = ({ data }) => {
+    received.push(data)
+    other.postMessage('ack')
+  }
+  try {
+    const acknowledged = Promise.withResolvers<void>()
+    const stop = subscribeMaintenance((id) => {
+      events.push(id)
+      if (id === 'ack') acknowledged.resolve()
+    })
+    notifyMaintenance('app')
+    await acknowledged.promise
+    stop()
+    notifyMaintenance('other')
+    expect(events).toEqual(['app', 'ack'])
+    expect(received).toEqual(['app'])
+  } finally {
+    other.close()
+  }
 })

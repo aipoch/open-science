@@ -624,6 +624,7 @@
         "e2e/message-scroll-reanchor.spec.ts",
         "e2e/message-scroll-release.spec.ts",
         "e2e/message-tool-order.spec.ts",
+        "e2e/fixtures/preview-source.ts",
         "e2e/preview-context-menu.spec.ts",
         "e2e/artifact-long-filenames.spec.ts",
         "e2e/embedded-browser.spec.ts",
