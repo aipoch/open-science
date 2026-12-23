@@ -372,6 +372,37 @@ describe('reviewer fix-loop owner', () => {
     }
   )
 
+  it('revalidates the source segment under admission while retaining the correction id', async () => {
+    const before = session([initialMessage])
+    const getSession = vi.fn(async () => before)
+    const repository = {
+      commitFindingDispositions: vi.fn(),
+      getReviewsForProjectSession: vi.fn().mockResolvedValue([])
+    } as unknown as ReviewRepository
+    mocks.getActiveConversationContext.mockImplementation((_graph, promptMessageId) => ({
+      promptMessageId,
+      agentFrameId: 'frame',
+      messageBranchId: 'branch',
+      runtimeSegmentId: 'reviewed'
+    }))
+    const admitted = vi.fn()
+    mocks.sendApplicationPrompt.mockImplementationOnce(async (_request, _attribution, options) => {
+      admitted(await options.onPromptAdmitted())
+      throw new Error('Stop after admission')
+    })
+    await runReviewerFixLoop(makeOptions(getSession, repository))
+    const request = mocks.sendApplicationPrompt.mock.calls[0][0]
+    expect(admitted).toHaveBeenCalledWith(
+      expect.objectContaining({
+        promptMessageId: request.provenanceContext.promptMessageId,
+        originMessageId: 'originating-user',
+        agentFrameId: 'frame',
+        messageBranchId: 'branch',
+        runtimeSegmentId: 'reviewed'
+      })
+    )
+  })
+
   it('waits through stale and unrelated durable messages for the exact correction response', async () => {
     const before = session([initialMessage])
     const unrelatedMessage = {

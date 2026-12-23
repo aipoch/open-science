@@ -93,6 +93,8 @@ export function supportsSpeechModel(
 }
 export type SpeechServiceRecord = z.infer<typeof speechServiceRecordSchema>
 export const speechBindingSchema = z.strictObject({ serviceId: z.uuid(), choiceId: z.uuid() })
+export const speechBindingTargetSchema = z.enum(['default', 'assistant', 'film'])
+export type SpeechBindingTarget = z.infer<typeof speechBindingTargetSchema>
 const draft = z.strictObject({
   revision: z.string().max(64),
   service: speechServiceSchema,
@@ -114,6 +116,7 @@ export const speechMutationSchema = z.discriminatedUnion('kind', [
   z.strictObject({
     kind: z.literal('bind'),
     binding: speechBindingSchema.optional(),
+    target: speechBindingTargetSchema.optional(),
     revision: z.string().max(64)
   }),
   z.strictObject({ kind: z.literal('remove'), id: z.uuid(), revision: z.string().max(64) })
@@ -126,8 +129,31 @@ export type SpeechTest = z.infer<typeof speechTestSchema>
 export type SpeechSnapshot = {
   revision: string
   services: Array<SpeechServiceRecord & { maskedKey?: string; configured: boolean }>
+  // Explicit null keeps a local default stable across JSON IPC serialization.
+  defaultBinding?: SpeechBinding | null
+  assistantBinding?: SpeechBinding
+  filmBinding?: SpeechBinding
+  /** Legacy alias retained for existing settings consumers. */
   binding?: SpeechBinding
 }
+
+type SnapshotBindings = Pick<
+  SpeechSnapshot,
+  'defaultBinding' | 'assistantBinding' | 'filmBinding' | 'binding'
+>
+
+// Only snapshots predating scenario selection use `binding` as an explicit film override.
+export const resolveSpeechFilmOverride = (snapshot?: SnapshotBindings): SpeechBinding | undefined =>
+  snapshot?.filmBinding ??
+  (snapshot && !Object.hasOwn(snapshot, 'defaultBinding') ? snapshot.binding : undefined)
+
+export const speechSnapshotBindings = (snapshot: SnapshotBindings): SpeechBinding[] =>
+  [snapshot.defaultBinding, snapshot.assistantBinding, resolveSpeechFilmOverride(snapshot)].filter(
+    (binding): binding is SpeechBinding => binding != null
+  )
+
+export const speechSnapshotUsesService = (snapshot: SnapshotBindings, serviceId: string): boolean =>
+  speechSnapshotBindings(snapshot).some((binding) => binding.serviceId === serviceId)
 export type SpeechTestResult =
   | { ok: true; wav: string }
   | {

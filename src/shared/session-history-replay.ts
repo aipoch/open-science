@@ -10,7 +10,7 @@ import {
   NOTEBOOK_INPUT_DIGEST_LENGTH,
   NOTEBOOK_INPUTS_DIR
 } from './notebook'
-import type { PersistedChatMessage } from './session-persistence'
+import type { PersistedChatMessage, PersistedChatSession } from './session-persistence'
 import {
   formatUploadedFilesManifest,
   getUploadedAttachmentName,
@@ -22,6 +22,35 @@ import {
   type UploadedAttachment,
   type UploadedFileManifestEntry
 } from './uploads'
+
+export const selectReplayHistoryMessages = (
+  session: PersistedChatSession
+): PersistedChatMessage[] => {
+  const cutoffMessageIds = [
+    session.pendingHistoryReplay?.kind === 'before-message'
+      ? session.pendingHistoryReplay.messageId
+      : undefined,
+    session.resumeRecovery?.promptMessageId
+  ].filter((messageId): messageId is string => Boolean(messageId))
+  let cutoffIndex = session.messages.length
+
+  for (const messageId of cutoffMessageIds) {
+    const index = session.messages.findIndex((message) => message.id === messageId)
+    // A stale recovery reference must not turn an interrupted prompt into replay history.
+    if (index < 0) {
+      // A confirmed branch change can leave a cutoff on the previous branch.
+      if (
+        session.branchContextResetRequired &&
+        session.conversationGraph?.messages.some(({ id }) => id === messageId)
+      )
+        continue
+      return []
+    }
+    cutoffIndex = Math.min(cutoffIndex, index)
+  }
+
+  return session.messages.slice(0, cutoffIndex)
+}
 
 export type SessionHistoryReplay = {
   historyPreamble: string

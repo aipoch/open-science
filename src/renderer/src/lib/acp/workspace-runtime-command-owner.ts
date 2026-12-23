@@ -1499,7 +1499,6 @@ const performSendWorkspaceMessage = async (
   }
   if (input.branchSourceSessionId && input.branchSourceMessageId) {
     return branchWorkspaceSessionFromMessage(
-      runtime,
       {
         sourceSessionId: input.branchSourceSessionId,
         sourceMessageId: input.branchSourceMessageId,

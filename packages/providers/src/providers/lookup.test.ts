@@ -96,6 +96,18 @@ describe('provider registry', () => {
     }
   )
 
+  it.each([
+    ['kimi', 'kimi-k3.2-flash'],
+    ['kimiforcode', 'k3.2-flash']
+  ] as const)('offers Kimi K3.2 Flash as %s/%s', (vendor, model) => {
+    expect(getVendorModelContextWindow(vendor, model)).toBe(1_048_576)
+    expect(isVendorModelMultimodal(vendor, model)).toBe(true)
+    expect(getVendorModelReasoningCapability(vendor, model)).toEqual({
+      supported: true,
+      values: ['low', 'high', 'max']
+    })
+  })
+
   it.each(['gpt-6.2-sol', 'gpt-6.3-astra', 'gpt-6.2-astra'])(
     'offers %s with its published capabilities',
     (model) => {

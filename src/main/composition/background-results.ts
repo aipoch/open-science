@@ -2,8 +2,10 @@ import type {
   BackgroundResultDelivery,
   ProjectBackgroundActivityChangedEvent
 } from '../../shared/background-result-delivery'
+import { needsFreshBranchAttachment } from '../../shared/session-branch-source'
 import { createAcpRuntime } from '../acp/runtime-composition'
 import {
+  freshSessionAttachment,
   shouldPersistSessionAgentConfiguration,
   toSessionAgentConfiguration,
   type SessionAgentTargetResolver
@@ -12,6 +14,7 @@ import type { ApplicationEvents } from '../application-events'
 import { type ApplicationModuleBuilder } from '../application-runtime'
 import { ComputeJobResultDeliveryAdapter } from '../background-result-delivery/compute-adapter'
 import {
+  activeDeliveryPath,
   buildAgentResultContinuationPrompt,
   readSavedAgentResultContinuation
 } from '../background-result-delivery/continuation'
@@ -184,6 +187,7 @@ export async function composeBackgroundResults({
             }
             if (!runtime.hasLiveSession(session.projectId, session.id) || agentTarget) {
               await runtime.resumeSession({
+                ...(needsFreshBranchAttachment(session) ? { [freshSessionAttachment]: true } : {}),
                 sessionId: session.id,
                 cwd: session.cwd,
                 projectId: session.projectId,
@@ -243,21 +247,11 @@ export async function composeBackgroundResults({
           sessionId
         )
         const graph = saved.conversationGraph
-        const frame = graph?.frames.find(({ id }) => id === graph.activeFrameId)
-        const segment = graph?.runtimeSegments.findLast(
-          ({ agentFrameId }) => agentFrameId === frame?.id
-        )
         const messages = [...(graph?.messages ?? []), ...saved.messages]
         return readSavedAgentResultContinuation(
           messages,
           continuationMessageId,
-          frame && segment
-            ? {
-                agentFrameId: frame.id,
-                branchId: frame.activeBranchId,
-                runtimeSegmentId: segment.id
-              }
-            : undefined
+          activeDeliveryPath(saved, continuationMessageId)
         )
       },
       canStartSessionTurn: (sessionId: string) => {

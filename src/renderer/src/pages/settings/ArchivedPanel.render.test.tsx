@@ -289,46 +289,53 @@ describe('ArchivedPanel', () => {
     )
   })
 
-  it('keeps the archived Session dialog open and retries the unified deletion command', async () => {
-    deleteSession
-      .mockResolvedValueOnce({
-        status: 'failed',
-        reason: 'persistence',
-        runtimeDetached: true
+  it.each([
+    ['persistence', "couldn't delete the saved Session"],
+    [
+      'runtime',
+      'The Session was not deleted. Your messages are still available. You can retry or cancel.'
+    ]
+  ] as const)(
+    'shows the %s failure after detach and retries archived Session deletion',
+    async (reason, expected) => {
+      deleteSession
+        .mockResolvedValueOnce({
+          status: 'failed',
+          reason,
+          runtimeDetached: true
+        })
+        .mockResolvedValueOnce({ status: 'deleted', runtimeDetached: true })
+      await act(async () =>
+        root.render(<ArchivedPanel view={{ kind: 'list' }} onNavigate={vi.fn()} />)
+      )
+
+      const openDelete = Array.from(container.querySelectorAll<HTMLButtonElement>('button')).find(
+        (button) => button.textContent?.includes('Delete')
+      )
+      await act(async () => openDelete?.click())
+      let dialog = document.body.querySelector<HTMLElement>('[role="alertdialog"]')
+      let confirmDelete = Array.from(
+        dialog?.querySelectorAll<HTMLButtonElement>('button') ?? []
+      ).find((button) => button.textContent === 'Delete')
+      await act(async () => confirmDelete?.click())
+
+      dialog = document.body.querySelector<HTMLElement>('[role="alertdialog"]')
+      expect(dialog?.querySelector('[role="alert"]')?.textContent).toContain(expected)
+      expect(deleteSession).toHaveBeenCalledTimes(1)
+
+      confirmDelete = Array.from(dialog?.querySelectorAll<HTMLButtonElement>('button') ?? []).find(
+        (button) => button.textContent === 'Retry'
+      )
+      await act(async () => confirmDelete?.click())
+
+      expect(deleteSession).toHaveBeenCalledTimes(2)
+      expect(deleteSession).toHaveBeenNthCalledWith(2, {
+        projectId: project.id,
+        sessionId: session.id
       })
-      .mockResolvedValueOnce({ status: 'deleted', runtimeDetached: true })
-    await act(async () =>
-      root.render(<ArchivedPanel view={{ kind: 'list' }} onNavigate={vi.fn()} />)
-    )
-
-    const openDelete = Array.from(container.querySelectorAll<HTMLButtonElement>('button')).find(
-      (button) => button.textContent?.includes('Delete')
-    )
-    await act(async () => openDelete?.click())
-    let dialog = document.body.querySelector<HTMLElement>('[role="alertdialog"]')
-    let confirmDelete = Array.from(
-      dialog?.querySelectorAll<HTMLButtonElement>('button') ?? []
-    ).find((button) => button.textContent === 'Delete')
-    await act(async () => confirmDelete?.click())
-
-    dialog = document.body.querySelector<HTMLElement>('[role="alertdialog"]')
-    expect(dialog?.querySelector('[role="alert"]')?.textContent).toContain(
-      "couldn't delete the saved Session"
-    )
-    expect(deleteSession).toHaveBeenCalledTimes(1)
-
-    confirmDelete = Array.from(dialog?.querySelectorAll<HTMLButtonElement>('button') ?? []).find(
-      (button) => button.textContent === 'Retry'
-    )
-    await act(async () => confirmDelete?.click())
-
-    expect(deleteSession).toHaveBeenCalledTimes(2)
-    expect(deleteSession).toHaveBeenNthCalledWith(2, {
-      projectId: project.id,
-      sessionId: session.id
-    })
-    expect(document.body.querySelector('[role="alertdialog"]')).toBeNull()
-  })
+      expect(document.body.querySelector('[role="alertdialog"]')).toBeNull()
+    }
+  )
 
   it.each(['before commit', 'after commit with a lost response'])(
     'shows an uncertain deletion inside the modal and retries after RPC rejection %s',

@@ -1,3 +1,4 @@
+import { isLocalBranchId } from '../../shared/session-branch-source'
 import {
   ApplicationCommandError,
   CODEX_SESSION_PROVIDER_MISMATCH,
@@ -26,10 +27,12 @@ type AcpSessionResumeFailureContext = Readonly<{
   currentFrameworkId: AgentFrameworkId
   currentModelRoute?: AgentModelRoute
   providerSessionIdPersisted: boolean
+  providerSessionId?: string
   effectiveCodexProviderId?: string
 }>
 
 type AcpSessionResumeAdoptionReason =
+  | 'local-branch'
   | 'framework-changed'
   | 'backend-changed'
   | 'harness-app-session-id-incompatible'
@@ -62,6 +65,7 @@ type AcpSessionResumeDecision =
 
 type AcpSessionResumeAdoptableFailureReason =
   | 'codex-rollout-not-found'
+  | 'codex-session-archived'
   | 'resource-not-found-code'
   | 'session-not-found-message'
   | 'session-service-failure'
@@ -247,6 +251,15 @@ const hasNoStructuredErrorData = (value: unknown): boolean => {
 class AcpSessionResumePolicy {
   decide(input: AcpSessionResumePolicyInput): AcpSessionResumeDecision {
     const providerSessionId = input.providerSessionId ?? input.appSessionId
+    if (isLocalBranchId(providerSessionId)) {
+      return Object.freeze({
+        action: 'adopt',
+        reason: 'local-branch',
+        appSessionId: input.appSessionId,
+        providerSessionId,
+        contextReset: true
+      })
+    }
 
     if (
       input.previousFrameworkId !== undefined &&
@@ -418,6 +431,18 @@ class AcpSessionResumePolicy {
 
     const details = readProperty(data.value, 'details')
     if (!details.readable) return authoritativeFailure('uninspectable-error')
+    // A successful archive can outlive its deletion deadline. Only the requested
+    // thread may be replaced, and the archived copy must stay untouched.
+    const id = context?.providerSessionId
+    if (
+      context?.currentFrameworkId === 'codex' &&
+      id &&
+      isCodexProviderSessionId(id) &&
+      details.value ===
+        `session ${id} is archived. Run \`codex unarchive ${id}\` to unarchive it first.`
+    ) {
+      return adoptableFailure('codex-session-archived')
+    }
     // The installed Codex adapter wraps this native response in Internal error. Keep the exact
     // shape distinct: Specialist switching may replace this missing history, but must not turn
     // opaque provider failures or arbitrary "failed to resume" messages into automatic resets.
