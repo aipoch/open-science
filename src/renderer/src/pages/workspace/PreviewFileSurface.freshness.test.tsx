@@ -171,6 +171,35 @@ describe.each(['upload', 'artifact'] as const)('%s real preview resource freshne
     }
   )
 
+  it('opens managed HTML once, after the initial version is known', async () => {
+    const item: PreviewFileItem = {
+      id: 'file-1',
+      type: 'file',
+      source,
+      projectId: 'project-1',
+      sessionId: 'session-1',
+      managedFileId: 'file-1',
+      path: 'report.html',
+      title: 'report.html',
+      name: 'report.html',
+      format: 'html'
+    }
+    const inspect = window.api.managedFileVersions.inspect
+    let finish!: () => void
+    const pending = new Promise<void>((resolve) => {
+      finish = resolve
+    })
+    window.api.managedFileVersions.inspect = async (request) => {
+      await pending
+      return inspect(request)
+    }
+    await act(async () => root.render(<PreviewFileSurface item={item} onClose={vi.fn()} />))
+    expect(acquire).not.toHaveBeenCalled()
+    await act(async () => finish())
+    expect(acquire).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ versionId: 'v2' }))
+    expect(container.querySelector('webview')).not.toBeNull()
+  })
+
   it('annotates the displayed image version after a head-only refresh', async () => {
     const item: PreviewFileItem = {
       id: 'image-file',

@@ -2615,11 +2615,14 @@ const PreviewFileSurfaceContent = forwardRef<PreviewFileSurfaceHandle, PreviewFi
                       onClose={() => setPptxCompare(undefined)}
                     />
                   ) : renderContent &&
-                    managedWorkflow.uploadPublicationPending &&
-                    !managedInspect ? (
-                    // The bytes exist only as a staged draft until send finalizes the managed
-                    // upload. Keep the normal loading treatment instead of a missing-file error.
-                    // A half-published upload already answered inspection, so its content wins.
+                    ((managedWorkflow.uploadPublicationPending && !managedInspect) ||
+                      (previewItem.format === 'html' &&
+                        !previewItem.selectedVersionId &&
+                        !managedNavigationInspect &&
+                        managedWorkflow.inspectLoading)) ? (
+                    // Staged uploads have no published bytes yet. Opening an unversioned HTML
+                    // guest before the initial inspection resolves would discard the user's
+                    // first interactions when the confirmed version replaces that guest.
                     <PreviewRuntimeBoundary item={contentItem}>
                       <PreviewLoadingContent />
                     </PreviewRuntimeBoundary>
