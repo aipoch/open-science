@@ -7,6 +7,11 @@ import { Streamdown } from 'streamdown'
 import { describe, expect, it } from 'vitest'
 
 describe('AgentMarkdown fullscreen chrome', () => {
+  it('does not apply the plot SVG canvas styling to KaTeX internals', () => {
+    const css = readFileSync(resolve(__dirname, '../../assets/agent-markdown.css'), 'utf8')
+    expect(css).toContain('      .katex *,')
+  })
+
   it('keeps per-commit structural re-match selectors out of the streaming block', () => {
     const css = readFileSync(resolve(__dirname, '../../assets/agent-markdown.css'), 'utf8')
     const streamingBlock = css.slice(
