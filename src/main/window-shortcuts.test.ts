@@ -167,19 +167,23 @@ describe('installWindowShortcuts', () => {
     expect(webContents.send).not.toHaveBeenCalledWith('shortcut:interface-scale-intent', 'decrease')
   })
 
-  it('clears renderer readiness when the renderer starts loading again', () => {
-    const { webContents, dispatch } = createShortcut('win32')
-    const didStartLoading = webContents.on.mock.calls.find(
-      ([eventName]) => eventName === 'did-start-loading'
-    )?.[1]
+  it.each([
+    { isMainFrame: false, isSameDocument: false },
+    { isMainFrame: true, isSameDocument: true }
+  ])('keeps shortcut routing for navigation within the current document: %o', (navigation) => {
+    const { webContents, dispatch } = createShortcut()
+    const listener = (name: string): ((details?: typeof navigation) => void) | undefined =>
+      webContents.on.mock.calls.find(([event]) => event === name)?.[1]
 
-    markInterfaceScaleShortcutReady(webContents as never)
-    didStartLoading?.()
+    listener('did-start-loading')?.()
+    listener('did-start-navigation')?.(navigation)
+    dispatch()
 
-    const event = dispatch({ key: '=', code: 'Equal' })
-    expect(event.preventDefault).toHaveBeenCalledOnce()
-    expect(webContents.setZoomFactor).toHaveBeenCalledWith(1.1)
-    expect(webContents.send).toHaveBeenCalledWith('shortcut:interface-scale', 1.1)
+    expect(webContents.setZoomFactor).not.toHaveBeenCalled()
+    expect(webContents.send).toHaveBeenCalledExactlyOnceWith(
+      'shortcut:interface-scale-intent',
+      'increase'
+    )
   })
 
   it('clears renderer readiness when a new top-level document navigation starts', () => {

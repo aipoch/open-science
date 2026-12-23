@@ -3997,6 +3997,8 @@ const PdfReaderContent = ({
       else if (shortcut === 'reset') updateZoom(() => 1)
       else return
       event.preventDefault()
+      // PDF.js replaces the focused text layer on zoom. Keep subsequent shortcuts in the reader.
+      scroll.focus({ preventScroll: true })
     }
 
     scroll.addEventListener(INTERFACE_SCALE_SHORTCUT_EVENT, handleInterfaceScaleShortcut)

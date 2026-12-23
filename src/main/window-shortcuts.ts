@@ -85,9 +85,7 @@ const installWindowShortcuts = (
       event.preventDefault()
       dispatchInterfaceScaleShortcut(window.webContents, shortcut)
     })
-    window.webContents.on('did-start-loading', () => {
-      clearInterfaceScaleShortcutReady(window.webContents)
-    })
+    // Preview iframes also trigger did-start-loading without replacing the main document.
     window.webContents.on('did-start-navigation', (details) => {
       if (details.isMainFrame && !details.isSameDocument)
         clearInterfaceScaleShortcutReady(window.webContents)
