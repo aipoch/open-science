@@ -1,5 +1,6 @@
 import { getPackageIntroduction } from '../../shared/package-attachment'
-import { attachmentMembers } from './package-attachment-snapshot'
+import type { AttachmentMember } from './attachment-archive-index'
+import type { PackageAttachmentIndex } from '../../shared/package-attachment'
 import { constants } from 'node:fs'
 import { lstat, open, rename, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
@@ -21,7 +22,7 @@ import {
   readExactRange,
   type ManagedPreviewTrustedLease
 } from '../managed-preview-resources'
-import { readArchivePackageAttachments, readPackageArchive } from './archive'
+import { readPackageArchive } from './archive'
 import { createPackageTemporaryDirectory } from './cleanup'
 import { fileIdentity } from './materialize'
 import type { TeamCaseService } from './team-cases'
@@ -142,17 +143,27 @@ export class CaseAttachmentPreviews {
         )
         releaseStage = release
         const extracted = join(directory, 'archive')
-        const manifest = await readPackageArchive(downloaded.path, extracted, controller.signal)
+        let validated: { index: PackageAttachmentIndex; members: AttachmentMember[] } | undefined
+        await readPackageArchive(
+          downloaded.path,
+          extracted,
+          controller.signal,
+          undefined,
+          undefined,
+          (result) => {
+            validated = result
+          }
+        )
         check()
-        if (!manifest.requiredFeatures?.includes('attachment')) return { index: null }
-        const index = await readArchivePackageAttachments(extracted, controller.signal)
+        if (!validated) return { index: null }
+        const { index, members } = validated
         // Filtering an inactive legacy introduction can leave no visible entries.
         if (!index.files.length && !index.resourceReferences?.length) return { index: null }
         const attachments = join(directory, 'attachment')
         await rename(join(extracted, 'attachment'), attachments)
         await rm(extracted, { recursive: true, force: true })
         run.noteId = getPackageIntroduction(index)?.id
-        for (const file of await attachmentMembers(attachments, index, run.controller.signal)) {
+        for (const file of members) {
           check()
           const path = join(attachments, file.archive)
           const stat = await lstat(path, { bigint: true })
@@ -166,7 +177,7 @@ export class CaseAttachmentPreviews {
           if (file.id) run.files.set(file.id, record)
           else run.directory.set(file.archive, record)
         }
-        return { index }
+        return { index, ...(run.directory.size && { hasIntroductionDirectory: true }) }
       } finally {
         await downloaded.release()
       }

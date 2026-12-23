@@ -12,6 +12,7 @@ import {
   INTRODUCTION_ASSET_READ_CONCURRENCY,
   introductionAssetMime,
   introductionQueue,
+  validIntroductionAsset,
   validIntroductionAssets
 } from './introduction-assets'
 
@@ -20,9 +21,8 @@ type CssPart = string | { path: string }
 type IntroductionAssetPart = {
   asset: string
   blob: Blob
-  as: 'src' | 'href' | 'url' | 'image' | 'text' | 'font'
+  as: 'src' | 'href' | 'url' | 'image' | 'font'
   css?: CssPart[]
-  text?: string
 }
 
 import { introductionAssetPath } from './introduction-bootstrap'
@@ -150,7 +150,6 @@ type BusinessImage = { blob: Blob; destination?: string; fileId?: string }
 type PrepareOptions<T extends BusinessImage> = {
   readAsset?: (path: string, signal: AbortSignal) => Promise<Blob>
   onCount?: (count: number) => void
-  assets?: readonly IntroductionAsset[]
   signal: AbortSignal
   businessImage: (src: string) => Promise<T | undefined>
   maxNodes?: number
@@ -253,7 +252,7 @@ async function dependencies(
     else if (src.replace(/^\.\//, '').includes('/') && !/^(?:\.\/)?attachment\/[^/]+$/.test(src))
       unsupported(src)
   }
-  if (!paths.size) return
+  if (!paths.size) return []
   const loaded: IntroductionAsset[] = []
   const controller = new AbortController()
   const combined = AbortSignal.any([signal, controller.signal])
@@ -313,7 +312,7 @@ export async function prepareIntroduction<T extends BusinessImage>(
   }
   const assets = new Map<string, IntroductionAsset>()
   const parts: (string | T | IntroductionAssetPart)[] = []
-  const resources = options.assets ?? (await dependencies(root, content, options, fail))
+  const resources = await dependencies(root, content, options, fail)
   for (const entry of resources ?? []) {
     signal.throwIfAborted()
     const { path, mimeType } = entry
@@ -323,8 +322,6 @@ export async function prepareIntroduction<T extends BusinessImage>(
       : entry.blob.slice(0, entry.blob.size, mimeType)
     assets.set(path, { path, mimeType, blob })
     if (image) parts.push({ asset: path, blob, as: 'image' })
-    if (mimeType === 'application/json' || mimeType === 'text/plain')
-      parts.push({ asset: path, blob, as: 'text', text: await readText(entry) })
   }
   const sheets = new Map<string, CssPart[]>()
   const changes: Replacement[] = []
@@ -427,6 +424,9 @@ export async function prepareIntroduction<T extends BusinessImage>(
     parts.push({ asset: path, blob: assets.get(path)?.blob ?? unsupported(path), as: 'font' })
   // Foster parenting may reorder malformed tables. Keep the source order for the image budget.
   changes.sort((a, b) => a.startOffset - b.startOffset)
+  const images = new Map<string, Promise<T | undefined>>()
+  const enqueue = introductionQueue()
+  const pending: { index: number; image: Promise<T | undefined> }[] = []
   let offset = 0
   for (const change of changes) {
     signal.throwIfAborted()
@@ -434,9 +434,24 @@ export async function prepareIntroduction<T extends BusinessImage>(
     parts.push(content.slice(offset, change.startOffset))
     offset = change.endOffset
     if (change.image) {
-      const image = await options.businessImage(change.image)
-      if (image) parts.push(image)
+      const src = change.image
+      let image = images.get(src)
+      if (!image) {
+        image = enqueue(signal, () => options.businessImage(src))
+        images.set(src, image)
+      }
+      pending.push({ index: parts.length, image })
+      parts.push('')
     } else if (change.parts) parts.push(...change.parts)
+  }
+  if (images.size) {
+    options.onCount?.(images.size)
+    await Promise.all(
+      pending.map(async ({ index, image }) => {
+        const result = await image
+        if (result) parts[index] = result
+      })
+    )
   }
   signal.throwIfAborted()
   parts.push(content.slice(offset))
@@ -466,7 +481,7 @@ export function introductionRequests(
       !read ||
       typeof path !== 'string' ||
       !mimeType ||
-      !validIntroductionAssets([{ path, size: 1 }], 'html') ||
+      !validIntroductionAsset(path) ||
       !(data.image === true
         ? mimeType.startsWith('image/')
         : mimeType === 'application/json' || mimeType === 'text/plain') ||

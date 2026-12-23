@@ -1,10 +1,6 @@
 import { parsePackageNoteDestination } from '../../../../shared/package-attachment'
 import { prepareIntroduction } from '../../../../shared/introduction-runtime'
-import {
-  readIntroductionAssets,
-  directoryReader,
-  type IntroductionSources
-} from './package-introduction-assets'
+import { directoryReader, type IntroductionSources } from './package-introduction-assets'
 import {
   introductionImageIdentity,
   PackageIntroductionImages,
@@ -22,7 +18,10 @@ export async function introductionDocumentParts(
   onCount?: (count: number) => void
 ): ReturnType<typeof prepareIntroduction<ImagePart>> {
   signal.throwIfAborted()
-  const byIdentity = new Map<ReturnType<typeof introductionImageIdentity>, ImagePart | undefined>()
+  const byIdentity = new Map<
+    ReturnType<typeof introductionImageIdentity>,
+    Promise<ImagePart | undefined>
+  >()
   const releases: Array<() => void> = []
   const releaseImages = (): void => {
     for (const release of releases) release()
@@ -31,8 +30,6 @@ export async function introductionDocumentParts(
   try {
     return await prepareIntroduction(content, {
       signal,
-      assets:
-        assets && !('scope' in assets) ? await readIntroductionAssets(assets, signal) : undefined,
       readAsset: directoryReader(assets),
       onCount,
       async businessImage(destination) {
@@ -44,12 +41,15 @@ export async function introductionDocumentParts(
         if (!byIdentity.has(identity)) {
           const lease = images.retain(image)
           if (lease) releases.push(lease.release)
-          const blob = await lease?.blob
-          signal.throwIfAborted()
           const target = parsePackageNoteDestination(normalizedSource)
           const normalizedDestination =
             target && 'name' in target ? encodeURIComponent(target.name) : normalizedSource
-          byIdentity.set(identity, blob ? { blob, destination: normalizedDestination } : undefined)
+          byIdentity.set(
+            identity,
+            Promise.resolve(lease?.blob).then((blob) =>
+              blob ? { blob, destination: normalizedDestination } : undefined
+            )
+          )
         }
         return byIdentity.get(identity)
       }

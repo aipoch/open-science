@@ -75,7 +75,7 @@ export const PACKAGE_MAX_JSON_BYTES = 256 * 1024 ** 2
 const MAX_MANIFEST_BYTES = 8 * 1024 ** 2
 const INTRODUCTION_ROOT = 'attachment/introduction/'
 const HTML_ENTRY = INTRODUCTION_ROOT + PACKAGE_HTML_INTRODUCTION_FILENAME
-// Each presentation asset may have up to eight explicitly archived ancestors.
+// Allow the introduction directory and a mirrored entry within the archive budget.
 const MAX_ENTRIES = 10005 + PACKAGE_ATTACHMENT_LIMIT + PACKAGE_ATTACHMENT_FILE_LIMIT + 2
 function entrySizeLimit(name: string, asset: boolean): number {
   if (name === HTML_ENTRY) return PACKAGE_INTRODUCTION_HTML_MAX_BYTES
@@ -386,12 +386,14 @@ export const writePackageArchive = async (
 
 // Validate attachment paths and quotas before writing, even when the index comes last.
 // Only the final, verified manifest and index may publish any file authority.
+type VerifiedAttachments = { index: PackageAttachmentIndex; members: AttachmentMember[] }
 export const readPackageArchive = async (
   path: string,
   directory: string,
   signal?: AbortSignal,
   onProgress?: (progress: PackageProgress) => void,
-  onVerified?: (result: VerifiedArchive) => void
+  onVerified?: (result: VerifiedArchive) => void,
+  onAttachments?: (attachments: VerifiedAttachments) => void
 ): Promise<SessionPackageManifest> => {
   const input = await open(path, 'r')
   const extractedFiles = new Set<string>()
@@ -584,7 +586,9 @@ export const readPackageArchive = async (
       onProgress,
       undefined,
       digests,
-      onVerified ? files : undefined
+      onVerified ? files : undefined,
+      undefined,
+      onAttachments
     )
     // Validation may spend time on other objects after accepting the streamed digest.
     // Bind it to the exact extracted introduction before handing off the directory.
@@ -614,7 +618,8 @@ export const validatePackageDirectory = async (
   omittedStorageKeys: ReadonlySet<string> = new Set(),
   extractedDigests?: ReadonlyMap<string, string>,
   files?: VerifiedArchive['files'],
-  unavailableObjects?: Set<string>
+  unavailableObjects?: Set<string>,
+  onAttachments?: (attachments: VerifiedAttachments) => void
 ): Promise<SessionPackageManifest> => {
   const rawManifest: unknown = JSON.parse(
     await readFileWithinLimit(join(directory, 'manifest.json'), MAX_MANIFEST_BYTES)
@@ -744,6 +749,14 @@ export const validatePackageDirectory = async (
     (entries && [...entries].some((name) => !declared.has(name)))
   ) {
     throw new Error('Session package inventory is incomplete.')
+  }
+  if (index && onAttachments) {
+    const visible = filterInactivePackageIntroduction(index)
+    const ids = new Set(visible.files.map((file) => file.id))
+    onAttachments({
+      index: visible,
+      members: members.filter((file) => !file.id || ids.has(file.id))
+    })
   }
   return manifest
 }

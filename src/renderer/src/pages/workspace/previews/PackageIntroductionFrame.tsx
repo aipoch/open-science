@@ -33,9 +33,7 @@ import { Alert } from '@/components/ui/alert'
 const INTRODUCTION_FRAME_TIMEOUT_MS = 60_000
 const INTRODUCTION_FRAME_TIMEOUT_MAX_MS = 5 * 60_000
 
-// Exported for the slow multi-asset preview regression test.
-// eslint-disable-next-line react-refresh/only-export-components
-export function introductionFrameTimeoutMs(assetCount: number): number {
+function introductionFrameTimeoutMs(assetCount: number): number {
   const batches = Math.ceil(assetCount / INTRODUCTION_ASSET_READ_CONCURRENCY)
   return Math.min(
     INTRODUCTION_FRAME_TIMEOUT_MAX_MS,
@@ -89,10 +87,7 @@ export function PackageIntroductionFrame({
       port = undefined
       setResult({ frameInput })
     }
-    let timeout = window.setTimeout(
-      fail,
-      introductionFrameTimeoutMs(assets && !('scope' in assets) ? assets.length : 0)
-    )
+    let timeout = window.setTimeout(fail, introductionFrameTimeoutMs(0))
     signal.addEventListener('abort', () => window.clearTimeout(timeout), { once: true })
 
     const receive = (event: MessageEvent): void => {
@@ -143,7 +138,10 @@ export function PackageIntroductionFrame({
         timeout = window.setTimeout(fail, introductionFrameTimeoutMs(count))
       })
         .then((parts) => {
-          if (!signal.aborted) channel.postMessage({ parts, nonce })
+          if (signal.aborted) return
+          window.clearTimeout(timeout)
+          timeout = window.setTimeout(fail, INTRODUCTION_FRAME_TIMEOUT_MS)
+          channel.postMessage({ parts, nonce })
         })
         .catch(fail)
     }

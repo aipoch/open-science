@@ -9,6 +9,7 @@ import {
 import {
   introductionAssetMime,
   validIntroductionAssets,
+  validIntroductionAsset,
   validIntroductionPath
 } from '../../shared/introduction-assets'
 import { MAX_UPLOAD_FILE_BYTES } from '../../shared/uploads'
@@ -41,8 +42,7 @@ export async function indexedFilePath(
 }
 
 export async function introductionFilePath(root: string, path: string): Promise<string> {
-  if (!validIntroductionAssets([{ path, size: 1 }], 'html'))
-    throw new Error('Invalid introduction path.')
+  if (!validIntroductionAsset(path)) throw new Error('Invalid introduction path.')
   let parent = 'introduction'
   for (const segment of path.split('/')) {
     await assertRegularStoragePath(root, parent)

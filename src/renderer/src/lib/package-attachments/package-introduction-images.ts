@@ -52,7 +52,13 @@ export function introductionImageIdentity(image: IntroductionImage): ImageIdenti
     const { asset } = image
     return 'file' in asset
       ? asset.file
-      : JSON.stringify([asset.scope, asset.attachmentId, asset.expectedSha256, asset.path])
+      : JSON.stringify([
+          asset.scope,
+          asset.attachmentId,
+          asset.expectedSha256,
+          asset.expectedRevision,
+          asset.path
+        ])
   }
   if ('file' in image) return image.file
   return JSON.stringify(
@@ -65,7 +71,9 @@ export function introductionImageIdentity(image: IntroductionImage): ImageIdenti
 async function readImage(image: IntroductionImage, signal: AbortSignal): Promise<Blob> {
   signal.throwIfAborted()
   if ('asset' in image)
-    return prepareIntroductionImage(await readIntroductionAsset(image.asset, signal))
+    return prepareIntroductionImage(
+      await readIntroductionAsset(image.asset, signal, INTRODUCTION_IMAGE_MAX_BYTES)
+    )
   if ('file' in image) return image.file.slice(0, image.file.size, image.mimeType)
 
   const { size, mimeType, ...attachment } = image

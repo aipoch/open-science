@@ -43,34 +43,43 @@ export function validIntroductionPath(path: string): boolean {
   )
 }
 
+export function validIntroductionAsset(path: string, format: 'md' | 'html' = 'html'): boolean {
+  const mime = introductionAssetMime(path)
+  return (
+    !!mime &&
+    (format === 'html' || mime.startsWith('image/')) &&
+    path.includes('/') &&
+    validIntroductionPath(path)
+  )
+}
+
 export function validIntroductionAssets(
   files: readonly { path: string; size: number }[],
   format: 'md' | 'html'
 ): boolean {
+  return invalidIntroductionAssetIndex(files, format) === -1
+}
+
+export function invalidIntroductionAssetIndex(
+  files: readonly { path: string; size: number }[],
+  format: 'md' | 'html'
+): number {
   const names = new Set<string>()
   const directories = new Map<string, string>()
-  for (const { path, size } of files) {
-    const mime = introductionAssetMime(path)
-    if (
-      !mime ||
-      (format === 'md' && !mime.startsWith('image/')) ||
-      !path.includes('/') ||
-      !validIntroductionPath(path) ||
-      !Number.isSafeInteger(size) ||
-      size < 1
-    )
-      return false
+  for (const [index, { path, size }] of files.entries()) {
+    if (!validIntroductionAsset(path, format) || !Number.isSafeInteger(size) || size < 1)
+      return index
     const key = path.toLowerCase()
-    if (names.has(key) || directories.has(key)) return false
+    if (names.has(key) || directories.has(key)) return index
     names.add(key)
     for (let i = path.indexOf('/'); i >= 0; i = path.indexOf('/', i + 1)) {
       const dir = path.slice(0, i)
       const lower = dir.toLowerCase()
-      if (names.has(lower) || (directories.get(lower) ?? dir) !== dir) return false
+      if (names.has(lower) || (directories.get(lower) ?? dir) !== dir) return index
       directories.set(lower, dir)
     }
   }
-  return true
+  return -1
 }
 
 // One queue per preview. Queued work checks its own lifetime before opening a resource.

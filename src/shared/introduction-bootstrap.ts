@@ -103,10 +103,6 @@ export const introductionBootstrap = `(port,parts,web,nonce) => {
       destinations.set(url, web ? part.fileId : part.destination);
       return 'src="' + url + '"';
     }
-    if (part.as === 'text') {
-      texts.set(part.asset, part.text);
-      return '';
-    }
     if (part.as === 'image' || part.as === 'font') {
       const url = urlFor(part.asset,part.blob);
       if (part.as === 'image') images.set(part.asset,url);

@@ -232,9 +232,16 @@ it('stores assets from an introduction folder in the draft', async () => {
   expect(draft?.folderUploads).toEqual([
     expect.objectContaining({ path: 'assets/logo.png', size: asset.size })
   ])
-  await act(async () =>
-    changeNote(ui.getByRole('textbox', { name: 'introduction.html' }), '<p>Edited</p>')
-  )
+  const editor = ui.getByRole('textbox', { name: 'introduction.html' })
+  await act(async () => changeNote(editor, ''))
+  await act(async () => expect(await flush()).toBe(true))
+  expect(updates.at(-1)?.introduction).toBe('')
+  await act(async () => {
+    undo(noteView(editor))
+  })
+  await act(async () => expect(await flush()).toBe(true))
+  expect(updates.at(-1)?.introduction).toBe(draft?.introduction)
+  await act(async () => changeNote(editor, '<p>Edited</p>'))
   await act(async () => expect(await flush()).toBe(true))
   expect(updates.at(-1)?.folderUploads).toEqual(draft?.folderUploads)
   expect(updates.at(-1)?.introduction).toBe('<p>Edited</p>')

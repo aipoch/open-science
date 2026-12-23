@@ -7,7 +7,7 @@ import {
   indexedFilePath,
   introductionFilePath
 } from './attachment-archive-index'
-import { validIntroductionAssets } from '../../shared/introduction-assets'
+import { validIntroductionAsset, validIntroductionAssets } from '../../shared/introduction-assets'
 import { constants, createReadStream } from 'node:fs'
 import { isUtf8 } from 'node:buffer'
 import { open, stat } from 'node:fs/promises'
@@ -230,13 +230,15 @@ export class PackageAttachmentStore {
       '.session-package-owner',
       '.legacy-introduction', // Leave directories created by earlier development builds alone.
       ...this.previewCache.keep(dir, index?.files ?? []),
-      ...(getPackageIntroduction(index) ? ['introduction'] : []),
       ...(index?.files.map((f) => packageAttachmentKey(f.name)) ?? [])
     ])
     try {
-      for (const name of await readdir(dir))
-        if (!keep.has(packageAttachmentKey(name)))
-          await rm(join(dir, name), { recursive: true, force: true })
+      for (const entry of await readdir(dir, { withFileTypes: true })) {
+        if (entry.name === 'introduction' && entry.isDirectory() && getPackageIntroduction(index))
+          continue
+        if (!keep.has(packageAttachmentKey(entry.name)))
+          await rm(join(dir, entry.name), { recursive: true, force: true })
+      }
       this.previewCache.forgetPruned(dir, keep)
       await defaultFileDurability.syncDirectory(dir)
       this.recovered.add(dir)
@@ -334,6 +336,7 @@ export class PackageAttachmentStore {
     expectedSha256: string | undefined,
     options: Pick<ReadArtifactPreviewRequest, 'encoding' | 'offset' | 'maxBytes'> & {
       relativePath?: string
+      expectedRevision?: number
     }
   ): Promise<ArtifactPreviewResult> {
     const dir = this.directory(identity)
@@ -347,19 +350,25 @@ export class PackageAttachmentStore {
         )
       const { relativePath } = options
       if (relativePath !== undefined) {
+        if (options.expectedRevision !== index.revision)
+          throw new Error(
+            'Package attachment changed. Reopen the attachment to preview the latest version.'
+          )
         if (
           file !== getPackageIntroduction(index) ||
           expectedSha256 !== file.sha256 ||
-          !validIntroductionAssets(
-            [{ path: relativePath, size: 1 }],
-            getPackageIntroductionFormat(index)
-          )
+          !validIntroductionAsset(relativePath, getPackageIntroductionFormat(index))
         )
           throw new Error('Invalid introduction path.')
         const path = await introductionFilePath(dir, relativePath)
         return readBoundedManagedFilePreview(
           path,
-          { path, encoding: 'base64', maxBytes: PACKAGE_INTRODUCTION_HTML_MAX_BYTES },
+          {
+            path,
+            encoding: 'base64',
+            offset: options.offset,
+            maxBytes: options.maxBytes ?? PACKAGE_INTRODUCTION_HTML_MAX_BYTES
+          },
           'Invalid preview encoding.'
         )
       }
@@ -643,10 +652,15 @@ export class PackageAttachmentStore {
           await preview.close()
         }
       }
+      const paths =
+        note && index
+          ? (await readIntroductionDirectory(dir, index)).files.map((file) => file.path)
+          : []
       return {
         index,
         readOnly,
         introduction,
+        ...(paths.length && { introductionPaths: paths }),
         ...(legacy && { legacyHtmlSource: { id: legacy.id, sha256: legacy.sha256 } }),
         ...(!readOnly && reservedFileCount ? { reservedFileCount } : {})
       }
@@ -903,7 +917,7 @@ export class PackageAttachmentStore {
           }
         }
         const entry = files.find((file) => file.name === introductionName)
-        const uploads = draft.folderUploads
+        const uploads = entry ? draft.folderUploads : undefined
         const conflict = files.find((file) => packageAttachmentKey(file.name) === 'introduction')
         if (
           conflict &&
@@ -920,7 +934,7 @@ export class PackageAttachmentStore {
           (uploads !== undefined ||
             (formatChanged && (previous?.mirrored || !!previous?.files.length)) ||
             (!!previous?.mirrored && stagedIds.has(entry.id)))
-        if (uploads && (!entry || !validIntroductionAssets(uploads, introductionFormat ?? 'md')))
+        if (uploads && !validIntroductionAssets(uploads, introductionFormat ?? 'md'))
           throw new Error('Invalid introduction assets.')
         if (stagedDirectory) {
           const folder = join(incoming, 'introduction')

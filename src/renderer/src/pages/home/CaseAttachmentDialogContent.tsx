@@ -61,6 +61,7 @@ type LoadState =
   | {
       status: 'ready'
       index: PackageAttachmentIndex | null
+      hasIntroductionDirectory?: boolean
       selection?: Selection
       attachment?: Selection
     }
@@ -116,9 +117,13 @@ export function CaseAttachmentDialogContent({
   const expanded = Boolean(requestId)
   const load = request?.load
   const index = load?.status === 'ready' ? load.index : undefined
+  const hasIntroductionDirectory = load?.status === 'ready' && load.hasIntroductionDirectory
   const assets = useMemo(
-    () => (index && requestId ? introductionSource(index, requestId) : undefined),
-    [index, requestId]
+    () =>
+      index && requestId && hasIntroductionDirectory
+        ? introductionSource(index, requestId)
+        : undefined,
+    [index, requestId, hasIntroductionDirectory]
   )
   const selection = load?.status === 'ready' ? load.selection : undefined
   const introduction = getPackageIntroduction(index)
@@ -161,7 +166,7 @@ export function CaseAttachmentDialogContent({
     }
     const open = async (): Promise<void> => {
       try {
-        const { index: openedIndex } = await api.open({
+        const { index: openedIndex, hasIntroductionDirectory } = await api.open({
           requestId,
           source: kind === 'official' ? { kind, slug: id } : { kind, caseId: id }
         })
@@ -173,6 +178,7 @@ export function CaseAttachmentDialogContent({
           publish({
             status: 'ready',
             index,
+            hasIntroductionDirectory,
             selection: selected,
             attachment:
               introduction && restoredFile && restoredFile !== introduction ? selected : undefined

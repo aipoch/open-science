@@ -1,9 +1,5 @@
 import { expect, it, vi } from 'vitest'
-import {
-  introductionAssetPath,
-  prepareIntroduction,
-  type IntroductionAsset
-} from '../../../../shared/introduction-runtime'
+import { introductionAssetPath, prepareIntroduction } from '../../../../shared/introduction-runtime'
 import {
   packageAttachmentPreviewPath,
   parsePackageNoteDestination
@@ -170,15 +166,18 @@ it.each([
   }
 )
 
-const asset = (path: string, mimeType: string, source = 'data'): IntroductionAsset => ({
-  path,
-  mimeType,
-  blob: new Blob([source], { type: mimeType })
-})
-
-it('keeps presentation images separate from same-name business targets, including CSS and dynamic data', async () => {
-  const picture = asset('assets/logo.png', 'image/png')
-  const businessImage = vi.fn(async (destination: string) => ({ destination, blob: picture.blob }))
+it('keeps presentation images separate from same-name business targets, including CSS and fonts', async () => {
+  const picture = new Blob(['data'], { type: 'image/png' })
+  const readAsset = vi.fn(async (path: string) => {
+    if (path === 'assets/logo.png') return picture
+    if (path === 'styles/main.css')
+      return new Blob([
+        '/*url(fake)*/p{content:"url(fake)";background:url(../assets/logo.png)}@font-face{src:url("./font.woff2")}'
+      ])
+    if (path === 'styles/font.woff2' || path === 'scripts/load.js') return new Blob(['data'])
+    throw new Error(path)
+  })
+  const businessImage = vi.fn(async (destination: string) => ({ destination, blob: picture }))
   const script = '<script>const sample = \'<img src="a.png">\'</script>'
   const parts = await prepareIntroduction(
     script +
@@ -187,22 +186,12 @@ it('keeps presentation images separate from same-name business targets, includin
       '<img src="./assets/logo.png"><img src="./logo.png">',
     {
       signal: new AbortController().signal,
-      assets: [
-        picture,
-        asset(
-          'styles/main.css',
-          'text/css',
-          '/*url(fake)*/p{content:"url(fake)";background:url(../assets/logo.png)}@font-face{src:url("./font.woff2")}'
-        ),
-        asset('styles/font.woff2', 'font/woff2'),
-        asset('scripts/load.js', 'text/javascript'),
-        asset('assets/chart.json', 'application/json', '{"data":1}')
-      ],
+      readAsset,
       businessImage
     }
   )
   expect(businessImage.mock.calls).toEqual([['./logo.png']])
-  expect(parts).toContainEqual({ destination: './logo.png', blob: picture.blob })
+  expect(parts).toContainEqual({ destination: './logo.png', blob: picture })
   expect(parts).toContainEqual(expect.objectContaining({ asset: 'assets/logo.png', as: 'src' }))
   expect(parts).toContainEqual(expect.objectContaining({ asset: 'scripts/load.js', as: 'src' }))
   expect(parts).toContainEqual(
@@ -212,9 +201,7 @@ it('keeps presentation images separate from same-name business targets, includin
       css: expect.arrayContaining([{ path: 'assets/logo.png' }, { path: 'styles/font.woff2' }])
     })
   )
-  expect(parts).toContainEqual(
-    expect.objectContaining({ asset: 'assets/chart.json', text: '{"data":1}' })
-  )
+  expect(readAsset).toHaveBeenCalledTimes(4)
   expect(parts.filter((part) => typeof part === 'string').join('')).toContain(script)
 })
 
@@ -234,7 +221,9 @@ it.each([
     await expect(
       prepareIntroduction('<img src="./logo.png">' + markup, {
         signal: new AbortController().signal,
-        assets: [],
+        readAsset: async (path) => {
+          throw new Error(path)
+        },
         businessImage
       })
     ).rejects.toThrow()
@@ -270,9 +259,27 @@ it('preserves v1 notes with missing dependencies and strips active request hints
     '<base href="https://invalid.test/"><meta http-equiv="refresh" content="0;url=https://invalid.test/">' +
       '<link rel=preload as=script href="https://invalid.test/"><iframe srcdoc="remote" src="remote"></iframe>' +
       '<picture><source srcset="remote"><img alt="Offline" srcset="remote" src="remote"></picture>',
-    { signal, businessImage, assets: [] }
+    {
+      signal,
+      businessImage,
+      readAsset: async (path) => {
+        throw new Error(path)
+      }
+    }
   )
   const html = parts.join('')
   expect(html).toContain('alt="Offline"')
   expect(html).not.toMatch(/invalid|remote|srcset|srcdoc|preload|refresh|<base/)
+})
+
+it('does not decode unused draft assets when previewing a folder', async () => {
+  const file = new File([Uint8Array.of(255)], 'unused.txt')
+  const parts = await introductionDocumentParts(
+    '<p>Body</p>',
+    () => undefined,
+    new AbortController().signal,
+    undefined,
+    [{ file, path: 'data/unused.txt', size: 1, mimeType: 'text/plain' }]
+  )
+  expect(parts).toEqual(['<p>Body</p>'])
 })

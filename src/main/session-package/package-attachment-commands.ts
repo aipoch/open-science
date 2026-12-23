@@ -1,8 +1,9 @@
 import { randomUUID } from 'node:crypto'
-import { readdir } from 'node:fs/promises'
+import { lstat, readdir } from 'node:fs/promises'
 import { join } from 'node:path'
 import { createLogger, errorLogFields } from '@aipoch/diagnostics/node'
 import {
+  getPackageIntroduction,
   packageAttachmentDeleteSchema,
   packageAttachmentVersionSchema,
   packageAttachmentProjectSchema,
@@ -82,7 +83,19 @@ export function createPackageAttachmentCommands(
           })
           if (index && (index.files.length || index.resourceReferences?.length)) {
             const readOnly = await isImportedResearchSession(root, projectId, source.id)
-            groups.push({ index, title: source.title, readOnly })
+            const directory =
+              getPackageIntroduction(index) &&
+              (await lstat(join(root, key, child.name, 'introduction')).catch(
+                (error: NodeJS.ErrnoException) => {
+                  if (error.code !== 'ENOENT') throw error
+                }
+              ))
+            groups.push({
+              index,
+              title: source.title,
+              readOnly,
+              ...(directory?.isDirectory() && { hasIntroductionDirectory: true })
+            })
           }
         } catch (error) {
           createLogger('session-package').warn('Could not list Session attachments', {

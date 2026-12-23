@@ -502,6 +502,7 @@ export const packageAttachmentSelectionSchema = z.strictObject({
   index: packageAttachmentIndexSchema.nullable(),
   readOnly: z.boolean(),
   introduction: z.string().optional(),
+  introductionPaths: z.array(z.string()).optional(),
   legacyHtmlSource: packageNoteSourceSchema.optional(),
   reservedFileCount: z.number().int().nonnegative().max(PACKAGE_ATTACHMENT_FILE_LIMIT).optional(),
   resources: z
@@ -532,6 +533,7 @@ const archiveMemberPathSchema = z.string().min(1).max(8192)
 export const packageAttachmentReadSchema = packageAttachmentReferenceSchema.extend({
   expectedSha256: file.shape.sha256.optional(),
   memberPath: archiveMemberPathSchema.optional(),
+  expectedRevision: z.number().int().positive().optional(),
   relativePath: z
     .string()
     .refine(
@@ -624,6 +626,7 @@ export const packageAttachmentCommandContracts = {
       z.strictObject({
         index: packageAttachmentIndexSchema,
         title: z.string(),
+        hasIntroductionDirectory: z.boolean().optional(),
         readOnly: z.boolean()
       })
     )
@@ -651,6 +654,7 @@ export const packageAttachmentCommandContracts = {
 }
 export type PackageAttachmentReference = z.infer<typeof packageAttachmentReferenceSchema>
 export type PackageAttachmentGroup = {
+  hasIntroductionDirectory?: boolean
   index: PackageAttachmentIndex
   title: string
   readOnly: boolean

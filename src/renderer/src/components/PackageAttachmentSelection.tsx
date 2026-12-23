@@ -101,7 +101,10 @@ import {
   introductionSource,
   type IntroductionSources
 } from '@/lib/package-attachments/package-introduction-assets'
-import { introductionAssetMime, validIntroductionAssets } from '../../../shared/introduction-assets'
+import {
+  introductionAssetMime,
+  invalidIntroductionAssetIndex
+} from '../../../shared/introduction-assets'
 import { ProgressBar } from './ui/progress-bar'
 import { packageAttachmentDescription } from '@/lib/package-attachment-description'
 import { stageUploadFile } from '@/lib/upload-transfer'
@@ -193,10 +196,8 @@ function introductionFolder(files: File[]): IntroductionFolder | { invalid: stri
   if (entries.length !== 1 || !entry.size) return { invalid: '' }
   const format =
     packageAttachmentKey(entry.name) === packageIntroductionFilename('html') ? 'html' : 'md'
-  if (!validIntroductionAssets(assets, format)) {
-    const first = assets.findIndex(
-      (_, i) => !validIntroductionAssets(assets.slice(0, i + 1), format)
-    )
+  const first = invalidIntroductionAssetIndex(assets, format)
+  if (first >= 0) {
     return { invalid: assets[first]?.path ?? '' }
   }
   return { entry, format, assets }
@@ -1643,9 +1644,9 @@ export function PackageAttachmentSelection({
         return file ? [{ path, size, file, mimeType: introductionAssetMime(path)! }] : []
       })
     }
-    if (!storedAssets) return
+    if (!storedAssets || !selection.introductionPaths?.length) return
     return introductionSource(storedAssets)
-  }, [draft.folderUploads, uploadedAssets, storedAssets])
+  }, [draft.folderUploads, uploadedAssets, storedAssets, selection.introductionPaths])
   useEffect(
     () => onBlocked?.(oversizedHtmlEdit || !!restoreId),
     [onBlocked, oversizedHtmlEdit, restoreId]
@@ -2119,6 +2120,12 @@ export function PackageAttachmentSelection({
   const fileDestinations = new Map(fileCandidates.map(({ row, destination }) => [row, destination]))
   const editorText = noteContent.includes('\r') ? noteContent.replace(/\r\n?/g, '\n') : noteContent
   const documentId = JSON.stringify([operationId, format, sourceKey, replacement])
+  const introductionPaths = useMemo(
+    () =>
+      draft.folderUploads?.map(({ path }) => path) ??
+      (storedAssets ? selection.introductionPaths : undefined),
+    [draft.folderUploads, storedAssets, selection.introductionPaths]
+  )
   const check = usePackageNoteCheck({
     documentId,
     offset,
@@ -2134,6 +2141,7 @@ export function PackageAttachmentSelection({
       !noteError?.retry,
     text: large ? '' : editorText,
     files: fileCandidates,
+    paths: introductionPaths,
     size: large ? storedSize : 0,
     edits: large ? effectiveSource.introductionPages : undefined
   })

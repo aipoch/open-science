@@ -13,7 +13,8 @@ import {
 import { introductionBootstrap } from '../../../../../../shared/introduction-bootstrap'
 import { WEB_CALLER_LOCATION_ATTRIBUTE } from '../../../../../../shared/web-caller-location'
 import { WEB_EVENT_SURFACE_ATTRIBUTE } from '../../../../../../shared/web-event-connection'
-import { introductionFrameTimeoutMs } from '../PackageIntroductionFrame'
+import { directoryReader } from '@/lib/package-attachments/package-introduction-assets'
+import { prepareIntroduction } from '../../../../../../shared/introduction-runtime'
 import { PackageIntroductionHtmlPreview } from './PackageIntroductionHtmlPreview'
 
 const html = '\ufeff<!doctype html><h1>实验</h1><script>document.title = "Loaded"</script>'
@@ -37,6 +38,7 @@ const file = {
 }
 const group: PackageAttachmentGroup = {
   title: 'Package',
+  hasIntroductionDirectory: true,
   readOnly: false,
   index: {
     schemaVersion: 1,
@@ -292,20 +294,44 @@ describe('HTML package introduction preview', () => {
     iframe.remove()
   })
 
-  it('budgets slow directory reads in batches', () => {
-    expect(introductionFrameTimeoutMs(32)).toBeGreaterThan(60000)
+  it('stops paging oversized Markdown images at the first response', async () => {
+    const { PackageIntroductionImages } =
+      await import('@/lib/package-attachments/package-introduction-images')
+    read.mockResolvedValueOnce({
+      ...encoded('a'),
+      size: 9 * 1024 ** 2,
+      truncated: true,
+      nextOffset: 1
+    })
+    const lease = new PackageIntroductionImages().retain({
+      asset: {
+        path: 'img/a.png',
+        mimeType: 'image/png',
+        scope: { requestId: 'req' },
+        attachmentId: file.id,
+        expectedSha256: file.sha256
+      }
+    })!
+    expect(await lease.blob).toBeUndefined()
+    lease.release()
+    expect(read).toHaveBeenCalledTimes(1)
+  })
+
+  it('joins bounded case reads and sends offsets until the asset is complete', async () => {
+    const reader = directoryReader({
+      scope: { requestId: 'request-1' },
+      attachmentId: file.id,
+      expectedSha256: file.sha256
+    })!
+    read
+      .mockResolvedValueOnce({ ...encoded('abc'), size: 5, truncated: true, nextOffset: 3 })
+      .mockResolvedValueOnce({ ...encoded('de'), size: 5, offset: 3 })
+    const blob = await reader('data/large.txt', new AbortController().signal)
+    expect(await blob.text()).toBe('abcde')
+    expect(read.mock.calls.map(([request]) => request.offset)).toEqual([0, 3])
   })
 
   it('stops starting asset reads after cancellation', async () => {
-    const assets = Array.from({ length: 16 }, (_, index) => ({
-      path: `assets/${index}.json`,
-      size: 2,
-      mimeType: 'application/json',
-      attachmentId: file.id,
-      expectedSha256: file.sha256
-    }))
-    const { readIntroductionAssets } =
-      await import('@/lib/package-attachments/package-introduction-assets')
     const controller = new AbortController()
     const pending: Array<() => void> = []
     read.mockImplementation(
@@ -314,9 +340,17 @@ describe('HTML package introduction preview', () => {
           pending.push(() => resolve(encoded('{}')))
         })
     )
-    const task = readIntroductionAssets(
-      assets.map((asset) => ({ ...asset, scope: { requestId: 'request-1' } })),
-      controller.signal
+    const task = prepareIntroduction(
+      Array.from({ length: 16 }, (_, i) => '<img src="assets/' + i + '.png">').join(''),
+      {
+        signal: controller.signal,
+        businessImage: async () => undefined,
+        readAsset: directoryReader({
+          scope: { requestId: 'request-1' },
+          attachmentId: file.id,
+          expectedSha256: file.sha256
+        })
+      }
     )
     await vi.waitFor(() => expect(read).toHaveBeenCalledTimes(8))
     controller.abort()
@@ -347,6 +381,7 @@ describe('HTML package introduction preview', () => {
       expect.objectContaining({
         attachmentId: file.id,
         expectedSha256: file.sha256,
+        expectedRevision: group.index.revision,
         relativePath: 'data/chart.json'
       })
     )
@@ -355,8 +390,6 @@ describe('HTML package introduction preview', () => {
   })
 
   it('rejects an incomplete case asset before author scripts can run', async () => {
-    const { readIntroductionAssets } =
-      await import('@/lib/package-attachments/package-introduction-assets')
     const asset = {
       path: 'scripts/main.js',
       size: 10,
@@ -366,11 +399,12 @@ describe('HTML package introduction preview', () => {
       scope: { requestId: '3ffb2d10-6582-41cb-9ba2-8f13de3bd50c' }
     }
     read.mockResolvedValue({ ...encoded('x'), truncated: true })
-    await expect(readIntroductionAssets([asset], new AbortController().signal)).rejects.toThrow(
+    await expect(directoryReader(asset)!(asset.path, new AbortController().signal)).rejects.toThrow(
       'Incomplete'
     )
     expect(read).toHaveBeenCalledExactlyOnceWith({
       requestId: asset.scope.requestId,
+      offset: 0,
       attachmentId: file.id,
       expectedSha256: file.sha256,
       relativePath: asset.path,

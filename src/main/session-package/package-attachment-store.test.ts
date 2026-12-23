@@ -1391,17 +1391,43 @@ it('publishes an introduction directory atomically and pins asset reads to the s
       'assets/missing.json'
     ])
       await expect(
-        reopened.readPreview(identity, file.id, file.sha256, { relativePath })
+        reopened.readPreview(identity, file.id, file.sha256, {
+          relativePath,
+          expectedRevision: saved.revision
+        })
       ).rejects.toThrow()
     expect(saved.files.map((f) => f.name)).toEqual(['introduction.html'])
     expect(
       await reopened.readPreview(identity, file.id, file.sha256, {
+        expectedRevision: saved.revision,
         relativePath: 'assets/data.json'
       })
     ).toMatchObject({ content: Buffer.from('{"value":7}').toString('base64') })
     await expect(reopened.readPreview(identity, file.id, '0'.repeat(64), {})).rejects.toThrow()
+    const next = await stageAttachment(root, op, 'data.json', '{"value":9}')
     await reopened.commit(identity, op, {
-      ...htmlDraft(saved, '<p>Empty</p>'),
+      ...htmlDraft(saved, '<p>After</p>'),
+      folderUploads: [{ path: 'assets/data.json', pendingId: next.pendingId!, size: next.size }]
+    })
+    const changed = (await reopened.read(identity))!
+    await expect(
+      reopened.readPreview(identity, file.id, file.sha256, {
+        expectedRevision: saved.revision,
+        relativePath: 'assets/data.json'
+      })
+    ).rejects.toThrow(/changed/)
+    expect(
+      (
+        await reopened.readPreview(identity, file.id, file.sha256, {
+          expectedRevision: changed.revision,
+          relativePath: 'assets/data.json',
+          offset: 2,
+          maxBytes: 3
+        })
+      ).content
+    ).toBe(Buffer.from('val').toString('base64'))
+    await reopened.commit(identity, op, {
+      ...htmlDraft(changed, '<p>Empty</p>'),
       folderUploads: []
     })
     await expect(reopened.readPreview(identity, file.id, file.sha256, {})).rejects.toThrow()
@@ -1412,7 +1438,7 @@ it('publishes an introduction directory atomically and pins asset reads to the s
 
 it('keeps a legacy introduction filename conflict readable but requires resolution before editing', async () => {
   const { root, dir, index, note } = await fixtureWithIntroduction('Before')
-  const name = 'Introduction'
+  const name = 'introduction'
   const conflict = { ...note, id: 'att_old', name, originalName: name }
   await writeFile(join(dir, name), 'Before')
   const legacy = { ...index, files: [note, conflict] }
@@ -1431,6 +1457,20 @@ it('keeps a legacy introduction filename conflict readable but requires resoluti
     })
   ).rejects.toThrow(/reserved/)
   expect(await readFile(join(dir, note.name), 'utf8')).toBe('Before')
+  const resolved = await store.remove(identity, conflict.id, saved.revision, conflict.sha256)
+  await store.commit(identity, 'edit', {
+    ...packageAttachmentDraftFromIndex(resolved),
+    introduction: 'After'
+  })
+  await snapshotPackageAttachments(root, identity, join(root, 'resolved'))
+  expect(await readFile(join(root, 'resolved/attachment/introduction.md'), 'utf8')).toBe('After')
+})
+
+it('omits cleared introductions even when a folder was selected', async () => {
+  const { root, store, index } = await fixtureWithIntroduction('Before', 'html')
+  await store.commit(identity, randomUUID(), { ...htmlDraft(index, ''), folderUploads: [] })
+  expect(getPackageIntroduction(await store.read(identity))).toBeUndefined()
+  expect(await snapshotPackageAttachments(root, identity, join(root, 'empty'))).toBeNull()
 })
 
 it('preserves legacy HTML rendering on forwarding until the author edits the entry', async () => {
@@ -1463,6 +1503,7 @@ it('reads a nested-only Markdown entry without changing v1 and rejects divergent
   expect(
     (
       await store.readPreview(identity, note.id, note.sha256, {
+        expectedRevision: index.revision,
         relativePath: 'assets/图标/logo.png'
       })
     ).content

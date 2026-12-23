@@ -27,7 +27,10 @@ const readRequest = fileRequest.extend({
   maxBytes: packageAttachmentReadSchema.shape.maxBytes,
   encoding: packageAttachmentReadSchema.shape.encoding
 })
-const openResult = z.strictObject({ index: packageAttachmentIndexSchema.nullable() })
+const openResult = z.strictObject({
+  hasIntroductionDirectory: z.boolean().optional(),
+  index: packageAttachmentIndexSchema.nullable()
+})
 const readResult = z.strictObject({
   content: z.string(),
   encoding: z.enum(['utf8', 'base64']),
