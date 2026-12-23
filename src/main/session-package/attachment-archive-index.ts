@@ -24,21 +24,43 @@ export type AttachmentMember = {
   id?: string
 }
 
-// A missing indexed entry may live inside the directory in older exports. No other
-// error or business filename is eligible for fallback.
+type Entry = PackageAttachmentIndex['files'][number]
+
+async function verifyEntry(path: string, entry: Entry, signal?: AbortSignal): Promise<void> {
+  const { checksum, sizeBytes } = await digestFileWithinBudget(path, MAX_UPLOAD_FILE_BYTES, signal)
+  if (checksum !== entry.sha256 || sizeBytes !== entry.size)
+    throw new Error('Introduction entry checksum or size mismatch.')
+}
+
+async function exists(root: string, path: string): Promise<boolean> {
+  try {
+    await assertRegularStoragePath(root, path)
+    return true
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error
+    return false
+  }
+}
+
 export async function indexedFilePath(
   root: string,
   name: string,
-  selected?: string
+  selected?: Entry
 ): Promise<string> {
-  try {
-    await assertRegularStoragePath(root, name)
-    return join(root, name)
-  } catch (error) {
-    if ((error as NodeJS.ErrnoException).code !== 'ENOENT' || name !== selected) throw error
-    await assertRegularStoragePath(root, 'introduction/' + name)
-    return join(root, 'introduction', name)
+  if (
+    name === selected?.name &&
+    (await hasIntroductionDirectory(root)) &&
+    (await exists(root, 'introduction/' + name))
+  ) {
+    const nested = join(root, 'introduction', name)
+    if (await exists(root, name)) {
+      await verifyEntry(join(root, name), selected)
+      await verifyEntry(nested, selected)
+    }
+    return nested
   }
+  await assertRegularStoragePath(root, name)
+  return join(root, name)
 }
 
 export async function introductionFilePath(root: string, path: string): Promise<string> {
@@ -69,7 +91,7 @@ export async function readIntroductionDirectory(
   root: string,
   index: PackageAttachmentIndex,
   signal?: AbortSignal
-): Promise<{ files: { path: string; size: number }[]; mirrored: boolean }> {
+): Promise<{ files: { path: string; size: number }[]; layout?: 'nested' | 'root' | 'both' }> {
   const entry = getPackageIntroduction(index)
   const files: { path: string; size: number }[] = []
   const directory = join(root, 'introduction')
@@ -81,14 +103,14 @@ export async function readIntroductionDirectory(
     (info.isFile() &&
       index.files.some((file) => packageAttachmentKey(file.name) === 'introduction'))
   )
-    return { files, mirrored: false }
+    return { files }
   if (
     !entry ||
     !info.isDirectory() ||
     index.files.some((file) => packageAttachmentKey(file.name) === 'introduction')
   )
     throw new Error('Invalid introduction directory.')
-  let mirrored = false
+  let nested = false
   const visit = async (parent: string): Promise<void> => {
     signal?.throwIfAborted()
     await assertRegularStoragePath(root, parent ? 'introduction/' + parent : 'introduction')
@@ -99,14 +121,8 @@ export async function readIntroductionDirectory(
       const name = process.platform === 'darwin' ? child.name.normalize('NFC') : child.name
       const path = parent ? parent + '/' + name : name
       if (path === entry.name && child.isFile()) {
-        mirrored = true
-        const { checksum, sizeBytes } = await digestFileWithinBudget(
-          join(directory, path),
-          MAX_UPLOAD_FILE_BYTES,
-          signal
-        )
-        if (checksum !== entry.sha256 || sizeBytes !== entry.size)
-          throw new Error('Introduction entry checksum or size mismatch.')
+        nested = true
+        await verifyEntry(join(directory, path), entry, signal)
         continue
       }
       if (!validIntroductionPath(path)) throw new Error('Invalid introduction path: ' + path)
@@ -118,7 +134,13 @@ export async function readIntroductionDirectory(
   await visit('')
   if (!validIntroductionAssets(files, getPackageIntroductionFormat(index)))
     throw new Error('Invalid introduction assets.')
-  return { files, mirrored }
+  // Legacy directories may contain only assets or a second copy of the root entry.
+  if (await exists(root, entry.name)) {
+    await verifyEntry(join(root, entry.name), entry, signal)
+    return { files, layout: nested ? 'both' : 'root' }
+  }
+  if (!nested) throw new Error('Missing introduction entry.')
+  return { files, layout: 'nested' }
 }
 
 export async function attachmentMembers(
@@ -126,22 +148,21 @@ export async function attachmentMembers(
   index: PackageAttachmentIndex,
   signal?: AbortSignal
 ): Promise<AttachmentMember[]> {
-  const { files, mirrored } = await readIntroductionDirectory(root, index, signal)
+  const { files, layout } = await readIntroductionDirectory(root, index, signal)
   const entry = getPackageIntroduction(index)
   const members: AttachmentMember[] = index.files.map((file) => ({ ...file, archive: file.name }))
-  if (entry && mirrored) {
-    const nested = 'introduction/' + entry.name
-    const present = await lstat(join(root, entry.name)).catch((error: NodeJS.ErrnoException) => {
-      if (error.code !== 'ENOENT') throw error
-    })
-    if (present)
+  if (entry && layout && layout !== 'root') {
+    const member = members.find((file) => file.id === entry.id)!
+    member.archive = 'introduction/' + entry.name
+    if (layout === 'both') {
+      // The extra physical member must be verified but has no second logical ID.
       members.push({
-        archive: nested,
+        archive: entry.name,
         size: entry.size,
         sha256: entry.sha256,
         mimeType: entry.mimeType
       })
-    else members.find((file) => file.id === entry.id)!.archive = nested
+    }
   }
   for (const { path, size } of files.sort((a, b) => (a.path < b.path ? -1 : 1))) {
     signal?.throwIfAborted()

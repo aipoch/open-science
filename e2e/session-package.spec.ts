@@ -5893,9 +5893,7 @@ test('round trips an introduction folder with isolated assets and same-name busi
     'schemaVersion',
     'sessionId'
   ])
-  expect(await readFile(join(root, 'introduction.html'), 'utf8')).toBe(
-    directory['introduction.html']
-  )
+  expect(await readdir(root)).not.toContain('introduction.html')
   expect(await readFile(join(root, 'logo.png'))).toEqual(chart)
   for (const [relative, data] of Object.entries(directory)) {
     const bytes = await readFile(join(root, 'introduction', relative))

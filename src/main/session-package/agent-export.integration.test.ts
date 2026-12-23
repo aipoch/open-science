@@ -1229,7 +1229,8 @@ it('preserves HTML introductions and attached resources through real CLI and Cor
       const index = await readArchivePackageAttachments(extracted)
       const note = getPackageIntroduction(index)!
       expect(note).toMatchObject({ name: 'introduction.html', mimeType: 'text/html' })
-      const htmlPath = join(attachmentDir, note.name)
+      expect(await readdir(attachmentDir)).not.toContain(note.name)
+      const htmlPath = join(attachmentDir, 'introduction', note.name)
       expect(await readFile(htmlPath, 'utf8')).toBe(html)
       expect(await readFile(join(attachmentDir, 'introduction', asset))).toEqual(png)
       const directoryForwarded = join(root, 'directory-forwarded.science')
@@ -1245,9 +1246,13 @@ it('preserves HTML introductions and attached resources through real CLI and Cor
         const decoded = await readArchivePackageAttachments(unpacked)
         expect(decoded.files.map((f) => f.name)).toEqual(index.files.map((f) => f.name))
         expect(await readFile(join(unpacked, 'attachment/introduction', asset))).toEqual(png)
-        expect(await readFile(join(unpacked, 'attachment', note.name), 'utf8')).toBe(html)
+        expect(await readdir(join(unpacked, 'attachment'))).not.toContain(note.name)
+        expect(await readFile(join(unpacked, 'attachment/introduction', note.name), 'utf8')).toBe(
+          html
+        )
       }
 
+      await writeFile(join(attachmentDir, note.name), html)
       const writeLegacyPackage = async (
         file: string,
         attachments: PackageAttachmentIndex

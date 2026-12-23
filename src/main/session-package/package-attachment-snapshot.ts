@@ -51,16 +51,27 @@ export async function copyPackageAttachmentContents(
   const entry = getPackageIntroduction(index)
   const staged = exporting?.stagedDirectory
   const sourceRoot = staged ? join(source, '.incoming') : source
-  const { files, mirrored } = entry
-    ? await readIntroductionDirectory(sourceRoot, index, signal)
-    : { files: [], mirrored: false }
+  const directory =
+    entry && (staged || !exporting?.stagedIds?.has(entry.id))
+      ? await readIntroductionDirectory(sourceRoot, index, signal)
+      : undefined
+  if (directory?.layout) await mkdir(join(destination, 'introduction'), { mode: 0o700 })
   for (const file of index.files) {
     signal?.throwIfAborted()
-    const path = exporting?.stagedIds?.has(file.id) ? '.incoming/' + file.id : file.name
-    const from = await indexedFilePath(source, path, entry?.name)
-    await linkOrCopyPackageAttachment(from, join(destination, file.name))
+    if (file === entry && directory?.layout) {
+      const name = 'introduction/' + file.name
+      const from = directory.layout === 'root' ? file.name : name
+      await assertRegularStoragePath(sourceRoot, from)
+      await linkOrCopyPackageAttachment(join(sourceRoot, from), join(destination, name))
+    } else {
+      const path = exporting?.stagedIds?.has(file.id) ? '.incoming/' + file.id : file.name
+      await linkOrCopyPackageAttachment(
+        await indexedFilePath(source, path),
+        join(destination, file.name)
+      )
+    }
   }
-  for (const { path } of files) {
+  for (const { path } of directory?.files ?? []) {
     signal?.throwIfAborted()
     const name = 'introduction/' + path
     await assertRegularStoragePath(sourceRoot, name)
@@ -75,13 +86,6 @@ export async function copyPackageAttachmentContents(
         { signal }
       )
     else await linkOrCopyPackageAttachment(join(sourceRoot, name), to)
-  }
-  if (entry && mirrored) {
-    await mkdir(join(destination, 'introduction'), { recursive: true, mode: 0o700 })
-    await linkOrCopyPackageAttachment(
-      join(destination, entry.name),
-      join(destination, 'introduction', entry.name)
-    )
   }
   signal?.throwIfAborted()
   await writeFile(join(destination, 'attachment.json'), JSON.stringify(index), {

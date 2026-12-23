@@ -175,9 +175,14 @@ export class CaseAttachmentPreviews {
             mimeType: caseAttachmentPreviewMimeType(file.mimeType)
           }
           if (file.id) run.files.set(file.id, record)
-          else run.directory.set(file.archive, record)
+          else if (file.archive.startsWith('introduction/')) run.directory.set(file.archive, record)
         }
-        return { index, ...(run.directory.size && { hasIntroductionDirectory: true }) }
+        return {
+          index,
+          ...(members.some(({ archive }) => archive.startsWith('introduction/')) && {
+            hasIntroductionDirectory: true
+          })
+        }
       } finally {
         await downloaded.release()
       }

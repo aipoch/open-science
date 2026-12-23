@@ -1368,6 +1368,7 @@ it('publishes an introduction directory atomically and pins asset reads to the s
       archive
     )
     expect(archive.schemaVersion).toBe(1)
+    expect(await readdir(join(dest, 'attachment'))).not.toContain('introduction.html')
     expect(await readFile(join(dest, 'attachment/introduction/assets/data.json'), 'utf8')).toBe(
       '{"value":7}'
     )
@@ -1379,11 +1380,7 @@ it('publishes an introduction directory atomically and pins asset reads to the s
     const saved = (await reopened.read(identity))!
     const file = saved.files[0]
     const dir = join(root, 'uploads/attachment', identity.projectId, identity.sessionId)
-    expect((await readdir(dir)).sort()).toEqual([
-      'attachment.json',
-      'introduction',
-      'introduction.html'
-    ])
+    expect((await readdir(dir)).sort()).toEqual(['attachment.json', 'introduction'])
     for (const relativePath of [
       '../data.json',
       'assets/%252e%252e/x.json',
@@ -1466,6 +1463,49 @@ it('keeps a legacy introduction filename conflict readable but requires resoluti
   expect(await readFile(join(root, 'resolved/attachment/introduction.md'), 'utf8')).toBe('After')
 })
 
+it('keeps an entry-only folder across edits, upgrades legacy copies and switches back to flat files', async () => {
+  const { dir, root, store, index } = await fixtureWithIntroduction('Flat')
+  const name = 'introduction.md'
+  const folder = join(dir, 'introduction')
+  await store.commit(identity, 'folder', {
+    ...packageAttachmentDraftFromIndex(index),
+    folderUploads: []
+  })
+  expect(await readdir(dir)).not.toContain(name)
+  expect(await readdir(folder)).toEqual([name])
+  const selection = await store.selection(identity, false)
+  expect(selection.introductionPaths).toEqual([])
+  await store.commit(identity, 'edit', {
+    ...packageAttachmentDraftFromIndex(selection.index),
+    introduction: 'Edited'
+  })
+  expect(await readFile(join(folder, name), 'utf8')).toBe('Edited')
+  await writeFile(join(dir, name), 'Edited')
+  await store.commit(
+    identity,
+    'upgrade',
+    packageAttachmentDraftFromIndex(await store.read(identity))
+  )
+  expect(await readdir(dir)).not.toContain(name)
+  const changed = (await store.read(identity))!
+  await store.commit(identity, 'switch', { ...htmlDraft(changed, 'HTML'), folderUploads: [] })
+  expect(await readdir(folder)).toEqual(['introduction.html'])
+  const html = (await store.read(identity))!
+  const flat = await store.commit(
+    identity,
+    'flat',
+    { ...htmlDraft(html, 'New'), folderUploads: null },
+    'stage-format-change'
+  )
+  const out = join(root, 'flat')
+  await snapshotPackageAttachments(root, identity, out, [], identity, flat)
+  expect(await readFile(join(out, 'attachment/introduction.html'), 'utf8')).toBe('New')
+  expect(await readFile(join(folder, 'introduction.html'), 'utf8')).toBe('HTML')
+  await flat!.publish()
+  expect(await readdir(dir)).not.toContain('introduction')
+  expect(await readFile(join(dir, 'introduction.html'), 'utf8')).toBe('New')
+})
+
 it('omits cleared introductions even when a folder was selected', async () => {
   const { root, store, index } = await fixtureWithIntroduction('Before', 'html')
   await store.commit(identity, randomUUID(), { ...htmlDraft(index, ''), folderUploads: [] })
@@ -1514,7 +1554,11 @@ it('reads a nested-only Markdown entry without changing v1 and rejects divergent
   expect(
     await readFile(join(destination, 'attachment/introduction/assets/图标/logo.png'), 'utf8')
   ).toBe('image')
+  expect(await readdir(join(destination, 'attachment'))).not.toContain(note.name)
   await writeFile(join(dir, note.name), 'Before')
+  const upgraded = join(root, 'upgraded')
+  await snapshotPackageAttachments(root, identity, upgraded)
+  expect(await readdir(join(upgraded, 'attachment'))).not.toContain(note.name)
   await writeFile(join(folder, note.name), 'After!')
   await expect(snapshotPackageAttachments(root, identity, join(root, 'mismatch'))).rejects.toThrow(
     /mismatch/

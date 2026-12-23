@@ -75,7 +75,7 @@ export const PACKAGE_MAX_JSON_BYTES = 256 * 1024 ** 2
 const MAX_MANIFEST_BYTES = 8 * 1024 ** 2
 const INTRODUCTION_ROOT = 'attachment/introduction/'
 const HTML_ENTRY = INTRODUCTION_ROOT + PACKAGE_HTML_INTRODUCTION_FILENAME
-// Allow the introduction directory and a mirrored entry within the archive budget.
+// Allow older archives containing a second copy of the introduction.
 const MAX_ENTRIES = 10005 + PACKAGE_ATTACHMENT_LIMIT + PACKAGE_ATTACHMENT_FILE_LIMIT + 2
 function entrySizeLimit(name: string, asset: boolean): number {
   if (name === HTML_ENTRY) return PACKAGE_INTRODUCTION_HTML_MAX_BYTES
@@ -239,17 +239,15 @@ export const writePackageArchive = async (
     await readPackageJson(join(directory, 'manifest.json'))
   )
   // The manifest keeps one logical entry per storage key. The archive stores each shared object once.
-  const entriesByPath = new Map<
-    string,
-    Pick<SessionPackageManifest['inventory'][number], 'path' | 'sizeBytes' | 'checksum'> & {
-      storageKey?: string
-    }
-  >()
-  const addEntry = (
-    entry: Pick<SessionPackageManifest['inventory'][number], 'path' | 'sizeBytes' | 'checksum'> & {
-      storageKey?: string
-    }
-  ): void => {
+  type ArchiveEntry = Pick<
+    SessionPackageManifest['inventory'][number],
+    'path' | 'sizeBytes' | 'checksum'
+  > & {
+    storageKey?: string
+    sourcePath?: string
+  }
+  const entriesByPath = new Map<string, ArchiveEntry>()
+  const addEntry = (entry: ArchiveEntry): void => {
     const existing = entriesByPath.get(entry.path)
     if (!existing) {
       entriesByPath.set(entry.path, entry)
@@ -281,8 +279,23 @@ export const writePackageArchive = async (
       sizeBytes: (await stat(join(directory, path))).size,
       checksum: await fileChecksum(join(directory, path), signal)
     })
-    for (const file of members)
-      addEntry({ path: 'attachment/' + file.archive, sizeBytes: file.size, checksum: file.sha256 })
+    const note = getPackageIntroduction(index)
+    const directoryMode = manifest.requiredFeatures?.includes(
+      'attachment-introduction-directory-v1'
+    )
+    for (const file of members) {
+      // Normalize verified legacy layouts even when writing directly from an extracted tree.
+      const path = 'attachment/' + file.archive
+      if (directoryMode && file.archive === note?.name) {
+        if (!file.id) continue
+        addEntry({
+          path: INTRODUCTION_ROOT + file.archive,
+          sourcePath: path,
+          sizeBytes: file.size,
+          checksum: file.sha256
+        })
+      } else addEntry({ path, sizeBytes: file.size, checksum: file.sha256 })
+    }
   }
   if (entriesByPath.size > MAX_ENTRIES) throw new Error('Session package exceeds the entry limit.')
   const entries = [...entriesByPath.values()]
@@ -336,7 +349,7 @@ export const writePackageArchive = async (
           const direct = inputs?.get(entry.path)
           const hash =
             direct || entry.path.startsWith('attachment/') ? createHash('sha256') : undefined
-          const file = direct?.path ?? join(directory, entry.path)
+          const file = direct?.path ?? join(directory, entry.sourcePath ?? entry.path)
           const metadata = await lstat(file)
           streamSignal?.throwIfAborted()
           if (!metadata.isFile() || metadata.size !== entry.sizeBytes)

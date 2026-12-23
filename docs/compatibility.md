@@ -23,9 +23,9 @@ In the v1 attachment index, `introductionFormat` defaults to `md` (`introduction
 A selected `introduction.html` requires `attachment-introduction-html-v1` and runs
 in a sandbox (8 MiB limit).
 
-Declare `attachment-introduction-directory-v1` in `manifest.json.requiredFeatures` whenever
-`attachment/introduction/` exists, even if it contains only an entry copy. Flat packages
-omit this flag. Older clients prompt for an update on unknown required features.
+Directory packages declare `attachment-introduction-directory-v1` and store the entry
+only in `attachment/introduction/`, even without assets. Flat packages keep it in
+`attachment/`. Both use one filename in the v1 index.
 
 ## Version and deprecation rules
 

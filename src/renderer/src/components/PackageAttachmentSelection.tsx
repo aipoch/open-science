@@ -1661,7 +1661,8 @@ export function PackageAttachmentSelection({
   const otherFormat = format === 'md' ? 'html' : 'md'
   const otherSource = sources[otherFormat]
   const notePresent = hasIntroduction(note, effectiveSource)
-  const storedAssets = format === initialFormat ? selection.index : undefined
+  const storedAssets =
+    format === initialFormat && draft.folderUploads !== null ? selection.index : undefined
   const previewAssets = useMemo<IntroductionSources | undefined>(() => {
     if (draft.folderUploads) {
       return draft.folderUploads.flatMap(({ path, size, pendingId }) => {
@@ -1669,7 +1670,7 @@ export function PackageAttachmentSelection({
         return file ? [{ path, size, file, mimeType: introductionAssetMime(path)! }] : []
       })
     }
-    if (!storedAssets || !selection.introductionPaths?.length) return
+    if (!storedAssets || !selection.introductionPaths) return
     return introductionSource(storedAssets)
   }, [draft.folderUploads, uploadedAssets, storedAssets, selection.introductionPaths])
   useEffect(
@@ -1770,7 +1771,7 @@ export function PackageAttachmentSelection({
       }
       applyIntroduction(current, selected, {
         introduction: text,
-        ...(folderAssets && { folderUploads: folderAssets })
+        folderUploads: folderAssets ?? null
       })
       return true
     }
@@ -1798,7 +1799,7 @@ export function PackageAttachmentSelection({
       if (original?.pendingId) uploadedText.delete(original.pendingId)
       applyIntroduction({ ...current, files: rows }, selected, {
         introduction: replacement ? undefined : '',
-        ...(folderAssets && { folderUploads: folderAssets })
+        folderUploads: folderAssets ?? null
       })
       return true
     } catch (error) {

@@ -1291,6 +1291,27 @@ it.each(['md', 'html'] as const)(
   }
 )
 
+it.each(['both', 'root'])(
+  'normalizes a legacy directory with the entry at %s on re-export',
+  async (layout) => {
+    const { directory, introduction, repack, wire } = await introductionArchiveFixture('html')
+    const name = wire.files[0].name
+    const nested = join(introduction, name)
+    await writeFile(join(directory, 'attachment', name), await readFile(nested))
+    if (layout === 'root') await unlink(nested)
+    const extracted = join(directory, 'extracted')
+    await readPackageArchive(await repack(), extracted)
+    const archive = join(directory, 'export.science')
+    await writePackageArchive(extracted, archive)
+    const final = join(directory, 'final')
+    await readPackageArchive(archive, final)
+    expect(await readdir(join(final, 'attachment'))).not.toContain(name)
+    expect(await readFile(join(final, 'attachment/introduction', name), 'utf8')).toBe(
+      '<h1>Notes</h1>'
+    )
+  }
+)
+
 it('rejects a directory declaration on a flat introduction', async () => {
   const { directory, introduction, repack } = await introductionArchiveFixture('md')
   await rename(join(introduction, 'introduction.md'), join(directory, 'attachment/introduction.md'))

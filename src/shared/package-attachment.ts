@@ -285,6 +285,7 @@ export const packageAttachmentDraftSchema = z
     introductionFormat: packageIntroductionFormatSchema.optional(),
     introduction: z.string().optional(),
     introductionPages: z.array(packageNotePageSchema).optional(),
+    // Omitted preserves the stored layout, null replaces it with a flat file, [] is an entry-only folder.
     folderUploads: z
       .array(
         z.strictObject({
@@ -293,7 +294,7 @@ export const packageAttachmentDraftSchema = z
           pendingId: z.uuid()
         })
       )
-      .optional(),
+      .nullish(),
     excludedResourceKeys: z
       .array(z.string().max(530))
       .max(5 * PACKAGE_ATTACHMENT_LIMIT)
