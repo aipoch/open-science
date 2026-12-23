@@ -2825,6 +2825,8 @@ test('package guide: opens the imported HTML chart, reuses moved tabs and reopen
     ['introduction', page.locator('webview:visible')],
     ['guide', guide]
   ] as const) {
+    // Raw CDP drag events skip Playwright's hit testing after a tab switch.
+    await target.hover({ trial: true })
     await drag(target, 'dragEnter')
     await drag(target, 'dragOver')
     await expect(page.getByTestId('workspace-package-overlay')).toBeVisible({ timeout: 4000 })
