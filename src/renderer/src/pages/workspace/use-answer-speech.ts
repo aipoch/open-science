@@ -63,8 +63,12 @@ export const useAnswerSpeech = (scopeId?: string, enabled = true): AnswerSpeechC
       const requestId = crypto.randomUUID()
       const cancelled = Promise.withResolvers<void>()
       let audio: HTMLAudioElement | undefined
-      let context: AudioContext | undefined =
-        typeof AudioContext === 'undefined' ? undefined : new AudioContext()
+      let context: AudioContext | undefined
+      try {
+        if (typeof AudioContext !== 'undefined') context = new AudioContext()
+      } catch {
+        context = undefined
+      }
       let url: string | undefined
       const sources = new Set<AudioBufferSourceNode>()
       const release = (): void => {
@@ -122,7 +126,11 @@ export const useAnswerSpeech = (scopeId?: string, enabled = true): AnswerSpeechC
         const readPcmChunk = window.api.speech.readAnswerPcmChunk
         if (typeof readPcmChunk !== 'function') return undefined
         const result = await readPcmChunk(request)
-        if (result.requestId !== requestId || result.messageId !== messageId)
+        if (
+          result.requestId !== requestId ||
+          result.messageId !== messageId ||
+          result.sequence !== request.sequence
+        )
           throw new Error('Stale speech PCM response.')
         return result
       }
@@ -206,7 +214,13 @@ export const useAnswerSpeech = (scopeId?: string, enabled = true): AnswerSpeechC
       }
 
       try {
-        const firstPcm = await pullPcm({ requestId, messageId, content, sequence: 0 })
+        const firstPcm = context
+          ? await Promise.race([
+              pullPcm({ requestId, messageId, content, sequence: 0 }),
+              cancelled.promise
+            ])
+          : undefined
+        if (activeRef.current !== active) return
         if (firstPcm?.supported) await playPcm(firstPcm)
         else await playSegments()
         if (activeRef.current === active) setReadingStatus('idle')
