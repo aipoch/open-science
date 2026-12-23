@@ -147,7 +147,7 @@ import {
   resolveNotebookLocalRpcHandler,
   type NotebookLocalRpcCapability
 } from './local-rpc-notebook-adapter'
-import type { NotebookRpcConnection } from './mcp-server'
+import { notebookExecutionProofHeader, type NotebookRpcConnection } from './mcp-server'
 import {
   withNotebookExecutionIntent,
   notebookExecutionIntent,
@@ -1717,7 +1717,9 @@ class NotebookLocalRpcServer {
         token,
         bindManagedTurn: (promptMessageId) => {
           const owner = binding
-          const turn = this.activeArtifactTurnBindings.get(resolvedSessionId)
+          // The provider may have adopted a canonical Session id since this connection was issued.
+          const currentSessionId = this.sessionAliases.get(owner.sessionId) ?? owner.sessionId
+          const turn = this.activeArtifactTurnBindings.get(currentSessionId)
           const proofs: NonNullable<NotebookRpcSessionBinding['managedProofs']> = new Map()
           let closed = false
           owner.managedProofs?.clear()
@@ -1730,7 +1732,7 @@ class NotebookLocalRpcServer {
                 turn.provenanceContext.promptMessageId !== promptMessageId ||
                 owner.managedProofs !== proofs ||
                 owner !== this.sessionRpcCapabilities.get(token) ||
-                turn !== this.activeArtifactTurnBindings.get(resolvedSessionId)
+                turn !== this.activeArtifactTurnBindings.get(currentSessionId)
               )
                 return undefined
               const inputFingerprint = notebookExecutionInputFingerprint(
@@ -3401,7 +3403,7 @@ class NotebookLocalRpcServer {
         let executionInvocationId: string | undefined
         const proofs = authenticatedBinding.managedProofs
         if (proofs) {
-          const proof = request.headers['x-open-science-execution-proof']
+          const proof = request.headers[notebookExecutionProofHeader]
           const grant = typeof proof === 'string' ? proofs.get(proof) : undefined
           if (
             !grant ||
@@ -3415,7 +3417,7 @@ class NotebookLocalRpcServer {
           proofs.delete(proof)
           executionInvocationId = grant.executionInvocationId
         } else {
-          if (request.headers['x-open-science-execution-proof'] !== undefined)
+          if (request.headers[notebookExecutionProofHeader] !== undefined)
             throw new RpcHttpError(403, 'No current approval for this call.')
           executionInvocationId = this.claimExecutionAuthorization(
             resolvedParams.sessionId,

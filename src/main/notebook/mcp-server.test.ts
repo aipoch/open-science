@@ -1424,9 +1424,7 @@ describe('notebook_execute tool', () => {
       })
       const body = JSON.parse(String(calls[0].body))
       expect(body.params).not.toHaveProperty('executionInvocationId')
-      expect(new Headers(calls[0].headers).get('x-open-science-execution-proof')).toBe(
-        'trusted-1'
-      )
+      expect(new Headers(calls[0].headers).get('x-open-science-execution-proof')).toBe('trusted-1')
     } finally {
       globalThis.fetch = originalFetch
       await client.close()
@@ -3870,6 +3868,26 @@ describe('compactNotebookStateResult', () => {
     expect(parsed.recentRuns[0]).not.toHaveProperty('recovery')
     expect(parsed.recentRuns[1].recovery).toMatchObject(recovery)
     expect(parsed.recentRuns[1].recovery.guidance).toContain('not started')
+  })
+
+  it('identifies foreground runs in notebook_state without publishing internal receipts', () => {
+    const tool = NOTEBOOK_RPC_TOOLS.find((entry) => entry.name === 'notebook_state')!
+    const state = tool.mapResult!(
+      {
+        runs: [
+          { runId: 'a', executionInvocationId: 'first', submissionIdentity: 'private-a' },
+          { runId: 'b', executionInvocationId: 'second', submissionIdentity: 'private-b' }
+        ]
+      },
+      {}
+    )
+    expect(state).toMatchObject({
+      recentRuns: [
+        { runId: 'a', executionInvocationId: 'first' },
+        { runId: 'b', executionInvocationId: 'second' }
+      ]
+    })
+    expect(JSON.stringify(state)).not.toContain('submissionIdentity')
   })
 
   it('requests only the recent runs used by the notebook_state projection', async () => {

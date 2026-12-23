@@ -25,7 +25,7 @@ import {
 } from '../local-rpc-transport'
 import { resolveProjectId } from '../../shared/project-scope'
 import type { ProjectIdScope } from '../../shared/project-scope'
-import type { ShellRuntimeBinding } from '../../shared/notebook'
+import type { NotebookExecutionRpcMethod, ShellRuntimeBinding } from '../../shared/notebook'
 import {
   defaultShellRuntimeBinding,
   shellCommandGuidance,
@@ -68,8 +68,11 @@ const NOTEBOOK_SYSTEM_PROMPT_APPEND = [
   '</open_science_notebook_instructions>'
 ].join('\n')
 
+export const notebookExecutionProofMetaKey = 'open-science-execution-proof'
+export const notebookExecutionProofHeader = 'x-open-science-execution-proof'
+
 export type ManagedNotebookApproval = {
-  method: import('../../shared/notebook').NotebookExecutionRpcMethod
+  method: NotebookExecutionRpcMethod
   toolCallId: string
   executionInvocationId: string
   executionInput?: unknown
@@ -352,9 +355,7 @@ const callNotebookRpc = async (
       headers: {
         authorization: `Bearer ${environment.token}`,
         'content-type': 'application/json',
-        ...(executionProof
-          ? { 'x-open-science-execution-proof': executionProof }
-          : {})
+        ...(executionProof ? { [notebookExecutionProofHeader]: executionProof } : {})
       },
       body: JSON.stringify({
         method,
@@ -1042,6 +1043,7 @@ const compactStateRun = (
   return {
     ...pickDefined(record, [
       'runId',
+      'executionInvocationId',
       'cellId',
       'kernelKind',
       'kernelDispatched',
@@ -1288,10 +1290,7 @@ const registerNotebookRpcTool = (
       ...(definition.outputSchema ? { outputSchema: definition.outputSchema } : {})
     },
     async (input, extra) => {
-      const executionProof =
-        typeof extra._meta?.['open-science-execution-proof'] === 'string'
-          ? extra._meta['open-science-execution-proof']
-          : undefined
+      const executionProof = extra._meta?.[notebookExecutionProofMetaKey]
       const rpcInput =
         definition.method === 'requestUserInput'
           ? { ...input, _appToolRequestId: String(extra.requestId) }
@@ -1324,7 +1323,7 @@ const registerNotebookRpcTool = (
           rpcInput,
           resolveNotebookRpcFetch(rpcMethod),
           extra.signal,
-          executionProof
+          typeof executionProof === 'string' ? executionProof : undefined
         )
         const rejected =
           definition.method === 'memoryRemember' && asRecord(raw)?.status === 'rejected'

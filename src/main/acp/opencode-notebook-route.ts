@@ -1,7 +1,11 @@
 import { randomUUID } from 'node:crypto'
 import type { IncomingMessage, ServerResponse } from 'node:http'
 import type { Client } from '@modelcontextprotocol/sdk/client/index.js'
-import type { ManagedNotebookTurn, ManagedNotebookApproval } from '../notebook/mcp-server'
+import {
+  notebookExecutionProofMetaKey,
+  type ManagedNotebookTurn,
+  type ManagedNotebookApproval
+} from '../notebook/mcp-server'
 import { z } from 'zod'
 import {
   LOCAL_RESOURCE_BUDGETS,
@@ -31,7 +35,6 @@ const notebookProviderAuthorizationTools = new Set([
   'repl_execute',
   'bash_execute'
 ])
-export const notebookExecutionProofMetaKey = 'open-science-execution-proof'
 
 const invocation = z
   .object({
@@ -54,7 +57,7 @@ type Turn = {
   pending: Map<
     string,
     | { tool: string; arguments: Record<string, unknown>; proof?: string; release?: () => void }
-    | { waiting: string; tool: string }
+    | { executionInvocationId: string; tool: string }
     | 'spent'
   >
   lifetime: AbortController
@@ -188,7 +191,7 @@ export class OpenCodeNotebookRoute {
       turn.promptMessageId !== approval.promptMessageId ||
       !pending ||
       typeof pending !== 'object' ||
-      !('waiting' in pending)
+      !('executionInvocationId' in pending)
     )
       return {}
     const tool = {
@@ -198,7 +201,7 @@ export class OpenCodeNotebookRoute {
     }[approval.method]
     const input = notebookArguments.safeParse(approval.executionInput)
     if (pending.tool !== tool || !input.success) return {}
-    const executionInvocationId = pending.waiting
+    const executionInvocationId = pending.executionInvocationId
     const grant = turn.managed?.grant({ ...approval, executionInvocationId })
     if (!grant) return {}
     turn.pending.set(approval.toolCallId, { tool, arguments: input.data, ...grant })
@@ -265,7 +268,7 @@ export class OpenCodeNotebookRoute {
         turn.pending.set(
           callID,
           executionInvocationId
-            ? { waiting: executionInvocationId, tool }
+            ? { executionInvocationId, tool }
             : { tool, arguments: argumentsResult.data }
         )
         return reply(response, 200, { turn: turn.id, executionInvocationId })

@@ -266,14 +266,25 @@ it('requires app authorization before forwarding side-effecting Notebook tools',
   )
 })
 
+const executionMethods = {
+  repl_execute: 'executeControl',
+  notebook_execute: 'execute',
+  bash_execute: 'executeShell'
+} as const
+
 it.each([
-  'A first',
-  'B first',
-  'identical input',
-  'serial',
-  'different methods',
-  'different sessions'
-])('matches managed Notebook approvals to MCP and local RPC executions: %s', async (scenario) => {
+  ['first turn after session adoption', 'repl_execute'],
+  ['A first', 'repl_execute'],
+  ['B first', 'repl_execute'],
+  ['identical input', 'repl_execute'],
+  ['B first', 'notebook_execute'],
+  ['identical input', 'notebook_execute'],
+  ['B first', 'bash_execute'],
+  ['identical input', 'bash_execute'],
+  ['serial', 'repl_execute'],
+  ['different methods', 'repl_execute'],
+  ['different sessions', 'repl_execute']
+] as const)('matches approvals through MCP and RPC: %s (%s)', async (scenario, primaryTool) => {
   const runs: { sessionId: string; input: string; invocation?: string }[] = []
   const execute = async (request: {
     sessionId: string
@@ -290,7 +301,7 @@ it.each([
     }
   }
   const rpc = new NotebookLocalRpcServer(
-    { executeControl: execute, executeShell: execute } as never,
+    { execute, executeControl: execute, executeShell: execute } as never,
     { transport: 'tcp' }
   )
   const route = await host.createOpenCodeNotebookRoute()
@@ -303,9 +314,8 @@ it.each([
     callID: string,
     input: string
   ): Promise<{ invocation: string | undefined; dispatch(): Promise<Response> }> => {
-    const shell = scenario === 'different methods' && callID === 'B'
-    const tool = shell ? 'bash_execute' : 'repl_execute'
-    const args = shell ? { command: input } : { code: input }
+    const tool = scenario === 'different methods' && callID === 'B' ? 'bash_execute' : primaryTool
+    const args = tool === 'bash_execute' ? { command: input } : { code: input }
     const post = (turn?: string): Promise<Response> =>
       fetch(route.connection.endpoint, {
         method: 'POST',
@@ -318,7 +328,7 @@ it.each([
     const initial = await post()
     expect(initial.status).toBe(200)
     const { turn, executionInvocationId } = await initial.json()
-    const method = shell ? 'executeShell' : 'executeControl'
+    const method = executionMethods[tool]
     const approval = { sessionId, promptMessageId, toolCallId: callID, method } as const
     const invocation = route.authorizeManaged({
       ...approval,
@@ -330,6 +340,15 @@ it.each([
   try {
     for (const sessionId of new Set(['main', secondSession])) {
       const agentFrameId = 'root-frame-' + sessionId
+      const initialId = scenario === 'first turn after session adoption' ? 'provisional' : sessionId
+      const connection = await rpc.issueSessionConnection(
+        initialId,
+        projectId,
+        'root-frame-' + initialId,
+        true,
+        new NotebookExecutionIntent({ projectId, sessionId })
+      )
+      if (initialId !== sessionId) rpc.registerSessionAlias(initialId, sessionId)
       rpc.setArtifactTurnBinding(sessionId, {
         ownerExecutionId: 'owner-' + sessionId,
         projectId,
@@ -341,13 +360,6 @@ it.each([
           promptMessageId
         }
       })
-      const connection = await rpc.issueSessionConnection(
-        sessionId,
-        projectId,
-        agentFrameId,
-        true,
-        new NotebookExecutionIntent({ projectId, sessionId })
-      )
       host.registerNotebook(sessionId, {
         ...connection,
         sessionId,
