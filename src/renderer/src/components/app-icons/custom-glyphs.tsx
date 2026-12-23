@@ -42,3 +42,30 @@ export const OwlScholarIcon = createLucideIcon('OwlScholar', [
   ['path', { d: 'M9 13.5h.01M15 13.5h.01' }],
   ['path', { d: 'm11.2 16 .8 1 .8-1' }]
 ])
+
+// Adapted from Lucide PackagePlus with the .science conversation bubble and share mark.
+export const SciencePackageIcon = createLucideIcon('SciencePackage', [
+  [
+    'path',
+    {
+      key: 'box',
+      d: 'M20 9V8a2 2 0 0 0-1-1.73l-7-4a2 2 0 0 0-2 0l-7 4A2 2 0 0 0 2 8v8a2 2 0 0 0 1 1.73l7 4a2 2 0 0 0 2 0l1-.571'
+    }
+  ],
+  ['path', { key: 'lid', d: 'M2.29 7 11 12l8.71-5' }],
+  ['path', { key: 'edge', d: 'M11 12v10' }],
+  ['path', { key: 'seam', d: 'm6.5 4.27 9 5.15' }],
+  [
+    'path',
+    {
+      key: 'conversation',
+      fill: 'currentColor',
+      stroke: 'none',
+      d: 'M4.398445 12.065798Q4.398445 11.188225 5.216088 11.655449L7.783912 13.122776Q8.601555 13.590003 8.601555 14.467575V16.459824Q8.601555 17.337397 7.783912 16.870172L5.659022 15.65595Q5.428081 15.523985 5.229119 15.64123L4.686943 15.960726Q4.398445 16.130734 4.398445 15.795872Z'
+    }
+  ],
+  ['path', { key: 'links', d: 'm21 14-5 3 5 3' }],
+  ['circle', { key: 'share-left', cx: '16', cy: '17', r: '1' }],
+  ['circle', { key: 'share-top', cx: '21', cy: '14', r: '1' }],
+  ['circle', { key: 'share-bottom', cx: '21', cy: '20', r: '1' }]
+])

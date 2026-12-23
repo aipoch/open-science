@@ -1,7 +1,8 @@
 import { PackageWebOmissions } from './PackageWebOmissions'
 import { useEffect, useId, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
-import { ArrowLeft, FolderPlus, GalleryVerticalEnd, PackageOpen, Plus } from 'lucide-react'
+import { ArrowLeft, FolderPlus, GalleryVerticalEnd, Plus } from 'lucide-react'
+import { SciencePackageIcon } from '@/components/app-icons/custom-glyphs'
 import { ProjectPicker } from '@/components/ProjectPicker'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
@@ -86,7 +87,7 @@ export const PackageImportSelection = ({
             <>
               {preview.title ? (
                 <div className="flex items-center gap-3 rounded-lg bg-muted/50 p-4">
-                  <PackageOpen className="size-6 shrink-0 text-primary" aria-hidden="true" />
+                  <SciencePackageIcon className="size-6 shrink-0 text-primary" aria-hidden="true" />
                   <div className="min-w-0 space-y-1">
                     <p className="break-words text-sm font-medium">{preview.title}</p>
                     <p className="text-xs text-muted-foreground">{t('Read-only')}</p>
