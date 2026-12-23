@@ -154,6 +154,9 @@ class LiteraturePdfImporter {
     const existing = await this.options.catalog.get(request.itemId)
     if (!existing || existing.deletedAt || existing.mergedIntoItemId)
       throw new Error('Literature Item is unavailable.')
+    // get() resolves a merged identifier to its survivor. Attach to the resolved item, not the
+    // caller's possibly stale identifier, so the receipt and attachment always agree.
+    const itemId = existing.id
     const filename =
       basename(request.filename ?? request.sourcePath)
         .replace(/[<>:"/\\|?*\p{Cc}]/gu, ' ')
@@ -161,10 +164,10 @@ class LiteraturePdfImporter {
         .slice(0, 120) || 'paper.pdf'
     const attached = await attachLiteraturePdf(
       { content: this.options.content, catalog: this.options.catalog },
-      { sourcePath: request.sourcePath, itemId: request.itemId, filename },
+      { sourcePath: request.sourcePath, itemId, filename },
       signal
     )
-    const item = await this.options.catalog.get(request.itemId)
+    const item = await this.options.catalog.get(itemId)
     if (!item) throw new Error('Literature Item is unavailable after importing its attachment.')
     return { ...attached, item }
   }
