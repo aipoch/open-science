@@ -12,6 +12,8 @@ import { test } from './fixtures/electron-app'
 import { createProjectViaUi } from './fixtures/project'
 import { submitPromptViaUi } from './fixtures/conversation'
 
+if (process.platform === 'win32') test.use({ windowMode: 'normal' })
+
 const PROJECT_NAME = 'Preview context menu journey'
 const TEXT_FILE_NAME = 'context-menu.txt'
 const HTML_FILE_NAME = 'context-menu.html'

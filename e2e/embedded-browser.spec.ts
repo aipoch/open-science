@@ -17,6 +17,8 @@ import { test, launchEnvironment } from './fixtures/electron-app'
 import { createProject, sendPrompt, openProjectSession } from './certification/helpers'
 
 test.use({ channel: process.env.OPEN_SCIENCE_E2E_BROWSER_CHANNEL })
+// Windows needs a presented host for native input to reach the active guest.
+if (process.platform === 'win32') test.use({ windowMode: 'normal' })
 
 async function listenLocal(server: import('node:http').Server): Promise<string> {
   server.listen(0, '127.0.0.1')
