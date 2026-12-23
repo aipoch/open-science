@@ -227,6 +227,39 @@ describe('independent protocol adapter subpaths', () => {
       usage: { inputTokens: 4, outputTokens: 2, cacheReadTokens: 3 }
     })
   })
+  it.each([
+    { required: undefined, optional: true },
+    { required: [], optional: true },
+    { required: ['summary'], optional: true },
+    { required: ['summary', 'decision'], optional: false }
+  ])(
+    'preserves Responses tool optionality with required=$required',
+    async ({ required, optional }) => {
+      const parameters = {
+        type: 'object',
+        properties: { summary: { type: 'string' }, decision: { type: 'string' } },
+        ...(required && { required }),
+        additionalProperties: false
+      }
+      const bodies: string[] = []
+      const model = createResponsesModel({
+        endpoint: 'https://fixture.example/responses',
+        model: 'fixture',
+        apiKey: () => 'key',
+        fetch: async (_url, init) => {
+          bodies.push(String(init?.body))
+          return response(sse([{ type: 'response.completed', response: {} }]))
+        }
+      })
+      const tools = [{ ...request.tools[0], name: 'plan', parameters }, ...request.tools]
+      await finish(model, frozen({ ...request, tools }))
+      const [tool, other] = JSON.parse(bodies[0]).tools
+      expect(other).not.toHaveProperty('strict')
+      expect(tool.parameters).toEqual(parameters)
+      if (optional) expect(tool.strict).toBe(false)
+      else expect(tool).not.toHaveProperty('strict')
+    }
+  )
   it('rejects unknown Responses error events even after a completion without retaining provider prose', async () => {
     const model = createResponsesModel({
       endpoint: 'https://fixture.example/responses',
