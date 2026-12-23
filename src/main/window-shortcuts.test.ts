@@ -182,6 +182,22 @@ describe('installWindowShortcuts', () => {
     expect(webContents.send).toHaveBeenCalledWith('shortcut:interface-scale', 1.1)
   })
 
+  it('clears renderer readiness when a new top-level document navigation starts', () => {
+    const { webContents, dispatch } = createShortcut('win32')
+    const didStartNavigation = webContents.on.mock.calls.find(
+      ([eventName]) => eventName === 'did-start-navigation'
+    )?.[1]
+
+    didStartNavigation?.({ isMainFrame: true, isSameDocument: false })
+
+    dispatch({ key: '=', code: 'Equal' })
+    expect(webContents.setZoomFactor).toHaveBeenCalledWith(1.1)
+    expect(webContents.send).not.toHaveBeenCalledWith(
+      'shortcut:interface-scale-intent',
+      'increase'
+    )
+  })
+
   it.each(['unresponsive', 'render-process-gone'] as const)(
     'uses the main-process fallback after renderer %s',
     (eventName) => {

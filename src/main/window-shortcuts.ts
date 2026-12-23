@@ -88,6 +88,10 @@ const installWindowShortcuts = (
     window.webContents.on('did-start-loading', () => {
       clearInterfaceScaleShortcutReady(window.webContents)
     })
+    window.webContents.on('did-start-navigation', (details) => {
+      if (details.isMainFrame && !details.isSameDocument)
+        clearInterfaceScaleShortcutReady(window.webContents)
+    })
     window.webContents.on('unresponsive', () => {
       markInterfaceScaleShortcutUnavailable(window.webContents)
     })
