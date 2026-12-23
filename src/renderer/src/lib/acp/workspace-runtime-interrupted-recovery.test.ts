@@ -223,6 +223,64 @@ describe('interrupted workspace recovery across renderer and Main authority', ()
     vi.unstubAllGlobals()
   })
 
+  it.each([
+    { phase: 'prepare-prompt', expires: false },
+    { phase: 'prepare-prompt', expires: true },
+    { phase: 'flush-before-dispatch', expires: false },
+    { phase: 'flush-before-dispatch', expires: true }
+  ])(
+    'dispatches only after a timely interrupted-turn acknowledgement %j',
+    async ({ phase, expires }) => {
+      const h = harness()
+      const hold = Promise.withResolvers<void>()
+      const reached = vi.fn()
+      const save = window.api.sessions.saveSession
+      window.api.sessions.saveSession = async (session, options) => {
+        const saved = await save(session, options)
+        if (
+          phase === 'prepare-prompt' &&
+          options?.conversationCommands?.some((command) => command.kind === 'prepare-prompt')
+        ) {
+          reached()
+          await hold.promise
+        }
+        return saved
+      }
+      if (phase === 'flush-before-dispatch') {
+        h.receiveSaveResponse
+          .mockImplementationOnce(async () => {})
+          .mockImplementationOnce(() => {
+            reached()
+            return hold.promise
+          })
+      }
+      vi.useFakeTimers()
+      try {
+        const retry = h.retry()
+        await vi.advanceTimersByTimeAsync(89_999)
+        expect(reached).toHaveBeenCalledOnce()
+        expect(h.providerDispatch).not.toHaveBeenCalled()
+        if (expires) {
+          const rejected = expect(retry).rejects.toThrow(
+            'Saving the message before sending timed out'
+          )
+          await vi.advanceTimersByTimeAsync(1)
+          await rejected
+          hold.resolve()
+          await vi.advanceTimersByTimeAsync(0)
+          expect(h.providerDispatch).not.toHaveBeenCalled()
+          return
+        }
+        hold.resolve()
+        await expect(retry).resolves.toMatchObject({ continued: true })
+        expect(h.providerDispatch).toHaveBeenCalledOnce()
+      } finally {
+        hold.resolve()
+        vi.useRealTimers()
+      }
+    }
+  )
+
   it('releases an explicit Retry after an earlier Session save stops responding', async () => {
     const h = harness()
     const earlierSave = Promise.withResolvers<void>()
