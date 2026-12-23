@@ -1420,11 +1420,11 @@ describe('notebook_execute tool', () => {
       await client.callTool({
         name: 'notebook_execute',
         arguments: { code: 'return 1' },
-        _meta: { 'open-science-execution-invocation': 'trusted-1' }
+        _meta: { 'open-science-execution-proof': 'trusted-1' }
       })
       const body = JSON.parse(String(calls[0].body))
       expect(body.params).not.toHaveProperty('executionInvocationId')
-      expect(new Headers(calls[0].headers).get('x-open-science-execution-invocation')).toBe(
+      expect(new Headers(calls[0].headers).get('x-open-science-execution-proof')).toBe(
         'trusted-1'
       )
     } finally {

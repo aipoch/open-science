@@ -1984,6 +1984,7 @@ export class AcpSessionCapabilityOwner {
     return {
       endpoint: connection.endpoint,
       socketPath: connection.socketPath,
+      bindManagedTurn: connection.bindManagedTurn,
       token: connection.token,
       projectId: projectId,
       sessionId: routingId,

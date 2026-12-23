@@ -293,14 +293,10 @@ it
         })
       },
       onNotebookExecutionAuthorized: (info) => {
-        const accepted = rpc.authorizeExecution({
-          sessionId: info.sessionId,
-          toolCallId: info.toolCallId,
-          promptMessageId: info.promptMessageId,
-          method: info.method,
-          rawInput: info.executionInput
-        })
-        host.openCodeNotebookRoute?.authorize(info, accepted)
+        const managed = host.openCodeNotebookRoute?.authorizeManaged(info)
+        const accepted = managed
+          ? managed.executionInvocationId
+          : rpc.authorizeExecution({ ...info, rawInput: info.executionInput })
         authorizations.push({
           invocationId: accepted,
           sessionId: info.sessionId,
