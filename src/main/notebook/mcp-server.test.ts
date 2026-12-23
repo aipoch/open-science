@@ -1399,6 +1399,41 @@ describe('notebook_execute tool', () => {
     expect(sentBody.params.sessionId).toBe('session-1')
   })
 
+  it('forwards a host-owned execution invocation only through the internal RPC header', async () => {
+    const calls: RequestInit[] = []
+    const server = createNotebookMcpServer({
+      endpoint: 'http://127.0.0.1:4567',
+      token: 'secret-token',
+      projectId: 'default-project',
+      sessionId: 'session-1',
+      workspaceCwd: '/workspace'
+    })
+    const client = new ModelContextProtocolClient({ name: 'nonce-test', version: '1.0.0' })
+    const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair()
+    const originalFetch = globalThis.fetch
+    globalThis.fetch = vi.fn(async (_input, init) => {
+      calls.push(init!)
+      return new Response(JSON.stringify({ result: { ok: true } }))
+    }) as typeof fetch
+    try {
+      await Promise.all([server.connect(serverTransport), client.connect(clientTransport)])
+      await client.callTool({
+        name: 'notebook_execute',
+        arguments: { code: 'return 1' },
+        _meta: { 'open-science-execution-invocation': 'trusted-1' }
+      })
+      const body = JSON.parse(String(calls[0].body))
+      expect(body.params).not.toHaveProperty('executionInvocationId')
+      expect(new Headers(calls[0].headers).get('x-open-science-execution-invocation')).toBe(
+        'trusted-1'
+      )
+    } finally {
+      globalThis.fetch = originalFetch
+      await client.close()
+      await server.close()
+    }
+  })
+
   it.each([
     ['requestNetworkAccess', true],
     ['execute', true],
