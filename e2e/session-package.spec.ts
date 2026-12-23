@@ -5567,9 +5567,10 @@ test.describe('attachment note picker', () => {
     await expect.poll(() => visibleSource(editor)).toBe('!@keep01 Earlier text')
     await editor.press('ControlOrMeta+z')
     await expect.poll(() => visibleSource(editor)).toBe('Earlier text')
-    await editor.press('ControlOrMeta+Shift+z')
+    const redo = process.platform === 'win32' ? 'Control+y' : 'ControlOrMeta+Shift+z'
+    await editor.press(redo)
     await expect.poll(() => visibleSource(editor)).toBe('!@keep01 Earlier text')
-    await editor.press('ControlOrMeta+Shift+z')
+    await editor.press(redo)
     await expect.poll(() => visibleSource(editor)).toBe(inserted + 'Earlier text')
   })
 

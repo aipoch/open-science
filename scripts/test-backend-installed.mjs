@@ -124,11 +124,21 @@ try {
       '--approval-profile',
       'auto',
       '--wait',
-      // Shared runners can exceed the 10s default while the fake agent drives MCP and Notebook.
       '--timeout-ms',
       '30000',
       '--json'
-    )
+    ).catch(async (error) => {
+      // Cold MCP and Notebook startup can outlast the CLI's 30s observation limit.
+      // Observe the admitted run once more without submitting another prompt.
+      let failure
+      try {
+        failure = JSON.parse(error.stderr).error
+      } catch {
+        throw error
+      }
+      if (failure?.code !== 'timeout' || !failure.runId) throw error
+      return cli('run', 'wait', failure.runId, '--timeout-ms', '30000', '--json')
+    })
   )
   assert.equal(task.status, 'completed')
   assert.match(task.output, /Background execution submitted/)
