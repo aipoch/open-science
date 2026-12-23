@@ -279,39 +279,60 @@ describe('Package note preview', () => {
     }
   )
 
-  it('keeps a revoked URL out of the DOM while a returning image is loading', async () => {
-    let intersect!: (visible: boolean) => void
-    vi.stubGlobal(
-      'IntersectionObserver',
-      class {
-        constructor(callback: (entries: { isIntersecting: boolean }[]) => void) {
-          intersect = (visible) => callback([{ isIntersecting: visible }])
+  it.each(['before leaving', 'while leaving'])(
+    'does not remount a revoked URL when the read finishes %s the viewport',
+    async (timing) => {
+      let intersect!: (visible: boolean) => void
+      vi.stubGlobal(
+        'IntersectionObserver',
+        class {
+          constructor(callback: (entries: { isIntersecting: boolean }[]) => void) {
+            intersect = (visible) => callback([{ isIntersecting: visible }])
+          }
+          observe = vi.fn()
+          disconnect = vi.fn()
         }
-        observe = vi.fn()
-        disconnect = vi.fn()
+      )
+      const created = Promise.withResolvers<void>()
+      vi.spyOn(URL, 'createObjectURL')
+        .mockImplementationOnce(() => {
+          created.resolve()
+          return 'blob:first'
+        })
+        .mockReturnValue('blob:next')
+      const revoke = vi.spyOn(URL, 'revokeObjectURL').mockImplementation(() => {})
+      const first = Promise.withResolvers<typeof plot>()
+      acquire.mockReturnValueOnce(first.promise)
+      render(
+        <PackageNoteMarkdown
+          content={`![Chart](${packageNoteFileDestination(plot.name)})`}
+          onOpenLink={() => false}
+          resolveImage={resolveIntroductionImage(group.index)}
+        />
+      )
+      await waitFor(() => expect(intersect).toBeDefined())
+      await act(async () => intersect(true))
+      if (timing === 'before leaving') {
+        await act(async () => first.resolve(plot))
+        expect(screen.getByRole('img').getAttribute('src')).toBe('blob:first')
+        await act(async () => intersect(false))
+      } else {
+        await act(async () => {
+          intersect(false)
+          first.resolve(plot)
+          // Let the pending read finish before React commits the visibility change.
+          await created.promise
+        })
       }
-    )
-    vi.spyOn(URL, 'createObjectURL').mockReturnValueOnce('blob:first').mockReturnValue('blob:next')
-    const revoke = vi.spyOn(URL, 'revokeObjectURL').mockImplementation(() => {})
-    render(
-      <PackageNoteMarkdown
-        content={`![Chart](${packageNoteFileDestination(plot.name)})`}
-        onOpenLink={() => false}
-        resolveImage={resolveIntroductionImage(group.index)}
-      />
-    )
-    await waitFor(() => expect(intersect).toBeDefined())
-    await act(async () => intersect(true))
-    expect(screen.getByRole('img').getAttribute('src')).toBe('blob:first')
-    await act(async () => intersect(false))
-    expect(revoke).toHaveBeenCalledWith('blob:first')
-    const pending = Promise.withResolvers<typeof plot>()
-    acquire.mockReturnValueOnce(pending.promise)
-    await act(async () => intersect(true))
-    expect(screen.queryByRole('img')).toBeNull()
-    await act(async () => pending.resolve(plot))
-    expect(screen.getByRole('img').getAttribute('src')).toBe('blob:next')
-  })
+      expect(revoke).toHaveBeenCalledWith('blob:first')
+      const pending = Promise.withResolvers<typeof plot>()
+      acquire.mockReturnValueOnce(pending.promise)
+      await act(async () => intersect(true))
+      expect(screen.queryByRole('img')).toBeNull()
+      await act(async () => pending.resolve(plot))
+      expect(screen.getByRole('img').getAttribute('src')).toBe('blob:next')
+    }
+  )
 
   it('releases a pending image acquisition after the introduction closes', async () => {
     const pending = Promise.withResolvers<{ id: string; size: number; mimeType: string }>()

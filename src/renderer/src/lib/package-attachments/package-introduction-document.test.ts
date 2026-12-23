@@ -75,6 +75,30 @@ it('keeps trying distinct package images after the old introduction image limit'
   expect(parts.filter((part) => typeof part !== 'string')).toHaveLength(33)
 })
 
+it('rejects oversized AVIF drafts and checks the actual managed preview before reading', async ({
+  onTestFinished
+}) => {
+  onTestFinished(() => {
+    vi.unstubAllGlobals()
+  })
+  const images = new PackageIntroductionImages()
+  const size = 8 * 1024 * 1024 + 1
+  const mimeType = 'image/avif'
+  const file = new File(['avif'], 'draft.avif', { type: mimeType })
+  Object.defineProperty(file, 'size', { value: size })
+  expect(images.retain({ file, mimeType })).toBeUndefined()
+
+  const acquire = vi.fn().mockResolvedValue({ id: 'preview', size, mimeType })
+  const readRange = vi.fn()
+  const release = vi.fn().mockResolvedValue(undefined)
+  vi.stubGlobal('window', { api: { previewResources: { acquire, readRange, release } } })
+  const use = images.retain(indexedImage('figure.png', 1))!
+  await expect(use.blob).resolves.toBeUndefined()
+  expect(readRange).not.toHaveBeenCalled()
+  expect(release).toHaveBeenCalledExactlyOnceWith({ resourceId: 'preview' })
+  use.release()
+})
+
 it('limits parallel reads and drops a queued image when its last reference leaves', async ({
   onTestFinished
 }) => {

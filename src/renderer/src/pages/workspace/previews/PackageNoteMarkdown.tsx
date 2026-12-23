@@ -161,7 +161,6 @@ function PackageNoteImage({
               }
             })
           }
-          setLoaded(undefined)
         }
       },
       { rootMargin: '256px' }
@@ -184,6 +183,8 @@ function PackageNoteImage({
 
   const url =
     visible && loaded?.images === images && loaded.identity === identity ? loaded.url : undefined
+  // A read can finish after the observer fires but before React commits the exit.
+  if (loaded && !url) setLoaded(undefined)
   const className = 'inline-block max-w-full align-top'
   if (!url || url === failed)
     return (

@@ -1932,10 +1932,15 @@ for (const fixed of [false, true]) {
     // Delay only the overview. Deliver the stale generation first with unusable bytes.
     const probe = await page.evaluateHandle(() => {
       const held: ((stale?: boolean) => void)[] = []
+      const active = new Set<number>()
       window.addEventListener('message', function connect(event) {
         if (!event.data?.htmlDraftFrame) return
         window.removeEventListener('message', connect)
         const port = event.ports[0]
+        port.addEventListener('message', ({ data }) => {
+          if (data?.type === 'package-image-request') active.add(data.requestId)
+          if (data?.type === 'package-image-release') active.delete(data.requestId)
+        })
         const post = port.postMessage.bind(port)
         port.postMessage = (data) => {
           if (data?.type === 'package-image-response' && data.id === 'image-0')
@@ -1943,17 +1948,16 @@ for (const fixed of [false, true]) {
           else post(data)
         }
       })
-      return held
+      return { held, active }
     })
     await open.click()
     const panel = page.locator('#main-content')
-    const frame = panel
-      .frameLocator('iframe[title="Preview of introduction.html"]')
-      .frameLocator('iframe[srcdoc]')
+    const parent = panel.frameLocator('iframe[title="Preview of introduction.html"]')
+    const frame = parent.frameLocator('iframe[srcdoc]')
     const images = frame.locator('img')
     const first = images.first()
     const anchor = images.nth(1)
-    const held = (): Promise<number> => probe.evaluate((queue) => queue.length)
+    const held = (): Promise<number> => probe.evaluate(({ held }) => held.length)
     const height = (img: Locator): Promise<number> =>
       img.evaluate((el) => el.getBoundingClientRect().height)
     const bottom = (): Promise<void> =>
@@ -1989,9 +1993,9 @@ for (const fixed of [false, true]) {
       }
     })
     await page.screenshot({ path: testInfo.outputPath('before-response.png') })
-    await probe.evaluate((queue) => {
-      queue.shift()!(true)
-      queue.shift()!()
+    await probe.evaluate(({ held }) => {
+      held.shift()!(true)
+      held.shift()!()
     })
     await expect(first).toHaveJSProperty('naturalWidth', 600)
     await page.screenshot({ path: testInfo.outputPath('after-response.png') })
@@ -2006,10 +2010,17 @@ for (const fixed of [false, true]) {
     await expect.poll(held).toBe(1)
     const top = (): Promise<number> => anchor.evaluate((img) => img.getBoundingClientRect().top)
     const before = await top()
-    await probe.evaluate((queue) => queue.shift()!())
+    await probe.evaluate(({ held }) => held.shift()!())
     await expect(first).toHaveJSProperty('naturalWidth', 600)
     expect(Math.abs((await top()) - before)).toBeLessThanOrEqual(1)
     expect(urls.size).toBeGreaterThan(0)
+    if (!fixed) {
+      // Unload only the sandbox. The React preview and its port owner stay mounted.
+      const leases = (): Promise<number> => probe.evaluate(({ active }) => active.size)
+      expect(await leases()).toBeGreaterThan(0)
+      await parent.locator('iframe[srcdoc]').evaluate((el) => el.remove())
+      await expect.poll(leases).toBe(0)
+    }
     await panel
       .getByTestId('preview-card-header')
       .getByRole('button', { name: 'Close preview of introduction.html' })

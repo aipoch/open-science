@@ -738,16 +738,19 @@ it.each([true, false])(
 
 it('marks supported nonempty images for on-demand preview and includes selected resources', async () => {
   const write = mockPromptClipboard()
-  const index = savedIndex(6)
   const max = 64 * 1024 * 1024
+  const avifMax = 8 * 1024 * 1024
   const rows = [
     ['plot #1.png', 'image/png', max],
     ['plot #1 (2).png', 'image/png', max + 1],
     ['empty.jpg', 'image/jpeg', 0],
     ['vector.svg', 'image/svg+xml', 1],
     ['icon.bmp', 'image/bmp', 10],
-    ['photo.webp', 'image/webp', 1]
+    ['photo.webp', 'image/webp', 1],
+    ['small.avif', 'image/avif', avifMax],
+    ['large.avif', 'image/avif', avifMax + 1]
   ] as const
+  const index = savedIndex(rows.length)
   rows.forEach(([name, mimeType, size], i) =>
     Object.assign(index.files[i], {
       name,
@@ -779,6 +782,8 @@ it('marks supported nonempty images for on-demand preview and includes selected 
     false,
     false,
     true,
+    true,
+    false,
     false
   ])
   expect(items[0]).toMatchObject({

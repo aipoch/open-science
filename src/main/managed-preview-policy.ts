@@ -149,9 +149,11 @@ const introductionDocument = `<!doctype html><meta charset="utf-8"><script>
       };
       window.addEventListener('pagehide', () => {
         observer?.disconnect();
+        // The outer preview can outlive this document, including pending reads.
+        for (const [id, requestId] of requested) send({ type: 'package-image-release', id, requestId });
+        requested.clear();
         for (const url of urls.values()) URL.revokeObjectURL(url);
         urls.clear();
-        requested.clear();
         port.close();
       }, { once: true });
       document.addEventListener('load', event => {

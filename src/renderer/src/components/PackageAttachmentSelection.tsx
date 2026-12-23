@@ -71,7 +71,6 @@ import type { SourceRange } from './source-editor/SourceEditor'
 import {
   decodeIntroduction,
   formatAttachmentInsertion,
-  INTRODUCTION_IMAGE_SAFE_SOURCE_BYTES,
   introductionImageMimeType,
   PACKAGE_INTRODUCTION_HTML_MAX_BYTES
 } from '@/lib/package-attachments/package-introduction-content'
@@ -2000,7 +1999,7 @@ export function PackageAttachmentSelection({
         name: row.originalName,
         destination: packageNoteFileDestination(detail),
         group: t('Files'),
-        image: Boolean(mimeType && row.size <= INTRODUCTION_IMAGE_SAFE_SOURCE_BYTES),
+        image: Boolean(mimeType),
         size: row.size,
         tab: 'files' as const,
         categoryId: row.categoryId

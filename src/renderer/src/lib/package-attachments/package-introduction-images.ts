@@ -4,9 +4,7 @@ import { caseAttachmentPreviewPath } from '../../../../shared/case-attachments'
 import {
   INTRODUCTION_IMAGE_ACTIVE_BYTES,
   INTRODUCTION_IMAGE_MAX_CONCURRENT_READS,
-  INTRODUCTION_IMAGE_SAFE_PREVIEW_BYTES,
-  INTRODUCTION_IMAGE_SAFE_SOURCE_BYTES,
-  isPackageIntroductionRasterMime,
+  canPreviewIntroductionImage,
   readIntroductionRasterBlob
 } from './package-introduction-content'
 
@@ -72,8 +70,7 @@ const readImage: ReadImage = async (image, signal, reserve) => {
   const resource = await api.acquire({ ...attachment, mimeType, imagePreview: true })
   try {
     signal.throwIfAborted()
-    if (!reserve(resource.size)) return 'wait'
-    return await readIntroductionRasterBlob(resource, signal)
+    return await readIntroductionRasterBlob(resource, signal, reserve)
   } finally {
     await api.release({ resourceId: resource.id }).catch(() => undefined)
   }
@@ -145,12 +142,6 @@ export class PackageIntroductionImages {
     // when full, then retry the same shared promise once enough bytes are free.
     let needed = 1
     const reserve = (bytes: number): boolean => {
-      if (
-        !Number.isSafeInteger(bytes) ||
-        bytes <= 0 ||
-        bytes > INTRODUCTION_IMAGE_SAFE_PREVIEW_BYTES
-      )
-        throw new Error('Invalid introduction image size.')
       if (this.activeBytes + bytes > INTRODUCTION_IMAGE_ACTIVE_BYTES) {
         needed = bytes
         return false
@@ -179,9 +170,7 @@ export class PackageIntroductionImages {
 
   retain(image: IntroductionImage): ImageUse | undefined {
     const size = 'file' in image ? image.file.size : image.size
-    if (!Number.isSafeInteger(size) || size <= 0 || size > INTRODUCTION_IMAGE_SAFE_SOURCE_BYTES)
-      return undefined
-    if (!isPackageIntroductionRasterMime(image.mimeType)) return undefined
+    if (!canPreviewIntroductionImage(image.mimeType, size)) return undefined
 
     const key = introductionImageIdentity(image)
     let entry = this.entries.get(key)
