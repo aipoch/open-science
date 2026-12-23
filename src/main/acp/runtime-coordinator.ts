@@ -8,6 +8,7 @@ import { SessionPromptAdmissionError } from './runtime-activity-port'
 import { freshSessionAttachment } from './session-agent-target'
 import type { NetworkApprovalRecordStatus } from '../../shared/sandbox-network-approval'
 import type { PermissionProfileId } from '../../shared/permission-profiles'
+import { hasLinkedPdfReference } from '../../shared/session-pdf-context'
 import {
   trackLifecycleSettlement,
   hasPendingLifecycleSettlement,
@@ -2135,9 +2136,7 @@ class AcpRuntimeCoordinator {
       if (
         operation === 'sendPrompt' &&
         this.desktopOpenCode &&
-        request.referencedArtifacts?.some(
-          (ref) => 'pdfReadingPosition' in ref && ref.pdfReadingPosition
-        )
+        hasLinkedPdfReference(request.referencedArtifacts)
       ) {
         const owner = pinnedRuntime ?? this.findRuntimeForSession(request.sessionId)
         if (owner)

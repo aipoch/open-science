@@ -8225,6 +8225,61 @@ describe('ACP runtime session management', () => {
     expect(fakeAgent.prompts).toHaveLength(1)
   })
 
+  it('mounts Literature before a continued prompt whose linked PDF references come from the message context', async () => {
+    const process = new FakeAgentProcess()
+    const fakeAgent = startFakeAgent(process, ['remote-session-1'])
+    const registerLiterature = vi.fn()
+    const mcpHttpHost = {
+      ensureStarted: vi.fn(async () => ({ endpoint: 'http://127.0.0.1:3', token: 'host' })),
+      registerLiterature,
+      urlFor: vi.fn((kind: string, routingId: string) => `http://127.0.0.1:3/${kind}/${routingId}`),
+      unregister: vi.fn(),
+      clear: vi.fn(),
+      close: vi.fn(async () => undefined)
+    } as unknown as AgentMcpHttpHost
+    const runtime = new AcpRuntime({
+      appVersion: '0.1.0',
+      defaultCwd: '/workspace',
+      spawnAgent: () => asAgentProcess(process),
+      mcpHttpHost,
+      literature: {
+        isEnabled: vi.fn(async () => false),
+        readDocument: vi.fn()
+      }
+    })
+    vi.spyOn(promptContentLifecycle(runtime), 'prepare').mockResolvedValue({
+      content: [{ type: 'text', text: 'linked PDF route' }],
+      historyImageCount: 0,
+      close: vi.fn(async () => undefined)
+    })
+
+    const session = await runtime.createSession({ cwd: '/workspace', projectId: 'project-1' })
+    await runtime.sendPrompt({
+      sessionId: session.sessionId,
+      text: '继续读取这篇文献',
+      referencedArtifacts: [
+        {
+          id: 'pdf-1',
+          name: 'paper.pdf',
+          source: 'upload',
+          path: 'upload-version:project-1/source-session/version-1',
+          versionId: 'version-1',
+          mimeType: 'application/pdf',
+          pdfContextDocumentId: 'binding-1',
+          pdfContextDocumentCount: 1,
+          pdfContextActive: true
+        }
+      ]
+    })
+
+    expect(fakeAgent.resumedSessions).toHaveLength(1)
+    expect(fakeAgent.resumedSessions[0].mcpServers).toEqual([
+      expect.objectContaining({ type: 'http', name: 'open-science-literature' })
+    ])
+    expect(registerLiterature).toHaveBeenCalledOnce()
+    expect(fakeAgent.prompts).toHaveLength(1)
+  })
+
   it('provisions Literature on the first provider Session without requiring a Codex rollout', async () => {
     const process = new FakeAgentProcess()
     const fakeAgent = startFakeAgent(process, ['remote-session-1', 'remote-session-2'], {

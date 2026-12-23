@@ -48,6 +48,7 @@ import { resolveFileTextBudget } from '../../shared/history-preamble'
 import type { GrantedLocalRoot } from '../../shared/local-fs'
 import type { ResolvedReasoningEffort } from '@aipoch/providers'
 import { sanitizeSessionReferences } from '../../shared/session-persistence'
+import { hasLinkedPdfReference } from '../../shared/session-pdf-context'
 import type { MessageAttribution } from '../../shared/session-message-contract'
 import type {
   ActivePlanProjection,
@@ -1873,12 +1874,7 @@ class AcpRuntime {
     onPromptAdmitted?: () => Promise<AcpPromptRequest['provenanceContext']>,
     runtimeReviewOwner: 'task' | 'renderer' = 'renderer'
   ): Promise<PromptResponse> {
-    if (
-      request.referencedArtifacts?.some(
-        (reference) =>
-          'pdfReadingPosition' in reference && reference.pdfReadingPosition !== undefined
-      )
-    ) {
+    if (hasLinkedPdfReference(request.referencedArtifacts)) {
       await this.enableLiteratureContext(request.sessionId)
     }
     return this.withOperationLease(() =>
