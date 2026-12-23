@@ -385,6 +385,7 @@ describe('application command composition', () => {
       'sessions:use-case-introduction',
       'settings:get-settings',
       'speech:cancel-read-answer',
+      'speech:read-answer-pcm-chunk',
       'speech:read-answer-segment',
       'tags:create',
       'tags:delete',
@@ -1059,6 +1060,47 @@ it.each(['desktop', 'localWeb'] as const)(
         caller.callerLease.signal
       )
     }
+    await composition[surface].invoke('speech:cancel-read-answer', { ...caller, args: [requestId] })
+    expect(cancel).toHaveBeenCalledWith(caller.callerLease, requestId)
+    await composition.dispose()
+    expect(close).toHaveBeenCalledOnce()
+  }
+)
+
+it.each(['desktop', 'localWeb'] as const)(
+  'validates PCM speech pulls only on local surfaces: %s',
+  async (surface) => {
+    const requestId = crypto.randomUUID()
+    const messageId = 'message'
+    const readPcmChunk = vi.fn(async (_client: object, request: { sequence: number }) => ({
+      supported: true as const,
+      requestId,
+      messageId,
+      sequence: request.sequence,
+      pcmBase64: request.sequence === 0 ? 'AQID' : '',
+      sampleRate: 24_000 as const,
+      channels: 1 as const,
+      isLast: request.sequence === 1
+    }))
+    const cancel = vi.fn()
+    const close = vi.fn(async () => {})
+    const composition = createApplicationCommandComposition({
+      ...dependencies(),
+      speech: { readPcmChunk, readSegment: vi.fn(), cancel, close } as never
+    })
+    const caller = invocation()
+    const first = { requestId, messageId, content: 'Read aloud.', sequence: 0 }
+    const next = { requestId, sequence: 1 }
+    for (const view of [composition.remoteWeb, composition.task]) {
+      expect(view.commandNames()).not.toContain('speech:read-answer-pcm-chunk')
+    }
+    await expect(
+      composition[surface].invoke('speech:read-answer-pcm-chunk', { ...caller, args: [first] })
+    ).resolves.toMatchObject({ supported: true, sequence: 0 })
+    await expect(
+      composition[surface].invoke('speech:read-answer-pcm-chunk', { ...caller, args: [next] })
+    ).resolves.toMatchObject({ supported: true, isLast: true })
+    expect(readPcmChunk).toHaveBeenCalledTimes(2)
     await composition[surface].invoke('speech:cancel-read-answer', { ...caller, args: [requestId] })
     expect(cancel).toHaveBeenCalledWith(caller.callerLease, requestId)
     await composition.dispose()

@@ -12,7 +12,7 @@ import {
 } from './contracts.js'
 import { bailianBody, bailianFrame } from './bailian.js'
 import { volcengineBody, volcengineFrame } from './volcengine.js'
-import { streamPcm } from './streaming-audio.js'
+import { streamPcm, streamPcmChunks, type SpeechPcmChunk } from './streaming-audio.js'
 import { decodeWav, MAX_WAV_BYTES } from './wav.js'
 
 /**
@@ -252,6 +252,66 @@ async function* readBounded(
  * fetch), so remote requests follow the host's network policy instead of bypassing it.
  * `deps.signal` cancels in-flight requests when the owning generation aborts or settles.
  */
+export type RemoteSpeechPcmStream = Readonly<{
+  identity: string
+  stream(text: string): AsyncGenerator<SpeechPcmChunk>
+}>
+
+/**
+ * Provider-specific PCM stream used only by answer read-aloud playback.
+ * Full-audio synthesis remains available for research-film and other callers.
+ */
+export const createRemoteSpeechPcmStream = (
+  input: RemoteSpeechConfig,
+  deps?: { fetch?: typeof fetch; signal?: AbortSignal; maxResponseBytes?: number }
+): RemoteSpeechPcmStream => {
+  const style = input.style
+  if (style !== 'bailian' && style !== 'volcengine')
+    throw new Error('Native PCM streaming is only available for Bailian and Volcengine')
+  const config: RemoteSpeechConfig = { ...input, style }
+  const identity = remoteSpeechIdentity(config)
+  if (!config.apiKey?.trim()) throw new Error(`${speechVendors[style].label} API key required`)
+  const { fetch: transport = fetch, signal, maxResponseBytes = MAX_WAV_BYTES } = deps ?? {}
+  if (
+    config.timeoutMs !== undefined &&
+    (!Number.isFinite(config.timeoutMs) || config.timeoutMs <= 0)
+  )
+    throw new Error('Remote speech timeout must be a positive number of milliseconds')
+  const checkCancellation = (requestSignal?: AbortSignal): void => {
+    if (signal?.aborted) throw new Error('Remote speech request cancelled by generation shutdown')
+    if (requestSignal?.aborted) throw new Error('Remote speech request timed out')
+  }
+  const stream = async function* (text: string): AsyncGenerator<SpeechPcmChunk> {
+    checkCancellation()
+    const { url, init } = buildRequest(config, text, signal)
+    let response: Response
+    try {
+      response = await transport(url, init)
+    } catch (error) {
+      checkCancellation(init.signal)
+      throw new Error((error as Error | null)?.message || 'Remote speech request failed')
+    }
+    if (!response.ok || init.signal.aborted) {
+      void response.body?.cancel().catch(() => undefined)
+      checkCancellation(init.signal)
+      throw new Error(`Remote speech request failed with HTTP ${response.status}`)
+    }
+    try {
+      const chunks = readBounded(response, Math.min(MAX_WAV_BYTES, maxResponseBytes), init.signal)
+      yield* streamPcmChunks(
+        chunks,
+        config.style === 'bailian',
+        config.style === 'bailian' ? bailianFrame : volcengineFrame
+      )
+    } catch (error) {
+      checkCancellation(init.signal)
+      throw error
+    }
+    checkCancellation(init.signal)
+  }
+  return { identity, stream }
+}
+
 export const createRemoteSpeechSynthesizer = (
   input: RemoteSpeechConfig,
   deps?: { fetch?: typeof fetch; signal?: AbortSignal; maxResponseBytes?: number }

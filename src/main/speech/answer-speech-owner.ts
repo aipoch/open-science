@@ -4,6 +4,7 @@ import { tmpdir } from 'node:os'
 import { createLogger } from '@aipoch/diagnostics/node'
 import { dirname, join } from 'node:path'
 import {
+  createRemoteSpeechPcmStream,
   createRemoteSpeechSynthesizer,
   remoteSpeechIdentity,
   encodeWav,
@@ -19,7 +20,10 @@ import {
 import type { LocalModelOwner } from '../local-models/owner'
 import {
   MAX_SPEECH_ANSWER_SEGMENTS,
+  MAX_SPEECH_PCM_CHUNK_BYTES,
   MAX_SPEECH_SEGMENT_BYTES,
+  type SpeechPcmChunkRequest,
+  type SpeechPcmChunkResult,
   type SpeechSegmentRequest,
   type SpeechSegmentResult
 } from '../../shared/speech-answer'
@@ -57,6 +61,16 @@ type ActiveRead = {
   busy: boolean
   startedAt: number
   metrics: SpeechGenerationContext
+  timer?: NodeJS.Timeout
+  detach: () => void
+}
+type ActivePcmRead = {
+  id: string
+  messageId: string
+  controller: AbortController
+  stream: AsyncGenerator<import('@aipoch/speech').SpeechPcmChunk>
+  sequence: number
+  busy: boolean
   timer?: NodeJS.Timeout
   detach: () => void
 }
@@ -184,6 +198,7 @@ const createLocalSynthesizer = async (
 
 export class AnswerSpeechOwner {
   private readonly active = new Map<object, ActiveRead>()
+  private readonly activePcm = new Map<object, ActivePcmRead>()
   private readonly draining = new Set<Promise<unknown>>()
   // A Web cancellation can arrive before its first HTTP pull.
   private readonly cancelled = new WeakMap<object, Set<string>>()
@@ -490,6 +505,119 @@ export class AnswerSpeechOwner {
     }
   }
 
+  async readPcmChunk(
+    client: object,
+    request: SpeechPcmChunkRequest,
+    signal: AbortSignal
+  ): Promise<SpeechPcmChunkResult> {
+    if (this.closed) throw new Error('Speech commands are closed.')
+    signal.throwIfAborted()
+    let current = this.activePcm.get(client)
+    if ('content' in request) {
+      if (current?.id === request.requestId || this.cancelled.get(client)?.has(request.requestId))
+        throw new Error('Speech request already used.')
+      if (this.active.get(client)) this.cancel(client, this.active.get(client)!.id)
+      if (current) this.cancel(client, current.id)
+      const text = extractSpeakableAnswer(request.content)
+      if (!text || text.length > MAX_SPEAKABLE_ANSWER_CHARS)
+        throw new Error('Invalid answer length for speech.')
+      const target = await this.speechModels.resolve('assistant')
+      signal.throwIfAborted()
+      if (
+        target.kind !== 'external' ||
+        (target.speech.style !== 'bailian' && target.speech.style !== 'volcengine')
+      )
+        return {
+          supported: false,
+          requestId: request.requestId,
+          messageId: request.messageId,
+          sequence: 0
+        }
+      const key = this.cacheKey(text, remoteSpeechIdentity(target.speech))
+      if (this.getCached(key))
+        return {
+          supported: false,
+          requestId: request.requestId,
+          messageId: request.messageId,
+          sequence: 0
+        }
+      const controller = new AbortController()
+      const abort = (): void => this.cancel(client, request.requestId)
+      const stream = createRemoteSpeechPcmStream(target.speech, {
+        fetch: this.transport,
+        signal: controller.signal,
+        maxResponseBytes: 16 * 1024 * 1024
+      }).stream(text)
+      current = {
+        id: request.requestId,
+        messageId: request.messageId,
+        controller,
+        stream,
+        sequence: 0,
+        busy: false,
+        detach: () => signal.removeEventListener('abort', abort)
+      }
+      this.activePcm.set(client, current)
+      signal.addEventListener('abort', abort, { once: true })
+    }
+    if (
+      !current ||
+      current.id !== request.requestId ||
+      current.sequence !== request.sequence ||
+      current.busy
+    )
+      throw new Error('Unexpected speech PCM chunk request.')
+    const read = current
+    const cancelPull = (): void => read.controller.abort()
+    signal.addEventListener('abort', cancelPull, { once: true })
+    clearTimeout(read.timer)
+    read.busy = true
+    try {
+      const { value, done } = await read.stream.next()
+      read.controller.signal.throwIfAborted()
+      if (done) {
+        this.detachPcm(client, read)
+        return {
+          supported: true,
+          requestId: read.id,
+          messageId: read.messageId,
+          sequence: request.sequence,
+          pcmBase64: '',
+          sampleRate: 24_000,
+          channels: 1,
+          isLast: true
+        }
+      }
+      if (value.data.length > MAX_SPEECH_PCM_CHUNK_BYTES)
+        throw new Error('Speech PCM chunk exceeds playback limits.')
+      read.sequence++
+      read.timer = setTimeout(() => this.cancel(client, read.id), PULL_IDLE_MS)
+      read.timer.unref()
+      return {
+        supported: true,
+        requestId: read.id,
+        messageId: read.messageId,
+        sequence: request.sequence,
+        pcmBase64: Buffer.from(value.data).toString('base64'),
+        sampleRate: value.sampleRate,
+        channels: value.channels,
+        isLast: value.isLast
+      }
+    } catch (error) {
+      if (this.activePcm.get(client) === read) this.cancel(client, read.id)
+      throw error
+    } finally {
+      read.busy = false
+      signal.removeEventListener('abort', cancelPull)
+    }
+  }
+
+  private detachPcm(client: object, read: ActivePcmRead): void {
+    clearTimeout(read.timer)
+    read.detach()
+    if (this.activePcm.get(client) === read) this.activePcm.delete(client)
+  }
+
   private detach(client: object, read: ActiveRead): void {
     clearTimeout(read.timer)
     read.detach()
@@ -502,7 +630,20 @@ export class AnswerSpeechOwner {
     if (ids.size > 32) ids.delete(ids.values().next().value!)
     this.cancelled.set(client, ids)
     const read = this.active.get(client)
-    if (read?.id !== requestId) return
+    const pcm = this.activePcm.get(client)
+    if (read?.id !== requestId && pcm?.id !== requestId) return
+    if (pcm?.id === requestId) {
+      this.detachPcm(client, pcm)
+      pcm.controller.abort()
+      const cleanup = pcm.stream.return(undefined)
+      this.draining.add(cleanup)
+      const settled = (): void => {
+        this.draining.delete(cleanup)
+      }
+      void cleanup.then(settled, settled)
+      return
+    }
+    if (!read || read.id !== requestId) return
     this.detach(client, read)
     if (!read.metrics.failureReported) {
       read.metrics.failureReported = true
@@ -517,7 +658,7 @@ export class AnswerSpeechOwner {
     }
     read.controller.abort()
     // Between pulls there is no pending command, but the iterator still owns the worker.
-    const cleanup = read.stream.return('')
+    const cleanup = read!.stream.return('')
     this.draining.add(cleanup)
     const settled = (): void => {
       this.draining.delete(cleanup)
@@ -528,6 +669,7 @@ export class AnswerSpeechOwner {
   async close(): Promise<void> {
     this.closed = true
     for (const [client, read] of this.active) this.cancel(client, read.id)
+    for (const [client, read] of this.activePcm) this.cancel(client, read.id)
     await Promise.allSettled(this.draining)
   }
 }

@@ -1,6 +1,7 @@
 import { createServer, type Server } from 'node:http'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import {
+  createRemoteSpeechPcmStream,
   createRemoteSpeechSynthesizer,
   remoteSpeechIdentity,
   type RemoteSpeechConfig
@@ -30,6 +31,22 @@ describe('streaming speech presets', () => {
   const final = '{"event":"final","reason":"TTS_STREAM_FINAL_REASON_CLOSED","is_final":true}'
   const chunk = sse({ type: 'sentence-synthesis', finish_reason: 'null', audio: { data: 'AEA=' } })
   const audio = '{"event":"audio","audio":"AEA="}\n'
+  it.each([bailian, seed])('returns PCM chunks before the final marker for %s', async (config) => {
+    const body = config.style === 'bailian' ? chunk + stop : audio + final
+    const stream = createRemoteSpeechPcmStream(config, {
+      fetch: async () => new Response(body)
+    })
+    const iterator = stream.stream('你好')
+    const first = await iterator.next()
+    expect(first.done).toBe(false)
+    expect(first.value).toMatchObject({ sampleRate: 24_000, channels: 1, isLast: false })
+    const last = await iterator.next()
+    expect(last.done).toBe(false)
+    expect(last.value).toMatchObject({ sampleRate: 24_000, channels: 1, isLast: true })
+    expect(last.value.data.byteLength).toBe(0)
+    await expect(iterator.next()).resolves.toMatchObject({ done: true })
+  })
+
   it.each([bailian, { ...bailian, model: 'qwen-audio-3.1-tts-plus' }, seed])(
     'decodes fragmented $model data with the correct request',
     async (config) => {

@@ -401,6 +401,87 @@ describe('answer speech cache and metrics', () => {
   })
 })
 
+describe('answer speech provider PCM streaming', () => {
+  const localModels = {
+    acquireUse: vi.fn(),
+    getSnapshot: vi.fn(async () => ({ installedRevision: 'test' }) as never)
+  }
+  const request = (
+    content = 'Stream this answer.'
+  ): Extract<SpeechSegmentRequest, { content: string }> => ({
+    requestId: randomUUID(),
+    messageId: 'message',
+    content,
+    sequence: 0 as const
+  })
+  const sse = (output: unknown): string =>
+    `event:result\ndata:${JSON.stringify({ output })}\r\n\r\n`
+
+  it('pulls Bailian PCM chunks without waiting for the final marker', async () => {
+    const first = Buffer.alloc(4_800, 1).toString('base64')
+    const transport = vi.fn<typeof fetch>(
+      async () =>
+        new Response(
+          sse({ type: 'sentence-synthesis', finish_reason: 'null', audio: { data: first } }) +
+            sse({ finish_reason: 'stop', audio: { data: '' } })
+        )
+    )
+    const resolve = vi.fn(async () => ({
+      kind: 'external' as const,
+      revision: 'revision',
+      label: 'bailian',
+      speech: {
+        kind: 'remote-http' as const,
+        style: 'bailian' as const,
+        endpoint:
+          'https://ws-demo.cn-beijing.maas.aliyuncs.com/api/v1/services/audio/tts/SpeechSynthesizer',
+        model: 'qwen-audio-3.1-tts-flash',
+        voice: 'longanhuan_v3.1',
+        apiKey: 'key'
+      }
+    }))
+    const owner = new AnswerSpeechOwner({ resolve }, localModels, transport)
+    const client = {}
+    const firstRequest = request()
+    const firstChunk = await owner.readPcmChunk(client, firstRequest, new AbortController().signal)
+    expect(firstChunk).toMatchObject({
+      supported: true,
+      sequence: 0,
+      sampleRate: 24_000,
+      channels: 1,
+      isLast: false
+    })
+    const lastChunk = await owner.readPcmChunk(
+      client,
+      { requestId: firstRequest.requestId, sequence: 1 },
+      new AbortController().signal
+    )
+    expect(lastChunk).toMatchObject({ supported: true, sequence: 1, pcmBase64: '', isLast: true })
+    expect(transport).toHaveBeenCalledOnce()
+    await owner.close()
+  })
+
+  it('keeps unsupported providers on the existing segment path', async () => {
+    const transport = vi.fn<typeof fetch>()
+    const owner = new AnswerSpeechOwner(
+      { resolve: async () => ({ kind: 'local' }) },
+      localModels,
+      transport
+    )
+    const firstRequest = request()
+    await expect(
+      owner.readPcmChunk({}, firstRequest, new AbortController().signal)
+    ).resolves.toEqual({
+      supported: false,
+      requestId: firstRequest.requestId,
+      messageId: firstRequest.messageId,
+      sequence: 0
+    })
+    expect(transport).not.toHaveBeenCalled()
+    await owner.close()
+  })
+})
+
 describe('Kokoro ownership', () => {
   it.each(['finished', 'disconnected', 'idle', 'shutdown', 'worker error'])(
     'reuses a single worker and releases scratch storage and lease on %s',

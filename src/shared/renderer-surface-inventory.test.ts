@@ -201,7 +201,7 @@ const REMOTE_LOCAL_ONLY_CHANNELS: GroupedInventory = {
   'local-models': ['prepare-transcription', 'transcribe', 'cancel-transcription'],
   connectors: ['credential-replay-pending', 'credential-respond'],
   literature: ['team'],
-  speech: ['cancel-read-answer', 'read-answer-segment'],
+  speech: ['cancel-read-answer', 'read-answer-pcm-chunk', 'read-answer-segment'],
   specialist: [
     'cancel-handoff',
     'create',
