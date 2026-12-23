@@ -388,6 +388,10 @@ const callNotebookRpc = async (
   ).catch(receiptFailure)
 
   const payload = (await response.json().catch(receiptFailure)) as RpcResponse
+  // A server error can follow a committed side effect. Only explicit stops
+  // carry a definitive disposition without a run receipt.
+  if (executionProof && response.status >= 500 && !notebookExecutionStop(payload?.error))
+    throw new UnknownNotebookReceipt()
   if (executionProof && response.ok && !payload?.error && !asRecord(payload?.result))
     throw new UnknownNotebookReceipt()
   const terminationNotice = payload.manualKernelTerminations?.length
@@ -411,23 +415,33 @@ const callNotebookRpc = async (
   return payload.result
 }
 
-// Structured errors already carry their own recovery, retryable or hint fields. Plain errors get
-// one next step chosen by the RPC status so the Agent neither abandons the tool nor loops on it.
-const notebookRpcErrorGuidance = (status: number, error: unknown): string | undefined => {
+const notebookExecutionStop = (error: unknown): 'declined' | 'blocked' | undefined => {
   const detail = asRecord(error)
   const code = typeof error === 'string' ? error.split(':', 1)[0] : detail?.code
   if (
     typeof error === 'string' &&
     (error.startsWith('Notebook execution declined:') ||
       error.startsWith('Notebook runtime selection declined'))
-  ) {
-    return 'Notebook approval was not granted. Do not repeat the action or try another route. Wait for the user to authorize a different action.'
-  }
+  )
+    return 'declined'
   if (
     code === 'NOTEBOOK_EXECUTION_REQUIRES_USER_ACTION' ||
     code === 'NOTEBOOK_MEMORY_PRESSURE' ||
     code === 'NOTEBOOK_MEMORY_UNAVAILABLE'
-  ) {
+  )
+    return 'blocked'
+  return undefined
+}
+
+// Structured errors already carry their own recovery, retryable or hint fields. Plain errors get
+// one next step chosen by the RPC status so the Agent neither abandons the tool nor loops on it.
+const notebookRpcErrorGuidance = (status: number, error: unknown): string | undefined => {
+  const detail = asRecord(error)
+  const stop = notebookExecutionStop(error)
+  if (stop === 'declined') {
+    return 'Notebook approval was not granted. Do not repeat the action or try another route. Wait for the user to authorize a different action.'
+  }
+  if (stop === 'blocked') {
     if (detail?.recovery) return undefined
     return 'Notebook work is stopped. Do not retry, change tools, language, environment or Session, or delegate it. After resolving the cause, ask the user to send a new message in the original conversation.'
   }

@@ -332,7 +332,7 @@ it.each([
   expect(invoke).toHaveBeenCalledTimes(2)
 })
 
-it.each(['decode', 'disconnect', 'missing', 'failed', 'refused'])(
+it.each(['decode', 'disconnect', 'missing', 'server-error', 'declined', 'failed', 'refused'])(
   'distinguishes lost receipts from known failures through managed MCP (%s)',
   async (callID) => {
     const host = new AgentMcpHttpHost()
@@ -343,6 +343,12 @@ it.each(['decode', 'disconnect', 'missing', 'failed', 'refused'])(
       if (callID === 'decode') return response.end('private truncated response')
       if (callID === 'disconnect') return response.destroy()
       if (callID === 'missing') return response.end('{}')
+      if (callID === 'server-error')
+        return response.writeHead(500).end(JSON.stringify({ error: 'private server error' }))
+      if (callID === 'declined')
+        return response
+          .writeHead(500)
+          .end(JSON.stringify({ error: 'Notebook execution declined: approval required' }))
       if (callID === 'failed') return response.end(JSON.stringify({ result: { status: 'failed' } }))
       return response.writeHead(403).end(JSON.stringify({ error: 'approval expired' }))
     })
@@ -388,7 +394,9 @@ it.each(['decode', 'disconnect', 'missing', 'failed', 'refused'])(
       })
       await expect(result).rejects.not.toThrow(/private/)
       expect(id).toBeTypeOf('string')
-      if (callID === 'failed' || callID === 'refused') {
+      if (callID === 'declined') {
+        await expect(result).rejects.toThrow(/Notebook approval was not granted/)
+      } else if (callID === 'failed' || callID === 'refused') {
         await expect(result).rejects.toThrow(callID === 'failed' ? /failed/ : /approval expired/)
         await expect(result).rejects.not.toThrow(/result unknown/)
       } else {
