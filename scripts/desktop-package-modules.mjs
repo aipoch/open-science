@@ -65,7 +65,7 @@ async function bundleDist(directory, pkg, entries) {
       absWorkingDir: dist,
       entryPoints,
       outdir: dist,
-      outbase: dist,
+      outbase: '.',
       chunkNames: 'shared-[hash]',
       bundle: true,
       splitting: true,
