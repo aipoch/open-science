@@ -146,6 +146,7 @@ type ResumerHarness = {
   observeProgress: (providerSessionId: string) => void
   providerSession: ActiveSession
   provision: ReturnType<typeof vi.fn>
+  revokeSession: ReturnType<typeof vi.fn>
   registry: AcpSessionRegistry
   release: ReturnType<typeof vi.fn>
   backend: AcpBackendGenerationView
@@ -231,6 +232,7 @@ const createHarness = (options: HarnessOptions = {}): ResumerHarness => {
   })
   const connection = { agent: { request, attachSession } } as unknown as ClientConnection
   const registerSessionSpecialist = vi.fn()
+  const revokeSession = vi.fn()
   const commit = vi.fn(() => order.push('capability commit'))
   const release = vi.fn(() => {
     order.push('capability release')
@@ -354,7 +356,7 @@ const createHarness = (options: HarnessOptions = {}): ResumerHarness => {
       }),
     capabilities: {
       provision,
-      revokeSession: vi.fn(),
+      revokeSession,
       isWslSetupSession: options.isWslSetupSession
     },
     capabilityPolicy: options.capabilityPolicy ?? CURRENT_PRIMARY_SESSION_CAPABILITY_POLICY,
@@ -439,6 +441,7 @@ const createHarness = (options: HarnessOptions = {}): ResumerHarness => {
     observeProgress: (providerSessionId) => resumer.observeProgress(providerSessionId),
     providerSession,
     provision,
+    revokeSession,
     registry,
     release,
     request,
@@ -1300,7 +1303,15 @@ describe('AcpProviderSessionResumer', () => {
     ['claude-code', backend],
     ['opencode', opencodeBackend],
     ['codex-response', codexResponsesBackend],
-    ['codex-bridge', codexBridgeBackend]
+    ['codex-bridge', codexBridgeBackend],
+    [
+      'open-science-agent',
+      {
+        ...backend,
+        backendId: 'open-science-agent',
+        framework: getAgentFramework('open-science-agent')
+      }
+    ]
   ] as const)(
     'reconfigures an attached %s Session with one compatible resume and no replay adoption',
     async (_route, initialBackend) => {
@@ -1357,7 +1368,10 @@ describe('AcpProviderSessionResumer', () => {
       expect(harness.registerSessionSpecialist.mock.invocationCallOrder[0]).toBeGreaterThan(
         harness.commit.mock.invocationCallOrder[0]
       )
-      if (initialBackend.framework.id === 'codex') {
+      if (
+        initialBackend.framework.id === 'codex' ||
+        initialBackend.framework.id === 'open-science-agent'
+      ) {
         expect(harness.request.mock.calls.map((call) => call[0])).toEqual([
           acp.methods.agent.session.close,
           acp.methods.agent.session.resume
@@ -1487,6 +1501,345 @@ describe('AcpProviderSessionResumer', () => {
     expect(harness.registry.lookup('stable-app-session')?.attachment).toBeUndefined()
     expect(harness.adopt).not.toHaveBeenCalled()
     expect(harness.release).toHaveBeenCalled()
+  })
+
+  it('restores an attached built-in Agent Session when reconfiguration fails before a confirmed close', async () => {
+    const harness = createHarness({
+      attached: true,
+      supportsClose: false,
+      initialBackend: {
+        ...backend,
+        backendId: 'open-science-agent',
+        framework: getAgentFramework('open-science-agent')
+      },
+      resumeError: new Error('resume failed')
+    })
+    const { aggregate } = harness.registry.lookup('stable-app-session')!
+
+    await expect(harness.reconfigure()).rejects.toThrow('resume failed')
+
+    expect(aggregate.activeSession()).toBe(harness.providerSession)
+    expect(harness.providerSession.dispose).not.toHaveBeenCalled()
+    expect(harness.revokeSession).not.toHaveBeenCalled()
+  })
+
+  it('leaves the built-in Agent Session detached and revoked when its close times out', async () => {
+    const harness = createHarness({
+      attached: true,
+      initialBackend: {
+        ...backend,
+        backendId: 'open-science-agent',
+        framework: getAgentFramework('open-science-agent')
+      }
+    })
+    harness.request.mockImplementationOnce(() => new Promise(() => undefined))
+
+    const reconfigured = harness.reconfigure()
+    const rejection = expect(reconfigured).rejects.toThrow('ACP Session close timed out.')
+    await vi.waitFor(() => expect(harness.request).toHaveBeenCalledOnce())
+    harness.fireTimeout()
+    await rejection
+
+    expect(harness.disconnectTimedOutConnection).toHaveBeenCalled()
+    expect(harness.registry.lookup('stable-app-session')?.attachment).toBeUndefined()
+    expect(harness.revokeSession).toHaveBeenCalledExactlyOnceWith('stable-app-session')
+    expect(harness.adopt).not.toHaveBeenCalled()
+  })
+
+  it('waits for a timed-out built-in Agent close before retrying resume', async () => {
+    const harness = createHarness({
+      attached: true,
+      initialBackend: {
+        ...backend,
+        backendId: 'open-science-agent',
+        framework: getAgentFramework('open-science-agent')
+      }
+    })
+    const close = Promise.withResolvers<{ sessionId: string }>()
+    harness.request.mockImplementationOnce(() => close.promise)
+
+    const first = harness.reconfigure()
+    const rejected = expect(first).rejects.toThrow('ACP Session close timed out.')
+    await vi.waitFor(() => expect(harness.request).toHaveBeenCalledOnce())
+    harness.fireTimeout()
+    await rejected
+
+    const replacement = {
+      sessionId: 'provider-session',
+      dispose: vi.fn()
+    } as unknown as ActiveSession
+    harness.attachSession.mockReturnValueOnce(replacement)
+    const retry = harness.reconfigure()
+    await new Promise((resolve) => setTimeout(resolve, 20))
+    expect(harness.request.mock.calls.map((call) => call[0])).toEqual([
+      acp.methods.agent.session.close
+    ])
+    close.resolve({ sessionId: 'provider-session' })
+    await expect(retry).resolves.toMatchObject({ providerSessionId: 'provider-session' })
+    expect(harness.request.mock.calls.map((call) => call[0])).toEqual([
+      acp.methods.agent.session.close,
+      acp.methods.agent.session.resume
+    ])
+  })
+
+  it('blocks retry while a pending built-in close fails on the same connection', async () => {
+    const harness = createHarness({
+      attached: true,
+      initialBackend: {
+        ...backend,
+        backendId: 'open-science-agent',
+        framework: getAgentFramework('open-science-agent')
+      }
+    })
+    const close = Promise.withResolvers<{ sessionId: string }>()
+    harness.request.mockImplementationOnce(() => close.promise)
+
+    const first = harness.reconfigure()
+    const rejected = expect(first).rejects.toThrow('ACP Session close timed out.')
+    await vi.waitFor(() => expect(harness.request).toHaveBeenCalledOnce())
+    harness.fireTimeout()
+    await rejected
+
+    const retry = harness.reconfigure()
+    await new Promise((resolve) => setTimeout(resolve, 20))
+    close.reject(new Error('close failed'))
+    await expect(retry).rejects.toThrow('close failed')
+    await expect(harness.resume()).rejects.toThrow('close failed')
+    expect(harness.request.mock.calls.map((call) => call[0])).toEqual([
+      acp.methods.agent.session.close
+    ])
+  })
+
+  it('restores the attachment and allows retry when the built-in close rejects immediately', async () => {
+    const harness = createHarness({
+      attached: true,
+      initialBackend: {
+        ...backend,
+        backendId: 'open-science-agent',
+        framework: getAgentFramework('open-science-agent')
+      }
+    })
+    harness.request.mockImplementationOnce(async () => {
+      throw new Error('close failed')
+    })
+
+    await expect(harness.reconfigure()).rejects.toThrow('close failed')
+    expect(harness.registry.lookup('stable-app-session')?.attachment?.session).toBe(
+      harness.providerSession
+    )
+
+    const replacement = {
+      sessionId: 'provider-session',
+      dispose: vi.fn()
+    } as unknown as ActiveSession
+    harness.attachSession.mockReturnValueOnce(replacement)
+    await expect(harness.reconfigure()).resolves.toMatchObject({
+      providerSessionId: 'provider-session'
+    })
+  })
+
+  it('does not reuse a retained provider identity after the app Session is deleted', async () => {
+    const harness = createHarness({
+      attached: true,
+      initialBackend: {
+        ...backend,
+        backendId: 'open-science-agent',
+        framework: getAgentFramework('open-science-agent')
+      }
+    })
+    const close = Promise.withResolvers<{ sessionId: string }>()
+    harness.request.mockImplementationOnce(() => close.promise)
+
+    const first = harness.reconfigure()
+    const rejected = expect(first).rejects.toThrow('ACP Session close timed out.')
+    await vi.waitFor(() => expect(harness.request).toHaveBeenCalledOnce())
+    harness.fireTimeout()
+    await rejected
+    close.resolve({ sessionId: 'provider-session' })
+
+    const deletion = harness.registry.beginDelete('stable-app-session')
+    const target = harness.registry.lookup('stable-app-session')
+    deletion.finish(target)
+    await harness.reconfigure().catch(() => undefined)
+
+    expect(
+      harness.request.mock.calls.some(
+        (call) =>
+          call[0] === acp.methods.agent.session.resume &&
+          (call[1] as { sessionId?: string } | undefined)?.sessionId === 'provider-session'
+      )
+    ).toBe(false)
+  })
+
+  it('uses the retained provider Session identity for an ordinary resume after a built-in close timeout', async () => {
+    const harness = createHarness({
+      attached: true,
+      initialBackend: {
+        ...backend,
+        backendId: 'open-science-agent',
+        framework: getAgentFramework('open-science-agent')
+      }
+    })
+    const close = Promise.withResolvers<{ sessionId: string }>()
+    harness.request.mockImplementationOnce(() => close.promise)
+
+    const first = harness.reconfigure()
+    const rejected = expect(first).rejects.toThrow('ACP Session close timed out.')
+    await vi.waitFor(() => expect(harness.request).toHaveBeenCalledOnce())
+    harness.fireTimeout()
+    await rejected
+    close.resolve({ sessionId: 'provider-session' })
+
+    const replacement = {
+      sessionId: 'provider-session',
+      dispose: vi.fn()
+    } as unknown as ActiveSession
+    harness.attachSession.mockReturnValueOnce(replacement)
+    await expect(harness.resume()).resolves.toMatchObject({
+      sessionId: 'stable-app-session',
+      providerSessionId: 'provider-session'
+    })
+    expect(harness.request.mock.calls.map((call) => call[0])).toEqual([
+      acp.methods.agent.session.close,
+      acp.methods.agent.session.resume
+    ])
+    expect(harness.request.mock.calls[1][1]).toMatchObject({ sessionId: 'provider-session' })
+  })
+
+  it('does not close an attached built-in Agent Session when resume is not advertised', async () => {
+    const harness = createHarness({
+      attached: true,
+      supportsResume: false,
+      initialBackend: {
+        ...backend,
+        backendId: 'open-science-agent',
+        framework: getAgentFramework('open-science-agent')
+      }
+    })
+    await harness.reconfigure().catch(() => undefined)
+
+    expect(harness.request.mock.calls.map((call) => call[0])).not.toContain(
+      acp.methods.agent.session.close
+    )
+    expect(harness.providerSession.dispose).toHaveBeenCalled()
+  })
+
+  it('revokes a closed built-in Agent attachment when the compatible resume fails', async () => {
+    const harness = createHarness({
+      attached: true,
+      initialBackend: {
+        ...backend,
+        backendId: 'open-science-agent',
+        framework: getAgentFramework('open-science-agent')
+      }
+    })
+    harness.request.mockImplementation(async (method?: string) => {
+      if (method === acp.methods.agent.session.resume) throw new Error('resume failed')
+      return {}
+    })
+
+    await expect(harness.reconfigure()).rejects.toThrow('resume failed')
+
+    expect(harness.request.mock.calls.map((call) => call[0])).toEqual([
+      acp.methods.agent.session.close,
+      acp.methods.agent.session.resume
+    ])
+    expect(harness.revokeSession).toHaveBeenCalledExactlyOnceWith('stable-app-session')
+    expect(harness.registry.lookup('stable-app-session')?.attachment).toBeUndefined()
+    expect(harness.providerSession.dispose).toHaveBeenCalled()
+  })
+
+  it('closes the newly resumed built-in Agent Session when reconfiguration setup fails', async () => {
+    const harness = createHarness({
+      attached: true,
+      initialBackend: {
+        ...backend,
+        backendId: 'open-science-agent',
+        framework: getAgentFramework('open-science-agent')
+      },
+      configureError: new Error('configuration failed')
+    })
+
+    await expect(harness.reconfigure()).rejects.toThrow('configuration failed')
+
+    expect(harness.request.mock.calls.map((call) => call[0])).toEqual([
+      acp.methods.agent.session.close,
+      acp.methods.agent.session.resume,
+      acp.methods.agent.session.close
+    ])
+    expect(harness.revokeSession).toHaveBeenCalledExactlyOnceWith('stable-app-session')
+    expect(harness.registry.lookup('stable-app-session')?.attachment).toBeUndefined()
+  })
+
+  it('does not revoke capabilities of a successor attachment after a closed built-in Agent resume fails', async () => {
+    const harness = createHarness({
+      attached: true,
+      initialBackend: {
+        ...backend,
+        backendId: 'open-science-agent',
+        framework: getAgentFramework('open-science-agent')
+      }
+    })
+    harness.request.mockImplementationOnce(async () => ({}))
+    harness.request.mockImplementationOnce(async () => {
+      harness.registry.invalidatePending()
+      const successor = harness.registry.reserve({
+        sessionIds: ['stable-app-session', harness.successorSession.sessionId],
+        blockStartup: false
+      })
+      if (successor.collision) throw successor.collision
+      harness.registry.publish(successor.reservation, 'stable-app-session', {
+        session: harness.successorSession,
+        cwd: '/successor-workspace',
+        projectId: 'successor-project',
+        frameworkId: 'open-science-agent',
+        backendId: 'open-science-agent',
+        permissionProfile
+      })
+      successor.reservation.release()
+      throw new Error('resume failed')
+    })
+
+    await expect(harness.reconfigure()).rejects.toThrow()
+
+    expect(harness.registry.lookup('stable-app-session')?.attachment?.session).toBe(
+      harness.successorSession
+    )
+    expect(harness.revokeSession).not.toHaveBeenCalled()
+    expect(harness.providerSession.dispose).toHaveBeenCalled()
+  })
+
+  it('retains the provider Session identity for a retry after a closed built-in Agent resume fails', async () => {
+    const harness = createHarness({
+      attached: true,
+      initialBackend: {
+        ...backend,
+        backendId: 'open-science-agent',
+        framework: getAgentFramework('open-science-agent')
+      }
+    })
+    harness.request.mockImplementationOnce(async () => ({}))
+    harness.request.mockImplementationOnce(async () => {
+      throw new Error('resume failed')
+    })
+
+    await expect(harness.reconfigure()).rejects.toThrow('resume failed')
+
+    const replacement = {
+      sessionId: 'provider-session',
+      dispose: vi.fn()
+    } as unknown as ActiveSession
+    harness.attachSession.mockReturnValueOnce(replacement)
+    await expect(harness.reconfigure()).resolves.toMatchObject({
+      sessionId: 'stable-app-session',
+      providerSessionId: 'provider-session'
+    })
+    expect(harness.request.mock.calls.map((call) => call[0])).toEqual([
+      acp.methods.agent.session.close,
+      acp.methods.agent.session.resume,
+      acp.methods.agent.session.resume
+    ])
+    expect(harness.request.mock.calls[2][1]).toMatchObject({ sessionId: 'provider-session' })
   })
 
   it('preserves the runtime capability policy on compatible provider resume', async () => {

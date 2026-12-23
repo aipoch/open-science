@@ -199,6 +199,11 @@ export class AcpProviderSessionResumer {
     { attachment: AcpSessionAttachment; operation: Promise<string | undefined> }
   >()
   private readonly pendingResumeTransfers = new Map<string, AcpSessionWriterTransfer>()
+  private readonly retainedProviderSessions = new Map<string, string>()
+  private readonly pendingProviderCloses = new Map<
+    string,
+    { connection: ClientConnection; operation: Promise<unknown> }
+  >()
   private readonly progressObservers = new Map<string, Set<() => void>>()
 
   constructor(private readonly deps: AcpProviderSessionResumerDependencies) {}
@@ -380,6 +385,14 @@ export class AcpProviderSessionResumer {
     isPermissionCurrent: () => boolean = () => true,
     onSessionReady?: () => void
   ): Promise<AcpCreateSessionResponse> {
+    const currentEntry = this.deps.registry.lookup(request.sessionId)
+    if (currentEntry?.deleting) {
+      this.forgetSession(request.sessionId)
+      throw new Error('ACP Session deletion is in progress.')
+    }
+    if (!currentEntry) this.forgetSession(request.sessionId)
+    if (this.pendingProviderCloses.has(request.sessionId))
+      await this.awaitPendingProviderClose(request)
     if (this.writerReleases.has(request.sessionId)) {
       const providerSessionId = await this.releaseForTransfer(request.sessionId)
       if (providerSessionId) {
@@ -401,6 +414,11 @@ export class AcpProviderSessionResumer {
     writerTransfer ??= this.pendingResumeTransfers.get(request.sessionId)
     if (writerTransfer)
       request = { ...request, providerSessionId: writerTransfer.providerSessionId }
+    else if (!request.providerSessionId) {
+      const retainedProviderSessionId = this.retainedProviderSessions.get(request.sessionId)
+      if (retainedProviderSessionId)
+        request = { ...request, providerSessionId: retainedProviderSessionId }
+    }
     const response = await this.resumeDetached(
       request,
       false,
@@ -468,11 +486,20 @@ export class AcpProviderSessionResumer {
 
   async reconfigure(request: AcpResumeSessionRequest): Promise<AcpCreateSessionResponse> {
     this.assertNoPendingWriterRelease(request.sessionId)
+    if (this.pendingProviderCloses.has(request.sessionId))
+      await this.awaitPendingProviderClose(request)
     const entry = this.deps.registry.lookup(request.sessionId)
-    if (entry?.deleting) throw new Error('ACP Session deletion is in progress.')
+    if (entry?.deleting) {
+      this.forgetSession(request.sessionId)
+      throw new Error('ACP Session deletion is in progress.')
+    }
+    if (!entry) this.forgetSession(request.sessionId)
     const attachment = entry?.attachment
     const snapshot = entry?.aggregate.snapshot()
-    const providerSessionId = attachment?.providerSessionId ?? request.providerSessionId
+    const providerSessionId =
+      attachment?.providerSessionId ??
+      request.providerSessionId ??
+      this.retainedProviderSessions.get(request.sessionId)
     if (!attachment) {
       return this.resumeDetached(
         { ...request, ...(providerSessionId ? { providerSessionId } : {}) },
@@ -481,17 +508,87 @@ export class AcpProviderSessionResumer {
     }
     this.assertSkillScopeRefreshSupported(request.sessionId)
     const knownWriterConnection = this.deps.currentConnection()
+    const builtIn = this.deps.currentBackend().framework.id === DEFAULT_AGENT_FRAMEWORK_ID
     this.deps.registry.detach(attachment, 'provider')
+    let providerSessionClosed = false
+    let closeTimedOut = false
+    let closeSettled = false
     try {
+      if (
+        builtIn &&
+        knownWriterConnection &&
+        this.deps.resumeCapabilityAdvertised() &&
+        this.deps.supportsSessionClose()
+      ) {
+        // The built-in Agent rejects `session/resume` while the same provider Session is still
+        // attached. Close the idle live provider Session first; its durable history stays intact
+        // and the resumed attachment below receives the new capability scope.
+        let closeRequest: Promise<unknown> | undefined
+        try {
+          await this.withTimeout(
+            (cancellationSignal) => {
+              cancellationSignal.addEventListener(
+                'abort',
+                () => {
+                  closeTimedOut = true
+                },
+                { once: true }
+              )
+              closeRequest = knownWriterConnection.agent.request(
+                acp.methods.agent.session.close,
+                { sessionId: attachment.providerSessionId },
+                { cancellationSignal }
+              )
+              void closeRequest.then(
+                () => {
+                  closeSettled = true
+                },
+                () => {
+                  closeSettled = true
+                }
+              )
+              return closeRequest
+            },
+            this.progressSessionIds({
+              ...request,
+              providerSessionId: attachment.providerSessionId
+            }),
+            { timeoutMessage: () => 'ACP Session close timed out.' }
+          )
+        } finally {
+          if (closeRequest && closeTimedOut && !closeSettled)
+            this.trackPendingProviderClose(request.sessionId, knownWriterConnection, closeRequest)
+        }
+        // The provider Session is gone even if the connection changed before this check; the
+        // catch block must not republish a stale attachment in that case.
+        providerSessionClosed = true
+        this.deps.assertCurrentConnection(knownWriterConnection)
+      }
       const result = await this.resumeDetached(
         { ...request, providerSessionId: attachment.providerSessionId },
         true,
-        undefined,
+        builtIn
+          ? { providerSessionId: attachment.providerSessionId, writerReleased: false }
+          : undefined,
         knownWriterConnection
       )
       attachment.session.dispose()
       return result
     } catch (error) {
+      if (providerSessionClosed || closeTimedOut) {
+        // The old provider Session is gone or its close outcome is unknown. Do not revoke
+        // capabilities that may belong to a successor attachment published for the same app
+        // Session, and do not republish a stale attachment; the next resume reattaches afresh from
+        // durable history.
+        const current = this.deps.registry.lookup(request.sessionId)?.attachment
+        if (!current || current.session === attachment.session) {
+          this.retainedProviderSessions.set(request.sessionId, attachment.providerSessionId)
+          this.deps.capabilities.revokeSession(request.sessionId)
+        }
+        attachment.session.dispose()
+        this.deps.emitState()
+        throw error
+      }
       if (
         this.deps.currentBackend().framework.id === 'codex' &&
         this.deps.currentBackend().session.options?.openScienceSkillRuntime
@@ -716,6 +813,45 @@ export class AcpProviderSessionResumer {
       }
       throw error
     })
+  }
+
+  private trackPendingProviderClose(
+    sessionId: string,
+    connection: ClientConnection,
+    operation: Promise<unknown>
+  ): void {
+    const pending = { connection, operation }
+    this.pendingProviderCloses.set(sessionId, pending)
+    void operation
+      .then(() => {
+        if (this.pendingProviderCloses.get(sessionId) === pending)
+          this.pendingProviderCloses.delete(sessionId)
+      })
+      .catch(() => undefined)
+  }
+
+  private async awaitPendingProviderClose(request: AcpResumeSessionRequest): Promise<void> {
+    const pending = this.pendingProviderCloses.get(request.sessionId)
+    if (!pending) return
+    if (this.deps.currentConnection() !== pending.connection) {
+      // The closed writer's connection is gone; the provider session is no longer attached.
+      this.pendingProviderCloses.delete(request.sessionId)
+      return
+    }
+    await this.withTimeout(
+      async () => {
+        await pending.operation
+      },
+      this.progressSessionIds(request),
+      { timeoutMessage: () => 'ACP Session close is still pending.' }
+    )
+    if (this.pendingProviderCloses.get(request.sessionId) === pending)
+      this.pendingProviderCloses.delete(request.sessionId)
+  }
+
+  forgetSession(sessionId: string): void {
+    this.retainedProviderSessions.delete(sessionId)
+    this.pendingProviderCloses.delete(sessionId)
   }
 
   private async withTimeout<Result>(
@@ -1310,6 +1446,7 @@ export class AcpProviderSessionResumer {
     identity: AcpPrimarySessionIdentityReservation,
     reason: SendAttemptDetail
   ): Promise<AcpCreateSessionResponse> {
+    this.forgetSession(request.sessionId)
     this.deps.registry.lookup(request.sessionId)?.aggregate.clearFreshMainContext()
     return traceMainSendWait(
       'adopt-replacement',
@@ -1442,6 +1579,7 @@ export class AcpProviderSessionResumer {
   }
 
   private publish(sessionId: string, cwd: string): void {
+    this.retainedProviderSessions.delete(sessionId)
     this.registerSessionSpecialist(sessionId)
     this.deps.updateCwd(cwd)
     try {
