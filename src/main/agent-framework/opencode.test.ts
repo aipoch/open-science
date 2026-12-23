@@ -263,6 +263,38 @@ it('respects cancellation before correction and during approval', async () => {
   expect(ctx.ask).toHaveBeenCalledTimes(1)
 })
 
+it('reports an ungranted approval without attributing it to a specific actor', async () => {
+  const invoke = vi
+    .fn()
+    .mockResolvedValueOnce(Response.json({ turn: 't' }))
+    .mockResolvedValueOnce(Response.json({}))
+  const entry = (await notebookCatalog(invoke)).open_science_notebook_repl_execute
+  const ctx = {
+    sessionID: 's',
+    callID: 'c',
+    ask: vi
+      .fn()
+      .mockRejectedValue(new Error('The user rejected permission to use this specific tool call.'))
+  }
+  await expect(entry.execute({ code: 'return 5' }, ctx)).rejects.toThrow(
+    'Notebook approval was not granted. Nothing dispatched. Do not retry.'
+  )
+  expect(JSON.parse(invoke.mock.calls[1][1].body)).toMatchObject({ callID: 'c', abandon: true })
+  expect(invoke).toHaveBeenCalledTimes(2)
+})
+
+it('reports an uncertain result after a host failure during approved execution', async () => {
+  const invoke = vi
+    .fn()
+    .mockResolvedValueOnce(Response.json({ turn: 't' }))
+    .mockResolvedValueOnce(Response.json({ error: 'MCP request failed.' }, { status: 500 }))
+  const entry = (await notebookCatalog(invoke)).open_science_notebook_repl_execute
+  await expect(
+    entry.execute({ code: 'return 5' }, { sessionID: 's', callID: 'c', ask: vi.fn() })
+  ).rejects.toThrow(/result unknown.*Do not replay/)
+  expect(invoke).toHaveBeenCalledTimes(2)
+})
+
 it('keeps a lost execution result uncertain without replaying the call', async () => {
   const invoke = vi
     .fn()

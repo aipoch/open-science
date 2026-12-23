@@ -86,6 +86,7 @@ export function buildOpenCodeNotebookPlugin(description: string): string {
     '      headers: {authorization: "Bearer " + token, "content-type": "application/json"},',
     '      body: JSON.stringify({sessionID:ctx.sessionID,callID:ctx.callID,tool:notebookTool,arguments:input,turn})}).catch(() => unknown("request"))',
     '    if (!response.ok) {',
+    '      if (turn && response.status >= 500) return unknown("host execution")',
     '      const body = await response.json().catch(() => null)',
     '      ctx.abort?.throwIfAborted()',
     '      const reasons = {',
@@ -128,12 +129,12 @@ export function buildOpenCodeNotebookPlugin(description: string): string {
                 JSON.stringify(tool.notebookName) +
                 '],always:[],metadata:{}})',
               '            ctx.abort?.throwIfAborted()',
-              '          } catch (error) {',
+              '          } catch {',
               '            await fetch(endpoint, {method: "POST", redirect: "error", signal: AbortSignal.timeout(2000),',
               '              headers: {authorization: "Bearer " + token, "content-type": "application/json"},',
               '              body: JSON.stringify({sessionID:ctx.sessionID,callID:ctx.callID,turn:first.turn,abandon:true})}).catch(() => {})',
               '            ctx.abort?.throwIfAborted()',
-              '            throw error',
+              '            throw new Error("Notebook approval was not granted. Nothing dispatched. Do not retry.")',
               '          }',
               '          return render(' +
                 JSON.stringify(tool.notebookName) +
