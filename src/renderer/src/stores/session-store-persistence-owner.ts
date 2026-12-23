@@ -1106,6 +1106,14 @@ export const createSessionPersistenceOwner = <State extends SessionStoreData>(
           projected.awaitingFirstAgentOutput = undefined
           projected.agentPromptInFlight = undefined
         }
+        // Main can persist a delta before its live event is delivered. Once the graph
+        // covers the last local event, replay will skip that delta. Drop the stale
+        // slice so the next append starts from the committed text.
+        const pendingMessageIds = new Set<string>()
+        for (const message of projected.messages) {
+          const last = state.streamingMessages[message.id]?.eventIds.at(-1)
+          if (last && !message.eventIds.includes(last)) pendingMessageIds.add(message.id)
+        }
         markExternallyHydratedSession(projected, session)
         return {
           sessions: state.sessions.map((candidate) =>
@@ -1114,7 +1122,7 @@ export const createSessionPersistenceOwner = <State extends SessionStoreData>(
           streamingMessages: pruneStreamingMessageContent(
             state.streamingMessages,
             session.id,
-            new Set(projected.messages.map(({ id }) => id))
+            pendingMessageIds
           )
         } as Partial<State>
       }
